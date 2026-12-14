@@ -87,4 +87,25 @@ describe('McpScopeService', () => {
     expect(register).not.toHaveBeenCalled()
     dispose()
   })
+
+  it('refreshes registered tool rosters by server name and contains failures', async () => {
+    const { ctx } = await mounted()
+    let hubCalls = 0
+    const disposeHub = ctx.mcpScopes.registerRefresher('jarvis-hub', async () => { hubCalls += 1 })
+    let browserCalls = 0
+    ctx.mcpScopes.registerRefresher('browser', () => { throw new Error('boom') })
+    ctx.mcpScopes.registerRefresher('browser', () => { browserCalls += 1 })
+
+    await ctx.mcpScopes.refreshTools('jarvis-hub')
+    expect(hubCalls).toBe(1)
+    expect(browserCalls).toBe(0)
+
+    await ctx.mcpScopes.refreshTools()
+    expect(hubCalls).toBe(2)
+    expect(browserCalls).toBe(1)
+
+    disposeHub()
+    await ctx.mcpScopes.refreshTools('jarvis-hub')
+    expect(hubCalls).toBe(2)
+  })
 })

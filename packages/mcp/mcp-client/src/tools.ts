@@ -69,6 +69,9 @@ export class McpToolRegistrationError extends McpLocalError {
 /** State for one sync generation: the current set of disposers keyed by public name. */
 export type ToolDisposers = Map<string, () => void>
 
+/** Fingerprint of the server roster each live disposer generation was built from. */
+const disposerSignatures = new WeakMap<ToolDisposers, string>()
+
 /**
  * Canonical MCP result exposed to PTC mode without discarding protocol blocks.
  * Each image block admitted to durable model context also carries its `attachment` reference.
@@ -167,6 +170,13 @@ export async function syncTools(
   const response = client.getServerCapabilities()?.tools === undefined
     ? { tools: [] }
     : await client.listTools(undefined, { cacheMode: 'refresh', signal: opts.signal })
+  // A refresh that returns the identical roster keeps the live registration
+  // object: re-registering identical tools churns the scope layer (and any
+  // step admission holding it) for no behavioural change.
+  const signature = JSON.stringify([...response.tools]
+    .map(tool => ({ name: tool.name, description: tool.description ?? '', inputSchema: tool.inputSchema, outputSchema: tool.outputSchema ?? null, execution: tool.execution ?? null }))
+    .sort((left, right) => left.name.localeCompare(right.name)))
+  if (eligible() && disposerSignatures.get(previous) === signature) return previous
   const outputValidators = new AjvJsonSchemaValidator()
   const redact = opts.redact ?? (opts.redactor === undefined ? undefined : (text: string) => (opts.redactor as SecretRedactor).redact(text))
   for (const tool of response.tools) {
@@ -270,6 +280,7 @@ export async function syncTools(
     ctx.logger.error(`mcp-client(${opts.serverName}): tool registration failed, no tools registered: ${formatBoundedError(error, opts.redactor, 'tool registration failed')}`)
     throw new McpToolRegistrationError('MCP tool registration failed', { cause: error })
   }
+  disposerSignatures.set(disposers, signature)
   return disposers
 }
 

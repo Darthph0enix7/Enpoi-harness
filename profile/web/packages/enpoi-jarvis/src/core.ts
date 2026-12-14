@@ -41,7 +41,8 @@ export interface ExecutorHooks {
   readonly started: (jobId: string, sessionId: string) => void
   readonly usage: (jobId: string, tokens: number) => void
   readonly turnEnd: (jobId: string, status: ResultStatus, summary: string, details?: string) => void
-  readonly toolCall: (jobId: string) => void
+  /** One tool call; the model-facing tool name lets the core classify side effects. */
+  readonly toolCall: (jobId: string, toolName?: string) => void
   readonly localAnswer: (askId: string, value: AskAnswerValue) => boolean
   readonly ask: (jobId: string, kind: AskKind, text: string, options?: readonly AskOption[], tool?: string, effect?: string) => { readonly askId: string; readonly answer: Promise<AskAnswerValue | undefined> }
 }
@@ -69,7 +70,13 @@ export interface WorkerCoreOptions {
     readonly debug: boolean
     readonly orchestratorRoute: string | null
     readonly subagentsRoute: string | null
+    /** Tool-name patterns (exact or `*` wildcard) treated as side-effect free. */
+    readonly readOnlyTools?: readonly string[]
+    /** When true, a harness restart re-queues an in-flight job instead of interrupting it. */
+    readonly resumeAfterRestart?: boolean
   }
+  /** Explicit hub-requested tool roster refresh (`tools.refresh`, job start). */
+  readonly onRefreshTools?: () => void | Promise<void>
   readonly now?: () => number
 }
 
@@ -78,6 +85,10 @@ interface PendingAsk {
   readonly jobId: string
   readonly fence: number
   readonly kind: AskKind
+  readonly text: string
+  readonly options: readonly AskOption[]
+  readonly tool?: string
+  readonly effect?: 'R0' | 'R1' | 'R2' | 'R3'
   readonly openedAt: number
   readonly expiresAt: number
   readonly resolve: (value: AskAnswerValue | undefined) => void
@@ -94,6 +105,38 @@ const MAX_RETAINED_EVENTS = 2000
 const USAGE_FLUSH_MS = 2000
 const EFFECT_CLASSES = new Set(['R0', 'R1', 'R2', 'R3'])
 
+/**
+ * Shipped side-effect-free tool patterns (exact names or `*` wildcards).
+ * Anything not matched is assumed possibly mutating, so an unknown write can
+ * never be reported as `effects: none`.
+ */
+export const DEFAULT_READ_ONLY_TOOLS: readonly string[] = [
+  'read', 'read_image', 'glob', 'grep',
+  'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource',
+  'ask_user_question', 'todo_read', 'web_search', 'web_fetch',
+  'mcp__jarvis-hub__knowledge_search', 'mcp__jarvis-hub__knowledge_facts',
+  'mcp__jarvis-hub__calendar_agenda', 'mcp__jarvis-hub__calendar_events_list',
+  'mcp__jarvis-hub__tasks_list', 'mcp__jarvis-hub__devices_status',
+  'mcp__jarvis-hub__unical_events', 'mcp__jarvis-hub__unical_changes',
+  'mcp__jarvis-hub__unical_course_rules_list', 'mcp__jarvis-hub__operator_rules_list',
+  'mcp__jarvis-hub__automation_list', 'mcp__jarvis-hub__automation_status',
+  'mcp__jarvis-hub__approval_status', 'mcp__jarvis-hub__report_progress',
+  // Bare hub names (prefixed form above is what the MCP bridge registers; the
+  // bare names keep older fixtures and direct tool names classified honestly).
+  'knowledge_search', 'knowledge_facts', 'calendar_agenda', 'calendar_events_list',
+  'tasks_list', 'devices_status', 'unical_events', 'unical_changes',
+  'unical_course_rules_list', 'operator_rules_list', 'automation_list',
+  'automation_status', 'approval_status', 'report_progress',
+]
+
+/** Match a tool name against one exact or `*`-wildcard pattern. */
+export function matchesToolPattern(name: string, pattern: string): boolean {
+  if (pattern === name) return true
+  if (!pattern.includes('*')) return false
+  const escaped = pattern.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('.*')
+  return new RegExp(`^${escaped}$`, 'u').test(name)
+}
+
 /** One worker core. */
 export class WorkerCore {
   private readonly state: StateStore
@@ -103,6 +146,7 @@ export class WorkerCore {
   private readonly retained: RetainedEvent[] = []
   private readonly asks = new Map<string, PendingAsk>()
   private readonly toolCalls = new Map<string, number>()
+  private readonly mutatingJobs = new Set<string>()
   private readonly grantedApprovals = new Set<string>()
   private readonly subscribers = new Set<(event: PluginEvent) => void>()
   private statusTimer: ReturnType<typeof setInterval> | undefined
@@ -124,7 +168,7 @@ export class WorkerCore {
       started: (jobId, sessionId) => { this.started(jobId, sessionId) },
       usage: (jobId, tokens) => { this.addUsage(jobId, tokens) },
       turnEnd: (jobId, status, summary, details) => { this.finish(jobId, status, summary, details) },
-      toolCall: jobId => { this.noteToolCall(jobId) },
+      toolCall: (jobId, toolName) => { this.noteToolCall(jobId, toolName) },
       localAnswer: (askId, value) => this.localAnswer(askId, value),
       ask: (jobId, kind, text, options, tool, effect) => this.openAskWithId(jobId, kind, text, options, tool, effect),
     }
@@ -132,8 +176,16 @@ export class WorkerCore {
 
   /** Reconcile persisted state after a restart, then resume queued work. */
   async start(): Promise<void> {
+    const resume = this.options.settings().resumeAfterRestart === true
     for (const job of this.state.jobs()) {
       if (job.state === 'running' || job.state === 'waiting') {
+        if (resume) {
+          // Opt-in for a harness that resumes turns in place after its own
+          // restart: re-queue the job under the same fence instead of ending it.
+          job.state = 'accepted'
+          this.state.putJob(job)
+          continue
+        }
         job.state = 'interrupted'
         job.lastError = 'plugin restarted'
         this.state.putJob(job)
@@ -180,6 +232,17 @@ export class WorkerCore {
     return this.retained.filter(row => row.seq > cursor).map(row => row.event)
   }
 
+  /**
+   * Re-announce every still-open ask on a freshly connected stream. A hub that
+   * restarted may have lost its in-memory ask projection while the plugin
+   * legitimately kept the job and its asks alive; the same askId lets the hub
+   * de-duplicate when its state survived a transient reconnect. Also refreshes
+   * the hub's job view through `onStreamConnected` callbacks.
+   */
+  reannounceOpenAsks(): void {
+    for (const ask of this.asks.values()) this.emit(askOpenEvent(ask))
+  }
+
   /** Current sequence head. */
   get seq(): number {
     return this.state.value.seq
@@ -201,10 +264,18 @@ export class WorkerCore {
    * Handle one validated request and return its JSON response: an `ack` for
    * mutations, the status snapshot for `status.get`.
    */
-  async handle(request: JobSubmit | JobSteer | JobCancel | AskAnswerRequest | MemoryAddRequest | MemoryConfirmRequest | MemoryRescindRequest | { type: 'status.get'; requestId: string } | { type: 'stream.ack'; seq: number }): Promise<Ack | StatusEvent | Record<string, unknown>> {
+  async handle(request: JobSubmit | JobSteer | JobCancel | AskAnswerRequest | MemoryAddRequest | MemoryConfirmRequest | MemoryRescindRequest | { type: 'tools.refresh'; requestId: string } | { type: 'status.get'; requestId: string } | { type: 'stream.ack'; seq: number }): Promise<Ack | StatusEvent | Record<string, unknown>> {
     // A status read is never cached: the hub reuses one requestId for every poll.
     if (request.type === 'status.get') return this.status()
     if (request.type === 'stream.ack') { this.acknowledge(request.seq); return { type: 'ack', requestId: `req_${'0'.repeat(8)}`, status: 'applied' } }
+    if (request.type === 'tools.refresh') {
+      try {
+        await this.options.onRefreshTools?.()
+      } catch (error) {
+        this.state.setLastError(`tool refresh failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      return { type: 'ack', requestId: request.requestId, status: 'accepted' }
+    }
     const requestId = request.requestId
     const remembered = this.state.remembered(requestId)
     if (remembered !== undefined) {
@@ -279,12 +350,20 @@ export class WorkerCore {
   private async cancel(request: JobCancel): Promise<Ack> {
     const job = this.requireJob(request.jobId, request.fence)
     if (TERMINAL.has(job.state)) return this.ack(request, 'duplicate')
+    // Terminal first: the hub waits a bounded grace for the plugin's own
+    // cancelled result, so nothing (a hung inbox edit, a slow session stop)
+    // may delay or suppress it. The executor stop is best-effort afterwards.
+    this.closeAsks(job.jobId, 'cancelled', 'cancel')
+    this.finish(job.jobId, 'cancelled', `Cancelled: ${request.reason}`, undefined, true, this.effectsFor(job.jobId, 'cancelled'))
     // Cancel reaches the executor for queued jobs too: the executor removes a
     // not-yet-started prompt from the inbox instead of leaving withdrawn work
     // for the orchestrator to pick up.
-    await this.executor.cancel(job, request.reason)
-    this.closeAsks(job.jobId, 'cancelled', 'cancel')
-    this.finish(job.jobId, 'cancelled', `Cancelled: ${request.reason}`, undefined, true, 'unknown')
+    try {
+      await this.executor.cancel(job, request.reason)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.state.setLastError(`cancel failed for ${job.jobId}: ${message}`)
+    }
     return this.ack(request, 'accepted')
   }
 
@@ -387,6 +466,9 @@ export class WorkerCore {
     job.startedAt = this.now()
     job.sessionId = sessionId
     this.state.putJob(job)
+    // A successful start proves the preset and session resolved; a stale
+    // historical error must not keep showing on /worker.
+    this.state.setLastError(undefined)
     this.emit({ type: 'job.accepted', jobId, fence: job.fence, sessionId })
     void this.state.save()
   }
@@ -399,8 +481,7 @@ export class WorkerCore {
     this.state.putJob(job)
     this.closeAsks(jobId, status === 'cancelled' ? 'cancelled' : 'expired', status === 'cancelled' ? 'cancel' : 'expired')
     if (emit) {
-      const mayHaveWritten = (this.toolCalls.get(jobId) ?? 0) > 0 || this.grantedApprovals.has(jobId)
-      const declared: Effect = effects ?? (status === 'done' ? (mayHaveWritten ? 'unknown' : 'none') : 'unknown')
+      const declared: Effect = effects ?? this.effectsFor(jobId, status)
       this.emit({
         type: 'job.result', jobId, fence: job.fence, status, summary,
         ...details === undefined ? {} : { details: details.length > 65536 ? details.slice(0, 65533) + '…' : details },
@@ -409,7 +490,26 @@ export class WorkerCore {
         effects: declared,
       })
     }
+    this.toolCalls.delete(jobId)
+    this.mutatingJobs.delete(jobId)
+    this.grantedApprovals.delete(jobId)
     void this.state.save()
+  }
+
+  /** Whether a tool call is side-effect free under the current settings. */
+  private isReadOnlyTool(name: string | undefined): boolean {
+    if (name === undefined || name === '') return false
+    const patterns = this.options.settings().readOnlyTools ?? DEFAULT_READ_ONLY_TOOLS
+    return patterns.some(pattern => matchesToolPattern(name, pattern))
+  }
+
+  /** Derive a terminal result's effect declaration from observed tool calls. */
+  private effectsFor(jobId: string, status: ResultStatus): Effect {
+    if (this.mutatingJobs.has(jobId) || this.grantedApprovals.has(jobId)) return 'unknown'
+    // No potentially-mutating tool ran and no approval was granted: nothing
+    // external could have changed. A cancelled/failed read-only job is `none` too.
+    void status
+    return 'none'
   }
 
   private addUsage(jobId: string, tokens: number): void {
@@ -440,9 +540,10 @@ export class WorkerCore {
   }
 
   /** Record one tool call; a tool-call ceiling is a budget terminal. */
-  noteToolCall(jobId: string): void {
+  noteToolCall(jobId: string, toolName?: string): void {
     const count = (this.toolCalls.get(jobId) ?? 0) + 1
     this.toolCalls.set(jobId, count)
+    if (!this.isReadOnlyTool(toolName)) this.mutatingJobs.add(jobId)
     const job = this.state.job(jobId)
     if (job === undefined) return
     const limits = this.effectiveLimits(job)
@@ -483,19 +584,18 @@ export class WorkerCore {
     const expiresAt = openedAt + this.options.settings().askTimeoutMs
     const effectClass = effect !== undefined && EFFECT_CLASSES.has(effect) ? effect as 'R0' | 'R1' | 'R2' | 'R3' : undefined
     const answer = new Promise<AskAnswerValue | undefined>((resolve) => {
-      const ask: PendingAsk = { askId, jobId, fence: job.fence, kind, openedAt, expiresAt, resolve, timer: undefined }
+      const ask: PendingAsk = {
+        askId, jobId, fence: job.fence, kind, text, options: options ?? [],
+        ...tool === undefined ? {} : { tool: tool.slice(0, 96) },
+        ...effectClass === undefined ? {} : { effect: effectClass },
+        openedAt, expiresAt, resolve, timer: undefined,
+      }
       ask.timer = setTimeout(() => {
         this.settle(ask, undefined, 'timeout')
       }, Math.max(1, this.options.settings().askTimeoutMs))
       ask.timer.unref?.()
       this.asks.set(askId, ask)
-      this.emit({
-        type: 'ask.open', askId, jobId, fence: job.fence, kind, text,
-        options: options ?? [],
-        ...tool === undefined ? {} : { tool: tool.slice(0, 96) },
-        ...effectClass === undefined ? {} : { effect: effectClass },
-        expiresAt: new Date(expiresAt).toISOString(),
-      })
+      this.emit(askOpenEvent(ask))
     })
     return { askId, answer }
   }
@@ -574,6 +674,16 @@ export class WorkerCore {
   /** Debug flag for activity projection. */
   get debug(): boolean {
     return this.options.settings().debug
+  }
+}
+
+function askOpenEvent(ask: PendingAsk): PluginEventInput {
+  return {
+    type: 'ask.open', askId: ask.askId, jobId: ask.jobId, fence: ask.fence, kind: ask.kind, text: ask.text,
+    options: ask.options,
+    ...ask.tool === undefined ? {} : { tool: ask.tool },
+    ...ask.effect === undefined ? {} : { effect: ask.effect },
+    expiresAt: new Date(ask.expiresAt).toISOString(),
   }
 }
 

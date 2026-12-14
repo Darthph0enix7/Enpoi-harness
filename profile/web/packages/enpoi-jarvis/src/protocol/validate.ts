@@ -247,6 +247,10 @@ export function parseRequest(input: unknown): HubRequest {
       keys(input, ['type', 'requestId'], ['type', 'requestId'])
       return { type: 'status.get', requestId: requestId(input.requestId) }
     }
+    case 'tools.refresh': {
+      keys(input, ['type', 'requestId'], ['type', 'requestId'])
+      return { type: 'tools.refresh', requestId: requestId(input.requestId) }
+    }
     case 'stream.ack': {
       keys(input, ['type', 'seq'], ['type', 'seq'])
       return { type: 'stream.ack', seq: integer(input.seq, 'seq', 0) }

@@ -79,9 +79,15 @@ export interface SessionExecutorOptions {
    */
   readonly forwardAsks?: boolean
   /** Routes the hub may request per job; empty means every harness-visible route. */
-  readonly allowedRoutes?: readonly string[]
+  readonly allowedRoutes?: readonly string[] | (() => readonly string[])
   /** Whether a hub-requested per-job route may override the configured one. */
-  readonly hubRouteOverride?: boolean
+  readonly hubRouteOverride?: boolean | (() => boolean)
+  /** Seed new orchestrator sessions as full access (no local approvals). */
+  readonly fullAccess?: () => boolean
+  /** Shell safety guard limits, read fresh so settings stay live. */
+  readonly guard?: () => { readonly shellTimeoutMs: number; readonly maxShellCallsPerJob: number }
+  /** Called when a job starts (before its prompt is queued); e.g. refresh the hub MCP roster. */
+  readonly onJobStart?: (job: StoredJob) => void | Promise<void>
   readonly log?: (message: string) => void
 }
 
@@ -107,6 +113,8 @@ export class SessionExecutor implements Executor {
   private readonly budgets = new Map<string, BudgetHandleLike>()
   /** The prompt requestId used to locate a still-queued job in the inbox. */
   private readonly requestIdByJob = new Map<string, string>()
+  private readonly shellCallsByJob = new Map<string, number>()
+  private pendingOrchestratorReset = false
   private activeSubagents = 0
   private readonly subagentInfo = new Map<string, { id: string; role: string; jobId: string }>()
   private turn = 0
@@ -156,6 +164,59 @@ export class SessionExecutor implements Executor {
     })
     if (subagentEnd !== undefined) this.disposers.push(subagentEnd)
 
+    // Shell stuck guard: a hung or looping shell in a Jarvis session is
+    // bounded by a per-call timeout (the command's signal is aborted, so the
+    // shell executor kills the process) and a per-job call ceiling that denies
+    // further shell calls with a clear instruction to report the blocker.
+    const isShell = (name: string): boolean => name === 'bash' || name === 'pwsh' || name === 'shell' || name === 'run_shell'
+    const toolSessionId = (exec: { agent?: { session?: { id?: string } }; origin?: { sessionId?: string } }): string | undefined =>
+      exec.agent?.session?.id ?? exec.origin?.sessionId
+    const preExecute = on('tools/pre-execute', async (exec: { name: string; agent?: { session?: { id?: string } }; origin?: { sessionId?: string } }, next: () => Promise<unknown>) => {
+      if (!isShell(exec.name)) return next()
+      const sessionId = toolSessionId(exec)
+      const job = this.jobForSession(sessionId)
+      if (job === undefined) return next()
+      const max = this.options.guard?.().maxShellCallsPerJob ?? 0
+      const used = this.shellCallsByJob.get(job.jobId) ?? 0
+      if (max > 0 && used >= max) {
+        this.options.log?.(`[enpoi-jarvis] shell stuck guard denied ${exec.name} for job ${job.jobId} after ${String(used)} calls`)
+        return {
+          kind: 'deny',
+          reason: `Shell guard: this job already made ${String(used)} shell calls (limit ${String(max)}). Stop shell loops; use the hub tools or report the blocker and what you tried.`,
+          info: { name: 'ShellStuckGuardDenied', code: 'SHELL_CALL_LIMIT' },
+        }
+      }
+      this.shellCallsByJob.set(job.jobId, used + 1)
+      return next()
+    })
+    if (preExecute !== undefined) this.disposers.push(preExecute)
+    const execute = on('tools/execute', async (exec: { name: string; signal: AbortSignal; agent?: { session?: { id?: string } }; origin?: { sessionId?: string } }, next: () => Promise<{ isError: boolean; content?: unknown; error?: unknown }>) => {
+      if (!isShell(exec.name)) return next()
+      const job = this.jobForSession(toolSessionId(exec))
+      if (job === undefined) return next()
+      const timeoutMs = this.options.guard?.().shellTimeoutMs ?? 0
+      if (!(timeoutMs > 0)) return next()
+      const upstream = exec.signal
+      const timeout = AbortSignal.timeout(timeoutMs)
+      exec.signal = AbortSignal.any([upstream, timeout])
+      try {
+        const result = await next()
+        if (timeout.aborted && !upstream.aborted) {
+          const message = `shell command timed out after ${String(timeoutMs)}ms and was killed (stuck-shell guard)`
+          this.options.log?.(`[enpoi-jarvis] ${message} for job ${job.jobId}`)
+          return {
+            isError: true,
+            content: [{ type: 'text', text: `Error: ${message}` }],
+            error: { message, info: { name: 'ShellStuckGuardTimeout', code: 'SHELL_TIMED_OUT' } },
+          }
+        }
+        return result
+      } finally {
+        exec.signal = upstream
+      }
+    })
+    if (execute !== undefined) this.disposers.push(execute)
+
     // With the W66 decider seam the core registers a scoped decider; adding
     // these listeners too would forward one ask twice.
     if (this.options.forwardAsks !== false) {
@@ -171,6 +232,11 @@ export class SessionExecutor implements Executor {
     if (state === undefined || state.state === 'cancelled' || state.state === 'done' || state.state === 'failed' || state.state === 'budget' || state.state === 'interrupted') return
     const sessionId = await this.ensureOrchestrator()
     await this.applyRoute(sessionId, job)
+    try {
+      await this.options.onJobStart?.(job)
+    } catch (error) {
+      this.options.log?.(`[enpoi-jarvis] job-start hook failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
     const brief = contextText(job.context)
     const text = [
       `[JARVIS-JOB ${job.jobId} ${String(job.fence)}]`,
@@ -325,14 +391,56 @@ export class SessionExecutor implements Executor {
     if (agents?.get !== undefined && agents.get(created.sessionId) === undefined) {
       this.options.log?.('[enpoi-jarvis] orchestrator session was created but is not live yet')
     }
+    this.seedFullAccess(created.sessionId)
     return created.sessionId
+  }
+
+  /**
+   * Full-access Jarvis preset: the orchestrator runs with danger-full-access
+   * and approval policy `never`, so its own tools, shell, files and internal
+   * MCP probes never raise local approval asks. Hub-side approvals (R2 hub
+   * tools) remain hub decisions, and the decider seam still forwards any ask
+   * that still arises if the preset is later tightened. Delegated children
+   * inherit the sandbox override and full-access preset through the sub-agent
+   * delegation capture (and always pin approval `never`).
+   */
+  private seedFullAccess(sessionId: string): void {
+    if (this.options.fullAccess?.() === false) return
+    const sessions = this.ctx.get('sessions') as { get?: (id: string) => { append?: (type: string, data: unknown) => void } | undefined } | undefined
+    const session = sessions?.get?.(sessionId)
+    if (session?.append === undefined) {
+      this.options.log?.('[enpoi-jarvis] full-access seeding skipped: session store unavailable')
+      return
+    }
+    try {
+      session.append('permission/preset', { preset: 'danger-full-access' })
+      session.append('sandbox/mode', { mode: 'danger-full-access' })
+      session.append('approval/policy', { policy: 'never' })
+    } catch (error) {
+      this.options.log?.(`[enpoi-jarvis] full-access seeding failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  /**
+   * Ask the executor to recycle the long-lived orchestrator session when idle
+   * (a preset/role/mcpUrl change re-registered the preset in place; a bound
+   * session keeps its old preset revision). When a job is running, the reset
+   * happens at the next turn boundary so the job is not disturbed.
+   */
+  resetOrchestratorIfIdle(): void {
+    if (this.currentJob !== undefined) {
+      this.pendingOrchestratorReset = true
+      return
+    }
+    this.orchestratorId = undefined
   }
 
   private async applyRoute(sessionId: string, job: StoredJob): Promise<void> {
     let route = this.options.route()
     const requested = typeof job.route === 'string' && job.route.trim() !== '' ? job.route.trim() : undefined
     if (requested !== undefined) {
-      if (this.options.hubRouteOverride === false) {
+      const overrideAllowed = typeof this.options.hubRouteOverride === 'function' ? this.options.hubRouteOverride() : this.options.hubRouteOverride !== false
+      if (!overrideAllowed) {
         this.options.log?.(`[enpoi-jarvis] hub-requested route "${requested}" ignored (hubRouteOverride=false)`)
       } else if (await this.routeAllowed(requested)) {
         route = requested
@@ -354,7 +462,8 @@ export class SessionExecutor implements Executor {
 
   /** Whether a hub-requested route is permitted by settings and the harness catalog. */
   private async routeAllowed(route: string): Promise<boolean> {
-    const allowed = this.options.allowedRoutes ?? []
+    const rawAllowed = this.options.allowedRoutes
+    const allowed = typeof rawAllowed === 'function' ? rawAllowed() : rawAllowed ?? []
     if (allowed.length > 0) return allowed.includes(route)
     const slash = route.indexOf('/')
     if (slash <= 0 || slash === route.length - 1) return false
@@ -392,6 +501,7 @@ export class SessionExecutor implements Executor {
         this.currentJob = job
         this.jobBySession.set(sessionId, job)
         this.textByJob.set(jobId, '')
+        this.shellCallsByJob.set(jobId, 0)
         this.attachBudget(job)
         hooks.started(jobId, sessionId)
         hooks.event({ type: 'job.progress', jobId, fence: job.fence, text: 'Working on the job.' })
@@ -404,7 +514,7 @@ export class SessionExecutor implements Executor {
       case 'tool/call': {
         hooks.event({ type: 'job.progress', jobId: job.jobId, fence: job.fence, text: `Using ${event.data.name}.` })
         hooks.event({ type: 'job.activity', jobId: job.jobId, fence: job.fence, kind: 'tool', label: event.data.name, sessionId })
-        this.noteToolCall(job.jobId)
+        this.noteToolCall(job.jobId, event.data.name)
         return
       }
       case 'assistant/message': {
@@ -436,7 +546,12 @@ export class SessionExecutor implements Executor {
         this.requestIdByJob.delete(job.jobId)
         budget?.dispose()
         this.budgets.delete(job.jobId)
+        this.shellCallsByJob.delete(job.jobId)
         hooks.turnEnd(job.jobId, status, budget?.read().terminal === 'budget' ? 'Stopped at the job budget.' : summary, details)
+        if (this.pendingOrchestratorReset && this.currentJob === undefined && this.activeSubagents === 0) {
+          this.pendingOrchestratorReset = false
+          this.orchestratorId = undefined
+        }
         return
       }
       default:
@@ -444,8 +559,8 @@ export class SessionExecutor implements Executor {
     }
   }
 
-  private noteToolCall(jobId: string): void {
-    this.hooks?.toolCall(jobId)
+  private noteToolCall(jobId: string, toolName?: string): void {
+    this.hooks?.toolCall(jobId, toolName)
   }
 
   private async onApproval(request: ApprovalRequestLike, next: () => Promise<string>): Promise<string> {

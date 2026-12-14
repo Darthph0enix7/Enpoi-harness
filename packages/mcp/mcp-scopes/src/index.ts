@@ -118,6 +118,7 @@ export class McpScopeService extends Service {
 
   private readonly headers: McpHeaderSpec[] = []
   private readonly mounts = new Map<string, MountRecord>()
+  private readonly refreshers = new Map<string, Set<() => Promise<void> | void>>()
 
   constructor(ctx: Context, public config: Config) {
     super(ctx, 'mcpScopes')
@@ -187,6 +188,55 @@ export class McpScopeService extends Service {
       record.dispose = undefined
       record.disposeHeaders?.()
       record.disposeHeaders = undefined
+    }
+  }
+
+  /**
+   * Register a live tool-roster refresher for one mounted MCP server, so a
+   * plugin can re-list tools on demand (a new job, a hub message) without
+   * remounting. The owner returns a disposer.
+   * @param serverName - configured MCP server name.
+   * @param refresher - async refresh; failures are contained per refresher.
+   * @returns an idempotent disposer.
+   */
+  registerRefresher(serverName: string, refresher: () => Promise<void> | void): () => void {
+    if (typeof serverName !== 'string' || serverName.trim() === '') {
+      throw new TypeError('MCP scope refresher server name must not be empty')
+    }
+    let set = this.refreshers.get(serverName)
+    if (set === undefined) {
+      set = new Set()
+      this.refreshers.set(serverName, set)
+    }
+    set.add(refresher)
+    let disposed = false
+    return () => {
+      if (disposed) return
+      disposed = true
+      const current = this.refreshers.get(serverName)
+      if (current === undefined) return
+      current.delete(refresher)
+      if (current.size === 0) this.refreshers.delete(serverName)
+    }
+  }
+
+  /**
+   * Re-list tools for one server (or every registered server when omitted).
+   * @param serverName - configured MCP server name to refresh.
+   * @returns fulfillment after every matching refresher settled.
+   */
+  async refreshTools(serverName?: string): Promise<void> {
+    const names = serverName === undefined ? [...this.refreshers.keys()] : [serverName]
+    for (const name of names) {
+      const set = this.refreshers.get(name)
+      if (set === undefined) continue
+      for (const refresher of [...set]) {
+        try {
+          await refresher()
+        } catch (error) {
+          this.ctx.logger.warn(`mcp-scopes: tool refresh for "${name}" failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
     }
   }
 

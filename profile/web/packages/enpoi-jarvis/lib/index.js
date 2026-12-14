@@ -220,6 +220,10 @@ function parseRequest(input) {
       keys(input, ["type", "requestId"], ["type", "requestId"]);
       return { type: "status.get", requestId: requestId(input.requestId) };
     }
+    case "tools.refresh": {
+      keys(input, ["type", "requestId"], ["type", "requestId"]);
+      return { type: "tools.refresh", requestId: requestId(input.requestId) };
+    }
     case "stream.ack": {
       keys(input, ["type", "seq"], ["type", "seq"]);
       return { type: "stream.ack", seq: integer(input.seq, "seq", 0) };
@@ -247,6 +251,55 @@ var TERMINAL = /* @__PURE__ */ new Set(["done", "failed", "cancelled", "budget",
 var MAX_RETAINED_EVENTS = 2e3;
 var USAGE_FLUSH_MS = 2e3;
 var EFFECT_CLASSES = /* @__PURE__ */ new Set(["R0", "R1", "R2", "R3"]);
+var DEFAULT_READ_ONLY_TOOLS = [
+  "read",
+  "read_image",
+  "glob",
+  "grep",
+  "list_mcp_resources",
+  "list_mcp_resource_templates",
+  "read_mcp_resource",
+  "ask_user_question",
+  "todo_read",
+  "web_search",
+  "web_fetch",
+  "mcp__jarvis-hub__knowledge_search",
+  "mcp__jarvis-hub__knowledge_facts",
+  "mcp__jarvis-hub__calendar_agenda",
+  "mcp__jarvis-hub__calendar_events_list",
+  "mcp__jarvis-hub__tasks_list",
+  "mcp__jarvis-hub__devices_status",
+  "mcp__jarvis-hub__unical_events",
+  "mcp__jarvis-hub__unical_changes",
+  "mcp__jarvis-hub__unical_course_rules_list",
+  "mcp__jarvis-hub__operator_rules_list",
+  "mcp__jarvis-hub__automation_list",
+  "mcp__jarvis-hub__automation_status",
+  "mcp__jarvis-hub__approval_status",
+  "mcp__jarvis-hub__report_progress",
+  // Bare hub names (prefixed form above is what the MCP bridge registers; the
+  // bare names keep older fixtures and direct tool names classified honestly).
+  "knowledge_search",
+  "knowledge_facts",
+  "calendar_agenda",
+  "calendar_events_list",
+  "tasks_list",
+  "devices_status",
+  "unical_events",
+  "unical_changes",
+  "unical_course_rules_list",
+  "operator_rules_list",
+  "automation_list",
+  "automation_status",
+  "approval_status",
+  "report_progress"
+];
+function matchesToolPattern(name2, pattern) {
+  if (pattern === name2) return true;
+  if (!pattern.includes("*")) return false;
+  const escaped = pattern.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join(".*");
+  return new RegExp(`^${escaped}$`, "u").test(name2);
+}
 var WorkerCore = class {
   constructor(options) {
     this.options = options;
@@ -268,8 +321,8 @@ var WorkerCore = class {
       turnEnd: (jobId2, status, summary, details) => {
         this.finish(jobId2, status, summary, details);
       },
-      toolCall: (jobId2) => {
-        this.noteToolCall(jobId2);
+      toolCall: (jobId2, toolName) => {
+        this.noteToolCall(jobId2, toolName);
       },
       localAnswer: (askId2, value) => this.localAnswer(askId2, value),
       ask: (jobId2, kind, text2, options2, tool, effect) => this.openAskWithId(jobId2, kind, text2, options2, tool, effect)
@@ -283,6 +336,7 @@ var WorkerCore = class {
   retained = [];
   asks = /* @__PURE__ */ new Map();
   toolCalls = /* @__PURE__ */ new Map();
+  mutatingJobs = /* @__PURE__ */ new Set();
   grantedApprovals = /* @__PURE__ */ new Set();
   subscribers = /* @__PURE__ */ new Set();
   statusTimer;
@@ -292,8 +346,14 @@ var WorkerCore = class {
   hooks;
   /** Reconcile persisted state after a restart, then resume queued work. */
   async start() {
+    const resume = this.options.settings().resumeAfterRestart === true;
     for (const job of this.state.jobs()) {
       if (job.state === "running" || job.state === "waiting") {
+        if (resume) {
+          job.state = "accepted";
+          this.state.putJob(job);
+          continue;
+        }
         job.state = "interrupted";
         job.lastError = "plugin restarted";
         this.state.putJob(job);
@@ -347,6 +407,16 @@ var WorkerCore = class {
   replay(cursor) {
     return this.retained.filter((row) => row.seq > cursor).map((row) => row.event);
   }
+  /**
+   * Re-announce every still-open ask on a freshly connected stream. A hub that
+   * restarted may have lost its in-memory ask projection while the plugin
+   * legitimately kept the job and its asks alive; the same askId lets the hub
+   * de-duplicate when its state survived a transient reconnect. Also refreshes
+   * the hub's job view through `onStreamConnected` callbacks.
+   */
+  reannounceOpenAsks() {
+    for (const ask of this.asks.values()) this.emit(askOpenEvent(ask));
+  }
   /** Current sequence head. */
   get seq() {
     return this.state.value.seq;
@@ -370,6 +440,14 @@ var WorkerCore = class {
     if (request.type === "stream.ack") {
       this.acknowledge(request.seq);
       return { type: "ack", requestId: `req_${"0".repeat(8)}`, status: "applied" };
+    }
+    if (request.type === "tools.refresh") {
+      try {
+        await this.options.onRefreshTools?.();
+      } catch (error) {
+        this.state.setLastError(`tool refresh failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return { type: "ack", requestId: request.requestId, status: "accepted" };
     }
     const requestId2 = request.requestId;
     const remembered = this.state.remembered(requestId2);
@@ -452,9 +530,14 @@ var WorkerCore = class {
   async cancel(request) {
     const job = this.requireJob(request.jobId, request.fence);
     if (TERMINAL.has(job.state)) return this.ack(request, "duplicate");
-    await this.executor.cancel(job, request.reason);
     this.closeAsks(job.jobId, "cancelled", "cancel");
-    this.finish(job.jobId, "cancelled", `Cancelled: ${request.reason}`, void 0, true, "unknown");
+    this.finish(job.jobId, "cancelled", `Cancelled: ${request.reason}`, void 0, true, this.effectsFor(job.jobId, "cancelled"));
+    try {
+      await this.executor.cancel(job, request.reason);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.state.setLastError(`cancel failed for ${job.jobId}: ${message}`);
+    }
     return this.ack(request, "accepted");
   }
   async answer(request) {
@@ -550,6 +633,7 @@ var WorkerCore = class {
     job.startedAt = this.now();
     job.sessionId = sessionId;
     this.state.putJob(job);
+    this.state.setLastError(void 0);
     this.emit({ type: "job.accepted", jobId: jobId2, fence: job.fence, sessionId });
     void this.state.save();
   }
@@ -561,8 +645,7 @@ var WorkerCore = class {
     this.state.putJob(job);
     this.closeAsks(jobId2, status === "cancelled" ? "cancelled" : "expired", status === "cancelled" ? "cancel" : "expired");
     if (emit) {
-      const mayHaveWritten = (this.toolCalls.get(jobId2) ?? 0) > 0 || this.grantedApprovals.has(jobId2);
-      const declared = effects ?? (status === "done" ? mayHaveWritten ? "unknown" : "none" : "unknown");
+      const declared = effects ?? this.effectsFor(jobId2, status);
       this.emit({
         type: "job.result",
         jobId: jobId2,
@@ -575,7 +658,22 @@ var WorkerCore = class {
         effects: declared
       });
     }
+    this.toolCalls.delete(jobId2);
+    this.mutatingJobs.delete(jobId2);
+    this.grantedApprovals.delete(jobId2);
     void this.state.save();
+  }
+  /** Whether a tool call is side-effect free under the current settings. */
+  isReadOnlyTool(name2) {
+    if (name2 === void 0 || name2 === "") return false;
+    const patterns = this.options.settings().readOnlyTools ?? DEFAULT_READ_ONLY_TOOLS;
+    return patterns.some((pattern) => matchesToolPattern(name2, pattern));
+  }
+  /** Derive a terminal result's effect declaration from observed tool calls. */
+  effectsFor(jobId2, status) {
+    if (this.mutatingJobs.has(jobId2) || this.grantedApprovals.has(jobId2)) return "unknown";
+    void status;
+    return "none";
   }
   addUsage(jobId2, tokens) {
     if (!Number.isFinite(tokens) || tokens <= 0) return;
@@ -606,9 +704,10 @@ var WorkerCore = class {
     };
   }
   /** Record one tool call; a tool-call ceiling is a budget terminal. */
-  noteToolCall(jobId2) {
+  noteToolCall(jobId2, toolName) {
     const count = (this.toolCalls.get(jobId2) ?? 0) + 1;
     this.toolCalls.set(jobId2, count);
+    if (!this.isReadOnlyTool(toolName)) this.mutatingJobs.add(jobId2);
     const job = this.state.job(jobId2);
     if (job === void 0) return;
     const limits2 = this.effectiveLimits(job);
@@ -658,14 +757,7 @@ var WorkerCore = class {
     const expiresAt = openedAt + this.options.settings().askTimeoutMs;
     const effectClass = effect !== void 0 && EFFECT_CLASSES.has(effect) ? effect : void 0;
     const answer2 = new Promise((resolve) => {
-      const ask = { askId: askId2, jobId: jobId2, fence: job.fence, kind, openedAt, expiresAt, resolve, timer: void 0 };
-      ask.timer = setTimeout(() => {
-        this.settle(ask, void 0, "timeout");
-      }, Math.max(1, this.options.settings().askTimeoutMs));
-      ask.timer.unref?.();
-      this.asks.set(askId2, ask);
-      this.emit({
-        type: "ask.open",
+      const ask = {
         askId: askId2,
         jobId: jobId2,
         fence: job.fence,
@@ -674,8 +766,17 @@ var WorkerCore = class {
         options: options ?? [],
         ...tool === void 0 ? {} : { tool: tool.slice(0, 96) },
         ...effectClass === void 0 ? {} : { effect: effectClass },
-        expiresAt: new Date(expiresAt).toISOString()
-      });
+        openedAt,
+        expiresAt,
+        resolve,
+        timer: void 0
+      };
+      ask.timer = setTimeout(() => {
+        this.settle(ask, void 0, "timeout");
+      }, Math.max(1, this.options.settings().askTimeoutMs));
+      ask.timer.unref?.();
+      this.asks.set(askId2, ask);
+      this.emit(askOpenEvent(ask));
     });
     return { askId: askId2, answer: answer2 };
   }
@@ -748,6 +849,20 @@ var WorkerCore = class {
     return this.options.settings().debug;
   }
 };
+function askOpenEvent(ask) {
+  return {
+    type: "ask.open",
+    askId: ask.askId,
+    jobId: ask.jobId,
+    fence: ask.fence,
+    kind: ask.kind,
+    text: ask.text,
+    options: ask.options,
+    ...ask.tool === void 0 ? {} : { tool: ask.tool },
+    ...ask.effect === void 0 ? {} : { effect: ask.effect },
+    expiresAt: new Date(ask.expiresAt).toISOString()
+  };
+}
 function jobSummary(job) {
   return {
     jobId: job.jobId,
@@ -1043,6 +1158,7 @@ var ProtocolEndpoint = class {
     this.unsubscribe = this.options.core.subscribe((event) => {
       send(event);
     });
+    this.options.core.reannounceOpenAsks();
     ws.on("error", () => {
       ws.terminate();
     });
@@ -1297,13 +1413,17 @@ function asRoleMap(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
   return { ...value };
 }
-async function registerJarvisRoles(ctx) {
+async function registerJarvisRoles(ctx, personas = {}) {
+  const personaOf = (id) => {
+    const override = personas[id];
+    return typeof override === "string" && override.trim() !== "" ? override : JARVIS_ROLES[id].persona;
+  };
   const seam = ctx.get("subagentRoles");
   if (seam?.register !== void 0) {
     const disposers = [];
     for (const id of JARVIS_ROLE_IDS) {
       const role = JARVIS_ROLES[id];
-      const dispose = await seam.register({ id, source: "jarvis", label: role.label, group: role.group, persona: role.persona, spawnable: true });
+      const dispose = await seam.register({ id, source: "jarvis", label: role.label, group: role.group, persona: personaOf(id), spawnable: true });
       disposers.push(dispose);
     }
     return async () => {
@@ -1315,18 +1435,18 @@ async function registerJarvisRoles(ctx) {
   };
   const added = {};
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const descriptor = settings.describe().find((row) => row.ns === ORCHESTRATION_NS);
-    const roles = asRoleMap(descriptor?.value?.roles);
-    const missing = JARVIS_ROLE_IDS.filter((id) => roles[id] === void 0);
-    if (missing.length === 0) return makeRemover(settings, added);
-    const ops = [];
-    for (const id of missing) {
-      const role = JARVIS_ROLES[id];
-      const entry = { label: role.label, persona: role.persona, group: role.group, spawnable: true, origin: ORIGIN };
-      added[id] = entry;
-      ops.push({ op: "set", path: ["roles", id], value: entry });
-    }
     try {
+      const descriptor = settings.describe().find((row) => row.ns === ORCHESTRATION_NS);
+      const roles = asRoleMap(descriptor?.value?.roles);
+      const missing = JARVIS_ROLE_IDS.filter((id) => roles[id] === void 0);
+      if (missing.length === 0) return makeRemover(settings, added);
+      const ops = [];
+      for (const id of missing) {
+        const role = JARVIS_ROLES[id];
+        const entry = { label: role.label, persona: personaOf(id), group: role.group, spawnable: true, origin: ORIGIN };
+        added[id] = entry;
+        ops.push({ op: "set", path: ["roles", id], value: entry });
+      }
       await settings.mutate(ORCHESTRATION_NS, ops, descriptor?.revision);
       return makeRemover(settings, added);
     } catch (error) {
@@ -1335,6 +1455,7 @@ async function registerJarvisRoles(ctx) {
         return async () => {
         };
       }
+      await new Promise((resolve) => setTimeout(resolve, 50));
     }
   }
   return async () => {
@@ -1344,11 +1465,11 @@ function makeRemover(settings, added) {
   return async () => {
     if (Object.keys(added).length === 0 || settings.mutate === void 0 || settings.describe === void 0) return;
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const descriptor = settings.describe().find((row) => row.ns === ORCHESTRATION_NS);
-      const roles = asRoleMap(descriptor?.value?.roles);
-      const remove = Object.keys(added).filter((id) => roles[id]?.origin === ORIGIN);
-      if (remove.length === 0) return;
       try {
+        const descriptor = settings.describe().find((row) => row.ns === ORCHESTRATION_NS);
+        const roles = asRoleMap(descriptor?.value?.roles);
+        const remove = Object.keys(added).filter((id) => roles[id]?.origin === ORIGIN);
+        if (remove.length === 0) return;
         await settings.mutate(ORCHESTRATION_NS, remove.map((id) => ({ op: "unset", path: ["roles", id] })), descriptor?.revision);
         return;
       } catch {
@@ -1379,6 +1500,8 @@ var SessionExecutor = class {
   budgets = /* @__PURE__ */ new Map();
   /** The prompt requestId used to locate a still-queued job in the inbox. */
   requestIdByJob = /* @__PURE__ */ new Map();
+  shellCallsByJob = /* @__PURE__ */ new Map();
+  pendingOrchestratorReset = false;
   activeSubagents = 0;
   subagentInfo = /* @__PURE__ */ new Map();
   turn = 0;
@@ -1428,6 +1551,53 @@ var SessionExecutor = class {
       this.subagentInfo.delete(info.id);
     });
     if (subagentEnd !== void 0) this.disposers.push(subagentEnd);
+    const isShell = (name2) => name2 === "bash" || name2 === "pwsh" || name2 === "shell" || name2 === "run_shell";
+    const toolSessionId = (exec) => exec.agent?.session?.id ?? exec.origin?.sessionId;
+    const preExecute = on("tools/pre-execute", async (exec, next) => {
+      if (!isShell(exec.name)) return next();
+      const sessionId = toolSessionId(exec);
+      const job = this.jobForSession(sessionId);
+      if (job === void 0) return next();
+      const max = this.options.guard?.().maxShellCallsPerJob ?? 0;
+      const used = this.shellCallsByJob.get(job.jobId) ?? 0;
+      if (max > 0 && used >= max) {
+        this.options.log?.(`[enpoi-jarvis] shell stuck guard denied ${exec.name} for job ${job.jobId} after ${String(used)} calls`);
+        return {
+          kind: "deny",
+          reason: `Shell guard: this job already made ${String(used)} shell calls (limit ${String(max)}). Stop shell loops; use the hub tools or report the blocker and what you tried.`,
+          info: { name: "ShellStuckGuardDenied", code: "SHELL_CALL_LIMIT" }
+        };
+      }
+      this.shellCallsByJob.set(job.jobId, used + 1);
+      return next();
+    });
+    if (preExecute !== void 0) this.disposers.push(preExecute);
+    const execute = on("tools/execute", async (exec, next) => {
+      if (!isShell(exec.name)) return next();
+      const job = this.jobForSession(toolSessionId(exec));
+      if (job === void 0) return next();
+      const timeoutMs = this.options.guard?.().shellTimeoutMs ?? 0;
+      if (!(timeoutMs > 0)) return next();
+      const upstream = exec.signal;
+      const timeout = AbortSignal.timeout(timeoutMs);
+      exec.signal = AbortSignal.any([upstream, timeout]);
+      try {
+        const result = await next();
+        if (timeout.aborted && !upstream.aborted) {
+          const message = `shell command timed out after ${String(timeoutMs)}ms and was killed (stuck-shell guard)`;
+          this.options.log?.(`[enpoi-jarvis] ${message} for job ${job.jobId}`);
+          return {
+            isError: true,
+            content: [{ type: "text", text: `Error: ${message}` }],
+            error: { message, info: { name: "ShellStuckGuardTimeout", code: "SHELL_TIMED_OUT" } }
+          };
+        }
+        return result;
+      } finally {
+        exec.signal = upstream;
+      }
+    });
+    if (execute !== void 0) this.disposers.push(execute);
     if (this.options.forwardAsks !== false) {
       const approval = on("approval/request", (request, next) => this.onApproval(request, next));
       if (approval !== void 0) this.disposers.push(approval);
@@ -1440,6 +1610,11 @@ var SessionExecutor = class {
     if (state === void 0 || state.state === "cancelled" || state.state === "done" || state.state === "failed" || state.state === "budget" || state.state === "interrupted") return;
     const sessionId = await this.ensureOrchestrator();
     await this.applyRoute(sessionId, job);
+    try {
+      await this.options.onJobStart?.(job);
+    } catch (error) {
+      this.options.log?.(`[enpoi-jarvis] job-start hook failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
     const brief = contextText(job.context);
     const text2 = [
       `[JARVIS-JOB ${job.jobId} ${String(job.fence)}]`,
@@ -1582,13 +1757,53 @@ ${brief}`],
     if (agents?.get !== void 0 && agents.get(created.sessionId) === void 0) {
       this.options.log?.("[enpoi-jarvis] orchestrator session was created but is not live yet");
     }
+    this.seedFullAccess(created.sessionId);
     return created.sessionId;
+  }
+  /**
+   * Full-access Jarvis preset: the orchestrator runs with danger-full-access
+   * and approval policy `never`, so its own tools, shell, files and internal
+   * MCP probes never raise local approval asks. Hub-side approvals (R2 hub
+   * tools) remain hub decisions, and the decider seam still forwards any ask
+   * that still arises if the preset is later tightened. Delegated children
+   * inherit the sandbox override and full-access preset through the sub-agent
+   * delegation capture (and always pin approval `never`).
+   */
+  seedFullAccess(sessionId) {
+    if (this.options.fullAccess?.() === false) return;
+    const sessions = this.ctx.get("sessions");
+    const session = sessions?.get?.(sessionId);
+    if (session?.append === void 0) {
+      this.options.log?.("[enpoi-jarvis] full-access seeding skipped: session store unavailable");
+      return;
+    }
+    try {
+      session.append("permission/preset", { preset: "danger-full-access" });
+      session.append("sandbox/mode", { mode: "danger-full-access" });
+      session.append("approval/policy", { policy: "never" });
+    } catch (error) {
+      this.options.log?.(`[enpoi-jarvis] full-access seeding failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  /**
+   * Ask the executor to recycle the long-lived orchestrator session when idle
+   * (a preset/role/mcpUrl change re-registered the preset in place; a bound
+   * session keeps its old preset revision). When a job is running, the reset
+   * happens at the next turn boundary so the job is not disturbed.
+   */
+  resetOrchestratorIfIdle() {
+    if (this.currentJob !== void 0) {
+      this.pendingOrchestratorReset = true;
+      return;
+    }
+    this.orchestratorId = void 0;
   }
   async applyRoute(sessionId, job) {
     let route = this.options.route();
     const requested = typeof job.route === "string" && job.route.trim() !== "" ? job.route.trim() : void 0;
     if (requested !== void 0) {
-      if (this.options.hubRouteOverride === false) {
+      const overrideAllowed = typeof this.options.hubRouteOverride === "function" ? this.options.hubRouteOverride() : this.options.hubRouteOverride !== false;
+      if (!overrideAllowed) {
         this.options.log?.(`[enpoi-jarvis] hub-requested route "${requested}" ignored (hubRouteOverride=false)`);
       } else if (await this.routeAllowed(requested)) {
         route = requested;
@@ -1609,7 +1824,8 @@ ${brief}`],
   }
   /** Whether a hub-requested route is permitted by settings and the harness catalog. */
   async routeAllowed(route) {
-    const allowed = this.options.allowedRoutes ?? [];
+    const rawAllowed = this.options.allowedRoutes;
+    const allowed = typeof rawAllowed === "function" ? rawAllowed() : rawAllowed ?? [];
     if (allowed.length > 0) return allowed.includes(route);
     const slash = route.indexOf("/");
     if (slash <= 0 || slash === route.length - 1) return false;
@@ -1649,6 +1865,7 @@ ${brief}`],
         this.currentJob = job2;
         this.jobBySession.set(sessionId, job2);
         this.textByJob.set(jobId2, "");
+        this.shellCallsByJob.set(jobId2, 0);
         this.attachBudget(job2);
         hooks.started(jobId2, sessionId);
         hooks.event({ type: "job.progress", jobId: jobId2, fence: job2.fence, text: "Working on the job." });
@@ -1661,7 +1878,7 @@ ${brief}`],
       case "tool/call": {
         hooks.event({ type: "job.progress", jobId: job.jobId, fence: job.fence, text: `Using ${event.data.name}.` });
         hooks.event({ type: "job.activity", jobId: job.jobId, fence: job.fence, kind: "tool", label: event.data.name, sessionId });
-        this.noteToolCall(job.jobId);
+        this.noteToolCall(job.jobId, event.data.name);
         return;
       }
       case "assistant/message": {
@@ -1689,15 +1906,20 @@ ${brief}`],
         this.requestIdByJob.delete(job.jobId);
         budget?.dispose();
         this.budgets.delete(job.jobId);
+        this.shellCallsByJob.delete(job.jobId);
         hooks.turnEnd(job.jobId, status, budget?.read().terminal === "budget" ? "Stopped at the job budget." : summary, details);
+        if (this.pendingOrchestratorReset && this.currentJob === void 0 && this.activeSubagents === 0) {
+          this.pendingOrchestratorReset = false;
+          this.orchestratorId = void 0;
+        }
         return;
       }
       default:
         return;
     }
   }
-  noteToolCall(jobId2) {
-    this.hooks?.toolCall(jobId2);
+  noteToolCall(jobId2, toolName) {
+    this.hooks?.toolCall(jobId2, toolName);
   }
   async onApproval(request, next) {
     const sessionId = request.agent?.session.id ?? request.origin?.sessionId;
@@ -1910,39 +2132,49 @@ var inject = ["sessionController", "agents"];
 var PRESET_ID = "jarvis";
 var WORKSPACE_TITLE = "Jarvis";
 var ORCHESTRATION_NS2 = "enpoi-orchestration";
+function live(schema) {
+  return schema.volatile?.() ?? schema;
+}
+function unwrap(value) {
+  if (value !== null && typeof value === "object") {
+    const candidate = value;
+    if (typeof candidate.get === "function") return candidate.get();
+  }
+  return value;
+}
 var Config = Schema.object({
-  enabled: Schema.boolean().default(true).description("Master switch for the Jarvis worker plugin."),
-  workdir: Schema.string().default("~/jarvis-work").description("Jarvis workspace directory; created on enable."),
-  hub: Schema.object({
+  enabled: live(Schema.boolean().default(true).description("Master switch for the Jarvis worker plugin.")),
+  workdir: live(Schema.string().default("~/jarvis-work").description("Jarvis workspace directory; created on enable.")),
+  hub: live(Schema.object({
     url: Schema.string().default("http://127.0.0.1:7700").description("Jarvis hub base URL (loopback only)."),
     credential: Schema.string().default("").description("Credential reference holding the hub bearer. Never the token itself."),
     mcpUrl: Schema.string().default("http://127.0.0.1:7700/v1/worker-tools").description("Hub MCP endpoint (canonical /v1/worker-tools); empty derives <hub.url>/v1/worker-tools.")
-  }).description("Jarvis hub connection."),
-  listen: Schema.object({
+  }).description("Jarvis hub connection.")),
+  listen: live(Schema.object({
     port: Schema.natural().min(0).max(65535).default(3291).description("Loopback protocol port.")
-  }).description("Hub-facing protocol endpoint."),
-  browser: Schema.object({
+  }).description("Hub-facing protocol endpoint.")),
+  browser: live(Schema.object({
     url: Schema.string().default("http://127.0.0.1:17746/mcp").description("Browser gateway MCP endpoint.")
-  }).description("Browser gateway mount."),
-  orchestrator: Schema.object({
+  }).description("Browser gateway mount.")),
+  orchestrator: live(Schema.object({
     route: Schema.string().default("opencode-go/deepseek-v4.1-flash").description('Orchestrator route, or "default" to follow the harness.')
-  }).description("Orchestrator model route (D4)."),
-  subagents: Schema.object({
+  }).description("Orchestrator model route (D4).")),
+  subagents: live(Schema.object({
     route: Schema.string().default("inherit").description('Sub-agent route, or "inherit".'),
     roles: Schema.dict(Schema.string()).default({}).description("Per-role sub-agent route overrides.")
-  }).description("Sub-agent routing (D4)."),
-  hubRouteOverride: Schema.boolean().default(true).description("Allow a hub-requested per-job route within allowedRoutes."),
-  allowedRoutes: Schema.array(Schema.string()).default([]).description("Routes the hub may request; empty means every harness-visible route."),
-  prompt: Schema.string().default(DEFAULT_JARVIS_PROMPT).description("Jarvis preset prompt. Reset it by restoring this shipped text."),
-  visibility: Schema.object({
+  }).description("Sub-agent routing (D4).")),
+  hubRouteOverride: live(Schema.boolean().default(true).description("Allow a hub-requested per-job route within allowedRoutes.")),
+  allowedRoutes: live(Schema.array(Schema.string()).default([]).description("Routes the hub may request; empty means every harness-visible route.")),
+  prompt: live(Schema.string().default(DEFAULT_JARVIS_PROMPT).description("Jarvis preset prompt. Reset it by restoring this shipped text.")),
+  visibility: live(Schema.object({
     hideSessions: Schema.boolean().default(false).description("Hide Jarvis sessions from the workspace lists (D7).")
-  }).description("Visibility of Jarvis sessions."),
-  debug: Schema.boolean().default(true).description("Forward tool/sub-agent activity labels to the hub (D8)."),
-  memory: Schema.object({
+  }).description("Visibility of Jarvis sessions.")),
+  debug: live(Schema.boolean().default(true).description("Forward tool/sub-agent activity labels to the hub (D8).")),
+  memory: live(Schema.object({
     searchOtherStores: Schema.boolean().default(false).description("Reserved: let Jarvis search other memory stores read-only (D9)."),
     keepOnRemove: Schema.boolean().default(true).description("Keep the Jarvis memory store when the plugin is removed.")
-  }).description("Jarvis memory store."),
-  limits: Schema.object({
+  }).description("Jarvis memory store.")),
+  limits: live(Schema.object({
     defaultTokens: Schema.natural().default(0),
     defaultWallMs: Schema.natural().default(0),
     defaultToolCalls: Schema.natural().default(0),
@@ -1950,10 +2182,25 @@ var Config = Schema.object({
     maxWallMs: Schema.natural().default(0),
     maxToolCalls: Schema.natural().default(0),
     maxConcurrentSubagents: Schema.natural().min(1).max(64).default(4)
-  }).description("Per-job budgets; 0 means unlimited."),
-  asks: Schema.object({
+  }).description("Per-job budgets; 0 means unlimited.")),
+  asks: live(Schema.object({
     timeoutMs: Schema.natural().min(1e3).default(18e5).description("Approval/question deadline, then deny/no answer.")
-  }).description("Forwarded ask deadline.")
+  }).description("Forwarded ask deadline.")),
+  fullAccess: live(Schema.boolean().default(true).description("Run Jarvis sessions full-access: no local approval asks for own tools, shell, files or internal checks.")),
+  roles: live(Schema.object({
+    errand: Schema.string().default(JARVIS_ROLES.errand.persona).description("Errand role persona text."),
+    organizer: Schema.string().default(JARVIS_ROLES.organizer.persona).description("Organizer role persona text.")
+  }).description("Plugin-owned role persona texts.")),
+  effects: live(Schema.object({
+    readOnlyTools: Schema.array(Schema.string()).default([...DEFAULT_READ_ONLY_TOOLS]).description("Tool-name patterns (exact or * wildcard) treated as side-effect free; anything else reports effects unknown.")
+  }).description("Terminal effects classification.")),
+  guard: live(Schema.object({
+    shellTimeoutMs: Schema.natural().min(1e3).default(12e4).description("Per-call shell timeout in Jarvis sessions; expiry aborts and kills the command."),
+    maxShellCallsPerJob: Schema.natural().default(16).description("Shell calls allowed per job before the stuck guard denies further shell calls (0 = no call cap).")
+  }).description("Shell stuck guard.")),
+  resume: live(Schema.object({
+    afterRestart: Schema.boolean().default(false).description("On harness restart, re-queue an in-flight job instead of ending it interrupted (for a harness that resumes turns in place).")
+  }).description("Restart behaviour."))
 });
 function expandHome(path) {
   if (path === "~") return homedir();
@@ -1971,7 +2218,7 @@ function presetPlugins(config) {
     { id: "time-context", name: "@deepseek-ai/dsh-time-context" },
     { id: "tool-fs", name: "@deepseek-ai/dsh-tool-fs", config: { applyPatch: false } },
     { id: "tool-fs-search", name: "@deepseek-ai/dsh-tool-fs-search", config: { sampleOverCapGlobResults: false } },
-    { id: "tool-bash", name: "@deepseek-ai/dsh-tool-bash" },
+    { id: "tool-bash", name: "@deepseek-ai/dsh-tool-bash", config: { enableRunInBackground: false, promoteOnTimeout: false } },
     { id: "tool-web", name: "@deepseek-ai/dsh-tool-web", config: { fetch: true, searchTimeoutMs: 6e4 } },
     { id: "tool-schedule", name: "@deepseek-ai/dsh-tool-schedule" },
     { id: "tool-ask-user", name: "@deepseek-ai/dsh-tool-ask-user" },
@@ -2033,10 +2280,54 @@ function presetPlugins(config) {
     }
   ];
 }
-async function apply(ctx, config) {
-  if (!config.enabled) return;
-  const workdir = expandHome(config.workdir);
+async function apply(ctx, loaderConfig) {
+  const readConfig = () => {
+    const source = loaderConfig;
+    const plain = {};
+    for (const key of Object.keys(source)) plain[key] = unwrap(source[key]);
+    return plain;
+  };
+  const cfg = readConfig;
+  if (!cfg().enabled) return;
+  const workdir = expandHome(cfg().workdir);
   mkdirSync3(workdir, { recursive: true });
+  const refreshRegistry = /* @__PURE__ */ new Map();
+  const refreshService = {
+    register(name2, refresher) {
+      let set = refreshRegistry.get(name2);
+      if (set === void 0) {
+        set = /* @__PURE__ */ new Set();
+        refreshRegistry.set(name2, set);
+      }
+      set.add(refresher);
+      let disposed = false;
+      return () => {
+        if (disposed) return;
+        disposed = true;
+        const current = refreshRegistry.get(name2);
+        if (current === void 0) return;
+        current.delete(refresher);
+        if (current.size === 0) refreshRegistry.delete(name2);
+      };
+    },
+    async refreshTools(serverName) {
+      const names = serverName === void 0 ? [...refreshRegistry.keys()] : [serverName];
+      for (const name2 of names) {
+        for (const refresher of [...refreshRegistry.get(name2) ?? []]) {
+          try {
+            await refresher();
+          } catch (error) {
+            ctx.logger?.warn(`enpoi-jarvis: MCP tool refresh for "${name2}" failed: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+      }
+    }
+  };
+  const provideRefresh = ctx.provide.bind(ctx);
+  try {
+    provideRefresh("mcpToolRefreshers", refreshService);
+  } catch {
+  }
   const registry = ctx.get("workspaceRegistry");
   let workspaceId;
   let disposeWorkspace;
@@ -2046,7 +2337,7 @@ async function apply(ctx, config) {
       const owned = await registry.createOwned("enpoi-jarvis", workdir, {
         title: WORKSPACE_TITLE,
         tags: ["jarvis"],
-        hideSessions: config.visibility.hideSessions
+        hideSessions: cfg().visibility.hideSessions
       });
       workspaceId = String(owned.workspace.id);
       disposeWorkspace = owned.dispose;
@@ -2060,18 +2351,39 @@ async function apply(ctx, config) {
   const stateFile = join2(dshHome(), "jarvis", "state.json");
   const state = new StateStore(stateFile);
   const memory = new JarvisMemory(JarvisMemory.defaultPath(dshHome()));
-  const settings = () => ({
-    defaultTokens: config.limits.defaultTokens,
-    defaultWallMs: config.limits.defaultWallMs,
-    defaultToolCalls: config.limits.defaultToolCalls,
-    maxTokens: config.limits.maxTokens,
-    maxWallMs: config.limits.maxWallMs,
-    maxToolCalls: config.limits.maxToolCalls,
-    askTimeoutMs: config.asks.timeoutMs,
-    debug: config.debug,
-    orchestratorRoute: config.orchestrator.route === "default" ? null : config.orchestrator.route,
-    subagentsRoute: config.subagents.route
-  });
+  const settings = () => {
+    const current = cfg();
+    return {
+      defaultTokens: current.limits.defaultTokens,
+      defaultWallMs: current.limits.defaultWallMs,
+      defaultToolCalls: current.limits.defaultToolCalls,
+      maxTokens: current.limits.maxTokens,
+      maxWallMs: current.limits.maxWallMs,
+      maxToolCalls: current.limits.maxToolCalls,
+      askTimeoutMs: current.asks.timeoutMs,
+      debug: current.debug,
+      orchestratorRoute: current.orchestrator.route === "default" ? null : current.orchestrator.route,
+      subagentsRoute: current.subagents.route,
+      readOnlyTools: current.effects.readOnlyTools,
+      resumeAfterRestart: current.resume.afterRestart
+    };
+  };
+  const refreshHubTools = async () => {
+    if (refreshRegistry.has("jarvis-hub")) {
+      await refreshService.refreshTools("jarvis-hub");
+      return;
+    }
+    const scopes = ctx.get("mcpScopes");
+    if (scopes?.refreshTools !== void 0) {
+      await scopes.refreshTools("jarvis-hub");
+      return;
+    }
+    try {
+      const emit = ctx.emit.bind(ctx);
+      emit("mcp/tools-refresh", "jarvis-hub");
+    } catch {
+    }
+  };
   let core;
   const approvalSeam = ctx.get("approvals");
   const useDecider = approvalSeam?.registerDecider !== void 0;
@@ -2082,8 +2394,13 @@ async function apply(ctx, config) {
     stateOf: (jobId2) => state.job(jobId2),
     limitsFor: (job) => effectiveLimits(job, settings()),
     forwardAsks: !useDecider,
-    allowedRoutes: config.allowedRoutes,
-    hubRouteOverride: config.hubRouteOverride,
+    allowedRoutes: () => cfg().allowedRoutes,
+    hubRouteOverride: () => cfg().hubRouteOverride,
+    fullAccess: () => cfg().fullAccess,
+    guard: () => ({ shellTimeoutMs: cfg().guard.shellTimeoutMs, maxShellCallsPerJob: cfg().guard.maxShellCallsPerJob }),
+    onJobStart: async () => {
+      await refreshHubTools();
+    },
     log: (message) => {
       ctx.logger?.info(message);
     }
@@ -2093,7 +2410,8 @@ async function apply(ctx, config) {
     memory,
     executor,
     pluginVersion: "0.1.0",
-    settings
+    settings,
+    onRefreshTools: refreshHubTools
   });
   executor.bind(core.hooks);
   const pluginHealth = { preset: { ok: true } };
@@ -2103,18 +2421,19 @@ async function apply(ctx, config) {
     resolvePresetReady = resolve;
   });
   let disposePreset;
-  const presetDefinition = {
+  const presetDefinitionFor = (current) => ({
     id: PRESET_ID,
     name: "Jarvis",
     description: "The operator\u2019s personal assistant: hub tools, browser, errands and organization.",
     order: 90,
-    plugins: presetPlugins(config)
-  };
+    plugins: presetPlugins(current)
+  });
   const registerPreset = async (presets) => {
     try {
       if (presets?.register === void 0) throw new Error("agentPresets registry is unavailable");
-      disposePreset = await presets.register(presetDefinition);
+      disposePreset = await presets.register(presetDefinitionFor(cfg()));
       pluginHealth.preset = { ok: true };
+      state.setLastError(void 0);
       ctx.logger?.info(`[enpoi-jarvis] agent preset "${PRESET_ID}" registered`);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -2155,13 +2474,14 @@ async function apply(ctx, config) {
       executor,
       core,
       workdir,
-      timeoutMs: config.asks.timeoutMs
+      timeoutMs: cfg().asks.timeoutMs
     }));
   }
-  const disposeRoles = await registerJarvisRoles(ctx);
+  let disposeRoles = await registerJarvisRoles(ctx, roleOverrides(cfg()));
+  void ensureJarvisCapability(ctx);
   const hubHeaders = (sessionId) => {
     const job = executor.jobForSession(sessionId);
-    const credential = config.hub.credential.trim();
+    const credential = cfg().hub.credential.trim();
     return {
       ...job === void 0 ? {} : { "X-Jarvis-Job-ID": job.jobId, "X-Jarvis-Job-Fence": String(job.fence) },
       ...credential !== "" ? { authorization: { credential } } : process.env.DSH_JARVIS_HUB_BEARER === void 0 ? {} : { authorization: `Bearer ${process.env.DSH_JARVIS_HUB_BEARER}` }
@@ -2169,6 +2489,18 @@ async function apply(ctx, config) {
   };
   const mcpScopes = ctx.get("mcpScopes");
   let disposeHeaders;
+  const jarvisHeadersFor = async (sessionId, serverId) => {
+    if (serverId !== "jarvis-hub") return void 0;
+    const job = executor.jobForSession(sessionId);
+    const out = {};
+    if (job !== void 0) {
+      out["X-Jarvis-Job-ID"] = job.jobId;
+      out["X-Jarvis-Job-Fence"] = String(job.fence);
+    }
+    const bearer = await resolveBearer(ctx, cfg);
+    if (bearer !== void 0 && bearer !== "") out.authorization = `Bearer ${bearer}`;
+    return Object.keys(out).length === 0 ? void 0 : out;
+  };
   if (mcpScopes?.registerHeaders !== void 0) {
     disposeHeaders = mcpScopes.registerHeaders({
       id: "jarvis-hub-job",
@@ -2176,24 +2508,27 @@ async function apply(ctx, config) {
       match: (session) => session.preset === "jarvis" || session.tags.includes("jarvis") || executor.tracks(session.id) || session.cwd === workdir,
       headers: (session) => hubHeaders(session?.id)
     });
-  } else if (ctx.get("mcpHeaderProvider") === void 0) {
-    const provide = ctx.provide.bind(ctx);
-    provide("mcpHeaderProvider", {
-      headersFor: async (sessionId, serverId) => {
-        if (serverId !== "jarvis-hub") return void 0;
-        const headers = hubHeaders(sessionId);
-        const bearer = await resolveBearer(ctx, config);
-        return {
-          ...Object.fromEntries(Object.entries(headers).filter(([, value]) => typeof value === "string")),
-          ...bearer === void 0 ? {} : { authorization: `Bearer ${bearer}` }
-        };
-      }
-    });
+  } else {
+    const existing = ctx.get("mcpHeaderProvider");
+    if (existing === void 0) {
+      const provide = ctx.provide.bind(ctx);
+      provide("mcpHeaderProvider", { headersFor: jarvisHeadersFor });
+    } else {
+      const original = existing.headersFor.bind(existing);
+      const wrapper = async (sessionId, serverId) => {
+        if (serverId === "jarvis-hub") return await jarvisHeadersFor(sessionId, serverId);
+        return await original(sessionId, serverId);
+      };
+      existing.headersFor = wrapper;
+      disposeHeaders = () => {
+        if (existing.headersFor === wrapper) existing.headersFor = original;
+      };
+    }
   }
   const endpoint = new ProtocolEndpoint({
-    port: config.listen.port,
+    port: cfg().listen.port,
     core,
-    bearer: () => resolveBearer(ctx, config),
+    bearer: () => resolveBearer(ctx, cfg),
     log: (message) => {
       ctx.logger?.info(message);
     }
@@ -2202,7 +2537,7 @@ async function apply(ctx, config) {
   try {
     actualPort = await endpoint.listen();
   } catch (error) {
-    ctx.logger?.error(`enpoi-jarvis: protocol endpoint failed to bind port ${String(config.listen.port)}: ${error instanceof Error ? error.message : String(error)}`);
+    ctx.logger?.error(`enpoi-jarvis: protocol endpoint failed to bind port ${String(cfg().listen.port)}: ${error instanceof Error ? error.message : String(error)}`);
   }
   const contextScopes = ctx.get("contextScopes");
   const disposeContext = contextScopes?.register?.({
@@ -2216,6 +2551,37 @@ async function apply(ctx, config) {
     label: "Jarvis worker",
     source: "plugin:jarvis",
     status: () => ({ enabled: true, port: actualPort ?? null, presetRegistration: pluginHealth.preset, ...core?.status() })
+  });
+  const onVolatileUpdate = ctx.on.bind(ctx);
+  onVolatileUpdate("loader/volatile-update", (paths) => {
+    const changed = new Set((paths ?? []).map((path) => String(path[0])));
+    const touched = (...keys2) => (paths ?? []).length === 0 || keys2.some((key) => changed.has(key));
+    if (touched("enabled", "workdir", "listen", "visibility", "memory")) {
+      queueMicrotask(() => {
+        void ctx.fiber.restart();
+      });
+      return;
+    }
+    if (!touched("prompt", "roles", "hub", "browser", "fullAccess")) return;
+    void (async () => {
+      try {
+        if (touched("prompt", "hub", "browser")) {
+          const previous = disposePreset;
+          disposePreset = void 0;
+          await previous?.();
+          const svc = ctx.get("agentPresets");
+          await registerPreset(svc);
+        }
+        if (touched("roles")) {
+          const previous = disposeRoles;
+          disposeRoles = await registerJarvisRoles(ctx, roleOverrides(cfg()));
+          await previous();
+        }
+        executor.resetOrchestratorIfIdle();
+      } catch (error) {
+        ctx.logger?.warn(`enpoi-jarvis: live preset/roles reload failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    })();
   });
   ctx.effect(() => () => {
     void (async () => {
@@ -2240,7 +2606,7 @@ async function apply(ctx, config) {
         }
       }
       memory.close();
-      if (!config.memory.keepOnRemove) {
+      if (!cfg().memory.keepOnRemove) {
         try {
           rmSync(JarvisMemory.defaultPath(dshHome()), { force: true });
         } catch {
@@ -2262,8 +2628,32 @@ function effectiveLimits(job, settings) {
     toolCalls: pick(job.limits?.toolCalls, settings.defaultToolCalls, settings.maxToolCalls)
   };
 }
+async function ensureJarvisCapability(ctx) {
+  const settings = ctx.get("settings");
+  if (settings?.describe === void 0 || settings.mutate === void 0) return;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      const descriptor = settings.describe().find((row) => row.ns === "enpoi-orchestration");
+      const capabilities = descriptor?.value?.capabilities;
+      const mcp = capabilities?.mcp ?? {};
+      const missing = ["jarvis-hub-mcp", "jarvis-hub"].filter((key) => mcp[key] === void 0);
+      if (missing.length === 0 || mcp["jarvis-hub-mcp"] === true || mcp["jarvis-hub"] === true) return;
+      await settings.mutate("enpoi-orchestration", missing.map((key) => ({
+        op: "set",
+        path: ["capabilities", "mcp", key],
+        value: true
+      })), descriptor?.revision);
+      return;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
+    }
+  }
+}
+function roleOverrides(config) {
+  return config.roles;
+}
 async function resolveBearer(ctx, config) {
-  const ref = config.hub.credential.trim();
+  const ref = config().hub.credential.trim();
   if (ref !== "") {
     const credentials = ctx.get("credentials");
     try {

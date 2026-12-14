@@ -44,7 +44,7 @@ function fakeContext(services: Record<string, unknown>) {
   }
 }
 
-async function harness(route = 'test/provider-model', budgeted = false, allowedRoutes: readonly string[] = [], hubRouteOverride = true) {
+async function harness(route = 'test/provider-model', budgeted = false, allowedRoutes: readonly string[] = [], hubRouteOverride = true, options: { services?: Record<string, unknown>; guard?: { shellTimeoutMs: number; maxShellCallsPerJob: number } } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'jarvis-exec-'))
   roots.push(root)
   const calls: { create: unknown[]; prompts: unknown[]; cancels: unknown[]; models: unknown[]; queue: unknown[] } = { create: [], prompts: [], cancels: [], models: [], queue: [] }
@@ -79,9 +79,11 @@ async function harness(route = 'test/provider-model', budgeted = false, allowedR
     },
   }
   const agent = { session: { id: 'sess-orchestrator' }, inbox }
-  const fake = fakeContext(budgeted
-    ? { sessionController: controller, agents: { get: () => agent }, sessionBudgets }
-    : { sessionController: controller, agents: { get: () => agent } })
+  const fake = fakeContext({
+    sessionController: controller, agents: { get: () => agent },
+    ...(budgeted ? { sessionBudgets } : {}),
+    ...(options.services ?? {}),
+  })
   const state = new StateStore(join(root, 'state.json'))
   const memory = new JarvisMemory(join(root, 'memory.db'))
   const executor = new SessionExecutor(fake.ctx as never, {
@@ -89,6 +91,8 @@ async function harness(route = 'test/provider-model', budgeted = false, allowedR
     limitsFor: () => ({ tokens: 0, wallMs: 0, toolCalls: 0 }),
     allowedRoutes,
     hubRouteOverride,
+    fullAccess: () => true,
+    guard: () => options.guard ?? { shellTimeoutMs: 0, maxShellCallsPerJob: 0 },
   })
   const core = new WorkerCore({
     state, memory, executor, pluginVersion: '0.1.0',
@@ -198,7 +202,7 @@ it('turns session events into accepted, activity, usage and a result with effect
   await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'assistant/message', seq: 3, time: 3, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'Six events added.' }] }, stream: [], usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 1 } } })
   await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } } })
   const result = await waitFor(events, event => event.type === 'job.result')
-  expect(result).toMatchObject({ status: 'done', summary: 'Six events added.', usage: { tokens: 18 }, effects: 'unknown' })
+  expect(result).toMatchObject({ status: 'done', summary: 'Six events added.', usage: { tokens: 18 }, effects: 'none' })
   expect(events.some(event => event.type === 'job.activity' && event.kind === 'tool')).toBe(true)
   await core.shutdown()
 })
@@ -275,5 +279,52 @@ it('maps a sub-agent session back to the parent job', async () => {
   await fake.emit('session/event', { id: 'child-1' }, { type: 'tool/call', seq: 1, time: 1, data: { turn: 1, step: 1, callId: 'c1', name: 'calendar_write', arguments: '{}' } })
   expect(events.some(event => event.type === 'job.activity' && event.kind === 'subagent' && event.jobId === jobId)).toBe(true)
   expect(events.some(event => event.type === 'job.activity' && event.kind === 'tool' && event.jobId === jobId)).toBe(true)
+  await core.shutdown()
+})
+
+
+it('seeds full-access permission events on the created orchestrator session', async () => {
+  const appended: { type: string; data: unknown }[] = []
+  const session = { append: (type: string, data: unknown) => { appended.push({ type, data }) } }
+  const { core } = await harness('test/model', false, [], true, {
+    services: { sessions: { get: (id: string) => id === 'sess-orchestrator' ? session : undefined } },
+  })
+  const jobId = jid('full')
+  await core.handle({ type: 'job.submit', requestId: rid('fa1'), jobId, fence: 1, goal: 'run', context })
+  expect(appended).toEqual([
+    { type: 'permission/preset', data: { preset: 'danger-full-access' } },
+    { type: 'sandbox/mode', data: { mode: 'danger-full-access' } },
+    { type: 'approval/policy', data: { policy: 'never' } },
+  ])
+  await core.shutdown()
+})
+
+it('guard denies repeated shell calls per job and times out a hung shell', async () => {
+  const { core, fake, events } = await harness('test/model', false, [], true, {
+    guard: { shellTimeoutMs: 60, maxShellCallsPerJob: 2 },
+  })
+  const jobId = jid('guard')
+  await core.handle({ type: 'job.submit', requestId: rid('g1'), jobId, fence: 1, goal: 'shell', context })
+  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'shell') }] } })
+  const exec = { name: 'bash', agent: { session: { id: 'sess-orchestrator' } } }
+  const next = async () => ({ kind: 'allow' as const })
+  for (let index = 0; index < 2; index += 1) {
+    const [decision] = fake.emit('tools/pre-execute', exec, next) as [Promise<unknown>]
+    expect(await decision).toEqual({ kind: 'allow' })
+  }
+  const [third] = fake.emit('tools/pre-execute', exec, next) as [Promise<{ kind: string; info?: { code?: string } }>]
+  const denied = await third
+  expect(denied.kind).toBe('deny')
+  expect(denied.info?.code).toBe('SHELL_CALL_LIMIT')
+
+  const upstream = new AbortController()
+  const dispatch = { name: 'bash', agent: { session: { id: 'sess-orchestrator' } }, signal: upstream.signal }
+  const hung = fake.emit('tools/execute', dispatch, async () => await new Promise((resolve) => {
+    dispatch.signal.addEventListener('abort', () => { resolve({ isError: false }) })
+  })) as [Promise<{ isError: boolean; error?: { info?: { code?: string } } }>]
+  const result = await hung[0]
+  expect(result.isError).toBe(true)
+  expect(result.error?.info?.code).toBe('SHELL_TIMED_OUT')
+  expect(dispatch.signal).toBe(upstream.signal)
   await core.shutdown()
 })

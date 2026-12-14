@@ -317,6 +317,23 @@ registerHeaders(spec: McpHeaderSpec): () => void
 mountScoped(spec: McpScopeMount): () => void
 
 /**
+ * Register a live tool-roster refresher for one mounted MCP server, so a
+ * plugin can re-list tools on demand (a new job, a hub message) without
+ * remounting. The owner returns a disposer.
+ * @param serverName - configured MCP server name.
+ * @param refresher - async refresh; failures are contained per refresher.
+ * @returns an idempotent disposer.
+ */
+registerRefresher(serverName: string, refresher: () => Promise<void> | void): () => void
+
+/**
+ * Re-list tools for one server (or every registered server when omitted).
+ * @param serverName - configured MCP server name to refresh.
+ * @returns fulfillment after every matching refresher settled.
+ */
+async refreshTools(serverName?: string): Promise<void>
+
+/**
  * Resolve the merged headers for one outbound MCP HTTP request.
  * @param sessionId - calling session id, when known.
  * @param serverId - configured MCP server name.
@@ -326,6 +343,29 @@ async headersFor(sessionId: string | undefined, serverId: string): Promise<Recor
 ```
 
 Source: [`packages/mcp/mcp-scopes/src/index.ts`](../../packages/mcp/mcp-scopes/src/index.ts)
+
+<a id="mcp-events"></a>
+
+### `mcp/*` events
+
+<a id="mcptools-refresh--emit"></a>
+
+#### `mcp/tools-refresh` — emit
+
+Ask mounted MCP server(s) to re-list their tool roster from the server. A listener with `{ global: true }` receives it from any context; omit the server name to refresh every mounted server that subscribed.
+
+```ts cordis-catalog
+/**
+ * Ask mounted MCP server(s) to re-list their tool roster from the server.
+ * A listener with `{ global: true }` receives it from any context; omit the
+ * server name to refresh every mounted server that subscribed.
+ * @param serverName - configured MCP `serverName`, or omitted for all.
+ * @mode emit
+ */
+'mcp/tools-refresh'(serverName?: string): void
+```
+
+Source: [`packages/mcp/mcp-client/src/header-context.ts`](../../packages/mcp/mcp-client/src/header-context.ts)
 
 <a id="mcp-manager-events"></a>
 

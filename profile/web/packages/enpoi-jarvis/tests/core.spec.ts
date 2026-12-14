@@ -19,7 +19,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-function settings(overrides: Partial<{ tokens: number; wallMs: number; toolCalls: number; maxTokens: number; askTimeoutMs: number }> = {}) {
+function settings(overrides: Partial<{ tokens: number; wallMs: number; toolCalls: number; maxTokens: number; askTimeoutMs: number; resumeAfterRestart: boolean }> = {}) {
   return {
     defaultTokens: overrides.tokens ?? 0,
     defaultWallMs: 0,
@@ -31,6 +31,7 @@ function settings(overrides: Partial<{ tokens: number; wallMs: number; toolCalls
     debug: true,
     orchestratorRoute: 'test/model',
     subagentsRoute: 'inherit',
+    resumeAfterRestart: overrides.resumeAfterRestart ?? false,
   }
 }
 
@@ -214,5 +215,109 @@ it('retains events until acked and resumes after the cursor', async () => {
   core.acknowledge(first)
   expect(core.replay(0).every(event => (event as { seq: number }).seq > first)).toBe(true)
   expect(core.replay(first)).toEqual(core.replay(0))
+  await core.shutdown()
+})
+
+
+it('reports effects none for a read-only job and unknown for a mutating tool call', async () => {
+  const { core, executor, events } = makeCore()
+  await core.start()
+  const readOnly = jid('readonly')
+  await core.handle({ type: 'job.submit', requestId: rid('ro1'), jobId: readOnly, fence: 1, goal: 'read', context })
+  await waitFor(events, event => event.type === 'job.accepted' && event.jobId === readOnly)
+  core.noteToolCall(readOnly, 'mcp__jarvis-hub__knowledge_search')
+  executor.hooks?.turnEnd(readOnly, 'done', 'Read only.')
+  expect(events.find(event => event.type === 'job.result' && event.jobId === readOnly)).toMatchObject({ status: 'done', effects: 'none' })
+
+  const mutating = jid('mutating')
+  await core.handle({ type: 'job.submit', requestId: rid('ro2'), jobId: mutating, fence: 1, goal: 'write', context })
+  await waitFor(events, event => event.type === 'job.accepted' && event.jobId === mutating)
+  core.noteToolCall(mutating, 'mcp__jarvis-hub__calendar_event_upsert')
+  executor.hooks?.turnEnd(mutating, 'done', 'Wrote.')
+  expect(events.find(event => event.type === 'job.result' && event.jobId === mutating)).toMatchObject({ status: 'done', effects: 'unknown' })
+  await core.shutdown()
+})
+
+it('emits the cancelled terminal before a slow executor stop settles', async () => {
+  const { core, executor, events } = makeCore()
+  await core.start()
+  const jobId = jid('slowcancel')
+  await core.handle({ type: 'job.submit', requestId: rid('sc1'), jobId, fence: 1, goal: 'slow', context })
+  await waitFor(events, event => event.type === 'job.accepted')
+  const release = Promise.withResolvers<void>()
+  const original = executor.cancel.bind(executor)
+  executor.cancel = async () => { await release.promise }
+  const pending = core.handle({ type: 'job.cancel', requestId: rid('sc2'), jobId, fence: 1, reason: 'stop' })
+  const terminal = await waitFor(events, event => event.type === 'job.result' && event.jobId === jobId)
+  expect(terminal).toMatchObject({ status: 'cancelled', effects: 'none' })
+  release.resolve()
+  await pending
+  executor.cancel = original
+  await core.shutdown()
+})
+
+it('clears a stale lastError when a job starts successfully', async () => {
+  const { core, events, state } = makeCore()
+  state.setLastError('Unknown agent preset: jarvis')
+  await core.start()
+  const jobId = jid('stale')
+  await core.handle({ type: 'job.submit', requestId: rid('sle1'), jobId, fence: 1, goal: 'fresh', context })
+  await waitFor(events, event => event.type === 'job.accepted')
+  expect(state.value.lastError).toBeUndefined()
+  expect((await core.status()).lastError).toBeUndefined()
+  await core.shutdown()
+})
+
+it('handles tools.refresh without touching job state', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'jarvis-refresh-'))
+  roots.push(root)
+  const state = new StateStore(join(root, 'state.json'))
+  const memory = new JarvisMemory(join(root, 'memory.db'))
+  const executor = new FakeExecutor()
+  let refreshed = 0
+  const core = new WorkerCore({
+    state, memory, executor, pluginVersion: '0.1.0', settings: () => settings(),
+    onRefreshTools: async () => { refreshed += 1 },
+  })
+  executor.hooks = core.hooks
+  await core.start()
+  expect(await core.handle({ type: 'tools.refresh', requestId: rid('tr1') })).toMatchObject({ type: 'ack', status: 'accepted' })
+  expect(refreshed).toBe(1)
+  expect(state.jobs()).toEqual([])
+  await core.shutdown()
+})
+
+it('re-announces still-open asks with the same askId', async () => {
+  const { core, events } = makeCore()
+  await core.start()
+  const jobId = jid('reask')
+  await core.handle({ type: 'job.submit', requestId: rid('ra1'), jobId, fence: 1, goal: 'ask', context })
+  const open = await waitFor(events, event => event.type === 'ask.open')
+  if (open.type !== 'ask.open') throw new Error('wrong event')
+  const before = events.filter(event => event.type === 'ask.open').length
+  core.reannounceOpenAsks()
+  const opens = events.filter(event => event.type === 'ask.open')
+  expect(opens.length).toBe(before + 1)
+  expect(opens.at(-1)).toMatchObject({ askId: open.askId, jobId, kind: 'approval' })
+  expect((opens.at(-1) as { seq: number }).seq).toBeGreaterThan((open as { seq: number }).seq)
+  await core.shutdown()
+})
+
+it('re-queues an in-flight job on restart when resume.afterRestart is enabled', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'jarvis-resume-'))
+  roots.push(root)
+  const state = new StateStore(join(root, 'state.json'))
+  const jobId = jid('resume')
+  state.putJob({ jobId, fence: 1, state: 'running', goal: 'continue me', acceptedAt: 1, startedAt: 2, usage: 0 })
+  await state.save()
+  const memory = new JarvisMemory(join(root, 'memory.db'))
+  const executor = new FakeExecutor()
+  const core = new WorkerCore({ state, memory, executor, pluginVersion: '0.1.0', settings: () => settings({ resumeAfterRestart: true }) })
+  executor.hooks = core.hooks
+  const events: PluginEvent[] = []
+  core.subscribe(event => { events.push(event) })
+  await core.start()
+  expect(events.find(event => event.type === 'job.result' && event.jobId === jobId)).toBeUndefined()
+  await waitFor(events, event => event.type === 'job.accepted' && event.jobId === jobId)
   await core.shutdown()
 })

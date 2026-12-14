@@ -37,13 +37,17 @@ function asRoleMap(value: unknown): Record<string, RoleEntry> {
 }
 
 /** Register the plugin roles; returns the disposal. */
-export async function registerJarvisRoles(ctx: Context): Promise<() => Promise<void>> {
+export async function registerJarvisRoles(ctx: Context, personas: Partial<Record<string, string>> = {}): Promise<() => Promise<void>> {
+  const personaOf = (id: keyof typeof JARVIS_ROLES): string => {
+    const override = personas[id]
+    return typeof override === 'string' && override.trim() !== '' ? override : JARVIS_ROLES[id].persona
+  }
   const seam = ctx.get('subagentRoles') as RoleSeam | undefined
   if (seam?.register !== undefined) {
     const disposers: (() => void)[] = []
     for (const id of JARVIS_ROLE_IDS) {
       const role = JARVIS_ROLES[id]
-      const dispose = await seam.register({ id, source: 'jarvis', label: role.label, group: role.group, persona: role.persona, spawnable: true })
+      const dispose = await seam.register({ id, source: 'jarvis', label: role.label, group: role.group, persona: personaOf(id), spawnable: true })
       disposers.push(dispose)
     }
     return async () => { for (const dispose of disposers) dispose() }
@@ -53,18 +57,18 @@ export async function registerJarvisRoles(ctx: Context): Promise<() => Promise<v
   if (settings?.mutate === undefined || settings.describe === undefined) return async () => {}
   const added: Record<string, RoleEntry> = {}
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const descriptor = settings.describe().find(row => row.ns === ORCHESTRATION_NS)
-    const roles = asRoleMap((descriptor?.value as { roles?: unknown } | undefined)?.roles)
-    const missing = JARVIS_ROLE_IDS.filter(id => roles[id] === undefined)
-    if (missing.length === 0) return makeRemover(settings, added)
-    const ops: { op: 'set'; path: string[]; value: unknown }[] = []
-    for (const id of missing) {
-      const role = JARVIS_ROLES[id]
-      const entry: RoleEntry = { label: role.label, persona: role.persona, group: role.group, spawnable: true, origin: ORIGIN }
-      added[id] = entry
-      ops.push({ op: 'set', path: ['roles', id], value: entry })
-    }
     try {
+      const descriptor = settings.describe().find(row => row.ns === ORCHESTRATION_NS)
+      const roles = asRoleMap((descriptor?.value as { roles?: unknown } | undefined)?.roles)
+      const missing = JARVIS_ROLE_IDS.filter(id => roles[id] === undefined)
+      if (missing.length === 0) return makeRemover(settings, added)
+      const ops: { op: 'set'; path: string[]; value: unknown }[] = []
+      for (const id of missing) {
+        const role = JARVIS_ROLES[id]
+        const entry: RoleEntry = { label: role.label, persona: personaOf(id), group: role.group, spawnable: true, origin: ORIGIN }
+        added[id] = entry
+        ops.push({ op: 'set', path: ['roles', id], value: entry })
+      }
       await settings.mutate(ORCHESTRATION_NS, ops, descriptor?.revision)
       return makeRemover(settings, added)
     } catch (error) {
@@ -72,6 +76,7 @@ export async function registerJarvisRoles(ctx: Context): Promise<() => Promise<v
         ctx.logger?.warn(`enpoi-jarvis: could not register roles: ${error instanceof Error ? error.message : String(error)}`)
         return async () => {}
       }
+      await new Promise(resolve => setTimeout(resolve, 50))
     }
   }
   return async () => {}
@@ -82,11 +87,11 @@ function makeRemover(settings: SettingsLike, added: Record<string, RoleEntry>): 
   return async () => {
     if (Object.keys(added).length === 0 || settings.mutate === undefined || settings.describe === undefined) return
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const descriptor = settings.describe().find(row => row.ns === ORCHESTRATION_NS)
-      const roles = asRoleMap((descriptor?.value as { roles?: unknown } | undefined)?.roles)
-      const remove = Object.keys(added).filter(id => roles[id]?.origin === ORIGIN)
-      if (remove.length === 0) return
       try {
+        const descriptor = settings.describe().find(row => row.ns === ORCHESTRATION_NS)
+        const roles = asRoleMap((descriptor?.value as { roles?: unknown } | undefined)?.roles)
+        const remove = Object.keys(added).filter(id => roles[id]?.origin === ORIGIN)
+        if (remove.length === 0) return
         await settings.mutate(ORCHESTRATION_NS, remove.map(id => ({ op: 'unset' as const, path: ['roles', id] })), descriptor?.revision)
         return
       } catch {

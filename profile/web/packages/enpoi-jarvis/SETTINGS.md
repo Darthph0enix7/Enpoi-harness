@@ -2,8 +2,12 @@
 
 Namespace `jarvis`, rendered by the normal harness settings form (Web and TUI).
 Every value is a setting; no provider, model, path or limit is hard-coded in
-the implementation. A write reloads the plugin row, so the next job uses it
-without a plugin release.
+the implementation. Every field is volatile/live: routes, limits, debug, asks,
+guard, effects and the hub credential take effect on the next use; `prompt`,
+`roles`, `hub.url`/`hub.mcpUrl` and `browser.url` re-register the preset and
+roles in place (the orchestrator session is recycled at the next idle turn);
+`enabled`, `workdir`, `listen.port` and visibility reload only this plugin's
+Cordis fiber (never the harness).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -32,6 +36,12 @@ without a plugin release.
 | `limits.maxToolCalls` | int | `0` | Ceiling on tool calls |
 | `limits.maxConcurrentSubagents` | int | `4` | D6/§5; applied when the W66 sub-agent seam exists |
 | `asks.timeoutMs` | int | `1800000` | Deadline for forwarded approvals/questions; then deny / no answer |
+| `fullAccess` | bool | `true` | Full-access Jarvis preset: new orchestrator sessions are seeded `danger-full-access` + approval `never`, so own tools/shell/files/internal probes raise no local asks; hub-side approvals stay hub decisions and forwarding still works if an ask arises |
+| `roles.errand` / `roles.organizer` | text | shipped personas | Plugin-owned role texts; edited live and re-registered in place |
+| `effects.readOnlyTools` | list | shipped read-only patterns | Exact or `*` wildcard tool-name patterns treated as side-effect free; any other call reports `effects: unknown` |
+| `guard.shellTimeoutMs` | int | `120000` | Shell call deadline in Jarvis sessions; expiry aborts the signal (the shell kills the process) |
+| `guard.maxShellCallsPerJob` | int | `16` | Shell calls per job before the stuck guard denies further shell calls (`0` = no cap) |
+| `resume.afterRestart` | bool | `false` | `false`: a plugin/harness restart ends an in-flight job `interrupted` (hub resubmits fence+1). `true`: the job is re-queued instead, for a harness that resumes turns in place after restart |
 
 Effective per-job budget: the hub request wins when non-zero, otherwise the
 operator default; `limits.max*` clamps both. Tokens are cumulative across the
