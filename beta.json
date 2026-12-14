@@ -1,8 +1,17 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-14T14:20:33.195Z",
+  "generatedAt": "2026-12-14T20:24:52.516Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.46",
+      "commit": "8c94e9a",
+      "releasedAt": "2026-12-14T19:29:24.000Z",
+      "notes": [
+        "fix(enpoi-jarvis): hub tool roster, effects, shell guard, cancel, restart and live settings",
+        "feat(restart): seamless mid-turn resume, harness_restart tool, unit PATH/DSH_BIN, reconnect toast"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.45",
       "commit": "27275c2",
@@ -589,14 +598,6 @@
         "test(ui-update): include the restart notice in hand-built UI state",
         "fix(update): safe profile merge, macOS reload, HTTP health, restart notice",
         "fix(update): honest prepare attach, CLI-staged visibility, turn warnings, temp sweep"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.1.137",
-      "commit": "590087d",
-      "releasedAt": "2026-12-03T17:35:15.000Z",
-      "notes": [
-        "fix(install): write the shipped-file manifest on a fresh seed"
       ]
     }
   ]
