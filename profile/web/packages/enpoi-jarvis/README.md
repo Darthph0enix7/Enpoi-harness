@@ -13,12 +13,13 @@ to his existing harness; removing the plugin removes everything it added.
 | Workspace `Jarvis` | `~/jarvis-work` (configurable), created on enable |
 | Preset `jarvis` | Jarvis prompt + a trimmed general composition (files, shell, web, schedule, sub-agents, compaction) plus the hub and browser MCP mounts |
 | Roles `errand`, `organizer` | Plugin-owned personas; written through the harness role registry when the W66 seam exists, otherwise through `enpoi-orchestration.roles` with an ownership marker that is removed on disable |
-| MCP `jarvis-hub` | Hub MCP endpoint; per-call `X-Jarvis-Job-ID` / `X-Jarvis-Job-Fence` and the hub bearer come from `mcpHeaderProvider` |
+| MCP `jarvis-hub` | Hub MCP endpoint; per-call `X-Jarvis-Job-ID` / `X-Jarvis-Job-Fence` and the hub bearer (read per request, so rotation is live) come from `mcpHeaderProvider`. The roster is re-listed at every job start, on MCP `notifications/tools/list_changed`, and on a hub `tools.refresh` request; a session-less roster fetch carries the plugin bearer so the preset mounts tools before any job exists |
 | MCP `browser` | Browser gateway (`http://127.0.0.1:17746/mcp` by default) |
 | Protocol endpoint | Loopback canonical v1: `POST /v1/protocol/request`, one WebSocket `/v1/protocol/stream` (cursor resume), `GET /v1/protocol/health`; `/v1/rpc` and `/v1/events` stay as aliases. Bearer auth, schema-validated acks, idempotent `requestId`, fences ≥1 |
-| Orchestrator | One long-lived session in the Jarvis workspace; jobs are queued prompts carrying `[JARVIS-JOB <id> <fence>]` |
+| Orchestrator | One long-lived session in the Jarvis workspace; jobs are queued prompts carrying `[JARVIS-JOB <id> <fence>]`. New sessions are seeded full-access (`danger-full-access`, approval `never`) unless `fullAccess: false`; shell calls are bounded by a timeout + per-job call cap; a read-only `done` reports `effects: none` |
 | Asks | Approval and question forwarding through the W66 `ctx.approvals.registerDecider` seam; local Web/TUI answers still win and close the hub ask |
 | Budgets | Per-job tokens/wall time/tool calls, deny-only, `job.result status=budget`; the harness budget seam attaches when the job prompt is published (the session is live by then) |
+| Live reload | Every Config field is volatile: routes/limits/debug/asks/guard/credential apply live; prompt/roles/hub/browser URL re-register the preset+roles in place; enabled/workdir/listen/visibility reload only this plugin's fiber. Snapshot/vendored hub protocol v1 (`protocol/v1/`, hub commit `3d7c2aa` + 2026-12-14 README clarifications) |
 | Memory | A separate Jarvis SQLite store (`$DSH_HOME/jarvis/memory.db`); hub facts carry trust `jarvis-hub`; a rescind by id or content hash tombstones every row with that content, so re-added duplicates are absorbed |
 
 Removal disposes every registration. The memory store is kept unless

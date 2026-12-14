@@ -183,6 +183,7 @@ export function startConnection(
   let disposers: ToolDisposers = new Map()
   let syncChain: Promise<void> = Promise.resolve()
   let settling: Promise<void> = Promise.resolve()
+  let refreshRequest: (() => Promise<void>) | undefined
   let reconnectTimer: NodeJS.Timeout | undefined
   let failedAttempts = 0
   let closureFailure: McpCloseResult | undefined
@@ -350,6 +351,41 @@ export function startConnection(
       if (binding.refs.has(String(ref))) requestCredentialRefresh()
     })
   }
+  // Explicit roster refresh: a harness event (job start, hub message) or the
+  // scoped-MCP refresher registry reaches the current generation without a
+  // remount. MCP `notifications/tools/list_changed` is handled by the SDK
+  // callback inside `connectGeneration`.
+  ctx.on('mcp/tools-refresh', (serverName?: string) => {
+    if (serverName !== undefined && serverName !== config.serverName) return
+    void refreshRequest?.()
+  }, { global: true })
+  const refreshRegistry = ctx.get('mcpScopes') as {
+    registerRefresher?: (name: string, refresher: () => Promise<void> | void) => () => void
+  } | undefined
+  const refreshFn = async (): Promise<void> => { await refreshRequest?.() }
+  const disposeScopesRefresher = refreshRegistry?.registerRefresher?.(config.serverName, refreshFn)
+  let disposePluginRefresher: (() => void) | undefined
+  // A service provided by another plugin during its own `apply` is not
+  // visible until that fiber is ACTIVE; inject so a preset-level client still
+  // joins the registry once the declaring plugin finishes activating.
+  ctx.inject(['mcpToolRefreshers'], (child) => {
+    const registry = child.get('mcpToolRefreshers') as {
+      register?: (name: string, refresher: () => Promise<void> | void) => () => void
+    } | undefined
+    const register = registry?.register
+    if (register === undefined) return
+    child.effect(() => {
+      disposePluginRefresher = register(config.serverName, refreshFn)
+      return () => {
+        disposePluginRefresher?.()
+        disposePluginRefresher = undefined
+      }
+    }, 'mcp-client.refresher')
+  })
+  const disposeRefresher = (): void => {
+    disposeScopesRefresher?.()
+    disposePluginRefresher?.()
+  }
   if (oauth !== undefined) {
     ctx.on('credentials/record-updated', (key) => {
       if (key === oauth.key) requestCredentialRefresh()
@@ -390,6 +426,7 @@ export function startConnection(
         else if (isCurrent(record)) ctx.logger.error(`${label}: tool re-sync failed: ${diagnostic(error, 'tool synchronization')}`)
       }
     }
+    refreshRequest = refreshTools
     try {
       const startedAt = Date.now()
       const remaining = (): number | undefined => config.startupTimeoutMs === undefined ? undefined
@@ -400,10 +437,11 @@ export function startConnection(
       const auth = oauth !== undefined && next.grant !== undefined
         ? oauth.transport(next.grant, record.wire.lifetime.signal, (url, init) => record.wire.run(() => globalThis.fetch(url, init)))
         : undefined
-      await runWithMcpSession(scopeSessionId, () => record.wire.connect(resolved, remaining(), auth?.fetch, auth === undefined ? undefined : {
+      const authOptions = auth === undefined ? undefined : {
         ...auth.authProvider,
         token: async () => binding.remember(await auth.authProvider.token()),
-      }))
+      }
+      await runWithMcpSession(scopeSessionId, () => record.wire.connect(resolved, remaining(), auth?.fetch, authOptions))
       if (!isCurrent(record)) return
       const text = redactor.redact(client.getInstructions()?.trimEnd() ?? '')
       const instructions = text ? `### MCP server: ${config.serverName}\n\n${text}` : ''
@@ -472,23 +510,23 @@ export function startConnection(
             // writes a console.debug line to stdout, which the ACP profile reserves for JSON-RPC.
             const listable = generation.getServerCapabilities()?.resources !== undefined
             return await runWithMcpSession(exec.agent?.session?.id, async () => {
-            switch (request.method) {
-              case 'resources/list':
-                return listable
-                  ? await generation.listResources(
-                    request.cursor === undefined ? undefined : { cursor: request.cursor }, options,
-                  ) as JsonValue
-                  : { resources: [] }
-              case 'resources/templates/list':
-                return listable
-                  ? await generation.listResourceTemplates(
-                    request.cursor === undefined ? undefined : { cursor: request.cursor }, options,
-                  ) as JsonValue
-                  : { resourceTemplates: [] }
-              case 'resources/read': return await generation.readResource({ uri: request.uri }, options) as JsonValue
-              /* v8 ignore next -- exhaustive over the closed resource request union */
-              default: return assertNever(request)
-            }
+              switch (request.method) {
+                case 'resources/list':
+                  return listable
+                    ? await generation.listResources(
+                      request.cursor === undefined ? undefined : { cursor: request.cursor }, options,
+                    ) as JsonValue
+                    : { resources: [] }
+                case 'resources/templates/list':
+                  return listable
+                    ? await generation.listResourceTemplates(
+                      request.cursor === undefined ? undefined : { cursor: request.cursor }, options,
+                    ) as JsonValue
+                    : { resourceTemplates: [] }
+                case 'resources/read': return await generation.readResource({ uri: request.uri }, options) as JsonValue
+                  /* v8 ignore next -- exhaustive over the closed resource request union */
+                default: return assertNever(request)
+              }
             })
           })
         } catch (error) {
@@ -499,6 +537,7 @@ export function startConnection(
     },
     async dispose(): Promise<void> {
       disposed = true
+      disposeRefresher?.()
       readiness.resolve({ error: new Error('MCP client disposed') })
       lifetime.abort(new Error('MCP client disposed'))
       stopTimers()

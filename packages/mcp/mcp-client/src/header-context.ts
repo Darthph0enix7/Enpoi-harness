@@ -26,6 +26,16 @@ declare module '@deepseek-ai/cordis' {
   interface Context {
     mcpHeaderProvider?: McpHeaderProvider
   }
+  interface Events {
+    /**
+     * Ask mounted MCP server(s) to re-list their tool roster from the server.
+     * A listener with `{ global: true }` receives it from any context; omit the
+     * server name to refresh every mounted server that subscribed.
+     * @param serverName - configured MCP `serverName`, or omitted for all.
+     * @mode emit
+     */
+    'mcp/tools-refresh'(serverName?: string): void
+  }
 }
 
 const mcpSessionStorage = new AsyncLocalStorage<{ sessionId: string | undefined; redactor?: SecretRedactor }>()

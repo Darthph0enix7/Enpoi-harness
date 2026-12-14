@@ -123,6 +123,16 @@ export interface StatusGetRequest {
   readonly requestId: string
 }
 
+/**
+ * Plugin extension (not yet in the hub's vendored v1 schema set): ask the
+ * plugin to re-list its hub MCP tool roster without restarting. Accepted with
+ * a normal ack; the canonical hub v1 request set is otherwise unchanged.
+ */
+export interface ToolsRefreshRequest {
+  readonly type: 'tools.refresh'
+  readonly requestId: string
+}
+
 export interface StreamAckRequest {
   readonly type: 'stream.ack'
   readonly seq: number
@@ -131,7 +141,7 @@ export interface StreamAckRequest {
 export type HubRequest =
   | JobSubmit | JobSteer | JobCancel | AskAnswerRequest
   | MemoryAddRequest | MemoryConfirmRequest | MemoryRescindRequest
-  | StatusGetRequest | StreamAckRequest
+  | StatusGetRequest | ToolsRefreshRequest | StreamAckRequest
 
 /** Response to one hub request. `status` is rejected when the plugin refused. */
 export interface Ack {

@@ -12,6 +12,17 @@ Rules that are not expressible in JSON Schema and are enforced in code:
 - A `done` result must state `effects`; the hub will not present an unstated effect as success.
 - Stream events are acknowledged with `stream.ack`; the plugin replays everything above `seq`.
 - Credentials never travel in a message. The bearer is read from a credential file.
+- `seq` is required (integer ≥ 1) on `job.progress` and `job.activity`, because those two
+  are the only events whose schema requires a cursor. It is **optional and documented** on
+  `job.accepted`, `ask.open`, `ask.closed` and `job.result`: the schemas omit the member, the
+  Go types decode it when present (`omitempty`) and a plugin may send it so every stream
+  event can be resumed consistently. This is intentional, not schema drift — the schemas are
+  left byte-for-byte unchanged; harness-side vendored copies need no change.
+- `ask.closed.outcome` is `answered|timeout|expired|cancelled` from the plugin. `changed` is
+  additionally tolerated for a superseded ask (the hub's ask router uses that word); it is
+  not a new plugin outcome. Allow/deny lives only in `ask.answer`, never here.
+- `ask.closed.by` is the answerer when known (`operator|fast-agent|local|hub`) and `plugin`
+  when the plugin itself closed the ask (timeout or cancellation).
 
 Vectors live in `vectors/` as `{schema, valid, data}` wrappers, the same convention as
 `contracts/fixtures/`. `scripts/validate_contracts.py` validates them against these schemas

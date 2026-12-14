@@ -317,7 +317,7 @@ try {
   // The worker-owned hub suite is explicitly allowed; the release-owned static
   // roster and mcp-client allowedTools still bound it to four tool names.
   const disabledMcp = inheritedBrowserMcpIds(sourceReal)
-  const hubCapability = `  capabilities:\n    mcp:\n      jarvis-mcp: true\n${disabledMcp.map(id => `      ${id}: false\n`).join('')}`
+  const hubCapability = `  capabilities:\n    mcp:\n      jarvis-mcp: true\n      jarvis-hub: true\n${disabledMcp.map(id => `      ${id}: false\n`).join('')}`
   const workerSettings = permissionPolicy === undefined
     ? `enpoi-orchestration:\n${hubCapability}`
     : permissionPolicy.replace(/^enpoi-orchestration:\n/u, `enpoi-orchestration:\n${hubCapability}`)

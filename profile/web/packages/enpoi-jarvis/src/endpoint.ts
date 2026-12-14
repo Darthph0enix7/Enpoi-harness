@@ -246,6 +246,9 @@ export class ProtocolEndpoint {
     // the replay read and the subscribe.
     for (const event of this.options.core.replay(cursor)) send(event)
     this.unsubscribe = this.options.core.subscribe(event => { send(event) })
+    // A reconnecting hub may have restarted with no in-memory ask state for a
+    // job the plugin kept alive; re-announce still-open asks under the same id.
+    this.options.core.reannounceOpenAsks()
     ws.on('error', () => { ws.terminate() })
     ws.on('message', (data, isBinary) => {
       if (isBinary) { ws.terminate(); return }

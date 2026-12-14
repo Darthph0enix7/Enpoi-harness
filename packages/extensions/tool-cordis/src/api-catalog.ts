@@ -3154,6 +3154,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'an idempotent disposer that unmounts when no other scope holds it.',
       },
       {
+        signature: 'registerRefresher(serverName: string, refresher: () => Promise<void> | void): () => void',
+        description: 'Register a live tool-roster refresher for one mounted MCP server, so a plugin can re-list tools on demand (a new job, a hub message) without remounting. The owner returns a disposer.',
+        parameters: [{ name: 'serverName', description: 'configured MCP server name.' }, { name: 'refresher', description: 'async refresh; failures are contained per refresher.' }],
+        returns: 'an idempotent disposer.',
+      },
+      {
+        signature: 'async refreshTools(serverName?: string): Promise<void>',
+        description: 'Re-list tools for one server (or every registered server when omitted).',
+        parameters: [{ name: 'serverName', description: 'configured MCP server name to refresh.' }],
+        returns: 'fulfillment after every matching refresher settled.',
+      },
+      {
         signature: 'async headersFor(sessionId: string | undefined, serverId: string): Promise<Record<string, string> | undefined>',
         description: 'Resolve the merged headers for one outbound MCP HTTP request.',
         parameters: [{ name: 'sessionId', description: 'calling session id, when known.' }, { name: 'serverId', description: 'configured MCP server name.' }],
@@ -7029,6 +7041,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'A managed server\'s connection status or authorization view changed; read `list()` for the current authorization view.',
     description: 'A managed server\'s connection status or authorization view changed; read `list()` for the current authorization view. Emitted while the manager is live and either the entry is configured or registered, or a runtime record remains. Removed entries may emit cleanup failures; `watch` and `list()` report removals. Lifecycle operations do not wait for listeners. Synchronous throws and returned promise rejections are logged without skipping other listeners.',
     parameters: [{ name: 'name', description: 'the configured `servers` key or registered name.' }, { name: 'status', description: 'the status now current for that server.' }],
+  },
+  {
+    name: 'mcp/tools-refresh',
+    mode: 'emit',
+    signature: '\'mcp/tools-refresh\'(serverName?: string): void',
+    summary: 'Ask mounted MCP server(s) to re-list their tool roster from the server.',
+    description: 'Ask mounted MCP server(s) to re-list their tool roster from the server. A listener with `{ global: true }` receives it from any context; omit the server name to refresh every mounted server that subscribed.',
+    parameters: [{ name: 'serverName', description: 'configured MCP `serverName`, or omitted for all.' }],
   },
   {
     name: 'peer/answer',

@@ -159,7 +159,14 @@ export function createTransport(config: Config, options: CreateTransportOptions 
           throw new Error('MCP request destination does not match the configured endpoint')
         }
         const session = currentMcpSessionId() ?? (required ? undefined : options.scopeSessionId)
-        const dynamicHeaders = boundHeaders ?? (getHeaderProvider === undefined || (required && session === undefined) ? undefined
+        // The host header provider decides whether a session-less request is
+        // authorized: a server whose roster is browsable with the plugin
+        // bearer (no per-job headers yet) returns headers for `undefined`,
+        // while a provider that requires a session returns `undefined` and
+        // `required` still fails closed. Never skip the provider just because
+        // the session is absent — that made a preset-level MCP mount unable to
+        // ever list its tools before a job existed.
+        const dynamicHeaders = boundHeaders ?? (getHeaderProvider === undefined ? undefined
           : await resolveDynamicHeaders(config, getHeaderProvider(), session, policy, fallbackRedactor))
         init?.signal?.throwIfAborted()
         let headers = init?.headers
