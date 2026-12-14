@@ -5854,7 +5854,13 @@ refresh_service_runtime() {
   esac
   [ -f "$cli" ] && [ -x "$managed" ] && [ -n "$unit_file" ] && [ -f "$unit_file" ] || return 0
   grep -Fq "$marker" "$unit_file" || return 0
-  grep -Fq "$managed" "$unit_file" && return 0
+  # A unit already on the managed runtime still needs the session-environment
+  # repair (PATH + DSH_BIN) that lets `dsh` be reachable from inside a turn.
+  if grep -Fq "$managed" "$unit_file" \
+    && grep -Fq "DSH_BIN=" "$unit_file" \
+    && grep -Fq "PATH=" "$unit_file"; then
+    return 0
+  fi
   before_hash="$(cksum < "$unit_file" 2>/dev/null || true)"
   log "service: rewriting $SERVICE_UNIT to the managed Node runtime $managed"
   if out="$("$NODE" "$cli" service install --force --no-start 2>&1)"; then

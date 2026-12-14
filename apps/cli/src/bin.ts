@@ -7,6 +7,7 @@
 /* v8 ignore file -- built-bin acceptance exercises this self-executing dispatch. */
 
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, sep } from 'node:path'
@@ -93,6 +94,14 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
     return
   }
   const version = getDshRuntimeVersion()
+  // Fork: the Host publishes this fingerprint on every client reconnect. The
+  // page compares it with the one it booted from and offers a gentle reload
+  // only when the installed launcher tree actually changed.
+  if ((process.env.DSH_BUILD_FINGERPRINT ?? '') === '') {
+    let moduleFile = fileURLToPath(import.meta.url)
+    try { moduleFile = realpathSync(moduleFile) } catch { /* keep the lexical path */ }
+    process.env.DSH_BUILD_FINGERPRINT = createHash('sha256').update(moduleFile).update('\0').update(version).digest('hex').slice(0, 16)
+  }
   const { manageDesktopProfile, ...profileOptions } = options
   // The launcher flag prints the installed release identity; the package
   // version alone cannot distinguish rolling installs from a source checkout.

@@ -468,11 +468,15 @@ function parseRemoteEventReady(value: unknown): {
     || value.type !== 'ready'
     || !isRemoteEventClientId(value.clientId)
     || !isRemoteEventRecord(value.host)
-    || !hasExactRemoteEventKeys(value.host, ['home'])
+    || (value.host.build !== undefined && typeof value.host.build !== 'string')
+    || !hasExactRemoteEventKeys(value.host, value.host.build === undefined ? ['home'] : ['home', 'build'])
     || typeof value.host.home !== 'string') {
     throw new TypeError('client api: forwarded Remote event stream did not begin with ready')
   }
-  return { clientId: value.clientId, host: { home: value.host.home } }
+  return {
+    clientId: value.clientId,
+    host: { home: value.host.home, ...(value.host.build === undefined ? {} : { build: value.host.build }) },
+  }
 }
 
 /** Validate one untrusted value from the Gateway-internal forwarded-event stream. */

@@ -1171,6 +1171,14 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
       onItem: onFollowFrame,
       onEnd: () => { if (!disposed) setStatus('idle') },
       onError: message => emit([{ type: 'notice', level: 'warning', text: `Enpoi follow stream: ${message}` }], QUIET),
+      // A Host restart reopens the logical stream; resume from the latest
+      // durable cursor so reconnection neither drops nor replays events.
+      refresh: () => ({
+        request: {
+          ...follow,
+          ...(lastSeq > 0 ? { afterSeq: lastSeq } : {}),
+        },
+      }),
     })
     eventsId = client.open('$events', {}, {
       onItem: onEventFrame,

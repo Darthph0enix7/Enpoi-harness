@@ -75,6 +75,8 @@ describe('unit rendering', () => {
     expect(text).toContain('ExecStart=/tmp/prefix/runtime/node/current/bin/node /tmp/prefix/harness/current/apps/cli/lib/bin.js web --foreground --host 127.0.0.1 --port 3080 --no-open')
     expect(text).toContain('Restart=always')
     expect(text).toContain('Environment=DSH_HOME=/tmp/dshhome')
+    expect(text).toContain('Environment="PATH=/tmp/prefix/bin:/tmp/prefix/runtime/node/current/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"')
+    expect(text).toContain('Environment=DSH_BIN=/tmp/prefix/bin/dsh')
     expect(text).toContain('WantedBy=default.target')
   })
 
@@ -85,8 +87,9 @@ describe('unit rendering', () => {
     expect(text).toContain('<string>--foreground</string>')
     expect(text).toContain('<key>RunAtLoad</key><true/>')
     expect(text).toContain('<key>KeepAlive</key><true/>')
-    expect(text).toContain('<key>PATH</key><string>/tmp/prefix/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>')
+    expect(text).toContain('<key>PATH</key><string>/tmp/prefix/bin:/tmp/prefix/runtime/node/current/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin</string>')
     expect(text).toContain('<key>DSH_HOME</key><string>/tmp/dshhome</string>')
+    expect(text).toContain('<key>DSH_BIN</key><string>/tmp/prefix/bin/dsh</string>')
     expect(text).toContain('<key>StandardOutPath</key><string>/tmp/dshhome/logs/web.log</string>')
   })
 

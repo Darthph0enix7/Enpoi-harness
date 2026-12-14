@@ -40,7 +40,10 @@ export const inject = ['typertGateway']
 /** Host plugin body registering this application's selected Cordis event source. */
 export function apply(ctx: Context): void {
   ctx.effect(
-    () => ctx.typertGateway.registerRemoteEvents(remoteEventSource(ctx), { home: homedir() }),
+    () => ctx.typertGateway.registerRemoteEvents(remoteEventSource(ctx), {
+      home: homedir(),
+      ...(process.env.DSH_BUILD_FINGERPRINT === undefined ? {} : { build: process.env.DSH_BUILD_FINGERPRINT }),
+    }),
     'api-remotes: forwarded Cordis event source',
   )
 }

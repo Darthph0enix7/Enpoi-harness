@@ -45,6 +45,13 @@ export type RemoteEventId = Branded<'RemoteEventId'>
 export interface RemoteEventHostInfo {
   /** Host account home used only to abbreviate displayed filesystem paths. */
   readonly home: string
+  /**
+   * Host build fingerprint (release identity of the running launcher). A
+   * reconnect that observes a different value means the served client bundle
+   * may have changed, so the page offers a gentle reload instead of silently
+   * running the old bundle against the new Host.
+   */
+  readonly build?: string
 }
 
 /** Opening item that binds later HTTP results to this active event stream. */

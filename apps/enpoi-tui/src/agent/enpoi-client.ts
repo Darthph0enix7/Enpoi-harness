@@ -172,57 +172,62 @@ export interface StreamHandlers {
   onItem(value: unknown): void
   onEnd?(): void
   onError?(message: string): void
+  /**
+   * Recompute the stream's open arguments after a Host reconnect. The Session
+   * follow stream uses this to send its latest durable cursor instead of
+   * replaying the whole snapshot.
+   */
+  refresh?(): Record<string, unknown>
 }
 
 /** One live multiplexed Remote stream over a single WebSocket. */
 export class EnpoiClient {
   private constructor(
-    private readonly attach: EnpoiAttach,
-    private readonly cookie: string | undefined,
-    private readonly socket: WS,
+    private attach: EnpoiAttach,
+    private cookie: string | undefined,
+    private socket: WS,
   ) {}
 
   private readonly handlers = new Map<string, StreamHandlers>()
-  private readonly outbox: string[] = []
+  private readonly specs = new Map<string, { endpoint: string; args: Record<string, unknown> }>()
   private opened = false
   private closed = false
+  private reconnecting = false
   private seq = 0
 
   /** Exchange the cookie and open the mux socket. */
   static async connect(attach: EnpoiAttach): Promise<EnpoiClient> {
     const cookie = await ensureCookie(attach)
-    const base = new URL(attach.baseUrl)
-    const wsUrl = new URL('api/remote.mux', base)
-    wsUrl.protocol = wsUrl.protocol === 'https:' ? 'wss:' : 'ws:'
-    const socket = new WS(wsUrl.href, cookie === undefined ? {} : { headers: { cookie } })
+    const socket = await openMuxSocket(attach, cookie)
     const client = new EnpoiClient(attach, cookie, socket)
-    await new Promise<void>((resolve, reject) => {
-      const onOpen = (): void => { cleanup(); resolve() }
-      const onError = (error: Error): void => { cleanup(); reject(error) }
-      const cleanup = (): void => { socket.off('open', onOpen); socket.off('error', onError) }
-      socket.on('open', onOpen)
-      socket.on('error', onError)
-    })
+    client.bind(socket)
     client.opened = true
-    for (const text of client.outbox.splice(0)) socket.send(text)
-    socket.on('message', (data: any) => client.dispatch(String(data)))
-    socket.on('close', () => client.onSocketClose())
-    socket.on('error', () => { /* surfaced through stream close */ })
     return client
+  }
+
+  /** Attach socket listeners for one live mux connection. */
+  private bind(socket: WS): void {
+    socket.on('message', (data: any) => this.dispatch(String(data)))
+    socket.on('close', () => this.onSocketClose())
+    socket.on('error', () => { /* surfaced through stream close */ })
   }
 
   /** Open one logical stream with the Remote's `args` object; returns its id. */
   open(endpoint: string, args: Record<string, unknown>, handlers: StreamHandlers): string {
     const streamId = `s${++this.seq}`
     this.handlers.set(streamId, handlers)
-    this.send({ type: 'open', streamId, endpoint, payload: { args } })
+    this.specs.set(streamId, { endpoint, args })
+    if (this.opened && this.socket.readyState === WS.OPEN) {
+      this.send({ type: 'open', streamId, endpoint, payload: { args } })
+    }
     return streamId
   }
 
   /** Close one logical stream. */
   closeStream(streamId: string): void {
+    this.specs.delete(streamId)
     if (!this.handlers.delete(streamId)) return
-    this.send({ type: 'cancel', streamId })
+    if (this.opened && this.socket.readyState === WS.OPEN) this.send({ type: 'cancel', streamId })
   }
 
   /** Unary RPC on this client's Cookie. */
@@ -310,16 +315,12 @@ export class EnpoiClient {
       try { handlers.onEnd?.() } catch { /* ignore */ }
     }
     this.handlers.clear()
+    this.specs.clear()
     try { this.socket.close() } catch { /* ignore */ }
   }
 
   private send(message: unknown): void {
-    const text = JSON.stringify(message)
-    if (!this.opened || this.socket.readyState !== WS.OPEN) {
-      if (!this.closed) this.outbox.push(text)
-      return
-    }
-    try { this.socket.send(text) } catch { /* the close path settles streams */ }
+    try { this.socket.send(JSON.stringify(message)) } catch { /* the close path schedules reconnect */ }
   }
 
   private dispatch(text: string): void {
@@ -344,9 +345,70 @@ export class EnpoiClient {
   }
 
   private onSocketClose(): void {
-    for (const [streamId, handlers] of [...this.handlers]) {
-      this.handlers.delete(streamId)
-      try { handlers.onEnd?.() } catch { /* ignore */ }
+    if (this.closed) return
+    this.opened = false
+    void this.reconnect()
+  }
+
+  /**
+   * Reconnect after a Host restart: re-resolve the attach record (the port or
+   * launch token can change), exchange a fresh cookie, and reopen every logical
+   * stream with its refreshed arguments. Backoff is bounded and the loop ends
+   * only on dispose.
+   */
+  private async reconnect(): Promise<void> {
+    if (this.reconnecting || this.closed) return
+    this.reconnecting = true
+    let delay = 250
+    try {
+      while (!this.closed) {
+        await new Promise<void>(resolve => { setTimeout(resolve, delay) })
+        if (this.closed) return
+        try {
+          const fresh = resolveAttach()
+          if (fresh !== undefined) this.attach = fresh
+          if (this.attach.token !== undefined && this.attach.token !== '') {
+            cookies.delete(this.attach.baseUrl)
+          }
+          const cookie = await ensureCookie(this.attach)
+          const socket = await openMuxSocket(this.attach, cookie)
+          if (this.closed) {
+            try { socket.close() } catch { /* ignore */ }
+            return
+          }
+          this.socket = socket
+          this.cookie = cookie
+          this.bind(socket)
+          this.opened = true
+          for (const [streamId, spec] of this.specs) {
+            const handlers = this.handlers.get(streamId)
+            if (handlers === undefined) continue
+            const args = handlers.refresh?.() ?? spec.args
+            this.send({ type: 'open', streamId, endpoint: spec.endpoint, payload: { args } })
+          }
+          return
+        } catch {
+          delay = Math.min(delay * 2, 5_000)
+        }
+      }
+    } finally {
+      this.reconnecting = false
     }
   }
+}
+
+/** Open one mux WebSocket with the Host cookie. */
+async function openMuxSocket(attach: EnpoiAttach, cookie: string | undefined): Promise<WS> {
+  const base = new URL(attach.baseUrl)
+  const wsUrl = new URL('api/remote.mux', base)
+  wsUrl.protocol = wsUrl.protocol === 'https:' ? 'wss:' : 'ws:'
+  const socket = new WS(wsUrl.href, cookie === undefined ? {} : { headers: { cookie } })
+  await new Promise<void>((resolve, reject) => {
+    const onOpen = (): void => { cleanup(); resolve() }
+    const onError = (error: Error): void => { cleanup(); reject(error) }
+    const cleanup = (): void => { socket.off('open', onOpen); socket.off('error', onError) }
+    socket.on('open', onOpen)
+    socket.on('error', onError)
+  })
+  return socket
 }

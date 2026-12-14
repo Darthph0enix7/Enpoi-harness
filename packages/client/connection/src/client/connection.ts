@@ -7,6 +7,8 @@ export type { ConnectionRecoveryConfig } from '../recovery-config.ts'
 export interface ConnectionHostInfo {
   /** Host account home used only to abbreviate displayed filesystem paths. */
   readonly home: string
+  /** Host build fingerprint; a changed value after reconnect suggests a reload. */
+  readonly build?: string
 }
 
 /** One successfully established Host generation. */

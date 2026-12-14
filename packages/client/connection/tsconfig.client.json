@@ -12,6 +12,7 @@
     "src/client/index.ts",
     "src/client/network-watch.ts",
     "src/client/random-uuid.ts",
+    "src/client/restart-toast.ts",
     "src/client/rpc.ts",
     "src/client/settings-describe.ts",
     "src/client/socket.ts",

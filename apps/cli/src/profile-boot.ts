@@ -36,6 +36,8 @@ import { DSH_LAUNCH_ENVIRONMENT_KEY, type LaunchEnvironmentSnapshot } from '@dee
 import { provideCmdline, type AppReady } from '@deepseek-ai/dsh-cmdline'
 import { createProcessShutdown, type ProcessShutdown } from './process-shutdown.ts'
 import { installRestartAfterTurn } from './restart-after-turn.ts'
+import { installRestartResume } from './restart-resume.ts'
+import { registerHarnessRestartTool } from './harness-restart-tool.ts'
 import { releaseProcessLocksSync } from '@deepseek-ai/dsh-atomic-write'
 
 const NAME = 'dsh'
@@ -314,12 +316,30 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
       signalShutdown.abort()
       shutdown.interrupt(code)
     }
+    // Fork: a graceful SIGTERM on a web Host first drains in-flight steps at
+    // their next step boundary (bounded by restart.drainTimeoutMs), persists
+    // the resume marker, and only then disposes. The second SIGTERM escalates
+    // immediately. Headless/TUI surfaces install no drain hook.
+    let drainOnTerm: (() => Promise<void>) | undefined
+    let draining = false
+    const terminate = (code: number): void => {
+      const drain = drainOnTerm
+      if (drain === undefined || draining) {
+        interrupt(code)
+        return
+      }
+      draining = true
+      void Promise.resolve()
+        .then(drain)
+        .catch(() => undefined)
+        .finally(() => { interrupt(code) })
+    }
     // Signals own teardown throughout the startup window, not only after boot()
     // settles: an inserted provider can publish before sibling rows finish mounting.
     // SIGTERM is a supervisor's ordinary stop request and exits 0 on every
     // surface — the launcher does not know whether the app considered its work
     // complete; SIGINT is a user interrupt and reports 130.
-    process.on('SIGTERM', () => { interrupt(0) })
+    process.on('SIGTERM', () => { terminate(0) })
     process.on('SIGINT', () => { interrupt(130) })
     installFailLoud(NAME, process, async () => {
       await app.current?.fiber.dispose()
@@ -365,6 +385,26 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
     // launcher source the service already runs, with no package build.
     if (ctx.get('webServer') !== undefined) {
       installRestartAfterTurn(ctx, { profile: options.profile })
+      // Fork: durable in-flight-turn snapshots + automatic continuation after
+      // boot, and the agent-facing safe restart tool. Both are launcher-owned
+      // so they ride the service source with no profile package rebuild.
+      const resume = installRestartResume(ctx, { profile: options.profile })
+      drainOnTerm = async () => {
+        resume.persist()
+        const drained = await resume.drain()
+        if (!drained) {
+          process.stderr.write(`${NAME}: restart drain bound elapsed with a step still in flight\n`)
+        }
+        resume.persist()
+        // Freeze the handoff: teardown aborts the running turn, which appends
+        // `turn/end`; without this the listener would overwrite the marker
+        // with an empty snapshot just before exit.
+        resume.stop()
+      }
+      if (ctx.get('tools') !== undefined) {
+        const disposeTool = registerHarnessRestartTool(ctx, { profile: options.profile })
+        ctx.effect(() => disposeTool, 'harness-restart-tool')
+      }
     }
     return { ctx, shutdown }
   } catch (error) {

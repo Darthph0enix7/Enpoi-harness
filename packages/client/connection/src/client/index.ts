@@ -17,6 +17,7 @@ import type { SyncedConfig } from '@deepseek-ai/dsh-client-config/types'
 import type { ConnectionConfig } from '../types.ts'
 import type { ConnectionInteractions } from '../connect-protocol.ts'
 import { openConnectionWebSocket, type ConnectionWebSocket, type ConnectionWebSocketFactory } from './socket.ts'
+import { showConnectionToast, type ConnectionToast } from './restart-toast.ts'
 
 export type { ConnectionInteractions } from '../connect-protocol.ts'
 export type { ConnectionWebSocket, ConnectionWebSocketFactory } from './socket.ts'
@@ -306,12 +307,26 @@ export function installConnection(ctx: Context, options: ConnectionInstallOption
       const token = {}
       const ownsGeneration = (): boolean => owner?.token === token
       const effective = resolveConnectionConfig({ ...recovery, ...config })
+      // Fork: remember the build fingerprint this page booted with and keep one
+      // framework-free toast for the disconnect/reconnect lifecycle. State is
+      // never discarded here; a changed build only offers a gentle reload.
+      let bootedBuild: string | undefined
+      let hadConnected = false
+      let toast: ConnectionToast | undefined
       const controller = new ConnectionController(source, {
         ...sinks,
         onConnected: (host) => {
           const nextGeneration = { id: ++generationId, host }
           publishGeneration(nextGeneration)
           if (!ownsGeneration() || !Object.is(generation, nextGeneration)) return
+          if (bootedBuild === undefined) bootedBuild = host.build
+          else if (host.build !== undefined && bootedBuild !== undefined && host.build !== bootedBuild) {
+            toast = toast ?? showConnectionToast('')
+            toast.setText('Harness updated — reload to load the new client bundle', { reload: true })
+          } else if (toast !== undefined) {
+            toast.setText('Reconnected', { dismissAfterMs: 2_500 })
+          }
+          hadConnected = true
           sinks.onConnected?.(host)
         },
         onStateChange: (state, detail) => {
@@ -319,6 +334,10 @@ export function installConnection(ctx: Context, options: ConnectionInstallOption
             publishGeneration(undefined)
           }
           if (!ownsGeneration()) return
+          if (state !== 'connected' && hadConnected) {
+            toast = toast ?? showConnectionToast('')
+            toast.setText('Restarting…')
+          }
           publishState(state, detail)
           sinks.onStateChange?.(state, detail)
         },

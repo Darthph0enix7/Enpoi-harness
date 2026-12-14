@@ -142,6 +142,35 @@ export interface TailnetExposure {
 }
 
 /**
+ * The directories a managed unit exposes on `PATH`. A session shell inside the
+ * web Host inherits the unit environment, so the `dsh` shim directory (and the
+ * managed Node directory) must be present or the CLI reports `dsh: command not
+ * found` from inside a turn. Daemon managers start with a minimal PATH that
+ * rarely includes the user's `~/.local/bin`, so this is explicit.
+ * @param spec - resolved paths and port.
+ * @returns de-duplicated absolute directories, in precedence order.
+ */
+export function unitPathDirs(spec: UnitSpec): string[] {
+  const dirs = [
+    spec.binDir,
+    join(spec.prefix, 'bin'),
+    dirname(spec.node),
+    '/usr/local/sbin',
+    '/usr/local/bin',
+    '/usr/sbin',
+    '/usr/bin',
+    '/sbin',
+    '/bin',
+  ]
+  return [...new Set(dirs.filter(dir => dir.length > 0))]
+}
+
+/** The absolute `dsh` shim recorded for the managed unit environment. */
+export function unitDshBin(spec: UnitSpec): string {
+  return join(spec.binDir, 'dsh')
+}
+
+/**
  * Render the systemd user unit.
  * @param spec - resolved paths and port.
  * @returns the unit file text with the generated marker first.
@@ -160,6 +189,8 @@ export function renderSystemdUnit(spec: UnitSpec): string {
     'Restart=always',
     'RestartSec=2',
     `Environment=DSH_HOME=${spec.dshHome}`,
+    `Environment="PATH=${unitPathDirs(spec).join(':')}"`,
+    `Environment=DSH_BIN=${unitDshBin(spec)}`,
     '',
     '[Install]',
     'WantedBy=default.target',
@@ -200,8 +231,9 @@ export function renderLaunchdPlist(spec: UnitSpec & { label: string; logPath: st
     '  </array>',
     '  <key>EnvironmentVariables</key>',
     '  <dict>',
-    `    <key>PATH</key><string>${spec.binDir}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>`,
+    `    <key>PATH</key><string>${unitPathDirs(spec).join(':')}</string>`,
     `    <key>DSH_HOME</key><string>${spec.dshHome}</string>`,
+    `    <key>DSH_BIN</key><string>${unitDshBin(spec)}</string>`,
     '  </dict>',
     '  <key>RunAtLoad</key><true/>',
     '  <key>KeepAlive</key><true/>',
