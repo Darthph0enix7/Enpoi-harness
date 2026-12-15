@@ -18,6 +18,17 @@ flowchart LR
   pkg_plugin_recommendations["plugin-recommendations"]
   svc_pluginRecommendations["ctx.pluginRecommendations<br/>Explicit-need plugin recommendations"]
   pkg_client_ui_plugin_recommendations["client-ui-plugin-recommendations"]
+  pkg_feedback_collect["feedback-collect"]
+  svc_feedbackCollect["ctx.feedbackCollect<br/>Feedback evidence collection"]
+  pkg_command_feedback["command-feedback"]
+  pkg_feedback_triage["feedback-triage"]
+  svc_feedbackTriage["ctx.feedbackTriage<br/>Feedback triage"]
+  pkg_feedback_submit["feedback-submit"]
+  svc_feedbackSubmit["ctx.feedbackSubmit<br/>Feedback submission"]
+  pkg_api_peer["api-peer"]
+  svc_peerService["ctx.peerService<br/>Device-to-device peer API"]
+  pkg_web_setup["web-setup"]
+  svc_webSetup["ctx.webSetup<br/>Web first-run setup"]
   pkg_deepseek_chat_import["deepseek-chat-import"]
   svc_deepseekChatImport["ctx.deepseekChatImport<br/>DeepSeek chat export import"]
   pkg_headless["headless"]
@@ -188,7 +199,6 @@ flowchart LR
   svc_storageDomain["ctx.storageDomain<br/>Domain data facility"]
   pkg_workspace["workspace"]
   svc_messageFeedback["ctx.messageFeedback<br/>Lifecycle-bound message feedback"]
-  pkg_command_feedback["command-feedback"]
   svc_sessionFeedback["ctx.sessionFeedback<br/>Session-level feedback recorder"]
   svc_workspaceRegistry["ctx.workspaceRegistry<br/>Workspace entity registry"]
   svc_sessionQuery["ctx.sessionQuery<br/>Session reads, traces, filters, and search"]
@@ -331,7 +341,6 @@ flowchart LR
   svc_clientModules["ctx.clientModules<br/>Client plugin graph host"]
   pkg_workflow["workflow"]
   svc_workflowEngine["ctx.workflowEngine<br/>Workflow script engine"]
-  pkg_tool_workflow["tool-workflow"]
   pkg_webhook["webhook"]
   svc_webhookRuntime["ctx.webhookRuntime<br/>Webhook rule runtime"]
   pkg_webhook_github["webhook-github"]
@@ -340,6 +349,10 @@ flowchart LR
   pkg_cordis_host_runner["cordis-host-runner"]
   svc_dynamicCordisRunner["ctx.dynamicCordisRunner<br/>Dynamic Cordis package host runner"]
   svc_cordisInspect["ctx.cordisInspect<br/>Dynamic Cordis inspect registry"]
+  pkg_peer["peer"]
+  svc_peerRouting["ctx.peerRouting<br/>Peer routing policy seam"]
+  svc_peerJobBindings["ctx.peerJobBindings<br/>Peer job binding store"]
+  svc_peerProfileIdentity["ctx.peerProfileIdentity<br/>Peer profile identity seam"]
   pkg_experimental_liveshare["experimental-liveshare"]
   svc_liveshareShares["ctx.liveshareShares<br/>Owner share management Remote"]
   pkg_action_cards --> svc_actionCards
@@ -350,6 +363,7 @@ flowchart LR
   pkg_agent_team --> svc_agentTeams
   pkg_api_gateway --> svc_typertGateway
   pkg_api_job_controller --> svc_jobController
+  pkg_api_peer --> svc_peerService
   pkg_api_remote_access --> svc_remoteAccess
   pkg_api_session_controller --> svc_sessionController
   pkg_api_session_controller --> svc_sessionFileReferences
@@ -413,6 +427,9 @@ flowchart LR
   pkg_experimental_speech_to_text_sensevoice --> svc_speechToText
   pkg_experimental_translator --> svc_translator
   pkg_experimental_worktree --> svc_worktrees
+  pkg_feedback_collect --> svc_feedbackCollect
+  pkg_feedback_submit --> svc_feedbackSubmit
+  pkg_feedback_triage --> svc_feedbackTriage
   pkg_file_reference --> svc_fileReferences
   pkg_file_reference_local --> svc_fileReferences
   pkg_forge_gitlab --> svc_forge
@@ -447,6 +464,9 @@ flowchart LR
   pkg_message_feedback --> svc_messageFeedback
   pkg_office_kit --> svc_officeKit
   pkg_otel --> svc_otel
+  pkg_peer --> svc_peerJobBindings
+  pkg_peer --> svc_peerProfileIdentity
+  pkg_peer --> svc_peerRouting
   pkg_permission_presets --> svc_permissionPresets
   pkg_plan_mode --> svc_planMode
   pkg_plugin_manager --> svc_pluginManager
@@ -517,6 +537,7 @@ flowchart LR
   pkg_web_deepseek_api --> svc_web
   pkg_web_fetch_http --> svc_web
   pkg_web_search_deepseek --> svc_web
+  pkg_web_setup --> svc_webSetup
   pkg_webhook --> svc_webhookRuntime
   pkg_workflow --> svc_workflowEngine
   pkg_workflow_ptc --> svc_workflowEngine
@@ -568,6 +589,9 @@ flowchart LR
   svc_deepseekLlmApiExtensions --> pkg_llm_deepseek
   svc_directoryPicker --> pkg_api_workspace_controller
   svc_dynamicCordisRunner --> pkg_tool_cordis
+  svc_feedbackCollect --> pkg_command_feedback
+  svc_feedbackSubmit --> pkg_command_feedback
+  svc_feedbackTriage --> pkg_command_feedback
   svc_fileReferences --> pkg_api_session_controller
   svc_fileUploads --> pkg_api_session_controller
   svc_forge --> pkg_experimental_client_ui_forge
@@ -686,7 +710,6 @@ flowchart LR
   svc_webServer --> pkg_client_modules
   svc_webhookRuntime --> pkg_webhook_github
   svc_workflowEngine --> pkg_tool_ralph
-  svc_workflowEngine --> pkg_tool_workflow
   svc_workingDirectory --> pkg_agent_instructions
   svc_workingDirectory --> pkg_api_terminal_controller
   svc_workingDirectory --> pkg_api_workspace_files
@@ -711,6 +734,11 @@ flowchart LR
 | `ctx.remoteConnection` | `service` | [`client-remote-connection`](../packages/client/remote-connection) | - | - | - | 管理二维码邀请、获批的配对申请、Remote 浏览器凭据和匿名登录文档；Client 提供审批控件及独立的 Token 链接入口。 |
 | `ctx.actionCards` | `service` | [`action-cards`](../packages/interaction/action-cards) | - | [`creation-recommendations`](../packages/extensions/creation-recommendations), [`client-ui-action-cards`](../packages/client/ui-action-cards) | - | 负责卡片状态、用户操作和状态通知；各卡片种类注册自己的动作和处理器。 |
 | `ctx.pluginRecommendations` | `service` | [`plugin-recommendations`](../packages/extensions/plugin-recommendations) | - | [`client-ui-plugin-recommendations`](../packages/client/ui-plugin-recommendations) | - | 读取官方插件卡片的当前目录文本，并在用户点击后通过配置插件管理器启用该插件。 |
+| `ctx.feedbackCollect` | `service` | [`feedback-collect`](../packages/feedback/feedback-collect) | - | [`command-feedback`](../packages/feedback/command-feedback) | - | Builds the feedback payload behind `/feedback`: anonymous system facts, bounded redacted context and salted session facts; it never sends anything itself. |
+| `ctx.feedbackTriage` | `service` | [`feedback-triage`](../packages/feedback/feedback-triage) | - | [`command-feedback`](../packages/feedback/command-feedback) | - | Classifies a payload into strict JSON through one isolated, disposed ephemeral session. |
+| `ctx.feedbackSubmit` | `service` | [`feedback-submit`](../packages/feedback/feedback-submit) | - | [`command-feedback`](../packages/feedback/command-feedback) | - | Posts the payload as one JSON request to the configured endpoint; fail-soft with a single retry. |
+| `ctx.peerService` | `service` | [`api-peer`](../packages/api/peer) | - | - | - | Serves the narrow authenticated `peer` namespace: pairing store, execution latch, ask registry and the caller bridge for paired sessions. |
+| `ctx.webSetup` | `service` | [`web-setup`](../packages/web/web-setup) | - | - | - | Serves the `webSetup` Remote namespace (`status`, `validateProvider`, `applySetup`) the welcome wizard drives to validate a provider credential and apply the first-run setup. |
 | `ctx.deepseekChatImport` | `service` | [`deepseek-chat-import`](../packages/experimental/deepseek-chat-import) | - | - | - | 提供仅 owner 可用的上传路由，把 DeepSeek 会话导出的每个对话导入为一个会话，并提供浏览器先行检查的上传上限。 |
 | `ctx.headlessStartup` | `core` | [`headless`](../packages/bundle/headless) | - | [`headless`](../packages/bundle/headless) | - | 将解析后的任务和运行选项提供给无界面运行器及其 sandbox-policy 配置。 |
 | `ctx.cotTranslation` | `service` | [`experimental-client-ui-cot-translation`](../packages/experimental/client-ui-cot-translation) | - | - | - | 为展开的思考内容提供有界的 Session 翻译请求，不改变模型可见历史。 |
@@ -823,11 +851,14 @@ flowchart LR
 | `ctx.webApp` | `core` | [`web-app`](../packages/bundle/web-app) | - | [`harness-dev-context`](../packages/context/harness-dev-context) | - | web-runtime 行为其 Web GUI 公告一个 URL：配置了 publicUrl 时用它，否则用监听器 origin；DSH_WEB_URL、启动 URL 与 harness-dev-context 读取同一个值。 |
 | `ctx.config` | `service` | [`client-config`](../packages/client/config) | [`client-modules`](../packages/client/modules) | - | - | 只有类型的声明；client-modules 插件面提供对各包当前同步 Config 的只读查询。 |
 | `ctx.clientModules` | `core` | [`client-modules`](../packages/client/modules) | - | [`client-hmr`](../packages/client/hmr) | - | 通过增量 `dsh.client` 扫描组合 __DSH_BOOT__ 入口图，提供插件组合包，并通知重建／图变更订阅方。 |
-| `ctx.workflowEngine` | `seam` | [`workflow`](../packages/workflow/workflow) | [`workflow-ptc`](../packages/workflow/workflow-ptc) | [`tool-workflow`](../packages/workflow/tool-workflow), [`tool-ralph`](../packages/experimental/tool-ralph) | - | 每个上下文使用一个引擎，与 bash 相同，且没有具名提供方注册表；通用工作流与固定 Ralph 消费方启动运行，其中的 agent() 调用通过 ctx.subagents 扇出。 |
+| `ctx.workflowEngine` | `seam` | [`workflow`](../packages/workflow/workflow) | [`workflow-ptc`](../packages/workflow/workflow-ptc) | [`tool-ralph`](../packages/experimental/tool-ralph) | - | 每个上下文使用一个引擎，与 bash 相同，且没有具名提供方注册表；固定 Ralph 消费方启动运行，其中的 agent() 调用通过 ctx.subagents 扇出。 |
 | `ctx.webhookRuntime` | `core` | [`webhook`](../packages/experimental/webhook) | - | [`webhook-github`](../packages/experimental/webhook-github) | - | 提供方适配器分派已认证交付；可信插件注册独立的进程本地规则，runtime 把非 null 结果转换为普通的 Workspace-backed Session，不保留交付或完成状态。 |
 | `ctx.lsp` | `seam` | [`lsp`](../packages/lsp/lsp) | [`lsp-stdio`](../packages/lsp/lsp-stdio) | [`tool-lsp`](../packages/lsp/tool-lsp) | - | 提供方注册与选择，加上恰好四种操作的标准化查询执行；该 seam 不提供协议逃生口，后端必须转换为标准化请求和结果。 |
 | `ctx.dynamicCordisRunner` | `core` | [`cordis-host-runner`](../packages/extensions/cordis-host-runner) | - | [`tool-cordis`](../packages/extensions/tool-cordis) | - | 拥有内存定义注册表、Host 半的 vm 沙箱和 request-run 往返流程；浏览器页面通过其 Remote 命名空间在线访问同一服务。 |
 | `ctx.cordisInspect` | `core` | [`cordis-host-runner`](../packages/extensions/cordis-host-runner) | - | [`tool-cordis`](../packages/extensions/tool-cordis) | - | 注册 Host inspect 提供方、镜像 Client 提供方 manifest，并通过动态 Cordis 传输路由 Client 查询。 |
+| `ctx.peerRouting` | `seam` | `peer` | - | - | - | The peer host reads this structural seam through `ctx.get('peerRouting')`; the deployed profile plugin owns the catalogue, selector rules, chain registry, and route health, while the peer package keeps transport, pairing, and exposure. Without a mounted implementation every routing request fails closed. |
+| `ctx.peerJobBindings` | `seam` | `peer` | - | - | - | The peer host stores one job binding per worker session (job id, integer fence, expiry, limits, tool allow-list, credential reference); the job guard and credential provider read it by session. Without a binding, a worker session has no authority. |
+| `ctx.peerProfileIdentity` | `seam` | `peer` | - | - | - | The peer host asks this structural seam to describe the effective tool and profile view of a worker session; the deployed worker profile provides it. Worker `create` fails and tears the session down when it is missing. |
 | `ctx.liveshareShares` | `service` | [`experimental-liveshare`](../packages/experimental/liveshare) | - | - | - | 以单个 Typert Remote 命名空间发布 owner 分享管理操作，供 owner 客户端面调用；每个方法都委托给同源路由原先使用的同一组操作。 |
 
 维护模式：混合模式。服务从 Cordis 声明中发现；接口、实现和消费方角色在 `scripts/gen-doc-graphs.ts` 中分类，并设有完整性守卫。

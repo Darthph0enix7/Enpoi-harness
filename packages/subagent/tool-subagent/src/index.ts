@@ -356,7 +356,7 @@ function unknownRoleMessage(
  * Tools denied to EVERY child this tool spawns. A worker is a one-shot
  * specialist that reports to the orchestrator: it never delegates, convenes a
  * council or oracle review, curates memory, drives harness-level plan
- * mode/goals/workflows, or asks the user. Deny-only by design —
+ * mode/goals, or asks the user. Deny-only by design —
  * `tools.restrict()` skips deny names it does not know, so a tool added
  * upstream stays available unless this list names it.
  *
@@ -400,7 +400,6 @@ export const SHARED_CHILD_DENY: readonly string[] = [
   'plan_mode',
   'goal',
   'ralph',
-  'workflow',
   'ask_user_question',
   // Sub-agents keep their own todo list and their own memory writes (their
   // sessions are isolated; the operator's default is "let them work").

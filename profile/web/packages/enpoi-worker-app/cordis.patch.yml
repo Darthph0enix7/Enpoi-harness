@@ -158,8 +158,6 @@
   disabled: true
 - id: ui-workspace
   disabled: true
-- id: ui-workflow-run
-  disabled: true
 - id: ui-input-trigger
   disabled: true
 - id: ui-commands

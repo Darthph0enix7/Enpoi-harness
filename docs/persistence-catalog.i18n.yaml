@@ -9,8 +9,8 @@
   en: 1387c4505dde2faf
   zh: 48570fa1c13d6910
 /session-persistence-event-catalog/persistence-type-fingerprints:
-  en: 5d95ba6b9d69ec2a
-  zh: 5d715ee17457cb17
+  en: 5e83c0813209b705
+  zh: ecf918f9ffd37c8d
 /session-persistence-event-catalog/event-envelope:
   en: cc50d9805a991d70
   zh: 2c67cb7073f1bad0
@@ -314,21 +314,6 @@
 /session-persistence-event-catalog/events/tool/tool-result-surface:
   en: e9672fb79fa1394a
   zh: 2e11c2ccd48dedcc
-/session-persistence-event-catalog/events/tool-workflow:
-  en: 1eac7deac6af15f3
-  zh: 1eac7deac6af15f3
-/session-persistence-event-catalog/events/tool-workflow/tool-workflow-agent-end-log-only:
-  en: 77bc3650fec776c4
-  zh: 423c11a52cb11e1a
-/session-persistence-event-catalog/events/tool-workflow/tool-workflow-agent-start-log-only:
-  en: 8e131e9c8210d334
-  zh: 65059ec0c2f5dc95
-/session-persistence-event-catalog/events/tool-workflow/tool-workflow-run-end-log-only:
-  en: 7d4f9675b83814d3
-  zh: 5bfd2fdd82b2f85d
-/session-persistence-event-catalog/events/tool-workflow/tool-workflow-run-start-log-only:
-  en: b96c096b5ff3e03c
-  zh: ec6b06357cbc3398
 /session-persistence-event-catalog/events/turn:
   en: d7e8c999a0851a0c
   zh: d7e8c999a0851a0c
@@ -1143,20 +1128,8 @@
   en: 9d867d1bd8b39a24
   zh: 9d867d1bd8b39a24
 /session-persistence-event-catalog/resolved-persistence-types/tool-removal:
-  en: 5c34a5c80ac2fc2c
-  zh: 5c34a5c80ac2fc2c
-/session-persistence-event-catalog/resolved-persistence-types/tool-workflow-agent-end:
-  en: 2f748dc5ac5f1d00
-  zh: 2f748dc5ac5f1d00
-/session-persistence-event-catalog/resolved-persistence-types/tool-workflow-agent-start:
-  en: 5b98a9c5d099b4ca
-  zh: 5b98a9c5d099b4ca
-/session-persistence-event-catalog/resolved-persistence-types/tool-workflow-run-end:
-  en: 4ca5bfd22fbb8b61
-  zh: 4ca5bfd22fbb8b61
-/session-persistence-event-catalog/resolved-persistence-types/tool-workflow-run-start:
-  en: 0502a869e1e3cb98
-  zh: 0502a869e1e3cb98
+  en: f84d03daf2773c63
+  zh: f84d03daf2773c63
 /session-persistence-event-catalog/resolved-persistence-types/tool-call~2:
   en: dcd492c78cb8ce03
   zh: dcd492c78cb8ce03
@@ -1713,20 +1686,8 @@
   en: 16c3a1a4c0424d72
   zh: 229368718c087b97
 /session-persistence-event-catalog/resolved-persistence-types/toolschema~2:
-  en: 12c14727bb7834e2
-  zh: b0f3c877873c36db
-/session-persistence-event-catalog/resolved-persistence-types/toolworkflowagentenddata:
-  en: ac394442db02e075
-  zh: 3782191860f095f1
-/session-persistence-event-catalog/resolved-persistence-types/toolworkflowagentstartdata:
-  en: b30d7b45639c4d48
-  zh: 97cca691e6952c88
-/session-persistence-event-catalog/resolved-persistence-types/toolworkflowrunenddata:
-  en: 4905fd20255fab76
-  zh: 46ebc17868537607
-/session-persistence-event-catalog/resolved-persistence-types/toolworkflowrunstartdata:
-  en: 7b6d016a221536c4
-  zh: e230577662384d4a
+  en: 9648bfed6bde7c38
+  zh: ab74a06d8c1eee7a
 /session-persistence-event-catalog/resolved-persistence-types/turnendcancelcause:
   en: d1870b4968aa98c7
   zh: 877fd0a4b1f061a7
@@ -1737,14 +1698,8 @@
   en: 1c164dc1b7691b88
   zh: f3596d4000eaa39e
 /session-persistence-event-catalog/resolved-persistence-types/usermessage~2:
-  en: ea60466feb9532af
-  zh: df3d5966bed93a61
-/session-persistence-event-catalog/resolved-persistence-types/workflowagentoutcome:
-  en: 711564ea7898e156
-  zh: 36b88b84a6dc3c7e
-/session-persistence-event-catalog/resolved-persistence-types/workflowstopreason:
-  en: 88b6ae5b98ebee96
-  zh: 6ee7103d36787f72
+  en: c612a3c789e9c438
+  zh: 5c127f360a84fd6d
 /session-persistence-event-catalog/resolved-persistence-types/boolean:
   en: 40616917f0b8f9cc
   zh: 40616917f0b8f9cc
@@ -1761,11 +1716,11 @@
   en: 1ba6e7ad88e21d31
   zh: e87d34b83f357819
 /session-persistence-event-catalog/resolved-persistence-types/number~2:
-  en: 1bcbb9b46010fce3
-  zh: 32b249013c544256
+  en: 06c253ae10de1f86
+  zh: 28127da999c5f664
 /session-persistence-event-catalog/resolved-persistence-types/string:
-  en: c557995cc6b14f94
-  zh: db0765461ec73a33
+  en: 79ebdf64d0cdb821
+  zh: 863d934ba5969f3f
 /session-persistence-event-catalog/resolved-persistence-types/string~2:
   en: 0089620bf4638263
   zh: 1922bef1713094bb
@@ -2730,20 +2685,8 @@
   en: 45ff4145d9e2c7d4
   zh: 36a346ff729c4b84
 /session-persistence-event-catalog/resolved-persistence-types/type-tool-call-delta:
-  en: 57c4f001ab5ed094
-  zh: b3be48d3c4b10b30
-/session-persistence-event-catalog/resolved-persistence-types/type-tool-workflow-agent-end:
-  en: 8eb5e1eb95722bc7
-  zh: 8dd5980029600648
-/session-persistence-event-catalog/resolved-persistence-types/type-tool-workflow-agent-start:
-  en: 557cbf925d0d118a
-  zh: cdea625fa2ad1c33
-/session-persistence-event-catalog/resolved-persistence-types/type-tool-workflow-run-end:
-  en: bb5da0ee7d289b9c
-  zh: 2e6703d11142f065
-/session-persistence-event-catalog/resolved-persistence-types/type-tool-workflow-run-start:
-  en: 939c100f8a590003
-  zh: b372827fffc17b1c
+  en: 244e498f44d1f6d2
+  zh: 4482ac21490d908a
 /session-persistence-event-catalog/resolved-persistence-types/type-tool-call:
   en: fa99a04f82d0f7d0
   zh: 0f900151f73276e7

@@ -510,7 +510,6 @@ const EXPECTED_TOOLS = [
   'wait_agent',
   'web_fetch',
   'web_search',
-  'workflow',
   'write',
 ]
 

@@ -48,6 +48,7 @@ step('force host compiler (clean-checkout strictness)', process.execPath, ['--ma
 step('force client compiler (clean-checkout strictness)', process.execPath, ['--max-old-space-size=8192', tsc, '-b', join(root, 'tsconfig.client.json'), '--force'])
 
 pnpm(['run', 'verify-profile-bundles'])
+step('verify fork removals', process.execPath, ['scripts/verify-fork-removals.mjs'])
 
 for (const catalog of [
   'verify-config-catalog',

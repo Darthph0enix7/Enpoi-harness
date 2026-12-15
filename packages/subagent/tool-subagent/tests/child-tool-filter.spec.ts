@@ -27,7 +27,6 @@ const SHARED_DENY = [
   'plan_mode',
   'goal',
   'ralph',
-  'workflow',
   'ask_user_question',
   // Operator default: sub-agents keep their OWN todo list and their OWN
   // memory writes (isolated sessions), so these are not denied.

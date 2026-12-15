@@ -31,7 +31,7 @@ The shipped group catalog is data (`packages/enpoi-tool-groups/src/catalog.ts:86
 | `plan` | static | exit_plan_mode |
 | `councils` | static | chorus, council_list, council_register, oracle_review, request_evidence, roundtable |
 | `jobs` | static | job_kill, job_list, job_output |
-| `workflow` | static | ralph, workflow |
+| `ralph` | static | ralph |
 | `reporting` | static | fast_report |
 | `whiteboard` (Board = project briefing) | static | board_read, board_write |
 | `context` (Context) | static | ctx_search, ctx_expand |

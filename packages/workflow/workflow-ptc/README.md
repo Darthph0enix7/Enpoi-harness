@@ -25,15 +25,17 @@ Run JavaScript workflows in fresh Node processes under the calling Session's fil
 <a id="use-this-package"></a>
 ## Use this package
 
-Mount this engine in a composition that provides subagents, sandbox policy and the [Node PTC runtime](../../ptc-runtime/ptc-runtime-node/README.md). It supplies workflow execution for `dsh-tool-workflow` and for `dsh-tool-ralph` when explicitly enabled. Ralph remains disabled in shipped defaults. The engine rejects non-TypeScript PTC providers when it loads.
+Mount this engine in a composition that provides subagents, sandbox policy and the [Node PTC runtime](../../ptc-runtime/ptc-runtime-node/README.md). It supplies workflow execution for `dsh-tool-ralph` when explicitly enabled; the fork removed the model-facing `workflow` tool. Ralph remains disabled in shipped defaults. The engine rejects non-TypeScript PTC providers when it loads.
 
 ### Minimal configuration
 
 With those dependencies available, mount the engine and its model-facing consumer:
 
 ```yaml
-- name: '@deepseek-ai/dsh-workflow-ptc'
-- name: '@deepseek-ai/dsh-tool-workflow'
+- id: workflow-ptc
+  name: '@deepseek-ai/dsh-workflow-ptc'
+  config:
+    provider: spawn
 ```
 
 | Field | Default | Meaning |
@@ -108,7 +110,7 @@ Use these references for the shared execution guarantees and workflow contracts.
 - [Workflow subsystem](../../../docs/subsystems/workflow.md) — request, result and event definitions.
 - [Workflow service](../workflow/README.md) — caller-owned runs and cleanup.
 - [Node PTC runtime](../../ptc-runtime/ptc-runtime-node/README.md) — file policy, process limits and deployment choices.
-- [workflow tool](../tool-workflow/README.md) — model-facing scripted orchestration.
+- [Ralph tool](../../experimental/tool-ralph/README.md) — the kept consumer.
 - [Ralph tool](../../experimental/tool-ralph/README.md) — opt-in fixed fresh-agent iteration.
 - [Workflow sandbox reuse](../../../.agents/notes/implemented/architecture/2026-09-13-workflow-ptc-sandbox-reuse.md) — execution ownership and tradeoffs.
 

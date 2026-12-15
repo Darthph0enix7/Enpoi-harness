@@ -88,8 +88,8 @@ var init_locales = __esm({
       "group.councils.purpose": "oracle \u8BC4\u5BA1\u3001\u5706\u684C\u8FA9\u8BBA\u4E0E chorus \u5934\u8111\u98CE\u66B4",
       "group.jobs.label": "\u540E\u53F0\u4EFB\u52A1",
       "group.jobs.purpose": "\u5217\u51FA\u3001\u8BFB\u53D6\u5E76\u505C\u6B62\u540E\u53F0 shell \u4EFB\u52A1",
-      "group.workflow.label": "\u5DE5\u4F5C\u6D41",
-      "group.workflow.purpose": "\u8FD0\u884C\u786E\u5B9A\u6027\u7684 workflow \u4E0E ralph \u7A0B\u5E8F",
+      "group.ralph.label": "Ralph",
+      "group.ralph.purpose": "\u8FD0\u884C\u786E\u5B9A\u6027\u7684 ralph \u5FAA\u73AF",
       "group.reporting.label": "\u62A5\u544A",
       "group.reporting.purpose": "\u5FEB\u901F\u7684\u7ED3\u6784\u5316\u8FDB\u5EA6\u62A5\u544A",
       "group.whiteboard.label": "\u770B\u677F\uFF08\u9879\u76EE\u7B80\u62A5\uFF09",
@@ -122,8 +122,8 @@ var init_locales = __esm({
       "group.councils.purpose": "oracle review, roundtable debate, and chorus brainstorming",
       "group.jobs.label": "Jobs",
       "group.jobs.purpose": "list, read, and stop background shell jobs",
-      "group.workflow.label": "Workflows",
-      "group.workflow.purpose": "run deterministic workflow and ralph programs",
+      "group.ralph.label": "Ralph",
+      "group.ralph.purpose": "run deterministic ralph loops",
       "group.reporting.label": "Reporting",
       "group.reporting.purpose": "fast structured progress reports",
       "group.whiteboard.label": "Board (project briefing)",
@@ -454,13 +454,13 @@ var init_catalog = __esm({
         members: ["job_kill", "job_list", "job_output"]
       },
       {
-        id: "workflow",
-        label: "Workflows",
-        purpose: "run deterministic workflow and ralph programs",
+        id: "ralph",
+        label: "Ralph",
+        purpose: "run deterministic ralph loops",
         mode: "static",
         preAttach: [],
         enabled: true,
-        members: ["ralph", "workflow"]
+        members: ["ralph"]
       },
       {
         id: "reporting",

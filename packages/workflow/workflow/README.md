@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Run a plain-JavaScript orchestration script that fans work out to subagents and returns the script's final JSON value. Scripts can use `agent()`, `parallel()`, `pipeline()`, `phase()`, and `log()`; models normally access them through the `workflow` tool. Each run belongs to its caller, attributes every child to the invoking agent, resolves failures and cancellation without rejecting its result, and awaits script and child cleanup during disposal. The caller must supply an execution engine, allowing the isolation strategy to change without altering visible behavior.
+Run a plain-JavaScript orchestration script that fans work out to subagents and returns the script's final JSON value. Scripts can use `agent()`, `parallel()`, `pipeline()`, `phase()`, and `log()`; the fork's only model-facing consumer is the fixed Ralph loop (`dsh-tool-ralph`), after the `workflow` tool was removed (see `fork-removals.json`). Each run belongs to its caller, attributes every child to the invoking agent, resolves failures and cancellation without rejecting its result, and awaits script and child cleanup during disposal. The caller must supply an execution engine, allowing the isolation strategy to change without altering visible behavior.
 
 ## Table of Contents
 
@@ -29,7 +29,7 @@ Run a workflow when a task decomposes into many independent pieces that one scri
 
 ### The model-facing path
 
-The model reaches the capability through the `workflow` tool from `dsh-tool-workflow`, which owns the call schema and result envelope; the engine supplies the execution underneath. A tool call submits `meta`, `script`, and optional `args` and returns `{ runId, agentsStarted, result }` when the run completes. The tool blocks the parent turn until the whole workflow settles, so the model sees one final outcome, never intermediate child messages.
+The fork removed the model-facing `workflow` tool (`dsh-tool-workflow`) completely. The engine remains for the fixed `tool-ralph` consumer, which supplies the request and awaits one final outcome rather than exposing intermediate child messages.
 
 ### Running a workflow script
 
@@ -101,7 +101,7 @@ Read these pages when the package-level contract is not enough. They move from t
 
 - [Workflow subsystem](../../../docs/subsystems/workflow.md) — the full type vocabulary, start request, and event payloads.
 - [Group map](../README.md) — the workflow capability family and its packages.
-- [workflow tool](../tool-workflow/README.md) — the model-facing consumer that owns the call schema and result envelope.
+- [Ralph tool](../../experimental/tool-ralph/README.md) — the only kept consumer of this engine.
 - [PTC workflow engine](../workflow-ptc/README.md) — the current execution engine and its isolation boundary.
 - [historical Dynamic workflows Agent Note](../../../.agents/notes/archived/feature/2026-07-05-dynamic-workflows.md) — the seam design and its decisions.
 
@@ -110,7 +110,7 @@ Read these pages when the package-level contract is not enough. They move from t
 <a id="model-experience"></a>
 ## Model Experience
 
-Indirectly, through its consumer `dsh-tool-workflow` and a workflow engine, which render the parent tool result and the child-agent requests.
+Indirectly, through its `tool-ralph` consumer and a workflow engine, which render the parent tool result and the child-agent requests.
 
 #### KV Cache effect
 

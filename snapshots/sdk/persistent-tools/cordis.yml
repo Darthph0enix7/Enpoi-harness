@@ -95,11 +95,6 @@
 - id: tool-subagent-fork
   name: '@deepseek-ai/dsh-tool-subagent'
   disabled: true
-
-- id: tool-workflow
-  name: '@deepseek-ai/dsh-tool-workflow'
-  disabled: true
-
 - id: tool-todo
   name: '@deepseek-ai/dsh-tool-todo'
   disabled: true

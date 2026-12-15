@@ -323,12 +323,12 @@ export const SHIPPED_TOOL_DEFAULTS: Record<string, PermissionPolicy> = {
   // carded the orchestrator for state it owns.
   create_goal: 'allow', get_goal: 'allow', update_goal: 'allow',
   exit_plan_mode: 'allow',
-  ralph: 'allow', workflow: 'allow',
+  ralph: 'allow',
   // The child-scoped completion tool a structured subagent MUST call to finish
-  // (a Ralph round, or any workflow `agent(prompt, { schema })`). It only
+  // (a Ralph round). It only
   // records the child's report on that child's own scope — no filesystem,
-  // network, or fleet effect — so an ask here parks an unattended Ralph or
-  // workflow loop on an approval card for its own completion. Observed live:
+  // network, or fleet effect — so an ask here parks an unattended Ralph
+  // loop on an approval card for its own completion. Observed live:
   // a Ralph round child forwarded an approval card for `structured_output`
   // (matched rule: defaults) before the loop could complete.
   structured_output: 'allow',

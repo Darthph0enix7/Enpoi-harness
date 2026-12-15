@@ -129,7 +129,6 @@
     { "path": "./packages/client/ui-tool" },
     { "path": "./packages/client/ui-update" },
     { "path": "./packages/client/ui-deliverables/tsconfig.client.json" },
-    { "path": "./packages/client/ui-workflow-run" },
     { "path": "./packages/client/ui-workspace/tsconfig.client.json" },
     { "path": "./packages/client/ui-input-trigger" },
     { "path": "./packages/client/ui-commands" },

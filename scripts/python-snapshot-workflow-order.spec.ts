@@ -11,8 +11,14 @@ import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-test
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import * as spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import { MockAdapter, textResponse } from '../packages/core/agent-loop/tests/mock-adapter.ts'
-import type {} from '@deepseek-ai/dsh-tool-workflow/types'
 import type {} from '@deepseek-ai/dsh-session-log-deepseek'
+// Legacy tool-workflow records remain readable after the fork removed the tool.
+declare module '@deepseek-ai/dsh-session/types' {
+  interface SessionEventMap {
+    'tool-workflow/agent-start': { runId: WorkflowRunId; seq: number; label: string; childId: SessionId }
+    'tool-workflow/run-start': { runId: WorkflowRunId; name: string }
+  }
+}
 import { afterEach, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error Scenario plugins are runtime JavaScript without declaration artifacts.
 import * as fixtureModule from './fixtures/python-snapshot-workflow-order.mjs'

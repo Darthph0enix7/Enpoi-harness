@@ -122,7 +122,6 @@
 @deepseek-ai/dsh-client-ui-trajectory	../../../../packages/client/ui-trajectory
 @deepseek-ai/dsh-client-ui-update	../../../../packages/client/ui-update
 @deepseek-ai/dsh-client-ui-user-questions	../../../../packages/client/ui-user-questions
-@deepseek-ai/dsh-client-ui-workflow-run	../../../../packages/client/ui-workflow-run
 @deepseek-ai/dsh-client-ui-workspace	../../../../packages/client/ui-workspace
 @deepseek-ai/dsh-client-web	../../../../packages/client/web
 @deepseek-ai/dsh-cmdline	../../../../packages/boot/cmdline
@@ -387,7 +386,6 @@
 @deepseek-ai/dsh-tool-testkit	../../../../packages/test-support/tool-testkit
 @deepseek-ai/dsh-tool-todo	../../../../packages/todo/tool-todo
 @deepseek-ai/dsh-tool-web	../../../../packages/web/tool-web
-@deepseek-ai/dsh-tool-workflow	../../../../packages/workflow/tool-workflow
 @deepseek-ai/dsh-tool-workspace-dependencies	../../../../packages/skill/tool-workspace-dependencies
 @deepseek-ai/dsh-tools	../../../../packages/core/tools
 @deepseek-ai/dsh-typert-generator	../../../../packages/typert/generator

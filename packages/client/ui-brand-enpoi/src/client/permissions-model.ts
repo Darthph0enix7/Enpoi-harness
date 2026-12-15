@@ -112,7 +112,7 @@ export interface OrchestrationSettingsView {
 export const CORE_PERMISSION_TOOLS: readonly string[] = [
   'bash', 'read', 'read_image', 'glob', 'grep', 'edit', 'write', 'todo_write',
   'web_search', 'skill',
-  'subagent', 'workflow', 'ralph', 'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode',
+  'subagent', 'ralph', 'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode',
   'tool_groups', 'present',
   'job_output', 'job_list', 'job_kill', 'oracle_review', 'request_evidence',
   'roundtable', 'chorus', 'memory_save', 'memory_search', 'memory_rescind',

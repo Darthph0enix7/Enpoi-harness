@@ -58,7 +58,7 @@ import { buildMirrorData, buildRepoMirrorData, checkMirror, mirrorPaths } from '
  * the default inventory fixture does not carry it.
  */
 const INTEGRATED_TOOLS = [
-  'create_goal', 'get_goal', 'update_goal', 'ralph', 'workflow',
+  'create_goal', 'get_goal', 'update_goal', 'ralph',
   'tool_groups', 'cordis_inspect', 'plugin_manager',
   'council_register',
 ] as const
