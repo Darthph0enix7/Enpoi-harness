@@ -55,12 +55,39 @@ substantial or parallel work. It chooses among `errand` (browser/devices),
 `organizer` (calendar, Tasks, rules, automations), `librarian` (research) and
 the harness roles `fixer`, `explorer`, `designer`.
 
+## Jarvis-owned capabilities (2.46+)
+
+- **MCP servers**: `jarvis.mcpServers` (name, url or command+args, headers as
+  credential refs, enabled) mount as `mcp-client` rows inside the `jarvis`
+  preset scope, so only Jarvis sessions and their sub-agents see their tools.
+  Live settings edits re-register the preset. Failures show in `status.get`
+  (the additive `mcp` extension on status) and `lastError`; `tools.refresh`
+  re-lists or rejects with the failure reason (D2), and the hub header provider
+  is installed before the preset registers (D1).
+- **Skills**: `jarvis.skills.dir` (default `<workdir>/.jarvis/skills`) is
+  loaded through a preset-scoped `skill-filesystem` provider and `tool-skill`
+  with coding skills excluded unless listed in `jarvis.skills.include`. The
+  orchestrator can call `jarvis_skill_write` (or write the file) and the skill
+  is available in the next job without a restart.
+- **Tools**: `jarvis.tools.dir/manifest.json` declares script tools registered
+  in the Jarvis preset scope (`jarvis_<id>` or explicit `name`), hot-reloaded
+  from the manifest, persisted across restarts and listed in the settings
+  artifact.
+- **Settings view**: the Web/TUI settings form shows every setting; the
+  `jarvis.status` settings artifact (settings `describeArtifact`) carries the
+  live MCP servers/status, Jarvis skill list, tools manifest list and memory
+  store path/size/fact count.
+
 ## Memory
 
-The Jarvis store is separate from coding memory by default
-(`$DSH_HOME/jarvis/memory.db`). The hub adds, confirms and rescinds facts over
-the protocol; hub facts carry trust `jarvis-hub`, and a rescinded fact is never
-returned.
+The Jarvis store is separate from coding memory (`memory.path` or
+`$DSH_HOME/jarvis/memory.db`). Jarvis sessions' `memory_save/search/confirm/
+rescind` tools are overridden in the Jarvis preset scope and read/write only
+this store; coding sessions use the global `enpoi-memory` store and never see
+Jarvis facts. `memory.searchOtherStores` (default `false`) adds labelled
+read-only coding-store hits to Jarvis `memory_search`. The hub adds, confirms
+and rescinds facts over the protocol into the Jarvis store only; hub facts
+carry trust `jarvis-hub`, and a rescinded fact is never returned.
 
 ## Restart and update
 
@@ -93,7 +120,9 @@ references), `ctx.sessionBudgets` (hard tree budgets), `ctx.contextScopes`
 (scoped v2 engine) and `ctx.hostStatus` (doctor/status row). Each has a
 capability check, so the plugin also loads on an older 2.43 composition.
 
-Two items are still not seams: a global sub-agent concurrency cap (the harness
-limit applies) and a per-job route override beyond the orchestrator route
-(`hubRouteOverride`/`allowedRoutes`/per-role routes are read but fully enforced
-only once a route seam exists).
+Two items are still not seams (98): `limits.maxConcurrentSubagents` has no
+per-preset-tree concurrency seam (use the harness
+`enpoi-orchestration.parameters.subagents.maxActive` limit) and per-role child
+routes (`subagents.roles`) remain advisory until a per-tree role-route seam
+exists (write `enpoi-orchestration.personas.<role>` today). Per-job routes
+(`hubRouteOverride`/`allowedRoutes`) are enforced when a job carries a route.

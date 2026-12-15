@@ -1,7 +1,8 @@
 // src/index.ts
-import { existsSync as existsSync2, mkdirSync as mkdirSync3, rmSync } from "node:fs";
-import { homedir } from "node:os";
-import { join as join2 } from "node:path";
+import { existsSync as existsSync4, mkdirSync as mkdirSync4, readdirSync, readFileSync as readFileSync3, rmSync } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { join as join3 } from "node:path";
+import { scopeOf } from "@deepseek-ai/dsh-scope";
 import Schema from "@deepseek-ai/schemastery";
 
 // src/core.ts
@@ -263,6 +264,9 @@ var DEFAULT_READ_ONLY_TOOLS = [
   "todo_read",
   "web_search",
   "web_fetch",
+  "mcp",
+  "memory_search",
+  "skill",
   "mcp__jarvis-hub__knowledge_search",
   "mcp__jarvis-hub__knowledge_facts",
   "mcp__jarvis-hub__calendar_agenda",
@@ -445,7 +449,9 @@ var WorkerCore = class {
       try {
         await this.options.onRefreshTools?.();
       } catch (error) {
-        this.state.setLastError(`tool refresh failed: ${error instanceof Error ? error.message : String(error)}`);
+        const message = error instanceof Error ? error.message : String(error);
+        this.state.setLastError(`tool refresh failed: ${message}`.slice(0, 500));
+        return { type: "ack", requestId: request.requestId, status: "rejected", reason: `tool refresh failed: ${message}`.slice(0, 500) };
       }
       return { type: "ack", requestId: request.requestId, status: "accepted" };
     }
@@ -601,7 +607,11 @@ var WorkerCore = class {
         subagents: settings.subagentsRoute ?? "inherit"
       },
       usage: jobs.filter((job) => job.usage > 0).map((job) => ({ jobId: job.jobId, tokens: job.usage })),
-      ...this.state.value.lastError === void 0 ? {} : { lastError: { code: "worker", message: this.state.value.lastError } }
+      ...this.state.value.lastError === void 0 ? {} : { lastError: { code: "worker", message: this.state.value.lastError } },
+      ...(() => {
+        const mcp = this.options.mcpStatus?.();
+        return mcp === void 0 ? {} : { mcp };
+      })()
     };
   }
   /** Emit the periodic status event. */
@@ -756,7 +766,7 @@ var WorkerCore = class {
     const openedAt = this.now();
     const expiresAt = openedAt + this.options.settings().askTimeoutMs;
     const effectClass = effect !== void 0 && EFFECT_CLASSES.has(effect) ? effect : void 0;
-    const answer2 = new Promise((resolve) => {
+    const answer2 = new Promise((resolve2) => {
       const ask = {
         askId: askId2,
         jobId: jobId2,
@@ -768,7 +778,7 @@ var WorkerCore = class {
         ...effectClass === void 0 ? {} : { effect: effectClass },
         openedAt,
         expiresAt,
-        resolve,
+        resolve: resolve2,
         timer: void 0
       };
       ask.timer = setTimeout(() => {
@@ -1008,10 +1018,10 @@ var ProtocolEndpoint = class {
     server.on("upgrade", (req, socket, head) => {
       void this.upgrade(req, socket, head);
     });
-    await new Promise((resolve, reject) => {
+    await new Promise((resolve2, reject) => {
       server.once("error", reject);
       server.listen(this.options.port, this.options.host ?? "127.0.0.1", () => {
-        resolve();
+        resolve2();
       });
     });
     const address = server.address();
@@ -1030,15 +1040,15 @@ var ProtocolEndpoint = class {
     this.server = void 0;
     this.wss = void 0;
     await Promise.all([
-      server === void 0 ? Promise.resolve() : new Promise((resolve) => {
+      server === void 0 ? Promise.resolve() : new Promise((resolve2) => {
         server.close(() => {
-          resolve();
+          resolve2();
         });
         server.closeAllConnections?.();
       }),
-      wss === void 0 ? Promise.resolve() : new Promise((resolve) => {
+      wss === void 0 ? Promise.resolve() : new Promise((resolve2) => {
         wss.close(() => {
-          resolve();
+          resolve2();
         });
       })
     ]);
@@ -1196,7 +1206,7 @@ function bounded(reason) {
 
 // src/memory.ts
 import { createHash, randomUUID as randomUUID2 } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 var HUB_TRUST = "jarvis-hub";
@@ -1236,11 +1246,14 @@ function normalizeCategory(value) {
 var JarvisMemory = class {
   db;
   ownsDb;
+  /** Database file path, or empty for an in-memory/test handle. */
+  filePath;
   /**
    * @param file - database file path; a missing directory is created.
    * @param db - optional pre-opened handle (tests).
    */
   constructor(file, db) {
+    this.filePath = db === void 0 ? file : "";
     if (db === void 0) {
       mkdirSync(dirname(file), { recursive: true });
       this.db = new DatabaseSync(file);
@@ -1275,6 +1288,8 @@ var JarvisMemory = class {
     if (fact2.length === 0 || fact2.length > 2e3) throw new Error("fact must be 1\u20132000 characters");
     const tags = [input.tags ?? "", ...input.subject === void 0 ? [] : [`subject=${input.subject}`], ...input.source === void 0 ? [] : [`source=${input.source}`]].filter((tag) => tag.length > 0).join(",").slice(0, 256);
     const category = normalizeCategory(input.category);
+    const trust = input.trust ?? HUB_TRUST;
+    const origin = input.origin ?? "jarvis-hub";
     const existing = this.handle.prepare(
       `SELECT id FROM facts WHERE fact = ? AND category = ? AND state != 'rescinded' LIMIT 1`
     ).get(fact2, category);
@@ -1284,8 +1299,8 @@ var JarvisMemory = class {
     const now = Date.now();
     this.handle.prepare(
       `INSERT INTO facts (id, fact, category, tags, state, trust, origin, created_at, committed_at)
-       VALUES (?, ?, ?, ?, 'committed', ?, 'jarvis-hub', ?, ?)`
-    ).run(id, fact2, category, tags, HUB_TRUST, now, now);
+       VALUES (?, ?, ?, ?, 'committed', ?, ?, ?, ?)`
+    ).run(id, fact2, category, tags, trust, origin, now, now);
     return { factId: id, duplicate: false };
   }
   /**
@@ -1350,11 +1365,64 @@ var JarvisMemory = class {
     ).all(Math.max(1, Math.min(1e3, limit)));
     return rows.map(toFact);
   }
+  /** Store path and on-disk size in bytes (read-only status surface). */
+  stats() {
+    let sizeBytes = 0;
+    if (this.filePath !== "") {
+      for (const file of [this.filePath, `${this.filePath}-wal`, `${this.filePath}-shm`]) {
+        try {
+          if (existsSync(file)) sizeBytes += statSync(file).size;
+        } catch {
+        }
+      }
+    }
+    let facts = 0;
+    try {
+      facts = this.countActive();
+    } catch {
+    }
+    return { path: this.filePath, sizeBytes, facts };
+  }
+  /** Count non-rescinded facts. */
+  countActive() {
+    const row = this.handle.prepare(`SELECT COUNT(*) AS n FROM facts WHERE state != 'rescinded'`).get();
+    return Number(row?.n ?? 0);
+  }
   /** Close the database; a test-supplied handle stays owned by its caller. */
   close() {
     if (this.ownsDb) this.db?.close();
   }
 };
+function searchOtherMemoryStore(file, query, limit = 10) {
+  const term = query.trim();
+  if (file === "" || term.length === 0 || !existsSync(file)) return [];
+  let db;
+  try {
+    db = new DatabaseSync(file, { readOnly: true });
+    const rows = db.prepare(
+      `SELECT c.id, c.fact, c.category, c.state, c.source_trust, c.origin, c.created_at
+       FROM claims_fts JOIN claims c ON c.rowid = claims_fts.rowid
+       WHERE claims_fts MATCH ? AND c.state NOT IN ('rescinded','orphaned_cancelled')
+       ORDER BY rank LIMIT ?`
+    ).all(term, Math.max(1, Math.min(50, limit)));
+    return rows.map((row) => ({
+      id: String(row.id),
+      fact: String(row.fact),
+      category: String(row.category),
+      state: String(row.state),
+      trust: String(row.source_trust),
+      origin: String(row.origin),
+      createdAt: Number(row.created_at)
+    }));
+  } catch {
+    return [];
+  } finally {
+    try {
+      db?.close();
+    } catch {
+    }
+  }
+}
 function toFact(row) {
   return {
     id: String(row.id),
@@ -1455,7 +1523,7 @@ async function registerJarvisRoles(ctx, personas = {}) {
         return async () => {
         };
       }
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await new Promise((resolve2) => setTimeout(resolve2, 50));
     }
   }
   return async () => {
@@ -2020,7 +2088,7 @@ function summarize(text2, status) {
 }
 
 // src/state.ts
-import { existsSync, mkdirSync as mkdirSync2, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname as dirname2 } from "node:path";
 var MAX_REQUESTS = 1e3;
 var REQUEST_TTL_MS = 24 * 60 * 60 * 1e3;
@@ -2042,7 +2110,7 @@ var StateStore = class {
   state;
   writing = Promise.resolve();
   load() {
-    if (!existsSync(this.file)) return empty();
+    if (!existsSync2(this.file)) return empty();
     try {
       const parsed = JSON.parse(readFileSync(this.file, "utf8"));
       if (parsed.version !== 1 || typeof parsed.seq !== "number" || typeof parsed.jobs !== "object" || parsed.jobs === null) return empty();
@@ -2126,9 +2194,477 @@ var StateStore = class {
   }
 };
 
+// src/preset.ts
+import { existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync2, renameSync as renameSync2, watch, writeFileSync as writeFileSync2 } from "node:fs";
+import { homedir } from "node:os";
+import { join as join2, resolve } from "node:path";
+function expandHomePath(path) {
+  if (path === "~") return homedir();
+  if (path.startsWith("~/")) return join2(homedir(), path.slice(2));
+  return path;
+}
+function dshHomePath() {
+  return process.env.DSH_HOME ?? join2(homedir(), ".dsh");
+}
+function codingMemoryPath() {
+  return process.env.DSH_MEMORY_DB ?? join2(dshHomePath(), "memory.db");
+}
+function resolveJarvisMemoryPath(configured) {
+  const trimmed = configured.trim();
+  return trimmed === "" ? JarvisMemory.defaultPath(dshHomePath()) : expandHomePath(trimmed);
+}
+var CATEGORIES = ["RULES", "ARCHITECTURE", "CONSTRAINTS", "CONFIG_VALUES", "NAMING", "PROJECT"];
+function registerPresetMemoryTools(ctx, memory, options) {
+  const factsSchema = {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      facts: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            id: { type: "string" },
+            category: { type: "string" },
+            origin: { type: "string" },
+            savedAt: { type: "string" },
+            state: { type: "string" },
+            trust: { type: "string" },
+            fact: { type: "string" }
+          },
+          required: ["id", "fact"]
+        }
+      },
+      note: { type: "string" },
+      omitted: { type: "integer" }
+    },
+    required: ["facts"]
+  };
+  ctx.tools.register({
+    name: "memory_save",
+    description: "Save one durable fact to the Jarvis memory store (separate from coding memory). One self-contained sentence, <=400 chars, no secrets.",
+    parameters: {
+      type: "object",
+      properties: {
+        fact: { type: "string", description: "The durable fact (<=400 chars, self-contained)" },
+        category: { type: "string", enum: [...CATEGORIES], description: "RULES | ARCHITECTURE | CONSTRAINTS | CONFIG_VALUES | NAMING | PROJECT" },
+        tags: { type: "string", description: "Optional space-separated keywords" }
+      },
+      required: ["fact", "category"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: { saved: { type: "boolean" }, id: { type: "string" }, state: { type: "string" }, note: { type: "string" } },
+        required: ["saved"]
+      },
+      render: (_args, raw) => {
+        const v = raw;
+        return [{ type: "text", text: v.saved ? `Memory saved: ${String(v.id)} (${String(v.state)})` : `Memory NOT saved \u2014 ${String(v.note ?? "")}` }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const fact2 = String(args.fact ?? "").trim().slice(0, 400);
+      if (fact2.length === 0) return { saved: false, note: "empty fact" };
+      try {
+        const result = memory.add({
+          fact: fact2,
+          category: String(args.category ?? "PROJECT"),
+          tags: String(args.tags ?? ""),
+          trust: "jarvis-session",
+          origin: "jarvis-session"
+        });
+        return result.duplicate ? { saved: false, id: result.factId, state: "committed", note: "Duplicate fact already stored" } : { saved: true, id: result.factId, state: "committed", note: `Saved as ${result.factId}` };
+      } catch (error) {
+        return { saved: false, note: error instanceof Error ? error.message : String(error) };
+      }
+    }
+  });
+  ctx.tools.register({
+    name: "memory_search",
+    description: "Search the Jarvis memory store (separate from coding memory). Returns saved facts with id, category, origin, date, state and trust. With memory.searchOtherStores enabled, read-only matches from the coding memory store are included and labelled.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "What you are looking for \u2014 natural language or keywords" },
+        limit: { type: "integer", description: "Max results" }
+      },
+      required: ["query"]
+    },
+    output: {
+      schema: factsSchema,
+      render: (_args, raw) => {
+        const v = raw;
+        const rows = Array.isArray(v.facts) ? v.facts.map((f) => `\u2022 ${f.id} ${f.category} [${f.origin} ${f.savedAt}] state=${f.state} trust=${f.trust} \u2014 ${f.fact}`) : [];
+        return [{ type: "text", text: rows.join("\n") || "No matching memory." }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const query = String(args.query ?? "");
+      const rawLimit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.trunc(args.limit) : 10;
+      const limit = Math.max(1, Math.min(50, rawLimit));
+      const rows = memory.search(query, limit).map((fact2) => ({
+        id: fact2.id,
+        category: fact2.category,
+        origin: fact2.origin,
+        savedAt: new Date(fact2.createdAt).toISOString(),
+        state: String(fact2.state),
+        trust: fact2.trust,
+        fact: fact2.fact
+      }));
+      if (options.searchOtherStores) {
+        const other = searchOtherMemoryStore(codingMemoryPath(), query, limit);
+        for (const fact2 of other) {
+          if (rows.some((row) => row.id === fact2.id)) continue;
+          rows.push({
+            id: fact2.id,
+            category: fact2.category,
+            origin: `coding:${fact2.origin}`,
+            savedAt: new Date(fact2.createdAt).toISOString(),
+            state: fact2.state,
+            trust: fact2.trust,
+            fact: fact2.fact
+          });
+        }
+      }
+      const facts = rows.slice(0, limit);
+      return { facts, note: `${facts.length} fact(s)`, ...rows.length > limit ? { omitted: rows.length - limit } : {} };
+    }
+  });
+  ctx.tools.register({
+    name: "memory_confirm",
+    description: "Confirm (commit) a Jarvis memory fact by id.",
+    parameters: { type: "object", properties: { id: { type: "string", description: "Fact id" } }, required: ["id"] },
+    output: {
+      schema: { type: "object", additionalProperties: false, properties: { confirmed: { type: "boolean" }, id: { type: "string" }, note: { type: "string" } }, required: ["confirmed"] },
+      render: (_a, raw) => {
+        const v = raw;
+        return [{ type: "text", text: v.confirmed ? `Memory confirmed: ${String(v.id)}` : String(v.note ?? "Not confirmed.") }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const id = String(args.id ?? "");
+      return memory.confirm(id) ? { confirmed: true, id } : { confirmed: false, note: `Unknown or rescinded fact "${id}"` };
+    }
+  });
+  ctx.tools.register({
+    name: "memory_rescind",
+    description: "Rescind (tombstone) a Jarvis memory fact by id or content hash.",
+    parameters: { type: "object", properties: { id: { type: "string", description: "Fact id" }, reason: { type: "string", description: "Optional reason" } }, required: ["id"] },
+    output: {
+      schema: { type: "object", additionalProperties: false, properties: { rescinded: { type: "boolean" }, note: { type: "string" } }, required: ["rescinded"] },
+      render: (_a, raw) => {
+        const v = raw;
+        return [{ type: "text", text: v.rescinded ? "Memory fact rescinded." : String(v.note ?? "Not rescinded.") }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const id = String(args.id ?? "");
+      const ok = memory.rescind(id, String(args.reason ?? ""));
+      return ok ? { rescinded: true } : { rescinded: false, note: `No active fact with id ${id}` };
+    }
+  });
+}
+function registerPresetSkillTool(ctx, skillsDir) {
+  mkdirSync3(skillsDir, { recursive: true });
+  ctx.tools.register({
+    name: "jarvis_skill_write",
+    description: "Write (or replace) a Jarvis skill directory under the Jarvis skills root as <name>/SKILL.md. Available in the next job/step without a restart.",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Kebab-case skill name ([a-z0-9-]+)" },
+        description: { type: "string", description: "Short routing description" },
+        content: { type: "string", description: "Markdown instruction body" }
+      },
+      required: ["name", "description", "content"]
+    },
+    output: {
+      schema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, name: { type: "string" } }, required: ["path", "name"] },
+      render: (_a, raw) => {
+        const v = raw;
+        return [{ type: "text", text: `Skill ${String(v.name)} written: ${String(v.path)}` }];
+      }
+    },
+    isConcurrencySafe: () => false,
+    async execute(args) {
+      const name2 = String(args.name ?? "").trim();
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(name2)) throw new Error("skill name must be kebab-case ([a-z0-9-]+)");
+      const description = String(args.description ?? "").trim();
+      if (description.length === 0) throw new Error("skill description must not be empty");
+      const raw = String(args.content ?? "");
+      const dir = resolve(skillsDir, name2);
+      if (!dir.startsWith(`${resolve(skillsDir)}/`) && dir !== resolve(skillsDir)) throw new Error("skill path escapes the skills directory");
+      mkdirSync3(dir, { recursive: true });
+      const body = raw.trimStart().startsWith("---\n") ? raw : `---
+name: ${name2}
+description: ${JSON.stringify(description)}
+---
+
+${raw}`;
+      const file = join2(dir, "SKILL.md");
+      const temp = `${file}.tmp-${String(process.pid)}`;
+      writeFileSync2(temp, body);
+      renameSync2(temp, file);
+      try {
+        const emit = ctx.emit.bind(ctx);
+        emit("fs/observed", { displayPath: file, path: file }, { kind: "present" }, { name: "write" });
+      } catch {
+      }
+      return { path: file, name: name2 };
+    }
+  });
+}
+function quotePosix(value) {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+function renderTemplate(template, args) {
+  return template.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/gu, (match, key) => {
+    if (!(key in args)) return match;
+    return quotePosix(String(args[key] ?? ""));
+  });
+}
+function readToolManifest(toolsDir) {
+  const file = join2(toolsDir, "manifest.json");
+  if (!existsSync3(file)) return { tools: [], errors: [] };
+  try {
+    const parsed = JSON.parse(readFileSync2(file, "utf8"));
+    const rows = Array.isArray(parsed) ? parsed : parsed?.tools;
+    if (!Array.isArray(rows)) return { tools: [], errors: ["manifest.json must be an array or { tools: [...] }"] };
+    const tools = [];
+    const errors = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const [index, row] of rows.entries()) {
+      if (typeof row !== "object" || row === null) {
+        errors.push(`entry ${String(index)} is not an object`);
+        continue;
+      }
+      const r = row;
+      const id = typeof r.id === "string" ? r.id.trim() : "";
+      const description = typeof r.description === "string" ? r.description.trim() : "";
+      const command = typeof r.command === "string" ? r.command.trim() : "";
+      if (!/^[a-z0-9_]+$/u.test(id)) {
+        errors.push(`entry ${String(index)}: invalid id`);
+        continue;
+      }
+      if (description === "") {
+        errors.push(`${id}: description required`);
+        continue;
+      }
+      if (command === "") {
+        errors.push(`${id}: command required`);
+        continue;
+      }
+      const toolName = typeof r.name === "string" && r.name.trim() !== "" ? r.name.trim() : `jarvis_${id}`;
+      if (seen.has(toolName)) {
+        errors.push(`${id}: duplicate tool name ${toolName}`);
+        continue;
+      }
+      seen.add(toolName);
+      const args = Array.isArray(r.args) ? r.args.map(String) : [];
+      const params = {};
+      if (typeof r.params === "object" && r.params !== null && !Array.isArray(r.params)) {
+        for (const [key, value] of Object.entries(r.params)) {
+          if (typeof value !== "object" || value === null) continue;
+          const v = value;
+          const type = v.type === "number" || v.type === "boolean" ? v.type : "string";
+          params[key] = {
+            type,
+            ...typeof v.description === "string" ? { description: v.description } : {},
+            ...v.required === true ? { required: true } : {}
+          };
+        }
+      }
+      const timeoutMs = typeof r.timeoutMs === "number" && Number.isFinite(r.timeoutMs) && r.timeoutMs > 0 ? Math.min(r.timeoutMs, 6e5) : 6e4;
+      tools.push({ id, name: toolName, description, command, args, params, timeoutMs });
+    }
+    return { tools, errors };
+  } catch (error) {
+    return { tools: [], errors: [error instanceof Error ? error.message : String(error)] };
+  }
+}
+function registerPresetToolsDir(ctx, toolsDir, log) {
+  mkdirSync3(toolsDir, { recursive: true });
+  const registered = /* @__PURE__ */ new Map();
+  let current = [];
+  const shell = () => ctx.get("shell");
+  const clear = () => {
+    for (const dispose of registered.values()) {
+      try {
+        dispose();
+      } catch {
+      }
+    }
+    registered.clear();
+  };
+  const register = (tool) => {
+    const toolName = tool.name ?? `jarvis_${tool.id}`;
+    const properties = {};
+    const required = [];
+    for (const [key, param] of Object.entries(tool.params ?? {})) {
+      properties[key] = { type: param.type, ...param.description === void 0 ? {} : { description: param.description } };
+      if (param.required === true) required.push(key);
+    }
+    const definition = {
+      name: toolName,
+      description: tool.description,
+      parameters: { type: "object", properties, ...required.length > 0 ? { required } : {}, additionalProperties: false },
+      timeoutMs: tool.timeoutMs ?? 6e4,
+      output: {
+        schema: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            command: { type: "string" },
+            exitCode: { oneOf: [{ type: "number" }, { type: "null" }] },
+            signal: { oneOf: [{ type: "string" }, { type: "null" }] },
+            timedOut: { type: "boolean" },
+            stdout: { type: "string" },
+            stderr: { type: "string" },
+            error: { type: "string" }
+          },
+          required: ["command", "timedOut", "stdout", "stderr", "error"]
+        },
+        render: (_args, raw) => {
+          const v = raw;
+          const lines = [`custom tool: ${v.command}`];
+          if (v.error !== "") lines.push(v.error);
+          if (v.stdout !== "") lines.push(v.stdout.trimEnd());
+          if (v.stderr !== "") lines.push(`[stderr]
+${v.stderr.trimEnd()}`);
+          if (v.timedOut) lines.push("[timed out]");
+          if (v.exitCode !== null) lines.push(`[exit code: ${String(v.exitCode)}]`);
+          else if (v.signal !== null) lines.push(`[killed by signal: ${v.signal}]`);
+          return [{ type: "text", text: lines.join("\n") }];
+        }
+      },
+      isConcurrencySafe: () => true,
+      async execute(args, exec) {
+        const command = [tool.command, ...tool.args ?? []].map((part) => renderTemplate(part, args)).join(" ");
+        const value = { command, exitCode: null, signal: null, timedOut: false, stdout: "", stderr: "", error: "" };
+        const executor = shell();
+        if (executor === void 0) {
+          value.error = `jarvis tool ${tool.id}: the shell service is unavailable`;
+          return value;
+        }
+        try {
+          const policy = executor.sandboxMode === void 0 ? void 0 : ctx.get("sandboxPolicy")?.resolve(exec === void 0 ? {} : { session: exec.agent?.session });
+          const dshEnv = ctx.get("shellEnv")?.collect(exec);
+          const spec = executor.resolve({
+            command,
+            description: tool.description,
+            timeoutMs: tool.timeoutMs ?? 6e4,
+            ...exec?.signal === void 0 ? {} : { signal: exec.signal },
+            ...policy === void 0 ? {} : { sandboxPolicy: policy },
+            ...dshEnv === void 0 ? {} : { dshEnv }
+          });
+          const execution = await executor.execute(spec);
+          const result = await execution.result();
+          value.exitCode = result.exitCode;
+          value.signal = result.signal;
+          value.timedOut = result.timedOut;
+          value.stdout = result.stdout.text;
+          value.stderr = result.stderr.text;
+        } catch (error) {
+          value.error = `jarvis tool ${tool.id} could not execute: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`;
+        }
+        return value;
+      }
+    };
+    const dispose = ctx.tools.register(definition);
+    registered.set(toolName, dispose);
+  };
+  const reload = () => {
+    const { tools, errors } = readToolManifest(toolsDir);
+    if (errors.length > 0) log?.(`[enpoi-jarvis] jarvis tools manifest errors: ${errors.join("; ")}`);
+    const next = new Map(tools.map((tool) => [tool.name ?? `jarvis_${tool.id}`, tool]));
+    for (const [name2, dispose] of [...registered]) {
+      if (next.has(name2)) continue;
+      try {
+        dispose();
+      } catch {
+      }
+      registered.delete(name2);
+    }
+    for (const tool of tools) {
+      const name2 = tool.name ?? `jarvis_${tool.id}`;
+      if (registered.has(name2)) continue;
+      try {
+        register(tool);
+      } catch (error) {
+        log?.(`[enpoi-jarvis] could not register jarvis tool ${tool.id}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    current = tools;
+  };
+  reload();
+  let timer;
+  const schedule = () => {
+    if (timer !== void 0) return;
+    timer = setTimeout(() => {
+      timer = void 0;
+      reload();
+    }, 100);
+    timer.unref?.();
+  };
+  let watcher;
+  try {
+    watcher = watch(toolsDir, { persistent: false }, () => schedule());
+  } catch {
+  }
+  const on = ctx.on.bind(ctx);
+  const offObserved = on("fs/observed", (target) => {
+    const displayPath = target?.displayPath;
+    if (typeof displayPath === "string" && resolve(displayPath).startsWith(resolve(toolsDir))) schedule();
+  });
+  return {
+    reload,
+    list: () => current.map((tool) => ({ name: tool.name ?? `jarvis_${tool.id}`, description: tool.description, command: tool.command })),
+    dispose: () => {
+      if (timer !== void 0) clearTimeout(timer);
+      watcher?.close();
+      offObserved?.();
+      clear();
+    }
+  };
+}
+async function applyPresetScope(ctx, config) {
+  const memory = new JarvisMemory(resolveJarvisMemoryPath(config.memoryPath));
+  ctx.effect(() => () => {
+    memory.close();
+  }, "enpoi-jarvis.preset-memory");
+  registerPresetMemoryTools(ctx, memory, { searchOtherStores: config.searchOtherStores });
+  registerPresetSkillTool(ctx, config.skillsDir);
+  const tools = registerPresetToolsDir(ctx, config.toolsDir, (message) => {
+    ctx.logger?.info(message);
+  });
+  ctx.effect(() => () => {
+    tools.dispose();
+  }, "enpoi-jarvis.preset-tools");
+  const on = ctx.on.bind(ctx);
+  const offSkills = on("fs/observed", (target) => {
+    const displayPath = target?.displayPath;
+    if (typeof displayPath === "string" && resolve(displayPath).startsWith(resolve(config.skillsDir))) {
+      try {
+        ctx.emit("skills/change");
+      } catch {
+      }
+    }
+  });
+  ctx.effect(() => () => {
+    offSkills?.();
+  }, "enpoi-jarvis.preset-skills");
+}
+
 // src/index.ts
 var name = "enpoi-jarvis";
-var inject = ["sessionController", "agents"];
+var inject = ["sessionController", "agents", "tools"];
 var PRESET_ID = "jarvis";
 var WORKSPACE_TITLE = "Jarvis";
 var ORCHESTRATION_NS2 = "enpoi-orchestration";
@@ -2171,7 +2707,8 @@ var Config = Schema.object({
   }).description("Visibility of Jarvis sessions.")),
   debug: live(Schema.boolean().default(true).description("Forward tool/sub-agent activity labels to the hub (D8).")),
   memory: live(Schema.object({
-    searchOtherStores: Schema.boolean().default(false).description("Reserved: let Jarvis search other memory stores read-only (D9)."),
+    path: Schema.string().default("").description("Jarvis memory database path; empty uses $DSH_HOME/jarvis/memory.db."),
+    searchOtherStores: Schema.boolean().default(false).description("Let Jarvis memory_search include read-only matches from the coding memory store (D9)."),
     keepOnRemove: Schema.boolean().default(true).description("Keep the Jarvis memory store when the plugin is removed.")
   }).description("Jarvis memory store.")),
   limits: live(Schema.object({
@@ -2200,18 +2737,130 @@ var Config = Schema.object({
   }).description("Shell stuck guard.")),
   resume: live(Schema.object({
     afterRestart: Schema.boolean().default(false).description("On harness restart, re-queue an in-flight job instead of ending it interrupted (for a harness that resumes turns in place).")
-  }).description("Restart behaviour."))
+  }).description("Restart behaviour.")),
+  mcpServers: live(Schema.array(Schema.object({
+    name: Schema.string().required().description("Server name (tool prefix mcp__<name>__*), [A-Za-z0-9_-]{1,32}."),
+    url: Schema.string().default("").description("Streamable HTTP endpoint; leave empty for a stdio command server."),
+    command: Schema.string().default("").description("Stdio server command; leave empty for an HTTP server."),
+    args: Schema.array(Schema.string()).default([]).description("Stdio server arguments."),
+    headers: Schema.dict(Schema.string()).default({}).description("HTTP headers as credential references (header name -> credential ref), resolved per call."),
+    enabled: Schema.boolean().default(true).description("Mount this server for Jarvis sessions.")
+  })).default([]).description("Jarvis-owned MCP servers mounted only for Jarvis sessions and their sub-agents.")),
+  skills: live(Schema.object({
+    dir: Schema.string().default("").description("Jarvis-owned skills directory (loaded only into Jarvis sessions); empty uses <workdir>/.jarvis/skills (default ~/jarvis-work/.jarvis/skills)."),
+    include: Schema.array(Schema.string()).default([]).description("Coding-harness skill names explicitly allowed into Jarvis sessions.")
+  }).description("Jarvis-owned skills.")),
+  tools: live(Schema.object({
+    dir: Schema.string().default("").description("Jarvis-owned tools directory containing manifest.json; empty uses <workdir>/.jarvis/tools (default ~/jarvis-work/.jarvis/tools).")
+  }).description("Jarvis-owned assistant-authored tools."))
 });
 function expandHome(path) {
-  if (path === "~") return homedir();
-  if (path.startsWith("~/")) return join2(homedir(), path.slice(2));
+  if (path === "~") return homedir2();
+  if (path.startsWith("~/")) return join3(homedir2(), path.slice(2));
   return path;
 }
 function dshHome() {
-  return process.env.DSH_HOME ?? join2(homedir(), ".dsh");
+  return process.env.DSH_HOME ?? join3(homedir2(), ".dsh");
 }
-function presetPlugins(config) {
+function templateHeader(value) {
+  const v = value.trim();
+  if (v === "") return "";
+  return /^\$\{credential:[A-Za-z_][A-Za-z0-9_]*\}$/u.test(v) ? v : `\${credential:${v}}`;
+}
+function localSkillNames(dir) {
+  if (!existsSync4(dir)) return [];
+  try {
+    const names = [];
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (existsSync4(join3(dir, entry.name, "SKILL.md"))) names.push(entry.name);
+      } else if (entry.isFile() && entry.name.endsWith(".md") && entry.name !== "SKILL.md") {
+        names.push(entry.name.slice(0, -3));
+      }
+    }
+    return names;
+  } catch {
+    return [];
+  }
+}
+function localSkillSummaries(dir) {
+  if (!existsSync4(dir)) return [];
+  const out = [];
+  try {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      let file;
+      if (entry.isDirectory() && existsSync4(join3(dir, entry.name, "SKILL.md"))) file = join3(dir, entry.name, "SKILL.md");
+      else if (entry.isFile() && entry.name.endsWith(".md")) file = join3(dir, entry.name);
+      if (file === void 0) continue;
+      const text2 = readFileSync3(file, "utf8");
+      const front = /^---\n([\s\S]*?)\n---/u.exec(text2)?.[1] ?? "";
+      const nameMatch = /^name:\s*(.+)$/mu.exec(front);
+      const descMatch = /^description:\s*(.+)$/mu.exec(front);
+      const fallback = file.endsWith("SKILL.md") ? entry.name : entry.name.slice(0, -3);
+      out.push({
+        name: (nameMatch?.[1] ?? fallback).trim().replace(/^["']|["']$/gu, ""),
+        description: (descMatch?.[1] ?? "").trim().replace(/^["']|["']$/gu, ""),
+        path: file
+      });
+    }
+  } catch {
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+async function computeExcludedSkills(ctx, config, skillsDir) {
+  const jarvisNames = new Set(localSkillNames(skillsDir));
+  const include = new Set(config.skills.include ?? []);
+  try {
+    const skills = ctx.get("skills");
+    const globalSkills = await skills?.list?.({}) ?? [];
+    return globalSkills.map((skill) => skill.name).filter((name2) => !include.has(name2) && !jarvisNames.has(name2));
+  } catch {
+    return [];
+  }
+}
+async function presetPlugins(config, ctx, workdir) {
   const hubUrl = config.hub.mcpUrl.trim() !== "" ? config.hub.mcpUrl.trim() : `${config.hub.url.replace(/\/+$/u, "")}/v1/worker-tools`;
+  const skillsDir = expandHomePath(config.skills.dir.trim() === "" ? join3(workdir, ".jarvis", "skills") : config.skills.dir);
+  const toolsDir = expandHomePath(config.tools.dir.trim() === "" ? join3(workdir, ".jarvis", "tools") : config.tools.dir);
+  mkdirSync4(skillsDir, { recursive: true });
+  mkdirSync4(toolsDir, { recursive: true });
+  const excludedSkills = await computeExcludedSkills(ctx, config, skillsDir);
+  const ownedMcp = (config.mcpServers ?? []).filter((server) => server.enabled !== false && server.name.trim() !== "" && server.name !== "jarvis-hub" && server.name !== "browser").map((server) => {
+    const name2 = server.name.trim();
+    const isHttp = server.url.trim() !== "";
+    const headers = {};
+    for (const [key, value] of Object.entries(server.headers ?? {})) {
+      const templated = templateHeader(value);
+      if (key.trim() !== "" && templated !== "") headers[key.trim()] = templated;
+    }
+    return {
+      id: `jarvis-mcp-${name2}`,
+      name: "@deepseek-ai/dsh-mcp-client",
+      config: isHttp ? {
+        transport: "streamable-http",
+        serverName: name2,
+        url: server.url.trim(),
+        headers,
+        expandTemplates: Object.keys(headers).length > 0,
+        lazyConnect: false,
+        failOnStartupError: false,
+        includeInstructions: false,
+        toolCallTimeoutMs: 3e4,
+        startupTimeoutMs: 5e3
+      } : {
+        transport: "stdio",
+        serverName: name2,
+        command: server.command.trim(),
+        args: [...server.args ?? []],
+        env: {},
+        cwd: workdir,
+        failOnStartupError: false,
+        includeInstructions: false,
+        toolCallTimeoutMs: 3e4,
+        startupTimeoutMs: 5e3
+      }
+    };
+  });
   return [
     { id: "persona", name: "@deepseek-ai/dsh-persona", config: { prefix: config.prompt } },
     { id: "agent-instructions", name: "@deepseek-ai/dsh-agent-instructions", config: { maxBytes: 65536 } },
@@ -2277,6 +2926,35 @@ function presetPlugins(config) {
         toolCallTimeoutMs: 3e4,
         startupTimeoutMs: 5e3
       }
+    },
+    ...ownedMcp,
+    {
+      id: "jarvis-skill-filesystem",
+      name: "@deepseek-ai/dsh-skill-filesystem",
+      config: {
+        providerName: "jarvis-filesystem",
+        includeDefaultRoots: false,
+        customSkillDirs: [skillsDir],
+        watch: true
+      }
+    },
+    {
+      id: "jarvis-tool-skill",
+      name: "@deepseek-ai/dsh-tool-skill",
+      config: {
+        excludedSkills
+      }
+    },
+    {
+      id: "jarvis-preset-runtime",
+      name: "dsh-enpoi-jarvis",
+      config: {
+        enabled: true,
+        workdir,
+        skills: { dir: config.skills.dir, include: [...config.skills.include ?? []] },
+        tools: { dir: config.tools.dir },
+        memory: { path: config.memory.path, searchOtherStores: config.memory.searchOtherStores, keepOnRemove: true }
+      }
     }
   ];
 }
@@ -2290,7 +2968,23 @@ async function apply(ctx, loaderConfig) {
   const cfg = readConfig;
   if (!cfg().enabled) return;
   const workdir = expandHome(cfg().workdir);
-  mkdirSync3(workdir, { recursive: true });
+  if (scopeOf(ctx) !== void 0) {
+    const skillsDir2 = expandHomePath(cfg().skills.dir.trim() === "" ? join3(workdir, ".jarvis", "skills") : cfg().skills.dir);
+    const toolsDir2 = expandHomePath(cfg().tools.dir.trim() === "" ? join3(workdir, ".jarvis", "tools") : cfg().tools.dir);
+    await applyPresetScope(ctx, {
+      workdir,
+      skillsDir: skillsDir2,
+      toolsDir: toolsDir2,
+      memoryPath: cfg().memory.path,
+      searchOtherStores: cfg().memory.searchOtherStores
+    });
+    return;
+  }
+  mkdirSync4(workdir, { recursive: true });
+  const skillsDir = expandHomePath(cfg().skills.dir.trim() === "" ? join3(workdir, ".jarvis", "skills") : cfg().skills.dir);
+  const toolsDir = expandHomePath(cfg().tools.dir.trim() === "" ? join3(workdir, ".jarvis", "tools") : cfg().tools.dir);
+  mkdirSync4(skillsDir, { recursive: true });
+  mkdirSync4(toolsDir, { recursive: true });
   const refreshRegistry = /* @__PURE__ */ new Map();
   const refreshService = {
     register(name2, refresher) {
@@ -2312,15 +3006,19 @@ async function apply(ctx, loaderConfig) {
     },
     async refreshTools(serverName) {
       const names = serverName === void 0 ? [...refreshRegistry.keys()] : [serverName];
+      const errors = [];
       for (const name2 of names) {
         for (const refresher of [...refreshRegistry.get(name2) ?? []]) {
           try {
             await refresher();
           } catch (error) {
-            ctx.logger?.warn(`enpoi-jarvis: MCP tool refresh for "${name2}" failed: ${error instanceof Error ? error.message : String(error)}`);
+            const message = error instanceof Error ? error.message : String(error);
+            ctx.logger?.warn(`enpoi-jarvis: MCP tool refresh for "${name2}" failed: ${message}`);
+            errors.push(`${name2}: ${message}`);
           }
         }
       }
+      if (errors.length > 0) throw new Error(errors.join("; "));
     }
   };
   const provideRefresh = ctx.provide.bind(ctx);
@@ -2348,9 +3046,9 @@ async function apply(ctx, loaderConfig) {
   } catch (error) {
     ctx.logger?.warn(`enpoi-jarvis: workspace registration failed: ${error instanceof Error ? error.message : String(error)}`);
   }
-  const stateFile = join2(dshHome(), "jarvis", "state.json");
+  const stateFile = join3(dshHome(), "jarvis", "state.json");
   const state = new StateStore(stateFile);
-  const memory = new JarvisMemory(JarvisMemory.defaultPath(dshHome()));
+  const memory = new JarvisMemory(resolveJarvisMemoryPath(cfg().memory.path));
   const settings = () => {
     const current = cfg();
     return {
@@ -2369,19 +3067,22 @@ async function apply(ctx, loaderConfig) {
     };
   };
   const refreshHubTools = async () => {
-    if (refreshRegistry.has("jarvis-hub")) {
-      await refreshService.refreshTools("jarvis-hub");
-      return;
-    }
-    const scopes = ctx.get("mcpScopes");
-    if (scopes?.refreshTools !== void 0) {
-      await scopes.refreshTools("jarvis-hub");
-      return;
-    }
     try {
+      if (refreshRegistry.has("jarvis-hub")) {
+        await refreshService.refreshTools("jarvis-hub");
+        return;
+      }
+      const scopes = ctx.get("mcpScopes");
+      if (scopes?.refreshTools !== void 0) {
+        await scopes.refreshTools("jarvis-hub");
+        return;
+      }
       const emit = ctx.emit.bind(ctx);
       emit("mcp/tools-refresh", "jarvis-hub");
-    } catch {
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      state.setLastError(`hub tool refresh failed: ${message}`);
+      throw error;
     }
   };
   let core;
@@ -2405,80 +3106,78 @@ async function apply(ctx, loaderConfig) {
       ctx.logger?.info(message);
     }
   });
+  const serverStatuses = /* @__PURE__ */ new Map();
+  const configuredServerNames = () => ["jarvis-hub", "browser", ...(cfg().mcpServers ?? []).filter((server) => server.enabled !== false && server.name.trim() !== "" && server.name !== "jarvis-hub" && server.name !== "browser").map((server) => server.name.trim())];
+  const onMcpStatus = ctx.on.bind(ctx);
+  const disposeMcpStatus = onMcpStatus("mcp-client/status", (rawName, rawStatus) => {
+    const name2 = String(rawName);
+    const status = rawStatus ?? {};
+    serverStatuses.set(name2, {
+      state: status.state ?? "connecting",
+      ...status.toolCount === void 0 ? {} : { toolCount: status.toolCount },
+      ...status.lastError === void 0 ? {} : { lastError: status.lastError },
+      ...status.reason === void 0 ? {} : { reason: status.reason },
+      ...status.attempt === void 0 ? {} : { attempt: status.attempt },
+      ...status.maxAttempts === void 0 ? {} : { maxAttempts: status.maxAttempts }
+    });
+    if (status.state === "failed" || status.state === "reconnecting" || status.state === "waiting-credentials" || status.state === "waiting-authorization") {
+      const detail = status.lastError ?? status.reason ?? status.state;
+      state.setLastError(`mcp server "${name2}": ${detail}`.slice(0, 500));
+    } else if (status.state === "connected" && (state.value.lastError ?? "").startsWith(`mcp server "${name2}"`)) {
+      state.setLastError(void 0);
+    }
+  });
+  const visibleMcpTools = (sessionId) => {
+    try {
+      const agents = ctx.get("agents");
+      const agent = agents?.get?.(sessionId);
+      if (agent?.ctx === void 0) return [];
+      const scope = scopeOf(agent.ctx);
+      const tools = ctx.get("tools");
+      return (tools?.definitions?.(scope) ?? []).map((tool) => tool.name).filter((name2) => name2.startsWith("mcp__")).sort();
+    } catch {
+      return [];
+    }
+  };
+  const buildMcpStatus = () => {
+    const executorStatus = executor.status();
+    const configured = configuredServerNames();
+    const disabled = (cfg().mcpServers ?? []).filter((server) => server.enabled === false && server.name.trim() !== "" && server.name !== "jarvis-hub" && server.name !== "browser").map((server) => server.name.trim());
+    const servers = [
+      ...configured.map((name2) => {
+        const live2 = serverStatuses.get(name2);
+        return {
+          name: name2,
+          enabled: true,
+          state: live2?.state ?? "connecting",
+          ...live2?.toolCount === void 0 ? {} : { toolCount: live2.toolCount },
+          ...live2?.lastError === void 0 ? {} : { lastError: live2.lastError },
+          ...live2?.reason === void 0 ? {} : { reason: live2.reason }
+        };
+      }),
+      ...disabled.map((name2) => ({ name: name2, enabled: false, state: "disabled" }))
+    ];
+    const sessionIds = [
+      ...executorStatus.sessionId === null ? [] : [executorStatus.sessionId],
+      ...(executorStatus.subagents ?? []).map((row) => row.id)
+    ];
+    const sessions = sessionIds.map((sessionId) => {
+      const tools = visibleMcpTools(sessionId);
+      const perServer = configured.concat(disabled).map((name2) => ({ name: name2, tools: tools.filter((tool) => tool.startsWith(`mcp__${name2}__`)) })).filter((row) => row.tools.length > 0);
+      return { sessionId, tools, servers: perServer };
+    });
+    return { servers, sessions };
+  };
   core = new WorkerCore({
     state,
     memory,
     executor,
     pluginVersion: "0.1.0",
     settings,
-    onRefreshTools: refreshHubTools
+    onRefreshTools: refreshHubTools,
+    mcpStatus: buildMcpStatus
   });
   executor.bind(core.hooks);
-  const pluginHealth = { preset: { ok: true } };
-  let resolvePresetReady = () => {
-  };
-  const presetReady = new Promise((resolve) => {
-    resolvePresetReady = resolve;
-  });
-  let disposePreset;
-  const presetDefinitionFor = (current) => ({
-    id: PRESET_ID,
-    name: "Jarvis",
-    description: "The operator\u2019s personal assistant: hub tools, browser, errands and organization.",
-    order: 90,
-    plugins: presetPlugins(current)
-  });
-  const registerPreset = async (presets) => {
-    try {
-      if (presets?.register === void 0) throw new Error("agentPresets registry is unavailable");
-      disposePreset = await presets.register(presetDefinitionFor(cfg()));
-      pluginHealth.preset = { ok: true };
-      state.setLastError(void 0);
-      ctx.logger?.info(`[enpoi-jarvis] agent preset "${PRESET_ID}" registered`);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      let adopted = false;
-      try {
-        adopted = (await presets?.list?.())?.some((row) => row.id === PRESET_ID) === true;
-      } catch {
-      }
-      if (adopted) {
-        pluginHealth.preset = { ok: true };
-        ctx.logger?.warn(`enpoi-jarvis: preset "${PRESET_ID}" was already registered; reusing it`);
-      } else {
-        pluginHealth.preset = { ok: false, error: message };
-        state.setLastError(`preset registration failed: ${message}`);
-        ctx.logger?.error(`enpoi-jarvis: preset registration failed: ${message}`);
-      }
-    } finally {
-      resolvePresetReady();
-    }
-  };
-  const existingPresets = ctx.get("agentPresets");
-  if (existingPresets?.register !== void 0) {
-    await registerPreset(existingPresets);
-  } else {
-    const injectService = ctx.inject.bind(ctx);
-    injectService(["agentPresets"], (child) => {
-      void registerPreset(child.get("agentPresets"));
-    });
-    await Promise.race([presetReady, new Promise((resolve) => {
-      const timer = setTimeout(resolve, 3e3);
-      timer.unref?.();
-    })]);
-  }
-  await core.start();
-  let disposeDecider;
-  if (useDecider && core !== void 0) {
-    disposeDecider = approvalSeam?.registerDecider?.(makeJarvisDecider({
-      executor,
-      core,
-      workdir,
-      timeoutMs: cfg().asks.timeoutMs
-    }));
-  }
-  let disposeRoles = await registerJarvisRoles(ctx, roleOverrides(cfg()));
-  void ensureJarvisCapability(ctx);
   const hubHeaders = (sessionId) => {
     const job = executor.jobForSession(sessionId);
     const credential = cfg().hub.credential.trim();
@@ -2525,6 +3224,72 @@ async function apply(ctx, loaderConfig) {
       };
     }
   }
+  const pluginHealth = { preset: { ok: true } };
+  let resolvePresetReady = () => {
+  };
+  const presetReady = new Promise((resolve2) => {
+    resolvePresetReady = resolve2;
+  });
+  let disposePreset;
+  const presetDefinitionFor = async (current) => ({
+    id: PRESET_ID,
+    name: "Jarvis",
+    description: "The operator\u2019s personal assistant: hub tools, browser, errands and organization.",
+    order: 90,
+    plugins: await presetPlugins(current, ctx, workdir)
+  });
+  const registerPreset = async (presets) => {
+    try {
+      if (presets?.register === void 0) throw new Error("agentPresets registry is unavailable");
+      disposePreset = await presets.register(await presetDefinitionFor(cfg()));
+      pluginHealth.preset = { ok: true };
+      state.setLastError(void 0);
+      ctx.logger?.info(`[enpoi-jarvis] agent preset "${PRESET_ID}" registered`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      let adopted = false;
+      try {
+        adopted = (await presets?.list?.())?.some((row) => row.id === PRESET_ID) === true;
+      } catch {
+      }
+      if (adopted) {
+        pluginHealth.preset = { ok: true };
+        ctx.logger?.warn(`enpoi-jarvis: preset "${PRESET_ID}" was already registered; reusing it`);
+      } else {
+        pluginHealth.preset = { ok: false, error: message };
+        state.setLastError(`preset registration failed: ${message}`);
+        ctx.logger?.error(`enpoi-jarvis: preset registration failed: ${message}`);
+      }
+    } finally {
+      resolvePresetReady();
+    }
+  };
+  const existingPresets = ctx.get("agentPresets");
+  if (existingPresets?.register !== void 0) {
+    await registerPreset(existingPresets);
+  } else {
+    const injectService = ctx.inject.bind(ctx);
+    injectService(["agentPresets"], (child) => {
+      void registerPreset(child.get("agentPresets"));
+    });
+    await Promise.race([presetReady, new Promise((resolve2) => {
+      const timer = setTimeout(resolve2, 3e3);
+      timer.unref?.();
+    })]);
+  }
+  await core.start();
+  let disposeDecider;
+  if (useDecider && core !== void 0) {
+    disposeDecider = approvalSeam?.registerDecider?.(makeJarvisDecider({
+      executor,
+      core,
+      workdir,
+      timeoutMs: cfg().asks.timeoutMs
+    }));
+  }
+  let disposeRoles = await registerJarvisRoles(ctx, roleOverrides(cfg()));
+  const capabilityNames = () => ["jarvis-hub", ...(cfg().mcpServers ?? []).filter((server) => server.enabled !== false && server.name.trim() !== "" && server.name !== "browser").map((server) => server.name.trim())];
+  await ensureJarvisCapability(ctx, capabilityNames());
   const endpoint = new ProtocolEndpoint({
     port: cfg().listen.port,
     core,
@@ -2546,11 +3311,42 @@ async function apply(ctx, loaderConfig) {
     match: (session) => session.preset === "jarvis" || session.tags.includes("jarvis") || session.cwd === workdir
   });
   const hostStatus = ctx.get("hostStatus");
+  const statusArtifact = () => {
+    const manifest = readToolManifest(toolsDir);
+    let memoryStats = { path: memory.filePath, sizeBytes: 0, facts: 0 };
+    try {
+      memoryStats = memory.stats();
+    } catch {
+    }
+    const skills = localSkillSummaries(skillsDir);
+    const jarvisTools = manifest.tools.map((tool) => ({ name: tool.name ?? `jarvis_${tool.id}`, description: tool.description, command: tool.command }));
+    return {
+      mcp: buildMcpStatus(),
+      skills,
+      tools: jarvisTools,
+      toolManifestErrors: manifest.errors,
+      skillsDir,
+      toolsDir,
+      memory: { ...memoryStats, codingStore: process.env.DSH_MEMORY_DB ?? join3(dshHomePath(), "memory.db"), searchOtherStores: cfg().memory.searchOtherStores }
+    };
+  };
+  const settingsService = ctx.get("settings");
+  const publishStatusArtifact = () => {
+    try {
+      settingsService?.publishArtifact?.("jarvis.status", statusArtifact());
+    } catch {
+    }
+  };
+  publishStatusArtifact();
+  const statusTimer = setInterval(publishStatusArtifact, 5e3);
+  statusTimer.unref?.();
+  const onToolsChange = ctx.on.bind(ctx);
+  const disposeToolsChange = onToolsChange("tools/change", () => publishStatusArtifact());
   const disposeStatus = hostStatus?.register?.({
     id: "jarvis",
     label: "Jarvis worker",
     source: "plugin:jarvis",
-    status: () => ({ enabled: true, port: actualPort ?? null, presetRegistration: pluginHealth.preset, ...core?.status() })
+    status: () => ({ enabled: true, port: actualPort ?? null, presetRegistration: pluginHealth.preset, ...core?.status(), settingsStatus: statusArtifact() })
   });
   const onVolatileUpdate = ctx.on.bind(ctx);
   onVolatileUpdate("loader/volatile-update", (paths) => {
@@ -2562,15 +3358,16 @@ async function apply(ctx, loaderConfig) {
       });
       return;
     }
-    if (!touched("prompt", "roles", "hub", "browser", "fullAccess")) return;
+    if (!touched("prompt", "roles", "hub", "browser", "fullAccess", "mcpServers", "skills", "tools")) return;
     void (async () => {
       try {
-        if (touched("prompt", "hub", "browser")) {
+        if (touched("prompt", "hub", "browser", "mcpServers", "skills", "tools")) {
           const previous = disposePreset;
           disposePreset = void 0;
           await previous?.();
           const svc = ctx.get("agentPresets");
           await registerPreset(svc);
+          await ensureJarvisCapability(ctx, capabilityNames());
         }
         if (touched("roles")) {
           const previous = disposeRoles;
@@ -2583,6 +3380,32 @@ async function apply(ctx, loaderConfig) {
       }
     })();
   });
+  let lastSkillSignature = "";
+  const refreshSkillFilter = async () => {
+    try {
+      const excluded = await computeExcludedSkills(ctx, cfg(), skillsDir);
+      const signature = excluded.join("\n");
+      if (signature === lastSkillSignature) return;
+      lastSkillSignature = signature;
+      const previous = disposePreset;
+      disposePreset = void 0;
+      await previous?.();
+      const svc = ctx.get("agentPresets");
+      await registerPreset(svc);
+    } catch (error) {
+      ctx.logger?.warn(`enpoi-jarvis: skill filter reload failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  lastSkillSignature = (await computeExcludedSkills(ctx, cfg(), skillsDir)).join("\n");
+  let skillRefreshTimer;
+  const disposeSkillsChange = onToolsChange("skills/change", () => {
+    if (skillRefreshTimer !== void 0) return;
+    skillRefreshTimer = setTimeout(() => {
+      skillRefreshTimer = void 0;
+      void refreshSkillFilter();
+    }, 250);
+    skillRefreshTimer.unref?.();
+  });
   ctx.effect(() => () => {
     void (async () => {
       await endpoint.close();
@@ -2594,6 +3417,11 @@ async function apply(ctx, loaderConfig) {
       disposeHeaders?.();
       disposeContext?.();
       disposeStatus?.();
+      disposeMcpStatus?.();
+      disposeToolsChange?.();
+      disposeSkillsChange?.();
+      clearInterval(statusTimer);
+      if (skillRefreshTimer !== void 0) clearTimeout(skillRefreshTimer);
       if (disposeWorkspace !== void 0) {
         try {
           await disposeWorkspace();
@@ -2608,7 +3436,8 @@ async function apply(ctx, loaderConfig) {
       memory.close();
       if (!cfg().memory.keepOnRemove) {
         try {
-          rmSync(JarvisMemory.defaultPath(dshHome()), { force: true });
+          const memoryFile = resolveJarvisMemoryPath(cfg().memory.path);
+          for (const file of [memoryFile, `${memoryFile}-wal`, `${memoryFile}-shm`]) rmSync(file, { force: true });
         } catch {
         }
       }
@@ -2628,7 +3457,7 @@ function effectiveLimits(job, settings) {
     toolCalls: pick(job.limits?.toolCalls, settings.defaultToolCalls, settings.maxToolCalls)
   };
 }
-async function ensureJarvisCapability(ctx) {
+async function ensureJarvisCapability(ctx, serverNames = ["jarvis-hub"]) {
   const settings = ctx.get("settings");
   if (settings?.describe === void 0 || settings.mutate === void 0) return;
   for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -2636,16 +3465,20 @@ async function ensureJarvisCapability(ctx) {
       const descriptor = settings.describe().find((row) => row.ns === "enpoi-orchestration");
       const capabilities = descriptor?.value?.capabilities;
       const mcp = capabilities?.mcp ?? {};
-      const missing = ["jarvis-hub-mcp", "jarvis-hub"].filter((key) => mcp[key] === void 0);
-      if (missing.length === 0 || mcp["jarvis-hub-mcp"] === true || mcp["jarvis-hub"] === true) return;
-      await settings.mutate("enpoi-orchestration", missing.map((key) => ({
-        op: "set",
-        path: ["capabilities", "mcp", key],
-        value: true
-      })), descriptor?.revision);
+      const ops = [];
+      for (const name2 of serverNames) {
+        if (name2 === "") continue;
+        const keys2 = [.../* @__PURE__ */ new Set([`${name2}-mcp`, name2])];
+        if (keys2.some((key) => mcp[key] === true)) continue;
+        for (const key of keys2) {
+          if (mcp[key] === void 0) ops.push({ op: "set", path: ["capabilities", "mcp", key], value: true });
+        }
+      }
+      if (ops.length === 0) return;
+      await settings.mutate("enpoi-orchestration", ops, descriptor?.revision);
       return;
     } catch {
-      await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
+      await new Promise((resolve2) => setTimeout(resolve2, 150 * (attempt + 1)));
     }
   }
 }
@@ -2666,7 +3499,7 @@ async function resolveBearer(ctx, config) {
   return env === void 0 || env === "" ? void 0 : env;
 }
 function isInstalled(home = dshHome()) {
-  return existsSync2(join2(home, "jarvis"));
+  return existsSync4(join3(home, "jarvis"));
 }
 var ORCHESTRATION_NAMESPACE = ORCHESTRATION_NS2;
 export {

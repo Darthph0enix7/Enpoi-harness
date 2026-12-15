@@ -10,6 +10,11 @@ Rules that are not expressible in JSON Schema and are enforced in code:
 - `requestId` is an idempotency key: repeating a request returns the original result.
 - `fence` is an attempt identity: the plugin rejects a stale fence (lower than the accepted one).
 - A `done` result must state `effects`; the hub will not present an unstated effect as success.
+- `tools.refresh` asks the plugin to re-list the hub's MCP tool roster. It is hub-wide
+  (`type`, `requestId` only — no `jobId` or `fence`, because the plugin fetches the roster
+  before any job is bound) and is answered with an `ack` (`accepted`). The hub sends it
+  when its tool roster changes, at least once after the hub listener is serving; the
+  plugin also re-lists at every job start. It is a request, not a stream event.
 - Stream events are acknowledged with `stream.ack`; the plugin replays everything above `seq`.
 - Credentials never travel in a message. The bearer is read from a credential file.
 - `seq` is required (integer ≥ 1) on `job.progress` and `job.activity`, because those two

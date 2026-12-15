@@ -11,10 +11,11 @@
  *
  * @module dsh-enpoi-jarvis
  */
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import { scopeOf } from '@deepseek-ai/dsh-scope'
 import Schema from '@deepseek-ai/schemastery'
 import { DEFAULT_READ_ONLY_TOOLS, WorkerCore } from './core.ts'
 import { makeJarvisDecider } from './decider.ts'
@@ -24,12 +25,13 @@ import { DEFAULT_JARVIS_PROMPT, JARVIS_ROLES } from './prompt.ts'
 import { registerJarvisRoles } from './roles.ts'
 import { SessionExecutor } from './session-executor.ts'
 import { StateStore } from './state.ts'
+import { applyPresetScope, dshHomePath, expandHomePath, readToolManifest, resolveJarvisMemoryPath } from './preset.ts'
 
 /** Stable Cordis plugin name. */
 export const name = 'enpoi-jarvis'
 
 /** Services this plugin reads when present; none are mandatory at load. */
-export const inject = ['sessionController', 'agents']
+export const inject = ['sessionController', 'agents', 'tools']
 
 const PRESET_ID = 'jarvis'
 const WORKSPACE_TITLE = 'Jarvis'
@@ -49,7 +51,7 @@ export interface Config {
   prompt: string
   visibility: { hideSessions: boolean }
   debug: boolean
-  memory: { searchOtherStores: boolean; keepOnRemove: boolean }
+  memory: { path: string; searchOtherStores: boolean; keepOnRemove: boolean }
   limits: {
     defaultTokens: number; defaultWallMs: number; defaultToolCalls: number
     maxTokens: number; maxWallMs: number; maxToolCalls: number
@@ -66,6 +68,23 @@ export interface Config {
   guard: { shellTimeoutMs: number; maxShellCallsPerJob: number }
   /** Job behaviour across a harness restart (default: end interrupted). */
   resume: { afterRestart: boolean }
+  /** Jarvis-owned extra MCP servers, mounted only for Jarvis sessions/sub-agents. */
+  mcpServers: McpServerConfig[]
+  /** Jarvis-owned skills directory and optional coding skill allowlist. */
+  skills: { dir: string; include: string[] }
+  /** Jarvis-owned assistant-authored tools directory (manifest.json). */
+  tools: { dir: string }
+}
+
+/** One Jarvis-owned MCP server entry. */
+export interface McpServerConfig {
+  name: string
+  url: string
+  command: string
+  args: string[]
+  /** HTTP header values as credential references (resolved per call, never literals). */
+  headers: Record<string, string>
+  enabled: boolean
 }
 
 /** Mark a schema subtree live-editable; older vendored schemastery predates `.volatile()`. */
@@ -111,7 +130,8 @@ export const Config: Schema<Config> = Schema.object({
   }).description('Visibility of Jarvis sessions.')),
   debug: live(Schema.boolean().default(true).description('Forward tool/sub-agent activity labels to the hub (D8).')),
   memory: live(Schema.object({
-    searchOtherStores: Schema.boolean().default(false).description('Reserved: let Jarvis search other memory stores read-only (D9).'),
+    path: Schema.string().default('').description('Jarvis memory database path; empty uses $DSH_HOME/jarvis/memory.db.'),
+    searchOtherStores: Schema.boolean().default(false).description('Let Jarvis memory_search include read-only matches from the coding memory store (D9).'),
     keepOnRemove: Schema.boolean().default(true).description('Keep the Jarvis memory store when the plugin is removed.'),
   }).description('Jarvis memory store.')),
   limits: live(Schema.object({
@@ -137,6 +157,21 @@ export const Config: Schema<Config> = Schema.object({
   resume: live(Schema.object({
     afterRestart: Schema.boolean().default(false).description('On harness restart, re-queue an in-flight job instead of ending it interrupted (for a harness that resumes turns in place).'),
   }).description('Restart behaviour.')),
+  mcpServers: live(Schema.array(Schema.object({
+    name: Schema.string().required().description('Server name (tool prefix mcp__<name>__*), [A-Za-z0-9_-]{1,32}.'),
+    url: Schema.string().default('').description('Streamable HTTP endpoint; leave empty for a stdio command server.'),
+    command: Schema.string().default('').description('Stdio server command; leave empty for an HTTP server.'),
+    args: Schema.array(Schema.string()).default([]).description('Stdio server arguments.'),
+    headers: Schema.dict(Schema.string()).default({}).description('HTTP headers as credential references (header name -> credential ref), resolved per call.'),
+    enabled: Schema.boolean().default(true).description('Mount this server for Jarvis sessions.'),
+  })).default([]).description('Jarvis-owned MCP servers mounted only for Jarvis sessions and their sub-agents.')),
+  skills: live(Schema.object({
+    dir: Schema.string().default('').description('Jarvis-owned skills directory (loaded only into Jarvis sessions); empty uses <workdir>/.jarvis/skills (default ~/jarvis-work/.jarvis/skills).'),
+    include: Schema.array(Schema.string()).default([]).description('Coding-harness skill names explicitly allowed into Jarvis sessions.'),
+  }).description('Jarvis-owned skills.')),
+  tools: live(Schema.object({
+    dir: Schema.string().default('').description('Jarvis-owned tools directory containing manifest.json; empty uses <workdir>/.jarvis/tools (default ~/jarvis-work/.jarvis/tools).'),
+  }).description('Jarvis-owned assistant-authored tools.')),
 })
 
 function expandHome(path: string): string {
@@ -149,8 +184,97 @@ function dshHome(): string {
   return process.env.DSH_HOME ?? join(homedir(), '.dsh')
 }
 
-function presetPlugins(config: Config): unknown[] {
+function templateHeader(value: string): string {
+  const v = value.trim()
+  if (v === '') return ''
+  return /^\$\{credential:[A-Za-z_][A-Za-z0-9_]*\}$/u.test(v) ? v : `\${credential:${v}}`
+}
+
+/** List skill names present in a local skills directory (dir bundles and flat md). */
+function localSkillNames(dir: string): string[] {
+  if (!existsSync(dir)) return []
+  try {
+    const names: string[] = []
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (existsSync(join(dir, entry.name, 'SKILL.md'))) names.push(entry.name)
+      } else if (entry.isFile() && entry.name.endsWith('.md') && entry.name !== 'SKILL.md') {
+        names.push(entry.name.slice(0, -3))
+      }
+    }
+    return names
+  } catch {
+    return []
+  }
+}
+
+/** Skill names/descriptions in the Jarvis skills dir (settings status). */
+function localSkillSummaries(dir: string): { name: string; description: string; path: string }[] {
+  if (!existsSync(dir)) return []
+  const out: { name: string; description: string; path: string }[] = []
+  try {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      let file: string | undefined
+      if (entry.isDirectory() && existsSync(join(dir, entry.name, 'SKILL.md'))) file = join(dir, entry.name, 'SKILL.md')
+      else if (entry.isFile() && entry.name.endsWith('.md')) file = join(dir, entry.name)
+      if (file === undefined) continue
+      const text = readFileSync(file, 'utf8')
+      const front = /^---\n([\s\S]*?)\n---/u.exec(text)?.[1] ?? ''
+      const nameMatch = /^name:\s*(.+)$/mu.exec(front)
+      const descMatch = /^description:\s*(.+)$/mu.exec(front)
+      const fallback = file.endsWith('SKILL.md') ? entry.name : entry.name.slice(0, -3)
+      out.push({
+        name: (nameMatch?.[1] ?? fallback).trim().replace(/^["']|["']$/gu, ''),
+        description: (descMatch?.[1] ?? '').trim().replace(/^["']|["']$/gu, ''),
+        path: file,
+      })
+    }
+  } catch { /* best effort */ }
+  return out.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+async function computeExcludedSkills(ctx: Context, config: Config, skillsDir: string): Promise<string[]> {
+  const jarvisNames = new Set(localSkillNames(skillsDir))
+  const include = new Set(config.skills.include ?? [])
+  try {
+    const skills = ctx.get('skills') as { list?: (options?: Record<string, unknown>) => Promise<{ name: string }[]> } | undefined
+    const globalSkills = await skills?.list?.({}) ?? []
+    return globalSkills.map(skill => skill.name).filter(name => !include.has(name) && !jarvisNames.has(name))
+  } catch {
+    return []
+  }
+}
+
+async function presetPlugins(config: Config, ctx: Context, workdir: string): Promise<unknown[]> {
   const hubUrl = config.hub.mcpUrl.trim() !== '' ? config.hub.mcpUrl.trim() : `${config.hub.url.replace(/\/+$/u, '')}/v1/worker-tools`
+  const skillsDir = expandHomePath(config.skills.dir.trim() === '' ? join(workdir, '.jarvis', 'skills') : config.skills.dir)
+  const toolsDir = expandHomePath(config.tools.dir.trim() === '' ? join(workdir, '.jarvis', 'tools') : config.tools.dir)
+  mkdirSync(skillsDir, { recursive: true })
+  mkdirSync(toolsDir, { recursive: true })
+  const excludedSkills = await computeExcludedSkills(ctx, config, skillsDir)
+  const ownedMcp = (config.mcpServers ?? []).filter(server => server.enabled !== false && server.name.trim() !== '' && server.name !== 'jarvis-hub' && server.name !== 'browser').map(server => {
+    const name = server.name.trim()
+    const isHttp = server.url.trim() !== ''
+    const headers: Record<string, string> = {}
+    for (const [key, value] of Object.entries(server.headers ?? {})) {
+      const templated = templateHeader(value)
+      if (key.trim() !== '' && templated !== '') headers[key.trim()] = templated
+    }
+    return {
+      id: `jarvis-mcp-${name}`,
+      name: '@deepseek-ai/dsh-mcp-client',
+      config: isHttp ? {
+        transport: 'streamable-http', serverName: name, url: server.url.trim(), headers,
+        expandTemplates: Object.keys(headers).length > 0,
+        lazyConnect: false, failOnStartupError: false, includeInstructions: false,
+        toolCallTimeoutMs: 30000, startupTimeoutMs: 5000,
+      } : {
+        transport: 'stdio', serverName: name, command: server.command.trim(), args: [...(server.args ?? [])], env: {}, cwd: workdir,
+        failOnStartupError: false, includeInstructions: false,
+        toolCallTimeoutMs: 30000, startupTimeoutMs: 5000,
+      },
+    }
+  })
   return [
     { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: config.prompt } },
     { id: 'agent-instructions', name: '@deepseek-ai/dsh-agent-instructions', config: { maxBytes: 65536 } },
@@ -192,6 +316,26 @@ function presetPlugins(config: Config): unknown[] {
         toolCallTimeoutMs: 30000, startupTimeoutMs: 5000,
       },
     },
+    ...ownedMcp,
+    {
+      id: 'jarvis-skill-filesystem', name: '@deepseek-ai/dsh-skill-filesystem', config: {
+        providerName: 'jarvis-filesystem', includeDefaultRoots: false,
+        customSkillDirs: [skillsDir], watch: true,
+      },
+    },
+    {
+      id: 'jarvis-tool-skill', name: '@deepseek-ai/dsh-tool-skill', config: {
+        excludedSkills,
+      },
+    },
+    {
+      id: 'jarvis-preset-runtime', name: 'dsh-enpoi-jarvis', config: {
+        enabled: true, workdir,
+        skills: { dir: config.skills.dir, include: [...(config.skills.include ?? [])] },
+        tools: { dir: config.tools.dir },
+        memory: { path: config.memory.path, searchOtherStores: config.memory.searchOtherStores, keepOnRemove: true },
+      },
+    },
   ]
 }
 
@@ -211,7 +355,23 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   const cfg = readConfig
   if (!cfg().enabled) return
   const workdir = expandHome(cfg().workdir)
+  if (scopeOf(ctx) !== undefined) {
+    // Mounted inside the Jarvis preset's scope: register only the
+    // Jarvis-scoped runtime (memory tools, tools dir, skill helper).
+    const skillsDir = expandHomePath(cfg().skills.dir.trim() === '' ? join(workdir, '.jarvis', 'skills') : cfg().skills.dir)
+    const toolsDir = expandHomePath(cfg().tools.dir.trim() === '' ? join(workdir, '.jarvis', 'tools') : cfg().tools.dir)
+    await applyPresetScope(ctx, {
+      workdir, skillsDir, toolsDir,
+      memoryPath: cfg().memory.path,
+      searchOtherStores: cfg().memory.searchOtherStores,
+    })
+    return
+  }
   mkdirSync(workdir, { recursive: true })
+  const skillsDir = expandHomePath(cfg().skills.dir.trim() === '' ? join(workdir, '.jarvis', 'skills') : cfg().skills.dir)
+  const toolsDir = expandHomePath(cfg().tools.dir.trim() === '' ? join(workdir, '.jarvis', 'tools') : cfg().tools.dir)
+  mkdirSync(skillsDir, { recursive: true })
+  mkdirSync(toolsDir, { recursive: true })
 
   // Awaitable MCP tool-roster refresh registry. Mounted MCP clients register
   // here (name -> refresher); a job start or hub `tools.refresh` awaits a
@@ -235,13 +395,17 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     },
     async refreshTools(serverName?: string): Promise<void> {
       const names = serverName === undefined ? [...refreshRegistry.keys()] : [serverName]
+      const errors: string[] = []
       for (const name of names) {
         for (const refresher of [...(refreshRegistry.get(name) ?? [])]) {
           try { await refresher() } catch (error) {
-            ctx.logger?.warn(`enpoi-jarvis: MCP tool refresh for "${name}" failed: ${error instanceof Error ? error.message : String(error)}`)
+            const message = error instanceof Error ? error.message : String(error)
+            ctx.logger?.warn(`enpoi-jarvis: MCP tool refresh for "${name}" failed: ${message}`)
+            errors.push(`${name}: ${message}`)
           }
         }
       }
+      if (errors.length > 0) throw new Error(errors.join('; '))
     },
   }
   const provideRefresh = ctx.provide.bind(ctx) as (name: string, value: unknown) => unknown
@@ -275,7 +439,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   // ── state, memory, executor, core ────────────────────────────────────────
   const stateFile = join(dshHome(), 'jarvis', 'state.json')
   const state = new StateStore(stateFile)
-  const memory = new JarvisMemory(JarvisMemory.defaultPath(dshHome()))
+  const memory = new JarvisMemory(resolveJarvisMemoryPath(cfg().memory.path))
   const settings = () => {
     const current = cfg()
     return {
@@ -295,19 +459,23 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   }
   /** Re-list the hub MCP tool roster without remounting the preset. */
   const refreshHubTools = async (): Promise<void> => {
-    if (refreshRegistry.has('jarvis-hub')) {
-      await refreshService.refreshTools('jarvis-hub')
-      return
-    }
-    const scopes = ctx.get('mcpScopes') as { refreshTools?: (name?: string) => Promise<void> } | undefined
-    if (scopes?.refreshTools !== undefined) {
-      await scopes.refreshTools('jarvis-hub')
-      return
-    }
     try {
+      if (refreshRegistry.has('jarvis-hub')) {
+        await refreshService.refreshTools('jarvis-hub')
+        return
+      }
+      const scopes = ctx.get('mcpScopes') as { refreshTools?: (name?: string) => Promise<void> } | undefined
+      if (scopes?.refreshTools !== undefined) {
+        await scopes.refreshTools('jarvis-hub')
+        return
+      }
       const emit = ctx.emit.bind(ctx) as (event: string, ...args: unknown[]) => void
       emit('mcp/tools-refresh', 'jarvis-hub')
-    } catch { /* no listener mounted */ }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      state.setLastError(`hub tool refresh failed: ${message}`)
+      throw error
+    }
   }
   let core: WorkerCore | undefined
   // The W66 decider seam starts the local chain first and races it; when it is
@@ -331,90 +499,83 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     onJobStart: async () => { await refreshHubTools() },
     log: message => { ctx.logger?.info(message) },
   })
+  // Jarvis-owned MCP status (from mcp-client/status events) + per-session
+  // visible MCP tools, reported in status.get and the settings artifact.
+  const serverStatuses = new Map<string, { state: string; toolCount?: number; lastError?: string; reason?: string; attempt?: number; maxAttempts?: number }>()
+  const configuredServerNames = (): string[] => ['jarvis-hub', 'browser', ...(cfg().mcpServers ?? []).filter(server => server.enabled !== false && server.name.trim() !== '' && server.name !== 'jarvis-hub' && server.name !== 'browser').map(server => server.name.trim())]
+  const onMcpStatus = ctx.on.bind(ctx) as (event: string, listener: (...args: unknown[]) => unknown) => (() => void) | undefined
+  const disposeMcpStatus = onMcpStatus('mcp-client/status', (rawName: unknown, rawStatus: unknown) => {
+    const name = String(rawName)
+    const status = (rawStatus ?? {}) as { state?: string; toolCount?: number; lastError?: string; reason?: string; attempt?: number; maxAttempts?: number }
+    serverStatuses.set(name, {
+      state: status.state ?? 'connecting',
+      ...status.toolCount === undefined ? {} : { toolCount: status.toolCount },
+      ...status.lastError === undefined ? {} : { lastError: status.lastError },
+      ...status.reason === undefined ? {} : { reason: status.reason },
+      ...status.attempt === undefined ? {} : { attempt: status.attempt },
+      ...status.maxAttempts === undefined ? {} : { maxAttempts: status.maxAttempts },
+    })
+    if (status.state === 'failed' || status.state === 'reconnecting' || status.state === 'waiting-credentials' || status.state === 'waiting-authorization') {
+      const detail = status.lastError ?? status.reason ?? status.state
+      state.setLastError(`mcp server "${name}": ${detail}`.slice(0, 500))
+    } else if (status.state === 'connected' && (state.value.lastError ?? '').startsWith(`mcp server "${name}"`)) {
+      state.setLastError(undefined)
+    }
+  })
+  const visibleMcpTools = (sessionId: string): string[] => {
+    try {
+      const agents = ctx.get('agents') as { get?: (id: string) => { ctx?: Context } | undefined } | undefined
+      const agent = agents?.get?.(sessionId)
+      if (agent?.ctx === undefined) return []
+      const scope = scopeOf(agent.ctx)
+      const tools = ctx.get('tools') as { definitions?: (scope?: unknown) => readonly { name: string }[] } | undefined
+      return (tools?.definitions?.(scope) ?? []).map(tool => tool.name).filter(name => name.startsWith('mcp__')).sort()
+    } catch {
+      return []
+    }
+  }
+  const buildMcpStatus = (): Record<string, unknown> => {
+    const executorStatus = executor.status()
+    const configured = configuredServerNames()
+    const disabled = (cfg().mcpServers ?? []).filter(server => server.enabled === false && server.name.trim() !== '' && server.name !== 'jarvis-hub' && server.name !== 'browser').map(server => server.name.trim())
+    const servers = [
+      ...configured.map((name) => {
+        const live = serverStatuses.get(name)
+        return {
+          name, enabled: true,
+          state: live?.state ?? 'connecting',
+          ...live?.toolCount === undefined ? {} : { toolCount: live.toolCount },
+          ...live?.lastError === undefined ? {} : { lastError: live.lastError },
+          ...live?.reason === undefined ? {} : { reason: live.reason },
+        }
+      }),
+      ...disabled.map(name => ({ name, enabled: false, state: 'disabled' })),
+    ]
+    const sessionIds = [
+      ...executorStatus.sessionId === null ? [] : [executorStatus.sessionId],
+      ...(executorStatus.subagents ?? []).map(row => row.id),
+    ]
+    const sessions = sessionIds.map((sessionId) => {
+      const tools = visibleMcpTools(sessionId)
+      const perServer = configured
+        .concat(disabled)
+        .map(name => ({ name, tools: tools.filter(tool => tool.startsWith(`mcp__${name}__`)) }))
+        .filter(row => row.tools.length > 0)
+      return { sessionId, tools, servers: perServer }
+    })
+    return { servers, sessions }
+  }
   core = new WorkerCore({
     state, memory, executor, pluginVersion: '0.1.0', settings,
     onRefreshTools: refreshHubTools,
+    mcpStatus: buildMcpStatus,
   })
   executor.bind(core.hooks)
 
-  // ── preset ───────────────────────────────────────────────────────────────
-  // Registered before core.start(): a job queued at boot creates its session
-  // with `agentPreset: 'jarvis'`, so the preset must resolve by then. The
-  // registry may activate after this row (the B1 timing failure), so a missing
-  // service is bridged by `ctx.inject` rather than silently skipped. A failed
-  // registration is loud (journal + host status) and never silently absent.
-  const pluginHealth: { preset: { ok: boolean; error?: string } } = { preset: { ok: true } }
-  let resolvePresetReady: () => void = () => {}
-  const presetReady = new Promise<void>(resolve => { resolvePresetReady = resolve })
-  let disposePreset: (() => Promise<void>) | undefined
-  const presetDefinitionFor = (current: Config) => ({
-    id: PRESET_ID,
-    name: 'Jarvis',
-    description: 'The operator’s personal assistant: hub tools, browser, errands and organization.',
-    order: 90,
-    plugins: presetPlugins(current),
-  })
-  const registerPreset = async (presets: {
-    register?: (definition: unknown) => Promise<() => Promise<void>>
-    list?: () => Promise<readonly { id: string }[]>
-  } | undefined): Promise<void> => {
-    try {
-      if (presets?.register === undefined) throw new Error('agentPresets registry is unavailable')
-      disposePreset = await presets.register(presetDefinitionFor(cfg()))
-      pluginHealth.preset = { ok: true }
-      state.setLastError(undefined)
-      ctx.logger?.info(`[enpoi-jarvis] agent preset "${PRESET_ID}" registered`)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      // A duplicate of our own id means a previous generation already declared
-      // it (a reload raced disposal); adopt it instead of failing the plugin.
-      let adopted = false
-      try { adopted = (await presets?.list?.())?.some(row => row.id === PRESET_ID) === true } catch { /* real error */ }
-      if (adopted) {
-        pluginHealth.preset = { ok: true }
-        ctx.logger?.warn(`enpoi-jarvis: preset "${PRESET_ID}" was already registered; reusing it`)
-      } else {
-        pluginHealth.preset = { ok: false, error: message }
-        state.setLastError(`preset registration failed: ${message}`)
-        ctx.logger?.error(`enpoi-jarvis: preset registration failed: ${message}`)
-      }
-    } finally {
-      resolvePresetReady()
-    }
-  }
-  const existingPresets = ctx.get('agentPresets') as Parameters<typeof registerPreset>[0]
-  if (existingPresets?.register !== undefined) {
-    await registerPreset(existingPresets)
-  } else {
-    const injectService = ctx.inject.bind(ctx) as (services: string[], callback: (child: Context) => void) => unknown
-    injectService(['agentPresets'], child => {
-      void registerPreset(child.get('agentPresets') as Parameters<typeof registerPreset>[0])
-    })
-    // Bound the wait so a profile without the registry still serves jobs; a
-    // later registration still completes through the inject callback above.
-    await Promise.race([presetReady, new Promise<void>(resolve => { const timer = setTimeout(resolve, 3000); timer.unref?.() })])
-  }
-
-  await core.start()
-
-  // ── asks through the W66 decider seam ────────────────────────────────────
-  let disposeDecider: (() => void) | undefined
-  if (useDecider && core !== undefined) {
-    disposeDecider = approvalSeam?.registerDecider?.(makeJarvisDecider({
-      executor,
-      core,
-      workdir,
-      timeoutMs: cfg().asks.timeoutMs,
-    }))
-  }
-
-  // ── roles ────────────────────────────────────────────────────────────────
-  let disposeRoles = await registerJarvisRoles(ctx, roleOverrides(cfg()))
-  // The capabilities guard gates every mcp__* tool on its operator toggle.
-  // Declare this plugin's owned hub server once (never override an explicit
-  // operator value); best-effort when the settings service is unavailable.
-  void ensureJarvisCapability(ctx)
-
+  // Install the per-session MCP header provider BEFORE the preset registers:
+  // the preset's hub MCP client connects immediately, and a header provider
+  // installed afterwards made the first probes fail with 401 and burn the
+  // retry budget (D1).
   // ── per-session MCP headers ──────────────────────────────────────────────
   const hubHeaders = (sessionId: string | undefined): Record<string, unknown> => {
     const job = executor.jobForSession(sessionId)
@@ -474,6 +635,86 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     }
   }
 
+
+  // ── preset ───────────────────────────────────────────────────────────────
+  // Registered before core.start(): a job queued at boot creates its session
+  // with `agentPreset: 'jarvis'`, so the preset must resolve by then. The
+  // registry may activate after this row (the B1 timing failure), so a missing
+  // service is bridged by `ctx.inject` rather than silently skipped. A failed
+  // registration is loud (journal + host status) and never silently absent.
+  const pluginHealth: { preset: { ok: boolean; error?: string } } = { preset: { ok: true } }
+  let resolvePresetReady: () => void = () => {}
+  const presetReady = new Promise<void>(resolve => { resolvePresetReady = resolve })
+  let disposePreset: (() => Promise<void>) | undefined
+  const presetDefinitionFor = async (current: Config) => ({
+    id: PRESET_ID,
+    name: 'Jarvis',
+    description: 'The operator’s personal assistant: hub tools, browser, errands and organization.',
+    order: 90,
+    plugins: await presetPlugins(current, ctx, workdir),
+  })
+  const registerPreset = async (presets: {
+    register?: (definition: unknown) => Promise<() => Promise<void>>
+    list?: () => Promise<readonly { id: string }[]>
+  } | undefined): Promise<void> => {
+    try {
+      if (presets?.register === undefined) throw new Error('agentPresets registry is unavailable')
+      disposePreset = await presets.register(await presetDefinitionFor(cfg()))
+      pluginHealth.preset = { ok: true }
+      state.setLastError(undefined)
+      ctx.logger?.info(`[enpoi-jarvis] agent preset "${PRESET_ID}" registered`)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      // A duplicate of our own id means a previous generation already declared
+      // it (a reload raced disposal); adopt it instead of failing the plugin.
+      let adopted = false
+      try { adopted = (await presets?.list?.())?.some(row => row.id === PRESET_ID) === true } catch { /* real error */ }
+      if (adopted) {
+        pluginHealth.preset = { ok: true }
+        ctx.logger?.warn(`enpoi-jarvis: preset "${PRESET_ID}" was already registered; reusing it`)
+      } else {
+        pluginHealth.preset = { ok: false, error: message }
+        state.setLastError(`preset registration failed: ${message}`)
+        ctx.logger?.error(`enpoi-jarvis: preset registration failed: ${message}`)
+      }
+    } finally {
+      resolvePresetReady()
+    }
+  }
+  const existingPresets = ctx.get('agentPresets') as Parameters<typeof registerPreset>[0]
+  if (existingPresets?.register !== undefined) {
+    await registerPreset(existingPresets)
+  } else {
+    const injectService = ctx.inject.bind(ctx) as (services: string[], callback: (child: Context) => void) => unknown
+    injectService(['agentPresets'], child => {
+      void registerPreset(child.get('agentPresets') as Parameters<typeof registerPreset>[0])
+    })
+    // Bound the wait so a profile without the registry still serves jobs; a
+    // later registration still completes through the inject callback above.
+    await Promise.race([presetReady, new Promise<void>(resolve => { const timer = setTimeout(resolve, 3000); timer.unref?.() })])
+  }
+
+  await core.start()
+
+  // ── asks through the W66 decider seam ────────────────────────────────────
+  let disposeDecider: (() => void) | undefined
+  if (useDecider && core !== undefined) {
+    disposeDecider = approvalSeam?.registerDecider?.(makeJarvisDecider({
+      executor,
+      core,
+      workdir,
+      timeoutMs: cfg().asks.timeoutMs,
+    }))
+  }
+
+  // ── roles ────────────────────────────────────────────────────────────────
+  let disposeRoles = await registerJarvisRoles(ctx, roleOverrides(cfg()))
+  // The capabilities guard gates every mcp__* tool on its operator toggle.
+  // Declare this plugin's owned servers once (never override an explicit
+  // operator value); best-effort when the settings service is unavailable.
+  const capabilityNames = (): string[] => ['jarvis-hub', ...(cfg().mcpServers ?? []).filter(server => server.enabled !== false && server.name.trim() !== '' && server.name !== 'browser').map(server => server.name.trim())]
+  await ensureJarvisCapability(ctx, capabilityNames())
+
   // ── protocol endpoint ────────────────────────────────────────────────────
   const endpoint = new ProtocolEndpoint({
     port: cfg().listen.port,
@@ -499,9 +740,33 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   const hostStatus = ctx.get('hostStatus') as {
     register?: (provider: { id: string; label: string; source: string; status: () => unknown }) => () => void
   } | undefined
+  const statusArtifact = () => {
+    const manifest = readToolManifest(toolsDir)
+    let memoryStats: { path: string; sizeBytes: number; facts: number } = { path: memory.filePath, sizeBytes: 0, facts: 0 }
+    try { memoryStats = memory.stats() } catch { /* closed */ }
+    const skills = localSkillSummaries(skillsDir)
+    const jarvisTools = manifest.tools.map(tool => ({ name: tool.name ?? `jarvis_${tool.id}`, description: tool.description, command: tool.command }))
+    return {
+      mcp: buildMcpStatus(),
+      skills,
+      tools: jarvisTools,
+      toolManifestErrors: manifest.errors,
+      skillsDir, toolsDir,
+      memory: { ...memoryStats, codingStore: process.env.DSH_MEMORY_DB ?? join(dshHomePath(), 'memory.db'), searchOtherStores: cfg().memory.searchOtherStores },
+    }
+  }
+  const settingsService = ctx.get('settings') as { publishArtifact?: (key: string, value: unknown) => number } | undefined
+  const publishStatusArtifact = (): void => {
+    try { settingsService?.publishArtifact?.('jarvis.status', statusArtifact()) } catch { /* best effort */ }
+  }
+  publishStatusArtifact()
+  const statusTimer = setInterval(publishStatusArtifact, 5000)
+  statusTimer.unref?.()
+  const onToolsChange = ctx.on.bind(ctx) as (event: string, listener: (...args: unknown[]) => unknown) => (() => void) | undefined
+  const disposeToolsChange = onToolsChange('tools/change', () => publishStatusArtifact())
   const disposeStatus = hostStatus?.register?.({
     id: 'jarvis', label: 'Jarvis worker', source: 'plugin:jarvis',
-    status: () => ({ enabled: true, port: actualPort ?? null, presetRegistration: pluginHealth.preset, ...core?.status() }),
+    status: () => ({ enabled: true, port: actualPort ?? null, presetRegistration: pluginHealth.preset, ...core?.status(), settingsStatus: statusArtifact() }),
   })
 
   // ── live settings (§5.4): volatile fields arrive here without restart ───
@@ -518,15 +783,16 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
       queueMicrotask(() => { void ctx.fiber.restart() })
       return
     }
-    if (!touched('prompt', 'roles', 'hub', 'browser', 'fullAccess')) return
+    if (!touched('prompt', 'roles', 'hub', 'browser', 'fullAccess', 'mcpServers', 'skills', 'tools')) return
     void (async () => {
       try {
-        if (touched('prompt', 'hub', 'browser')) {
+        if (touched('prompt', 'hub', 'browser', 'mcpServers', 'skills', 'tools')) {
           const previous = disposePreset
           disposePreset = undefined
           await previous?.()
           const svc = ctx.get('agentPresets') as Parameters<typeof registerPreset>[0]
           await registerPreset(svc)
+          await ensureJarvisCapability(ctx, capabilityNames())
         }
         if (touched('roles')) {
           const previous = disposeRoles
@@ -538,6 +804,32 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
         ctx.logger?.warn(`enpoi-jarvis: live preset/roles reload failed: ${error instanceof Error ? error.message : String(error)}`)
       }
     })()
+  })
+
+  // Global skill catalog changes can add/remove coding skills; re-register
+  // the preset only when the Jarvis exclusion list actually changes.
+  let lastSkillSignature = ''
+  const refreshSkillFilter = async (): Promise<void> => {
+    try {
+      const excluded = await computeExcludedSkills(ctx, cfg(), skillsDir)
+      const signature = excluded.join('\n')
+      if (signature === lastSkillSignature) return
+      lastSkillSignature = signature
+      const previous = disposePreset
+      disposePreset = undefined
+      await previous?.()
+      const svc = ctx.get('agentPresets') as Parameters<typeof registerPreset>[0]
+      await registerPreset(svc)
+    } catch (error) {
+      ctx.logger?.warn(`enpoi-jarvis: skill filter reload failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  lastSkillSignature = (await computeExcludedSkills(ctx, cfg(), skillsDir)).join('\n')
+  let skillRefreshTimer: ReturnType<typeof setTimeout> | undefined
+  const disposeSkillsChange = onToolsChange('skills/change', () => {
+    if (skillRefreshTimer !== undefined) return
+    skillRefreshTimer = setTimeout(() => { skillRefreshTimer = undefined; void refreshSkillFilter() }, 250)
+    skillRefreshTimer.unref?.()
   })
 
   // ── disposal: remove registrations, keep the memory store by default ─────
@@ -552,6 +844,11 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
       disposeHeaders?.()
       disposeContext?.()
       disposeStatus?.()
+      disposeMcpStatus?.()
+      disposeToolsChange?.()
+      disposeSkillsChange?.()
+      clearInterval(statusTimer)
+      if (skillRefreshTimer !== undefined) clearTimeout(skillRefreshTimer)
       if (disposeWorkspace !== undefined) {
         try { await disposeWorkspace() } catch { /* operator edits win */ }
       } else if (workspaceId !== undefined && registry?.delete !== undefined) {
@@ -559,7 +856,10 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
       }
       memory.close()
       if (!cfg().memory.keepOnRemove) {
-        try { rmSync(JarvisMemory.defaultPath(dshHome()), { force: true }) } catch { /* best effort */ }
+        try {
+          const memoryFile = resolveJarvisMemoryPath(cfg().memory.path)
+          for (const file of [memoryFile, `${memoryFile}-wal`, `${memoryFile}-shm`]) rmSync(file, { force: true })
+        } catch { /* best effort */ }
       }
     })()
   }, 'enpoi-jarvis.dispose')
@@ -597,7 +897,7 @@ function settingsShape(): {
  * Enable the plugin-owned hub MCP capability toggle in `enpoi-orchestration`
  * when it is unset. An explicit operator `false` is respected.
  */
-async function ensureJarvisCapability(ctx: Context): Promise<void> {
+async function ensureJarvisCapability(ctx: Context, serverNames: string[] = ['jarvis-hub']): Promise<void> {
   const settings = ctx.get('settings') as {
     describe?: () => readonly { ns: string; revision?: number; value?: unknown }[]
     mutate?: (ns: string, ops: readonly { op: 'set'; path: string[]; value: unknown }[], revision?: number) => Promise<void>
@@ -608,11 +908,17 @@ async function ensureJarvisCapability(ctx: Context): Promise<void> {
       const descriptor = settings.describe().find(row => row.ns === 'enpoi-orchestration')
       const capabilities = (descriptor?.value as { capabilities?: { mcp?: Record<string, boolean> } } | undefined)?.capabilities
       const mcp = capabilities?.mcp ?? {}
-      const missing = ['jarvis-hub-mcp', 'jarvis-hub'].filter(key => mcp[key] === undefined)
-      if (missing.length === 0 || mcp['jarvis-hub-mcp'] === true || mcp['jarvis-hub'] === true) return
-      await settings.mutate('enpoi-orchestration', missing.map(key => ({
-        op: 'set' as const, path: ['capabilities', 'mcp', key], value: true,
-      })), descriptor?.revision)
+      const ops: { op: 'set'; path: string[]; value: unknown }[] = []
+      for (const name of serverNames) {
+        if (name === '') continue
+        const keys = [...new Set([`${name}-mcp`, name])]
+        if (keys.some(key => mcp[key] === true)) continue
+        for (const key of keys) {
+          if (mcp[key] === undefined) ops.push({ op: 'set', path: ['capabilities', 'mcp', key], value: true })
+        }
+      }
+      if (ops.length === 0) return
+      await settings.mutate('enpoi-orchestration', ops, descriptor?.revision)
       return
     } catch {
       await new Promise(resolve => setTimeout(resolve, 150 * (attempt + 1)))

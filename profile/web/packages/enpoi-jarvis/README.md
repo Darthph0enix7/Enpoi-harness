@@ -15,12 +15,16 @@ to his existing harness; removing the plugin removes everything it added.
 | Roles `errand`, `organizer` | Plugin-owned personas; written through the harness role registry when the W66 seam exists, otherwise through `enpoi-orchestration.roles` with an ownership marker that is removed on disable |
 | MCP `jarvis-hub` | Hub MCP endpoint; per-call `X-Jarvis-Job-ID` / `X-Jarvis-Job-Fence` and the hub bearer (read per request, so rotation is live) come from `mcpHeaderProvider`. The roster is re-listed at every job start, on MCP `notifications/tools/list_changed`, and on a hub `tools.refresh` request; a session-less roster fetch carries the plugin bearer so the preset mounts tools before any job exists |
 | MCP `browser` | Browser gateway (`http://127.0.0.1:17746/mcp` by default) |
+| MCP `mcpServers` | Jarvis-owned extra servers from settings, mounted only in the `jarvis` preset scope (HTTP with credential-ref headers or stdio cwd=workdir); live re-register; failures in `status.get` (`mcp` extension) + `lastError` |
+| Skills | Jarvis skills dir (`skills.dir`, default `<workdir>/.jarvis/skills`) via scoped `skill-filesystem` + `tool-skill`; coding skills excluded unless `skills.include`; `jarvis_skill_write` persists a skill for the next job without restart |
+| Tools | Assistant-authored script tools from `tools.dir/manifest.json`, registered in the Jarvis preset scope, hot-reloaded, listed in settings status |
+| Memory tools | Scoped `memory_save/search/confirm/rescind` over the Jarvis store; coding sessions keep the global store; `memory.searchOtherStores` adds read-only coding hits |
 | Protocol endpoint | Loopback canonical v1: `POST /v1/protocol/request`, one WebSocket `/v1/protocol/stream` (cursor resume), `GET /v1/protocol/health`; `/v1/rpc` and `/v1/events` stay as aliases. Bearer auth, schema-validated acks, idempotent `requestId`, fences ≥1 |
 | Orchestrator | One long-lived session in the Jarvis workspace; jobs are queued prompts carrying `[JARVIS-JOB <id> <fence>]`. New sessions are seeded full-access (`danger-full-access`, approval `never`) unless `fullAccess: false`; shell calls are bounded by a timeout + per-job call cap; a read-only `done` reports `effects: none` |
 | Asks | Approval and question forwarding through the W66 `ctx.approvals.registerDecider` seam; local Web/TUI answers still win and close the hub ask |
 | Budgets | Per-job tokens/wall time/tool calls, deny-only, `job.result status=budget`; the harness budget seam attaches when the job prompt is published (the session is live by then) |
 | Live reload | Every Config field is volatile: routes/limits/debug/asks/guard/credential apply live; prompt/roles/hub/browser URL re-register the preset+roles in place; enabled/workdir/listen/visibility reload only this plugin's fiber. Snapshot/vendored hub protocol v1 (`protocol/v1/`, hub commit `3d7c2aa` + 2026-12-14 README clarifications) |
-| Memory | A separate Jarvis SQLite store (`$DSH_HOME/jarvis/memory.db`); hub facts carry trust `jarvis-hub`; a rescind by id or content hash tombstones every row with that content, so re-added duplicates are absorbed |
+| Memory | A separate Jarvis SQLite store (`memory.path` or `$DSH_HOME/jarvis/memory.db`); hub facts carry trust `jarvis-hub`; Jarvis sessions' memory tools read/write this store only (scoped shadows), coding sessions never see it; `memory.searchOtherStores` (default false) allows labelled read-only coding hits; a rescind by id or content hash tombstones every row with that content |
 
 Removal disposes every registration. The memory store is kept unless
 `memory.keepOnRemove` is false (the headless equivalent of the keep/delete
@@ -45,7 +49,8 @@ bearer.
 
 The contract is the hub's canonical v1, vendored verbatim into
 [`protocol/v1/`](protocol/v1/) from `~/Jarvis_V2/contracts/jarvis-worker-protocol/v1`
-(hub commit `3d7c2aa`; see `protocol/v1/SOURCE.md`). It ships the JSON Schemas
+(hub commit `5d5c497`: `tools-refresh.schema.json`, vectors 43/44, updated
+README; see `protocol/v1/SOURCE.md`). It ships the JSON Schemas
 and the hub's conformance vectors; the plugin test suite runs every vector
 (valid passes, invalid fails) through the same runtime validators the endpoint
 uses. The retired plugin-local v1 and its translation layer are gone: requests
@@ -62,10 +67,13 @@ cd profile/web
 The suite is a canonical-v1 fake hub driving the real endpoint with a scripted
 executor: the hub's conformance vectors, fence/idempotency/restart, asks (hub
 and local first), two jobs with cancel, budget, stream resume, and
-session-event projection. `apps/cli/tests/jarvis-worker.e2e.ts` additionally
-seeds the real worker profile into a scratch `DSH_HOME`, overlays this plugin
-and a scripted HTTP model provider, boots the source CLI, and drives
-`job.submit → preset session → ask round-trip → job.result done` plus cancel.
+session-event projection. `apps/cli/tests/jarvis-worker.e2e.ts` additionally seeds the real worker profile
+into a scratch `DSH_HOME`, overlays this plugin and a scripted HTTP model
+provider, boots the source CLI, and drives `job.submit → preset session → ask
+round-trip → job.result done` plus cancel, a Jarvis-owned MCP server (called by
+a Jarvis job, absent from the coding preset scope), a skill written in job A and
+used in job B without restart, memory isolation both ways, and a harness restart
+where the first job still reaches the hub tools.
 
 ## Harness seams (lane W66)
 
@@ -79,7 +87,17 @@ seam is absent (older 2.43 compositions):
   an ordinary workspace and leaves the operator's registration alone.
 - `ctx.mcpScopes.registerHeaders` — per-call `X-Jarvis-Job-ID`/`X-Jarvis-Job-Fence`
   and the bearer (as a credential reference) for `jarvis-hub`; fallback
-  provides `mcpHeaderProvider` directly.
+  provides `mcpHeaderProvider` directly. Installed before the preset registers
+  (D1), and `mcp-client` waits (bounded) for the header provider when
+  `requireDynamicHeaders` is set.
+- Jarvis-owned capabilities use the existing preset scope: `mcp-client` rows
+  for `mcpServers`, scoped `skill-filesystem`/`tool-skill`, scoped
+  `tools.register` (memory tools and `tools.dir` manifest), and a scoped
+  `jarvis_skill_write`; coding sessions never see them.
+- `tools.refresh` re-lists the hub client (reconnecting a dead/given-up client
+  first) and answers `rejected` with the failure reason when it cannot (D2).
+- `effects.readOnlyTools` includes the harness `mcp`, `memory_search` and
+  `skill` tools (D3).
 - `ctx.sessionBudgets.attach` — the hard token/tool-call/wall budget on the
   orchestrator tree; the plugin's own counters remain the fallback and the
   `budget` terminal.

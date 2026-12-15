@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/tools-refresh.schema.json",
+  "title": "tools.refresh v1",
+  "description": "Asks the worker plugin to re-list the hub's MCP tool roster. Hub-wide: it carries no job id or fence because the plugin mounts the roster before any job is bound. The reply is an ack; accepted means the refresh ran or was scheduled.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "tools.refresh"
+    },
+    "requestId": {
+      "type": "string",
+      "pattern": "^req_[0-9A-Za-z]{8,64}$",
+      "description": "Hub request id. Repeating it returns the original result (idempotent)."
+    }
+  },
+  "required": [
+    "type",
+    "requestId"
+  ],
+  "additionalProperties": false
+}

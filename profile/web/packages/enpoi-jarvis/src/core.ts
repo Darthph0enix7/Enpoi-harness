@@ -77,6 +77,8 @@ export interface WorkerCoreOptions {
   }
   /** Explicit hub-requested tool roster refresh (`tools.refresh`, job start). */
   readonly onRefreshTools?: () => void | Promise<void>
+  /** Optional protocol extension snapshot: Jarvis MCP servers/tools per session. */
+  readonly mcpStatus?: () => Record<string, unknown> | undefined
   readonly now?: () => number
 }
 
@@ -114,6 +116,7 @@ export const DEFAULT_READ_ONLY_TOOLS: readonly string[] = [
   'read', 'read_image', 'glob', 'grep',
   'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource',
   'ask_user_question', 'todo_read', 'web_search', 'web_fetch',
+  'mcp', 'memory_search', 'skill',
   'mcp__jarvis-hub__knowledge_search', 'mcp__jarvis-hub__knowledge_facts',
   'mcp__jarvis-hub__calendar_agenda', 'mcp__jarvis-hub__calendar_events_list',
   'mcp__jarvis-hub__tasks_list', 'mcp__jarvis-hub__devices_status',
@@ -272,7 +275,9 @@ export class WorkerCore {
       try {
         await this.options.onRefreshTools?.()
       } catch (error) {
-        this.state.setLastError(`tool refresh failed: ${error instanceof Error ? error.message : String(error)}`)
+        const message = error instanceof Error ? error.message : String(error)
+        this.state.setLastError(`tool refresh failed: ${message}`.slice(0, 500))
+        return { type: 'ack', requestId: request.requestId, status: 'rejected', reason: `tool refresh failed: ${message}`.slice(0, 500) }
       }
       return { type: 'ack', requestId: request.requestId, status: 'accepted' }
     }
@@ -431,7 +436,11 @@ export class WorkerCore {
       },
       usage: jobs.filter(job => job.usage > 0).map(job => ({ jobId: job.jobId, tokens: job.usage })),
       ...this.state.value.lastError === undefined ? {} : { lastError: { code: 'worker', message: this.state.value.lastError } },
-    }
+      ...(() => {
+        const mcp = this.options.mcpStatus?.()
+        return mcp === undefined ? {} : { mcp }
+      })(),
+    } as StatusEvent
   }
 
   /** Emit the periodic status event. */

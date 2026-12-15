@@ -257,6 +257,15 @@ export interface StatusEvent {
   readonly routes: { readonly orchestrator: string; readonly subagents: string }
   readonly usage: readonly { readonly jobId: string; readonly tokens: number; readonly cost?: number }[]
   readonly lastError?: { readonly code: string; readonly message: string }
+  /**
+   * Optional plugin extension (not in the vendored hub status schema):
+   * Jarvis-owned MCP servers with live status and the MCP tools visible in
+   * each Jarvis session. Additive; hubs ignoring unknown fields are unaffected.
+   */
+  readonly mcp?: {
+    readonly servers: readonly { readonly name: string; readonly enabled: boolean; readonly state: string; readonly toolCount?: number; readonly lastError?: string; readonly reason?: string }[]
+    readonly sessions: readonly { readonly sessionId: string; readonly tools: readonly string[]; readonly servers: readonly { readonly name: string; readonly tools: readonly string[] }[] }[]
+  }
 }
 
 export type PluginEvent =

@@ -481,6 +481,7 @@ export function validateVector(schema: string, data: unknown): unknown {
     case 'memory-confirm.schema.json':
     case 'memory-rescind.schema.json':
     case 'status-get.schema.json':
+    case 'tools-refresh.schema.json':
     case 'stream-ack.schema.json': {
       const request = parseRequest(data)
       if (request.type === 'stream.ack') return request

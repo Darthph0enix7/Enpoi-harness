@@ -25,7 +25,7 @@ const vectors = readdirSync(vectorDir)
 
 it('vendors the hub contract with a source note and both schemas and vectors', () => {
   expect(existsSync(join(root, 'SOURCE.md'))).toBe(true)
-  expect(readFileSync(join(root, 'SOURCE.md'), 'utf8')).toContain('3d7c2aa')
+  expect(readFileSync(join(root, 'SOURCE.md'), 'utf8')).toContain('5d5c497')
   expect(readdirSync(root).filter(name => name.endsWith('.schema.json')).length).toBeGreaterThanOrEqual(17)
   expect(vectors.length).toBeGreaterThanOrEqual(40)
   expect(vectors.some(row => row.wrapper.valid)).toBe(true)

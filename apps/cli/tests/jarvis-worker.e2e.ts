@@ -14,7 +14,8 @@
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:http'
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -128,25 +129,50 @@ const server = createServer((req, res) => {
     try { body = JSON.parse(raw) } catch {}
     const messages = Array.isArray(body.messages) ? body.messages : []
     const all = messages.map(textOf).join('\\n')
-    if (log) { try { appendFileSync(log, JSON.stringify({ model: body.model, toolsOffered: Array.isArray(body.tools) ? body.tools.map(t => t.function?.name).filter(n => String(n).includes('jarvis-hub')) : null, lastUser: textOf(messages.filter(m => m.role === 'user').at(-1) ?? {}).slice(0, 300), roles: messages.map(m => m.role), tools: messages.filter(m => m.role === 'tool').map(m => textOf(m).slice(0, 300)) }) + '\\n') } catch {} }
-    const jobUser = messages.filter(m => m.role === 'user' && textOf(m).includes('[JARVIS-JOB')).at(-1)
+    const toolNames = Array.isArray(body.tools) ? body.tools.map(t => t.function?.name).filter(Boolean) : []
+    const jobUser = messages.filter(m => m.role === 'user' && /(?:^|\\n)\\[JARVIS-JOB /.test(textOf(m))).at(-1)
     const lastUser = jobUser ?? messages.filter(m => m.role === 'user').at(-1)
     const userText = lastUser === undefined ? '' : textOf(lastUser)
     const toolCount = lastUser === undefined ? 0 : messages.slice(messages.lastIndexOf(lastUser) + 1).filter(m => m.role === 'tool').length
+    if (log) { try { appendFileSync(log, JSON.stringify({ model: body.model, allTools: toolNames.filter(n => n.includes('testmcp')), jobUser: !!jobUser, userText: userText.slice(0, 160), toolCount, lastUser: textOf(messages.filter(m => m.role === 'user').at(-1) ?? {}).slice(0, 120), toolResults: messages.filter(m => m.role === 'tool').map(m => textOf(m).slice(0, 200)) }) + '\\n') } catch {} }
+    const lastTool = messages.filter(m => m.role === 'tool').at(-1)
+    const lastToolText = lastTool === undefined ? '' : textOf(lastTool)
     const send = (delta) => res.write('data: ' + JSON.stringify({ id: 'chatcmpl-e2e', object: 'chat.completion.chunk', created: 0, model: body.model ?? 'free-a', ...delta }) + '\\n\\n')
+    const callTool = (name, args) => {
+      send({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_e2e_1', type: 'function', function: { name, arguments: JSON.stringify(args) } }] }, finish_reason: null }] })
+      send({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })
+    }
+    const answer = (text) => {
+      send({ choices: [{ index: 0, delta: { content: text }, finish_reason: null }] })
+      send({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })
+    }
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
     send({ choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] })
     if (all.includes('E2E_SLOW')) await new Promise(resolve => setTimeout(resolve, 6000))
     if (userText.includes('E2E_ASK') && toolCount === 0) {
-      send({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_e2e_1', type: 'function', function: { name: 'ask_user_question', arguments: JSON.stringify({ questions: [{ id: 'q1', header: 'Choose', question: 'Pick a letter', options: [{ label: 'A' }, { label: 'B' }] }] }) } }] }, finish_reason: null }] })
-      send({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })
+      callTool('ask_user_question', { questions: [{ id: 'q1', header: 'Choose', question: 'Pick a letter', options: [{ label: 'A' }, { label: 'B' }] }] })
     } else if (userText.includes('E2E_HUB_TOOL') && toolCount === 0) {
-      send({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_e2e_hub', type: 'function', function: { name: 'mcp__jarvis-hub__knowledge_search', arguments: JSON.stringify({ query: 'jarvis' }) } }] }, finish_reason: null }] })
-      send({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })
+      callTool('mcp__jarvis-hub__knowledge_search', { query: 'jarvis' })
+    } else if (userText.includes('E2E_OWN_MCP') && toolCount === 0) {
+      callTool('mcp__testmcp__echo_test', { text: 'hi' })
+    } else if (userText.includes('E2E_SKILL_A') && toolCount === 0) {
+      callTool('jarvis_skill_write', { name: 'e2e-skill', description: 'E2E skill', content: 'Always answer with SKILL_LOADED_MARKER.' })
+    } else if (userText.includes('E2E_SKILL_B') && toolCount === 0) {
+      callTool('skill', { name: 'e2e-skill' })
+    } else if (userText.includes('E2E_MEM_ADD') && toolCount === 0) {
+      callTool('memory_save', { fact: 'JARVIS_ONLY_FACT about the calendar', category: 'PROJECT' })
+    } else if (userText.includes('E2E_MEM_SEARCH') && toolCount === 0) {
+      callTool('memory_search', { query: 'CODING_ONLY_FACT' })
     } else {
-      const text = userText.includes('E2E_ASK') ? 'Answered and finished.' : userText.includes('E2E_HUB_TOOL') ? 'Hub tool finished.' : userText.includes('E2E_SLOW') ? 'Slow job finished.' : 'E2E job finished.'
-      send({ choices: [{ index: 0, delta: { content: text }, finish_reason: null }] })
-      send({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })
+      const text = userText.includes('E2E_ASK') ? 'Answered and finished.'
+        : userText.includes('E2E_HUB_TOOL') ? 'Hub tool finished.'
+        : userText.includes('E2E_OWN_MCP') ? 'Own MCP result: ' + lastToolText
+        : userText.includes('E2E_SKILL_A') ? 'Skill written.'
+        : userText.includes('E2E_SKILL_B') ? (all.includes('SKILL_LOADED_MARKER') ? 'Skill used: SKILL_LOADED_MARKER' : 'Skill missing.')
+        : userText.includes('E2E_MEM_ADD') ? 'Memory saved.'
+        : userText.includes('E2E_MEM_SEARCH') ? 'MEM_RESULT: ' + lastToolText
+        : userText.includes('E2E_SLOW') ? 'Slow job finished.' : 'E2E job finished.'
+      answer(text)
     }
     res.write('data: [DONE]\\n\\n')
     res.end()
@@ -154,7 +180,6 @@ const server = createServer((req, res) => {
 })
 server.listen(port, '127.0.0.1')
 `
-
 /** Locate the installed esbuild binary (profile link, pnpm store, or npx cache). */
 function findEsbuild(): string {
   const direct = join(PROFILE_ROOT, 'node_modules', 'esbuild', 'bin', 'esbuild')
@@ -196,6 +221,13 @@ async function startMcpFixture(): Promise<{ port: number; records: McpRecord[]; 
     requests.push(`${req.method ?? ''} ${path ?? ''}`)
     if (req.method !== 'POST' || path !== '/v1/worker-tools') {
       res.writeHead(req.method === 'GET' ? 405 : 404, { 'content-type': 'application/json' }).end('{}')
+      return
+    }
+    // The hub worker-tools endpoint requires the plugin's dynamic header on
+    // every probe (including server/discover); a preset that mounts before the
+    // header provider gets 401 here and must wait/retry (D1).
+    if (req.headers.authorization !== `Bearer ${BEARER}`) {
+      res.writeHead(401, { 'content-type': 'application/json' }).end('{"error":"unauthorized"}')
       return
     }
     let raw = ''
@@ -245,11 +277,98 @@ async function startMcpFixture(): Promise<{ port: number; records: McpRecord[]; 
   return { port, records, requests }
 }
 
-async function startHarness(): Promise<{ hub: E2eHub; home: string; port: number; mcp: { records: McpRecord[]; requests: string[] } }> {
+/** Jarvis-owned test MCP server (streamable HTTP) exposing echo_test. */
+async function startOwnMcpFixture(): Promise<{ port: number; records: McpRecord[] }> {
+  const records: McpRecord[] = []
+  const server = createServer((req, res) => {
+    const path = (req.url ?? '').split('?')[0]
+    if (req.method !== 'POST' || path !== '/mcp') {
+      res.writeHead(req.method === 'GET' ? 405 : 404, { 'content-type': 'application/json' }).end('{}')
+      return
+    }
+    let raw = ''
+    req.on('data', (chunk) => { raw += chunk })
+    req.on('end', () => {
+      const message = JSON.parse(raw) as { id?: unknown; method?: string; params?: Record<string, unknown> }
+      if (message.method !== undefined) records.push({ method: message.method, headers: req.headers, body: message })
+      if (message.id === undefined) { res.writeHead(202).end(); return }
+      const ok = (result: unknown) => {
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+          .end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }))
+      }
+      if (message.method === 'initialize') {
+        ok({ protocolVersion: typeof message.params?.protocolVersion === 'string' ? message.params.protocolVersion : '2025-03-26',
+          capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'jarvis-owned-test', version: '1.0.0' } })
+        return
+      }
+      if (message.method === 'tools/list') {
+        ok({ tools: [{
+          name: 'echo_test', description: 'Echo text',
+          inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false },
+        }] })
+        return
+      }
+      if (message.method === 'tools/call') {
+        const args = (message.params?.arguments ?? {}) as { text?: string }
+        ok({ content: [{ type: 'text', text: `Own MCP says: ${String(args.text ?? '')}` }] })
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'method not found' } }))
+    })
+  })
+  servers.push(server as unknown as { close(cb?: () => void): void })
+  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+  const address = server.address()
+  return { port: typeof address === 'object' && address !== null ? address.port : 0, records }
+}
+
+const PROBE_PLUGIN = `
+import { writeFileSync } from 'node:fs'
+export const name = 'e2e-probe'
+export const inject = ['tools', 'agentPresets']
+export function apply(ctx) {
+  let done = false
+  const read = async (id) => {
+    const lease = await ctx.agentPresets.acquireScope(id)
+    try { return ctx.tools.definitions(lease.key).map(d => d.name).sort() } finally { await lease[Symbol.asyncDispose]() }
+  }
+  const tick = async () => {
+    if (done) return
+    try {
+      const coding = await read('orchestrator')
+      const jarvis = await read('jarvis')
+      writeFileSync(process.env.E2E_PROBE_FILE, JSON.stringify({ ok: true, coding, jarvis }))
+      done = true
+    } catch {
+      if (!done) setTimeout(() => { void tick() }, 500).unref?.()
+    }
+  }
+  setTimeout(() => { void tick() }, 500).unref?.()
+}
+`
+
+interface Harness {
+  hub: E2eHub
+  home: string
+  work: string
+  port: number
+  mcp: { records: McpRecord[]; requests: string[] }
+  ownMcp: { records: McpRecord[] }
+  llmLog: string
+  probeFile: string
+  skillsDir: string
+  toolsDir: string
+  restart: () => Promise<void>
+}
+
+async function startHarness(): Promise<Harness> {
   const root = mkdtempSync(join(tmpdir(), 'dsh-jarvis-e2e-'))
   roots.push(root)
   const home = join(root, 'dsh')
   const work = join(root, 'jarvis-work')
+  const skillsDir = join(work, '.jarvis', 'skills')
+  const toolsDir = join(work, '.jarvis', 'tools')
   mkdirSync(work, { recursive: true })
   execFileSync(process.execPath, [
     join(PROFILE_ROOT, 'scripts', 'seed-worker-profile.mjs'),
@@ -257,12 +376,40 @@ async function startHarness(): Promise<{ hub: E2eHub; home: string; port: number
   ], { stdio: 'pipe' })
   overlayPlugin(home, root)
 
+  // Seed a coding-memory fact before boot: Jarvis memory_search must not see it.
+  const codingDb = join(home, 'memory.db')
+  {
+    const db = new DatabaseSync(codingDb)
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS claims (id TEXT PRIMARY KEY, fact TEXT NOT NULL, category TEXT NOT NULL, tags TEXT DEFAULT '',
+        state TEXT NOT NULL, source_trust TEXT NOT NULL, origin TEXT NOT NULL, provenance TEXT DEFAULT '',
+        created_at INTEGER NOT NULL, committed_at INTEGER, supersedes TEXT, tombstone_reason TEXT);
+      CREATE VIRTUAL TABLE IF NOT EXISTS claims_fts USING fts5(fact, content='claims', content_rowid='rowid');
+      CREATE TRIGGER IF NOT EXISTS claims_ai AFTER INSERT ON claims BEGIN INSERT INTO claims_fts(rowid, fact) VALUES (new.rowid, new.fact); END;
+    `)
+    db.prepare(`INSERT INTO claims (id, fact, category, state, source_trust, origin, provenance, created_at)
+      VALUES ('claim-coding-only', 'CODING_ONLY_FACT about rust memory', 'PROJECT', 'committed', 'operator', 'memory_save', 'e2e', 1700000000000)`).run()
+    db.close()
+  }
+
+  // A tiny coding-preset probe plugin mounted in the same real harness.
+  const probeDir = join(home, 'profiles', 'worker', 'packages', 'e2e-probe')
+  mkdirSync(probeDir, { recursive: true })
+  writeFileSync(join(probeDir, 'package.json'), JSON.stringify({ name: 'e2e-probe', version: '1.0.0', type: 'module', main: 'index.js' }))
+  writeFileSync(join(probeDir, 'index.js'), PROBE_PLUGIN)
+  try {
+    const linkPath = join(home, 'profiles', 'worker', 'node_modules', 'e2e-probe')
+    if (!existsSync(linkPath)) execFileSync('ln', ['-s', '../packages/e2e-probe', linkPath])
+  } catch { /* probe optional */ }
+  const probeFile = join(root, 'probe-tools.json')
+
   const llmPort = await freePort()
   const port = await freePort()
   const mcp = await startMcpFixture()
+  const ownMcp = await startOwnMcpFixture()
   writeFileSync(join(root, 'llm.mjs'), LLM_FIXTURE)
-  const llmLog = '/tmp/opencode/w73-e2e-llm.log'
-  try { writeFileSync(llmLog, '') } catch { /* best effort */ }
+  const llmLog = join(root, 'llm.log')
+  writeFileSync(llmLog, '')
   const llm = spawn(process.execPath, [join(root, 'llm.mjs'), String(llmPort), llmLog], { stdio: 'ignore', env: { ...process.env, DSH_WORKER_DUMMY_KEY: 'dummy' } })
   children.push(llm)
 
@@ -290,6 +437,8 @@ async function startHarness(): Promise<{ hub: E2eHub; home: string; port: number
     '    provider: e2e',
     '    model: free-a',
     '- insert:',
+    '    - id: e2e-probe',
+    '      name: e2e-probe',
     '    - id: enpoi-jarvis',
     '      name: dsh-enpoi-jarvis',
     '      config:',
@@ -309,41 +458,78 @@ async function startHarness(): Promise<{ hub: E2eHub; home: string; port: number
     '        asks:',
     '          timeoutMs: 20000',
     '        debug: true',
+    '        mcpServers:',
+    '          - name: testmcp',
+    `            url: http://127.0.0.1:${String(ownMcp.port)}/mcp`,
+    '            command: ""',
+    '            args: []',
+    '            headers: {}',
+    '            enabled: true',
+    '        skills:',
+    `          dir: ${skillsDir}`,
+    '          include: []',
+    '        tools:',
+    `          dir: ${toolsDir}`,
+    '        memory:',
+    `          path: ${join(home, 'jarvis', 'memory.db')}`,
+    '          searchOtherStores: false',
+    '          keepOnRemove: true',
   ].join('\n'))
 
-  const child = spawn(process.execPath, [
-    '--import', TSX_LOADER, join(REPO_ROOT, 'apps', 'cli', 'src', 'bin.ts'),
-    '--profile', 'worker', '--patch', overlay,
-  ], {
-    env: {
-      ...process.env,
-      DSH_HOME: home,
-      DSH_JARVIS_HUB_BEARER: BEARER,
-      DSH_WORKER_DUMMY_KEY: 'dummy',
-      ELECTRON_RUN_AS_NODE: '1',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-  children.push(child)
-  const output: string[] = []
-  const log = '/tmp/opencode/w73-e2e-harness.log'
-  try { writeFileSync(log, '') } catch { /* best effort */ }
-  child.stdout?.on('data', (chunk) => { output.push(String(chunk)); try { appendFileSync(log, String(chunk)) } catch { /* ignore */ } })
-  child.stderr?.on('data', (chunk) => { output.push(String(chunk)); try { appendFileSync(log, String(chunk)) } catch { /* ignore */ } })
-
-  const deadline = Date.now() + 120_000
-  for (;;) {
-    if (child.exitCode !== null) throw new Error(`jarvis e2e harness exited early (${String(child.exitCode)}):\n${output.join('').slice(-6000)}`)
-    try {
-      const response = await fetch(`http://127.0.0.1:${String(port)}/v1/protocol/health`, { headers: { authorization: `Bearer ${BEARER}` } })
-      if (response.status === 200) break
-    } catch { /* not up yet */ }
-    if (Date.now() > deadline) throw new Error(`jarvis protocol endpoint did not become healthy in 120s:\n${output.join('').slice(-8000)}`)
-    await new Promise(resolve => setTimeout(resolve, 250))
+  let output: string[] = []
+  const log = join(root, 'harness.log')
+  writeFileSync(log, '')
+  let child: ChildProcess | undefined
+  const spawnHarness = async (): Promise<void> => {
+    output = []
+    child = spawn(process.execPath, [
+      '--import', TSX_LOADER, join(REPO_ROOT, 'apps', 'cli', 'src', 'bin.ts'),
+      '--profile', 'worker', '--patch', overlay,
+    ], {
+      env: {
+        ...process.env,
+        DSH_HOME: home,
+        DSH_JARVIS_HUB_BEARER: BEARER,
+        DSH_WORKER_DUMMY_KEY: 'dummy',
+        E2E_PROBE_FILE: probeFile,
+        ELECTRON_RUN_AS_NODE: '1',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    children.push(child)
+    child.stdout?.on('data', (chunk) => { output.push(String(chunk)); appendFileSync(log, String(chunk)) })
+    child.stderr?.on('data', (chunk) => { output.push(String(chunk)); appendFileSync(log, String(chunk)) })
+    const deadline = Date.now() + 120_000
+    for (;;) {
+      if (child.exitCode !== null) throw new Error(`jarvis e2e harness exited early (${String(child.exitCode)}):\n${output.join('').slice(-6000)}`)
+      try {
+        const response = await fetch(`http://127.0.0.1:${String(port)}/v1/protocol/health`, { headers: { authorization: `Bearer ${BEARER}` } })
+        if (response.status === 200) break
+      } catch { /* not up yet */ }
+      if (Date.now() > deadline) throw new Error(`jarvis protocol endpoint did not become healthy in 120s:\n${output.join('').slice(-8000)}`)
+      await new Promise(resolve => setTimeout(resolve, 250))
+    }
   }
-  return { hub: new E2eHub(`http://127.0.0.1:${String(port)}`, BEARER), home, port, mcp }
-}
+  await spawnHarness()
 
+  const restart = async (): Promise<void> => {
+    const running = child
+    if (running !== undefined && running.exitCode === null) {
+      running.kill('SIGTERM')
+      await new Promise<void>((resolve) => {
+        running.once('exit', () => { resolve() })
+        setTimeout(() => { running.kill('SIGKILL'); resolve() }, 10_000)
+      })
+    }
+    await new Promise(resolve => setTimeout(resolve, 300))
+    await spawnHarness()
+  }
+
+  return {
+    hub: new E2eHub(`http://127.0.0.1:${String(port)}`, BEARER),
+    home, work, port, mcp, ownMcp, llmLog, probeFile, skillsDir, toolsDir, restart,
+  }
+}
 describe('Jarvis worker on the real composition', () => {
   it('runs a job through a preset session, exposes hub tools per job, forwards a question, and cancels', async () => {
     const { hub, mcp, port } = await startHarness()
@@ -413,5 +599,100 @@ describe('Jarvis worker on the real composition', () => {
     const finished = await hub3.waitFor(event => event.type === 'job.result' && event.jobId === slow2, 60_000)
     expect(finished).toMatchObject({ status: 'done' })
     hub3.close()
+  }, 240_000)
+
+  it('owns Jarvis MCP servers, skills and memory in scope and survives a harness restart', async () => {
+    const h = await startHarness()
+    const hub = h.hub
+    await hub.connect()
+
+    // Coding preset scope vs Jarvis preset scope (real composition probe).
+    let probe: { ok?: boolean; coding?: string[]; jarvis?: string[] } = {}
+    const probeDeadline = Date.now() + 30_000
+    for (;;) {
+      try { probe = JSON.parse(readFileSync(h.probeFile, 'utf8')) as typeof probe; if (probe.ok === true) break } catch { /* not yet */ }
+      if (Date.now() > probeDeadline) throw new Error('coding-preset probe did not write its tool inventory')
+      await new Promise(resolve => setTimeout(resolve, 200))
+    }
+    expect(probe.jarvis).toContain('mcp__testmcp__echo_test')
+    expect(probe.jarvis).toContain('jarvis_skill_write')
+    expect(probe.coding).not.toContain('mcp__testmcp__echo_test')
+    expect(probe.coding).not.toContain('jarvis_skill_write')
+
+    // (1) Jarvis-owned MCP server configured in settings is callable from a Jarvis job.
+    const mcpJob = jid('ownmcp')
+    expect(await hub.submit(mcpJob, 'E2E_OWN_MCP: call the test server tool')).toMatchObject({ type: 'ack', status: 'accepted' })
+    const mcpDone = await hub.waitFor(event => event.type === 'job.result' && event.jobId === mcpJob, 60_000)
+    expect(mcpDone).toMatchObject({ status: 'done' })
+    expect(String(mcpDone.summary ?? '') + String(mcpDone.details ?? '')).toContain('Own MCP says: hi')
+    expect(h.ownMcp.records.some(record => record.method === 'tools/call')).toBe(true)
+    const status = await hub.rpc({ type: 'status.get', requestId: rid() }) as { mcp?: { servers: { name: string; state: string }[]; sessions: { tools: string[] }[] } }
+    expect(status.mcp?.servers.find(server => server.name === 'testmcp')?.state).toBe('connected')
+    expect(status.mcp?.sessions.some(session => session.tools.includes('mcp__testmcp__echo_test'))).toBe(true)
+    // Explicit tools.refresh re-lists the connected hub client (D2 happy path).
+    expect(await hub.rpc({ type: 'tools.refresh', requestId: rid() })).toMatchObject({ type: 'ack', status: 'accepted' })
+
+    // (2) A skill written during job A is usable in job B without a restart.
+    const skillA = jid('skilla')
+    await hub.submit(skillA, 'E2E_SKILL_A: write a skill for later')
+    const skillADone = await hub.waitFor(event => event.type === 'job.result' && event.jobId === skillA, 60_000)
+    expect(skillADone).toMatchObject({ status: 'done' })
+    expect(existsSync(join(h.skillsDir, 'e2e-skill', 'SKILL.md'))).toBe(true)
+    const skillB = jid('skillb')
+    await hub.submit(skillB, 'E2E_SKILL_B: use the skill')
+    const skillBDone = await hub.waitFor(event => event.type === 'job.result' && event.jobId === skillB, 60_000)
+    expect(skillBDone).toMatchObject({ status: 'done' })
+    expect(String(skillBDone.summary ?? '') + String(skillBDone.details ?? '')).toContain('Skill used: SKILL_LOADED_MARKER')
+
+    // (3) Memory isolation both ways: Jarvis save → Jarvis store only; coding fact unseen.
+    const memAdd = jid('memadd')
+    await hub.submit(memAdd, 'E2E_MEM_ADD: remember the jarvis fact')
+    const memAddDone = await hub.waitFor(event => event.type === 'job.result' && event.jobId === memAdd, 60_000)
+    expect(memAddDone).toMatchObject({ status: 'done' })
+    const jarvisDbFile = join(h.home, 'jarvis', 'memory.db')
+    const codingDbFile = join(h.home, 'memory.db')
+    {
+      const db = new DatabaseSync(jarvisDbFile, { readOnly: true })
+      const row = db.prepare('SELECT FACT FROM facts WHERE id LIKE \'fact-%\' AND state != \'rescinded\' AND fact LIKE \'%JARVIS_ONLY_FACT%\'').get()
+      db.close()
+      expect(row).toBeDefined()
+    }
+    {
+      const db = new DatabaseSync(codingDbFile, { readOnly: true })
+      const row = db.prepare('SELECT COUNT(*) AS n FROM claims WHERE fact LIKE \'%JARVIS_ONLY_FACT%\'').get() as { n: number }
+      db.close()
+      expect(row.n).toBe(0)
+    }
+    const memSearch = jid('memsearch')
+    await hub.submit(memSearch, 'E2E_MEM_SEARCH: search coding fact from jarvis')
+    const memSearchDone = await hub.waitFor(event => event.type === 'job.result' && event.jobId === memSearch, 60_000)
+    expect(memSearchDone).toMatchObject({ status: 'done' })
+    expect(String(memSearchDone.summary ?? '') + String(memSearchDone.details ?? '')).toContain('No matching memory.')
+    // Coding memory search surface (same DB enpoi-memory opens) has no Jarvis fact.
+    {
+      const db = new DatabaseSync(codingDbFile, { readOnly: true })
+      const row = db.prepare('SELECT COUNT(*) AS n FROM claims_fts WHERE claims_fts MATCH \'JARVIS_ONLY_FACT\'').get() as { n: number }
+      db.close()
+      expect(row.n).toBe(0)
+    }
+
+    // (4) Harness restart: hub tools available to the first Jarvis job without remount.
+    hub.close()
+    await new Promise(resolve => setTimeout(resolve, 150))
+    await h.restart()
+    const hub2 = new E2eHub(`http://127.0.0.1:${String(h.port)}`, BEARER)
+    await hub2.connect()
+    const firstJob = jid('restartfirst')
+    const callsBefore = h.mcp.records.filter(record => record.method === 'tools/call').length
+    await hub2.submit(firstJob, 'E2E_HUB_TOOL: search after restart')
+    const firstDone = await hub2.waitFor(event => event.type === 'job.result' && event.jobId === firstJob, 60_000)
+    expect(firstDone).toMatchObject({ status: 'done', effects: 'none' })
+    const callsAfter = h.mcp.records.filter(record => record.method === 'tools/call')
+    expect(callsAfter.length).toBeGreaterThan(callsBefore)
+    expect(callsAfter.at(-1)?.headers.authorization).toBe(`Bearer ${BEARER}`)
+    const status2 = await hub2.rpc({ type: 'status.get', requestId: rid() }) as { mcp?: { servers: { name: string; state: string; toolCount?: number }[]; sessions: { tools: string[] }[] } }
+    expect(status2.mcp?.servers.find(server => server.name === 'jarvis-hub')?.state).toBe('connected')
+    expect(status2.mcp?.sessions.some(session => session.tools.includes('mcp__jarvis-hub__knowledge_search'))).toBe(true)
+    hub2.close()
   }, 240_000)
 })

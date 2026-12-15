@@ -321,3 +321,52 @@ it('re-queues an in-flight job on restart when resume.afterRestart is enabled', 
   await waitFor(events, event => event.type === 'job.accepted' && event.jobId === jobId)
   await core.shutdown()
 })
+
+it('rejects tools.refresh when the refresher fails instead of acknowledging accepted', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'jarvis-refresh-fail-'))
+  roots.push(root)
+  const state = new StateStore(join(root, 'state.json'))
+  const memory = new JarvisMemory(join(root, 'memory.db'))
+  const executor = new FakeExecutor()
+  const core = new WorkerCore({
+    state, memory, executor, pluginVersion: '0.1.0', settings: () => settings(),
+    onRefreshTools: async () => { throw new Error('connection gave up; no tools/list issued') },
+  })
+  executor.hooks = core.hooks
+  await core.start()
+  const ack = await core.handle({ type: 'tools.refresh', requestId: rid('trf1') })
+  expect(ack).toMatchObject({ type: 'ack', status: 'rejected' })
+  expect(String((ack as { reason?: string }).reason)).toContain('connection gave up')
+  expect(state.value.lastError).toContain('tool refresh failed')
+  await core.shutdown()
+})
+
+it('reports the optional mcp status extension with servers and per-session tools', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'jarvis-status-mcp-'))
+  roots.push(root)
+  const state = new StateStore(join(root, 'state.json'))
+  const memory = new JarvisMemory(join(root, 'memory.db'))
+  const executor = new FakeExecutor()
+  const core = new WorkerCore({
+    state, memory, executor, pluginVersion: '0.1.0', settings: () => settings(),
+    mcpStatus: () => ({ servers: [{ name: 'testmcp', enabled: true, state: 'connected', toolCount: 1 }], sessions: [] }),
+  })
+  executor.hooks = core.hooks
+  await core.start()
+  expect(core.status().mcp).toEqual({ servers: [{ name: 'testmcp', enabled: true, state: 'connected', toolCount: 1 }], sessions: [] })
+  await core.shutdown()
+})
+
+it('classifies the harness mcp tool and memory_search as read-only for effects', async () => {
+  const { core, events } = makeCore()
+  await core.start()
+  const jobId = jid('mcpread')
+  await core.handle({ type: 'job.submit', requestId: rid('mr1'), jobId, fence: 1, goal: 'read only tools', context })
+  await waitFor(events, event => event.type === 'job.accepted')
+  core.hooks.toolCall(jobId, 'mcp')
+  core.hooks.toolCall(jobId, 'memory_search')
+  core.hooks.turnEnd(jobId, 'done', 'Listed servers.')
+  const result = await waitFor(events, event => event.type === 'job.result' && event.jobId === jobId)
+  expect(result).toMatchObject({ status: 'done', effects: 'none' })
+  await core.shutdown()
+})
