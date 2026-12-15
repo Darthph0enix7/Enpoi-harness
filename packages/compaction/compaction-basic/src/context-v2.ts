@@ -296,10 +296,8 @@ function applyDigests(session: Session, replacements: readonly DigestReplacement
 /** A planned L5 stub replacement for one tool result. */
 interface StubReplacement {
   seq: SessionSeq
-  message: ToolResultMessage
-  turn: number
-  step: number
-  isError: boolean
+  /** Complete replacement data: the original row with only `message.content` rewritten. */
+  data: SessionEvent<'tool/result'>['data']
 }
 
 /** Build live-priced L5 stub replacements. */
@@ -319,17 +317,16 @@ function planStubReplacements(
     if (event?.type !== 'tool/result') continue
     const original = event.data.message
     // Only `content` may change on a tool/result replacement; the message
-    // identity, call id, error flag, and source stay the original's.
+    // identity, call id, error flag, source AND every other row field (such as
+    // a tool error record) stay exactly the original's — the surface fold
+    // rejects a replacement that changes anything else.
     const message: ToolResultMessage = {
       ...original,
       content: [{ type: 'text', text: stub.text }],
     }
     replacements.push({
       seq: stub.seq,
-      message,
-      turn: event.data.turn,
-      step: event.data.step,
-      isError: original.isError === true,
+      data: { ...event.data, message },
     })
   }
   return replacements
@@ -340,12 +337,7 @@ function applyStubs(session: Session, replacements: readonly StubReplacement[]):
   if (replacements.length === 0) return
   session.append(replacements.map(replacement => [
     'tool/result',
-    {
-      turn: replacement.turn,
-      step: replacement.step,
-      message: replacement.message,
-      ...replacement.isError ? { error: { name: 'StubError', code: 'L5_STUB' } } : {},
-    },
+    replacement.data,
     {
       surfaceOp: { op: 'replace' as const, startSeq: replacement.seq, endSeq: replacement.seq },
       sourceEventSeqs: [replacement.seq],

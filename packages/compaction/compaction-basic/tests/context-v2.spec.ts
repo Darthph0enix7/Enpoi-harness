@@ -23,7 +23,7 @@ import type {
   ToolCallId,
 } from '@deepseek-ai/dsh-llm'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
-import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionEvent, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import {
@@ -146,12 +146,19 @@ async function harness(
   })
   await ctx.plugin(AgentLoop, { agents: [] })
   await ctx.plugin(TokenMeter)
-  ctx.tools.register(defineContentToolFixture({
+  // The real tool pipeline stamps `meta` on many results (exit code, receipt);
+  // the stub replacement must preserve it along with every other row field.
+  ctx.tools.register(defineTool({
     name: 'dig',
     description: 'return a large deterministic result',
     parameters: {},
+    output: {
+      schema: { type: 'string' },
+      render: (_args, value) => [{ type: 'text', text: value }],
+      presentationMeta: () => ({ source: 'dig-meta' }),
+    },
     async execute() {
-      return [{ type: 'text', text: RESULT_TEXT }]
+      return RESULT_TEXT
     },
   }))
   const adapter = new ScriptedAdapter(script)

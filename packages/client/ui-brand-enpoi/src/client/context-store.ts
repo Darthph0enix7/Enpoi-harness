@@ -74,6 +74,8 @@ export interface KeeperBudgetSettings {
   blockMin: number
   blockMax: number
   outputFloorTokens: number
+  /** Per-attempt output cap for one Keeper chunk reply. */
+  maxOutputTokens: number
 }
 
 /** Subagent project-briefing knobs (`context.subagents.*`). */
@@ -150,6 +152,7 @@ export const CONTEXT_DEFAULTS: ContextSettingsView = {
     blockMin: 2_000,
     blockMax: 16_000,
     outputFloorTokens: 768,
+    maxOutputTokens: 16_000,
   },
   summarizer: null,
   boardSubagentsWrite: false,
