@@ -103,6 +103,19 @@ let debounceTimer: ReturnType<typeof setTimeout> | undefined
 let lastVisibleAt = 0
 const appliers = new Map<string, SettingsRefreshApplier>()
 let presence: EnpoiNamespacePresence = 'unknown'
+/**
+ * Set while a trigger fan-out is starting: the shared describe cache may hold
+ * the document from before the pushed commit, so the fan-out's first read must
+ * go to the wire even inside the short cache window.
+ */
+let pendingFresh = false
+
+/** Consume the pending trigger freshness, combining it with an explicit `fresh`. */
+function takeFresh(explicit: boolean): boolean {
+  const fresh = explicit || pendingFresh
+  pendingFresh = false
+  return fresh
+}
 
 /** Adopt one namespaces answer: present, missing from this profile, or unusable. */
 function adoptNamespaces(namespaces: unknown): readonly EnpoiNamespaceView[] | undefined {
@@ -116,12 +129,14 @@ function adoptNamespaces(namespaces: unknown): readonly EnpoiNamespaceView[] | u
 }
 
 /** Read every namespace through the live gateway, preferring the wire root's shared coalesced describe. */
-async function describeAllNamespaces(): Promise<readonly EnpoiNamespaceView[] | undefined> {
+async function describeAllNamespaces(options: { fresh?: boolean } = {}): Promise<readonly EnpoiNamespaceView[] | undefined> {
   readSeq += 1
   try {
     const shared = (globalThis as { __dshSettingsDescribe?: unknown }).__dshSettingsDescribe
     if (typeof shared === 'function') {
-      const value = await (shared as () => Promise<{ namespaces?: readonly unknown[] } | undefined>)()
+      const value = await (shared as (options?: { fresh?: boolean }) => Promise<{ namespaces?: readonly unknown[] } | undefined>)(
+        options.fresh === true ? { fresh: true } : undefined,
+      )
       return adoptNamespaces(value?.namespaces)
     }
     const res = await fetch('/api/settings.describe', {
@@ -170,11 +185,12 @@ export function getEnpoiNamespacePresence(): EnpoiNamespacePresence {
  * @returns every namespace view, or undefined when the gateway could not answer.
  */
 export function readSettingsNamespaces(options: { fresh?: boolean } = {}): Promise<readonly EnpoiNamespaceView[] | undefined> {
-  if (options.fresh === true) inFlight = undefined
+  const fresh = takeFresh(options.fresh === true)
+  if (fresh) inFlight = undefined
   if (inFlight === undefined) {
     readGeneration += 1
     const generation = readGeneration
-    inFlight = describeAllNamespaces()
+    inFlight = describeAllNamespaces(fresh ? { fresh: true } : {})
       .then((views) => {
         if (views !== undefined) lastSuccessAt = Date.now()
         return views
@@ -204,9 +220,11 @@ export async function readSettingsNamespace(ns: string): Promise<EnpoiNamespaceV
  * resolves `undefined`; the stores keep their last snapshot.
  * @returns the enpoi-orchestration namespace view, or undefined.
  */
-export function readEnpoiNamespace(): Promise<EnpoiNamespaceView | undefined> {
+export function readEnpoiNamespace(options: { fresh?: boolean } = {}): Promise<EnpoiNamespaceView | undefined> {
+  const fresh = takeFresh(options.fresh === true)
+  if (fresh) inFlightEnpoi = undefined
   if (inFlightEnpoi === undefined) {
-    inFlightEnpoi = readSettingsNamespaces()
+    inFlightEnpoi = readSettingsNamespaces(fresh ? { fresh: true } : {})
       .then(views => views?.find(view => view.ns === 'enpoi-orchestration'))
       .finally(() => {
         inFlightEnpoi = undefined
@@ -229,10 +247,18 @@ export function registerSettingsRefresh(key: string, applier: SettingsRefreshApp
   }
 }
 
-/** Fan one re-read out to every registered store (they share the in-flight describe). */
+/**
+ * Fan one re-read out to every registered store (they share the in-flight
+ * describe). The fan-out reads the wire: a push, reconnect, or visibility
+ * trigger means the shared short-lived describe cache may predate the change.
+ */
 async function refreshRegisteredStores(): Promise<void> {
   const pending: Array<void | Promise<void>> = []
+  pendingFresh = true
   for (const applier of appliers.values()) pending.push(applier())
+  // Every applier starts its read synchronously; clear the flag so an
+  // unrelated later caller is not forced past its cache.
+  pendingFresh = false
   await Promise.all(pending)
 }
 

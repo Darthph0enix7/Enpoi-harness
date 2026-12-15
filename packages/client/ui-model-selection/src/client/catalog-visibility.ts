@@ -84,10 +84,10 @@ let lastSerialized: string | undefined
  * publishes; absent in standalone bundles, where the local fetch stands in.
  * @returns the shared reader, or undefined.
  */
-function sharedDescribe(): (() => Promise<{ namespaces?: readonly unknown[] } | undefined>) | undefined {
+function sharedDescribe(): ((options?: { fresh?: boolean }) => Promise<{ namespaces?: readonly unknown[] } | undefined>) | undefined {
   const candidate = (globalThis as { __dshSettingsDescribe?: unknown }).__dshSettingsDescribe
   return typeof candidate === 'function'
-    ? candidate as () => Promise<{ namespaces?: readonly unknown[] } | undefined>
+    ? candidate as (options?: { fresh?: boolean }) => Promise<{ namespaces?: readonly unknown[] } | undefined>
     : undefined
 }
 
@@ -212,7 +212,7 @@ async function readDocumentMap(): Promise<unknown> {
   const shared = sharedDescribe()
   let namespaces: unknown
   if (shared !== undefined) {
-    namespaces = (await shared())?.namespaces
+    namespaces = (await shared({ fresh: true }))?.namespaces
   } else {
     const res = await fetch('/api/settings.describe', {
       method: 'POST',
