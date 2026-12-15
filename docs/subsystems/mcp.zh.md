@@ -367,6 +367,28 @@ Ask mounted MCP server(s) to re-list their tool roster from the server. A listen
 
 Source: [`packages/mcp/mcp-client/src/header-context.ts`](../../packages/mcp/mcp-client/src/header-context.ts)
 
+<a id="mcp-client-events"></a>
+
+### `mcp-client/*` events
+
+<a id="mcp-clientstatus--emit"></a>
+
+#### `mcp-client/status` — emit
+
+One MCP client published a connection status transition (server name and status).
+
+```ts cordis-catalog
+/**
+ * One MCP client published a connection status transition (server name and status).
+ * @param serverName - configured MCP `serverName`.
+ * @param status - the new connection status.
+ * @mode emit
+ */
+'mcp-client/status'(serverName: string, status: unknown): void
+```
+
+Source: [`packages/mcp/mcp-client/src/header-context.ts`](../../packages/mcp/mcp-client/src/header-context.ts)
+
 <a id="mcp-manager-events"></a>
 
 ### `mcp-manager/*` events

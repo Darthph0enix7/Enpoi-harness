@@ -26,7 +26,7 @@ import { McpAuthorizationRequired, McpLocalError, mcpRequestError, McpToolError,
 import type { McpOAuthCredentials, McpOAuthGrant } from './oauth-credentials.ts'
 import type { McpStatusCell } from './status.ts'
 import type { McpCloseResult } from './types.ts'
-import { runWithMcpSession } from './header-context.ts'
+import { runWithMcpSession, waitForHeaderProvider } from './header-context.ts'
 import type { McpHeaderProvider } from './header-context.ts'
 import { sanitizeError, SecretRedactor } from './redact.ts'
 import { resolveHeaderPolicy, staticHttpRedactor } from './transport.ts'
@@ -183,13 +183,16 @@ export function startConnection(
   let disposers: ToolDisposers = new Map()
   let syncChain: Promise<void> = Promise.resolve()
   let settling: Promise<void> = Promise.resolve()
-  let refreshRequest: (() => Promise<void>) | undefined
   let reconnectTimer: NodeJS.Timeout | undefined
   let failedAttempts = 0
   let closureFailure: McpCloseResult | undefined
   let checkingCredentials: Promise<void> | undefined
   let credentialsDirty = false
   const isCurrent = (record: Generation): boolean => !disposed && current === record && !record.wire.lifetime.signal.aborted
+  const publish = (next: Parameters<McpStatusCell['update']>[0]): void => {
+    status.update(next)
+    ctx.emit('mcp-client/status', config.serverName, next)
+  }
 
   async function resolveBinding(signal: AbortSignal): Promise<{ config: Config; grant?: McpOAuthGrant }> {
     const resolved = await binding.resolve(signal)
@@ -209,7 +212,7 @@ export function startConnection(
       await syncChain
       clearTools()
       readiness.resolve({ error })
-      if (!isStopped()) status.update({ state: 'waiting-authorization', reason: error.reason, lastError: error.message })
+      if (!isStopped()) publish({ state: 'waiting-authorization', reason: error.reason, lastError: error.message })
     })
   }
 
@@ -237,7 +240,7 @@ export function startConnection(
     status.recordClosure(closureFailure ?? result)
     if (closureFailure !== undefined && !disposed) {
       const error = new Error(closureFailure.cleanupError)
-      status.update({ state: 'failed', reason: 'unclosed-generation', lastError: error.message })
+      publish({ state: 'failed', reason: 'unclosed-generation', lastError: error.message })
       readiness.resolve({ error })
     }
     return closureFailure === undefined
@@ -273,7 +276,7 @@ export function startConnection(
       const message = connectedAt !== undefined
         ? 'connection lost and reconnect is disabled — registered tools will fail until an HMR reload or Host restart'
         : 'connection failed and reconnect is disabled — no tools were registered; reload the plugin or restart the Host to connect'
-      status.update({ state: 'failed', reason: 'reconnect-disabled', lastError: error })
+      publish({ state: 'failed', reason: 'reconnect-disabled', lastError: error })
       ctx.logger.error(`${label}: ${message}`)
       return
     }
@@ -281,14 +284,14 @@ export function startConnection(
     failedAttempts++
     if (failedAttempts > policy.maxAttempts) {
       syncChain = syncChain.then(clearTools)
-      status.update({ state: 'failed', reason: 'gave-up', lastError: error })
+      publish({ state: 'failed', reason: 'gave-up', lastError: error })
       ctx.logger.error(`${label}: giving up after ${policy.maxAttempts} consecutive failed reconnect attempts — tools unregistered; reload the plugin or restart the Host to reconnect`)
       return
     }
     const delayMs = Math.min(policy.maxDelayMs, policy.initialDelayMs * 2 ** (failedAttempts - 1))
     const action = connectedAt !== undefined ? 'connection lost; reconnecting' : 'connection failed; retrying'
     ctx.logger.warn(`${label}: ${action} in ${delayMs}ms (attempt ${failedAttempts}/${policy.maxAttempts})`)
-    status.update({ state: 'reconnecting', attempt: failedAttempts, maxAttempts: policy.maxAttempts,
+    publish({ state: 'reconnecting', attempt: failedAttempts, maxAttempts: policy.maxAttempts,
       nextRetryAtMs: Date.now() + delayMs, lastError: error })
     reconnectTimer = setTimeout(() => {
       reconnectTimer = undefined
@@ -352,17 +355,69 @@ export function startConnection(
     })
   }
   // Explicit roster refresh: a harness event (job start, hub message) or the
-  // scoped-MCP refresher registry reaches the current generation without a
-  // remount. MCP `notifications/tools/list_changed` is handled by the SDK
-  // callback inside `connectGeneration`.
+  // scoped-MCP refresher registry re-lists the current generation, and when
+  // the client has given up or lost its connection it reconnects first so the
+  // refresh is effective (D2: never acknowledge a refresh that issued no list).
+  const latest = (): Generation | undefined => current
+  async function requestRefresh(): Promise<void> {
+    if (disposed) throw new Error(`${label}: MCP client is disposed`)
+    if (closureFailure !== undefined) throw new Error(`${label}: MCP client cleanup incomplete: ${closureFailure.cleanupError ?? 'unconfirmed closure'}`)
+    const existing = current
+    if (existing !== undefined) {
+      if (existing.connectedAt === undefined) {
+        await settling.catch(() => undefined)
+      } else {
+        await syncToolsForRefresh(existing)
+        if (latest()?.connectedAt === undefined) {
+          throw new Error(`${label}: connection lost during tool refresh: ${refreshErrorText()}`)
+        }
+        return
+      }
+    }
+    if (current === undefined || current.connectedAt === undefined) {
+      // Reconnect after a failed/given-up client: fresh attempt budget + immediate connect.
+      stopTimers()
+      failedAttempts = 0
+      if (current !== undefined) {
+        const stale = current
+        current = undefined
+        await close(stale)
+        await syncChain
+        clearTools()
+        if (isStopped()) throw new Error(`${label}: MCP client is stopped`)
+      }
+      const run = connectGeneration()
+      settling = run
+      await run
+      if (latest()?.connectedAt === undefined) {
+        throw new Error(`${label}: reconnect failed: ${refreshErrorText()}`)
+      }
+    }
+    const after = latest()
+    if (after !== undefined) await syncToolsForRefresh(after)
+  }
+  async function syncToolsForRefresh(record: Generation): Promise<void> {
+    if (!isCurrent(record)) throw new Error(`${label}: connection is not current`)
+    await enqueueSync(record)
+    if (latest()?.connectedAt === undefined) throw new Error(`${label}: tool re-list lost the connection`)
+    publish({ state: 'connected', toolCount: loader?.size ?? disposers.size, connectedAt: record.connectedAt ?? Date.now() })
+  }
+  function refreshErrorText(): string {
+    const currentStatus = status.current()
+    return 'lastError' in currentStatus && typeof currentStatus.lastError === 'string'
+      ? currentStatus.lastError
+      : currentStatus.state
+  }
   ctx.on('mcp/tools-refresh', (serverName?: string) => {
     if (serverName !== undefined && serverName !== config.serverName) return
-    void refreshRequest?.()
+    void requestRefresh().catch((error: unknown) => {
+      ctx.logger.warn(`${label}: refresh failed: ${diagnostic(error, 'refresh')}`)
+    })
   }, { global: true })
   const refreshRegistry = ctx.get('mcpScopes') as {
     registerRefresher?: (name: string, refresher: () => Promise<void> | void) => () => void
   } | undefined
-  const refreshFn = async (): Promise<void> => { await refreshRequest?.() }
+  const refreshFn = async (): Promise<void> => { await requestRefresh() }
   const disposeScopesRefresher = refreshRegistry?.registerRefresher?.(config.serverName, refreshFn)
   let disposePluginRefresher: (() => void) | undefined
   // A service provided by another plugin during its own `apply` is not
@@ -401,7 +456,7 @@ export function startConnection(
     const record: Generation = { wire: new McpGeneration(client, config.closeTimeoutMs, error => diagnostic(error, 'cleanup'), hardening) }
     current = record
     status.opened()
-    status.update({ state: 'connecting', attempt: failedAttempts })
+    publish({ state: 'connecting', attempt: failedAttempts })
     client.onclose = () => {
       if (record.connectedAt !== undefined) lost(record, 'connection closed')
     }
@@ -419,18 +474,25 @@ export function startConnection(
       try {
         await enqueueSync(record)
         if (isCurrent(record) && record.connectedAt !== undefined) {
-          status.update({ state: 'connected', toolCount: loader?.size ?? disposers.size, connectedAt: record.connectedAt })
+          publish({ state: 'connected', toolCount: loader?.size ?? disposers.size, connectedAt: record.connectedAt })
         }
       } catch (error) {
         if (error instanceof McpToolRegistrationError) lost(record, diagnostic(error, 'tool synchronization'))
         else if (isCurrent(record)) ctx.logger.error(`${label}: tool re-sync failed: ${diagnostic(error, 'tool synchronization')}`)
       }
     }
-    refreshRequest = refreshTools
     try {
       const startedAt = Date.now()
       const remaining = (): number | undefined => config.startupTimeoutMs === undefined ? undefined
         : config.startupTimeoutMs - (Date.now() - startedAt)
+      // A streamable-http server that requires dynamic headers must not probe
+      // before a header provider exists: wait for one (bounded) so a preset
+      // mounted before its header plugin does not burn its retry budget on 401s.
+      if (config.transport === 'streamable-http' && config.requireDynamicHeaders) {
+        const waitMs = Math.min(config.startupTimeoutMs ?? 5000, 10_000)
+        const ready = await waitForHeaderProvider(ctx, record.wire.lifetime.signal, waitMs)
+        if (!ready) throw new Error(`${label}: MCP request headers unavailable — header provider did not register within ${waitMs}ms`)
+      }
       const next = await record.wire.run(signal => resolveBinding(signal), remaining())
       const resolved = next.config
       bindingValue = { config: resolved, ...next.grant === undefined ? {} : { grantId: next.grant.id } }
@@ -454,7 +516,7 @@ export function startConnection(
       record.wire.assertOpen()
       serverInstructions = instructions
       record.connectedAt = Date.now()
-      status.update({ state: 'connected', toolCount: loader?.size ?? disposers.size, connectedAt: record.connectedAt })
+      publish({ state: 'connected', toolCount: loader?.size ?? disposers.size, connectedAt: record.connectedAt })
       readiness.resolve({})
       if (failedAttempts > 0) ctx.logger.info(`${label}: reconnected and re-synced tools (attempt ${failedAttempts}/${policy.maxAttempts})`)
     } catch (error) {
@@ -477,14 +539,14 @@ export function startConnection(
       if (disposed || !confirmed) return
       if (error instanceof MissingTemplateValue) {
         bindingValue = {}
-        status.update({ state: 'waiting-credentials', lastError: diagnostic(error, 'credential resolution') })
+        publish({ state: 'waiting-credentials', lastError: diagnostic(error, 'credential resolution') })
         return
       }
       const failure = oauth === undefined ? undefined : oauthFailure(error)
       if (failure !== undefined) {
         bindingValue = {}
         clearTools()
-        status.update({ state: 'waiting-authorization', reason: failure.reason, lastError: failure.message })
+        publish({ state: 'waiting-authorization', reason: failure.reason, lastError: failure.message })
         return
       }
       ctx.logger.warn(`${label}: connection attempt failed: ${diagnostic(error, 'startup')}`)
@@ -552,7 +614,7 @@ export function startConnection(
       clearTools()
       const result = closureFailure ?? status.closure()
       status.recordClosure(result)
-      status.update({ state: 'closed', result })
+      publish({ state: 'closed', result })
       if (!result.closeConfirmed || result.cleanupError !== undefined) ctx.logger.error(`${label}: cleanup incomplete`)
     },
   }

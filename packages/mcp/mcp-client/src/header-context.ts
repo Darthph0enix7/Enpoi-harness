@@ -28,6 +28,13 @@ declare module '@deepseek-ai/cordis' {
   }
   interface Events {
     /**
+     * One MCP client published a connection status transition (server name and status).
+     * @param serverName - configured MCP `serverName`.
+     * @param status - the new connection status.
+     * @mode emit
+     */
+    'mcp-client/status'(serverName: string, status: unknown): void
+    /**
      * Ask mounted MCP server(s) to re-list their tool roster from the server.
      * A listener with `{ global: true }` receives it from any context; omit the
      * server name to refresh every mounted server that subscribed.
@@ -66,4 +73,28 @@ export function currentMcpSessionId(): string | undefined {
  */
 export function currentMcpRedactor(): SecretRedactor | undefined {
   return mcpSessionStorage.getStore()?.redactor
+}
+
+/**
+ * Wait (bounded) for the host header provider service to register. A preset
+ * MCP client can mount before the plugin that provides per-call headers; this
+ * lets it wait instead of failing its first probes.
+ * @param ctx - MCP client context.
+ * @param signal - abort signal ending the wait.
+ * @param timeoutMs - maximum wait.
+ * @returns whether a provider is available.
+ */
+export async function waitForHeaderProvider(ctx: { get(name: string): unknown }, signal: AbortSignal, timeoutMs: number): Promise<boolean> {
+  if (ctx.get('mcpHeaderProvider') !== undefined) return true
+  const deadline = Date.now() + Math.max(0, timeoutMs)
+  while (Date.now() < deadline) {
+    if (signal.aborted) return false
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 25)
+      timer.unref?.()
+      signal.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
+    })
+    if (ctx.get('mcpHeaderProvider') !== undefined) return true
+  }
+  return ctx.get('mcpHeaderProvider') !== undefined
 }
