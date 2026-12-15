@@ -6,7 +6,11 @@
  * @module @deepseek-ai/dsh-llm-retry/guard
  */
 
-import { assistantStreamFirstTokenTime } from '@deepseek-ai/dsh-llm'
+import {
+  assistantStreamFirstTokenTime,
+  DEFAULT_RETRY_GUARD_MAX_ELAPSED_MS,
+  DEFAULT_RETRY_GUARD_MAX_NO_WORK_ELAPSED_MS,
+} from '@deepseek-ai/dsh-llm'
 import type { ResolvedRetryGuard } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 
@@ -195,26 +199,43 @@ export function retryGuardUsage(
 
 /**
  * Check the resolved guard against one proposed retry.
+ *
+ * The shipped idle timeout equals the shipped no-work window (both are five
+ * minutes), so the first hung request would otherwise consume the whole guard
+ * before any retry could run. Under the shipped guard defaults the first
+ * idle-timeout attempt is therefore excluded from the accounting, which
+ * guarantees exactly one retry after it; the retry itself stays bounded
+ * because any later failure accumulates normally and trips the guard. Explicit
+ * operator guard values are honored unchanged.
  * @param guard - resolved provider guard.
  * @param usage - derived elapsed and no-work values for the open step.
  * @param proposedDelayMs - delay the policy intends to wait before reissuing.
+ * @param idleTimeout - whether the just-settled failed attempt was an idle timeout.
  * @returns the reached limit, or undefined when the proposed retry is allowed.
  */
 export function retryGuardTrip(
   guard: ResolvedRetryGuard,
   usage: RetryGuardUsage,
   proposedDelayMs: number,
+  idleTimeout = false,
 ): RetryGuardTrip | undefined {
-  if (guard.maxNoWorkElapsedMs > 0 && usage.noWorkMs >= guard.maxNoWorkElapsedMs) {
+  const firstIdleTimeout = idleTimeout && usage.failedAttempts === 1
+  const noWorkMs = firstIdleTimeout && guard.maxNoWorkElapsedMs === DEFAULT_RETRY_GUARD_MAX_NO_WORK_ELAPSED_MS
+    ? 0
+    : usage.noWorkMs
+  const elapsedMs = firstIdleTimeout && guard.maxElapsedMs === DEFAULT_RETRY_GUARD_MAX_ELAPSED_MS
+    ? 0
+    : usage.elapsedMs
+  if (guard.maxNoWorkElapsedMs > 0 && noWorkMs >= guard.maxNoWorkElapsedMs) {
     return {
       limit: 'maxNoWorkElapsedMs',
       limitMs: guard.maxNoWorkElapsedMs,
-      observedMs: usage.noWorkMs,
+      observedMs: noWorkMs,
       proposedDelayMs,
     }
   }
   if (guard.maxElapsedMs > 0) {
-    const observedMs = usage.elapsedMs + proposedDelayMs
+    const observedMs = elapsedMs + proposedDelayMs
     if (observedMs >= guard.maxElapsedMs) {
       return {
         limit: 'maxElapsedMs',

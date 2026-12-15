@@ -69,7 +69,11 @@ export interface BackoffConfig {
 export interface RetryGuardConfig {
   /** Maximum attempt-plus-wait milliseconds in one open step through the next delay (default 600000; 0 disables). */
   maxElapsedMs?: number
-  /** Maximum failed-attempt milliseconds without a model token since the last content (default 300000; 0 disables). */
+  /**
+   * Maximum failed-attempt milliseconds without a model token since the last content
+   * (default 300000; 0 disables). Under the shipped defaults the first idle-timeout
+   * attempt is excluded from both windows so one hung request still gets a retry.
+   */
   maxNoWorkElapsedMs?: number
   /** Additional failure codes that must terminate without a retry in every mode. */
   terminalCodes?: string[]

@@ -410,7 +410,12 @@ export async function apply(ctx: Context, config: Config = {}, internals: RetryI
       liveTimings.get(agent.session),
       monotonicNow(),
     )
-    const trip = retryGuardTrip(policy.guard, usage, proposedDelayMs)
+    // TIMEOUT is the provider-neutral code both adapters raise when their
+    // stream idle watchdog fires; the guard gives that first hung attempt one
+    // retry under the shipped defaults instead of letting it exhaust the
+    // no-work window before any retry can run. Subagents, child sessions, and
+    // model-chain failures all reach this same guard through agent/request-error.
+    const trip = retryGuardTrip(policy.guard, usage, proposedDelayMs, failure.code === 'TIMEOUT')
     if (trip !== undefined) throw retryGuardError(failure, provider, model, trip, usage)
   }
 

@@ -1525,6 +1525,112 @@ describe('quota-safe retry guard', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('retries once after an idle-timeout attempt and succeeds', async () => {
+    vi.useFakeTimers()
+    const started = Promise.withResolvers<undefined>()
+    const idleTimeout = new LlmError('pi-ai stream idle timeout after 300000ms', 'TIMEOUT')
+    const adapter = new ScriptedAdapter([
+      slowFailure(() => { started.resolve(undefined) }, 300_050, idleTimeout),
+      textResponse('recovered after idle timeout'),
+    ])
+    ;({ ctx: context } = await harness(adapter, { mock: normalConfig({
+      backoff: { initialDelayMs: 10, maxDelayMs: 10 },
+    }) }))
+    const agent = await context.agentLoop.create(SessionId('retry-guard-idle-timeout-recover'), {
+      provider: 'mock',
+      model: 'mock',
+    })
+    const scheduled = waitForRetry(context, agent, 1)
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await started.promise
+    await vi.advanceTimersByTimeAsync(300_050)
+    expect((await scheduled).data.delayMs).toBe(10)
+    const idle = waitForIdle(context, agent)
+    await vi.advanceTimersByTimeAsync(10)
+    await idle
+
+    const events = agent.session.snapshotEvents()
+    expect(adapter.requests).toHaveLength(2)
+    expect(events.filter(event => event.type === 'llm/retry')).toHaveLength(1)
+    expect(events.some(event => event.type === 'turn/end' && event.data.reason.kind === 'completed')).toBe(true)
+    expect(agent.session.deriveMessages().at(-1)).toMatchObject({
+      role: 'assistant',
+      content: [{ type: 'text', text: 'recovered after idle timeout' }],
+    })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('stops with a clear message after two consecutive idle timeouts', async () => {
+    vi.useFakeTimers()
+    const started = Promise.withResolvers<undefined>()
+    const idleError = (): LlmError => new LlmError('pi-ai stream idle timeout after 300000ms', 'TIMEOUT')
+    const adapter = new ScriptedAdapter([
+      slowFailure(() => { started.resolve(undefined) }, 300_050, idleError()),
+      slowFailure(() => { /* the second attempt needs no start signal */ }, 300_050, idleError()),
+      textResponse('must not run'),
+    ])
+    ;({ ctx: context } = await harness(adapter, { mock: normalConfig({
+      backoff: { initialDelayMs: 10, maxDelayMs: 10 },
+    }) }))
+    const agent = await context.agentLoop.create(SessionId('retry-guard-idle-timeout-twice'), {
+      provider: 'mock',
+      model: 'mock',
+    })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await started.promise
+    await vi.advanceTimersByTimeAsync(300_050 + 10 + 300_050)
+    await agent.whenIdle()
+
+    const events = agent.session.snapshotEvents()
+    const ending = events.findLast(event => event.type === 'turn/end')
+    if (ending?.type !== 'turn/end') throw new Error('expected a terminal turn')
+    expect(adapter.requests).toHaveLength(2)
+    expect(events.filter(event => event.type === 'llm/retry')).toHaveLength(1)
+    expect(ending.data.reason).toMatchObject({ kind: 'error', error: { code: 'TIMEOUT' } })
+    if (ending.data.reason.kind !== 'error') throw new Error('expected an error ending')
+    expect(ending.data.reason.error.message)
+      .toContain('auto-retry stopped to protect quota after 2 failed attempts')
+    expect(ending.data.reason.error.message).toContain('maxNoWorkElapsedMs')
+    expect(ending.data.reason.error.message).toContain('Last failure (TIMEOUT): pi-ai stream idle timeout after 300000ms')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('honors an explicit no-work override on the first idle timeout', async () => {
+    vi.useFakeTimers()
+    const started = Promise.withResolvers<undefined>()
+    const adapter = new ScriptedAdapter([
+      slowFailure(
+        () => { started.resolve(undefined) },
+        300_050,
+        new LlmError('pi-ai stream idle timeout after 300000ms', 'TIMEOUT'),
+      ),
+      textResponse('must not run'),
+    ])
+    ;({ ctx: context } = await harness(adapter, { mock: normalConfig({
+      backoff: { initialDelayMs: 10, maxDelayMs: 10 },
+      guard: { maxElapsedMs: 0, maxNoWorkElapsedMs: 1_000 },
+    }) }))
+    const agent = await context.agentLoop.create(SessionId('retry-guard-idle-timeout-override'), {
+      provider: 'mock',
+      model: 'mock',
+    })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    await started.promise
+    await vi.advanceTimersByTimeAsync(300_050)
+    await agent.whenIdle()
+
+    const events = agent.session.snapshotEvents()
+    const ending = events.findLast(event => event.type === 'turn/end')
+    if (ending?.type !== 'turn/end') throw new Error('expected a terminal turn')
+    expect(adapter.requests).toHaveLength(1)
+    expect(events.some(event => event.type === 'llm/retry')).toBe(false)
+    expect(ending.data.reason).toMatchObject({ kind: 'error', error: { code: 'TIMEOUT' } })
+    if (ending.data.reason.kind !== 'error') throw new Error('expected an error ending')
+    expect(ending.data.reason.error.message).toContain('auto-retry stopped to protect quota after 1 failed attempt')
+    expect(ending.data.reason.error.message).toContain('maxNoWorkElapsedMs')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('keeps fast rate-limit and server retries under the guard defaults', async () => {
     vi.useFakeTimers()
     const adapter = new ScriptedAdapter([
