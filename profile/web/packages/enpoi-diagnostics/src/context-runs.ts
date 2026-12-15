@@ -76,12 +76,22 @@ interface OpenRun {
   errored?: boolean
   /** Compartments counted while this transaction was open. */
   compartments?: number
+  /** Whether any compartment of this run was produced by the Keeper. */
+  keeper?: boolean
+  /** Route of the Keeper compartment (`provider/model`), when one named it. */
+  route?: string
 }
 
 /** Incremental fold state for one session's context runs. */
 export interface ContextRunsState {
   readonly byId: Map<string, OpenRun>
   activeId?: string | undefined
+  /**
+   * Compartments appended before their transaction opened. The v2 fold writes
+   * `context/compartment` rows while applying the prepared payload, BEFORE it
+   * appends `compaction/start`; they belong to the transaction that opens next.
+   */
+  pending?: { compartments: number; keeper: boolean; route?: string } | undefined
   /** Highest event seq folded into this state, for contiguous live updates. */
   seq: number
 }
@@ -104,9 +114,22 @@ export function applyContextRunEvent(state: ContextRunsState, event: ContextRunE
   if (event.seq <= state.seq) return
   state.seq = event.seq
   if (event.type === 'context/compartment') {
+    const compartment = isRecord(event.data) && isRecord(event.data.compartment) ? event.data.compartment : undefined
+    const keeper = compartment?.tier === 'keeper' || compartment?.deterministic === false
+    const route = text(compartment?.sourceRoute)
     if (state.activeId !== undefined) {
       const active = state.byId.get(state.activeId)
-      if (active !== undefined) active.compartments = (active.compartments ?? 0) + 1
+      if (active !== undefined) {
+        active.compartments = (active.compartments ?? 0) + 1
+        if (keeper) active.keeper = true
+        if (route !== undefined && active.route === undefined) active.route = route
+      }
+    } else {
+      const pending = state.pending ?? { compartments: 0, keeper: false }
+      pending.compartments += 1
+      if (keeper) pending.keeper = true
+      if (route !== undefined && pending.route === undefined) pending.route = route
+      state.pending = pending
     }
     return
   }
@@ -123,12 +146,20 @@ export function applyContextRunEvent(state: ContextRunsState, event: ContextRunE
   if (event.type === 'compaction/start') {
     run.startSeq ??= event.seq
     run.startTime ??= event.time
+    const pending = state.pending
+    if (pending !== undefined) {
+      run.compartments = (run.compartments ?? 0) + pending.compartments
+      if (pending.keeper) run.keeper = true
+      if (pending.route !== undefined && run.route === undefined) run.route = pending.route
+      state.pending = undefined
+    }
     state.activeId = id
   } else if (event.type === 'compaction/summary') {
     run.summarySeq = event.seq
     run.summaryTime = event.time
     run.provider = text(event.data.provider)
     run.model = text(event.data.model)
+    if (run.provider !== undefined || run.model !== undefined) run.keeper = true
   } else if (event.type === 'compaction/end') {
     run.endSeq = event.seq
     run.endTime = event.time
@@ -156,19 +187,31 @@ export function contextRunsFromState(state: ContextRunsState): ContextRunView[] 
     if (seq === undefined) continue
     const time = run.summaryTime ?? run.endTime ?? run.startTime
     if (time === undefined) continue
+    let provider = run.provider
+    let model = run.model
+    if (provider === undefined && model === undefined && run.route !== undefined) {
+      const slash = run.route.indexOf('/')
+      if (slash > 0) {
+        provider = run.route.slice(0, slash)
+        model = run.route.slice(slash + 1)
+      } else {
+        provider = run.route
+      }
+    }
+    const keeper = run.keeper === true || provider !== undefined || model !== undefined
     runs.push({
       compactionId: run.id,
       seq,
       time,
       trigger: run.trigger ?? 'pressure',
-      ...(run.provider === undefined ? {} : { provider: run.provider }),
-      ...(run.model === undefined ? {} : { model: run.model }),
+      ...(provider === undefined ? {} : { provider }),
+      ...(model === undefined ? {} : { model }),
       ...(run.durationMs === undefined ? {} : { durationMs: run.durationMs }),
       ...(run.tokensBefore === undefined ? {} : { tokensBefore: run.tokensBefore }),
       ...(run.tokensAfter === undefined ? {} : { tokensAfter: run.tokensAfter }),
       ok: run.errored !== true,
       compartments: run.compartments ?? 0,
-      ...(run.provider === undefined && run.model === undefined ? {} : { keeper: true }),
+      ...(keeper ? { keeper: true } : {}),
     })
   }
   return runs.sort((left, right) => right.time - left.time)

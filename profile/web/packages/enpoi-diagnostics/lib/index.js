@@ -1,7 +1,7 @@
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
@@ -488,6 +488,8 @@ var IncidentBus = class {
     this.flushMs = Math.max(10, Math.trunc(options.flushMs ?? 250));
     this.queueLimit = Math.max(16, Math.trunc(options.queueLimit ?? 2e3));
   }
+  store;
+  options;
   pending = [];
   timer;
   flushing = false;
@@ -1155,9 +1157,22 @@ function applyContextRunEvent(state, event) {
   if (event.seq <= state.seq) return;
   state.seq = event.seq;
   if (event.type === "context/compartment") {
+    const compartment = isRecord(event.data) && isRecord(event.data.compartment) ? event.data.compartment : void 0;
+    const keeper = compartment?.tier === "keeper" || compartment?.deterministic === false;
+    const route = text(compartment?.sourceRoute);
     if (state.activeId !== void 0) {
       const active = state.byId.get(state.activeId);
-      if (active !== void 0) active.compartments = (active.compartments ?? 0) + 1;
+      if (active !== void 0) {
+        active.compartments = (active.compartments ?? 0) + 1;
+        if (keeper) active.keeper = true;
+        if (route !== void 0 && active.route === void 0) active.route = route;
+      }
+    } else {
+      const pending = state.pending ?? { compartments: 0, keeper: false };
+      pending.compartments += 1;
+      if (keeper) pending.keeper = true;
+      if (route !== void 0 && pending.route === void 0) pending.route = route;
+      state.pending = pending;
     }
     return;
   }
@@ -1173,12 +1188,20 @@ function applyContextRunEvent(state, event) {
   if (event.type === "compaction/start") {
     run.startSeq ??= event.seq;
     run.startTime ??= event.time;
+    const pending = state.pending;
+    if (pending !== void 0) {
+      run.compartments = (run.compartments ?? 0) + pending.compartments;
+      if (pending.keeper) run.keeper = true;
+      if (pending.route !== void 0 && run.route === void 0) run.route = pending.route;
+      state.pending = void 0;
+    }
     state.activeId = id;
   } else if (event.type === "compaction/summary") {
     run.summarySeq = event.seq;
     run.summaryTime = event.time;
     run.provider = text(event.data.provider);
     run.model = text(event.data.model);
+    if (run.provider !== void 0 || run.model !== void 0) run.keeper = true;
   } else if (event.type === "compaction/end") {
     run.endSeq = event.seq;
     run.endTime = event.time;
@@ -1198,19 +1221,31 @@ function contextRunsFromState(state) {
     if (seq === void 0) continue;
     const time = run.summaryTime ?? run.endTime ?? run.startTime;
     if (time === void 0) continue;
+    let provider = run.provider;
+    let model = run.model;
+    if (provider === void 0 && model === void 0 && run.route !== void 0) {
+      const slash = run.route.indexOf("/");
+      if (slash > 0) {
+        provider = run.route.slice(0, slash);
+        model = run.route.slice(slash + 1);
+      } else {
+        provider = run.route;
+      }
+    }
+    const keeper = run.keeper === true || provider !== void 0 || model !== void 0;
     runs.push({
       compactionId: run.id,
       seq,
       time,
       trigger: run.trigger ?? "pressure",
-      ...run.provider === void 0 ? {} : { provider: run.provider },
-      ...run.model === void 0 ? {} : { model: run.model },
+      ...provider === void 0 ? {} : { provider },
+      ...model === void 0 ? {} : { model },
       ...run.durationMs === void 0 ? {} : { durationMs: run.durationMs },
       ...run.tokensBefore === void 0 ? {} : { tokensBefore: run.tokensBefore },
       ...run.tokensAfter === void 0 ? {} : { tokensAfter: run.tokensAfter },
       ok: run.errored !== true,
       compartments: run.compartments ?? 0,
-      ...run.provider === void 0 && run.model === void 0 ? {} : { keeper: true }
+      ...keeper ? { keeper: true } : {}
     });
   }
   return runs.sort((left, right) => right.time - left.time);

@@ -2,10 +2,11 @@
  * Context-system v2 budget and digestive-progress projection.
  *
  * The append-only `context/digest` record is log-only telemetry written by the
- * live v2 pass in `compaction-basic`. This projection keeps the last resolved
- * soft/hard/target limits for the model currently answering and the cumulative
- * number of digested turns and stubbed tool results, so the Context Insights
- * panel can show them without recomputing a budget in the browser.
+ * live v2 pass in `compaction-basic`, and `context/fold-prepared` carries the
+ * resolved limits of every prepared fold. This projection keeps the last
+ * resolved soft/hard/target limits for the model currently answering and the
+ * cumulative number of digested turns and stubbed tool results, so the Context
+ * Insights panel can show them without recomputing a budget in the browser.
  *
  * @module @deepseek-ai/dsh-token-meter/v2-projection
  */
@@ -95,6 +96,14 @@ export const contextV2ProjectionDefinition = {
   stateSchema: contextV2StateSchema,
   init: (): ContextV2State => ({ digests: 0, stubs: 0 }),
   apply: (state: ContextV2State, event: { type: string; data?: unknown }): ContextV2State => {
+    if (event.type === 'context/fold-prepared') {
+      const prepared = (event.data as { prepared?: { soft?: unknown; hard?: unknown; target?: unknown } } | undefined)?.prepared
+      if (prepared === undefined) return state
+      const { soft, hard, target } = prepared
+      if (typeof soft !== 'number' || typeof hard !== 'number' || typeof target !== 'number') return state
+      if (state.soft === soft && state.hard === hard && state.target === target) return state
+      return { ...state, soft, hard, target }
+    }
     if (event.type !== 'context/digest') return state
     const data = event.data as ContextDigestEventData | undefined
     if (data === undefined) return state
