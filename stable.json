@@ -1,8 +1,20 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-15T08:29:39.135Z",
+  "generatedAt": "2026-12-15T15:48:02.932Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.48",
+      "commit": "579f2fd",
+      "releasedAt": "2026-12-15T15:03:40.000Z",
+      "notes": [
+        "docs(catalog): regenerate persistence catalog for contextV2 projection fold-prepared read",
+        "fix(diagnostics): count pre-start compartment rows, show current limits in contextV2 projection",
+        "fix(context): preserve tool/result row fields in L5 stubs; make Keeper output cap a setting",
+        "fix(settings): honor fresh describes after writes and push triggers",
+        "feat(enpoi-jarvis): plugin-contributed Jarvis settings tab (Web/TUI), enpoiJarvis Remote CRUD, capability cleanup, mcp status contract"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.47",
       "commit": "75ec6d6",
@@ -572,24 +584,6 @@
         "fix(compaction): keep pressure sane when the output reservation fills the window",
         "fix(llm-pi-ai): bound a persisted output capability as a request cap",
         "fix(install): prebuilt runtime-only install, safe cwd, tokenized opener, loopback auth, wizard key persistence"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.2",
-      "commit": "3ce59be",
-      "releasedAt": "2026-12-04T04:52:05.000Z",
-      "notes": [
-        "docs(release-2.2): candidate report, gates, and proof evidence",
-        "fix(cli): retry the tailnet probe while a restarted Web boots",
-        "fix(cli,installer): reload after restart, keep tailnet state, remove enpoi shim",
-        "fix(cli): default `dsh web` to the recorded managed port",
-        "fix(cli,installer): honor the recorded Web port for service, attach, and tailscale",
-        "fix(release-2.2): align merged tests and reuse a supported recorded runtime",
-        "fix(ui-enpoi-editor): annotate gotoLine callback parameter for the clean client compiler",
-        "fix(cli): narrow trusted-host match for the host compiler",
-        "fix(ui-conversation): drop the upstream Preview badge beside the hero title (D53)",
-        "feat(cli): default TUI entry, explicit tailscale command, service freshness, installer polish",
-        "feat(starters): route automation and plugin starters through slash commands"
       ]
     }
   ]
