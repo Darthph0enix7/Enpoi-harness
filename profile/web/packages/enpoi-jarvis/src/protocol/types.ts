@@ -258,9 +258,11 @@ export interface StatusEvent {
   readonly usage: readonly { readonly jobId: string; readonly tokens: number; readonly cost?: number }[]
   readonly lastError?: { readonly code: string; readonly message: string }
   /**
-   * Optional plugin extension (not in the vendored hub status schema):
-   * Jarvis-owned MCP servers with live status and the MCP tools visible in
-   * each Jarvis session. Additive; hubs ignoring unknown fields are unaffected.
+   * Optional additive status extension (now named in the vendored
+   * `status.schema.json` as optional fields): Jarvis-owned MCP servers with
+   * live status and the MCP tools visible in each Jarvis session. Hubs accept
+   * unknown extra fields in status for forward compatibility; requests stay
+   * strict.
    */
   readonly mcp?: {
     readonly servers: readonly { readonly name: string; readonly enabled: boolean; readonly state: string; readonly toolCount?: number; readonly lastError?: string; readonly reason?: string }[]

@@ -4754,6 +4754,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     occupants: [
       'client-remote-connection RemoteConnectionSettings id \'connections\'',
       'client-ui-agent-preset AgentPresetSection id \'agent-presets\'',
+      'client-ui-brand-enpoi JarvisSettings id \'jarvis\'',
       'client-ui-brand-enpoi OrchestrationSettings id \'orchestration\'',
       'client-ui-brand-enpoi ContextSettings id \'context\'',
       'client-ui-brand-enpoi DynamicSettings id \'dynamic\'',

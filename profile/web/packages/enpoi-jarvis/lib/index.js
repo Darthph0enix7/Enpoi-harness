@@ -1,7 +1,175 @@
+var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
+var __typeError = (msg) => {
+  throw TypeError(msg);
+};
+var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
+var __esm = (fn, res, err) => function __init() {
+  if (err) throw err[0];
+  try {
+    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+  } catch (e) {
+    throw err = [e], e;
+  }
+};
+var __export = (target, all) => {
+  for (var name2 in all)
+    __defProp(target, name2, { get: all[name2], enumerable: true });
+};
+var __decoratorStart = (base) => [, , , __create(base?.[__knownSymbol("metadata")] ?? null)];
+var __decoratorStrings = ["class", "method", "getter", "setter", "accessor", "field", "value", "get", "set"];
+var __expectFn = (fn) => fn !== void 0 && typeof fn !== "function" ? __typeError("Function expected") : fn;
+var __decoratorContext = (kind, name2, done, metadata, fns) => ({ kind: __decoratorStrings[kind], name: name2, metadata, addInitializer: (fn) => done._ ? __typeError("Already initialized") : fns.push(__expectFn(fn || null)) });
+var __decoratorMetadata = (array, target) => __defNormalProp(target, __knownSymbol("metadata"), array[3]);
+var __runInitializers = (array, flags, self, value) => {
+  for (var i = 0, fns = array[flags >> 1], n = fns && fns.length; i < n; i++) flags & 1 ? fns[i].call(self) : value = fns[i].call(self, value);
+  return value;
+};
+var __decorateElement = (array, flags, name2, decorators, target, extra) => {
+  var fn, it, done, ctx, access, k = flags & 7, s = !!(flags & 8), p = !!(flags & 16);
+  var j = k > 3 ? array.length + 1 : k ? s ? 1 : 2 : 0, key = __decoratorStrings[k + 5];
+  var initializers = k > 3 && (array[j - 1] = []), extraInitializers = array[j] || (array[j] = []);
+  var desc = k && (!p && !s && (target = target.prototype), k < 5 && (k > 3 || !p) && __getOwnPropDesc(k < 4 ? target : { get [name2]() {
+    return __privateGet(this, extra);
+  }, set [name2](x) {
+    return __privateSet(this, extra, x);
+  } }, name2));
+  k ? p && k < 4 && __name(extra, (k > 2 ? "set " : k > 1 ? "get " : "") + name2) : __name(target, name2);
+  for (var i = decorators.length - 1; i >= 0; i--) {
+    ctx = __decoratorContext(k, name2, done = {}, array[3], extraInitializers);
+    if (k) {
+      ctx.static = s, ctx.private = p, access = ctx.access = { has: p ? (x) => __privateIn(target, x) : (x) => name2 in x };
+      if (k ^ 3) access.get = p ? (x) => (k ^ 1 ? __privateGet : __privateMethod)(x, target, k ^ 4 ? extra : desc.get) : (x) => x[name2];
+      if (k > 2) access.set = p ? (x, y) => __privateSet(x, target, y, k ^ 4 ? extra : desc.set) : (x, y) => x[name2] = y;
+    }
+    it = (0, decorators[i])(k ? k < 4 ? p ? extra : desc[key] : k > 4 ? void 0 : { get: desc.get, set: desc.set } : target, ctx), done._ = 1;
+    if (k ^ 4 || it === void 0) __expectFn(it) && (k > 4 ? initializers.unshift(it) : k ? p ? extra = it : desc[key] = it : target = it);
+    else if (typeof it !== "object" || it === null) __typeError("Object expected");
+    else __expectFn(fn = it.get) && (desc.get = fn), __expectFn(fn = it.set) && (desc.set = fn), __expectFn(fn = it.init) && initializers.unshift(fn);
+  }
+  return k || __decoratorMetadata(array, target), desc && __defProp(target, name2, desc), p ? k ^ 4 ? extra : desc : target;
+};
+var __accessCheck = (obj, member, msg) => member.has(obj) || __typeError("Cannot " + msg);
+var __privateIn = (member, obj) => Object(obj) !== obj ? __typeError('Cannot use the "in" operator on this value') : member.has(obj);
+var __privateGet = (obj, member, getter) => (__accessCheck(obj, member, "read from private field"), getter ? getter.call(obj) : member.get(obj));
+var __privateSet = (obj, member, value, setter) => (__accessCheck(obj, member, "write to private field"), setter ? setter.call(obj, value) : member.set(obj, value), value);
+var __privateMethod = (obj, member, method) => (__accessCheck(obj, member, "access private method"), method);
+
+// src/remote.ts
+var remote_exports = {};
+__export(remote_exports, {
+  JarvisRemoteService: () => JarvisRemoteService,
+  mountJarvisRemote: () => mountJarvisRemote
+});
+import { Remote, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
+function mountJarvisRemote(ctx, admin) {
+  return new JarvisRemoteService(ctx, admin);
+}
+var _credentialRefs_dec, _memoryRescind_dec, _memorySearch_dec, _memoryStatus_dec, _toolsRemove_dec, _toolsCreate_dec, _toolsRead_dec, _toolsList_dec, _skillsDelete_dec, _skillsCreate_dec, _skillsRead_dec, _skillsList_dec, _mcpServersSetEnabled_dec, _mcpServersRemove_dec, _mcpServersSave_dec, _mcpServersList_dec, _resetPrompt_dec, _mutate_dec, _describe_dec, _status_dec, _a, _init, JarvisRemoteService;
+var init_remote = __esm({
+  "src/remote.ts"() {
+    "use strict";
+    JarvisRemoteService = class extends (_a = TypertRemoteService, _status_dec = [Remote], _describe_dec = [Remote], _mutate_dec = [Remote], _resetPrompt_dec = [Remote], _mcpServersList_dec = [Remote], _mcpServersSave_dec = [Remote], _mcpServersRemove_dec = [Remote], _mcpServersSetEnabled_dec = [Remote], _skillsList_dec = [Remote], _skillsRead_dec = [Remote], _skillsCreate_dec = [Remote], _skillsDelete_dec = [Remote], _toolsList_dec = [Remote], _toolsRead_dec = [Remote], _toolsCreate_dec = [Remote], _toolsRemove_dec = [Remote], _memoryStatus_dec = [Remote], _memorySearch_dec = [Remote], _memoryRescind_dec = [Remote], _credentialRefs_dec = [Remote], _a) {
+      constructor(ctx, admin) {
+        super(ctx, "enpoiJarvis");
+        this.admin = admin;
+        __runInitializers(_init, 5, this);
+      }
+      admin;
+      async status() {
+        return await this.admin.status();
+      }
+      describe() {
+        return this.admin.describe();
+      }
+      async mutate(ops, expectedRevision) {
+        return await this.admin.mutate(ops, expectedRevision);
+      }
+      async resetPrompt(expectedRevision) {
+        return await this.admin.resetPrompt(expectedRevision);
+      }
+      mcpServersList() {
+        return this.admin.mcpServersList();
+      }
+      async mcpServersSave(request) {
+        return await this.admin.mcpServersSave(request);
+      }
+      async mcpServersRemove(request) {
+        return await this.admin.mcpServersRemove(request);
+      }
+      async mcpServersSetEnabled(request) {
+        return await this.admin.mcpServersSetEnabled(request);
+      }
+      skillsList() {
+        return this.admin.skillsList();
+      }
+      skillsRead(name2) {
+        return this.admin.skillsRead(name2);
+      }
+      skillsCreate(request) {
+        return this.admin.skillsCreate(request);
+      }
+      skillsDelete(name2) {
+        return this.admin.skillsDelete(name2);
+      }
+      toolsList() {
+        return this.admin.toolsList();
+      }
+      toolsRead(id) {
+        return this.admin.toolsRead(id);
+      }
+      toolsCreate(request) {
+        return this.admin.toolsCreate(request);
+      }
+      toolsRemove(id) {
+        return this.admin.toolsRemove(id);
+      }
+      memoryStatus() {
+        return this.admin.memoryStatus();
+      }
+      memorySearch(request) {
+        return this.admin.memorySearch(request);
+      }
+      memoryRescind(request) {
+        return this.admin.memoryRescind(request);
+      }
+      async credentialRefs() {
+        return await this.admin.credentialRefs();
+      }
+    };
+    _init = __decoratorStart(_a);
+    __decorateElement(_init, 1, "status", _status_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "describe", _describe_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "mutate", _mutate_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "resetPrompt", _resetPrompt_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "mcpServersList", _mcpServersList_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "mcpServersSave", _mcpServersSave_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "mcpServersRemove", _mcpServersRemove_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "mcpServersSetEnabled", _mcpServersSetEnabled_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "skillsList", _skillsList_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "skillsRead", _skillsRead_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "skillsCreate", _skillsCreate_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "skillsDelete", _skillsDelete_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "toolsList", _toolsList_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "toolsRead", _toolsRead_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "toolsCreate", _toolsCreate_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "toolsRemove", _toolsRemove_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "memoryStatus", _memoryStatus_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "memorySearch", _memorySearch_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "memoryRescind", _memoryRescind_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "credentialRefs", _credentialRefs_dec, JarvisRemoteService);
+    __decoratorMetadata(_init, JarvisRemoteService);
+  }
+});
+
 // src/index.ts
-import { existsSync as existsSync4, mkdirSync as mkdirSync4, readdirSync, readFileSync as readFileSync3, rmSync } from "node:fs";
+import { existsSync as existsSync6, mkdirSync as mkdirSync6, readdirSync as readdirSync2, readFileSync as readFileSync5, rmSync as rmSync2 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { join as join3 } from "node:path";
+import { join as join5 } from "node:path";
 import { scopeOf } from "@deepseek-ai/dsh-scope";
 import Schema from "@deepseek-ai/schemastery";
 
@@ -766,7 +934,7 @@ var WorkerCore = class {
     const openedAt = this.now();
     const expiresAt = openedAt + this.options.settings().askTimeoutMs;
     const effectClass = effect !== void 0 && EFFECT_CLASSES.has(effect) ? effect : void 0;
-    const answer2 = new Promise((resolve2) => {
+    const answer2 = new Promise((resolve3) => {
       const ask = {
         askId: askId2,
         jobId: jobId2,
@@ -778,7 +946,7 @@ var WorkerCore = class {
         ...effectClass === void 0 ? {} : { effect: effectClass },
         openedAt,
         expiresAt,
-        resolve: resolve2,
+        resolve: resolve3,
         timer: void 0
       };
       ask.timer = setTimeout(() => {
@@ -891,6 +1059,1529 @@ function requestHash(value) {
     return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${canonical(record[key])}`).join(",")}}`;
   };
   return canonical(value);
+}
+
+// src/capabilities.ts
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+var ORCHESTRATION_NAMESPACE = "enpoi-orchestration";
+function capabilityOwnershipFile(dshHome2) {
+  return join(dshHome2, "jarvis", "capability-keys.json");
+}
+function readOwnedCapabilityKeys(file) {
+  if (!existsSync(file)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8"));
+    if (!Array.isArray(parsed)) return [];
+    return [...new Set(parsed.filter((key) => typeof key === "string" && key.trim() !== ""))];
+  } catch {
+    return [];
+  }
+}
+function writeOwnedCapabilityKeys(file, keys2) {
+  const sorted = [...new Set(keys2)].sort();
+  mkdirSync(dirname(file), { recursive: true });
+  const temp = `${file}.tmp-${String(process.pid)}`;
+  writeFileSync(temp, JSON.stringify(sorted));
+  renameSync(temp, file);
+}
+function capabilityKeysFor(serverName) {
+  const name2 = serverName.trim();
+  if (name2 === "") return [];
+  return [.../* @__PURE__ */ new Set([`${name2}-mcp`, name2])];
+}
+async function syncJarvisCapabilities(settings, serverNames, ownershipFile) {
+  if (settings?.describe === void 0 || settings.mutate === void 0) return { added: [], removed: [] };
+  const desired = /* @__PURE__ */ new Set();
+  for (const name2 of serverNames) {
+    for (const key of capabilityKeysFor(name2)) desired.add(key);
+  }
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      const descriptor = settings.describe().find((row) => row.ns === ORCHESTRATION_NAMESPACE);
+      const capabilities = descriptor?.value?.capabilities;
+      const mcp = capabilities?.mcp ?? {};
+      const owned = new Set(readOwnedCapabilityKeys(ownershipFile));
+      const ops = [];
+      const nextOwned = /* @__PURE__ */ new Set();
+      const added = [];
+      const removed = [];
+      for (const key of desired) {
+        if (mcp[key] === void 0) {
+          ops.push({ op: "set", path: ["capabilities", "mcp", key], value: true });
+          nextOwned.add(key);
+          added.push(key);
+        } else if (owned.has(key)) {
+          nextOwned.add(key);
+        }
+      }
+      for (const key of owned) {
+        if (desired.has(key)) continue;
+        if (mcp[key] === true) {
+          ops.push({ op: "unset", path: ["capabilities", "mcp", key] });
+          removed.push(key);
+        }
+      }
+      if (ops.length === 0) {
+        if (!sameKeys(owned, nextOwned)) writeOwnedCapabilityKeys(ownershipFile, [...nextOwned]);
+        return { added: [], removed: [] };
+      }
+      await settings.mutate(ORCHESTRATION_NAMESPACE, ops, descriptor?.revision);
+      writeOwnedCapabilityKeys(ownershipFile, [...nextOwned]);
+      return { added: added.sort(), removed: removed.sort() };
+    } catch {
+      await new Promise((resolve3) => setTimeout(resolve3, 150 * (attempt + 1)));
+    }
+  }
+  return { added: [], removed: [] };
+}
+function sameKeys(a, b) {
+  if (a.size !== b.size) return false;
+  for (const key of a) if (!b.has(key)) return false;
+  return true;
+}
+
+// src/admin.ts
+import { existsSync as existsSync4, mkdirSync as mkdirSync4, readdirSync, readFileSync as readFileSync3, renameSync as renameSync3, rmSync, statSync as statSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { join as join4, resolve as resolve2 } from "node:path";
+
+// src/preset.ts
+import { existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync2, renameSync as renameSync2, watch, writeFileSync as writeFileSync2 } from "node:fs";
+import { homedir } from "node:os";
+import { join as join3, resolve } from "node:path";
+
+// src/memory.ts
+import { createHash, randomUUID as randomUUID2 } from "node:crypto";
+import { existsSync as existsSync2, mkdirSync as mkdirSync2, statSync } from "node:fs";
+import { dirname as dirname2, join as join2 } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+var HUB_TRUST = "jarvis-hub";
+function factContentHash(fact2, category) {
+  return createHash("sha256").update(`${fact2}::${normalizeCategory(category)}`).digest("hex");
+}
+var SCHEMA = `
+CREATE TABLE IF NOT EXISTS facts (
+  id TEXT PRIMARY KEY,
+  fact TEXT NOT NULL,
+  category TEXT NOT NULL,
+  tags TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL CHECK (state IN ('tentative','committed','rescinded')),
+  trust TEXT NOT NULL,
+  origin TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  committed_at INTEGER,
+  rescinced_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_facts_state ON facts(state);
+CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(fact, content='facts', content_rowid='rowid');
+CREATE TRIGGER IF NOT EXISTS facts_ai AFTER INSERT ON facts BEGIN
+  INSERT INTO facts_fts(rowid, fact) VALUES (new.rowid, new.fact);
+END;
+CREATE TRIGGER IF NOT EXISTS facts_ad AFTER DELETE ON facts BEGIN
+  INSERT INTO facts_fts(facts_fts, rowid, fact) VALUES ('delete', old.rowid, old.fact);
+END;
+CREATE TRIGGER IF NOT EXISTS facts_au AFTER UPDATE ON facts BEGIN
+  INSERT INTO facts_fts(facts_fts, rowid, fact) VALUES ('delete', old.rowid, old.fact);
+  INSERT INTO facts_fts(rowid, fact) VALUES (new.rowid, new.fact);
+END;
+`;
+function normalizeCategory(value) {
+  const category = (value ?? "PROJECT").trim().toUpperCase();
+  return /^[A-Z][A-Z0-9_]{0,31}$/u.test(category) ? category : "PROJECT";
+}
+var JarvisMemory = class {
+  db;
+  ownsDb;
+  /** Database file path, or empty for an in-memory/test handle. */
+  filePath;
+  /**
+   * @param file - database file path; a missing directory is created.
+   * @param db - optional pre-opened handle (tests).
+   */
+  constructor(file, db) {
+    this.filePath = db === void 0 ? file : "";
+    if (db === void 0) {
+      mkdirSync2(dirname2(file), { recursive: true });
+      this.db = new DatabaseSync(file);
+      this.ownsDb = true;
+      this.db.exec("PRAGMA journal_mode=WAL;");
+      this.db.exec("PRAGMA busy_timeout=5000;");
+    } else {
+      this.db = db;
+      this.ownsDb = false;
+    }
+    this.db.exec(SCHEMA);
+  }
+  /** Default path beside the active harness home, separate from coding memory. */
+  static defaultPath(home) {
+    return process.env.DSH_JARVIS_MEMORY_DB ?? join2(home, "jarvis", "memory.db");
+  }
+  get handle() {
+    if (this.db === void 0) throw new Error("memory database is closed");
+    return this.db;
+  }
+  row(id) {
+    const row = this.handle.prepare("SELECT * FROM facts WHERE id = ?").get(id);
+    return row === void 0 ? void 0 : toFact(row);
+  }
+  /**
+   * Store one hub fact. Identical committed facts are deduplicated.
+   * @param input - fact text, category, tags and reason.
+   * @returns the durable fact.
+   */
+  add(input) {
+    const fact2 = input.fact.trim();
+    if (fact2.length === 0 || fact2.length > 2e3) throw new Error("fact must be 1\u20132000 characters");
+    const tags = [input.tags ?? "", ...input.subject === void 0 ? [] : [`subject=${input.subject}`], ...input.source === void 0 ? [] : [`source=${input.source}`]].filter((tag) => tag.length > 0).join(",").slice(0, 256);
+    const category = normalizeCategory(input.category);
+    const trust = input.trust ?? HUB_TRUST;
+    const origin = input.origin ?? "jarvis-hub";
+    const existing = this.handle.prepare(
+      `SELECT id FROM facts WHERE fact = ? AND category = ? AND state != 'rescinded' LIMIT 1`
+    ).get(fact2, category);
+    if (existing !== void 0) return { factId: existing.id, duplicate: true };
+    const base = `fact-${factContentHash(fact2, category).slice(0, 12)}`;
+    const id = this.row(base) === void 0 ? base : `${base}-${randomUUID2().slice(0, 8)}`;
+    const now = Date.now();
+    this.handle.prepare(
+      `INSERT INTO facts (id, fact, category, tags, state, trust, origin, created_at, committed_at)
+       VALUES (?, ?, ?, ?, 'committed', ?, ?, ?, ?)`
+    ).run(id, fact2, category, tags, trust, origin, now, now);
+    return { factId: id, duplicate: false };
+  }
+  /**
+   * Commit a tentative fact; a committed fact is unchanged and an unknown or
+   * rescinded id is refused.
+   * @param factId - fact identity.
+   * @param reason - optional audit reason.
+   * @returns whether the fact is now committed.
+   */
+  confirm(factId, reason) {
+    const current = this.row(factId);
+    if (current === void 0 || current.state === "rescinded") return false;
+    if (current.state === "tentative") {
+      this.handle.prepare(`UPDATE facts SET state = 'committed', committed_at = ? WHERE id = ?`).run(Date.now(), factId);
+    }
+    void reason;
+    return true;
+  }
+  /**
+   * Tombstone one fact. Repeated rescinds are idempotent; an unknown id is refused.
+   * @param factId - fact identity.
+   * @param reason - optional audit reason.
+   * @returns whether the fact exists.
+   */
+  rescind(factId, reason) {
+    const current = this.row(factId) ?? this.rowByContentHash(factId);
+    if (current === void 0) return false;
+    this.handle.prepare(
+      `UPDATE facts SET state = 'rescinded', rescinced_reason = ? WHERE fact = ? AND category = ?`
+    ).run(reason ?? "", current.fact, current.category);
+    return true;
+  }
+  /** Resolve a bare content hash or a content-hash id prefix to one fact row. */
+  rowByContentHash(factId) {
+    const hash = factId.startsWith("fact-") ? factId.slice(5) : factId;
+    if (!/^[0-9a-f]{8,64}$/iu.test(hash)) return void 0;
+    const row = this.handle.prepare(
+      `SELECT * FROM facts WHERE id LIKE ? ORDER BY created_at DESC LIMIT 1`
+    ).get(`fact-${hash}%`);
+    return row === void 0 ? void 0 : toFact(row);
+  }
+  /**
+   * Ranked search; rescinded facts never appear.
+   * @param query - full-text query.
+   * @param limit - maximum facts returned.
+   * @returns committed/tentative facts only.
+   */
+  search(query, limit = 10) {
+    const term = query.trim();
+    if (term.length === 0) return [];
+    const rows = this.handle.prepare(
+      `SELECT f.* FROM facts_fts JOIN facts f ON f.rowid = facts_fts.rowid
+       WHERE facts_fts MATCH ? AND f.state != 'rescinded'
+       ORDER BY rank LIMIT ?`
+    ).all(term, Math.max(1, Math.min(50, limit)));
+    return rows.map(toFact);
+  }
+  /** All non-rescinded facts, newest first (status/debug use). */
+  list(limit = 100) {
+    const rows = this.handle.prepare(
+      `SELECT * FROM facts WHERE state != 'rescinded' ORDER BY created_at DESC LIMIT ?`
+    ).all(Math.max(1, Math.min(1e3, limit)));
+    return rows.map(toFact);
+  }
+  /** Store path and on-disk size in bytes (read-only status surface). */
+  stats() {
+    let sizeBytes = 0;
+    if (this.filePath !== "") {
+      for (const file of [this.filePath, `${this.filePath}-wal`, `${this.filePath}-shm`]) {
+        try {
+          if (existsSync2(file)) sizeBytes += statSync(file).size;
+        } catch {
+        }
+      }
+    }
+    let facts = 0;
+    try {
+      facts = this.countActive();
+    } catch {
+    }
+    return { path: this.filePath, sizeBytes, facts };
+  }
+  /** Count non-rescinded facts. */
+  countActive() {
+    const row = this.handle.prepare(`SELECT COUNT(*) AS n FROM facts WHERE state != 'rescinded'`).get();
+    return Number(row?.n ?? 0);
+  }
+  /** Close the database; a test-supplied handle stays owned by its caller. */
+  close() {
+    if (this.ownsDb) this.db?.close();
+  }
+};
+function searchOtherMemoryStore(file, query, limit = 10) {
+  const term = query.trim();
+  if (file === "" || term.length === 0 || !existsSync2(file)) return [];
+  let db;
+  try {
+    db = new DatabaseSync(file, { readOnly: true });
+    const rows = db.prepare(
+      `SELECT c.id, c.fact, c.category, c.state, c.source_trust, c.origin, c.created_at
+       FROM claims_fts JOIN claims c ON c.rowid = claims_fts.rowid
+       WHERE claims_fts MATCH ? AND c.state NOT IN ('rescinded','orphaned_cancelled')
+       ORDER BY rank LIMIT ?`
+    ).all(term, Math.max(1, Math.min(50, limit)));
+    return rows.map((row) => ({
+      id: String(row.id),
+      fact: String(row.fact),
+      category: String(row.category),
+      state: String(row.state),
+      trust: String(row.source_trust),
+      origin: String(row.origin),
+      createdAt: Number(row.created_at)
+    }));
+  } catch {
+    return [];
+  } finally {
+    try {
+      db?.close();
+    } catch {
+    }
+  }
+}
+function toFact(row) {
+  return {
+    id: String(row.id),
+    fact: String(row.fact),
+    category: String(row.category),
+    tags: String(row.tags),
+    state: row.state,
+    trust: String(row.trust),
+    origin: String(row.origin),
+    createdAt: Number(row.created_at),
+    committedAt: row.committed_at === null ? null : Number(row.committed_at)
+  };
+}
+
+// src/preset.ts
+function expandHomePath(path) {
+  if (path === "~") return homedir();
+  if (path.startsWith("~/")) return join3(homedir(), path.slice(2));
+  return path;
+}
+function dshHomePath() {
+  return process.env.DSH_HOME ?? join3(homedir(), ".dsh");
+}
+function codingMemoryPath() {
+  return process.env.DSH_MEMORY_DB ?? join3(dshHomePath(), "memory.db");
+}
+function resolveJarvisMemoryPath(configured) {
+  const trimmed = configured.trim();
+  return trimmed === "" ? JarvisMemory.defaultPath(dshHomePath()) : expandHomePath(trimmed);
+}
+var CATEGORIES = ["RULES", "ARCHITECTURE", "CONSTRAINTS", "CONFIG_VALUES", "NAMING", "PROJECT"];
+function registerPresetMemoryTools(ctx, memory, options) {
+  const factsSchema = {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      facts: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            id: { type: "string" },
+            category: { type: "string" },
+            origin: { type: "string" },
+            savedAt: { type: "string" },
+            state: { type: "string" },
+            trust: { type: "string" },
+            fact: { type: "string" }
+          },
+          required: ["id", "fact"]
+        }
+      },
+      note: { type: "string" },
+      omitted: { type: "integer" }
+    },
+    required: ["facts"]
+  };
+  ctx.tools.register({
+    name: "memory_save",
+    description: "Save one durable fact to the Jarvis memory store (separate from coding memory). One self-contained sentence, <=400 chars, no secrets.",
+    parameters: {
+      type: "object",
+      properties: {
+        fact: { type: "string", description: "The durable fact (<=400 chars, self-contained)" },
+        category: { type: "string", enum: [...CATEGORIES], description: "RULES | ARCHITECTURE | CONSTRAINTS | CONFIG_VALUES | NAMING | PROJECT" },
+        tags: { type: "string", description: "Optional space-separated keywords" }
+      },
+      required: ["fact", "category"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: { saved: { type: "boolean" }, id: { type: "string" }, state: { type: "string" }, note: { type: "string" } },
+        required: ["saved"]
+      },
+      render: (_args, raw) => {
+        const v = raw;
+        return [{ type: "text", text: v.saved ? `Memory saved: ${String(v.id)} (${String(v.state)})` : `Memory NOT saved \u2014 ${String(v.note ?? "")}` }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const fact2 = String(args.fact ?? "").trim().slice(0, 400);
+      if (fact2.length === 0) return { saved: false, note: "empty fact" };
+      try {
+        const result = memory.add({
+          fact: fact2,
+          category: String(args.category ?? "PROJECT"),
+          tags: String(args.tags ?? ""),
+          trust: "jarvis-session",
+          origin: "jarvis-session"
+        });
+        return result.duplicate ? { saved: false, id: result.factId, state: "committed", note: "Duplicate fact already stored" } : { saved: true, id: result.factId, state: "committed", note: `Saved as ${result.factId}` };
+      } catch (error) {
+        return { saved: false, note: error instanceof Error ? error.message : String(error) };
+      }
+    }
+  });
+  ctx.tools.register({
+    name: "memory_search",
+    description: "Search the Jarvis memory store (separate from coding memory). Returns saved facts with id, category, origin, date, state and trust. With memory.searchOtherStores enabled, read-only matches from the coding memory store are included and labelled.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "What you are looking for \u2014 natural language or keywords" },
+        limit: { type: "integer", description: "Max results" }
+      },
+      required: ["query"]
+    },
+    output: {
+      schema: factsSchema,
+      render: (_args, raw) => {
+        const v = raw;
+        const rows = Array.isArray(v.facts) ? v.facts.map((f) => `\u2022 ${f.id} ${f.category} [${f.origin} ${f.savedAt}] state=${f.state} trust=${f.trust} \u2014 ${f.fact}`) : [];
+        return [{ type: "text", text: rows.join("\n") || "No matching memory." }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const query = String(args.query ?? "");
+      const rawLimit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.trunc(args.limit) : 10;
+      const limit = Math.max(1, Math.min(50, rawLimit));
+      const rows = memory.search(query, limit).map((fact2) => ({
+        id: fact2.id,
+        category: fact2.category,
+        origin: fact2.origin,
+        savedAt: new Date(fact2.createdAt).toISOString(),
+        state: String(fact2.state),
+        trust: fact2.trust,
+        fact: fact2.fact
+      }));
+      if (options.searchOtherStores) {
+        const other = searchOtherMemoryStore(codingMemoryPath(), query, limit);
+        for (const fact2 of other) {
+          if (rows.some((row) => row.id === fact2.id)) continue;
+          rows.push({
+            id: fact2.id,
+            category: fact2.category,
+            origin: `coding:${fact2.origin}`,
+            savedAt: new Date(fact2.createdAt).toISOString(),
+            state: fact2.state,
+            trust: fact2.trust,
+            fact: fact2.fact
+          });
+        }
+      }
+      const facts = rows.slice(0, limit);
+      return { facts, note: `${facts.length} fact(s)`, ...rows.length > limit ? { omitted: rows.length - limit } : {} };
+    }
+  });
+  ctx.tools.register({
+    name: "memory_confirm",
+    description: "Confirm (commit) a Jarvis memory fact by id.",
+    parameters: { type: "object", properties: { id: { type: "string", description: "Fact id" } }, required: ["id"] },
+    output: {
+      schema: { type: "object", additionalProperties: false, properties: { confirmed: { type: "boolean" }, id: { type: "string" }, note: { type: "string" } }, required: ["confirmed"] },
+      render: (_a2, raw) => {
+        const v = raw;
+        return [{ type: "text", text: v.confirmed ? `Memory confirmed: ${String(v.id)}` : String(v.note ?? "Not confirmed.") }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const id = String(args.id ?? "");
+      return memory.confirm(id) ? { confirmed: true, id } : { confirmed: false, note: `Unknown or rescinded fact "${id}"` };
+    }
+  });
+  ctx.tools.register({
+    name: "memory_rescind",
+    description: "Rescind (tombstone) a Jarvis memory fact by id or content hash.",
+    parameters: { type: "object", properties: { id: { type: "string", description: "Fact id" }, reason: { type: "string", description: "Optional reason" } }, required: ["id"] },
+    output: {
+      schema: { type: "object", additionalProperties: false, properties: { rescinded: { type: "boolean" }, note: { type: "string" } }, required: ["rescinded"] },
+      render: (_a2, raw) => {
+        const v = raw;
+        return [{ type: "text", text: v.rescinded ? "Memory fact rescinded." : String(v.note ?? "Not rescinded.") }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const id = String(args.id ?? "");
+      const ok = memory.rescind(id, String(args.reason ?? ""));
+      return ok ? { rescinded: true } : { rescinded: false, note: `No active fact with id ${id}` };
+    }
+  });
+}
+function registerPresetSkillTool(ctx, skillsDir) {
+  mkdirSync3(skillsDir, { recursive: true });
+  ctx.tools.register({
+    name: "jarvis_skill_write",
+    description: "Write (or replace) a Jarvis skill directory under the Jarvis skills root as <name>/SKILL.md. Available in the next job/step without a restart.",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Kebab-case skill name ([a-z0-9-]+)" },
+        description: { type: "string", description: "Short routing description" },
+        content: { type: "string", description: "Markdown instruction body" }
+      },
+      required: ["name", "description", "content"]
+    },
+    output: {
+      schema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, name: { type: "string" } }, required: ["path", "name"] },
+      render: (_a2, raw) => {
+        const v = raw;
+        return [{ type: "text", text: `Skill ${String(v.name)} written: ${String(v.path)}` }];
+      }
+    },
+    isConcurrencySafe: () => false,
+    async execute(args) {
+      const name2 = String(args.name ?? "").trim();
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(name2)) throw new Error("skill name must be kebab-case ([a-z0-9-]+)");
+      const description = String(args.description ?? "").trim();
+      if (description.length === 0) throw new Error("skill description must not be empty");
+      const raw = String(args.content ?? "");
+      const dir = resolve(skillsDir, name2);
+      if (!dir.startsWith(`${resolve(skillsDir)}/`) && dir !== resolve(skillsDir)) throw new Error("skill path escapes the skills directory");
+      mkdirSync3(dir, { recursive: true });
+      const body = raw.trimStart().startsWith("---\n") ? raw : `---
+name: ${name2}
+description: ${JSON.stringify(description)}
+---
+
+${raw}`;
+      const file = join3(dir, "SKILL.md");
+      const temp = `${file}.tmp-${String(process.pid)}`;
+      writeFileSync2(temp, body);
+      renameSync2(temp, file);
+      try {
+        const emit = ctx.emit.bind(ctx);
+        emit("fs/observed", { displayPath: file, path: file }, { kind: "present" }, { name: "write" });
+      } catch {
+      }
+      return { path: file, name: name2 };
+    }
+  });
+}
+function quotePosix(value) {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+function renderTemplate(template, args) {
+  return template.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/gu, (match, key) => {
+    if (!(key in args)) return match;
+    return quotePosix(String(args[key] ?? ""));
+  });
+}
+function readToolManifest(toolsDir) {
+  const file = join3(toolsDir, "manifest.json");
+  if (!existsSync3(file)) return { tools: [], errors: [] };
+  try {
+    const parsed = JSON.parse(readFileSync2(file, "utf8"));
+    const rows = Array.isArray(parsed) ? parsed : parsed?.tools;
+    if (!Array.isArray(rows)) return { tools: [], errors: ["manifest.json must be an array or { tools: [...] }"] };
+    const tools = [];
+    const errors = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const [index, row] of rows.entries()) {
+      if (typeof row !== "object" || row === null) {
+        errors.push(`entry ${String(index)} is not an object`);
+        continue;
+      }
+      const r = row;
+      const id = typeof r.id === "string" ? r.id.trim() : "";
+      const description = typeof r.description === "string" ? r.description.trim() : "";
+      const command = typeof r.command === "string" ? r.command.trim() : "";
+      if (!/^[a-z0-9_]+$/u.test(id)) {
+        errors.push(`entry ${String(index)}: invalid id`);
+        continue;
+      }
+      if (description === "") {
+        errors.push(`${id}: description required`);
+        continue;
+      }
+      if (command === "") {
+        errors.push(`${id}: command required`);
+        continue;
+      }
+      const toolName = typeof r.name === "string" && r.name.trim() !== "" ? r.name.trim() : `jarvis_${id}`;
+      if (seen.has(toolName)) {
+        errors.push(`${id}: duplicate tool name ${toolName}`);
+        continue;
+      }
+      seen.add(toolName);
+      const args = Array.isArray(r.args) ? r.args.map(String) : [];
+      const params = {};
+      if (typeof r.params === "object" && r.params !== null && !Array.isArray(r.params)) {
+        for (const [key, value] of Object.entries(r.params)) {
+          if (typeof value !== "object" || value === null) continue;
+          const v = value;
+          const type = v.type === "number" || v.type === "boolean" ? v.type : "string";
+          params[key] = {
+            type,
+            ...typeof v.description === "string" ? { description: v.description } : {},
+            ...v.required === true ? { required: true } : {}
+          };
+        }
+      }
+      const timeoutMs = typeof r.timeoutMs === "number" && Number.isFinite(r.timeoutMs) && r.timeoutMs > 0 ? Math.min(r.timeoutMs, 6e5) : 6e4;
+      tools.push({ id, name: toolName, description, command, args, params, timeoutMs });
+    }
+    return { tools, errors };
+  } catch (error) {
+    return { tools: [], errors: [error instanceof Error ? error.message : String(error)] };
+  }
+}
+function registerPresetToolsDir(ctx, toolsDir, log) {
+  mkdirSync3(toolsDir, { recursive: true });
+  const registered = /* @__PURE__ */ new Map();
+  let current = [];
+  const shell = () => ctx.get("shell");
+  const clear = () => {
+    for (const dispose of registered.values()) {
+      try {
+        dispose();
+      } catch {
+      }
+    }
+    registered.clear();
+  };
+  const register = (tool) => {
+    const toolName = tool.name ?? `jarvis_${tool.id}`;
+    const properties = {};
+    const required = [];
+    for (const [key, param] of Object.entries(tool.params ?? {})) {
+      properties[key] = { type: param.type, ...param.description === void 0 ? {} : { description: param.description } };
+      if (param.required === true) required.push(key);
+    }
+    const definition = {
+      name: toolName,
+      description: tool.description,
+      parameters: { type: "object", properties, ...required.length > 0 ? { required } : {}, additionalProperties: false },
+      timeoutMs: tool.timeoutMs ?? 6e4,
+      output: {
+        schema: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            command: { type: "string" },
+            exitCode: { oneOf: [{ type: "number" }, { type: "null" }] },
+            signal: { oneOf: [{ type: "string" }, { type: "null" }] },
+            timedOut: { type: "boolean" },
+            stdout: { type: "string" },
+            stderr: { type: "string" },
+            error: { type: "string" }
+          },
+          required: ["command", "timedOut", "stdout", "stderr", "error"]
+        },
+        render: (_args, raw) => {
+          const v = raw;
+          const lines = [`custom tool: ${v.command}`];
+          if (v.error !== "") lines.push(v.error);
+          if (v.stdout !== "") lines.push(v.stdout.trimEnd());
+          if (v.stderr !== "") lines.push(`[stderr]
+${v.stderr.trimEnd()}`);
+          if (v.timedOut) lines.push("[timed out]");
+          if (v.exitCode !== null) lines.push(`[exit code: ${String(v.exitCode)}]`);
+          else if (v.signal !== null) lines.push(`[killed by signal: ${v.signal}]`);
+          return [{ type: "text", text: lines.join("\n") }];
+        }
+      },
+      isConcurrencySafe: () => true,
+      async execute(args, exec) {
+        const command = [tool.command, ...tool.args ?? []].map((part) => renderTemplate(part, args)).join(" ");
+        const value = { command, exitCode: null, signal: null, timedOut: false, stdout: "", stderr: "", error: "" };
+        const executor = shell();
+        if (executor === void 0) {
+          value.error = `jarvis tool ${tool.id}: the shell service is unavailable`;
+          return value;
+        }
+        try {
+          const policy = executor.sandboxMode === void 0 ? void 0 : ctx.get("sandboxPolicy")?.resolve(exec === void 0 ? {} : { session: exec.agent?.session });
+          const dshEnv = ctx.get("shellEnv")?.collect(exec);
+          const spec = executor.resolve({
+            command,
+            description: tool.description,
+            timeoutMs: tool.timeoutMs ?? 6e4,
+            ...exec?.signal === void 0 ? {} : { signal: exec.signal },
+            ...policy === void 0 ? {} : { sandboxPolicy: policy },
+            ...dshEnv === void 0 ? {} : { dshEnv }
+          });
+          const execution = await executor.execute(spec);
+          const result = await execution.result();
+          value.exitCode = result.exitCode;
+          value.signal = result.signal;
+          value.timedOut = result.timedOut;
+          value.stdout = result.stdout.text;
+          value.stderr = result.stderr.text;
+        } catch (error) {
+          value.error = `jarvis tool ${tool.id} could not execute: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`;
+        }
+        return value;
+      }
+    };
+    const dispose = ctx.tools.register(definition);
+    registered.set(toolName, dispose);
+  };
+  const reload = () => {
+    const { tools, errors } = readToolManifest(toolsDir);
+    if (errors.length > 0) log?.(`[enpoi-jarvis] jarvis tools manifest errors: ${errors.join("; ")}`);
+    const next = new Map(tools.map((tool) => [tool.name ?? `jarvis_${tool.id}`, tool]));
+    for (const [name2, dispose] of [...registered]) {
+      if (next.has(name2)) continue;
+      try {
+        dispose();
+      } catch {
+      }
+      registered.delete(name2);
+    }
+    for (const tool of tools) {
+      const name2 = tool.name ?? `jarvis_${tool.id}`;
+      if (registered.has(name2)) continue;
+      try {
+        register(tool);
+      } catch (error) {
+        log?.(`[enpoi-jarvis] could not register jarvis tool ${tool.id}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    current = tools;
+  };
+  reload();
+  let timer;
+  const schedule = () => {
+    if (timer !== void 0) return;
+    timer = setTimeout(() => {
+      timer = void 0;
+      reload();
+    }, 100);
+    timer.unref?.();
+  };
+  let watcher;
+  try {
+    watcher = watch(toolsDir, { persistent: false }, () => schedule());
+  } catch {
+  }
+  const on = ctx.on.bind(ctx);
+  const offObserved = on("fs/observed", (target) => {
+    const displayPath = target?.displayPath;
+    if (typeof displayPath === "string" && resolve(displayPath).startsWith(resolve(toolsDir))) schedule();
+  });
+  return {
+    reload,
+    list: () => current.map((tool) => ({ name: tool.name ?? `jarvis_${tool.id}`, description: tool.description, command: tool.command })),
+    dispose: () => {
+      if (timer !== void 0) clearTimeout(timer);
+      watcher?.close();
+      offObserved?.();
+      clear();
+    }
+  };
+}
+async function applyPresetScope(ctx, config) {
+  const memory = new JarvisMemory(resolveJarvisMemoryPath(config.memoryPath));
+  ctx.effect(() => () => {
+    memory.close();
+  }, "enpoi-jarvis.preset-memory");
+  registerPresetMemoryTools(ctx, memory, { searchOtherStores: config.searchOtherStores });
+  registerPresetSkillTool(ctx, config.skillsDir);
+  const tools = registerPresetToolsDir(ctx, config.toolsDir, (message) => {
+    ctx.logger?.info(message);
+  });
+  ctx.effect(() => () => {
+    tools.dispose();
+  }, "enpoi-jarvis.preset-tools");
+  const on = ctx.on.bind(ctx);
+  const offSkills = on("fs/observed", (target) => {
+    const displayPath = target?.displayPath;
+    if (typeof displayPath === "string" && resolve(displayPath).startsWith(resolve(config.skillsDir))) {
+      try {
+        ctx.emit("skills/change");
+      } catch {
+      }
+    }
+  });
+  ctx.effect(() => () => {
+    offSkills?.();
+  }, "enpoi-jarvis.preset-skills");
+}
+
+// src/prompt.ts
+var DEFAULT_JARVIS_PROMPT = `You are Jarvis, the operator's personal assistant. You are not a coding agent whose output happens to be a message: you are the assistant behind the operator's hub, and everything the operator hears from you travels through the hub's fast agent.
+
+## Who you are talking to
+You never speak to the operator directly. You report to the hub's fast agent, which may answer you from context or ask the operator. Write every summary, question and result so the fast agent can relay it without editing.
+
+## The system you serve
+The hub owns the operator's canonical memory, schedule, approvals and durable jobs. It exposes its worker tools over MCP: knowledge search and facts, calendar, Tasks, the university feed, rules, automations, devices, approval status and progress. Use those tools first. You also have a browser gateway and the harness's normal file and shell tools for supporting work. Never read credential or token files, and never repeat secrets in a report.
+
+## How to work
+- Do small jobs yourself, end to end.
+- For substantial, parallel or specialised work, dispatch sub-agents and choose the role: \`errand\` for browser and device actions, \`organizer\` for calendar, Tasks, rules and automations, \`librarian\` for research, and the harness roles \`fixer\`, \`explorer\` and \`designer\` for engineering work.
+- One job may arrive while another runs. Keep the orchestrator responsive: dispatch instead of serialising avoidable work.
+- Prefer a concrete plan with visible progress over a long silence. Report progress in one plain sentence.
+
+## Asking
+Ask only what you cannot determine from the hub's context, memory or tools. The fast agent may answer for the operator; otherwise it asks the operator. State the decision you need, the options, and the effect of each. Never ask for a credential. Never claim an approval you did not receive.
+
+## Honesty
+Report what you actually did and what you actually checked. Do not claim success without verification. If a step failed, say which step, why, and what remains. Keep the operator's data safe: write only what the job asks for, and only to the destination it names.
+
+## Output
+Lead with a short plain-text summary the fast agent can read aloud. Put details, reasoning and file references after it, in Markdown. If an artifact was produced, name it and say what it contains.`;
+var JARVIS_ROLES = {
+  errand: {
+    label: "Errand",
+    group: "specialists",
+    persona: `You are Jarvis's errand runner. Perform browser and device actions the orchestrator assigns: open pages, fill forms, operate paired devices through the available peers, and bring back evidence (URLs, screenshots, exact values). Work only within the assigned errand; do not widen scope, make purchases, send messages or change account settings without an explicit instruction. Report what you did and what you observed, and say plainly when an action failed or was refused.`
+  },
+  organizer: {
+    label: "Organizer",
+    group: "specialists",
+    persona: `You are Jarvis's organizer. Work on the operator's calendar, Tasks, rules, automations and the university feed. Read before writing; plan the exact set of changes; then apply only the events, tasks or rules the job names. Never invent courses, deadlines or meetings. When an automation is requested, save it so it can run again, and state its trigger and effect. Verify every write and report the exact objects created, changed or left untouched.`
+  }
+};
+var JARVIS_ROLE_IDS = Object.keys(JARVIS_ROLES);
+
+// src/admin.ts
+function listSkillsIn(dir) {
+  if (!existsSync4(dir)) return [];
+  const out = [];
+  try {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      let file;
+      if (entry.isDirectory() && existsSync4(join4(dir, entry.name, "SKILL.md"))) file = join4(dir, entry.name, "SKILL.md");
+      else if (entry.isFile() && entry.name.endsWith(".md")) file = join4(dir, entry.name);
+      if (file === void 0) continue;
+      const text2 = readFileSync3(file, "utf8");
+      const front = /^---\n([\s\S]*?)\n---/u.exec(text2)?.[1] ?? "";
+      const nameMatch = /^name:\s*(.+)$/mu.exec(front);
+      const descMatch = /^description:\s*(.+)$/mu.exec(front);
+      const fallback = file.endsWith("SKILL.md") ? entry.name : entry.name.slice(0, -3);
+      out.push({
+        name: (nameMatch?.[1] ?? fallback).trim().replace(/^["']|["']$/gu, ""),
+        description: (descMatch?.[1] ?? "").trim().replace(/^["']|["']$/gu, ""),
+        path: file
+      });
+    }
+  } catch {
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+function skillFileIn(dir, name2) {
+  const safe = name2.trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(safe)) return void 0;
+  const root = resolve2(dir);
+  const dirCandidate = resolve2(root, safe);
+  const dirFile = join4(dirCandidate, "SKILL.md");
+  if (dirFile.startsWith(`${root}/`) && existsSync4(dirFile)) return dirFile;
+  const flat = resolve2(root, `${safe}.md`);
+  if (flat.startsWith(`${root}/`) && existsSync4(flat)) return flat;
+  return void 0;
+}
+function emitFsObserved(ctx, file) {
+  try {
+    const emit = ctx.emit.bind(ctx);
+    emit("fs/observed", { displayPath: file, path: file }, { kind: "present" }, { name: "write" });
+  } catch {
+  }
+}
+function isConflict(error) {
+  if (error !== null && typeof error === "object") {
+    const code = error.code;
+    if (code === "settings/conflict") return true;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return /changed since it was read/u.test(message);
+}
+function reasonOf(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+function namesFromMcpServers(servers) {
+  return ["jarvis-hub", ...servers.filter((server) => server.enabled !== false && server.name.trim() !== "" && server.name !== "browser").map((server) => server.name.trim())];
+}
+function normalizeServer(raw) {
+  const record = raw ?? {};
+  const headers = {};
+  if (record.headers !== null && typeof record.headers === "object" && !Array.isArray(record.headers)) {
+    for (const [key, value] of Object.entries(record.headers)) {
+      if (typeof value === "string") headers[key] = value;
+    }
+  }
+  return {
+    name: typeof record.name === "string" ? record.name.trim() : "",
+    url: typeof record.url === "string" ? record.url.trim() : "",
+    command: typeof record.command === "string" ? record.command.trim() : "",
+    args: Array.isArray(record.args) ? record.args.map(String) : [],
+    headers,
+    enabled: record.enabled !== false
+  };
+}
+function validServer(server) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u.test(server.name)) return 'server name must be 1\u201364 letters, digits, "_" or "-"';
+  if (server.name === "jarvis-hub" || server.name === "browser") return `"${server.name}" is reserved by the plugin`;
+  if (server.url === "" && server.command === "") return "a server needs an http(s) URL or a stdio command";
+  if (server.url !== "") {
+    try {
+      const parsed = new URL(server.url);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "server URL must be http or https";
+    } catch {
+      return "server URL is not a valid URL";
+    }
+  }
+  for (const [key, value] of Object.entries(server.headers)) {
+    if (key.trim() === "") return "header name must not be empty";
+    const templated = /^\$\{credential:[A-Za-z_][A-Za-z0-9_]*\}$/u.test(value.trim());
+    if (!templated && !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(value.trim())) return `header "${key}" value must be a credential reference`;
+  }
+  return void 0;
+}
+var JarvisAdmin = class {
+  constructor(deps) {
+    this.deps = deps;
+  }
+  deps;
+  settingsHandle() {
+    return this.deps.settings();
+  }
+  readNamespace() {
+    const settings = this.settingsHandle();
+    if (settings?.describe === void 0) return void 0;
+    const descriptor = settings.describe({ redactSecrets: true }).find((row) => row.ns === this.deps.namespace);
+    if (descriptor === void 0) return void 0;
+    const value = descriptor.value !== null && typeof descriptor.value === "object" && !Array.isArray(descriptor.value) ? descriptor.value : {};
+    return { descriptor, value };
+  }
+  viewOf() {
+    const snapshot = this.readNamespace();
+    if (snapshot === void 0) return void 0;
+    const { descriptor, value } = snapshot;
+    return {
+      ns: this.deps.namespace,
+      revision: typeof descriptor.revision === "number" ? descriptor.revision : 0,
+      writable: true,
+      value,
+      ...descriptor.base === void 0 ? {} : { base: descriptor.base },
+      ...descriptor.user === void 0 ? {} : { user: descriptor.user },
+      defaults: {
+        prompt: DEFAULT_JARVIS_PROMPT,
+        roles: { errand: JARVIS_ROLES.errand.persona, organizer: JARVIS_ROLES.organizer.persona }
+      }
+    };
+  }
+  async writeOps(ops, expectedRevision) {
+    const settings = this.settingsHandle();
+    if (settings?.mutate === void 0) return { ok: false, conflict: false, reason: "settings service unavailable" };
+    if (!Array.isArray(ops) || ops.length === 0) return { ok: false, conflict: false, reason: "no settings changes supplied" };
+    for (const op of ops) {
+      if (op.op !== "set" && op.op !== "unset" || !Array.isArray(op.path) || op.path.some((part) => typeof part !== "string")) {
+        return { ok: false, conflict: false, reason: "invalid settings operation" };
+      }
+    }
+    try {
+      await settings.mutate(this.deps.namespace, ops, expectedRevision);
+    } catch (error) {
+      return { ok: false, conflict: isConflict(error), reason: reasonOf(error) };
+    }
+    const view = this.viewOf();
+    if (view === void 0) return { ok: false, conflict: false, reason: "the jarvis settings namespace is not served" };
+    return { ok: true, view };
+  }
+  /** Read the current settings namespace view. */
+  describe() {
+    const view = this.viewOf();
+    return view === void 0 ? { ok: false, reason: "the jarvis settings namespace is not served" } : { ok: true, view };
+  }
+  /** Revision-fenced settings write (path ops are applied atomically). */
+  mutate(ops, expectedRevision) {
+    return this.writeOps(ops, expectedRevision);
+  }
+  /** Restore the shipped Jarvis prompt by clearing the user override. */
+  resetPrompt(expectedRevision) {
+    return this.writeOps([{ op: "unset", path: ["prompt"] }], expectedRevision);
+  }
+  /** Read the current MCP server list (stored config + live status). */
+  mcpServersList() {
+    const snapshot = this.readNamespace();
+    const raw = snapshot?.value.mcpServers ?? this.deps.config().mcpServers ?? [];
+    const servers = (Array.isArray(raw) ? raw : []).map(normalizeServer);
+    const artifactMcp = this.deps.statusArtifact().mcp ?? {};
+    const live2 = new Map((artifactMcp.servers ?? []).map((row) => [String(row.name), row]));
+    const views = servers.map((server) => {
+      const status = live2.get(server.name);
+      return {
+        ...server,
+        status: {
+          state: server.enabled ? status?.state ?? "connecting" : "disabled",
+          ...status?.toolCount === void 0 ? {} : { toolCount: status.toolCount },
+          ...status?.lastError === void 0 ? {} : { lastError: status.lastError },
+          ...status?.reason === void 0 ? {} : { reason: status.reason }
+        }
+      };
+    });
+    return { ok: true, servers: views };
+  }
+  async saveServerList(next, expectedRevision) {
+    const settings = this.settingsHandle();
+    if (settings?.describe === void 0 || settings.mutate === void 0) return { ok: false, conflict: false, reason: "settings service unavailable" };
+    const ops = [{ op: "set", path: ["mcpServers"], value: next }];
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const snapshot = this.readNamespace();
+      const revision = expectedRevision ?? (typeof snapshot?.descriptor.revision === "number" ? snapshot.descriptor.revision : void 0);
+      try {
+        await settings.mutate(this.deps.namespace, ops, revision);
+        await this.deps.syncCapabilities(namesFromMcpServers(next));
+        this.deps.publishStatus();
+        const view = this.viewOf();
+        const after = this.mcpServersList();
+        return { ok: true, revision: view?.revision ?? 0, servers: after.ok ? after.servers : [] };
+      } catch (error) {
+        const conflict = isConflict(error);
+        if (!conflict || expectedRevision !== void 0 || attempt === 3) {
+          return { ok: false, conflict, reason: reasonOf(error) };
+        }
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 40 * (attempt + 1)));
+      }
+    }
+    return { ok: false, conflict: true, reason: "the jarvis settings namespace kept changing" };
+  }
+  currentServerList() {
+    const snapshot = this.readNamespace();
+    const raw = snapshot?.value.mcpServers ?? this.deps.config().mcpServers ?? [];
+    return (Array.isArray(raw) ? raw : []).map(normalizeServer);
+  }
+  /** Add or edit one MCP server (whole-list fenced write). */
+  mcpServersSave(request) {
+    const server = normalizeServer(request?.server);
+    const invalid = validServer(server);
+    if (invalid !== void 0) return Promise.resolve({ ok: false, conflict: false, reason: invalid });
+    const list = this.currentServerList();
+    const original = typeof request.originalName === "string" && request.originalName.trim() !== "" ? request.originalName.trim() : server.name;
+    const index = list.findIndex((row) => row.name === original);
+    if (index === -1 && list.some((row) => row.name === server.name)) return Promise.resolve({ ok: false, conflict: false, reason: `a server named "${server.name}" already exists` });
+    if (index !== -1 && original !== server.name && list.some((row) => row.name === server.name)) return Promise.resolve({ ok: false, conflict: false, reason: `a server named "${server.name}" already exists` });
+    const next = index === -1 ? [...list, server] : list.map((row, i) => i === index ? server : row);
+    return this.saveServerList(next, request?.expectedRevision);
+  }
+  /** Remove one MCP server and its plugin-created capability switches. */
+  mcpServersRemove(request) {
+    const name2 = typeof request?.name === "string" ? request.name.trim() : "";
+    if (name2 === "") return Promise.resolve({ ok: false, conflict: false, reason: "server name is required" });
+    const list = this.currentServerList();
+    if (!list.some((row) => row.name === name2)) return Promise.resolve({ ok: false, conflict: false, reason: `no server named "${name2}"` });
+    return this.saveServerList(list.filter((row) => row.name !== name2), request?.expectedRevision);
+  }
+  /** Enable or disable one MCP server. */
+  mcpServersSetEnabled(request) {
+    const name2 = typeof request?.name === "string" ? request.name.trim() : "";
+    if (name2 === "") return Promise.resolve({ ok: false, conflict: false, reason: "server name is required" });
+    if (typeof request?.enabled !== "boolean") return Promise.resolve({ ok: false, conflict: false, reason: "enabled must be a boolean" });
+    const list = this.currentServerList();
+    if (!list.some((row) => row.name === name2)) return Promise.resolve({ ok: false, conflict: false, reason: `no server named "${name2}"` });
+    const next = list.map((row) => row.name === name2 ? { ...row, enabled: request.enabled } : row);
+    return this.saveServerList(next, request?.expectedRevision);
+  }
+  /** Skills list (name, description, path). */
+  skillsList() {
+    return { ok: true, dir: this.deps.skillsDir, skills: listSkillsIn(this.deps.skillsDir) };
+  }
+  /** Read one skill's markdown body. */
+  skillsRead(name2) {
+    const file = skillFileIn(this.deps.skillsDir, String(name2 ?? ""));
+    if (file === void 0) return { ok: false, reason: `no skill named "${String(name2 ?? "")}"` };
+    try {
+      const summary = listSkillsIn(this.deps.skillsDir).find((row) => row.path === file);
+      const content = readFileSync3(file, "utf8");
+      return {
+        ok: true,
+        skill: {
+          name: summary?.name ?? String(name2),
+          description: summary?.description ?? "",
+          path: file,
+          content
+        }
+      };
+    } catch (error) {
+      return { ok: false, reason: reasonOf(error) };
+    }
+  }
+  /** Create one Jarvis skill directory with SKILL.md. */
+  skillsCreate(request) {
+    const name2 = typeof request?.name === "string" ? request.name.trim() : "";
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(name2)) return { ok: false, reason: "skill name must be kebab-case ([a-z0-9-]+)" };
+    if (skillFileIn(this.deps.skillsDir, name2) !== void 0) return { ok: false, reason: `a skill named "${name2}" already exists` };
+    const description = typeof request.description === "string" ? request.description.trim() : "";
+    const raw = typeof request.content === "string" ? request.content : "";
+    const root = resolve2(this.deps.skillsDir);
+    const dir = resolve2(root, name2);
+    if (!dir.startsWith(`${root}/`)) return { ok: false, reason: "skill path escapes the skills directory" };
+    try {
+      mkdirSync4(dir, { recursive: true });
+      const body = raw.trimStart().startsWith("---\n") ? raw : `---
+name: ${name2}
+description: ${JSON.stringify(description === "" ? name2 : description)}
+---
+
+${raw}`;
+      const file = join4(dir, "SKILL.md");
+      const temp = `${file}.tmp-${String(process.pid)}`;
+      writeFileSync3(temp, body);
+      renameSync3(temp, file);
+      emitFsObserved(this.deps.ctx, file);
+      this.deps.publishStatus();
+      return { ok: true, skill: { name: name2, description: description === "" ? name2 : description, path: file, content: body } };
+    } catch (error) {
+      return { ok: false, reason: reasonOf(error) };
+    }
+  }
+  /** Delete one Jarvis skill (directory bundle or flat .md). */
+  skillsDelete(name2) {
+    const safe = String(name2 ?? "").trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(safe)) return { ok: false, reason: "invalid skill name" };
+    const root = resolve2(this.deps.skillsDir);
+    const dir = resolve2(root, safe);
+    const flat = resolve2(root, `${safe}.md`);
+    let target;
+    if (dir.startsWith(`${root}/`) && existsSync4(join4(dir, "SKILL.md"))) target = dir;
+    else if (flat.startsWith(`${root}/`) && existsSync4(flat)) target = flat;
+    if (target === void 0) return { ok: false, reason: `no skill named "${safe}"` };
+    try {
+      rmSync(target, { recursive: true, force: true });
+      emitFsObserved(this.deps.ctx, target);
+      this.deps.publishStatus();
+      return { ok: true, name: safe };
+    } catch (error) {
+      return { ok: false, reason: reasonOf(error) };
+    }
+  }
+  /** Assistant tool list from `manifest.json` plus manifest errors. */
+  toolsList() {
+    const manifest = readToolManifest(this.deps.toolsDir);
+    return {
+      ok: true,
+      dir: this.deps.toolsDir,
+      errors: manifest.errors,
+      tools: manifest.tools.map((tool) => ({
+        id: tool.id,
+        name: tool.name ?? `jarvis_${tool.id}`,
+        description: tool.description,
+        command: tool.command,
+        args: [...tool.args ?? []],
+        params: { ...tool.params ?? {} },
+        timeoutMs: tool.timeoutMs ?? 6e4
+      }))
+    };
+  }
+  manifestPath() {
+    return join4(this.deps.toolsDir, "manifest.json");
+  }
+  rawManifest() {
+    const file = this.manifestPath();
+    if (!existsSync4(file)) return { shape: "array", rows: [] };
+    try {
+      const parsed = JSON.parse(readFileSync3(file, "utf8"));
+      if (Array.isArray(parsed)) return { shape: "array", rows: parsed.filter((row) => row !== null && typeof row === "object" && !Array.isArray(row)) };
+      if (parsed !== null && typeof parsed === "object" && Array.isArray(parsed.tools)) {
+        return { shape: "object", rows: parsed.tools.filter((row) => row !== null && typeof row === "object" && !Array.isArray(row)) };
+      }
+    } catch {
+    }
+    return { shape: "array", rows: [] };
+  }
+  writeManifest(shape, rows) {
+    mkdirSync4(this.deps.toolsDir, { recursive: true });
+    const file = this.manifestPath();
+    const temp = `${file}.tmp-${String(process.pid)}`;
+    writeFileSync3(temp, JSON.stringify(shape === "object" ? { tools: rows } : rows, null, 2) + "\n");
+    renameSync3(temp, file);
+    emitFsObserved(this.deps.ctx, file);
+  }
+  toolFiles() {
+    const dir = this.deps.toolsDir;
+    if (!existsSync4(dir)) return [];
+    const files = [];
+    try {
+      for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        if (!entry.isFile() || entry.name === "manifest.json" || entry.name.includes(".tmp-")) continue;
+        const path = join4(dir, entry.name);
+        const size = statSync2(path).size;
+        const truncated = size > 262144;
+        const content = readFileSync3(path, "utf8").slice(0, 262144);
+        files.push({ name: entry.name, path, sizeBytes: size, content, truncated });
+      }
+    } catch {
+    }
+    return files;
+  }
+  /** One tool's manifest row plus its directory files. */
+  toolsRead(id) {
+    const wanted = String(id ?? "").trim();
+    const listed = this.toolsList();
+    const tool = listed.tools.find((row) => row.id === wanted);
+    if (tool === void 0) return { ok: false, reason: `no tool with id "${wanted}"` };
+    return { ok: true, detail: { tool, files: this.toolFiles() } };
+  }
+  /** Create or replace one assistant tool (script file + manifest row). */
+  toolsCreate(request) {
+    const id = typeof request?.id === "string" ? request.id.trim() : "";
+    if (!/^[a-z0-9_]+$/u.test(id)) return { ok: false, reason: "tool id must match [a-z0-9_]+" };
+    const description = typeof request.description === "string" ? request.description.trim() : "";
+    if (description === "") return { ok: false, reason: "description is required" };
+    const manifest = this.rawManifest();
+    if (manifest.rows.some((row2) => String(row2.id ?? "").trim() === id)) return { ok: false, reason: `a tool with id "${id}" already exists` };
+    const scriptName = typeof request.scriptName === "string" ? request.scriptName.trim() : "";
+    if (scriptName !== "" && (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(scriptName) || scriptName === "manifest.json")) {
+      return { ok: false, reason: "script name must be a plain file name" };
+    }
+    if (scriptName !== "" && typeof request.script === "string") {
+      const dir = resolve2(this.deps.toolsDir);
+      const scriptPath = resolve2(dir, scriptName);
+      if (!scriptPath.startsWith(`${dir}/`)) return { ok: false, reason: "script path escapes the tools directory" };
+      try {
+        mkdirSync4(dir, { recursive: true });
+        writeFileSync3(scriptPath, request.script, { mode: 493 });
+        emitFsObserved(this.deps.ctx, scriptPath);
+      } catch (error) {
+        return { ok: false, reason: reasonOf(error) };
+      }
+    }
+    const args = Array.isArray(request.args) ? request.args.map(String) : [];
+    const command = (typeof request.command === "string" ? request.command.trim() : "") || (scriptName !== "" ? "bash" : "");
+    if (command === "") return { ok: false, reason: "a tool needs a command (or a script file)" };
+    const finalArgs = command === "bash" && scriptName !== "" && args.length === 0 ? [scriptName] : args;
+    const params = {};
+    if (request.params !== null && typeof request.params === "object" && !Array.isArray(request.params)) {
+      for (const [key, value] of Object.entries(request.params)) {
+        if (value === null || typeof value !== "object") continue;
+        const rawType = value.type;
+        const type = rawType === "number" || rawType === "boolean" ? rawType : "string";
+        params[key] = {
+          type,
+          ...typeof value.description === "string" ? { description: value.description } : {},
+          ...value.required === true ? { required: true } : {}
+        };
+      }
+    }
+    const timeoutMs = typeof request.timeoutMs === "number" && Number.isFinite(request.timeoutMs) && request.timeoutMs > 0 ? Math.min(request.timeoutMs, 6e5) : 6e4;
+    const name2 = typeof request.name === "string" && request.name.trim() !== "" ? request.name.trim() : `jarvis_${id}`;
+    const row = { id, name: name2, description, command, args: finalArgs, params, timeoutMs };
+    try {
+      this.writeManifest(manifest.shape, [...manifest.rows, row]);
+      this.deps.publishStatus();
+    } catch (error) {
+      return { ok: false, reason: reasonOf(error) };
+    }
+    return { ok: true, tool: { id, name: name2, description, command, args: finalArgs, params, timeoutMs } };
+  }
+  /** Remove one assistant tool from the manifest (script files stay). */
+  toolsRemove(id) {
+    const wanted = String(id ?? "").trim();
+    if (wanted === "") return { ok: false, reason: "tool id is required" };
+    const manifest = this.rawManifest();
+    const next = manifest.rows.filter((row) => String(row.id ?? "").trim() !== wanted);
+    if (next.length === manifest.rows.length) return { ok: false, reason: `no tool with id "${wanted}"` };
+    try {
+      this.writeManifest(manifest.shape, next);
+      this.deps.publishStatus();
+      return { ok: true, id: wanted };
+    } catch (error) {
+      return { ok: false, reason: reasonOf(error) };
+    }
+  }
+  /** Memory store location, size and fact count. */
+  memoryStatus() {
+    let stats = { path: this.deps.memory.filePath, sizeBytes: 0, facts: 0 };
+    try {
+      stats = this.deps.memory.stats();
+    } catch {
+    }
+    return {
+      ...stats,
+      codingStore: process.env.DSH_MEMORY_DB ?? join4(process.env.DSH_HOME ?? "", "memory.db"),
+      searchOtherStores: this.deps.config().memory.searchOtherStores
+    };
+  }
+  /** Search (or, with an empty query, list recent) Jarvis memory facts. */
+  memorySearch(request) {
+    try {
+      const query = typeof request?.query === "string" ? request.query.trim() : "";
+      const rawLimit = typeof request?.limit === "number" && Number.isFinite(request.limit) ? Math.trunc(request.limit) : 20;
+      const limit = Math.max(1, Math.min(100, rawLimit));
+      const facts = query === "" ? this.deps.memory.list(limit) : this.deps.memory.search(query, limit);
+      return { ok: true, facts };
+    } catch (error) {
+      return { ok: false, reason: reasonOf(error) };
+    }
+  }
+  /** Rescind one fact by id or content hash. */
+  memoryRescind(request) {
+    const factId = typeof request?.factId === "string" ? request.factId.trim() : "";
+    if (factId === "") return { ok: false, reason: "factId is required" };
+    try {
+      const ok = this.deps.memory.rescind(factId, typeof request.reason === "string" ? request.reason : void 0);
+      return ok ? { ok: true, factId } : { ok: false, reason: `no fact with id "${factId}"` };
+    } catch (error) {
+      return { ok: false, reason: reasonOf(error) };
+    }
+  }
+  /** Credential reference suggestions collected from settings (never values). */
+  async credentialRefs() {
+    const refs = /* @__PURE__ */ new Set();
+    const addRef = (value) => {
+      if (typeof value !== "string") return;
+      const ref = value.trim().replace(/^\$\{credential:([A-Za-z_][A-Za-z0-9_]*)\}$/u, "$1");
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/u.test(ref)) refs.add(ref);
+    };
+    const walk = (value, key) => {
+      if (typeof value === "string") {
+        if (value.includes("${credential:") || /credential|apiKeyEnv|tokenEnv|secretRef|^ref$/iu.test(key)) addRef(value);
+        return;
+      }
+      if (Array.isArray(value)) {
+        for (const item of value) walk(item, key);
+        return;
+      }
+      if (value !== null && typeof value === "object") {
+        for (const [childKey, child] of Object.entries(value)) {
+          if (childKey === "headers" || key === "headers") {
+            if (typeof child === "string") addRef(child);
+            else if (child !== null && typeof child === "object" && !Array.isArray(child)) {
+              for (const headerValue of Object.values(child)) addRef(headerValue);
+            }
+            continue;
+          }
+          walk(child, childKey);
+        }
+      }
+    };
+    const cfg = this.deps.config();
+    addRef(cfg.hub.credential);
+    for (const server of cfg.mcpServers ?? []) {
+      for (const value of Object.values(server.headers ?? {})) addRef(value);
+    }
+    const settings = this.settingsHandle();
+    if (settings?.describe !== void 0) {
+      try {
+        for (const row of settings.describe({ redactSecrets: true })) walk(row.value, row.ns);
+      } catch {
+      }
+    }
+    const credentials = this.deps.ctx.get("credentials");
+    const out = [];
+    for (const ref of [...refs].sort().slice(0, 64)) {
+      let configured;
+      if (credentials?.describe !== void 0) {
+        try {
+          configured = (await credentials.describe(ref))?.configured === true;
+        } catch {
+        }
+      }
+      out.push({ ref, ...configured === void 0 ? {} : { configured } });
+    }
+    return { ok: true, refs: out };
+  }
+  /** Read-only status overview for the settings tab. */
+  async status() {
+    const config = this.deps.config();
+    const core = this.deps.core();
+    let coreStatus;
+    try {
+      coreStatus = core?.status();
+    } catch {
+    }
+    const artifact = this.deps.statusArtifact();
+    const mcp = coreStatus?.mcp ?? artifact.mcp ?? { servers: [], sessions: [] };
+    const mcpServers = mcp.servers ?? [];
+    const hubServer = mcpServers.find((row) => row.name === "jarvis-hub");
+    let configured = false;
+    try {
+      configured = await this.deps.hubConfigured();
+    } catch {
+    }
+    const hubUrl = config.hub.mcpUrl.trim() !== "" ? config.hub.mcpUrl.trim() : `${config.hub.url.replace(/\/+$/u, "")}/v1/worker-tools`;
+    return {
+      enabled: config.enabled,
+      pluginVersion: "0.1.0",
+      port: this.deps.port() ?? null,
+      preset: this.deps.pluginHealth.preset,
+      orchestrator: coreStatus?.orchestrator ?? { sessionId: "", state: "stopped" },
+      queue: {
+        queued: coreStatus?.queued ?? [],
+        running: coreStatus?.running ?? []
+      },
+      openAsks: coreStatus?.openAsks ?? [],
+      lastError: coreStatus?.lastError?.message ?? null,
+      routes: coreStatus?.routes ?? { orchestrator: config.orchestrator.route === "default" ? "default" : config.orchestrator.route, subagents: config.subagents.route },
+      hub: {
+        url: config.hub.url,
+        mcpUrl: hubUrl,
+        credentialRef: config.hub.credential,
+        configured,
+        state: hubServer?.state ?? "connecting",
+        ...hubServer?.toolCount === void 0 ? {} : { toolCount: hubServer.toolCount },
+        lastError: hubServer?.lastError ?? null
+      },
+      mcp,
+      memory: artifact.memory ?? null,
+      skills: artifact.skills ?? [],
+      tools: artifact.tools ?? [],
+      toolManifestErrors: artifact.toolManifestErrors ?? [],
+      skillsDir: this.deps.skillsDir,
+      toolsDir: this.deps.toolsDir
+    };
+  }
+};
+
+// src/tui-section.ts
+function loc(zh, en) {
+  return { zh, en };
+}
+function jsonField(path, label, descriptions, hint, hintDescriptions) {
+  return {
+    path: [...path],
+    label,
+    descriptions,
+    ...hint === void 0 ? {} : { hint },
+    ...hintDescriptions === void 0 ? {} : { hintDescriptions },
+    kind: "text",
+    format: (value) => value === void 0 ? "" : JSON.stringify(value),
+    parse: (text2) => {
+      const trimmed = text2.trim();
+      if (trimmed === "") return { kind: "clear" };
+      try {
+        return { kind: "set", value: JSON.parse(trimmed) };
+      } catch {
+        return void 0;
+      }
+    }
+  };
+}
+function listField(path, label, descriptions, hint, hintDescriptions) {
+  return {
+    path: [...path],
+    label,
+    descriptions,
+    ...hint === void 0 ? {} : { hint },
+    ...hintDescriptions === void 0 ? {} : { hintDescriptions },
+    kind: "text",
+    format: (value) => Array.isArray(value) ? value.map(String).join(", ") : "",
+    parse: (text2) => {
+      const trimmed = text2.trim();
+      if (trimmed === "") return { kind: "clear" };
+      return { kind: "set", value: trimmed.split(",").map((part) => part.trim()).filter((part) => part !== "") };
+    }
+  };
+}
+function buildJarvisTuiSection(ns) {
+  return {
+    ns,
+    title: "Jarvis",
+    descriptions: loc("Jarvis", "Jarvis"),
+    page: { id: "jarvis", title: "Jarvis", descriptions: loc("Jarvis", "Jarvis") },
+    groups: [
+      { id: "connection", title: "Hub & connection", descriptions: loc("Hub \u4E0E\u8FDE\u63A5", "Hub & connection") },
+      { id: "routes", title: "Routes", descriptions: loc("\u8DEF\u7531", "Routes") },
+      { id: "limits", title: "Limits & asks", descriptions: loc("\u9650\u5236\u4E0E\u8BE2\u95EE", "Limits & asks") },
+      { id: "behavior", title: "Behaviour", descriptions: loc("\u884C\u4E3A", "Behaviour") },
+      { id: "memory", title: "Memory", descriptions: loc("\u8BB0\u5FC6", "Memory") },
+      { id: "content", title: "Skills, tools & roles", descriptions: loc("\u6280\u80FD\u3001\u5DE5\u5177\u4E0E\u89D2\u8272", "Skills, tools & roles") },
+      { id: "prompt", title: "Prompt", descriptions: loc("\u63D0\u793A\u8BCD", "Prompt") }
+    ],
+    fields: [
+      { path: ["enabled"], label: "Enabled", descriptions: loc("\u542F\u7528", "Enabled"), kind: "boolean", hint: "Master switch for the Jarvis plugin.", hintDescriptions: loc("Jarvis \u63D2\u4EF6\u603B\u5F00\u5173\u3002", "Master switch for the Jarvis plugin.") },
+      { path: ["workdir"], label: "Workspace directory", descriptions: loc("\u5DE5\u4F5C\u76EE\u5F55", "Workspace directory"), kind: "text", group: "connection" },
+      { path: ["hub", "url"], label: "Hub URL", descriptions: loc("Hub \u5730\u5740", "Hub URL"), kind: "text", group: "connection" },
+      { path: ["hub", "credential"], label: "Hub credential reference", descriptions: loc("Hub \u51ED\u636E\u5F15\u7528", "Hub credential reference"), kind: "text", group: "connection", hint: "Credential reference name, never the token.", hintDescriptions: loc("\u51ED\u636E\u5F15\u7528\u540D\u79F0\uFF0C\u4E0D\u662F\u4EE4\u724C\u672C\u8EAB\u3002", "Credential reference name, never the token.") },
+      { path: ["hub", "mcpUrl"], label: "Hub MCP URL", descriptions: loc("Hub MCP \u5730\u5740", "Hub MCP URL"), kind: "text", group: "connection" },
+      { path: ["listen", "port"], label: "Protocol port", descriptions: loc("\u534F\u8BAE\u7AEF\u53E3", "Protocol port"), kind: "number", group: "connection" },
+      { path: ["browser", "url"], label: "Browser MCP URL", descriptions: loc("\u6D4F\u89C8\u5668 MCP \u5730\u5740", "Browser MCP URL"), kind: "text", group: "connection" },
+      { path: ["orchestrator", "route"], label: "Orchestrator route", descriptions: loc("\u7F16\u6392\u5668\u8DEF\u7531", "Orchestrator route"), kind: "text", group: "routes" },
+      { path: ["subagents", "route"], label: "Sub-agent route", descriptions: loc("\u5B50\u4EE3\u7406\u8DEF\u7531", "Sub-agent route"), kind: "text", group: "routes" },
+      jsonField(["subagents", "roles"], "Per-role routes", loc("\u6309\u89D2\u8272\u7684\u8DEF\u7531", "Per-role routes"), "JSON object of role \u2192 route.", loc("\u89D2\u8272\u5230\u8DEF\u7531\u7684 JSON \u5BF9\u8C61\u3002", "JSON object of role \u2192 route.")),
+      { path: ["hubRouteOverride"], label: "Hub route override", descriptions: loc("\u5141\u8BB8 Hub \u8986\u76D6\u8DEF\u7531", "Allow hub route override"), kind: "boolean", group: "routes" },
+      listField(["allowedRoutes"], "Allowed routes", loc("\u5141\u8BB8\u7684\u8DEF\u7531", "Allowed routes"), "Comma-separated routes the hub may request.", loc("Hub \u53EF\u8BF7\u6C42\u7684\u8DEF\u7531\uFF0C\u9017\u53F7\u5206\u9694\u3002", "Comma-separated routes the hub may request.")),
+      { path: ["limits", "defaultTokens"], label: "Default tokens", descriptions: loc("\u9ED8\u8BA4\u4EE4\u724C\u6570", "Default tokens"), kind: "number", group: "limits" },
+      { path: ["limits", "defaultWallMs"], label: "Default wall time (ms)", descriptions: loc("\u9ED8\u8BA4\u5899\u949F\u65F6\u95F4 (ms)", "Default wall time (ms)"), kind: "number", group: "limits" },
+      { path: ["limits", "defaultToolCalls"], label: "Default tool calls", descriptions: loc("\u9ED8\u8BA4\u5DE5\u5177\u8C03\u7528\u6570", "Default tool calls"), kind: "number", group: "limits" },
+      { path: ["limits", "maxTokens"], label: "Max tokens", descriptions: loc("\u6700\u5927\u4EE4\u724C\u6570", "Max tokens"), kind: "number", group: "limits" },
+      { path: ["limits", "maxWallMs"], label: "Max wall time (ms)", descriptions: loc("\u6700\u5927\u5899\u949F\u65F6\u95F4 (ms)", "Max wall time (ms)"), kind: "number", group: "limits" },
+      { path: ["limits", "maxToolCalls"], label: "Max tool calls", descriptions: loc("\u6700\u5927\u5DE5\u5177\u8C03\u7528\u6570", "Max tool calls"), kind: "number", group: "limits" },
+      { path: ["limits", "maxConcurrentSubagents"], label: "Max concurrent sub-agents", descriptions: loc("\u6700\u5927\u5E76\u53D1\u7684\u5B50\u4EE3\u7406", "Max concurrent sub-agents"), kind: "number", group: "limits" },
+      { path: ["asks", "timeoutMs"], label: "Ask timeout (ms)", descriptions: loc("\u8BE2\u95EE\u8D85\u65F6 (ms)", "Ask timeout (ms)"), kind: "number", group: "limits" },
+      { path: ["fullAccess"], label: "Full access", descriptions: loc("\u5B8C\u5168\u8BBF\u95EE", "Full access"), kind: "boolean", group: "behavior" },
+      { path: ["debug"], label: "Debug activity", descriptions: loc("\u8C03\u8BD5\u6D3B\u52A8", "Debug activity"), kind: "boolean", group: "behavior" },
+      { path: ["visibility", "hideSessions"], label: "Hide sessions", descriptions: loc("\u9690\u85CF\u4F1A\u8BDD", "Hide sessions"), kind: "boolean", group: "behavior" },
+      { path: ["resume", "afterRestart"], label: "Resume after restart", descriptions: loc("\u91CD\u542F\u540E\u6062\u590D", "Resume after restart"), kind: "boolean", group: "behavior" },
+      { path: ["guard", "shellTimeoutMs"], label: "Shell timeout (ms)", descriptions: loc("Shell \u8D85\u65F6 (ms)", "Shell timeout (ms)"), kind: "number", group: "behavior" },
+      { path: ["guard", "maxShellCallsPerJob"], label: "Max shell calls per job", descriptions: loc("\u6BCF\u4EFB\u52A1\u6700\u5927 Shell \u8C03\u7528", "Max shell calls per job"), kind: "number", group: "behavior" },
+      listField(["effects", "readOnlyTools"], "Read-only tool patterns", loc("\u53EA\u8BFB\u5DE5\u5177\u6A21\u5F0F", "Read-only tool patterns"), "Comma-separated tool names or * patterns.", loc("\u53EA\u8BFB\u5DE5\u5177\u540D\u6216 * \u6A21\u5F0F\uFF0C\u9017\u53F7\u5206\u9694\u3002", "Comma-separated tool names or * patterns.")),
+      { path: ["memory", "path"], label: "Memory database path", descriptions: loc("\u8BB0\u5FC6\u6570\u636E\u5E93\u8DEF\u5F84", "Memory database path"), kind: "text", group: "memory" },
+      { path: ["memory", "searchOtherStores"], label: "Search coding store", descriptions: loc("\u641C\u7D22\u7F16\u7801\u8BB0\u5FC6\u5E93", "Search coding store"), kind: "boolean", group: "memory" },
+      { path: ["memory", "keepOnRemove"], label: "Keep memory on remove", descriptions: loc("\u79FB\u9664\u65F6\u4FDD\u7559\u8BB0\u5FC6", "Keep memory on remove"), kind: "boolean", group: "memory" },
+      { path: ["skills", "dir"], label: "Skills directory", descriptions: loc("\u6280\u80FD\u76EE\u5F55", "Skills directory"), kind: "text", group: "content" },
+      listField(["skills", "include"], "Include coding skills", loc("\u5305\u542B\u7F16\u7801\u6280\u80FD", "Include coding skills"), "Comma-separated coding skill names allowed into Jarvis sessions.", loc("\u5141\u8BB8\u8FDB\u5165 Jarvis \u4F1A\u8BDD\u7684\u7F16\u7801\u6280\u80FD\u540D\uFF0C\u9017\u53F7\u5206\u9694\u3002", "Comma-separated coding skill names allowed into Jarvis sessions.")),
+      { path: ["tools", "dir"], label: "Tools directory", descriptions: loc("\u5DE5\u5177\u76EE\u5F55", "Tools directory"), kind: "text", group: "content" },
+      jsonField(["mcpServers"], "MCP servers", loc("MCP \u670D\u52A1\u5668", "MCP servers"), "JSON array of server entries (name, url or command+args, headers, enabled).", loc("\u670D\u52A1\u5668\u6761\u76EE\u7684 JSON \u6570\u7EC4\uFF08name\u3001url \u6216 command+args\u3001headers\u3001enabled\uFF09\u3002", "JSON array of server entries (name, url or command+args, headers, enabled).")),
+      { path: ["roles", "errand"], label: "Errand persona", descriptions: loc("\u8DD1\u817F\u89D2\u8272\u4EBA\u8BBE", "Errand persona"), kind: "text", group: "content" },
+      { path: ["roles", "organizer"], label: "Organizer persona", descriptions: loc("\u7EC4\u7EC7\u8005\u89D2\u8272\u4EBA\u8BBE", "Organizer persona"), kind: "text", group: "content" },
+      { path: ["prompt"], label: "Jarvis prompt", descriptions: loc("Jarvis \u63D0\u793A\u8BCD", "Jarvis prompt"), kind: "text", group: "prompt", hint: "Clear the field to restore the shipped prompt.", hintDescriptions: loc("\u6E05\u7A7A\u8BE5\u9879\u53EF\u6062\u590D\u5185\u7F6E\u63D0\u793A\u8BCD\u3002", "Clear the field to restore the shipped prompt.") }
+    ]
+  };
+}
+function registerJarvisTuiSection(ctx, ns) {
+  const service = ctx.get?.("tuiSettingsSections");
+  if (typeof service?.register !== "function") return () => {
+  };
+  try {
+    const dispose = service.register(buildJarvisTuiSection(ns));
+    return typeof dispose === "function" ? dispose : () => {
+    };
+  } catch {
+    return () => {
+    };
+  }
 }
 
 // src/decider.ts
@@ -1018,10 +2709,10 @@ var ProtocolEndpoint = class {
     server.on("upgrade", (req, socket, head) => {
       void this.upgrade(req, socket, head);
     });
-    await new Promise((resolve2, reject) => {
+    await new Promise((resolve3, reject) => {
       server.once("error", reject);
       server.listen(this.options.port, this.options.host ?? "127.0.0.1", () => {
-        resolve2();
+        resolve3();
       });
     });
     const address = server.address();
@@ -1040,15 +2731,15 @@ var ProtocolEndpoint = class {
     this.server = void 0;
     this.wss = void 0;
     await Promise.all([
-      server === void 0 ? Promise.resolve() : new Promise((resolve2) => {
+      server === void 0 ? Promise.resolve() : new Promise((resolve3) => {
         server.close(() => {
-          resolve2();
+          resolve3();
         });
         server.closeAllConnections?.();
       }),
-      wss === void 0 ? Promise.resolve() : new Promise((resolve2) => {
+      wss === void 0 ? Promise.resolve() : new Promise((resolve3) => {
         wss.close(() => {
-          resolve2();
+          resolve3();
         });
       })
     ]);
@@ -1204,276 +2895,6 @@ function bounded(reason) {
   return clean.length > 400 ? clean.slice(0, 400) : clean.length === 0 ? "rejected" : clean;
 }
 
-// src/memory.ts
-import { createHash, randomUUID as randomUUID2 } from "node:crypto";
-import { existsSync, mkdirSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-var HUB_TRUST = "jarvis-hub";
-function factContentHash(fact2, category) {
-  return createHash("sha256").update(`${fact2}::${normalizeCategory(category)}`).digest("hex");
-}
-var SCHEMA = `
-CREATE TABLE IF NOT EXISTS facts (
-  id TEXT PRIMARY KEY,
-  fact TEXT NOT NULL,
-  category TEXT NOT NULL,
-  tags TEXT NOT NULL DEFAULT '',
-  state TEXT NOT NULL CHECK (state IN ('tentative','committed','rescinded')),
-  trust TEXT NOT NULL,
-  origin TEXT NOT NULL,
-  created_at INTEGER NOT NULL,
-  committed_at INTEGER,
-  rescinced_reason TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_facts_state ON facts(state);
-CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(fact, content='facts', content_rowid='rowid');
-CREATE TRIGGER IF NOT EXISTS facts_ai AFTER INSERT ON facts BEGIN
-  INSERT INTO facts_fts(rowid, fact) VALUES (new.rowid, new.fact);
-END;
-CREATE TRIGGER IF NOT EXISTS facts_ad AFTER DELETE ON facts BEGIN
-  INSERT INTO facts_fts(facts_fts, rowid, fact) VALUES ('delete', old.rowid, old.fact);
-END;
-CREATE TRIGGER IF NOT EXISTS facts_au AFTER UPDATE ON facts BEGIN
-  INSERT INTO facts_fts(facts_fts, rowid, fact) VALUES ('delete', old.rowid, old.fact);
-  INSERT INTO facts_fts(rowid, fact) VALUES (new.rowid, new.fact);
-END;
-`;
-function normalizeCategory(value) {
-  const category = (value ?? "PROJECT").trim().toUpperCase();
-  return /^[A-Z][A-Z0-9_]{0,31}$/u.test(category) ? category : "PROJECT";
-}
-var JarvisMemory = class {
-  db;
-  ownsDb;
-  /** Database file path, or empty for an in-memory/test handle. */
-  filePath;
-  /**
-   * @param file - database file path; a missing directory is created.
-   * @param db - optional pre-opened handle (tests).
-   */
-  constructor(file, db) {
-    this.filePath = db === void 0 ? file : "";
-    if (db === void 0) {
-      mkdirSync(dirname(file), { recursive: true });
-      this.db = new DatabaseSync(file);
-      this.ownsDb = true;
-      this.db.exec("PRAGMA journal_mode=WAL;");
-      this.db.exec("PRAGMA busy_timeout=5000;");
-    } else {
-      this.db = db;
-      this.ownsDb = false;
-    }
-    this.db.exec(SCHEMA);
-  }
-  /** Default path beside the active harness home, separate from coding memory. */
-  static defaultPath(home) {
-    return process.env.DSH_JARVIS_MEMORY_DB ?? join(home, "jarvis", "memory.db");
-  }
-  get handle() {
-    if (this.db === void 0) throw new Error("memory database is closed");
-    return this.db;
-  }
-  row(id) {
-    const row = this.handle.prepare("SELECT * FROM facts WHERE id = ?").get(id);
-    return row === void 0 ? void 0 : toFact(row);
-  }
-  /**
-   * Store one hub fact. Identical committed facts are deduplicated.
-   * @param input - fact text, category, tags and reason.
-   * @returns the durable fact.
-   */
-  add(input) {
-    const fact2 = input.fact.trim();
-    if (fact2.length === 0 || fact2.length > 2e3) throw new Error("fact must be 1\u20132000 characters");
-    const tags = [input.tags ?? "", ...input.subject === void 0 ? [] : [`subject=${input.subject}`], ...input.source === void 0 ? [] : [`source=${input.source}`]].filter((tag) => tag.length > 0).join(",").slice(0, 256);
-    const category = normalizeCategory(input.category);
-    const trust = input.trust ?? HUB_TRUST;
-    const origin = input.origin ?? "jarvis-hub";
-    const existing = this.handle.prepare(
-      `SELECT id FROM facts WHERE fact = ? AND category = ? AND state != 'rescinded' LIMIT 1`
-    ).get(fact2, category);
-    if (existing !== void 0) return { factId: existing.id, duplicate: true };
-    const base = `fact-${factContentHash(fact2, category).slice(0, 12)}`;
-    const id = this.row(base) === void 0 ? base : `${base}-${randomUUID2().slice(0, 8)}`;
-    const now = Date.now();
-    this.handle.prepare(
-      `INSERT INTO facts (id, fact, category, tags, state, trust, origin, created_at, committed_at)
-       VALUES (?, ?, ?, ?, 'committed', ?, ?, ?, ?)`
-    ).run(id, fact2, category, tags, trust, origin, now, now);
-    return { factId: id, duplicate: false };
-  }
-  /**
-   * Commit a tentative fact; a committed fact is unchanged and an unknown or
-   * rescinded id is refused.
-   * @param factId - fact identity.
-   * @param reason - optional audit reason.
-   * @returns whether the fact is now committed.
-   */
-  confirm(factId, reason) {
-    const current = this.row(factId);
-    if (current === void 0 || current.state === "rescinded") return false;
-    if (current.state === "tentative") {
-      this.handle.prepare(`UPDATE facts SET state = 'committed', committed_at = ? WHERE id = ?`).run(Date.now(), factId);
-    }
-    void reason;
-    return true;
-  }
-  /**
-   * Tombstone one fact. Repeated rescinds are idempotent; an unknown id is refused.
-   * @param factId - fact identity.
-   * @param reason - optional audit reason.
-   * @returns whether the fact exists.
-   */
-  rescind(factId, reason) {
-    const current = this.row(factId) ?? this.rowByContentHash(factId);
-    if (current === void 0) return false;
-    this.handle.prepare(
-      `UPDATE facts SET state = 'rescinded', rescinced_reason = ? WHERE fact = ? AND category = ?`
-    ).run(reason ?? "", current.fact, current.category);
-    return true;
-  }
-  /** Resolve a bare content hash or a content-hash id prefix to one fact row. */
-  rowByContentHash(factId) {
-    const hash = factId.startsWith("fact-") ? factId.slice(5) : factId;
-    if (!/^[0-9a-f]{8,64}$/iu.test(hash)) return void 0;
-    const row = this.handle.prepare(
-      `SELECT * FROM facts WHERE id LIKE ? ORDER BY created_at DESC LIMIT 1`
-    ).get(`fact-${hash}%`);
-    return row === void 0 ? void 0 : toFact(row);
-  }
-  /**
-   * Ranked search; rescinded facts never appear.
-   * @param query - full-text query.
-   * @param limit - maximum facts returned.
-   * @returns committed/tentative facts only.
-   */
-  search(query, limit = 10) {
-    const term = query.trim();
-    if (term.length === 0) return [];
-    const rows = this.handle.prepare(
-      `SELECT f.* FROM facts_fts JOIN facts f ON f.rowid = facts_fts.rowid
-       WHERE facts_fts MATCH ? AND f.state != 'rescinded'
-       ORDER BY rank LIMIT ?`
-    ).all(term, Math.max(1, Math.min(50, limit)));
-    return rows.map(toFact);
-  }
-  /** All non-rescinded facts, newest first (status/debug use). */
-  list(limit = 100) {
-    const rows = this.handle.prepare(
-      `SELECT * FROM facts WHERE state != 'rescinded' ORDER BY created_at DESC LIMIT ?`
-    ).all(Math.max(1, Math.min(1e3, limit)));
-    return rows.map(toFact);
-  }
-  /** Store path and on-disk size in bytes (read-only status surface). */
-  stats() {
-    let sizeBytes = 0;
-    if (this.filePath !== "") {
-      for (const file of [this.filePath, `${this.filePath}-wal`, `${this.filePath}-shm`]) {
-        try {
-          if (existsSync(file)) sizeBytes += statSync(file).size;
-        } catch {
-        }
-      }
-    }
-    let facts = 0;
-    try {
-      facts = this.countActive();
-    } catch {
-    }
-    return { path: this.filePath, sizeBytes, facts };
-  }
-  /** Count non-rescinded facts. */
-  countActive() {
-    const row = this.handle.prepare(`SELECT COUNT(*) AS n FROM facts WHERE state != 'rescinded'`).get();
-    return Number(row?.n ?? 0);
-  }
-  /** Close the database; a test-supplied handle stays owned by its caller. */
-  close() {
-    if (this.ownsDb) this.db?.close();
-  }
-};
-function searchOtherMemoryStore(file, query, limit = 10) {
-  const term = query.trim();
-  if (file === "" || term.length === 0 || !existsSync(file)) return [];
-  let db;
-  try {
-    db = new DatabaseSync(file, { readOnly: true });
-    const rows = db.prepare(
-      `SELECT c.id, c.fact, c.category, c.state, c.source_trust, c.origin, c.created_at
-       FROM claims_fts JOIN claims c ON c.rowid = claims_fts.rowid
-       WHERE claims_fts MATCH ? AND c.state NOT IN ('rescinded','orphaned_cancelled')
-       ORDER BY rank LIMIT ?`
-    ).all(term, Math.max(1, Math.min(50, limit)));
-    return rows.map((row) => ({
-      id: String(row.id),
-      fact: String(row.fact),
-      category: String(row.category),
-      state: String(row.state),
-      trust: String(row.source_trust),
-      origin: String(row.origin),
-      createdAt: Number(row.created_at)
-    }));
-  } catch {
-    return [];
-  } finally {
-    try {
-      db?.close();
-    } catch {
-    }
-  }
-}
-function toFact(row) {
-  return {
-    id: String(row.id),
-    fact: String(row.fact),
-    category: String(row.category),
-    tags: String(row.tags),
-    state: row.state,
-    trust: String(row.trust),
-    origin: String(row.origin),
-    createdAt: Number(row.created_at),
-    committedAt: row.committed_at === null ? null : Number(row.committed_at)
-  };
-}
-
-// src/prompt.ts
-var DEFAULT_JARVIS_PROMPT = `You are Jarvis, the operator's personal assistant. You are not a coding agent whose output happens to be a message: you are the assistant behind the operator's hub, and everything the operator hears from you travels through the hub's fast agent.
-
-## Who you are talking to
-You never speak to the operator directly. You report to the hub's fast agent, which may answer you from context or ask the operator. Write every summary, question and result so the fast agent can relay it without editing.
-
-## The system you serve
-The hub owns the operator's canonical memory, schedule, approvals and durable jobs. It exposes its worker tools over MCP: knowledge search and facts, calendar, Tasks, the university feed, rules, automations, devices, approval status and progress. Use those tools first. You also have a browser gateway and the harness's normal file and shell tools for supporting work. Never read credential or token files, and never repeat secrets in a report.
-
-## How to work
-- Do small jobs yourself, end to end.
-- For substantial, parallel or specialised work, dispatch sub-agents and choose the role: \`errand\` for browser and device actions, \`organizer\` for calendar, Tasks, rules and automations, \`librarian\` for research, and the harness roles \`fixer\`, \`explorer\` and \`designer\` for engineering work.
-- One job may arrive while another runs. Keep the orchestrator responsive: dispatch instead of serialising avoidable work.
-- Prefer a concrete plan with visible progress over a long silence. Report progress in one plain sentence.
-
-## Asking
-Ask only what you cannot determine from the hub's context, memory or tools. The fast agent may answer for the operator; otherwise it asks the operator. State the decision you need, the options, and the effect of each. Never ask for a credential. Never claim an approval you did not receive.
-
-## Honesty
-Report what you actually did and what you actually checked. Do not claim success without verification. If a step failed, say which step, why, and what remains. Keep the operator's data safe: write only what the job asks for, and only to the destination it names.
-
-## Output
-Lead with a short plain-text summary the fast agent can read aloud. Put details, reasoning and file references after it, in Markdown. If an artifact was produced, name it and say what it contains.`;
-var JARVIS_ROLES = {
-  errand: {
-    label: "Errand",
-    group: "specialists",
-    persona: `You are Jarvis's errand runner. Perform browser and device actions the orchestrator assigns: open pages, fill forms, operate paired devices through the available peers, and bring back evidence (URLs, screenshots, exact values). Work only within the assigned errand; do not widen scope, make purchases, send messages or change account settings without an explicit instruction. Report what you did and what you observed, and say plainly when an action failed or was refused.`
-  },
-  organizer: {
-    label: "Organizer",
-    group: "specialists",
-    persona: `You are Jarvis's organizer. Work on the operator's calendar, Tasks, rules, automations and the university feed. Read before writing; plan the exact set of changes; then apply only the events, tasks or rules the job names. Never invent courses, deadlines or meetings. When an automation is requested, save it so it can run again, and state its trigger and effect. Verify every write and report the exact objects created, changed or left untouched.`
-  }
-};
-var JARVIS_ROLE_IDS = Object.keys(JARVIS_ROLES);
-
 // src/roles.ts
 var ORCHESTRATION_NS = "enpoi-orchestration";
 var ORIGIN = "enpoi-jarvis";
@@ -1523,7 +2944,7 @@ async function registerJarvisRoles(ctx, personas = {}) {
         return async () => {
         };
       }
-      await new Promise((resolve2) => setTimeout(resolve2, 50));
+      await new Promise((resolve3) => setTimeout(resolve3, 50));
     }
   }
   return async () => {
@@ -2088,8 +3509,8 @@ function summarize(text2, status) {
 }
 
 // src/state.ts
-import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname as dirname2 } from "node:path";
+import { existsSync as existsSync5, mkdirSync as mkdirSync5, readFileSync as readFileSync4, renameSync as renameSync4, writeFileSync as writeFileSync4 } from "node:fs";
+import { dirname as dirname3 } from "node:path";
 var MAX_REQUESTS = 1e3;
 var REQUEST_TTL_MS = 24 * 60 * 60 * 1e3;
 function empty() {
@@ -2110,9 +3531,9 @@ var StateStore = class {
   state;
   writing = Promise.resolve();
   load() {
-    if (!existsSync2(this.file)) return empty();
+    if (!existsSync5(this.file)) return empty();
     try {
-      const parsed = JSON.parse(readFileSync(this.file, "utf8"));
+      const parsed = JSON.parse(readFileSync4(this.file, "utf8"));
       if (parsed.version !== 1 || typeof parsed.seq !== "number" || typeof parsed.jobs !== "object" || parsed.jobs === null) return empty();
       return { ...empty(), ...parsed, jobs: { ...parsed.jobs }, requests: { ...parsed.requests ?? {} } };
     } catch {
@@ -2132,10 +3553,10 @@ var StateStore = class {
     const bytes = `${JSON.stringify(this.state)}
 `;
     const write = async () => {
-      mkdirSync2(dirname2(this.file), { recursive: true });
+      mkdirSync5(dirname3(this.file), { recursive: true });
       const tmp = `${this.file}.tmp`;
-      writeFileSync(tmp, bytes, { mode: 384 });
-      renameSync(tmp, this.file);
+      writeFileSync4(tmp, bytes, { mode: 384 });
+      renameSync4(tmp, this.file);
     };
     this.writing = this.writing.then(write, write);
     await this.writing;
@@ -2193,474 +3614,6 @@ var StateStore = class {
     else this.state.lastError = message;
   }
 };
-
-// src/preset.ts
-import { existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync2, renameSync as renameSync2, watch, writeFileSync as writeFileSync2 } from "node:fs";
-import { homedir } from "node:os";
-import { join as join2, resolve } from "node:path";
-function expandHomePath(path) {
-  if (path === "~") return homedir();
-  if (path.startsWith("~/")) return join2(homedir(), path.slice(2));
-  return path;
-}
-function dshHomePath() {
-  return process.env.DSH_HOME ?? join2(homedir(), ".dsh");
-}
-function codingMemoryPath() {
-  return process.env.DSH_MEMORY_DB ?? join2(dshHomePath(), "memory.db");
-}
-function resolveJarvisMemoryPath(configured) {
-  const trimmed = configured.trim();
-  return trimmed === "" ? JarvisMemory.defaultPath(dshHomePath()) : expandHomePath(trimmed);
-}
-var CATEGORIES = ["RULES", "ARCHITECTURE", "CONSTRAINTS", "CONFIG_VALUES", "NAMING", "PROJECT"];
-function registerPresetMemoryTools(ctx, memory, options) {
-  const factsSchema = {
-    type: "object",
-    additionalProperties: false,
-    properties: {
-      facts: {
-        type: "array",
-        items: {
-          type: "object",
-          additionalProperties: false,
-          properties: {
-            id: { type: "string" },
-            category: { type: "string" },
-            origin: { type: "string" },
-            savedAt: { type: "string" },
-            state: { type: "string" },
-            trust: { type: "string" },
-            fact: { type: "string" }
-          },
-          required: ["id", "fact"]
-        }
-      },
-      note: { type: "string" },
-      omitted: { type: "integer" }
-    },
-    required: ["facts"]
-  };
-  ctx.tools.register({
-    name: "memory_save",
-    description: "Save one durable fact to the Jarvis memory store (separate from coding memory). One self-contained sentence, <=400 chars, no secrets.",
-    parameters: {
-      type: "object",
-      properties: {
-        fact: { type: "string", description: "The durable fact (<=400 chars, self-contained)" },
-        category: { type: "string", enum: [...CATEGORIES], description: "RULES | ARCHITECTURE | CONSTRAINTS | CONFIG_VALUES | NAMING | PROJECT" },
-        tags: { type: "string", description: "Optional space-separated keywords" }
-      },
-      required: ["fact", "category"]
-    },
-    output: {
-      schema: {
-        type: "object",
-        additionalProperties: false,
-        properties: { saved: { type: "boolean" }, id: { type: "string" }, state: { type: "string" }, note: { type: "string" } },
-        required: ["saved"]
-      },
-      render: (_args, raw) => {
-        const v = raw;
-        return [{ type: "text", text: v.saved ? `Memory saved: ${String(v.id)} (${String(v.state)})` : `Memory NOT saved \u2014 ${String(v.note ?? "")}` }];
-      }
-    },
-    isConcurrencySafe: () => true,
-    async execute(args) {
-      const fact2 = String(args.fact ?? "").trim().slice(0, 400);
-      if (fact2.length === 0) return { saved: false, note: "empty fact" };
-      try {
-        const result = memory.add({
-          fact: fact2,
-          category: String(args.category ?? "PROJECT"),
-          tags: String(args.tags ?? ""),
-          trust: "jarvis-session",
-          origin: "jarvis-session"
-        });
-        return result.duplicate ? { saved: false, id: result.factId, state: "committed", note: "Duplicate fact already stored" } : { saved: true, id: result.factId, state: "committed", note: `Saved as ${result.factId}` };
-      } catch (error) {
-        return { saved: false, note: error instanceof Error ? error.message : String(error) };
-      }
-    }
-  });
-  ctx.tools.register({
-    name: "memory_search",
-    description: "Search the Jarvis memory store (separate from coding memory). Returns saved facts with id, category, origin, date, state and trust. With memory.searchOtherStores enabled, read-only matches from the coding memory store are included and labelled.",
-    parameters: {
-      type: "object",
-      properties: {
-        query: { type: "string", description: "What you are looking for \u2014 natural language or keywords" },
-        limit: { type: "integer", description: "Max results" }
-      },
-      required: ["query"]
-    },
-    output: {
-      schema: factsSchema,
-      render: (_args, raw) => {
-        const v = raw;
-        const rows = Array.isArray(v.facts) ? v.facts.map((f) => `\u2022 ${f.id} ${f.category} [${f.origin} ${f.savedAt}] state=${f.state} trust=${f.trust} \u2014 ${f.fact}`) : [];
-        return [{ type: "text", text: rows.join("\n") || "No matching memory." }];
-      }
-    },
-    isConcurrencySafe: () => true,
-    async execute(args) {
-      const query = String(args.query ?? "");
-      const rawLimit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.trunc(args.limit) : 10;
-      const limit = Math.max(1, Math.min(50, rawLimit));
-      const rows = memory.search(query, limit).map((fact2) => ({
-        id: fact2.id,
-        category: fact2.category,
-        origin: fact2.origin,
-        savedAt: new Date(fact2.createdAt).toISOString(),
-        state: String(fact2.state),
-        trust: fact2.trust,
-        fact: fact2.fact
-      }));
-      if (options.searchOtherStores) {
-        const other = searchOtherMemoryStore(codingMemoryPath(), query, limit);
-        for (const fact2 of other) {
-          if (rows.some((row) => row.id === fact2.id)) continue;
-          rows.push({
-            id: fact2.id,
-            category: fact2.category,
-            origin: `coding:${fact2.origin}`,
-            savedAt: new Date(fact2.createdAt).toISOString(),
-            state: fact2.state,
-            trust: fact2.trust,
-            fact: fact2.fact
-          });
-        }
-      }
-      const facts = rows.slice(0, limit);
-      return { facts, note: `${facts.length} fact(s)`, ...rows.length > limit ? { omitted: rows.length - limit } : {} };
-    }
-  });
-  ctx.tools.register({
-    name: "memory_confirm",
-    description: "Confirm (commit) a Jarvis memory fact by id.",
-    parameters: { type: "object", properties: { id: { type: "string", description: "Fact id" } }, required: ["id"] },
-    output: {
-      schema: { type: "object", additionalProperties: false, properties: { confirmed: { type: "boolean" }, id: { type: "string" }, note: { type: "string" } }, required: ["confirmed"] },
-      render: (_a, raw) => {
-        const v = raw;
-        return [{ type: "text", text: v.confirmed ? `Memory confirmed: ${String(v.id)}` : String(v.note ?? "Not confirmed.") }];
-      }
-    },
-    isConcurrencySafe: () => true,
-    async execute(args) {
-      const id = String(args.id ?? "");
-      return memory.confirm(id) ? { confirmed: true, id } : { confirmed: false, note: `Unknown or rescinded fact "${id}"` };
-    }
-  });
-  ctx.tools.register({
-    name: "memory_rescind",
-    description: "Rescind (tombstone) a Jarvis memory fact by id or content hash.",
-    parameters: { type: "object", properties: { id: { type: "string", description: "Fact id" }, reason: { type: "string", description: "Optional reason" } }, required: ["id"] },
-    output: {
-      schema: { type: "object", additionalProperties: false, properties: { rescinded: { type: "boolean" }, note: { type: "string" } }, required: ["rescinded"] },
-      render: (_a, raw) => {
-        const v = raw;
-        return [{ type: "text", text: v.rescinded ? "Memory fact rescinded." : String(v.note ?? "Not rescinded.") }];
-      }
-    },
-    isConcurrencySafe: () => true,
-    async execute(args) {
-      const id = String(args.id ?? "");
-      const ok = memory.rescind(id, String(args.reason ?? ""));
-      return ok ? { rescinded: true } : { rescinded: false, note: `No active fact with id ${id}` };
-    }
-  });
-}
-function registerPresetSkillTool(ctx, skillsDir) {
-  mkdirSync3(skillsDir, { recursive: true });
-  ctx.tools.register({
-    name: "jarvis_skill_write",
-    description: "Write (or replace) a Jarvis skill directory under the Jarvis skills root as <name>/SKILL.md. Available in the next job/step without a restart.",
-    parameters: {
-      type: "object",
-      properties: {
-        name: { type: "string", description: "Kebab-case skill name ([a-z0-9-]+)" },
-        description: { type: "string", description: "Short routing description" },
-        content: { type: "string", description: "Markdown instruction body" }
-      },
-      required: ["name", "description", "content"]
-    },
-    output: {
-      schema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, name: { type: "string" } }, required: ["path", "name"] },
-      render: (_a, raw) => {
-        const v = raw;
-        return [{ type: "text", text: `Skill ${String(v.name)} written: ${String(v.path)}` }];
-      }
-    },
-    isConcurrencySafe: () => false,
-    async execute(args) {
-      const name2 = String(args.name ?? "").trim();
-      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(name2)) throw new Error("skill name must be kebab-case ([a-z0-9-]+)");
-      const description = String(args.description ?? "").trim();
-      if (description.length === 0) throw new Error("skill description must not be empty");
-      const raw = String(args.content ?? "");
-      const dir = resolve(skillsDir, name2);
-      if (!dir.startsWith(`${resolve(skillsDir)}/`) && dir !== resolve(skillsDir)) throw new Error("skill path escapes the skills directory");
-      mkdirSync3(dir, { recursive: true });
-      const body = raw.trimStart().startsWith("---\n") ? raw : `---
-name: ${name2}
-description: ${JSON.stringify(description)}
----
-
-${raw}`;
-      const file = join2(dir, "SKILL.md");
-      const temp = `${file}.tmp-${String(process.pid)}`;
-      writeFileSync2(temp, body);
-      renameSync2(temp, file);
-      try {
-        const emit = ctx.emit.bind(ctx);
-        emit("fs/observed", { displayPath: file, path: file }, { kind: "present" }, { name: "write" });
-      } catch {
-      }
-      return { path: file, name: name2 };
-    }
-  });
-}
-function quotePosix(value) {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
-function renderTemplate(template, args) {
-  return template.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/gu, (match, key) => {
-    if (!(key in args)) return match;
-    return quotePosix(String(args[key] ?? ""));
-  });
-}
-function readToolManifest(toolsDir) {
-  const file = join2(toolsDir, "manifest.json");
-  if (!existsSync3(file)) return { tools: [], errors: [] };
-  try {
-    const parsed = JSON.parse(readFileSync2(file, "utf8"));
-    const rows = Array.isArray(parsed) ? parsed : parsed?.tools;
-    if (!Array.isArray(rows)) return { tools: [], errors: ["manifest.json must be an array or { tools: [...] }"] };
-    const tools = [];
-    const errors = [];
-    const seen = /* @__PURE__ */ new Set();
-    for (const [index, row] of rows.entries()) {
-      if (typeof row !== "object" || row === null) {
-        errors.push(`entry ${String(index)} is not an object`);
-        continue;
-      }
-      const r = row;
-      const id = typeof r.id === "string" ? r.id.trim() : "";
-      const description = typeof r.description === "string" ? r.description.trim() : "";
-      const command = typeof r.command === "string" ? r.command.trim() : "";
-      if (!/^[a-z0-9_]+$/u.test(id)) {
-        errors.push(`entry ${String(index)}: invalid id`);
-        continue;
-      }
-      if (description === "") {
-        errors.push(`${id}: description required`);
-        continue;
-      }
-      if (command === "") {
-        errors.push(`${id}: command required`);
-        continue;
-      }
-      const toolName = typeof r.name === "string" && r.name.trim() !== "" ? r.name.trim() : `jarvis_${id}`;
-      if (seen.has(toolName)) {
-        errors.push(`${id}: duplicate tool name ${toolName}`);
-        continue;
-      }
-      seen.add(toolName);
-      const args = Array.isArray(r.args) ? r.args.map(String) : [];
-      const params = {};
-      if (typeof r.params === "object" && r.params !== null && !Array.isArray(r.params)) {
-        for (const [key, value] of Object.entries(r.params)) {
-          if (typeof value !== "object" || value === null) continue;
-          const v = value;
-          const type = v.type === "number" || v.type === "boolean" ? v.type : "string";
-          params[key] = {
-            type,
-            ...typeof v.description === "string" ? { description: v.description } : {},
-            ...v.required === true ? { required: true } : {}
-          };
-        }
-      }
-      const timeoutMs = typeof r.timeoutMs === "number" && Number.isFinite(r.timeoutMs) && r.timeoutMs > 0 ? Math.min(r.timeoutMs, 6e5) : 6e4;
-      tools.push({ id, name: toolName, description, command, args, params, timeoutMs });
-    }
-    return { tools, errors };
-  } catch (error) {
-    return { tools: [], errors: [error instanceof Error ? error.message : String(error)] };
-  }
-}
-function registerPresetToolsDir(ctx, toolsDir, log) {
-  mkdirSync3(toolsDir, { recursive: true });
-  const registered = /* @__PURE__ */ new Map();
-  let current = [];
-  const shell = () => ctx.get("shell");
-  const clear = () => {
-    for (const dispose of registered.values()) {
-      try {
-        dispose();
-      } catch {
-      }
-    }
-    registered.clear();
-  };
-  const register = (tool) => {
-    const toolName = tool.name ?? `jarvis_${tool.id}`;
-    const properties = {};
-    const required = [];
-    for (const [key, param] of Object.entries(tool.params ?? {})) {
-      properties[key] = { type: param.type, ...param.description === void 0 ? {} : { description: param.description } };
-      if (param.required === true) required.push(key);
-    }
-    const definition = {
-      name: toolName,
-      description: tool.description,
-      parameters: { type: "object", properties, ...required.length > 0 ? { required } : {}, additionalProperties: false },
-      timeoutMs: tool.timeoutMs ?? 6e4,
-      output: {
-        schema: {
-          type: "object",
-          additionalProperties: false,
-          properties: {
-            command: { type: "string" },
-            exitCode: { oneOf: [{ type: "number" }, { type: "null" }] },
-            signal: { oneOf: [{ type: "string" }, { type: "null" }] },
-            timedOut: { type: "boolean" },
-            stdout: { type: "string" },
-            stderr: { type: "string" },
-            error: { type: "string" }
-          },
-          required: ["command", "timedOut", "stdout", "stderr", "error"]
-        },
-        render: (_args, raw) => {
-          const v = raw;
-          const lines = [`custom tool: ${v.command}`];
-          if (v.error !== "") lines.push(v.error);
-          if (v.stdout !== "") lines.push(v.stdout.trimEnd());
-          if (v.stderr !== "") lines.push(`[stderr]
-${v.stderr.trimEnd()}`);
-          if (v.timedOut) lines.push("[timed out]");
-          if (v.exitCode !== null) lines.push(`[exit code: ${String(v.exitCode)}]`);
-          else if (v.signal !== null) lines.push(`[killed by signal: ${v.signal}]`);
-          return [{ type: "text", text: lines.join("\n") }];
-        }
-      },
-      isConcurrencySafe: () => true,
-      async execute(args, exec) {
-        const command = [tool.command, ...tool.args ?? []].map((part) => renderTemplate(part, args)).join(" ");
-        const value = { command, exitCode: null, signal: null, timedOut: false, stdout: "", stderr: "", error: "" };
-        const executor = shell();
-        if (executor === void 0) {
-          value.error = `jarvis tool ${tool.id}: the shell service is unavailable`;
-          return value;
-        }
-        try {
-          const policy = executor.sandboxMode === void 0 ? void 0 : ctx.get("sandboxPolicy")?.resolve(exec === void 0 ? {} : { session: exec.agent?.session });
-          const dshEnv = ctx.get("shellEnv")?.collect(exec);
-          const spec = executor.resolve({
-            command,
-            description: tool.description,
-            timeoutMs: tool.timeoutMs ?? 6e4,
-            ...exec?.signal === void 0 ? {} : { signal: exec.signal },
-            ...policy === void 0 ? {} : { sandboxPolicy: policy },
-            ...dshEnv === void 0 ? {} : { dshEnv }
-          });
-          const execution = await executor.execute(spec);
-          const result = await execution.result();
-          value.exitCode = result.exitCode;
-          value.signal = result.signal;
-          value.timedOut = result.timedOut;
-          value.stdout = result.stdout.text;
-          value.stderr = result.stderr.text;
-        } catch (error) {
-          value.error = `jarvis tool ${tool.id} could not execute: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`;
-        }
-        return value;
-      }
-    };
-    const dispose = ctx.tools.register(definition);
-    registered.set(toolName, dispose);
-  };
-  const reload = () => {
-    const { tools, errors } = readToolManifest(toolsDir);
-    if (errors.length > 0) log?.(`[enpoi-jarvis] jarvis tools manifest errors: ${errors.join("; ")}`);
-    const next = new Map(tools.map((tool) => [tool.name ?? `jarvis_${tool.id}`, tool]));
-    for (const [name2, dispose] of [...registered]) {
-      if (next.has(name2)) continue;
-      try {
-        dispose();
-      } catch {
-      }
-      registered.delete(name2);
-    }
-    for (const tool of tools) {
-      const name2 = tool.name ?? `jarvis_${tool.id}`;
-      if (registered.has(name2)) continue;
-      try {
-        register(tool);
-      } catch (error) {
-        log?.(`[enpoi-jarvis] could not register jarvis tool ${tool.id}: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-    current = tools;
-  };
-  reload();
-  let timer;
-  const schedule = () => {
-    if (timer !== void 0) return;
-    timer = setTimeout(() => {
-      timer = void 0;
-      reload();
-    }, 100);
-    timer.unref?.();
-  };
-  let watcher;
-  try {
-    watcher = watch(toolsDir, { persistent: false }, () => schedule());
-  } catch {
-  }
-  const on = ctx.on.bind(ctx);
-  const offObserved = on("fs/observed", (target) => {
-    const displayPath = target?.displayPath;
-    if (typeof displayPath === "string" && resolve(displayPath).startsWith(resolve(toolsDir))) schedule();
-  });
-  return {
-    reload,
-    list: () => current.map((tool) => ({ name: tool.name ?? `jarvis_${tool.id}`, description: tool.description, command: tool.command })),
-    dispose: () => {
-      if (timer !== void 0) clearTimeout(timer);
-      watcher?.close();
-      offObserved?.();
-      clear();
-    }
-  };
-}
-async function applyPresetScope(ctx, config) {
-  const memory = new JarvisMemory(resolveJarvisMemoryPath(config.memoryPath));
-  ctx.effect(() => () => {
-    memory.close();
-  }, "enpoi-jarvis.preset-memory");
-  registerPresetMemoryTools(ctx, memory, { searchOtherStores: config.searchOtherStores });
-  registerPresetSkillTool(ctx, config.skillsDir);
-  const tools = registerPresetToolsDir(ctx, config.toolsDir, (message) => {
-    ctx.logger?.info(message);
-  });
-  ctx.effect(() => () => {
-    tools.dispose();
-  }, "enpoi-jarvis.preset-tools");
-  const on = ctx.on.bind(ctx);
-  const offSkills = on("fs/observed", (target) => {
-    const displayPath = target?.displayPath;
-    if (typeof displayPath === "string" && resolve(displayPath).startsWith(resolve(config.skillsDir))) {
-      try {
-        ctx.emit("skills/change");
-      } catch {
-      }
-    }
-  });
-  ctx.effect(() => () => {
-    offSkills?.();
-  }, "enpoi-jarvis.preset-skills");
-}
 
 // src/index.ts
 var name = "enpoi-jarvis";
@@ -2756,11 +3709,11 @@ var Config = Schema.object({
 });
 function expandHome(path) {
   if (path === "~") return homedir2();
-  if (path.startsWith("~/")) return join3(homedir2(), path.slice(2));
+  if (path.startsWith("~/")) return join5(homedir2(), path.slice(2));
   return path;
 }
 function dshHome() {
-  return process.env.DSH_HOME ?? join3(homedir2(), ".dsh");
+  return process.env.DSH_HOME ?? join5(homedir2(), ".dsh");
 }
 function templateHeader(value) {
   const v = value.trim();
@@ -2768,12 +3721,12 @@ function templateHeader(value) {
   return /^\$\{credential:[A-Za-z_][A-Za-z0-9_]*\}$/u.test(v) ? v : `\${credential:${v}}`;
 }
 function localSkillNames(dir) {
-  if (!existsSync4(dir)) return [];
+  if (!existsSync6(dir)) return [];
   try {
     const names = [];
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    for (const entry of readdirSync2(dir, { withFileTypes: true })) {
       if (entry.isDirectory()) {
-        if (existsSync4(join3(dir, entry.name, "SKILL.md"))) names.push(entry.name);
+        if (existsSync6(join5(dir, entry.name, "SKILL.md"))) names.push(entry.name);
       } else if (entry.isFile() && entry.name.endsWith(".md") && entry.name !== "SKILL.md") {
         names.push(entry.name.slice(0, -3));
       }
@@ -2784,15 +3737,15 @@ function localSkillNames(dir) {
   }
 }
 function localSkillSummaries(dir) {
-  if (!existsSync4(dir)) return [];
+  if (!existsSync6(dir)) return [];
   const out = [];
   try {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    for (const entry of readdirSync2(dir, { withFileTypes: true })) {
       let file;
-      if (entry.isDirectory() && existsSync4(join3(dir, entry.name, "SKILL.md"))) file = join3(dir, entry.name, "SKILL.md");
-      else if (entry.isFile() && entry.name.endsWith(".md")) file = join3(dir, entry.name);
+      if (entry.isDirectory() && existsSync6(join5(dir, entry.name, "SKILL.md"))) file = join5(dir, entry.name, "SKILL.md");
+      else if (entry.isFile() && entry.name.endsWith(".md")) file = join5(dir, entry.name);
       if (file === void 0) continue;
-      const text2 = readFileSync3(file, "utf8");
+      const text2 = readFileSync5(file, "utf8");
       const front = /^---\n([\s\S]*?)\n---/u.exec(text2)?.[1] ?? "";
       const nameMatch = /^name:\s*(.+)$/mu.exec(front);
       const descMatch = /^description:\s*(.+)$/mu.exec(front);
@@ -2820,10 +3773,10 @@ async function computeExcludedSkills(ctx, config, skillsDir) {
 }
 async function presetPlugins(config, ctx, workdir) {
   const hubUrl = config.hub.mcpUrl.trim() !== "" ? config.hub.mcpUrl.trim() : `${config.hub.url.replace(/\/+$/u, "")}/v1/worker-tools`;
-  const skillsDir = expandHomePath(config.skills.dir.trim() === "" ? join3(workdir, ".jarvis", "skills") : config.skills.dir);
-  const toolsDir = expandHomePath(config.tools.dir.trim() === "" ? join3(workdir, ".jarvis", "tools") : config.tools.dir);
-  mkdirSync4(skillsDir, { recursive: true });
-  mkdirSync4(toolsDir, { recursive: true });
+  const skillsDir = expandHomePath(config.skills.dir.trim() === "" ? join5(workdir, ".jarvis", "skills") : config.skills.dir);
+  const toolsDir = expandHomePath(config.tools.dir.trim() === "" ? join5(workdir, ".jarvis", "tools") : config.tools.dir);
+  mkdirSync6(skillsDir, { recursive: true });
+  mkdirSync6(toolsDir, { recursive: true });
   const excludedSkills = await computeExcludedSkills(ctx, config, skillsDir);
   const ownedMcp = (config.mcpServers ?? []).filter((server) => server.enabled !== false && server.name.trim() !== "" && server.name !== "jarvis-hub" && server.name !== "browser").map((server) => {
     const name2 = server.name.trim();
@@ -2969,8 +3922,8 @@ async function apply(ctx, loaderConfig) {
   if (!cfg().enabled) return;
   const workdir = expandHome(cfg().workdir);
   if (scopeOf(ctx) !== void 0) {
-    const skillsDir2 = expandHomePath(cfg().skills.dir.trim() === "" ? join3(workdir, ".jarvis", "skills") : cfg().skills.dir);
-    const toolsDir2 = expandHomePath(cfg().tools.dir.trim() === "" ? join3(workdir, ".jarvis", "tools") : cfg().tools.dir);
+    const skillsDir2 = expandHomePath(cfg().skills.dir.trim() === "" ? join5(workdir, ".jarvis", "skills") : cfg().skills.dir);
+    const toolsDir2 = expandHomePath(cfg().tools.dir.trim() === "" ? join5(workdir, ".jarvis", "tools") : cfg().tools.dir);
     await applyPresetScope(ctx, {
       workdir,
       skillsDir: skillsDir2,
@@ -2980,11 +3933,15 @@ async function apply(ctx, loaderConfig) {
     });
     return;
   }
-  mkdirSync4(workdir, { recursive: true });
-  const skillsDir = expandHomePath(cfg().skills.dir.trim() === "" ? join3(workdir, ".jarvis", "skills") : cfg().skills.dir);
-  const toolsDir = expandHomePath(cfg().tools.dir.trim() === "" ? join3(workdir, ".jarvis", "tools") : cfg().tools.dir);
-  mkdirSync4(skillsDir, { recursive: true });
-  mkdirSync4(toolsDir, { recursive: true });
+  mkdirSync6(workdir, { recursive: true });
+  const skillsDir = expandHomePath(cfg().skills.dir.trim() === "" ? join5(workdir, ".jarvis", "skills") : cfg().skills.dir);
+  const toolsDir = expandHomePath(cfg().tools.dir.trim() === "" ? join5(workdir, ".jarvis", "tools") : cfg().tools.dir);
+  mkdirSync6(skillsDir, { recursive: true });
+  mkdirSync6(toolsDir, { recursive: true });
+  const settingsNamespace = ctx.fiber?.entry?.options?.id ?? "enpoi-jarvis";
+  const capabilityOwnership = capabilityOwnershipFile(dshHome());
+  const disposeTuiSection = registerJarvisTuiSection(ctx, settingsNamespace);
+  if (disposeTuiSection !== void 0) ctx.effect(() => disposeTuiSection, "enpoi-jarvis tui settings section");
   const refreshRegistry = /* @__PURE__ */ new Map();
   const refreshService = {
     register(name2, refresher) {
@@ -3046,7 +4003,7 @@ async function apply(ctx, loaderConfig) {
   } catch (error) {
     ctx.logger?.warn(`enpoi-jarvis: workspace registration failed: ${error instanceof Error ? error.message : String(error)}`);
   }
-  const stateFile = join3(dshHome(), "jarvis", "state.json");
+  const stateFile = join5(dshHome(), "jarvis", "state.json");
   const state = new StateStore(stateFile);
   const memory = new JarvisMemory(resolveJarvisMemoryPath(cfg().memory.path));
   const settings = () => {
@@ -3227,8 +4184,8 @@ async function apply(ctx, loaderConfig) {
   const pluginHealth = { preset: { ok: true } };
   let resolvePresetReady = () => {
   };
-  const presetReady = new Promise((resolve2) => {
-    resolvePresetReady = resolve2;
+  const presetReady = new Promise((resolve3) => {
+    resolvePresetReady = resolve3;
   });
   let disposePreset;
   const presetDefinitionFor = async (current) => ({
@@ -3272,8 +4229,8 @@ async function apply(ctx, loaderConfig) {
     injectService(["agentPresets"], (child) => {
       void registerPreset(child.get("agentPresets"));
     });
-    await Promise.race([presetReady, new Promise((resolve2) => {
-      const timer = setTimeout(resolve2, 3e3);
+    await Promise.race([presetReady, new Promise((resolve3) => {
+      const timer = setTimeout(resolve3, 3e3);
       timer.unref?.();
     })]);
   }
@@ -3289,7 +4246,11 @@ async function apply(ctx, loaderConfig) {
   }
   let disposeRoles = await registerJarvisRoles(ctx, roleOverrides(cfg()));
   const capabilityNames = () => ["jarvis-hub", ...(cfg().mcpServers ?? []).filter((server) => server.enabled !== false && server.name.trim() !== "" && server.name !== "browser").map((server) => server.name.trim())];
-  await ensureJarvisCapability(ctx, capabilityNames());
+  const syncCapabilities = async (names) => {
+    const handle = ctx.get("settings");
+    await syncJarvisCapabilities(handle, names ?? capabilityNames(), capabilityOwnership);
+  };
+  await syncCapabilities();
   const endpoint = new ProtocolEndpoint({
     port: cfg().listen.port,
     core,
@@ -3327,7 +4288,7 @@ async function apply(ctx, loaderConfig) {
       toolManifestErrors: manifest.errors,
       skillsDir,
       toolsDir,
-      memory: { ...memoryStats, codingStore: process.env.DSH_MEMORY_DB ?? join3(dshHomePath(), "memory.db"), searchOtherStores: cfg().memory.searchOtherStores }
+      memory: { ...memoryStats, codingStore: process.env.DSH_MEMORY_DB ?? join5(dshHomePath(), "memory.db"), searchOtherStores: cfg().memory.searchOtherStores }
     };
   };
   const settingsService = ctx.get("settings");
@@ -3348,6 +4309,45 @@ async function apply(ctx, loaderConfig) {
     source: "plugin:jarvis",
     status: () => ({ enabled: true, port: actualPort ?? null, presetRegistration: pluginHealth.preset, ...core?.status(), settingsStatus: statusArtifact() })
   });
+  const admin = new JarvisAdmin({
+    ctx,
+    namespace: settingsNamespace,
+    settings: () => ctx.get("settings"),
+    config: cfg,
+    workdir,
+    skillsDir,
+    toolsDir,
+    ownershipFile: capabilityOwnership,
+    memory,
+    core: () => core,
+    statusArtifact,
+    pluginHealth,
+    port: () => actualPort,
+    hubConfigured: async () => {
+      const token = await resolveBearer(ctx, cfg);
+      return token !== void 0 && token !== "";
+    },
+    publishStatus: publishStatusArtifact,
+    syncCapabilities: async (names) => {
+      await syncCapabilities(names);
+    }
+  });
+  ctx.effect(() => {
+    let disposed = false;
+    void Promise.resolve().then(() => (init_remote(), remote_exports)).then(({ mountJarvisRemote: mountJarvisRemote2 }) => {
+      if (disposed) return;
+      try {
+        mountJarvisRemote2(ctx, admin);
+      } catch (error) {
+        ctx.logger?.warn(`enpoi-jarvis: remote mount failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }).catch((error) => {
+      ctx.logger?.warn(`enpoi-jarvis: remote import failed: ${error instanceof Error ? error.message : String(error)}`);
+    });
+    return () => {
+      disposed = true;
+    };
+  }, "enpoi-jarvis remote namespace");
   const onVolatileUpdate = ctx.on.bind(ctx);
   onVolatileUpdate("loader/volatile-update", (paths) => {
     const changed = new Set((paths ?? []).map((path) => String(path[0])));
@@ -3367,7 +4367,7 @@ async function apply(ctx, loaderConfig) {
           await previous?.();
           const svc = ctx.get("agentPresets");
           await registerPreset(svc);
-          await ensureJarvisCapability(ctx, capabilityNames());
+          await syncCapabilities();
         }
         if (touched("roles")) {
           const previous = disposeRoles;
@@ -3437,7 +4437,7 @@ async function apply(ctx, loaderConfig) {
       if (!cfg().memory.keepOnRemove) {
         try {
           const memoryFile = resolveJarvisMemoryPath(cfg().memory.path);
-          for (const file of [memoryFile, `${memoryFile}-wal`, `${memoryFile}-shm`]) rmSync(file, { force: true });
+          for (const file of [memoryFile, `${memoryFile}-wal`, `${memoryFile}-shm`]) rmSync2(file, { force: true });
         } catch {
         }
       }
@@ -3457,31 +4457,6 @@ function effectiveLimits(job, settings) {
     toolCalls: pick(job.limits?.toolCalls, settings.defaultToolCalls, settings.maxToolCalls)
   };
 }
-async function ensureJarvisCapability(ctx, serverNames = ["jarvis-hub"]) {
-  const settings = ctx.get("settings");
-  if (settings?.describe === void 0 || settings.mutate === void 0) return;
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    try {
-      const descriptor = settings.describe().find((row) => row.ns === "enpoi-orchestration");
-      const capabilities = descriptor?.value?.capabilities;
-      const mcp = capabilities?.mcp ?? {};
-      const ops = [];
-      for (const name2 of serverNames) {
-        if (name2 === "") continue;
-        const keys2 = [.../* @__PURE__ */ new Set([`${name2}-mcp`, name2])];
-        if (keys2.some((key) => mcp[key] === true)) continue;
-        for (const key of keys2) {
-          if (mcp[key] === void 0) ops.push({ op: "set", path: ["capabilities", "mcp", key], value: true });
-        }
-      }
-      if (ops.length === 0) return;
-      await settings.mutate("enpoi-orchestration", ops, descriptor?.revision);
-      return;
-    } catch {
-      await new Promise((resolve2) => setTimeout(resolve2, 150 * (attempt + 1)));
-    }
-  }
-}
 function roleOverrides(config) {
   return config.roles;
 }
@@ -3499,12 +4474,12 @@ async function resolveBearer(ctx, config) {
   return env === void 0 || env === "" ? void 0 : env;
 }
 function isInstalled(home = dshHome()) {
-  return existsSync4(join3(home, "jarvis"));
+  return existsSync6(join5(home, "jarvis"));
 }
-var ORCHESTRATION_NAMESPACE = ORCHESTRATION_NS2;
+var ORCHESTRATION_NAMESPACE2 = ORCHESTRATION_NS2;
 export {
   Config,
-  ORCHESTRATION_NAMESPACE,
+  ORCHESTRATION_NAMESPACE2 as ORCHESTRATION_NAMESPACE,
   apply,
   inject,
   isInstalled,

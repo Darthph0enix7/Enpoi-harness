@@ -223,6 +223,112 @@
         "message"
       ],
       "additionalProperties": false
+    },
+    "mcp": {
+      "type": "object",
+      "description": "Optional additive plugin extension (enpoi harness, post-2.47): Jarvis-owned MCP servers with live mount status and the MCP tools visible in each Jarvis session. Consumers should accept unknown extra fields in status so future additive extensions stay forward-compatible; absent on plugins that predate it.",
+      "properties": {
+        "servers": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "state": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "toolCount": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "lastError": {
+                "type": "string",
+                "maxLength": 500
+              },
+              "reason": {
+                "type": "string",
+                "maxLength": 500
+              }
+            },
+            "required": [
+              "name",
+              "enabled",
+              "state"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "sessions": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "properties": {
+              "sessionId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "tools": {
+                "type": "array",
+                "maxItems": 512,
+                "items": {
+                  "type": "string",
+                  "maxLength": 256
+                }
+              },
+              "servers": {
+                "type": "array",
+                "maxItems": 64,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
+                    "tools": {
+                      "type": "array",
+                      "maxItems": 512,
+                      "items": {
+                        "type": "string",
+                        "maxLength": 256
+                      }
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "tools"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "sessionId",
+              "tools",
+              "servers"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "servers",
+        "sessions"
+      ],
+      "additionalProperties": false
     }
   },
   "required": [

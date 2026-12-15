@@ -15,3 +15,13 @@ protocol v1:
 It replaces the plugin-local protocol/v1 that shared the same version number
 but was incompatible. Do not edit these files here; change them in the hub
 contract and re-vendor.
+
+## Local additive extension (enpoi fork, 2026-12-15)
+
+`status.schema.json` carries one optional, additive member the hub contract did
+not yet name: `mcp` (`servers[]` with live mount state/tool count, `sessions[]`
+with the visible `mcp__*` tools). It was added in lane w77 after harness 2.47
+acceptance (doc 104 H3): the hub's Go decoder now accepts and ignores `mcp`,
+and this schema documents the extension so strict consumers validate it
+deliberately instead of failing on it. Requests stay strict
+(`additionalProperties: false`) — only status admits the documented extension.

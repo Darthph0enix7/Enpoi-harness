@@ -379,7 +379,7 @@ export function validatePluginEvent(input: unknown): PluginEvent {
 /** Validate one status snapshot (status.get reply and periodic event). */
 export function validateStatus(input: unknown): StatusEvent {
   if (!isRecord(input)) fail('status must be a JSON object')
-  keys(input, ['type', 'pluginVersion', 'protocolVersion', 'orchestrator', 'queued', 'running', 'openAsks', 'subagents', 'routes', 'usage', 'lastError'],
+  keys(input, ['type', 'pluginVersion', 'protocolVersion', 'orchestrator', 'queued', 'running', 'openAsks', 'subagents', 'routes', 'usage', 'lastError', 'mcp'],
     ['type', 'pluginVersion', 'protocolVersion', 'orchestrator', 'queued', 'running', 'openAsks', 'subagents', 'routes', 'usage'])
   if (input.type !== 'status') fail('"type" must be "status"')
   text(input.pluginVersion, 'pluginVersion', 1, 64)
@@ -433,7 +433,48 @@ export function validateStatus(input: unknown): StatusEvent {
     text(input.lastError.code, 'lastError.code', 1, 64)
     optionalText(input.lastError.message, 'lastError.message', 500)
   }
+  if (input.mcp !== undefined) validateMcpStatus(input.mcp)
   return input as unknown as StatusEvent
+}
+
+/**
+ * Validate the optional additive `mcp` status extension (status.schema.json).
+ * Requests stay strict; only status admits this documented extension.
+ * @param input - raw `status.mcp` value.
+ */
+function validateMcpStatus(input: unknown): void {
+  if (!isRecord(input)) fail('"mcp" must be an object')
+  keys(input, ['servers', 'sessions'], ['servers', 'sessions'])
+  if (!Array.isArray(input.servers) || input.servers.length > 64) fail('"mcp.servers" must be an array of at most 64')
+  for (const row of input.servers) {
+    if (!isRecord(row)) fail('"mcp.servers[]" must be an object')
+    keys(row, ['name', 'enabled', 'state', 'toolCount', 'lastError', 'reason'], ['name', 'enabled', 'state'])
+    text(row.name, 'mcp.servers[].name', 1, 64)
+    if (typeof row.enabled !== 'boolean') fail('"mcp.servers[].enabled" must be a boolean')
+    text(row.state, 'mcp.servers[].state', 1, 64)
+    if (row.toolCount !== undefined) integer(row.toolCount, 'mcp.servers[].toolCount', 0)
+    optionalText(row.lastError, 'mcp.servers[].lastError', 500)
+    optionalText(row.reason, 'mcp.servers[].reason', 500)
+  }
+  if (!Array.isArray(input.sessions) || input.sessions.length > 64) fail('"mcp.sessions" must be an array of at most 64')
+  for (const row of input.sessions) {
+    if (!isRecord(row)) fail('"mcp.sessions[]" must be an object')
+    keys(row, ['sessionId', 'tools', 'servers'], ['sessionId', 'tools', 'servers'])
+    text(row.sessionId, 'mcp.sessions[].sessionId', 1, 128)
+    toolList(row.tools, 'mcp.sessions[].tools')
+    if (!Array.isArray(row.servers) || row.servers.length > 64) fail('"mcp.sessions[].servers" must be an array of at most 64')
+    for (const server of row.servers) {
+      if (!isRecord(server)) fail('"mcp.sessions[].servers[]" must be an object')
+      keys(server, ['name', 'tools'], ['name', 'tools'])
+      text(server.name, 'mcp.sessions[].servers[].name', 1, 64)
+      toolList(server.tools, 'mcp.sessions[].servers[].tools')
+    }
+  }
+}
+
+function toolList(value: unknown, name: string): void {
+  if (!Array.isArray(value) || value.length > 512) fail(`"${name}" must be an array of at most 512`)
+  for (const tool of value) text(tool, `${name}[]`, 0, 256)
 }
 
 /** Validate one coordinator acknowledgement. */

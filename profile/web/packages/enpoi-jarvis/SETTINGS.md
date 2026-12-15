@@ -1,6 +1,20 @@
 # Jarvis plugin settings
 
-Namespace `jarvis`, rendered by the normal harness settings form (Web and TUI).
+Namespace: the plugin's profile entry id (for example `enpoi-jarvis`). The
+normal harness settings form still renders every field (Web and TUI), and while
+the plugin is enabled it additionally contributes a dedicated **Jarvis** tab in
+Web Settings (through the `settings.section` slot seam) and a Jarvis page/section
+in the TUI settings screen (through `tuiSettingsSections`). Both disappear when
+the plugin is disabled. The Web tab shows the read-only status overview
+(orchestrator state, queue, open asks, `lastError`, hub connection), every
+setting below, and CRUD lists for MCP servers, skills, assistant tools and
+memory. Every action is backed by the `enpoiJarvis.*` Remote namespace
+(`status`, `describe`, `mutate`, `resetPrompt`, `mcpServersList/Save/Remove/
+SetEnabled`, `skillsList/Read/Create/Delete`, `toolsList/Read/Create/Remove`,
+`memoryStatus/Search/Rescind`, `credentialRefs`) so agents and the CLI can do
+the same; settings writes are revision-fenced and optimistic. MCP server
+deletions clean up only the `capabilities.mcp` keys the plugin itself created
+(an explicit operator `true`/`false` always wins).
 Every value is a setting; no provider, model, path or limit is hard-coded in
 the implementation. Every field is volatile/live: routes, limits, debug, asks,
 guard, effects and the hub credential take effect on the next use; `prompt`,

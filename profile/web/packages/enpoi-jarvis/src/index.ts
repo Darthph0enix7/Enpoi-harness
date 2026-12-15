@@ -18,6 +18,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import Schema from '@deepseek-ai/schemastery'
 import { DEFAULT_READ_ONLY_TOOLS, WorkerCore } from './core.ts'
+import { capabilityOwnershipFile, syncJarvisCapabilities, type CapabilitySettingsHandle } from './capabilities.ts'
+import { JarvisAdmin, type JarvisSettingsHandle } from './admin.ts'
+import { registerJarvisTuiSection } from './tui-section.ts'
 import { makeJarvisDecider } from './decider.ts'
 import { ProtocolEndpoint } from './endpoint.ts'
 import { JarvisMemory } from './memory.ts'
@@ -373,6 +376,16 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   mkdirSync(skillsDir, { recursive: true })
   mkdirSync(toolsDir, { recursive: true })
 
+  // The settings namespace is this plugin's profile entry id (the settings
+  // service keys descriptors by entry id); fall back to the package id when
+  // no loader entry is attached (tests, bare mounts).
+  const settingsNamespace = (ctx.fiber as unknown as { entry?: { options?: { id?: string } } } | undefined)?.entry?.options?.id ?? 'enpoi-jarvis'
+  const capabilityOwnership = capabilityOwnershipFile(dshHome())
+  // TUI settings section: registered through the TUI's plugin seam when one is
+  // mounted; the plugin fiber disposes it when disabled/removed.
+  const disposeTuiSection = registerJarvisTuiSection(ctx, settingsNamespace)
+  if (disposeTuiSection !== undefined) ctx.effect(() => disposeTuiSection, 'enpoi-jarvis tui settings section')
+
   // Awaitable MCP tool-roster refresh registry. Mounted MCP clients register
   // here (name -> refresher); a job start or hub `tools.refresh` awaits a
   // re-list before the next model step so a roster change lands without a
@@ -713,7 +726,11 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   // Declare this plugin's owned servers once (never override an explicit
   // operator value); best-effort when the settings service is unavailable.
   const capabilityNames = (): string[] => ['jarvis-hub', ...(cfg().mcpServers ?? []).filter(server => server.enabled !== false && server.name.trim() !== '' && server.name !== 'browser').map(server => server.name.trim())]
-  await ensureJarvisCapability(ctx, capabilityNames())
+  const syncCapabilities = async (names?: readonly string[]): Promise<void> => {
+    const handle = ctx.get('settings') as CapabilitySettingsHandle | undefined
+    await syncJarvisCapabilities(handle, names ?? capabilityNames(), capabilityOwnership)
+  }
+  await syncCapabilities()
 
   // ── protocol endpoint ────────────────────────────────────────────────────
   const endpoint = new ProtocolEndpoint({
@@ -769,6 +786,45 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     status: () => ({ enabled: true, port: actualPort ?? null, presetRegistration: pluginHealth.preset, ...core?.status(), settingsStatus: statusArtifact() }),
   })
 
+  // ── operator admin Remote (`enpoiJarvis.*`) ──────────────────────────────
+  // Every action the Web/TUI settings surface offers is a backend method here
+  // so agents and the CLI can perform the same edits.
+  const admin = new JarvisAdmin({
+    ctx,
+    namespace: settingsNamespace,
+    settings: () => ctx.get('settings') as JarvisSettingsHandle | undefined,
+    config: cfg,
+    workdir,
+    skillsDir,
+    toolsDir,
+    ownershipFile: capabilityOwnership,
+    memory,
+    core: () => core,
+    statusArtifact,
+    pluginHealth,
+    port: () => actualPort,
+    hubConfigured: async () => {
+      const token = await resolveBearer(ctx, cfg)
+      return token !== undefined && token !== ''
+    },
+    publishStatus: publishStatusArtifact,
+    syncCapabilities: async (names) => { await syncCapabilities(names) },
+  })
+  ctx.effect(() => {
+    let disposed = false
+    void import('./remote.ts').then(({ mountJarvisRemote }) => {
+      if (disposed) return
+      try {
+        mountJarvisRemote(ctx, admin)
+      } catch (error) {
+        ctx.logger?.warn(`enpoi-jarvis: remote mount failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }).catch((error: unknown) => {
+      ctx.logger?.warn(`enpoi-jarvis: remote import failed: ${error instanceof Error ? error.message : String(error)}`)
+    })
+    return () => { disposed = true }
+  }, 'enpoi-jarvis remote namespace')
+
   // ── live settings (§5.4): volatile fields arrive here without restart ───
   // Dynamic fields (limits, asks, debug, routes, allowedRoutes, guard,
   // effects, hub.credential, resume) are read on every use from `cfg()`.
@@ -792,7 +848,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
           await previous?.()
           const svc = ctx.get('agentPresets') as Parameters<typeof registerPreset>[0]
           await registerPreset(svc)
-          await ensureJarvisCapability(ctx, capabilityNames())
+          await syncCapabilities()
         }
         if (touched('roles')) {
           const previous = disposeRoles
@@ -890,39 +946,6 @@ function settingsShape(): {
   return {
     defaultTokens: 0, defaultWallMs: 0, defaultToolCalls: 0, maxTokens: 0, maxWallMs: 0, maxToolCalls: 0,
     askTimeoutMs: 0, debug: false, orchestratorRoute: null, subagentsRoute: 'inherit',
-  }
-}
-
-/**
- * Enable the plugin-owned hub MCP capability toggle in `enpoi-orchestration`
- * when it is unset. An explicit operator `false` is respected.
- */
-async function ensureJarvisCapability(ctx: Context, serverNames: string[] = ['jarvis-hub']): Promise<void> {
-  const settings = ctx.get('settings') as {
-    describe?: () => readonly { ns: string; revision?: number; value?: unknown }[]
-    mutate?: (ns: string, ops: readonly { op: 'set'; path: string[]; value: unknown }[], revision?: number) => Promise<void>
-  } | undefined
-  if (settings?.describe === undefined || settings.mutate === undefined) return
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    try {
-      const descriptor = settings.describe().find(row => row.ns === 'enpoi-orchestration')
-      const capabilities = (descriptor?.value as { capabilities?: { mcp?: Record<string, boolean> } } | undefined)?.capabilities
-      const mcp = capabilities?.mcp ?? {}
-      const ops: { op: 'set'; path: string[]; value: unknown }[] = []
-      for (const name of serverNames) {
-        if (name === '') continue
-        const keys = [...new Set([`${name}-mcp`, name])]
-        if (keys.some(key => mcp[key] === true)) continue
-        for (const key of keys) {
-          if (mcp[key] === undefined) ops.push({ op: 'set', path: ['capabilities', 'mcp', key], value: true })
-        }
-      }
-      if (ops.length === 0) return
-      await settings.mutate('enpoi-orchestration', ops, descriptor?.revision)
-      return
-    } catch {
-      await new Promise(resolve => setTimeout(resolve, 150 * (attempt + 1)))
-    }
   }
 }
 

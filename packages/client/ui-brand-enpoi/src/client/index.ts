@@ -62,6 +62,9 @@ import {
 } from './compaction-policy.ts'
 import { PermissionsSettings } from './PermissionsSettings.tsx'
 import { DynamicSettings } from './dynamic/DynamicSettings.tsx'
+import { JarvisSettings } from './JarvisSettings.tsx'
+import { JarvisTabController, probeJarvisEnabled } from './jarvis-tab.ts'
+import { de as jarvisDe, en as jarvisEn, es as jarvisEs, fr as jarvisFr, ja as jarvisJa, pt as jarvisPt, ru as jarvisRu, zh as jarvisZh, type JarvisLocaleKey } from './jarvis-locales.ts'
 import { en as dynamicSkillsEn, zh as dynamicSkillsZh, type DynamicSkillsKey } from './dynamic/skills-locales.ts'
 import { McpMountsChip } from './McpMountsChip.tsx'
 import { en as mcpMountsEn, zh as mcpMountsZh, type McpMountsKey } from './mcp-mounts-locales.ts'
@@ -125,6 +128,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     'settings.context': ContextSettingsKey
     /** Context runs list copy (eight languages). */
     contextRuns: ContextRunsKey
+    /** Jarvis settings section copy (eight languages). */
+    'settings.jarvis': JarvisLocaleKey
   }
 }
 
@@ -270,6 +275,42 @@ export function apply(ctx: Context): void {
   }), 'enpoi: context settings dictionaries')
   const t: TranslateNS<typeof NS> = ctx.locale.bind(NS)
   const contextT = ctx.locale.bind('settings.context')
+  ctx.effect(() => ctx.locale.register('settings.jarvis', {
+    zh: jarvisZh,
+    en: jarvisEn,
+    ja: jarvisJa,
+    es: jarvisEs,
+    fr: jarvisFr,
+    de: jarvisDe,
+    ru: jarvisRu,
+    pt: jarvisPt,
+  }), 'enpoi: jarvis settings dictionaries')
+
+  // 2e. Jarvis settings tab: contributed through the settings.section slot
+  // seam and present only while the enpoi-jarvis host plugin is enabled
+  // (probe enpoiJarvis.status; enable/disable appears without a reload).
+  ctx.effect(() => {
+    const controller = new JarvisTabController({
+      probe: probeJarvisEnabled,
+      register: () => ctx.slots.inject('settings.section', () => ctx.slots.register({
+        name: 'settings.section',
+        id: 'jarvis',
+        order: 23,
+        label: () => t('tabJarvis'),
+        locale: 'settings.jarvis',
+      }, JarvisSettings)),
+    })
+    const stop = controller.start()
+    const offDocument = ctx.remote.$on('settings/document-updated', (ns) => {
+      if (ns === 'jarvis' || ns === 'enpoi-jarvis') void controller.sync()
+    })
+    const offReset = ctx.on('connection/reset', () => { void controller.sync() })
+    return () => {
+      stop()
+      offDocument()
+      offReset()
+    }
+  }, 'enpoi: jarvis settings tab')
 
   // 1b. Brand marks in sidebar & conversation hero
   ctx.slots.inject('sidebar.brand.mark', () =>

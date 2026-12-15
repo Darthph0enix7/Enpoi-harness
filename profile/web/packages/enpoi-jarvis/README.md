@@ -9,7 +9,8 @@ to his existing harness; removing the plugin removes everything it added.
 
 | Registration | Behaviour |
 |---|---|
-| Settings namespace `jarvis` | The Web/TUI form described in [SETTINGS.md](SETTINGS.md); live reload through the normal config editor |
+| Settings namespace (entry id) | The Web/TUI form described in [SETTINGS.md](SETTINGS.md); live reload through the normal config editor |
+| Settings tab (Web + TUI) | Plugin-contributed Jarvis tab in Web Settings (`settings.section` slot) and TUI settings section (`tuiSettingsSections`), present only while enabled; status overview + all settings + MCP/skills/tools/memory CRUD, every action backed by the `enpoiJarvis.*` Remote (`remote.ts`/`admin.ts`) |
 | Workspace `Jarvis` | `~/jarvis-work` (configurable), created on enable |
 | Preset `jarvis` | Jarvis prompt + a trimmed general composition (files, shell, web, schedule, sub-agents, compaction) plus the hub and browser MCP mounts |
 | Roles `errand`, `organizer` | Plugin-owned personas; written through the harness role registry when the W66 seam exists, otherwise through `enpoi-orchestration.roles` with an ownership marker that is removed on disable |

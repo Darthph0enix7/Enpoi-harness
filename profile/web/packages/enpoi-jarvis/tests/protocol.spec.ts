@@ -7,7 +7,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { parseRequest, validateVector } from '../src/protocol/validate.ts'
+import { parseRequest, validateStatus, validateVector } from '../src/protocol/validate.ts'
 
 const root = join(import.meta.dirname, '..', 'protocol', 'v1')
 const vectorDir = join(root, 'vectors')
@@ -56,4 +56,23 @@ it('accepts canonical job.submit without protocolVersion (D1) and rejects the ol
   }
   expect(() => parseRequest(submit)).not.toThrow()
   expect(() => parseRequest({ ...submit, protocolVersion: '1' })).toThrow(/unexpected property/u)
+})
+
+it('accepts the optional additive mcp status extension and rejects malformed mcp', () => {
+  const base = {
+    type: 'status', pluginVersion: '0.1.0', protocolVersion: '1',
+    orchestrator: { sessionId: 'sess', state: 'idle' },
+    queued: [], running: [], openAsks: [], subagents: [],
+    routes: { orchestrator: 'default', subagents: 'inherit' }, usage: [],
+  }
+  const withMcp = {
+    ...base,
+    mcp: {
+      servers: [{ name: 'jarvis-hub', enabled: true, state: 'connected', toolCount: 25 }],
+      sessions: [{ sessionId: 'sess', tools: ['mcp__jarvis-hub__calendar_agenda'], servers: [{ name: 'jarvis-hub', tools: ['mcp__jarvis-hub__calendar_agenda'] }] }],
+    },
+  }
+  expect(() => validateStatus(withMcp)).not.toThrow()
+  expect(() => validateStatus({ ...base, mcp: { servers: [{ name: 'x', enabled: 'yes', state: 'connected' }], sessions: [] } })).toThrow()
+  expect(() => validateStatus({ ...base, mcp: { servers: [] } })).toThrow()
 })
