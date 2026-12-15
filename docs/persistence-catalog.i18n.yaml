@@ -93,8 +93,8 @@
   en: 27492525f58210f7
   zh: cd26be2c25f99662
 /session-persistence-event-catalog/events/context/context-digest-log-only:
-  en: a4c7cfe8e016aadc
-  zh: fda244fc3e2dfece
+  en: d57bb03f17368b82
+  zh: 0315cc8358fa75bf
 /session-persistence-event-catalog/events/context/context-fold-prepared-log-only:
   en: 871ec48f3e545c5e
   zh: 5d734b5d4a7d1529
@@ -1314,8 +1314,8 @@
   en: f6276bb7b5a5138a
   zh: 3e7173dbb4b24672
 /session-persistence-event-catalog/resolved-persistence-types/contextdigesteventdata:
-  en: 3e0ee2b09c3cc57b
-  zh: 7746d4f0b6fb7d0c
+  en: c00a4e8349eeea19
+  zh: 2c33680653beaa87
 /session-persistence-event-catalog/resolved-persistence-types/contextfoldpreparedchunk:
   en: e668855b2b4a6ed1
   zh: ccdce5e838f51cd9

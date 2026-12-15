@@ -36,6 +36,27 @@ describe('deriveContextRuns', () => {
     }])
   })
 
+  it('counts v2 compartments appended before compaction/start and reports a Keeper run from its compartment tier', () => {
+    const runs = deriveContextRuns([
+      event(1, 'context/fold-prepared', { prepared: {} }),
+      event(2, 'context/compartment', { compartment: { id: 'det-1', tier: 'deterministic', deterministic: true } }),
+      event(3, 'compaction/start', { compactionId: 'c1' }),
+      event(4, 'compaction/summary', { compactionId: 'c1', provider: '', model: '' }),
+      event(5, 'compaction/telemetry', { compactionId: 'c1', phase: 'end', trigger: 'pressure', durationMs: 51 }),
+      event(6, 'compaction/end', { compactionId: 'c1' }),
+      event(10, 'context/compartment', {
+        compartment: { id: 'keeper-7-9', tier: 'keeper', deterministic: false, sourceRoute: 'kilo/meta/muse-ember-1.1:free' },
+      }),
+      event(11, 'compaction/start', { compactionId: 'c2' }),
+      event(12, 'compaction/summary', { compactionId: 'c2' }),
+      event(13, 'compaction/end', { compactionId: 'c2' }),
+    ])
+    expect(runs.map(run => ({ id: run.compactionId, compartments: run.compartments, keeper: run.keeper, provider: run.provider, model: run.model }))).toEqual([
+      { id: 'c2', compartments: 1, keeper: true, provider: 'kilo', model: 'meta/muse-ember-1.1:free' },
+      { id: 'c1', compartments: 1, keeper: undefined, provider: undefined, model: undefined },
+    ])
+  })
+
   it('keeps the transaction facts when a lazy after-telemetry record follows', () => {
     const runs = deriveContextRuns([
       event(1, 'compaction/start', { compactionId: 'c1' }),

@@ -279,6 +279,18 @@ describe('context v2 fold apply moments', () => {
       && event.data.compartment.tier === 'keeper')).toBe(true)
   })
 
+  it('caps one Keeper chunk reply by the configured keeper.maxOutputTokens', async () => {
+    const h = await harness(turnScript(4), undefined, undefined, () => textChunks('not json'))
+    await drive(h, 4)
+    const controller = new ContextV2Fold(h.ctx)
+    const base = readContextSettings(h.ctx)
+    const settings = { ...base, keeper: { ...base.keeper, maxOutputTokens: 9_000 } }
+    expect(await controller.prepare(h.agent, budgetOf(h), settings, { force: true })).toBe(true)
+    await controller.whenPrepared(h.agent.session)
+    const keeperRequest = h.adapter.requests.find(request => request.purpose === 'compaction')
+    expect(keeperRequest?.maxTokens).toBe(9_000)
+  })
+
   it('lands the deterministic floor when the Keeper never settles', async () => {
     const h = await harness(turnScript(4))
     await drive(h, 4)

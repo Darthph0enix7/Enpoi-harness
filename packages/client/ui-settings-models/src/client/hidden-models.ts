@@ -74,11 +74,18 @@ function readShownStore(): HiddenMap {
 /** Monotonic describe rpcIds: the gateway echoes the id and duplicates race. */
 let describeSeq = 0
 
-/** Read the enpoi-orchestration namespace through the wire root's shared coalesced describe when present. */
-async function describeHiddenModels(): Promise<HiddenModelsNamespaceView | undefined> {
+/**
+ * Read the enpoi-orchestration namespace through the wire root's shared
+ * coalesced describe when present. `fresh` bypasses its short-lived cache: a
+ * write fence or a post-push sync must not read the document from before the
+ * commit it is reacting to.
+ */
+async function describeHiddenModels(options: { fresh?: boolean } = {}): Promise<HiddenModelsNamespaceView | undefined> {
   const shared = (globalThis as { __dshSettingsDescribe?: unknown }).__dshSettingsDescribe
   if (typeof shared === 'function') {
-    const value = await (shared as () => Promise<{ namespaces?: readonly unknown[] } | undefined>)()
+    const value = await (shared as (options?: { fresh?: boolean }) => Promise<{ namespaces?: readonly unknown[] } | undefined>)(
+      options.fresh === true ? { fresh: true } : undefined,
+    )
     const namespaces = value?.namespaces
     return Array.isArray(namespaces)
       ? (namespaces as HiddenModelsNamespaceView[]).find(n => n.ns === 'enpoi-orchestration')
@@ -135,7 +142,7 @@ function publishLocal(hiddenMap: HiddenMap, shownMap: ShownMap, notifyProvider?:
  */
 export async function refreshFromServer(): Promise<void> {
   try {
-    const view = await describeHiddenModels()
+    const view = await describeHiddenModels({ fresh: true })
     if (view === undefined) return
     const serverHidden = view.value?.uiPreferences?.hiddenModels ?? view.user?.uiPreferences?.hiddenModels
     const serverShown = view.value?.uiPreferences?.shownModels ?? view.user?.uiPreferences?.shownModels
@@ -232,7 +239,7 @@ async function persistVisibilityPreferences(provider: string): Promise<void> {
   if (queue === undefined || queue.length === 0) return
   const intents = [...queue]
   for (let attempt = 0; attempt <= MAX_WRITE_RETRIES; attempt++) {
-    const view = await describeHiddenModels()
+    const view = await describeHiddenModels({ fresh: true })
     if (view === undefined) return
     const freshHidden = (view.value?.uiPreferences?.hiddenModels ?? view.user?.uiPreferences?.hiddenModels ?? {}) as HiddenMap
     const freshShown = (view.value?.uiPreferences?.shownModels ?? view.user?.uiPreferences?.shownModels ?? {}) as ShownMap

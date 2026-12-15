@@ -2079,7 +2079,7 @@ export class ContextV2Fold {
         provider: link.provider,
         model: link.model,
         messages,
-        maxTokens: 4_000,
+        maxTokens: Math.max(1, Math.floor(input.settings.keeper.maxOutputTokens)),
         ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
         purpose: 'compaction',
         signal: attemptSignal,

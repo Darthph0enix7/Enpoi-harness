@@ -592,7 +592,7 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 'context/digest': ContextDigestEventData
 ```
 
-来源：[`packages/llm/token-meter/src/v2-projection.ts:51`](../packages/llm/token-meter/src/v2-projection.ts)
+来源：[`packages/llm/token-meter/src/v2-projection.ts:52`](../packages/llm/token-meter/src/v2-projection.ts)
 
 <a id="contextfold-prepared--log-only"></a>
 
@@ -4552,7 +4552,7 @@ SHA-256: `36fafd354ab5d67e3a3574c6a5d2a79213645266e52dc53bb7337e1505a792bc`
 
 SHA-256: `2abf4f5584569ecdb594e6011742995ecce625769f2a75154a60696ba67a2c2c`
 
-来源：[`packages/llm/token-meter/src/v2-projection.ts:16`](../packages/llm/token-meter/src/v2-projection.ts)
+来源：[`packages/llm/token-meter/src/v2-projection.ts:17`](../packages/llm/token-meter/src/v2-projection.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|

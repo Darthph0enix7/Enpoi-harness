@@ -264,6 +264,7 @@ const KEEPER_BUDGET_FIELDS: readonly FieldSpec[] = [
   { key: 'blockMin', labelKey: 'kbMin', min: 0, max: 20_000, step: 100, unit: 'tok' },
   { key: 'blockMax', labelKey: 'kbMax', min: 0, max: 40_000, step: 500, unit: 'tok' },
   { key: 'outputFloorTokens', labelKey: 'kbOutputFloor', min: 0, max: 4_000, step: 50, unit: 'tok' },
+  { key: 'maxOutputTokens', labelKey: 'kbMaxOutput', min: 512, max: 64_000, step: 500, unit: 'tok' },
 ] as const
 
 /** Legacy summariser + tool-result pruner policy (moved from Orchestration). */

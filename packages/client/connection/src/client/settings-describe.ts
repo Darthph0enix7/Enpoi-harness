@@ -96,8 +96,19 @@ let inFlight: Promise<SettingsDescribeValue | undefined> | undefined
 let timer: ReturnType<typeof setTimeout> | undefined
 let waiters: Array<(value: SettingsDescribeValue | undefined) => void> = []
 let seq = 0
+/** Sequence of the most recently started describe; only it may fill the cache. */
+let newestSeq = 0
 
 restoreCachedAnswer()
+
+/** Options for one shared describe call. */
+export interface SettingsDescribeReadOptions {
+  /**
+   * Bypass the short-lived cache and any in-flight read. A caller that must
+   * observe a just-committed write cannot accept a document fetched before it.
+   */
+  fresh?: boolean
+}
 
 /** Resolve every caller waiting on the current burst. */
 function settle(value: SettingsDescribeValue | undefined): void {
@@ -106,25 +117,28 @@ function settle(value: SettingsDescribeValue | undefined): void {
   for (const resolve of pending) resolve(value)
 }
 
-/** One request, conditional on the last answer's ETag; `304` reuses the cache. */
-async function requestDescribe(send: SettingsDescribeFetch): Promise<SettingsDescribeValue | undefined> {
+/** One request, conditional on the last answer's ETag; `304` reuses the sent snapshot. */
+async function requestDescribe(send: SettingsDescribeFetch, mySeq: number): Promise<SettingsDescribeValue | undefined> {
+  const sentEtag = etag
+  const sentCached = cached
   const headers: Record<string, string> = { 'content-type': 'application/json' }
-  if (etag !== undefined) headers['if-none-match'] = etag
+  if (sentEtag !== undefined) headers['if-none-match'] = sentEtag
   try {
     const response = await send(DESCRIBE_ROUTE, {
       method: 'POST',
       headers,
       body: JSON.stringify({
         type: 'client-request',
-        rpcId: `shared-describe-${seq += 1}`,
+        rpcId: `shared-describe-${mySeq}`,
         method: 'settings.describe',
         payload: { args: {} },
       }),
     })
     if (response.status === 304) {
       // The body is unchanged as of now, so later callers can share this answer.
-      cachedAt = Date.now()
-      return cached
+      // A superseded request must not refresh the cache of a newer answer.
+      if (mySeq === newestSeq) cachedAt = Date.now()
+      return sentCached
     }
     if (!response.ok) return undefined
     const json: unknown = await response.json()
@@ -132,15 +146,35 @@ async function requestDescribe(send: SettingsDescribeFetch): Promise<SettingsDes
     if (result?.ok !== true || typeof result.value !== 'object' || result.value === null) return undefined
     const value = result.value as SettingsDescribeValue
     if (!Array.isArray(value.namespaces)) return undefined
-    etag = response.headers.get('etag') ?? undefined
-    cached = value
-    cachedAt = Date.now()
-    persistCachedAnswer(value)
+    // Only the newest request owns the shared cache: a slower earlier read must
+    // not replace the document a fresh read already adopted.
+    if (mySeq === newestSeq) {
+      etag = response.headers.get('etag') ?? undefined
+      cached = value
+      cachedAt = Date.now()
+      persistCachedAnswer(value)
+    }
     return value
   } catch {
     // Offline or malformed answer: callers keep their last snapshot.
     return undefined
   }
+}
+
+/** Start one wire request immediately, taking ownership of the queued burst waiters. */
+function startRequest(send: SettingsDescribeFetch): Promise<SettingsDescribeValue | undefined> {
+  const pending = waiters
+  waiters = []
+  const mySeq = seq += 1
+  newestSeq = mySeq
+  const run = requestDescribe(send, mySeq).then((value) => {
+    if (inFlight === run) inFlight = undefined
+    for (const resolve of pending) resolve(value)
+    return value
+  })
+  inFlight = run
+  bootGate()?.register?.('settings', run)
+  return run
 }
 
 /** Fire the shared request after the burst window closes. */
@@ -151,20 +185,27 @@ function flush(): void {
     settle(undefined)
     return
   }
-  const run = requestDescribe(send)
-  inFlight = run
-  bootGate()?.register?.('settings', run)
-  void run.then((value) => {
-    if (inFlight === run) inFlight = undefined
-    settle(value)
-  })
+  startRequest(send)
 }
 
 /**
  * Read every namespace through one coalesced request.
+ * @param options - `fresh` skips the short-lived cache and any in-flight read.
  * @returns the shared describe value, or undefined when no answer landed.
  */
-export function readSettingsDescribe(): Promise<SettingsDescribeValue | undefined> {
+export function readSettingsDescribe(options: SettingsDescribeReadOptions = {}): Promise<SettingsDescribeValue | undefined> {
+  if (options.fresh === true) {
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      timer = undefined
+    }
+    const send = configured
+    if (send === undefined) {
+      settle(undefined)
+      return Promise.resolve(undefined)
+    }
+    return startRequest(send)
+  }
   if (inFlight !== undefined) return inFlight
   if (cached !== undefined && Date.now() - cachedAt < FRESH_MS) return Promise.resolve(cached)
   if (timer === undefined) timer = setTimeout(flush, DEBOUNCE_MS)

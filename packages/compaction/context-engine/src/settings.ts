@@ -89,6 +89,12 @@ export interface ContextKeeperSettings {
   chain: string
   holdTimeoutSec: number
   requestTimeoutSec: number
+  /**
+   * Per-attempt output token cap for one Keeper chunk reply. Reasoning models
+   * spend tokens before the JSON, so a small cap yields an empty or truncated
+   * reply that fails JSON parsing and falls back to the deterministic floor.
+   */
+  maxOutputTokens: number
   retries: number
   /** Chunks at or below this size skip the "output smaller than chunk" rule. */
   outputFloorTokens: number
@@ -230,6 +236,7 @@ export const contextSettingsSchema: z<ContextSettings> = z.object({
     chain: z.string().default('free'),
     holdTimeoutSec: z.natural().default(600),
     requestTimeoutSec: z.natural().default(180),
+    maxOutputTokens: z.natural().default(16_000),
     retries: z.natural().default(1),
     /** Chunks at or below this size skip the "output smaller than chunk" rule. */
     outputFloorTokens: z.natural().default(768),

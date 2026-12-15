@@ -590,7 +590,7 @@ Source: [`packages/context/context-store/src/events.ts:53`](../packages/context/
 'context/digest': ContextDigestEventData
 ```
 
-Source: [`packages/llm/token-meter/src/v2-projection.ts:51`](../packages/llm/token-meter/src/v2-projection.ts)
+Source: [`packages/llm/token-meter/src/v2-projection.ts:52`](../packages/llm/token-meter/src/v2-projection.ts)
 
 <a id="contextfold-prepared--log-only"></a>
 
@@ -4550,7 +4550,7 @@ Sources: [`packages/context/context-store/src/events.ts:24`](../packages/context
 
 SHA-256: `2abf4f5584569ecdb594e6011742995ecce625769f2a75154a60696ba67a2c2c`
 
-Sources: [`packages/llm/token-meter/src/v2-projection.ts:16`](../packages/llm/token-meter/src/v2-projection.ts)
+Sources: [`packages/llm/token-meter/src/v2-projection.ts:17`](../packages/llm/token-meter/src/v2-projection.ts)
 
 | Property | Presence | Type |
 |---|---|---|
