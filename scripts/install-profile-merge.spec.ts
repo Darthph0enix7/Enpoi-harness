@@ -169,6 +169,72 @@ describe('additive profile patch merge', () => {
     expect(readdirSync(root).some(name => /cordis\.patch\.yml.*\.backup-\d{8}-\d{6}/.test(name))).toBe(true)
   })
 
+  it('never re-adds the removed tool-workflow row from a shipped template', () => {
+    const shipped = fixture('removed-shipped.patch.yml', `- id: tool-workflow
+  name: '@deepseek-ai/dsh-tool-workflow'
+
+- insert:
+    - id: tool-workflow
+      name: '@deepseek-ai/dsh-tool-workflow'
+
+- id: kept-row
+  name: operator-extension
+`)
+    const live = fixture('removed-live.patch.yml', `- id: subagent
+  name: "@deepseek-ai/dsh-subagent"
+`)
+    const result = runPatchMerge(shipped, live)
+    expect(result.status).toBe(0)
+    const merged = readFileSync(live, 'utf8')
+    expect(merged).not.toContain('tool-workflow')
+    expect(merged).not.toContain('dsh-tool-workflow')
+    expect(merged).toContain('\n- id: kept-row\n')
+    expect(result.output).toMatch(/skipped removed row: tool-workflow|skipped removed insert row/)
+  })
+
+  it('does not resurrect a removed nested row during shipped-default upgrade', () => {
+    const shipped = fixture('removed-nested-shipped.patch.yml', `- insert:
+    - id: preset-orchestrator
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        plugins:
+          - id: delegation
+            config:
+              - id: tool-subagent
+                name: '@deepseek-ai/dsh-tool-subagent'
+              - id: tool-workflow
+                name: '@deepseek-ai/dsh-tool-workflow'
+`)
+    const live = fixture('removed-nested-live.patch.yml', `- insert:
+    - id: preset-orchestrator
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        plugins:
+          - id: delegation
+            config:
+              - id: tool-subagent
+                name: '@deepseek-ai/dsh-tool-subagent'
+`)
+    const previous = fixture('removed-nested-previous.patch.yml', `- insert:
+    - id: preset-orchestrator
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        plugins:
+          - id: delegation
+            config:
+              - id: tool-subagent
+                name: '@deepseek-ai/dsh-tool-subagent'
+`)
+    const result = runBash('upgrade_profile_shipped_defaults "$SHIPPED" "$LIVE" "$BASELINE" "$PREVIOUS" 2>&1', shipped, live, {
+      NODE: process.execPath,
+      BASELINE: join(root, 'removed-nested-defaults.json'),
+      PREVIOUS: previous,
+    })
+    expect(result.status).toBe(0)
+    expect(result.output).not.toContain('dsh-tool-workflow')
+    expect(readFileSync(live, 'utf8')).not.toContain('tool-workflow')
+  })
+
   it('cannot add nested keys to an existing same-id row: the live llm-pi-ai row wins', () => {
     // Verified merge semantics (row-level, by top-level `- id:`): a shipped
     // row whose id already exists in the live patch is skipped whole, so a

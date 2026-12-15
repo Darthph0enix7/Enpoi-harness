@@ -55,7 +55,6 @@
     "whiteboard_read",
     "whiteboard_unpin",
     "whiteboard_write",
-    "workflow",
     "write"
   ]
 }

@@ -3829,7 +3829,6 @@ async function presetPlugins(config, ctx, workdir) {
       id: "delegation",
       name: "cordis:group",
       group: true,
-      isolate: { workflowEngine: true },
       config: [
         { id: "tool-subagent-control", name: "@deepseek-ai/dsh-tool-subagent-control", config: { interrupt: false } },
         { id: "tool-subagent", name: "@deepseek-ai/dsh-tool-subagent", config: { provider: "spawn", toolName: "subagent", modelSelection: true, modelDiscovery: true } }

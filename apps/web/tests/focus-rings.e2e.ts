@@ -212,7 +212,6 @@ async function compileFixture(): Promise<{ script: string; css: string }> {
     import ${source('ui-theme/src/styles/gradient-shadow-text.css')}
     import triggerCss from ${source('ui-permission-presets/src/client/PermissionSelect.module.css')}
     import feedbackCss from ${source('ui-message-feedback/src/client/FeedbackDialog.module.css')}
-    import workflowCss from ${source('ui-workflow-run/src/client/WorkflowRunPanel.module.css')}
     import cardCss from ${source('ui-primitives/src/HoverCard.module.css')}
     import pillCss from ${source('ui-primitives/src/Pill.module.css')}
     import trajectoryCss from ${source('ui-trajectory/src/client/TrajectoryTable.module.css')}
@@ -231,11 +230,6 @@ async function compileFixture(): Promise<{ script: string; css: string }> {
           anchor={<button className={triggerCss.trigger} onClick={() => setOpen(!open)}>Open menu</button>}
           items={[{ id: 'first', label: 'First item' }, { id: 'last', label: 'Last item' }]} />
         <textarea aria-label="Feedback" className={feedbackCss.detail} />
-        <button aria-label="Workflow member" className={workflowCss.memberButton}>
-          <span data-member-ring className={workflowCss.memberLabelWrap}>
-            <span className={workflowCss.memberLabel}>Member</span>
-          </span>
-        </button>
         <button aria-label="Elevated card" className={cardCss.card + ' ' + cardCss.copyable}
           style={{ position: 'relative' }}>Card</button>
         <button aria-label="Selected pill" aria-pressed="true" className={pillCss.pill + ' ' + pillCss.active}>Selected</button>
@@ -423,15 +417,7 @@ describe('source-compiled supplementary focus paint', () => {
     await page.keyboard.press('Shift')
     expect((await paint(card)).active).toBe(true)
     expect((await paint(card)).shadow).toBe('none')
-    expect((await paint(card)).shadow).not.toBe(elevation)
-    const member = page.getByRole('button', { name: 'Workflow member' })
-    await member.click()
-    await page.keyboard.press('Shift')
-    expect((await paint(member)).active).toBe(true)
-    const descendant = await paint(member.locator('[data-member-ring]'))
-    expect(descendant.outlineStyle).toBe('solid')
-    expect(descendant.outline).toBe(descendant.focusColor)
-  })
+    expect((await paint(card)).shadow).not.toBe(elevation)  })
 
   it('silences high-specificity table rings without hiding selected-state shadows', async () => {
     const page = await openFixture()
@@ -470,20 +456,6 @@ describe('source-compiled supplementary focus paint', () => {
       const state = await paint(input)
       return { active: state.active, visible: state.focusVisible, modality: state.modality, ring: state.shadow.includes(state.focusColor) }
     }).toEqual({ active: true, visible: true, modality: 'pointer', ring: true })
-
-    const member = page.getByRole('button', { name: 'Workflow member' })
-    const ring = member.locator('[data-member-ring]')
-    await member.click()
-    await page.keyboard.press('Shift')
-    expect((await paint(member)).active).toBe(true)
-    expect((await paint(member)).focusVisible).toBe(true)
-    expect((await paint(ring)).outline).toBe('rgba(0, 0, 0, 0)')
-    await page.keyboard.press('Home')
-    const descendant = await paint(ring)
-    expect((await paint(member)).active).toBe(true)
-    expect(descendant.outline).toBe(descendant.focusColor)
-    expect(descendant.outlineStyle).toBe('solid')
-    expect(Number.parseFloat(descendant.outlineWidth)).toBeGreaterThan(0)
 
     const card = page.getByRole('button', { name: 'Elevated card' })
     const elevation = (await paint(card)).shadow

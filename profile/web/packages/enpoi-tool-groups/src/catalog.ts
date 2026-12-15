@@ -133,13 +133,13 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     members: ['job_kill', 'job_list', 'job_output'],
   },
   {
-    id: 'workflow',
-    label: 'Workflows',
-    purpose: 'run deterministic workflow and ralph programs',
+    id: 'ralph',
+    label: 'Ralph',
+    purpose: 'run deterministic ralph loops',
     mode: 'static',
     preAttach: [],
     enabled: true,
-    members: ['ralph', 'workflow'],
+    members: ['ralph'],
   },
   {
     id: 'reporting',

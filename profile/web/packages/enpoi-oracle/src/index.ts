@@ -136,7 +136,7 @@ export const ORACLE_TOOL_FILTER = {
     'oracle_review', 'dispatch_task', 'subagent_codex',
     'subagent_claude_code', 'roundtable', 'chorus',
     'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'plan_mode', 'goal',
-    'ralph', 'workflow', 'job_output', 'job_list', 'job_kill',
+    'ralph', 'job_output', 'job_list', 'job_kill',
     'ask_user_question',
     'send_message', 'interrupt_agent', 'list_agents', 'wait_agent',
     // Harness authoring is the creator seat's own surface; the seat guard
@@ -1670,7 +1670,7 @@ export const EVIDENCE_CHILD_DENY = [
   'send_message', 'oracle_review', 'request_evidence', 'dispatch_task', 'subagent', 'subagent_fork',
   'subagent_codex', 'subagent_claude_code', 'roundtable', 'chorus', 'council_register',
   'bash', 'edit', 'write', 'str_replace_editor', 'todo_write', 'plan_mode', 'goal',
-  'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'workflow', 'ralph',
+  'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'ralph',
   'job_output', 'job_list', 'job_kill', 'skill', 'ask_user_question', 'memory_save',
   'memory_search', 'memory_rescind', 'memory_confirm', 'interrupt_agent', 'list_agents', 'wait_agent',
   // Harness authoring (seat guard) and reviewer-exec (the research child is not

@@ -1,5 +1,5 @@
 import { Context } from '@deepseek-ai/cordis'
-import { SESSION_FORMAT_VERSION, type SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { KNOWN_SESSION_EVENT_TYPES, SESSION_FORMAT_VERSION, type SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -66,6 +66,41 @@ describe('current event admission at EOF', () => {
       await expect(operation()).rejects.toThrow('unknown to this harness and not marked ignorable')
       expect(await readFile(path)).toEqual(bytes)
       expect(await stat(path)).toMatchObject({ dev: sourceStat.dev, ino: sourceStat.ino })
+    }
+  })
+
+  it('reads current-format logs carrying legacy tool-workflow records without throwing', async () => {
+    const legacyTypes = [
+      'tool-workflow/run-start',
+      'tool-workflow/agent-start',
+      'tool-workflow/agent-end',
+      'tool-workflow/run-end',
+    ] as const
+    for (const type of legacyTypes) expect(KNOWN_SESSION_EVENT_TYPES.has(type), type).toBe(true)
+    const legacy = [
+      header,
+      start,
+      { type: 'step/start', seq: 1, time: 1, data: { turn: 1, step: 1 } },
+      { type: 'tool-workflow/run-start', seq: 2, time: 3, data: { runId: 'run-1', name: 'snapshot-flow' } },
+      { type: 'tool-workflow/agent-start', seq: 3, time: 4, data: { runId: 'run-1', seq: 1, label: 'worker', phase: 'Run', childId: 'child-1' } },
+      { type: 'tool-workflow/agent-end', seq: 4, time: 5, data: { runId: 'run-1', seq: 1, outcome: 'completed' } },
+      { type: 'tool-workflow/run-end', seq: 5, time: 6, data: { runId: 'run-1', stopReason: 'completed' } },
+      { type: 'step/end', seq: 6, time: 8, data: { turn: 1, step: 1 } },
+      { type: 'turn/end', seq: 7, time: 9, data: { turn: 1, reason: { kind: 'completed' } } },
+    ].map(row => JSON.stringify(row)).join('\n') + '\n'
+    const bytes = Buffer.from(legacy)
+    expect(scanLog(bytes).events.map(event => event.type)).toEqual([
+      'turn/start', 'step/start', 'tool-workflow/run-start', 'tool-workflow/agent-start',
+      'tool-workflow/agent-end', 'tool-workflow/run-end', 'step/end', 'turn/end',
+    ])
+    await store(bytes)
+    const handle = await ctx.sessionPersistence.open(id, 'read')
+    try {
+      const loaded = await handle.read()
+      expect(loaded.events.map(event => event.type)).toContain('tool-workflow/run-start')
+      expect(loaded.events.map(event => event.type)).toContain('tool-workflow/run-end')
+    } finally {
+      await handle.close()
     }
   })
 

@@ -255,6 +255,11 @@ export const ENPOI_PROFILE_EVENT_TYPES = [
   'revert/file-result',
   'revert/state',
   'state/checkpoint',
+  // Legacy workflow-tool records (tool-workflow removed from the fork; old logs still load as generic tool rows).
+  'tool-workflow/agent-end',
+  'tool-workflow/agent-start',
+  'tool-workflow/run-end',
+  'tool-workflow/run-start',
 ] as const
 
 /** CLI entry: default writes the artifacts, `--check` fails if a committed copy

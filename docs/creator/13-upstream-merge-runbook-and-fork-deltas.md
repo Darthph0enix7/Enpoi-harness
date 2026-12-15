@@ -88,6 +88,14 @@ Every row is a fork change an upstream merge can silently undo. Run the re-check
 | `profile/web/scripts/generate-pairings.mjs`<br>`profile/web/fleet.yaml` | The generator renders aliases and endpoints only. | A member's `routing` block is validated with the peer parser's rules (closed fields, pattern charset, proof guards, `allowSwitch`, positive `maxTotalTokens`), rendered into that alias's entry, and the whole document is parsed by the peer package's own validator before the atomic write; a rejection leaves the existing document untouched. | `pnpm exec vitest run profile/web/tests/generate-pairings-routing.spec.ts` |
 | `profile/web/packages/enpoi-peer-bridge/`<br>`scripts/dsh-peer.mjs` | No model tools or CLI commands. | `peer_models`/`peer_switch_model` and the `ds peer models` / `ds peer switch` commands; the caller reports the installed harness identity and fails closed when it cannot resolve one. | `pnpm --dir profile/web exec vitest run packages/enpoi-peer-bridge/tests`; `pnpm exec vitest run scripts/dsh-peer.spec.ts` |
 
+### 8. Fork removals (must not be re-added on upstream sync)
+
+`fork-removals.json` is the machine-readable register of upstream capabilities the fork deliberately removes; `scripts/verify-fork-removals.mjs` (run by `pnpm release:preflight`) fails when a removed package path, composition row, package manifest entry, or model-facing tool registration reappears. Each entry records the reason, date, decision row (D57+ in `ENPOI-DIVERGENCES.md`), legacy compatibility notes, and update migration.
+
+| Decision | Removed | Reason | Migration / compatibility |
+|---|---|---|---|
+| D57 (2026-12-15) | `@deepseek-ai/dsh-tool-workflow` (model-facing `workflow` tool) and `@deepseek-ai/dsh-client-ui-workflow-run` | Owner decision: the `workflow` tool must not exist or be available to any agent, with no system-prompt text about it anywhere. The shared engine (`packages/workflow/workflow` + `workflow-ptc`) stays only for the kept fixed `tool-ralph` consumer. | `scripts/migrations/002-remove-workflow-tool.mjs` removes legacy `tool-workflow` rows from live profiles and `.agent-presets` (backup first, idempotent); the profile patch merge/store guard refuses to re-add the row. Legacy `tool-workflow/*` Session events stay in `KNOWN_SESSION_EVENT_TYPES` so old logs still load and render as generic tool rows. |
+
 ---
 
 ## Part 2: Step-by-Step Upstream Merge Runbook

@@ -3543,6 +3543,10 @@ seed_profile_home() { # stage
 # merge below never introduces them into a live document, even when a
 # compromised shipped template carries them.
 PROFILE_PATCH_OPERATOR_ROWS="agent-default-model llm-pi-ai ui-settings-general ui-settings-models ui-theme"
+# Shipped row ids removed from the fork; the additive merge and shipped-default
+# upgrade must never resurrect them even if an upstream template reintroduces
+# the row. Keep in sync with fork-removals.json.
+PROFILE_PATCH_REMOVED_ROWS="tool-workflow"
 PROFILE_PATCH_OPERATOR_SECTIONS="capabilities mcpServers mcpStatus personas roles councils chains catalogRules uiPreferences permissions whiteboard board toolGroups"
 
 # Upgrade shipped defaults that the operator never edited, before the additive
@@ -3571,6 +3575,14 @@ const OPERATOR_ROWS = new Set('agent-default-model llm-pi-ai ui-settings-general
 const OPERATOR_SECTIONS = new Set(
   'capabilities mcpServers mcpStatus personas roles councils chains catalogRules uiPreferences permissions whiteboard toolGroups'.split(' '),
 )
+// Shipped rows removed from the fork must never be resurrected by a merge.
+const REMOVED_ROWS = new Set('tool-workflow'.split(' '))
+const removedRow = (lines) => {
+  const first = lines[0] ?? ''
+  const id = /^-\s+id:\s*(\S+)/.exec(first.trimStart())
+  if (id !== null && REMOVED_ROWS.has(id[1])) return true
+  return lines.some(line => /^\s*name:\s*['"]?@deepseek-ai\/dsh-tool-workflow['"]?\s*$/.test(line))
+}
 const read = (path) => {
   if (!path) return null
   try { return fs.readFileSync(path, 'utf8') } catch { return null }
@@ -3657,6 +3669,26 @@ function childInfo(lines) {
   return { structural: split.entries.length > 0, split }
 }
 
+/** Remove fork-removed shipped rows anywhere in a shipped node tree. */
+function stripRemoved(lines) {
+  const info = childInfo(lines)
+  if (!info.structural) return { lines, changed: false }
+  let changed = false
+  const kept = []
+  for (const child of info.split.entries) {
+    if (removedRow(child.lines)) {
+      console.log(`skipped removed row ${child.key}`)
+      changed = true
+      continue
+    }
+    const cleaned = stripRemoved(child.lines)
+    if (cleaned.changed) changed = true
+    kept.push(...cleaned.lines)
+  }
+  if (!changed) return { lines, changed: false }
+  return { lines: [info.split.header, ...info.split.prefix, ...kept, ...info.split.tail], changed: true }
+}
+
 /** Record a fingerprint for every node and nested field of one shipped unit. */
 function collectHashes(key, lines, out) {
   out[key] = digest(lines)
@@ -3692,7 +3724,8 @@ function reindentChild(lines, delta) {
  * fields and newly shipped nested rows still arrive. Where both sides changed a
  * leaf, the operator's bytes win and the conflict is logged.
  */
-function mergeNode(oursLines, theirsLines, key, baseHashes, hasBaseline) {
+function mergeNode(oursLines, rawTheirsLines, key, baseHashes, hasBaseline) {
+  const theirsLines = stripRemoved(rawTheirsLines).lines
   const oursHash = digest(oursLines)
   const theirsHash = digest(theirsLines)
   const baseHash = baseHashes[key]
@@ -3739,6 +3772,10 @@ function mergeNode(oursLines, theirsLines, key, baseHashes, hasBaseline) {
   }
   for (const child of their.entries) {
     if (ourKeys.has(child.key)) continue
+    if (removedRow(child.lines)) {
+      console.log(`skipped removed row ${key}>${child.key}`)
+      continue
+    }
     const childKey = `${key}>${child.key}`
     if (baseHashes[childKey] !== undefined) {
       // The operator removed this shipped node; never resurrect it.
@@ -3848,10 +3885,11 @@ for (const unit of shipped.units) {
     if (recordedKey === unit.key || recordedKey.startsWith(`${unit.key}>`)) baseHashes[recordedKey] = hash
   }
   const hasBaseline = Object.keys(baseHashes).length > 0
-  collectHashes(unit.key, unit.lines, next)
+  const unitLines = stripRemoved(unit.lines).lines
+  collectHashes(unit.key, unitLines, next)
   if (!liveByKey.has(unit.key)) continue
   const liveUnit = liveByKey.get(unit.key)
-  const merged = mergeNode(liveUnit.lines, unit.lines, unit.key, baseHashes, hasBaseline)
+  const merged = mergeNode(liveUnit.lines, unitLines, unit.key, baseHashes, hasBaseline)
   const mergedLines = merged.slice(0, contentLength(merged))
   const liveLines = liveUnit.lines.slice(0, contentLength(liveUnit.lines))
   if (mergedLines.join('\n') !== liveLines.join('\n')) {
@@ -4152,7 +4190,7 @@ merge_profile_patch() { # shipped live
     warn "profile patch merge: restored the pre-merge overlay $live (the merge output failed validation)"
     return 0
   }
-  awk -v o_rows="$PROFILE_PATCH_OPERATOR_ROWS" -v o_sections="$PROFILE_PATCH_OPERATOR_SECTIONS" '
+  awk -v o_rows="$PROFILE_PATCH_OPERATOR_ROWS" -v o_sections="$PROFILE_PATCH_OPERATOR_SECTIONS" -v removed_rows="$PROFILE_PATCH_REMOVED_ROWS" '
 function trimid(s) { sub(/^[[:space:]]*- id:[[:space:]]*/, "", s); sub(/[[:space:]]+$/, "", s); return s }
 function blockend(from, to,   e) {
   # Trailing blank lines and comments belong to the next entry preamble; keep
@@ -4171,6 +4209,7 @@ END {
   if (snb == 0) { print "shipped template carries no top-level entries" > "/dev/stderr"; exit 1 }
   n = split(o_rows, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") operator_row[a[i]] = 1
   n = split(o_sections, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") operator_section[a[i]] = 1
+  n = split(removed_rows, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") removed_row[a[i]] = 1
   sb[snb + 1] = sn + 1
   lnb = 0
   for (i = 1; i <= ln; i++) if (l[i] ~ /^- /) { lnb++; lb[lnb] = i }
@@ -4209,6 +4248,7 @@ END {
     first = s[sb[b]]
     if (first ~ /^- id:[[:space:]]*[^[:space:]]+/) {
       id = trimid(first)
+      if (id in removed_row) { print "skipped removed row: " id > "/dev/stderr"; continue }
       if (id in operator_row) { print "skipped operator-state row: " id > "/dev/stderr"; continue }
       if (id in ignore) { print "skipped operator opt-out row: " id > "/dev/stderr"; continue }
       if (id in live_id) continue
@@ -4219,17 +4259,19 @@ END {
       for (i = sb[b]; i <= e; i++) top[++top_c] = s[i]
       print "added row: " id > "/dev/stderr"
     } else if (first ~ /^- insert:[[:space:]]*$/) {
-      nested_n = 0; any_present = 0; missing = 0
+      nested_n = 0; any_present = 0; missing = 0; skip_block = 0
       delete nested
       for (i = sb[b] + 1; i < sb[b + 1]; i++) {
         if (s[i] ~ /^    - id:[[:space:]]*[^[:space:]]+/) {
           y = trimid(s[i]); nested_n++
+          if (y in removed_row) { skip_block = 1; continue }
           if (y in ignore) any_present = 1
           else if (y in live_id) any_present = 1
           else { missing = 1; nested[y] = 1 }
         }
       }
       if (nested_n == 0) { print "unrecognized shipped insert block (no nested row ids)" > "/dev/stderr"; exit 1 }
+      if (skip_block) { print "skipped removed insert row in shipped block" > "/dev/stderr"; continue }
       for (y in nested) if (y in operator_row) { print "shipped insert carries operator-state row: " y > "/dev/stderr"; exit 1 }
       if (any_present && missing) { print "shipped insert block is only partially present in the live patch" > "/dev/stderr"; exit 1 }
       if (any_present) continue

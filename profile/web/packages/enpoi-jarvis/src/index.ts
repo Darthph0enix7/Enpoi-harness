@@ -290,7 +290,7 @@ async function presetPlugins(config: Config, ctx: Context, workdir: string): Pro
     { id: 'tool-ask-user', name: '@deepseek-ai/dsh-tool-ask-user' },
     { id: 'tool-todo', name: '@deepseek-ai/dsh-tool-todo', config: { allowParallelInProgress: true } },
     {
-      id: 'delegation', name: 'cordis:group', group: true, isolate: { workflowEngine: true }, config: [
+      id: 'delegation', name: 'cordis:group', group: true, config: [
         { id: 'tool-subagent-control', name: '@deepseek-ai/dsh-tool-subagent-control', config: { interrupt: false } },
         { id: 'tool-subagent', name: '@deepseek-ai/dsh-tool-subagent', config: { provider: 'spawn', toolName: 'subagent', modelSelection: true, modelDiscovery: true } },
       ],

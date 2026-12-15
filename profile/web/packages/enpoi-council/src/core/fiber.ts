@@ -125,7 +125,7 @@ export const COUNCIL_DENIED_TOOLS = [
   'subagent_claude_code', 'edit', 'write', 'str_replace_editor',
   'plan_mode', 'goal', 'roundtable', 'chorus',
   'memory_save', 'memory_rescind', 'memory_confirm',
-  'workflow', 'ralph',
+  'ralph',
   'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode',
   'job_output', 'job_list', 'job_kill',
   'skill', 'ask_user_question',

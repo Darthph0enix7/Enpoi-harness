@@ -150,7 +150,6 @@ var COUNCIL_DENIED_TOOLS = [
   "memory_save",
   "memory_rescind",
   "memory_confirm",
-  "workflow",
   "ralph",
   "create_goal",
   "get_goal",

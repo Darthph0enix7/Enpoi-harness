@@ -165,10 +165,6 @@
 
 - id: tool-web
   disabled: true
-
-- id: tool-workflow
-  disabled: true
-
 # Windows has no sandbox confinement backend yet (sandbox-local's win32
 # chain is empty); use danger-full-access on Windows so bash commands can
 # run. Other platforms keep the base workspace-write default. DSH_PERMISSION_MODE

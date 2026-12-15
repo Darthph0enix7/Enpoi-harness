@@ -1,4 +1,4 @@
-/** Runtime inspection, session queries, and workflow reports from recorded text. */
+/** Runtime inspection, session queries, and Ralph reports from recorded text. */
 import type { ToolDetailsModel } from '../components/ToolDetails.tsx'
 import { hasSpillNotice } from '@deepseek-ai/dsh-spill-policy/notice'
 import {
@@ -33,19 +33,7 @@ function cordisDetails(name: string, args: Record<string, unknown>, value: unkno
   return null
 }
 
-function workflowDetails(name: string, args: Record<string, unknown>, text: string, t: DetailTranslate): ToolDetailsModel | null {
-  if (name === 'workflow') {
-    const match = /^workflow "([\s\S]*?)" completed \((\d+) agents?\)\.\nReturn value:\n([\s\S]*)$/u.exec(text)
-    if (match === null || match[1] === undefined || match[2] === undefined || match[3] === undefined) return null
-    const value = detailJson(match[3])
-    if (value === undefined) return null
-    const header: DetailItem = {
-      title: match[1], badge: { label: t('detail.status.completed'), tone: 'success' },
-      fields: [{ label: t('detail.field.agents'), value: match[2] }],
-      ...(typeof args.code === 'string' ? { groups: [{ label: t('detail.workflow.script'), items: [{ fields: [], code: { text: args.code, language: 'javascript' } }] }] } : {}),
-    }
-    return detailList([header, ...inspectionItems(value, t)], match[1], t)
-  }
+function ralphDetails(args: Record<string, unknown>, text: string, t: DetailTranslate): ToolDetailsModel | null {
   const separator = '\nFinal report:\n'
   const split = text.indexOf(separator)
   if (split < 0) return null
@@ -150,7 +138,7 @@ function traceDetails(name: string, text: string, t: DetailTranslate, locale: st
 }
 
 /**
- * Present successful inspection, query, and workflow text as named records.
+ * Present successful inspection, query, and Ralph text as named records.
  * @param name - Wire tool name.
  * @param args - Recorded argument object.
  * @param text - Recorded result text.
@@ -168,8 +156,7 @@ export function inspectionDetails(
     case 'cordis_inspect_list':
     case 'cordis_inspect_query':
     case 'cordis_inspect_self': return cordisDetails(name, args, json, t)
-    case 'workflow':
-    case 'ralph': return workflowDetails(name, args, text, t)
+    case 'ralph': return ralphDetails(args, text, t)
     case 'session_search':
     case 'session_event_search': return searchDetails(name, text, t, locale)
     case 'session_event_read': return eventReadDetails(text, t, locale)

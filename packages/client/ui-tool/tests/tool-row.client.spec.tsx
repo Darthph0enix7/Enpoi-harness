@@ -658,7 +658,7 @@ describe('GenericToolCard', () => {
   })
 
   it.each([
-    'bash', 'read', 'grep', 'write', 'run_code', 'unknown_tool',
+    'bash', 'read', 'grep', 'write', 'run_code', 'unknown_tool', 'workflow',
   ] as const)('keeps the %s business family artwork on failure', (toolName) => {
     const failed = result({
       call: { name: toolName, argsRaw: '{}' },
@@ -670,6 +670,18 @@ describe('GenericToolCard', () => {
     const root = view.container.querySelector(`[data-tool="${toolName}"]`)!
     expect(root.querySelector('[data-disclosure-row] > :first-child svg')).not.toBeNull()
     expect(root.querySelector('[data-state]')).toBeNull()
+  })
+
+  it('renders legacy workflow tool calls as generic rows after the tool removal', () => {
+    const legacy = result({
+      name: 'workflow',
+      call: { name: 'workflow', argsRaw: '{"script":"return 1"}' },
+      content: [{ type: 'text', text: 'workflow "snapshot-flow" completed (1 agent).\nReturn value:\n1' }],
+    })
+    const view = render(<GenericToolCard {...props('workflow', legacy)} getFileTriggerProps={() => ({})} />)
+    expect(view.getByText('工具调用')).toBeTruthy()
+    expect(view.container.querySelector('[data-variant="others"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-tool="workflow"]')).not.toBeNull()
   })
 
   it('unknown tools land on the others variant titled Tool call', () => {

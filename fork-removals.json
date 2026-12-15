@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "description": "Fork-owned removals of upstream capabilities. verify-fork-removals.mjs fails release:preflight when a removed package path, profile row, preset row, or model-facing tool registration reappears after an upstream merge.",
+  "removals": [
+    {
+      "id": "workflow-tool",
+      "date": "2026-12-15",
+      "decision": "D57",
+      "reason": "Owner decision: remove the model-facing `workflow` tool completely from the fork. No agent may receive the tool, and no system-prompt text may mention it. The shared workflow engine (packages/workflow/workflow + workflow-ptc) stays only because the kept fixed Ralph loop (tool-ralph) genuinely depends on ctx.workflowEngine.",
+      "removedPackages": [
+        "packages/workflow/tool-workflow",
+        "packages/client/ui-workflow-run"
+      ],
+      "removedPackageNames": [
+        "@deepseek-ai/dsh-tool-workflow",
+        "@deepseek-ai/dsh-client-ui-workflow-run"
+      ],
+      "forbiddenProfileRows": [
+        "tool-workflow"
+      ],
+      "forbiddenToolNames": [
+        "workflow"
+      ],
+      "legacySessionEventTypes": [
+        "tool-workflow/run-start",
+        "tool-workflow/agent-start",
+        "tool-workflow/agent-end",
+        "tool-workflow/run-end"
+      ],
+      "migration": "scripts/migrations/002-remove-workflow-tool.mjs"
+    }
+  ]
+}

@@ -97,7 +97,7 @@ const LIVE_OBSERVED_TOOLS: readonly string[] = [
   'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update', 'todo_write',
   'interrupt_agent',
   'tool_groups', 'update_goal', 'wait_agent', 'web_fetch', 'whiteboard_forget',
-  'whiteboard_pin', 'whiteboard_read', 'whiteboard_unpin', 'whiteboard_write', 'workflow',
+  'whiteboard_pin', 'whiteboard_read', 'whiteboard_unpin', 'whiteboard_write',
   'write',
 ].sort()
 

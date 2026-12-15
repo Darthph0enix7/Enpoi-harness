@@ -21,7 +21,7 @@ const VOCABULARY = new Set([
   'job_output', 'job_kill', 'job_list',
   'session_search', 'session_event_search', 'session_event_read', 'session_event_trace', 'session_trace',
   'create_goal', 'get_goal', 'update_goal',
-  'workflow', 'ralph',
+  'ralph',
   'send_message', 'list_agents', 'wait_agent', 'interrupt_agent',
   'peer_status', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel',
   'diagnostics_report', 'session_debug',
@@ -43,10 +43,6 @@ const SECTIONS: PromptSectionLike[] = [
   {
     name: 'tool:goal', order: 2400,
     text: 'create_goal may infer goal intent from a direct human request in any language. After session resume or fork, an active goal is disarmed: when a human asks to continue or resume in any wording or language, use update_goal action resume to rearm it.',
-  },
-  {
-    name: 'tool:workflow', order: 2600,
-    text: 'Use the workflow tool ONLY when the user explicitly asks for a workflow or for large multi-agent orchestration: you write a JavaScript script (the tool description documents the exact format) that fans work out across many subagents with phases and structured results. For one or two delegations, prefer plain subagent calls.',
   },
   {
     name: 'tool:ralph', order: 2700,
@@ -81,7 +77,6 @@ describe('prompt-surface honesty', () => {
     expect(names).not.toContain('tool:jobs')
     expect(names).not.toContain('tool:session-query')
     expect(names).not.toContain('tool:goal')
-    expect(names).not.toContain('tool:workflow')
     expect(names).not.toContain('tool:ralph')
     // The advertised meta-tool and the advertised present tool survive.
     expect(names).toContain('tool-groups:menu')
