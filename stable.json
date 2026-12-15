@@ -1,8 +1,17 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-14T20:24:52.483Z",
+  "generatedAt": "2026-12-15T08:29:39.135Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.47",
+      "commit": "75ec6d6",
+      "releasedAt": "2026-12-15T07:13:35.000Z",
+      "notes": [
+        "feat(enpoi-jarvis): Jarvis-owned MCP servers, skills, tools and memory in preset scope",
+        "fix(mcp-client): wait for dynamic header provider, reconnect on refresh, publish status"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.46",
       "commit": "8c94e9a",
@@ -581,23 +590,6 @@
         "fix(ui-conversation): drop the upstream Preview badge beside the hero title (D53)",
         "feat(cli): default TUI entry, explicit tailscale command, service freshness, installer polish",
         "feat(starters): route automation and plugin starters through slash commands"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.1",
-      "commit": "502a35d",
-      "releasedAt": "2026-12-03T23:30:08.000Z",
-      "notes": [
-        "docs(release-2): scratch-service proof, rollback, and F3 verification",
-        "fix(installer): show systemd journal tail on service health failure",
-        "fix(release-2): align merged client effect, catalogs, and release tests",
-        "docs(tui-fork-spike): HOTFIX-POLISH report",
-        "fix(release): version by release count, hide preview notice, recover dead-model sends",
-        "fix(goal): stop autonomous rounds after no progress; explicit-only goals",
-        "fix(session): heal retired model heads on old sessions",
-        "test(ui-update): include the restart notice in hand-built UI state",
-        "fix(update): safe profile merge, macOS reload, HTTP health, restart notice",
-        "fix(update): honest prepare attach, CLI-staged visibility, turn warnings, temp sweep"
       ]
     }
   ]
