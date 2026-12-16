@@ -1,8 +1,19 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-15T15:48:02.932Z",
+  "generatedAt": "2026-12-16T01:02:23.438Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.49",
+      "commit": "1ae324c",
+      "releasedAt": "2026-12-16T00:31:17.000Z",
+      "notes": [
+        "fix(tui): refresh vendored TUI lockfile after workflow tool removal",
+        "fix(ui): JarvisSettings theme tokens, hairlines, hover media, elevated scrollbar rebind",
+        "feat(workflow): remove model-facing workflow tool and its UI (D57)",
+        "fix(llm-retry): allow one retry after a first idle-timeout attempt"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.48",
       "commit": "579f2fd",
@@ -569,21 +580,6 @@
         "feat(connections): symmetric device pairing, sealed LAN transport, pair entries",
         "fix(sessions-sidebar): group ungrouped sessions by cwd and restore visibility",
         "feat(connections): contract, shared tailscale probe, host remote switch + LAN listeners"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.3",
-      "commit": "9863ba1",
-      "releasedAt": "2026-12-04T12:41:30.000Z",
-      "notes": [
-        "docs(release-2.3): candidate report, gates, and scratch proofs",
-        "fix(auth): thread the TCP peer address to the root-page re-authentication",
-        "fix(rebrand): replace the built productTitle in every quote shape",
-        "fix(release-2.3): address install-lane review findings",
-        "docs(tui-fork-spike): HOTFIX-COMPACTION report and proof",
-        "fix(compaction): keep pressure sane when the output reservation fills the window",
-        "fix(llm-pi-ai): bound a persisted output capability as a request cap",
-        "fix(install): prebuilt runtime-only install, safe cwd, tokenized opener, loopback auth, wizard key persistence"
       ]
     }
   ]
