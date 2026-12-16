@@ -158,9 +158,10 @@
       "compiler": "0.25.12"
     },
     "enpoi-preset-authoring": {
-      "sourceInputs": "596f0900a9809bb16ebafbf3b7642feca1f5785b9cc8fbc80b11c5e5f33f4807",
-      "outputSha": "a610c35ef659cc7b1c9b58df3191bed481cd910036472228c951682aaf3d848d",
-      "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
+      "sourceInputs": "ca0765036b004120f76af33da0973b0380aa9449d452dbb8f35c6318f9bab9c1",
+      "outputSha": "bec6e83170989f27363b6db49fa69d896ee57256a471e42899a665ffb0a57457",
+      "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
+      "compiler": "0.28.2"
     },
     "enpoi-provider-sync": {
       "sourceInputs": "54de00f5f7a07b524dc13f3962e593bea86a9781614ef80f086a63e49599a611",

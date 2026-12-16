@@ -61,6 +61,7 @@ for (const catalog of [
   'verify-client-catalog',
   'verify-tool-catalog',
   'verify-plugin-packages',
+  'verify-profile-plugins',
 ]) {
   pnpm(['run', catalog])
 }

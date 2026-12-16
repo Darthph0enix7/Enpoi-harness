@@ -83,6 +83,16 @@ export type { JsonlCompression } from './format.ts'
 const COLD_LOG_MEMO_MAX_ENTRIES = 2
 
 /**
+ * Internal memory bound for the cold-log handoff memo. A decoded log keeps
+ * every event object alive; memoizing a multi-hundred-megabyte history (the
+ * largest operator Sessions carry tens of thousands of events) would pin it in
+ * the heap across unrelated requests, so only small logs participate in the
+ * read-after-read handoff and large logs are released after their caller drops
+ * them.
+ */
+const COLD_LOG_MEMO_MAX_EVENTS = 4_096
+
+/**
  * Session-directory sidecar naming a routed live batch whose final drain
  * failed. It lives beside the log until the next write open (or re-create)
  * re-appends it, and is removed with the session directory on delete.
@@ -1235,6 +1245,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
   /** Insert one parsed log into the bounded handoff cache. */
   private memoizeStoredLog(id: SessionId, stored: StoredLog): void {
     this.coldLogMemo.delete(id)
+    if (stored.events.length > COLD_LOG_MEMO_MAX_EVENTS) return
     this.coldLogMemo.set(id, stored)
     for (const oldest of this.coldLogMemo.keys()) {
       if (this.coldLogMemo.size <= COLD_LOG_MEMO_MAX_ENTRIES) break

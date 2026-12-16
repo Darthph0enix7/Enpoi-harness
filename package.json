@@ -178,6 +178,7 @@
     "verify-v3-event-vocabulary": "tsx scripts/verify-v3-event-vocabulary.ts",
     "verify-session-format-catalog": "tsx scripts/gen-session-format-catalog.ts --check",
     "verify-profile-bundles": "tsx scripts/verify-profile-bundles.ts",
+    "verify-profile-plugins": "tsx scripts/verify-profile-plugins.ts",
     "gen-third-party-notices": "tsx scripts/gen-third-party-notices.ts",
     "verify-third-party-notices": "tsx scripts/gen-third-party-notices.ts --check",
     "gen-module-graph": "tsx scripts/gen-module-graph.ts",

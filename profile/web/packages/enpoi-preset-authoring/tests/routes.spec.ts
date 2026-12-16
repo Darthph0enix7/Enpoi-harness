@@ -225,3 +225,36 @@ describe('fence and method handling', () => {
     expect(unknown.status).toBe(404)
   })
 })
+
+describe('plugin lifecycle', () => {
+  it('disposes the /sidebar/presets route on disposal so a reload never duplicates it', () => {
+    const routes = new Map<string, Handler>()
+    const disposers: Array<() => void> = []
+    const ctx = {
+      get(name: string) {
+        if (name === 'webServer') {
+          return {
+            register: (spec: { path: string; handler: Handler }) => {
+              if (routes.has(spec.path)) throw new Error(`duplicate prefix route ${JSON.stringify(spec.path)}`)
+              routes.set(spec.path, spec.handler)
+              return () => { routes.delete(spec.path) }
+            },
+          }
+        }
+        if (name === 'webRuntime') return { trustedHosts: [] as string[] }
+        if (name === 'configEditor') return { entries: () => [] }
+        return undefined
+      },
+      effect: (fn: () => unknown) => {
+        const dispose = fn()
+        if (typeof dispose === 'function') disposers.push(dispose as () => void)
+      },
+    }
+    apply(ctx as never, {})
+    expect(routes.has('/sidebar/presets')).toBe(true)
+    for (const dispose of disposers.splice(0).reverse()) dispose()
+    expect(routes.has('/sidebar/presets')).toBe(false)
+    expect(() => apply(ctx as never, {})).not.toThrow()
+    expect(routes.has('/sidebar/presets')).toBe(true)
+  })
+})

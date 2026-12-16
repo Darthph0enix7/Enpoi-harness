@@ -35,6 +35,7 @@ export type ProjectionBackfillOutcome =
   | 'skipped-served'
   | 'skipped-missing'
   | 'skipped-unsupported'
+  | 'skipped-oversized'
   | 'failed'
 
 /** One examined session's outcome, emitted as the pass advances. */
@@ -64,6 +65,27 @@ export interface ProjectionBackfillOptions {
   readonly keys?: readonly ProjectionBackfillKey[]
   /** Milliseconds to yield between sessions so a large pass cannot starve the host. */
   readonly delayMs?: number
+  /**
+   * Wall-clock budget for one pass in milliseconds. The pass stops between
+   * sessions once the budget is spent and reports `stoppedEarly: true`; a later
+   * run (or boot) resumes from the still-unserved remainder. Absent means no
+   * wall-clock bound (interactive/backfill endpoint callers).
+   */
+  readonly budgetMs?: number
+  /**
+   * Sessions examined per immediate-turn batch. After each batch the pass yields
+   * to the event loop with `setImmediate` even when `delayMs` is zero, so a
+   * large maintenance pass never blocks request handling. Default 8.
+   */
+  readonly batchSize?: number
+  /**
+   * Stored-artifact byte ceiling for a background pass. Sessions whose stored
+   * log exceeds it are skipped (`skipped-oversized`) and stay served from their
+   * existing checkpoint (or refold when opened on demand), so one multi-
+   * hundred-megabyte history cannot pin gigabytes of decoded events in the
+   * boot-maintenance path. Absent means no size cap.
+   */
+  readonly maxBytes?: number
   /** Stop after this many sessions were folded; the next run resumes from the unserved remainder. */
   readonly limit?: number
   /** Cancellation checked between sessions; an abort returns the partial report. */
@@ -94,6 +116,8 @@ export interface ProjectionBackfillReport {
   readonly skippedMissing: number
   /** Sessions whose log the running harness refuses to interpret (not migratable). */
   readonly skippedUnsupported: number
+  /** Sessions whose stored log exceeds the caller's background-maintenance byte cap. */
+  readonly skippedOversized: number
   /** Sessions whose read or write failed; the pass continued past them. */
   readonly failed: number
   /** One entry per failed session: the honest reason it stays blank. */
@@ -160,6 +184,29 @@ export async function backfillProjectionCache(
   if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
     throw new Error('session-query: projection backfill limit must be a positive integer')
   }
+  const budgetMs = options.budgetMs
+  if (budgetMs !== undefined && (!Number.isFinite(budgetMs) || budgetMs < 0)) {
+    throw new Error('session-query: projection backfill budgetMs must be a non-negative number')
+  }
+  const batchSize = options.batchSize ?? 8
+  if (!Number.isInteger(batchSize) || batchSize < 1) {
+    throw new Error('session-query: projection backfill batchSize must be a positive integer')
+  }
+  const maxBytes = options.maxBytes
+  if (maxBytes !== undefined && (!Number.isFinite(maxBytes) || maxBytes < 0)) {
+    throw new Error('session-query: projection backfill maxBytes must be a non-negative number')
+  }
+  const sizes = new Map<string, number>()
+  if (maxBytes !== undefined) {
+    try {
+      const snapshots = await persistence.list(options.signal === undefined ? undefined : { signal: options.signal })
+      for (const snapshot of snapshots) {
+        if (snapshot.sizeBytes !== undefined) sizes.set(snapshot.header.id, snapshot.sizeBytes)
+      }
+    } catch {
+      // Size metadata is advisory: a backend that cannot list sizes simply runs uncapped.
+    }
+  }
 
   const headers: SessionHeader[] = []
   let skippedMissing = 0
@@ -177,12 +224,19 @@ export async function backfillProjectionCache(
   let skippedLive = 0
   let skippedServed = 0
   let skippedUnsupported = 0
+  let skippedOversized = 0
   let failed = 0
   const failures: ProjectionBackfillFailure[] = []
   let stoppedEarly = false
   let examined = 0
+  let inBatch = 0
+  const startedAt = performance.now()
   for (const header of headers) {
     if (options.signal?.aborted === true) {
+      stoppedEarly = true
+      break
+    }
+    if (budgetMs !== undefined && examined > 0 && performance.now() - startedAt >= budgetMs) {
       stoppedEarly = true
       break
     }
@@ -200,6 +254,11 @@ export async function backfillProjectionCache(
       && servesKeys(cache, header, options.keys)) {
       skippedServed += 1
       report('skipped-served')
+      continue
+    }
+    if (maxBytes !== undefined && (sizes.get(id) ?? 0) > maxBytes) {
+      skippedOversized += 1
+      report('skipped-oversized')
       continue
     }
     if (limit !== undefined && folded >= limit) {
@@ -222,7 +281,13 @@ export async function backfillProjectionCache(
         report('failed')
       }
     }
-    if (delayMs > 0) await new Promise(resolve => { setTimeout(resolve, delayMs) })
+    if (delayMs > 0) {
+      await new Promise((resolve) => { setTimeout(resolve, delayMs) })
+      inBatch = 0
+    } else if (++inBatch >= batchSize) {
+      inBatch = 0
+      await new Promise<void>((resolve) => { setImmediate(resolve) })
+    }
   }
 
   return {
@@ -232,6 +297,7 @@ export async function backfillProjectionCache(
     skippedServed,
     skippedMissing,
     skippedUnsupported,
+    skippedOversized,
     failed,
     failures,
     stoppedEarly,

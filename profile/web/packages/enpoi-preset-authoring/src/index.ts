@@ -506,6 +506,8 @@ export function apply(ctx: Context, _config: PresetAuthoringConfig): void {
         }
       },
     })
-    return () => { void dispose }
+    return () => {
+      if (typeof dispose === 'function') (dispose as () => void)()
+    }
   }, 'dsh-enpoi-preset-authoring: /sidebar/presets routes')
 }

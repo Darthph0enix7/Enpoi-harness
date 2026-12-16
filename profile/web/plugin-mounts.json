@@ -1,0 +1,37 @@
+{
+  "$comment": "Profile packages that are intentionally not mounted by the shipped Web profile. Every package under profile/web/packages must be mounted by a dsh.profile.bundles entry, referenced by a profile/preset row name, or listed here with the reason it is not a Web-host plugin. scripts/verify-profile-plugins.ts fails the release preflight on any unlisted package.",
+  "nonMounted": {
+    "dsh-enpoi-contracts": {
+      "kind": "library",
+      "reason": "Plain TypeScript leaf: shared zod schemas and type augmentations, no Cordis plugin mount"
+    },
+    "dsh-enpoi-jarvis": {
+      "kind": "opt-in",
+      "reason": "Opt-in Jarvis worker plugin: operator enables the row in the live profile patch; not part of the shipped template"
+    },
+    "dsh-enpoi-jarvis-worker": {
+      "kind": "separate-profile",
+      "reason": "Jarvis worker profile bundle, seeded into the worker home by the worker profile installer"
+    },
+    "dsh-enpoi-job-guard": {
+      "kind": "separate-profile",
+      "reason": "Mounted only in a job-owned worker composition (enpoi-jarvis-worker patch)"
+    },
+    "dsh-enpoi-peer-carrier": {
+      "kind": "separate-profile",
+      "reason": "Mounted by the dsh-enpoi-worker-app overlay for headless workers"
+    },
+    "dsh-enpoi-peer-identity": {
+      "kind": "separate-profile",
+      "reason": "Mounted by the dsh-enpoi-worker-app overlay for headless workers"
+    },
+    "dsh-enpoi-worker-app": {
+      "kind": "separate-profile",
+      "reason": "Worker overlay bundle for the worker profile (no browser/operator surfaces)"
+    },
+    "dsh-enpoi-worker-credentials": {
+      "kind": "separate-profile",
+      "reason": "Mounted by the worker-profile overlays (worker-app and jarvis-worker patches)"
+    }
+  }
+}

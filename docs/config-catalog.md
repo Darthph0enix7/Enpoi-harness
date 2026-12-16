@@ -385,6 +385,16 @@ export interface Config {
   readonly contextRepairMaxReplacementChars?: number
   /** Maximum serialized context-repair preview bytes; default 512 KiB. */
   readonly contextRepairMaxPreviewBytes?: number
+  /** Delay after boot before the first low-priority projection-maintenance slice; default 30 s. */
+  readonly bootMaintenanceDelayMs?: number
+  /** Wall-clock budget of one projection-maintenance slice; default 15 s. */
+  readonly bootMaintenanceBudgetMs?: number
+  /** Sessions examined per event-loop batch in one maintenance slice; default 8. */
+  readonly bootMaintenanceBatchSize?: number
+  /** Quiet gap before the next maintenance slice after a budget-bounded pass; default 45 s. */
+  readonly bootMaintenancePauseMs?: number
+  /** Stored-log byte ceiling for background refolds; default 512 KiB. Larger histories refold on demand. */
+  readonly bootMaintenanceMaxLogBytes?: number
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-api-session-controller -->
@@ -4506,7 +4516,7 @@ export type SessionLogCompressionLevel = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
 
 ## `@deepseek-ai/dsh-session-persistence-jsonl`
 
-- `source`: [`packages/session/session-persistence-jsonl/src/index.ts:117`](../packages/session/session-persistence-jsonl/src/index.ts)
+- `source`: [`packages/session/session-persistence-jsonl/src/index.ts:127`](../packages/session/session-persistence-jsonl/src/index.ts)
 
 ```ts config-catalog
 /** Plugin config for the JSONL backend's root, physical encoding, and listing concurrency. */

@@ -182,6 +182,16 @@ export interface Config {
   readonly contextRepairMaxReplacementChars?: number
   /** Maximum serialized context-repair preview bytes; default 512 KiB. */
   readonly contextRepairMaxPreviewBytes?: number
+  /** Delay after boot before the first low-priority projection-maintenance slice; default 30 s. */
+  readonly bootMaintenanceDelayMs?: number
+  /** Wall-clock budget of one projection-maintenance slice; default 15 s. */
+  readonly bootMaintenanceBudgetMs?: number
+  /** Sessions examined per event-loop batch in one maintenance slice; default 8. */
+  readonly bootMaintenanceBatchSize?: number
+  /** Quiet gap before the next maintenance slice after a budget-bounded pass; default 45 s. */
+  readonly bootMaintenancePauseMs?: number
+  /** Stored-log byte ceiling for background refolds; default 512 KiB. Larger histories refold on demand. */
+  readonly bootMaintenanceMaxLogBytes?: number
 }
 
 /** Deployment policy after schema defaults have been applied. */
@@ -235,6 +245,11 @@ export class SessionController extends TypertRemoteService {
     contextRepairMaxArtifactBytes: z.number().step(1).min(1).default(DEFAULT_CONTEXT_REPAIR_LIMITS.maxArtifactBytes),
     contextRepairMaxReplacementChars: z.number().step(1).min(1).default(DEFAULT_CONTEXT_REPAIR_LIMITS.maxReplacementChars),
     contextRepairMaxPreviewBytes: z.number().step(1).min(1).default(DEFAULT_CONTEXT_REPAIR_LIMITS.maxPreviewBytes),
+    bootMaintenanceDelayMs: z.number().step(1).min(0).default(30_000),
+    bootMaintenanceBudgetMs: z.number().step(1).min(1).default(15_000),
+    bootMaintenanceBatchSize: z.number().step(1).min(1).default(8),
+    bootMaintenancePauseMs: z.number().step(1).min(0).default(45_000),
+    bootMaintenanceMaxLogBytes: z.number().step(1).min(1).default(512 * 1024),
   })
 
   private readonly agents: ApiSessionAgentController
@@ -303,7 +318,13 @@ export class SessionController extends TypertRemoteService {
     this.wireLogRoot = internals.wireLogRoot
     ctx.plugin(SessionFileReferences)
     ctx.plugin(SessionMediaReferences)
-    ctx.plugin(SessionProjectionBackfill)
+    ctx.plugin(SessionProjectionBackfill, {
+      delayMs: config.bootMaintenanceDelayMs ?? 30_000,
+      budgetMs: config.bootMaintenanceBudgetMs ?? 15_000,
+      batchSize: config.bootMaintenanceBatchSize ?? 8,
+      pauseMs: config.bootMaintenancePauseMs ?? 45_000,
+      maxBytes: config.bootMaintenanceMaxLogBytes ?? 512 * 1024,
+    })
     ctx.plugin(SessionSkillCatalog)
     // An archived Session, or a subagent descendant of one, runs no model step
     // until it is restored; what it still runs is stopped by the owners that

@@ -24,6 +24,28 @@ const NO_STORE = { 'Cache-Control': 'private, no-store' } as const
 
 /** Delay before the low-priority boot maintenance pass (projection refold + prune). */
 const BOOT_MAINTENANCE_DELAY_MS = 30_000
+/** Wall-clock slice one boot maintenance pass may spend before yielding to a later slice. */
+const BOOT_MAINTENANCE_BUDGET_MS = 15_000
+/** Sessions examined per event-loop batch inside one boot maintenance pass. */
+const BOOT_MAINTENANCE_BATCH_SIZE = 8
+/** Quiet gap between maintenance slices when a pass stopped at its budget. */
+const BOOT_MAINTENANCE_PAUSE_MS = 45_000
+/** Default stored-log ceiling (4 MiB) for the low-priority background refold pass. */
+const BOOT_MAINTENANCE_MAX_BYTES = 512 * 1024
+
+/** Deployment policy for the low-priority boot maintenance pass. */
+export interface BootMaintenancePolicy {
+  /** Delay after boot or wake before the first maintenance slice. */
+  readonly delayMs?: number
+  /** Wall-clock budget per slice; the pass resumes after pauseMs when exhausted. */
+  readonly budgetMs?: number
+  /** Sessions examined per event-loop batch before a setImmediate yield. */
+  readonly batchSize?: number
+  /** Quiet gap before the next slice after a budget-bounded pass. */
+  readonly pauseMs?: number
+  /** Stored-log byte ceiling for background refolds; larger histories refold on demand. */
+  readonly maxBytes?: number
+}
 
 /**
  * One-shot boot maintenance: refold projection rows the cache has not served
@@ -33,18 +55,45 @@ const BOOT_MAINTENANCE_DELAY_MS = 30_000
  * must never block the host from serving.
  * @param ctx - host context supplying the session and projection services.
  */
-async function runBootMaintenance(ctx: Context, signal?: AbortSignal): Promise<void> {
+async function runBootMaintenance(
+  ctx: Context,
+  signal?: AbortSignal,
+  policy: BootMaintenancePolicy = {},
+): Promise<{ readonly pending: boolean }> {
+  // Only refold sessions whose cached rows do not already serve the currently
+  // registered client-visible projections. Asking for the summary key set keeps
+  // an up-to-date cache a zero-log-read skip instead of re-reading every stored
+  // Session log (including multi-hundred-megabyte histories) on every boot.
+  const projections = ctx.get('sessionProjections') as { summaryKeys?: () => ReadonlySet<string> } | undefined
+  const summaryKeys = projections?.summaryKeys?.()
+  const keys: ProjectionBackfillKey[] | undefined = summaryKeys === undefined || summaryKeys.size === 0
+    ? undefined
+    : [...summaryKeys] as ProjectionBackfillKey[]
+  let stoppedEarly = false
   try {
-    const report = await backfillProjectionCache(ctx, { limit: 4_000, delayMs: 5, ...signal === undefined ? {} : { signal } })
+    const report = await backfillProjectionCache(ctx, {
+      limit: 4_000,
+      delayMs: 0,
+      budgetMs: policy.budgetMs ?? BOOT_MAINTENANCE_BUDGET_MS,
+      batchSize: policy.batchSize ?? BOOT_MAINTENANCE_BATCH_SIZE,
+      maxBytes: policy.maxBytes ?? BOOT_MAINTENANCE_MAX_BYTES,
+      ...(keys === undefined ? {} : { keys }),
+      ...signal === undefined ? {} : { signal },
+    })
+    stoppedEarly = report.stoppedEarly
     if (report.folded > 0) {
-      ctx.logger.info(`session-controller: projection backfill folded ${String(report.folded)} session(s) of ${String(report.total)}`)
+      ctx.logger.info(
+        `session-controller: projection backfill folded ${String(report.folded)} session(s) of ${String(report.total)}`
+        + (report.stoppedEarly ? ' (slice budget reached; continues in a later slice)' : ''),
+      )
     }
   } catch (error: unknown) {
     ctx.logger.warn(`session-controller: boot projection backfill failed: ${String(error)}`)
-    return
+    return { pending: false }
   }
   // A sleep pause aborts the fold loop; wake resumes from the remaining rows.
-  if (signal?.aborted === true) return
+  if (signal?.aborted === true) return { pending: true }
+  if (stoppedEarly) return { pending: true }
   try {
     const report = await pruneEmptySessions(ctx)
     if (report.pruned.length > 0) {
@@ -53,6 +102,7 @@ async function runBootMaintenance(ctx: Context, signal?: AbortSignal): Promise<v
   } catch (error: unknown) {
     ctx.logger.warn(`session-controller: boot empty-session prune failed: ${String(error)}`)
   }
+  return { pending: false }
 }
 
 /**
@@ -100,7 +150,7 @@ async function parseOptions(request: Request): Promise<{ options: ProjectionBack
  */
 export const SessionProjectionBackfill = {
   inject: ['connection', 'sessionQuery', 'sessionPersistence', 'sessions', 'sessionProjectionCache'],
-  apply(ctx: Context): void {
+  apply(ctx: Context, policy: BootMaintenancePolicy = {}): void {
     ctx.effect(() => ctx.connection.fetch.register({
       path: '/api/session-projections/backfill',
       methods: ['POST'],
@@ -140,8 +190,12 @@ export const SessionProjectionBackfill = {
           if (disposed || sleeping || completed) return
           controller = new AbortController()
           const signal = controller.signal
-          void runBootMaintenance(ctx, signal).finally(() => {
-            if (!signal.aborted && !disposed) completed = true
+          void runBootMaintenance(ctx, signal, policy).then(({ pending }) => {
+            if (signal.aborted || disposed) return
+            if (pending) schedule(policy.pauseMs ?? BOOT_MAINTENANCE_PAUSE_MS)
+            else completed = true
+          }, (error: unknown) => {
+            ctx.logger.warn(`session-controller: boot maintenance pass failed: ${String(error)}`)
           })
         }, delayMs)
         timer.unref?.()
@@ -157,7 +211,7 @@ export const SessionProjectionBackfill = {
         sleeping = false
         if (!completed) schedule(5_000)
       })
-      schedule(BOOT_MAINTENANCE_DELAY_MS)
+      schedule(policy.delayMs ?? BOOT_MAINTENANCE_DELAY_MS)
       return () => {
         disposed = true
         if (timer !== undefined) clearTimeout(timer)
