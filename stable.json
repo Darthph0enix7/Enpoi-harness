@@ -1,8 +1,17 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-16T10:52:32.867Z",
+  "generatedAt": "2026-12-16T13:26:05.524Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.51",
+      "commit": "22f645a",
+      "releasedAt": "2026-12-16T12:35:33.000Z",
+      "notes": [
+        "fix(boot,power): bound boot maintenance, dispose preset routes, guard plugin mounts",
+        "fix(profile): mount enpoi-power bundle"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.50",
       "commit": "f83e590",
@@ -543,23 +552,6 @@
         "feat(sync): portable normalization, first-contact baseline, convergent resolve, run state",
         "docs(release-2.6): integration report, gates, artifact sha256, evidence",
         "feat(release-2.6): shared ranked device transport, Connections parity, QR preview"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.5",
-      "commit": "b187d8e",
-      "releasedAt": "2026-12-05T16:15:58.000Z",
-      "notes": [
-        "docs(release-2.5): pairing blocker fix report, Web-only pairing proofs, artifact sha256",
-        "fix(release-2.5): admit sealed LAN peer calls and clarify CLI accept when the Host is down",
-        "fix(release-2.5): Host-wide persisted pairing, current endpoints, CLI accept over Host RPC",
-        "docs(release-2.5): integration report, gates, artifact sha256, proofs",
-        "fix(release-2.5): pair routes refuse on remote-off for every transport",
-        "feat(release-2.5): remote-connection model, R25 integration fixes",
-        "fix(update): quarantine profile strays, truthful from-version, real failure reason",
-        "fix(connections): real device pairing, transports, LAN switch, safe restart",
-        "fix(update): single stop/swap/start sequence, HMR install hold, lock release, worker adopt",
-        "feat(sidebar,capabilities): one Other group and one continuous drawer"
       ]
     }
   ]
