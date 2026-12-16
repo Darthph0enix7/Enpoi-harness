@@ -1,8 +1,18 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-16T13:26:05.580Z",
+  "generatedAt": "2026-12-16T22:37:54.149Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.52",
+      "commit": "663ead6",
+      "releasedAt": "2026-12-16T21:32:22.000Z",
+      "notes": [
+        "fix(prompts): replace tool-ban prose with restriction-backed wording",
+        "feat(jarvis): tool-groups seat, prompt migration, seat group settings",
+        "feat(tool-groups): seat policies, unlisted deny, compressor grouping, auto-detach"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.51",
       "commit": "22f645a",
@@ -530,28 +540,6 @@
       "releasedAt": "2026-12-06T02:30:12.000Z",
       "notes": [
         "fix(boot): stop settings re-projection from starving the 2.6 Host"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.6",
-      "commit": "e754358",
-      "releasedAt": "2026-12-06T00:51:48.000Z",
-      "notes": [
-        "fix(ci): drop FORCE_BUILD from release workflow (runners have no esbuild; verified prebuilt bundles ship)",
-        "docs(release-2.6): finish-lane notes, gates, and partial sync screenshots",
-        "fix(build): project harness peers before profile declaration builds",
-        "feat(settings): inline pending deletions and conflicts where the item lives",
-        "feat(sync): forward live progress, show flow/progress in CLI, consume in Web",
-        "docs(release-2.6): note OBSERVATION 1 is installer/test-harness, not product",
-        "docs(release-2.6): point artifact sha256 at the rebuilt sync artifact",
-        "docs(release-2.6): sync rework report, gates, real-2.5 migration, artifact sha256",
-        "build(profile): rebuild prebuilt web plugin bundles with the sync/skills changes",
-        "test(sync): poll for the deferred bundle install instead of a fixed sleep",
-        "fix(sync): exclude the fetched provider model catalog from provider identity",
-        "feat(sync-ui): peer modes, effective flow, progress, keys popover, per-page deletion",
-        "feat(sync): portable normalization, first-contact baseline, convergent resolve, run state",
-        "docs(release-2.6): integration report, gates, artifact sha256, evidence",
-        "feat(release-2.6): shared ranked device transport, Connections parity, QR preview"
       ]
     }
   ]
