@@ -115,8 +115,7 @@ describe('tool-inventory fixtures', () => {
     // Names the audit observed on the live default wire but that no group owns:
     // the deny-only filter must never hide them (fail open).
     const ungrouped = [
-      'web_fetch', 'run_code', 'compressor_retrieve',
-      'custom_research-fetch', 'custom_research-verify',
+      'run_code', 'custom_research-fetch', 'custom_research-verify',
       'send_message', 'interrupt_agent', 'list_agents', 'wait_agent', 'mcp', 'tool_groups',
     ]
 

@@ -50,6 +50,11 @@ and every other string in the menu and meta-tool output stays English.
   `operator-defined group`, `mode` to `on-demand`, `enabled` to `true`, and it never
   pre-attaches.
 - `seats.<seat>.preAttach` (string[]) — replaces the group-level pre-attach union, as before.
+- `seats.<seat>.unlisted` (`deny` | `keep`, default `keep`) — how a seat treats tools that belong to no group it may use. `deny` is the shipped Jarvis seat policy: every roster tool outside the seat's allowed static/attached groups is removed from the presented catalog (the `tool_groups` meta-tool stays visible). Operator seats keep `keep` (fail open).
+- `seats.<seat>.groups` (`Record<groupId, boolean>`) — per-seat group on/off toggles, merged over the shipped seat defaults. The Jarvis seat ships `{ core: true, memory: true, mcp: true, jarvis: true }`; the Settings → Jarvis tab edits these toggles in `enpoi-orchestration.toolGroups.seats.jarvis.groups`.
+- `autoDetachTurns` (non-negative integer, default `20`, `0` = never) — an attached on-demand group that has no member call for this many consecutive `turn/end` boundaries is detached automatically with a durable `tool-groups/change` event. Seat-declared pre-attach groups (the creator's authoring trio) are exempt. A member call in a turn resets the group's counter.
+
+Two shipped static groups carry pattern members resolved against the live registry roster: `mcp` (`mcp__*`: hub/browser/Jarvis-owned MCP tools) and `jarvis` (`jarvis_skill_write`, `jarvis_*`: assistant-authored tools). The `compressor` static group owns `compressor_retrieve`, so the tool is presented only where `dsh-compressor` registered it and the seat allows the group (the Jarvis seat does not).
 
 Effective (post-override) membership is visible two ways: `tool_groups` action `list` shows
 every enabled on-demand family with its member names, and the boot witness logs one
@@ -65,8 +70,10 @@ all fail **open**: nothing is hidden.
   operator override (with the usual warning).
 - Membership is deny-driven: a custom on-demand group that names a tool a static group also owns
   hides that tool while detached. Keep custom groups to tools no shipped group owns.
-- Only `peer`, `debug`, and `creator` ship as on-demand; the other families stay static until the
+- Only `peer`, `debug`, `creator`, and `connections` ship as on-demand; the other families stay static until the
   pilot's measurement clears them (doc 80 §7).
+- Seat `groups` toggles are stored in the orchestration document; a group restricted by its own `seats` list (for
+  example `automation` to `creator`) is still unavailable to the Jarvis seat even if its toggle is turned on.
 - The menu section uses a literal order (`2950`); a named `SECTION_ORDERS` entry in
   `dsh-system-prompt` is the follow-up.
 - Subagent children start on the base surface; group inheritance from a parent session is not

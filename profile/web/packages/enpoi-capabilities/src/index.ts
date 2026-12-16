@@ -225,9 +225,11 @@ export const OrchestrationSettingsSchema = Schema.object({
   // the board tools may commit it through the settings revision fence.
   board: live(Schema.dict(Schema.any()).default({})),
   // Tool-group overrides (doc 80): `groups.<id>.{enabled,members,mode,seats}`
-  // — an id outside the shipped set defines a custom group — and
-  // `seats.<seat>.preAttach`. Declared so the namespace contract admits the
-  // key; the shipped group catalog lives in dsh-enpoi-tool-groups.
+  // — an id outside the shipped set defines a custom group —
+  // `seats.<seat>.{preAttach,unlisted,groups}` (per-seat policy and toggles),
+  // and `autoDetachTurns` (unused on-demand auto-detach threshold). Declared so
+  // the namespace contract admits the keys; the shipped catalog lives in
+  // dsh-enpoi-tool-groups.
   toolGroups: live(Schema.dict(Schema.any()).default({})),
   // Operator-authored command tools (enpoi-custom-tools): an array of
   // { id, name, description, params, command } records. Declared so the

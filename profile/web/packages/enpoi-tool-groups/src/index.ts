@@ -31,7 +31,7 @@ import type {} from '@deepseek-ai/dsh-system-prompt'
 import { readOrchestrationDocument, readSettingsDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
 import {
   denyNames, planGroupAction, preAttachFor, renderMenuText, resolveToolGroups, seatOfDescriptorLabel,
-  toolGroupRows, type ToolGroupRow,
+  toolGroupRows, toolMemberMatches, type ToolGroupRow,
   type ResolvedToolGroups,
 } from './catalog.js'
 import { toolGroupControlRoot } from './control-root.js'
@@ -181,6 +181,14 @@ interface AgentState {
   rebuildPending: boolean
   /** The one live deny restriction, when installed. */
   restriction: (() => void) | undefined
+  /** The exact deny-set key last installed (avoids reinstall loops on tools/change). */
+  denyKey: string | undefined
+  /** Attached on-demand group id -> consecutive turns without a member call. */
+  unusedTurns: Map<string, number>
+  /** Attached on-demand groups whose member tool ran in the current turn. */
+  usedThisTurn: Set<string>
+  /** Pending deferred auto-detach append (cannot reenter session publication). */
+  autoDetachScheduled: boolean
 }
 
 /** Read one scope key's agent identity defensively (the scope is the Agent object). */
@@ -341,7 +349,6 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
     }
     return toolRoster
   }
-  ctx.on('tools/change', () => { toolRoster = null })
 
   /** The locale the shipped group copy renders in; falls back to the host environment. */
   const textLocale = (): HostLocale =>
@@ -393,16 +400,32 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
     }
   }
 
+  /** Keep per-group unused-turn counters aligned with the durable attached set. */
+  const syncTurnCounters = (state: AgentState, groups: ResolvedToolGroups, durable: readonly string[] | null): void => {
+    if (durable === null) {
+      state.unusedTurns.clear()
+      state.usedThisTurn.clear()
+      return
+    }
+    const active = new Set(groups.groups
+      .filter(group => group.mode === 'on-demand' && group.enabled && durable.includes(group.id))
+      .map(group => group.id))
+    for (const id of [...state.unusedTurns.keys()]) if (!active.has(id)) state.unusedTurns.delete(id)
+    for (const id of active) if (!state.unusedTurns.has(id)) state.unusedTurns.set(id, 0)
+    for (const id of [...state.usedThisTurn]) if (!active.has(id)) state.usedThisTurn.delete(id)
+  }
+
   /** Swap the agent's restriction to the given effective set; empty = unrestricted. */
   const applyEffective = (state: AgentState, groups: ResolvedToolGroups, effective: readonly string[] | null): void => {
-    if (state.restriction !== undefined) {
-      state.restriction()
-      state.restriction = undefined
-    }
     if (effective === null) {
+      if (state.restriction !== undefined) {
+        state.restriction()
+        state.restriction = undefined
+      }
       state.applied = null
       state.presented = []
       state.rebuildPending = false
+      state.denyKey = undefined
       return
     }
     // Attach appends; detach keeps the schemas presented until the epoch cut.
@@ -413,14 +436,26 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
       : [...new Set([...state.presented, ...effective])]
     state.rebuildPending = false
     state.presented = presented
-    const deny = denyNames(groups, new Set(presented))
+    const seat = seatOfAgent(state.agent)
+    const roster = knownToolNames()
+    const deny = denyNames(groups, new Set(presented), { seat, ...(roster === undefined ? {} : { roster }) })
+    const key = deny.join('\n')
+    state.applied = effective
+    // Restriction changes emit tools/change; re-ensuring on that event must
+    // converge instead of reinstalling the identical filter forever.
+    if (state.restriction !== undefined && state.denyKey === key) return
+    if (state.restriction !== undefined) {
+      state.restriction()
+      state.restriction = undefined
+    }
+    state.denyKey = undefined
     if (deny.length === 0) {
-      state.applied = effective
+      state.denyKey = key
       return
     }
     try {
       state.restriction = installer.install(state.agent, deny)
-      state.applied = effective
+      state.denyKey = key
     } catch (error: unknown) {
       // Fail open (a filter that cannot be installed hides nothing) — but
       // never silently: the first failure per session reaches the ledger.
@@ -441,12 +476,44 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
     if (typeof id !== 'string' || id.length === 0) return undefined
     let state = states.get(id)
     if (state === undefined) {
-      state = { agent, applied: null, presented: [], rebuildPending: false, restriction: undefined }
+      state = {
+        agent, applied: null, presented: [], rebuildPending: false, restriction: undefined,
+        denyKey: undefined, unusedTurns: new Map(), usedThisTurn: new Set(), autoDetachScheduled: false,
+      }
       states.set(id, state)
     }
     const groups = catalog()
-    applyEffective(state, groups, plannedAttached(agent, groups))
+    const durable = plannedAttached(agent, groups)
+    syncTurnCounters(state, groups, durable)
+    applyEffective(state, groups, durable)
     return state
+  }
+
+  /** Append a deferred auto-detach change after the current event publication closes. */
+  const scheduleAutoDetach = (state: AgentState, expired: readonly string[]): void => {
+    if (expired.length === 0 || state.autoDetachScheduled) return
+    state.autoDetachScheduled = true
+    queueMicrotask(() => {
+      state.autoDetachScheduled = false
+      try {
+        if (states.get(state.agent.session.id) !== state) return
+        const groups = catalog()
+        const durable = plannedAttached(state.agent, groups)
+        if (durable === null) return
+        const drop = new Set(expired.filter(id => durable.includes(id)))
+        if (drop.size === 0) return
+        const next = durable.filter(id => !drop.has(id))
+        if (next.length === durable.length) return
+        state.agent.session.append(CHANGE_EVENT, { attached: next }, { ignorable: true })
+        for (const id of drop) {
+          state.unusedTurns.delete(id)
+          state.usedThisTurn.delete(id)
+        }
+        safeEnsure(state.agent)
+      } catch (error: unknown) {
+        ctx.logger?.warn(`enpoi-tool-groups: auto-detach failed for ${String(state.agent.session?.id)}: ${String(error)}`)
+      }
+    })
   }
 
   /** Ensure without letting a filter failure break agent creation or a turn. */
@@ -457,6 +524,21 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
       ctx.logger?.warn(`enpoi-tool-groups: ensure failed for ${String(agent.session?.id)}: ${String(error)}`)
     }
   }
+
+  // A late tool registration (MCP refresh, assistant tool reload) changes the
+  // roster an `unlisted: deny` seat denies against; re-ensure every agent on
+  // the next microtask (the restriction change itself emits tools/change, and
+  // the identical-deny short-circuit in applyEffective makes this converge).
+  let rosterReconcileQueued = false
+  ctx.on('tools/change', () => {
+    toolRoster = null
+    if (rosterReconcileQueued) return
+    rosterReconcileQueued = true
+    queueMicrotask(() => {
+      rosterReconcileQueued = false
+      for (const state of [...states.values()]) safeEnsure(state.agent)
+    })
+  })
 
   // The durable attached set (projection) drives replay across resume. A
   // registration failure fails open (no projection means no filtering) but is
@@ -760,6 +842,22 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
    * operator-disabled. Ungrouped, static, and callable names return undefined
    * so the call proceeds untouched.
    */
+  /** Mark an attached on-demand group used when one of its member tools runs. */
+  const markGroupUse = (exec: ToolExecution): void => {
+    const agent = exec.agent
+    if (agent === undefined) return
+    const state = states.get(agent.session.id)
+    if (state === undefined) return
+    const groups = catalog()
+    const durable = new Set(plannedAttached(agent, groups) ?? state.applied ?? [])
+    for (const group of groups.groups) {
+      if (group.mode !== 'on-demand' || !durable.has(group.id)) continue
+      if (!group.members.some(member => toolMemberMatches(member, exec.name))) continue
+      state.usedThisTurn.add(group.id)
+      state.unusedTurns.set(group.id, 0)
+    }
+  }
+
   const groupCallHint = (exec: ToolExecution): string | undefined => {
     const agent = exec.agent
     if (agent === undefined) return undefined
@@ -769,7 +867,7 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
     const callable = new Set(state.applied ?? [])
     const durable = new Set(plannedAttached(agent, groups) ?? callable)
     for (const group of groups.groups) {
-      if (group.mode !== 'on-demand' || !group.members.includes(exec.name)) continue
+      if (group.mode !== 'on-demand' || !group.members.some(member => toolMemberMatches(member, exec.name))) continue
       if (!group.enabled) {
         return `tool "${exec.name}" belongs to tool group "${group.id}", which is disabled by the operator and can never be attached.`
       }
@@ -794,6 +892,7 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
   // with the reason and the next action. The waterfall only short-circuits for
   // that case; every other call delegates unchanged.
   ctx.on('tools/pre-execute', (exec: ToolExecution, next: () => Promise<PreToolDecision>) => {
+    markGroupUse(exec)
     const hint = groupCallHint(exec)
     return hint === undefined ? next() : Promise.resolve({ kind: 'deny' as const, reason: hint })
   })
@@ -822,7 +921,35 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
     }
     if (event.type === 'turn/end') {
       const state = states.get(session.id)
-      if (state !== undefined) safeEnsure(state.agent)
+      if (state !== undefined) {
+        const groups = catalog()
+        const durable = plannedAttached(state.agent, groups)
+        if (durable === null) {
+          state.usedThisTurn.clear()
+        } else {
+          const seat = seatOfAgent(state.agent)
+          // Seat-declared pre-attachments (the creator's authoring trio) are
+          // not user attachments and never auto-detach.
+          const seatDefaults = new Set(preAttachFor(groups, seat))
+          const tracked = groups.groups.filter(group => group.mode === 'on-demand'
+            && group.enabled && durable.includes(group.id) && !seatDefaults.has(group.id))
+          const limit = groups.autoDetachTurns
+          const expired: string[] = []
+          for (const group of tracked) {
+            if (state.usedThisTurn.has(group.id)) {
+              state.unusedTurns.set(group.id, 0)
+              continue
+            }
+            if (limit === 0) continue
+            const next = (state.unusedTurns.get(group.id) ?? 0) + 1
+            state.unusedTurns.set(group.id, next)
+            if (next >= limit) expired.push(group.id)
+          }
+          state.usedThisTurn.clear()
+          if (expired.length > 0) scheduleAutoDetach(state, expired)
+        }
+        safeEnsure(state.agent)
+      }
       return
     }
     // A preset switch rebinds the agent to the new preset's retained

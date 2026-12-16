@@ -55,12 +55,46 @@ export interface SeatPreAttach {
   readonly groups: readonly string[]
 }
 
+/** How a seat treats tools that belong to no group it may use. */
+export type UnlistedToolPolicy = 'keep' | 'deny'
+
+/** Per-seat presentation policy read from `toolGroups.seats.<seat>`. */
+export interface SeatToolGroupPolicy {
+  /**
+   * `keep` (default, operator seats) leaves an ungrouped tool presented
+   * (fail open); `deny` (the Jarvis seat) removes every roster tool that is
+   * not a member of a static group or attached on-demand group the seat allows.
+   */
+  readonly unlisted: UnlistedToolPolicy
+  /** Per-seat group on/off toggles, merged over the shipped seat defaults. */
+  readonly groups: Readonly<Record<string, boolean>>
+}
+
+/** Shipped per-seat policies; the operator document overrides them. */
+export const SHIPPED_SEAT_POLICIES: Readonly<Record<string, SeatToolGroupPolicy>> = Object.freeze({
+  // The Jarvis seat sees only its own working surface: file/shell/web/ask/
+  // todo/skill/subagent tools, its Jarvis memory store, mounted MCP tools
+  // (hub, browser, Jarvis-owned servers) and Jarvis skill/assistant tools.
+  // Everything else is denied by absence, not by prompt prose.
+  jarvis: Object.freeze({
+    unlisted: 'deny',
+    groups: Object.freeze({ core: true, memory: true, mcp: true, jarvis: true }),
+  }),
+})
+
+/** Shipped auto-detach threshold for unused on-demand groups (0 = never). */
+export const DEFAULT_AUTO_DETACH_TURNS = 20
+
 /** The resolved catalog: shipped defaults merged with the operator document. */
 export interface ResolvedToolGroups {
   readonly groups: readonly ToolGroupDefinition[]
   readonly byId: ReadonlyMap<string, ToolGroupDefinition>
   /** Seat overrides read from `toolGroups.seats.<seat>.preAttach`. */
   readonly seats: ReadonlyMap<string, readonly string[]>
+  /** Per-seat policies (shipped defaults merged with the operator document). */
+  readonly seatPolicies: ReadonlyMap<string, SeatToolGroupPolicy>
+  /** Turns an attached on-demand group may stay unused before auto-detach; 0 = never. */
+  readonly autoDetachTurns: number
 }
 
 /** Options for {@link resolveToolGroups}: live-roster validation and warning routing. */
@@ -92,8 +126,8 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     preAttach: [],
     enabled: true,
     members: [
-      'ask_user_question', 'bash', 'edit', 'glob', 'grep', 'read', 'read_image',
-      'skill', 'subagent', 'todo_write', 'web_search', 'write', 'present',
+      'ask_user_question', 'bash', 'edit', 'glob', 'grep', 'list_subagent_models', 'read', 'read_image',
+      'skill', 'subagent', 'todo_write', 'web_fetch', 'web_search', 'write', 'present',
     ],
   },
   {
@@ -281,6 +315,37 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     enabled: true,
     members: ['schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view'],
   },
+  {
+    id: 'mcp',
+    label: 'MCP servers',
+    purpose: 'tools from mounted MCP servers (hub, browser, Jarvis-owned servers)',
+    // MCP tool names are dynamic (`mcp__<server>__<tool>`), so the shipped
+    // membership is a pattern expanded against the live registry roster.
+    mode: 'static',
+    preAttach: [],
+    enabled: true,
+    members: ['mcp__*'],
+  },
+  {
+    id: 'jarvis',
+    label: 'Jarvis tools',
+    purpose: 'Jarvis skill authoring and assistant-authored tools',
+    mode: 'static',
+    preAttach: [],
+    enabled: true,
+    members: ['jarvis_skill_write', 'jarvis_*'],
+  },
+  {
+    id: 'compressor',
+    label: 'Compressor',
+    purpose: 'restore crushed tool output from a compressor locator',
+    // dsh-compressor registers `compressor_retrieve` only where crushing is
+    // mounted; grouping it keeps it off seats that do not allow this group.
+    mode: 'static',
+    preAttach: [],
+    enabled: true,
+    members: ['compressor_retrieve'],
+  },
 ])
 
 /** Stable catalog order used for deterministic attached lists. */
@@ -364,10 +429,35 @@ function validateMembers(
   if (roster === undefined || roster.size === 0) return [...members]
   const kept: string[] = []
   for (const member of members) {
-    if (roster.has(member)) kept.push(member)
+    // Pattern members (`mcp__*`, `jarvis_*`) are resolved against the live
+    // roster at presentation time; keep them authored verbatim.
+    if (member.includes('*') || roster.has(member)) kept.push(member)
     else options.warn?.(`tool group "${groupId}": dropping unknown tool "${member}" (not in the live tool registry roster)`)
   }
   return kept
+}
+
+/** Match one tool name against an exact group member or a `*` wildcard. */
+export function toolMemberMatches(pattern: string, name: string): boolean {
+  if (pattern === name) return true
+  if (!pattern.includes('*')) return false
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/gu, '\\$&').replace(/\*/gu, '.*')
+  try {
+    return new RegExp(`^${escaped}$`, 'u').test(name)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Expand one group member against the live roster. Exact members stand alone;
+ * `*` patterns resolve to every matching roster name (none without a roster —
+ * fail open on an unknown future tool name).
+ */
+function expandMember(member: string, roster: ReadonlySet<string> | undefined): string[] {
+  if (!member.includes('*')) return [member]
+  if (roster === undefined || roster.size === 0) return []
+  return [...roster].filter(name => toolMemberMatches(member, name))
 }
 
 /**
@@ -485,14 +575,55 @@ export function resolveToolGroups(
   }
   const byId = new Map(groups.map(group => [group.id, group] as const))
   const seats = new Map<string, readonly string[]>()
+  const seatPolicies = new Map<string, SeatToolGroupPolicy>()
+  for (const [seat, policy] of Object.entries(SHIPPED_SEAT_POLICIES)) {
+    seatPolicies.set(seat, { unlisted: policy.unlisted, groups: { ...policy.groups } })
+  }
   const seatOverrides = asRecord(toolGroups?.['seats'])
   if (seatOverrides !== undefined) {
     for (const [seat, value] of Object.entries(seatOverrides)) {
-      const preAttach = asStringList(asRecord(value)?.['preAttach'])
+      const record = asRecord(value)
+      if (record === undefined) {
+        if (value !== undefined) options.warn?.(`toolGroups.seats.${seat}: ignoring malformed seat config (must be a record)`)
+        continue
+      }
+      const preAttach = asStringList(record['preAttach'])
       if (preAttach !== undefined) seats.set(seat, preAttach)
+      const shipped = SHIPPED_SEAT_POLICIES[seat]
+      const base: SeatToolGroupPolicy = shipped === undefined
+        ? { unlisted: 'keep', groups: {} }
+        : { unlisted: shipped.unlisted, groups: { ...shipped.groups } }
+      let unlisted: UnlistedToolPolicy = base.unlisted
+      let touchedPolicy = shipped !== undefined
+      if ('unlisted' in record) {
+        if (record['unlisted'] === 'deny' || record['unlisted'] === 'keep') {
+          unlisted = record['unlisted']
+          touchedPolicy = true
+        } else options.warn?.(`toolGroups.seats.${seat}: ignoring malformed unlisted (must be "deny" or "keep")`)
+      }
+      const groupToggles: Record<string, boolean> = { ...base.groups }
+      if ('groups' in record) {
+        const rawToggles = asRecord(record['groups'])
+        if (rawToggles === undefined) {
+          options.warn?.(`toolGroups.seats.${seat}: ignoring malformed groups (must be a record of boolean toggles)`)
+        } else {
+          touchedPolicy = true
+          for (const [groupId, enabled] of Object.entries(rawToggles)) {
+            if (typeof enabled === 'boolean') groupToggles[groupId] = enabled
+            else options.warn?.(`toolGroups.seats.${seat}.groups.${groupId}: ignoring malformed toggle (must be a boolean)`)
+          }
+        }
+      }
+      if (touchedPolicy) seatPolicies.set(seat, { unlisted, groups: groupToggles })
     }
   }
-  return { groups, byId, seats }
+  let autoDetachTurns = DEFAULT_AUTO_DETACH_TURNS
+  if ('autoDetachTurns' in (toolGroups ?? {})) {
+    const raw = toolGroups?.['autoDetachTurns']
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 && Number.isInteger(raw)) autoDetachTurns = raw
+    else options.warn?.('toolGroups.autoDetachTurns: ignoring malformed value (must be a non-negative integer; 0 = never)')
+  }
+  return { groups, byId, seats, seatPolicies, autoDetachTurns }
 }
 
 /**
@@ -515,7 +646,7 @@ export function preAttachFor(catalog: ResolvedToolGroups, seat: string): string[
   const candidates = override === undefined ? mandatory : [...override, ...mandatory]
   return sortGroupIds(candidates.filter((id) => {
     const group = catalog.byId.get(id)
-    return group !== undefined && group.enabled && groupVisibleTo(group, seat)
+    return group !== undefined && group.enabled && groupAllowedForSeat(catalog, group, seat)
   }))
 }
 
@@ -529,6 +660,41 @@ export function preAttachFor(catalog: ResolvedToolGroups, seat: string): string[
 export function groupVisibleTo(group: ToolGroupDefinition, seat: string | undefined): boolean {
   if (group.seats === undefined) return true
   return seat !== undefined && group.seats.includes(seat)
+}
+
+/**
+ * The effective per-seat policy, or undefined when the seat has no policy
+ * (every operator seat keeps the fail-open defaults).
+ * @param catalog - the resolved catalog.
+ * @param seat - the seat id.
+ * @returns the seat policy, if one applies.
+ */
+export function seatPolicyFor(catalog: ResolvedToolGroups, seat: string): SeatToolGroupPolicy | undefined {
+  return catalog.seatPolicies.get(seat)
+}
+
+/**
+ * Whether one group is on for one seat. A seat without a policy follows the
+ * shared `seats` restriction alone (fail open). A seat with a policy may turn
+ * a group off explicitly; a seat with `unlisted: deny` only allows groups its
+ * policy turns on.
+ * @param catalog - the resolved catalog.
+ * @param group - one catalog group.
+ * @param seat - the asking seat id.
+ * @returns true when the seat may see and attach the group.
+ */
+export function groupAllowedForSeat(
+  catalog: ResolvedToolGroups,
+  group: ToolGroupDefinition,
+  seat: string | undefined,
+): boolean {
+  if (!groupVisibleTo(group, seat)) return false
+  if (seat === undefined) return true
+  const policy = catalog.seatPolicies.get(seat)
+  if (policy === undefined) return true
+  if (policy.groups[group.id] === false) return false
+  if (policy.unlisted === 'deny' && policy.groups[group.id] !== true) return false
+  return true
 }
 
 /** One presentable on-demand group row shared by the meta-tool and Remote listing. */
@@ -557,7 +723,7 @@ export function toolGroupRows(
   seat: string,
 ): ToolGroupRow[] {
   return catalog.groups
-    .filter(group => group.mode === 'on-demand' && group.enabled && groupVisibleTo(group, seat))
+    .filter(group => group.mode === 'on-demand' && group.enabled && groupAllowedForSeat(catalog, group, seat))
     .map(group => ({
       id: group.id,
       label: group.label,
@@ -585,7 +751,7 @@ export function toolGroupCatalogRows(
   seat: string,
 ): ToolGroupRow[] {
   return catalog.groups
-    .filter(group => groupVisibleTo(group, seat))
+    .filter(group => groupVisibleTo(group, seat) && groupAllowedForSeat(catalog, group, seat))
     .map(group => ({
       id: group.id,
       label: group.label,
@@ -661,16 +827,50 @@ const RESERVED_PRESENTATION_NAMES: ReadonlySet<string> = new Set(['run_code'])
  * @param attached - applied attached group ids.
  * @returns deny names in catalog order.
  */
-export function denyNames(catalog: ResolvedToolGroups, attached: ReadonlySet<string>): string[] {
+/** Optional seat/roster context for {@link denyNames}. */
+export interface DenyNamesOptions {
+  /** Seat id: applies its policy (group toggles and `unlisted: deny`). */
+  readonly seat?: string
+  /** Live registry roster: required to expand pattern members and unlisted names. */
+  readonly roster?: ReadonlySet<string>
+}
+
+/** The meta-tool is never group-filtered, even for an `unlisted: deny` seat. */
+const META_TOOL_EXEMPT: ReadonlySet<string> = new Set(['tool_groups'])
+
+export function denyNames(
+  catalog: ResolvedToolGroups,
+  attached: ReadonlySet<string>,
+  options: DenyNamesOptions = {},
+): string[] {
+  const seat = options.seat
+  const roster = options.roster
+  const policy = seat === undefined ? undefined : catalog.seatPolicies.get(seat)
   const denied: string[] = []
   const seen = new Set<string>()
+  const add = (name: string): void => {
+    if (seen.has(name) || RESERVED_PRESENTATION_NAMES.has(name)) return
+    seen.add(name)
+    denied.push(name)
+  }
+  const groupHidden = (group: ToolGroupDefinition): boolean => {
+    if (!group.enabled || (group.mode === 'on-demand' && !attached.has(group.id))) return true
+    if (policy !== undefined && !groupAllowedForSeat(catalog, group, seat)) return true
+    return false
+  }
+  const allowed = new Set<string>()
   for (const group of catalog.groups) {
-    const hidden = !group.enabled || (group.mode === 'on-demand' && !attached.has(group.id))
-    if (!hidden) continue
+    const hidden = groupHidden(group)
     for (const member of group.members) {
-      if (seen.has(member) || RESERVED_PRESENTATION_NAMES.has(member)) continue
-      seen.add(member)
-      denied.push(member)
+      const names = expandMember(member, roster)
+      if (hidden) for (const name of names) add(name)
+      else for (const name of names) allowed.add(name)
+    }
+  }
+  if (policy?.unlisted === 'deny' && roster !== undefined && roster.size > 0) {
+    for (const name of [...roster].sort()) {
+      if (allowed.has(name) || META_TOOL_EXEMPT.has(name)) continue
+      add(name)
     }
   }
   return denied
@@ -705,6 +905,9 @@ export function planGroupAction(
   }
   if (!groupVisibleTo(group, seat)) {
     return { ok: false, reason: `tool group "${groupId}" is reserved for the ${(group.seats ?? []).join('/')} seat` }
+  }
+  if (!groupAllowedForSeat(catalog, group, seat)) {
+    return { ok: false, reason: `tool group "${groupId}" is turned off for the ${seat ?? 'current'} seat` }
   }
   if (!group.enabled) {
     return { ok: false, reason: `tool group "${groupId}" is disabled by the operator` }
@@ -744,12 +947,17 @@ export function renderMenuText(
   for (const group of catalog.groups) {
     if (group.mode !== 'on-demand' || !group.enabled) continue
     if (!groupVisibleTo(group, seat)) {
-      const owner = (group.seats ?? [])
-        .map(seatId => seatId.charAt(0).toUpperCase() + seatId.slice(1))
-        .join('/')
-      lines.push(`- ${group.id} — ${owner}-seat-only family (${String(group.members.length)} tools)`)
+      // A seat with an explicit policy (the Jarvis seat) sees only the groups
+      // it allows; other seats keep the one-line family notice.
+      if (seat === undefined || !catalog.seatPolicies.has(seat)) {
+        const owner = (group.seats ?? [])
+          .map(seatId => seatId.charAt(0).toUpperCase() + seatId.slice(1))
+          .join('/')
+        lines.push(`- ${group.id} — ${owner}-seat-only family (${String(group.members.length)} tools)`)
+      }
       continue
     }
+    if (!groupAllowedForSeat(catalog, group, seat)) continue
     const state = pendingSet.has(group.id)
       ? 'attached — applies from the next turn'
       : attached.has(group.id) ? 'attached' : 'not attached'

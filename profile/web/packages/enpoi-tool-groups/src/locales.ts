@@ -70,6 +70,12 @@ export const zh = {
   'group.connections.purpose': '配对设备、查看连接并驱动选择性同步',
   'group.automation.label': '自动化任务',
   'group.automation.purpose': '创建、列出、查看并编辑宿主机定时任务',
+  'group.mcp.label': 'MCP 服务器',
+  'group.mcp.purpose': '已挂载 MCP 服务器（hub、浏览器与 Jarvis 自有服务器）提供的工具',
+  'group.jarvis.label': 'Jarvis 工具',
+  'group.jarvis.purpose': 'Jarvis 技能编写与助手自建工具',
+  'group.compressor.label': '压缩器',
+  'group.compressor.purpose': '通过压缩器定位符还原被压缩的工具输出',
 } satisfies Record<string, string>
 
 /** The tool-group text key union. */
@@ -109,6 +115,12 @@ export const en = {
   'group.connections.purpose': 'pair devices, inspect connections, and drive selective sync',
   'group.automation.label': 'Automation tasks',
   'group.automation.purpose': 'create, list, view, and edit Host-wide scheduled tasks',
+  'group.mcp.label': 'MCP servers',
+  'group.mcp.purpose': 'tools from mounted MCP servers (hub, browser, Jarvis-owned servers)',
+  'group.jarvis.label': 'Jarvis tools',
+  'group.jarvis.purpose': 'Jarvis skill authoring and assistant-authored tools',
+  'group.compressor.label': 'Compressor',
+  'group.compressor.purpose': 'restore crushed tool output from a compressor locator',
 } satisfies Record<ToolGroupTextKey, string>
 
 /** Shipped group copy by locale; a group without a dictionary entry keeps its code copy. */

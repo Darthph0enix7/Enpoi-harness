@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
-  denyNames, groupVisibleTo, planGroupAction, preAttachFor, renderMenuText, resolveToolGroups, seatOfDescriptorLabel, toolGroupRows, SHIPPED_TOOL_GROUPS,
+  denyNames, groupAllowedForSeat, groupVisibleTo, planGroupAction, preAttachFor, renderMenuText,
+  resolveToolGroups, seatOfDescriptorLabel, seatPolicyFor, toolGroupRows, SHIPPED_TOOL_GROUPS,
 } from '../src/catalog.js'
 import { applyToolGroupsProjection, toolGroupsProjection } from '../src/projection.js'
 import { apply, TOOL_GROUPS_TOOL } from '../src/index.js'
@@ -218,7 +219,12 @@ describe('tool-group catalog', () => {
     expect(byId.get('automation')?.mode).toBe('static')
     expect(byId.get('automation')?.seats).toEqual(['creator'])
     // Core is the everyday surface; every shipped member is registered nowhere else.
-    expect(byId.get('core')?.members.length).toBe(13)
+    expect(byId.get('core')?.members.length).toBe(15)
+    // The Jarvis surface groups ship static and shared; the Jarvis seat policy
+    // turns only its four down-selected groups on.
+    expect(byId.get('compressor')?.members).toEqual(['compressor_retrieve'])
+    expect(byId.get('mcp')?.members).toEqual(['mcp__*'])
+    expect(byId.get('jarvis')?.members).toEqual(['jarvis_skill_write', 'jarvis_*'])
   })
 
   it('keeps every registered peer tool inside the on-demand peer group', () => {
@@ -1207,5 +1213,225 @@ describe('toolGroupRows', () => {
     const allowedSeat = restricted.seats?.[0] as string
     expect(toolGroupRows(catalog, [], allowedSeat).some(row => row.id === restricted.id)).toBe(true)
     expect(toolGroupRows(catalog, [], 'orchestrator').some(row => row.id === restricted.id)).toBe(false)
+  })
+})
+
+
+/** A roster mirroring the live Jarvis preset plus host globals it must not see. */
+const JARVIS_ALLOWED = [
+  'ask_user_question', 'bash', 'edit', 'glob', 'grep', 'list_subagent_models', 'present', 'read',
+  'read_image', 'skill', 'subagent', 'todo_write', 'web_fetch', 'web_search', 'write',
+  'memory_confirm', 'memory_rescind', 'memory_save', 'memory_search',
+  'jarvis_skill_write', 'jarvis_echo',
+  'mcp__jarvis-hub__knowledge_search', 'mcp__browser__browser', 'mcp__testmcp__echo_test',
+  'tool_groups',
+]
+const JARVIS_DENIED = [
+  'session_search', 'session_event_read', 'ctx_search', 'ctx_expand', 'compressor_retrieve',
+  'diagnostics_report', 'fast_report', 'harness_restart', 'send_message', 'wait_agent', 'list_agents',
+  'list_mcp_resources', 'read_mcp_resource', 'mcp', 'custom_research-fetch', 'schedule_create',
+  'peer_status', 'connections_status', 'whiteboard_read', 'board_read', 'council_list', 'roundtable',
+  'chorus', 'create_goal', 'job_list', 'ralph', 'exit_plan_mode',
+]
+const JARVIS_ROSTER: ReadonlySet<string> = new Set([...JARVIS_ALLOWED, ...JARVIS_DENIED])
+
+const flushMicrotasks = async (): Promise<void> => {
+  for (let i = 0; i < 8; i += 1) await Promise.resolve()
+}
+
+describe('Jarvis seat policy', () => {
+  it('pins the shipped Jarvis seat: unlisted deny, only the Jarvis-relevant groups on', () => {
+    const catalog = catalogWith()
+    const policy = seatPolicyFor(catalog, 'jarvis')
+    expect(policy).toEqual({ unlisted: 'deny', groups: { core: true, memory: true, mcp: true, jarvis: true } })
+    for (const id of ['core', 'memory', 'mcp', 'jarvis']) {
+      expect(groupAllowedForSeat(catalog, catalog.byId.get(id)!, 'jarvis')).toBe(true)
+    }
+    for (const id of ['goals', 'plan', 'councils', 'jobs', 'ralph', 'reporting', 'whiteboard', 'context', 'recall', 'peer', 'debug', 'compressor']) {
+      expect(groupAllowedForSeat(catalog, catalog.byId.get(id)!, 'jarvis'), id).toBe(false)
+    }
+    // Operator seats keep the fail-open behaviour and never inherit the policy.
+    expect(seatPolicyFor(catalog, 'orchestrator')).toBeUndefined()
+    expect(groupAllowedForSeat(catalog, catalog.byId.get('peer')!, 'orchestrator')).toBe(true)
+  })
+
+  it('gives the Jarvis seat exactly the Jarvis-relevant tool set and denies every unlisted host tool', () => {
+    const catalog = catalogWith()
+    const denied = denyNames(catalog, new Set(), { seat: 'jarvis', roster: JARVIS_ROSTER })
+    const visible = [...JARVIS_ROSTER].filter(name => !denied.includes(name)).sort()
+    expect(visible).toEqual([...JARVIS_ALLOWED].sort())
+    for (const banned of JARVIS_DENIED) {
+      expect(denied, `${banned} must be denied for the Jarvis seat`).toContain(banned)
+    }
+    for (const allowed of JARVIS_ALLOWED) {
+      expect(denied, `${allowed} must stay presented for the Jarvis seat`).not.toContain(allowed)
+    }
+  })
+
+  it('keeps operator seats fail-open for ungrouped tools (only on-demand members are denied)', () => {
+    const catalog = catalogWith()
+    const denied = denyNames(catalog, new Set(), { seat: 'orchestrator', roster: JARVIS_ROSTER })
+    // On-demand families stay denied until attached, exactly as before.
+    expect(denied).toContain('peer_status')
+    expect(denied).toContain('connections_status')
+    // Ungrouped and static tools remain presented.
+    for (const name of ['session_search', 'ctx_search', 'compressor_retrieve', 'harness_restart', 'send_message', 'list_mcp_resources', 'mcp']) {
+      expect(denied, `${name} is fail-open on operator seats`).not.toContain(name)
+    }
+  })
+
+  it('groups compressor_retrieve so it appears only where the compressor is mounted and the group allowed', () => {
+    const catalog = catalogWith()
+    expect(catalog.byId.get('compressor')?.members).toEqual(['compressor_retrieve'])
+    // Every operator seat (no policy) keeps it whenever the tool is registered.
+    for (const seat of ['orchestrator', 'sysadmin', 'creator']) {
+      const roster = new Set(['read', 'compressor_retrieve'])
+      expect(denyNames(catalog, new Set(), { seat, roster }), seat).not.toContain('compressor_retrieve')
+    }
+    // Where compressor crushing is not mounted the tool is absent from the
+    // registry roster, so it never enters the presented catalog.
+    const readOnlyRoster = new Set(['read'])
+    const absentDenied = denyNames(catalog, new Set(), { seat: 'jarvis', roster: readOnlyRoster })
+    expect([...readOnlyRoster].filter(name => !absentDenied.includes(name))).toEqual(['read'])
+    // The Jarvis seat does not allow the compressor group: denied when present.
+    expect(denyNames(catalog, new Set(), { seat: 'jarvis', roster: new Set(['read', 'compressor_retrieve']) })).toContain('compressor_retrieve')
+  })
+
+  it('lets the operator override Jarvis group toggles and unlisted policy in the orchestration document', () => {
+    const catalog = catalogWith({ toolGroups: { seats: { jarvis: { groups: { core: false, peer: true }, preAttach: ['peer'] } } } })
+    expect(groupAllowedForSeat(catalog, catalog.byId.get('core')!, 'jarvis')).toBe(false)
+    expect(groupAllowedForSeat(catalog, catalog.byId.get('peer')!, 'jarvis')).toBe(true)
+    expect(groupAllowedForSeat(catalog, catalog.byId.get('memory')!, 'jarvis')).toBe(true)
+    expect(preAttachFor(catalog, 'jarvis')).toEqual(['peer'])
+    const denied = denyNames(catalog, new Set(['peer']), { seat: 'jarvis', roster: JARVIS_ROSTER })
+    expect(denied).toContain('read')
+    expect(denied).not.toContain('peer_status')
+    expect(planGroupAction(catalog, new Set(['peer']), 'detach', 'peer', 'jarvis').ok).toBe(true)
+    // Attaching a group the Jarvis seat turned off is refused with a reason.
+    const refused = planGroupAction(catalog, new Set(), 'attach', 'debug', 'jarvis')
+    expect(refused.ok).toBe(false)
+    if (!refused.ok) expect(refused.reason).toContain('turned off')
+    // Explicitly restoring fail-open ends unlisted denial.
+    const open = catalogWith({ toolGroups: { seats: { jarvis: { unlisted: 'keep' } } } })
+    expect(seatPolicyFor(open, 'jarvis')?.unlisted).toBe('keep')
+    expect(denyNames(open, new Set(), { seat: 'jarvis', roster: JARVIS_ROSTER })).not.toContain('session_search')
+  })
+
+  it('menus the Jarvis seat without offering groups it cannot use', () => {
+    const catalog = catalogWith()
+    expect(renderMenuText(catalog, new Set(), [], 'jarvis')).toBe('')
+    // An operator-enabled on-demand group appears as attachable for Jarvis.
+    const opened = catalogWith({ toolGroups: { seats: { jarvis: { groups: { debug: true } } } } })
+    const text = renderMenuText(opened, new Set(), [], 'jarvis')
+    expect(text).toContain('- debug —')
+    expect(text).not.toContain('- peer —')
+    expect(text).not.toContain('Creator-seat-only')
+  })
+
+  it('gives a Jarvis child (errand/organizer descriptor label) the same seat and deny set', () => {
+    const projections = fakeProjections()
+    const { ctx, installer } = mount({ projections, seat: 'jarvis', roster: [...JARVIS_ROSTER] })
+    const root = fakeAgent('jarvis-root')
+    const child = fakeAgent('jarvis-child', undefined, 'errand: open the operator page')
+    ctx.fire('agent/created', { agent: root, source: 'fresh' })
+    ctx.fire('agent/created', { agent: child, source: 'fresh' })
+    const rootDeny = installer.calls.find(call => call.agent === root)?.deny ?? []
+    const childDeny = installer.calls.find(call => call.agent === child)?.deny ?? []
+    expect(rootDeny.length).toBeGreaterThan(0)
+    expect(childDeny.sort()).toEqual(rootDeny.sort())
+    for (const banned of JARVIS_DENIED) expect(childDeny).toContain(banned)
+    for (const allowed of JARVIS_ALLOWED) expect(childDeny).not.toContain(allowed)
+  })
+})
+
+describe('auto-detach of unused on-demand groups', () => {
+  it('detaches an attached on-demand group after the configured unused turns', async () => {
+    const projections = fakeProjections()
+    const { ctx, installer, tool } = mount({
+      projections,
+      document: { toolGroups: { autoDetachTurns: 2 } },
+    })
+    const agent = fakeAgent('auto-1', (type, data) => {
+      if (type === 'tool-groups/change') projections.set('auto-1', data.attached)
+    })
+    ctx.fire('agent/created', { agent, source: 'fresh' })
+    await tool.execute({ action: 'attach', group: 'peer' }, EXEC(agent))
+    ctx.fire('session/event', agent.session, { type: 'turn/end', data: { turn: 1 } })
+    await flushMicrotasks()
+    expect(agent.appended.filter(row => row.type === 'tool-groups/change')).toHaveLength(1)
+    ctx.fire('session/event', agent.session, { type: 'turn/end', data: { turn: 2 } })
+    await flushMicrotasks()
+    const changes = agent.appended.filter(row => row.type === 'tool-groups/change')
+    expect(changes).toHaveLength(2)
+    expect(changes[1].data).toEqual({ attached: [] })
+    // Detach keeps the schema presented until the compaction cut; the call is
+    // refused by the group hint and the schema leaves at the cut.
+    expect(installer.live()).not.toContain('peer_status')
+    ctx.fire('session/event', agent.session, { type: 'compaction/end', data: { compactionId: 'c1' } })
+    expect(installer.live()).toContain('peer_status')
+  })
+
+  it('resets the unused counter when a member tool is called during a turn', async () => {
+    const projections = fakeProjections()
+    const { ctx, installer, tool } = mount({
+      projections,
+      document: { toolGroups: { autoDetachTurns: 1 } },
+    })
+    const agent = fakeAgent('auto-2', (type, data) => {
+      if (type === 'tool-groups/change') projections.set('auto-2', data.attached)
+    })
+    ctx.fire('agent/created', { agent, source: 'fresh' })
+    await tool.execute({ action: 'attach', group: 'peer' }, EXEC(agent))
+    ctx.fire('session/event', agent.session, { type: 'turn/end', data: { turn: 1 } })
+    await flushMicrotasks()
+    // First unused turn hit the threshold: detached.
+    expect(agent.appended.filter(row => row.type === 'tool-groups/change')).toHaveLength(2)
+    // Re-attach; use peer_status during the turn = 1, then end a used turn
+    // (no detach) followed by one unused turn.
+    await tool.execute({ action: 'attach', group: 'peer' }, EXEC(agent))
+    const handler = (ctx.handlers.get('tools/pre-execute') ?? [])[0]
+    await handler({ agent, name: 'peer_status' }, () => Promise.resolve({ kind: 'allow' }))
+    ctx.fire('session/event', agent.session, { type: 'turn/end', data: { turn: 2 } })
+    await flushMicrotasks()
+    expect(agent.appended.at(-1)?.data).toEqual({ attached: ['peer'] })
+    ctx.fire('session/event', agent.session, { type: 'turn/end', data: { turn: 3 } })
+    await flushMicrotasks()
+    expect(agent.appended.at(-1)?.data).toEqual({ attached: [] })
+    ctx.fire('session/event', agent.session, { type: 'compaction/end', data: { compactionId: 'c1' } })
+    expect(installer.live()).toContain('peer_status')
+  })
+
+  it('never auto-detaches when autoDetachTurns is 0 and skips seat-declared pre-attach groups', async () => {
+    const projections = fakeProjections()
+    const { ctx, tool } = mount({
+      projections,
+      document: { toolGroups: { autoDetachTurns: 0 } },
+    })
+    const agent = fakeAgent('auto-3', (type, data) => {
+      if (type === 'tool-groups/change') projections.set('auto-3', data.attached)
+    })
+    ctx.fire('agent/created', { agent, source: 'fresh' })
+    await tool.execute({ action: 'attach', group: 'peer' }, EXEC(agent))
+    for (let turn = 1; turn <= 30; turn += 1) {
+      ctx.fire('session/event', agent.session, { type: 'turn/end', data: { turn } })
+    }
+    await flushMicrotasks()
+    expect(agent.appended.filter(row => row.type === 'tool-groups/change')).toHaveLength(1)
+
+    // Creator's pre-attached authoring/connections groups are not user
+    // attachments and never auto-detach.
+    const creatorProjections = fakeProjections()
+    const creator = mount({
+      projections: creatorProjections,
+      seat: 'creator',
+      document: { toolGroups: { autoDetachTurns: 1 } },
+    })
+    const creatorAgent = fakeAgent('auto-creator', (type, data) => {
+      if (type === 'tool-groups/change') creatorProjections.set('auto-creator', data.attached)
+    })
+    creator.ctx.fire('agent/created', { agent: creatorAgent, source: 'fresh' })
+    creator.ctx.fire('session/event', creatorAgent.session, { type: 'turn/end', data: { turn: 1 } })
+    await flushMicrotasks()
+    expect(creatorAgent.appended.filter(row => row.type === 'tool-groups/change')).toHaveLength(0)
   })
 })
