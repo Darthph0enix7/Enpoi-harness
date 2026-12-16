@@ -46,7 +46,8 @@
     "dsh-enpoi-whiteboard": "workspace:*",
     "dsh-enpoi-worker-app": "workspace:*",
     "dsh-fast": "0.2.14",
-    "ws": "^8.22.0"
+    "ws": "^8.22.0",
+    "dsh-enpoi-power": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^26.3.0",
@@ -67,6 +68,7 @@
         "dsh-enpoi-runtime-probe",
         "dsh-enpoi-skin-guard",
         "dsh-enpoi-update-check",
+        "dsh-enpoi-power",
         "dsh-enpoi-heavy-providers",
         "dsh-enpoi-cascade",
         "dsh-enpoi-memory",
