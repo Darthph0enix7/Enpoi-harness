@@ -162,7 +162,10 @@ export function startConnection(
   const binding = new McpTemplateBinding(ctx, config)
   const { redactor, headerPolicy } = connectionRedactor(config)
   const scopeSessionId = scopeSessionIdOf(ctx)
-  const getHeaderProvider = (): McpHeaderProvider | undefined => ctx.get('mcpHeaderProvider')
+  // Non-strict: the provider's fiber may still be finishing apply while its
+  // headersFor closure is already usable (preset mount and host plugin share
+  // one activation cycle).
+  const getHeaderProvider = (): McpHeaderProvider | undefined => ctx.get('mcpHeaderProvider', false)
   const hardening: TransportHardening = {
     ...headerPolicy === undefined ? {} : { headerPolicy },
     ...scopeSessionId === undefined ? {} : { scopeSessionId },
@@ -310,6 +313,32 @@ export function startConnection(
   }
 
   function isStopped(): boolean { return disposed || closureFailure !== undefined }
+
+  // Light sleep closes idle MCP connections and reconnects on wake instead of
+  // keeping sockets/streams open while the Host is otherwise idle.
+  let suspendedForSleep = false
+  const onPower = typeof ctx.on === 'function'
+    ? ctx.on.bind(ctx) as (event: string, listener: (...args: unknown[]) => void) => () => void
+    : undefined
+  const offSleep = onPower?.('power/sleep', () => {
+    if (disposed || suspendedForSleep) return
+    suspendedForSleep = true
+    stopTimers()
+    const record = current
+    current = undefined
+    if (record === undefined) return
+    if (record.connectedAt !== undefined) {
+      publish({ state: 'reconnecting', attempt: 0, maxAttempts: policy.maxAttempts, nextRetryAtMs: Date.now(), lastError: 'paused for light sleep' })
+    }
+    settling = close(record).then(() => undefined)
+  })
+  const offWake = onPower?.('power/wake', () => {
+    if (disposed || !suspendedForSleep) return
+    suspendedForSleep = false
+    if (current !== undefined || closureFailure !== undefined) return
+    failedAttempts = 0
+    settling = connectGeneration()
+  })
 
   function requestCredentialRefresh(): void {
     if (isStopped()) return
@@ -599,6 +628,8 @@ export function startConnection(
     },
     async dispose(): Promise<void> {
       disposed = true
+      offSleep?.()
+      offWake?.()
       disposeRefresher?.()
       readiness.resolve({ error: new Error('MCP client disposed') })
       lifetime.abort(new Error('MCP client disposed'))

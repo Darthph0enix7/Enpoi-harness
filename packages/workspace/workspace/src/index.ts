@@ -997,32 +997,44 @@ export class WorkspaceRegistry extends Service {
   }
 
   private async indexHeaders(headers: readonly SessionHeader[]): Promise<void> {
-    for (const header of headers) await this.indexHeader(header)
-  }
-
-  private async indexHeader(header: SessionHeader): Promise<void> {
-    this.headers.set(header.id, header)
-    this.sessionPaths.delete(header.id)
-    this.missingSessionPaths.delete(header.id)
-    if (header.cwd === undefined) {
-      this.invalidSessionPaths.set(header.id, 'header has no cwd')
-      return
+    // Many sessions share a cwd; resolve each distinct cwd once and in
+    // parallel instead of re-statting it per session sequentially.
+    const resolved = new Map<string, Promise<{ path?: string; reason?: string; missing?: boolean }>>()
+    const resolveCwd = (cwd: string): Promise<{ path?: string; reason?: string; missing?: boolean }> => {
+      let pending = resolved.get(cwd)
+      if (pending === undefined) {
+        pending = (async () => {
+          try {
+            const path = await realpathNormalize(cwd)
+            if (!(await stat(path)).isDirectory()) return { reason: `cwd '${cwd}' is not a directory` }
+            return { path }
+          } catch (error) {
+            const missing = fullyQualifiedWorkspacePath(cwd)
+              && error instanceof Error && 'code' in error && error.code === 'ENOENT'
+            return { reason: `cwd '${cwd}' does not resolve`, ...missing ? { missing: true } : {} }
+          }
+        })()
+        resolved.set(cwd, pending)
+      }
+      return pending
     }
-    try {
-      const path = await realpathNormalize(header.cwd)
-      if (!(await stat(path)).isDirectory()) {
-        this.invalidSessionPaths.set(header.id, `cwd '${header.cwd}' is not a directory`)
+    await Promise.all(headers.map(async (header) => {
+      this.headers.set(header.id, header)
+      this.sessionPaths.delete(header.id)
+      this.missingSessionPaths.delete(header.id)
+      if (header.cwd === undefined) {
+        this.invalidSessionPaths.set(header.id, 'header has no cwd')
         return
       }
-      this.sessionPaths.set(header.id, path)
-      this.invalidSessionPaths.delete(header.id)
-    } catch (error) {
-      if (fullyQualifiedWorkspacePath(header.cwd)
-        && error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-        this.missingSessionPaths.add(header.id)
+      const outcome = await resolveCwd(header.cwd)
+      if (outcome.path !== undefined) {
+        this.sessionPaths.set(header.id, outcome.path)
+        this.invalidSessionPaths.delete(header.id)
+        return
       }
-      this.invalidSessionPaths.set(header.id, `cwd '${header.cwd}' does not resolve`)
-    }
+      if (outcome.missing === true) this.missingSessionPaths.add(header.id)
+      this.invalidSessionPaths.set(header.id, outcome.reason ?? `cwd '${header.cwd}' does not resolve`)
+    }))
   }
 
   /** Every stored session's header, projected from the persistence snapshot listing. */

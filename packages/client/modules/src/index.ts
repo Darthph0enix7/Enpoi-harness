@@ -812,6 +812,19 @@ export class ClientModuleRegistry extends Service {
     ctx.on('webserver/index-inject', (table, peer) => {
       table.push(...bootInjections(this.graphFor(peer.principal)))
     })
+    // Light sleep releases rendered/assembled bundle responses; the next
+    // request regenerates them from the content-hash cache on disk.
+    const onSleep = typeof ctx.on === 'function'
+      ? ctx.on.bind(ctx) as (event: string, listener: () => void) => () => void
+      : undefined
+    onSleep?.('power/sleep', () => { this.releaseCaches() })
+  }
+
+  /** Release rendered response artifacts and prior batch generations (light sleep). */
+  releaseCaches(): void {
+    this.responses.clear()
+    this.batchResponses.clear()
+    this.previousBatchResponses.clear()
   }
 
   /**

@@ -7,11 +7,13 @@
  */
 
 import { pathToFileURL } from 'node:url'
-import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { deserialize, serialize } from 'node:v8'
 import { inspect, parseEnv } from 'node:util'
 import { captureStartupComposition, type StartupCompositionDiagnostic } from './startup-diagnostics.ts'
 export type { StartupCompositionDiagnostic, StartupPluginState, StartupServiceState } from './startup-diagnostics.ts'
-import { basename, dirname, isAbsolute, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { Context, type Fiber, type FiberState } from '@deepseek-ai/cordis'
 import Loader, {
   EntryTree, EntryValidationError, formatIssues, relocate, validateOptions, type Entry, type EntryGroup, type EntryOptions,
@@ -34,7 +36,7 @@ export {
   prepareProfileEntries, prepareProfileEntriesReport, prepareProfilePatches, prepareProfilePatchesReport,
   reloadAdmissionRefused, RELOAD_DENIAL_FLOOR, RELOAD_DENIAL_RATIO, type ProfileAdmissionReport,
 } from './compatibility-preflight.ts'
-export { readPluginMeta, resolvePluginResource } from './package-meta.ts' 
+export { readPluginMeta, resolvePluginResource } from './package-meta.ts'
 export { generateConfigSchema, type ConfigSchemaDump, type NativeConfigSchema } from './config-schema/index.ts'
 export { createConfigProjector, LOADER_EXPRESSION_SCHEMA, type ConfigProjection } from './config-schema/projector.ts'
 export { isNativeConfigSchema } from './config-schema/native.ts'
@@ -605,9 +607,62 @@ function anchorInsertedPluginNames(patches: PatchOptions[], file: string): Patch
  * @param label - what to call this list in errors (`patches`, `overlay`).
  * @returns the parsed patch list.
  */
+/** Patch files below this size parse fast enough that hashing and a cache round-trip add overhead. */
+const PATCH_CACHE_MIN_BYTES = 16_384
+/** Cache record format version; bump when the parsed representation changes. */
+const PATCH_CACHE_VERSION = 1
+
+/** One parsed patch file cached on disk, keyed by its content hash. */
+interface PatchCacheRecord {
+  version: number
+  contentHash: string
+  patches: PatchOptions[]
+}
+
+/**
+ * Directory for the stat-free content-addressed patch parse cache, or
+ * `undefined` when caching is disabled. A cache write is an optimization only:
+ * any failure falls back to parsing YAML, and tests without an explicit
+ * `DSH_HOME` never write to the operator's home.
+ * @returns absolute cache directory, or `undefined`.
+ */
+function patchCacheDirectory(): string | undefined {
+  if (process.env.DSH_PROFILE_CACHE === '0') return undefined
+  if ((process.env.DSH_HOME ?? '').trim() === '' && process.env.VITEST === 'true') return undefined
+  return join(resolveDshHome(), 'cache', 'profile-patches')
+}
+
+/**
+ * Parse a patch list, reusing a content-addressed on-disk parse result when
+ * the file bytes are unchanged. The content hash is computed from bytes
+ * already read for parsing, so an edit of any size or timestamp invalidates.
+ * @param binName - diagnostic prefix for malformed configuration.
+ * @param file - absolute source path.
+ * @param content - the file's text.
+ * @param label - error noun (`patches` or `overlay`).
+ * @returns the validated, anchored patch list.
+ */
 function parsePatchList(
   binName: string, file: string, content: string, label: string,
 ): PatchOptions[] {
+  const cacheable = content.length >= PATCH_CACHE_MIN_BYTES
+  const dir = cacheable ? patchCacheDirectory() : undefined
+  const contentHash = cacheable && dir !== undefined
+    ? createHash('sha256').update(content).digest('hex')
+    : undefined
+  const cacheFile = dir !== undefined && contentHash !== undefined
+    ? join(dir, `${createHash('sha256').update(resolve(file)).digest('hex').slice(0, 32)}.v8`)
+    : undefined
+  if (cacheFile !== undefined && contentHash !== undefined) {
+    try {
+      const record = deserialize(readFileSync(cacheFile)) as Partial<PatchCacheRecord>
+      if (record.version === PATCH_CACHE_VERSION && record.contentHash === contentHash && Array.isArray(record.patches)) {
+        return anchorInsertedPluginNames(record.patches, file)
+      }
+    } catch {
+      // Missing, unreadable, or stale-shape cache: parse the YAML below.
+    }
+  }
   let parsed: unknown
   try {
     parsed = parseEntryYaml(content)
@@ -622,6 +677,17 @@ function parsePatchList(
       throw new Error(`${binName}: ${label} entry ${index + 1} in ${file} must be a mapping (a loader patch entry)`)
     }
   })
+  if (cacheFile !== undefined && dir !== undefined && contentHash !== undefined) {
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+      const tmp = `${cacheFile}.${String(process.pid)}.tmp`
+      const record: PatchCacheRecord = { version: PATCH_CACHE_VERSION, contentHash, patches: parsed as PatchOptions[] }
+      writeFileSync(tmp, serialize(record), { mode: 0o600 })
+      renameSync(tmp, cacheFile)
+    } catch {
+      // A cache that cannot be written never fails the boot.
+    }
+  }
   return anchorInsertedPluginNames(parsed as PatchOptions[], file)
 }
 

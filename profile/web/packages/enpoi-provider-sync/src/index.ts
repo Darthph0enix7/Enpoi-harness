@@ -4202,15 +4202,20 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => {
     let timer: NodeJS.Timeout | undefined
     let disposed = false
+    let started = false
+    let paused = false
     /** Position in {@link STARTUP_CATALOG_RETRY_MS}; reset by any successful pass. */
     let startupRetry = 0
 
     const schedule = (ms: number, startup: boolean): void => {
-      timer = setTimeout(() => { void tick(startup) }, ms)
+      if (disposed || paused) return
+      if (timer !== undefined) clearTimeout(timer)
+      timer = setTimeout(() => { timer = undefined; void tick(startup) }, ms)
     }
     const tick = async (startup: boolean): Promise<void> => {
+      if (disposed || paused) return
       const catalogOnline = await syncOnce()
-      if (disposed) return
+      if (disposed || paused) return
       if (catalogOnline) {
         startupRetry = 0
         schedule(interval, false)
@@ -4225,12 +4230,39 @@ export function apply(ctx: Context, config: Config): void {
       }
       schedule(interval, false)
     }
+    const start = (): void => {
+      if (started || disposed) return
+      started = true
+      if (value(config.syncOnStart) !== false) schedule(delay, true)
+      else schedule(interval, false)
+    }
 
-    if (value(config.syncOnStart) !== false) schedule(delay, true)
-    else schedule(interval, false)
+    // The boot catalogue pass is background work: on the Web surface begin it
+    // only once the HTTP listener is up, so discovery never delays readiness.
+    const profile = ctx.get('profileContext') as { name?: string } | undefined
+    const on = ctx.on.bind(ctx) as (event: string, listener: (...args: unknown[]) => void) => () => void
+    const offSleep = on('power/sleep', () => {
+      paused = true
+      if (timer !== undefined) { clearTimeout(timer); timer = undefined }
+    })
+    const offWake = on('power/wake', () => {
+      if (!paused) return
+      paused = false
+      if (started) schedule(delay, false)
+      else start()
+    })
+    let cancelListen: (() => void) | undefined
+    if (profile?.name === 'web' && ctx.get('webServer') === undefined && typeof ctx.inject === 'function') {
+      cancelListen = ctx.inject(['webServer'], () => { start() })
+    } else {
+      start()
+    }
 
     return () => {
       disposed = true
+      offSleep()
+      offWake()
+      cancelListen?.()
       if (timer !== undefined) clearTimeout(timer)
     }
   }, 'enpoi-provider-sync schedule')

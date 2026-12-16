@@ -357,6 +357,7 @@ export class ConnectionsSyncEngine {
   private timer: ReturnType<typeof setInterval> | undefined
   private pushTimer: ReturnType<typeof setTimeout> | undefined
   private disposed = false
+  private suspended = false
   /** Depth of in-flight remote applies; user-edit notifications are muted inside. */
   private applyingRemote = 0
   /** Per-pair serialization: one pull/push chain at a time for each device. */
@@ -434,6 +435,30 @@ export class ConnectionsSyncEngine {
     void this.syncAll()
   }
 
+  /** Pause periodic sync and cancel in-flight pair runs during light sleep. */
+  suspend(): void {
+    if (this.disposed) return
+    this.suspended = true
+    if (this.timer !== undefined) { clearInterval(this.timer); this.timer = undefined }
+    if (this.pushTimer !== undefined) { clearTimeout(this.pushTimer); this.pushTimer = undefined }
+    for (const timer of this.modeTimers.values()) clearTimeout(timer)
+    this.modeTimers.clear()
+    for (const pair of this.deps.store.listPairs()) this.cancelled.add(pair.deviceId)
+  }
+
+  /** Resume periodic sync after light sleep with one catch-up pass. */
+  resume(): void {
+    if (this.disposed || !this.suspended) return
+    this.suspended = false
+    this.cancelled.clear()
+    if (this.deps.autoStart === false) return
+    if (this.timer === undefined) {
+      this.timer = setInterval(() => { void this.syncAll() }, this.pullMs)
+      this.timer.unref?.()
+    }
+    void this.syncAll()
+  }
+
   /** Stop timers; the state file stays. */
   dispose(): void {
     this.disposed = true
@@ -455,6 +480,7 @@ export class ConnectionsSyncEngine {
    * @param ns - the namespace that changed.
    */
   onSettingsUpdated(ns: string): void {
+    if (this.suspended) return
     if (!SETTINGS_TRIGGERS.has(ns)) return
     if (this.applyingRemote > 0) return
     const categories = categoriesForNamespace(ns)
@@ -551,7 +577,7 @@ export class ConnectionsSyncEngine {
   }
 
   private schedulePush(): void {
-    if (this.disposed) return
+    if (this.disposed || this.suspended) return
     if (this.pushTimer !== undefined) clearTimeout(this.pushTimer)
     this.pushTimer = setTimeout(() => {
       this.pushTimer = undefined
@@ -569,7 +595,7 @@ export class ConnectionsSyncEngine {
    * @param deviceId - the pair whose modes changed.
    */
   private schedulePairSync(deviceId: string): void {
-    if (this.disposed) return
+    if (this.disposed || this.suspended) return
     const existing = this.modeTimers.get(deviceId)
     if (existing !== undefined) clearTimeout(existing)
     const timer = setTimeout(() => {

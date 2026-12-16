@@ -84,8 +84,13 @@ export function currentMcpRedactor(): SecretRedactor | undefined {
  * @param timeoutMs - maximum wait.
  * @returns whether a provider is available.
  */
-export async function waitForHeaderProvider(ctx: { get(name: string): unknown }, signal: AbortSignal, timeoutMs: number): Promise<boolean> {
-  if (ctx.get('mcpHeaderProvider') !== undefined) return true
+export async function waitForHeaderProvider(
+  ctx: { get(name: string, strict?: boolean): unknown }, signal: AbortSignal, timeoutMs: number,
+): Promise<boolean> {
+  // Non-strict read: a host plugin that provides the header function mid-apply
+  // is usable at once; strict lookup would hide it until that fiber activates,
+  // deadlocking a preset MCP client mounted by the same activation cycle.
+  if (ctx.get('mcpHeaderProvider', false) !== undefined) return true
   const deadline = Date.now() + Math.max(0, timeoutMs)
   while (Date.now() < deadline) {
     if (signal.aborted) return false
@@ -94,7 +99,7 @@ export async function waitForHeaderProvider(ctx: { get(name: string): unknown },
       timer.unref?.()
       signal.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
     })
-    if (ctx.get('mcpHeaderProvider') !== undefined) return true
+    if (ctx.get('mcpHeaderProvider', false) !== undefined) return true
   }
-  return ctx.get('mcpHeaderProvider') !== undefined
+  return ctx.get('mcpHeaderProvider', false) !== undefined
 }

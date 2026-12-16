@@ -140,6 +140,9 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 The web plugin table service: incremental `dsh.client` scan + wire composition + bundle and package-asset route + index injection rows. Construction runs the activation scan synchronously — a malformed declaration or missing bundle among the already-loaded entries aggregates into one loud throw (FAILED fiber; the boot activation audit reports it).
 
 ```ts cordis-catalog
+/** Release rendered response artifacts and prior batch generations (light sleep). */
+releaseCaches(): void
+
 /**
  * Current composed entry graph (stable object between changes), carrying the configured synced values.
  * @returns the graph served as the owner's `window.__DSH_BOOT__`.

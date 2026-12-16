@@ -649,6 +649,11 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'The web plugin table service: incremental `dsh.client` scan + wire composition + bundle and package-asset route + index injection rows. Construction runs the activation scan synchronously — a malformed declaration or missing bundle among the already-loaded entries aggregates into one loud throw (FAILED fiber; the boot activation audit reports it).',
     methods: [
       {
+        signature: 'releaseCaches(): void',
+        description: 'Release rendered response artifacts and prior batch generations (light sleep).',
+        parameters: [],
+      },
+      {
         signature: 'graph(): WebBootGraph',
         description: 'Current composed entry graph (stable object between changes), carrying the configured synced values.',
         parameters: [],

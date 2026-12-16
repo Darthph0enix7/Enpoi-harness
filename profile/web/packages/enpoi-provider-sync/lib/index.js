@@ -2,19 +2,14 @@ var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
 var __defNormalProp = (obj, key, value2) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value: value2 }) : obj[key] = value2;
 var __name = (target, value2) => __defProp(target, "name", { value: value2, configurable: true });
-var __esm = (fn, res, err) => function __init() {
-  if (err) throw err[0];
-  try {
-    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
-  } catch (e) {
-    throw err = [e], e;
-  }
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
 };
 var __export = (target, all) => {
   for (var name2 in all)
@@ -3500,15 +3495,21 @@ function apply(ctx, config) {
   ctx.effect(() => {
     let timer;
     let disposed = false;
+    let started = false;
+    let paused = false;
     let startupRetry = 0;
     const schedule = (ms, startup) => {
+      if (disposed || paused) return;
+      if (timer !== void 0) clearTimeout(timer);
       timer = setTimeout(() => {
+        timer = void 0;
         void tick(startup);
       }, ms);
     };
     const tick = async (startup) => {
+      if (disposed || paused) return;
       const catalogOnline = await syncOnce();
-      if (disposed) return;
+      if (disposed || paused) return;
       if (catalogOnline) {
         startupRetry = 0;
         schedule(interval, false);
@@ -3523,10 +3524,40 @@ function apply(ctx, config) {
       }
       schedule(interval, false);
     };
-    if (value(config.syncOnStart) !== false) schedule(delay, true);
-    else schedule(interval, false);
+    const start = () => {
+      if (started || disposed) return;
+      started = true;
+      if (value(config.syncOnStart) !== false) schedule(delay, true);
+      else schedule(interval, false);
+    };
+    const profile = ctx.get("profileContext");
+    const on = ctx.on.bind(ctx);
+    const offSleep = on("power/sleep", () => {
+      paused = true;
+      if (timer !== void 0) {
+        clearTimeout(timer);
+        timer = void 0;
+      }
+    });
+    const offWake = on("power/wake", () => {
+      if (!paused) return;
+      paused = false;
+      if (started) schedule(delay, false);
+      else start();
+    });
+    let cancelListen;
+    if (profile?.name === "web" && ctx.get("webServer") === void 0 && typeof ctx.inject === "function") {
+      cancelListen = ctx.inject(["webServer"], () => {
+        start();
+      });
+    } else {
+      start();
+    }
     return () => {
       disposed = true;
+      offSleep();
+      offWake();
+      cancelListen?.();
       if (timer !== void 0) clearTimeout(timer);
     };
   }, "enpoi-provider-sync schedule");

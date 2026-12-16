@@ -159,6 +159,15 @@ export class DiagnosticsService extends TypertRemoteService {
       if (state === undefined) return
       applyContextRunEvent(state, event)
     })
+    const on = this.ctx.on.bind(this.ctx) as (event: string, listener: () => void) => () => void
+    on('power/sleep', () => { this.releaseCaches() })
+  }
+
+  /** Drop per-session run caches and incremental indexes (light sleep). */
+  releaseCaches(): void {
+    this.runsCache.clear()
+    this.runsInflight.clear()
+    this.runsIndex.clear()
   }
 
   /**

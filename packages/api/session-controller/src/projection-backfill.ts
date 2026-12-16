@@ -33,15 +33,18 @@ const BOOT_MAINTENANCE_DELAY_MS = 30_000
  * must never block the host from serving.
  * @param ctx - host context supplying the session and projection services.
  */
-async function runBootMaintenance(ctx: Context): Promise<void> {
+async function runBootMaintenance(ctx: Context, signal?: AbortSignal): Promise<void> {
   try {
-    const report = await backfillProjectionCache(ctx, { limit: 4_000, delayMs: 5 })
+    const report = await backfillProjectionCache(ctx, { limit: 4_000, delayMs: 5, ...signal === undefined ? {} : { signal } })
     if (report.folded > 0) {
       ctx.logger.info(`session-controller: projection backfill folded ${String(report.folded)} session(s) of ${String(report.total)}`)
     }
   } catch (error: unknown) {
     ctx.logger.warn(`session-controller: boot projection backfill failed: ${String(error)}`)
+    return
   }
+  // A sleep pause aborts the fold loop; wake resumes from the remaining rows.
+  if (signal?.aborted === true) return
   try {
     const report = await pruneEmptySessions(ctx)
     if (report.pruned.length > 0) {
@@ -121,11 +124,47 @@ export const SessionProjectionBackfill = {
       },
     }), 'session-controller: /api/sessions/prune-empty')
     // Low-priority boot maintenance, deferred so it never competes with the
-    // first client connection; disposing the host clears the timer.
+    // first client connection. Light sleep pauses it (aborting the fold loop)
+    // and wake resumes the remaining rows after a short settle delay.
     ctx.effect(() => {
-      const timer = setTimeout(() => { void runBootMaintenance(ctx) }, BOOT_MAINTENANCE_DELAY_MS)
-      timer.unref?.()
-      return () => { clearTimeout(timer) }
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let controller: AbortController | undefined
+      let sleeping = false
+      let completed = false
+      let disposed = false
+      const schedule = (delayMs: number): void => {
+        if (timer !== undefined) { clearTimeout(timer); timer = undefined }
+        if (disposed || sleeping || completed) return
+        timer = setTimeout(() => {
+          timer = undefined
+          if (disposed || sleeping || completed) return
+          controller = new AbortController()
+          const signal = controller.signal
+          void runBootMaintenance(ctx, signal).finally(() => {
+            if (!signal.aborted && !disposed) completed = true
+          })
+        }, delayMs)
+        timer.unref?.()
+      }
+      const on = ctx.on.bind(ctx) as (event: string, listener: () => void) => () => void
+      const offSleep = on('power/sleep', () => {
+        sleeping = true
+        if (timer !== undefined) { clearTimeout(timer); timer = undefined }
+        controller?.abort()
+      })
+      const offWake = on('power/wake', () => {
+        if (!sleeping) return
+        sleeping = false
+        if (!completed) schedule(5_000)
+      })
+      schedule(BOOT_MAINTENANCE_DELAY_MS)
+      return () => {
+        disposed = true
+        if (timer !== undefined) clearTimeout(timer)
+        controller?.abort()
+        offSleep()
+        offWake()
+      }
     }, 'session-controller: boot maintenance')
   },
 }

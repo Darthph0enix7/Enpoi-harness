@@ -317,6 +317,10 @@ export class IncidentStore {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
     this.db = new DatabaseSync(path)
     this.db.exec('PRAGMA journal_mode=WAL;')
+    // Advisory capture store: WAL with NORMAL keeps commits off the fsync path
+    // (a boot log burst would otherwise block for seconds on slow disks), while
+    // checkpoints still write durable database pages.
+    this.db.exec('PRAGMA synchronous=NORMAL;')
     this.db.exec('PRAGMA busy_timeout=3000;')
     this.db.exec(SCHEMA)
     this.selectPattern = this.db.prepare('SELECT * FROM patterns WHERE fingerprint = ?')
@@ -351,44 +355,29 @@ export class IncidentStore {
    */
   record(input: IncidentInput): { fingerprint: string; code: string; aggregated: boolean } {
     if (this.closed) throw new Error('diagnostics store is closed')
-    const at = input.at ?? this.now()
-    const severity = normalizeSeverity(input.severity)
-    const message = truncate(input.message, MAX_MESSAGE_CHARS)
-    const code = truncate(input.code, 60) || severity.toUpperCase()
-    const kind = truncate(input.kind, 60) || 'unknown'
-    // A missing fingerprint would collapse every incident into one pattern;
-    // derive one from the message instead of failing the capture.
-    const fingerprint = truncate(input.fingerprint, 64) || fingerprintMessage(kind, message).fingerprint
-    const source = truncate(input.source, 120) || 'unknown'
-
     this.db.exec('BEGIN IMMEDIATE')
-    let aggregated = false
     try {
-      this.upsertPattern({ at, severity, source, kind, code, fingerprint, message })
-      const open = this.buckets.get(fingerprint) ?? this.tailBucket(fingerprint)
-      // Aggregate only into the same, not-yet-expired bucket: an occurrence
-      // older than the bucket head (out-of-order capture, clock step) opens its
-      // own row rather than silently inflating a later bucket.
-      if (open !== undefined && at >= open.at && at - open.at < this.cooldownMs) {
-        this.bumpIncident.run(open.id)
-        this.buckets.set(fingerprint, open)
-        aggregated = true
-      } else {
-        const info = this.insertIncident.run(
-          at,
-          severity,
-          source,
-          kind,
-          code,
-          fingerprint,
-          message,
-          serializeContext(input.context),
-          input.sessionId ?? null,
-          input.provider ?? null,
-          input.model ?? null,
-        )
-        this.buckets.set(fingerprint, { id: Number(info.lastInsertRowid), at })
+      const result = this.recordOne(input)
+      this.enforceCaps()
+      this.db.exec('COMMIT')
+      return result
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK')
+      } catch {
+        // A failed rollback must not mask the original failure.
       }
+      throw error
+    }
+  }
+
+  /** Record a batch in one transaction (the queue flush path): caps are enforced once per flush, not per incident. */
+  recordMany(inputs: readonly IncidentInput[]): number {
+    if (this.closed) throw new Error('diagnostics store is closed')
+    if (inputs.length === 0) return 0
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const input of inputs) this.recordOne(input)
       this.enforceCaps()
       this.db.exec('COMMIT')
     } catch (error) {
@@ -399,17 +388,47 @@ export class IncidentStore {
       }
       throw error
     }
-    return { fingerprint, code, aggregated }
+    return inputs.length
   }
 
-  /** Record a batch in one transaction (the queue flush path). */
-  recordMany(inputs: readonly IncidentInput[]): number {
-    let stored = 0
-    for (const input of inputs) {
-      this.record(input)
-      stored += 1
+  /** One incident write inside the caller's transaction. */
+  private recordOne(input: IncidentInput): { fingerprint: string; code: string; aggregated: boolean } {
+    const at = input.at ?? this.now()
+    const severity = normalizeSeverity(input.severity)
+    const message = truncate(input.message, MAX_MESSAGE_CHARS)
+    const code = truncate(input.code, 60) || severity.toUpperCase()
+    const kind = truncate(input.kind, 60) || 'unknown'
+    // A missing fingerprint would collapse every incident into one pattern;
+    // derive one from the message instead of failing the capture.
+    const fingerprint = truncate(input.fingerprint, 64) || fingerprintMessage(kind, message).fingerprint
+    const source = truncate(input.source, 120) || 'unknown'
+    let aggregated = false
+    this.upsertPattern({ at, severity, source, kind, code, fingerprint, message })
+    const open = this.buckets.get(fingerprint) ?? this.tailBucket(fingerprint)
+    // Aggregate only into the same, not-yet-expired bucket: an occurrence
+    // older than the bucket head (out-of-order capture, clock step) opens its
+    // own row rather than silently inflating a later bucket.
+    if (open !== undefined && at >= open.at && at - open.at < this.cooldownMs) {
+      this.bumpIncident.run(open.id)
+      this.buckets.set(fingerprint, open)
+      aggregated = true
+    } else {
+      const info = this.insertIncident.run(
+        at,
+        severity,
+        source,
+        kind,
+        code,
+        fingerprint,
+        message,
+        serializeContext(input.context),
+        input.sessionId ?? null,
+        input.provider ?? null,
+        input.model ?? null,
+      )
+      this.buckets.set(fingerprint, { id: Number(info.lastInsertRowid), at })
     }
-    return stored
+    return { fingerprint, code, aggregated }
   }
 
   /** Read pattern rollups ordered by most recent activity. */

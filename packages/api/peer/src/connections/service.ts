@@ -179,6 +179,11 @@ export class ConnectionsService extends TypertRemoteService {
   }
 
   /** The selective-sync engine (state, merge, peer serving). */
+  /** Whether the in-process power manager is in light sleep. */
+  powerSleeping(): boolean {
+    return (this.ctx.get('power') as { state?: string } | undefined)?.state === 'sleeping'
+  }
+
   get sync(): ConnectionsSyncEngine {
     if (this.syncEngine === undefined) throw new Error('connections sync engine is not initialized')
     return this.syncEngine
@@ -1389,11 +1394,11 @@ function registerHostTimers(ctx: Context, service: ConnectionsService): void {
         const owner = primary()
         // A timer must never take the Host down: a transient state lock
         // timeout during a long sync is retried on the next tick.
-        if (owner) void owner.refreshAdvertised(true).catch(() => {})
+        if (owner && !owner.powerSleeping()) void owner.refreshAdvertised(true).catch(() => {})
       }, ENDPOINT_REFRESH_MS),
       setInterval(() => {
         const owner = primary()
-        if (owner) void owner.probePairs().catch(() => {})
+        if (owner && !owner.powerSleeping()) void owner.probePairs().catch(() => {})
       }, HEALTH_PROBE_INTERVAL_MS),
     ]
     for (const timer of timers) timer.unref?.()
@@ -1475,6 +1480,14 @@ const SYNC_START_DELAY_MS = 250
  * @param service - the mounted connections service.
  */
 function startSyncWhenReady(ctx: Context, service: ConnectionsService): void {
+  // Light sleep suspends periodic peer sync and cancels in-flight pair runs;
+  // wake resumes with one catch-up pass.
+  const on = typeof ctx.on === 'function'
+    ? ctx.on.bind(ctx) as (event: string, listener: (...args: unknown[]) => void) => () => void
+    : undefined
+  const offSleep = on?.('power/sleep', () => { service.sync.suspend() })
+  const offWake = on?.('power/wake', () => { service.sync.resume() })
+  ctx.effect(() => () => { offSleep?.(); offWake?.() }, 'connections: power sleep seams')
   const ready = (ctx as unknown as { get(key: string): { onReady?(listener: () => void): () => void } | undefined }).get('appReady')
   const onReady = ready?.onReady
   if (onReady === undefined) {

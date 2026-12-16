@@ -68,10 +68,10 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-diagnostics": {
-      "sourceInputs": "4b5105bfe9478ea7f088b397ccddf21c35182c69c7f9ece0d46bf0f427c5d287",
-      "outputSha": "4b84803f228fed87978a8f55d794b2424a2806f20894ee1e9bdf9e75f0c55022",
+      "sourceInputs": "9aafdc18641a6c25f3192a9764bca9dd46799a5c943095bc65add133ee569026",
+      "outputSha": "711aa2a874eb44c3d32e912025386a232f054c729e1bc200ea11e49c74a681e2",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.28.2"
+      "compiler": "0.25.12"
     },
     "enpoi-file-revert": {
       "sourceInputs": "47f52d4cbaf1442e2a5a2113f8faf33965d3330dc01e18d9b9e0e71b678ab194",
@@ -151,15 +151,22 @@
       "outputSha": "f75ee535391b5ff1b4762483ab21834a8b0466d12afea89d9e1e795af9bd6692",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
+    "enpoi-power": {
+      "sourceInputs": "39b3cc0e534098c811da81d6c7dda99df6e61404196cfde97a47b727097b1476",
+      "outputSha": "d2ba16501ea2b72eded405ba8aac6eca902a00bbd256c98dd0275b4532f265cb",
+      "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
+      "compiler": "0.25.12"
+    },
     "enpoi-preset-authoring": {
       "sourceInputs": "596f0900a9809bb16ebafbf3b7642feca1f5785b9cc8fbc80b11c5e5f33f4807",
       "outputSha": "a610c35ef659cc7b1c9b58df3191bed481cd910036472228c951682aaf3d848d",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-provider-sync": {
-      "sourceInputs": "7980b79584806027154dc689f7e9f59c5fd732351847bfa2b50b5f405bd1f44f",
-      "outputSha": "0098ce0692017a38ea63101eb9183286101dece132c575b15d656f7d582a65c2",
-      "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
+      "sourceInputs": "54de00f5f7a07b524dc13f3962e593bea86a9781614ef80f086a63e49599a611",
+      "outputSha": "fd79e78cd1842c410c39de701db70923d0e5f06ce4daaa8da4e74b65608c645e",
+      "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
+      "compiler": "0.25.12"
     },
     "enpoi-role-registry": {
       "sourceInputs": "f23cf490f92ea59d1cf707c1032f2d51a196ebf91b13aa59be199392ccf7a529",

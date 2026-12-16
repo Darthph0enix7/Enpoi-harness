@@ -14,7 +14,8 @@ import {
   sessionFormatCatalog,
 } from '@deepseek-ai/dsh-session-format-catalog'
 import { assertV4RowAdmission } from '@deepseek-ai/dsh-session-format-v3-to-v4'
-import { readdirSync, type Dirent } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync, type Dirent } from 'node:fs'
+import { deserialize as deserializeV8, serialize as serializeV8 } from 'node:v8'
 import { copyFile, open, mkdir, readdir, readFile, realpath, link, rename, rm, stat, truncate } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -229,6 +230,48 @@ interface MigrationPreparation {
   waiters: number
 }
 
+/** On-disk format version of the listed-header cache; bump when ListedHeader changes. */
+const LISTED_HEADERS_CACHE_VERSION = 1
+
+/**
+ * Path of the persistent listed-header cache for one backend root, or
+ * `undefined` when caching is disabled (no explicit `DSH_HOME`, an opt-out,
+ * or a test run without a scratch home so tests never write an operator home).
+ * @param root - resolved session root.
+ * @returns absolute cache file path, or `undefined`.
+ */
+function listedHeadersCachePath(root: string): string | undefined {
+  if (process.env.DSH_PROFILE_CACHE === '0') return undefined
+  const home = (process.env.DSH_HOME ?? '').trim()
+  if (home === '') return undefined
+  return join(home, 'cache', 'session-headers', `${createHash('sha256').update(root).digest('hex').slice(0, 32)}.v8`)
+}
+
+/**
+ * Load the persisted listed-header cache; malformed, foreign, or unreadable
+ * files read as an empty cache so a listing re-reads headers normally.
+ * @param path - absolute cache file path.
+ * @returns the cached headers by source path.
+ */
+function loadListedHeadersCache(path: string): Map<string, ListedHeader> {
+  try {
+    const record = deserializeV8(readFileSync(path)) as { version?: unknown; entries?: unknown }
+    if (record.version !== LISTED_HEADERS_CACHE_VERSION || !Array.isArray(record.entries)) return new Map()
+    const cached = new Map<string, ListedHeader>()
+    for (const entry of record.entries as unknown[]) {
+      if (!Array.isArray(entry) || entry.length !== 2) continue
+      const [sourcePath, value] = entry as [unknown, unknown]
+      if (typeof sourcePath !== 'string' || typeof value !== 'object' || value === null) continue
+      const { revision, metadata } = value as { revision?: unknown; metadata?: unknown }
+      if (typeof revision !== 'string' || (metadata !== undefined && (typeof metadata !== 'object' || metadata === null))) continue
+      cached.set(sourcePath, { revision: revision as PersistenceRevision, metadata: metadata as GenerationHeader | undefined })
+    }
+    return cached
+  } catch {
+    return new Map()
+  }
+}
+
 /** Build the stat-derived best-effort change token shared by full and lightweight reads. */
 function fileRevision(identity: JsonlPhysicalIdentity): PersistenceRevision {
   return brandString<PersistenceRevision>([
@@ -386,6 +429,8 @@ export class JsonlSessionPersistence extends SessionPersistence {
    * reuses the path-identity check its first read passed.
    */
   private listedHeaders = new Map<string, ListedHeader>()
+  /** Persistent backing file for {@link listedHeaders}, when caching is enabled. */
+  private readonly listedHeadersCache: string | undefined
   /** Artifact identities whose hidden-header warning was already emitted. */
   private readonly reportedHiddenArtifacts = new Set<string>()
   /** One joinable decode/migration operation per selected historical Session file revision. */
@@ -408,6 +453,8 @@ export class JsonlSessionPersistence extends SessionPersistence {
     }
     // Resolve once so later process.cwd() changes cannot split one backend across roots.
     this.root = resolve(config.root)
+    this.listedHeadersCache = listedHeadersCachePath(this.root)
+    if (this.listedHeadersCache !== undefined) this.listedHeaders = loadListedHeadersCache(this.listedHeadersCache)
     this.compression = config.compression ?? DEFAULT_COMPRESSION
     this.listLimit = pLimit(config.listConcurrency ?? DEFAULT_LIST_CONCURRENCY)
     this.generationFormat = {
@@ -1606,8 +1653,30 @@ export class JsonlSessionPersistence extends SessionPersistence {
     }
     for (const report of reports) this.ctx.logger.warn(`${this.name}: ${report}`)
     signal?.throwIfAborted()
+    const changed = listed.size !== previous.size || [...listed].some(([sourcePath, value]) => {
+      const prior = previous.get(sourcePath)
+      return prior === undefined || prior.revision !== value.revision || prior.metadata !== value.metadata
+    })
     this.listedHeaders = listed
+    if (changed) this.persistListedHeaders()
     return { artifacts: [...byId.values()], revisions }
+  }
+
+  /** Write the listed-header cache for the next process; a write failure only costs a re-scan. */
+  private persistListedHeaders(): void {
+    const path = this.listedHeadersCache
+    if (path === undefined || this.listedHeaders.size === 0) return
+    try {
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+      const tmp = `${path}.${String(process.pid)}.tmp`
+      writeFileSync(tmp, serializeV8({
+        version: LISTED_HEADERS_CACHE_VERSION,
+        entries: [...this.listedHeaders],
+      }), { mode: 0o600 })
+      renameSync(tmp, path)
+    } catch {
+      // Caching is an optimization; the directory remains the authority.
+    }
   }
 
   /** Read one listed generation header; an unsupported or corrupt log is not a listed Session. */

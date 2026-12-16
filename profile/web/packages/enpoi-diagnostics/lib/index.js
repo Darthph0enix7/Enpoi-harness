@@ -1,7 +1,7 @@
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
@@ -206,6 +206,7 @@ var IncidentStore = class {
     mkdirSync(dirname(path), { recursive: true, mode: 448 });
     this.db = new DatabaseSync(path);
     this.db.exec("PRAGMA journal_mode=WAL;");
+    this.db.exec("PRAGMA synchronous=NORMAL;");
     this.db.exec("PRAGMA busy_timeout=3000;");
     this.db.exec(SCHEMA);
     this.selectPattern = this.db.prepare("SELECT * FROM patterns WHERE fingerprint = ?");
@@ -236,38 +237,27 @@ var IncidentStore = class {
    */
   record(input) {
     if (this.closed) throw new Error("diagnostics store is closed");
-    const at = input.at ?? this.now();
-    const severity = normalizeSeverity(input.severity);
-    const message = truncate(input.message, MAX_MESSAGE_CHARS);
-    const code = truncate(input.code, 60) || severity.toUpperCase();
-    const kind = truncate(input.kind, 60) || "unknown";
-    const fingerprint = truncate(input.fingerprint, 64) || fingerprintMessage(kind, message).fingerprint;
-    const source = truncate(input.source, 120) || "unknown";
     this.db.exec("BEGIN IMMEDIATE");
-    let aggregated = false;
     try {
-      this.upsertPattern({ at, severity, source, kind, code, fingerprint, message });
-      const open = this.buckets.get(fingerprint) ?? this.tailBucket(fingerprint);
-      if (open !== void 0 && at >= open.at && at - open.at < this.cooldownMs) {
-        this.bumpIncident.run(open.id);
-        this.buckets.set(fingerprint, open);
-        aggregated = true;
-      } else {
-        const info = this.insertIncident.run(
-          at,
-          severity,
-          source,
-          kind,
-          code,
-          fingerprint,
-          message,
-          serializeContext(input.context),
-          input.sessionId ?? null,
-          input.provider ?? null,
-          input.model ?? null
-        );
-        this.buckets.set(fingerprint, { id: Number(info.lastInsertRowid), at });
+      const result = this.recordOne(input);
+      this.enforceCaps();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
       }
+      throw error;
+    }
+  }
+  /** Record a batch in one transaction (the queue flush path): caps are enforced once per flush, not per incident. */
+  recordMany(inputs) {
+    if (this.closed) throw new Error("diagnostics store is closed");
+    if (inputs.length === 0) return 0;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const input of inputs) this.recordOne(input);
       this.enforceCaps();
       this.db.exec("COMMIT");
     } catch (error) {
@@ -277,16 +267,41 @@ var IncidentStore = class {
       }
       throw error;
     }
-    return { fingerprint, code, aggregated };
+    return inputs.length;
   }
-  /** Record a batch in one transaction (the queue flush path). */
-  recordMany(inputs) {
-    let stored = 0;
-    for (const input of inputs) {
-      this.record(input);
-      stored += 1;
+  /** One incident write inside the caller's transaction. */
+  recordOne(input) {
+    const at = input.at ?? this.now();
+    const severity = normalizeSeverity(input.severity);
+    const message = truncate(input.message, MAX_MESSAGE_CHARS);
+    const code = truncate(input.code, 60) || severity.toUpperCase();
+    const kind = truncate(input.kind, 60) || "unknown";
+    const fingerprint = truncate(input.fingerprint, 64) || fingerprintMessage(kind, message).fingerprint;
+    const source = truncate(input.source, 120) || "unknown";
+    let aggregated = false;
+    this.upsertPattern({ at, severity, source, kind, code, fingerprint, message });
+    const open = this.buckets.get(fingerprint) ?? this.tailBucket(fingerprint);
+    if (open !== void 0 && at >= open.at && at - open.at < this.cooldownMs) {
+      this.bumpIncident.run(open.id);
+      this.buckets.set(fingerprint, open);
+      aggregated = true;
+    } else {
+      const info = this.insertIncident.run(
+        at,
+        severity,
+        source,
+        kind,
+        code,
+        fingerprint,
+        message,
+        serializeContext(input.context),
+        input.sessionId ?? null,
+        input.provider ?? null,
+        input.model ?? null
+      );
+      this.buckets.set(fingerprint, { id: Number(info.lastInsertRowid), at });
     }
-    return stored;
+    return { fingerprint, code, aggregated };
   }
   /** Read pattern rollups ordered by most recent activity. */
   patterns(query = {}) {
@@ -488,8 +503,6 @@ var IncidentBus = class {
     this.flushMs = Math.max(10, Math.trunc(options.flushMs ?? 250));
     this.queueLimit = Math.max(16, Math.trunc(options.queueLimit ?? 2e3));
   }
-  store;
-  options;
   pending = [];
   timer;
   flushing = false;
@@ -1288,6 +1301,16 @@ var _DiagnosticsService = class _DiagnosticsService extends (_a = TypertRemoteSe
       if (state === void 0) return;
       applyContextRunEvent(state, event);
     });
+    const on = this.ctx.on.bind(this.ctx);
+    on("power/sleep", () => {
+      this.releaseCaches();
+    });
+  }
+  /** Drop per-session run caches and incremental indexes (light sleep). */
+  releaseCaches() {
+    this.runsCache.clear();
+    this.runsInflight.clear();
+    this.runsIndex.clear();
   }
   report(request) {
     return submitClientReport(this.bus, request);

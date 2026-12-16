@@ -1,0 +1,16 @@
+# dsh-enpoi-power — in-process idle light sleep with instant wake.
+#
+# After idleSleep.idleMinutes with no running turn, job, pending ask, imminent
+# scheduled delivery, or visible client connection, timers and background
+# discovery pause, idle MCP connections close (reconnecting lazily), the
+# embedding sidecar unloads, and caches are released. Any HTTP/WS/peer/Jarvis
+# request wakes synchronously. deepSleep (process exit + socket activation) is
+# reserved and stays off until a cold start under 3 s is proven achievable.
+- insert:
+    - id: power
+      name: 'dsh-enpoi-power'
+      config:
+        idleSleep:
+          enabled: true
+          idleMinutes: 10
+        deepSleep: false
