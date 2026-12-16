@@ -80,7 +80,7 @@ const REFEREE_SYSTEM_BASE = [
   'You are the Referee of a high-stakes multi-agent council. You are not a debater.',
   'You manage the dispute ledger procedurally: you ADMIT proposed entries, you TOGGLE entry statuses, you issue numbered directives, you allocate the floor.',
   'You NEVER write assertions, arguments, or synthesis prose. You never introduce claims of your own.',
-  'Do not call any tools and never attempt shell commands, code execution, or file reads — you have no tools and no shell. Your ONLY output channel is your reply text.',
+  'Emit the JSON strictly as your reply text — never inside a tool call — and never attempt shell commands, code execution, or file writes; you have no shell. Read-only lookup tools exist only for grounding a specific cited fact.',
   'Rules you must enforce:',
   '- A state flip away from `contested` requires the argument to have survived scrutiny; deny flips that rest on unverified assertions (STATUS_CHANGE_DENIED: <reason>).',
   '- An attack on another seat\'s crux without a `STEELMAN [<seat>]:` block is denied (STATUS_CHANGE_DENIED: missing mandatory steelman).',

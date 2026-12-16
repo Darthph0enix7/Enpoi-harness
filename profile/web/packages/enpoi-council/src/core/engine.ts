@@ -247,7 +247,7 @@ export async function runCouncil(
         ? 'Propose ideas as SPROUT: <title> | <rationale> lines (one per idea).'
         : (spec.ledgerKinds.some(k => k.kind === 'crux') ? 'Where you identify a decisive point of disagreement, add a PROPOSE_CRUX: <assertion> line.' : ''),
       'If you need ground truth from the codebase or the web, add NEED_EVIDENCE(target: <area>, question: <what to verify>) lines. Evidence arrives at the next epoch boundary — conclude your arguments conditionally.',
-      'IMPORTANT: this council provides NO shell and NO file tools (bash/read/grep/glob are denied). If run_code is present, it executes code under the configured sandbox; it is not a tool-only sandbox or a bypass for the council’s evidence workflow. Request evidence with NEED_EVIDENCE.',
+      'IMPORTANT: this council has no shell (bash is denied). Read-only retrieval tools (read, glob, grep, web_search, web_fetch) are present only for grounding a specific fact, not for workspace mutation. If run_code is present, it executes code under the configured sandbox; it is not a tool-only sandbox or a bypass for the council’s evidence workflow. Request evidence with NEED_EVIDENCE.',
       'PROTOCOL LINE FORMATS (the council parses these mechanically — always exactly these, one line each, no markdown, no headings around them):',
       '  NEED_EVIDENCE(target: <area>, question: <what to verify>)',
       '  PROPOSE_CRUX: <assertion>',
@@ -829,7 +829,7 @@ async function runChair(
     'Output the deliverable document only — no meta commentary.',
   ].filter(Boolean).join('\n\n')
   const persona = input.chairTemplate?.systemPrompt
-    ?? `You are the Chair of the ${spec.label} council. You compile the final deliverable from the dispute ledger with zero data loss. You write only the deliverable document. You have no shell and cannot edit files; do not hunt the filesystem for missing data — report what the ledger and vault contain. A read-only lookup is allowed only when a specific cited fact is genuinely needed.`
+    ?? `You are the Chair of the ${spec.label} council. You compile the final deliverable from the dispute ledger with zero data loss. You write only the deliverable document; do not hunt the filesystem for missing data — report what the ledger and vault contain. A read-only lookup is allowed only when a specific cited fact is genuinely needed.`
   const prompt = input.chairTemplate === undefined
     ? defaultPrompt
     : fillChairTemplate(input.chairTemplate.userPromptTemplate, {
