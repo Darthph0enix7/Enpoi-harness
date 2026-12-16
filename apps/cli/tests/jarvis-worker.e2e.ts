@@ -134,7 +134,7 @@ const server = createServer((req, res) => {
     const lastUser = jobUser ?? messages.filter(m => m.role === 'user').at(-1)
     const userText = lastUser === undefined ? '' : textOf(lastUser)
     const toolCount = lastUser === undefined ? 0 : messages.slice(messages.lastIndexOf(lastUser) + 1).filter(m => m.role === 'tool').length
-    if (log) { try { appendFileSync(log, JSON.stringify({ model: body.model, allTools: toolNames.filter(n => n.includes('testmcp')), jobUser: !!jobUser, userText: userText.slice(0, 160), toolCount, lastUser: textOf(messages.filter(m => m.role === 'user').at(-1) ?? {}).slice(0, 120), toolResults: messages.filter(m => m.role === 'tool').map(m => textOf(m).slice(0, 200)) }) + '\\n') } catch {} }
+    if (log) { try { appendFileSync(log, JSON.stringify({ model: body.model, allTools: toolNames.filter(n => n.includes('testmcp')), tools: toolNames, child: all.includes('E2E_CHILD_WORKER'), jobUser: !!jobUser, userText: userText.slice(0, 160), toolCount, lastUser: textOf(messages.filter(m => m.role === 'user').at(-1) ?? {}).slice(0, 120), toolResults: messages.filter(m => m.role === 'tool').map(m => textOf(m).slice(0, 600)) }) + '\\n') } catch {} }
     const lastTool = messages.filter(m => m.role === 'tool').at(-1)
     const lastToolText = lastTool === undefined ? '' : textOf(lastTool)
     const send = (delta) => res.write('data: ' + JSON.stringify({ id: 'chatcmpl-e2e', object: 'chat.completion.chunk', created: 0, model: body.model ?? 'free-a', ...delta }) + '\\n\\n')
@@ -149,7 +149,11 @@ const server = createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
     send({ choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] })
     if (all.includes('E2E_SLOW')) await new Promise(resolve => setTimeout(resolve, 6000))
-    if (userText.includes('E2E_ASK') && toolCount === 0) {
+    if (userText.includes('E2E_CHILD_WORKER')) {
+      answer('Child tool check complete.')
+    } else if (userText.includes('E2E_CHILD:') && toolCount === 0) {
+      callTool('subagent', { description: 'Check child tool surface', name: 'restricted-child', prompt: 'E2E_CHILD_WORKER: verify your tool surface.', role: 'errand' })
+    } else if (userText.includes('E2E_ASK') && toolCount === 0) {
       callTool('ask_user_question', { questions: [{ id: 'q1', header: 'Choose', question: 'Pick a letter', options: [{ label: 'A' }, { label: 'B' }] }] })
     } else if (userText.includes('E2E_HUB_TOOL') && toolCount === 0) {
       callTool('mcp__jarvis-hub__knowledge_search', { query: 'jarvis' })
@@ -164,7 +168,8 @@ const server = createServer((req, res) => {
     } else if (userText.includes('E2E_MEM_SEARCH') && toolCount === 0) {
       callTool('memory_search', { query: 'CODING_ONLY_FACT' })
     } else {
-      const text = userText.includes('E2E_ASK') ? 'Answered and finished.'
+      const text = userText.includes('E2E_CHILD:') ? 'Child check finished.'
+        : userText.includes('E2E_ASK') ? 'Answered and finished.'
         : userText.includes('E2E_HUB_TOOL') ? 'Hub tool finished.'
         : userText.includes('E2E_OWN_MCP') ? 'Own MCP result: ' + lastToolText
         : userText.includes('E2E_SKILL_A') ? 'Skill written.'
@@ -631,6 +636,60 @@ describe('Jarvis worker on the real composition', () => {
     expect(status.mcp?.sessions.some(session => session.tools.includes('mcp__testmcp__echo_test'))).toBe(true)
     // Explicit tools.refresh re-lists the connected hub client (D2 happy path).
     expect(await hub.rpc({ type: 'tools.refresh', requestId: rid() })).toMatchObject({ type: 'ack', status: 'accepted' })
+
+    // Jarvis seat tool set: the first Jarvis model request carries only the
+    // allowed core/memory/MCP/Jarvis tools; host-global families are absent.
+    const readLlmRows = (): Array<{ userText?: string; tools?: string[]; child?: boolean; toolResults?: string[] }> =>
+      readFileSync(h.llmLog, 'utf8').trim().split('\n').filter(line => line.trim() !== '').map(line => JSON.parse(line) as { userText?: string; tools?: string[]; child?: boolean; toolResults?: string[] })
+    const rootRow = readLlmRows().find(row => (row.userText ?? '').includes('E2E_OWN_MCP'))
+    expect(rootRow, 'jarvis root model request was logged').toBeDefined()
+    const rootTools = rootRow?.tools ?? []
+    for (const required of [
+      'read', 'write', 'edit', 'glob', 'grep', 'bash', 'web_search', 'web_fetch',
+      'ask_user_question', 'todo_write', 'skill', 'subagent',
+      'memory_save', 'memory_search', 'memory_confirm', 'memory_rescind',
+      'jarvis_skill_write', 'mcp__jarvis-hub__knowledge_search', 'mcp__testmcp__echo_test',
+      'tool_groups',
+    ]) {
+      expect(rootTools, `jarvis seat is missing ${required}`).toContain(required)
+    }
+    for (const banned of [
+      'session_search', 'session_event_search', 'ctx_search', 'ctx_expand', 'peer_status',
+      'peer_exec', 'connections_status', 'board_read', 'whiteboard_read', 'council_list',
+      'chorus', 'roundtable', 'diagnostics_report', 'fast_report', 'harness_restart', 'mcp',
+      'list_mcp_resources', 'read_mcp_resource', 'compressor_retrieve', 'send_message',
+      'list_agents', 'wait_agent', 'schedule_create', 'schedule_list',
+      'custom_research-fetch',
+    ]) {
+      expect(rootTools, `jarvis seat leaked ${banned}`).not.toContain(banned)
+    }
+
+    // A child spawned from a Jarvis job (errand role) inherits the same seat:
+    // it keeps the allowed surface and leaks no host-global family.
+    const childJob = jid('child')
+    expect(await hub.submit(childJob, 'E2E_CHILD: spawn an errand child and finish')).toMatchObject({ type: 'ack', status: 'accepted' })
+    const childDone = await hub.waitFor(event => event.type === 'job.result' && event.jobId === childJob, 60_000)
+    expect(childDone).toMatchObject({ status: 'done' })
+    let childRow = readLlmRows().find(row => row.child === true)
+    const childDeadline = Date.now() + 30_000
+    while (childRow === undefined && Date.now() < childDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 100))
+      childRow = readLlmRows().find(row => row.child === true)
+    }
+    expect(childRow, 'child model request was logged').toBeDefined()
+    const childTools = childRow?.tools ?? []
+    for (const required of ['read', 'memory_save', 'mcp__jarvis-hub__knowledge_search']) {
+      expect(childTools, `jarvis child is missing ${required}`).toContain(required)
+    }
+    for (const banned of [
+      'session_search', 'ctx_search', 'ctx_expand', 'peer_exec', 'connections_status',
+      'board_read', 'whiteboard_read', 'council_list', 'chorus', 'roundtable',
+      'diagnostics_report', 'fast_report', 'harness_restart', 'mcp', 'list_mcp_resources',
+      'read_mcp_resource', 'compressor_retrieve',
+    ]) {
+      expect(childTools, `jarvis child leaked ${banned}`).not.toContain(banned)
+    }
+
 
     // (2) A skill written during job A is usable in job B without a restart.
     const skillA = jid('skilla')

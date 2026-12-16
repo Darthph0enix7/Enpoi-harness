@@ -21,6 +21,7 @@ import { DEFAULT_READ_ONLY_TOOLS, WorkerCore } from './core.ts'
 import { capabilityOwnershipFile, syncJarvisCapabilities, type CapabilitySettingsHandle } from './capabilities.ts'
 import { JarvisAdmin, type JarvisSettingsHandle } from './admin.ts'
 import { registerJarvisTuiSection } from './tui-section.ts'
+import { migrateLegacyJarvisPrompt } from './migration.ts'
 import { makeJarvisDecider } from './decider.ts'
 import { ProtocolEndpoint } from './endpoint.ts'
 import { JarvisMemory } from './memory.ts'
@@ -286,12 +287,10 @@ async function presetPlugins(config: Config, ctx: Context, workdir: string): Pro
     { id: 'tool-fs-search', name: '@deepseek-ai/dsh-tool-fs-search', config: { sampleOverCapGlobResults: false } },
     { id: 'tool-bash', name: '@deepseek-ai/dsh-tool-bash', config: { enableRunInBackground: false, promoteOnTimeout: false } },
     { id: 'tool-web', name: '@deepseek-ai/dsh-tool-web', config: { fetch: true, searchTimeoutMs: 60000 } },
-    { id: 'tool-schedule', name: '@deepseek-ai/dsh-tool-schedule' },
     { id: 'tool-ask-user', name: '@deepseek-ai/dsh-tool-ask-user' },
     { id: 'tool-todo', name: '@deepseek-ai/dsh-tool-todo', config: { allowParallelInProgress: true } },
     {
       id: 'delegation', name: 'cordis:group', group: true, config: [
-        { id: 'tool-subagent-control', name: '@deepseek-ai/dsh-tool-subagent-control', config: { interrupt: false } },
         { id: 'tool-subagent', name: '@deepseek-ai/dsh-tool-subagent', config: { provider: 'spawn', toolName: 'subagent', modelSelection: true, modelDiscovery: true } },
       ],
     },
@@ -339,6 +338,10 @@ async function presetPlugins(config: Config, ctx: Context, workdir: string): Pro
         memory: { path: config.memory.path, searchOtherStores: config.memory.searchOtherStores, keepOnRemove: true },
       },
     },
+    // The Jarvis seat's only tool surface: core/memory/MCP/Jarvis groups and
+    // `unlisted: deny` for every other host-global tool. Inherited by Jarvis
+    // children (their descriptor label resolves to the mount seat).
+    { id: 'enpoi-tool-groups', name: 'dsh-enpoi-tool-groups', config: { seat: 'jarvis' } },
   ]
 }
 
@@ -381,6 +384,20 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   // no loader entry is attached (tests, bare mounts).
   const settingsNamespace = (ctx.fiber as unknown as { entry?: { options?: { id?: string } } } | undefined)?.entry?.options?.id ?? 'enpoi-jarvis'
   const capabilityOwnership = capabilityOwnershipFile(dshHome())
+  // Strip the legacy Jarvis tool-ban sentence from a live operator prompt when
+  // it matches the shipped text verbatim (tool absence now enforces it).
+  try {
+    await migrateLegacyJarvisPrompt(
+      ctx.get('settings') as Parameters<typeof migrateLegacyJarvisPrompt>[0],
+      settingsNamespace,
+      (level, message) => {
+        if (level === 'warn') ctx.logger?.warn(message)
+        else ctx.logger?.info(message)
+      },
+    )
+  } catch (error) {
+    ctx.logger?.warn(`enpoi-jarvis: prompt migration failed: ${error instanceof Error ? error.message : String(error)}`)
+  }
   // TUI settings section: registered through the TUI's plugin seam when one is
   // mounted; the plugin fiber disposes it when disabled/removed.
   const disposeTuiSection = registerJarvisTuiSection(ctx, settingsNamespace)

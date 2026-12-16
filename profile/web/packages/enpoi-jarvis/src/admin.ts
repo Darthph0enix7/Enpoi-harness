@@ -15,6 +15,10 @@ import type { JarvisMemory, MemoryFact } from './memory.ts'
 import { readToolManifest } from './preset.ts'
 import { DEFAULT_JARVIS_PROMPT, JARVIS_ROLES } from './prompt.ts'
 import type { WorkerCore } from './core.ts'
+import {
+  groupAllowedForSeat, groupVisibleTo, resolveToolGroups, seatPolicyFor,
+  type ToolGroupDefinition,
+} from '../../enpoi-tool-groups/src/catalog.ts'
 import type { StatusEvent } from './protocol/types.ts'
 
 /** One settings path op (setting or unsetting a value under a namespace). */
@@ -43,6 +47,25 @@ export interface JarvisSettingsHandle {
 export interface JarvisDefaultsView {
   prompt: string
   roles: { errand: string; organizer: string }
+}
+
+/** One tool group row as the Jarvis settings tab shows it. */
+export interface JarvisSeatGroupRow {
+  id: string
+  label: string
+  purpose: string
+  mode: ToolGroupDefinition['mode']
+  /** Operator switch for the group itself (false = hidden everywhere). */
+  enabled: boolean
+  /** Whether the Jarvis seat may use this group. */
+  on: boolean
+}
+
+/** The Jarvis tool-groups seat policy view. */
+export interface JarvisSeatGroupsView {
+  seat: string
+  unlisted: string
+  groups: JarvisSeatGroupRow[]
 }
 
 /** The Jarvis settings namespace as the settings surface edits it. */
@@ -342,6 +365,77 @@ export class JarvisAdmin {
   /** Restore the shipped Jarvis prompt by clearing the user override. */
   resetPrompt(expectedRevision?: number): Promise<JarvisMutateResult> {
     return this.writeOps([{ op: 'unset', path: ['prompt'] }], expectedRevision)
+  }
+
+  private orchestrationSnapshot(): { descriptor?: JarvisNamespaceDescriptor; value?: Record<string, unknown> } {
+    const settings = this.settingsHandle()
+    if (settings?.describe === undefined) return {}
+    const descriptor = settings.describe().find(row => row.ns === 'enpoi-orchestration')
+    const raw = descriptor?.value
+    const value = raw !== null && typeof raw === 'object' && !Array.isArray(raw)
+      ? raw as Record<string, unknown>
+      : undefined
+    return { ...(descriptor === undefined ? {} : { descriptor }), ...(value === undefined ? {} : { value }) }
+  }
+
+  /** Tool groups available to the Jarvis seat, with their effective on/off state. */
+  seatGroups(): { ok: true; view: JarvisSeatGroupsView } | { ok: false; reason: string } {
+    const { value } = this.orchestrationSnapshot()
+    const catalog = resolveToolGroups(value)
+    const policy = seatPolicyFor(catalog, 'jarvis')
+    const groups: JarvisSeatGroupRow[] = catalog.groups
+      .filter(group => groupVisibleTo(group, 'jarvis'))
+      .map(group => ({
+        id: group.id,
+        label: group.label,
+        purpose: group.purpose,
+        mode: group.mode,
+        enabled: group.enabled,
+        on: groupAllowedForSeat(catalog, group, 'jarvis'),
+      }))
+    return { ok: true, view: { seat: 'jarvis', unlisted: policy?.unlisted ?? 'keep', groups } }
+  }
+
+  /**
+   * Turn one tool group on or off for the Jarvis seat by writing
+   * `enpoi-orchestration.toolGroups.seats.jarvis.groups.<id>`. The tool-groups
+   * plugin re-resolves the document on its next ensure, so no restart is needed.
+   */
+  async seatGroupSet(request: { group: string; enabled: boolean }): Promise<
+    | { ok: true; view: JarvisSeatGroupsView }
+    | { ok: false; conflict: boolean; reason: string }
+  > {
+    const settings = this.settingsHandle()
+    if (settings?.describe === undefined || settings.mutate === undefined) {
+      return { ok: false, conflict: false, reason: 'settings service unavailable' }
+    }
+    if (typeof request?.group !== 'string' || request.group.trim() === '') {
+      return { ok: false, conflict: false, reason: 'a tool group id is required' }
+    }
+    if (typeof request?.enabled !== 'boolean') {
+      return { ok: false, conflict: false, reason: 'enabled must be a boolean' }
+    }
+    const groupId = request.group.trim()
+    const before = this.seatGroups()
+    if (!before.ok) return { ok: false, conflict: false, reason: before.reason }
+    if (!before.view.groups.some(group => group.id === groupId)) {
+      return { ok: false, conflict: false, reason: `tool group "${groupId}" is not available to the Jarvis seat` }
+    }
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const snapshot = this.orchestrationSnapshot()
+      try {
+        await settings.mutate('enpoi-orchestration', [
+          { op: 'set', path: ['toolGroups', 'seats', 'jarvis', 'groups', groupId], value: request.enabled },
+        ], snapshot.descriptor?.revision)
+        const next = this.seatGroups()
+        if (!next.ok) return { ok: false, conflict: false, reason: next.reason }
+        return { ok: true, view: next.view }
+      } catch (error) {
+        if (isConflict(error) && attempt < 2) continue
+        return { ok: false, conflict: isConflict(error), reason: reasonOf(error) }
+      }
+    }
+    return { ok: false, conflict: true, reason: 'settings conflicts repeated while saving the tool group' }
   }
 
   /** Read the current MCP server list (stored config + live status). */

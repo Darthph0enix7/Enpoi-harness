@@ -32,6 +32,23 @@ export type JarvisMutateResult =
   | { ok: true; view: JarvisSettingsView }
   | { ok: false; conflict: boolean; reason: string }
 
+/** One tool group available to the Jarvis seat. */
+export interface JarvisSeatGroupRow {
+  id: string
+  label: string
+  purpose: string
+  mode: 'static' | 'on-demand'
+  enabled: boolean
+  on: boolean
+}
+
+/** The Jarvis seat's tool-group policy view. */
+export interface JarvisSeatGroupsView {
+  seat: string
+  unlisted: string
+  groups: JarvisSeatGroupRow[]
+}
+
 /** One MCP server row with live status. */
 export interface JarvisMcpServer {
   name: string

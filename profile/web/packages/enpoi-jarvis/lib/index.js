@@ -2,19 +2,14 @@ var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
-var __esm = (fn, res, err) => function __init() {
-  if (err) throw err[0];
-  try {
-    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
-  } catch (e) {
-    throw err = [e], e;
-  }
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
 };
 var __export = (target, all) => {
   for (var name2 in all)
@@ -69,17 +64,16 @@ import { Remote, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 function mountJarvisRemote(ctx, admin) {
   return new JarvisRemoteService(ctx, admin);
 }
-var _credentialRefs_dec, _memoryRescind_dec, _memorySearch_dec, _memoryStatus_dec, _toolsRemove_dec, _toolsCreate_dec, _toolsRead_dec, _toolsList_dec, _skillsDelete_dec, _skillsCreate_dec, _skillsRead_dec, _skillsList_dec, _mcpServersSetEnabled_dec, _mcpServersRemove_dec, _mcpServersSave_dec, _mcpServersList_dec, _resetPrompt_dec, _mutate_dec, _describe_dec, _status_dec, _a, _init, JarvisRemoteService;
+var _credentialRefs_dec, _memoryRescind_dec, _memorySearch_dec, _memoryStatus_dec, _toolsRemove_dec, _toolsCreate_dec, _toolsRead_dec, _toolsList_dec, _skillsDelete_dec, _skillsCreate_dec, _skillsRead_dec, _skillsList_dec, _mcpServersSetEnabled_dec, _mcpServersRemove_dec, _mcpServersSave_dec, _mcpServersList_dec, _seatGroupsSet_dec, _seatGroups_dec, _resetPrompt_dec, _mutate_dec, _describe_dec, _status_dec, _a, _init, JarvisRemoteService;
 var init_remote = __esm({
   "src/remote.ts"() {
     "use strict";
-    JarvisRemoteService = class extends (_a = TypertRemoteService, _status_dec = [Remote], _describe_dec = [Remote], _mutate_dec = [Remote], _resetPrompt_dec = [Remote], _mcpServersList_dec = [Remote], _mcpServersSave_dec = [Remote], _mcpServersRemove_dec = [Remote], _mcpServersSetEnabled_dec = [Remote], _skillsList_dec = [Remote], _skillsRead_dec = [Remote], _skillsCreate_dec = [Remote], _skillsDelete_dec = [Remote], _toolsList_dec = [Remote], _toolsRead_dec = [Remote], _toolsCreate_dec = [Remote], _toolsRemove_dec = [Remote], _memoryStatus_dec = [Remote], _memorySearch_dec = [Remote], _memoryRescind_dec = [Remote], _credentialRefs_dec = [Remote], _a) {
+    JarvisRemoteService = class extends (_a = TypertRemoteService, _status_dec = [Remote], _describe_dec = [Remote], _mutate_dec = [Remote], _resetPrompt_dec = [Remote], _seatGroups_dec = [Remote], _seatGroupsSet_dec = [Remote], _mcpServersList_dec = [Remote], _mcpServersSave_dec = [Remote], _mcpServersRemove_dec = [Remote], _mcpServersSetEnabled_dec = [Remote], _skillsList_dec = [Remote], _skillsRead_dec = [Remote], _skillsCreate_dec = [Remote], _skillsDelete_dec = [Remote], _toolsList_dec = [Remote], _toolsRead_dec = [Remote], _toolsCreate_dec = [Remote], _toolsRemove_dec = [Remote], _memoryStatus_dec = [Remote], _memorySearch_dec = [Remote], _memoryRescind_dec = [Remote], _credentialRefs_dec = [Remote], _a) {
       constructor(ctx, admin) {
         super(ctx, "enpoiJarvis");
         this.admin = admin;
         __runInitializers(_init, 5, this);
       }
-      admin;
       async status() {
         return await this.admin.status();
       }
@@ -91,6 +85,12 @@ var init_remote = __esm({
       }
       async resetPrompt(expectedRevision) {
         return await this.admin.resetPrompt(expectedRevision);
+      }
+      seatGroups() {
+        return this.admin.seatGroups();
+      }
+      async seatGroupsSet(request) {
+        return await this.admin.seatGroupSet(request);
       }
       mcpServersList() {
         return this.admin.mcpServersList();
@@ -146,6 +146,8 @@ var init_remote = __esm({
     __decorateElement(_init, 1, "describe", _describe_dec, JarvisRemoteService);
     __decorateElement(_init, 1, "mutate", _mutate_dec, JarvisRemoteService);
     __decorateElement(_init, 1, "resetPrompt", _resetPrompt_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "seatGroups", _seatGroups_dec, JarvisRemoteService);
+    __decorateElement(_init, 1, "seatGroupsSet", _seatGroupsSet_dec, JarvisRemoteService);
     __decorateElement(_init, 1, "mcpServersList", _mcpServersList_dec, JarvisRemoteService);
     __decorateElement(_init, 1, "mcpServersSave", _mcpServersSave_dec, JarvisRemoteService);
     __decorateElement(_init, 1, "mcpServersRemove", _mcpServersRemove_dec, JarvisRemoteService);
@@ -189,8 +191,6 @@ var ProtocolError = class extends Error {
     this.details = details;
     this.name = "ProtocolError";
   }
-  code;
-  details;
 };
 var JOB_ID = /^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u;
 var REQUEST_ID = /^req_[0-9A-Za-z]{8,64}$/u;
@@ -500,7 +500,6 @@ var WorkerCore = class {
       ask: (jobId2, kind, text2, options2, tool, effect) => this.openAskWithId(jobId2, kind, text2, options2, tool, effect)
     };
   }
-  options;
   state;
   memory;
   executor;
@@ -1849,6 +1848,7 @@ async function applyPresetScope(ctx, config) {
 }
 
 // src/prompt.ts
+var LEGACY_JARVIS_TOOL_BAN_SENTENCE = "Never call session_search, any session_* tool, ctx_search, ctx_expand, compressor_retrieve, diagnostics_report or list_mcp_resources.";
 var DEFAULT_JARVIS_PROMPT = `You are Jarvis, the operator's personal assistant. You are not a coding agent whose output happens to be a message: you are the assistant behind the operator's hub, and everything the operator hears from you travels through the hub's fast agent.
 
 ## Who you are talking to
@@ -1884,6 +1884,574 @@ var JARVIS_ROLES = {
   }
 };
 var JARVIS_ROLE_IDS = Object.keys(JARVIS_ROLES);
+
+// ../enpoi-tool-groups/src/locales.ts
+var zh = {
+  "group.core.label": "\u6838\u5FC3",
+  "group.core.purpose": "\u65E5\u5E38\u5B9E\u73B0\u6240\u9700\u7684\u5DE5\u5177\u9762",
+  "group.goals.label": "\u76EE\u6807",
+  "group.goals.purpose": "\u521B\u5EFA\u3001\u8BFB\u53D6\u5E76\u66F4\u65B0\u4F1A\u8BDD\u76EE\u6807",
+  "group.plan.label": "\u8BA1\u5212\u6A21\u5F0F",
+  "group.plan.purpose": "\u63D0\u4EA4\u5B9E\u73B0\u8BA1\u5212\u4EE5\u4F9B\u5BA1\u6279",
+  "group.councils.label": "\u59D4\u5458\u4F1A",
+  "group.councils.purpose": "oracle \u8BC4\u5BA1\u3001\u5706\u684C\u8FA9\u8BBA\u4E0E chorus \u5934\u8111\u98CE\u66B4",
+  "group.jobs.label": "\u540E\u53F0\u4EFB\u52A1",
+  "group.jobs.purpose": "\u5217\u51FA\u3001\u8BFB\u53D6\u5E76\u505C\u6B62\u540E\u53F0 shell \u4EFB\u52A1",
+  "group.ralph.label": "Ralph",
+  "group.ralph.purpose": "\u8FD0\u884C\u786E\u5B9A\u6027\u7684 ralph \u5FAA\u73AF",
+  "group.reporting.label": "\u62A5\u544A",
+  "group.reporting.purpose": "\u5FEB\u901F\u7684\u7ED3\u6784\u5316\u8FDB\u5EA6\u62A5\u544A",
+  "group.whiteboard.label": "\u770B\u677F\uFF08\u9879\u76EE\u7B80\u62A5\uFF09",
+  "group.whiteboard.purpose": "\u8BFB\u53D6\u5E76\u7F16\u8F91\u4E0E\u6BCF\u4E2A\u5B50\u4EE3\u7406\u5171\u4EAB\u7684\u9879\u76EE\u7B80\u62A5",
+  "group.memory.label": "\u8BB0\u5FC6",
+  "group.memory.purpose": "\u4FDD\u5B58\u3001\u641C\u7D22\u3001\u786E\u8BA4\u5E76\u64A4\u56DE\u6301\u4E45\u9879\u76EE\u4E8B\u5B9E",
+  "group.context.label": "\u4E0A\u4E0B\u6587",
+  "group.context.purpose": "\u5BF9\u51B3\u7B56\u3001\u53D8\u66F4\u3001\u5206\u6BB5\u4E0E\u65E9\u671F\u6D88\u606F\u8FDB\u884C\u65F6\u95F4\u611F\u77E5\u68C0\u7D22",
+  "group.recall.label": "\u56DE\u6EAF",
+  "group.recall.purpose": "\u641C\u7D22\u5E76\u8BFB\u53D6\u672C\u4F1A\u8BDD\u53CA\u5176\u4ED6\u4F1A\u8BDD\u7684\u65E9\u671F\u6D88\u606F",
+  "group.peer.label": "\u5BF9\u7B49\u4E92\u8054",
+  "group.peer.purpose": "\u8DE8\u8BBE\u5907\u5BF9\u7B49\u4F1A\u8BDD\u3001\u6D3E\u53D1\u4E0E\u539F\u751F\u6267\u884C\uFF1A\u72B6\u6001\u3001\u53D1\u73B0\u3001\u63D0\u95EE\u3001\u6587\u4EF6\u3001\u547D\u4EE4",
+  "group.debug.label": "\u8C03\u8BD5\u4E0E\u53EF\u89C2\u6D4B\u6027",
+  "group.debug.purpose": "\u4F1A\u8BDD\u65E5\u5FD7\u3001\u4E8B\u4EF6\u8F68\u8FF9\u4E0E\u8BCA\u65AD\u68C0\u67E5",
+  "group.creator.label": "\u521B\u5EFA\u8005\uFF08harness \u7F16\u5199\uFF09",
+  "group.creator.purpose": "\u68C0\u67E5\u5E76\u7BA1\u7406 harness \u63D2\u4EF6\u7EC4\u5408",
+  "group.connections.label": "\u8FDE\u63A5\u4E0E\u540C\u6B65",
+  "group.connections.purpose": "\u914D\u5BF9\u8BBE\u5907\u3001\u67E5\u770B\u8FDE\u63A5\u5E76\u9A71\u52A8\u9009\u62E9\u6027\u540C\u6B65",
+  "group.automation.label": "\u81EA\u52A8\u5316\u4EFB\u52A1",
+  "group.automation.purpose": "\u521B\u5EFA\u3001\u5217\u51FA\u3001\u67E5\u770B\u5E76\u7F16\u8F91\u5BBF\u4E3B\u673A\u5B9A\u65F6\u4EFB\u52A1",
+  "group.mcp.label": "MCP \u670D\u52A1\u5668",
+  "group.mcp.purpose": "\u5DF2\u6302\u8F7D MCP \u670D\u52A1\u5668\uFF08hub\u3001\u6D4F\u89C8\u5668\u4E0E Jarvis \u81EA\u6709\u670D\u52A1\u5668\uFF09\u63D0\u4F9B\u7684\u5DE5\u5177",
+  "group.jarvis.label": "Jarvis \u5DE5\u5177",
+  "group.jarvis.purpose": "Jarvis \u6280\u80FD\u7F16\u5199\u4E0E\u52A9\u624B\u81EA\u5EFA\u5DE5\u5177",
+  "group.compressor.label": "\u538B\u7F29\u5668",
+  "group.compressor.purpose": "\u901A\u8FC7\u538B\u7F29\u5668\u5B9A\u4F4D\u7B26\u8FD8\u539F\u88AB\u538B\u7F29\u7684\u5DE5\u5177\u8F93\u51FA"
+};
+var en = {
+  "group.core.label": "Core",
+  "group.core.purpose": "the everyday implementation surface",
+  "group.goals.label": "Goals",
+  "group.goals.purpose": "create, read, and update the session goal",
+  "group.plan.label": "Plan mode",
+  "group.plan.purpose": "submit an implementation plan for approval",
+  "group.councils.label": "Councils",
+  "group.councils.purpose": "oracle review, roundtable debate, and chorus brainstorming",
+  "group.jobs.label": "Jobs",
+  "group.jobs.purpose": "list, read, and stop background shell jobs",
+  "group.ralph.label": "Ralph",
+  "group.ralph.purpose": "run deterministic ralph loops",
+  "group.reporting.label": "Reporting",
+  "group.reporting.purpose": "fast structured progress reports",
+  "group.whiteboard.label": "Board (project briefing)",
+  "group.whiteboard.purpose": "read and edit the project briefing shared with every subagent",
+  "group.memory.label": "Memory",
+  "group.memory.purpose": "save, search, confirm, and rescind durable project facts",
+  "group.context.label": "Context",
+  "group.context.purpose": "time-aware recall of decisions, changes, compartments and earlier messages",
+  "group.recall.label": "Recall",
+  "group.recall.purpose": "search and read earlier messages of this and other sessions",
+  "group.peer.label": "Peer interconnect",
+  "group.peer.purpose": "cross-device peer sessions, dispatch, and native execution: status, discovery, asks, files, commands",
+  "group.debug.label": "Debug & observability",
+  "group.debug.purpose": "session log, event trace, and diagnostics inspection",
+  "group.creator.label": "Creator (harness authoring)",
+  "group.creator.purpose": "inspect and manage the harness plugin composition",
+  "group.connections.label": "Connections & sync",
+  "group.connections.purpose": "pair devices, inspect connections, and drive selective sync",
+  "group.automation.label": "Automation tasks",
+  "group.automation.purpose": "create, list, view, and edit Host-wide scheduled tasks",
+  "group.mcp.label": "MCP servers",
+  "group.mcp.purpose": "tools from mounted MCP servers (hub, browser, Jarvis-owned servers)",
+  "group.jarvis.label": "Jarvis tools",
+  "group.jarvis.purpose": "Jarvis skill authoring and assistant-authored tools",
+  "group.compressor.label": "Compressor",
+  "group.compressor.purpose": "restore crushed tool output from a compressor locator"
+};
+function toolGroupText(locale, id, field, fallback) {
+  const key = `group.${id}.${field}`;
+  const value = (locale === "zh" ? zh : en)[key];
+  return value ?? fallback;
+}
+
+// ../enpoi-tool-groups/src/catalog.ts
+var SHIPPED_SEAT_POLICIES = Object.freeze({
+  // The Jarvis seat sees only its own working surface: file/shell/web/ask/
+  // todo/skill/subagent tools, its Jarvis memory store, mounted MCP tools
+  // (hub, browser, Jarvis-owned servers) and Jarvis skill/assistant tools.
+  // Everything else is denied by absence, not by prompt prose.
+  jarvis: Object.freeze({
+    unlisted: "deny",
+    groups: Object.freeze({ core: true, memory: true, mcp: true, jarvis: true })
+  })
+});
+var DEFAULT_AUTO_DETACH_TURNS = 20;
+var SHIPPED_TOOL_GROUPS = Object.freeze([
+  {
+    id: "core",
+    label: "Core",
+    purpose: "the everyday implementation surface",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: [
+      "ask_user_question",
+      "bash",
+      "edit",
+      "glob",
+      "grep",
+      "list_subagent_models",
+      "read",
+      "read_image",
+      "skill",
+      "subagent",
+      "todo_write",
+      "web_fetch",
+      "web_search",
+      "write",
+      "present"
+    ]
+  },
+  {
+    id: "goals",
+    label: "Goals",
+    purpose: "create, read, and update the session goal",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["create_goal", "get_goal", "update_goal"]
+  },
+  {
+    id: "plan",
+    label: "Plan mode",
+    purpose: "submit an implementation plan for approval",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["exit_plan_mode"]
+  },
+  {
+    id: "councils",
+    label: "Councils",
+    purpose: "oracle review, roundtable debate, and chorus brainstorming",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["chorus", "council_list", "council_register", "oracle_review", "request_evidence", "roundtable"]
+  },
+  {
+    id: "jobs",
+    label: "Jobs",
+    purpose: "list, read, and stop background shell jobs",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["job_kill", "job_list", "job_output"]
+  },
+  {
+    id: "ralph",
+    label: "Ralph",
+    purpose: "run deterministic ralph loops",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["ralph"]
+  },
+  {
+    id: "reporting",
+    label: "Reporting",
+    purpose: "fast structured progress reports",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["fast_report"]
+  },
+  {
+    id: "whiteboard",
+    label: "Board (project briefing)",
+    purpose: "read and edit the project briefing shared with every subagent",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["board_read", "board_write"]
+  },
+  {
+    id: "memory",
+    label: "Memory",
+    purpose: "save, search, confirm, and rescind durable project facts",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["memory_confirm", "memory_rescind", "memory_save", "memory_search"]
+  },
+  {
+    // With the context store mounted, recall is the time-aware hybrid search:
+    // keyword + semantic over the project's own derived index (D3 §7).
+    id: "context",
+    label: "Context",
+    purpose: "time-aware recall of decisions, changes, compartments and earlier messages",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["ctx_search", "ctx_expand"]
+  },
+  {
+    // Recall stays static and enabled for EVERY seat: the harness promoted
+    // session_event_search/read and session_search into an always-available
+    // family, so a truncated context is never a dead end. The compaction
+    // instruction and the persona both rely on these tools being callable
+    // without an attach step.
+    id: "recall",
+    label: "Recall",
+    purpose: "search and read earlier messages of this and other sessions",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["session_event_read", "session_event_search", "session_search"]
+  },
+  {
+    id: "peer",
+    label: "Peer interconnect",
+    purpose: "cross-device peer sessions, dispatch, and native execution: status, discovery, asks, files, commands",
+    mode: "on-demand",
+    preAttach: [],
+    enabled: true,
+    // Every tool enpoi-peer-bridge registers belongs here, INCLUDING the
+    // read-only `peer_sessions` discovery listing: an ungrouped registration
+    // would stay presented after `detach peer`, so the family could never be
+    // hidden as a whole. The bridge's registration names are pinned against
+    // this list by tests/tool-groups.spec.ts (read from its source keylessly).
+    // `peer_debug` is the one bridge tool in the debug family (below).
+    members: [
+      "peer_status",
+      "peer_sessions",
+      "peer_find",
+      "peer_create",
+      "peer_models",
+      "peer_switch_model",
+      "peer_ask",
+      "peer_asks",
+      "peer_answer",
+      "peer_cancel",
+      "peer_dispatch",
+      "peer_result",
+      "peer_settings_get",
+      "peer_settings_set",
+      "peer_providers",
+      "peer_exec",
+      "peer_fs_read",
+      "peer_fs_write",
+      "peer_fs_list",
+      "peer_fs_stat",
+      "peer_fs_grep",
+      "peer_sysinfo"
+    ]
+  },
+  {
+    id: "debug",
+    label: "Debug & observability",
+    purpose: "session log, event trace, and diagnostics inspection",
+    mode: "on-demand",
+    // Nothing pre-attaches by default: a fresh session starts with every
+    // on-demand family detached and the menu names it as attachable. The
+    // personas advertise self-diagnosis, so a seat attaches the group through
+    // the `tool_groups` meta-tool when it needs the diagnostics surface. An
+    // operator seat override in the document still wins.
+    preAttach: [],
+    enabled: true,
+    members: [
+      "diagnostics_report",
+      "session_debug",
+      "session_event_trace",
+      "session_trace",
+      "peer_debug"
+    ]
+  },
+  {
+    id: "creator",
+    label: "Creator (harness authoring)",
+    purpose: "inspect and manage the harness plugin composition",
+    mode: "on-demand",
+    // The Creator seat starts with its authoring trio attached; every other
+    // seat would not even see the group (`seats`). Harness authoring is the
+    // creator's specialty, so orchestrator and sysadmin never SEE the tools —
+    // the group's deny filter removes them from the advertised surface and
+    // their menu carries a seat-only notice instead of an attach state (the
+    // meta-tool listing omits it; the seat guard in `enpoi-capabilities` stays
+    // as the execution backstop). The per-seat menu line is a deliberate
+    // prompt-prefix difference: a cross-agent switch rebuilds the provider's
+    // prefix once; turns within one seat keep the prefix.
+    preAttach: ["creator"],
+    seats: ["creator"],
+    enabled: true,
+    members: ["cordis_inspect", "plugin_manager"]
+  },
+  {
+    id: "connections",
+    label: "Connections & sync",
+    purpose: "pair devices, inspect connections, and drive selective sync",
+    mode: "on-demand",
+    // The creator owns the connections surface by default. `seats` keeps it out
+    // of the other main seats' menus until an operator explicitly assigns it by
+    // clearing `seats` and adding the group to that seat's `preAttach`.
+    preAttach: ["creator"],
+    seats: ["creator"],
+    enabled: true,
+    members: [
+      "connections_status",
+      "connections_invite",
+      "connections_join",
+      "connections_pending",
+      "connections_accept",
+      "connections_deny",
+      "connections_remove",
+      "connections_rename",
+      "connections_sync_status",
+      "connections_sync_set",
+      "connections_sync_now",
+      "connections_sync_resolve",
+      "connections_remote_set"
+    ]
+  },
+  {
+    id: "automation",
+    label: "Automation tasks",
+    purpose: "create, list, view, and edit Host-wide scheduled tasks",
+    // Static so the creator always has the scheduler beside its authoring tools.
+    // The seat restriction keeps the family out of the orchestrator/sysadmin
+    // prompt menu: an automation intent there is handed off to the creator,
+    // which owns task authoring (the Web page opens a creator Session for its
+    // recommendation tiles and "create in a session" entry).
+    mode: "static",
+    preAttach: [],
+    seats: ["creator"],
+    enabled: true,
+    members: ["schedule_create", "schedule_edit", "schedule_list", "schedule_view"]
+  },
+  {
+    id: "mcp",
+    label: "MCP servers",
+    purpose: "tools from mounted MCP servers (hub, browser, Jarvis-owned servers)",
+    // MCP tool names are dynamic (`mcp__<server>__<tool>`), so the shipped
+    // membership is a pattern expanded against the live registry roster.
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["mcp__*"]
+  },
+  {
+    id: "jarvis",
+    label: "Jarvis tools",
+    purpose: "Jarvis skill authoring and assistant-authored tools",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["jarvis_skill_write", "jarvis_*"]
+  },
+  {
+    id: "compressor",
+    label: "Compressor",
+    purpose: "restore crushed tool output from a compressor locator",
+    // dsh-compressor registers `compressor_retrieve` only where crushing is
+    // mounted; grouping it keeps it off seats that do not allow this group.
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["compressor_retrieve"]
+  }
+]);
+var GROUP_ORDER = SHIPPED_TOOL_GROUPS.map((group) => group.id);
+function asRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : void 0;
+}
+function asStringList(value) {
+  if (!Array.isArray(value)) return void 0;
+  const seen = /* @__PURE__ */ new Set();
+  for (const entry of value) {
+    if (typeof entry === "string" && entry.length > 0) seen.add(entry);
+  }
+  return [...seen];
+}
+function asMode(value) {
+  return value === "static" || value === "on-demand" ? value : void 0;
+}
+var RETIRED_MEMBER_ALIASES = Object.freeze({
+  cordis_inspect_list: "cordis_inspect",
+  cordis_inspect_query: "cordis_inspect"
+});
+var migratedMemberWarnings = /* @__PURE__ */ new Set();
+function migrateOperatorMembers(groupId, members, options) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const member of members) {
+    const mapped = RETIRED_MEMBER_ALIASES[member] ?? member;
+    if (mapped !== member) {
+      const key = `${groupId}\0${member}`;
+      if (!migratedMemberWarnings.has(key)) {
+        migratedMemberWarnings.add(key);
+        options.warn?.(`tool group "${groupId}": migrated retired tool "${member}" to "${mapped}" (the merged tool surface registers one cordis_inspect)`);
+      }
+    }
+    if (!seen.has(mapped)) {
+      seen.add(mapped);
+      out.push(mapped);
+    }
+  }
+  return out;
+}
+function validateMembers(groupId, members, options) {
+  const roster = options.roster;
+  if (roster === void 0 || roster.size === 0) return [...members];
+  const kept = [];
+  for (const member of members) {
+    if (member.includes("*") || roster.has(member)) kept.push(member);
+    else options.warn?.(`tool group "${groupId}": dropping unknown tool "${member}" (not in the live tool registry roster)`);
+  }
+  return kept;
+}
+function resolveSeats(record, fallback) {
+  if (record === void 0 || !("seats" in record)) return fallback;
+  const seats = asStringList(record["seats"]);
+  if (seats === void 0) return fallback;
+  return seats.length === 0 ? void 0 : seats;
+}
+function warnMalformed(record, groupId, options) {
+  if ("members" in record && asStringList(record["members"]) === void 0) {
+    options.warn?.(`tool group "${groupId}": ignoring malformed members (must be a string list)`);
+  }
+  if ("mode" in record && asMode(record["mode"]) === void 0) {
+    options.warn?.(`tool group "${groupId}": ignoring malformed mode (must be "static" or "on-demand")`);
+  }
+  if ("seats" in record && asStringList(record["seats"]) === void 0) {
+    options.warn?.(`tool group "${groupId}": ignoring malformed seats (must be a string list)`);
+  }
+  if ("enabled" in record && typeof record["enabled"] !== "boolean") {
+    options.warn?.(`tool group "${groupId}": ignoring malformed enabled (must be a boolean)`);
+  }
+}
+function resolveToolGroups(document, options = {}) {
+  const doc = asRecord(document);
+  const toolGroups = asRecord(doc?.["toolGroups"]);
+  const groupOverrides = asRecord(toolGroups?.["groups"]);
+  const locale = options.locale ?? "en";
+  const groups = SHIPPED_TOOL_GROUPS.map((group) => {
+    const override = asRecord(groupOverrides?.[group.id]);
+    if (override !== void 0) warnMalformed(override, group.id, options);
+    const declaredMembers = asStringList(override?.["members"]);
+    const members = declaredMembers === void 0 ? void 0 : migrateOperatorMembers(group.id, declaredMembers, options);
+    const mode = asMode(override?.["mode"]) ?? group.mode;
+    const seats2 = resolveSeats(override, group.seats);
+    return {
+      id: group.id,
+      label: toolGroupText(locale, group.id, "label", group.label),
+      purpose: toolGroupText(locale, group.id, "purpose", group.purpose),
+      members: members === void 0 ? group.members : validateMembers(group.id, members, options),
+      mode,
+      preAttach: group.preAttach,
+      ...seats2 === void 0 ? {} : { seats: seats2 },
+      enabled: typeof override?.["enabled"] === "boolean" ? override["enabled"] : group.enabled
+    };
+  });
+  const shippedIds = new Set(SHIPPED_TOOL_GROUPS.map((group) => group.id));
+  const customIds = Object.keys(groupOverrides ?? {}).filter((id) => id.length > 0 && !shippedIds.has(id)).sort((left, right) => left.localeCompare(right));
+  for (const id of customIds) {
+    const record = asRecord(groupOverrides?.[id]);
+    if (record === void 0) {
+      options.warn?.(`tool group "${id}": ignored (its definition must be a record)`);
+      continue;
+    }
+    const declared = asStringList(record["members"]);
+    if (declared === void 0 || declared.length === 0) {
+      options.warn?.(`tool group "${id}": ignored (members must be a non-empty string list)`);
+      continue;
+    }
+    const members = validateMembers(id, migrateOperatorMembers(id, declared, options), options);
+    if (members.length === 0) {
+      options.warn?.(`tool group "${id}": ignored (no declared member is in the live tool registry roster)`);
+      continue;
+    }
+    warnMalformed(record, id, options);
+    const seats2 = resolveSeats(record, void 0);
+    groups.push({
+      id,
+      label: typeof record["label"] === "string" && record["label"].length > 0 ? record["label"] : id,
+      purpose: typeof record["purpose"] === "string" && record["purpose"].length > 0 ? record["purpose"] : "operator-defined group",
+      members,
+      mode: asMode(record["mode"]) ?? "on-demand",
+      preAttach: [],
+      ...seats2 === void 0 ? {} : { seats: seats2 },
+      enabled: typeof record["enabled"] === "boolean" ? record["enabled"] : true
+    });
+  }
+  const byId = new Map(groups.map((group) => [group.id, group]));
+  const seats = /* @__PURE__ */ new Map();
+  const seatPolicies = /* @__PURE__ */ new Map();
+  for (const [seat, policy] of Object.entries(SHIPPED_SEAT_POLICIES)) {
+    seatPolicies.set(seat, { unlisted: policy.unlisted, groups: { ...policy.groups } });
+  }
+  const seatOverrides = asRecord(toolGroups?.["seats"]);
+  if (seatOverrides !== void 0) {
+    for (const [seat, value] of Object.entries(seatOverrides)) {
+      const record = asRecord(value);
+      if (record === void 0) {
+        if (value !== void 0) options.warn?.(`toolGroups.seats.${seat}: ignoring malformed seat config (must be a record)`);
+        continue;
+      }
+      const preAttach = asStringList(record["preAttach"]);
+      if (preAttach !== void 0) seats.set(seat, preAttach);
+      const shipped = SHIPPED_SEAT_POLICIES[seat];
+      const base = shipped === void 0 ? { unlisted: "keep", groups: {} } : { unlisted: shipped.unlisted, groups: { ...shipped.groups } };
+      let unlisted = base.unlisted;
+      let touchedPolicy = shipped !== void 0;
+      if ("unlisted" in record) {
+        if (record["unlisted"] === "deny" || record["unlisted"] === "keep") {
+          unlisted = record["unlisted"];
+          touchedPolicy = true;
+        } else options.warn?.(`toolGroups.seats.${seat}: ignoring malformed unlisted (must be "deny" or "keep")`);
+      }
+      const groupToggles = { ...base.groups };
+      if ("groups" in record) {
+        const rawToggles = asRecord(record["groups"]);
+        if (rawToggles === void 0) {
+          options.warn?.(`toolGroups.seats.${seat}: ignoring malformed groups (must be a record of boolean toggles)`);
+        } else {
+          touchedPolicy = true;
+          for (const [groupId, enabled] of Object.entries(rawToggles)) {
+            if (typeof enabled === "boolean") groupToggles[groupId] = enabled;
+            else options.warn?.(`toolGroups.seats.${seat}.groups.${groupId}: ignoring malformed toggle (must be a boolean)`);
+          }
+        }
+      }
+      if (touchedPolicy) seatPolicies.set(seat, { unlisted, groups: groupToggles });
+    }
+  }
+  let autoDetachTurns = DEFAULT_AUTO_DETACH_TURNS;
+  if ("autoDetachTurns" in (toolGroups ?? {})) {
+    const raw = toolGroups?.["autoDetachTurns"];
+    if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0 && Number.isInteger(raw)) autoDetachTurns = raw;
+    else options.warn?.("toolGroups.autoDetachTurns: ignoring malformed value (must be a non-negative integer; 0 = never)");
+  }
+  return { groups, byId, seats, seatPolicies, autoDetachTurns };
+}
+function groupVisibleTo(group, seat) {
+  if (group.seats === void 0) return true;
+  return seat !== void 0 && group.seats.includes(seat);
+}
+function seatPolicyFor(catalog, seat) {
+  return catalog.seatPolicies.get(seat);
+}
+function groupAllowedForSeat(catalog, group, seat) {
+  if (!groupVisibleTo(group, seat)) return false;
+  if (seat === void 0) return true;
+  const policy = catalog.seatPolicies.get(seat);
+  if (policy === void 0) return true;
+  if (policy.groups[group.id] === false) return false;
+  if (policy.unlisted === "deny" && policy.groups[group.id] !== true) return false;
+  return true;
+}
+var COUNCIL_LABEL_SEATS = Object.freeze([
+  [/^council chair:/i, "chair"],
+  [/^council referee:/i, "referee"],
+  [/^council broker:/i, "broker"]
+]);
 
 // src/admin.ts
 function listSkillsIn(dir) {
@@ -1982,7 +2550,6 @@ var JarvisAdmin = class {
   constructor(deps) {
     this.deps = deps;
   }
-  deps;
   settingsHandle() {
     return this.deps.settings();
   }
@@ -2041,6 +2608,67 @@ var JarvisAdmin = class {
   /** Restore the shipped Jarvis prompt by clearing the user override. */
   resetPrompt(expectedRevision) {
     return this.writeOps([{ op: "unset", path: ["prompt"] }], expectedRevision);
+  }
+  orchestrationSnapshot() {
+    const settings = this.settingsHandle();
+    if (settings?.describe === void 0) return {};
+    const descriptor = settings.describe().find((row) => row.ns === "enpoi-orchestration");
+    const raw = descriptor?.value;
+    const value = raw !== null && typeof raw === "object" && !Array.isArray(raw) ? raw : void 0;
+    return { ...descriptor === void 0 ? {} : { descriptor }, ...value === void 0 ? {} : { value } };
+  }
+  /** Tool groups available to the Jarvis seat, with their effective on/off state. */
+  seatGroups() {
+    const { value } = this.orchestrationSnapshot();
+    const catalog = resolveToolGroups(value);
+    const policy = seatPolicyFor(catalog, "jarvis");
+    const groups = catalog.groups.filter((group) => groupVisibleTo(group, "jarvis")).map((group) => ({
+      id: group.id,
+      label: group.label,
+      purpose: group.purpose,
+      mode: group.mode,
+      enabled: group.enabled,
+      on: groupAllowedForSeat(catalog, group, "jarvis")
+    }));
+    return { ok: true, view: { seat: "jarvis", unlisted: policy?.unlisted ?? "keep", groups } };
+  }
+  /**
+   * Turn one tool group on or off for the Jarvis seat by writing
+   * `enpoi-orchestration.toolGroups.seats.jarvis.groups.<id>`. The tool-groups
+   * plugin re-resolves the document on its next ensure, so no restart is needed.
+   */
+  async seatGroupSet(request) {
+    const settings = this.settingsHandle();
+    if (settings?.describe === void 0 || settings.mutate === void 0) {
+      return { ok: false, conflict: false, reason: "settings service unavailable" };
+    }
+    if (typeof request?.group !== "string" || request.group.trim() === "") {
+      return { ok: false, conflict: false, reason: "a tool group id is required" };
+    }
+    if (typeof request?.enabled !== "boolean") {
+      return { ok: false, conflict: false, reason: "enabled must be a boolean" };
+    }
+    const groupId = request.group.trim();
+    const before = this.seatGroups();
+    if (!before.ok) return { ok: false, conflict: false, reason: before.reason };
+    if (!before.view.groups.some((group) => group.id === groupId)) {
+      return { ok: false, conflict: false, reason: `tool group "${groupId}" is not available to the Jarvis seat` };
+    }
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const snapshot = this.orchestrationSnapshot();
+      try {
+        await settings.mutate("enpoi-orchestration", [
+          { op: "set", path: ["toolGroups", "seats", "jarvis", "groups", groupId], value: request.enabled }
+        ], snapshot.descriptor?.revision);
+        const next = this.seatGroups();
+        if (!next.ok) return { ok: false, conflict: false, reason: next.reason };
+        return { ok: true, view: next.view };
+      } catch (error) {
+        if (isConflict(error) && attempt < 2) continue;
+        return { ok: false, conflict: isConflict(error), reason: reasonOf(error) };
+      }
+    }
+    return { ok: false, conflict: true, reason: "settings conflicts repeated while saving the tool group" };
   }
   /** Read the current MCP server list (stored config + live status). */
   mcpServersList() {
@@ -2475,8 +3103,8 @@ ${raw}`;
 };
 
 // src/tui-section.ts
-function loc(zh, en) {
-  return { zh, en };
+function loc(zh2, en2) {
+  return { zh: zh2, en: en2 };
 }
 function jsonField(path, label, descriptions, hint, hintDescriptions) {
   return {
@@ -2582,6 +3210,38 @@ function registerJarvisTuiSection(ctx, ns) {
     return () => {
     };
   }
+}
+
+// src/migration.ts
+var LEGACY_TOOL_BAN_HINT = /Never call session_search|session_\* tool|list_mcp_resources/u;
+async function migrateLegacyJarvisPrompt(settings, namespace, log = () => {
+}) {
+  if (settings?.describe === void 0 || settings.mutate === void 0) return "unavailable";
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const descriptor = settings.describe().find((row) => row.ns === namespace);
+      if (descriptor === void 0) return "unavailable";
+      const value = descriptor.value;
+      if (value === null || typeof value !== "object" || Array.isArray(value)) return "unchanged";
+      const prompt = value.prompt;
+      if (typeof prompt !== "string" || prompt.trim() === "") return "unchanged";
+      if (!prompt.includes(LEGACY_JARVIS_TOOL_BAN_SENTENCE)) {
+        if (LEGACY_TOOL_BAN_HINT.test(prompt)) {
+          log("warn", "enpoi-jarvis: operator prompt still carries edited tool-ban prose; left untouched (not the verbatim shipped sentence)");
+          return "drift-logged";
+        }
+        return "unchanged";
+      }
+      const trailing = `${LEGACY_JARVIS_TOOL_BAN_SENTENCE} `;
+      const stripped = (prompt.includes(trailing) ? prompt.replace(trailing, "") : prompt.replace(LEGACY_JARVIS_TOOL_BAN_SENTENCE, "")).replace(/[ \t]{2,}/gu, " ").trim();
+      await settings.mutate(namespace, [{ op: "set", path: ["prompt"], value: stripped }], descriptor.revision);
+      log("info", "enpoi-jarvis: removed the legacy tool-ban sentence from the operator Jarvis prompt");
+      return "stripped";
+    } catch {
+    }
+  }
+  log("warn", "enpoi-jarvis: prompt migration skipped after repeated settings conflicts");
+  return "unavailable";
 }
 
 // src/decider.ts
@@ -2693,7 +3353,6 @@ var ProtocolEndpoint = class {
   constructor(options) {
     this.options = options;
   }
-  options;
   server;
   wss;
   socket;
@@ -2978,8 +3637,6 @@ var SessionExecutor = class {
     this.ctx = ctx;
     this.options = options;
   }
-  ctx;
-  options;
   hooks;
   orchestratorId;
   currentJob;
@@ -3526,8 +4183,6 @@ var StateStore = class {
     this.now = now;
     this.state = this.load();
   }
-  file;
-  now;
   state;
   writing = Promise.resolve();
   load() {
@@ -3822,7 +4477,6 @@ async function presetPlugins(config, ctx, workdir) {
     { id: "tool-fs-search", name: "@deepseek-ai/dsh-tool-fs-search", config: { sampleOverCapGlobResults: false } },
     { id: "tool-bash", name: "@deepseek-ai/dsh-tool-bash", config: { enableRunInBackground: false, promoteOnTimeout: false } },
     { id: "tool-web", name: "@deepseek-ai/dsh-tool-web", config: { fetch: true, searchTimeoutMs: 6e4 } },
-    { id: "tool-schedule", name: "@deepseek-ai/dsh-tool-schedule" },
     { id: "tool-ask-user", name: "@deepseek-ai/dsh-tool-ask-user" },
     { id: "tool-todo", name: "@deepseek-ai/dsh-tool-todo", config: { allowParallelInProgress: true } },
     {
@@ -3830,7 +4484,6 @@ async function presetPlugins(config, ctx, workdir) {
       name: "cordis:group",
       group: true,
       config: [
-        { id: "tool-subagent-control", name: "@deepseek-ai/dsh-tool-subagent-control", config: { interrupt: false } },
         { id: "tool-subagent", name: "@deepseek-ai/dsh-tool-subagent", config: { provider: "spawn", toolName: "subagent", modelSelection: true, modelDiscovery: true } }
       ]
     },
@@ -3907,7 +4560,11 @@ async function presetPlugins(config, ctx, workdir) {
         tools: { dir: config.tools.dir },
         memory: { path: config.memory.path, searchOtherStores: config.memory.searchOtherStores, keepOnRemove: true }
       }
-    }
+    },
+    // The Jarvis seat's only tool surface: core/memory/MCP/Jarvis groups and
+    // `unlisted: deny` for every other host-global tool. Inherited by Jarvis
+    // children (their descriptor label resolves to the mount seat).
+    { id: "enpoi-tool-groups", name: "dsh-enpoi-tool-groups", config: { seat: "jarvis" } }
   ];
 }
 async function apply(ctx, loaderConfig) {
@@ -3939,6 +4596,18 @@ async function apply(ctx, loaderConfig) {
   mkdirSync6(toolsDir, { recursive: true });
   const settingsNamespace = ctx.fiber?.entry?.options?.id ?? "enpoi-jarvis";
   const capabilityOwnership = capabilityOwnershipFile(dshHome());
+  try {
+    await migrateLegacyJarvisPrompt(
+      ctx.get("settings"),
+      settingsNamespace,
+      (level, message) => {
+        if (level === "warn") ctx.logger?.warn(message);
+        else ctx.logger?.info(message);
+      }
+    );
+  } catch (error) {
+    ctx.logger?.warn(`enpoi-jarvis: prompt migration failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
   const disposeTuiSection = registerJarvisTuiSection(ctx, settingsNamespace);
   if (disposeTuiSection !== void 0) ctx.effect(() => disposeTuiSection, "enpoi-jarvis tui settings section");
   const refreshRegistry = /* @__PURE__ */ new Map();

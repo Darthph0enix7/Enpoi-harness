@@ -10,7 +10,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {
   JarvisAdmin, JarvisCredentialRef, JarvisMcpServerView, JarvisMemoryStatus, JarvisMutateResult,
-  JarvisPathOp, JarvisSettingsView, JarvisSkillSummary, JarvisSkillView, JarvisStatusView, JarvisToolDetail, JarvisToolView,
+  JarvisPathOp, JarvisSeatGroupsView, JarvisSettingsView, JarvisSkillSummary, JarvisSkillView, JarvisStatusView, JarvisToolDetail, JarvisToolView,
 } from './admin.ts'
 import type { McpServerConfig } from './index.ts'
 import type { MemoryFact } from './memory.ts'
@@ -52,6 +52,21 @@ export class JarvisRemoteService extends TypertRemoteService {
   @Remote
   async resetPrompt(expectedRevision?: number): Promise<JarvisMutateResult> {
     return await this.admin.resetPrompt(expectedRevision)
+  }
+
+  /** Tool groups available to the Jarvis seat with their on/off state. */
+  @Remote
+  seatGroups(): { ok: true; view: JarvisSeatGroupsView } | { ok: false; reason: string } {
+    return this.admin.seatGroups()
+  }
+
+  /** Turn one tool group on or off for the Jarvis seat. */
+  @Remote
+  async seatGroupsSet(request: { group: string; enabled: boolean }): Promise<
+    | { ok: true; view: JarvisSeatGroupsView }
+    | { ok: false; conflict: boolean; reason: string }
+  > {
+    return await this.admin.seatGroupSet(request)
   }
 
   /** MCP servers with stored config and live status. */

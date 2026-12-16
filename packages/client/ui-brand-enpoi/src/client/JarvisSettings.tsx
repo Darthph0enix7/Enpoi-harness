@@ -15,6 +15,7 @@ import {
   type JarvisMcpServer,
   type JarvisPathOp,
   type JarvisSettingsView,
+  type JarvisSeatGroupsView,
   type JarvisSkillSummary,
   type JarvisSkillView,
   type JarvisStatusView,
@@ -195,6 +196,7 @@ export function JarvisSettings({ t, store: injectedStore }: JarvisSettingsProps)
   const [tab, setTab] = useState<TabId>('settings')
 
   const [status, setStatus] = useState<JarvisStatusView | undefined>()
+  const [seatGroups, setSeatGroups] = useState<JarvisSeatGroupsView | undefined>()
   const [statusError, setStatusError] = useState<string | null>(null)
   const [credentialRefs, setCredentialRefs] = useState<JarvisCredentialRef[]>([])
   const [servers, setServers] = useState<JarvisMcpServer[]>([])
@@ -213,6 +215,15 @@ export function JarvisSettings({ t, store: injectedStore }: JarvisSettingsProps)
     const res = await jarvisRpc<JarvisStatusView>('status')
     if (res.ok) { setStatus(res.value); setStatusError(null) }
     else setStatusError(res.error)
+  }
+  const loadSeatGroups = async (): Promise<void> => {
+    const res = await jarvisRpc<{ ok: boolean; view?: JarvisSeatGroupsView; reason?: string }>('seatGroups')
+    if (res.ok && res.value?.ok === true && res.value.view !== undefined) setSeatGroups(res.value.view)
+  }
+  const toggleSeatGroup = async (group: string, enabled: boolean): Promise<void> => {
+    const res = await jarvisRpc<{ ok: boolean; view?: JarvisSeatGroupsView; reason?: string }>('seatGroupsSet', { request: { group, enabled } })
+    if (res.ok && res.value?.ok === true && res.value.view !== undefined) setSeatGroups(res.value.view)
+    else setMessage(res.ok ? (res.value.reason ?? t('saveFailed')) : res.error)
   }
   const loadServers = async (): Promise<void> => {
     const res = await jarvisRpc<{ ok: boolean; servers?: JarvisMcpServer[]; reason?: string }>('mcpServersList')
@@ -244,6 +255,7 @@ export function JarvisSettings({ t, store: injectedStore }: JarvisSettingsProps)
 
   useEffect(() => {
     void loadStatus()
+    void loadSeatGroups()
     void jarvisRpc<{ ok: boolean; refs?: JarvisCredentialRef[] }>('credentialRefs').then((res) => {
       if (res.ok && res.value?.ok === true) setCredentialRefs(res.value.refs ?? [])
     })
@@ -522,6 +534,26 @@ export function JarvisSettings({ t, store: injectedStore }: JarvisSettingsProps)
                   <TextField label={t('lblErrand')} value={str(textAt(value, ['roles', 'errand']))} onCommit={(next) => { setPath(['roles', 'errand'], next) }} multiline />
                   <TextField label={t('lblOrganizer')} value={str(textAt(value, ['roles', 'organizer']))} onCommit={(next) => { setPath(['roles', 'organizer'], next) }} multiline />
                 </div>
+
+                <h4 className={css.sectionTitle}>{t('secToolGroups')}</h4>
+                <p className={css.hint}>{t('hintToolGroups')}</p>
+                {seatGroups === undefined
+                  ? <p className={css.hint}>{t('loading')}</p>
+                  : (
+                    <div className={css.grid}>
+                      {seatGroups.groups.map(group => (
+                        <label key={group.id} className={css.checkRow} title={group.purpose}>
+                          <input
+                            type="checkbox"
+                            checked={group.on}
+                            disabled={!group.enabled}
+                            onChange={(event) => { void toggleSeatGroup(group.id, event.target.checked) }}
+                          />
+                          <span>{group.label} · {group.mode}</span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
 
                 <h4 className={css.sectionTitle}>{t('secPrompt')}</h4>
                 <TextField label={t('lblPrompt')} value={str(textAt(value, ['prompt']))} onCommit={(next) => { setPath(['prompt'], next) }} multiline hint={t('hintPromptReset')} />

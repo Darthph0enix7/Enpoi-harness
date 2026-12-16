@@ -6,6 +6,15 @@
  * through the hub's fast agent, so it names the hub, its tools and its work
  * split rather than coding-harness conventions.
  */
+/**
+ * Legacy tool-ban sentence that shipped in operator Jarvis prompts. The
+ * Jarvis seat now enforces its surface through the tool-groups restriction
+ * (seat `jarvis`, `unlisted: deny`); the install migration strips this exact
+ * sentence from a live operator prompt only when it appears verbatim, and logs
+ * a warning when the wording was edited by hand.
+ */
+export const LEGACY_JARVIS_TOOL_BAN_SENTENCE = 'Never call session_search, any session_* tool, ctx_search, ctx_expand, compressor_retrieve, diagnostics_report or list_mcp_resources.'
+
 export const DEFAULT_JARVIS_PROMPT = `You are Jarvis, the operator's personal assistant. You are not a coding agent whose output happens to be a message: you are the assistant behind the operator's hub, and everything the operator hears from you travels through the hub's fast agent.
 
 ## Who you are talking to

@@ -302,3 +302,32 @@ it('suggests credential references from settings without values', async () => {
   expect(refs.ok).toBe(true)
   expect(refs.refs.map(row => row.ref).sort()).toEqual(['DEEPSEEK_API_KEY', 'DSH_JARVIS_HUB_BEARER', 'MY_REF'])
 })
+
+it('lists the Jarvis seat tool groups and toggles one through enpoi-orchestration', async () => {
+  const f = fixture()
+  const before = f.admin.seatGroups()
+  expect(before.ok).toBe(true)
+  if (!before.ok) return
+  expect(before.view.seat).toBe('jarvis')
+  expect(before.view.unlisted).toBe('deny')
+  expect(before.view.groups.find(group => group.id === 'core')?.on).toBe(true)
+  expect(before.view.groups.find(group => group.id === 'memory')?.on).toBe(true)
+  expect(before.view.groups.find(group => group.id === 'mcp')?.on).toBe(true)
+  expect(before.view.groups.find(group => group.id === 'jarvis')?.on).toBe(true)
+  expect(before.view.groups.find(group => group.id === 'peer')?.on).toBe(false)
+  expect(before.view.groups.some(group => group.id === 'creator')).toBe(false)
+
+  const toggled = await f.admin.seatGroupSet({ group: 'peer', enabled: true })
+  expect(toggled.ok).toBe(true)
+  if (!toggled.ok) return
+  expect(toggled.view.groups.find(group => group.id === 'peer')?.on).toBe(true)
+  const doc = f.settings.docs.get('enpoi-orchestration') as { toolGroups?: { seats?: { jarvis?: { groups?: Record<string, boolean> } } } }
+  expect(doc.toolGroups?.seats?.jarvis?.groups?.peer).toBe(true)
+  const off = await f.admin.seatGroupSet({ group: 'core', enabled: false })
+  expect(off.ok).toBe(true)
+  if (off.ok) expect(off.view.groups.find(group => group.id === 'core')?.on).toBe(false)
+
+  const unknown = await f.admin.seatGroupSet({ group: 'creator', enabled: true })
+  expect(unknown.ok).toBe(false)
+  if (!unknown.ok) expect(unknown.reason).toContain('not available')
+})
