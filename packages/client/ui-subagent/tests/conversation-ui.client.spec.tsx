@@ -1295,6 +1295,39 @@ describe('SubagentsSection', () => {
     expect(screen.queryByRole('button', { name: '展开 worker 的下级子智能体' })).toBeNull()
   })
 
+  it('shows one unified terminal error and retry for the whole group of failed children', () => {
+    const input = props(catalog(), {}, { [CHILD]: summary(CHILD, 1), ['child-2' as SessionId]: summary('child-2' as SessionId, 1) })
+    let state = input.useSessions(value => value)
+    const current = { ...input, useSessions: <T,>(select: (value: SessionListState) => T): T => select(state) }
+    render(<HeaderCatalog {...current} />)
+    state = { ...state, projectionsBySession: {
+      ...state.projectionsBySession,
+      [CHILD]: { state: 'error', values: {}, error: new RemoteError('session/corrupt', 'bad log', { sessionId: CHILD }) },
+      ['child-2' as SessionId]: { state: 'error', values: {}, error: new RemoteError('session/corrupt', 'bad log', { sessionId: 'child-2' as SessionId }) },
+    } }
+    current.useSessions = <T,>(select: (value: SessionListState) => T): T => select(state)
+    const view = render(<HeaderCatalog {...current} />)
+    expect(view.getAllByRole('alert')).toHaveLength(1)
+    expect(screen.getByText('无法加载子智能体')).toBeTruthy()
+    expect(screen.queryByText('bad log')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(input.prepareCatalog.mock.calls).toEqual([[CHILD], ['child-2' as SessionId]])
+  })
+
+  it('keeps transient child loads loading instead of showing a terminal error', () => {
+    const input = props(catalog(), {}, { [CHILD]: summary(CHILD, 1) })
+    let state = input.useSessions(value => value)
+    const current = { ...input, useSessions: <T,>(select: (value: SessionListState) => T): T => select(state) }
+    const view = render(<HeaderCatalog {...current} />)
+    state = { ...state, projectionsBySession: {
+      ...state.projectionsBySession,
+      [CHILD]: { state: 'loading', values: {}, error: new RemoteError('gateway/internal', 'restarting', {}) },
+    } }
+    view.rerender(<HeaderCatalog {...current} />)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('treeitem', { name: /worker/ })).toBeTruthy()
+  })
+
   it('updates disclosure when a visible leaf gains children', () => {
     const input = props(catalog())
     let state = input.useSessions(value => value)

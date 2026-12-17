@@ -496,6 +496,13 @@ export class ClientSessions implements ISessions {
   }
 
   /**
+   * Retry transient list and projection failures when the page returns to view.
+   */
+  handleVisibilityReturn(): void {
+    this.manager.handleVisibilityReturn()
+  }
+
+  /**
    * Create a Host Session and publish its catalog row before resolving.
    * Callers retain the returned identity before borrowing its binding.
    * @param opts - target workspace or directory, an optional blank Session to reuse, and an optional Agent preset.

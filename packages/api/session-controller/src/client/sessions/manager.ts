@@ -40,6 +40,54 @@ const SEARCH_WINDOW_PULL_LIMIT = 20
  */
 const PROJECTION_READ_TIMEOUT_MS = 15_000
 
+/** First automatic retry delay after a transient list or projection failure. */
+const RETRY_BASE_DELAY_MS = 500
+/** Longest automatic retry delay between attempts while a Host is unreachable. */
+const RETRY_MAX_DELAY_MS = 30_000
+
+/**
+ * Remote failures that prove a Session is missing or corrupt rather than
+ * temporarily unreadable. Everything else — disconnects, carrier throws, 5xx,
+ * boot/maintenance refusals, timeouts, cancellations — is transient and never
+ * terminal: the row keeps its loading skeleton and retries with backoff.
+ */
+const TERMINAL_REMOTE_CODES: ReadonlySet<string> = new Set([
+  'session/not-found',
+  'session-not-found',
+  'session/corrupt',
+  'subagent/not-found',
+  'subagent/catalog-diagnostic',
+  'gateway/bad-request',
+  'gateway/arguments-invalid',
+  'gateway/input-invalid',
+  'gateway/interactions-forbidden',
+  'gateway/protocol',
+  'gateway/signature-invalid',
+  'gateway/provider-mismatch',
+  'gateway/result-invalid',
+  'gateway/ambiguous-endpoint',
+  'gateway/binding-invalid',
+])
+
+/** Whether a failed Remote call should be retried instead of surfaced as a terminal row error. */
+export function isTransientRemoteFailure(failure: RemoteFailure): boolean {
+  return !TERMINAL_REMOTE_CODES.has(failure.code)
+}
+
+/** Exponential retry delay for one-based attempt number, capped at the shared maximum. */
+function retryDelay(attempt: number): number {
+  return Math.min(RETRY_BASE_DELAY_MS * 2 ** Math.max(0, attempt - 1), RETRY_MAX_DELAY_MS)
+}
+
+/** Prevent Node from keeping a process alive for a detached retry timer. */
+function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
+  const candidate: unknown = timer
+  if (typeof candidate === 'object' && candidate !== null && 'unref' in candidate
+    && typeof (candidate as { unref?: unknown }).unref === 'function') {
+    (candidate as { unref: () => void }).unref()
+  }
+}
+
 function sessionSeqCursor(value: number): SessionSeqCursor {
   return value === -1 ? -1 : SessionSeq(value)
 }
@@ -157,6 +205,14 @@ export class SessionManager {
   private readonly addresses = new Map<SessionId, SubagentAddress>()
   private readonly projectionLoads = new Map<SessionId, ProjectionLoad>()
   private readonly projectionInflight = new Map<SessionId, ProjectionInflight>()
+  /** Pending automatic projection retry timers by Session. */
+  private readonly projectionRetryTimers = new Map<SessionId, ReturnType<typeof setTimeout>>()
+  /** Consecutive automatic retry attempts per Session (reset on success or explicit re-entry). */
+  private readonly projectionRetryAttempts = new Map<SessionId, number>()
+  /** Pending automatic list retry timer. */
+  private listRetryTimer: ReturnType<typeof setTimeout> | undefined
+  /** Consecutive automatic list retry attempts. */
+  private listRetryAttempt = 0
   /** Parents whose previous-generation load must reconcile against the next control baseline. */
   private pendingProjectionReconcile = new Set<SessionId>()
   /** Stores retained across a reconnect; the first fresh row block replaces their cached keys. */
@@ -256,6 +312,11 @@ export class SessionManager {
     for (const { controller } of reads) controller.abort()
     this.projectionInflight.clear()
     this.pendingProjectionReconcile.clear()
+    this.pendingProjectionReplacement.clear()
+    this.clearListRetry()
+    for (const timer of this.projectionRetryTimers.values()) clearTimeout(timer)
+    this.projectionRetryTimers.clear()
+    this.projectionRetryAttempts.clear()
     await Promise.all(reads.map(read => read.promise))
     const sessions = [...this.sessions.values()]
     this.sessions.clear()
@@ -388,14 +449,16 @@ export class SessionManager {
     const existing = this.projectionInflight.get(sessionId)
     if (existing !== undefined) return existing.promise
     if (this.projectionLoads.get(sessionId)?.state === 'ready') return Promise.resolve()
+    this.clearProjectionRetry(sessionId, false)
     const controller = new AbortController()
     const store = this.projectionStore(sessionId)
     this.projectionLoads.set(sessionId, { state: 'loading', error: null })
     this.notifier.markDirty()
     const deadline = setTimeout(() => {
       if (this.projectionLoads.get(sessionId)?.state !== 'loading') return
-      this.projectionLoads.set(sessionId, { state: 'error', error: projectionTimeout(sessionId) })
+      this.projectionLoads.set(sessionId, { state: 'loading', error: projectionTimeout(sessionId) })
       this.projectionInflight.delete(sessionId)
+      this.scheduleProjectionRetry(sessionId)
       this.notifier.markDirty()
       controller.abort()
     }, PROJECTION_READ_TIMEOUT_MS)
@@ -423,17 +486,18 @@ export class SessionManager {
           // A null read says the Session is not live, not that its durable
           // facts vanished: cached checkpoint values keep the row's catalog
           // membership (and its expanded branch) instead of collapsing it.
+          this.clearProjectionRetry(sessionId, true)
           this.projectionLoads.set(sessionId, {
             state: value?.kind === 'migration-required' ? 'migration-required' : 'ready',
             error: null,
           })
         } else {
-          this.projectionLoads.set(sessionId, { state: 'error', error: result.error })
+          this.recordProjectionFailure(sessionId, result.error)
         }
       } catch (error: unknown) {
         if (controller.signal.aborted) return
         const failure = isRemoteFailure(error) ? error : projectionFailure(error)
-        this.projectionLoads.set(sessionId, { state: 'error', error: failure })
+        this.recordProjectionFailure(sessionId, failure)
         if (!isRemoteFailure(error)) throw error
       } finally {
         clearTimeout(deadline)
@@ -447,11 +511,140 @@ export class SessionManager {
     return operation
   }
 
+  /**
+   * Record a failed projection read: a transient failure stays a loading row
+   * with an automatic retry, while only a missing/corrupt Session is terminal.
+   * @param sessionId - Session whose read failed.
+   * @param failure - folded Remote failure.
+   */
+  private recordProjectionFailure(sessionId: SessionId, failure: RemoteFailure): void {
+    if (isTransientRemoteFailure(failure)) {
+      this.projectionLoads.set(sessionId, { state: 'loading', error: failure })
+      this.scheduleProjectionRetry(sessionId)
+    } else {
+      this.clearProjectionRetry(sessionId, true)
+      this.projectionLoads.set(sessionId, { state: 'error', error: failure })
+    }
+    this.notifier.markDirty()
+  }
+
+  /** Schedule one exponential-backoff retry of a transiently failed projection read. */
+  private scheduleProjectionRetry(sessionId: SessionId): void {
+    this.clearProjectionRetry(sessionId, false)
+    if (this.disposed) return
+    const attempt = (this.projectionRetryAttempts.get(sessionId) ?? 0) + 1
+    this.projectionRetryAttempts.set(sessionId, attempt)
+    const timer = setTimeout(() => {
+      this.projectionRetryTimers.delete(sessionId)
+      if (this.disposed) return
+      const load = this.projectionLoads.get(sessionId)
+      if (load === undefined || load.state !== 'loading') return
+      void this.refreshProjections(sessionId).catch((error: unknown) => {
+        console.error('[sessions] projection retry failed:', error)
+      })
+    }, retryDelay(attempt))
+    unrefTimer(timer)
+    this.projectionRetryTimers.set(sessionId, timer)
+  }
+
+  /**
+   * Clear one Session's pending retry timer and optionally its attempt ladder.
+   * @param sessionId - Session whose retry to clear.
+   * @param resetAttempts - whether to restart backoff from the first delay.
+   */
+  private clearProjectionRetry(sessionId: SessionId, resetAttempts: boolean): void {
+    const timer = this.projectionRetryTimers.get(sessionId)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      this.projectionRetryTimers.delete(sessionId)
+    }
+    if (resetAttempts) this.projectionRetryAttempts.delete(sessionId)
+  }
+
+  /** Clear the pending list retry timer and optionally restart its backoff ladder. */
+  private clearListRetry(resetAttempts = true): void {
+    if (this.listRetryTimer !== undefined) {
+      clearTimeout(this.listRetryTimer)
+      this.listRetryTimer = undefined
+    }
+    if (resetAttempts) this.listRetryAttempt = 0
+  }
+
+  /** Schedule one exponential-backoff retry after a transient list failure. */
+  private scheduleListRetry(): void {
+    this.clearListRetry(false)
+    if (this.disposed) return
+    this.listRetryAttempt += 1
+    const timer = setTimeout(() => {
+      this.listRetryTimer = undefined
+      if (this.disposed || this.listState !== 'loading') return
+      void this.refreshList().catch((error: unknown) => {
+        console.error('[sessions] list retry failed:', error)
+      })
+    }, retryDelay(this.listRetryAttempt))
+    unrefTimer(timer)
+    this.listRetryTimer = timer
+  }
+
+  /**
+   * Fold one failed list pull: transient failures stay loading and retry with
+   * backoff; only a terminal failure remains visible as a list error.
+   * @param failure - folded Remote failure.
+   */
+  private recordListFailure(failure: RemoteFailure): void {
+    if (isTransientRemoteFailure(failure)) {
+      this.listState = 'loading'
+      this.listError = null
+      this.scheduleListRetry()
+    } else {
+      this.clearListRetry()
+      this.listState = 'error'
+      this.listError = failure
+    }
+  }
+
+  /**
+   * Retry every transiently failed projection read now (visibility return or a
+   * completed list refresh).
+   */
+  private retryTransientProjections(): void {
+    for (const [sessionId, load] of [...this.projectionLoads]) {
+      if (load.state !== 'loading') continue
+      this.clearProjectionRetry(sessionId, true)
+      void this.refreshProjections(sessionId).catch((error: unknown) => {
+        console.error('[sessions] projection retry failed:', error)
+      })
+    }
+  }
+
+  /**
+   * Retry transient list and projection failures when the page becomes visible
+   * again (laptop wake or tab return) without waiting for the next backoff step.
+   */
+  handleVisibilityReturn(): void {
+    if (this.disposed) return
+    const retryList = this.listRetryTimer !== undefined || this.listState === 'loading'
+    if (retryList) {
+      this.clearListRetry()
+      void this.refreshList().catch((error: unknown) => {
+        console.error('[sessions] list retry failed:', error)
+      })
+    }
+    for (const [sessionId, load] of [...this.projectionLoads]) {
+      if (load.state !== 'loading' && !this.projectionRetryTimers.has(sessionId)) continue
+      this.clearProjectionRetry(sessionId, true)
+      void this.refreshProjections(sessionId).catch((error: unknown) => {
+        console.error('[sessions] projection retry failed:', error)
+      })
+    }
+  }
+
   // ---- List API ----
 
   /** First-window refresh via session.list (single-flight within one Host generation). */
   refreshList(): Promise<void> {
     if (this.listInflight !== null) return this.listInflight
+    this.clearListRetry(false)
     this.listState = 'loading'
     this.listError = null
     const established = this.summaries
@@ -482,6 +675,7 @@ export class SessionManager {
           // A full list can remove identities without a removal frame.
           const retained = this.retainedIds(summaries)
           for (const sessionId of this.engagedSessions) this.pruneEngagement(sessionId, retained)
+          this.clearListRetry()
           this.listState = 'idle'
           this.listPhase = 'ready'
           this.listNextCursor = result.value.nextCursor
@@ -500,15 +694,15 @@ export class SessionManager {
           for (const s of result.value.items) {
             if (s.projections !== undefined) this.applyListBlock(s.sessionId, s.projections)
           }
+          this.dropUnlistedEpochCaches(result.value.items, result.value.nextCursor === undefined)
+          this.retryTransientProjections()
         } else {
-          this.listState = 'error'
-          this.listError = result.error
+          this.recordListFailure(result.error)
         }
       } catch (error) {
         if (!isRemoteFailure(error)) throw error
         if (this.listMutations !== mutations) return
-        this.listState = 'error'
-        this.listError = error
+        this.recordListFailure(error)
       } finally {
         if (this.listMutations === mutations) {
           this.listMutations = null
@@ -963,6 +1157,7 @@ export class SessionManager {
     this.pruneEngagement(sessionId, this.retainedIds(this.summaries))
     this.projectionInflight.get(sessionId)?.controller.abort()
     this.projectionInflight.delete(sessionId)
+    this.clearProjectionRetry(sessionId, true)
     this.projectionLoads.delete(sessionId)
     this.pendingProjectionReconcile.delete(sessionId)
     this.pendingProjectionReplacement.delete(sessionId)
@@ -1010,6 +1205,10 @@ export class SessionManager {
     this.loadMoreInflight = null
     this.listNextCursor = undefined
     this.listGeneration++
+    this.clearListRetry()
+    for (const timer of this.projectionRetryTimers.values()) clearTimeout(timer)
+    this.projectionRetryTimers.clear()
+    this.projectionRetryAttempts.clear()
     void this.refreshList()
     const parents = new Set(this.projectionLoads.keys())
     for (const id of this.sessions.keys()) {
@@ -1031,6 +1230,36 @@ export class SessionManager {
       this.pendingProjectionReconcile.add(sessionId)
     }
     this.notifier.markDirty()
+  }
+
+  /**
+   * Drop retained previous-generation projection values whose Session the new
+   * Host generation no longer lists. Only a complete list proves absence; a
+   * windowed page keeps buffers for rows whose page has not loaded yet.
+   * @param items - fresh list rows for this generation.
+   * @param complete - whether the response covers the whole catalog.
+   */
+  private dropUnlistedEpochCaches(items: readonly SessionSummary[], complete: boolean): void {
+    if (this.pendingProjectionReplacement.size === 0) return
+    if (!complete) return
+    const listed = new Set(items.map(item => item.sessionId))
+    const referenced = new Set<SessionId>()
+    for (const item of items) {
+      for (const entry of this.projectionStores.get(item.sessionId)?.values().subagentCatalog ?? []) {
+        referenced.add(entry.id)
+      }
+    }
+    for (const [sessionId, store] of [...this.projectionStores]) {
+      if (!this.pendingProjectionReplacement.has(sessionId)) continue
+      if (listed.has(sessionId) || referenced.has(sessionId)
+        || this.sessions.has(sessionId) || this.addresses.has(sessionId)
+        || this.projectionLoads.has(sessionId) || this.pendingProjectionReconcile.has(sessionId)) continue
+      this.pendingProjectionReplacement.delete(sessionId)
+      this.clearProjectionRetry(sessionId, true)
+      this.projectionLoads.delete(sessionId)
+      store.clear()
+      this.projectionStores.delete(sessionId)
+    }
   }
 
   private buildListSnapshot(): SessionListSnapshot {

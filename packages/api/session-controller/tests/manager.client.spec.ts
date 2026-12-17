@@ -141,7 +141,7 @@ describe('SessionManager instances', () => {
       else remote.session.list.mockRejectedValueOnce(error)
 
       await manager.refreshList()
-      expect(manager.getListSnapshot().state).toBe('error')
+      expect(manager.getListSnapshot().state).toBe('loading')
       manager.handleSessionAdded(summary(S1, { blank: true }))
 
       expect(manager.getListSnapshot().items[0]?.blank).toBe(false)
@@ -410,9 +410,9 @@ describe('SessionManager query lifetime', () => {
     }
   })
 
-  it('keeps a rejected Remote list failure in the observable state', async ({ mock, remote }) => {
+  it('keeps a terminal Remote list failure in the observable state', async ({ mock, remote }) => {
     const manager = makeManager(mock, remote)
-    const failure = new RemoteError('gateway/internal', 'list unavailable', {})
+    const failure = new RemoteError('session/corrupt', 'list unavailable', { sessionId: S1 })
     remote.session.list.mockRejectedValueOnce(failure)
     try {
       await manager.refreshList()
@@ -422,9 +422,9 @@ describe('SessionManager query lifetime', () => {
     }
   })
 
-  it.for([false, true])('preserves a rejected Remote projection failure with prior values %s', async (warm, { mock, remote }) => {
+  it.for([false, true])('preserves a terminal Remote projection failure with prior values %s', async (warm, { mock, remote }) => {
     const manager = makeManager(mock, remote)
-    const failure = new RemoteError('gateway/internal', 'projection unavailable', {})
+    const failure = new RemoteError('session/corrupt', 'projection corrupt', { sessionId: S1 })
     const entries = [{ id: S2, createdAt: 1, mode: 'one-shot' as const }]
     try {
       if (warm) {
@@ -578,13 +578,17 @@ describe('list lifecycle', () => {
     expect(manager.getListSnapshot().items[0]?.updatedAt).toBe(500)
   })
 
-  it('keeps the error in the list snapshot on failure', async ({ mock, remote }) => {
+  it('keeps transient list failures loading instead of terminal', async ({ mock, remote }) => {
     remote.session.list.mockResolvedValue(err(new RemoteError('gateway/internal', 'boom', {})))
     const manager = makeManager(mock, remote)
-    await manager.refreshList()
-    expect(manager.getListSnapshot()).toMatchObject({ state: 'error', error: { code: 'gateway/internal' } })
-    // A failed pull does not step the arrival phase: still pending.
-    expect(manager.getListSnapshot().phase).toBe('pending')
+    try {
+      await manager.refreshList()
+      expect(manager.getListSnapshot()).toMatchObject({ state: 'loading', error: null })
+      // A failed pull does not step the arrival phase: still pending.
+      expect(manager.getListSnapshot().phase).toBe('pending')
+    } finally {
+      await manager.dispose()
+    }
   })
 
   it('phase steps pending → ready on the first successful pull and never returns', async ({ mock, remote }) => {
@@ -592,9 +596,9 @@ describe('list lifecycle', () => {
     expect(manager.getListSnapshot().phase).toBe('pending')
     await manager.refreshList()
     expect(manager.getListSnapshot().phase).toBe('ready')
-    // Sticky across later failures: the pull-activity axis reports the error,
+    // Sticky across later failures: the pull-activity axis reports the failure,
     // the arrival phase holds.
-    remote.session.list.mockResolvedValue(err(new RemoteError('gateway/internal', 'down', {})))
+    remote.session.list.mockResolvedValue(err(new RemoteError('session/corrupt', 'down', { sessionId: S1 })))
     await manager.refreshList()
     expect(manager.getListSnapshot()).toMatchObject({ state: 'error', phase: 'ready' })
     // And across an empty re-pull (empty-with-ready = truly no sessions).
@@ -1255,7 +1259,7 @@ describe('subagent catalogs', () => {
       ],
     })
     await manager.refreshProjections(S1)
-    expect(manager.getListSnapshot().projectionsBySession[S1]).toMatchObject({ state: 'error', values: { subagentCatalog: [{ id: S2 }] } })
+    expect(manager.getListSnapshot().projectionsBySession[S1]).toMatchObject({ state: 'loading', values: { subagentCatalog: [{ id: S2 }] } })
     remote.session.projections.mockImplementation(() => Promise.resolve(ok({ kind: 'sequenced', asOfSeq: 2, values: { subagentCatalog: [] } })))
     await manager.refreshProjections(S1)
     expect(manager.getListSnapshot().projectionsBySession[S1]).toMatchObject({ state: 'ready', values: { subagentCatalog: [{ id: S2 }] } })
@@ -1298,7 +1302,7 @@ describe('subagent catalogs', () => {
     })
   })
 
-  it('bounds a projection read that never settles and retries after the error', async ({ mock, remote }) => {
+  it('bounds a stalled projection read as transient and retries after recovery', async ({ mock, remote }) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     onTestFinished(() => { vi.useRealTimers() })
     const manager = makeManager(mock, remote)
@@ -1308,13 +1312,13 @@ describe('subagent catalogs', () => {
     const read = manager.refreshProjections(S1)
     expect(manager.getListSnapshot().projectionsBySession[S1]?.state).toBe('loading')
 
-    await vi.advanceTimersByTimeAsync(60_000)
+    await vi.advanceTimersByTimeAsync(15_000)
     const bounded = manager.getListSnapshot().projectionsBySession[S1]
-    expect(bounded?.state).toBe('error')
+    expect(bounded?.state).toBe('loading')
     expect(bounded?.error?.code).toBe('session/projections-unavailable')
 
     remote.session.projections.mockResolvedValue(ok({ kind: 'sequenced', asOfSeq: 0, values: { subagentCatalog: [] } }))
-    await manager.refreshProjections(S1)
+    await vi.advanceTimersByTimeAsync(500)
     expect(manager.getListSnapshot().projectionsBySession[S1]).toMatchObject({ state: 'ready', error: null })
     expect(remote.session.projections.mock.calls).toHaveLength(2)
 
@@ -1322,13 +1326,13 @@ describe('subagent catalogs', () => {
     await read
   })
 
-  it('records a retryable error when a projection read throws a transport error', async ({ mock, remote }) => {
+  it('keeps a projection read that throws a transport error transient', async ({ mock, remote }) => {
     const manager = makeManager(mock, remote)
     onTestFinished(() => manager.dispose())
     remote.session.projections.mockRejectedValueOnce(new Error('projection wire down'))
     await expect(manager.refreshProjections(S1)).rejects.toThrow('projection wire down')
     expect(manager.getListSnapshot().projectionsBySession[S1]).toMatchObject({
-      state: 'error',
+      state: 'loading',
       error: { code: 'session/projections-unavailable', message: 'projection wire down' },
       values: {},
     })
@@ -1843,5 +1847,132 @@ describe('Session summary projection replacement', () => {
     const entry = manager.getListSnapshot().items[0]
     expect(entry?.projectionValues).toEqual({ title: 'fresh' })
     expect(entry?.title).toBe('fresh')
+  })
+})
+
+describe('transient failure recovery', () => {
+  it('keeps a booting list loading and recovers on its backoff retry', async ({ mock, remote }) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    remote.session.list
+      .mockResolvedValueOnce(err(new RemoteError('gateway/internal', 'booting', {})))
+      .mockResolvedValueOnce(ok({ items: [summary(S1)] as never[] }))
+    const manager = makeManager(mock, remote)
+    onTestFinished(() => manager.dispose())
+    await manager.refreshList()
+    expect(manager.getListSnapshot()).toMatchObject({ state: 'loading', phase: 'pending', error: null })
+
+    await vi.advanceTimersByTimeAsync(500)
+    expect(manager.getListSnapshot()).toMatchObject({ state: 'idle', phase: 'ready', error: null })
+    expect(manager.getListSnapshot().items.map(item => item.sessionId)).toEqual([S1])
+    expect(remote.session.list).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a transiently failed projection loading and retries until ready', async ({ mock, remote }) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    remote.session.projections
+      .mockResolvedValueOnce(err(new RemoteError('gateway/internal', 'host restarting', {})))
+      .mockResolvedValueOnce(ok({ kind: 'sequenced', asOfSeq: 0, values: { subagentCatalog: [] } }))
+    const manager = makeManager(mock, remote)
+    onTestFinished(() => manager.dispose())
+    await manager.refreshProjections(S1)
+    expect(manager.getListSnapshot().projectionsBySession[S1]).toMatchObject({ state: 'loading', error: { code: 'gateway/internal' } })
+
+    await vi.advanceTimersByTimeAsync(500)
+    expect(manager.getListSnapshot().projectionsBySession[S1]).toMatchObject({ state: 'ready', error: null })
+    expect(remote.session.projections).toHaveBeenCalledTimes(2)
+  })
+
+  it('backs off exponentially while the Host stays unreachable and resets on recovery', async ({ mock, remote }) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    remote.session.projections
+      .mockResolvedValue(err(new RemoteError('gateway/internal', 'down', {})))
+    const manager = makeManager(mock, remote)
+    onTestFinished(() => manager.dispose())
+    await manager.refreshProjections(S1)
+    await vi.advanceTimersByTimeAsync(499)
+    expect(remote.session.projections).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(remote.session.projections).toHaveBeenCalledTimes(2)
+    // The second failure waits 1s, not 500ms.
+    await vi.advanceTimersByTimeAsync(999)
+    expect(remote.session.projections).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(remote.session.projections).toHaveBeenCalledTimes(3)
+  })
+
+  it('retries transient projections and list immediately on visibility return', async ({ mock, remote }) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    remote.session.list
+      .mockResolvedValueOnce(err(new RemoteError('gateway/internal', 'offline', {})))
+      .mockResolvedValueOnce(ok({ items: [summary(S1)] as never[] }))
+    remote.session.projections
+      .mockResolvedValueOnce(err(new RemoteError('gateway/internal', 'offline', {})))
+      .mockResolvedValueOnce(ok({ kind: 'sequenced', asOfSeq: 0, values: { subagentCatalog: [] } }))
+    const manager = makeManager(mock, remote)
+    onTestFinished(() => manager.dispose())
+    await manager.refreshList()
+    await manager.refreshProjections(S1)
+    expect(manager.getListSnapshot()).toMatchObject({ state: 'loading' })
+    expect(manager.getListSnapshot().projectionsBySession[S1]?.state).toBe('loading')
+
+    manager.handleVisibilityReturn()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(manager.getListSnapshot()).toMatchObject({ state: 'idle', phase: 'ready' })
+    expect(manager.getListSnapshot().projectionsBySession[S1]).toMatchObject({ state: 'ready' })
+    expect(remote.session.list).toHaveBeenCalledTimes(2)
+    expect(remote.session.projections).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries transient projections after a list refresh lands', async ({ mock, remote }) => {
+    remote.session.projections
+      .mockResolvedValueOnce(err(new RemoteError('gateway/internal', 'offline', {})))
+      .mockResolvedValueOnce(ok({ kind: 'sequenced', asOfSeq: 0, values: { subagentCatalog: [] } }))
+    remote.session.list.mockResolvedValue(ok({ items: [summary(S1)] as never[] }))
+    const manager = makeManager(mock, remote)
+    onTestFinished(() => manager.dispose())
+    await manager.refreshProjections(S1)
+    expect(manager.getListSnapshot().projectionsBySession[S1]?.state).toBe('loading')
+
+    await manager.refreshList()
+    await vi.waitFor(() => {
+      expect(manager.getListSnapshot().projectionsBySession[S1]).toMatchObject({ state: 'ready' })
+    })
+    expect(remote.session.projections).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a missing/corrupt Session terminal without scheduling retries', async ({ mock, remote }) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    remote.session.projections.mockResolvedValue(err(new RemoteError('session/corrupt', 'bad log', { sessionId: S1 })))
+    const manager = makeManager(mock, remote)
+    onTestFinished(() => manager.dispose())
+    await manager.refreshProjections(S1)
+    expect(manager.getListSnapshot().projectionsBySession[S1]).toMatchObject({
+      state: 'error', error: { code: 'session/corrupt' },
+    })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(remote.session.projections).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops previous-generation projection caches for Sessions the new Host no longer lists', async ({ mock, remote }) => {
+    remote.session.list
+      .mockResolvedValueOnce(ok({ items: [summary(S1)] as never[] }))
+      .mockResolvedValueOnce(ok({ items: [summary(S1)] as never[] }))
+    const manager = makeManager(mock, remote)
+    onTestFinished(() => manager.dispose())
+    await manager.refreshList()
+    manager.handleControlFrame({ type: 'projection', sessionId: S2, changes: [{ key: 'title', val: 'Gone' }], seq: 2 })
+    manager.handleControlFrame({ type: 'projection', sessionId: S1, changes: [{ key: 'title', val: 'Kept' }], seq: 2 })
+    expect(manager.projectionValues(S2)).toMatchObject({ title: 'Gone' })
+
+    manager.handleConnected()
+    await manager.refreshList()
+    expect(manager.projectionValues(S2)).toBeUndefined()
+    expect(manager.getListSnapshot().projectionsBySession[S2]).toBeUndefined()
+    expect(manager.projectionValues(S1)).toMatchObject({ title: 'Kept' })
   })
 })

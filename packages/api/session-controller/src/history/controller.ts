@@ -96,11 +96,19 @@ export class HistoryController {
       }
     } catch (error: unknown) {
       const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined
+      const causeName = typeof error === 'object' && error !== null && 'cause' in error
+        ? (error as { readonly cause?: { readonly name?: unknown } }).cause?.name
+        : undefined
       if (code === 'SESSION_QUERY_SESSION_NOT_FOUND' || code === 'session/not-found') {
         return null
       }
       if (signal.aborted || code === 'SESSION_QUERY_ABORTED') {
         throw new RemoteError('gateway/cancelled', 'Session projection read was cancelled', {}, { cause: error })
+      }
+      if (code === 'SESSION_QUERY_CORRUPT_SESSION'
+        || (code === 'SESSION_QUERY_PERSISTENCE_FAILED' && (causeName === 'SessionPersistenceCorruptionError'
+          || causeName === 'SessionPersistenceNotFoundError' || causeName === 'SessionFormatUnsupportedError'))) {
+        throw new RemoteError('session/corrupt', `session "${sessionId}" could not be read`, { sessionId }, { cause: error })
       }
       if (remoteErrorOf(error) !== undefined) throw error
       throw new RemoteError('gateway/internal', 'Session projection read failed', {}, { cause: error })
