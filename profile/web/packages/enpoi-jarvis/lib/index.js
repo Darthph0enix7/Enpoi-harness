@@ -911,7 +911,7 @@ var WorkerCore = class {
   finish(jobId2, status, summary, details, emit = true, effects) {
     const job = this.state.job(jobId2);
     if (job === void 0) return;
-    if (TERMINAL.has(job.state) && job.state !== "interrupted") return;
+    if (TERMINAL.has(job.state)) return;
     job.state = status;
     job.finishedAt = this.now();
     this.state.putJob(job);

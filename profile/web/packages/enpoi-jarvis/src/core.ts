@@ -581,7 +581,10 @@ export class WorkerCore {
   private finish(jobId: string, status: ResultStatus, summary: string, details?: string, emit = true, effects?: Effect): void {
     const job = this.state.job(jobId)
     if (job === undefined) return
-    if (TERMINAL.has(job.state) && job.state !== 'interrupted') return
+    // Emit-once: every terminal state (including `interrupted` from a restart
+    // or a superseding fence) is final; a late executor turn end must not send
+    // a second job.result for the same fence.
+    if (TERMINAL.has(job.state)) return
     job.state = status
     job.finishedAt = this.now()
     this.state.putJob(job)
