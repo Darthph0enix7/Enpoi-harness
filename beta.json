@@ -1,8 +1,21 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-16T22:37:54.149Z",
+  "generatedAt": "2026-12-17T17:36:12.887Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.53",
+      "commit": "26cb385",
+      "releasedAt": "2026-12-17T16:34:33.000Z",
+      "notes": [
+        "fix(sessions): treat transient projection/list failures as retryable",
+        "chore(update): refresh bundle fingerprint after lint cleanup",
+        "feat(update-ui): stage progress panel over push stream with 1s fallback, one reload surface with clean client re-init",
+        "feat(update): re-check before install, unified run attach, monotonic progress stream, after-turn restart",
+        "fix(ui-approval): compact remote-ask notification cards",
+        "fix(ui-brand-enpoi): drop side-panel context runs section"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.52",
       "commit": "663ead6",
@@ -532,14 +545,6 @@
         "feat(connections): verified online, one-time sync setup, conflict summaries, worker-state fix",
         "feat(connections): one Devices card with per-device sync, pair dialog, QR on top (2.8)",
         "fix(ui): dialogs never lose their footer; update changelog collapses (2.8)"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.7",
-      "commit": "1bb2ef4",
-      "releasedAt": "2026-12-06T02:30:12.000Z",
-      "notes": [
-        "fix(boot): stop settings re-projection from starving the 2.6 Host"
       ]
     }
   ]
