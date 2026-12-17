@@ -1,8 +1,17 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-17T17:36:12.839Z",
+  "generatedAt": "2026-12-17T19:35:35.230Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.54",
+      "commit": "b277bdd",
+      "releasedAt": "2026-12-17T18:49:47.000Z",
+      "notes": [
+        "feat(update-ui): pressing tab self-reloads once after restart, other tabs keep the prompt",
+        "fix(update): apply restarts immediately with resume instead of waiting for turns"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.53",
       "commit": "26cb385",
@@ -535,16 +544,6 @@
       "releasedAt": "2026-12-06T12:01:17.000Z",
       "notes": [
         "fix(sync): conflict actions never freeze the page"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.8",
-      "commit": "9bbfad8",
-      "releasedAt": "2026-12-06T11:12:25.000Z",
-      "notes": [
-        "feat(connections): verified online, one-time sync setup, conflict summaries, worker-state fix",
-        "feat(connections): one Devices card with per-device sync, pair dialog, QR on top (2.8)",
-        "fix(ui): dialogs never lose their footer; update changelog collapses (2.8)"
       ]
     }
   ]
