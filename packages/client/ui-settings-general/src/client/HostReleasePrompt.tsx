@@ -1,5 +1,7 @@
 /** Confirmation shown when this page reconnects to a Host running another release. */
+import { useEffect, useRef } from 'react'
 import clsx from 'clsx'
+import { consumeSelfReloadTarget, readSelfReloadTarget, selfReloadMatchesTarget } from '@deepseek-ai/dsh-client-store'
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ClientReleaseChange, WebBootRelease } from '@deepseek-ai/dsh-client-modules/client'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
@@ -60,7 +62,20 @@ function Transition({ label, from, to, done }: { label: string; from: string; to
  */
 export function HostReleasePrompt({ useReleaseChange, dismissRelease, reloadPage, t }: HostReleasePromptProps) {
   const change = useReleaseChange(value => value)
-  if (change === undefined) return null
+  const fired = useRef(false)
+  // The tab that pressed [Restart to update] marked the target release in
+  // sessionStorage: once the restarted Host serves it, this tab reloads itself
+  // once through the clean reload and never shows the prompt. Every other
+  // tab/device has no marker and keeps the one-click prompt below.
+  const selfReload = !fired.current && change !== undefined
+    && selfReloadMatchesTarget(change.host, readSelfReloadTarget())
+  useEffect(() => {
+    if (fired.current || change === undefined) return
+    if (!consumeSelfReloadTarget(change.host)) return
+    fired.current = true
+    reloadPage()
+  }, [change, reloadPage])
+  if (change === undefined || selfReload || fired.current) return null
   const unknown = t('hostRelease.unknown')
   const [serviceFrom, serviceTo] = transitionText(change.previous, change.host, unknown)
   const [pageFrom, pageTo] = transitionText(change.page, change.host, unknown)

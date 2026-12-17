@@ -946,13 +946,13 @@ export function HostSettings({
       },
       ...(available && latest !== undefined ? [{
         id: 'upd-start',
-        label: 'Update now',
+        label: 'Update',
         detail: `prepare ${latest.version}${prepared ? ' (already staged)' : ''}`,
         activate: () => run(`prepare ${latest.version}`, async () => { await startHostUpdate() }),
       } satisfies Row] : []),
       ...(prepared ? [{
         id: 'upd-apply',
-        label: 'Restart to apply',
+        label: 'Restart to update',
         detail: `staged ${updateRun?.target ?? ''} · restarts the Host service`,
         activate: () => ask(`Apply the staged update and restart the Host service?`, () => run('apply update', async () => { await applyHostUpdate() })),
       } satisfies Row] : []),

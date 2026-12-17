@@ -276,3 +276,8 @@ export {
   CLIENT_RELEASE_CHANGED_EVENT, publishClientReleaseIdentity, readClientReleaseIdentity, subscribeClientReleaseIdentity,
 } from './release-identity.ts'
 export type { ClientReleaseIdentity } from './release-identity.ts'
+export {
+  clearSelfReloadTarget, consumeSelfReloadTarget, markSelfReloadTarget, readSelfReloadTarget,
+  selfReloadMatchesTarget, SELF_RELOAD_MARKER_KEY,
+} from './self-reload.ts'
+export type { SelfReloadRelease, SelfReloadStorage, SelfReloadTarget } from './self-reload.ts'

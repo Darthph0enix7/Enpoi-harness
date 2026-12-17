@@ -13,7 +13,7 @@ import { DesktopChannelRow, DesktopChannelToast } from '../src/client/DesktopCha
 import { DesktopChannelSource } from '../src/client/desktop-channel-source.ts'
 import type { DesktopChannelChangeResult, DesktopChannelState } from '../src/types.ts'
 import { DeveloperToolsRow } from '../src/client/DeveloperToolsRow.tsx'
-import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import { createSnapshotStore, SELF_RELOAD_MARKER_KEY } from '@deepseek-ai/dsh-client-store'
 import { SettingsDescribeMirror } from '@deepseek-ai/dsh-client-ui-settings/src/client/settings-mirror.ts'
 import { SettingsDocumentStore } from '../src/client/settings-document-store.ts'
 import { scriptedView } from './view-script.client.ts'
@@ -278,7 +278,7 @@ describe('Host release change confirmation', () => {
       dismissRelease,
       reloadPage,
     }
-    return { dismissRelease, reloadPage, view: render(<HostReleasePrompt {...props} />) }
+    return { dismissRelease, reloadPage, props, view: render(<HostReleasePrompt {...props} />) }
   }
 
   it('stays hidden while no release change is announced', () => {
@@ -305,6 +305,43 @@ describe('Host release change confirmation', () => {
     for (const button of keep) fireEvent.click(button)
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(dismissRelease).toHaveBeenCalledTimes(3)
+  })
+
+  it('reloads the pressing tab itself once with no prompt when its self-reload marker targets the served release', () => {
+    window.sessionStorage.setItem(SELF_RELOAD_MARKER_KEY, JSON.stringify({ version: '0.2.3-enpoi.2.54', commit: 'abc1234' }))
+    try {
+      const { reloadPage, view, props } = prompt({
+        page: { version: '0.2.3-enpoi.2', commit: 'old0001' },
+        previous: { version: '0.2.3-enpoi.2', commit: 'old0001' },
+        host: { version: '0.2.3-enpoi.2', commit: 'abc1234' },
+      })
+      expect(reloadPage).toHaveBeenCalledOnce()
+      expect(screen.queryByRole('dialog')).toBeNull()
+      // Consumed: the marker is gone, and a rerender never triggers a second reload.
+      expect(window.sessionStorage.getItem(SELF_RELOAD_MARKER_KEY)).toBeNull()
+      view.rerender(<HostReleasePrompt {...props} />)
+      expect(reloadPage).toHaveBeenCalledOnce()
+      view.unmount()
+    } finally {
+      window.sessionStorage.clear()
+    }
+  })
+
+  it('keeps the one-click prompt for every other tab and device without a matching marker', () => {
+    window.sessionStorage.setItem(SELF_RELOAD_MARKER_KEY, JSON.stringify({ version: '0.2.3-enpoi.2.54', commit: 'abc1234' }))
+    try {
+      const { reloadPage } = prompt({
+        page: { version: '0.2.3-enpoi.2', commit: 'old0001' },
+        previous: { version: '0.2.3-enpoi.2', commit: 'old0001' },
+        host: { version: '0.2.3-enpoi.2', commit: 'zzz9999' },
+      })
+      expect(reloadPage).not.toHaveBeenCalled()
+      expect(screen.getByRole('dialog')).toBeTruthy()
+      // The unrelated marker is left untouched for its own release.
+      expect(window.sessionStorage.getItem(SELF_RELOAD_MARKER_KEY)).not.toBeNull()
+    } finally {
+      window.sessionStorage.clear()
+    }
   })
 
   it('shows commits for a transition within one version and labels what the Host did not publish', () => {

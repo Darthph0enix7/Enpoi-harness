@@ -3,7 +3,7 @@
  *
  * A read-mostly screen over the same `updateCheck` Remote the Web update
  * dialog uses: the current/channel pair, the newest release and its notes,
- * and the one two-phase run (prepare → restart to apply) with its progress,
+ * and the one two-phase run (prepare → restart to update) with its progress,
  * failure reason and log tail. Actions are explicit and single-flight on the
  * Host; nothing is downloaded or applied without the operator pressing the
  * matching key.

@@ -20,7 +20,9 @@
  *   process is executing (`starting`/`preparing`/`applying`). A prepared
  *   record does not change without a user action, so it is not polled.
  */
-import { createSnapshotStore, publishClientReleaseIdentity, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
+import {
+  clearSelfReloadTarget, createSnapshotStore, markSelfReloadTarget, publishClientReleaseIdentity, type SnapshotStore,
+} from '@deepseek-ai/dsh-client-store'
 import {
   APPLY_SWITCH_STEP, isExecutingPhase, updateCheckRpc, type UpdateCancelOutcomeWire, type UpdateCheckStatusWire, type UpdateRunWire,
 } from './rpc.ts'
@@ -385,14 +387,35 @@ export class UpdateController {
     })
   }
 
-  /** `[Restart to update]`: apply the staged update (`updateCheck/apply`). */
+  /**
+   * `[Restart to update]`: apply the staged update (`updateCheck/apply`).
+   *
+   * Pressing the button is this tab's explicit restart decision, so the tab
+   * marks itself as the initiator of the target release (sessionStorage,
+   * keyed to the target version + commit): once the restarted Host answers
+   * with that release the built-in release surface reloads this tab once
+   * through `reloadForNewRelease`, with no prompt. Other tabs/devices have no
+   * marker and keep the ordinary release prompt.
+   */
   apply(): void {
     if (this.store.getSnapshot().busy) return
-    const status = this.store.getSnapshot().status
+    const state = this.store.getSnapshot()
+    const status = state.status
+    const target = state.run !== null && state.run.target !== '' ? state.run.target : status?.latest?.version ?? ''
+    const commit = status?.latest?.commit ?? ''
+    if (target !== '' || commit !== '') {
+      markSelfReloadTarget(
+        { version: target, ...(commit === '' ? {} : { commit }) },
+        this.storage === undefined ? undefined : this.storage,
+      )
+    }
     this.update({ busy: true, actionError: null })
     void this.rpc('updateCheck.apply', {}).then((result) => {
       if (this.disposed) return
       if (!result.ok) {
+        // Nothing restarts: drop the tab's reload marker so a later unrelated
+        // release change still shows the prompt.
+        clearSelfReloadTarget(this.storage === undefined ? undefined : this.storage)
         // A refusal usually means the held record no longer matches the disk
         // (a rolled-back apply archived its staged tree): re-read so the row
         // flips from Retry to Update now instead of replaying the dead apply.
@@ -409,8 +432,15 @@ export class UpdateController {
         dialogOpen: true,
         progress: progressFromPoll(status, applied, this.store.getSnapshot().progress),
       })
+      this.noteRunOutcome(applied)
       this.syncRunPoll(applied)
     })
+  }
+
+  /** A failed/rolled-back/cancelled run lands no new release: drop the self-reload marker. */
+  private noteRunOutcome(run: UpdateRunWire | null): void {
+    if (run === null || run.result === null || run.result === 'success') return
+    clearSelfReloadTarget(this.storage === undefined ? undefined : this.storage)
   }
 
   /**
@@ -561,6 +591,7 @@ export class UpdateController {
         ? current.progress
         : progressFromPoll(current.status, run, current.progress)
       this.update({ run, progress })
+      this.noteRunOutcome(run)
       this.maybeCompleteUpdate()
       this.noteSwitchProgress(run)
       this.syncRunPoll(run)
@@ -606,6 +637,7 @@ export class UpdateController {
     this.runLoaded = true
     this.update({ status, run, progress, streaming: true })
     publishClientReleaseIdentity(status.current)
+    this.noteRunOutcome(run)
     this.maybeCompleteUpdate()
     this.noteSwitchProgress(run)
     this.syncRunPoll(run)
@@ -658,8 +690,9 @@ export class UpdateController {
     this.switchStartedAt = null
     if (this.store.getSnapshot().notice !== null) this.update({ notice: null })
     this.update({ toastVersion: version })
-    // The single reload surface is the harness's built-in version-changed
-    // dialog (HostReleasePrompt); this controller never auto-reloads.
+    // This controller never reloads: the single reload surface is the built-in
+    // release prompt (HostReleasePrompt), which reloads the initiator tab once
+    // via the self-reload marker and prompts every other tab.
     this.stopReloadWatch()
   }
 

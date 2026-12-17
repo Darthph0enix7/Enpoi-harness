@@ -7,6 +7,7 @@
  * marker.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { SELF_RELOAD_MARKER_KEY } from '@deepseek-ai/dsh-client-store'
 import {
   PENDING_KEY,
   RELOAD_WATCH_MS,
@@ -961,5 +962,103 @@ describe('UpdateController push stream and polling fallback', () => {
     expect(ticks.intervals()).toBeGreaterThanOrEqual(2)
     expect(RUN_POLL_MS).toBe(1_000)
     controller.dispose()
+  })
+})
+
+describe('UpdateController staged state across tabs and devices', () => {
+  it('a freshly mounted tab discovers the host staged record and offers restart without starting or applying anything', async () => {
+    const staged = runWire({ phase: 'prepared', step: 7, staged: true, target: '0.1.7-enpoi.2.84' })
+    const first = bench({ answers: { 'updateCheck.status': availableStatus, 'updateCheck.run': staged } })
+    const second = bench({ answers: { 'updateCheck.status': availableStatus, 'updateCheck.run': staged } })
+    first.controller.mount()
+    second.controller.mount()
+    await settle()
+    await settle()
+    for (const device of [first, second]) {
+      expect(device.controller.store.getSnapshot().run).toMatchObject({ phase: 'prepared', staged: true })
+      // Only the read endpoints ran: no device auto-starts, auto-applies or
+      // writes a self-reload marker before the operator presses restart.
+      expect(device.calls.map(call => call.method).sort()).toEqual(['updateCheck.run', 'updateCheck.status'])
+      expect(device.storage.values.size).toBe(0)
+    }
+    first.controller.dispose()
+    second.controller.dispose()
+  })
+})
+
+describe('UpdateController self-reload marker for the pressing tab', () => {
+  it('apply marks the target release (version + commit) so this tab reloads itself once the new Host answers', async () => {
+    const prepared = runWire({ phase: 'prepared', step: 7, staged: true })
+    const applied = runWire({ mode: 'apply', phase: 'applying', step: 8, staged: true })
+    const b = bench({
+      answers: { 'updateCheck.status': availableStatus, 'updateCheck.run': prepared, 'updateCheck.apply': applied },
+    })
+    b.controller.mount()
+    await settle()
+    b.controller.apply()
+    await settle()
+    expect(b.calls.at(-1)).toEqual({ method: 'updateCheck.apply', args: {} })
+    expect(JSON.parse(b.storage.values.get(SELF_RELOAD_MARKER_KEY)!)).toEqual({
+      version: '0.1.7-enpoi.2.84',
+      commit: 'def5678',
+    })
+    b.controller.dispose()
+  })
+
+  it('uses the prepared run target when the status latest is not present', async () => {
+    const prepared = runWire({ phase: 'prepared', step: 7, staged: true })
+    const applied = runWire({ mode: 'apply', phase: 'applying', step: 8, staged: true })
+    const b = bench({
+      answers: {
+        'updateCheck.status': { ...availableStatus, latest: undefined },
+        'updateCheck.run': prepared,
+        'updateCheck.apply': applied,
+      },
+    })
+    b.controller.mount()
+    await settle()
+    b.controller.apply()
+    await settle()
+    expect(JSON.parse(b.storage.values.get(SELF_RELOAD_MARKER_KEY)!)).toEqual({ version: '0.1.7-enpoi.2.84' })
+    b.controller.dispose()
+  })
+
+  it('clears the marker when apply is refused or the run fails, so no stale auto-reload stays armed', async () => {
+    const b = bench({
+      answers: { 'updateCheck.status': availableStatus, 'updateCheck.run': runWire({ phase: 'prepared', step: 7, staged: true }) },
+      rpcErrorFor: method => (method === 'updateCheck.apply' ? 'updateCheck.apply: the staged tree is missing' : undefined),
+    })
+    b.controller.mount()
+    await settle()
+    b.controller.apply()
+    await settle()
+    expect(b.storage.values.has(SELF_RELOAD_MARKER_KEY)).toBe(false)
+    b.controller.dispose()
+
+    const failed = bench({
+      answers: {
+        'updateCheck.status': availableStatus,
+        'updateCheck.run': runWire({ phase: 'prepared', step: 7, staged: true }),
+        'updateCheck.apply': runWire({ mode: 'apply', phase: 'applying', step: 8, staged: true }),
+      },
+    })
+    failed.controller.mount()
+    await settle()
+    failed.controller.apply()
+    await settle()
+    expect(failed.storage.values.has(SELF_RELOAD_MARKER_KEY)).toBe(true)
+    failed.controller.dispose()
+
+    const rolled = bench({
+      answers: {
+        'updateCheck.status': availableStatus,
+        'updateCheck.run': runWire({ mode: 'apply', phase: 'rolledback', result: 'rolledback', step: 9, staged: true }),
+      },
+    })
+    rolled.storage.values.set(SELF_RELOAD_MARKER_KEY, JSON.stringify({ version: '0.1.7-enpoi.2.84', commit: 'def5678' }))
+    rolled.controller.mount()
+    await settle()
+    expect(rolled.storage.values.has(SELF_RELOAD_MARKER_KEY)).toBe(false)
+    rolled.controller.dispose()
   })
 })
