@@ -839,7 +839,8 @@ describe('Jarvis worker on the real composition', () => {
     const steerResult = await hub.waitFor(event => event.type === 'job.result' && event.jobId === steerJob, 60_000)
     expect(steerResult).toMatchObject({ status: 'done' })
     expect(Number(steerReceived.seq)).toBeLessThan(Number(steerResult.seq))
-    expect(String(steerReceived.sessionId)).toBe(String((hub.events.find(event => event.type === 'job.accepted' && event.jobId === steerJob) ?? {}).sessionId))
+    const steerAccepted = hub.events.find(event => event.type === 'job.accepted' && event.jobId === steerJob)
+    expect(String(steerReceived.sessionId)).toBe(String(steerAccepted?.sessionId))
     expect(String(steerResult.summary ?? '') + String(steerResult.details ?? '')).toContain('Steer seen: yes')
 
     // (5) job.inspect on a running job grows between calls; finished job final; stale fence refused.
