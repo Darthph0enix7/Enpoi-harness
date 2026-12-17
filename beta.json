@@ -1,8 +1,19 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-17T19:35:35.268Z",
+  "generatedAt": "2026-12-17T23:40:08.990Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.55",
+      "commit": "955a850",
+      "releasedAt": "2026-12-17T22:45:39.000Z",
+      "notes": [
+        "fix(jarvis): emit job.result once per job (interrupted is final)",
+        "test(jarvis): narrow steer.received sessionId assertion type",
+        "test(jarvis): extend jarvis-worker e2e for parallel jobs, serialKey, cancel-one, steer.received and inspect",
+        "feat(jarvis): parallel per-job sessions, steering confirmation, live job inspection"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.54",
       "commit": "b277bdd",
@@ -536,14 +547,6 @@
       "releasedAt": "2026-12-06T13:09:10.000Z",
       "notes": [
         "fix(connections): stop the Host pinning a CPU core and hanging the UI"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.9",
-      "commit": "602f2d0",
-      "releasedAt": "2026-12-06T12:01:17.000Z",
-      "notes": [
-        "fix(sync): conflict actions never freeze the page"
       ]
     }
   ]
