@@ -110,7 +110,6 @@ export function parseDownloadProgress(line: string): UpdateDownloadProgress | un
 
 /** Strip ANSI escapes and control characters from one log line. */
 function stripControl(line: string): string {
-  // eslint-disable-next-line no-control-regex
   return line.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '')
 }
 
