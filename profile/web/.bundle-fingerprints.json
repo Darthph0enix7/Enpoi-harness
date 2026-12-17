@@ -197,9 +197,10 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-update-check": {
-      "sourceInputs": "32c1877a487dda2de775b1092b31a3c126175e6ee1bc9844d1405d3259c50349",
-      "outputSha": "5eea16c4102d510daafc12ad11719d1e94bef2c5f2a4cb5a7a54924466e8743f",
-      "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
+      "sourceInputs": "65b92365438ff42bd7515e3c0bfedb2464a43f2caf770dcd2ccee45df91f3a3e",
+      "outputSha": "9a04ba4c9c75601cbe0ae84d6c580045a1d0e060c1706ba01f2720c280556e3f",
+      "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
+      "compiler": "0.28.2"
     },
     "enpoi-verify-gate": {
       "sourceInputs": "dc786fe61b7fd31328f778045a3fc653f035636109088e665ca09d5081a8a1ee",

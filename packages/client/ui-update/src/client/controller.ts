@@ -24,12 +24,18 @@ import { createSnapshotStore, publishClientReleaseIdentity, type SnapshotStore }
 import {
   APPLY_SWITCH_STEP, isExecutingPhase, updateCheckRpc, type UpdateCancelOutcomeWire, type UpdateCheckStatusWire, type UpdateRunWire,
 } from './rpc.ts'
+import { clampProgress, progressFromPoll, type UpdateProgressWire } from './progress.ts'
+import type { UpdateProgressFrameWire } from './rpc.ts'
+import type { UpdateProgressStream, UpdateProgressStreamHandlers } from './stream-client.ts'
 
 /** Status poll interval while the tab is visible. */
 export const STATUS_POLL_MS = 60_000
 
-/** Run poll interval while the engine process is executing. */
-export const RUN_POLL_MS = 2_000
+/** Polling fallback run interval (1 s) used only when the push stream is unavailable. */
+export const RUN_POLL_MS = 1_000
+
+/** Streaming poll interval (kept exported for compatibility; stream frames are pushed). */
+export const STREAM_FALLBACK_POLL_MS = 1_000
 
 /** Minimum gap between trigger-driven status polls (focus / visibility). */
 export const TRIGGER_MIN_GAP_MS = 1_000
@@ -80,6 +86,10 @@ export interface UpdateUiState {
    * `lost` when the Host has not answered within {@link SWITCH_TIMEOUT_MS}.
    */
   readonly notice: UpdateNotice
+  /** Monotonic progress snapshot (stream frame or polling fallback), or null. */
+  readonly progress: UpdateProgressWire | null
+  /** Whether the push progress stream is currently delivering frames. */
+  readonly streaming: boolean
 }
 
 /** Session-storage face (tests inject a map-backed stub). */
@@ -117,8 +127,10 @@ export interface UpdateControllerOptions {
   readonly doc?: UpdateDom | undefined
   /** Window seam; defaults to the page window when present. */
   readonly win?: UpdateDom | undefined
-  /** Reload seam; defaults to `window.location.reload()`. */
+  /** Legacy reload seam (kept for callers; the built-in release prompt owns reload now). */
   readonly reload?: () => void
+  /** Push progress stream opener; absent in tests/pages without a socket (polling fallback). */
+  readonly openStream?: (handlers: UpdateProgressStreamHandlers) => UpdateProgressStream
   /** Clock seam. */
   readonly now?: () => number
   /** Status poll interval override (tests). */
@@ -137,6 +149,8 @@ const INITIAL: UpdateUiState = {
   checkError: null,
   toastVersion: null,
   notice: null,
+  progress: null,
+  streaming: false,
 }
 
 function defaultStorage(): UpdateStorage | undefined {
@@ -199,6 +213,7 @@ export class UpdateController {
   private runInFlight: Promise<void> | null = null
   private reloadHandle: ReturnType<typeof setInterval> | null = null
   private reloadDeadline = 0
+  private stream: UpdateProgressStream | undefined
   private lastTriggerAt = Number.NEGATIVE_INFINITY
   private disposed = false
   private runLoaded = false
@@ -243,6 +258,13 @@ export class UpdateController {
     this.doc?.addEventListener('visibilitychange', this.onVisibility)
     this.win?.addEventListener('focus', this.onFocus)
     this.statusHandle = this.timers.setInterval(() => { this.onStatusTick() }, this.statusIntervalMs)
+    if (this.options.openStream !== undefined) {
+      this.stream = this.options.openStream({
+        onFrame: (frame) => { this.applyStreamFrame(frame) },
+        onUnavailable: () => { this.setStreaming(false) },
+        onAvailable: () => { this.setStreaming(true) },
+      })
+    }
     void this.refreshStatus(true, true)
     void this.refreshRun()
   }
@@ -253,6 +275,8 @@ export class UpdateController {
     if (this.statusHandle !== null) this.timers.clearInterval(this.statusHandle)
     if (this.runHandle !== null) this.timers.clearInterval(this.runHandle)
     this.stopReloadWatch()
+    this.stream?.close()
+    this.stream = undefined
     this.statusHandle = null
     this.runHandle = null
     this.doc?.removeEventListener('visibilitychange', this.onVisibility)
@@ -308,28 +332,56 @@ export class UpdateController {
         return
       }
       const record = result.value === null || result.value === undefined ? null : result.value as UpdateRunWire
-      this.update({ busy: false, run: record })
+      const current = this.store.getSnapshot()
+      this.update({
+        busy: false,
+        run: record,
+        progress: progressFromPoll(current.status, record, current.progress),
+      })
+      this.syncRunPoll(record)
       if (record !== null && record.staged) this.apply()
       else this.start()
     })
   }
 
-  /** `[Update now]`: prepare the update (`updateCheck/start`). */
+  /**
+   * `[Update now]`: re-check the newest release first, then prepare the update
+   * (`updateCheck/checkNow` → `updateCheck/start`). The host re-checks too;
+   * doing it here keeps the displayed status in step with the target pinned.
+   */
   start(): void {
     if (this.store.getSnapshot().busy) return
-    const status = this.store.getSnapshot().status
-    this.update({ busy: true, actionError: null })
-    void this.rpc('updateCheck.start', {}).then((result) => {
+    this.update({ busy: true, actionError: null, checking: true })
+    void this.rpc('updateCheck.checkNow', {}).then((checked) => {
       if (this.disposed) return
-      if (!result.ok) {
-        this.update({ busy: false, actionError: result.message })
-        return
+      let status = this.store.getSnapshot().status
+      const refreshed = checked.ok ? checked.value as UpdateCheckStatusWire | null | undefined : undefined
+      if (refreshed !== undefined && refreshed !== null && typeof refreshed === 'object'
+        && typeof refreshed.current === 'object' && refreshed.current !== null) {
+        status = refreshed
+        this.update({ status, checking: false })
+        publishClientReleaseIdentity(status.current)
+      } else {
+        this.update({ checking: false })
       }
-      const run = result.value as UpdateRunWire
-      this.runLoaded = true
-      this.pinPending(status, run)
-      this.update({ busy: false, run, dialogOpen: true })
-      this.ensureRunPoll()
+      return this.rpc('updateCheck.start', {}).then((result) => {
+        if (this.disposed) return
+        if (!result.ok) {
+          this.update({ busy: false, actionError: result.message })
+          return
+        }
+        const run = result.value as UpdateRunWire
+        this.runLoaded = true
+        this.pinPending(status, run)
+        this.update({
+          busy: false,
+          run,
+          dialogOpen: true,
+          progress: progressFromPoll(status, run, this.store.getSnapshot().progress),
+        })
+        this.maybeCompleteUpdate()
+        this.syncRunPoll(run)
+      })
     })
   }
 
@@ -351,8 +403,13 @@ export class UpdateController {
       const applied = result.value as UpdateRunWire
       this.runLoaded = true
       this.pinPending(status, applied)
-      this.update({ busy: false, run: applied, dialogOpen: true })
-      this.ensureRunPoll()
+      this.update({
+        busy: false,
+        run: applied,
+        dialogOpen: true,
+        progress: progressFromPoll(status, applied, this.store.getSnapshot().progress),
+      })
+      this.syncRunPoll(applied)
     })
   }
 
@@ -405,7 +462,11 @@ export class UpdateController {
       }
       const outcome = result.value as UpdateCancelOutcomeWire
       if (outcome.status === 'cancelled') {
-        this.update({ busy: false, run: outcome.record })
+        this.update({
+          busy: false,
+          run: outcome.record,
+          progress: progressFromPoll(this.store.getSnapshot().status, outcome.record, this.store.getSnapshot().progress),
+        })
         this.stopRunPollIfIdle()
         return
       }
@@ -462,7 +523,11 @@ export class UpdateController {
     this.statusInFlight = this.rpc('updateCheck.status', {}).then((result) => {
       if (this.disposed || !result.ok) return
       const status = result.value as UpdateCheckStatusWire
-      this.update({ status })
+      const current = this.store.getSnapshot()
+      const progress = current.streaming
+        ? current.progress
+        : progressFromPoll(status, current.run, current.progress)
+      this.update({ status, progress })
       // Every release-showing surface reads this one identity, so General
       // settings cannot disagree with the update dialog / `dsh --version`.
       publishClientReleaseIdentity(status.current)
@@ -491,11 +556,14 @@ export class UpdateController {
       }
       const run = result.value === null || result.value === undefined ? null : result.value as UpdateRunWire
       this.runLoaded = true
-      this.update({ run })
+      const current = this.store.getSnapshot()
+      const progress = current.streaming
+        ? current.progress
+        : progressFromPoll(current.status, run, current.progress)
+      this.update({ run, progress })
       this.maybeCompleteUpdate()
       this.noteSwitchProgress(run)
-      if (run !== null && isExecutingPhase(run.phase)) this.ensureRunPoll()
-      else this.stopRunPollIfIdle()
+      this.syncRunPoll(run)
       if (run !== null && run.result === 'success') this.startReloadWatch()
     }).finally(() => { this.runInFlight = null })
     return this.runInFlight
@@ -529,6 +597,37 @@ export class UpdateController {
     }
   }
 
+  /** Apply one pushed frame: status, run, and monotonic progress in one update. */
+  private applyStreamFrame(frame: UpdateProgressFrameWire): void {
+    if (this.disposed) return
+    const status = frame.status
+    const run = frame.run
+    const progress = clampProgress(this.store.getSnapshot().progress, frame.progress)
+    this.runLoaded = true
+    this.update({ status, run, progress, streaming: true })
+    publishClientReleaseIdentity(status.current)
+    this.maybeCompleteUpdate()
+    this.noteSwitchProgress(run)
+    this.syncRunPoll(run)
+    if (run !== null && run.result === 'success') this.startReloadWatch()
+  }
+
+  /** Toggle the stream flag; on loss start the 1 s polling fallback for a live run. */
+  private setStreaming(streaming: boolean): void {
+    if (this.disposed) return
+    if (this.store.getSnapshot().streaming !== streaming) this.update({ streaming })
+    if (!streaming) {
+      const run = this.store.getSnapshot().run
+      if (run !== null && isExecutingPhase(run.phase)) this.ensureRunPoll()
+    }
+  }
+
+  /** Keep the 1 s fallback poll running only while no stream supplies live updates. */
+  private syncRunPoll(run: UpdateRunWire | null): void {
+    if (run !== null && isExecutingPhase(run.phase) && !this.store.getSnapshot().streaming) this.ensureRunPoll()
+    else this.stopRunPollIfIdle()
+  }
+
   /** Record the pre-run version so the post-switch reload can be detected. */
   private pinPending(status: UpdateCheckStatusWire | null, run: UpdateRunWire | null): void {
     const marker: PendingMarker = {
@@ -558,7 +657,10 @@ export class UpdateController {
     this.pending = undefined
     this.switchStartedAt = null
     if (this.store.getSnapshot().notice !== null) this.update({ notice: null })
-    ;(this.options.reload ?? (() => { window.location.reload() }))()
+    this.update({ toastVersion: version })
+    // The single reload surface is the harness's built-in version-changed
+    // dialog (HostReleasePrompt); this controller never auto-reloads.
+    this.stopReloadWatch()
   }
 
   /**

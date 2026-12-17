@@ -155,11 +155,13 @@ describe('UpdateRunController.start (prepare)', () => {
     }
   })
 
-  it('refuses when a run is already active or an update is already prepared', async () => {
+  it('subscribes to a run that is already active, and refuses when an update is already prepared', async () => {
     const live = recordFixture({ record: { phase: 'preparing' } })
     const b = bench({ home: live.home })
     writeLiveRecord(live.home, live.record, process.pid)
-    await expect(b.controller.start()).rejects.toThrowError(expect.objectContaining({ reason: 'already-running' }))
+    const attached = await b.controller.start()
+    expect(attached).toMatchObject({ runId: live.record.runId, result: null })
+    expect(b.launches).toHaveLength(0)
 
     const preparedHome = scratch()
     stageApply(preparedHome)
@@ -911,7 +913,9 @@ describe('UpdateRunController stale-state self-healing', () => {
     // RUN_START_GRACE_MS + the stall window the absent evidence is still
     // ambiguous, so the gate refuses rather than heal.
     const b = bench({ home, isAlive: () => true })
-    await expect(b.controller.start()).rejects.toThrowError(expect.objectContaining({ reason: 'already-running' }))
+    const attached = await b.controller.start()
+    expect(attached).toMatchObject({ runId: 'run-old', result: null })
+    expect(b.launches).toHaveLength(0)
     b.controller.dispose()
   })
 
@@ -937,12 +941,14 @@ describe('UpdateRunController stale-state self-healing', () => {
     b.controller.dispose()
   })
 
-  it('still refuses while a genuinely progressing run is alive', async () => {
+  it('subscribes to a genuinely progressing run instead of launching another', async () => {
     const home = scratch()
     writeLiveRecord(home, recordFixture({ home, record: { phase: 'preparing', step: 2 } }).record, process.pid)
     writeLog(home, '[2/9] source: stable channel archive\n')
     const b = bench({ home, isAlive: () => true })
-    await expect(b.controller.start()).rejects.toThrowError(expect.objectContaining({ reason: 'already-running' }))
+    const attached = await b.controller.start()
+    expect(attached).toMatchObject({ runId: 'run-old', result: null, step: 2 })
+    expect(b.launches).toHaveLength(0)
     b.controller.dispose()
   })
 

@@ -320,10 +320,10 @@ export function installConnection(ctx: Context, options: ConnectionInstallOption
           publishGeneration(nextGeneration)
           if (!ownsGeneration() || !Object.is(generation, nextGeneration)) return
           if (bootedBuild === undefined) bootedBuild = host.build
-          else if (host.build !== undefined && bootedBuild !== undefined && host.build !== bootedBuild) {
-            toast = toast ?? showConnectionToast('')
-            toast.setText('Harness updated — reload to load the new client bundle', { reload: true })
-          } else if (toast !== undefined) {
+          // A changed build is announced by the single built-in release
+          // prompt (HostReleasePrompt) after the page reconnects; this toast
+          // only reports the reconnect so there is exactly one reload surface.
+          else if (toast !== undefined) {
             toast.setText('Reconnected', { dismissAfterMs: 2_500 })
           }
           hadConnected = true

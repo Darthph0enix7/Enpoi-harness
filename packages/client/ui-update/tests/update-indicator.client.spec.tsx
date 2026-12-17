@@ -49,6 +49,8 @@ function mount(initial: Partial<UpdateUiState> = {}) {
     checkError: null,
     toastVersion: null,
     notice: null,
+    progress: null,
+    streaming: false,
     ...initial,
   })
   const actions = {
@@ -273,7 +275,7 @@ describe('UpdateIndicator dialog', () => {
     expect(actions.start).toHaveBeenCalledTimes(1)
   })
 
-  it('renders the prepare progress panel with step, bar, last line, and no switch warning', () => {
+  it('renders the prepare progress panel with stage stepper, bar, details log, and no switch warning', () => {
     mount({
       status: availableStatus,
       run: run({ step: 4, phase: 'preparing', lastLine: '[4/9] dependencies and build' }),
@@ -283,7 +285,9 @@ describe('UpdateIndicator dialog', () => {
     expect(screen.getByText(en['progress.preparing'])).toBeTruthy()
     expect(document.querySelector('[data-dsh-update-step]')?.textContent).toBe('Step 4/9')
     expect(document.querySelector('[data-dsh-update-fill]')?.getAttribute('style')).toContain('width: 44%')
-    expect(document.querySelector('[data-dsh-update-lastline]')?.textContent).toBe('[4/9] dependencies and build')
+    expect(document.querySelector('[data-dsh-update-stage][data-state="active"]')?.getAttribute('data-dsh-update-stage')).toBe('verify')
+    expect(document.querySelector('[data-dsh-update-details]')).not.toBeNull()
+    expect(document.querySelector('[data-dsh-update-log]')?.textContent).toBe('[4/9] dependencies and build')
     expect(screen.queryByText(en['progress.disconnectWarning'])).toBeNull()
   })
 
@@ -300,8 +304,10 @@ describe('UpdateIndicator dialog', () => {
     expect(document.querySelector('[data-dsh-update-fill]')?.getAttribute('style')).toContain('width: 75%')
     // The step label keeps its own text; only the bar follows the bytes.
     expect(document.querySelector('[data-dsh-update-step]')?.textContent).toBe('Step 2/9')
-    expect(document.querySelector('[data-dsh-update-lastline]')?.textContent)
+    expect(document.querySelector('[data-dsh-update-log]')?.textContent)
       .toBe('  ⏳ Downloading prebuilt harness: 270 MB of 360 MB (75%) (123s)')
+    expect(document.querySelector('[data-dsh-update-download]')?.textContent).toContain('270.0 MB / 360.0 MB')
+    expect(document.querySelector('[data-dsh-update-download]')?.textContent).toContain('75%')
   })
 
   it('drives the download bar from the fast-path chunk-engine line during the fetch steps', () => {
@@ -640,7 +646,8 @@ describe('UpdateIndicator dialog', () => {
     mount({ status: availableStatus, run: run(), dialogOpen: true })
     expect(document.querySelector('[data-dsh-update-step]')?.textContent).toBe('Step 0/9')
     expect(document.querySelector('[data-dsh-update-fill]')?.getAttribute('style')).toContain('width: 0%')
-    expect(document.querySelector('[data-dsh-update-lastline]')?.textContent).toBe(en['progress.starting'])
+    // An empty log shows the Details pane with no lines until the engine writes.
+    expect(document.querySelector('[data-dsh-update-log]')?.textContent).toBe('')
   })
 
   it('renders the failure surface with the reason, the log tail, and Retry for a staged failure', () => {

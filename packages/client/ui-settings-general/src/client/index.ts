@@ -50,6 +50,7 @@ import type { SettingsDocumentActionInjected } from './SettingsDocumentAction.ts
 import { SettingsDocumentStore } from './settings-document-store.ts'
 import { createSettingsDocumentView } from './settings-document-open.ts'
 import { HostReleasePrompt, type HostReleasePromptInjected } from './HostReleasePrompt.tsx'
+import { reloadForNewRelease } from './clean-reload.ts'
 import { en, ja, es, fr, de, ru, pt, zh, type SettingsKey } from './locales.ts'
 
 export type {
@@ -341,7 +342,7 @@ export function apply(ctx: ClientContext): void {
   // The page's module system applies no plugin update from another Host release; this dialog offers the reload.
   const releasePromptInjected = (): HostReleasePromptInjected => ({
     dismissRelease: () => { ctx.modules.entries.dismissRelease() },
-    reloadPage: () => { globalThis.location.reload() },
+    reloadPage: () => { reloadForNewRelease() },
     hooks: { releaseChange: ctx.modules.entries.releaseChange },
   })
   ctx.slots.inject('shell.overlay', () => ctx.slots.register({

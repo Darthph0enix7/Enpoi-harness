@@ -22,11 +22,12 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 // Type-only: pulls the settings shell's SlotMap merge (the 'settings.general.item' entry).
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import { UpdateController } from './controller.ts'
+import { openUpdateProgressStream } from './stream-client.ts'
 import type { UpdateIndicatorInjected } from './UpdateIndicator.tsx'
 import { UpdateIndicator } from './UpdateIndicator.tsx'
 import type { UpdateSettingsInjected } from './UpdateSettingsRow.tsx'
 import { UpdateSettingsRow } from './UpdateSettingsRow.tsx'
-import { en, NS, zh, type UpdateKey } from './locales.ts'
+import { de, en, es, fr, ja, NS, pt, ru, zh, type UpdateKey } from './locales.ts'
 
 export type { UpdateIndicatorInjected, UpdateIndicatorProps } from './UpdateIndicator.tsx'
 export type { UpdateSettingsInjected, UpdateSettingsRowProps } from './UpdateSettingsRow.tsx'
@@ -53,8 +54,17 @@ export const inject = ['slots', 'locale']
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-update: dictionaries')
-  const controller = new UpdateController()
+  ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-update: dictionaries')
+  // The push progress stream rides the Gateway WebSocket mux when the page
+  // has a Connection to a browser Host; without one the controller falls
+  // back to 1 s polling (never a 10 s poll).
+  const connection = ctx.get('connection') as { openWebSocket?: (path: string) => import('./stream-client.ts').UpdateSocket } | undefined
+  const openWebSocket = connection?.openWebSocket
+  const openStream = openWebSocket === undefined
+    ? undefined
+    : (handlers: import('./stream-client.ts').UpdateProgressStreamHandlers) =>
+      openUpdateProgressStream({ openSocket: path => openWebSocket.call(connection, path), ...handlers })
+  const controller = new UpdateController({ ...(openStream === undefined ? {} : { openStream }) })
   ctx.effect(() => () => { controller.dispose() }, 'ui-update: polling')
   ctx.effect(() => ctx.on('connection/reset', () => { controller.onConnectionReset() }), 'ui-update: reconnect')
   controller.mount()

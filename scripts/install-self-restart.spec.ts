@@ -673,7 +673,7 @@ describe('update wiring and the non-session path', () => {
     const install = readFileSync(installSh, 'utf8')
     const directRestart = [
       'deferred_restart=0',
-      '  if running_under_service; then deferred_restart=1; fi',
+      '  if running_under_service || [ "${DSH_UPDATE_DEFER_RESTART:-0}" = 1 ]; then deferred_restart=1; fi',
       '  if [ "$deferred_restart" = 0 ]; then',
     ].join('\n')
     expect(install).toContain(directRestart)
@@ -763,5 +763,18 @@ describe('launcher job release at exit', () => {
     })
     expect(osResult.status).toBe(0)
     expect(readLog(offDarwinFake.log)).not.toContain('remove')
+  })
+})
+
+describe('UI-launched update deferred restart (W74 after-turn)', () => {
+  it('uses the after-turn marker when DSH_UPDATE_RESTART_AFTER_TURN=1', () => {
+    const install = readFileSync(installSh, 'utf8')
+    expect(install).toContain('DSH_UPDATE_DEFER_RESTART')
+    expect(install).toContain('DSH_UPDATE_RESTART_AFTER_TURN')
+    // The deferred apply does not stop the running service mid-turn.
+    expect(install).toMatch(/if ! running_under_service && \[ "\$\{DSH_UPDATE_DEFER_RESTART:-0\}" != 1 \]; then/)
+    // The after-turn marker is scheduled for the whole service (wait-all).
+    expect(install).toContain('if [ "${DSH_UPDATE_RESTART_AFTER_TURN:-0}" = 1 ]; then')
+    expect(install).toContain('write_restart_marker "$session"')
   })
 })

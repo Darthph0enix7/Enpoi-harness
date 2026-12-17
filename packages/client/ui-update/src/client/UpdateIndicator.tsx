@@ -19,7 +19,8 @@ import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { UpdateUiState } from './controller.ts'
 import { NS } from './locales.ts'
-import { APPLY_SWITCH_STEP, isExecutingPhase, type UpdateRunWire } from './rpc.ts'
+import { APPLY_SWITCH_STEP, UPDATE_STAGES, isExecutingPhase, type UpdateRunWire } from './rpc.ts'
+import { progressFromPoll } from './progress.ts'
 import { formatVersion } from './version.ts'
 import css from './UpdateIndicator.module.css'
 
@@ -134,7 +135,10 @@ export function UpdateIndicator({ useUpdate, actions, t }: UpdateIndicatorProps)
   const landedOffering = landedRun !== null && latest !== undefined && landedRun.target === latest.version
   const targetVersion = preparedRun?.target ?? activeRun?.target ?? latest?.version
   const showPill = executing || prepared || (available && !landedOffering)
-  const percent = activeRun === null ? 0 : barPercent(activeRun)
+  const progress = state.progress ?? progressFromPoll(status, run)
+  const percent = activeRun !== null && state.progress !== null && state.progress !== undefined
+    ? state.progress.percent
+    : activeRun === null ? 0 : barPercent(activeRun)
   const pillMode = executing ? 'updating' : prepared ? 'prepared' : 'available'
   const pillLabel = activeRun !== null
     ? t('indicator.updatingAria', { step: activeRun.step, steps: activeRun.steps })
@@ -281,14 +285,54 @@ export function UpdateIndicator({ useUpdate, actions, t }: UpdateIndicatorProps)
             <section className={css.section} data-dsh-update-progress={activeRun.phase}>
               <div className={css.progressHead}>
                 <strong>{executingLabel}</strong>
-                <span data-dsh-update-step>{t('progress.step', { step: activeRun.step, steps: activeRun.steps })}</span>
+                <span data-dsh-update-step>
+                  {t('progress.step', {
+                    step: progress?.step ?? activeRun.step,
+                    steps: progress?.steps ?? activeRun.steps,
+                  })}
+                </span>
               </div>
+              <ol className={css.stages} data-dsh-update-stages>
+                {UPDATE_STAGES.map((stage, index) => {
+                  const activeIndex = progress?.stageIndex ?? 0
+                  const stateName = index < activeIndex ? 'complete' : index === activeIndex ? 'active' : 'pending'
+                  return (
+                    <li
+                      key={stage}
+                      className={css.stage}
+                      data-dsh-update-stage={stage}
+                      data-state={stateName}
+                      aria-current={index === activeIndex ? 'step' : undefined}
+                    >
+                      <span className={css.stageDot} aria-hidden="true" />
+                      <span className={css.stageLabel}>{STAGE_LABEL[stage](t)}</span>
+                    </li>
+                  )
+                })}
+              </ol>
               <div className={css.bar}>
                 <div className={css.fill} data-dsh-update-fill style={{ width: `${String(percent)}%` }} />
               </div>
-              <pre className={css.lastLine} data-dsh-update-lastline>
-                {activeRun.lastLine !== '' ? activeRun.lastLine : t('progress.starting')}
-              </pre>
+              {progress?.download !== undefined && (
+                <p className={css.download} data-dsh-update-download>
+                  {progress.download.bytes !== undefined && progress.download.totalBytes !== undefined
+                    ? t('progress.download', {
+                      done: formatBytes(progress.download.bytes),
+                      total: formatBytes(progress.download.totalBytes),
+                      percent: progress.download.percent,
+                    })
+                    : t('progress.downloadPercent', { percent: progress.download.percent })}
+                  {progress.download.speedBytesPerSec !== undefined
+                    ? ` · ${t('progress.speed', { speed: formatBytes(progress.download.speedBytesPerSec) })}`
+                    : ''}
+                </p>
+              )}
+              <details className={css.details} data-dsh-update-details>
+                <summary className={css.detailsSummary}>{t('progress.details')}</summary>
+                <pre className={css.log} data-dsh-update-log>
+                  {(progress?.log ?? []).join('\n')}
+                </pre>
+              </details>
               {showDisconnectWarning && (
                 <p className={css.warning}>{t('progress.disconnectWarning')}</p>
               )}
@@ -356,6 +400,25 @@ export function UpdateIndicator({ useUpdate, actions, t }: UpdateIndicatorProps)
       </Modal>
     </>
   )
+}
+
+/** Localized stage label per stage (typed keys, no template-index holes). */
+const STAGE_LABEL: Record<typeof UPDATE_STAGES[number], (t: UpdateIndicatorProps['t']) => string> = {
+  check: t => t('progress.stage.check'),
+  download: t => t('progress.stage.download'),
+  verify: t => t('progress.stage.verify'),
+  install: t => t('progress.stage.install'),
+  migrate: t => t('progress.stage.migrate'),
+  restart: t => t('progress.stage.restart'),
+  done: t => t('progress.stage.done'),
+}
+
+/** Human byte size for the download readout (whole MB/KB). */
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B'
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${String(Math.round(bytes))} B`
 }
 
 /** Notes shown before "Show all": a long changelog never pushes the actions away. */
