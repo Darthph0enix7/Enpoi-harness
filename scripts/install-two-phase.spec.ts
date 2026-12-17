@@ -655,6 +655,9 @@ resolve_target_for_source() { :; }
 ensure_update_pnpm() { :; }
 install_tree() { HARNESS="$PREFIX/harness/$NEXT_VER"; return 0; }
 apply_user_patches() { :; }
+stop_service_for_update() { printf 'stop %s\n' "$*" >> "$PREFIX/trace"; return 0; }
+restart_service() { printf 'restart %s\n' "$*" >> "$PREFIX/trace"; }
+delegate_service_restart() { printf 'delegate %s\n' "$*" >> "$PREFIX/trace"; }
 prepare_profile() {
   printf '%s\n' '- id: prepared-row' > "$PROFILE_DIR/cordis.patch.yml"
   printf '{"name":"web","dependencies":{"new":"2.0.0"}}\n' > "$PROFILE_DIR/package.json"
@@ -672,7 +675,7 @@ do_update
 `, { ...f.env, TOUCH_SETTINGS: touchSettings ? '1' : '0' })
 }
 
-function runApplyPhase(f: PrepareRollbackFixture, options: { selfcheckFails?: boolean; healthFails?: boolean; crash?: 'restart' | 'health' | 'rollback'; inSession?: boolean } = {}): LibResult {
+function runApplyPhase(f: PrepareRollbackFixture, options: { selfcheckFails?: boolean; healthFails?: boolean; crash?: 'restart' | 'health' | 'rollback'; inSession?: boolean; deferRestart?: boolean } = {}): LibResult {
   const selfcheckFails = options.selfcheckFails ?? true
   const healthFails = options.healthFails ?? false
   return runLib(String.raw`
@@ -681,6 +684,9 @@ PROFILE_DIR="$PROFILE_DIR_VAL"; SERVICE_UNIT=""
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 init_log_file() { :; }
 run_marker_phase() { :; }
+if [ "$DEFER_EXPECT" = 1 ]; then
+  stop_service_for_update() { printf 'stop %s\n' "$*" >> "$PREFIX/trace"; return 0; }
+fi
 restart_service() {
   if [ "$CRASH_AT" = restart ]; then kill -KILL "$$"; fi
   if [ "$CRASH_AT" = rollback ] && [ "$(readlink "$PREFIX/harness/current")" = "$PREVIOUS" ]; then kill -KILL "$$"; fi
@@ -709,7 +715,7 @@ prune_update_artifacts() { :; }
 write_diagnostics() { :; }
 emit_json() { :; }
 do_apply_staged "$PREVIOUS"
-`, { ...f.env, FAIL_SELFTEST: selfcheckFails ? '1' : '0', FAIL_HEALTH: healthFails ? '1' : '0', CRASH_AT: options.crash ?? '', IN_SESSION: options.inSession ? '1' : '0' })
+`, { ...f.env, FAIL_SELFTEST: selfcheckFails ? '1' : '0', FAIL_HEALTH: healthFails ? '1' : '0', CRASH_AT: options.crash ?? '', IN_SESSION: options.inSession ? '1' : '0', DEFER_EXPECT: options.deferRestart === true ? '1' : '0', ...(options.deferRestart === true ? { DSH_UPDATE_DEFER_RESTART: '1' } : {}) })
 }
 
 interface StagedBackupRecord {
@@ -740,6 +746,30 @@ describe.skipIf(win32)('two-phase prepare-state backup and selective rollback', 
     expect(readlinkSync(join(harness, 'current'))).toBe(f.next)
     expect(readFileSync(join(f.profileDir, 'cordis.patch.yml'), 'utf8')).toBe('- id: prepared-row\n')
     expect(existsSync(join(harness, '.staged-apply.json'))).toBe(true)
+  })
+
+  it('prepare never stops or restarts the service and keeps current untouched', () => {
+    const f = prepareRollbackFixture()
+    const prep = runPreparePhase(f)
+    expect(prep.status, prep.stderr).toBe(0)
+    const trace = join(f.prefix, 'trace')
+    expect(existsSync(trace) ? readFileSync(trace, 'utf8') : '').toBe('')
+    const harness = join(f.prefix, 'harness')
+    expect(readlinkSync(join(harness, 'current'))).toBe(f.prev)
+    expect(existsSync(join(harness, '.staged-apply.json'))).toBe(true)
+  })
+
+  it('a deferred (UI-launched) apply switches then delegates the restart once at the end', () => {
+    const f = prepareRollbackFixture()
+    expect(runPreparePhase(f).status).toBe(0)
+    const apply = runApplyPhase(f, { selfcheckFails: false, deferRestart: true })
+    expect(apply.status, apply.stderr).toBe(0)
+    const trace = readFileSync(join(f.prefix, 'trace'), 'utf8')
+    // No stop before the switch, no direct restart mid-flow: the single
+    // delegated restart at the end is the W74 restart-with-resume handoff.
+    expect(trace).not.toContain('stop ')
+    expect(trace).not.toContain('restart ')
+    expect(trace).toBe(`delegate ${f.next} - id: prepared-row\n`)
   })
 
   it.each([false, true])('invalidates a failed stage and restarts only after profile restore (in-session=%s)', (inSession) => {

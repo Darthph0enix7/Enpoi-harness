@@ -766,15 +766,30 @@ describe('launcher job release at exit', () => {
   })
 })
 
-describe('UI-launched update deferred restart (W74 after-turn)', () => {
-  it('uses the after-turn marker when DSH_UPDATE_RESTART_AFTER_TURN=1', () => {
+describe('UI-launched update deferred restart (W74 restart now-with-resume)', () => {
+  it('defers the service stop for the UI launch and never waits for turns', () => {
     const install = readFileSync(installSh, 'utf8')
     expect(install).toContain('DSH_UPDATE_DEFER_RESTART')
-    expect(install).toContain('DSH_UPDATE_RESTART_AFTER_TURN')
-    // The deferred apply does not stop the running service mid-turn.
+    // The W86 after-turn wait was removed: pressing Restart to update restarts
+    // immediately (the Host drains to a step boundary and resumes on boot).
+    expect(install).not.toContain('DSH_UPDATE_RESTART_AFTER_TURN')
+    // The deferred apply does not stop the running service before the switch.
     expect(install).toMatch(/if ! running_under_service && \[ "\$\{DSH_UPDATE_DEFER_RESTART:-0\}" != 1 \]; then/)
-    // The after-turn marker is scheduled for the whole service (wait-all).
-    expect(install).toContain('if [ "${DSH_UPDATE_RESTART_AFTER_TURN:-0}" = 1 ]; then')
-    expect(install).toContain('write_restart_marker "$session"')
+  })
+
+  it('delegates an immediate detached restart for a UI-launched apply (no after-turn marker)', () => {
+    const result = runLibrary(String.raw`
+SERVICE_UNIT=dsh-test
+DSH_UPDATE_DEFER_RESTART=1
+service_generation() { printf old; }
+spawn_service_guard() { printf 'guard %s\n' "$*"; }
+write_restart_marker() { printf 'after-turn marker must not be used\n' >&2; return 1; }
+fire_detached_restart() { printf 'fire %s\n' "$*"; }
+delegate_service_restart
+`, { home: tempRoot() })
+    expect(result.status, result.output).toBe(0)
+    expect(result.output).toContain('guard old 1 180')
+    expect(result.output).toContain('fire dsh-test')
+    expect(result.output).not.toContain('after-turn marker must not be used')
   })
 })

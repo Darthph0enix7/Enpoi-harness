@@ -22,6 +22,7 @@ import {
   resolveRuntime,
   RUN_HOME_ENV,
   systemBinDirs,
+  UPDATE_DEFER_RESTART_ENV,
   UPDATE_JOB_LABEL_ENV,
   UPDATE_JOB_LABEL_PREFIX,
   UPDATE_MODE_ENV,
@@ -165,6 +166,25 @@ describe('resolveLaunchEnvironment', () => {
       resolveLaunchEnvironment(input(root)),
     )
     expect(preparePlan[0]!.args.some(arg => arg.startsWith(`--setenv=${UPDATE_MODE_ENV}=`))).toBe(false)
+  })
+
+  it('defers the service stop for every UI launch without scheduling an after-turn wait', () => {
+    const root = scratch()
+    fakeNode(join(root, 'prefix', 'runtime', 'node', 'current', 'bin'))
+    for (const flag of ['--prepare', '--apply', 'one-shot'] as const) {
+      const planInput = input(root, { flag, platform: 'linux', hasCommand: () => true })
+      const environment = resolveLaunchEnvironment(planInput)
+      // The UI-launched update never stops the running service mid-flow; a
+      // prepare never restarts, and an apply restarts once at the end through
+      // the detached restart (the Host drains to a step boundary and resumes).
+      expect(environment.env[UPDATE_DEFER_RESTART_ENV]).toBe('1')
+      expect(environment.env.DSH_UPDATE_RESTART_AFTER_TURN).toBeUndefined()
+      expect(launchWrapper(environment)).toContain(`export ${UPDATE_DEFER_RESTART_ENV}='1'`)
+      expect(launchWrapper(environment)).not.toContain('DSH_UPDATE_RESTART_AFTER_TURN')
+      const plan = launchPlan(planInput, environment)
+      expect(plan[0]!.args).toContain(`--setenv=${UPDATE_DEFER_RESTART_ENV}=1`)
+      expect(plan[0]!.args.some(arg => arg.startsWith('--setenv=DSH_UPDATE_RESTART_AFTER_TURN='))).toBe(false)
+    }
   })
 
   it('throws LaunchEnvironmentError naming every probed location when nothing resolves', () => {

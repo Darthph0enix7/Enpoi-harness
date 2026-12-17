@@ -146,11 +146,14 @@ export const RUN_HOME_ENV = 'DSH_HOME'
 /** Environment hook the engine reads to label a no-flag run in its marker (`one-shot`). */
 export const UPDATE_MODE_ENV = 'DSH_UPDATE_MODE'
 
-/** Environment marker: the UI launched this updater; stop the service only after turns finish. */
+/**
+ * Environment marker: the UI launched this updater. The engine does not stop
+ * the running service before the profile write; a prepare never restarts at
+ * all, and an apply restarts once at the end through the detached restart
+ * (the Host's SIGTERM drain + restart-resume handoff, W74). Nothing waits for
+ * a turn to finish: the operator pressed the restart action explicitly.
+ */
 export const UPDATE_DEFER_RESTART_ENV = 'DSH_UPDATE_DEFER_RESTART'
-
-/** Environment marker: the deferred restart must wait for every live turn to end. */
-export const UPDATE_RESTART_AFTER_TURN_ENV = 'DSH_UPDATE_RESTART_AFTER_TURN'
 
 /**
  * Environment hook carrying the submitted launchd job's label into the engine
@@ -329,10 +332,10 @@ export function resolveLaunchEnvironment(input: LaunchPlanInput): LaunchEnvironm
     // The engine labels its run marker from this hook; a one-shot rung has no
     // phase flag, so without it the marker would read `plain`.
     ...(input.flag === 'one-shot' ? { [UPDATE_MODE_ENV]: 'one-shot' } : {}),
-    // A UI-launched update never stops the service mid-turn: the engine
-    // switches between turns through the after-turn restart marker (W74).
+    // A UI-launched update never stops the service mid-prepare: prepare is a
+    // no-restart stage, and apply restarts once at the end through the
+    // detached restart (the Host drains to a step boundary and resumes).
     [UPDATE_DEFER_RESTART_ENV]: '1',
-    [UPDATE_RESTART_AFTER_TURN_ENV]: '1',
   }
   return {
     nodePath: resolved.probe.binDir === '' ? null : join(resolved.probe.binDir, 'node'),
@@ -369,8 +372,6 @@ export function launchWrapper(environment: LaunchEnvironment): string {
   if (jobLabel !== undefined && jobLabel !== '') parts.push(`export ${UPDATE_JOB_LABEL_ENV}=${shellQuote(jobLabel)}`)
   const deferRestart = environment.env[UPDATE_DEFER_RESTART_ENV]
   if (deferRestart !== undefined && deferRestart !== '') parts.push(`export ${UPDATE_DEFER_RESTART_ENV}=${shellQuote(deferRestart)}`)
-  const afterTurn = environment.env[UPDATE_RESTART_AFTER_TURN_ENV]
-  if (afterTurn !== undefined && afterTurn !== '') parts.push(`export ${UPDATE_RESTART_AFTER_TURN_ENV}=${shellQuote(afterTurn)}`)
   parts.push('echo $$ > "$pid"', 'exec "$@" >>"$log" 2>&1')
   return parts.join('; ')
 }
@@ -413,7 +414,6 @@ export function launchPlan(input: LaunchPlanInput, environment: LaunchEnvironmen
     ...(input.prefix === '' ? [] : [`--setenv=PREFIX=${input.prefix}`]),
     ...(input.flag === 'one-shot' ? [`--setenv=${UPDATE_MODE_ENV}=one-shot`] : []),
     `--setenv=${UPDATE_DEFER_RESTART_ENV}=1`,
-    `--setenv=${UPDATE_RESTART_AFTER_TURN_ENV}=1`,
   ]
   const steps: LaunchPlanStep[] = []
   if (platform === 'linux' && has('systemd-run')) {

@@ -710,7 +710,6 @@ function updateJobLabel(runId) {
 var RUN_HOME_ENV = "DSH_HOME";
 var UPDATE_MODE_ENV = "DSH_UPDATE_MODE";
 var UPDATE_DEFER_RESTART_ENV = "DSH_UPDATE_DEFER_RESTART";
-var UPDATE_RESTART_AFTER_TURN_ENV = "DSH_UPDATE_RESTART_AFTER_TURN";
 var UPDATE_JOB_LABEL_ENV = "DSH_UPDATE_JOB_LABEL";
 var LaunchEnvironmentError = class extends Error {
   /** Every location the probe consulted, in order. */
@@ -825,10 +824,10 @@ function resolveLaunchEnvironment(input) {
     // The engine labels its run marker from this hook; a one-shot rung has no
     // phase flag, so without it the marker would read `plain`.
     ...input.flag === "one-shot" ? { [UPDATE_MODE_ENV]: "one-shot" } : {},
-    // A UI-launched update never stops the service mid-turn: the engine
-    // switches between turns through the after-turn restart marker (W74).
-    [UPDATE_DEFER_RESTART_ENV]: "1",
-    [UPDATE_RESTART_AFTER_TURN_ENV]: "1"
+    // A UI-launched update never stops the service mid-prepare: prepare is a
+    // no-restart stage, and apply restarts once at the end through the
+    // detached restart (the Host drains to a step boundary and resumes).
+    [UPDATE_DEFER_RESTART_ENV]: "1"
   };
   return {
     nodePath: resolved.probe.binDir === "" ? null : join3(resolved.probe.binDir, "node"),
@@ -855,8 +854,6 @@ function launchWrapper(environment) {
   if (jobLabel !== void 0 && jobLabel !== "") parts.push(`export ${UPDATE_JOB_LABEL_ENV}=${shellQuote(jobLabel)}`);
   const deferRestart = environment.env[UPDATE_DEFER_RESTART_ENV];
   if (deferRestart !== void 0 && deferRestart !== "") parts.push(`export ${UPDATE_DEFER_RESTART_ENV}=${shellQuote(deferRestart)}`);
-  const afterTurn = environment.env[UPDATE_RESTART_AFTER_TURN_ENV];
-  if (afterTurn !== void 0 && afterTurn !== "") parts.push(`export ${UPDATE_RESTART_AFTER_TURN_ENV}=${shellQuote(afterTurn)}`);
   parts.push('echo $$ > "$pid"', 'exec "$@" >>"$log" 2>&1');
   return parts.join("; ");
 }
@@ -883,8 +880,7 @@ function launchPlan(input, environment) {
     `--setenv=${RUN_HOME_ENV}=${input.home}`,
     ...input.prefix === "" ? [] : [`--setenv=PREFIX=${input.prefix}`],
     ...input.flag === "one-shot" ? [`--setenv=${UPDATE_MODE_ENV}=one-shot`] : [],
-    `--setenv=${UPDATE_DEFER_RESTART_ENV}=1`,
-    `--setenv=${UPDATE_RESTART_AFTER_TURN_ENV}=1`
+    `--setenv=${UPDATE_DEFER_RESTART_ENV}=1`
   ];
   const steps = [];
   if (platform === "linux" && has("systemd-run")) {
@@ -2610,7 +2606,6 @@ export {
   UPDATE_JOB_LABEL_ENV,
   UPDATE_JOB_LABEL_PREFIX,
   UPDATE_MODE_ENV,
-  UPDATE_RESTART_AFTER_TURN_ENV,
   UPDATE_STAGES,
   UpdateCheckCore,
   UpdateCheckService,

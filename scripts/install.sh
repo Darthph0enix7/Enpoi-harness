@@ -6351,19 +6351,6 @@ delegate_service_restart() { # [backfill_tree]
     fi
     return 0
   fi
-  # A UI-launched update (DSH_UPDATE_RESTART_AFTER_TURN=1) has no session of
-  # its own: schedule the after-turn restart for the whole service so every
-  # live turn finishes before the unit restarts (W74 restart-after-turn).
-  if [ "${DSH_UPDATE_RESTART_AFTER_TURN:-0}" = 1 ]; then
-    session="${session:-service}"
-    spawn_service_guard "$baseline" 0 900 "$backfill_tree"
-    if write_restart_marker "$session"; then
-      say "  ${C_CYAN}ℹ${C_RESET} Service restart scheduled for between turns (session ${session}): $SERVICE_UNIT"
-    else
-      warn "service: restart was NOT scheduled; run 'dsh restart --after-turn --session ${session}' after this turn"
-    fi
-    return 0
-  fi
   spawn_service_guard "$baseline" 1 180 "$backfill_tree"
   if fire_detached_restart "$SERVICE_UNIT"; then
     say "  ${C_CYAN}ℹ${C_RESET} Service restart delegated to a detached process: $SERVICE_UNIT"
@@ -11174,8 +11161,10 @@ do_update() {
   # always receives it. A plain out-of-session `dsh update` restarts as before.
   # One start, then health, then the backfill against that runtime. When the
   # update stopped the unit before the profile writes, this is its only start;
-  # no second restart follows. The in-service path cannot stop itself and
-  # defers both the restart and the backfill to the after-turn handoff.
+  # no second restart follows. The in-service/deferred path cannot stop
+  # itself mid-flow and defers the restart and the backfill to the end: the
+  # delegated restart is immediate (the Host drains running turns to a step
+  # boundary and resumes them after boot) — nothing waits for a long turn.
   deferred_restart=0
   if running_under_service || [ "${DSH_UPDATE_DEFER_RESTART:-0}" = 1 ]; then deferred_restart=1; fi
   if [ "$deferred_restart" = 0 ]; then
@@ -11421,6 +11410,8 @@ process.stdout.write(fields.join("\n"));
   # The prepare phase fetched the managed runtime; rewrite a stale generated
   # unit before the restart so it does not come back on the old node path.
   refresh_service_runtime
+  # A deferred apply (UI-launched) restarts at the end through the delegated
+  # detached restart: the Host drains to a step boundary and resumes on boot.
   if running_under_service || [ "${DSH_UPDATE_DEFER_RESTART:-0}" = 1 ]; then deferred_restart=1; fi
   if [ "$deferred_restart" = 0 ]; then
     if [ -n "$SERVICE_UNIT" ]; then

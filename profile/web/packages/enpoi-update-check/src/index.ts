@@ -217,7 +217,6 @@ export {
   UPDATE_JOB_LABEL_PREFIX,
   UPDATE_DEFER_RESTART_ENV,
   UPDATE_MODE_ENV,
-  UPDATE_RESTART_AFTER_TURN_ENV,
   updateJobLabel,
   wrapperArgs,
   type LaunchChild,
