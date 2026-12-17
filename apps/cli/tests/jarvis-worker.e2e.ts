@@ -165,8 +165,16 @@ const server = createServer((req, res) => {
       callTool('skill', { name: 'e2e-skill' })
     } else if (userText.includes('E2E_MEM_ADD') && toolCount === 0) {
       callTool('memory_save', { fact: 'JARVIS_ONLY_FACT about the calendar', category: 'PROJECT' })
+    } else if (userText.includes('E2E_MEM_FIND') && toolCount === 0) {
+      callTool('memory_search', { query: 'JARVIS_ONLY_FACT' })
     } else if (userText.includes('E2E_MEM_SEARCH') && toolCount === 0) {
       callTool('memory_search', { query: 'CODING_ONLY_FACT' })
+    } else if (userText.includes('E2E_STEER') && toolCount === 0) {
+      callTool('bash', { command: 'sleep 2', description: 'wait for steer' })
+    } else if (userText.includes('E2E_INSPECT') && toolCount === 0) {
+      callTool('bash', { command: 'sleep 1', description: 'inspect window' })
+    } else if (userText.includes('E2E_INSPECT') && toolCount === 1) {
+      callTool('memory_search', { query: 'inspect' })
     } else {
       const text = userText.includes('E2E_CHILD:') ? 'Child check finished.'
         : userText.includes('E2E_ASK') ? 'Answered and finished.'
@@ -175,7 +183,10 @@ const server = createServer((req, res) => {
         : userText.includes('E2E_SKILL_A') ? 'Skill written.'
         : userText.includes('E2E_SKILL_B') ? (all.includes('SKILL_LOADED_MARKER') ? 'Skill used: SKILL_LOADED_MARKER' : 'Skill missing.')
         : userText.includes('E2E_MEM_ADD') ? 'Memory saved.'
+        : userText.includes('E2E_MEM_FIND') ? 'MEM_RESULT: ' + lastToolText
         : userText.includes('E2E_MEM_SEARCH') ? 'MEM_RESULT: ' + lastToolText
+        : userText.includes('E2E_STEER') ? 'Steer seen: ' + (all.includes('STEER_PAYLOAD') ? 'yes' : 'no')
+        : userText.includes('E2E_INSPECT') ? 'Inspect done.'
         : userText.includes('E2E_SLOW') ? 'Slow job finished.' : 'E2E job finished.'
       answer(text)
     }
@@ -449,6 +460,8 @@ async function startHarness(): Promise<Harness> {
     '      config:',
     '        enabled: true',
     `        workdir: ${work}`,
+    '        browser:',
+    `          url: http://127.0.0.1:${String(ownMcp.port)}/mcp`,
     '        hub:',
     `          url: http://127.0.0.1:${String(port)}`,
     '          credential: ""',
@@ -722,6 +735,12 @@ describe('Jarvis worker on the real composition', () => {
       db.close()
       expect(row.n).toBe(0)
     }
+    // Acceptance 7: memory written by job A is searchable by job B (own session, started afterwards).
+    const memFind = jid('memfind')
+    await hub.submit(memFind, 'E2E_MEM_FIND: recall the jarvis fact from an earlier job')
+    const memFindDone = await hub.waitFor(event => event.type === 'job.result' && event.jobId === memFind, 60_000)
+    expect(memFindDone).toMatchObject({ status: 'done' })
+    expect(String(memFindDone.summary ?? '') + String(memFindDone.details ?? '')).toContain('JARVIS_ONLY_FACT')
     const memSearch = jid('memsearch')
     await hub.submit(memSearch, 'E2E_MEM_SEARCH: search coding fact from jarvis')
     const memSearchDone = await hub.waitFor(event => event.type === 'job.result' && event.jobId === memSearch, 60_000)
@@ -753,5 +772,121 @@ describe('Jarvis worker on the real composition', () => {
     expect(status2.mcp?.servers.find(server => server.name === 'jarvis-hub')?.state).toBe('connected')
     expect(status2.mcp?.sessions.some(session => session.tools.includes('mcp__jarvis-hub__knowledge_search'))).toBe(true)
     hub2.close()
+  }, 240_000)
+
+  it('runs parallel jobs in separate sessions with serialKey, cancel-one, steer.received and job.inspect', async () => {
+    const { hub } = await startHarness()
+    await hub.connect()
+    const submitWith = (jobId: string, goal: string, extra: Record<string, unknown> = {}): Promise<Record<string, unknown>> =>
+      hub.rpc({ type: 'job.submit', requestId: rid(), jobId, fence: 1, goal, context: { conversationTail: [], ...extra } })
+
+    // Warm the fresh scratch harness (the first model step in a cold process also waits for harness projection readiness).
+    const warmup = jid('warmup')
+    await submitWith(warmup, 'E2E_HUB_TOOL: warm up the scratch harness')
+    expect(await hub.waitFor(event => event.type === 'job.result' && event.jobId === warmup, 60_000)).toMatchObject({ status: 'done' })
+    hub.events.length = 0
+
+    // (1) Two jobs submitted 1 s apart both reach running within 10 s; a third with the same serialKey waits for the first.
+    const a = jid('parA')
+    const b = jid('parB')
+    const c = jid('parC')
+    expect(await submitWith(a, 'E2E_SLOW: parallel one', { serialKey: 'calendar:primary' })).toMatchObject({ type: 'ack', status: 'accepted' })
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    expect(await submitWith(b, 'E2E_SLOW: parallel two')).toMatchObject({ type: 'ack', status: 'accepted' })
+    const acceptedAt = Date.now()
+    const acceptedA = await hub.waitFor(event => event.type === 'job.accepted' && event.jobId === a, 10_000)
+    const acceptedB = await hub.waitFor(event => event.type === 'job.accepted' && event.jobId === b, 15_000)
+    expect(Date.now() - acceptedAt).toBeLessThan(10_000)
+    expect(typeof acceptedA.sessionId).toBe('string')
+    expect(typeof acceptedB.sessionId).toBe('string')
+    expect(acceptedA.sessionId).not.toBe(acceptedB.sessionId)
+    const status = await hub.rpc({ type: 'status.get', requestId: rid() }) as { running: { jobId: string; sessionId?: string }[] }
+    const runningA = status.running.find(row => row.jobId === a)
+    const runningB = status.running.find(row => row.jobId === b)
+    expect(runningA?.sessionId).toBe(acceptedA.sessionId)
+    expect(runningB?.sessionId).toBe(acceptedB.sessionId)
+    expect(runningA?.sessionId).not.toBe(runningB?.sessionId)
+
+    expect(await submitWith(c, 'E2E_SLOW: same resource later', { serialKey: 'calendar:primary' })).toMatchObject({ type: 'ack', status: 'accepted' })
+    const resultA = await hub.waitFor(event => event.type === 'job.result' && event.jobId === a, 60_000)
+    expect(resultA).toMatchObject({ status: 'done' })
+    const acceptedC = await hub.waitFor(event => event.type === 'job.accepted' && event.jobId === c, 30_000)
+    // The serialKey job started only after the first same-key job finished.
+    expect(Number(acceptedC.seq)).toBeGreaterThan(Number(resultA.seq))
+    expect(acceptedC.sessionId).not.toBe(acceptedA.sessionId)
+    expect(acceptedC.sessionId).not.toBe(acceptedB.sessionId)
+    expect(await hub.waitFor(event => event.type === 'job.result' && event.jobId === b, 60_000)).toMatchObject({ status: 'done' })
+    expect(await hub.waitFor(event => event.type === 'job.result' && event.jobId === c, 60_000)).toMatchObject({ status: 'done' })
+
+    // (3) Cancelling one parallel job leaves the other running and finishing normally.
+    const cancelA = jid('cancA')
+    const cancelB = jid('cancB')
+    await submitWith(cancelA, 'E2E_SLOW: cancel me')
+    await submitWith(cancelB, 'E2E_SLOW: keep me')
+    await hub.waitFor(event => event.type === 'job.accepted' && event.jobId === cancelA, 30_000)
+    await hub.waitFor(event => event.type === 'job.accepted' && event.jobId === cancelB, 30_000)
+    expect(await hub.cancel(cancelA, 'operator cancelled one of two')).toMatchObject({ type: 'ack', status: 'accepted' })
+    expect(await hub.waitFor(event => event.type === 'job.result' && event.jobId === cancelA, 30_000)).toMatchObject({ status: 'cancelled' })
+    expect(await hub.waitFor(event => event.type === 'job.result' && event.jobId === cancelB, 60_000)).toMatchObject({ status: 'done' })
+
+    // (4) A job.steer sent mid-turn is seen in the same turn; steer.received precedes job.result.
+    const steerJob = jid('steerjob')
+    await submitWith(steerJob, 'E2E_STEER: wait for a correction')
+    await hub.waitFor(event => event.type === 'job.accepted' && event.jobId === steerJob, 30_000)
+    expect(await hub.rpc({ type: 'job.steer', requestId: rid(), jobId: steerJob, fence: 1, text: 'STEER_PAYLOAD: use the primary calendar' }))
+      .toMatchObject({ type: 'ack', status: 'accepted' })
+    const steerReceived = await hub.waitFor(event => event.type === 'job.activity' && event.kind === 'steer.received' && event.jobId === steerJob, 30_000)
+    const steerResult = await hub.waitFor(event => event.type === 'job.result' && event.jobId === steerJob, 60_000)
+    expect(steerResult).toMatchObject({ status: 'done' })
+    expect(Number(steerReceived.seq)).toBeLessThan(Number(steerResult.seq))
+    expect(String(steerReceived.sessionId)).toBe(String((hub.events.find(event => event.type === 'job.accepted' && event.jobId === steerJob) ?? {}).sessionId))
+    expect(String(steerResult.summary ?? '') + String(steerResult.details ?? '')).toContain('Steer seen: yes')
+
+    // (5) job.inspect on a running job grows between calls; finished job final; stale fence refused.
+    const inspectJob = jid('inspectjob')
+    await submitWith(inspectJob, 'E2E_INSPECT: show progress')
+    await hub.waitFor(event => event.type === 'job.accepted' && event.jobId === inspectJob, 30_000)
+    type Inspection = {
+      type: string
+      state?: string
+      currentStep?: string | null
+      lastAssistantText?: string | null
+      recentTools?: { name: string; status: string; summary: string }[]
+      usage?: { tokens: number; toolCalls: number }
+      reason?: string
+    }
+    const inspect = async (fence = 1, depth = 10): Promise<Inspection> =>
+      await hub.rpc({ type: 'job.inspect', requestId: rid(), jobId: inspectJob, fence, depth }) as Inspection
+    let first: Inspection | undefined
+    const firstDeadline = Date.now() + 20_000
+    while (Date.now() < firstDeadline) {
+      const snapshot = await inspect()
+      const tools = snapshot.recentTools ?? []
+      if (snapshot.state === 'running' && tools.some(tool => tool.name === 'bash' && tool.status === 'running')) { first = snapshot; break }
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    expect(first, 'inspect saw the running bash tool').toBeDefined()
+    expect(String(first?.currentStep ?? '')).toContain('calling bash')
+    let second: Inspection | undefined
+    const secondDeadline = Date.now() + 30_000
+    while (Date.now() < secondDeadline) {
+      const snapshot = await inspect()
+      const tools = snapshot.recentTools ?? []
+      if (tools.length >= 2 && Number(snapshot.usage?.toolCalls ?? 0) > Number(first?.usage?.toolCalls ?? 0)) { second = snapshot; break }
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    expect(second, 'inspect recent tools and usage grew between two calls').toBeDefined()
+    expect((second?.recentTools ?? []).length).toBeGreaterThan((first?.recentTools ?? []).length)
+    expect(Number(second?.usage?.toolCalls ?? 0)).toBeGreaterThan(Number(first?.usage?.toolCalls ?? 0))
+    expect((second?.recentTools ?? []).every(tool => !String(tool.summary).includes('/'))).toBe(true)
+    const stale = await inspect(2)
+    expect(stale).toMatchObject({ type: 'ack', status: 'rejected' })
+    expect(String(stale.reason ?? '')).toMatch(/fence/iu)
+    expect(await hub.waitFor(event => event.type === 'job.result' && event.jobId === inspectJob, 60_000)).toMatchObject({ status: 'done' })
+    const final = await inspect()
+    expect(final).toMatchObject({ type: 'job.inspection', jobId: inspectJob, state: 'done', currentStep: null })
+    expect(String(final.lastAssistantText ?? '')).toContain('Inspect done.')
+    expect(final.recentTools?.[final.recentTools.length - 1]).toMatchObject({ name: 'memory_search', status: 'ok' })
+    hub.close()
   }, 240_000)
 })

@@ -5151,10 +5151,13 @@ async function apply(ctx, loaderConfig) {
       }),
       ...disabled.map((name2) => ({ name: name2, enabled: false, state: "disabled" }))
     ];
-    const statusNow = core?.status();
+    const allJobs = state.jobs();
+    const runningSessions = allJobs.filter((job) => (job.state === "running" || job.state === "waiting") && job.sessionId !== void 0).map((job) => job.sessionId);
+    const recentSessions = allJobs.filter((job) => job.sessionId !== void 0).slice(-8).map((job) => job.sessionId);
     const sessionIds = [.../* @__PURE__ */ new Set([
       ...executorStatus.sessionId === null ? [] : [executorStatus.sessionId],
-      ...(statusNow?.running ?? []).flatMap((row) => row.sessionId === void 0 ? [] : [row.sessionId]),
+      ...runningSessions,
+      ...recentSessions,
       ...(executorStatus.subagents ?? []).map((row) => row.id)
     ])];
     const sessions = sessionIds.map((sessionId) => {

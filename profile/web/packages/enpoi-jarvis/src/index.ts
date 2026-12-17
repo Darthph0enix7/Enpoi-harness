@@ -587,10 +587,22 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
       }),
       ...disabled.map(name => ({ name, enabled: false, state: 'disabled' })),
     ]
-    const statusNow = core?.status()
+    // Read the job ledger directly (never core.status(), which asks this
+    // builder for the mcp block and would recurse). Running sessions first,
+    // then the most recent job sessions so status still shows the Jarvis tool
+    // surface just after a job finished.
+    const allJobs = state.jobs()
+    const runningSessions = allJobs
+      .filter(job => (job.state === 'running' || job.state === 'waiting') && job.sessionId !== undefined)
+      .map(job => job.sessionId as string)
+    const recentSessions = allJobs
+      .filter(job => job.sessionId !== undefined)
+      .slice(-8)
+      .map(job => job.sessionId as string)
     const sessionIds = [...new Set([
       ...executorStatus.sessionId === null ? [] : [executorStatus.sessionId],
-      ...(statusNow?.running ?? []).flatMap(row => row.sessionId === undefined ? [] : [row.sessionId]),
+      ...runningSessions,
+      ...recentSessions,
       ...(executorStatus.subagents ?? []).map(row => row.id),
     ])]
     const sessions = sessionIds.map((sessionId) => {
