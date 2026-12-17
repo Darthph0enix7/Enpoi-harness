@@ -170,6 +170,23 @@ export function apply(ctx: Context): void {
     control.start()
   }
   ctx.effect(() => connection.generation.subscribe(connected), 'session-controller.client.generation')
+  ctx.effect(() => {
+    const doc = (globalThis as {
+      readonly document?: {
+        readonly visibilityState?: string
+        addEventListener?: (type: string, listener: () => void) => void
+        removeEventListener?: (type: string, listener: () => void) => void
+      }
+    }).document
+    const add = doc?.addEventListener
+    const remove = doc?.removeEventListener
+    if (doc === undefined || add === undefined || remove === undefined) return () => {}
+    const onVisible = (): void => {
+      if (doc.visibilityState === 'visible') sessions.handleVisibilityReturn()
+    }
+    add.call(doc, 'visibilitychange', onVisible)
+    return () => { remove.call(doc, 'visibilitychange', onVisible) }
+  }, 'session-controller.client.visibility')
   connected()
   ctx.typert.contexts.registerClient('agent', {
     identity: candidate => sessions.sessionOf(candidate)?.sessionId,

@@ -52,6 +52,10 @@ function sessionsWith(sessions: SessionSummary[]) {
     subagentAddress: (childSessionId: SessionId) => childSessionId === address.childSessionId
       ? address
       : undefined,
+    refresh: () => {
+      actionCalls.push({ method: 'refresh', args: [] })
+      return Promise.resolve()
+    },
     refreshProjections: (parentSessionId: SessionId) => {
       actionCalls.push({ method: 'refreshProjections', args: [parentSessionId] })
       return Promise.resolve()
@@ -147,6 +151,7 @@ describe('apply', () => {
     projections[sid('failed')] = { state: 'error', error: null, values: {} }
     const reading = actions.prepareCatalog(sid('parent'))
     await vi.waitFor(() => { expect(refresh.mock.calls).toEqual([[sid('parent')], [sid('c1')]]) })
+    expect(face.actionCalls.filter(call => call.method === 'refresh')).toHaveLength(1)
     held.resolve(undefined)
     await reading
     expect(refresh.mock.calls).toEqual([[sid('parent')], [sid('c1')], [sid('c2')]])

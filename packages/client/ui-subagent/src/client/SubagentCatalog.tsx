@@ -267,6 +267,15 @@ function CatalogRows({
   }, [running])
   const emptyLoading = catalog.state === 'loading' && catalog.entries.length === 0
   const reserveDisclosure = orderedEntries.some(entry => canExpandCatalog(entry, catalogs, summaries))
+  // Only a terminal missing/corrupt child fails; transient read failures stay
+  // loading and retry automatically. Every failed child in this level shares
+  // one group notice and one retry action instead of one error per row.
+  const failedChildren = orderedEntries.filter((entry) => {
+    if (entry.mode === 'external') return false
+    if (summaries[entry.id]?.formatStatus === 'migration-required') return false
+    const child = catalogs[entry.id]
+    return child?.state === 'error'
+  })
   return (
     <>
       {catalog.state === 'idle' && catalog.entries.length === 0 && (
@@ -292,8 +301,6 @@ function CatalogRows({
         const external = entry.mode === 'external'
         const childCatalog = catalogs[entry.id]
         const isCurrent = entry.id === currentSessionId
-        const requiresOpening = summaries[entry.id]?.formatStatus === 'migration-required'
-          || childCatalog?.state === 'migration-required'
         const canExpand = canExpandCatalog(entry, catalogs, summaries)
         const isExpanded = canExpand && expanded.has(entry.id)
         const summary = summaries[entry.id]
@@ -447,15 +454,6 @@ function CatalogRows({
         return (
           <div key={entry.id} className={css.node}>
             {dense ? <HoverCard grouped anchor={row} content={details} /> : row}
-            {!isExpanded && !external && !requiresOpening && childCatalog?.state === 'error' && (
-              <div className={css.error} role="alert">
-                <span>{t('load.error')}</span>
-                <button type="button" className={css.refresh} onClick={() => { refreshProjection(entry.id) }}>
-                  <IconRefreshOutlineRegular size={14} />
-                  {t('retry')}
-                </button>
-              </div>
-            )}
             {childCatalog !== undefined && isExpanded && (
               <div role="group" className={css.children}>
                 <CatalogRows
@@ -479,6 +477,21 @@ function CatalogRows({
           </div>
         )
       })}
+      {failedChildren.length > 0 && (
+        <div className={css.error} role="alert" data-subagent-group-error="">
+          <span>{t('load.error')}</span>
+          <button
+            type="button"
+            className={css.refresh}
+            onClick={() => {
+              for (const entry of failedChildren) refreshProjection(entry.id)
+            }}
+          >
+            <IconRefreshOutlineRegular size={14} />
+            {t('retry')}
+          </button>
+        </div>
+      )}
     </>
   )
 }

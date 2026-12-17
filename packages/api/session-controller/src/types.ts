@@ -359,6 +359,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
       readonly existingCwd?: string
     }
     'session/projections-unavailable': Record<string, never>
+    /** The stored Session exists but its log or projections cannot be read. */
+    'session/corrupt': { readonly sessionId: SessionId }
     'session/writer-held': { readonly sessionId: SessionId }
     'session/agent-busy': { readonly reason: string }
     'session/invalid-time-zone': { readonly value: string }

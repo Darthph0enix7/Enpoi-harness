@@ -71,15 +71,24 @@ export function apply(ctx: ClientContext): void {
       ctx.sidebarRight.openResource(subagentChatAddress(address), { kind: 'subagentchat' })
     },
     async prepareCatalog(parentSessionId: SessionId) {
+      // One list pull refreshes the summary projection blocks (including each
+      // row's subagentCatalog) for every catalogued Session in the window, so
+      // the common path reads every direct child in one request instead of one
+      // projection read per row.
+      await ctx.sessions.refresh()
       await ctx.sessions.refreshProjections(parentSessionId)
-      const parent = ctx.sessions.list.getSnapshot().projectionsBySession[parentSessionId]
+      const state = ctx.sessions.list.getSnapshot()
+      const parent = state.projectionsBySession[parentSessionId]
       if (parent?.state !== 'ready') return
+      const listed = new Set(state.ids)
       for (const entry of parent.values.subagentCatalog ?? []) {
         if (entry.mode === 'external') continue
-        const state = ctx.sessions.list.getSnapshot()
+        const snapshot = state.projectionsBySession[entry.id]
         if (state.byId[entry.id]?.formatStatus === 'migration-required'
-          || state.projectionsBySession[entry.id]?.state === 'migration-required'
-          || state.projectionsBySession[entry.id]?.state === 'error') continue
+          || snapshot?.state === 'migration-required'
+          || snapshot?.state === 'error') continue
+        // The fresh list block already carries this child's summary catalog.
+        if (listed.has(entry.id) && snapshot?.values.subagentCatalog !== undefined) continue
         await ctx.sessions.refreshProjections(entry.id)
       }
     },

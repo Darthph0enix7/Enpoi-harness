@@ -297,7 +297,7 @@ describe('Session projection discovery', () => {
     const parent = await stored(fixture, brandString<SessionId>('corrupt-current'))
     await writeFile(parent.path, `${parent.bytes}${JSON.stringify({ type: 'missing/plugin-event', seq: 0, time: 1, data: {} })}\n`)
     await expect(fixture.controller.projections({ sessionId: parent.header.id }, new AbortController().signal))
-      .rejects.toMatchObject({ code: 'gateway/internal' })
+      .rejects.toMatchObject({ code: 'session/corrupt' })
   })
 
   it('reports unavailable projections from an otherwise readable observation', async () => {
