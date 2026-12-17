@@ -106,6 +106,44 @@ export interface UpdateRunWire {
   readonly observed?: boolean
 }
 
+/** Ordered progress stages the panel renders (`updateCheck/follow`). */
+export const UPDATE_STAGES = ['check', 'download', 'verify', 'install', 'migrate', 'restart', 'done'] as const
+
+/** One progress stage name. */
+export type UpdateStage = typeof UPDATE_STAGES[number]
+
+/** Download progress carried by a progress frame. */
+export interface UpdateDownloadWire {
+  readonly bytes?: number
+  readonly totalBytes?: number
+  readonly percent: number
+  readonly speedBytesPerSec?: number
+}
+
+/** Monotonic progress summary in one `updateCheck/follow` frame. */
+export interface UpdateProgressWire {
+  readonly runId: string | null
+  readonly stage: UpdateStage
+  readonly stageIndex: number
+  readonly stageCount: number
+  readonly step: number
+  readonly steps: number
+  readonly percent: number
+  readonly download?: UpdateDownloadWire
+  readonly log: readonly string[]
+  readonly error?: string
+  readonly active: boolean
+}
+
+/** One `updateCheck/follow` stream frame. */
+export interface UpdateProgressFrameWire {
+  readonly kind: 'snapshot'
+  readonly at: string
+  readonly status: UpdateCheckStatusWire
+  readonly run: UpdateRunWire | null
+  readonly progress: UpdateProgressWire
+}
+
 /** One engine-cancel attempt's outcome (`updateCheck/cancel`). */
 export interface UpdateCancelOutcomeWire {
   /** `cancelled` (runner stopped) / `refused` (past the switch) / `noop` (nothing live) / `failed`. */
@@ -133,6 +171,9 @@ export function isExecutingPhase(phase: UpdateRunPhase): boolean {
 
 /** The engine step where the apply's switch (and its service restart) begins. */
 export const APPLY_SWITCH_STEP = 8
+
+/** Engine step total (mirrors the host constant for the polling fallback). */
+export const RUN_STEP_TOTAL_WIRE = 9
 
 let sequence = 0
 

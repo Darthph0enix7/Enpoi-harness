@@ -63,6 +63,8 @@ function mount(initial: Partial<UpdateUiState> = {}) {
     checkError: null,
     toastVersion: null,
     notice: null,
+    progress: null,
+    streaming: false,
     ...initial,
   })
   const actions = { open: vi.fn(), apply: vi.fn(), checkNow: vi.fn() }

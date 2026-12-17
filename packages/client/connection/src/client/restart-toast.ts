@@ -10,7 +10,7 @@
 /** One toast handle; `setText` updates the same element, `dismiss` removes it. */
 export interface ConnectionToast {
   /** Replace the visible text and (re)arm the auto-dismiss timer when given. */
-  setText(text: string, options?: { readonly dismissAfterMs?: number; readonly reload?: boolean }): void
+  setText(text: string, options?: { readonly dismissAfterMs?: number }): void
   /** Remove the toast immediately. */
   dismiss(): void
 }
@@ -28,7 +28,7 @@ function removeExisting(): void {
  * document) this is a no-op object.
  * @returns a handle to update or dismiss the toast.
  */
-export function showConnectionToast(text: string, options: { dismissAfterMs?: number; reload?: boolean } = {}): ConnectionToast {
+export function showConnectionToast(text: string, options: { dismissAfterMs?: number } = {}): ConnectionToast {
   if (
     typeof document === 'undefined'
     || document.body == null
@@ -48,7 +48,7 @@ export function showConnectionToast(text: string, options: { dismissAfterMs?: nu
       }, dismissAfterMs)
     }
   }
-  const render = (nextText: string, nextOptions: { dismissAfterMs?: number; reload?: boolean }): void => {
+  const render = (nextText: string, nextOptions: { dismissAfterMs?: number }): void => {
     if (element === null || !element.isConnected) {
       removeExisting()
       element = document.createElement('div')
@@ -68,18 +68,6 @@ export function showConnectionToast(text: string, options: { dismissAfterMs?: nu
     const span = document.createElement('span')
     span.textContent = nextText
     element.append(span)
-    if (nextOptions.reload === true) {
-      const button = document.createElement('button')
-      button.type = 'button'
-      button.textContent = 'Reload'
-      Object.assign(button.style, {
-        marginLeft: '2px', padding: '2px 10px', borderRadius: '999px', cursor: 'pointer',
-        border: '1px solid rgba(255,255,255,0.35)', background: 'transparent', color: '#fafafa',
-        fontSize: '12px',
-      } satisfies Partial<CSSStyleDeclaration>)
-      button.addEventListener('click', () => { location.reload() })
-      element.append(button)
-    }
     arm(nextOptions.dismissAfterMs)
   }
   render(text, options)

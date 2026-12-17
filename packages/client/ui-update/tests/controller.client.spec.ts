@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   PENDING_KEY,
   RELOAD_WATCH_MS,
+  RUN_POLL_MS,
   STATUS_POLL_MS,
   SWITCH_TIMEOUT_MS,
   TOAST_KEY,
@@ -634,7 +635,7 @@ describe('UpdateController restart window', () => {
 })
 
 describe('UpdateController reload watch', () => {
-  it('reloads once the identity changes inside the watch window', async () => {
+  it('announces the new version once the identity changes inside the watch window without auto-reloading', async () => {
     let clock = 0
     const storage = memoryStorage({ [PENDING_KEY]: JSON.stringify({ from: '0.1.7-enpoi.2.81', target: '0.1.7-enpoi.2.84' }) })
     const answers: Record<string, unknown> = { 'updateCheck.status': availableStatus, 'updateCheck.run': null }
@@ -660,7 +661,11 @@ describe('UpdateController reload watch', () => {
     clock += 2_000
     b.ticks.fireIntervals()
     await settle()
-    expect(b.reload).toHaveBeenCalledTimes(1)
+    // The built-in release prompt owns the reload; this controller only
+    // announces the landed version (never a second automatic reload).
+    expect(b.reload).not.toHaveBeenCalled()
+    expect(b.controller.store.getSnapshot().toastVersion).toBe('0.1.7-enpoi.2.84')
+    expect(JSON.parse(b.storage.values.get(TOAST_KEY)!)).toEqual({ version: '0.1.7-enpoi.2.84' })
     b.controller.dispose()
   })
 
@@ -751,7 +756,7 @@ describe('UpdateController stale-run reconcile', () => {
 })
 
 describe('UpdateController restart detection', () => {
-  it('reloads once the server reports a different version after a reconnect', async () => {
+  it('announces the new version after a reconnect without auto-reloading', async () => {
     const answers: Record<string, unknown> = {
       'updateCheck.status': availableStatus,
       'updateCheck.start': executingRun,
@@ -771,13 +776,14 @@ describe('UpdateController restart detection', () => {
     }
     b.controller.onConnectionReset()
     await settle()
-    expect(b.reload).toHaveBeenCalledTimes(1)
+    expect(b.reload).not.toHaveBeenCalled()
+    expect(b.controller.store.getSnapshot().toastVersion).toBe('0.1.7-enpoi.2.84')
     expect(JSON.parse(b.storage.values.get(TOAST_KEY)!)).toEqual({ version: '0.1.7-enpoi.2.84' })
     expect(b.storage.values.has(PENDING_KEY)).toBe(false)
     b.controller.dispose()
   })
 
-  it('reloads when the apply reports success even before the version read moves', async () => {
+  it('announces when the apply reports success even before the version read moves', async () => {
     const succeeded = runWire({ mode: 'apply', phase: 'success', result: 'success', step: 9 })
     // The tab that clicked Restart carries the pending marker; a fresh tab
     // with only a stale success record must not reload.
@@ -785,13 +791,15 @@ describe('UpdateController restart detection', () => {
     const b = bench({ storage, answers: { 'updateCheck.status': availableStatus, 'updateCheck.run': succeeded } })
     b.controller.mount()
     await settle()
-    expect(b.reload).toHaveBeenCalledTimes(1)
+    expect(b.reload).not.toHaveBeenCalled()
+    expect(b.controller.store.getSnapshot().toastVersion).toBe('0.1.7-enpoi.2.84')
     b.controller.dispose()
 
     const fresh = bench({ answers: { 'updateCheck.status': availableStatus, 'updateCheck.run': succeeded } })
     fresh.controller.mount()
     await settle()
     expect(fresh.reload).not.toHaveBeenCalled()
+    expect(fresh.controller.store.getSnapshot().toastVersion).toBeNull()
     fresh.controller.dispose()
   })
 
@@ -824,8 +832,9 @@ describe('UpdateController restart detection', () => {
     clock += 2_000
     b.ticks.fireIntervals()
     await settle()
-    // Now it reloads cleanly!
-    expect(b.reload).toHaveBeenCalledTimes(1)
+    // Now it completes cleanly (announces; the built-in prompt offers reload).
+    expect(b.reload).not.toHaveBeenCalled()
+    expect(b.controller.store.getSnapshot().toastVersion).toBe('0.1.7-enpoi.2.84')
     expect(JSON.parse(b.storage.values.get(TOAST_KEY)!)).toEqual({ version: '0.1.7-enpoi.2.84' })
     b.controller.dispose()
   })
@@ -867,7 +876,90 @@ describe('UpdateController restart detection', () => {
     })
     b.controller.mount()
     await settle()
-    expect(b.reload).toHaveBeenCalledTimes(1)
+    expect(b.reload).not.toHaveBeenCalled()
+    expect(b.controller.store.getSnapshot().toastVersion).toBe('0.1.7-enpoi.2.84')
     b.controller.dispose()
+  })
+})
+
+describe('UpdateController push stream and polling fallback', () => {
+  it('re-checks the newest release before starting the update', async () => {
+    const calls: string[] = []
+    const rpc = async <T>(method: string): Promise<UpdateRpcResult<T>> => {
+      calls.push(method)
+      if (method === 'updateCheck.checkNow' || method === 'updateCheck.status') return { ok: true, value: availableStatus as T }
+      if (method === 'updateCheck.start') return { ok: true, value: runWire() as T }
+      return { ok: true, value: null as T }
+    }
+    const ticks = manualTimers()
+    const controller = new UpdateController({ rpc, timers: ticks.timers, doc: dom().seam, win: dom().seam, storage: memoryStorage() })
+    controller.mount()
+    await settle()
+    calls.length = 0
+    controller.start()
+    await settle()
+    await settle()
+    expect(calls.slice(0, 2)).toEqual(['updateCheck.checkNow', 'updateCheck.start'])
+    controller.dispose()
+  })
+
+  it('applies pushed frames without polling and clamps progress monotonically', async () => {
+    let handlers: { onFrame: (frame: unknown) => void; onAvailable: () => void; onUnavailable: () => void } | undefined
+    const ticks = manualTimers()
+    const reload = vi.fn()
+    const controller = new UpdateController({
+      rpc: async <T>(method: string): Promise<UpdateRpcResult<T>> => {
+        if (method === 'updateCheck.status') return { ok: true, value: availableStatus as T }
+        return { ok: true, value: null as T }
+      },
+      timers: ticks.timers, doc: dom().seam, win: dom().seam, storage: memoryStorage(), reload,
+      openStream: (h) => { handlers = h as typeof handlers; return { close: () => {} } },
+    })
+    controller.mount()
+    await settle()
+    const progress = (step: number, stageIndex: number, percent: number) => ({
+      runId: 'run1', stage: stageIndex === 0 ? 'check' : 'download', stageIndex, stageCount: 7,
+      step, steps: 9, percent, log: [], active: true,
+    })
+    handlers?.onAvailable()
+    handlers?.onFrame({
+      kind: 'snapshot', at: '2026-10-13T12:00:00Z', status: availableStatus,
+      run: runWire({ step: 4 }), progress: progress(4, 2, 44),
+    })
+    expect(controller.store.getSnapshot().progress).toMatchObject({ step: 4, stageIndex: 2, percent: 44 })
+    expect(controller.store.getSnapshot().streaming).toBe(true)
+    // A stale frame with a lower step/stage is clamped, never rendered backwards.
+    handlers?.onFrame({
+      kind: 'snapshot', at: '2026-10-13T12:00:01Z', status: availableStatus,
+      run: runWire({ step: 2 }), progress: progress(2, 1, 22),
+    })
+    expect(controller.store.getSnapshot().progress).toMatchObject({ step: 4, stageIndex: 2, percent: 44 })
+    // The stream delivers status/run: no run polling interval was created.
+    expect(controller.store.getSnapshot().run?.step).toBe(2)
+    expect(reload).not.toHaveBeenCalled()
+    controller.dispose()
+  })
+
+  it('falls back to 1 s run polling when the stream is unavailable', async () => {
+    const ticks = manualTimers()
+    let handlers: { onUnavailable: () => void; onAvailable: () => void } | undefined
+    const controller = new UpdateController({
+      rpc: async <T>(method: string): Promise<UpdateRpcResult<T>> => {
+        if (method === 'updateCheck.status') return { ok: true, value: availableStatus as T }
+        if (method === 'updateCheck.run') return { ok: true, value: runWire({ step: 3, phase: 'preparing' }) as T }
+        return { ok: true, value: null as T }
+      },
+      timers: ticks.timers, doc: dom().seam, win: dom().seam, storage: memoryStorage(),
+      openStream: (h) => { handlers = h as typeof handlers; return { close: () => {} } },
+    })
+    controller.mount()
+    await settle()
+    handlers?.onUnavailable()
+    expect(controller.store.getSnapshot().streaming).toBe(false)
+    expect(controller.store.getSnapshot().progress?.step).toBe(3)
+    // Poll interval exists alongside the 60 s status interval (fallback = 1 s).
+    expect(ticks.intervals()).toBeGreaterThanOrEqual(2)
+    expect(RUN_POLL_MS).toBe(1_000)
+    controller.dispose()
   })
 })
