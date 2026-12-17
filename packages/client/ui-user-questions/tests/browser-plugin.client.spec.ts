@@ -82,9 +82,16 @@ async function bench(
   )[SESSION_SCOPE])
   const projection = createSnapshotStore<UserQuestionProjectionView | undefined>(durable === 'absent' ? undefined : view(durable))
   const inbox = createSnapshotStore<InboxWireState | undefined>(initialInbox)
-  const list = createSnapshotStore({
+  const list = createSnapshotStore<{
+    ids: SessionId[]
+    byId: Record<string, { id: SessionId; displayTitle?: string; title?: string }>
+    phase: string
+    subagentsByParent: Record<string, unknown>
+    jobsBySession: Record<string, unknown>
+    currentAddress: unknown
+  }>({
     ids: [SESSION_ID],
-    byId: { [SESSION_ID]: { id: SESSION_ID } },
+    byId: { [SESSION_ID]: { id: SESSION_ID, displayTitle: 'Jarvis worker', title: 'Worker task' } },
     phase: 'ready',
     subagentsByParent: {},
     jobsBySession: {},
@@ -103,7 +110,11 @@ async function bench(
     pending.set(value, delegate)
     return () => { pending.delete(value) }
   })
-  ctx.provide('uiSession', { registerPendingInteraction } as never)
+  const currentKey = createSnapshotStore<{ readonly key: SessionId }>({ key: SESSION_ID })
+  ctx.provide('uiSession', {
+    registerPendingInteraction,
+    adapter: { current: currentKey },
+  } as never)
   const registerNode = vi.fn((_definition: { kind: string }) => () => {})
   ctx.provide('uiConversation', { events: { register: registerNode } } as never)
   let listener: QuestionListener | undefined
@@ -162,6 +173,7 @@ async function bench(
     on,
     fiber,
     list,
+    currentKey,
     binding,
     projection,
     inbox,
@@ -765,5 +777,129 @@ describe('apply', () => {
 
     b.projection.set(view([CONTINUED, { callId: brandString<ToolCallId>('call-after-dispose'), questions: [...QUESTIONS], state: 'continued' }]))
     expect(b.pending.getSnapshot()).toEqual([])
+  })
+
+  type GlobalAskAnswer = { readonly answers: readonly { readonly id: string; readonly selected: string[]; readonly custom?: string }[] }
+  interface GlobalAskEntry {
+    readonly ask: {
+      readonly id: string
+      readonly kind: 'question'
+      readonly title: string
+      readonly sourceSessionId?: string
+      readonly sourceTitle?: string
+      readonly questions: readonly {
+        readonly id: string
+        readonly question: string
+        readonly options?: readonly { readonly label: string }[]
+      }[]
+    }
+    readonly answer: (answer: GlobalAskAnswer | undefined) => void
+  }
+
+  function globalPanelsProbe() {
+    const entries = new Map<string, GlobalAskEntry>()
+    const addQuestion = vi.fn((ask: GlobalAskEntry['ask'], answer: GlobalAskEntry['answer']) => {
+      entries.set(ask.id, { ask, answer })
+      return () => { entries.delete(ask.id) }
+    })
+    const answerQuestion = vi.fn((id: string, answer: GlobalAskAnswer) => {
+      const entry = entries.get(id)
+      if (entry === undefined) return
+      entries.delete(id)
+      entry.answer(answer)
+    })
+    return { entries, addQuestion, answerQuestion }
+  }
+
+  describe('frame-wide notification for asks raised in another Session', () => {
+    it('keeps the docked card alone for the current Session (no duplicate popup)', async () => {
+      const b = await bench()
+      const panels = globalPanelsProbe()
+      b.ctx.provide('globalQuestionAsks', panels as never)
+      try {
+        const result = b.invoke(b.agent, { questions: QUESTIONS }, async () => ANSWER)
+        await Promise.resolve()
+
+        expect(panels.addQuestion).not.toHaveBeenCalled()
+        const card = b.pending.getSnapshot()[0]!
+        expect(card.sessionId).toBe(SESSION_ID)
+        await card.answer(ANSWER)
+        await expect(result).resolves.toEqual(ANSWER)
+      } finally {
+        await b.fiber.dispose()
+      }
+    })
+
+    it('posts a compact notification with the source title and keeps the docked card for its Session', async () => {
+      const b = await bench()
+      b.currentKey.set({ key: 'other-session' as SessionId })
+      const panels = globalPanelsProbe()
+      b.ctx.provide('globalQuestionAsks', panels as never)
+      try {
+        const result = b.invoke(b.agent, {
+          questions: [{ id: 'target', question: 'Which deploy target?', options: [{ label: 'staging' }, { label: 'prod' }] }],
+        }, async () => ANSWER)
+        await Promise.resolve()
+
+        expect(panels.entries.size).toBe(1)
+        const entry = [...panels.entries.values()][0]!
+        expect(entry.ask).toMatchObject({
+          kind: 'question',
+          title: 'Which deploy target?',
+          sourceSessionId: SESSION_ID,
+          sourceTitle: 'Jarvis worker',
+        })
+        expect(entry.ask.questions[0]?.options?.map(option => option.label)).toEqual(['staging', 'prod'])
+        // The asking Session's docked composer card exists for "Open session".
+        expect(b.pending.getSnapshot()[0]?.sessionId).toBe(SESSION_ID)
+
+        panels.answerQuestion(entry.ask.id, { answers: [{ id: 'target', selected: ['staging'] }] })
+
+        await expect(result).resolves.toEqual({ answers: [{ id: 'target', selected: ['staging'] }] })
+        expect(panels.entries.size).toBe(0)
+        expect(b.pending.getSnapshot()).toEqual([])
+      } finally {
+        await b.fiber.dispose()
+      }
+    })
+
+    it('removes the notification live when the ask closes elsewhere', async () => {
+      const b = await bench()
+      b.currentKey.set({ key: 'other-session' as SessionId })
+      const panels = globalPanelsProbe()
+      b.ctx.provide('globalQuestionAsks', panels as never)
+      try {
+        const controller = new AbortController()
+        const result = b.invoke(b.agent, { questions: QUESTIONS, signal: controller.signal }, async () => ANSWER)
+        await Promise.resolve()
+        expect(panels.entries.size).toBe(1)
+
+        controller.abort()
+
+        await expect(result).rejects.toMatchObject({ code: 'ASK_ABORTED' })
+        expect(panels.entries.size).toBe(0)
+        expect(b.pending.getSnapshot()).toEqual([])
+      } finally {
+        await b.fiber.dispose()
+      }
+    })
+
+    it('routes a request without a Session to the frame-wide card alone', async () => {
+      const b = await bench()
+      const panels = globalPanelsProbe()
+      b.ctx.provide('globalQuestionAsks', panels as never)
+      try {
+        const result = b.invoke(b.ctx, { questions: QUESTIONS }, async () => ANSWER)
+        await Promise.resolve()
+        expect(panels.entries.size).toBe(1)
+        const entry = [...panels.entries.values()][0]!
+        expect(entry.ask.sourceSessionId).toBeUndefined()
+        panels.answerQuestion(entry.ask.id, ANSWER)
+        await expect(result).resolves.toEqual(ANSWER)
+        expect(panels.entries.size).toBe(0)
+      } finally {
+        await b.fiber.dispose()
+      }
+    })
   })
 })

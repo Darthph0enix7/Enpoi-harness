@@ -59,6 +59,10 @@ export interface GlobalQuestionAsk {
   readonly title: string
   /** Optional origin label (`from <device>`), when the caller knows one. */
   readonly source?: string
+  /** Session that raised the ask, when it belongs to a Session this window is not showing. */
+  readonly sourceSessionId?: string
+  /** Human-facing title of the asking Session, shown as the notification's source line. */
+  readonly sourceTitle?: string
   readonly questions: readonly GlobalAskQuestion[]
 }
 
@@ -99,6 +103,13 @@ export interface GlobalAskStore extends SnapshotSource<readonly GlobalAsk[]> {
    * @param answer - the structured batch.
    */
   answerQuestion(id: string, answer: GlobalQuestionAnswer): void
+  /**
+   * Hide one ask locally without answering or cancelling it. The underlying
+   * request keeps waiting and stays answerable in its Session or from another
+   * device; later settlement calls the registration cleanup as usual.
+   * @param id - ask to hide.
+   */
+  dismiss(id: string): void
 }
 
 /** The provider face `ui-user-questions` uses to place a forwarded question. */
@@ -178,6 +189,14 @@ export function createGlobalAskStore(): GlobalAskStore {
       if (settle === undefined) return
       remove(id)
       settle(answer)
+    },
+    dismiss(id) {
+      approvalAnswers.delete(id)
+      questionAnswers.delete(id)
+      if (entries.delete(id)) {
+        rebuild()
+        emit()
+      }
     },
   }
 }

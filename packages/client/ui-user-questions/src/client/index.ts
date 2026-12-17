@@ -25,7 +25,7 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { UserQuestionPanels, UserQuestionRecord } from '@deepseek-ai/dsh-client-ui-tool/client'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { createWaterfallRequest, PendingQuestion, type QuestionRpcChannel } from './contract/slots.ts'
+import { createWaterfallRequest, PendingQuestion, type QuestionAnswer, type QuestionRpcChannel } from './contract/slots.ts'
 import { createQuestionDraftStore } from './draft-store.ts'
 import { QuestionComposer } from './QuestionComposer.tsx'
 import { answeredQuestionDefinition, questionReplyDefinition } from './question-reply.ts'
@@ -218,6 +218,8 @@ interface GlobalQuestionPanels {
     readonly id: string
     readonly title: string
     readonly source?: string
+    readonly sourceSessionId?: string
+    readonly sourceTitle?: string
     readonly questions: readonly {
       readonly id: string
       readonly question: string
@@ -238,11 +240,48 @@ function abortQuestion(): Error {
   return error
 }
 
+/** Project a request's questions onto the frame-wide card's structural shape. */
+function toGlobalQuestions(questions: ClientQuestionRequest['questions']) {
+  return questions.map(question => ({
+    id: question.id,
+    question: question.question,
+    ...(question.header === undefined ? {} : { header: question.header }),
+    ...(question.detail === undefined ? {} : { detail: question.detail }),
+    ...(question.multiSelect === true ? { multiSelect: true } : {}),
+    ...(question.options === undefined
+      ? {}
+      : {
+        options: question.options.map(option => ({
+          label: option.label,
+          ...(option.description === undefined ? {} : { description: option.description }),
+        })),
+      }),
+  }))
+}
+
+/** Convert the frame-wide card's answer batch into the waterfall's answer shape. */
+function toQuestionAnswer(answer: GlobalQuestionAnswer): QuestionAnswer {
+  return {
+    answers: answer.answers.map(item => ({
+      id: item.id,
+      selected: [...item.selected],
+      ...(item.custom === undefined ? {} : { custom: item.custom }),
+    })),
+  }
+}
+
+/** Human title of one Session, falling back to its id when the list has none. */
+function sessionTitleOf(ctx: ClientContext, sessionId: SessionId): string {
+  const summary = ctx.sessions.list.getSnapshot().byId[sessionId]
+  return summary?.displayTitle ?? summary?.title ?? String(sessionId)
+}
+
 /**
  * Present a question raised outside this window's main Session on the
- * frame-wide card. The card owns the compact options/free-text form; the
- * returned answer rides the same shared waterfall, so another window or the
- * peer agent answering first cancels this request and withdraws the card.
+ * frame-wide card when the request carries no Session at all. The card owns
+ * the compact options/free-text form; the returned answer rides the same
+ * shared waterfall, so another window or the peer agent answering first
+ * cancels this request and withdraws the card.
  */
 function answerGlobalQuestion(
   request: ClientQuestionRequest,
@@ -254,24 +293,10 @@ function answerGlobalQuestion(
     kind: 'question',
     id,
     title: request.questions[0]?.question ?? 'Question',
-    questions: request.questions.map(question => ({
-      id: question.id,
-      question: question.question,
-      ...(question.header === undefined ? {} : { header: question.header }),
-      ...(question.detail === undefined ? {} : { detail: question.detail }),
-      ...(question.multiSelect === true ? { multiSelect: true } : {}),
-      ...(question.options === undefined
-        ? {}
-        : {
-          options: question.options.map(option => ({
-            label: option.label,
-            ...(option.description === undefined ? {} : { description: option.description }),
-          })),
-        }),
-    })),
+    questions: toGlobalQuestions(request.questions),
   }, (answer: GlobalQuestionAnswer | undefined) => {
     if (answer === undefined) settled.reject(abortQuestion())
-    else settled.resolve(answer as unknown as ClientQuestionAnswer)
+    else settled.resolve(toQuestionAnswer(answer))
   })
   const onAbort = (): void => { settled.reject(abortQuestion()) }
   request.signal?.addEventListener('abort', onAbort, { once: true })
@@ -291,18 +316,40 @@ async function answerQuestion(
 ): Promise<ClientQuestionAnswer> {
   const sessionId = ctx.sessions.scopeOf(owner)
   // A question raised in a Session this window is not showing (another open
-  // Session, or none) used to be invisible: its composer card had no seat.
-  // Route it to the frame-wide card when that card is composed; the shared
-  // waterfall keeps first-answer-wins and the Host cancels every other card.
+  // Session) still needs its composer-docked card for when the operator opens
+  // that Session, plus a compact frame-wide notification. The shared waterfall
+  // keeps first-answer-wins and the Host cancels every other card. Same-session
+  // asks keep only the docked UI (no duplicate popup); requests with no Session
+  // at all fall back to the frame-wide card alone.
   const uiSession = ctx.get?.('uiSession')
   const mainSessionId = uiSession?.adapter?.current?.getSnapshot?.().key ?? sessionId
   const globalPanels = ctx.get?.('globalQuestionAsks') as GlobalQuestionPanels | undefined
-  if (globalPanels !== undefined && (sessionId === undefined || mainSessionId !== sessionId)) {
-    return answerGlobalQuestion(request, globalPanels)
+  if (sessionId === undefined) {
+    return globalPanels === undefined ? next() : answerGlobalQuestion(request, globalPanels)
   }
-  if (sessionId === undefined) return next()
+  const sameSession = mainSessionId === sessionId
   const callId = request.wait?.callId
   const card = cards.ensure(sessionId, request.questions, callId)
+  // The notification mirror is placed only once the waterfall is attached, so
+  // "Answer here" always has a channel to answer through.
+  const notifyGlobal = globalPanels !== undefined && !sameSession
+  let removeGlobalAsk: (() => void) | undefined
+  const registerGlobalAsk = (): void => {
+    if (!notifyGlobal || globalPanels === undefined || removeGlobalAsk !== undefined) return
+    removeGlobalAsk = globalPanels.addQuestion({
+      kind: 'question',
+      id: `global-question-${globalThis.crypto.randomUUID()}`,
+      title: request.questions[0]?.question ?? 'Question',
+      sourceSessionId: String(sessionId),
+      sourceTitle: sessionTitleOf(ctx, sessionId),
+      questions: toGlobalQuestions(request.questions),
+    }, (answer: GlobalQuestionAnswer | undefined) => {
+      if (answer === undefined) return
+      // Answering here settles the same waterfall the docked card uses, so a
+      // hub or another window sees the cancellation like any local answer.
+      void card.pending.answer(toQuestionAnswer(answer)).catch(() => {})
+    })
+  }
   const claimLifetime = new AbortController()
   const claimSignal = request.signal === undefined ? claimLifetime.signal
     : AbortSignal.any([claimLifetime.signal, request.signal])
@@ -336,6 +383,7 @@ async function answerQuestion(
     if (claimSignal.aborted) return await waterfall.result
     delegateRequest = () => { waterfall.channel.delegate() }
     card.pending.attachWaterfall(waterfall.channel)
+    registerGlobalAsk()
     if (iterator !== undefined) {
       claimEnded = (async () => {
         await iterator.next()
@@ -360,7 +408,11 @@ async function answerQuestion(
       void Promise.allSettled([claimEnded]).then(() => { void releaseClaim() })
     }
     // A blocking request without a call id is not in the projection; its card ends with its waterfall.
-    if (callId === undefined) card.remove()
+    // A notification-mirrored ask also drops its docked card here: a Session
+    // this window was not showing has no live projection reconcile to remove
+    // it, and the request is over however it settled.
+    removeGlobalAsk?.()
+    if (callId === undefined || notifyGlobal) card.remove()
     completed.resolve()
     finishRequest()
   }

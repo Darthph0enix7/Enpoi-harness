@@ -1,6 +1,6 @@
 /** Browser approval consumer over the existing scoped Remote Event waterfall. */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
-import type {} from '@deepseek-ai/dsh-api-remotes/client'
+import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ComposerChainProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
@@ -149,6 +149,11 @@ export function apply(ctx: ClientContext): void {
         decide: (id: string, allowed: boolean) => { globalAsks.decide(id, allowed) },
         answerQuestion: (id: string, answer: Parameters<GlobalAskStore['answerQuestion']>[1]) => {
           globalAsks.answerQuestion(id, answer)
+        },
+        dismiss: (id: string) => { globalAsks.dismiss(id) },
+        openSession: (sessionId: string) => {
+          const workspace = ctx.get('uiWorkspace') as { openSession?: (id: SessionId) => void } | undefined
+          workspace?.openSession?.(sessionId as SessionId)
         },
       }),
     } as never, GlobalAskCard as never)

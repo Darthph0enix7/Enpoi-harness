@@ -15,6 +15,12 @@ export const zh = {
   submit: '提交',
   freeText: '其他答案…',
   question: '问题',
+  openSession: '打开会话',
+  answerHere: '在此回答',
+  dismiss: '忽略',
+  close: '关闭',
+  pendingAsks: '{count} 个待处理请求',
+  questionCount: '{count} 个问题',
 } satisfies Record<string, string>
 
 /** Approval dictionary key union. */
@@ -35,6 +41,12 @@ export const en = {
   submit: 'Submit',
   freeText: 'Type an answer…',
   question: 'Question',
+  openSession: 'Open session',
+  answerHere: 'Answer here',
+  dismiss: 'Dismiss',
+  close: 'Close',
+  pendingAsks: '{count} pending asks',
+  questionCount: '{count} questions',
 } satisfies Record<ApprovalKey, string>
 
 /** Japanese copy, checked against the English keys. */
@@ -52,6 +64,12 @@ export const ja = {
   submit: '送信',
   freeText: '回答を入力…',
   question: '質問',
+  openSession: 'セッションを開く',
+  answerHere: 'ここで回答',
+  dismiss: '非表示',
+  close: '閉じる',
+  pendingAsks: '保留中の依頼 {count} 件',
+  questionCount: '{count} 件の質問',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -69,6 +87,12 @@ export const es = {
   submit: 'Enviar',
   freeText: 'Escribe una respuesta…',
   question: 'Pregunta',
+  openSession: 'Abrir sesión',
+  answerHere: 'Responder aquí',
+  dismiss: 'Descartar',
+  close: 'Cerrar',
+  pendingAsks: '{count} solicitudes pendientes',
+  questionCount: '{count} preguntas',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -86,6 +110,12 @@ export const fr = {
   submit: 'Envoyer',
   freeText: 'Saisir une réponse…',
   question: 'Question',
+  openSession: 'Ouvrir la session',
+  answerHere: 'Répondre ici',
+  dismiss: 'Masquer',
+  close: 'Fermer',
+  pendingAsks: '{count} demandes en attente',
+  questionCount: '{count} questions',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -103,6 +133,12 @@ export const de = {
   submit: 'Senden',
   freeText: 'Antwort eingeben…',
   question: 'Frage',
+  openSession: 'Sitzung öffnen',
+  answerHere: 'Hier antworten',
+  dismiss: 'Ausblenden',
+  close: 'Schließen',
+  pendingAsks: '{count} ausstehende Anfragen',
+  questionCount: '{count} Fragen',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -120,6 +156,12 @@ export const ru = {
   submit: 'Отправить',
   freeText: 'Введите ответ…',
   question: 'Вопрос',
+  openSession: 'Открыть сессию',
+  answerHere: 'Ответить здесь',
+  dismiss: 'Скрыть',
+  close: 'Закрыть',
+  pendingAsks: '{count} ожидающих запросов',
+  questionCount: 'Вопросов: {count}',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -137,4 +179,10 @@ export const pt = {
   submit: 'Enviar',
   freeText: 'Digite uma resposta…',
   question: 'Pergunta',
+  openSession: 'Abrir sessão',
+  answerHere: 'Responder aqui',
+  dismiss: 'Dispensar',
+  close: 'Fechar',
+  pendingAsks: '{count} solicitações pendentes',
+  questionCount: '{count} perguntas',
 } satisfies Record<keyof typeof en, string>
