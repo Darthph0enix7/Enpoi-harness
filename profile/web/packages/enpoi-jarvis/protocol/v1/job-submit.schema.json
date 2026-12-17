@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/job-submit.schema.json",
   "title": "job.submit v1",
-  "description": "Hub submits one goal. The plugin queues it to the long-lived orchestrator and acknowledges only once the job is durable. Limits are optional and absent by default: the operator gives very complex tasks, so the hub sends no limit unless it configured one.",
+  "description": "Hub submits one goal. The plugin schedules it as its own session (default cap jobs.maxConcurrent, default 3) and acknowledges only once the job is durable. context.serialKey serializes jobs sharing the same key. Limits are optional and absent by default: the operator gives very complex tasks, so the hub sends no limit unless it configured one.",
   "type": "object",
   "properties": {
     "type": {
@@ -67,6 +67,13 @@
         "knowledge": {
           "type": "string",
           "maxLength": 65536
+        },
+        "serialKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "description": "PROVISIONAL additive optional scheduling key: jobs with the same key run one after another; jobs without a key run in parallel."
         }
       },
       "required": [

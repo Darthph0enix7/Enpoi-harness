@@ -16,8 +16,11 @@ export interface StoredJob {
   limits?: JobLimits
   route?: string
   priority?: Priority
+  /** Scheduling key: jobs sharing it run one after another (not in parallel). */
+  serialKey?: string
   acceptedAt: number
   startedAt?: number
+  finishedAt?: number
   usage: number
   sessionId?: string
   lastError?: string

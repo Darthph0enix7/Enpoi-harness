@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto'
 import type {
   Ack, AskAnswerRequest, AskAnswerValue, AskKind, AskOption, Effect, JobCancel, JobContext,
+  JobInspectRequest, JobInspection, JobInspectionSubagent, JobInspectionTool, JobQuestionRequest,
   JobState, JobSteer, JobSubmit, MemoryAddRequest, MemoryConfirmRequest, MemoryRescindRequest,
   PluginEvent, PluginEventInput, ResultStatus, StatusEvent,
 } from './protocol/types.ts'
@@ -24,6 +25,17 @@ export interface ExecutorStatus {
   readonly subagents?: readonly { readonly id: string; readonly role: string; readonly jobId: string }[]
 }
 
+/** Evidence the executor gathers for a live `job.inspect` reply. */
+export interface JobInspectionEvidence {
+  readonly currentStep: string | null
+  readonly lastAssistantText: string | null
+  readonly recentTools: readonly JobInspectionTool[]
+  readonly subagents: readonly JobInspectionSubagent[]
+  readonly tokens?: number
+  readonly toolCalls?: number
+  readonly lastError?: string | null
+}
+
 /** Harness-facing execution surface (real session controller or a test script). */
 export interface Executor {
   start(job: StoredJob): Promise<void>
@@ -33,6 +45,8 @@ export interface Executor {
   dispose(): Promise<void>
   /** Whether the harness budget seam already tripped for this job. */
   budgetExceeded?(jobId: string): boolean
+  /** Read-only evidence for `job.inspect` (bounded by depth); optional for scripts. */
+  inspect?(job: StoredJob, depth: number): Promise<JobInspectionEvidence | undefined>
 }
 
 /** Callbacks an executor uses to report live work. */
@@ -74,6 +88,8 @@ export interface WorkerCoreOptions {
     readonly readOnlyTools?: readonly string[]
     /** When true, a harness restart re-queues an in-flight job instead of interrupting it. */
     readonly resumeAfterRestart?: boolean
+    /** Maximum jobs running (or started) at once; default 3. 1 = old serial behaviour. */
+    readonly maxConcurrent?: number
   }
   /** Explicit hub-requested tool roster refresh (`tools.refresh`, job start). */
   readonly onRefreshTools?: () => void | Promise<void>
@@ -147,6 +163,8 @@ export class WorkerCore {
   private readonly executor: Executor
   private readonly now: () => number
   private readonly retained: RetainedEvent[] = []
+  /** Jobs handed to the executor, not yet terminal (occupy a concurrency slot). */
+  private readonly dispatched = new Set<string>()
   private readonly asks = new Map<string, PendingAsk>()
   private readonly toolCalls = new Map<string, number>()
   private readonly mutatingJobs = new Set<string>()
@@ -180,17 +198,21 @@ export class WorkerCore {
   /** Reconcile persisted state after a restart, then resume queued work. */
   async start(): Promise<void> {
     const resume = this.options.settings().resumeAfterRestart === true
+    this.dispatched.clear()
     for (const job of this.state.jobs()) {
       if (job.state === 'running' || job.state === 'waiting') {
         if (resume) {
           // Opt-in for a harness that resumes turns in place after its own
           // restart: re-queue the job under the same fence instead of ending it.
           job.state = 'accepted'
+          delete job.sessionId
+          delete job.finishedAt
           this.state.putJob(job)
           continue
         }
         job.state = 'interrupted'
         job.lastError = 'plugin restarted'
+        job.finishedAt = this.now()
         this.state.putJob(job)
         this.emit({
           type: 'job.result', jobId: job.jobId, fence: job.fence, status: 'interrupted',
@@ -199,12 +221,8 @@ export class WorkerCore {
       }
     }
     await this.state.save()
-    for (const job of this.state.jobs()) {
-      if (job.state === 'accepted' || job.state === 'queued') {
-        this.safeStart(job)
-      }
-    }
-    this.watchdog = setInterval(() => { this.checkLimits() }, 5000)
+    this.schedule()
+    this.watchdog = setInterval(() => { this.checkLimits(); this.schedule() }, 5000)
     this.watchdog.unref?.()
     this.statusTimer = setInterval(() => { this.publishStatus() }, 30000)
     this.statusTimer.unref?.()
@@ -267,10 +285,16 @@ export class WorkerCore {
    * Handle one validated request and return its JSON response: an `ack` for
    * mutations, the status snapshot for `status.get`.
    */
-  async handle(request: JobSubmit | JobSteer | JobCancel | AskAnswerRequest | MemoryAddRequest | MemoryConfirmRequest | MemoryRescindRequest | { type: 'tools.refresh'; requestId: string } | { type: 'status.get'; requestId: string } | { type: 'stream.ack'; seq: number }): Promise<Ack | StatusEvent | Record<string, unknown>> {
+  async handle(request: JobSubmit | JobSteer | JobCancel | AskAnswerRequest | MemoryAddRequest | MemoryConfirmRequest | MemoryRescindRequest | JobInspectRequest | JobQuestionRequest | { type: 'tools.refresh'; requestId: string } | { type: 'status.get'; requestId: string } | { type: 'stream.ack'; seq: number }): Promise<Ack | StatusEvent | JobInspection | Record<string, unknown>> {
     // A status read is never cached: the hub reuses one requestId for every poll.
     if (request.type === 'status.get') return this.status()
     if (request.type === 'stream.ack') { this.acknowledge(request.seq); return { type: 'ack', requestId: `req_${'0'.repeat(8)}`, status: 'applied' } }
+    // Inspection is a live read (never cached), bounded by depth and read-only.
+    if (request.type === 'job.inspect') return await this.inspect(request)
+    if (request.type === 'job.question') {
+      this.requireJob(request.jobId, request.fence)
+      throw new ProtocolError('job/unsupported', 'job.question is not supported by this plugin build: no side-call path without session-log writes is available; use job.inspect', { jobId: request.jobId })
+    }
     if (request.type === 'tools.refresh') {
       try {
         await this.options.onRefreshTools?.()
@@ -337,11 +361,12 @@ export class WorkerCore {
       ...request.limits === undefined ? {} : { limits: request.limits },
       ...request.route === undefined ? {} : { route: request.route },
       ...request.priority === undefined ? {} : { priority: request.priority },
+      ...request.context.serialKey === undefined ? {} : { serialKey: request.context.serialKey },
       acceptedAt: this.now(), usage: 0,
     }
     this.state.putJob(job)
     await this.state.save()
-    this.safeStart(job)
+    this.schedule()
     return this.ack(request, 'accepted')
   }
 
@@ -424,7 +449,10 @@ export class WorkerCore {
       type: 'status', protocolVersion: '1', pluginVersion: this.options.pluginVersion,
       orchestrator: { sessionId: executor.sessionId ?? '', state },
       queued: queued.map(jobSummary),
-      running: running.map(jobSummary),
+      running: running.map(job => ({
+        ...jobSummary(job),
+        ...job.sessionId === undefined ? {} : { sessionId: job.sessionId },
+      })),
       openAsks: [...this.asks.values()].map(ask => ({
         askId: ask.askId, jobId: ask.jobId, kind: ask.kind,
         expiresAt: new Date(ask.expiresAt).toISOString(),
@@ -457,10 +485,78 @@ export class WorkerCore {
     return job
   }
 
+  /**
+   * Start every queued job that currently fits the concurrency cap and the
+   * `context.serialKey` rule (same key runs one after another; no key runs in
+   * parallel). Called on submit, finish and the watchdog, so `maxConcurrent`
+   * edits take effect live.
+   */
+  private schedule(): void {
+    if (this.disposed) return
+    const configured = this.options.settings().maxConcurrent ?? 3
+    const max = Number.isFinite(configured) && configured >= 1 ? Math.floor(configured) : 3
+    const blocked = new Set<string>()
+    for (const job of this.state.jobs()) {
+      if (TERMINAL.has(job.state)) {
+        this.dispatched.delete(job.jobId)
+        continue
+      }
+      const active = this.dispatched.has(job.jobId)
+      if (active) {
+        if (job.serialKey !== undefined) blocked.add(job.serialKey)
+        continue
+      }
+      if (job.state !== 'accepted' && job.state !== 'queued') continue
+      if (job.serialKey !== undefined && blocked.has(job.serialKey)) continue
+      if (this.dispatched.size >= max) continue
+      if (job.serialKey !== undefined) blocked.add(job.serialKey)
+      this.safeStart(job)
+    }
+  }
+
+  /** Re-run scheduling now (live `jobs.maxConcurrent` change). */
+  reschedule(): void {
+    this.schedule()
+  }
+
+  /** Build a read-only inspection reply for one job, bounded by `depth`. */
+  private async inspect(request: JobInspectRequest): Promise<JobInspection> {
+    const job = this.requireJob(request.jobId, request.fence)
+    const depth = Math.max(1, Math.min(200, request.depth ?? 20))
+    const now = this.now()
+    const elapsedMs = Math.max(0, (job.finishedAt ?? now) - (job.startedAt ?? job.acceptedAt))
+    let evidence: JobInspectionEvidence | undefined
+    try {
+      evidence = await this.executor.inspect?.(job, depth)
+    } catch {
+      // Evidence gathering is read-only and best-effort; the ledger still answers.
+      evidence = undefined
+    }
+    const recentTools = (evidence?.recentTools ?? []).slice(-depth)
+    const subagents = (evidence?.subagents ?? []).slice(0, depth)
+    const trackedCalls = this.toolCalls.get(job.jobId) ?? 0
+    const tokens = Math.max(job.usage, evidence?.tokens ?? 0)
+    return {
+      type: 'job.inspection',
+      requestId: request.requestId,
+      jobId: job.jobId,
+      fence: job.fence,
+      state: job.state,
+      elapsedMs,
+      currentStep: evidence?.currentStep ?? null,
+      lastAssistantText: evidence?.lastAssistantText ?? null,
+      recentTools,
+      subagents,
+      usage: { tokens, toolCalls: evidence?.toolCalls ?? trackedCalls },
+      lastError: evidence?.lastError ?? job.lastError ?? null,
+    }
+  }
+
   private safeStart(job: StoredJob): void {
     job.state = 'queued'
     this.state.putJob(job)
     void this.state.save()
+    this.dispatched.add(job.jobId)
     void this.executor.start(job).catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error)
       this.state.setLastError(message)
@@ -487,7 +583,9 @@ export class WorkerCore {
     if (job === undefined) return
     if (TERMINAL.has(job.state) && job.state !== 'interrupted') return
     job.state = status
+    job.finishedAt = this.now()
     this.state.putJob(job)
+    this.dispatched.delete(jobId)
     this.closeAsks(jobId, status === 'cancelled' ? 'cancelled' : 'expired', status === 'cancelled' ? 'cancel' : 'expired')
     if (emit) {
       const declared: Effect = effects ?? this.effectsFor(jobId, status)
@@ -503,6 +601,7 @@ export class WorkerCore {
     this.mutatingJobs.delete(jobId)
     this.grantedApprovals.delete(jobId)
     void this.state.save()
+    this.schedule()
   }
 
   /** Whether a tool call is side-effect free under the current settings. */
@@ -576,13 +675,16 @@ export class WorkerCore {
     if (job.state !== 'running') return
     void this.executor.cancel(job, 'budget').catch(() => undefined)
     job.state = 'budget'
+    job.finishedAt = this.now()
     this.state.putJob(job)
+    this.dispatched.delete(job.jobId)
     this.closeAsks(job.jobId, 'expired', 'timeout')
     this.emit({
       type: 'job.result', jobId: job.jobId, fence: job.fence, status: 'budget',
       summary: `Stopped at the job budget: ${reason}.`, usage: { tokens: job.usage }, stopReason: reason, effects: 'unknown',
     })
     void this.state.save()
+    this.schedule()
   }
 
   private openAskWithId(jobId: string, kind: AskKind, text: string, options?: readonly AskOption[], tool?: string, effect?: string): { askId: string; answer: Promise<AskAnswerValue | undefined> } {

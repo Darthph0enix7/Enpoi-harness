@@ -1,0 +1,21 @@
+{
+  "schema": "job-inspection.schema.json",
+  "valid": false,
+  "data": {
+    "type": "job.inspection",
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 3,
+    "state": "running",
+    "elapsedMs": -1,
+    "currentStep": null,
+    "lastAssistantText": null,
+    "recentTools": [],
+    "subagents": [],
+    "usage": {
+      "tokens": 0,
+      "toolCalls": 0
+    },
+    "lastError": null
+  }
+}

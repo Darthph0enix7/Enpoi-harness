@@ -10,7 +10,7 @@
 import { PROTOCOL_VERSION } from './types.ts'
 import type {
   Ack, AskClosedEvent, AskOpenEvent, HubRequest, JobAcceptedEvent,
-  JobActivityEvent, JobProgressEvent, JobResultEvent, PluginEvent, StatusEvent,
+  JobActivityEvent, JobInspection, JobProgressEvent, JobResultEvent, PluginEvent, StatusEvent,
 } from './types.ts'
 
 /** One protocol refusal; `code` is stable and safe to branch on. */
@@ -130,15 +130,21 @@ function limits(value: unknown): { tokens?: number; wallMs?: number; toolCalls?:
   }
 }
 
-function context(value: unknown): { conversationTail: string[]; operatorFacts?: string[]; devices?: string[]; rules?: string[]; knowledge?: string } {
+function context(value: unknown): { conversationTail: string[]; operatorFacts?: string[]; devices?: string[]; rules?: string[]; knowledge?: string; serialKey?: string } {
   if (!isRecord(value)) fail('"context" must be an object')
-  keys(value, ['conversationTail', 'operatorFacts', 'devices', 'rules', 'knowledge'], ['conversationTail'])
+  keys(value, ['conversationTail', 'operatorFacts', 'devices', 'rules', 'knowledge', 'serialKey'], ['conversationTail'])
+  let serialKey: string | undefined
+  if (value.serialKey !== undefined) {
+    serialKey = text(value.serialKey, 'context.serialKey', 1, 128)
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(serialKey)) fail('"context.serialKey" has an invalid shape')
+  }
   return {
     conversationTail: stringArray(value.conversationTail, 'context.conversationTail', 24, 2000),
     ...value.operatorFacts === undefined ? {} : { operatorFacts: stringArray(value.operatorFacts, 'context.operatorFacts', 64, 1000) },
     ...value.devices === undefined ? {} : { devices: stringArray(value.devices, 'context.devices', 32, 500) },
     ...value.rules === undefined ? {} : { rules: stringArray(value.rules, 'context.rules', 32, 500) },
     ...value.knowledge === undefined ? {} : { knowledge: text(value.knowledge, 'context.knowledge', 0, 65536) },
+    ...serialKey === undefined ? {} : { serialKey },
   }
 }
 
@@ -255,6 +261,17 @@ export function parseRequest(input: unknown): HubRequest {
       keys(input, ['type', 'seq'], ['type', 'seq'])
       return { type: 'stream.ack', seq: integer(input.seq, 'seq', 0) }
     }
+    case 'job.inspect': {
+      keys(input, ['type', 'jobId', 'fence', 'requestId', 'depth'], ['type', 'jobId', 'fence', 'requestId'])
+      return {
+        type: 'job.inspect', ...jobBase(input),
+        ...input.depth === undefined ? {} : { depth: integer(input.depth, 'depth', 1, 200) },
+      }
+    }
+    case 'job.question': {
+      keys(input, ['type', 'jobId', 'fence', 'requestId', 'question'], ['type', 'jobId', 'fence', 'requestId', 'question'])
+      return { type: 'job.question', ...jobBase(input), question: text(input.question, 'question', 1, 2000) }
+    }
     default:
       fail(`unknown message type "${input.type}"`, { type: input.type })
   }
@@ -357,10 +374,11 @@ export function validatePluginEvent(input: unknown): PluginEvent {
       return input as unknown as JobProgressEvent
     }
     case 'job.activity': {
-      validateJobEventBase(input, ['kind', 'label', 'sessionId'], ['kind', 'label', 'seq'])
-      if (!['tool', 'subagent', 'model'].includes(String(input.kind))) fail('"kind" must be tool, subagent, or model')
+      validateJobEventBase(input, ['kind', 'label', 'sessionId', 'requestId'], ['kind', 'label', 'seq'])
+      if (!['tool', 'subagent', 'model', 'steer.received'].includes(String(input.kind))) fail('"kind" must be tool, subagent, model, or steer.received')
       text(input.label, 'label', 1, 200)
       optionalText(input.sessionId, 'sessionId', 128)
+      optionalText(input.requestId, 'requestId', 128)
       return input as unknown as JobActivityEvent
     }
     case 'ask.open':
@@ -393,10 +411,11 @@ export function validateStatus(input: unknown): StatusEvent {
     if (!Array.isArray(rows) || rows.length > 64) fail(`"${field}" must be an array of at most 64`)
     for (const row of rows) {
       if (!isRecord(row)) fail(`"${field}[]" must be an object`)
-      keys(row, ['jobId', 'fence', 'goal'], ['jobId', 'fence'])
+      keys(row, ['jobId', 'fence', 'goal', 'sessionId'], ['jobId', 'fence'])
       jobId(row.jobId)
       fence(row.fence)
       optionalText(row.goal, `${field}[].goal`, 200)
+      optionalText(row.sessionId, `${field}[].sessionId`, 128)
     }
   }
   if (!Array.isArray(input.openAsks) || input.openAsks.length > 64) fail('"openAsks" must be an array of at most 64')
@@ -477,6 +496,47 @@ function toolList(value: unknown, name: string): void {
   for (const tool of value) text(tool, `${name}[]`, 0, 256)
 }
 
+/** Validate one `job.inspection` reply (provisional v1 extension). */
+export function validateInspection(input: unknown): JobInspection {
+  if (!isRecord(input)) fail('inspection must be a JSON object')
+  keys(input,
+    ['type', 'requestId', 'jobId', 'fence', 'state', 'elapsedMs', 'currentStep', 'lastAssistantText', 'recentTools', 'subagents', 'usage', 'lastError'],
+    ['type', 'requestId', 'jobId', 'fence', 'state', 'elapsedMs', 'currentStep', 'lastAssistantText', 'recentTools', 'subagents', 'usage', 'lastError'])
+  if (input.type !== 'job.inspection') fail('"type" must be "job.inspection"')
+  requestId(input.requestId)
+  jobId(input.jobId)
+  fence(input.fence)
+  if (!['accepted', 'queued', 'running', 'waiting', 'done', 'failed', 'cancelled', 'budget', 'interrupted'].includes(String(input.state))) {
+    fail('"state" is not a job state')
+  }
+  integer(input.elapsedMs, 'elapsedMs', 0)
+  if (input.currentStep !== null) optionalText(input.currentStep, 'currentStep', 500)
+  if (input.lastAssistantText !== null) optionalText(input.lastAssistantText, 'lastAssistantText', 8000)
+  if (!Array.isArray(input.recentTools) || input.recentTools.length > 200) fail('"recentTools" must be an array of at most 200')
+  for (const row of input.recentTools) {
+    if (!isRecord(row)) fail('"recentTools[]" must be an object')
+    keys(row, ['name', 'summary', 'status', 'durationMs'], ['name', 'summary', 'status', 'durationMs'])
+    text(row.name, 'recentTools[].name', 1, 160)
+    optionalText(row.summary, 'recentTools[].summary', 200)
+    if (!['ok', 'error', 'running'].includes(String(row.status))) fail('"recentTools[].status" must be ok, error, or running')
+    integer(row.durationMs, 'recentTools[].durationMs', 0)
+  }
+  if (!Array.isArray(input.subagents) || input.subagents.length > 200) fail('"subagents" must be an array of at most 200')
+  for (const row of input.subagents) {
+    if (!isRecord(row)) fail('"subagents[]" must be an object')
+    keys(row, ['role', 'state', 'task'], ['role', 'state', 'task'])
+    text(row.role, 'subagents[].role', 1, 96)
+    text(row.state, 'subagents[].state', 1, 64)
+    optionalText(row.task, 'subagents[].task', 500)
+  }
+  if (!isRecord(input.usage)) fail('"usage" must be an object')
+  keys(input.usage, ['tokens', 'toolCalls'], ['tokens', 'toolCalls'])
+  integer(input.usage.tokens, 'usage.tokens', 0)
+  integer(input.usage.toolCalls, 'usage.toolCalls', 0)
+  if (input.lastError !== null) optionalText(input.lastError, 'lastError', 500)
+  return input as unknown as JobInspection
+}
+
 /** Validate one coordinator acknowledgement. */
 export function validateAck(input: unknown): Ack {
   if (!isRecord(input)) fail('ack must be a JSON object')
@@ -523,7 +583,9 @@ export function validateVector(schema: string, data: unknown): unknown {
     case 'memory-rescind.schema.json':
     case 'status-get.schema.json':
     case 'tools-refresh.schema.json':
-    case 'stream-ack.schema.json': {
+    case 'stream-ack.schema.json':
+    case 'job-inspect.schema.json':
+    case 'job-question.schema.json': {
       const request = parseRequest(data)
       if (request.type === 'stream.ack') return request
       return request
@@ -537,6 +599,8 @@ export function validateVector(schema: string, data: unknown): unknown {
       return validatePluginEvent(data)
     case 'status.schema.json':
       return validateStatus(data)
+    case 'job-inspection.schema.json':
+      return validateInspection(data)
     case 'ack.schema.json':
       return validateAck(data)
     default:

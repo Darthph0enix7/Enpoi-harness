@@ -12,7 +12,7 @@ it('builds a Jarvis page exposing every jarvis setting with zh/en copy', () => {
   for (const expected of [
     'enabled', 'workdir', 'hub.url', 'hub.credential', 'hub.mcpUrl', 'listen.port', 'browser.url',
     'orchestrator.route', 'subagents.route', 'subagents.roles', 'hubRouteOverride', 'allowedRoutes',
-    'limits.defaultTokens', 'limits.maxTokens', 'limits.maxConcurrentSubagents', 'asks.timeoutMs',
+    'jobs.maxConcurrent', 'limits.defaultTokens', 'limits.maxTokens', 'limits.maxConcurrentSubagents', 'asks.timeoutMs',
     'fullAccess', 'debug', 'visibility.hideSessions', 'resume.afterRestart', 'guard.shellTimeoutMs',
     'effects.readOnlyTools', 'memory.path', 'memory.searchOtherStores', 'memory.keepOnRemove',
     'skills.dir', 'skills.include', 'tools.dir', 'mcpServers', 'roles.errand', 'roles.organizer', 'prompt',

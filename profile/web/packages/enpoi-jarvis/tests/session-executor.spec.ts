@@ -48,23 +48,38 @@ async function harness(route = 'test/provider-model', budgeted = false, allowedR
   const root = mkdtempSync(join(tmpdir(), 'jarvis-exec-'))
   roots.push(root)
   const calls: { create: unknown[]; prompts: unknown[]; cancels: unknown[]; models: unknown[]; queue: unknown[] } = { create: [], prompts: [], cancels: [], models: [], queue: [] }
-  const inbox = {
-    nextTurn: [] as { id: string; source: { rpcId: string } }[],
-    nextStep: [] as { id: string; source: { rpcId: string } }[],
-  }
+  const agents = new Map<string, {
+    session: { id: string }
+    inbox: { nextTurn: { id: string; source: { rpcId: string } }[]; nextStep: { id: string; source: { rpcId: string } }[] }
+  }>()
+  let createdSessions = 0
   const controller = {
-    create: async (request: unknown) => { calls.create.push(request); return { sessionId: 'sess-orchestrator' } },
-    prompt: async (request: { requestId: string }) => {
+    create: async (request: unknown) => {
+      calls.create.push(request)
+      createdSessions += 1
+      const sessionId = `sess-job-${String(createdSessions)}`
+      agents.set(sessionId, { session: { id: sessionId }, inbox: { nextTurn: [], nextStep: [] } })
+      return { sessionId }
+    },
+    prompt: async (request: { requestId: string; sessionId: string; mode: string }) => {
       calls.prompts.push(request)
-      inbox.nextTurn.push({ id: `msg-${calls.prompts.length}`, source: { rpcId: request.requestId } })
+      const agent = agents.get(request.sessionId)
+      if (agent === undefined) throw new Error(`no live agent for ${request.sessionId}`)
+      const list = request.mode === 'steer' ? agent.inbox.nextStep : agent.inbox.nextTurn
+      list.push({ id: `msg-${String(calls.prompts.length)}`, source: { rpcId: request.requestId } })
       return { accepted: true as const }
     },
     cancel: (request: unknown) => { calls.cancels.push(request); return { accepted: true as const } },
     selectModel: async (request: unknown) => { calls.models.push(request); return {} },
-    updateQueue: async (request: { itemId: string }) => {
+    updateQueue: async (request: { sessionId: string; itemId: string }) => {
       calls.queue.push(request)
-      const index = inbox.nextTurn.findIndex(message => message.id === request.itemId)
-      if (index >= 0) inbox.nextTurn.splice(index, 1)
+      const agent = agents.get(request.sessionId)
+      if (agent !== undefined) {
+        for (const list of [agent.inbox.nextTurn, agent.inbox.nextStep]) {
+          const index = list.findIndex(message => message.id === request.itemId)
+          if (index >= 0) list.splice(index, 1)
+        }
+      }
       return { accepted: true as const }
     },
     executionState: () => ({ latch: 'running', activeDescendants: 1 }),
@@ -78,9 +93,8 @@ async function harness(route = 'test/provider-model', budgeted = false, allowedR
       return { read: () => ({ terminal: state.terminal, usage: { tokens: 0 } }), dispose: () => {} }
     },
   }
-  const agent = { session: { id: 'sess-orchestrator' }, inbox }
   const fake = fakeContext({
-    sessionController: controller, agents: { get: () => agent },
+    sessionController: controller, agents: { get: (id: string) => agents.get(id) },
     ...(budgeted ? { sessionBudgets } : {}),
     ...(options.services ?? {}),
   })
@@ -127,22 +141,22 @@ it('attaches the harness session budget and reports a budget terminal', async ()
   const jobId = jid('b')
   await core.handle({ type: 'job.submit', requestId: rid('be1'), jobId, fence: 1, goal: 'budgeted', context })
   expect(budgets).toHaveLength(1)
-  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'budgeted') }] } })
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'budgeted') }] } })
   await waitFor(events, event => event.type === 'job.accepted')
   budgets[0]!.terminal = 'budget'
-  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'turn/end', seq: 2, time: 2, data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'hook' } } } })
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'turn/end', seq: 2, time: 2, data: { turn: 1, reason: { kind: 'aborted', reason: { kind: 'hook' } } } })
   const result = await waitFor(events, event => event.type === 'job.result')
   expect(result).toMatchObject({ status: 'budget' })
   await core.shutdown()
 })
 
-it('queues the job marker into the long-lived orchestrator and records the route', async () => {
+it('creates a fresh jarvis-preset session per job, queues the marker there and records the route', async () => {
   const { core, calls } = await harness('provider/model-x')
   const jobId = jid('1')
   await core.handle({ type: 'job.submit', requestId: rid('q1'), jobId, fence: 1, goal: 'Do the thing', context })
   expect(calls.create).toHaveLength(1)
-  expect(calls.models).toContainEqual({ sessionId: 'sess-orchestrator', provider: 'provider', model: 'model-x', persistDefault: false })
-  expect(calls.prompts[0]).toMatchObject({ sessionId: 'sess-orchestrator', mode: 'queue' })
+  expect(calls.models).toContainEqual({ sessionId: 'sess-job-1', provider: 'provider', model: 'model-x', persistDefault: false })
+  expect(calls.prompts[0]).toMatchObject({ sessionId: 'sess-job-1', mode: 'queue' })
   const text = (calls.prompts[0] as { content: { text: string }[] }).content[0]!.text
   expect(text).toContain(`[JARVIS-JOB ${jobId} 1]`)
   expect(text).toContain('Do the thing')
@@ -196,11 +210,11 @@ it('turns session events into accepted, activity, usage and a result with effect
   const { core, fake, events } = await harness()
   const jobId = jid('events')
   await core.handle({ type: 'job.submit', requestId: rid('ev1'), jobId, fence: 1, goal: 'work', context })
-  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'work') }] } })
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'work') }] } })
   expect((await waitFor(events, event => event.type === 'job.accepted')).type).toBe('job.accepted')
-  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'tool/call', seq: 2, time: 2, data: { turn: 1, step: 1, callId: 'c1', name: 'calendar_agenda', arguments: '{}' } })
-  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'assistant/message', seq: 3, time: 3, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'Six events added.' }] }, stream: [], usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 1 } } })
-  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } } })
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'tool/call', seq: 2, time: 2, data: { turn: 1, step: 1, callId: 'c1', name: 'calendar_agenda', arguments: '{}' } })
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'assistant/message', seq: 3, time: 3, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'Six events added.' }] }, stream: [], usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 1 } } })
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } } })
   const result = await waitFor(events, event => event.type === 'job.result')
   expect(result).toMatchObject({ status: 'done', summary: 'Six events added.', usage: { tokens: 18 }, effects: 'none' })
   expect(events.some(event => event.type === 'job.activity' && event.kind === 'tool')).toBe(true)
@@ -211,9 +225,9 @@ it('forwards an approval to the hub and returns allowed-once', async () => {
   const { core, fake, events } = await harness()
   const jobId = jid('ask')
   await core.handle({ type: 'job.submit', requestId: rid('ap1'), jobId, fence: 1, goal: 'ask', context })
-  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'ask') }] } })
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'ask') }] } })
   const [pending] = fake.emit('approval/request', {
-    agent: { session: { id: 'sess-orchestrator' } }, toolName: 'calendar_write', reason: 'Create six events', callId: 'c1',
+    agent: { session: { id: 'sess-job-1' } }, toolName: 'calendar_write', reason: 'Create six events', callId: 'c1',
   }, () => new Promise<string>(() => {})) as [Promise<string>]
   const open = await waitFor(events, event => event.type === 'ask.open')
   if (open.type !== 'ask.open') throw new Error('wrong event')
@@ -226,9 +240,9 @@ it('answers a question through the hub with structured selections', async () => 
   const { core, fake, events } = await harness()
   const jobId = jid('q')
   await core.handle({ type: 'job.submit', requestId: rid('q1'), jobId, fence: 1, goal: 'question', context })
-  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'question') }] } })
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'question') }] } })
   const [pending] = fake.emit('user-questions/request', {
-    agent: { session: { id: 'sess-orchestrator' } },
+    agent: { session: { id: 'sess-job-1' } },
     questions: [{ id: 'courses', question: 'Which courses?', options: [{ label: 'Analysis 1' }, { label: 'Algorithms' }] }],
   }, () => new Promise(() => {})) as [Promise<{ answers: { id: string; selected: string[] }[] }>]
   const open = await waitFor(events, event => event.type === 'ask.open')
@@ -260,12 +274,12 @@ it('steers a running job and cancels the turn with stop-all', async () => {
   const { core, fake, calls, events } = await harness()
   const jobId = jid('run')
   await core.handle({ type: 'job.submit', requestId: rid('r1'), jobId, fence: 1, goal: 'running', context })
-  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'running') }] } })
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'running') }] } })
   await waitFor(events, event => event.type === 'job.accepted')
   await core.handle({ type: 'job.steer', requestId: rid('r2'), jobId, fence: 1, text: 'use the primary calendar' })
   expect(calls.prompts.at(-1)).toMatchObject({ mode: 'steer' })
   await core.handle({ type: 'job.cancel', requestId: rid('r3'), jobId, fence: 1, reason: 'stop' })
-  expect(calls.cancels.at(-1)).toMatchObject({ sessionId: 'sess-orchestrator', intent: 'stop-all' })
+  expect(calls.cancels.at(-1)).toMatchObject({ sessionId: 'sess-job-1', intent: 'stop-all' })
   await waitFor(events, event => event.type === 'job.result' && event.status === 'cancelled')
   await core.shutdown()
 })
@@ -274,8 +288,8 @@ it('maps a sub-agent session back to the parent job', async () => {
   const { core, fake, events } = await harness()
   const jobId = jid('child')
   await core.handle({ type: 'job.submit', requestId: rid('c1'), jobId, fence: 1, goal: 'delegate', context })
-  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'delegate') }] } })
-  await fake.emit('subagent/start', { id: 'child-1', parentSessionId: 'sess-orchestrator', role: 'organizer' })
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'delegate') }] } })
+  await fake.emit('subagent/start', { id: 'child-1', parentSessionId: 'sess-job-1', role: 'organizer' })
   await fake.emit('session/event', { id: 'child-1' }, { type: 'tool/call', seq: 1, time: 1, data: { turn: 1, step: 1, callId: 'c1', name: 'calendar_write', arguments: '{}' } })
   expect(events.some(event => event.type === 'job.activity' && event.kind === 'subagent' && event.jobId === jobId)).toBe(true)
   expect(events.some(event => event.type === 'job.activity' && event.kind === 'tool' && event.jobId === jobId)).toBe(true)
@@ -287,7 +301,7 @@ it('seeds full-access permission events on the created orchestrator session', as
   const appended: { type: string; data: unknown }[] = []
   const session = { append: (type: string, data: unknown) => { appended.push({ type, data }) } }
   const { core } = await harness('test/model', false, [], true, {
-    services: { sessions: { get: (id: string) => id === 'sess-orchestrator' ? session : undefined } },
+    services: { sessions: { get: (id: string) => id === 'sess-job-1' ? session : undefined } },
   })
   const jobId = jid('full')
   await core.handle({ type: 'job.submit', requestId: rid('fa1'), jobId, fence: 1, goal: 'run', context })
@@ -305,8 +319,8 @@ it('guard denies repeated shell calls per job and times out a hung shell', async
   })
   const jobId = jid('guard')
   await core.handle({ type: 'job.submit', requestId: rid('g1'), jobId, fence: 1, goal: 'shell', context })
-  await fake.emit('session/event', { id: 'sess-orchestrator' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'shell') }] } })
-  const exec = { name: 'bash', agent: { session: { id: 'sess-orchestrator' } } }
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'shell') }] } })
+  const exec = { name: 'bash', agent: { session: { id: 'sess-job-1' } } }
   const next = async () => ({ kind: 'allow' as const })
   for (let index = 0; index < 2; index += 1) {
     const [decision] = fake.emit('tools/pre-execute', exec, next) as [Promise<unknown>]
@@ -318,7 +332,7 @@ it('guard denies repeated shell calls per job and times out a hung shell', async
   expect(denied.info?.code).toBe('SHELL_CALL_LIMIT')
 
   const upstream = new AbortController()
-  const dispatch = { name: 'bash', agent: { session: { id: 'sess-orchestrator' } }, signal: upstream.signal }
+  const dispatch = { name: 'bash', agent: { session: { id: 'sess-job-1' } }, signal: upstream.signal }
   const hung = fake.emit('tools/execute', dispatch, async () => await new Promise((resolve) => {
     dispatch.signal.addEventListener('abort', () => { resolve({ isError: false }) })
   })) as [Promise<{ isError: boolean; error?: { info?: { code?: string } } }>]
@@ -326,5 +340,101 @@ it('guard denies repeated shell calls per job and times out a hung shell', async
   expect(result.isError).toBe(true)
   expect(result.error?.info?.code).toBe('SHELL_TIMED_OUT')
   expect(dispatch.signal).toBe(upstream.signal)
+  await core.shutdown()
+})
+
+it('emits steer.received when the job session admits the steer as a durable user/message', async () => {
+  const { core, fake, calls, events } = await harness()
+  const jobId = jid('steer')
+  await core.handle({ type: 'job.submit', requestId: rid('st1'), jobId, fence: 1, goal: 'steer me', context })
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'steer me') }] } })
+  await waitFor(events, event => event.type === 'job.accepted' && event.jobId === jobId)
+  await core.handle({ type: 'job.steer', requestId: rid('st2'), jobId, fence: 1, text: 'use the primary calendar' })
+  const steerPrompt = calls.prompts.at(-1) as { requestId: string; sessionId: string; mode: string }
+  expect(steerPrompt).toMatchObject({ sessionId: 'sess-job-1', mode: 'steer' })
+  // The steer is only confirmed once the durable user/message with its rpcId appears.
+  expect(events.some(event => event.type === 'job.activity' && event.kind === 'steer.received')).toBe(false)
+  await fake.emit('session/event', { id: 'sess-job-1' }, {
+    type: 'user/message', seq: 2, time: 2,
+    data: { content: [{ type: 'text', text: 'use the primary calendar' }], source: { kind: 'user', rpcId: steerPrompt.requestId } },
+  })
+  const received = await waitFor(events, event => event.type === 'job.activity' && event.kind === 'steer.received')
+  expect(received).toMatchObject({ jobId, fence: 1, kind: 'steer.received', sessionId: 'sess-job-1', requestId: steerPrompt.requestId })
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'assistant/message', seq: 3, time: 3, data: { turn: 1, step: 2, message: { role: 'assistant', content: [{ type: 'text', text: 'Steered and finished.' }] }, stream: [] } })
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'turn/end', seq: 4, time: 4, data: { turn: 1, reason: { kind: 'completed' } } })
+  const result = await waitFor(events, event => event.type === 'job.result' && event.jobId === jobId)
+  expect(result).toMatchObject({ status: 'done' })
+  expect((received as { seq: number }).seq).toBeLessThan((result as { seq: number }).seq)
+  await core.shutdown()
+})
+
+it('ignores a job marker emitted on a different job session (no cross-talk)', async () => {
+  const { core, fake, events } = await harness()
+  const one = jid('xt-a'), two = jid('xt-b')
+  await core.handle({ type: 'job.submit', requestId: rid('x1'), jobId: one, fence: 1, goal: 'one', context })
+  await core.handle({ type: 'job.submit', requestId: rid('x2'), jobId: two, fence: 1, goal: 'two', context })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  // Job one's marker arriving on job two's session must not start either job.
+  await fake.emit('session/event', { id: 'sess-job-2' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(one, 'one') }] } })
+  expect(events.some(event => event.type === 'job.accepted' && event.jobId === one)).toBe(false)
+  await fake.emit('session/event', { id: 'sess-job-2' }, { type: 'user/message', seq: 2, time: 2, data: { content: [{ type: 'text', text: marker(two, 'two') }] } })
+  expect((await waitFor(events, event => event.type === 'job.accepted' && event.jobId === two)).type).toBe('job.accepted')
+  expect(events.some(event => event.type === 'job.accepted' && event.jobId === one)).toBe(false)
+  await core.shutdown()
+})
+
+it('inspects a job session from sessionQuery evidence with shape-only argument summaries', async () => {
+  const sessionEvents = [
+    { type: 'user/message', seq: 1, time: 900, data: { content: [{ type: 'text', text: 'start' }] } },
+    { type: 'assistant/message', seq: 2, time: 950, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'Working on it.' }] } } },
+    { type: 'tool/call', seq: 3, time: 1000, data: { turn: 1, step: 1, callId: 'c1', name: 'mcp__jarvis-hub__calendar_event_upsert', arguments: JSON.stringify({ event: { title: 'SECRET_TITLE_VALUE' }, calendarId: 'secret-calendar-id', token: 'SUPER_SECRET_TOKEN' }) } },
+    { type: 'tool/result', seq: 4, time: 1050, data: { turn: 1, step: 1, message: { role: 'tool', toolCallId: 'c1', isError: false } } },
+    { type: 'tool/call', seq: 5, time: 1100, data: { turn: 1, step: 2, callId: 'c2', name: 'bash', arguments: JSON.stringify({ command: 'cat /etc/shadow', cwd: '/home/operator/private' }) } },
+  ]
+  const observed: string[] = []
+  const services = {
+    sessionQuery: { observeSession: async (id: string) => ({ events: sessionEvents, dispose: () => { observed.push(id) } }) },
+    subagents: { listDescendants: async () => [{ id: 'child-1', label: 'errand' }] },
+  }
+  const { core, fake, events } = await harness('test/model', false, [], true, { services })
+  const jobId = jid('inspectse')
+  await core.handle({ type: 'job.submit', requestId: rid('is1'), jobId, fence: 1, goal: 'inspect', context })
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'inspect') }] } })
+  await waitFor(events, event => event.type === 'job.accepted' && event.jobId === jobId)
+  const inspection = await core.handle({ type: 'job.inspect', requestId: rid('is2'), jobId, fence: 1, depth: 10 }) as {
+    type: string; state: string; currentStep: string | null; lastAssistantText: string | null
+    recentTools: { name: string; summary: string; status: string; durationMs: number }[]
+    subagents: { role: string; state: string; task: string }[]
+    usage: { tokens: number; toolCalls: number }; lastError: string | null
+  }
+  expect(inspection).toMatchObject({
+    type: 'job.inspection', jobId, fence: 1, state: 'running',
+    currentStep: 'calling bash', lastAssistantText: 'Working on it.',
+    usage: { toolCalls: 2 }, lastError: null,
+  })
+  expect(inspection.recentTools).toHaveLength(2)
+  expect(inspection.recentTools[0]).toMatchObject({ name: 'mcp__jarvis-hub__calendar_event_upsert', status: 'ok', durationMs: 50 })
+  expect(inspection.recentTools[0]!.summary).toContain('event')
+  expect(inspection.recentTools[0]!.summary).toContain('calendarId')
+  expect(inspection.recentTools[1]).toMatchObject({ name: 'bash', status: 'running', durationMs: 0 })
+  const serialized = JSON.stringify(inspection)
+  for (const secret of ['SECRET_TITLE_VALUE', 'secret-calendar-id', 'SUPER_SECRET_TOKEN', 'cat /etc/shadow', '/home/operator/private']) {
+    expect(serialized).not.toContain(secret)
+  }
+  expect(inspection.subagents.some(row => row.role === 'errand' && row.state === 'ended')).toBe(true)
+  expect(observed).toContain('sess-job-1')
+  await expect(core.handle({ type: 'job.inspect', requestId: rid('is3'), jobId, fence: 2 })).rejects.toMatchObject({ code: 'protocol/stale-fence' })
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'turn/end', seq: 6, time: 1300, data: { turn: 1, reason: { kind: 'completed' } } })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  const finished = await core.handle({ type: 'job.inspect', requestId: rid('is4'), jobId, fence: 1 }) as { state: string; currentStep: string | null }
+  expect(finished).toMatchObject({ state: 'done', currentStep: null })
+  await core.shutdown()
+})
+
+it('refuses job.question with a clear unsupported error', async () => {
+  const { core } = await harness()
+  const jobId = jid('q109')
+  await core.handle({ type: 'job.submit', requestId: rid('q109a'), jobId, fence: 1, goal: 'question target', context })
+  await expect(core.handle({ type: 'job.question', requestId: rid('q109b'), jobId, fence: 1, question: 'How far?' })).rejects.toMatchObject({ code: 'job/unsupported' })
   await core.shutdown()
 })

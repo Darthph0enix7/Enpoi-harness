@@ -16,12 +16,21 @@ the same; settings writes are revision-fenced and optimistic. MCP server
 deletions clean up only the `capabilities.mcp` keys the plugin itself created
 (an explicit operator `true`/`false` always wins).
 Every value is a setting; no provider, model, path or limit is hard-coded in
-the implementation. Every field is volatile/live: routes, limits, debug, asks,
-guard, effects and the hub credential take effect on the next use; `prompt`,
-`roles`, `hub.url`/`hub.mcpUrl` and `browser.url` re-register the preset and
-roles in place (the orchestrator session is recycled at the next idle turn);
-`enabled`, `workdir`, `listen.port` and visibility reload only this plugin's
-Cordis fiber (never the harness).
+the implementation. Every field is volatile/live: routes, jobs.maxConcurrent,
+limits, debug, asks, guard, effects and the hub credential take effect on the
+next use; `prompt`, `roles`, `hub.url`/`hub.mcpUrl` and `browser.url`
+re-register the preset and roles in place (each job gets a fresh session, so no
+long-lived orchestrator session is recycled); `enabled`, `workdir`,
+`listen.port` and visibility reload only this plugin's Cordis fiber (never the
+harness).
+
+Jobs run in parallel: every job gets its own fresh session in the Jarvis
+workspace created with the `jarvis` preset (shared memory, skills, tools and
+MCP), so budgets, cancel, steering, asks and crash handling are per job. The
+hub may send `context.serialKey`; jobs sharing a key run one after another.
+There is no long-lived orchestrator session; `status.orchestrator` aggregates
+the live job sessions for wire compatibility and `status.running[]` carries each
+running job's `sessionId`.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -42,7 +51,8 @@ Cordis fiber (never the harness).
 | `hubRouteOverride` | bool | `true` | Let the hub request a route per job within `allowedRoutes` |
 | `allowedRoutes` | list | empty | Routes the hub may request; empty means every harness-visible route |
 | `prompt` | text | shipped prompt | `jarvis` preset prompt; editable and resettable by restoring the shipped text |
-| `visibility.hideSessions` | bool | `false` | D7; applied when the W66 visibility seam exists |
+| `visibility.hideSessions` | bool | `true` | Hide the Jarvis workspace's per-job sessions from the main session lists (they stay grouped under the Jarvis workspace); set `false` to show them |
+| `jobs.maxConcurrent` | int | `3` | Maximum Jarvis jobs running at once (1..64); each job has its own session, extra jobs queue. `1` = one job at a time (old serial behaviour). Live |
 | `debug` | bool | `true` now, `false` at release | D8; when off no `job.activity` events are emitted |
 | `memory.path` | path | empty | Jarvis memory database path; empty uses `$DSH_HOME/jarvis/memory.db` (separate from coding memory) |
 | `memory.searchOtherStores` | bool | `false` | D9: let Jarvis `memory_search` include read-only matches from the coding memory store (labelled `coding:<origin>`); the reverse is never allowed |
@@ -55,7 +65,7 @@ Cordis fiber (never the harness).
 | `limits.maxToolCalls` | int | `0` | Ceiling on tool calls |
 | `limits.maxConcurrentSubagents` | int | `4` | D6/§5; documented limit (no per-preset concurrency seam yet — the harness limit comes from `enpoi-orchestration.parameters.subagents.maxActive`) |
 | `asks.timeoutMs` | int | `1800000` | Deadline for forwarded approvals/questions; then deny / no answer |
-| `fullAccess` | bool | `true` | Full-access Jarvis preset: new orchestrator sessions are seeded `danger-full-access` + approval `never`, so own tools/shell/files/internal probes raise no local asks; hub-side approvals stay hub decisions and forwarding still works if an ask arises |
+| `fullAccess` | bool | `true` | Full-access Jarvis preset: new job sessions are seeded `danger-full-access` + approval `never`, so own tools/shell/files/internal probes raise no local asks; hub-side approvals stay hub decisions and forwarding still works if an ask arises |
 | `roles.errand` / `roles.organizer` | text | shipped personas | Plugin-owned role texts; edited live and re-registered in place |
 | `effects.readOnlyTools` | list | shipped read-only patterns | Exact or `*` wildcard tool-name patterns treated as side-effect free; shipped defaults include `mcp`, `memory_search`, `skill`, read tools, web, MCP resource probes and the hub read-only roster; any other call reports `effects: unknown` |
 | `guard.shellTimeoutMs` | int | `120000` | Shell call deadline in Jarvis sessions; expiry aborts the signal (the shell kills the process) |
@@ -63,8 +73,7 @@ Cordis fiber (never the harness).
 | `resume.afterRestart` | bool | `false` | `false`: a plugin/harness restart ends an in-flight job `interrupted` (hub resubmits fence+1). `true`: the job is re-queued instead, for a harness that resumes turns in place after restart |
 
 Effective per-job budget: the hub request wins when non-zero, otherwise the
-operator default; `limits.max*` clamps both. Tokens are cumulative across the
-orchestrator and all sub-agents and include cache reads/writes.
+operator default; `limits.max*` clamps both. Tokens are cumulative across a job's session and all its sub-agents and include cache reads/writes.
 
 ## Jarvis-owned capabilities
 

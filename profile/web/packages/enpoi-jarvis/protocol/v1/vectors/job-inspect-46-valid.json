@@ -1,0 +1,10 @@
+{
+  "schema": "job-inspect.schema.json",
+  "valid": true,
+  "data": {
+    "type": "job.inspect",
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGB",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1
+  }
+}

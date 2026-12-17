@@ -58,6 +58,11 @@
           "goal": {
             "type": "string",
             "maxLength": 200
+          },
+          "sessionId": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "PROVISIONAL: root session running the job (present on running rows)."
           }
         },
         "required": [
@@ -86,6 +91,11 @@
           "goal": {
             "type": "string",
             "maxLength": 200
+          },
+          "sessionId": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "PROVISIONAL: root session running the job (present on running rows)."
           }
         },
         "required": [

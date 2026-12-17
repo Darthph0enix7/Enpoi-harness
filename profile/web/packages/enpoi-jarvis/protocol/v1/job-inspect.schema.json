@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/job-inspect.schema.json",
+  "title": "job.inspect v1 (PROVISIONAL)",
+  "description": "PROVISIONAL (doc 107/108, pending hub adoption): read-only live inspection of one job. Bounded by depth (list length cap; default 20, 1..200). A stale fence is refused with a rejected ack carrying the stale-fence reason. Argument summaries in the reply are shape-only (names/types/lengths), never values.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "job.inspect"
+    },
+    "jobId": {
+      "type": "string",
+      "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "description": "Durable hub job id (job_ plus a Crockford base32 ULID)."
+    },
+    "fence": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Attempt fence. The hub increments it on retry; the plugin rejects a stale value."
+    },
+    "requestId": {
+      "type": "string",
+      "pattern": "^req_[0-9A-Za-z]{8,64}$",
+      "description": "Hub request id. Repeating it returns the original result (idempotent)."
+    },
+    "depth": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 200,
+      "description": "Cap on recentTools/subagents list entries; default 20."
+    }
+  },
+  "required": [
+    "type",
+    "jobId",
+    "fence",
+    "requestId"
+  ],
+  "additionalProperties": false
+}

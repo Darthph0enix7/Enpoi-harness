@@ -56,6 +56,8 @@ export interface Config {
   visibility: { hideSessions: boolean }
   debug: boolean
   memory: { path: string; searchOtherStores: boolean; keepOnRemove: boolean }
+  /** Job scheduling: concurrent job sessions (default 3; 1 = old serial behaviour). */
+  jobs: { maxConcurrent: number }
   limits: {
     defaultTokens: number; defaultWallMs: number; defaultToolCalls: number
     maxTokens: number; maxWallMs: number; maxToolCalls: number
@@ -130,14 +132,17 @@ export const Config: Schema<Config> = Schema.object({
   allowedRoutes: live(Schema.array(Schema.string()).default([]).description('Routes the hub may request; empty means every harness-visible route.')),
   prompt: live(Schema.string().default(DEFAULT_JARVIS_PROMPT).description('Jarvis preset prompt. Reset it by restoring this shipped text.')),
   visibility: live(Schema.object({
-    hideSessions: Schema.boolean().default(false).description('Hide Jarvis sessions from the workspace lists (D7).'),
-  }).description('Visibility of Jarvis sessions.')),
+    hideSessions: Schema.boolean().default(true).description('Hide Jarvis job sessions from the main workspace session lists (they stay grouped under the Jarvis workspace).'),
+  }).description('Visibility of Jarvis job sessions.')),
   debug: live(Schema.boolean().default(true).description('Forward tool/sub-agent activity labels to the hub (D8).')),
   memory: live(Schema.object({
     path: Schema.string().default('').description('Jarvis memory database path; empty uses $DSH_HOME/jarvis/memory.db.'),
     searchOtherStores: Schema.boolean().default(false).description('Let Jarvis memory_search include read-only matches from the coding memory store (D9).'),
     keepOnRemove: Schema.boolean().default(true).description('Keep the Jarvis memory store when the plugin is removed.'),
   }).description('Jarvis memory store.')),
+  jobs: live(Schema.object({
+    maxConcurrent: Schema.natural().min(1).max(64).default(3).description('Concurrent Jarvis jobs, each in its own session; jobs beyond the cap queue. 1 = one job at a time (old behaviour).'),
+  }).description('Job concurrency.')),
   limits: live(Schema.object({
     defaultTokens: Schema.natural().default(0), defaultWallMs: Schema.natural().default(0), defaultToolCalls: Schema.natural().default(0),
     maxTokens: Schema.natural().default(0), maxWallMs: Schema.natural().default(0), maxToolCalls: Schema.natural().default(0),
@@ -485,6 +490,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
       subagentsRoute: current.subagents.route,
       readOnlyTools: current.effects.readOnlyTools,
       resumeAfterRestart: current.resume.afterRestart,
+      maxConcurrent: current.jobs?.maxConcurrent ?? 3,
     }
   }
   /** Re-list the hub MCP tool roster without remounting the preset. */
@@ -581,10 +587,12 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
       }),
       ...disabled.map(name => ({ name, enabled: false, state: 'disabled' })),
     ]
-    const sessionIds = [
+    const statusNow = core?.status()
+    const sessionIds = [...new Set([
       ...executorStatus.sessionId === null ? [] : [executorStatus.sessionId],
+      ...(statusNow?.running ?? []).flatMap(row => row.sessionId === undefined ? [] : [row.sessionId]),
       ...(executorStatus.subagents ?? []).map(row => row.id),
-    ]
+    ])]
     const sessions = sessionIds.map((sessionId) => {
       const tools = visibleMcpTools(sessionId)
       const perServer = configured
@@ -856,6 +864,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
       queueMicrotask(() => { void ctx.fiber.restart() })
       return
     }
+    if (touched('jobs')) core?.reschedule()
     if (!touched('prompt', 'roles', 'hub', 'browser', 'fullAccess', 'mcpServers', 'skills', 'tools')) return
     void (async () => {
       try {

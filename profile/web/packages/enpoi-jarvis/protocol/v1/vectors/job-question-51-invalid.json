@@ -1,0 +1,11 @@
+{
+  "schema": "job-question.schema.json",
+  "valid": false,
+  "data": {
+    "type": "job.question",
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1,
+    "question": ""
+  }
+}

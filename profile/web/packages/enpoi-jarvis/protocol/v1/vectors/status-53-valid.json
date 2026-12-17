@@ -1,0 +1,40 @@
+{
+  "schema": "status.schema.json",
+  "valid": true,
+  "data": {
+    "type": "status",
+    "pluginVersion": "1.0.0",
+    "protocolVersion": "1",
+    "orchestrator": {
+      "sessionId": "ses_01ARZ3NDEKTSV4RRFFQ69G5FGD",
+      "state": "busy"
+    },
+    "queued": [
+      {
+        "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG1",
+        "fence": 1
+      }
+    ],
+    "running": [
+      {
+        "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+        "fence": 1,
+        "goal": "uni calendar",
+        "sessionId": "ses_01ARZ3NDEKTSV4RRFFQ69G5FGD"
+      },
+      {
+        "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG2",
+        "fence": 1,
+        "goal": "weather",
+        "sessionId": "ses_01ARZ3NDEKTSV4RRFFQ69G5FGE"
+      }
+    ],
+    "openAsks": [],
+    "subagents": [],
+    "routes": {
+      "orchestrator": "opencode-go/deepseek-v4.1-flash",
+      "subagents": "inherit"
+    },
+    "usage": []
+  }
+}

@@ -37,6 +37,8 @@ export interface JobContext {
   readonly devices?: readonly string[]
   readonly rules?: readonly string[]
   readonly knowledge?: string
+  /** Optional scheduling key: jobs sharing it run one after another. */
+  readonly serialKey?: string
 }
 
 export interface JobSubmit {
@@ -138,10 +140,30 @@ export interface StreamAckRequest {
   readonly seq: number
 }
 
+/** Live read-only inspection of one job (provisional v1 extension, doc 107/108). */
+export interface JobInspectRequest {
+  readonly type: 'job.inspect'
+  readonly requestId: string
+  readonly jobId: string
+  readonly fence: number
+  /** Maximum list entries returned (default 20, 1..200). */
+  readonly depth?: number
+}
+
+/** Optional side question about a running job (provisional; may be refused unsupported). */
+export interface JobQuestionRequest {
+  readonly type: 'job.question'
+  readonly requestId: string
+  readonly jobId: string
+  readonly fence: number
+  readonly question: string
+}
+
 export type HubRequest =
   | JobSubmit | JobSteer | JobCancel | AskAnswerRequest
   | MemoryAddRequest | MemoryConfirmRequest | MemoryRescindRequest
   | StatusGetRequest | ToolsRefreshRequest | StreamAckRequest
+  | JobInspectRequest | JobQuestionRequest
 
 /** Response to one hub request. `status` is rejected when the plugin refused. */
 export interface Ack {
@@ -162,6 +184,39 @@ export interface JobSummary {
   readonly jobId: string
   readonly fence: number
   readonly goal?: string
+  /** Root session running the job (present on running rows). */
+  readonly sessionId?: string
+}
+
+/** One recent tool call summarized for inspection (argument names/types only, never values). */
+export interface JobInspectionTool {
+  readonly name: string
+  readonly summary: string
+  readonly status: 'ok' | 'error' | 'running'
+  readonly durationMs: number
+}
+
+/** One sub-agent row summarized for inspection. */
+export interface JobInspectionSubagent {
+  readonly role: string
+  readonly state: string
+  readonly task: string
+}
+
+/** Reply to `job.inspect` (provisional v1 extension, doc 107/108). */
+export interface JobInspection {
+  readonly type: 'job.inspection'
+  readonly requestId: string
+  readonly jobId: string
+  readonly fence: number
+  readonly state: JobState
+  readonly elapsedMs: number
+  readonly currentStep: string | null
+  readonly lastAssistantText: string | null
+  readonly recentTools: readonly JobInspectionTool[]
+  readonly subagents: readonly JobInspectionSubagent[]
+  readonly usage: { readonly tokens: number; readonly toolCalls: number }
+  readonly lastError: string | null
 }
 
 export interface OpenAskSummary {
@@ -197,9 +252,11 @@ export interface JobProgressEvent extends JobEventBase {
 
 export interface JobActivityEvent extends JobEventBase {
   readonly type: 'job.activity'
-  readonly kind: 'tool' | 'subagent' | 'model'
+  readonly kind: 'tool' | 'subagent' | 'model' | 'steer.received'
   readonly label: string
   readonly sessionId?: string
+  /** The steer prompt requestId that was admitted as a durable user/message. */
+  readonly requestId?: string
 }
 
 export interface AskOption {

@@ -1,16 +1,24 @@
 /**
  * Harness session executor for Jarvis jobs.
  *
- * One long-lived orchestrator session in the Jarvis workspace receives each
- * job as a queued prompt carrying a machine-readable job marker. The executor
- * translates session events into job lifecycle, usage, progress, activity and
- * result callbacks for {@link WorkerCore}, forwards approvals/questions to the
- * hub, and cancels a job together with its sub-agents.
+ * Every job runs in its own fresh session in the Jarvis workspace created with
+ * the `jarvis` preset (`agentPreset`), so context, cancel, budget and crash
+ * boundaries are per job while memory, skills, tools and MCP stay shared. The
+ * executor translates each job session's events into job lifecycle, usage,
+ * progress, activity and result callbacks for {@link WorkerCore}, forwards
+ * approvals/questions to the hub, answers `job.inspect` from the session log /
+ * budget / sub-agent catalog, and cancels a job together with its sub-agents.
+ *
+ * There is no long-lived orchestrator session: `status()` aggregates the live
+ * job sessions (the protocol keeps its `orchestrator` status field for wire
+ * compatibility).
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
-import type { Executor, ExecutorHooks, ExecutorStatus } from './core.ts'
-import type { AskAnswerValue, AskOption, JobContext, ResultStatus } from './protocol/types.ts'
+import type { Executor, ExecutorHooks, ExecutorStatus, JobInspectionEvidence } from './core.ts'
+import type {
+  AskAnswerValue, AskOption, JobContext, JobInspectionSubagent, JobInspectionTool, ResultStatus,
+} from './protocol/types.ts'
 import type { StoredJob } from './state.ts'
 import { randomUUID } from 'node:crypto'
 
@@ -65,6 +73,31 @@ interface SubagentInfoLike {
   readonly role?: string
 }
 
+interface SessionObservationLike {
+  readonly events: readonly SessionEvent[]
+  dispose?: () => void
+  [Symbol.dispose]?: () => void
+}
+
+interface SessionQueryLike {
+  observeSession?: (
+    sessionId: string,
+    options?: { projectionMode?: 'all' | 'none'; signal?: AbortSignal },
+  ) => Promise<SessionObservationLike>
+  readSession?: (sessionId: string) => Promise<{ readonly events: readonly SessionEvent[] }>
+}
+
+interface SubagentCatalogRow {
+  readonly id: string
+  readonly label?: string
+  readonly name?: string
+  readonly mode?: string
+}
+
+interface SubagentServiceLike {
+  listDescendants?: (rootSessionId: string, signal?: AbortSignal) => Promise<readonly SubagentCatalogRow[]>
+}
+
 export interface SessionExecutorOptions {
   readonly cwd: string
   readonly presetId: string
@@ -82,7 +115,7 @@ export interface SessionExecutorOptions {
   readonly allowedRoutes?: readonly string[] | (() => readonly string[])
   /** Whether a hub-requested per-job route may override the configured one. */
   readonly hubRouteOverride?: boolean | (() => boolean)
-  /** Seed new orchestrator sessions as full access (no local approvals). */
+  /** Seed new job sessions as full access (no local approvals). */
   readonly fullAccess?: () => boolean
   /** Shell safety guard limits, read fresh so settings stay live. */
   readonly guard?: () => { readonly shellTimeoutMs: number; readonly maxShellCallsPerJob: number }
@@ -92,32 +125,40 @@ export interface SessionExecutorOptions {
 }
 
 interface BudgetHandleLike {
-  read(): { terminal: 'budget' | null; usage: { tokens: number } }
+  read(): { terminal: 'budget' | null; usage: { tokens: number; toolCalls?: number; wallMs?: number } }
   dispose(): void
 }
 
 const JOB_MARKER = /^\[JARVIS-JOB ([A-Za-z0-9][A-Za-z0-9._:-]{0,127}) ([0-9]{1,16})\]\n?/u
+const TERMINAL_STATES: ReadonlySet<string> = new Set(['done', 'failed', 'cancelled', 'budget', 'interrupted'])
+const MAX_TRACKED_TEXTS = 200
 
-function textOf(content: readonly { type: string; text?: string }[]): string {
+function textOf(content: readonly { type: string; text?: string }[] | undefined): string {
+  if (content === undefined) return ''
   return content.filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text ?? '').join('\n')
+}
+
+function isTerminal(state: string): boolean {
+  return TERMINAL_STATES.has(state)
 }
 
 /** One executor bound to a live harness context. */
 export class SessionExecutor implements Executor {
   private hooks: ExecutorHooks | undefined
-  private orchestratorId: string | undefined
-  private currentJob: StoredJob | undefined
+  /** Root job session and tracked sub-agent sessions mapped to their job. */
   private readonly jobBySession = new Map<string, StoredJob>()
+  /** Root session per job. */
+  private readonly sessionByJob = new Map<string, string>()
+  /** The prompt requestId of a dispatched job whose turn has not been admitted yet. */
+  private readonly pendingPromptByJob = new Map<string, { sessionId: string; requestId: string }>()
+  /** Steer prompt requestId → jobId, until the durable user/message admits it. */
+  private readonly steerRequests = new Map<string, string>()
+  private readonly startedJobs = new Set<string>()
   private readonly disposers: (() => void)[] = []
   private readonly textByJob = new Map<string, string>()
   private readonly budgets = new Map<string, BudgetHandleLike>()
-  /** The prompt requestId used to locate a still-queued job in the inbox. */
-  private readonly requestIdByJob = new Map<string, string>()
   private readonly shellCallsByJob = new Map<string, number>()
-  private pendingOrchestratorReset = false
-  private activeSubagents = 0
-  private readonly subagentInfo = new Map<string, { id: string; role: string; jobId: string }>()
-  private turn = 0
+  private readonly subagentInfo = new Map<string, { id: string; role: string; label: string; jobId: string }>()
 
   constructor(private readonly ctx: Context, private readonly options: SessionExecutorOptions) {}
 
@@ -140,25 +181,26 @@ export class SessionExecutor implements Executor {
     })
     if (sessionEvent !== undefined) this.disposers.push(sessionEvent)
     const subagentStart = on('subagent/start', (info: SubagentInfoLike) => {
-      if (info.parentSessionId !== this.orchestratorId || this.currentJob === undefined) return
-      this.activeSubagents += 1
-      this.jobBySession.set(info.id, this.currentJob)
-      this.subagentInfo.set(info.id, { id: info.id, role: info.role ?? info.label ?? 'sub-agent', jobId: this.currentJob.jobId })
+      const parentJob = this.jobBySession.get(info.parentSessionId)
+      if (parentJob === undefined) return
+      const job = this.options.stateOf(parentJob.jobId) ?? parentJob
+      if (isTerminal(job.state)) return
+      const role = info.role ?? info.label ?? 'sub-agent'
+      this.jobBySession.set(info.id, job)
+      this.subagentInfo.set(info.id, { id: info.id, role, label: info.label ?? role, jobId: job.jobId })
       if (this.hooks !== undefined) {
         this.hooks.event({
-          type: 'job.progress', jobId: this.currentJob.jobId, fence: this.currentJob.fence,
-          text: `Delegated to ${info.role ?? info.label ?? 'a sub-agent'}.`,
+          type: 'job.progress', jobId: job.jobId, fence: job.fence,
+          text: `Delegated to ${role}.`,
         })
         this.hooks.event({
-          type: 'job.activity', jobId: this.currentJob.jobId, fence: this.currentJob.fence,
-          kind: 'subagent', label: info.label ?? info.role ?? 'sub-agent', sessionId: info.id,
+          type: 'job.activity', jobId: job.jobId, fence: job.fence,
+          kind: 'subagent', label: info.label ?? role, sessionId: info.id,
         })
       }
     })
     if (subagentStart !== undefined) this.disposers.push(subagentStart)
     const subagentEnd = on('subagent/end', (info: { id: string; parentSessionId: string }) => {
-      if (info.parentSessionId !== this.orchestratorId) return
-      this.activeSubagents = Math.max(0, this.activeSubagents - 1)
       this.jobBySession.delete(info.id)
       this.subagentInfo.delete(info.id)
     })
@@ -229,13 +271,34 @@ export class SessionExecutor implements Executor {
 
   async start(job: StoredJob): Promise<void> {
     const state = this.options.stateOf(job.jobId)
-    if (state === undefined || state.state === 'cancelled' || state.state === 'done' || state.state === 'failed' || state.state === 'budget' || state.state === 'interrupted') return
-    const sessionId = await this.ensureOrchestrator()
+    if (state === undefined || isTerminal(state.state)) return
+    if (this.options.cwd.length === 0) throw new Error('the Jarvis workspace path is empty')
+    if (this.sessionByJob.has(job.jobId)) return
+    const created = await this.controller.create({ cwd: this.options.cwd, agentPreset: this.options.presetId })
+    const sessionId = created.sessionId
+    const agents = this.ctx.get('agents') as { get?: (id: string) => AgentLike | undefined } | undefined
+    if (agents?.get !== undefined && agents.get(sessionId) === undefined) {
+      this.options.log?.('[enpoi-jarvis] job session was created but is not live yet')
+    }
+    this.seedFullAccess(sessionId)
+    this.sessionByJob.set(job.jobId, sessionId)
+    this.jobBySession.set(sessionId, job)
+    // The job may have been cancelled or superseded while the session was being created.
+    if (isTerminal((this.options.stateOf(job.jobId) ?? job).state)) {
+      this.forgetJob(job.jobId)
+      try { this.controller.cancel({ sessionId, intent: 'stop-all' }) } catch { /* already stopped */ }
+      return
+    }
     await this.applyRoute(sessionId, job)
     try {
       await this.options.onJobStart?.(job)
     } catch (error) {
       this.options.log?.(`[enpoi-jarvis] job-start hook failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (isTerminal((this.options.stateOf(job.jobId) ?? job).state)) {
+      this.forgetJob(job.jobId)
+      try { this.controller.cancel({ sessionId, intent: 'stop-all' }) } catch { /* already stopped */ }
+      return
     }
     const brief = contextText(job.context)
     const text = [
@@ -244,27 +307,33 @@ export class SessionExecutor implements Executor {
       job.goal,
     ].join('\n')
     const requestId = `jarvis-${job.jobId}-${String(job.fence)}-${randomUUID()}`
-    this.requestIdByJob.set(job.jobId, requestId)
-    await this.controller.prompt({
-      requestId,
-      sessionId,
-      mode: 'queue',
-      content: [{ type: 'text', text }],
-    }, AbortSignal.timeout(30_000))
+    this.pendingPromptByJob.set(job.jobId, { sessionId, requestId })
+    try {
+      await this.controller.prompt({
+        requestId,
+        sessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text }],
+      }, AbortSignal.timeout(30_000))
+    } catch (error) {
+      this.pendingPromptByJob.delete(job.jobId)
+      this.forgetJob(job.jobId)
+      throw error
+    }
     // Attach on publish: the prompt is now in the live agent's inbox, so the
-    // generic budget seam has a real session to attach to (attaching at job
-    // submission raced session creation and silently attached nothing).
-    this.attachBudget(job)
-    this.options.log?.(`[enpoi-jarvis] queued job ${job.jobId} fence ${String(job.fence)}`)
+    // generic budget seam has a real session to attach to.
+    this.attachBudget(job, sessionId)
+    this.options.log?.(`[enpoi-jarvis] queued job ${job.jobId} fence ${String(job.fence)} in session ${sessionId}`)
   }
 
-  /** Attach the generic harness budget seam to the orchestrator tree when it is composed. */
-  private attachBudget(job: StoredJob): void {
-    if (this.budgets.has(job.jobId) || this.options.limitsFor === undefined || this.orchestratorId === undefined) return
+  /** Attach the generic harness budget seam to one job session when it is composed. */
+  private attachBudget(job: StoredJob, sessionId: string): void {
+    if (this.budgets.has(job.jobId) || this.options.limitsFor === undefined) return
     const service = this.ctx.get('sessionBudgets') as { attach?: (session: unknown, limits: Record<string, number>) => BudgetHandleLike } | undefined
     if (service?.attach === undefined) return
     const agents = this.ctx.get('agents') as { get?: (id: string) => AgentLike | undefined } | undefined
-    const session = agents?.get?.(this.orchestratorId)?.session
+    const sessions = this.ctx.get('sessions') as { get?: (id: string) => unknown } | undefined
+    const session = agents?.get?.(sessionId)?.session ?? sessions?.get?.(sessionId)
     if (session === undefined) return
     const limits = this.options.limitsFor(job)
     const budgetLimits = {
@@ -285,30 +354,33 @@ export class SessionExecutor implements Executor {
   }
 
   async steer(job: StoredJob, text: string): Promise<void> {
-    const sessionId = await this.ensureOrchestrator()
+    const sessionId = this.sessionByJob.get(job.jobId) ?? job.sessionId
+    if (sessionId === undefined) throw new Error('steering was refused: the job session is not running')
+    const requestId = `jarvis-steer-${job.jobId}-${randomUUID()}`
+    this.steerRequests.set(requestId, job.jobId)
     try {
       await this.controller.prompt({
-        requestId: `jarvis-steer-${job.jobId}-${randomUUID()}`,
+        requestId,
         sessionId,
         mode: 'steer',
         content: [{ type: 'text', text }],
       }, AbortSignal.timeout(15_000))
     } catch (error) {
+      this.steerRequests.delete(requestId)
       throw new Error(`steering was refused: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 
   async cancel(job: StoredJob, reason: string): Promise<void> {
-    const sessionId = this.orchestratorId
+    const sessionId = this.sessionByJob.get(job.jobId) ?? job.sessionId
     if (sessionId === undefined) return
-    const running = job.state === 'running' || job.state === 'waiting' || this.currentJob?.jobId === job.jobId
-    if (!running) {
-      // The job is queued but its turn never started. Remove the prompt from
-      // the inbox so it never runs; cancelling a session only stops a live turn.
-      const requestId = this.requestIdByJob.get(job.jobId)
-      if (requestId !== undefined && await this.removeQueued(sessionId, requestId)) {
-        this.requestIdByJob.delete(job.jobId)
+    // A dispatched job whose turn never started: remove the prompt from its
+    // session inbox so it never runs; cancelling a session only stops a live turn.
+    const pending = this.pendingPromptByJob.get(job.jobId)
+    if (pending !== undefined && pending.sessionId === sessionId) {
+      if (await this.removeQueued(sessionId, pending.requestId)) {
         this.options.log?.(`[enpoi-jarvis] removed queued job ${job.jobId} (${reason})`)
+        this.forgetJob(job.jobId)
         return
       }
     }
@@ -320,7 +392,7 @@ export class SessionExecutor implements Executor {
     }
   }
 
-  /** Find and remove one still-queued prompt by its requestId. */
+  /** Find and remove one still-queued prompt by its requestId in one session's inbox. */
   private async removeQueued(sessionId: string, requestId: string): Promise<boolean> {
     const updateQueue = this.controller.updateQueue
     if (updateQueue === undefined) return false
@@ -340,36 +412,38 @@ export class SessionExecutor implements Executor {
     return false
   }
 
-  /** The job a tracked Jarvis session is working on, for per-call MCP headers. */
+  /** The job a tracked Jarvis session (root or sub-agent) is working on, for per-call MCP headers. */
   jobForSession(sessionId: string | undefined): StoredJob | undefined {
     if (sessionId === undefined) return undefined
-    if (sessionId === this.orchestratorId) return this.currentJob
     return this.jobBySession.get(sessionId)
   }
 
-  /** Whether a session belongs to this plugin (orchestrator or a tracked child). */
+  /** Whether a session belongs to this plugin (a job session or a tracked child). */
   tracks(sessionId: string | undefined): boolean {
-    return sessionId !== undefined && (sessionId === this.orchestratorId || this.jobBySession.has(sessionId))
+    return sessionId !== undefined && this.jobBySession.has(sessionId)
   }
 
   status(): ExecutorStatus {
-    const sessionId = this.orchestratorId
+    const active = [...this.sessionByJob.entries()].filter(([jobId]) => {
+      const job = this.options.stateOf(jobId)
+      return job !== undefined && !isTerminal(job.state)
+    })
     const subagents = [...this.subagentInfo.values()]
-    if (sessionId === undefined) return { sessionId: null, state: 'missing', activeSubagents: this.activeSubagents, subagents }
-    let state: ExecutorStatus['state'] = this.currentJob === undefined ? 'idle' : 'running'
-    try {
-      const execution = this.controller.executionState?.({ sessionId })
-      if (execution !== undefined) {
-        const latch = execution.latch
-        if (latch === 'running') state = 'running'
-        else if (latch === 'waiting_approval') state = 'waiting_approval'
-        else if (latch === 'waiting_subagents') state = 'waiting_subagents'
-        else if (latch === 'idle') state = this.currentJob === undefined ? 'idle' : state
+    if (active.length === 0) return { sessionId: null, state: 'idle', activeSubagents: subagents.length, subagents }
+    let state: ExecutorStatus['state'] = 'running'
+    let preferred: string | undefined
+    for (const [, sessionId] of active) {
+      preferred ??= sessionId
+      try {
+        const execution = this.controller.executionState?.({ sessionId })
+        if (execution === undefined) continue
+        if (execution.latch === 'waiting_approval') state = 'waiting_approval'
+        else if (execution.latch === 'waiting_subagents' && state === 'running') state = 'waiting_subagents'
+      } catch {
+        // A cold session is still addressable; keep the tracked state.
       }
-    } catch {
-      // A cold session is still addressable; keep the tracked state.
     }
-    return { sessionId, state, activeSubagents: this.activeSubagents, subagents }
+    return { sessionId: preferred ?? null, state, activeSubagents: subagents.length, subagents }
   }
 
   async dispose(): Promise<void> {
@@ -380,23 +454,8 @@ export class SessionExecutor implements Executor {
     }
   }
 
-  private async ensureOrchestrator(): Promise<string> {
-    if (this.orchestratorId !== undefined) return this.orchestratorId
-    const agents = this.ctx.get('agents') as { get?: (id: string) => AgentLike | undefined } | undefined
-    const remembered = (this.options.stateOf('') as unknown as { orchestratorSessionId?: string } | undefined)?.orchestratorSessionId
-    void remembered
-    if (this.options.cwd.length === 0) throw new Error('the Jarvis workspace path is empty')
-    const created = await this.controller.create({ cwd: this.options.cwd, agentPreset: this.options.presetId })
-    this.orchestratorId = created.sessionId
-    if (agents?.get !== undefined && agents.get(created.sessionId) === undefined) {
-      this.options.log?.('[enpoi-jarvis] orchestrator session was created but is not live yet')
-    }
-    this.seedFullAccess(created.sessionId)
-    return created.sessionId
-  }
-
   /**
-   * Full-access Jarvis preset: the orchestrator runs with danger-full-access
+   * Full-access Jarvis preset: each job session runs with danger-full-access
    * and approval policy `never`, so its own tools, shell, files and internal
    * MCP probes never raise local approval asks. Hub-side approvals (R2 hub
    * tools) remain hub decisions, and the decider seam still forwards any ask
@@ -422,17 +481,12 @@ export class SessionExecutor implements Executor {
   }
 
   /**
-   * Ask the executor to recycle the long-lived orchestrator session when idle
-   * (a preset/role/mcpUrl change re-registered the preset in place; a bound
-   * session keeps its old preset revision). When a job is running, the reset
-   * happens at the next turn boundary so the job is not disturbed.
+   * Kept for the live preset/roles reload call site. Job sessions are created
+   * fresh for every job, so a preset revision change never binds an existing
+   * long-lived session; there is nothing to recycle.
    */
   resetOrchestratorIfIdle(): void {
-    if (this.currentJob !== undefined) {
-      this.pendingOrchestratorReset = true
-      return
-    }
-    this.orchestratorId = undefined
+    // No long-lived orchestrator session exists (one session per job).
   }
 
   private async applyRoute(sessionId: string, job: StoredJob): Promise<void> {
@@ -456,7 +510,7 @@ export class SessionExecutor implements Executor {
     try {
       await this.controller.selectModel({ sessionId, provider, model, persistDefault: false })
     } catch (error) {
-      this.options.log?.(`[enpoi-jarvis] orchestrator route "${route}" was refused: ${error instanceof Error ? error.message : String(error)}`)
+      this.options.log?.(`[enpoi-jarvis] job route "${route}" was refused: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 
@@ -483,28 +537,50 @@ export class SessionExecutor implements Executor {
   private onSessionEvent(sessionId: string, event: SessionEvent): void {
     const hooks = this.hooks
     if (hooks === undefined) return
-    if (sessionId === this.orchestratorId) {
-      if (event.type === 'turn/start') { this.turn += 1; return }
-      if (event.type === 'user/message') {
-        const text = textOf(event.data.content)
-        const match = JOB_MARKER.exec(text)
-        if (match === null) return
+    if (event.type === 'user/message') {
+      const data = event.data as unknown as { content?: readonly { type: string; text?: string }[]; source?: { rpcId?: string } }
+      const rpcId = typeof data.source?.rpcId === 'string' ? data.source.rpcId : undefined
+      if (rpcId !== undefined) {
+        const steerJobId = this.steerRequests.get(rpcId)
+        if (steerJobId !== undefined) {
+          this.steerRequests.delete(rpcId)
+          const tracked = this.jobBySession.get(sessionId)
+          const job = tracked?.jobId === steerJobId ? tracked : this.options.stateOf(steerJobId)
+          if (job !== undefined) {
+            hooks.event({
+              type: 'job.activity', jobId: job.jobId, fence: job.fence,
+              kind: 'steer.received', label: 'steer received', sessionId, requestId: rpcId,
+            })
+          }
+        }
+      }
+      const text = textOf(data.content)
+      const match = JOB_MARKER.exec(text)
+      if (match !== null) {
         const jobId = match[1] ?? ''
         const fence = Number(match[2])
         const job = this.options.stateOf(jobId)
         if (job === undefined || job.fence !== fence) return
-        if (job.state === 'cancelled' || job.state === 'done' || job.state === 'failed' || job.state === 'budget' || job.state === 'interrupted') {
-          // A cancel raced the queue: drop this turn rather than run withdrawn work.
+        // Never let a foreign session adopt a job marker (cross-talk guard).
+        const expected = this.sessionByJob.get(jobId)
+        if (expected !== undefined && expected !== sessionId) return
+        if (isTerminal(job.state)) {
+          // A cancel raced the start: drop this turn rather than run withdrawn work.
           try { this.controller.cancel({ sessionId, intent: 'stop-all' }) } catch { /* already stopped */ }
+          this.forgetJob(jobId)
           return
         }
-        this.currentJob = job
         this.jobBySession.set(sessionId, job)
-        this.textByJob.set(jobId, '')
-        this.shellCallsByJob.set(jobId, 0)
-        this.attachBudget(job)
-        hooks.started(jobId, sessionId)
-        hooks.event({ type: 'job.progress', jobId, fence: job.fence, text: 'Working on the job.' })
+        if (!this.startedJobs.has(jobId)) {
+          this.startedJobs.add(jobId)
+          this.pendingPromptByJob.delete(jobId)
+          this.textByJob.set(jobId, '')
+          this.pruneTexts()
+          this.shellCallsByJob.set(jobId, 0)
+          this.attachBudget(job, sessionId)
+          hooks.started(jobId, sessionId)
+          hooks.event({ type: 'job.progress', jobId, fence: job.fence, text: 'Working on the job.' })
+        }
         return
       }
     }
@@ -512,15 +588,23 @@ export class SessionExecutor implements Executor {
     if (job === undefined) return
     switch (event.type) {
       case 'tool/call': {
-        hooks.event({ type: 'job.progress', jobId: job.jobId, fence: job.fence, text: `Using ${event.data.name}.` })
-        hooks.event({ type: 'job.activity', jobId: job.jobId, fence: job.fence, kind: 'tool', label: event.data.name, sessionId })
-        this.noteToolCall(job.jobId, event.data.name)
+        const data = event.data as unknown as { name: string }
+        hooks.event({ type: 'job.progress', jobId: job.jobId, fence: job.fence, text: `Using ${data.name}.` })
+        hooks.event({ type: 'job.activity', jobId: job.jobId, fence: job.fence, kind: 'tool', label: data.name, sessionId })
+        this.noteToolCall(job.jobId, data.name)
         return
       }
       case 'assistant/message': {
-        const text = textOf(event.data.message.content)
-        if (text.length > 0) this.textByJob.set(job.jobId, text)
-        const usage = event.data.usage
+        const data = event.data as unknown as {
+          message: { content: readonly { type: string; text?: string }[] }
+          usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }
+        }
+        const text = textOf(data.message.content)
+        if (text.length > 0) {
+          this.textByJob.set(job.jobId, text)
+          this.pruneTexts()
+        }
+        const usage = data.usage
         if (usage !== undefined) {
           const tokens = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
           hooks.usage(job.jobId, tokens)
@@ -529,10 +613,13 @@ export class SessionExecutor implements Executor {
         return
       }
       case 'turn/end': {
-        if (sessionId !== this.orchestratorId || this.currentJob?.jobId !== job.jobId) return
-        const kind = event.data.reason.kind
+        // Only the job's root session turn ends the job; a child's turn/end is not the job end.
+        if (this.sessionByJob.get(job.jobId) !== sessionId) return
+        const data = event.data as unknown as { reason: { kind: string } }
+        const kind = data.reason.kind
         const budget = this.budgets.get(job.jobId)
-        const status: ResultStatus = budget?.read().terminal === 'budget' ? 'budget'
+        const budgetTerminal = budget?.read().terminal === 'budget'
+        const status: ResultStatus = budgetTerminal ? 'budget'
           : kind === 'completed' ? 'done'
           : kind === 'aborted' ? 'cancelled'
             : kind === 'interrupted' ? 'interrupted'
@@ -540,18 +627,10 @@ export class SessionExecutor implements Executor {
         const text = this.textByJob.get(job.jobId) ?? ''
         const summary = summarize(text, status)
         const details = text.length > 0 ? text : undefined
-        this.currentJob = undefined
-        this.jobBySession.delete(sessionId)
-        this.textByJob.delete(job.jobId)
-        this.requestIdByJob.delete(job.jobId)
+        this.forgetJob(job.jobId)
         budget?.dispose()
         this.budgets.delete(job.jobId)
-        this.shellCallsByJob.delete(job.jobId)
-        hooks.turnEnd(job.jobId, status, budget?.read().terminal === 'budget' ? 'Stopped at the job budget.' : summary, details)
-        if (this.pendingOrchestratorReset && this.currentJob === undefined && this.activeSubagents === 0) {
-          this.pendingOrchestratorReset = false
-          this.orchestratorId = undefined
-        }
+        hooks.turnEnd(job.jobId, status, budgetTerminal ? 'Stopped at the job budget.' : summary, details)
         return
       }
       default:
@@ -559,8 +638,196 @@ export class SessionExecutor implements Executor {
     }
   }
 
+  private pruneTexts(): void {
+    while (this.textByJob.size > MAX_TRACKED_TEXTS) {
+      const oldest = this.textByJob.keys().next().value
+      if (oldest === undefined) break
+      this.textByJob.delete(oldest)
+    }
+  }
+
+  /** Drop all live bookkeeping for one job (root session and children). */
+  private forgetJob(jobId: string): void {
+    this.sessionByJob.delete(jobId)
+    this.startedJobs.delete(jobId)
+    this.pendingPromptByJob.delete(jobId)
+    this.shellCallsByJob.delete(jobId)
+    for (const [sessionId, job] of [...this.jobBySession]) {
+      if (job.jobId === jobId) this.jobBySession.delete(sessionId)
+    }
+    for (const [requestId, steerJobId] of [...this.steerRequests]) {
+      if (steerJobId === jobId) this.steerRequests.delete(requestId)
+    }
+  }
+
   private noteToolCall(jobId: string, toolName?: string): void {
     this.hooks?.toolCall(jobId, toolName)
+  }
+
+  /**
+   * Read-only inspection evidence for one job: session log via `sessionQuery`,
+   * per-job budget handle, and the sub-agent catalog. Bounded by `depth`.
+   */
+  async inspect(job: StoredJob, depth: number): Promise<JobInspectionEvidence | undefined> {
+    const sessionId = this.sessionByJob.get(job.jobId) ?? job.sessionId
+    const terminal = isTerminal(job.state)
+    const events = sessionId === undefined ? [] : await this.sessionEvents(sessionId).catch(() => [])
+    const tools: JobInspectionTool[] = []
+    const indexByCall = new Map<string, { index: number; at: number }>()
+    const openCalls = new Map<string, string>()
+    let lastEventType: string | undefined
+    let lastAssistant: string | undefined
+    let toolCallCount = 0
+    let lastError: string | null = null
+    for (const event of events) {
+      lastEventType = event.type
+      const data = event.data as unknown as Record<string, unknown>
+      switch (event.type) {
+        case 'tool/call': {
+          const callId = String(data.callId ?? '')
+          const name = String(data.name ?? 'tool')
+          const entry: JobInspectionTool = {
+            name,
+            summary: summarizeToolArguments(data.arguments),
+            status: terminal ? 'error' : 'running',
+            durationMs: 0,
+          }
+          tools.push(entry)
+          indexByCall.set(callId, { index: tools.length - 1, at: event.time })
+          openCalls.set(callId, name)
+          toolCallCount += 1
+          break
+        }
+        case 'tool/result': {
+          const message = data.message as { toolCallId?: string; isError?: boolean } | undefined
+          const callId = String(message?.toolCallId ?? '')
+          const open = indexByCall.get(callId)
+          openCalls.delete(callId)
+          if (open !== undefined) {
+            const entry = tools[open.index]
+            if (entry !== undefined) {
+              tools[open.index] = {
+                ...entry,
+                status: message?.isError === true ? 'error' : 'ok',
+                durationMs: Math.max(0, event.time - open.at),
+              }
+            }
+          }
+          break
+        }
+        case 'assistant/message': {
+          const message = data.message as { content?: readonly { type: string; text?: string }[] } | undefined
+          const text = textOf(message?.content)
+          if (text.trim().length > 0) lastAssistant = text
+          break
+        }
+        case 'llm/attempt-failed': {
+          const message = typeof data.message === 'string' ? data.message : 'model attempt failed'
+          lastError = message.length > 500 ? `${message.slice(0, 497)}…` : message
+          break
+        }
+        default:
+          break
+      }
+    }
+    // Unresolved calls stay `running` for a live job; there is nothing to mark once terminal.
+    void openCalls
+    let currentStep: string | null = null
+    if (!terminal) {
+      if (lastEventType === 'tool/call') {
+        let callId: string | undefined
+        for (const event of events) {
+          if (event.type === 'tool/call') {
+            const data = event.data as unknown as { callId?: string; name?: string }
+            callId = data.callId === undefined ? undefined : String(data.callId)
+            if (callId !== undefined) currentStep = `calling ${String(data.name ?? 'tool')}`
+          } else if (event.type === 'tool/result') {
+            const data = event.data as unknown as { message?: { toolCallId?: string } }
+            if (callId !== undefined && String(data.message?.toolCallId ?? '') === callId) currentStep = 'processing tool result'
+          }
+        }
+      } else if (lastEventType === 'tool/result') {
+        currentStep = 'processing tool result'
+      } else if (lastEventType === 'assistant/message') {
+        currentStep = 'model response'
+      } else if (lastEventType === 'user/message' || lastEventType === 'turn/start' || lastEventType === 'step/start') {
+        currentStep = 'thinking'
+      }
+    }
+    const budget = this.budgets.get(job.jobId)
+    const budgetUsage = budget?.read().usage
+    const subagents = await this.collectSubagents(job, sessionId, depth)
+    const lastAssistantText = (lastAssistant ?? (this.textByJob.get(job.jobId) || undefined)) ?? null
+    return {
+      currentStep,
+      lastAssistantText: lastAssistantText === null ? null : truncate(lastAssistantText, 4000),
+      recentTools: tools.slice(-depth),
+      subagents: subagents.slice(0, depth),
+      ...budgetUsage?.tokens === undefined ? {} : { tokens: budgetUsage.tokens },
+      toolCalls: budgetUsage?.toolCalls ?? toolCallCount,
+      lastError,
+    }
+  }
+
+  private async collectSubagents(job: StoredJob, rootSessionId: string | undefined, depth: number): Promise<JobInspectionSubagent[]> {
+    const rows: JobInspectionSubagent[] = []
+    const seen = new Set<string>()
+    for (const info of this.subagentInfo.values()) {
+      if (info.jobId !== job.jobId) continue
+      seen.add(info.id)
+      const taskText = rows.length < depth ? await this.lastUserText(info.id).catch(() => '') : ''
+      rows.push({
+        role: info.role,
+        state: 'running',
+        task: taskText === '' ? info.label : truncate(taskText, 300),
+      })
+    }
+    const service = this.ctx.get('subagents') as SubagentServiceLike | undefined
+    if (service?.listDescendants !== undefined && rootSessionId !== undefined && rows.length < depth) {
+      try {
+        const catalog = await service.listDescendants(rootSessionId, AbortSignal.timeout(2000))
+        for (const row of catalog) {
+          if (seen.has(row.id)) continue
+          seen.add(row.id)
+          const label = row.label ?? row.name ?? row.mode ?? 'sub-agent'
+          rows.push({ role: label, state: 'ended', task: label })
+          if (rows.length >= depth * 2) break
+        }
+      } catch {
+        // Catalog unavailable: tracked sub-agents above are still reported.
+      }
+    }
+    return rows
+  }
+
+  private async lastUserText(sessionId: string): Promise<string> {
+    const events = await this.sessionEvents(sessionId)
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index]
+      if (event?.type !== 'user/message') continue
+      const data = event.data as unknown as { content?: readonly { type: string; text?: string }[] }
+      const text = textOf(data.content).trim()
+      if (text.length > 0) return text
+    }
+    return ''
+  }
+
+  /** Read one session's events through `sessionQuery` (live-preferred, cold fallback). */
+  private async sessionEvents(sessionId: string): Promise<readonly SessionEvent[]> {
+    const query = this.ctx.get('sessionQuery') as SessionQueryLike | undefined
+    if (query?.observeSession !== undefined) {
+      const observation = await query.observeSession(sessionId, { projectionMode: 'none', signal: AbortSignal.timeout(2500) })
+      try {
+        return observation.events
+      } finally {
+        try {
+          if (typeof observation.dispose === 'function') observation.dispose()
+          else if (typeof observation[Symbol.dispose] === 'function') observation[Symbol.dispose]()
+        } catch { /* already released */ }
+      }
+    }
+    if (query?.readSession !== undefined) return (await query.readSession(sessionId)).events
+    return []
   }
 
   private async onApproval(request: ApprovalRequestLike, next: () => Promise<string>): Promise<string> {
@@ -656,6 +923,49 @@ function mapHubQuestionAnswer(
     out.push({ id: question.id, selected: [] })
   }
   return out
+}
+
+function truncate(value: string, max: number): string {
+  return value.length <= max ? value : `${value.slice(0, max - 1)}…`
+}
+
+/**
+ * Summarize one tool call's arguments by shape only: property names and value
+ * types/lengths, never values (so secrets and file contents can never leak).
+ */
+export function summarizeToolArguments(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.trim() === '') return ''
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw) as unknown
+  } catch {
+    return 'invalid JSON'
+  }
+  const shape = shapeOf(parsed, 0)
+  return shape.length > 160 ? `${shape.slice(0, 159)}…` : shape
+}
+
+function shapeOf(value: unknown, depth: number): string {
+  if (value === null || value === undefined) return 'null'
+  if (Array.isArray(value)) return `[${String(value.length)} items]`
+  if (typeof value === 'object') {
+    if (depth >= 2) return '{…}'
+    const keys = Object.keys(value as Record<string, unknown>)
+    if (keys.length === 0) return '{}'
+    const parts = keys.slice(0, 12).map(key => `${key}:${typeOf((value as Record<string, unknown>)[key])}`)
+    return `{${parts.join(', ')}${keys.length > 12 ? ', …' : ''}}`
+  }
+  return typeOf(value)
+}
+
+function typeOf(value: unknown): string {
+  if (value === null) return 'null'
+  if (Array.isArray(value)) return `[${String(value.length)}]`
+  if (typeof value === 'object') return '{…}'
+  if (typeof value === 'string') return `string(${String(value.length)})`
+  if (typeof value === 'number') return 'number'
+  if (typeof value === 'boolean') return 'boolean'
+  return typeof value
 }
 
 function summarize(text: string, status: ResultStatus): string {

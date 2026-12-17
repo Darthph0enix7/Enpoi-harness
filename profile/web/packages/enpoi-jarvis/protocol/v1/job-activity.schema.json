@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/job-activity.schema.json",
   "title": "job.activity v1",
-  "description": "Debug activity. With plugin debug on it carries the session id; with debug off the hub receives labels only (sessionId absent).",
+  "description": "Debug activity. With plugin debug on it carries the session id; with debug off the hub receives labels only (sessionId absent). PROVISIONAL: kind steer.received confirms the job session's durable user/message carrying the steer requestId appeared; requestId is present for it.",
   "type": "object",
   "properties": {
     "type": {
@@ -28,7 +28,8 @@
       "enum": [
         "tool",
         "subagent",
-        "model"
+        "model",
+        "steer.received"
       ]
     },
     "label": {
@@ -39,6 +40,11 @@
     "sessionId": {
       "type": "string",
       "maxLength": 128
+    },
+    "requestId": {
+      "type": "string",
+      "maxLength": 128,
+      "description": "PROVISIONAL: for kind steer.received, the steer prompt requestId admitted as a durable user/message."
     }
   },
   "required": [

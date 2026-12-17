@@ -25,3 +25,25 @@ acceptance (doc 104 H3): the hub's Go decoder now accepts and ignores `mcp`,
 and this schema documents the extension so strict consumers validate it
 deliberately instead of failing on it. Requests stay strict
 (`additionalProperties: false`) — only status admits the documented extension.
+
+## PROVISIONAL additions (enpoi fork, lane w88, 2026-12-17; doc 107/108)
+
+Pending hub adoption of the proposed schemas written verbatim in
+`/home/adam/dsh-migration/108-jarvis-reply-to-107.md`:
+
+- `job-inspect.schema.json` (new) + vectors `job-inspect-45-valid`,
+  `job-inspect-46-valid`, `job-inspect-47-invalid`.
+- `job-inspection.schema.json` (new) + vectors `job-inspection-48-valid`,
+  `job-inspection-49-invalid`.
+- `job-question.schema.json` (new, optional; the plugin currently refuses it
+  with a rejected ack whose reason starts `job.question is not supported`) +
+  vectors `job-question-50-valid`, `job-question-51-invalid`.
+- `job-submit.schema.json`: optional `context.serialKey` (same-key jobs run
+  one after another) + vector `job-submit-54-valid`.
+- `job-activity.schema.json`: kind `steer.received` and optional `requestId`
+  + vector `job-activity-52-valid`.
+- `status.schema.json`: optional `sessionId` on queued/running rows + vector
+  `status-53-valid`.
+
+Requests stay strict (`additionalProperties: false`). Re-vendor from the hub
+contract once it publishes these schemas, then remove this section.

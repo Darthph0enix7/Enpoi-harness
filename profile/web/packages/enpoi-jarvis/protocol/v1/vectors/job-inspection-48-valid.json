@@ -1,0 +1,40 @@
+{
+  "schema": "job-inspection.schema.json",
+  "valid": true,
+  "data": {
+    "type": "job.inspection",
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 3,
+    "state": "running",
+    "elapsedMs": 42000,
+    "currentStep": "calling calendar_event_upsert",
+    "lastAssistantText": "Adding the chosen courses now.",
+    "recentTools": [
+      {
+        "name": "mcp__jarvis-hub__unical_events",
+        "summary": "{courseIds:[3 items], semester:string(6)}",
+        "status": "ok",
+        "durationMs": 820
+      },
+      {
+        "name": "mcp__jarvis-hub__calendar_event_upsert",
+        "summary": "{event:{\u2026}, calendarId:string(12)}",
+        "status": "running",
+        "durationMs": 0
+      }
+    ],
+    "subagents": [
+      {
+        "role": "errand",
+        "state": "running",
+        "task": "Check the RWTH feed for room changes"
+      }
+    ],
+    "usage": {
+      "tokens": 1820,
+      "toolCalls": 2
+    },
+    "lastError": null
+  }
+}

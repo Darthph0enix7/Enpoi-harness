@@ -114,6 +114,7 @@ export function buildJarvisTuiSection(ns: string): TuiSettingsSection {
       jsonField(['subagents', 'roles'], 'Per-role routes', loc('按角色的路由', 'Per-role routes'), 'JSON object of role → route.', loc('角色到路由的 JSON 对象。', 'JSON object of role → route.')),
       { path: ['hubRouteOverride'], label: 'Hub route override', descriptions: loc('允许 Hub 覆盖路由', 'Allow hub route override'), kind: 'boolean', group: 'routes' },
       listField(['allowedRoutes'], 'Allowed routes', loc('允许的路由', 'Allowed routes'), 'Comma-separated routes the hub may request.', loc('Hub 可请求的路由，逗号分隔。', 'Comma-separated routes the hub may request.')),
+      { path: ['jobs', 'maxConcurrent'], label: 'Max concurrent jobs', descriptions: loc('最大并发任务', 'Max concurrent jobs'), kind: 'number', group: 'limits', hint: 'Each job runs in its own session; extra jobs queue. 1 = one at a time.', hintDescriptions: loc('每个任务独立会话；超出队列等待。1 = 串行。', 'Each job runs in its own session; extra jobs queue. 1 = one at a time.') },
       { path: ['limits', 'defaultTokens'], label: 'Default tokens', descriptions: loc('默认令牌数', 'Default tokens'), kind: 'number', group: 'limits' },
       { path: ['limits', 'defaultWallMs'], label: 'Default wall time (ms)', descriptions: loc('默认墙钟时间 (ms)', 'Default wall time (ms)'), kind: 'number', group: 'limits' },
       { path: ['limits', 'defaultToolCalls'], label: 'Default tool calls', descriptions: loc('默认工具调用数', 'Default tool calls'), kind: 'number', group: 'limits' },

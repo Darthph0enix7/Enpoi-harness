@@ -110,6 +110,9 @@ importers:
       dsh-enpoi-peer-routing:
         specifier: workspace:*
         version: link:packages/enpoi-peer-routing
+      dsh-enpoi-power:
+        specifier: workspace:*
+        version: link:packages/enpoi-power
       dsh-enpoi-preset-authoring:
         specifier: workspace:*
         version: link:packages/enpoi-preset-authoring
@@ -289,6 +292,8 @@ importers:
       dsh-enpoi-contracts:
         specifier: workspace:*
         version: link:../enpoi-contracts
+
+  packages/enpoi-power: {}
 
   packages/enpoi-preset-authoring: {}
 

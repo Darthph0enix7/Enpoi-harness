@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/job-question.schema.json",
+  "title": "job.question v1 (PROVISIONAL)",
+  "description": "PROVISIONAL (doc 107/108, pending hub adoption): optional side question about a running job. Read-only, bounded by tokens and time. A plugin that cannot answer without writing to the job session log refuses with a rejected ack whose reason starts with 'job.question is not supported'.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "job.question"
+    },
+    "jobId": {
+      "type": "string",
+      "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "description": "Durable hub job id (job_ plus a Crockford base32 ULID)."
+    },
+    "fence": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Attempt fence. The hub increments it on retry; the plugin rejects a stale value."
+    },
+    "requestId": {
+      "type": "string",
+      "pattern": "^req_[0-9A-Za-z]{8,64}$",
+      "description": "Hub request id. Repeating it returns the original result (idempotent)."
+    },
+    "question": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    }
+  },
+  "required": [
+    "type",
+    "jobId",
+    "fence",
+    "requestId",
+    "question"
+  ],
+  "additionalProperties": false
+}

@@ -271,13 +271,19 @@ function limits(value) {
 }
 function context(value) {
   if (!isRecord(value)) fail('"context" must be an object');
-  keys(value, ["conversationTail", "operatorFacts", "devices", "rules", "knowledge"], ["conversationTail"]);
+  keys(value, ["conversationTail", "operatorFacts", "devices", "rules", "knowledge", "serialKey"], ["conversationTail"]);
+  let serialKey;
+  if (value.serialKey !== void 0) {
+    serialKey = text(value.serialKey, "context.serialKey", 1, 128);
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(serialKey)) fail('"context.serialKey" has an invalid shape');
+  }
   return {
     conversationTail: stringArray(value.conversationTail, "context.conversationTail", 24, 2e3),
     ...value.operatorFacts === void 0 ? {} : { operatorFacts: stringArray(value.operatorFacts, "context.operatorFacts", 64, 1e3) },
     ...value.devices === void 0 ? {} : { devices: stringArray(value.devices, "context.devices", 32, 500) },
     ...value.rules === void 0 ? {} : { rules: stringArray(value.rules, "context.rules", 32, 500) },
-    ...value.knowledge === void 0 ? {} : { knowledge: text(value.knowledge, "context.knowledge", 0, 65536) }
+    ...value.knowledge === void 0 ? {} : { knowledge: text(value.knowledge, "context.knowledge", 0, 65536) },
+    ...serialKey === void 0 ? {} : { serialKey }
   };
 }
 function answer(value) {
@@ -397,6 +403,18 @@ function parseRequest(input) {
       keys(input, ["type", "seq"], ["type", "seq"]);
       return { type: "stream.ack", seq: integer(input.seq, "seq", 0) };
     }
+    case "job.inspect": {
+      keys(input, ["type", "jobId", "fence", "requestId", "depth"], ["type", "jobId", "fence", "requestId"]);
+      return {
+        type: "job.inspect",
+        ...jobBase(input),
+        ...input.depth === void 0 ? {} : { depth: integer(input.depth, "depth", 1, 200) }
+      };
+    }
+    case "job.question": {
+      keys(input, ["type", "jobId", "fence", "requestId", "question"], ["type", "jobId", "fence", "requestId", "question"]);
+      return { type: "job.question", ...jobBase(input), question: text(input.question, "question", 1, 2e3) };
+    }
     default:
       fail(`unknown message type "${input.type}"`, { type: input.type });
   }
@@ -505,6 +523,8 @@ var WorkerCore = class {
   executor;
   now;
   retained = [];
+  /** Jobs handed to the executor, not yet terminal (occupy a concurrency slot). */
+  dispatched = /* @__PURE__ */ new Set();
   asks = /* @__PURE__ */ new Map();
   toolCalls = /* @__PURE__ */ new Map();
   mutatingJobs = /* @__PURE__ */ new Set();
@@ -518,15 +538,19 @@ var WorkerCore = class {
   /** Reconcile persisted state after a restart, then resume queued work. */
   async start() {
     const resume = this.options.settings().resumeAfterRestart === true;
+    this.dispatched.clear();
     for (const job of this.state.jobs()) {
       if (job.state === "running" || job.state === "waiting") {
         if (resume) {
           job.state = "accepted";
+          delete job.sessionId;
+          delete job.finishedAt;
           this.state.putJob(job);
           continue;
         }
         job.state = "interrupted";
         job.lastError = "plugin restarted";
+        job.finishedAt = this.now();
         this.state.putJob(job);
         this.emit({
           type: "job.result",
@@ -540,13 +564,10 @@ var WorkerCore = class {
       }
     }
     await this.state.save();
-    for (const job of this.state.jobs()) {
-      if (job.state === "accepted" || job.state === "queued") {
-        this.safeStart(job);
-      }
-    }
+    this.schedule();
     this.watchdog = setInterval(() => {
       this.checkLimits();
+      this.schedule();
     }, 5e3);
     this.watchdog.unref?.();
     this.statusTimer = setInterval(() => {
@@ -611,6 +632,11 @@ var WorkerCore = class {
     if (request.type === "stream.ack") {
       this.acknowledge(request.seq);
       return { type: "ack", requestId: `req_${"0".repeat(8)}`, status: "applied" };
+    }
+    if (request.type === "job.inspect") return await this.inspect(request);
+    if (request.type === "job.question") {
+      this.requireJob(request.jobId, request.fence);
+      throw new ProtocolError("job/unsupported", "job.question is not supported by this plugin build: no side-call path without session-log writes is available; use job.inspect", { jobId: request.jobId });
     }
     if (request.type === "tools.refresh") {
       try {
@@ -686,12 +712,13 @@ var WorkerCore = class {
       ...request.limits === void 0 ? {} : { limits: request.limits },
       ...request.route === void 0 ? {} : { route: request.route },
       ...request.priority === void 0 ? {} : { priority: request.priority },
+      ...request.context.serialKey === void 0 ? {} : { serialKey: request.context.serialKey },
       acceptedAt: this.now(),
       usage: 0
     };
     this.state.putJob(job);
     await this.state.save();
-    this.safeStart(job);
+    this.schedule();
     return this.ack(request, "accepted");
   }
   async steer(request) {
@@ -761,7 +788,10 @@ var WorkerCore = class {
       pluginVersion: this.options.pluginVersion,
       orchestrator: { sessionId: executor.sessionId ?? "", state },
       queued: queued.map(jobSummary),
-      running: running.map(jobSummary),
+      running: running.map((job) => ({
+        ...jobSummary(job),
+        ...job.sessionId === void 0 ? {} : { sessionId: job.sessionId }
+      })),
       openAsks: [...this.asks.values()].map((ask) => ({
         askId: ask.askId,
         jobId: ask.jobId,
@@ -793,10 +823,74 @@ var WorkerCore = class {
     if (fence2 > job.fence) throw new ProtocolError("protocol/stale-fence", "steer/cancel must carry the current fence; re-submit to adopt a new one", { jobId: jobId2, fence: fence2, current: job.fence });
     return job;
   }
+  /**
+   * Start every queued job that currently fits the concurrency cap and the
+   * `context.serialKey` rule (same key runs one after another; no key runs in
+   * parallel). Called on submit, finish and the watchdog, so `maxConcurrent`
+   * edits take effect live.
+   */
+  schedule() {
+    if (this.disposed) return;
+    const configured = this.options.settings().maxConcurrent ?? 3;
+    const max = Number.isFinite(configured) && configured >= 1 ? Math.floor(configured) : 3;
+    const blocked = /* @__PURE__ */ new Set();
+    for (const job of this.state.jobs()) {
+      if (TERMINAL.has(job.state)) {
+        this.dispatched.delete(job.jobId);
+        continue;
+      }
+      const active = this.dispatched.has(job.jobId);
+      if (active) {
+        if (job.serialKey !== void 0) blocked.add(job.serialKey);
+        continue;
+      }
+      if (job.state !== "accepted" && job.state !== "queued") continue;
+      if (job.serialKey !== void 0 && blocked.has(job.serialKey)) continue;
+      if (this.dispatched.size >= max) continue;
+      if (job.serialKey !== void 0) blocked.add(job.serialKey);
+      this.safeStart(job);
+    }
+  }
+  /** Re-run scheduling now (live `jobs.maxConcurrent` change). */
+  reschedule() {
+    this.schedule();
+  }
+  /** Build a read-only inspection reply for one job, bounded by `depth`. */
+  async inspect(request) {
+    const job = this.requireJob(request.jobId, request.fence);
+    const depth = Math.max(1, Math.min(200, request.depth ?? 20));
+    const now = this.now();
+    const elapsedMs = Math.max(0, (job.finishedAt ?? now) - (job.startedAt ?? job.acceptedAt));
+    let evidence;
+    try {
+      evidence = await this.executor.inspect?.(job, depth);
+    } catch {
+      evidence = void 0;
+    }
+    const recentTools = (evidence?.recentTools ?? []).slice(-depth);
+    const subagents = (evidence?.subagents ?? []).slice(0, depth);
+    const trackedCalls = this.toolCalls.get(job.jobId) ?? 0;
+    const tokens = Math.max(job.usage, evidence?.tokens ?? 0);
+    return {
+      type: "job.inspection",
+      requestId: request.requestId,
+      jobId: job.jobId,
+      fence: job.fence,
+      state: job.state,
+      elapsedMs,
+      currentStep: evidence?.currentStep ?? null,
+      lastAssistantText: evidence?.lastAssistantText ?? null,
+      recentTools,
+      subagents,
+      usage: { tokens, toolCalls: evidence?.toolCalls ?? trackedCalls },
+      lastError: evidence?.lastError ?? job.lastError ?? null
+    };
+  }
   safeStart(job) {
     job.state = "queued";
     this.state.putJob(job);
     void this.state.save();
+    this.dispatched.add(job.jobId);
     void this.executor.start(job).catch((error) => {
       const message = error instanceof Error ? error.message : String(error);
       this.state.setLastError(message);
@@ -819,7 +913,9 @@ var WorkerCore = class {
     if (job === void 0) return;
     if (TERMINAL.has(job.state) && job.state !== "interrupted") return;
     job.state = status;
+    job.finishedAt = this.now();
     this.state.putJob(job);
+    this.dispatched.delete(jobId2);
     this.closeAsks(jobId2, status === "cancelled" ? "cancelled" : "expired", status === "cancelled" ? "cancel" : "expired");
     if (emit) {
       const declared = effects ?? this.effectsFor(jobId2, status);
@@ -839,6 +935,7 @@ var WorkerCore = class {
     this.mutatingJobs.delete(jobId2);
     this.grantedApprovals.delete(jobId2);
     void this.state.save();
+    this.schedule();
   }
   /** Whether a tool call is side-effect free under the current settings. */
   isReadOnlyTool(name2) {
@@ -912,7 +1009,9 @@ var WorkerCore = class {
     if (job.state !== "running") return;
     void this.executor.cancel(job, "budget").catch(() => void 0);
     job.state = "budget";
+    job.finishedAt = this.now();
     this.state.putJob(job);
+    this.dispatched.delete(job.jobId);
     this.closeAsks(job.jobId, "expired", "timeout");
     this.emit({
       type: "job.result",
@@ -925,6 +1024,7 @@ var WorkerCore = class {
       effects: "unknown"
     });
     void this.state.save();
+    this.schedule();
   }
   openAskWithId(jobId2, kind, text2, options, tool, effect) {
     const askId2 = `ask_${randomUUID().replaceAll("-", "")}`;
@@ -3170,6 +3270,7 @@ function buildJarvisTuiSection(ns) {
       jsonField(["subagents", "roles"], "Per-role routes", loc("\u6309\u89D2\u8272\u7684\u8DEF\u7531", "Per-role routes"), "JSON object of role \u2192 route.", loc("\u89D2\u8272\u5230\u8DEF\u7531\u7684 JSON \u5BF9\u8C61\u3002", "JSON object of role \u2192 route.")),
       { path: ["hubRouteOverride"], label: "Hub route override", descriptions: loc("\u5141\u8BB8 Hub \u8986\u76D6\u8DEF\u7531", "Allow hub route override"), kind: "boolean", group: "routes" },
       listField(["allowedRoutes"], "Allowed routes", loc("\u5141\u8BB8\u7684\u8DEF\u7531", "Allowed routes"), "Comma-separated routes the hub may request.", loc("Hub \u53EF\u8BF7\u6C42\u7684\u8DEF\u7531\uFF0C\u9017\u53F7\u5206\u9694\u3002", "Comma-separated routes the hub may request.")),
+      { path: ["jobs", "maxConcurrent"], label: "Max concurrent jobs", descriptions: loc("\u6700\u5927\u5E76\u53D1\u4EFB\u52A1", "Max concurrent jobs"), kind: "number", group: "limits", hint: "Each job runs in its own session; extra jobs queue. 1 = one at a time.", hintDescriptions: loc("\u6BCF\u4E2A\u4EFB\u52A1\u72EC\u7ACB\u4F1A\u8BDD\uFF1B\u8D85\u51FA\u961F\u5217\u7B49\u5F85\u30021 = \u4E32\u884C\u3002", "Each job runs in its own session; extra jobs queue. 1 = one at a time.") },
       { path: ["limits", "defaultTokens"], label: "Default tokens", descriptions: loc("\u9ED8\u8BA4\u4EE4\u724C\u6570", "Default tokens"), kind: "number", group: "limits" },
       { path: ["limits", "defaultWallMs"], label: "Default wall time (ms)", descriptions: loc("\u9ED8\u8BA4\u5899\u949F\u65F6\u95F4 (ms)", "Default wall time (ms)"), kind: "number", group: "limits" },
       { path: ["limits", "defaultToolCalls"], label: "Default tool calls", descriptions: loc("\u9ED8\u8BA4\u5DE5\u5177\u8C03\u7528\u6570", "Default tool calls"), kind: "number", group: "limits" },
@@ -3629,8 +3730,14 @@ function makeRemover(settings, added) {
 // src/session-executor.ts
 import { randomUUID as randomUUID3 } from "node:crypto";
 var JOB_MARKER = /^\[JARVIS-JOB ([A-Za-z0-9][A-Za-z0-9._:-]{0,127}) ([0-9]{1,16})\]\n?/u;
+var TERMINAL_STATES = /* @__PURE__ */ new Set(["done", "failed", "cancelled", "budget", "interrupted"]);
+var MAX_TRACKED_TEXTS = 200;
 function textOf(content) {
+  if (content === void 0) return "";
   return content.filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text ?? "").join("\n");
+}
+function isTerminal(state) {
+  return TERMINAL_STATES.has(state);
 }
 var SessionExecutor = class {
   constructor(ctx, options) {
@@ -3638,19 +3745,20 @@ var SessionExecutor = class {
     this.options = options;
   }
   hooks;
-  orchestratorId;
-  currentJob;
+  /** Root job session and tracked sub-agent sessions mapped to their job. */
   jobBySession = /* @__PURE__ */ new Map();
+  /** Root session per job. */
+  sessionByJob = /* @__PURE__ */ new Map();
+  /** The prompt requestId of a dispatched job whose turn has not been admitted yet. */
+  pendingPromptByJob = /* @__PURE__ */ new Map();
+  /** Steer prompt requestId → jobId, until the durable user/message admits it. */
+  steerRequests = /* @__PURE__ */ new Map();
+  startedJobs = /* @__PURE__ */ new Set();
   disposers = [];
   textByJob = /* @__PURE__ */ new Map();
   budgets = /* @__PURE__ */ new Map();
-  /** The prompt requestId used to locate a still-queued job in the inbox. */
-  requestIdByJob = /* @__PURE__ */ new Map();
   shellCallsByJob = /* @__PURE__ */ new Map();
-  pendingOrchestratorReset = false;
-  activeSubagents = 0;
   subagentInfo = /* @__PURE__ */ new Map();
-  turn = 0;
   /** Attach the core hooks after both objects exist. */
   bind(hooks) {
     this.hooks = hooks;
@@ -3668,31 +3776,32 @@ var SessionExecutor = class {
     });
     if (sessionEvent !== void 0) this.disposers.push(sessionEvent);
     const subagentStart = on("subagent/start", (info) => {
-      if (info.parentSessionId !== this.orchestratorId || this.currentJob === void 0) return;
-      this.activeSubagents += 1;
-      this.jobBySession.set(info.id, this.currentJob);
-      this.subagentInfo.set(info.id, { id: info.id, role: info.role ?? info.label ?? "sub-agent", jobId: this.currentJob.jobId });
+      const parentJob = this.jobBySession.get(info.parentSessionId);
+      if (parentJob === void 0) return;
+      const job = this.options.stateOf(parentJob.jobId) ?? parentJob;
+      if (isTerminal(job.state)) return;
+      const role = info.role ?? info.label ?? "sub-agent";
+      this.jobBySession.set(info.id, job);
+      this.subagentInfo.set(info.id, { id: info.id, role, label: info.label ?? role, jobId: job.jobId });
       if (this.hooks !== void 0) {
         this.hooks.event({
           type: "job.progress",
-          jobId: this.currentJob.jobId,
-          fence: this.currentJob.fence,
-          text: `Delegated to ${info.role ?? info.label ?? "a sub-agent"}.`
+          jobId: job.jobId,
+          fence: job.fence,
+          text: `Delegated to ${role}.`
         });
         this.hooks.event({
           type: "job.activity",
-          jobId: this.currentJob.jobId,
-          fence: this.currentJob.fence,
+          jobId: job.jobId,
+          fence: job.fence,
           kind: "subagent",
-          label: info.label ?? info.role ?? "sub-agent",
+          label: info.label ?? role,
           sessionId: info.id
         });
       }
     });
     if (subagentStart !== void 0) this.disposers.push(subagentStart);
     const subagentEnd = on("subagent/end", (info) => {
-      if (info.parentSessionId !== this.orchestratorId) return;
-      this.activeSubagents = Math.max(0, this.activeSubagents - 1);
       this.jobBySession.delete(info.id);
       this.subagentInfo.delete(info.id);
     });
@@ -3753,13 +3862,39 @@ var SessionExecutor = class {
   }
   async start(job) {
     const state = this.options.stateOf(job.jobId);
-    if (state === void 0 || state.state === "cancelled" || state.state === "done" || state.state === "failed" || state.state === "budget" || state.state === "interrupted") return;
-    const sessionId = await this.ensureOrchestrator();
+    if (state === void 0 || isTerminal(state.state)) return;
+    if (this.options.cwd.length === 0) throw new Error("the Jarvis workspace path is empty");
+    if (this.sessionByJob.has(job.jobId)) return;
+    const created = await this.controller.create({ cwd: this.options.cwd, agentPreset: this.options.presetId });
+    const sessionId = created.sessionId;
+    const agents = this.ctx.get("agents");
+    if (agents?.get !== void 0 && agents.get(sessionId) === void 0) {
+      this.options.log?.("[enpoi-jarvis] job session was created but is not live yet");
+    }
+    this.seedFullAccess(sessionId);
+    this.sessionByJob.set(job.jobId, sessionId);
+    this.jobBySession.set(sessionId, job);
+    if (isTerminal((this.options.stateOf(job.jobId) ?? job).state)) {
+      this.forgetJob(job.jobId);
+      try {
+        this.controller.cancel({ sessionId, intent: "stop-all" });
+      } catch {
+      }
+      return;
+    }
     await this.applyRoute(sessionId, job);
     try {
       await this.options.onJobStart?.(job);
     } catch (error) {
       this.options.log?.(`[enpoi-jarvis] job-start hook failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (isTerminal((this.options.stateOf(job.jobId) ?? job).state)) {
+      this.forgetJob(job.jobId);
+      try {
+        this.controller.cancel({ sessionId, intent: "stop-all" });
+      } catch {
+      }
+      return;
     }
     const brief = contextText(job.context);
     const text2 = [
@@ -3769,23 +3904,30 @@ ${brief}`],
       job.goal
     ].join("\n");
     const requestId2 = `jarvis-${job.jobId}-${String(job.fence)}-${randomUUID3()}`;
-    this.requestIdByJob.set(job.jobId, requestId2);
-    await this.controller.prompt({
-      requestId: requestId2,
-      sessionId,
-      mode: "queue",
-      content: [{ type: "text", text: text2 }]
-    }, AbortSignal.timeout(3e4));
-    this.attachBudget(job);
-    this.options.log?.(`[enpoi-jarvis] queued job ${job.jobId} fence ${String(job.fence)}`);
+    this.pendingPromptByJob.set(job.jobId, { sessionId, requestId: requestId2 });
+    try {
+      await this.controller.prompt({
+        requestId: requestId2,
+        sessionId,
+        mode: "queue",
+        content: [{ type: "text", text: text2 }]
+      }, AbortSignal.timeout(3e4));
+    } catch (error) {
+      this.pendingPromptByJob.delete(job.jobId);
+      this.forgetJob(job.jobId);
+      throw error;
+    }
+    this.attachBudget(job, sessionId);
+    this.options.log?.(`[enpoi-jarvis] queued job ${job.jobId} fence ${String(job.fence)} in session ${sessionId}`);
   }
-  /** Attach the generic harness budget seam to the orchestrator tree when it is composed. */
-  attachBudget(job) {
-    if (this.budgets.has(job.jobId) || this.options.limitsFor === void 0 || this.orchestratorId === void 0) return;
+  /** Attach the generic harness budget seam to one job session when it is composed. */
+  attachBudget(job, sessionId) {
+    if (this.budgets.has(job.jobId) || this.options.limitsFor === void 0) return;
     const service = this.ctx.get("sessionBudgets");
     if (service?.attach === void 0) return;
     const agents = this.ctx.get("agents");
-    const session = agents?.get?.(this.orchestratorId)?.session;
+    const sessions = this.ctx.get("sessions");
+    const session = agents?.get?.(sessionId)?.session ?? sessions?.get?.(sessionId);
     if (session === void 0) return;
     const limits2 = this.options.limitsFor(job);
     const budgetLimits = {
@@ -3804,27 +3946,30 @@ ${brief}`],
     return this.budgets.get(jobId2)?.read().terminal === "budget";
   }
   async steer(job, text2) {
-    const sessionId = await this.ensureOrchestrator();
+    const sessionId = this.sessionByJob.get(job.jobId) ?? job.sessionId;
+    if (sessionId === void 0) throw new Error("steering was refused: the job session is not running");
+    const requestId2 = `jarvis-steer-${job.jobId}-${randomUUID3()}`;
+    this.steerRequests.set(requestId2, job.jobId);
     try {
       await this.controller.prompt({
-        requestId: `jarvis-steer-${job.jobId}-${randomUUID3()}`,
+        requestId: requestId2,
         sessionId,
         mode: "steer",
         content: [{ type: "text", text: text2 }]
       }, AbortSignal.timeout(15e3));
     } catch (error) {
+      this.steerRequests.delete(requestId2);
       throw new Error(`steering was refused: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
   async cancel(job, reason) {
-    const sessionId = this.orchestratorId;
+    const sessionId = this.sessionByJob.get(job.jobId) ?? job.sessionId;
     if (sessionId === void 0) return;
-    const running = job.state === "running" || job.state === "waiting" || this.currentJob?.jobId === job.jobId;
-    if (!running) {
-      const requestId2 = this.requestIdByJob.get(job.jobId);
-      if (requestId2 !== void 0 && await this.removeQueued(sessionId, requestId2)) {
-        this.requestIdByJob.delete(job.jobId);
+    const pending = this.pendingPromptByJob.get(job.jobId);
+    if (pending !== void 0 && pending.sessionId === sessionId) {
+      if (await this.removeQueued(sessionId, pending.requestId)) {
         this.options.log?.(`[enpoi-jarvis] removed queued job ${job.jobId} (${reason})`);
+        this.forgetJob(job.jobId);
         return;
       }
     }
@@ -3835,7 +3980,7 @@ ${brief}`],
       this.options.log?.(`[enpoi-jarvis] cancel failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  /** Find and remove one still-queued prompt by its requestId. */
+  /** Find and remove one still-queued prompt by its requestId in one session's inbox. */
   async removeQueued(sessionId, requestId2) {
     const updateQueue = this.controller.updateQueue;
     if (updateQueue === void 0) return false;
@@ -3854,33 +3999,35 @@ ${brief}`],
     }
     return false;
   }
-  /** The job a tracked Jarvis session is working on, for per-call MCP headers. */
+  /** The job a tracked Jarvis session (root or sub-agent) is working on, for per-call MCP headers. */
   jobForSession(sessionId) {
     if (sessionId === void 0) return void 0;
-    if (sessionId === this.orchestratorId) return this.currentJob;
     return this.jobBySession.get(sessionId);
   }
-  /** Whether a session belongs to this plugin (orchestrator or a tracked child). */
+  /** Whether a session belongs to this plugin (a job session or a tracked child). */
   tracks(sessionId) {
-    return sessionId !== void 0 && (sessionId === this.orchestratorId || this.jobBySession.has(sessionId));
+    return sessionId !== void 0 && this.jobBySession.has(sessionId);
   }
   status() {
-    const sessionId = this.orchestratorId;
+    const active = [...this.sessionByJob.entries()].filter(([jobId2]) => {
+      const job = this.options.stateOf(jobId2);
+      return job !== void 0 && !isTerminal(job.state);
+    });
     const subagents = [...this.subagentInfo.values()];
-    if (sessionId === void 0) return { sessionId: null, state: "missing", activeSubagents: this.activeSubagents, subagents };
-    let state = this.currentJob === void 0 ? "idle" : "running";
-    try {
-      const execution = this.controller.executionState?.({ sessionId });
-      if (execution !== void 0) {
-        const latch = execution.latch;
-        if (latch === "running") state = "running";
-        else if (latch === "waiting_approval") state = "waiting_approval";
-        else if (latch === "waiting_subagents") state = "waiting_subagents";
-        else if (latch === "idle") state = this.currentJob === void 0 ? "idle" : state;
+    if (active.length === 0) return { sessionId: null, state: "idle", activeSubagents: subagents.length, subagents };
+    let state = "running";
+    let preferred;
+    for (const [, sessionId] of active) {
+      preferred ??= sessionId;
+      try {
+        const execution = this.controller.executionState?.({ sessionId });
+        if (execution === void 0) continue;
+        if (execution.latch === "waiting_approval") state = "waiting_approval";
+        else if (execution.latch === "waiting_subagents" && state === "running") state = "waiting_subagents";
+      } catch {
       }
-    } catch {
     }
-    return { sessionId, state, activeSubagents: this.activeSubagents, subagents };
+    return { sessionId: preferred ?? null, state, activeSubagents: subagents.length, subagents };
   }
   async dispose() {
     for (const budget of this.budgets.values()) budget.dispose();
@@ -3892,22 +4039,8 @@ ${brief}`],
       }
     }
   }
-  async ensureOrchestrator() {
-    if (this.orchestratorId !== void 0) return this.orchestratorId;
-    const agents = this.ctx.get("agents");
-    const remembered = this.options.stateOf("")?.orchestratorSessionId;
-    void remembered;
-    if (this.options.cwd.length === 0) throw new Error("the Jarvis workspace path is empty");
-    const created = await this.controller.create({ cwd: this.options.cwd, agentPreset: this.options.presetId });
-    this.orchestratorId = created.sessionId;
-    if (agents?.get !== void 0 && agents.get(created.sessionId) === void 0) {
-      this.options.log?.("[enpoi-jarvis] orchestrator session was created but is not live yet");
-    }
-    this.seedFullAccess(created.sessionId);
-    return created.sessionId;
-  }
   /**
-   * Full-access Jarvis preset: the orchestrator runs with danger-full-access
+   * Full-access Jarvis preset: each job session runs with danger-full-access
    * and approval policy `never`, so its own tools, shell, files and internal
    * MCP probes never raise local approval asks. Hub-side approvals (R2 hub
    * tools) remain hub decisions, and the decider seam still forwards any ask
@@ -3932,17 +4065,11 @@ ${brief}`],
     }
   }
   /**
-   * Ask the executor to recycle the long-lived orchestrator session when idle
-   * (a preset/role/mcpUrl change re-registered the preset in place; a bound
-   * session keeps its old preset revision). When a job is running, the reset
-   * happens at the next turn boundary so the job is not disturbed.
+   * Kept for the live preset/roles reload call site. Job sessions are created
+   * fresh for every job, so a preset revision change never binds an existing
+   * long-lived session; there is nothing to recycle.
    */
   resetOrchestratorIfIdle() {
-    if (this.currentJob !== void 0) {
-      this.pendingOrchestratorReset = true;
-      return;
-    }
-    this.orchestratorId = void 0;
   }
   async applyRoute(sessionId, job) {
     let route = this.options.route();
@@ -3965,7 +4092,7 @@ ${brief}`],
     try {
       await this.controller.selectModel({ sessionId, provider, model, persistDefault: false });
     } catch (error) {
-      this.options.log?.(`[enpoi-jarvis] orchestrator route "${route}" was refused: ${error instanceof Error ? error.message : String(error)}`);
+      this.options.log?.(`[enpoi-jarvis] job route "${route}" was refused: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
   /** Whether a hub-requested route is permitted by settings and the harness catalog. */
@@ -3988,33 +4115,56 @@ ${brief}`],
   onSessionEvent(sessionId, event) {
     const hooks = this.hooks;
     if (hooks === void 0) return;
-    if (sessionId === this.orchestratorId) {
-      if (event.type === "turn/start") {
-        this.turn += 1;
-        return;
+    if (event.type === "user/message") {
+      const data = event.data;
+      const rpcId = typeof data.source?.rpcId === "string" ? data.source.rpcId : void 0;
+      if (rpcId !== void 0) {
+        const steerJobId = this.steerRequests.get(rpcId);
+        if (steerJobId !== void 0) {
+          this.steerRequests.delete(rpcId);
+          const tracked = this.jobBySession.get(sessionId);
+          const job2 = tracked?.jobId === steerJobId ? tracked : this.options.stateOf(steerJobId);
+          if (job2 !== void 0) {
+            hooks.event({
+              type: "job.activity",
+              jobId: job2.jobId,
+              fence: job2.fence,
+              kind: "steer.received",
+              label: "steer received",
+              sessionId,
+              requestId: rpcId
+            });
+          }
+        }
       }
-      if (event.type === "user/message") {
-        const text2 = textOf(event.data.content);
-        const match = JOB_MARKER.exec(text2);
-        if (match === null) return;
+      const text2 = textOf(data.content);
+      const match = JOB_MARKER.exec(text2);
+      if (match !== null) {
         const jobId2 = match[1] ?? "";
         const fence2 = Number(match[2]);
         const job2 = this.options.stateOf(jobId2);
         if (job2 === void 0 || job2.fence !== fence2) return;
-        if (job2.state === "cancelled" || job2.state === "done" || job2.state === "failed" || job2.state === "budget" || job2.state === "interrupted") {
+        const expected = this.sessionByJob.get(jobId2);
+        if (expected !== void 0 && expected !== sessionId) return;
+        if (isTerminal(job2.state)) {
           try {
             this.controller.cancel({ sessionId, intent: "stop-all" });
           } catch {
           }
+          this.forgetJob(jobId2);
           return;
         }
-        this.currentJob = job2;
         this.jobBySession.set(sessionId, job2);
-        this.textByJob.set(jobId2, "");
-        this.shellCallsByJob.set(jobId2, 0);
-        this.attachBudget(job2);
-        hooks.started(jobId2, sessionId);
-        hooks.event({ type: "job.progress", jobId: jobId2, fence: job2.fence, text: "Working on the job." });
+        if (!this.startedJobs.has(jobId2)) {
+          this.startedJobs.add(jobId2);
+          this.pendingPromptByJob.delete(jobId2);
+          this.textByJob.set(jobId2, "");
+          this.pruneTexts();
+          this.shellCallsByJob.set(jobId2, 0);
+          this.attachBudget(job2, sessionId);
+          hooks.started(jobId2, sessionId);
+          hooks.event({ type: "job.progress", jobId: jobId2, fence: job2.fence, text: "Working on the job." });
+        }
         return;
       }
     }
@@ -4022,15 +4172,20 @@ ${brief}`],
     if (job === void 0) return;
     switch (event.type) {
       case "tool/call": {
-        hooks.event({ type: "job.progress", jobId: job.jobId, fence: job.fence, text: `Using ${event.data.name}.` });
-        hooks.event({ type: "job.activity", jobId: job.jobId, fence: job.fence, kind: "tool", label: event.data.name, sessionId });
-        this.noteToolCall(job.jobId, event.data.name);
+        const data = event.data;
+        hooks.event({ type: "job.progress", jobId: job.jobId, fence: job.fence, text: `Using ${data.name}.` });
+        hooks.event({ type: "job.activity", jobId: job.jobId, fence: job.fence, kind: "tool", label: data.name, sessionId });
+        this.noteToolCall(job.jobId, data.name);
         return;
       }
       case "assistant/message": {
-        const text2 = textOf(event.data.message.content);
-        if (text2.length > 0) this.textByJob.set(job.jobId, text2);
-        const usage = event.data.usage;
+        const data = event.data;
+        const text2 = textOf(data.message.content);
+        if (text2.length > 0) {
+          this.textByJob.set(job.jobId, text2);
+          this.pruneTexts();
+        }
+        const usage = data.usage;
         if (usage !== void 0) {
           const tokens = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
           hooks.usage(job.jobId, tokens);
@@ -4039,33 +4194,208 @@ ${brief}`],
         return;
       }
       case "turn/end": {
-        if (sessionId !== this.orchestratorId || this.currentJob?.jobId !== job.jobId) return;
-        const kind = event.data.reason.kind;
+        if (this.sessionByJob.get(job.jobId) !== sessionId) return;
+        const data = event.data;
+        const kind = data.reason.kind;
         const budget = this.budgets.get(job.jobId);
-        const status = budget?.read().terminal === "budget" ? "budget" : kind === "completed" ? "done" : kind === "aborted" ? "cancelled" : kind === "interrupted" ? "interrupted" : "failed";
+        const budgetTerminal = budget?.read().terminal === "budget";
+        const status = budgetTerminal ? "budget" : kind === "completed" ? "done" : kind === "aborted" ? "cancelled" : kind === "interrupted" ? "interrupted" : "failed";
         const text2 = this.textByJob.get(job.jobId) ?? "";
         const summary = summarize(text2, status);
         const details = text2.length > 0 ? text2 : void 0;
-        this.currentJob = void 0;
-        this.jobBySession.delete(sessionId);
-        this.textByJob.delete(job.jobId);
-        this.requestIdByJob.delete(job.jobId);
+        this.forgetJob(job.jobId);
         budget?.dispose();
         this.budgets.delete(job.jobId);
-        this.shellCallsByJob.delete(job.jobId);
-        hooks.turnEnd(job.jobId, status, budget?.read().terminal === "budget" ? "Stopped at the job budget." : summary, details);
-        if (this.pendingOrchestratorReset && this.currentJob === void 0 && this.activeSubagents === 0) {
-          this.pendingOrchestratorReset = false;
-          this.orchestratorId = void 0;
-        }
+        hooks.turnEnd(job.jobId, status, budgetTerminal ? "Stopped at the job budget." : summary, details);
         return;
       }
       default:
         return;
     }
   }
+  pruneTexts() {
+    while (this.textByJob.size > MAX_TRACKED_TEXTS) {
+      const oldest = this.textByJob.keys().next().value;
+      if (oldest === void 0) break;
+      this.textByJob.delete(oldest);
+    }
+  }
+  /** Drop all live bookkeeping for one job (root session and children). */
+  forgetJob(jobId2) {
+    this.sessionByJob.delete(jobId2);
+    this.startedJobs.delete(jobId2);
+    this.pendingPromptByJob.delete(jobId2);
+    this.shellCallsByJob.delete(jobId2);
+    for (const [sessionId, job] of [...this.jobBySession]) {
+      if (job.jobId === jobId2) this.jobBySession.delete(sessionId);
+    }
+    for (const [requestId2, steerJobId] of [...this.steerRequests]) {
+      if (steerJobId === jobId2) this.steerRequests.delete(requestId2);
+    }
+  }
   noteToolCall(jobId2, toolName) {
     this.hooks?.toolCall(jobId2, toolName);
+  }
+  /**
+   * Read-only inspection evidence for one job: session log via `sessionQuery`,
+   * per-job budget handle, and the sub-agent catalog. Bounded by `depth`.
+   */
+  async inspect(job, depth) {
+    const sessionId = this.sessionByJob.get(job.jobId) ?? job.sessionId;
+    const terminal = isTerminal(job.state);
+    const events = sessionId === void 0 ? [] : await this.sessionEvents(sessionId).catch(() => []);
+    const tools = [];
+    const indexByCall = /* @__PURE__ */ new Map();
+    const openCalls = /* @__PURE__ */ new Map();
+    let lastEventType;
+    let lastAssistant;
+    let toolCallCount = 0;
+    let lastError = null;
+    for (const event of events) {
+      lastEventType = event.type;
+      const data = event.data;
+      switch (event.type) {
+        case "tool/call": {
+          const callId = String(data.callId ?? "");
+          const name2 = String(data.name ?? "tool");
+          const entry = {
+            name: name2,
+            summary: summarizeToolArguments(data.arguments),
+            status: terminal ? "error" : "running",
+            durationMs: 0
+          };
+          tools.push(entry);
+          indexByCall.set(callId, { index: tools.length - 1, at: event.time });
+          openCalls.set(callId, name2);
+          toolCallCount += 1;
+          break;
+        }
+        case "tool/result": {
+          const message = data.message;
+          const callId = String(message?.toolCallId ?? "");
+          const open = indexByCall.get(callId);
+          openCalls.delete(callId);
+          if (open !== void 0) {
+            const entry = tools[open.index];
+            if (entry !== void 0) {
+              tools[open.index] = {
+                ...entry,
+                status: message?.isError === true ? "error" : "ok",
+                durationMs: Math.max(0, event.time - open.at)
+              };
+            }
+          }
+          break;
+        }
+        case "assistant/message": {
+          const message = data.message;
+          const text2 = textOf(message?.content);
+          if (text2.trim().length > 0) lastAssistant = text2;
+          break;
+        }
+        case "llm/attempt-failed": {
+          const message = typeof data.message === "string" ? data.message : "model attempt failed";
+          lastError = message.length > 500 ? `${message.slice(0, 497)}\u2026` : message;
+          break;
+        }
+        default:
+          break;
+      }
+    }
+    void openCalls;
+    let currentStep = null;
+    if (!terminal) {
+      if (lastEventType === "tool/call") {
+        let callId;
+        for (const event of events) {
+          if (event.type === "tool/call") {
+            const data = event.data;
+            callId = data.callId === void 0 ? void 0 : String(data.callId);
+            if (callId !== void 0) currentStep = `calling ${String(data.name ?? "tool")}`;
+          } else if (event.type === "tool/result") {
+            const data = event.data;
+            if (callId !== void 0 && String(data.message?.toolCallId ?? "") === callId) currentStep = "processing tool result";
+          }
+        }
+      } else if (lastEventType === "tool/result") {
+        currentStep = "processing tool result";
+      } else if (lastEventType === "assistant/message") {
+        currentStep = "model response";
+      } else if (lastEventType === "user/message" || lastEventType === "turn/start" || lastEventType === "step/start") {
+        currentStep = "thinking";
+      }
+    }
+    const budget = this.budgets.get(job.jobId);
+    const budgetUsage = budget?.read().usage;
+    const subagents = await this.collectSubagents(job, sessionId, depth);
+    const lastAssistantText = lastAssistant ?? (this.textByJob.get(job.jobId) || void 0) ?? null;
+    return {
+      currentStep,
+      lastAssistantText: lastAssistantText === null ? null : truncate(lastAssistantText, 4e3),
+      recentTools: tools.slice(-depth),
+      subagents: subagents.slice(0, depth),
+      ...budgetUsage?.tokens === void 0 ? {} : { tokens: budgetUsage.tokens },
+      toolCalls: budgetUsage?.toolCalls ?? toolCallCount,
+      lastError
+    };
+  }
+  async collectSubagents(job, rootSessionId, depth) {
+    const rows = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const info of this.subagentInfo.values()) {
+      if (info.jobId !== job.jobId) continue;
+      seen.add(info.id);
+      const taskText = rows.length < depth ? await this.lastUserText(info.id).catch(() => "") : "";
+      rows.push({
+        role: info.role,
+        state: "running",
+        task: taskText === "" ? info.label : truncate(taskText, 300)
+      });
+    }
+    const service = this.ctx.get("subagents");
+    if (service?.listDescendants !== void 0 && rootSessionId !== void 0 && rows.length < depth) {
+      try {
+        const catalog = await service.listDescendants(rootSessionId, AbortSignal.timeout(2e3));
+        for (const row of catalog) {
+          if (seen.has(row.id)) continue;
+          seen.add(row.id);
+          const label = row.label ?? row.name ?? row.mode ?? "sub-agent";
+          rows.push({ role: label, state: "ended", task: label });
+          if (rows.length >= depth * 2) break;
+        }
+      } catch {
+      }
+    }
+    return rows;
+  }
+  async lastUserText(sessionId) {
+    const events = await this.sessionEvents(sessionId);
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index];
+      if (event?.type !== "user/message") continue;
+      const data = event.data;
+      const text2 = textOf(data.content).trim();
+      if (text2.length > 0) return text2;
+    }
+    return "";
+  }
+  /** Read one session's events through `sessionQuery` (live-preferred, cold fallback). */
+  async sessionEvents(sessionId) {
+    const query = this.ctx.get("sessionQuery");
+    if (query?.observeSession !== void 0) {
+      const observation = await query.observeSession(sessionId, { projectionMode: "none", signal: AbortSignal.timeout(2500) });
+      try {
+        return observation.events;
+      } finally {
+        try {
+          if (typeof observation.dispose === "function") observation.dispose();
+          else if (typeof observation[Symbol.dispose] === "function") observation[Symbol.dispose]();
+        } catch {
+        }
+      }
+    }
+    if (query?.readSession !== void 0) return (await query.readSession(sessionId)).events;
+    return [];
   }
   async onApproval(request, next) {
     const sessionId = request.agent?.session.id ?? request.origin?.sessionId;
@@ -4157,6 +4487,41 @@ function mapHubQuestionAnswer(questions, answer2) {
     out.push({ id: question.id, selected: [] });
   }
   return out;
+}
+function truncate(value, max) {
+  return value.length <= max ? value : `${value.slice(0, max - 1)}\u2026`;
+}
+function summarizeToolArguments(raw) {
+  if (typeof raw !== "string" || raw.trim() === "") return "";
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return "invalid JSON";
+  }
+  const shape = shapeOf(parsed, 0);
+  return shape.length > 160 ? `${shape.slice(0, 159)}\u2026` : shape;
+}
+function shapeOf(value, depth) {
+  if (value === null || value === void 0) return "null";
+  if (Array.isArray(value)) return `[${String(value.length)} items]`;
+  if (typeof value === "object") {
+    if (depth >= 2) return "{\u2026}";
+    const keys2 = Object.keys(value);
+    if (keys2.length === 0) return "{}";
+    const parts = keys2.slice(0, 12).map((key) => `${key}:${typeOf(value[key])}`);
+    return `{${parts.join(", ")}${keys2.length > 12 ? ", \u2026" : ""}}`;
+  }
+  return typeOf(value);
+}
+function typeOf(value) {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return `[${String(value.length)}]`;
+  if (typeof value === "object") return "{\u2026}";
+  if (typeof value === "string") return `string(${String(value.length)})`;
+  if (typeof value === "number") return "number";
+  if (typeof value === "boolean") return "boolean";
+  return typeof value;
 }
 function summarize(text2, status) {
   const trimmed = text2.trim();
@@ -4311,14 +4676,17 @@ var Config = Schema.object({
   allowedRoutes: live(Schema.array(Schema.string()).default([]).description("Routes the hub may request; empty means every harness-visible route.")),
   prompt: live(Schema.string().default(DEFAULT_JARVIS_PROMPT).description("Jarvis preset prompt. Reset it by restoring this shipped text.")),
   visibility: live(Schema.object({
-    hideSessions: Schema.boolean().default(false).description("Hide Jarvis sessions from the workspace lists (D7).")
-  }).description("Visibility of Jarvis sessions.")),
+    hideSessions: Schema.boolean().default(true).description("Hide Jarvis job sessions from the main workspace session lists (they stay grouped under the Jarvis workspace).")
+  }).description("Visibility of Jarvis job sessions.")),
   debug: live(Schema.boolean().default(true).description("Forward tool/sub-agent activity labels to the hub (D8).")),
   memory: live(Schema.object({
     path: Schema.string().default("").description("Jarvis memory database path; empty uses $DSH_HOME/jarvis/memory.db."),
     searchOtherStores: Schema.boolean().default(false).description("Let Jarvis memory_search include read-only matches from the coding memory store (D9)."),
     keepOnRemove: Schema.boolean().default(true).description("Keep the Jarvis memory store when the plugin is removed.")
   }).description("Jarvis memory store.")),
+  jobs: live(Schema.object({
+    maxConcurrent: Schema.natural().min(1).max(64).default(3).description("Concurrent Jarvis jobs, each in its own session; jobs beyond the cap queue. 1 = one job at a time (old behaviour).")
+  }).description("Job concurrency.")),
   limits: live(Schema.object({
     defaultTokens: Schema.natural().default(0),
     defaultWallMs: Schema.natural().default(0),
@@ -4688,7 +5056,8 @@ async function apply(ctx, loaderConfig) {
       orchestratorRoute: current.orchestrator.route === "default" ? null : current.orchestrator.route,
       subagentsRoute: current.subagents.route,
       readOnlyTools: current.effects.readOnlyTools,
-      resumeAfterRestart: current.resume.afterRestart
+      resumeAfterRestart: current.resume.afterRestart,
+      maxConcurrent: current.jobs?.maxConcurrent ?? 3
     };
   };
   const refreshHubTools = async () => {
@@ -4782,10 +5151,12 @@ async function apply(ctx, loaderConfig) {
       }),
       ...disabled.map((name2) => ({ name: name2, enabled: false, state: "disabled" }))
     ];
-    const sessionIds = [
+    const statusNow = core?.status();
+    const sessionIds = [.../* @__PURE__ */ new Set([
       ...executorStatus.sessionId === null ? [] : [executorStatus.sessionId],
+      ...(statusNow?.running ?? []).flatMap((row) => row.sessionId === void 0 ? [] : [row.sessionId]),
       ...(executorStatus.subagents ?? []).map((row) => row.id)
-    ];
+    ])];
     const sessions = sessionIds.map((sessionId) => {
       const tools = visibleMcpTools(sessionId);
       const perServer = configured.concat(disabled).map((name2) => ({ name: name2, tools: tools.filter((tool) => tool.startsWith(`mcp__${name2}__`)) })).filter((row) => row.tools.length > 0);
@@ -5026,6 +5397,7 @@ async function apply(ctx, loaderConfig) {
       });
       return;
     }
+    if (touched("jobs")) core?.reschedule();
     if (!touched("prompt", "roles", "hub", "browser", "fullAccess", "mcpServers", "skills", "tools")) return;
     void (async () => {
       try {
