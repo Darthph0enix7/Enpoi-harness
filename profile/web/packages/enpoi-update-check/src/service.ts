@@ -140,6 +140,7 @@ export class UpdateCheckCore {
     this.options.writeDismissed(version)
     if (this.status.state === 'available' && this.status.latest?.version === version) {
       this.status = { ...this.status, state: 'dismissed' }
+      this.options.onChange?.()
     }
     return this.snapshot()
   }
@@ -168,6 +169,7 @@ export class UpdateCheckCore {
           },
           checkedAt,
         }
+        this.options.onChange?.()
         return this.snapshot()
       }
       const comparison = compareVersions(this.options.identity.version, newest.version)
@@ -192,6 +194,7 @@ export class UpdateCheckCore {
         },
         checkedAt,
       }
+      this.options.onChange?.()
       return this.snapshot()
     } catch (error) {
       return this.fail(checkedAt, errorText(error))
@@ -202,6 +205,7 @@ export class UpdateCheckCore {
   private fail(checkedAt: string, error: string): UpdateCheckStatus {
     this.options.onFailure?.(error)
     this.status = { ...this.status, checkedAt, error }
+    this.options.onChange?.()
     return this.snapshot()
   }
 

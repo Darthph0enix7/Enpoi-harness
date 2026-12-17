@@ -31,6 +31,7 @@ import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import Schema from '@deepseek-ai/schemastery'
 import { CATALOG_RAW_BASE_URL, fetchCatalog, readInstallIdentity } from './catalog.js'
 import { UpdateCheckService } from './remote.js'
+import { ProgressHub } from './progress-hub.js'
 import { UpdateRunController } from './run-service.js'
 import { UpdateCheckCore, startUpdateCheckSchedule } from './service.js'
 import { readDismissedVersion, writeDismissedVersion } from './store.js'
@@ -116,12 +117,14 @@ export function apply(ctx: Context, config: Config = {}): void {
     const rawCatalogBase = typeof config.catalogBaseUrl === 'string' ? config.catalogBaseUrl.trim() : ''
     const catalogBase = rawCatalogBase === '' ? CATALOG_RAW_BASE_URL : rawCatalogBase
 
+    const hub = new ProgressHub()
     const core = new UpdateCheckCore({
       identity,
       fetchCatalog: channel => fetchCatalog(channel, fetch, catalogBase),
       readDismissed: () => readDismissedVersion(dismissedPath),
       writeDismissed: version => { writeDismissedVersion(dismissedPath, version) },
       onFailure: message => { ctx.logger.debug(`enpoi-update-check: ${message}`) },
+      onChange: () => { hub.invalidate() },
     })
 
     // The run controller owns the one active `dsh update` process. It
@@ -134,6 +137,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       readStatus: () => core.snapshot(),
       onUpdate: record => {
         ctx.logger.debug(`enpoi-update-check: run ${record.runId} phase=${record.phase} step=${String(record.step)}/${String(record.steps)}${record.result === null ? '' : ` result=${record.result}`}`)
+        hub.invalidate()
       },
     })
     ctx.effect(() => () => { runs.dispose() }, 'enpoi-update-check.run-watcher')
@@ -161,7 +165,7 @@ export function apply(ctx: Context, config: Config = {}): void {
 
     // The status surface exists even when checks are disabled, so the operator
     // can still read the last result and call checkNow explicitly.
-    ctx.plugin(UpdateCheckService, { core, runs })
+    ctx.plugin(UpdateCheckService, { core, runs, hub })
 
     if (config.enabled !== false) {
       const stop = startUpdateCheckSchedule({
@@ -211,7 +215,9 @@ export {
   systemBinDirs,
   UPDATE_JOB_LABEL_ENV,
   UPDATE_JOB_LABEL_PREFIX,
+  UPDATE_DEFER_RESTART_ENV,
   UPDATE_MODE_ENV,
+  UPDATE_RESTART_AFTER_TURN_ENV,
   updateJobLabel,
   wrapperArgs,
   type LaunchChild,
@@ -267,6 +273,20 @@ export {
   type ProbeSpawn,
 } from './probe.js'
 export { UPDATE_CHECK_NAMESPACE, UpdateCheckService, type DismissRequest, type UpdateCheckServiceOptions } from './remote.js'
+export {
+  deriveProgress,
+  filterProgressLog,
+  parseDownloadProgress,
+  ProgressModel,
+  ProgressTracker,
+  UPDATE_STAGES,
+  type RawProgress,
+  type UpdateDownloadProgress,
+  type UpdateProgress,
+  type UpdateProgressFrame,
+  type UpdateStage,
+} from './progress.js'
+export { ProgressHub } from './progress-hub.js'
 export {
   APPLY_SWITCH_STEP,
   effectivePid,

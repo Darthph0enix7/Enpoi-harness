@@ -1,7 +1,7 @@
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
@@ -198,416 +198,9 @@ function readInstallIdentity(homeDir) {
 // src/remote.ts
 import { Remote, RemoteError, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 
-// src/run-service.ts
-import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync4, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { dirname as dirname2, join as join5 } from "node:path";
-import { randomUUID } from "node:crypto";
-
-// src/launcher.ts
-import { execFileSync, spawn as nodeSpawn } from "node:child_process";
-import { accessSync, constants, readdirSync } from "node:fs";
-import { delimiter, join as join2 } from "node:path";
-import { homedir } from "node:os";
-var UPDATE_JOB_LABEL_PREFIX = "com.dsh.update.";
-function updateJobLabel(runId) {
-  return `${UPDATE_JOB_LABEL_PREFIX}${runId}`;
-}
-var RUN_HOME_ENV = "DSH_HOME";
-var UPDATE_MODE_ENV = "DSH_UPDATE_MODE";
-var UPDATE_JOB_LABEL_ENV = "DSH_UPDATE_JOB_LABEL";
-var LaunchEnvironmentError = class extends Error {
-  /** Every location the probe consulted, in order. */
-  probed;
-  /**
-   * @param probed - every location the probe consulted, in order.
-   */
-  constructor(probed) {
-    super(
-      `no Node.js runtime found for the updater (probed: ${probed.join(", ")}). Install Node 22.19+ or record the install prefix so $PREFIX/runtime/node/current resolves.`
-    );
-    this.name = "LaunchEnvironmentError";
-    this.probed = probed;
-  }
-};
-function systemBinDirs(platform = process.platform) {
-  return platform === "darwin" ? ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] : ["/usr/local/bin", "/usr/bin", "/bin"];
-}
-function isExecutable(file) {
-  try {
-    accessSync(file, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-function commandOnPath(command, pathSpec) {
-  if (pathSpec === void 0 || pathSpec === "") return false;
-  for (const dir of pathSpec.split(delimiter)) {
-    if (dir === "") continue;
-    if (isExecutable(join2(dir, command))) return true;
-  }
-  return false;
-}
-function newestVersionDir(parent) {
-  let names;
-  try {
-    names = readdirSync(parent).filter((name2) => /^v?\d/.test(name2));
-  } catch {
-    return void 0;
-  }
-  if (names.length === 0) return void 0;
-  const weight = (name2) => name2.replace(/^v/, "").split(/[^0-9]+/).filter((part) => part !== "").map(Number);
-  names.sort((left, right) => {
-    const a = weight(left);
-    const b = weight(right);
-    for (let index = 0; index < Math.max(a.length, b.length); index++) {
-      const diff = (a[index] ?? 0) - (b[index] ?? 0);
-      if (diff !== 0) return diff;
-    }
-    return left.localeCompare(right);
-  });
-  return names.at(-1);
-}
-function resolveRuntime(input) {
-  const platform = input.platform ?? process.platform;
-  const baseEnv = input.baseEnv ?? process.env;
-  const probed = [];
-  const prefixRuntime = join2(input.prefix, "runtime", "node", "current", "bin");
-  probed.push(prefixRuntime);
-  if (isExecutable(join2(prefixRuntime, "node"))) {
-    return { probe: { binDir: prefixRuntime, source: "prefix-runtime" }, probed };
-  }
-  for (const root of [
-    join2(input.homeDir, ".local", "share", "nvm"),
-    join2(input.homeDir, ".nvm", "versions", "node")
-  ]) {
-    const newest = newestVersionDir(root);
-    if (newest === void 0) {
-      probed.push(`${root}/*/bin`);
-      continue;
-    }
-    const binDir = join2(root, newest, "bin");
-    probed.push(binDir);
-    if (isExecutable(join2(binDir, "node"))) {
-      return { probe: { binDir, source: "nvm" }, probed };
-    }
-  }
-  if (commandOnPath("node", baseEnv.PATH)) {
-    return { probe: { binDir: "", source: "path" }, probed };
-  }
-  probed.push("PATH");
-  for (const dir of systemBinDirs(platform)) {
-    probed.push(dir);
-    if (isExecutable(join2(dir, "node"))) {
-      return { probe: { binDir: dir, source: "system" }, probed };
-    }
-  }
-  return { probe: null, probed };
-}
-function resolveRuntimePath(input) {
-  const baseEnv = input.baseEnv ?? process.env;
-  const { probe, probed } = resolveRuntime(input);
-  if (probe === null) return { path: null, probe: null, probed };
-  const segments = [probe.binDir, baseEnv.PATH ?? "", ...systemBinDirs(input.platform)].flatMap((value) => value.split(delimiter)).filter((segment) => segment !== "");
-  return { path: [...new Set(segments)].join(delimiter), probe, probed };
-}
-function resolveLaunchEnvironment(input) {
-  const baseEnv = input.baseEnv ?? process.env;
-  const resolved = resolveRuntimePath({
-    prefix: input.prefix,
-    homeDir: input.probeHomeDir ?? homedir(),
-    ...input.baseEnv === void 0 ? {} : { baseEnv: input.baseEnv },
-    ...input.platform === void 0 ? {} : { platform: input.platform }
-  });
-  if (resolved.path === null || resolved.probe === null) throw new LaunchEnvironmentError(resolved.probed);
-  const env = {
-    ...baseEnv,
-    PATH: resolved.path,
-    [RUN_HOME_ENV]: input.home,
-    ...input.prefix === "" ? {} : { PREFIX: input.prefix },
-    // The engine labels its run marker from this hook; a one-shot rung has no
-    // phase flag, so without it the marker would read `plain`.
-    ...input.flag === "one-shot" ? { [UPDATE_MODE_ENV]: "one-shot" } : {}
-  };
-  return {
-    nodePath: resolved.probe.binDir === "" ? null : join2(resolved.probe.binDir, "node"),
-    source: resolved.probe.source,
-    path: resolved.path,
-    env,
-    probed: resolved.probed
-  };
-}
-function shellQuote(value) {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
-function launchWrapper(environment) {
-  const parts = [
-    'log="$1"',
-    'pid="$2"',
-    "shift 2",
-    `export PATH=${shellQuote(environment.path)}`,
-    `export ${RUN_HOME_ENV}=${shellQuote(environment.env[RUN_HOME_ENV] ?? "")}`
-  ];
-  const prefix = environment.env.PREFIX;
-  if (prefix !== void 0 && prefix !== "") parts.push(`export PREFIX=${shellQuote(prefix)}`);
-  const jobLabel = environment.env[UPDATE_JOB_LABEL_ENV];
-  if (jobLabel !== void 0 && jobLabel !== "") parts.push(`export ${UPDATE_JOB_LABEL_ENV}=${shellQuote(jobLabel)}`);
-  parts.push('echo $$ > "$pid"', 'exec "$@" >>"$log" 2>&1');
-  return parts.join("; ");
-}
-function wrapperArgs(input, environment) {
-  const engineArgs = input.flag === "--apply" ? ["--apply"] : ["--channel", input.channel ?? "stable", ...input.flag === "--prepare" ? ["--prepare"] : []];
-  return [
-    "-c",
-    launchWrapper(environment),
-    "dsh-update",
-    input.logPath,
-    input.pidFile,
-    input.shim,
-    "update",
-    ...engineArgs
-  ];
-}
-function launchPlan(input, environment) {
-  const platform = input.platform ?? process.platform;
-  if (platform === "win32") return [];
-  const has = input.hasCommand ?? ((command) => commandOnPath(command, process.env.PATH));
-  const args = wrapperArgs(input, environment);
-  const envArgs = [
-    `--setenv=PATH=${environment.path}`,
-    `--setenv=${RUN_HOME_ENV}=${input.home}`,
-    ...input.prefix === "" ? [] : [`--setenv=PREFIX=${input.prefix}`],
-    ...input.flag === "one-shot" ? [`--setenv=${UPDATE_MODE_ENV}=one-shot`] : []
-  ];
-  const steps = [];
-  if (platform === "linux" && has("systemd-run")) {
-    const runtimeDir = process.env.XDG_RUNTIME_DIR ?? `/run/user/${String(input.uid ?? process.getuid?.() ?? 0)}`;
-    steps.push({
-      rung: "systemd-run",
-      command: "systemd-run",
-      unit: `dsh-update-${input.runId}`,
-      args: [
-        "--user",
-        "--collect",
-        "--quiet",
-        "--wait",
-        `--unit=dsh-update-${input.runId}`,
-        `--setenv=XDG_RUNTIME_DIR=${runtimeDir}`,
-        ...envArgs,
-        "--",
-        "sh",
-        ...args
-      ]
-    });
-  }
-  if (platform === "darwin" && has("launchctl")) {
-    const label = updateJobLabel(input.runId);
-    const launchdEnvironment = {
-      ...environment,
-      env: { ...environment.env, [UPDATE_JOB_LABEL_ENV]: label }
-    };
-    steps.push({
-      rung: "launchctl",
-      command: "launchctl",
-      unit: label,
-      args: [
-        "submit",
-        "-l",
-        label,
-        "-o",
-        input.logPath,
-        "-e",
-        input.logPath,
-        "--",
-        "sh",
-        ...wrapperArgs(input, launchdEnvironment)
-      ]
-    });
-  }
-  if (has("setsid")) {
-    steps.push({ rung: "setsid", command: "setsid", args: ["sh", ...args] });
-  }
-  steps.push({ rung: "spawn", command: "sh", args });
-  return steps;
-}
-function launchUpdater(input) {
-  if ((input.platform ?? process.platform) === "win32") {
-    throw new Error(
-      "enpoi-update-check: launching the updater is unsupported on this OS. The launch ladder executes a POSIX sh wrapper and the dsh shim is a bash script; run `dsh update` manually inside WSL 2 (or a native PowerShell update)."
-    );
-  }
-  const environment = resolveLaunchEnvironment(input);
-  const spawn3 = input.spawn ?? ((command, args, options) => nodeSpawn(command, [...args], options));
-  const plan = launchPlan(input, environment);
-  let lastError;
-  for (const step of plan) {
-    try {
-      const child = spawn3(step.command, step.args, {
-        detached: true,
-        stdio: "ignore",
-        env: environment.env
-      });
-      child.unref?.();
-      return {
-        rung: step.rung,
-        ...step.unit === void 0 ? {} : { unit: step.unit },
-        pid: typeof child.pid === "number" ? child.pid : null
-      };
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  throw lastError instanceof Error ? lastError : new Error("no launch rung could start the updater");
-}
-function removeLaunchdJob(label, options = {}) {
-  if ((options.platform ?? process.platform) !== "darwin") return false;
-  const spawn3 = options.spawn ?? ((command, args, spawnOptions) => nodeSpawn(command, [...args], spawnOptions));
-  try {
-    const child = spawn3("launchctl", ["remove", label], { detached: true, stdio: "ignore" });
-    child.unref?.();
-    return true;
-  } catch {
-    return false;
-  }
-}
-var LAUNCHD_LIST_TIMEOUT_MS = 3e3;
-function defaultCommandRun(command, args) {
-  try {
-    const stdout = execFileSync(command, [...args], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: LAUNCHD_LIST_TIMEOUT_MS
-    });
-    return { status: 0, stdout: typeof stdout === "string" ? stdout : "" };
-  } catch (error) {
-    const failure = error;
-    const stdout = typeof failure.stdout === "string" ? failure.stdout : failure.stdout instanceof Uint8Array ? Buffer.from(failure.stdout).toString("utf8") : "";
-    return { status: typeof failure.status === "number" ? failure.status : null, stdout };
-  }
-}
-function listLaunchdJobs(options = {}) {
-  if ((options.platform ?? process.platform) !== "darwin") return null;
-  const run = options.run ?? defaultCommandRun;
-  try {
-    const result = run("launchctl", ["list"]);
-    if (result.status !== 0) return null;
-    const jobs = [];
-    for (const raw of result.stdout.split("\n")) {
-      const line = raw.trim();
-      if (line === "" || line.startsWith("PID")) continue;
-      const columns = line.split(/\s+/);
-      const label = columns.at(-1) ?? "";
-      if (label === "") continue;
-      jobs.push({ label, running: /^[0-9]+$/.test(columns[0] ?? "") });
-    }
-    return jobs;
-  } catch {
-    return null;
-  }
-}
-function defaultShimPath() {
-  return join2(homedir(), ".local", "bin", "dsh");
-}
-
-// src/cancel.ts
-import { spawn } from "node:child_process";
-var CANCEL_TIMEOUT_MS = 3e4;
-var CANCEL_OUTPUT_CAP = 64 * 1024;
-function parseCancelJson(stdout) {
-  for (const line of stdout.split("\n").reverse()) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("{")) continue;
-    let parsed;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      continue;
-    }
-    if (typeof parsed !== "object" || parsed === null) continue;
-    const raw = parsed;
-    if (raw.action !== "cancel") continue;
-    const status = raw.status === "cancelled" || raw.status === "refused" || raw.status === "noop" ? raw.status : "failed";
-    const pidRaw = typeof raw.pid === "string" ? Number.parseInt(raw.pid, 10) : raw.pid;
-    return {
-      status,
-      runId: typeof raw.runId === "string" ? raw.runId : "",
-      pid: typeof pidRaw === "number" && Number.isFinite(pidRaw) && pidRaw > 0 ? Math.trunc(pidRaw) : null,
-      phase: typeof raw.phase === "string" ? raw.phase : ""
-    };
-  }
-  return null;
-}
-function cancelEngineRun(input) {
-  const timeoutMs = input.timeoutMs ?? CANCEL_TIMEOUT_MS;
-  const spawnImpl = input.spawn ?? ((command, args, options) => spawn(command, [...args], {
-    env: options.env,
-    stdio: ["ignore", "pipe", "pipe"]
-  }));
-  return new Promise((resolve) => {
-    let settled = false;
-    let stdout = "";
-    let stderr = "";
-    let timer;
-    const finish = (outcome) => {
-      if (settled) return;
-      settled = true;
-      if (timer !== void 0) clearTimeout(timer);
-      resolve(outcome);
-    };
-    const lastLine = (text) => {
-      const lines = text.split("\n").map((line) => line.trim()).filter((line) => line !== "");
-      return lines.at(-1) ?? "";
-    };
-    try {
-      const child = spawnImpl(input.shim, ["update", "--cancel", "--json"], { env: input.env });
-      child.stdout?.on("data", (chunk) => {
-        if (stdout.length < CANCEL_OUTPUT_CAP) stdout += typeof chunk === "string" ? chunk : Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
-      });
-      child.stderr?.on("data", (chunk) => {
-        if (stderr.length < CANCEL_OUTPUT_CAP) stderr += typeof chunk === "string" ? chunk : Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
-      });
-      child.on("error", (error) => {
-        finish({ status: "failed", message: `cancel failed to start: ${error.message}`, runId: "", pid: null, phase: "" });
-      });
-      child.on("close", (code) => {
-        const parsed = parseCancelJson(stdout);
-        if (parsed === null) {
-          const message2 = lastLine(stderr) || lastLine(stdout) || `cancel exited ${String(code)} without a result`;
-          finish({ status: "failed", message: message2, runId: "", pid: null, phase: "" });
-          return;
-        }
-        const message = lastLine(stderr) || lastLine(stdout);
-        finish({ ...parsed, message });
-      });
-      timer = setTimeout(() => {
-        try {
-          child.kill?.();
-        } catch {
-        }
-        finish({ status: "failed", message: `cancel timed out after ${String(timeoutMs)}ms`, runId: "", pid: null, phase: "" });
-      }, timeoutMs);
-      timer.unref?.();
-    } catch (error) {
-      finish({
-        status: "failed",
-        message: `cancel failed: ${error instanceof Error ? error.message : String(error)}`,
-        runId: "",
-        pid: null,
-        phase: ""
-      });
-    }
-  });
-}
-
-// src/marker.ts
-import { execFileSync as execFileSync2 } from "node:child_process";
-import { readFileSync as readFileSync3 } from "node:fs";
-import { join as join4 } from "node:path";
-
 // src/run.ts
 import { existsSync, mkdirSync, readFileSync as readFileSync2, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join as join3 } from "node:path";
+import { dirname, join as join2 } from "node:path";
 var RUN_STEP_TOTAL = 9;
 var APPLY_SWITCH_STEP = 8;
 function executingPhase(mode) {
@@ -742,19 +335,19 @@ function readRunLog(logPath, maxBytes = LOG_TAIL_BYTES) {
   return parseRunLog(text);
 }
 function updateCheckDir(home) {
-  return join3(home, "update-check");
+  return join2(home, "update-check");
 }
 function runRecordPath(home) {
-  return join3(updateCheckDir(home), "run.json");
+  return join2(updateCheckDir(home), "run.json");
 }
 function runLogPath(home) {
-  return join3(updateCheckDir(home), "run.log");
+  return join2(updateCheckDir(home), "run.log");
 }
 function runPidPath(home) {
-  return join3(updateCheckDir(home), "run.pid");
+  return join2(updateCheckDir(home), "run.pid");
 }
 function stagedApplyPath(prefix) {
-  return join3(prefix, "harness", ".staged-apply.json");
+  return join2(prefix, "harness", ".staged-apply.json");
 }
 function hasStagedApply(prefix) {
   return existsSync(stagedApplyPath(prefix));
@@ -762,7 +355,7 @@ function hasStagedApply(prefix) {
 function stagedTreeReady(prefix, treeDirName) {
   if (!/^[A-Za-z0-9._-]+$/.test(treeDirName)) return false;
   if (treeDirName === "." || treeDirName.includes("..")) return false;
-  return existsSync(join3(prefix, "harness", treeDirName, ".dsh-install-complete"));
+  return existsSync(join2(prefix, "harness", treeDirName, ".dsh-install-complete"));
 }
 function stagedApplyReady(prefix) {
   const staged = readStagedApply(prefix);
@@ -932,7 +525,591 @@ function sameRunRecord(left, right) {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+// src/progress.ts
+var UPDATE_STAGES = ["check", "download", "verify", "install", "migrate", "restart", "done"];
+var MB = 1024 * 1024;
+var KB = 1024;
+var SIZE_WATCH_PROGRESS = /(\d+(?:\.\d+)?)\s*MB\s+of\s+(\d+(?:\.\d+)?)\s*MB\s*\(\s*(\d+(?:\.\d+)?)\s*%\s*\)/i;
+var FAST_PATH_PROGRESS = /\[[^\]]*\]\s*(\d+(?:\.\d+)?)\s*%\s*·\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*MB/i;
+var CLI_DOWNLOAD_PROGRESS = /\[download\]\s*(\d+(?:\.\d+)?)\s*%/i;
+var SPEED = /(\d+(?:\.\d+)?)\s*(MB|KB)\/s/i;
+function clampPercent(value) {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+function parseDownloadProgress(line) {
+  let percent = null;
+  let bytes;
+  let totalBytes;
+  const sizeWatch = SIZE_WATCH_PROGRESS.exec(line);
+  const fastPath = sizeWatch === null ? FAST_PATH_PROGRESS.exec(line) : null;
+  const cli = sizeWatch === null && fastPath === null ? CLI_DOWNLOAD_PROGRESS.exec(line) : null;
+  if (sizeWatch !== null) {
+    percent = Number(sizeWatch[3]);
+    bytes = Math.round(Number(sizeWatch[1]) * MB);
+    totalBytes = Math.round(Number(sizeWatch[2]) * MB);
+  } else if (fastPath !== null) {
+    percent = Number(fastPath[1]);
+    bytes = Math.round(Number(fastPath[2]) * MB);
+    totalBytes = Math.round(Number(fastPath[3]) * MB);
+  } else if (cli !== null) {
+    percent = Number(cli[1]);
+  }
+  if (percent === null || !Number.isFinite(percent)) return void 0;
+  const speed = SPEED.exec(line);
+  const speedBytesPerSec = speed === null ? void 0 : Math.round(Number(speed[1]) * (speed[2]?.toUpperCase() === "KB" ? KB : MB));
+  return {
+    ...bytes === void 0 ? {} : { bytes },
+    ...totalBytes === void 0 ? {} : { totalBytes },
+    percent: clampPercent(percent),
+    ...speedBytesPerSec === void 0 ? {} : { speedBytesPerSec }
+  };
+}
+function stripControl(line) {
+  return line.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
+}
+function filterProgressLog(lines, limit = 40) {
+  const out = [];
+  for (const raw of lines) {
+    const line = stripControl(raw).replace(/\s+$/, "");
+    if (line.trim() === "") continue;
+    if (/^[\s.·#=<>-]+$/.test(line)) continue;
+    if (out.at(-1) === line) continue;
+    out.push(line);
+  }
+  return out.slice(-Math.max(1, limit));
+}
+function stageForPhase(phase, step, mode, rung) {
+  if (phase === "success") return "done";
+  if (phase === "prepared") return "restart";
+  if (phase === "starting") return "download";
+  if (mode === "apply" || phase === "applying") {
+    if (step >= 8) return "restart";
+    if (step >= 7) return "migrate";
+    return step > 0 ? "install" : "download";
+  }
+  if (rung === "one-shot" && step >= 8) return "restart";
+  if (step <= 0) return "download";
+  if (step <= 2) return "download";
+  if (step <= 4) return "verify";
+  if (step <= 6) return "install";
+  if (step <= 7) return "migrate";
+  return "restart";
+}
+function deriveProgress(status, run, nowIso) {
+  void nowIso;
+  if (run === null) {
+    const errorText3 = status.error;
+    return {
+      stage: "check",
+      step: 0,
+      steps: RUN_STEP_TOTAL,
+      percent: 0,
+      log: [],
+      ...errorText3 === void 0 ? {} : { error: errorText3 },
+      active: false
+    };
+  }
+  const phase = run.phase;
+  const stage = stageForPhase(phase, run.step, run.mode, run.rung);
+  const steps = run.steps > 0 ? run.steps : RUN_STEP_TOTAL;
+  const active = run.result === null && !isPreparedPhase(phase);
+  const download = stage === "download" || stage === "verify" ? parseDownloadProgress(run.lastLine) : void 0;
+  const stepPercent = steps <= 0 ? 0 : clampPercent(run.step / steps * 100);
+  const percent = download !== void 0 ? download.percent : run.result === "success" ? 100 : stepPercent;
+  const error = run.result !== null && run.result !== "success" ? run.reason ?? (run.lastLine !== "" ? run.lastLine : `update ${run.result}`) : void 0;
+  return {
+    stage,
+    step: run.step,
+    steps,
+    percent,
+    ...download === void 0 ? {} : { download },
+    log: filterProgressLog(run.logTail.length > 0 ? run.logTail : run.lastLine === "" ? [] : [run.lastLine]),
+    ...error === void 0 ? {} : { error },
+    active
+  };
+}
+var ProgressTracker = class {
+  runId = null;
+  stageIndex = 0;
+  step = 0;
+  percent = 0;
+  /**
+   * Clamp one derived progress snapshot against the watermark.
+   * @param runId - owning run id, or null when no run exists.
+   * @param raw - the freshly derived progress.
+   * @param steps - declared step total.
+   * @returns the clamped progress with `runId` attached.
+   */
+  observe(runId, raw) {
+    if (runId !== this.runId) {
+      this.runId = runId;
+      this.stageIndex = 0;
+      this.step = 0;
+      this.percent = 0;
+    }
+    const rawStageIndex = UPDATE_STAGES.indexOf(raw.stage);
+    this.stageIndex = Math.max(this.stageIndex, rawStageIndex);
+    this.step = Math.max(this.step, raw.step);
+    this.percent = Math.max(this.percent, raw.percent);
+    const stage = UPDATE_STAGES[this.stageIndex] ?? "check";
+    const download = raw.download === void 0 ? void 0 : { ...raw.download, percent: Math.max(raw.download.percent, 0) };
+    return {
+      runId,
+      stage,
+      stageIndex: this.stageIndex,
+      stageCount: UPDATE_STAGES.length,
+      step: this.step,
+      steps: raw.steps,
+      percent: this.percent,
+      ...download === void 0 ? {} : { download },
+      log: raw.log,
+      ...raw.error === void 0 ? {} : { error: raw.error },
+      active: raw.active
+    };
+  }
+};
+var ProgressModel = class {
+  tracker = new ProgressTracker();
+  now;
+  /**
+   * @param now - clock seam.
+   */
+  constructor(now = () => /* @__PURE__ */ new Date()) {
+    this.now = now;
+  }
+  /**
+   * Build the next frame for one status/run pair.
+   * @param status - current check status.
+   * @param run - current run record, or null.
+   * @returns the monotonic frame.
+   */
+  frame(status, run) {
+    const at = this.now().toISOString();
+    const raw = deriveProgress(status, run, at);
+    const progress = this.tracker.observe(run?.runId ?? null, raw);
+    return { kind: "snapshot", at, status, run, progress };
+  }
+};
+
+// src/run-service.ts
+import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync4, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { dirname as dirname2, join as join5 } from "node:path";
+import { randomUUID } from "node:crypto";
+
+// src/launcher.ts
+import { execFileSync, spawn as nodeSpawn } from "node:child_process";
+import { accessSync, constants, readdirSync } from "node:fs";
+import { delimiter, join as join3 } from "node:path";
+import { homedir } from "node:os";
+var UPDATE_JOB_LABEL_PREFIX = "com.dsh.update.";
+function updateJobLabel(runId) {
+  return `${UPDATE_JOB_LABEL_PREFIX}${runId}`;
+}
+var RUN_HOME_ENV = "DSH_HOME";
+var UPDATE_MODE_ENV = "DSH_UPDATE_MODE";
+var UPDATE_DEFER_RESTART_ENV = "DSH_UPDATE_DEFER_RESTART";
+var UPDATE_RESTART_AFTER_TURN_ENV = "DSH_UPDATE_RESTART_AFTER_TURN";
+var UPDATE_JOB_LABEL_ENV = "DSH_UPDATE_JOB_LABEL";
+var LaunchEnvironmentError = class extends Error {
+  /** Every location the probe consulted, in order. */
+  probed;
+  /**
+   * @param probed - every location the probe consulted, in order.
+   */
+  constructor(probed) {
+    super(
+      `no Node.js runtime found for the updater (probed: ${probed.join(", ")}). Install Node 22.19+ or record the install prefix so $PREFIX/runtime/node/current resolves.`
+    );
+    this.name = "LaunchEnvironmentError";
+    this.probed = probed;
+  }
+};
+function systemBinDirs(platform = process.platform) {
+  return platform === "darwin" ? ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] : ["/usr/local/bin", "/usr/bin", "/bin"];
+}
+function isExecutable(file) {
+  try {
+    accessSync(file, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function commandOnPath(command, pathSpec) {
+  if (pathSpec === void 0 || pathSpec === "") return false;
+  for (const dir of pathSpec.split(delimiter)) {
+    if (dir === "") continue;
+    if (isExecutable(join3(dir, command))) return true;
+  }
+  return false;
+}
+function newestVersionDir(parent) {
+  let names;
+  try {
+    names = readdirSync(parent).filter((name2) => /^v?\d/.test(name2));
+  } catch {
+    return void 0;
+  }
+  if (names.length === 0) return void 0;
+  const weight = (name2) => name2.replace(/^v/, "").split(/[^0-9]+/).filter((part) => part !== "").map(Number);
+  names.sort((left, right) => {
+    const a = weight(left);
+    const b = weight(right);
+    for (let index = 0; index < Math.max(a.length, b.length); index++) {
+      const diff = (a[index] ?? 0) - (b[index] ?? 0);
+      if (diff !== 0) return diff;
+    }
+    return left.localeCompare(right);
+  });
+  return names.at(-1);
+}
+function resolveRuntime(input) {
+  const platform = input.platform ?? process.platform;
+  const baseEnv = input.baseEnv ?? process.env;
+  const probed = [];
+  const prefixRuntime = join3(input.prefix, "runtime", "node", "current", "bin");
+  probed.push(prefixRuntime);
+  if (isExecutable(join3(prefixRuntime, "node"))) {
+    return { probe: { binDir: prefixRuntime, source: "prefix-runtime" }, probed };
+  }
+  for (const root of [
+    join3(input.homeDir, ".local", "share", "nvm"),
+    join3(input.homeDir, ".nvm", "versions", "node")
+  ]) {
+    const newest = newestVersionDir(root);
+    if (newest === void 0) {
+      probed.push(`${root}/*/bin`);
+      continue;
+    }
+    const binDir = join3(root, newest, "bin");
+    probed.push(binDir);
+    if (isExecutable(join3(binDir, "node"))) {
+      return { probe: { binDir, source: "nvm" }, probed };
+    }
+  }
+  if (commandOnPath("node", baseEnv.PATH)) {
+    return { probe: { binDir: "", source: "path" }, probed };
+  }
+  probed.push("PATH");
+  for (const dir of systemBinDirs(platform)) {
+    probed.push(dir);
+    if (isExecutable(join3(dir, "node"))) {
+      return { probe: { binDir: dir, source: "system" }, probed };
+    }
+  }
+  return { probe: null, probed };
+}
+function resolveRuntimePath(input) {
+  const baseEnv = input.baseEnv ?? process.env;
+  const { probe, probed } = resolveRuntime(input);
+  if (probe === null) return { path: null, probe: null, probed };
+  const segments = [probe.binDir, baseEnv.PATH ?? "", ...systemBinDirs(input.platform)].flatMap((value) => value.split(delimiter)).filter((segment) => segment !== "");
+  return { path: [...new Set(segments)].join(delimiter), probe, probed };
+}
+function resolveLaunchEnvironment(input) {
+  const baseEnv = input.baseEnv ?? process.env;
+  const resolved = resolveRuntimePath({
+    prefix: input.prefix,
+    homeDir: input.probeHomeDir ?? homedir(),
+    ...input.baseEnv === void 0 ? {} : { baseEnv: input.baseEnv },
+    ...input.platform === void 0 ? {} : { platform: input.platform }
+  });
+  if (resolved.path === null || resolved.probe === null) throw new LaunchEnvironmentError(resolved.probed);
+  const env = {
+    ...baseEnv,
+    PATH: resolved.path,
+    [RUN_HOME_ENV]: input.home,
+    ...input.prefix === "" ? {} : { PREFIX: input.prefix },
+    // The engine labels its run marker from this hook; a one-shot rung has no
+    // phase flag, so without it the marker would read `plain`.
+    ...input.flag === "one-shot" ? { [UPDATE_MODE_ENV]: "one-shot" } : {},
+    // A UI-launched update never stops the service mid-turn: the engine
+    // switches between turns through the after-turn restart marker (W74).
+    [UPDATE_DEFER_RESTART_ENV]: "1",
+    [UPDATE_RESTART_AFTER_TURN_ENV]: "1"
+  };
+  return {
+    nodePath: resolved.probe.binDir === "" ? null : join3(resolved.probe.binDir, "node"),
+    source: resolved.probe.source,
+    path: resolved.path,
+    env,
+    probed: resolved.probed
+  };
+}
+function shellQuote(value) {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+function launchWrapper(environment) {
+  const parts = [
+    'log="$1"',
+    'pid="$2"',
+    "shift 2",
+    `export PATH=${shellQuote(environment.path)}`,
+    `export ${RUN_HOME_ENV}=${shellQuote(environment.env[RUN_HOME_ENV] ?? "")}`
+  ];
+  const prefix = environment.env.PREFIX;
+  if (prefix !== void 0 && prefix !== "") parts.push(`export PREFIX=${shellQuote(prefix)}`);
+  const jobLabel = environment.env[UPDATE_JOB_LABEL_ENV];
+  if (jobLabel !== void 0 && jobLabel !== "") parts.push(`export ${UPDATE_JOB_LABEL_ENV}=${shellQuote(jobLabel)}`);
+  const deferRestart = environment.env[UPDATE_DEFER_RESTART_ENV];
+  if (deferRestart !== void 0 && deferRestart !== "") parts.push(`export ${UPDATE_DEFER_RESTART_ENV}=${shellQuote(deferRestart)}`);
+  const afterTurn = environment.env[UPDATE_RESTART_AFTER_TURN_ENV];
+  if (afterTurn !== void 0 && afterTurn !== "") parts.push(`export ${UPDATE_RESTART_AFTER_TURN_ENV}=${shellQuote(afterTurn)}`);
+  parts.push('echo $$ > "$pid"', 'exec "$@" >>"$log" 2>&1');
+  return parts.join("; ");
+}
+function wrapperArgs(input, environment) {
+  const engineArgs = input.flag === "--apply" ? ["--apply"] : ["--channel", input.channel ?? "stable", ...input.flag === "--prepare" ? ["--prepare"] : []];
+  return [
+    "-c",
+    launchWrapper(environment),
+    "dsh-update",
+    input.logPath,
+    input.pidFile,
+    input.shim,
+    "update",
+    ...engineArgs
+  ];
+}
+function launchPlan(input, environment) {
+  const platform = input.platform ?? process.platform;
+  if (platform === "win32") return [];
+  const has = input.hasCommand ?? ((command) => commandOnPath(command, process.env.PATH));
+  const args = wrapperArgs(input, environment);
+  const envArgs = [
+    `--setenv=PATH=${environment.path}`,
+    `--setenv=${RUN_HOME_ENV}=${input.home}`,
+    ...input.prefix === "" ? [] : [`--setenv=PREFIX=${input.prefix}`],
+    ...input.flag === "one-shot" ? [`--setenv=${UPDATE_MODE_ENV}=one-shot`] : [],
+    `--setenv=${UPDATE_DEFER_RESTART_ENV}=1`,
+    `--setenv=${UPDATE_RESTART_AFTER_TURN_ENV}=1`
+  ];
+  const steps = [];
+  if (platform === "linux" && has("systemd-run")) {
+    const runtimeDir = process.env.XDG_RUNTIME_DIR ?? `/run/user/${String(input.uid ?? process.getuid?.() ?? 0)}`;
+    steps.push({
+      rung: "systemd-run",
+      command: "systemd-run",
+      unit: `dsh-update-${input.runId}`,
+      args: [
+        "--user",
+        "--collect",
+        "--quiet",
+        "--wait",
+        `--unit=dsh-update-${input.runId}`,
+        `--setenv=XDG_RUNTIME_DIR=${runtimeDir}`,
+        ...envArgs,
+        "--",
+        "sh",
+        ...args
+      ]
+    });
+  }
+  if (platform === "darwin" && has("launchctl")) {
+    const label = updateJobLabel(input.runId);
+    const launchdEnvironment = {
+      ...environment,
+      env: { ...environment.env, [UPDATE_JOB_LABEL_ENV]: label }
+    };
+    steps.push({
+      rung: "launchctl",
+      command: "launchctl",
+      unit: label,
+      args: [
+        "submit",
+        "-l",
+        label,
+        "-o",
+        input.logPath,
+        "-e",
+        input.logPath,
+        "--",
+        "sh",
+        ...wrapperArgs(input, launchdEnvironment)
+      ]
+    });
+  }
+  if (has("setsid")) {
+    steps.push({ rung: "setsid", command: "setsid", args: ["sh", ...args] });
+  }
+  steps.push({ rung: "spawn", command: "sh", args });
+  return steps;
+}
+function launchUpdater(input) {
+  if ((input.platform ?? process.platform) === "win32") {
+    throw new Error(
+      "enpoi-update-check: launching the updater is unsupported on this OS. The launch ladder executes a POSIX sh wrapper and the dsh shim is a bash script; run `dsh update` manually inside WSL 2 (or a native PowerShell update)."
+    );
+  }
+  const environment = resolveLaunchEnvironment(input);
+  const spawn3 = input.spawn ?? ((command, args, options) => nodeSpawn(command, [...args], options));
+  const plan = launchPlan(input, environment);
+  let lastError;
+  for (const step of plan) {
+    try {
+      const child = spawn3(step.command, step.args, {
+        detached: true,
+        stdio: "ignore",
+        env: environment.env
+      });
+      child.unref?.();
+      return {
+        rung: step.rung,
+        ...step.unit === void 0 ? {} : { unit: step.unit },
+        pid: typeof child.pid === "number" ? child.pid : null
+      };
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("no launch rung could start the updater");
+}
+function removeLaunchdJob(label, options = {}) {
+  if ((options.platform ?? process.platform) !== "darwin") return false;
+  const spawn3 = options.spawn ?? ((command, args, spawnOptions) => nodeSpawn(command, [...args], spawnOptions));
+  try {
+    const child = spawn3("launchctl", ["remove", label], { detached: true, stdio: "ignore" });
+    child.unref?.();
+    return true;
+  } catch {
+    return false;
+  }
+}
+var LAUNCHD_LIST_TIMEOUT_MS = 3e3;
+function defaultCommandRun(command, args) {
+  try {
+    const stdout = execFileSync(command, [...args], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: LAUNCHD_LIST_TIMEOUT_MS
+    });
+    return { status: 0, stdout: typeof stdout === "string" ? stdout : "" };
+  } catch (error) {
+    const failure = error;
+    const stdout = typeof failure.stdout === "string" ? failure.stdout : failure.stdout instanceof Uint8Array ? Buffer.from(failure.stdout).toString("utf8") : "";
+    return { status: typeof failure.status === "number" ? failure.status : null, stdout };
+  }
+}
+function listLaunchdJobs(options = {}) {
+  if ((options.platform ?? process.platform) !== "darwin") return null;
+  const run = options.run ?? defaultCommandRun;
+  try {
+    const result = run("launchctl", ["list"]);
+    if (result.status !== 0) return null;
+    const jobs = [];
+    for (const raw of result.stdout.split("\n")) {
+      const line = raw.trim();
+      if (line === "" || line.startsWith("PID")) continue;
+      const columns = line.split(/\s+/);
+      const label = columns.at(-1) ?? "";
+      if (label === "") continue;
+      jobs.push({ label, running: /^[0-9]+$/.test(columns[0] ?? "") });
+    }
+    return jobs;
+  } catch {
+    return null;
+  }
+}
+function defaultShimPath() {
+  return join3(homedir(), ".local", "bin", "dsh");
+}
+
+// src/cancel.ts
+import { spawn } from "node:child_process";
+var CANCEL_TIMEOUT_MS = 3e4;
+var CANCEL_OUTPUT_CAP = 64 * 1024;
+function parseCancelJson(stdout) {
+  for (const line of stdout.split("\n").reverse()) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (typeof parsed !== "object" || parsed === null) continue;
+    const raw = parsed;
+    if (raw.action !== "cancel") continue;
+    const status = raw.status === "cancelled" || raw.status === "refused" || raw.status === "noop" ? raw.status : "failed";
+    const pidRaw = typeof raw.pid === "string" ? Number.parseInt(raw.pid, 10) : raw.pid;
+    return {
+      status,
+      runId: typeof raw.runId === "string" ? raw.runId : "",
+      pid: typeof pidRaw === "number" && Number.isFinite(pidRaw) && pidRaw > 0 ? Math.trunc(pidRaw) : null,
+      phase: typeof raw.phase === "string" ? raw.phase : ""
+    };
+  }
+  return null;
+}
+function cancelEngineRun(input) {
+  const timeoutMs = input.timeoutMs ?? CANCEL_TIMEOUT_MS;
+  const spawnImpl = input.spawn ?? ((command, args, options) => spawn(command, [...args], {
+    env: options.env,
+    stdio: ["ignore", "pipe", "pipe"]
+  }));
+  return new Promise((resolve) => {
+    let settled = false;
+    let stdout = "";
+    let stderr = "";
+    let timer;
+    const finish = (outcome) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== void 0) clearTimeout(timer);
+      resolve(outcome);
+    };
+    const lastLine = (text) => {
+      const lines = text.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+      return lines.at(-1) ?? "";
+    };
+    try {
+      const child = spawnImpl(input.shim, ["update", "--cancel", "--json"], { env: input.env });
+      child.stdout?.on("data", (chunk) => {
+        if (stdout.length < CANCEL_OUTPUT_CAP) stdout += typeof chunk === "string" ? chunk : Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
+      });
+      child.stderr?.on("data", (chunk) => {
+        if (stderr.length < CANCEL_OUTPUT_CAP) stderr += typeof chunk === "string" ? chunk : Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
+      });
+      child.on("error", (error) => {
+        finish({ status: "failed", message: `cancel failed to start: ${error.message}`, runId: "", pid: null, phase: "" });
+      });
+      child.on("close", (code) => {
+        const parsed = parseCancelJson(stdout);
+        if (parsed === null) {
+          const message2 = lastLine(stderr) || lastLine(stdout) || `cancel exited ${String(code)} without a result`;
+          finish({ status: "failed", message: message2, runId: "", pid: null, phase: "" });
+          return;
+        }
+        const message = lastLine(stderr) || lastLine(stdout);
+        finish({ ...parsed, message });
+      });
+      timer = setTimeout(() => {
+        try {
+          child.kill?.();
+        } catch {
+        }
+        finish({ status: "failed", message: `cancel timed out after ${String(timeoutMs)}ms`, runId: "", pid: null, phase: "" });
+      }, timeoutMs);
+      timer.unref?.();
+    } catch (error) {
+      finish({
+        status: "failed",
+        message: `cancel failed: ${error instanceof Error ? error.message : String(error)}`,
+        runId: "",
+        pid: null,
+        phase: ""
+      });
+    }
+  });
+}
+
 // src/marker.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { readFileSync as readFileSync3 } from "node:fs";
+import { join as join4 } from "node:path";
 var RUN_MARKER_FILE = ".update-run.json";
 function runMarkerPath(prefix) {
   return join4(prefix, "harness", RUN_MARKER_FILE);
@@ -1451,11 +1628,7 @@ var UpdateRunController = class {
         }
       }
       if (this.blockingRun(current)) {
-        if (current.observed === true) return current;
-        throw new RunRefusedError(
-          "already-running",
-          `updateCheck.start: an update is already running (run ${current.runId}, step ${String(current.step)}/${String(current.steps)})`
-        );
+        return current;
       }
     }
     const capability = await this.probe();
@@ -1470,11 +1643,7 @@ var UpdateRunController = class {
         }
       }
       if (this.blockingRun(afterProbe)) {
-        if (afterProbe.observed === true) return afterProbe;
-        throw new RunRefusedError(
-          "already-running",
-          `updateCheck.start: an update is already running (run ${afterProbe.runId}, step ${String(afterProbe.step)}/${String(afterProbe.steps)})`
-        );
+        return afterProbe;
       }
     }
     return capability.capability === "supported" ? this.begin("prepare", pin) : this.begin("one-shot", pin);
@@ -1492,11 +1661,7 @@ var UpdateRunController = class {
     this.reconcile();
     const current = this.run();
     if (current !== null && this.blockingRun(current)) {
-      if (current.observed === true) return current;
-      throw new RunRefusedError(
-        "already-running",
-        `updateCheck.apply: an update is already running (run ${current.runId})`
-      );
+      return current;
     }
     if (current !== null && current.mode === "one-shot") {
       throw new RunRefusedError(
@@ -1764,7 +1929,9 @@ var UpdateRunController = class {
     const withinGrace = wrapperPid === null && Number.isFinite(startedAtMs) && this.now().getTime() - startedAtMs < RUN_START_GRACE_MS;
     const base = {
       ...record,
-      step: parsed.step > 0 ? parsed.step : record.step,
+      // Monotonic within one run: a late/out-of-order line never moves the
+      // step backwards (the ordering bug is fixed at the source).
+      step: Math.max(record.step, parsed.step > 0 ? parsed.step : record.step),
       steps: parsed.steps,
       lastLine: parsed.lastLine === "" ? record.lastLine : parsed.lastLine,
       logTail: parsed.logTail,
@@ -1977,8 +2144,8 @@ var UpdateRunController = class {
 
 // src/remote.ts
 var UPDATE_CHECK_NAMESPACE = "updateCheck";
-var _cancel_dec, _clearStale_dec, _run_dec, _apply_dec, _start_dec, _dismiss_dec, _checkNow_dec, _status_dec, _a, _init;
-var UpdateCheckService = class extends (_a = TypertRemoteService, _status_dec = [Remote], _checkNow_dec = [Remote], _dismiss_dec = [Remote], _start_dec = [Remote], _apply_dec = [Remote], _run_dec = [Remote], _clearStale_dec = [Remote], _cancel_dec = [Remote], _a) {
+var _follow_dec, _cancel_dec, _clearStale_dec, _run_dec, _apply_dec, _start_dec, _dismiss_dec, _checkNow_dec, _status_dec, _a, _init;
+var UpdateCheckService = class extends (_a = TypertRemoteService, _status_dec = [Remote], _checkNow_dec = [Remote], _dismiss_dec = [Remote], _start_dec = [Remote], _apply_dec = [Remote], _run_dec = [Remote], _clearStale_dec = [Remote], _cancel_dec = [Remote], _follow_dec = [Remote({ mode: "stream" })], _a) {
   /**
    * @param ctx - owning context (service registration is automatic).
    * @param options - the core that owns the status and the run controller.
@@ -1988,8 +2155,11 @@ var UpdateCheckService = class extends (_a = TypertRemoteService, _status_dec = 
     __runInitializers(_init, 5, this);
     __publicField(this, "core");
     __publicField(this, "runs");
+    __publicField(this, "hub");
+    __publicField(this, "model", new ProgressModel());
     this.core = options.core;
     this.runs = options.runs;
+    this.hub = options.hub;
   }
   status() {
     return this.core.snapshot();
@@ -2006,6 +2176,8 @@ var UpdateCheckService = class extends (_a = TypertRemoteService, _status_dec = 
   }
   async start() {
     try {
+      await this.core.checkNow();
+      this.hub.invalidate();
       return await this.runs.start();
     } catch (error) {
       if (error instanceof RunRefusedError) {
@@ -2029,7 +2201,9 @@ var UpdateCheckService = class extends (_a = TypertRemoteService, _status_dec = 
   }
   clearStale() {
     try {
-      return this.runs.clearStale();
+      const record = this.runs.clearStale();
+      this.hub.invalidate();
+      return record;
     } catch (error) {
       if (error instanceof RunRefusedError) {
         throw new RemoteError("gateway/bad-request", error.message, {});
@@ -2039,12 +2213,29 @@ var UpdateCheckService = class extends (_a = TypertRemoteService, _status_dec = 
   }
   async cancel() {
     try {
-      return await this.runs.cancel();
+      const outcome = await this.runs.cancel();
+      this.hub.invalidate();
+      return outcome;
     } catch (error) {
       if (error instanceof RunRefusedError) {
         throw new RemoteError("gateway/bad-request", error.message, {});
       }
       throw error;
+    }
+  }
+  async *follow(signal) {
+    const frame = () => this.model.frame(this.core.snapshot(), this.runs.run());
+    let previous = JSON.stringify(frame());
+    yield JSON.parse(previous);
+    while (!signal.aborted) {
+      const since = this.hub.current;
+      await this.hub.wait(since, signal, 500);
+      signal.throwIfAborted();
+      const nextFrame = frame();
+      const text = JSON.stringify(nextFrame);
+      if (text === previous) continue;
+      previous = text;
+      yield nextFrame;
     }
   }
 };
@@ -2057,9 +2248,50 @@ __decorateElement(_init, 1, "apply", _apply_dec, UpdateCheckService);
 __decorateElement(_init, 1, "run", _run_dec, UpdateCheckService);
 __decorateElement(_init, 1, "clearStale", _clearStale_dec, UpdateCheckService);
 __decorateElement(_init, 1, "cancel", _cancel_dec, UpdateCheckService);
+__decorateElement(_init, 1, "follow", _follow_dec, UpdateCheckService);
 __decoratorMetadata(_init, UpdateCheckService);
 /** Nothing is injected into the service fiber; the plugin passes the core. */
 __publicField(UpdateCheckService, "inject", []);
+
+// src/progress-hub.ts
+var ProgressHub = class {
+  version = 0;
+  waiters = /* @__PURE__ */ new Set();
+  /** The current change counter. */
+  get current() {
+    return this.version;
+  }
+  /** Mark the progress snapshot dirty and wake every waiting stream. */
+  invalidate() {
+    this.version += 1;
+    for (const wake of [...this.waiters]) wake();
+  }
+  /**
+   * Wait until the counter moves past `since`, or the timeout/abort fires.
+   * @param since - last observed counter value.
+   * @param signal - caller cancellation.
+   * @param timeoutMs - bounded wait before the caller re-evaluates on its own.
+   * @returns resolves on change, timeout, or abort (the caller re-checks).
+   */
+  wait(since, signal, timeoutMs) {
+    if (this.version !== since || signal.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        this.waiters.delete(wake);
+        signal.removeEventListener("abort", wake);
+        resolve();
+      };
+      const wake = () => {
+        finish();
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      timer.unref?.();
+      this.waiters.add(wake);
+      signal.addEventListener("abort", wake, { once: true });
+    });
+  }
+};
 
 // src/service.ts
 function errorText(error) {
@@ -2124,6 +2356,7 @@ var UpdateCheckCore = class {
     this.options.writeDismissed(version);
     if (this.status.state === "available" && this.status.latest?.version === version) {
       this.status = { ...this.status, state: "dismissed" };
+      this.options.onChange?.();
     }
     return this.snapshot();
   }
@@ -2147,6 +2380,7 @@ var UpdateCheckCore = class {
           },
           checkedAt
         };
+        this.options.onChange?.();
         return this.snapshot();
       }
       const comparison = compareVersions(this.options.identity.version, newest.version);
@@ -2169,6 +2403,7 @@ var UpdateCheckCore = class {
         },
         checkedAt
       };
+      this.options.onChange?.();
       return this.snapshot();
     } catch (error) {
       return this.fail(checkedAt, errorText(error));
@@ -2178,6 +2413,7 @@ var UpdateCheckCore = class {
   fail(checkedAt, error) {
     this.options.onFailure?.(error);
     this.status = { ...this.status, checkedAt, error };
+    this.options.onChange?.();
     return this.snapshot();
   }
   copy(status) {
@@ -2282,6 +2518,7 @@ function apply(ctx, config = {}) {
     const jitterSeconds = clamp(config.jitterSeconds, 0, 3600, 300);
     const rawCatalogBase = typeof config.catalogBaseUrl === "string" ? config.catalogBaseUrl.trim() : "";
     const catalogBase = rawCatalogBase === "" ? CATALOG_RAW_BASE_URL : rawCatalogBase;
+    const hub = new ProgressHub();
     const core = new UpdateCheckCore({
       identity,
       fetchCatalog: (channel) => fetchCatalog(channel, fetch, catalogBase),
@@ -2291,6 +2528,9 @@ function apply(ctx, config = {}) {
       },
       onFailure: (message) => {
         ctx.logger.debug(`enpoi-update-check: ${message}`);
+      },
+      onChange: () => {
+        hub.invalidate();
       }
     });
     const runs = new UpdateRunController({
@@ -2299,6 +2539,7 @@ function apply(ctx, config = {}) {
       readStatus: () => core.snapshot(),
       onUpdate: (record) => {
         ctx.logger.debug(`enpoi-update-check: run ${record.runId} phase=${record.phase} step=${String(record.step)}/${String(record.steps)}${record.result === null ? "" : ` result=${record.result}`}`);
+        hub.invalidate();
       }
     });
     ctx.effect(() => () => {
@@ -2319,7 +2560,7 @@ function apply(ctx, config = {}) {
         ctx.logger.info(`enpoi-update-check: engine does not support --prepare (one-shot rung) \u2014 ${capability.reason ?? "no reason recorded"}`);
       }
     });
-    ctx.plugin(UpdateCheckService, { core, runs });
+    ctx.plugin(UpdateCheckService, { core, runs, hub });
     if (config.enabled !== false) {
       const stop = startUpdateCheckSchedule({
         run: () => {
@@ -2355,6 +2596,9 @@ export {
   LOG_TAIL_LINES,
   LaunchEnvironmentError,
   MIN_COMMIT_PREFIX,
+  ProgressHub,
+  ProgressModel,
+  ProgressTracker,
   RUN_HOME_ENV,
   RUN_MARKER_FILE,
   RUN_STALE_WINDOW_MS,
@@ -2362,9 +2606,12 @@ export {
   RUN_STEP_TOTAL,
   RunRefusedError,
   UPDATE_CHECK_NAMESPACE,
+  UPDATE_DEFER_RESTART_ENV,
   UPDATE_JOB_LABEL_ENV,
   UPDATE_JOB_LABEL_PREFIX,
   UPDATE_MODE_ENV,
+  UPDATE_RESTART_AFTER_TURN_ENV,
+  UPDATE_STAGES,
   UpdateCheckCore,
   UpdateCheckService,
   UpdateRunController,
@@ -2375,10 +2622,12 @@ export {
   commitsMatch,
   compareVersions,
   defaultShimPath,
+  deriveProgress,
   effectivePid,
   executingPhase,
   fetchCatalog,
   fileMtimeMs,
+  filterProgressLog,
   hasStagedApply,
   inject,
   isMarkerLive,
@@ -2402,6 +2651,7 @@ export {
   observedRecordFromMarker,
   parseCancelJson,
   parseCatalogDocument,
+  parseDownloadProgress,
   parseRunLog,
   phaseForResult,
   phaseFromMarker,

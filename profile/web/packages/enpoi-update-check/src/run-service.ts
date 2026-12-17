@@ -523,11 +523,9 @@ export class UpdateRunController {
       // live run started outside the UI is not a dead end: attach to it by
       // returning the observed record the client already polls (recon D4).
       if (this.blockingRun(current)) {
-        if (current.observed === true) return current
-        throw new RunRefusedError(
-          'already-running',
-          `updateCheck.start: an update is already running (run ${current.runId}, step ${String(current.step)}/${String(current.steps)})`,
-        )
+        // Unified run: any client starting while one runs subscribes to it
+        // (returns the live record to render) instead of launching another.
+        return current
       }
     }
     const capability = await this.probe()
@@ -544,13 +542,9 @@ export class UpdateRunController {
         }
       }
       if (this.blockingRun(afterProbe)) {
-        // Same attach rule as the pre-probe check: the engine started a live
-        // run while the probe was in flight, and the UI renders it.
-        if (afterProbe.observed === true) return afterProbe
-        throw new RunRefusedError(
-          'already-running',
-          `updateCheck.start: an update is already running (run ${afterProbe.runId}, step ${String(afterProbe.step)}/${String(afterProbe.steps)})`,
-        )
+        // Same subscribe rule as the pre-probe check: a live run appeared
+        // while the probe was in flight, and the UI renders it.
+        return afterProbe
       }
     }
     return capability.capability === 'supported'
@@ -571,13 +565,9 @@ export class UpdateRunController {
     this.reconcile()
     const current = this.run()
     if (current !== null && this.blockingRun(current)) {
-      // A live run started outside the UI attaches (the observed record is
-      // what the client polls); only the plugin's own run is a dead end.
-      if (current.observed === true) return current
-      throw new RunRefusedError(
-        'already-running',
-        `updateCheck.apply: an update is already running (run ${current.runId})`,
-      )
+      // Unified run: applying while a run is live subscribes to the running
+      // one instead of starting another.
+      return current
     }
     if (current !== null && current.mode === 'one-shot') {
       throw new RunRefusedError(
@@ -885,7 +875,9 @@ export class UpdateRunController {
       && this.now().getTime() - startedAtMs < RUN_START_GRACE_MS
     const base: UpdateRunRecord = {
       ...record,
-      step: parsed.step > 0 ? parsed.step : record.step,
+      // Monotonic within one run: a late/out-of-order line never moves the
+      // step backwards (the ordering bug is fixed at the source).
+      step: Math.max(record.step, parsed.step > 0 ? parsed.step : record.step),
       steps: parsed.steps,
       lastLine: parsed.lastLine === '' ? record.lastLine : parsed.lastLine,
       logTail: parsed.logTail,

@@ -15,6 +15,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { UpdateRunRecord } from './run.js'
+import type { ProgressHub } from './progress-hub.js'
+import { ProgressModel, type UpdateProgressFrame } from './progress.js'
 import { RunRefusedError, type UpdateCancelOutcome, type UpdateRunController } from './run-service.js'
 import type { UpdateCheckCore, UpdateCheckStatus } from './service.js'
 
@@ -26,6 +28,8 @@ export interface UpdateCheckServiceOptions {
   readonly core: UpdateCheckCore
   /** The one-run controller (start/watch/run/reconcile). */
   readonly runs: UpdateRunController
+  /** Change signal shared with the progress stream. */
+  readonly hub: ProgressHub
 }
 
 /** `updateCheck.dismiss` request. */
@@ -44,6 +48,8 @@ export class UpdateCheckService extends TypertRemoteService {
 
   private readonly core: UpdateCheckCore
   private readonly runs: UpdateRunController
+  private readonly hub: ProgressHub
+  private readonly model = new ProgressModel()
 
   /**
    * @param ctx - owning context (service registration is automatic).
@@ -53,6 +59,7 @@ export class UpdateCheckService extends TypertRemoteService {
     super(ctx, UPDATE_CHECK_NAMESPACE)
     this.core = options.core
     this.runs = options.runs
+    this.hub = options.hub
   }
 
   /**
@@ -107,6 +114,10 @@ export class UpdateCheckService extends TypertRemoteService {
   @Remote
   async start(): Promise<UpdateRunRecord> {
     try {
+      // Always re-check the newest published release first: clicking Update
+      // must install the newest release, never a stale version found earlier.
+      await this.core.checkNow()
+      this.hub.invalidate()
       return await this.runs.start()
     } catch (error) {
       if (error instanceof RunRefusedError) {
@@ -162,7 +173,9 @@ export class UpdateCheckService extends TypertRemoteService {
   @Remote
   clearStale(): UpdateRunRecord | null {
     try {
-      return this.runs.clearStale()
+      const record = this.runs.clearStale()
+      this.hub.invalidate()
+      return record
     } catch (error) {
       if (error instanceof RunRefusedError) {
         throw new RemoteError('gateway/bad-request', error.message, {})
@@ -181,12 +194,41 @@ export class UpdateCheckService extends TypertRemoteService {
   @Remote
   async cancel(): Promise<UpdateCancelOutcome> {
     try {
-      return await this.runs.cancel()
+      const outcome = await this.runs.cancel()
+      this.hub.invalidate()
+      return outcome
     } catch (error) {
       if (error instanceof RunRefusedError) {
         throw new RemoteError('gateway/bad-request', error.message, {})
       }
       throw error
+    }
+  }
+
+  /**
+   * Live progress stream: the current frame immediately, then a fresh frame
+   * whenever the status or run changes (and on a short tick so download
+   * byte/speed updates arrive while the engine writes its log). Ends when
+   * `signal` aborts; clients fall back to polling when the stream carrier is
+   * unavailable.
+   *
+   * @param signal - stream cancellation lifetime.
+   * @returns progress frames in publication order.
+   */
+  @Remote({ mode: 'stream' })
+  async *follow(signal: AbortSignal): AsyncIterable<UpdateProgressFrame> {
+    const frame = (): UpdateProgressFrame => this.model.frame(this.core.snapshot(), this.runs.run())
+    let previous = JSON.stringify(frame())
+    yield JSON.parse(previous) as UpdateProgressFrame
+    while (!signal.aborted) {
+      const since = this.hub.current
+      await this.hub.wait(since, signal, 500)
+      signal.throwIfAborted()
+      const nextFrame = frame()
+      const text = JSON.stringify(nextFrame)
+      if (text === previous) continue
+      previous = text
+      yield nextFrame
     }
   }
 }

@@ -25,6 +25,54 @@ describe('updateCheck remote surface', () => {
 
   it('keeps the documented endpoint set exact', () => {
     const methods = Object.getOwnPropertyNames(UpdateCheckService.prototype).filter(name => name !== 'constructor')
-    expect(methods.sort()).toEqual(['apply', 'cancel', 'checkNow', 'clearStale', 'dismiss', 'run', 'start', 'status'])
+    expect(methods.sort()).toEqual(['apply', 'cancel', 'checkNow', 'clearStale', 'dismiss', 'follow', 'run', 'start', 'status'])
+  })
+})
+
+describe('updateCheck unified flow endpoints', () => {
+  it('start re-checks the newest release before pinning the run', async () => {
+    const order: string[] = []
+    const record = { runId: 'r1', result: null }
+    const self = {
+      core: { checkNow: async () => { order.push('check'); return { state: 'available' } } },
+      hub: { invalidate: () => { order.push('hub') } },
+      runs: { start: async () => { order.push('start'); return record } },
+    }
+    const result = await UpdateCheckService.prototype.start.call(self as unknown as UpdateCheckService)
+    expect(result).toBe(record)
+    expect(order).toEqual(['check', 'hub', 'start'])
+  })
+
+  it('follow yields the opening frame then a changed frame on invalidation', async () => {
+    const instance = Object.create(UpdateCheckService.prototype) as UpdateCheckService & {
+      core: { snapshot: () => unknown }
+      hub: { current: number; wait: (since: number, signal: AbortSignal, timeoutMs: number) => Promise<void> }
+      runs: { run: () => unknown }
+    }
+    let step = 2
+    const calls: number[] = []
+    instance.core = { snapshot: () => ({ state: 'available', current: { version: '1', commit: 'a', channel: 'stable' } }) }
+    instance.runs = { run: () => ({
+      runId: 'r1', target: '2', channel: 'stable', mode: 'prepare', rung: 'two-phase', phase: 'preparing',
+      step, steps: 9, lastLine: '', startedAt: '2026-10-13T12:00:00Z', pid: 1, logPath: '/tmp/l', result: null,
+      launcher: 'setsid', staged: false, logTail: [],
+    }) }
+    instance.hub = {
+      current: 0,
+      wait: async (since) => {
+        calls.push(since)
+        if (calls.length === 1) { step = 7; instance.hub.current = 1 }
+        else if (calls.length === 2) { controller.abort() }
+      },
+    }
+    Object.assign(instance, { model: new (await import('../src/progress.js')).ProgressModel(() => new Date('2026-10-13T12:00:00Z')) })
+    const controller = new AbortController()
+    const frames: number[] = []
+    for await (const frame of instance.follow(controller.signal)) {
+      frames.push(frame.progress.step)
+      if (frames.length >= 2) controller.abort()
+    }
+    expect(frames.slice(0, 2)).toEqual([2, 7])
+    expect(calls.length).toBeGreaterThanOrEqual(1)
   })
 })
