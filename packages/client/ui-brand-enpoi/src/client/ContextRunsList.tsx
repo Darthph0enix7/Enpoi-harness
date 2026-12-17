@@ -1,6 +1,6 @@
 /**
- * Presentational "Context runs" list shared by the right-sidebar section and
- * the session-header dropdown. One row per compaction transaction: time,
+ * Presentational "Context runs" list for the session-header dropdown. One row
+ * per compaction transaction: time,
  * trigger, route, duration, tokens and result; a click scrolls the transcript
  * to that context card.
  */

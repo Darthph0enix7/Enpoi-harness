@@ -1,10 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import { ContextRunsChip, type ContextRunsChipProps } from '../src/client/ContextRunsChip.tsx'
 import { ContextRunsList } from '../src/client/ContextRunsList.tsx'
-import { ContextRunsSection } from '../src/client/ContextRunsSection.tsx'
 import { en } from '../src/client/context-runs-locales.ts'
 import type { ContextRunView } from '../src/client/context-runs-client.ts'
 
@@ -81,19 +80,5 @@ describe('ContextRunsChip', () => {
     expect(dialog).not.toBeNull()
     expect((dialog as HTMLElement).style.position).toBe('fixed')
     expect(dialog?.contains(row)).toBe(true)
-  })
-})
-
-describe('ContextRunsSection', () => {
-  it('reads the session runs through the diagnostics remote', async () => {
-    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => ({
-      ok: true,
-      json: async () => ({ result: { ok: true, value: { available: true, runs: [RUN] } } }),
-    }))
-    vi.stubGlobal('fetch', fetchMock)
-    const view = render(<ContextRunsSection sessionId="s1" t={t} />)
-    await waitFor(() => expect(view.getByRole('button').textContent).toContain('Soft limit'))
-    const init = fetchMock.mock.calls[0]![1] as { body: string }
-    expect(JSON.parse(init.body).payload.args).toEqual({ request: { sessionId: 's1' } })
   })
 })

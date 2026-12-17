@@ -1,7 +1,6 @@
 /**
  * Copy for the "Context runs" list (compaction/fold transcript). Eight UI
- * languages so the right-sidebar panel and the session-header dropdown ship
- * translated everywhere.
+ * languages so the session-header dropdown ships translated everywhere.
  */
 export const en = {
   title: 'Context runs',
@@ -23,7 +22,6 @@ export const en = {
   metaKeeper: 'Keeper run · {model}',
   metaDeterministic: 'Deterministic',
   keeperModelUnknown: 'unknown model',
-  scrollTargetMissing: 'The context card is outside the loaded transcript',
 }
 
 export const zh: typeof en = {
@@ -46,7 +44,6 @@ export const zh: typeof en = {
   metaKeeper: 'Keeper 运行 · {model}',
   metaDeterministic: '确定性',
   keeperModelUnknown: '未知模型',
-  scrollTargetMissing: '上下文卡片不在已加载的对话中',
 }
 
 export const ja: typeof en = {
@@ -69,7 +66,6 @@ export const ja: typeof en = {
   metaKeeper: 'Keeper 実行 · {model}',
   metaDeterministic: '決定論的',
   keeperModelUnknown: '不明なモデル',
-  scrollTargetMissing: 'コンテキストカードは読み込み済みの会話内にありません',
 }
 
 export const es: typeof en = {
@@ -92,7 +88,6 @@ export const es: typeof en = {
   metaKeeper: 'Ejecución de Keeper · {model}',
   metaDeterministic: 'Determinista',
   keeperModelUnknown: 'modelo desconocido',
-  scrollTargetMissing: 'La tarjeta de contexto está fuera de la conversación cargada',
 }
 
 export const fr: typeof en = {
@@ -115,7 +110,6 @@ export const fr: typeof en = {
   metaKeeper: 'Exécution Keeper · {model}',
   metaDeterministic: 'Déterministe',
   keeperModelUnknown: 'modèle inconnu',
-  scrollTargetMissing: 'La carte de contexte est hors de la conversation chargée',
 }
 
 export const de: typeof en = {
@@ -138,7 +132,6 @@ export const de: typeof en = {
   metaKeeper: 'Keeper-Lauf · {model}',
   metaDeterministic: 'Deterministisch',
   keeperModelUnknown: 'unbekanntes Modell',
-  scrollTargetMissing: 'Die Kontextkarte liegt außerhalb des geladenen Transkripts',
 }
 
 export const ru: typeof en = {
@@ -161,7 +154,6 @@ export const ru: typeof en = {
   metaKeeper: 'Запуск Keeper · {model}',
   metaDeterministic: 'Детерминированное',
   keeperModelUnknown: 'неизвестная модель',
-  scrollTargetMissing: 'Карточка контекста вне загруженного транскрипта',
 }
 
 export type ContextRunsKey = keyof typeof en
@@ -186,5 +178,4 @@ export const pt: typeof en = {
   metaKeeper: 'Execução do Keeper · {model}',
   metaDeterministic: 'Determinística',
   keeperModelUnknown: 'modelo desconhecido',
-  scrollTargetMissing: 'O cartão de contexto está fora da conversa carregada',
 }

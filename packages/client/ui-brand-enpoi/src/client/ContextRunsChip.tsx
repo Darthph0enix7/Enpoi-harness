@@ -1,6 +1,6 @@
 /**
  * Session-header chip: the current session's context runs in a title-line
- * dropdown. Mirrors the right-sidebar section and scrolls the transcript to a
+ * dropdown — the single surface for context runs. Scrolls the transcript to a
  * run's context card on click.
  *
  * The dropdown is portaled to `document.body` at fixed viewport coordinates.

@@ -32,8 +32,6 @@ import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@dee
 import { registryRoleLabel, type RoleRegistryMap } from './role-registry.ts'
 import { SubagentSessionsIcon } from './sidebar-icons.tsx'
 import type { BrandT } from './locales.ts'
-import { ContextRunsSection } from './ContextRunsSection.tsx'
-import type { ContextRunsT } from './ContextRunsList.tsx'
 import css from './SubagentSessionsBody.module.css'
 
 /** One session derived from the list projection. */
@@ -97,8 +95,6 @@ export interface SubagentSessionsInjected {
   openChild: (address: SubagentAddress) => void
   /** Re-pull the host session-list baseline. */
   refreshSessions: () => Promise<void>
-  /** Context-runs copy namespace (the sibling section below the list). */
-  runsT?: ContextRunsT
 }
 
 /** How long a deferred child open waits for the parent catalog before giving up, in ms. */
@@ -335,7 +331,7 @@ function MicroIcon({ d, size = 11 }: { d: string; size?: number }): ReactNode {
 
 /** The dispatched-subagent session list for the right-sidebar tab. */
 export function SubagentSessionsBody({
-  sessionId, useSessions, useRoleRegistry, openSession, openChild, refreshSessions, runsT, t,
+  sessionId, useSessions, useRoleRegistry, openSession, openChild, refreshSessions, t,
 }: SubagentSessionsBodyProps) {
   const byId = useSessions(state => state.byId)
   const phase = useSessions(state => state.phase)
@@ -569,9 +565,6 @@ export function SubagentSessionsBody({
             </div>
           )}
         </div>
-      )}
-      {runsT !== undefined && (
-        <ContextRunsSection sessionId={typeof sessionId === 'string' ? sessionId : undefined} t={runsT} />
       )}
     </div>
   )

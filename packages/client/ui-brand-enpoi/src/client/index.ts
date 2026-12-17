@@ -629,7 +629,6 @@ export function apply(ctx: Context): void {
           // workspace navigation accepts either).
           openChild: (address) => { uiWorkspace?.openSession(address) },
           refreshSessions: async () => { await sessions?.refresh() },
-          runsT: contextRunsT,
         }
       },
     }, SubagentSessionsBody)
