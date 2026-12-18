@@ -25,6 +25,33 @@ export type CompactionTelemetryTrigger = 'pressure' | 'soft' | 'hard' | 'overflo
  * the first completed request after the compaction and reports its provider
  * cache counters under the same `compactionId`.
  */
+/** Fixed-layer floor breakdown in the same provider token scale as the fold. */
+export interface CompactionFixedFloor {
+  /** Total fixed layers that survive a fold. */
+  total: number
+  /** System prompt nodes. */
+  systemPrompt: number
+  /** Request tool-schema envelope. */
+  toolSchemas: number
+  /** Workspace/user instruction blocks. */
+  instructions: number
+  /** Runtime/reminder/skill-catalog/recall/keeper snapshot blocks. */
+  reminders: number
+  /** Older compartments/digests still on the surface. */
+  derivedHistory: number
+  /** Everything else that is not foldable in this plan. */
+  other: number
+}
+
+/** Why the Keeper produced no compartment for a fold. */
+export interface CompactionKeeperFailure {
+  /** First failing provider/model (or the configured seat), when known. */
+  provider?: string
+  model?: string
+  /** Human-readable failure chain across every attempted link. */
+  reason: string
+}
+
 export interface CompactionTelemetryData {
   /** Stable identity shared with the compaction lifecycle events. */
   compactionId: CompactionId
@@ -36,6 +63,13 @@ export interface CompactionTelemetryData {
   totalTokensBefore?: number
   /** Measured total prompt tokens after the committed cut, when known. */
   totalTokensAfter?: number
+  /**
+   * Provider-equivalent post-fold working set: the remaining surface plus tool
+   * schemas priced under the pre-fold provider/heuristic token ratio. The
+   * immediate meter reuses the previous request's usage anchor, so it can sit
+   * above the next request's actual size; this is the honest target check.
+   */
+  projectedTokensAfter?: number
   /** Routed conversation window the pressure policy was resolved against. */
   contextWindow?: number
   /** Resolved pressure threshold for the routed conversation window. */
@@ -52,6 +86,14 @@ export interface CompactionTelemetryData {
   eligibleTurns?: number
   /** Surface tokens the applied span reclaimed (raw minus compartment). */
   reclaimTokens?: number
+  /** Fold outcome tier (`Keeper`, `mixed`, or `deterministic`). */
+  foldTier?: 'Keeper' | 'deterministic' | 'mixed'
+  /** Whether the Keeper produced compartments, failed with a recorded reason, or was skipped. */
+  keeperStatus?: 'finished' | 'failed' | 'skipped'
+  /** Failure facts when every Keeper link failed and the deterministic floor was used. */
+  keeperFailure?: CompactionKeeperFailure
+  /** Provider-scale breakdown of the irreducible fixed layers for this plan. */
+  fixedFloor?: CompactionFixedFloor
   /** Which layer supplied the effective policy: `default`, `settings`, or `modelPolicy`. */
   policySource?: string
   /**

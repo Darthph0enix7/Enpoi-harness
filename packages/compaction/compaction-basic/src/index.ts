@@ -1146,7 +1146,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     // batched stubs/digests first, then a Keeper-upgraded prepared fold when
     // one exists, and only then the deterministic floor.
     if (measured.totalTokens >= effective.budget.hard) {
-      const relief = applyContextV2(this.ctx, session, effective.budget, Date.now(), note)
+      const relief = applyContextV2(this.ctx, session, effective.budget, Date.now(), note, { relief: true })
       if (relief !== undefined) {
         this.ctx.logger.info(
           `context v2 hard relief: ${relief.digestedTurns} digested turn(s), ${relief.stubs} stub(s), `
@@ -1185,7 +1185,7 @@ export class BasicCompactionEngine extends CompactionEngine {
 
     // Apply moment (turn ended): cheap L5 relief first, fold only if the
     // stubbing pass cannot bring the surface back under soft.
-    const relief = applyContextV2(this.ctx, session, effective.budget, Date.now(), note, { stubsOnly: true })
+    const relief = applyContextV2(this.ctx, session, effective.budget, Date.now(), note, { stubsOnly: true, relief: true })
     if (relief !== undefined) {
       this.ctx.logger.info(
         `context v2 relief: ${relief.stubs} stub(s), `

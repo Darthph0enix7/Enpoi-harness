@@ -398,6 +398,14 @@ describe('context v2 fold controller', () => {
     expect(compartments.length).toBeGreaterThan(0)
     expect(compartments.every(event => event.type !== 'context/compartment'
       || (event.data.compartment.tier === 'deterministic' && event.data.compartment.deterministic))).toBe(true)
+    // W92: a failed Keeper is a visible failure, not a silent deterministic fold.
+    const telemetry = h.events.find(event => event.type === 'compaction/telemetry' && event.data.phase === 'end')
+    expect(telemetry?.type).toBe('compaction/telemetry')
+    if (telemetry?.type === 'compaction/telemetry') {
+      expect(telemetry.data.keeperStatus).toBe('failed')
+      expect(telemetry.data.foldTier).toBe('deterministic')
+      expect(telemetry.data.keeperFailure?.reason).toContain('invalid json')
+    }
   })
 
   it('keeps the user prompt verbatim when a live runtime-context node interleaves a turn', async () => {
@@ -704,5 +712,117 @@ describe('context v2 fold controller', () => {
     const route = await resolveKeeperRoute(h.ctx, settings, h.agent.session)
     expect(route?.source).toBe('configured')
     expect(route?.links[0]).toEqual({ provider: MODEL, model: 'keeper-model' })
+  })
+})
+
+
+class KeeperFailoverAdapter extends LlmAdapter {
+  deadCalls = 0
+  liveCalls = 0
+  override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    return Promise.resolve({
+      provider, id: model, name: model,
+      context: { contextWindow: 200_000, source: 'configured' },
+      defaultMaxTokens: 2_000,
+    })
+  }
+  async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    if (options.provider === 'dead') {
+      this.deadCalls += 1
+      throw new Error('AUTH 401: subscription to the free seat has ended')
+    }
+    this.liveCalls += 1
+    const prompt = options.messages
+      .flatMap(message => message.content)
+      .map(block => block.type === 'text' ? block.text : '')
+      .join('\n')
+    const match = /CHUNK \d+ · seq (\d+)\.\.(\d+)/u.exec(prompt)
+    const json = JSON.stringify({
+      title: 'Live keeper fold',
+      period: { fromSeq: Number(match?.[1] ?? 0), toSeq: Number(match?.[2] ?? 0) },
+      summary: ['The next live link answered.'],
+      userDirectives: [],
+      decisions: [],
+      changes: [],
+      fixes: [],
+      openItems: [],
+      vision: [],
+      memoryCandidates: [],
+    })
+    for (const chunk of textChunks(json)) yield chunk
+  }
+}
+
+describe('context v2 keeper failover (W92)', () => {
+  it('appends summariser and session seats after a configured chain group', async () => {
+    const h = await harness(turnScript(2), 1_500, false, false, 0, undefined, false, {
+      parameters: {
+        context: {
+          engine: 'v2',
+          budget: { minWorkingTokens: 0, overrides: { [`${MODEL}/${MODEL}`]: { soft: 1_500, tail: 300 } } },
+          keeper: { chain: 'keeper-group' },
+        },
+      },
+      personas: { compaction: { provider: MODEL, model: 'seat-model' } },
+    })
+    await drive(h, 2)
+    h.ctx.reflect.provide('modelChains', {
+      resolve: (id: string) => id === 'keeper-group'
+        ? { id, links: [{ provider: MODEL, model: 'keeper-model' }] }
+        : undefined,
+    })
+    const settings = readContextSettings(h.ctx)
+    const route = await resolveKeeperRoute(h.ctx, settings, h.agent.session)
+    expect(route?.source).toBe('configured')
+    expect(route?.links.slice(0, 3)).toEqual([
+      { provider: MODEL, model: 'keeper-model' },
+      { provider: MODEL, model: 'seat-model' },
+      { provider: MODEL, model: MODEL },
+    ])
+  })
+
+  it('fails over past an AUTH-dead chain link and lands a real Keeper compartment', async () => {
+    const h = await harness(turnScript(4), 1_500, false, false, 0, undefined, false, {
+      parameters: {
+        context: {
+          engine: 'v2',
+          budget: { minWorkingTokens: 0, overrides: { [`${MODEL}/${MODEL}`]: { soft: 1_500, tail: 300 } } },
+          keeper: { chain: 'free', enabled: true },
+        },
+      },
+    })
+    await drive(h, 4)
+    const adapter = new KeeperFailoverAdapter()
+    h.ctx.llm.registerAdapter(['dead', 'liveker'], adapter)
+    h.ctx.reflect.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { links: [{ provider: 'dead', model: 'dead-model' }, { provider: 'liveker', model: 'live-model' }] }
+        : undefined,
+    })
+    const controller = new ContextV2Fold(h.ctx)
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budget, settings, { force: true, awaitKeeper: true })).toBe(true)
+    await controller.whenPrepared(h.agent.session)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+    expect(adapter.deadCalls).toBeGreaterThan(0)
+    expect(adapter.liveCalls).toBeGreaterThan(0)
+    const compartments = h.events.filter(event => event.type === 'context/compartment')
+    expect(compartments.some(event => event.type === 'context/compartment'
+      && event.data.compartment.tier === 'keeper'
+      && event.data.compartment.sourceRoute === 'liveker/live-model')).toBe(true)
+    const telemetry = h.events.find(event => event.type === 'compaction/telemetry' && event.data.phase === 'end')
+    expect(telemetry?.type).toBe('compaction/telemetry')
+    if (telemetry?.type === 'compaction/telemetry') {
+      expect(telemetry.data.keeperStatus).toBe('finished')
+      expect(telemetry.data.foldTier).toBe('Keeper')
+      expect(telemetry.data.answeredProvider).toBe('liveker')
+      expect(telemetry.data.answeredModel).toBe('live-model')
+      expect(telemetry.data.keeperFailure).toBeUndefined()
+    }
   })
 })

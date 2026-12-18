@@ -90,6 +90,13 @@ export interface ContextKeeperSettings {
   holdTimeoutSec: number
   requestTimeoutSec: number
   /**
+   * Cooldown for a Keeper chain link that failed with a dead-seat error
+   * (authentication, permission, or an ended subscription). A dead link is
+   * skipped immediately by later folds/chunks until the cooldown expires and
+   * failover continues down the chain instead of falling back to deterministic.
+   */
+  deadLinkCooldownSec: number
+  /**
    * Per-attempt output token cap for one Keeper chunk reply. Reasoning models
    * spend tokens before the JSON, so a small cap yields an empty or truncated
    * reply that fails JSON parsing and falls back to the deterministic floor.
@@ -236,6 +243,7 @@ export const contextSettingsSchema: z<ContextSettings> = z.object({
     chain: z.string().default('free'),
     holdTimeoutSec: z.natural().default(600),
     requestTimeoutSec: z.natural().default(180),
+    deadLinkCooldownSec: z.natural().default(1_800),
     maxOutputTokens: z.natural().default(16_000),
     retries: z.natural().default(1),
     /** Chunks at or below this size skip the "output smaller than chunk" rule. */

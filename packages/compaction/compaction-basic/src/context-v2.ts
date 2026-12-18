@@ -364,6 +364,13 @@ export interface BudgetNote {
 export interface ContextV2ApplyOptions {
   /** Apply only batched L5 stubs (cheap relief before a fold). */
   stubsOnly?: boolean
+  /**
+   * Mechanical relief: stub every eligible old tool result regardless of the
+   * normal digestBatch threshold, keeping only `tailToolKeep` verbatim. Used
+   * at the fold apply moment and the hard limit so old tool bodies do not pin
+   * the working set above the target (W92).
+   */
+  relief?: boolean
 }
 
 export function applyContextV2(
@@ -390,7 +397,11 @@ export function applyContextV2(
   const second = digest.replacements.length > 0
     ? collectTurns(session, new Map(afterDigest.nodes.map(node => [node.seq, node.tokens])))
     : first
-  stubs = planStubReplacements(second.turns, second.events, budget)
+  stubs = planStubReplacements(
+    second.turns,
+    second.events,
+    options.relief === true ? { ...budget, digestBatch: 0 } : budget,
+  )
   if (stubs.length > 0) applyStubs(session, stubs)
   if (digest.replacements.length === 0 && stubs.length === 0 && note === undefined) return undefined
   const after = stubs.length > 0 || digest.replacements.length > 0 ? meter.measure(session) : before
