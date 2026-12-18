@@ -291,6 +291,8 @@ export interface CompactionDetails {
     model?: string
     reason: string
   }
+  /** Keeper outcome when the engine reported one (timed-out, late-upgrade, …). */
+  keeperStatus?: 'finished' | 'failed' | 'skipped' | 'timed-out' | 'late-upgrade'
 }
 
 /**

@@ -144,12 +144,15 @@ export const CompactionItem = memo(function CompactionItem({
     : details?.keeperRoute?.source === 'session'
       ? t('message.card.keeperFallbackSession')
       : undefined
+  const keeperModel = details?.keeperFailure === undefined
+    ? (route ?? 'unknown')
+    : details.keeperFailure.provider === undefined && details.keeperFailure.model === undefined
+      ? (route ?? 'unknown')
+      : `${details.keeperFailure.provider ?? ''}/${details.keeperFailure.model ?? ''}`
   const keeperFailure = details?.keeperFailure === undefined
     ? undefined
-    : t('message.card.keeperFailed', {
-      model: details.keeperFailure.provider === undefined && details.keeperFailure.model === undefined
-        ? (route ?? 'unknown')
-        : `${details.keeperFailure.provider ?? ''}/${details.keeperFailure.model ?? ''}`,
+    : t(details.keeperStatus === 'timed-out' ? 'message.card.keeperTimedOut' : 'message.card.keeperFailed', {
+      model: keeperModel,
       reason: details.keeperFailure.reason,
     })
   return (
@@ -202,7 +205,9 @@ export const CompactionItem = memo(function CompactionItem({
             <span data-testid="context-card-keeper-fallback">{keeperFallback}</span>
           )}
           {keeperFailure !== undefined && (
-            <span data-testid="context-card-keeper-failure">{keeperFailure}</span>
+            <span data-testid={details?.keeperStatus === 'timed-out' ? 'context-card-keeper-timeout' : 'context-card-keeper-failure'}>
+              {keeperFailure}
+            </span>
           )}
           {details.modelSwitch !== undefined && (
             <span>{t('message.card.modelSwitch', { model: `${details.modelSwitch.provider}/${details.modelSwitch.model}` })}</span>

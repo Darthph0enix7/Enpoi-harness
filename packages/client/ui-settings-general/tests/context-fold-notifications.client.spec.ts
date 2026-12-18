@@ -80,6 +80,16 @@ describe('context summary notification formatting', () => {
     expect(contextFoldNotificationBody({ status: 'failed', sessionTitle: 'Fix parser', reason: 'AUTH dead' }, t)).toBe('AUTH dead')
     expect(contextFoldNotificationBody({ status: 'failed', sessionTitle: 'Fix parser' }, t))
       .toBe('Context Keeper failed')
+    expect(contextFoldNotificationTitle('Fix parser', 'timed-out', t)).toBe('Context Keeper timed out — Fix parser')
+    expect(contextFoldNotificationTitle('', 'late-upgrade', t)).toBe('Context Keeper finished (late)')
+    expect(contextFoldNotificationBody({
+      status: 'timed-out', sessionTitle: 'Fix parser', modelLabel: 'DeepSeek/DeepSeek Chat',
+      reason: 'Keeper did not finish within 600s',
+    }, t)).toBe('Keeper did not finish within 600s')
+    expect(contextFoldNotificationBody({
+      status: 'late-upgrade', sessionTitle: 'Fix parser', modelLabel: 'DeepSeek/DeepSeek Chat',
+      tokensBefore: 351_400, tokensAfter: 150_200,
+    }, t)).toBe('DeepSeek/DeepSeek Chat · 351k→150k')
   })
 
   it('gates on the Context summaries preference, failure pref, focus, and subagents', () => {
@@ -95,6 +105,9 @@ describe('context summary notification formatting', () => {
     expect(shouldNotifyContextFold({ ...base, preferences: { ...base.preferences, includeContextSummaries: false } })).toBe(false)
     const noFailures = { ...base.preferences, notifyOnFailures: false }
     expect(shouldNotifyContextFold({ ...base, status: 'failed', preferences: noFailures })).toBe(false)
+    expect(shouldNotifyContextFold({ ...base, status: 'timed-out', preferences: noFailures })).toBe(false)
+    expect(shouldNotifyContextFold({ ...base, status: 'timed-out' })).toBe(true)
+    expect(shouldNotifyContextFold({ ...base, status: 'late-upgrade' })).toBe(true)
     expect(shouldNotifyContextFold({ ...base, viewingSession: true })).toBe(false)
     const noSubagents = { ...base.preferences, includeSubagents: false }
     expect(shouldNotifyContextFold({ ...base, isSubagent: true, preferences: noSubagents })).toBe(false)
@@ -145,6 +158,32 @@ describe('NotificationCenter context fold delivery', () => {
     off.emit({ sessionId: 's1', compactionId: 'c3', status: 'finished', provider: 'deepseek', model: 'deepseek-chat' })
     expect(off.shown).toHaveLength(0)
     off.center.dispose()
+  })
+
+  it('shows timed-out and late-upgrade folds (W93)', () => {
+    const h = harness()
+    h.emit({
+      sessionId: 's1', compactionId: 'c4', status: 'timed-out', provider: 'freekp', model: 'free-model',
+      reason: 'Keeper did not finish within 600s',
+    })
+    h.emit({
+      sessionId: 's1', compactionId: 'c5', status: 'late-upgrade', tier: 'Keeper',
+      provider: 'deepseek', model: 'deepseek-chat', tokensBefore: 351_400, tokensAfter: 150_200,
+    })
+    expect(h.shown).toHaveLength(2)
+    expect(h.shown[0]).toMatchObject({
+      title: 'Context Keeper timed out — Fix parser',
+      body: 'Keeper did not finish within 600s',
+      outcome: 'timed-out',
+      tag: 'dsh-context-fold-s1-c4',
+    })
+    expect(h.shown[1]).toMatchObject({
+      title: 'Context Keeper finished (late) — Fix parser',
+      body: 'DeepSeek/DeepSeek Chat · 351k→150k',
+      outcome: 'late-upgrade',
+      tag: 'dsh-context-fold-s1-c5',
+    })
+    h.center.dispose()
   })
 
   it('tracks context-fold dedupe keys separately from turn keys', () => {
