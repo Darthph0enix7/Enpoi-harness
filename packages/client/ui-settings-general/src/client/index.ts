@@ -29,6 +29,11 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { ShortcutCommandId } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
+// Type-only: Session catalog, model directory, and workspace navigation for desktop notifications.
+import type {} from '@deepseek-ai/dsh-api-session-controller/client'
+import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
+import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {
   SettingsOnboardingStep, SettingsRootInjected, SettingsSectionRow,
 } from './shell-contract.ts'
@@ -52,6 +57,19 @@ import { createSettingsDocumentView } from './settings-document-open.ts'
 import { HostReleasePrompt, type HostReleasePromptInjected } from './HostReleasePrompt.tsx'
 import { reloadForNewRelease } from './clean-reload.ts'
 import { en, ja, es, fr, de, ru, pt, zh, type SettingsKey } from './locales.ts'
+import { DesktopNotificationsRow, type DesktopNotificationsRowInjected } from './DesktopNotificationsRow.tsx'
+import { NotificationCenter, notificationStorage, type NotificationTurnEvent } from './notification-center.ts'
+import { NotificationSettingsController } from './notification-settings.ts'
+import { NotificationRegistries, fetchEffectiveRoleRows } from './notification-registries.ts'
+import { sessionFactsFromList, parentTitleFromList, mainSessionIdFromList } from './notification-session.ts'
+import {
+  NotificationDedupe, NotificationLeader,
+  type NotificationConfigFields, type PresetNameSource,
+} from './notifications.ts'
+import {
+  browserLocalStorage, browserNotificationPermission, browserVisibleAndFocused, focusBrowserWindow,
+  requestBrowserNotificationPermission, showBrowserNotification, watchBrowserFocus,
+} from './notification-browser.ts'
 
 export type {
   SettingsOnboardingStep, SettingsRootComponentProps, SettingsRootInjected, SettingsSectionRow,
@@ -83,7 +101,7 @@ const NS = 'settings'
  * ui-settings' apply, whose activation order relative to this one is NOT
  * constrained; registrations depend on their slots through `slots.inject()`.
  */
-export const inject = ['slots', 'locale', 'connection', 'remote', 'remote.settings', 'configForms', 'shortcuts', 'modules', 'remoteAccess']
+export const inject = ['slots', 'locale', 'connection', 'remote', 'remote.settings', 'configForms', 'shortcuts', 'modules', 'remoteAccess', 'sessions', 'modelDirectories', 'uiWorkspace']
 
 /**
  * Register the `settings` dictionaries, the chrome content, and the General
@@ -140,6 +158,90 @@ export function apply(ctx: ClientContext): void {
   // seat, and the nav label is a thunk the owner resolves per render — no
   // locale/change re-registration wiring.
   const t = ctx.locale.bind(NS)
+
+  // Desktop notifications: Host-synced preferences, one General settings row,
+  // and the live turn-end center over the sessions/workspace services.
+  const notificationConfig = ctx.configForms.get<NotificationConfigFields>('ui-settings-general')
+  const notificationSettings = new NotificationSettingsController(notificationConfig, {
+    get: browserNotificationPermission,
+    request: requestBrowserNotificationPermission,
+    subscribe: watchBrowserFocus,
+  })
+  ctx.effect(() => () => { notificationSettings.dispose() }, 'ui-settings-general: desktop notification settings')
+  ctx.slots.inject('settings.general.item', () => ctx.slots.register({
+    name: 'settings.general.item', id: 'desktop-notifications', order: 12, locale: NS,
+    inject: (): DesktopNotificationsRowInjected => ({
+      hooks: { notifications: notificationSettings.store },
+      setEnabled: async (enabled) => { await notificationSettings.setEnabled(enabled) },
+      setOption: async (field, value) => { await notificationSettings.setOption(field, value) },
+    }),
+  }, DesktopNotificationsRow))
+  const notificationRegistries = new NotificationRegistries({
+    presets: async () => {
+      try {
+        const result = await ctx.remote.agentPresets.list()
+        if (!result.ok) return undefined
+        return result.value.presets.map((preset): PresetNameSource => ({
+          id: preset.id,
+          ...(preset.name === undefined ? {} : { name: preset.name }),
+        }))
+      } catch {
+        return undefined
+      }
+    },
+    roles: fetchEffectiveRoleRows,
+  })
+  ctx.effect(() => {
+    const storage = notificationStorage(() => browserLocalStorage())
+    const dedupe = new NotificationDedupe(storage)
+    const leader = new NotificationLeader(storage)
+    let heartbeat: ReturnType<typeof setInterval> | undefined
+    const center = new NotificationCenter({
+      subscribe: listener => ctx.remote.$on('api-session/turn-end', (sessionId, turn, outcome) => {
+        const event: NotificationTurnEvent = { sessionId, turn, outcome }
+        listener(event)
+      }),
+      preferences: () => notificationSettings.store.getSnapshot().preferences,
+      permission: () => notificationSettings.store.getSnapshot().permission,
+      session: id => sessionFactsFromList(ctx.sessions.list.getSnapshot(), id as SessionId),
+      parentTitle: parentId => parentTitleFromList(ctx.sessions.list.getSnapshot(), parentId),
+      presets: () => notificationRegistries.presets(),
+      roles: () => notificationRegistries.roles(),
+      catalogGroups: () => ctx.modelDirectories.catalog.store.getSnapshot().value?.groups,
+      currentMainSessionId: () => mainSessionIdFromList(ctx.sessions.list.getSnapshot()),
+      visibleAndFocused: browserVisibleAndFocused,
+      translate: () => (key, params) => t(key, params),
+      show: (shown) => {
+        showBrowserNotification(shown, () => { center.activate(shown.sessionId) })
+      },
+      focusWindow: focusBrowserWindow,
+      openSession: (id) => {
+        const sessionId = id as SessionId
+        const target = ctx.sessions.subagentAddress(sessionId) ?? sessionId
+        ctx.uiWorkspace.openSession(target)
+      },
+      dedupe,
+      leader,
+    })
+    void notificationRegistries.refreshPresets()
+    void notificationRegistries.refreshRoles()
+    leader.renew()
+    if (typeof setInterval === 'function') heartbeat = setInterval(() => { leader.renew() }, 1000)
+    const disposePresets = ctx.remote.$on('settings/document-updated', (ns) => {
+      if (ns === 'agent-preset-registry') void notificationRegistries.refreshPresets()
+      if (ns === 'enpoi-orchestration') void notificationRegistries.refreshRoles()
+    })
+    const disposeReset = ctx.on('connection/reset', () => {
+      void notificationRegistries.refreshPresets()
+      void notificationRegistries.refreshRoles()
+    })
+    return () => {
+      disposePresets()
+      disposeReset()
+      if (heartbeat !== undefined) clearInterval(heartbeat)
+      center.dispose()
+    }
+  }, 'ui-settings-general: desktop notifications')
   // The Settings shell publishes its close action here once the seat registers;
   // the document action closes the same panel the header button does.
   let closeSettingsPanel: () => void = () => {}

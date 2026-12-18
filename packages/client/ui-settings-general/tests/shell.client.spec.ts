@@ -90,7 +90,7 @@ describe('ui-settings-general shell', () => {
     // The merged settings contract moves the shared mirror to `configForms`,
     // brings the shortcut registry in for the shell's command hooks, and adds
     // modules/remoteAccess for release prompts and access gating.
-    expect(inject).toEqual(['slots', 'locale', 'connection', 'remote', 'remote.settings', 'configForms', 'shortcuts', 'modules', 'remoteAccess'])
+    expect(inject).toEqual(['slots', 'locale', 'connection', 'remote', 'remote.settings', 'configForms', 'shortcuts', 'modules', 'remoteAccess', 'sessions', 'modelDirectories', 'uiWorkspace'])
   })
 
   it('occupies the sidebar trigger seat and the stable root surface with split children', async ({ start }) => {

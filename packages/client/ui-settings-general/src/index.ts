@@ -17,6 +17,14 @@ export interface Config {
   welcomeNoticeEnabled: Volatile<boolean | undefined>
   /** Version of the first-run setup flow this installation completed. */
   onboardingCompleted: Volatile<string | undefined>
+  /** Whether desktop notifications are enabled once browser permission is granted. */
+  desktopNotifications: Volatile<boolean>
+  /** Whether delegated subagent turns raise desktop notifications too. */
+  desktopNotificationsSubagents: Volatile<boolean>
+  /** Whether a visible, focused tab on the same session still raises a notification. */
+  desktopNotificationsFocused: Volatile<boolean>
+  /** Whether failed and stopped turns raise desktop notifications. */
+  desktopNotificationsFailures: Volatile<boolean>
 }
 
 /** Live welcome preference. */
@@ -24,6 +32,10 @@ export const Config = z.object({
   welcomeNoticeVersion: z.string().volatile(),
   welcomeNoticeEnabled: z.boolean().volatile(),
   onboardingCompleted: z.string().volatile(),
+  desktopNotifications: z.boolean().default(true).volatile(),
+  desktopNotificationsSubagents: z.boolean().default(true).volatile(),
+  desktopNotificationsFocused: z.boolean().default(false).volatile(),
+  desktopNotificationsFailures: z.boolean().default(true).volatile(),
 })
 
 /** The browser consumes the configuration form projection.

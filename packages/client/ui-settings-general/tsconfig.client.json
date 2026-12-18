@@ -11,25 +11,83 @@
     "src/css-modules.d.ts"
   ],
   "references": [
-    { "path": "../../../vendor/cordis" },
-    { "path": "../../../vendor/schemastery" },
-    { "path": "../ui-slots" },
-    { "path": "../ui-primitives" },
-    { "path": "../ui-renderer" },
-    { "path": "../ui-session" },
-    { "path": "../store" },
-    { "path": "../ui-settings/tsconfig.client.json" },
-    { "path": "../locale/tsconfig.client.json" },
-    { "path": "../connection/tsconfig.client.json" },
-    { "path": "../../api/remotes/tsconfig.client.json" },
-    { "path": "../ui-sidebar" },
-    { "path": "../ui-sidebar-right" },
-    { "path": "../ui-sidebar-files" },
-    { "path": "../../core/session" },
-    { "path": "../../util/workspace-path" },
-    { "path": "../shortcuts/tsconfig.client.json" },
-    { "path": "../modules" },
-    { "path": "../product-analytics/tsconfig.client.json" },
-    { "path": "../ui-layout" }
+    {
+      "path": "../../../vendor/cordis"
+    },
+    {
+      "path": "../../../vendor/schemastery"
+    },
+    {
+      "path": "../ui-slots"
+    },
+    {
+      "path": "../ui-primitives"
+    },
+    {
+      "path": "../ui-renderer"
+    },
+    {
+      "path": "../ui-session"
+    },
+    {
+      "path": "../store"
+    },
+    {
+      "path": "../ui-settings/tsconfig.client.json"
+    },
+    {
+      "path": "../locale/tsconfig.client.json"
+    },
+    {
+      "path": "../connection/tsconfig.client.json"
+    },
+    {
+      "path": "../../api/remotes/tsconfig.client.json"
+    },
+    {
+      "path": "../ui-sidebar"
+    },
+    {
+      "path": "../ui-sidebar-right"
+    },
+    {
+      "path": "../ui-sidebar-files"
+    },
+    {
+      "path": "../../core/session"
+    },
+    {
+      "path": "../../util/workspace-path"
+    },
+    {
+      "path": "../shortcuts/tsconfig.client.json"
+    },
+    {
+      "path": "../modules"
+    },
+    {
+      "path": "../product-analytics/tsconfig.client.json"
+    },
+    {
+      "path": "../ui-layout"
+    },
+    {
+      "path": "../../api/session-controller/tsconfig.client.json"
+    },
+    {
+      "path": "../ui-model-selection"
+    },
+    {
+      "path": "../ui-workspace/tsconfig.client.json"
+    },
+    {
+      "path": "../../core/agent"
+    },
+    {
+      "path": "../../preset/agent-preset-registry"
+    },
+    {
+      "path": "../../subagent/subagent"
+    }
   ]
 }

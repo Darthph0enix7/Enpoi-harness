@@ -13,6 +13,9 @@ import { DesktopChannelRow, DesktopChannelToast } from '../src/client/DesktopCha
 import { DesktopChannelSource } from '../src/client/desktop-channel-source.ts'
 import type { DesktopChannelChangeResult, DesktopChannelState } from '../src/types.ts'
 import { DeveloperToolsRow } from '../src/client/DeveloperToolsRow.tsx'
+import { DesktopNotificationsRow } from '../src/client/DesktopNotificationsRow.tsx'
+import { DEFAULT_NOTIFICATION_PREFERENCES } from '../src/client/notifications.ts'
+import type { NotificationSettingsState } from '../src/client/notification-settings.ts'
 import { createSnapshotStore, SELF_RELOAD_MARKER_KEY } from '@deepseek-ai/dsh-client-store'
 import { SettingsDescribeMirror } from '@deepseek-ai/dsh-client-ui-settings/src/client/settings-mirror.ts'
 import { SettingsDocumentStore } from '../src/client/settings-document-store.ts'
@@ -474,4 +477,47 @@ it('labels uncertain settings saves without claiming they were not written', () 
 it('does not describe a saved selection that failed to apply as unsaved', () => {
   expect(zh['desktop.channel.result.apply']).toBe('设置保存异常')
   expect(en['desktop.channel.result.apply']).toBe('Settings save error')
+})
+
+
+it('renders desktop notification options, writes toggles, and reports permission hints', async () => {
+  const state = createSnapshotStore<NotificationSettingsState>({
+    preferences: { ...DEFAULT_NOTIFICATION_PREFERENCES }, permission: 'granted', effectiveEnabled: true,
+  })
+  let reject!: (error: Error) => void
+  const setEnabled = vi.fn(() => new Promise<void>((_resolve, rejectPromise) => {
+    reject = rejectPromise
+  }))
+  const setOption = vi.fn(async (field: string, value: boolean) => {
+    state.set({ ...state.getSnapshot(), preferences: { ...state.getSnapshot().preferences, [field]: value } })
+  })
+  const props = {
+    ...kit, t,
+    useNotifications: bindSnapshotSelector(state),
+    setEnabled,
+    setOption,
+  }
+  const view = render(<DesktopNotificationsRow {...props} />)
+  const master = screen.getByRole('switch', { name: en['notifications.title'] })
+  const subagents = screen.getByRole('switch', { name: en['notifications.includeSubagents.title'] })
+  const focused = screen.getByRole('switch', { name: en['notifications.whenFocused.title'] })
+  expect(master.getAttribute('aria-checked')).toBe('true')
+  expect(subagents.getAttribute('aria-checked')).toBe('true')
+  expect(focused.getAttribute('aria-checked')).toBe('false')
+  fireEvent.click(focused)
+  await waitFor(() => { expect(setOption).toHaveBeenCalledWith('notifyWhenFocused', true) })
+  await waitFor(() => { expect(focused.getAttribute('aria-checked')).toBe('true') })
+  fireEvent.click(master)
+  expect(setEnabled).toHaveBeenCalledWith(false)
+  expect(master.hasAttribute('disabled')).toBe(true)
+  reject(new Error('refused'))
+  await waitFor(() => { expect(screen.getByRole('alert').textContent).toBe(en['notifications.saveError']) })
+  state.set({ ...state.getSnapshot(), permission: 'denied', effectiveEnabled: false })
+  view.rerender(<DesktopNotificationsRow {...props} />)
+  expect(screen.getByRole('status').textContent).toBe(en['notifications.permission.denied'])
+  expect(master.hasAttribute('disabled')).toBe(true)
+  expect(screen.queryByRole('switch', { name: en['notifications.includeSubagents.title'] })).toBeNull()
+  state.set({ ...state.getSnapshot(), permission: 'unsupported', effectiveEnabled: false })
+  view.rerender(<DesktopNotificationsRow {...props} />)
+  expect(screen.getByRole('status').textContent).toBe(en['notifications.permission.unsupported'])
 })
