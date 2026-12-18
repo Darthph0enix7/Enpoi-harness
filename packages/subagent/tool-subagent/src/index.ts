@@ -73,7 +73,8 @@ export interface Config extends PresetSelectionConfig {
   /**
    * Expose optional per-dispatch child controls (`tools`, `skills`, `mcp`) that
    * narrow the selected role's surface. Narrowing never widens: a requested
-   * name outside the role's surface is refused. Defaults to true.
+   * name outside the role's surface is refused. Defaults to false; the Jarvis
+   * preset enables it.
    */
   childControls?: boolean
   /**
@@ -113,7 +114,7 @@ export const Config: z<Config> = z.object({
   toolName: z.string().default('subagent'),
   modelSelection: z.boolean().default(false),
   modelDiscovery: z.boolean().default(false),
-  childControls: z.boolean().default(false),
+  childControls: z.boolean().default(false).description('Expose optional per-dispatch child controls (tools, skills, mcp); default false, the Jarvis preset enables it.'),
   // Prevent Schemastery from materializing omitted agentOptions as `{}`.
   agentOptions: z.object({
     provider: z.string(),

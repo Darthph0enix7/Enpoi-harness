@@ -6092,7 +6092,8 @@ export interface Config extends PresetSelectionConfig {
   /**
    * Expose optional per-dispatch child controls (`tools`, `skills`, `mcp`) that
    * narrow the selected role's surface. Narrowing never widens: a requested
-   * name outside the role's surface is refused. Defaults to true.
+   * name outside the role's surface is refused. Defaults to false; the Jarvis
+   * preset enables it.
    */
   childControls?: boolean
   /**
