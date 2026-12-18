@@ -103,6 +103,16 @@ export interface ContextKeeperSettings {
    */
   maxOutputTokens: number
   retries: number
+  /**
+   * Target input tokens per Keeper chunk. A large folded span is split into
+   * chunks of at most this size (and never above the answering member's input
+   * budget) so the Keeper finishes well inside `holdTimeoutSec`; the chunks run
+   * with `concurrency` parallel calls and their outputs merge back into the
+   * compartment set.
+   */
+  chunkTokens: number
+  /** Maximum Keeper chunk calls in flight at once. */
+  concurrency: number
   /** Chunks at or below this size skip the "output smaller than chunk" rule. */
   outputFloorTokens: number
   inputBudgetRatio: number
@@ -246,6 +256,8 @@ export const contextSettingsSchema: z<ContextSettings> = z.object({
     deadLinkCooldownSec: z.natural().default(1_800),
     maxOutputTokens: z.natural().default(16_000),
     retries: z.natural().default(1),
+    chunkTokens: z.natural().min(100).default(16_000),
+    concurrency: z.natural().min(1).max(8).default(2),
     /** Chunks at or below this size skip the "output smaller than chunk" rule. */
     outputFloorTokens: z.natural().default(768),
     inputBudgetRatio: z.number().min(0).max(1).default(0.5),

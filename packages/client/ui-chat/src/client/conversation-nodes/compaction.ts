@@ -96,6 +96,7 @@ function buildNode(context: ConversationNodeContext<CompactionState>): Compactio
     ...(telemetryData?.reclaimTokens === undefined ? {} : { reclaimTokens: telemetryData.reclaimTokens }),
     ...(telemetryData?.keeperRoute === undefined ? {} : { keeperRoute: telemetryData.keeperRoute }),
     ...(telemetryData?.keeperFailure === undefined ? {} : { keeperFailure: telemetryData.keeperFailure }),
+    ...(telemetryData?.keeperStatus === undefined ? {} : { keeperStatus: telemetryData.keeperStatus }),
   }
   const shadowedItemCount = Array.isArray(data.shadowedSeqs)
     && data.shadowedSeqs.every(seq => Number.isSafeInteger(seq) && seq >= 0)

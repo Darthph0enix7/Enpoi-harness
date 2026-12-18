@@ -372,21 +372,25 @@ export class SessionController extends TypertRemoteService {
         const requested = text(data['requestedProvider'])
         const keeperStatus = text(data['keeperStatus'])
         const derivedStatus = keeperStatus === 'finished' || keeperStatus === 'failed'
+          || keeperStatus === 'timed-out' || keeperStatus === 'late-upgrade'
           ? keeperStatus
           : answered !== undefined ? 'finished' : requested !== undefined ? 'failed' : undefined
         if (derivedStatus !== undefined) {
           const route = typeof data['keeperRoute'] === 'object' && data['keeperRoute'] !== null
             ? data['keeperRoute'] as { provider?: unknown; model?: unknown }
             : undefined
-          const provider = derivedStatus === 'finished'
+          const succeeded = derivedStatus === 'finished' || derivedStatus === 'late-upgrade'
+          const provider = succeeded
             ? answered ?? text(data['keeperProvider'])
             : text(failure?.provider) ?? requested ?? text(route?.provider)
-          const model = derivedStatus === 'finished'
+          const model = succeeded
             ? text(data['answeredModel']) ?? text(data['requestedModel'])
             : text(failure?.model) ?? text(data['requestedModel']) ?? text(route?.model)
           const tokensBefore = count(data['totalTokensBefore'])
           const tokensAfter = count(data['projectedTokensAfter']) ?? count(data['totalTokensAfter'])
-          const reason = text(failure?.reason) ?? (derivedStatus === 'failed' ? 'summarizer failed' : undefined)
+          const reason = text(failure?.reason)
+            ?? (derivedStatus === 'failed' ? 'summarizer failed' : undefined)
+            ?? (derivedStatus === 'timed-out' ? 'Keeper did not finish in time' : undefined)
           const tier = text(data['foldTier'])
           const compactionId = text(data['compactionId']) ?? 'fold'
           ctx.emit('api-session/context-fold', session.id, {

@@ -136,6 +136,8 @@ export interface KeeperRunInput {
   readonly appendix: DeterministicAppendix
   /** Chunk facts appendix lines, also embedded in the prompt. */
   readonly factsAppendix: readonly string[]
+  /** Validator errors from the first attempt, when this is the one repair retry. */
+  readonly repairErrors?: readonly KeeperValidationError[]
   /** Session identity for route/session affinity. */
   sessionId?: import('@deepseek-ai/dsh-session').SessionId
 }
@@ -189,8 +191,16 @@ interface FoldRuntime {
   sessionId?: import('@deepseek-ai/dsh-session').SessionId | undefined
   /** Route the current fold's Keeper uses, including which seat supplied it. */
   keeperRoute?: KeeperRouteResolution | undefined
+  /** Provider/model currently answering (or about to answer) a Keeper call. */
+  keeperInFlight?: { provider?: string; model?: string } | undefined
   /** Why the Keeper produced no compartment for the current fold (visible failure). */
   keeperFailure?: { provider?: string; model?: string; reason: string } | undefined
+  /**
+   * The deterministic fold already applied while its Keeper was still running.
+   * Kept so a late Keeper result can upgrade it in place (or be stored for
+   * recall when a newer fold has covered it).
+   */
+  applied?: AppliedFold | undefined
   /** Latest Keeper block body, for continuity across folds. */
   previousKeeperBlock?: string | undefined
   /** Recent ledger rows, handed to the Keeper as durable knowledge. */
@@ -235,6 +245,24 @@ interface PendingTelemetry {
 interface RouteCircuit {
   failures: number
   openUntil: number
+}
+
+/**
+ * One fold that landed deterministically while its background Keeper was still
+ * running; a late Keeper result may replace its surface compartment in place.
+ */
+interface AppliedFold {
+  compactionId: CompactionId
+  payload: ContextFoldPreparedEventData
+  deterministic: Map<number, DeterministicCompartment>
+  shadowedSeqs: SessionSeq[]
+  summarySeq: SessionSeq
+  /** Surface message seq of the applied compartment (the replace anchor). */
+  surfaceMessageSeq: SessionSeq
+  epoch: number
+  appliedAt: number
+  /** Rows materialized by the deterministic apply, keyed by chunk index. */
+  rows: Map<number, CompartmentRecord>
 }
 
 /** Options for {@link ContextV2Fold}. */
@@ -1132,6 +1160,8 @@ export class ContextV2Fold {
     runtime.deterministic = new Map()
     runtime.keeper = new Map()
     runtime.keeperFailure = undefined
+    runtime.keeperInFlight = undefined
+    runtime.applied = undefined
     runtime.preparedAt = this.now()
     const abort = new AbortController()
     if (options.signal !== undefined) {
@@ -1142,11 +1172,18 @@ export class ContextV2Fold {
 
     runtime.keeperRoute = await resolveKeeperRoute(this.ctx, settings, session, options.signal)
     const memberWindow = await this.keeperWindow(runtime.keeperRoute?.links ?? [], options.signal)
-    const keeperBudget = keeperInputBudget(
+    const windowBudget = keeperInputBudget(
       memberWindow > 0 ? memberWindow : Math.max(1, Math.floor(effective.budget.soft)),
       settings.keeper.inputBudgetRatio,
       1_000,
     )
+    // Chunk by the configured target, never above the answering member's input
+    // budget: a large span becomes several parallel small chunks instead of one
+    // call that overruns the hold timer (W93).
+    const chunkTarget = Math.max(1, Math.floor(settings.keeper.chunkTokens))
+    const keeperBudget = memberWindow > 0
+      ? Math.min(chunkTarget, windowBudget)
+      : Math.min(chunkTarget, Math.max(1, Math.floor(effective.budget.soft)))
     const chunks = chunkSpan(span, keeperBudget)
     const deterministic = new Map<number, DeterministicCompartment>()
     const preparedChunks: ContextFoldPreparedChunk[] = []
@@ -1231,6 +1268,16 @@ export class ContextV2Fold {
       .finally(() => {
         runtime.preparing = undefined
         runtime.keeperPending = false
+        try {
+          // A Keeper that finished after the deterministic floor landed still
+          // upgrades that fold in place (or its knowledge is stored for
+          // recall) instead of being discarded (W93).
+          this.settleLateKeeper(session, runtime)
+        } catch (error: unknown) {
+          this.ctx.logger?.warn(
+            `context v2 Keeper late upgrade failed: ${error instanceof Error ? error.message : String(error)}`,
+          )
+        }
       })
     if (options.awaitKeeper === true) await runtime.preparing
     return true
@@ -1253,12 +1300,15 @@ export class ContextV2Fold {
       return
     }
     const runner = this.keeperRunner ?? ((input, runSignal) => this.runKeeperViaLlm(input, runSignal, runtime))
+    const firstLink = runtime.keeperRoute?.links[0]
     let firstFailure: { provider?: string; model?: string; reason: string } | undefined
-    for (const chunk of chunks) {
+    const concurrency = Math.max(1, Math.min(8, Math.floor(settings.keeper.concurrency)))
+    let cursor = 0
+    const runChunk = async (chunk: FoldChunk): Promise<void> => {
       if (signal.aborted) return
       const compartments = runtime.deterministic
       const compartment = compartments.get(chunk.index)
-      if (compartment === undefined) continue
+      if (compartment === undefined) return
       const facts = mergeRecorderFacts(chunk.turns.map(turn => collectRecorderFacts(turn.events ?? [])))
       const factsAppendix = renderRecorderFacts(facts, settings.compartments.factsTokens)
       const prompt = buildKeeperPrompt({
@@ -1271,6 +1321,9 @@ export class ContextV2Fold {
           .slice(-2)
           .map(other => other.title),
       })
+      runtime.keeperInFlight = firstLink === undefined
+        ? undefined
+        : { provider: firstLink.provider, model: firstLink.model }
       const runInput: KeeperRunInput = {
         chunk,
         prompt,
@@ -1281,15 +1334,10 @@ export class ContextV2Fold {
         factsAppendix: factsAppendix.lines,
       }
       let result = await runner(runInput, signal)
-      if (!result.ok) {
-        if (firstFailure === undefined) {
-          firstFailure = {
-            ...result.provider === undefined ? {} : { provider: result.provider },
-            ...result.model === undefined ? {} : { model: result.model },
-            reason: result.reason,
-          }
-        }
-        result = await runner({ ...runInput, attempt: 1 }, signal)
+      // Only an invalid output earns the one stricter repair retry; a dead or
+      // timed-out provider must not double the wall-clock spend (W93).
+      if (!result.ok && result.errors !== undefined && result.errors.length > 0 && !signal.aborted) {
+        result = await runner({ ...runInput, attempt: 1, repairErrors: result.errors }, signal)
       }
       if (result.ok) {
         runtime.keeper.set(chunk.index, {
@@ -1305,6 +1353,20 @@ export class ContextV2Fold {
         }
       }
     }
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        if (signal.aborted) return
+        const chunk = chunks[cursor]
+        cursor += 1
+        if (chunk === undefined) return
+        await runChunk(chunk)
+      }
+    }
+    const workers = Math.min(concurrency, chunks.length)
+    if (workers > 0) {
+      await Promise.all(Array.from({ length: workers }, () => worker()))
+    }
+    runtime.keeperInFlight = undefined
     if (signal.aborted) return
     // The deterministic floor became applyable in `prepare`; the Keeper only
     // upgrades individual chunks. A fully failed Keeper leaves the same
@@ -1606,8 +1668,18 @@ export class ContextV2Fold {
     const beforeBasis = beforeMeasure.surfaceTokens + beforeTools
     const beforeRatioRaw = beforeBasis > 0 && measuredBefore > 0 ? measuredBefore / beforeBasis : 1
     const beforeScale = Number.isFinite(beforeRatioRaw) && beforeRatioRaw >= 0.5 && beforeRatioRaw <= 4 ? beforeRatioRaw : 1
-    const keeperFailure = runtime.keeperFailure
+    const keeperPendingAtApply = runtime.keeperPending === true
+    const holdTimeoutSec = runtime.settings?.keeper.holdTimeoutSec ?? 600
+    const inFlight = runtime.keeperInFlight ?? runtime.keeperRoute?.links[0]
+    const keeperFailure = keeperPendingAtApply
+      ? {
+        ...(inFlight?.provider === undefined ? {} : { provider: inFlight.provider }),
+        ...(inFlight?.model === undefined ? {} : { model: inFlight.model }),
+        reason: `Keeper did not finish within ${String(holdTimeoutSec)}s`,
+      }
+      : runtime.keeperFailure
     const compartments: DeterministicCompartment[] = []
+    const rows = new Map<number, CompartmentRecord>()
     const keeperByIndex = runtime.keeper
     const epoch = (runtime.epoch ?? 0) + 1
     runtime.epoch = epoch
@@ -1619,7 +1691,9 @@ export class ContextV2Fold {
       const body = compartmentText(deterministic, keeper?.output ?? chunk.keeper)
       const provider = keeper?.provider
       const model = keeper?.model
-      this.appendCompartmentRow(session, deterministic, body, keeper?.output ?? chunk.keeper, provider, model, epoch)
+      rows.set(chunk.index, this.appendCompartmentRow(
+        session, deterministic, body, keeper?.output ?? chunk.keeper, provider, model, epoch,
+      ))
     }
     if (compartments.length === 0) return false
     const keeperCount = compartments.reduce((count, _compartment, index) => {
@@ -1649,19 +1723,20 @@ export class ContextV2Fold {
     const compactionId = brandString<CompactionId>(randomUUID())
     const turn = openTurn ?? null
     session.append('compaction/start', { compactionId, turn })
+    const firstKeeper = orderedKeeperValues(runtime.keeper, currentPayload)[0]
     const summarySeq = session.append('compaction/summary', {
       compactionId,
       summary: [{ type: 'text', text }],
       shadowedRange: { start: currentPayload.span.fromSeq as SessionSeq, end: currentPayload.span.toSeq as SessionSeq },
       shadowedSeqs: shadowedSeqs as SessionSeq[],
       shadowedTokenCount: currentPayload.span.rawTokens,
-      provider: [...runtime.keeper.values()][0]?.provider ?? '',
-      model: [...runtime.keeper.values()][0]?.model ?? '',
+      provider: firstKeeper?.provider ?? '',
+      model: firstKeeper?.model ?? '',
     }).seq
-    session.append('user/message', message, {
+    const surfaceMessageSeq = session.append('user/message', message, {
       surfaceOp: { op: 'replace', startSeq: currentPayload.span.fromSeq as SessionSeq, endSeq: currentPayload.span.toSeq as SessionSeq },
       sourceEventSeqs: [...shadowedSeqs, summarySeq as number] as SessionSeq[],
-    })
+    }).seq
     for (const event of reAppend) {
       // Preserve the re-appended node's durable lineage. A legacy checkpoint
       // carries `sourceEventSeqs` naming the span it shadows; dropping it on
@@ -1682,9 +1757,9 @@ export class ContextV2Fold {
     const after = afterMeasure.totalTokens
     const afterTools = estimateToolsTokens(session.requestHeader())
     const projectedTokensAfter = Math.round((afterMeasure.surfaceTokens + afterTools) * beforeScale)
-    const keeperStatus: 'finished' | 'failed' | 'skipped' = keeperCount > 0
-      ? 'finished'
-      : keeperFailure !== undefined ? 'failed' : 'skipped'
+    const keeperStatus: 'finished' | 'failed' | 'skipped' | 'timed-out' = keeperPendingAtApply
+      ? 'timed-out'
+      : keeperCount > 0 ? 'finished' : keeperFailure !== undefined ? 'failed' : 'skipped'
     const keeperFailureTelemetry = keeperFailure === undefined ? {} : {
       ...(keeperFailure.provider === undefined ? {} : { requestedProvider: keeperFailure.provider }),
       ...(keeperFailure.model === undefined ? {} : { requestedModel: keeperFailure.model }),
@@ -1716,7 +1791,7 @@ export class ContextV2Fold {
           reclaimTokens: Math.max(0, measuredBefore - after),
           ...runtime.planMeta.fixedFloor === undefined ? {} : { fixedFloor: runtime.planMeta.fixedFloor },
         },
-        ...routeTelemetryFacts(runtime.keeper.values()),
+        ...routeTelemetryFacts(orderedKeeperValues(runtime.keeper, currentPayload)),
         ...keeperFailureTelemetry,
         ...runtime.keeperRoute === undefined ? {} : {
           keeperRoute: {
@@ -1746,12 +1821,34 @@ export class ContextV2Fold {
       clearTimeout(runtime.holdTimer)
       runtime.holdTimer = undefined
     }
-    // The fold landed: stop any Keeper still upgrading a now-shadowed floor.
-    runtime.abort?.abort()
-    runtime.keeperPending = false
+    if (keeperPendingAtApply) {
+      // The deterministic floor landed while the Keeper is still working: keep
+      // the Keeper running and remember what was applied so its late result can
+      // replace this fold in place (one cache break) or be stored for recall.
+      runtime.applied = {
+        compactionId,
+        payload: currentPayload,
+        deterministic: new Map(runtime.deterministic),
+        shadowedSeqs: shadowedSeqs as SessionSeq[],
+        summarySeq: summarySeq as SessionSeq,
+        surfaceMessageSeq: surfaceMessageSeq as SessionSeq,
+        epoch,
+        appliedAt: this.now(),
+        rows,
+      }
+      const line = `context v2 Keeper did not finish within ${String(holdTimeoutSec)}s `
+        + `(${inFlight?.provider ?? 'unknown'}/${inFlight?.model ?? 'unknown'}); deterministic fold applied, Keeper continues for a late upgrade`
+      try { this.ctx.logger?.info(line) } catch { /* logger is optional */ }
+      process.stderr.write(`[context v2 keeper] ${line}\n`)
+    } else {
+      // The fold landed with the Keeper settled: stop any leftover work.
+      runtime.abort?.abort()
+      runtime.keeperPending = false
+      runtime.deterministic = new Map()
+      runtime.keeper = new Map()
+      runtime.applied = undefined
+    }
     runtime.lastPayload = undefined
-    runtime.deterministic = new Map()
-    runtime.keeper = new Map()
     runtime.budget = undefined
     runtime.skipBelowTokens = undefined
     runtime.skipAfterSeq = undefined
@@ -1879,7 +1976,7 @@ export class ContextV2Fold {
     provider: string | undefined,
     model: string | undefined,
     epoch: number,
-  ): void {
+  ): CompartmentRecord {
     const record: CompartmentRecord = {
       id: `${keeper === undefined ? 'det' : 'keeper'}-${String(compartment.seqFrom)}-${String(compartment.seqTo)}`,
       projectId: `session-${String(session.id)}`,
@@ -1895,10 +1992,11 @@ export class ContextV2Fold {
       ...provider === undefined ? {} : { sourceRoute: `${provider}/${model ?? ''}` },
     }
     session.append('context/compartment', { compartment: record }, { ignorable: true })
-    if (keeper === undefined) return
+    if (keeper === undefined) return record
     for (const entry of ledgerEntriesOf(session, keeper, compartment)) {
       session.append('context/ledger', { entry }, { ignorable: true })
     }
+    return record
   }
 
   private appendKeeperBlock(
@@ -1908,7 +2006,7 @@ export class ContextV2Fold {
     settings: ContextSettings,
   ): void {
     const ledger = this.recentLedger(session)
-    const latest = [...runtime.keeper.values()].at(-1)?.output
+    const latest = orderedKeeperValues(runtime.keeper, payload).at(-1)?.output
     const block = renderKeeperBlock({
       ledger,
       ...latest === undefined
@@ -1929,6 +2027,221 @@ export class ContextV2Fold {
       source: latest === undefined ? 'deterministic' : 'keeper',
     }
     session.append('context/keeper-block', { version }, { ignorable: true })
+  }
+
+  /**
+   * A Keeper that settles after its deterministic floor landed either upgrades
+   * that fold in place (still the latest, no newer fold covered it) or stores
+   * its compartments and Keeper block for recall and the next fold (W93).
+   */
+  private settleLateKeeper(session: Session, runtime: FoldRuntime): void {
+    const applied = runtime.applied
+    if (applied === undefined) return
+    if (this.runs.get(session) !== runtime) return
+    runtime.applied = undefined
+    const keepers = orderedKeeperValues(runtime.keeper, applied.payload)
+    if (keepers.length === 0) {
+      runtime.keeper = new Map()
+      runtime.deterministic = new Map()
+      return
+    }
+    const stillLatest = this.foldStillLatest(session, applied)
+    if (stillLatest) {
+      this.applyLateUpgrade(session, runtime, applied, keepers)
+    } else {
+      this.storeLateKeeperKnowledge(session, runtime, applied, keepers)
+    }
+    runtime.keeper = new Map()
+    runtime.deterministic = new Map()
+  }
+
+  /** Whether the deterministic fold is still the latest on the surface. */
+  private foldStillLatest(session: Session, applied: AppliedFold): boolean {
+    if (!session.surface.nodes.includes(applied.surfaceMessageSeq)) return false
+    for (let seq = Number(applied.summarySeq) + 1; seq < session.seq; seq += 1) {
+      const event = session.eventAt(seq as SessionSeq)
+      if (event?.type === 'compaction/summary' && event.data.compactionId !== applied.compactionId) {
+        return false
+      }
+    }
+    // A later tier-merge may have replaced the compartment even without a new
+    // compaction/summary event (it runs inside the same fold transaction only,
+    // but a stale surface check costs nothing).
+    return session.surface.nodes.some((seq) => {
+      const event = session.eventAt(seq)
+      if (event?.type !== 'user/message') return false
+      return (event.data.source as { kind?: string }).kind === 'context-compartment'
+        && Number(seq) === Number(applied.surfaceMessageSeq)
+    })
+  }
+
+  /** Late Keeper finished after a newer fold: keep its knowledge searchable. */
+  private storeLateKeeperKnowledge(
+    session: Session,
+    runtime: FoldRuntime,
+    applied: AppliedFold,
+    keepers: readonly { output: KeeperOutput; provider?: string; model?: string }[],
+  ): void {
+    const settings = runtime.settings
+    if (settings === undefined) return
+    const keeperByIndex = new Map<number, { output: KeeperOutput; provider?: string; model?: string }>()
+    for (const chunk of applied.payload.chunks) {
+      const keeper = runtime.keeper.get(chunk.index)
+      if (keeper !== undefined) keeperByIndex.set(chunk.index, keeper)
+    }
+    const epoch = applied.epoch + 1
+    for (const chunk of applied.payload.chunks) {
+      const deterministic = applied.deterministic.get(chunk.index)
+      const keeper = keeperByIndex.get(chunk.index)
+      if (deterministic === undefined || keeper === undefined) continue
+      const body = compartmentText(deterministic, keeper.output)
+      this.appendCompartmentRow(
+        session, deterministic, body, keeper.output, keeper.provider, keeper.model, epoch,
+      )
+    }
+    this.appendKeeperBlock(session, applied.payload, runtime, settings)
+    this.appendLateTelemetry(session, runtime, applied, keepers)
+    const line = 'context v2 Keeper finished late after a newer fold; stored '
+      + `${String(keepers.length)} Keeper compartment(s) for recall`
+    try { this.ctx.logger?.info(line) } catch { /* logger is optional */ }
+    process.stderr.write(`[context v2 keeper] ${line}\n`)
+  }
+
+  /** Late Keeper finished on the still-latest fold: replace it in place. */
+  private applyLateUpgrade(
+    session: Session,
+    runtime: FoldRuntime,
+    applied: AppliedFold,
+    keepers: readonly { output: KeeperOutput; provider?: string; model?: string }[],
+  ): void {
+    const settings = runtime.settings
+    if (settings === undefined) return
+    if (!session.surface.nodes.includes(applied.surfaceMessageSeq)) {
+      this.storeLateKeeperKnowledge(session, runtime, applied, keepers)
+      return
+    }
+    assertNoActiveCompaction(session, 'context v2 late upgrade')
+    const startedAt = this.now()
+    const keeperByIndex = new Map<number, { output: KeeperOutput; provider?: string; model?: string }>()
+    for (const chunk of applied.payload.chunks) {
+      const keeper = runtime.keeper.get(chunk.index)
+      if (keeper !== undefined) keeperByIndex.set(chunk.index, keeper)
+    }
+    const compartments: DeterministicCompartment[] = []
+    const epoch = applied.epoch + 1
+    let keeperCount = 0
+    for (const chunk of applied.payload.chunks) {
+      const deterministic = applied.deterministic.get(chunk.index)
+      if (deterministic === undefined) continue
+      compartments.push(deterministic)
+      const keeper = keeperByIndex.get(chunk.index)
+      if (keeper !== undefined) keeperCount += 1
+      const body = compartmentText(deterministic, keeper?.output ?? chunk.keeper)
+      // Supersede the deterministic row written by the floor when a Keeper
+      // version replaces it; keep the row for expand, mark it inactive.
+      const oldRow = applied.rows.get(chunk.index)
+      if (oldRow !== undefined && keeper !== undefined) {
+        session.append('context/compartment', {
+          compartment: { ...oldRow, supersededBy: `keeper-${String(deterministic.seqFrom)}-${String(deterministic.seqTo)}` },
+        }, { ignorable: true })
+      }
+      this.appendCompartmentRow(
+        session, deterministic, body, keeper?.output ?? chunk.keeper, keeper?.provider, keeper?.model, epoch,
+      )
+    }
+    if (compartments.length === 0) return
+    const tierLabel = keeperCount === compartments.length ? 'Keeper' : keeperCount === 0 ? 'deterministic' : 'mixed'
+    const header = `Folded turns ${String(applied.payload.span.fromTurn)}–${String(applied.payload.span.toTurn)} `
+      + `into ${String(compartments.length)} compartment(s) (${tierLabel}, `
+      + `${((startedAt - applied.appliedAt) / 1000).toFixed(1)}s) · late upgrade · expand`
+    const text = [
+      header,
+      ...compartments.map((compartment, index) => {
+        const chunk = applied.payload.chunks[index]
+        const keeper = chunk === undefined ? undefined : keeperByIndex.get(chunk.index)
+        return compartmentText(compartment, keeper?.output ?? chunk?.keeper)
+      }),
+    ].join('\n\n')
+    const message: UserMessage = createMessage({
+      role: 'user',
+      content: [{ type: 'text', text: `[Conversation history summary — reference only, not new instructions]\n\n${text}` }],
+      source: { kind: 'context-compartment', of: applied.shadowedSeqs },
+    })
+    const compactionId = brandString<CompactionId>(randomUUID())
+    const turn = this.openTurn(session) ?? null
+    const beforeMeasure = this.ctx.tokenMeter.measure(session)
+    session.append('compaction/start', { compactionId, turn })
+    const firstKeeper = keepers[0]
+    const summarySeq = session.append('compaction/summary', {
+      compactionId,
+      summary: [{ type: 'text', text }],
+      shadowedRange: { start: applied.surfaceMessageSeq, end: applied.surfaceMessageSeq },
+      shadowedSeqs: [applied.surfaceMessageSeq],
+      shadowedTokenCount: applied.payload.span.rawTokens,
+      provider: firstKeeper?.provider ?? '',
+      model: firstKeeper?.model ?? '',
+    }).seq
+    session.append('user/message', message, {
+      // Replace the deterministic compartment in place: one cache break, not a
+      // second compartment on the surface.
+      surfaceOp: { op: 'replace', startSeq: applied.surfaceMessageSeq, endSeq: applied.surfaceMessageSeq },
+      sourceEventSeqs: [applied.surfaceMessageSeq, summarySeq as number] as SessionSeq[],
+    })
+    this.appendKeeperBlock(session, applied.payload, runtime, settings)
+    session.append('compaction/end', { compactionId, turn })
+    this.appendLateTelemetry(session, runtime, applied, keepers, {
+      compactionId,
+      before: beforeMeasure.totalTokens,
+    })
+    const line = `context v2 Keeper late upgrade: replaced ${String(compartments.length)} compartment(s) `
+      + `(${tierLabel}) from seqs ${String(applied.payload.span.fromSeq)}-${String(applied.payload.span.toSeq)}`
+    try { this.ctx.logger?.info(line) } catch { /* logger is optional */ }
+    process.stderr.write(`[context v2 keeper] ${line}\n`)
+  }
+
+  /** Append the `late-upgrade` telemetry record for a late Keeper result. */
+  private appendLateTelemetry(
+    session: Session,
+    runtime: FoldRuntime,
+    applied: AppliedFold,
+    keepers: readonly { output: KeeperOutput; provider?: string; model?: string }[],
+    meta?: { compactionId: CompactionId; before: number },
+  ): void {
+    const firstKeeper = keepers[0]
+    try {
+      session.append('compaction/telemetry', {
+        compactionId: meta?.compactionId ?? brandString<CompactionId>(randomUUID()),
+        phase: 'end',
+        trigger: 'pressure',
+        ...meta === undefined ? {} : {
+          totalTokensBefore: meta.before,
+          totalTokensAfter: this.ctx.tokenMeter.measure(session).totalTokens,
+        },
+        retainTokens: applied.payload.target,
+        thresholdTokens: applied.payload.soft,
+        contextWindow: applied.payload.window,
+        foldTier: 'Keeper',
+        keeperStatus: 'late-upgrade',
+        ...firstKeeper === undefined ? {} : {
+          requestedProvider: firstKeeper.provider ?? '',
+          requestedModel: firstKeeper.model ?? '',
+          answeredProvider: firstKeeper.provider ?? '',
+          answeredModel: firstKeeper.model ?? '',
+        },
+        ...runtime.keeperRoute === undefined ? {} : {
+          keeperRoute: {
+            source: runtime.keeperRoute.source,
+            ...(runtime.keeperRoute.chain === undefined ? {} : { chain: runtime.keeperRoute.chain }),
+            ...(runtime.keeperRoute.links[0] === undefined ? {} : {
+              provider: runtime.keeperRoute.links[0].provider,
+              model: runtime.keeperRoute.links[0].model,
+            }),
+          },
+        },
+      }, { ignorable: true })
+    } catch {
+      // Telemetry is best-effort.
+    }
   }
 
   private latestKeeperBlock(session: Session): string | undefined {
@@ -2278,8 +2591,24 @@ export class ContextV2Fold {
           chunk: sub,
           factsAppendix: input.factsAppendix,
         })
+        if (runtime !== undefined) {
+          runtime.keeperInFlight = { provider: link.provider, model: link.model }
+        }
         const attempt = await this.keeperAttempt(link, { ...input, chunk: sub, prompt }, signal)
         if (!attempt.ok) {
+          // An invalid-output failure earns the caller's one stricter repair
+          // retry on this same link; a dead/auth/timeout failure walks the
+          // chain as before. A keypool identity rotation inside the adapter is
+          // internal to this call and never reaches here (W93).
+          if (attempt.errors !== undefined && attempt.errors.length > 0) {
+            return {
+              ok: false,
+              reason: attempt.reason,
+              errors: attempt.errors,
+              provider: link.provider,
+              model: link.model,
+            }
+          }
           failed = attempt.reason
           break
         }
@@ -2339,9 +2668,14 @@ export class ContextV2Fold {
     input: KeeperRunInput,
     signal: AbortSignal,
   ): Promise<KeeperChunkResult> {
+    const repair = input.repairErrors === undefined || input.repairErrors.length === 0
+      ? ''
+      : ` Your previous reply failed validation:\n${input.repairErrors
+        .map(error => `- ${error.code} at ${error.path}: ${error.message}`)
+        .join('\n')}`
     const text = input.attempt === 0
       ? `${input.prompt.system}\n\n${input.prompt.user}`
-      : `${input.prompt.system}\n\n${input.prompt.user}\n\nYour previous reply was rejected. Return one JSON object only.`
+      : `${input.prompt.system}\n\n${input.prompt.user}\n\nYour previous reply was rejected.${repair} Return one corrected JSON object only; no markdown fences, no prose.`
     const messages = [{ role: 'user' as const, content: [{ type: 'text' as const, text }] }]
     try {
       // `requestTimeoutSec` is the per-attempt deadline: a hung provider must
@@ -2433,6 +2767,22 @@ export class ContextV2Fold {
   }
 }
 
+/**
+ * Keeper outputs in chunk-index order. Parallel chunk calls settle out of
+ * order, so completion order is not chronological chunk order.
+ */
+function orderedKeeperValues(
+  keeper: ReadonlyMap<number, { output: KeeperOutput; provider?: string; model?: string }>,
+  payload: ContextFoldPreparedEventData,
+): { output: KeeperOutput; provider?: string; model?: string }[] {
+  const out: { output: KeeperOutput; provider?: string; model?: string }[] = []
+  for (const chunk of payload.chunks) {
+    const entry = keeper.get(chunk.index)
+    if (entry !== undefined) out.push(entry)
+  }
+  return out
+}
+
 /** Map a fold trigger onto the compaction-telemetry vocabulary. */
 /** Route facts for telemetry: the first Keeper chunk with a usable route. */
 function routeTelemetryFacts(
@@ -2464,14 +2814,24 @@ function telemetryTrigger(trigger: ContextFoldTrigger): CompactionTelemetryTrigg
   }
 }
 
-/** One-shot text collection through the live LLM (Keeper call). */
+/**
+ * One-shot text collection through the live LLM (Keeper call). A terminal
+ * provider failure (the stream's error finish) is rethrown when no text was
+ * produced, so the Keeper classifies the real failure (AUTH / dead seat /
+ * timeout) instead of mistaking an empty body for invalid JSON (W93).
+ */
 async function collectText(
   ctx: Context,
   options: Parameters<Context['llm']['stream']>[0],
 ): Promise<string> {
   const parts: string[] = []
+  let failure: { message?: string; code?: string } | undefined
   for await (const chunk of ctx.llm.stream(options)) {
     if (chunk.type === 'block-end' && chunk.block.type === 'text') parts.push(chunk.block.text)
+    if (chunk.type === 'finish' && chunk.reason.kind === 'error') failure = chunk.reason.failure
+  }
+  if (failure !== undefined && parts.length === 0) {
+    throw new Error(failure.message ?? failure.code ?? 'provider returned an error')
   }
   return parts.join('\n')
 }

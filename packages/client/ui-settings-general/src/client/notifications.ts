@@ -312,8 +312,13 @@ export function shouldNotify(input: DeliveryDecisionInput): boolean {
   return !input.duplicate
 }
 
-/** Outcome carried by a Keeper/summariser fold signal. */
-export type ContextFoldStatus = 'finished' | 'failed'
+/**
+ * Outcome carried by a Keeper/summariser fold signal: finished, failed to the
+ * deterministic floor, the hold timer expired while the Keeper was still
+ * running (deterministic floor landed), or a late Keeper result upgraded an
+ * applied deterministic fold in place.
+ */
+export type ContextFoldStatus = 'finished' | 'failed' | 'timed-out' | 'late-upgrade'
 
 /** Everything the Context summary notification formatter reads. */
 export interface ContextFoldNotificationFacts {
@@ -339,7 +344,11 @@ export function contextFoldNotificationTitle(
   status: ContextFoldStatus,
   t: NotificationTranslate,
 ): string {
-  const label = t(status === 'failed' ? 'notification.keeperFailed' : 'notification.keeperFinished')
+  const key = status === 'failed' ? 'notification.keeperFailed'
+    : status === 'timed-out' ? 'notification.keeperTimedOut'
+      : status === 'late-upgrade' ? 'notification.keeperFinishedLate'
+        : 'notification.keeperFinished'
+  const label = t(key)
   const suffix = sessionTitle.trim()
   return suffix === '' ? label : `${label} — ${suffix}`
 }
@@ -349,9 +358,10 @@ export function contextFoldNotificationBody(
   facts: ContextFoldNotificationFacts,
   t: NotificationTranslate,
 ): string {
-  if (facts.status === 'failed') {
+  if (facts.status === 'failed' || facts.status === 'timed-out') {
     const reason = facts.reason?.trim() ?? ''
-    return reason === '' ? t('notification.keeperFailedUnknown') : reason
+    if (reason !== '') return reason
+    return t(facts.status === 'timed-out' ? 'notification.keeperTimedOutUnknown' : 'notification.keeperFailedUnknown')
   }
   const parts: string[] = []
   const model = facts.modelLabel?.trim() ?? ''
@@ -374,7 +384,7 @@ export function shouldNotifyContextFold(input: {
   if (!input.preferences.enabled || input.permission !== 'granted') return false
   if (!input.preferences.includeContextSummaries) return false
   if (input.isSubagent && !input.preferences.includeSubagents) return false
-  if (input.status === 'failed' && !input.preferences.notifyOnFailures) return false
+  if ((input.status === 'failed' || input.status === 'timed-out') && !input.preferences.notifyOnFailures) return false
   if (input.viewingSession && !input.preferences.notifyWhenFocused) return false
   return !input.duplicate
 }

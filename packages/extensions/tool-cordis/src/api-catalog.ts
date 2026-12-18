@@ -8461,7 +8461,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ContextFoldSignal',
-    declaration: 'export interface ContextFoldSignal {\n    compactionId: string;\n    status: \'finished\' | \'failed\';\n    tier?: \'Keeper\' | \'deterministic\' | \'mixed\';\n    provider?: string;\n    model?: string;\n    tokensBefore?: number;\n    tokensAfter?: number;\n    reason?: string;\n}',
+    declaration: 'export interface ContextFoldSignal {\n    compactionId: string;\n    status: \'finished\' | \'failed\' | \'timed-out\' | \'late-upgrade\';\n    tier?: \'Keeper\' | \'deterministic\' | \'mixed\';\n    provider?: string;\n    model?: string;\n    tokensBefore?: number;\n    tokensAfter?: number;\n    reason?: string;\n}',
   },
   {
     name: 'ContextPressureProjection',

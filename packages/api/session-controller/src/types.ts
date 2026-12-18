@@ -1635,8 +1635,14 @@ export type SessionProjectionFrame =
 export interface ContextFoldSignal {
   /** Compaction identity shared with the transcript card. */
   compactionId: string
-  /** Whether the Keeper/summariser produced a fold or failed to deterministic. */
-  status: 'finished' | 'failed'
+  /**
+   * `finished` = Keeper/summariser produced the fold; `failed` = every Keeper
+   * link failed and the deterministic floor landed; `timed-out` = the hold
+   * timer landed the deterministic floor while the Keeper was still running;
+   * `late-upgrade` = a late Keeper result replaced an already applied
+   * deterministic fold in place.
+   */
+  status: 'finished' | 'failed' | 'timed-out' | 'late-upgrade'
   /** Fold tier when the engine reported one (`Keeper`, `mixed`, `deterministic`). */
   tier?: 'Keeper' | 'deterministic' | 'mixed'
   /** Provider that answered (finished) or the first failing seat (failed). */

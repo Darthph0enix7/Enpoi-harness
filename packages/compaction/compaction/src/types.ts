@@ -88,8 +88,13 @@ export interface CompactionTelemetryData {
   reclaimTokens?: number
   /** Fold outcome tier (`Keeper`, `mixed`, or `deterministic`). */
   foldTier?: 'Keeper' | 'deterministic' | 'mixed'
-  /** Whether the Keeper produced compartments, failed with a recorded reason, or was skipped. */
-  keeperStatus?: 'finished' | 'failed' | 'skipped'
+  /**
+   * Whether the Keeper produced compartments, failed with a recorded reason,
+   * was skipped, timed out on the hold timer (deterministic floor applied while
+   * the Keeper was still running), or finished late and upgraded an already
+   * applied deterministic fold in place.
+   */
+  keeperStatus?: 'finished' | 'failed' | 'skipped' | 'timed-out' | 'late-upgrade'
   /** Failure facts when every Keeper link failed and the deterministic floor was used. */
   keeperFailure?: CompactionKeeperFailure
   /** Provider-scale breakdown of the irreducible fixed layers for this plan. */
