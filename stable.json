@@ -1,8 +1,17 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-17T23:40:08.955Z",
+  "generatedAt": "2026-12-18T20:14:00.159Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.56",
+      "commit": "a28db89",
+      "releasedAt": "2026-12-18T19:02:16.000Z",
+      "notes": [
+        "feat(ui-settings-general): desktop notifications when an agent finishes a turn",
+        "feat(session-controller): forward live turn-end outcome for notifications"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.55",
       "commit": "955a850",
@@ -539,14 +548,6 @@
       "releasedAt": "2026-12-06T15:33:51.000Z",
       "notes": [
         "fix(update): never pin profile deps to an old release; tool-groups never bricks presets"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.10",
-      "commit": "3d92038",
-      "releasedAt": "2026-12-06T13:09:10.000Z",
-      "notes": [
-        "fix(connections): stop the Host pinning a CPU core and hanging the UI"
       ]
     }
   ]
