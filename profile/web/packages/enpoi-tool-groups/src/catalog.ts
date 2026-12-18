@@ -266,9 +266,9 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
   {
     id: 'creator',
     label: 'Creator (harness authoring)',
-    purpose: 'inspect and manage the harness plugin composition',
+    purpose: 'inspect and manage the harness plugin composition and live settings',
     mode: 'on-demand',
-    // The Creator seat starts with its authoring trio attached; every other
+    // The Creator seat starts with its authoring family attached; every other
     // seat would not even see the group (`seats`). Harness authoring is the
     // creator's specialty, so orchestrator and sysadmin never SEE the tools —
     // the group's deny filter removes them from the advertised surface and
@@ -280,7 +280,7 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     preAttach: ['creator'],
     seats: ['creator'],
     enabled: true,
-    members: ['cordis_inspect', 'plugin_manager'],
+    members: ['cordis_inspect', 'plugin_manager', 'settings_describe', 'settings_mutate'],
   },
   {
     id: 'connections',

@@ -160,8 +160,8 @@ const REVIEW_CHILD_PERSONA = /^you are the (?:oracle|reviewer|critic|referee|cha
  * seat's shipped list when it names one.
  */
 export const SHIPPED_SEAT_TOOL_DENY: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  orchestrator: Object.freeze(['plugin_manager', 'cordis_inspect']),
-  sysadmin: Object.freeze(['plugin_manager', 'cordis_inspect']),
+  orchestrator: Object.freeze(['plugin_manager', 'cordis_inspect', 'settings_describe', 'settings_mutate']),
+  sysadmin: Object.freeze(['plugin_manager', 'cordis_inspect', 'settings_describe', 'settings_mutate']),
 })
 
 /** Read one plain record from an unknown value. */
@@ -352,6 +352,13 @@ export const SHIPPED_TOOL_DEFAULTS: Record<string, PermissionPolicy> = {
   // creator persona advertises this tool as its specialty; carding the seat
   // whose job is the change itself contradicts self-sufficiency.
   plugin_manager: 'allow',
+  // Model-facing settings surface (creator tool group; `SHIPPED_SEAT_TOOL_DENY`
+  // denies both to orchestrator/sysadmin). Reads are redacted and safe; a
+  // mutation writes the shared live profile document for every session
+  // mounting that namespace, so it stays an explicit ask whose card carries
+  // the namespace/paths/affected scope summary from the tool's presentCall.
+  settings_describe: 'allow',
+  settings_mutate: 'ask',
   // Council registration writes the shared council registry (spawn specs,
   // personas, routes) — a genuine cross-session mutation, so it stays an
   // explicit ask instead of silently riding defaults.unknownTools.

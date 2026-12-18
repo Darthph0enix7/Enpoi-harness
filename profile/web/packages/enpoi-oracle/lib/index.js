@@ -296,6 +296,8 @@ var ORACLE_TOOL_FILTER = {
     // descriptor persona), and `subagent` stays by design (its own researchers).
     "plugin_manager",
     "cordis_inspect",
+    "settings_describe",
+    "settings_mutate",
     // dsh-fast diagnostics card: root-session instrumentation only; a
     // delegated child reports once through its settlement notice.
     "fast_report",
@@ -1384,6 +1386,8 @@ var EVIDENCE_CHILD_DENY = [
   // a reviewer seat): refused at execution, so absent from the catalog.
   "plugin_manager",
   "cordis_inspect",
+  "settings_describe",
+  "settings_mutate",
   "review_run",
   // Root-session diagnostics and Team board controls never belong to a
   // one-shot research errand child.

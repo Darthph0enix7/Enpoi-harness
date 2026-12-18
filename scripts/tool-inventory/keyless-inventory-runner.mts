@@ -603,7 +603,7 @@ async function main(): Promise<void> {
       return result.value
     }
 
-    const creatorTrio = ['cordis_inspect_list', 'cordis_inspect_query', 'plugin_manager']
+    const creatorFamily = ['cordis_inspect', 'plugin_manager', 'settings_describe', 'settings_mutate']
     const captured: Record<string, string[]> = {}
     const presetsSeen = new Set<string>()
     for (const preset of PRESETS) {
@@ -645,12 +645,12 @@ async function main(): Promise<void> {
       for (const required of REQUIRED_TOOLS) {
         if (!captured[preset]!.includes(required)) fail(`${preset}: required shipped tool ${required} is missing (partial composition)`)
       }
-      const trio = creatorTrio.filter(name => captured[preset]!.includes(name))
-      if (preset === 'creator' && trio.length !== creatorTrio.length) {
-        fail(`creator: missing harness-authoring tool(s) ${creatorTrio.filter(name => !trio.includes(name)).join(', ')}`)
+      const family = creatorFamily.filter(name => captured[preset]!.includes(name))
+      if (preset === 'creator' && family.length !== creatorFamily.length) {
+        fail(`creator: missing harness-authoring/settings tool(s) ${creatorFamily.filter(name => !family.includes(name)).join(', ')}`)
       }
-      if (preset !== 'creator' && trio.length > 0) {
-        fail(`${preset}: creator trio leaked into a non-creator seat (${trio.join(', ')})`)
+      if (preset !== 'creator' && family.length > 0) {
+        fail(`${preset}: creator-only tools leaked into a non-creator seat (${family.join(', ')})`)
       }
       if (captured[preset]!.includes('peer_sessions')) fail(`${preset}: peer_sessions must stay in the detached peer group`)
     }

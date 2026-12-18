@@ -100,7 +100,7 @@ var init_locales = __esm({
       "group.debug.label": "\u8C03\u8BD5\u4E0E\u53EF\u89C2\u6D4B\u6027",
       "group.debug.purpose": "\u4F1A\u8BDD\u65E5\u5FD7\u3001\u4E8B\u4EF6\u8F68\u8FF9\u4E0E\u8BCA\u65AD\u68C0\u67E5",
       "group.creator.label": "\u521B\u5EFA\u8005\uFF08harness \u7F16\u5199\uFF09",
-      "group.creator.purpose": "\u68C0\u67E5\u5E76\u7BA1\u7406 harness \u63D2\u4EF6\u7EC4\u5408",
+      "group.creator.purpose": "\u68C0\u67E5\u5E76\u7BA1\u7406 harness \u63D2\u4EF6\u7EC4\u5408\u4E0E\u5B9E\u65F6\u8BBE\u7F6E",
       "group.connections.label": "\u8FDE\u63A5\u4E0E\u540C\u6B65",
       "group.connections.purpose": "\u914D\u5BF9\u8BBE\u5907\u3001\u67E5\u770B\u8FDE\u63A5\u5E76\u9A71\u52A8\u9009\u62E9\u6027\u540C\u6B65",
       "group.automation.label": "\u81EA\u52A8\u5316\u4EFB\u52A1",
@@ -140,7 +140,7 @@ var init_locales = __esm({
       "group.debug.label": "Debug & observability",
       "group.debug.purpose": "session log, event trace, and diagnostics inspection",
       "group.creator.label": "Creator (harness authoring)",
-      "group.creator.purpose": "inspect and manage the harness plugin composition",
+      "group.creator.purpose": "inspect and manage the harness plugin composition and live settings",
       "group.connections.label": "Connections & sync",
       "group.connections.purpose": "pair devices, inspect connections, and drive selective sync",
       "group.automation.label": "Automation tasks",
@@ -683,9 +683,9 @@ var init_catalog = __esm({
       {
         id: "creator",
         label: "Creator (harness authoring)",
-        purpose: "inspect and manage the harness plugin composition",
+        purpose: "inspect and manage the harness plugin composition and live settings",
         mode: "on-demand",
-        // The Creator seat starts with its authoring trio attached; every other
+        // The Creator seat starts with its authoring family attached; every other
         // seat would not even see the group (`seats`). Harness authoring is the
         // creator's specialty, so orchestrator and sysadmin never SEE the tools —
         // the group's deny filter removes them from the advertised surface and
@@ -697,7 +697,7 @@ var init_catalog = __esm({
         preAttach: ["creator"],
         seats: ["creator"],
         enabled: true,
-        members: ["cordis_inspect", "plugin_manager"]
+        members: ["cordis_inspect", "plugin_manager", "settings_describe", "settings_mutate"]
       },
       {
         id: "connections",

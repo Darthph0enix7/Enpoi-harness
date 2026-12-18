@@ -178,6 +178,8 @@ var COUNCIL_DENIED_TOOLS = [
   // deliberation, not workspace test execution.
   "plugin_manager",
   "cordis_inspect",
+  "settings_describe",
+  "settings_mutate",
   "review_run",
   // Root-session-only instrumentation and Team board controls: a council seat
   // deliberates on the shared board/prompt, never on the operator's diagnostics

@@ -147,7 +147,7 @@ describe('preset prompt parity (cache-neutral switch contract)', () => {
     expect(menu('orchestrator')).toContain('peer')
     // Awareness for the seat-hidden family: notice for every seat, attach state only for the owner.
     expect(menu('orchestrator')).toContain('Creator-seat-only family')
-    expect(menu('creator')).toContain('(2 tools, attached)')
+    expect(menu('creator')).toContain('(4 tools, attached)')
   })
 
   it('teaches the project briefing and recall doctrine; no removed legacy phrases', () => {

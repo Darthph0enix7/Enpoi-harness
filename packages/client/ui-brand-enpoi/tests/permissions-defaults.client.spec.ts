@@ -60,11 +60,11 @@ import { buildMirrorData, buildRepoMirrorData, checkMirror, mirrorPaths } from '
 const INTEGRATED_TOOLS = [
   'create_goal', 'get_goal', 'update_goal', 'ralph',
   'tool_groups', 'cordis_inspect', 'plugin_manager',
-  'council_register',
+  'settings_describe', 'settings_mutate', 'council_register',
 ] as const
 
 /** The tools the creator tool group presents to the creator seat alone. */
-const CREATOR_ONLY: readonly string[] = ['cordis_inspect', 'plugin_manager']
+const CREATOR_ONLY: readonly string[] = ['cordis_inspect', 'plugin_manager', 'settings_describe', 'settings_mutate']
 
 /** The first-party on-demand peer family the host documents as exempt. */
 const PEER_TOOLS = ['peer_status', 'peer_sessions', 'peer_models', 'peer_switch_model', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel'] as const
@@ -133,9 +133,11 @@ describe('shipped defaults drive the client decision', () => {
   it('classifies the eleven roster tools with the host decisions', () => {
     const allow = INTEGRATED_TOOLS.filter(tool => shippedPolicyFor(tool) === 'allow')
     expect([...allow].sort()).toEqual(
-      [...INTEGRATED_TOOLS].filter(tool => tool !== 'council_register').sort(),
+      [...INTEGRATED_TOOLS].filter(tool => tool !== 'council_register' && tool !== 'settings_mutate').sort(),
     )
     expect(shippedPolicyFor('council_register')).toBe('ask')
+    expect(shippedPolicyFor('settings_mutate')).toBe('ask')
+    expect(shippedPolicyFor('settings_describe')).toBe('allow')
     for (const tool of INTEGRATED_TOOLS) {
       expect(Object.hasOwn(SHIPPED_TOOL_DEFAULTS, tool), `${tool} has no shipped row`).toBe(true)
     }

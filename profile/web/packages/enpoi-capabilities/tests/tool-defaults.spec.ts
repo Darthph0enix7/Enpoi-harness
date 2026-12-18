@@ -71,7 +71,9 @@ const INTEGRATED_ALLOW = [
 ] as const
 
 /** Tools the seat table restricts to the creator seat. */
-const CREATOR_ONLY = ['plugin_manager', 'cordis_inspect'] as const
+const CREATOR_ONLY = ['plugin_manager', 'cordis_inspect', 'settings_describe', 'settings_mutate'] as const
+/** Writer in the creator group: seat-guarded like the others, but its shipped policy asks. */
+const CREATOR_ASK = 'settings_mutate' as const
 
 describe('newly allowed integrated tools reach next() with no approval card', () => {
   for (const seat of MAIN_SEATS) {
@@ -86,13 +88,18 @@ describe('newly allowed integrated tools reach next() with no approval card', ()
     })
   }
 
-  it('allows plugin_manager and cordis_inspect on the creator seat without a card', async () => {
+  it('allows the creator-only tools on the creator seat without a card', async () => {
     const { call } = harness()
     for (const tool of CREATOR_ONLY) {
       const next = vi.fn(async () => ({ kind: 'allow' }))
       const decision = await call({ name: tool, arguments: {}, agent: agentFor('creator'), callId: `call-${tool}` }, next)
-      expect(decision, tool).toEqual({ kind: 'allow' })
-      expect(next, `${tool} never reached next()`).toHaveBeenCalledTimes(1)
+      if (tool === CREATOR_ASK) {
+        expect(decision.kind, tool).toBe('ask')
+        expect(next, `${tool} asks the operator by default`).not.toHaveBeenCalled()
+      } else {
+        expect(decision, tool).toEqual({ kind: 'allow' })
+        expect(next, `${tool} never reached next()`).toHaveBeenCalledTimes(1)
+      }
     }
   })
 

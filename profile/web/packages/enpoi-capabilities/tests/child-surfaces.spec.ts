@@ -372,7 +372,7 @@ describe('child surfaces vs execution refusals', () => {
   })
 
   it('keeps the creator trio and review_run out of every worker surface by name', () => {
-    const seatGuardTools = ['plugin_manager', 'cordis_inspect']
+    const seatGuardTools = ['plugin_manager', 'cordis_inspect', 'settings_describe', 'settings_mutate']
     // The shared worker floor (generic delegation).
     for (const tool of [...seatGuardTools, 'review_run', 'fast_report']) {
       expect(SHARED_CHILD_DENY, `shared floor must name ${tool}`).toContain(tool)

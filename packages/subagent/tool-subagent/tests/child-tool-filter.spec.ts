@@ -46,6 +46,8 @@ const SHARED_DENY = [
   'board_write',
   'plugin_manager',
   'cordis_inspect',
+  'settings_describe',
+  'settings_mutate',
   'review_run',
   'fast_report',
 ]

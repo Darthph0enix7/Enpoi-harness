@@ -1,8 +1,318 @@
 {
   "preset": "orchestrator",
-  "captureMethod": "live-sandbox-snapshot",
-  "captureSource": "sandbox :3181 POST /api/session.create + session.requestSnapshot after the tool-surface fix; sandbox profile tool-presentation native; Team mode off",
-  "captureScope": "live Enpoi merged sandbox profile (operator preset rows + enpoi bundles), post-fix build; prepared model request snapshot, no provider response required",
+  "captureMethod": "keyless-profile-composition",
+  "captureSource": "apps/web/tests/keyless-tool-inventory.e2e.ts",
+  "captureReceipt": {
+    "version": "0.2.3-enpoi.2",
+    "head": "a28db899e4a1b6c386f1430cb3f541dc218f65f6",
+    "profileFingerprints": {
+      "dsh-enpoi-agent-switch": {
+        "dir": "enpoi-agent-switch",
+        "sourceInputs": "adf4c5ffd7ec3270a92dec61e9b795e8758286776bdcbc0fc79a45f4e99bc71b",
+        "outputSha": "24ac21a10b52d80244e86ccb7a18e5c8e930a308d5826748b5bd913d115ebe59"
+      },
+      "dsh-enpoi-capabilities": {
+        "dir": "enpoi-capabilities",
+        "sourceInputs": "2d8e16c309556a2727eed73fba3504b9d73fe1b767265b9315f453092ef6e986",
+        "outputSha": "ed67275312e5c69dd2834262450b5bf1ca402e791a28149e334893b2d14c6446"
+      },
+      "dsh-enpoi-cascade": {
+        "dir": "enpoi-cascade",
+        "sourceInputs": "efeba53b5fc504639932d07455f75e97fb31bed62c9f4faa550ec3f527cb8871",
+        "outputSha": "693bed2f221567bae59ecfb8f89837990bcd1c93512a670748cb7364f04772c4"
+      },
+      "dsh-enpoi-catalog-rules": {
+        "dir": "enpoi-catalog-rules",
+        "sourceInputs": "4818f6c8df952a2e84635fd0e796679ac2c3dc698d535bcb8e58947dd30df393",
+        "outputSha": "abc347b3767ccfdb1cd3b2b1baea87fda1089fcb2bea56d2513474baf0390ee3"
+      },
+      "dsh-enpoi-commandcode-provider": {
+        "dir": "enpoi-commandcode-provider",
+        "sourceInputs": "3954aaeac7fe129b6adb4289611773a63bce735410a686010cfb6111bc3e3d5d",
+        "outputSha": "29a1029e8290f42e6bd1e9de33e584569c79e7b219c1fdd238d87b45f298a7b5"
+      },
+      "dsh-enpoi-connections": {
+        "dir": "enpoi-connections",
+        "sourceInputs": "ee3b12046c4557d88a368241390e1de151afcd5f9bfc513b24ee9bfc5e791792",
+        "outputSha": "b91af5730ea5f0e37d839f8c561fe22b0086c982161f6cd7def822b20b725b7e"
+      },
+      "dsh-enpoi-connections-tools": {
+        "dir": "enpoi-connections-tools",
+        "sourceInputs": "693eef621c49c0b2670c0608d96bd42bf8c45e8b8350d9d815ccbd82121ed56c",
+        "outputSha": "3d8a967a55a7a6cba57b330107e3f6e7ccab78a2c37d3da4beee2f8c521b908c"
+      },
+      "dsh-enpoi-context-keeper": {
+        "dir": "enpoi-context-keeper",
+        "sourceInputs": "48edaa4d073700885fa87e733c3e765d29fed57bfcf06d5d7548b1ae744e87fe",
+        "outputSha": "2e54f9d507d0890752907fc0c5d258b891263c0075a771d57d9fe529ae029f52"
+      },
+      "dsh-enpoi-contracts": {
+        "dir": "enpoi-contracts",
+        "sourceInputs": "391eda09a7976a60ac0408982e3479949716080c4f21cd751d117dc2b2e3e4c1",
+        "outputSha": "0259eee20c4fda819e6fefcbf870fb141e432fbc7e6419a05d0ae6c1a47d78ea"
+      },
+      "dsh-enpoi-council": {
+        "dir": "enpoi-council",
+        "sourceInputs": "7f76604d320ff212ba22d58ae8594a86d164938b34d79dc12617deb70624e1e7",
+        "outputSha": "4b3912bc767c682682fe00a00df882030de469d1bd5a6249fefef91c399942c3"
+      },
+      "dsh-enpoi-custom-tools": {
+        "dir": "enpoi-custom-tools",
+        "sourceInputs": "043fab7cdc33756c05cb16109cb27347be9121a9bd5e76aca664b5a830f3e8c8",
+        "outputSha": "a08e0d1eb24ad7cb75bd2df4b2b7be9707ea2693f65139925247d6ca3d558af8"
+      },
+      "dsh-enpoi-debug": {
+        "dir": "enpoi-debug",
+        "sourceInputs": "e4457442892c29a46595c460235a3117bff40e12b4939bd2860883cb783c57be",
+        "outputSha": "ccac152d642b1105aad73956cc5ac6553c58f18606fcc2f6f96c20ca0c101d26"
+      },
+      "dsh-enpoi-diagnostics": {
+        "dir": "enpoi-diagnostics",
+        "sourceInputs": "9aafdc18641a6c25f3192a9764bca9dd46799a5c943095bc65add133ee569026",
+        "outputSha": "711aa2a874eb44c3d32e912025386a232f054c729e1bc200ea11e49c74a681e2"
+      },
+      "dsh-enpoi-file-revert": {
+        "dir": "enpoi-file-revert",
+        "sourceInputs": "47f52d4cbaf1442e2a5a2113f8faf33965d3330dc01e18d9b9e0e71b678ab194",
+        "outputSha": "95ee147b60a1dfd299cf39a6dddc64c6c460162652000ab2059e6f8a89803ac8"
+      },
+      "dsh-enpoi-fs-ops": {
+        "dir": "enpoi-fs-ops",
+        "sourceInputs": "5ac1130815c9b2be00670e5c66893c18c121e0f176ab79b2efc4d7363d18f972",
+        "outputSha": "64692ba17d32c24b7aa406b6145ec5426f0c45051b9f3564d63a67722cf81005"
+      },
+      "dsh-enpoi-git": {
+        "dir": "enpoi-git",
+        "sourceInputs": "810465444db64a2f235692cfed3d6e864bd98469df4b7d60c9139f3687297696",
+        "outputSha": "4c9995844097cf2242881c171e3d6abc3536e46d7ef6698d3e9aed191b879b51"
+      },
+      "dsh-enpoi-heavy-providers": {
+        "dir": "enpoi-heavy-providers",
+        "sourceInputs": "c2cc3b333a425587a07e6570725fc3d35271f181388507c96f840076e294340a",
+        "outputSha": "afbf7ecdb213a7b3ff55cf1cf4552e5f75fedb6710ce7879a4edcc8750d5f3ea"
+      },
+      "dsh-enpoi-jarvis": {
+        "dir": "enpoi-jarvis",
+        "sourceInputs": "7f668e371d926040539a952e9be9b01e12c322ff6e9593badaff124f6e60138a",
+        "outputSha": "324c95cbad8cff6c3a64e5a10c2efa8cb4288d5547b191bb243f2fd5e4386b0b"
+      },
+      "dsh-enpoi-jarvis-worker": {
+        "dir": "enpoi-jarvis-worker",
+        "sourceInputs": "880a754b09868eeca05189b874d67c2884d93b61cbbd4c35f4f0dc0d997c1b80",
+        "outputSha": "b48e67561ce5367ccddc17d80cf9ec3223cd6286595db1b1a668cf50b0b2d23e"
+      },
+      "dsh-enpoi-job-guard": {
+        "dir": "enpoi-job-guard",
+        "sourceInputs": "58f12521288f2ef5af31cd47be08014aad67ca898a61c20eac67b8d0dd3f1ed5",
+        "outputSha": "55cd39768678b0234295aedd33ad278fee44b512d9413f726c81e72de58789d5"
+      },
+      "dsh-enpoi-living-brief": {
+        "dir": "enpoi-living-brief",
+        "sourceInputs": "bf007df44ed7e18f249efd7ba3e9ff013e5f1f2116dee6b3012a90093bb196e2",
+        "outputSha": "b12c171fc2b3b51443424a8be065df0c645f0a20120938105d250510db0f5eda"
+      },
+      "dsh-enpoi-memory": {
+        "dir": "enpoi-memory",
+        "sourceInputs": "3313effe6ade6826de140335b78369da4b151e7ac331be28caa00ba7b67f997f",
+        "outputSha": "1181359c63da3178c7843af25b18a2d298745f4c2650c33c54ff15ee85ade3a6"
+      },
+      "dsh-enpoi-model-chains": {
+        "dir": "enpoi-model-chains",
+        "sourceInputs": "4686e24d8e4637aa9cae725151f7cb6e1f3e6d22e8d59d453c73cec98f1eda0f",
+        "outputSha": "463fe89a45957211b08e42f59a8cf91e3149ce281291b1c8e3dc1d7ee6520107"
+      },
+      "dsh-enpoi-oracle": {
+        "dir": "enpoi-oracle",
+        "sourceInputs": "acdf253c64efd48b3171be89a7a8199ba1f9ffa7199456887552b4b2248c0b0a",
+        "outputSha": "79429e29c2f1ce4f805a9b997c2d47a4edc91eb686307bfe57a97a7db105fa58"
+      },
+      "dsh-enpoi-peer-bridge": {
+        "dir": "enpoi-peer-bridge",
+        "sourceInputs": "37ed89a8110ab24149a298af5df5cdd5ef1d7e8247ac5f9525cce7d05524d040",
+        "outputSha": "2f70cffcf375fb70970c696e38a6ddffa60bb78952e983c419b0209430eeff1d"
+      },
+      "dsh-enpoi-peer-carrier": {
+        "dir": "enpoi-peer-carrier",
+        "sourceInputs": "2935d4c7c91e9fa2f1927f54a58ca8f8ff4ed3483513259fb3908c5526b1dbc6",
+        "outputSha": "49ff4ab647489196c3b6fc73560fba32c6cd3256241b1445f9652bb90a63545e"
+      },
+      "dsh-enpoi-peer-identity": {
+        "dir": "enpoi-peer-identity",
+        "sourceInputs": "79a27a26182e27ef44d109fbc2031c3299bf4e4d94d17b649a8fb8e3761c9abc",
+        "outputSha": "68236c7ee88835e4ae691d87990676e37d164bafddea509850bbaa5ac65c15c4"
+      },
+      "dsh-enpoi-peer-routing": {
+        "dir": "enpoi-peer-routing",
+        "sourceInputs": "ba6e8a227d225cd0ff10f63b9eb76eea1c795b89fad6927efabe7e62eb3a8e58",
+        "outputSha": "f75ee535391b5ff1b4762483ab21834a8b0466d12afea89d9e1e795af9bd6692"
+      },
+      "dsh-enpoi-power": {
+        "dir": "enpoi-power",
+        "sourceInputs": "39b3cc0e534098c811da81d6c7dda99df6e61404196cfde97a47b727097b1476",
+        "outputSha": "d2ba16501ea2b72eded405ba8aac6eca902a00bbd256c98dd0275b4532f265cb"
+      },
+      "dsh-enpoi-preset-authoring": {
+        "dir": "enpoi-preset-authoring",
+        "sourceInputs": "ca0765036b004120f76af33da0973b0380aa9449d452dbb8f35c6318f9bab9c1",
+        "outputSha": "bec6e83170989f27363b6db49fa69d896ee57256a471e42899a665ffb0a57457"
+      },
+      "dsh-enpoi-provider-sync": {
+        "dir": "enpoi-provider-sync",
+        "sourceInputs": "54de00f5f7a07b524dc13f3962e593bea86a9781614ef80f086a63e49599a611",
+        "outputSha": "fd79e78cd1842c410c39de701db70923d0e5f06ce4daaa8da4e74b65608c645e"
+      },
+      "dsh-enpoi-role-registry": {
+        "dir": "enpoi-role-registry",
+        "sourceInputs": "f23cf490f92ea59d1cf707c1032f2d51a196ebf91b13aa59be199392ccf7a529",
+        "outputSha": "cf3143086324b6c78be1e99f1ba7ad10e1336fae75dc6a13539b9c06e753a462"
+      },
+      "dsh-enpoi-runtime-probe": {
+        "dir": "enpoi-runtime-probe",
+        "sourceInputs": "2549fbeb7a442184dc28614c49fcc70e1ea347715497ce33a866904178dd3b91",
+        "outputSha": "e443580fcd875727c0b54fae9da9d92820b3936c21a83f2fe740d7df997639ba"
+      },
+      "dsh-enpoi-skin-guard": {
+        "dir": "enpoi-skin-guard",
+        "sourceInputs": "588cfd79fdb4ddaa3c6e19864eebce1afe8cf87cdcdce3295b31a16929d95827",
+        "outputSha": "bb9163691232d58af75ceb2c5afe74cde292ed58622cbed41a8a8295bc21c07f"
+      },
+      "dsh-enpoi-tool-groups": {
+        "dir": "enpoi-tool-groups",
+        "sourceInputs": "d77c340dad1d7b3dc01c1317135aaaa2f0711b363ff163e5697095e62701eead",
+        "outputSha": "e272207b6c42d9e13e15c4f13cb78041057cae374af82587f63612eb9be5b10c"
+      },
+      "dsh-enpoi-ui-state": {
+        "dir": "enpoi-ui-state",
+        "sourceInputs": "e815cd37d5d20d9274db1a7f7567ee7a6c787d0ca3fd0d22eac4ac350f1d9b35",
+        "outputSha": "1d161699dd6b9b10d3d098b99144aced209309b1aace22b0edd1999bc49d8881"
+      },
+      "dsh-enpoi-update-check": {
+        "dir": "enpoi-update-check",
+        "sourceInputs": "33eae0aad9b42e435c560c49967ab1032ac862a06435c6e251798b933fe107f0",
+        "outputSha": "9de16f6775a6d7bf818f0ab232076fe280a283f542545fef6d36dc1edcb869e9"
+      },
+      "dsh-enpoi-verify-gate": {
+        "dir": "enpoi-verify-gate",
+        "sourceInputs": "dc786fe61b7fd31328f778045a3fc653f035636109088e665ca09d5081a8a1ee",
+        "outputSha": "0beb0945e70c4d51b5824301e1393533679f72578339ebbbb5786ed7eab3dda6"
+      },
+      "dsh-enpoi-whiteboard": {
+        "dir": "enpoi-whiteboard",
+        "sourceInputs": "b674feb6758f91bee45e09ce9337bfffb96855149afb1985612ef66bd8dae243",
+        "outputSha": "36e0a5546526c790a3a59f5c6cf05d9718b9afebf5a2844aeb747e1098e10ae3"
+      },
+      "dsh-enpoi-worker-app": {
+        "dir": "enpoi-worker-app",
+        "sourceInputs": "d383bfaf692b59fbf1db99e8d18ae0a2445367daa763a427f6166814e3cd671e",
+        "outputSha": "fa6905cb0a456a98a7093ffe9a16f2df37ced54225997e4ef14458ac5926284c"
+      },
+      "dsh-enpoi-worker-credentials": {
+        "dir": "enpoi-worker-credentials",
+        "sourceInputs": "b1805d6a1f606648b120fb504097c2c59977199929f69c76373f6af1a7957171",
+        "outputSha": "2801b489479a24e0e6183347aa0d3e202a1282360f7df4fccb3cef50abad710e"
+      }
+    },
+    "externalBundles": {
+      "@linxin666/dsh-client-ui-skin-center": {
+        "version": "0.3.21",
+        "packageJson": "48743a0d1237b8709c173b3bce4ac89130273f992ca91d62626302632ed0c4f4",
+        "entry": "a2874e7dc2884a9aa65afcba36557f7b9695099660c927d7b13faf629946a45d"
+      },
+      "@xterm/addon-fit": {
+        "version": "0.11.0",
+        "packageJson": "2f1016c5683f76ac1250c466afc29164bc82da7c2ef224c7d5ab83397edf1637",
+        "entry": "ba3ea256ce0620a0992a197d6c9baea64823fc93d8da07a9e366ca9943c18527"
+      },
+      "@xterm/xterm": {
+        "version": "6.0.0",
+        "packageJson": "f5a0dde40a146d6c7a86b22daf6e5740517e5d708ec1d162197e0445431d8f4f",
+        "entry": "14903579ff54664cd72f8e8699e6961a6272c21863ec1c3b118cdc8af5d4a972"
+      },
+      "dsh-compressor": {
+        "version": "0.1.0",
+        "packageJson": "d290bdb4348c3f5272c0c84a9f696b815a297109ec46aa54e998ddfbcec632f6",
+        "entry": "f4348aca25c80852d91772880ce7a2ad21d7c46c8a2b43face744789282186a7"
+      },
+      "dsh-context": {
+        "version": "0.54.4",
+        "packageJson": "864a9fbcbf93ec0dde08d58e7960cd85f525504a99f4e9c77ccc01dc8feec34d",
+        "entry": "ba1a87a95745de430d5838b391563a06eedca1203a5c4152a61798795705881b"
+      },
+      "dsh-context-lens": {
+        "version": "0.3.1",
+        "packageJson": "54d8893de66e4aae069431f54d286a4459841eab8aa50269a9233f87f487095a",
+        "entry": "def00324164f5a48ccabd1e3657d8f06cebaec360d602b023cea18b6c8bd02ca"
+      },
+      "dsh-fast": {
+        "version": "0.2.14",
+        "packageJson": "cc30f0f3e90ccf44d1e1468808d56a7fb343dde742e3c42b6ef59b11a4b441bc",
+        "entry": "3038a7e4f9b5898b6858e0fdea7f2ae4ca4e3751d30dc137731a8c9f0a79c31f"
+      },
+      "ws": {
+        "version": "8.22.0",
+        "packageJson": "c1ef91ca04eb4754c011c5f0e7638b5078ff71104fada400c44ac761cf93e0b1",
+        "entry": "924564d5be26d59b9682c4263f68320e48dde7240bd2d1ad17ec305537429dd2"
+      }
+    },
+    "hostPackages": {
+      "@__OWNER__/dsh": {
+        "name": "@__OWNER__/dsh",
+        "version": "0.2.3-enpoi.2",
+        "packageJson": "5e871ba0245bf1dae1249951ac84e5842b12aecbb0e9400ec94cc00f3196cc25",
+        "entry": null
+      },
+      "@deepseek-ai/dsh-app-boot": {
+        "name": "@deepseek-ai/dsh-app-boot",
+        "version": "0.2.3-enpoi.2",
+        "packageJson": "24ca5d54520fbe03accdcfb791b8b023da2868adfb8e111e0e3ee3b6134b28ae",
+        "entry": "997edf2aff2f3690c3120e98ecc9400cd81055d34779e479a9203ff70e787558"
+      },
+      "@deepseek-ai/dsh-scope": {
+        "name": "@deepseek-ai/dsh-scope",
+        "version": "0.2.3-enpoi.2",
+        "packageJson": "4b6695f30f07e1f017e9594e6cb3ee1e3b6c3227345f29e3dbde9804ecce8d42",
+        "entry": "2829df71d76e08941457d4dd173eac60783e55354921137c8b75e8b5c0d2ecca"
+      },
+      "@deepseek-ai/dsh-tools": {
+        "name": "@deepseek-ai/dsh-tools",
+        "version": "0.2.3-enpoi.2",
+        "packageJson": "267ac5513662218e90160c59160f89ef899c60acbd5f652a6a9e223279f19b0b",
+        "entry": "a20d1784225b64f5caf66966b8433eecd15db035410e1a392778af380ed3ced6"
+      },
+      "@deepseek-ai/dsh-llm": {
+        "name": "@deepseek-ai/dsh-llm",
+        "version": "0.2.3-enpoi.2",
+        "packageJson": "2e4656a4a85c2f9cf3a72eab621536dd7b824eea9a1d8145c9ddeb53c0f9912a",
+        "entry": "8d65c77fc177930ee7b9eaec25a773e03cbba5c570ca759156689647e3170bb1"
+      },
+      "@deepseek-ai/dsh-base": {
+        "name": "@deepseek-ai/dsh-base",
+        "version": "0.2.3-enpoi.2",
+        "packageJson": "16eb17a3be5e5e231c8899cb5160f4ed5d688f0a0f98088c4220629e57e019fb",
+        "entry": "8e609bb71c20b858c77f0e9f90bb1319db8477b13f9f965f1a1e18524bf50881"
+      },
+      "@deepseek-ai/dsh-web-app": {
+        "name": "@deepseek-ai/dsh-web-app",
+        "version": "0.2.3-enpoi.2",
+        "packageJson": "cd75452c4c8f09d2989a6fc7bc5a68ebd6588a9ded568d9d4148200788c09166",
+        "entry": "2f0270d17bd12682bfce0a94a0eb0e6d88c2a33cd2bc2f66d0d992f73748ac53"
+      }
+    },
+    "combinedDigest": "f999327a53482c5b630c96a554ce9f034a62d31cc592dd8952e139044e0a3828"
+  },
+  "captureClientBuild": {
+    "artifacts": {
+      "fileCount": 413,
+      "sha256": "b984c1b3e3d541798e7a053cd1fea5e7865c736457eb6f650672b861d0c61036"
+    },
+    "environment": {
+      "DSH_CLIENT_BUILD_PROFILE": "official",
+      "DSH_CLIENT_COMMIT_HASH": "a28db89",
+      "DSH_CLIENT_TITLE": "DeepSeek Harness",
+      "DSH_CLIENT_VERSION": "0.2.3-enpoi.2"
+    }
+  },
+  "captureScope": "shipped profile/web bundles and preset rows only; isolated child process with owned HOME/DSH_HOME/DSH_MEMORY_DB/DSH_WIRE_LOG/XDG paths, strict env whitelist, no operator settings or credentials; real runtime permissions/tool-group filtering; tools captured from GenerateOptions and cross-checked against the per-session wire capture",
   "tools": [
     "ask_user_question",
     "bash",
@@ -13,6 +323,8 @@
     "council_list",
     "council_register",
     "create_goal",
+    "ctx_expand",
+    "ctx_search",
     "custom_research-fetch",
     "custom_research-verify",
     "edit",
@@ -37,6 +349,7 @@
     "read_image",
     "request_evidence",
     "roundtable",
+    "run_code",
     "send_message",
     "session_event_read",
     "session_event_search",

@@ -53,6 +53,7 @@ import {
   type CapabilityOverrideKind, type CapabilityOverrideRecord,
 } from './capability-overrides'
 import { stripUnavailableToolGuidance } from './prompt-honesty'
+import { registerSettingsTools } from './settings-tools'
 import { surfaceDenySet } from './surface'
 import { installSearchNudge } from './search-nudge'
 import { installReviewRunTool } from './review-run'
@@ -307,6 +308,14 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
       return settings?.configure?.({ auto: false }, ctx.fiber)
     })
   })
+
+  // 0a2. Model-facing settings surface: `settings_describe` (redacted reads)
+  //      and `settings_mutate` (revision-fenced path edits through the same
+  //      settings.mutate the Settings UI uses). Registered on the Host tool
+  //      registry; the `creator` tool group presents them to the creator seat
+  //      and policy.ts ships `settings_mutate` as `ask` so the operator sees
+  //      the scope summary before a live profile write.
+  if (typeof ctx.tools?.register === 'function') registerSettingsTools(ctx)
 
   /**
    * Read one shared-document field. The merged engine hands the owner entry's

@@ -16,7 +16,7 @@ const PEER = [
 const DEBUG = ['diagnostics_report', 'session_debug', 'session_event_trace', 'session_trace', 'peer_debug']
 const RECALL = ['session_event_read', 'session_event_search', 'session_search']
 const CORE = ['read', 'write', 'edit', 'bash', 'glob', 'grep', 'subagent']
-const CREATOR = ['cordis_inspect', 'plugin_manager']
+const CREATOR = ['cordis_inspect', 'plugin_manager', 'settings_describe', 'settings_mutate']
 const CONNECTIONS = [
   'connections_status', 'connections_invite', 'connections_join', 'connections_pending',
   'connections_accept', 'connections_deny', 'connections_remove', 'connections_rename',
@@ -387,12 +387,12 @@ describe('tool-group catalog', () => {
     expect(text).toContain('(5 tools, not attached)')
     // The creator group is seat-restricted: orchestrator reads a seat-only
     // notice, never an attach state.
-    expect(text).toContain('- creator — Creator-seat-only family (2 tools)')
+    expect(text).toContain('- creator — Creator-seat-only family (4 tools)')
     expect(text).not.toContain('(2 tools, not attached)')
     const creator = renderMenuText(catalogWith(), new Set(), [], 'creator')
     expect(creator).toContain('- creator —')
-    expect(creator).toContain('inspect and manage the harness plugin composition')
-    expect(creator).toContain('(2 tools, not attached)')
+    expect(creator).toContain('inspect and manage the harness plugin composition and live settings')
+    expect(creator).toContain('(4 tools, not attached)')
     expect(creator).not.toContain('seat-only family')
     expect(text).not.toContain('- core —')
     const disabled = renderMenuText(catalogWith({ toolGroups: { groups: { peer: { enabled: false } } } }), new Set(), [], 'orchestrator')
@@ -404,7 +404,7 @@ describe('tool-group catalog', () => {
     const text = renderMenuText(catalogWith(), new Set(), [], 'orchestrator')
     expect(text).toContain('- peer — cross-device peer sessions, dispatch, and native execution: status, discovery, asks, files, commands (22 tools, not attached)')
     expect(text).toContain('- debug — session log, event trace, and diagnostics inspection (5 tools, not attached)')
-    expect(text).toContain('- creator — Creator-seat-only family (2 tools)')
+    expect(text).toContain('- creator — Creator-seat-only family (4 tools)')
     // A disabled family is offered nowhere, notice included.
     const disabled = renderMenuText(
       catalogWith({ toolGroups: { groups: { creator: { enabled: false } } } }), new Set(), [], 'orchestrator',
@@ -855,7 +855,7 @@ describe('tool_groups plugin', () => {
     expect(text).toContain('- peer —')
     expect(text).toContain('- debug —')
     // Aware of the hidden family, with no attach state for it.
-    expect(text).toContain('- creator — Creator-seat-only family (2 tools)')
+    expect(text).toContain('- creator — Creator-seat-only family (4 tools)')
     expect(text).toContain('(22 tools, not attached)')
     expect(menu.text({ scope: undefined })).toBe('')
   })

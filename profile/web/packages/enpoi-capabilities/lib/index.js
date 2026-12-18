@@ -1394,8 +1394,8 @@ var init_policy = __esm({
     ]);
     REVIEW_CHILD_PERSONA = /^you are the (?:oracle|reviewer|critic|referee|chair|skeptic|architect|pragmatist)\b/i;
     SHIPPED_SEAT_TOOL_DENY = Object.freeze({
-      orchestrator: Object.freeze(["plugin_manager", "cordis_inspect"]),
-      sysadmin: Object.freeze(["plugin_manager", "cordis_inspect"])
+      orchestrator: Object.freeze(["plugin_manager", "cordis_inspect", "settings_describe", "settings_mutate"]),
+      sysadmin: Object.freeze(["plugin_manager", "cordis_inspect", "settings_describe", "settings_mutate"])
     });
     SHIPPED_SEAT_TOOL_POLICY = Object.freeze({
       orchestrator: Object.freeze({
@@ -1578,6 +1578,13 @@ var init_policy = __esm({
       // creator persona advertises this tool as its specialty; carding the seat
       // whose job is the change itself contradicts self-sufficiency.
       plugin_manager: "allow",
+      // Model-facing settings surface (creator tool group; `SHIPPED_SEAT_TOOL_DENY`
+      // denies both to orchestrator/sysadmin). Reads are redacted and safe; a
+      // mutation writes the shared live profile document for every session
+      // mounting that namespace, so it stays an explicit ask whose card carries
+      // the namespace/paths/affected scope summary from the tool's presentCall.
+      settings_describe: "allow",
+      settings_mutate: "ask",
       // Council registration writes the shared council registry (spawn specs,
       // personas, routes) — a genuine cross-session mutation, so it stays an
       // explicit ask instead of silently riding defaults.unknownTools.
@@ -22010,6 +22017,373 @@ function stripUnavailableToolGuidance(sections, advertised, vocabulary) {
   return keptSections;
 }
 
+// src/settings-tools.ts
+import { defineTool, ToolArgsError } from "@deepseek-ai/dsh-tools";
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function isPath(value) {
+  return Array.isArray(value) && value.length > 0 && value.every((segment) => typeof segment === "string" && segment.length > 0);
+}
+var CREDENTIAL_SEGMENTS = /* @__PURE__ */ new Set([
+  "secret",
+  "secrets",
+  "credential",
+  "credentials",
+  "password",
+  "passwd",
+  "passphrase",
+  "token",
+  "tokens",
+  "accesstoken",
+  "refreshtoken",
+  "idtoken",
+  "authtoken",
+  "bearertoken",
+  "apikey",
+  "apikeys",
+  "api_key",
+  "api-key",
+  "api_keys",
+  "api-keys",
+  "accesskey",
+  "accesskeys",
+  "access_key",
+  "access-key",
+  "secretkey",
+  "secretkeys",
+  "secret_key",
+  "secret-key",
+  "privatekey",
+  "privatekeys",
+  "private_key",
+  "private-key",
+  "authorization",
+  "authheader",
+  "auth_header",
+  "auth-header",
+  "cookie",
+  "cookies",
+  "sessionkey",
+  "session_key",
+  "session-key",
+  "clientsecret",
+  "client_secret",
+  "client-secret",
+  "masterkey",
+  "master_key",
+  "master-key"
+]);
+function isCredentialNamespace(ns) {
+  const lower = ns.toLowerCase();
+  return lower === "credentials" || lower === "credential" || lower === "secrets" || lower === "secret";
+}
+function isCredentialSegment(segment) {
+  return CREDENTIAL_SEGMENTS.has(segment.toLowerCase());
+}
+function pathsOverlap(left, right) {
+  const shortest = Math.min(left.length, right.length);
+  for (let index = 0; index < shortest; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+function valueAtPath(root, path) {
+  let current = root;
+  for (const segment of path) {
+    if (Array.isArray(current)) {
+      if (!/^(0|[1-9][0-9]*)$/u.test(segment)) return { found: false };
+      const index = Number(segment);
+      if (index >= current.length) return { found: false };
+      current = current[index];
+      continue;
+    }
+    if (!isRecord(current) || !Object.hasOwn(current, segment)) return { found: false };
+    current = current[segment];
+  }
+  return { found: true, value: current };
+}
+function secretRefusal(ns, path, secretPath) {
+  return {
+    ok: false,
+    code: "settings_secret_path",
+    namespace: ns,
+    path: [...path],
+    error: secretPath === void 0 ? `refusing to mutate "${ns}.${path.join(".")}": credential or secret paths are not writable through settings_mutate` : `refusing to mutate "${ns}.${path.join(".")}": that path overlaps the schema-declared secret slot "${secretPath.join(".")}"; edit secrets through the credentials surface`
+  };
+}
+function validateMutation(ns, rawOps, snapshot) {
+  if (!Array.isArray(rawOps) || rawOps.length === 0) {
+    return { ok: false, code: "settings_bad_args", error: "ops must be a non-empty array of { op, path, value? } edits" };
+  }
+  if (rawOps.length > 200) {
+    return { ok: false, code: "settings_bad_args", error: "ops must contain at most 200 edits" };
+  }
+  const secrets = snapshot.secrets ?? [];
+  const ops = [];
+  for (const raw of rawOps) {
+    if (!isRecord(raw)) return { ok: false, code: "settings_bad_args", error: "each op must be an object" };
+    const kind = raw["op"];
+    const path = raw["path"];
+    if (kind !== "set" && kind !== "unset") {
+      return { ok: false, code: "settings_bad_args", error: 'op must be "set" or "unset"' };
+    }
+    if (!isPath(path)) {
+      return { ok: false, code: "settings_bad_args", error: "each op requires a non-empty string path array" };
+    }
+    if (isCredentialNamespace(ns) || path.some(isCredentialSegment)) {
+      return { ...secretRefusal(ns, path), path: [...path] };
+    }
+    const secret = secrets.find((slot) => pathsOverlap(path, slot.path));
+    if (secret !== void 0) {
+      return { ...secretRefusal(ns, path, secret.path), path: [...path] };
+    }
+    if (kind === "set") {
+      if (!("value" in raw) || raw["value"] === void 0) {
+        return { ok: false, code: "settings_bad_args", error: `op "set" at ${path.join(".")} requires a value` };
+      }
+      ops.push({ op: "set", path: [...path], value: raw["value"] });
+    } else {
+      if ("value" in raw && raw["value"] !== void 0) {
+        return { ok: false, code: "settings_bad_args", error: `op "unset" at ${path.join(".")} must not carry a value` };
+      }
+      ops.push({ op: "unset", path: [...path] });
+    }
+  }
+  return { ok: true, ops };
+}
+function conflictOf(error62) {
+  if (error62 === null || typeof error62 !== "object") return void 0;
+  const candidate = error62;
+  if (candidate.code === "SETTINGS_CONFLICT" || candidate.name === "SettingsConflictError") {
+    return {
+      ...typeof candidate.expected === "number" ? { expected: candidate.expected } : {},
+      ...typeof candidate.actual === "number" ? { actual: candidate.actual } : {}
+    };
+  }
+  if (typeof candidate.message === "string" && /changed since it was read/u.test(candidate.message)) {
+    return {};
+  }
+  return void 0;
+}
+function renderDescribe(_args, value) {
+  return [{ type: "text", text: JSON.stringify(value, null, 2) }];
+}
+function renderMutate(_args, value) {
+  return [{ type: "text", text: JSON.stringify(value, null, 2) }];
+}
+function describeSettings(settings, args) {
+  if (settings === void 0 || settings.describe === void 0) {
+    return { ok: false, code: "settings_unavailable", error: "the settings service is not mounted" };
+  }
+  const namespace = typeof args.namespace === "string" && args.namespace.trim() !== "" ? args.namespace.trim() : void 0;
+  if (namespace === void 0) {
+    if (args.path !== void 0 && args.path.length > 0) {
+      return { ok: false, code: "settings_bad_args", error: "path requires a namespace" };
+    }
+    const rows = settings.describe({ redactSecrets: true });
+    return {
+      ok: true,
+      namespaces: rows.map((row) => ({
+        ns: String(row.ns),
+        revision: row.revision,
+        ...row.applies === void 0 ? {} : { applies: row.applies },
+        secrets: (row.secrets ?? []).map((slot) => ({ path: [...slot.path], set: slot.set }))
+      }))
+    };
+  }
+  const snapshot = settings.describeNamespace !== void 0 ? settings.describeNamespace(namespace, { redactSecrets: true }) : settings.describe({ redactSecrets: true }).find((row) => String(row.ns) === namespace);
+  if (snapshot === void 0) {
+    return {
+      ok: false,
+      code: "settings_unknown_namespace",
+      namespace,
+      error: `unknown settings namespace "${namespace}"`
+    };
+  }
+  const secrets = (snapshot.secrets ?? []).map((slot) => ({ path: [...slot.path], set: slot.set }));
+  const path = Array.isArray(args.path) ? [...args.path] : [];
+  let value = snapshot.value;
+  if (path.length > 0) {
+    const secret = snapshot.secrets?.find((slot) => pathsOverlap(path, slot.path));
+    if (secret !== void 0) {
+      return {
+        ok: true,
+        namespace,
+        revision: snapshot.revision,
+        path,
+        redacted: true,
+        secret: true,
+        set: secret.set,
+        note: "this path is a schema-declared secret slot; its value never leaves the Host"
+      };
+    }
+    const read = valueAtPath(snapshot.value, path);
+    if (!read.found) {
+      return {
+        ok: false,
+        code: "settings_unknown_path",
+        namespace,
+        path,
+        revision: snapshot.revision,
+        error: `path "${path.join(".")}" does not exist in namespace "${namespace}"`
+      };
+    }
+    value = read.value;
+  }
+  return {
+    ok: true,
+    namespace,
+    revision: snapshot.revision,
+    ...snapshot.applies === void 0 ? {} : { applies: snapshot.applies },
+    ...path.length > 0 ? { path } : {},
+    value,
+    secrets,
+    ...args.includeSchema === true ? { schema: snapshot.schema } : {},
+    ...args.includeSchema === true ? { user: snapshot.user, base: snapshot.base } : {}
+  };
+}
+function registerSettingsTools(ctx) {
+  const settingsOf = () => ctx.get("settings");
+  ctx.tools.register(defineTool({
+    name: "settings_describe",
+    description: "Read the live profile settings document (every plugin entry's effective configuration) without editing files. Omit namespace to list every namespace with its revision and declared secret slots. Pass namespace (and optional path) to read the redacted value, schema, user override layer, and revision. Schema-declared secrets are always removed before the result crosses the wire; a secret path reports only whether it is set. Read the revision here before calling settings_mutate.",
+    parameters: {
+      namespace: { type: "string", description: 'Settings namespace (profile entry id, e.g. "enpoi-orchestration", "power"). Omit to list namespaces.' },
+      path: { type: "array", items: { type: "string" }, description: 'Optional path inside the namespace value, e.g. ["toolGroups","seats","jarvis"]. Requires namespace.' },
+      includeSchema: { type: "boolean", description: "Include the namespace's derived form schema and base/user layers." }
+    },
+    output: { schema: { type: "json" }, render: renderDescribe },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      return describeSettings(settingsOf(), args ?? {});
+    },
+    presentCall: (args) => ({
+      card: "generic",
+      kind: "read",
+      title: args.namespace === void 0 ? "List settings namespaces" : `Read settings ${args.namespace}${Array.isArray(args.path) && args.path.length > 0 ? `.${args.path.join(".")}` : ""}`
+    })
+  }));
+  ctx.tools.register(defineTool({
+    name: "settings_mutate",
+    description: 'Change the live profile settings document through the same revision-fenced path operations the Settings UI uses. Pass namespace, expectedRevision from settings_describe, and ops ([{op:"set",path:[...],value}] or [{op:"unset",path:[...]}]). Changes apply live and persist in the profile patch for every session whose composition mounts the namespace; the result is a scope summary naming the namespace, paths, and who is affected. Requires operator approval by default (policy ask) so the operator sees that summary. Credential and schema-declared secret paths are refused; manage secrets through the credentials surface instead.',
+    parameters: {
+      namespace: { type: "string", required: true, description: "Settings namespace (profile entry id) to edit." },
+      expectedRevision: { type: "integer", required: true, description: "Revision read from settings_describe; a stale revision is refused with a conflict." },
+      ops: {
+        type: "array",
+        required: true,
+        description: "Ordered path-addressed edits applied atomically against the stored section.",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            op: { type: "string", required: true, enum: ["set", "unset"], description: "set writes the value at path (creating intermediates); unset removes it." },
+            path: { type: "array", required: true, items: { type: "string" }, description: "Non-empty path from the namespace root; array indexes are numeric strings." },
+            value: { type: "json", description: "Required for set: any lossless JSON value." }
+          }
+        }
+      },
+      reason: { type: "string", description: "Optional one-line purpose shown in the scope summary and approval card." }
+    },
+    output: { schema: { type: "json" }, render: renderMutate },
+    isConcurrencySafe: () => false,
+    async execute(args) {
+      const settings = settingsOf();
+      if (settings === void 0 || settings.mutate === void 0) {
+        return { ok: false, code: "settings_unavailable", error: "the settings service is not mounted" };
+      }
+      const namespace = typeof args.namespace === "string" ? args.namespace.trim() : "";
+      if (namespace === "") throw new ToolArgsError(["namespace must be a non-empty string"]);
+      if (!Number.isInteger(args.expectedRevision) || args.expectedRevision < 0) {
+        throw new ToolArgsError(["expectedRevision must be a non-negative integer from settings_describe"]);
+      }
+      const descriptor = settings.describeNamespace !== void 0 ? settings.describeNamespace(namespace, { redactSecrets: true }) : settings.describe?.({ redactSecrets: true }).find((row) => String(row.ns) === namespace);
+      if (descriptor === void 0) {
+        return {
+          ok: false,
+          code: "settings_unknown_namespace",
+          namespace,
+          error: `unknown settings namespace "${namespace}"`
+        };
+      }
+      if (isCredentialNamespace(namespace)) {
+        return secretRefusal(namespace, []);
+      }
+      if (descriptor.revision !== args.expectedRevision) {
+        return {
+          ok: false,
+          code: "settings_conflict",
+          namespace,
+          expectedRevision: args.expectedRevision,
+          actualRevision: descriptor.revision,
+          error: `settings namespace "${namespace}" changed since it was read (expected revision ${String(args.expectedRevision)}, now ${String(descriptor.revision)}); read it again before editing`
+        };
+      }
+      const validated = validateMutation(namespace, args.ops, descriptor);
+      if (!validated.ok) return validated;
+      const { ops } = validated;
+      const paths = [...new Set(ops.map((op) => op.path.join(".")))];
+      try {
+        await settings.mutate(namespace, ops, args.expectedRevision);
+      } catch (error62) {
+        const conflict = conflictOf(error62);
+        if (conflict !== void 0) {
+          return {
+            ok: false,
+            code: "settings_conflict",
+            namespace,
+            expectedRevision: args.expectedRevision,
+            ...conflict,
+            error: `settings namespace "${namespace}" changed while writing; read it again before retrying`
+          };
+        }
+        return {
+          ok: false,
+          code: "settings_rejected",
+          namespace,
+          paths,
+          error: error62 instanceof Error ? error62.message : String(error62)
+        };
+      }
+      const after = settings.describeNamespace !== void 0 ? settings.describeNamespace(namespace, { redactSecrets: true }) : settings.describe?.({ redactSecrets: true }).find((row) => String(row.ns) === namespace);
+      const readBack = {};
+      for (const op of ops) {
+        const key = op.path.join(".");
+        const read = after === void 0 ? { found: false } : valueAtPath(after.value, op.path);
+        readBack[key] = read.found ? read.value : null;
+      }
+      return {
+        ok: true,
+        namespace,
+        revision: after?.revision ?? null,
+        paths,
+        ops: ops.map((op) => ({ op: op.op, path: [...op.path] })),
+        affected: {
+          namespace,
+          entry: namespace,
+          scope: "profile",
+          sessions: "every session whose composition mounts this namespace (changes apply live and persist in the profile patch)",
+          seats: "every seat whose preset mounts this namespace"
+        },
+        ...typeof args.reason === "string" && args.reason.trim() !== "" ? { reason: args.reason.trim() } : {},
+        readBack
+      };
+    },
+    presentCall: (args) => {
+      const paths = Array.isArray(args.ops) ? args.ops.map((entry) => Array.isArray(entry.path) ? entry.path.join(".") : "?").join(", ") : "";
+      const summary = `namespace ${args.namespace ?? "?"}` + (paths === "" ? "" : ` \u2014 paths: ${paths}`) + (typeof args.reason === "string" && args.reason.trim() !== "" ? ` \u2014 ${args.reason.trim()}` : "");
+      return {
+        card: "generic",
+        kind: "other",
+        title: `Mutate settings: ${args.namespace ?? "?"}`,
+        rawInput: args,
+        content: [{ type: "text", text: `${summary}. Applies live to every session whose composition mounts this namespace.` }]
+      };
+    }
+  }));
+}
+
 // src/surface.ts
 init_policy();
 init_types();
@@ -24090,6 +24464,7 @@ function apply(ctx, config2 = {}) {
       return settings?.configure?.({ auto: false }, ctx.fiber);
     });
   });
+  if (typeof ctx.tools?.register === "function") registerSettingsTools(ctx);
   function documentValue(field, key) {
     const ref = field;
     if (typeof ref?.get === "function") return ref.get();

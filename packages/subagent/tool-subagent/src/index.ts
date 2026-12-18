@@ -426,6 +426,8 @@ export const SHARED_CHILD_DENY: readonly string[] = [
   // into the single `cordis_inspect` name.
   'plugin_manager',
   'cordis_inspect',
+  'settings_describe',
+  'settings_mutate',
   'review_run',
   // dsh-fast's `fast_report` is a root Session performance card (session load,
   // spill/compaction, context share, cache hit rate). It has no recipient and
