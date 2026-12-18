@@ -1,0 +1,9 @@
+{
+  "schema": "tools-list.schema.json",
+  "valid": false,
+  "data": {
+    "type": "tools.list",
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0"
+  }
+}

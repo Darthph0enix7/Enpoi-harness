@@ -1,0 +1,12 @@
+{
+  "schema": "tool-call.schema.json",
+  "valid": true,
+  "data": {
+    "type": "tool.call",
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGB",
+    "tool": "jarvis_daily_digest",
+    "arguments": {},
+    "automationId": "automation:daily-digest",
+    "runId": "run_20261218_01"
+  }
+}

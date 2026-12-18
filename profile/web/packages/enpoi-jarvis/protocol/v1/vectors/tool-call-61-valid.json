@@ -1,0 +1,15 @@
+{
+  "schema": "tool-call.schema.json",
+  "valid": true,
+  "data": {
+    "type": "tool.call",
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "tool": "mcp__jarvis-hub__knowledge_search",
+    "arguments": {
+      "query": "jarvis"
+    },
+    "timeoutMs": 30000,
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 2
+  }
+}

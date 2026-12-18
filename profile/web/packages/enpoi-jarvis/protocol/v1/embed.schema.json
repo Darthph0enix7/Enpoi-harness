@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/embed.schema.json",
+  "title": "embed request v1",
+  "description": "PROVISIONAL (doc 113 \u00a71): POST /v1/embed body on the Jarvis plugin port with the same bearer. Serves whatever embedder the harness is configured with; never a hard-coded model.",
+  "type": "object",
+  "properties": {
+    "requestId": {
+      "type": "string",
+      "pattern": "^req_[0-9A-Za-z]{8,64}$",
+      "description": "Hub request id. Repeating it returns the original result (idempotent)."
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "query",
+        "document"
+      ]
+    },
+    "texts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "type": "string",
+        "maxLength": 32768
+      }
+    },
+    "timeoutMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 15000,
+      "description": "Request deadline; never blocks longer than this (hard maximum 15 s)."
+    },
+    "encoding": {
+      "type": "string",
+      "enum": [
+        "int8-base64",
+        "float"
+      ],
+      "description": "Response vector encoding; default int8-base64."
+    }
+  },
+  "required": [
+    "requestId",
+    "kind",
+    "texts"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/tool-call.schema.json",
+  "title": "tool.call v1",
+  "description": "PROVISIONAL (doc 113 \u00a72): invoke one Jarvis-seat tool without a model. In-job calls carry jobId+fence and use that job session; jobless calls carry automationId (+runId) and use a hidden persistent automation runner session. Policy is re-checked at call time.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "tool.call"
+    },
+    "requestId": {
+      "type": "string",
+      "pattern": "^req_[0-9A-Za-z]{8,64}$",
+      "description": "Hub request id. Repeating it returns the original result (idempotent)."
+    },
+    "tool": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,159}$"
+    },
+    "arguments": {
+      "type": "object"
+    },
+    "timeoutMs": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 600000,
+      "description": "Per-call deadline; default 30 s, hard maximum 600 s; never lengthens a tool timeout."
+    },
+    "jobId": {
+      "type": "string",
+      "pattern": "^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "description": "Durable hub job id (job_ plus a Crockford base32 ULID)."
+    },
+    "fence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "automationId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    "runId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Automation run id; sent to hub MCP as X-Jarvis-Automation-Run for correlation."
+    }
+  },
+  "required": [
+    "type",
+    "requestId",
+    "tool",
+    "arguments"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "jobId"
+        ]
+      },
+      "then": {
+        "required": [
+          "fence"
+        ],
+        "not": {
+          "required": [
+            "automationId",
+            "runId"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "fence"
+        ]
+      },
+      "then": {
+        "required": [
+          "jobId"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "runId"
+        ]
+      },
+      "then": {
+        "required": [
+          "automationId"
+        ]
+      }
+    },
+    {
+      "anyOf": [
+        {
+          "required": [
+            "jobId",
+            "fence"
+          ]
+        },
+        {
+          "required": [
+            "automationId"
+          ]
+        }
+      ]
+    }
+  ]
+}

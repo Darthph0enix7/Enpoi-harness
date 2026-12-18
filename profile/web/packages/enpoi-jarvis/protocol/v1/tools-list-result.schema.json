@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/tools-list-result.schema.json",
+  "title": "tools.list.result v1",
+  "description": "PROVISIONAL (doc 113 \u00a72): the effective Jarvis seat tool surface (tool_groups, run_code, creator/settings tools and unlisted tools excluded) with JSON Schemas.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "tools.list.result"
+    },
+    "requestId": {
+      "type": "string",
+      "pattern": "^req_[0-9A-Za-z]{8,64}$",
+      "description": "Hub request id. Repeating it returns the original result (idempotent)."
+    },
+    "seat": {
+      "const": "jarvis"
+    },
+    "tools": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "inputSchema": {
+            "type": "object",
+            "description": "JSON Schema object for the tool arguments."
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "inputSchema"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "type",
+    "requestId",
+    "seat",
+    "tools"
+  ],
+  "additionalProperties": false
+}

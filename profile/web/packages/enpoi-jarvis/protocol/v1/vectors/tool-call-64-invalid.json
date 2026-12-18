@@ -1,0 +1,14 @@
+{
+  "schema": "tool-call.schema.json",
+  "valid": false,
+  "data": {
+    "type": "tool.call",
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGD",
+    "tool": "read",
+    "arguments": {},
+    "automationId": "automation:daily",
+    "runId": "run_1",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1
+  }
+}

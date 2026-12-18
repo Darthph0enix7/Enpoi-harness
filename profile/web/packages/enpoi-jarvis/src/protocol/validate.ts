@@ -9,9 +9,11 @@
  */
 import { PROTOCOL_VERSION } from './types.ts'
 import type {
-  Ack, AskClosedEvent, AskOpenEvent, HubRequest, JobAcceptedEvent,
+  Ack, AskClosedEvent, AskOpenEvent, EmbedChangedEvent, EmbedFingerprint, EmbedStatus, HubRequest, JobAcceptedEvent,
   JobActivityEvent, JobInspection, JobProgressEvent, JobResultEvent, PluginEvent, StatusEvent,
+  ToolResultReply, ToolsListResult,
 } from './types.ts'
+import { EmbedEndpointError, parseEmbedRequest } from '../embed.ts'
 
 /** One protocol refusal; `code` is stable and safe to branch on. */
 export class ProtocolError extends Error {
@@ -272,6 +274,40 @@ export function parseRequest(input: unknown): HubRequest {
       keys(input, ['type', 'jobId', 'fence', 'requestId', 'question'], ['type', 'jobId', 'fence', 'requestId', 'question'])
       return { type: 'job.question', ...jobBase(input), question: text(input.question, 'question', 1, 2000) }
     }
+    case 'tools.list': {
+      keys(input, ['type', 'requestId'], ['type', 'requestId'])
+      return { type: 'tools.list', requestId: requestId(input.requestId) }
+    }
+    case 'tool.call': {
+      keys(input, ['type', 'requestId', 'tool', 'arguments', 'timeoutMs', 'jobId', 'fence', 'automationId', 'runId'],
+        ['type', 'requestId', 'tool', 'arguments'])
+      const name = text(input.tool, 'tool', 1, 160)
+      if (!/^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,159}$/u.test(name)) fail('"tool" has an invalid shape', { tool: name })
+      if (!isRecord(input.arguments)) fail('"arguments" must be an object')
+      const timeoutMs = input.timeoutMs === undefined ? undefined : integer(input.timeoutMs, 'timeoutMs', 1, 600_000)
+      let job: { jobId: string; fence: number } | undefined
+      if (input.jobId !== undefined || input.fence !== undefined) {
+        if (input.jobId === undefined || input.fence === undefined) fail('"jobId" and "fence" must be supplied together')
+        job = { jobId: jobId(input.jobId), fence: fence(input.fence) }
+      }
+      let automationId: string | undefined
+      if (input.automationId !== undefined) {
+        automationId = text(input.automationId, 'automationId', 1, 128)
+        if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(automationId)) fail('"automationId" has an invalid shape', { automationId })
+      }
+      const runId = input.runId === undefined ? undefined : text(input.runId, 'runId', 1, 128)
+      if (job !== undefined && automationId !== undefined) fail('"tool.call" takes jobId/fence or automationId, not both')
+      if (job === undefined && automationId === undefined) fail('"tool.call" requires jobId/fence or automationId')
+      if (runId !== undefined && automationId === undefined) fail('"runId" requires automationId')
+      return {
+        type: 'tool.call', requestId: requestId(input.requestId), tool: name,
+        arguments: input.arguments,
+        ...timeoutMs === undefined ? {} : { timeoutMs },
+        ...job === undefined ? {} : job,
+        ...automationId === undefined ? {} : { automationId },
+        ...runId === undefined ? {} : { runId },
+      }
+    }
     default:
       fail(`unknown message type "${input.type}"`, { type: input.type })
   }
@@ -412,6 +448,8 @@ export function validatePluginEvent(input: unknown): PluginEvent {
       return validateJobResult(input)
     case 'status':
       return validateStatus(input)
+    case 'embed.changed':
+      return validateEmbedChanged(input)
     default:
       fail(`unknown event type "${input.type}"`)
   }
@@ -420,7 +458,7 @@ export function validatePluginEvent(input: unknown): PluginEvent {
 /** Validate one status snapshot (status.get reply and periodic event). */
 export function validateStatus(input: unknown): StatusEvent {
   if (!isRecord(input)) fail('status must be a JSON object')
-  keys(input, ['type', 'pluginVersion', 'protocolVersion', 'orchestrator', 'queued', 'running', 'openAsks', 'subagents', 'routes', 'usage', 'lastError', 'mcp'],
+  keys(input, ['type', 'pluginVersion', 'protocolVersion', 'orchestrator', 'queued', 'running', 'openAsks', 'subagents', 'routes', 'usage', 'lastError', 'mcp', 'embed'],
     ['type', 'pluginVersion', 'protocolVersion', 'orchestrator', 'queued', 'running', 'openAsks', 'subagents', 'routes', 'usage'])
   if (input.type !== 'status') fail('"type" must be "status"')
   text(input.pluginVersion, 'pluginVersion', 1, 64)
@@ -476,6 +514,7 @@ export function validateStatus(input: unknown): StatusEvent {
     optionalText(input.lastError.message, 'lastError.message', 500)
   }
   if (input.mcp !== undefined) validateMcpStatus(input.mcp)
+  if (input.embed !== undefined) validateEmbedStatus(input.embed)
   return input as unknown as StatusEvent
 }
 
@@ -560,6 +599,165 @@ export function validateInspection(input: unknown): JobInspection {
   return input as unknown as JobInspection
 }
 
+/**
+ * Validate one `tools.list.result` reply (provisional v1 extension, doc 113).
+ * @param input - raw reply value.
+ * @returns the typed reply.
+ */
+export function validateToolsListResult(input: unknown): ToolsListResult {
+  if (!isRecord(input)) fail('tools.list.result must be a JSON object')
+  keys(input, ['type', 'requestId', 'seat', 'tools'], ['type', 'requestId', 'seat', 'tools'])
+  if (input.type !== 'tools.list.result') fail('"type" must be "tools.list.result"')
+  requestId(input.requestId)
+  if (input.seat !== 'jarvis') fail('"seat" must be "jarvis"')
+  if (!Array.isArray(input.tools) || input.tools.length > 1024) fail('"tools" must be an array of at most 1024')
+  for (const [index, row] of input.tools.entries()) {
+    if (!isRecord(row)) fail(`"tools[${String(index)}]" must be an object`)
+    keys(row, ['name', 'description', 'inputSchema'], ['name', 'description', 'inputSchema'])
+    text(row.name, 'tools[].name', 1, 160)
+    text(row.description, 'tools[].description', 0, 4096)
+    if (!isRecord(row.inputSchema)) fail('"tools[].inputSchema" must be an object')
+  }
+  return input as unknown as ToolsListResult
+}
+
+/**
+ * Validate one `tool.result` reply (provisional v1 extension, doc 113).
+ * @param input - raw reply value.
+ * @returns the typed reply.
+ */
+export function validateToolResult(input: unknown): ToolResultReply {
+  if (!isRecord(input)) fail('tool.result must be a JSON object')
+  keys(input,
+    ['type', 'requestId', 'ok', 'isError', 'content', 'truncated', 'originalBytes', 'durationMs', 'usage', 'error', 'duplicate', 'jobId', 'automationId', 'runId'],
+    ['type', 'requestId', 'ok', 'isError', 'content', 'truncated', 'originalBytes', 'durationMs'])
+  if (input.type !== 'tool.result') fail('"type" must be "tool.result"')
+  requestId(input.requestId)
+  bool(input.ok, 'ok')
+  bool(input.isError, 'isError')
+  if (!Array.isArray(input.content) || input.content.length > 256) fail('"content" must be an array of at most 256')
+  for (const [index, item] of input.content.entries()) {
+    if (!isRecord(item)) fail(`"content[${String(index)}]" must be an object`)
+    if (item.type === 'text') {
+      keys(item, ['type', 'text'], ['type', 'text'])
+      optionalText(item.text, 'content[].text', 262_144)
+      if (typeof item.text !== 'string') fail('"content[].text" must be a string')
+    } else if (item.type === 'image') {
+      keys(item, ['type', 'attachmentId', 'path', 'mediaType', 'bytes', 'width', 'height', 'name'], ['type'])
+      optionalText(item.attachmentId, 'content[].attachmentId', 128)
+      optionalText(item.path, 'content[].path', 1024)
+      optionalText(item.mediaType, 'content[].mediaType', 64)
+      if (item.bytes !== undefined) integer(item.bytes, 'content[].bytes', 0)
+      if (item.width !== undefined) integer(item.width, 'content[].width', 0)
+      if (item.height !== undefined) integer(item.height, 'content[].height', 0)
+      optionalText(item.name, 'content[].name', 200)
+    } else {
+      fail('"content[].type" must be "text" or "image"')
+    }
+  }
+  bool(input.truncated, 'truncated')
+  integer(input.originalBytes, 'originalBytes', 0)
+  integer(input.durationMs, 'durationMs', 0)
+  if (input.usage !== undefined && !isRecord(input.usage)) fail('"usage" must be an object')
+  if (input.error !== undefined) {
+    if (!isRecord(input.error)) fail('"error" must be an object')
+    keys(input.error, ['code', 'message'], ['code', 'message'])
+    text(input.error.code, 'error.code', 1, 64)
+    text(input.error.message, 'error.message', 1, 1000)
+  }
+  if (input.duplicate !== undefined) bool(input.duplicate, 'duplicate')
+  if (input.jobId !== undefined) jobId(input.jobId)
+  optionalText(input.automationId, 'automationId', 128)
+  optionalText(input.runId, 'runId', 128)
+  return input as unknown as ToolResultReply
+}
+
+function validateEmbedFingerprint(value: unknown): EmbedFingerprint {
+  if (!isRecord(value)) fail('"fingerprint" must be an object')
+  keys(value,
+    ['model', 'revision', 'artifactHash', 'quantization', 'dimensions', 'pooling', 'normalization', 'prompts', 'maxTokens', 'chunkerVersion'],
+    ['model', 'revision', 'artifactHash', 'quantization', 'dimensions', 'pooling', 'normalization', 'prompts', 'maxTokens', 'chunkerVersion'])
+  text(value.model, 'fingerprint.model', 1, 200)
+  text(value.revision, 'fingerprint.revision', 0, 128)
+  text(value.artifactHash, 'fingerprint.artifactHash', 0, 128)
+  text(value.quantization, 'fingerprint.quantization', 1, 64)
+  integer(value.dimensions, 'fingerprint.dimensions', 1, 65_536)
+  if (value.pooling !== 'cls' && value.pooling !== 'mean') fail('"fingerprint.pooling" must be cls or mean')
+  if (value.normalization !== 'l2' && value.normalization !== 'none') fail('"fingerprint.normalization" must be l2 or none')
+  if (!isRecord(value.prompts)) fail('"fingerprint.prompts" must be an object')
+  keys(value.prompts, ['query', 'doc'], ['query', 'doc'])
+  text(value.prompts.query, 'fingerprint.prompts.query', 0, 2048)
+  text(value.prompts.doc, 'fingerprint.prompts.doc', 0, 2048)
+  integer(value.maxTokens, 'fingerprint.maxTokens', 1, 1_000_000)
+  text(value.chunkerVersion, 'fingerprint.chunkerVersion', 1, 64)
+  return value as unknown as EmbedFingerprint
+}
+
+/**
+ * Validate an `embed-status` body or the `status.embed` extension.
+ * @param input - raw status value.
+ * @returns the typed status.
+ */
+export function validateEmbedStatus(input: unknown): EmbedStatus {
+  if (!isRecord(input)) fail('embed status must be a JSON object')
+  keys(input, ['ok', 'state', 'model', 'revision', 'fingerprint', 'dimensions', 'reason'], ['state', 'model'])
+  if (input.ok !== undefined) bool(input.ok, 'ok')
+  if (!['loaded', 'unloaded', 'loading', 'unavailable'].includes(String(input.state))) fail('"state" must be loaded, unloaded, loading, or unavailable')
+  if (input.model !== null) text(input.model, 'model', 1, 200)
+  if (input.revision !== undefined && input.revision !== null) text(input.revision, 'revision', 0, 128)
+  if (input.fingerprint !== undefined && input.fingerprint !== null) validateEmbedFingerprint(input.fingerprint)
+  if (input.dimensions !== undefined && input.dimensions !== null) integer(input.dimensions, 'dimensions', 1, 65_536)
+  optionalText(input.reason, 'reason', 500)
+  return input as unknown as EmbedStatus
+}
+
+/**
+ * Validate a `POST /v1/embed` response body.
+ * @param input - raw response value.
+ * @returns the typed response.
+ */
+export function validateEmbedResponse(input: unknown): unknown {
+  if (!isRecord(input)) fail('embed response must be a JSON object')
+  keys(input, ['model', 'revision', 'fingerprint', 'dimensions', 'scale', 'encoding', 'vectors'],
+    ['model', 'revision', 'fingerprint', 'dimensions', 'scale', 'encoding', 'vectors'])
+  text(input.model, 'model', 1, 200)
+  text(input.revision, 'revision', 0, 128)
+  validateEmbedFingerprint(input.fingerprint)
+  integer(input.dimensions, 'dimensions', 1, 65_536)
+  if (typeof input.scale !== 'number' || !Number.isFinite(input.scale) || input.scale <= 0) fail('"scale" must be a positive number')
+  if (input.encoding !== 'int8-base64' && input.encoding !== 'float') fail('"encoding" must be int8-base64 or float')
+  if (!Array.isArray(input.vectors) || input.vectors.length < 1 || input.vectors.length > 16) fail('"vectors" must be an array of 1..16 vectors')
+  const dims = (input.fingerprint as { dimensions: number }).dimensions
+  for (const [index, vector] of input.vectors.entries()) {
+    if (input.encoding === 'int8-base64') {
+      const value = text(vector, `vectors[${String(index)}]`, 1, 131_072)
+      if (!/^[A-Za-z0-9+/]+={0,2}$/u.test(value)) fail('"vectors[]" must be base64 for int8-base64 encoding')
+    } else {
+      if (!Array.isArray(vector) || vector.length !== dims) fail('"vectors[]" must be a float array matching dimensions')
+      for (const component of vector) {
+        if (typeof component !== 'number' || !Number.isFinite(component)) fail('"vectors[]" contains a non-finite number')
+      }
+    }
+  }
+  return input
+}
+
+/**
+ * Validate one `embed.changed` stream event.
+ * @param input - raw event value.
+ * @returns the typed event.
+ */
+export function validateEmbedChanged(input: unknown): EmbedChangedEvent {
+  if (!isRecord(input)) fail('embed.changed must be a JSON object')
+  keys(input, ['type', 'model', 'revision', 'fingerprint', 'seq'], ['type', 'model', 'revision', 'fingerprint'])
+  if (input.type !== 'embed.changed') fail('"type" must be "embed.changed"')
+  text(input.model, 'model', 1, 200)
+  text(input.revision, 'revision', 0, 128)
+  validateEmbedFingerprint(input.fingerprint)
+  if (input.seq !== undefined) integer(input.seq, 'seq', 1)
+  return input as unknown as EmbedChangedEvent
+}
+
 /** Validate one coordinator acknowledgement. */
 export function validateAck(input: unknown): Ack {
   if (!isRecord(input)) fail('ack must be a JSON object')
@@ -608,11 +806,31 @@ export function validateVector(schema: string, data: unknown): unknown {
     case 'tools-refresh.schema.json':
     case 'stream-ack.schema.json':
     case 'job-inspect.schema.json':
-    case 'job-question.schema.json': {
+    case 'job-question.schema.json':
+    case 'tools-list.schema.json':
+    case 'tool-call.schema.json': {
       const request = parseRequest(data)
       if (request.type === 'stream.ack') return request
       return request
     }
+    case 'embed.schema.json': {
+      try {
+        return parseEmbedRequest(data)
+      } catch (error) {
+        if (error instanceof EmbedEndpointError) fail(error.message)
+        throw error
+      }
+    }
+    case 'embed-response.schema.json':
+      return validateEmbedResponse(data)
+    case 'embed-status.schema.json':
+      return validateEmbedStatus(data)
+    case 'tools-list-result.schema.json':
+      return validateToolsListResult(data)
+    case 'tool-result.schema.json':
+      return validateToolResult(data)
+    case 'embed-changed.schema.json':
+      return validateEmbedChanged(data)
     case 'job-accepted.schema.json':
     case 'job-progress.schema.json':
     case 'job-activity.schema.json':

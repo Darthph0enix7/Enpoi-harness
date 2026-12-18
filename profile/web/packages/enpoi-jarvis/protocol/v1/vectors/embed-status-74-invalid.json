@@ -1,0 +1,9 @@
+{
+  "schema": "embed-status.schema.json",
+  "valid": false,
+  "data": {
+    "ok": true,
+    "state": "warm",
+    "model": "granite-97m-r2"
+  }
+}

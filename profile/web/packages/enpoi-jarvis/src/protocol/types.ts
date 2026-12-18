@@ -159,11 +159,153 @@ export interface JobQuestionRequest {
   readonly question: string
 }
 
+/** PROVISIONAL (doc 113): list the effective Jarvis seat tool surface with schemas. */
+export interface ToolsListRequest {
+  readonly type: 'tools.list'
+  readonly requestId: string
+}
+
+/** One tool on the effective Jarvis seat surface. */
+export interface ToolListEntry {
+  readonly name: string
+  readonly description: string
+  /** JSON Schema object for the tool arguments. */
+  readonly inputSchema: Record<string, unknown>
+}
+
+/** Reply to `tools.list` (provisional v1 extension, doc 113). */
+export interface ToolsListResult {
+  readonly type: 'tools.list.result'
+  readonly requestId: string
+  readonly seat: 'jarvis'
+  readonly tools: readonly ToolListEntry[]
+}
+
+/**
+ * PROVISIONAL (doc 113): invoke one Jarvis-seat tool without a model.
+ * In-job: `jobId` + `fence` use that job's session/agent.
+ * Jobless: `automationId` (+ `runId`) use a hidden persistent automation runner session.
+ */
+export interface ToolCallRequest {
+  readonly type: 'tool.call'
+  readonly requestId: string
+  readonly tool: string
+  readonly arguments: Record<string, unknown>
+  readonly timeoutMs?: number
+  readonly jobId?: string
+  readonly fence?: number
+  readonly automationId?: string
+  readonly runId?: string
+}
+
+/** One text item in a `tool.result` content list. */
+export interface ToolResultTextItem {
+  readonly type: 'text'
+  readonly text: string
+}
+
+/**
+ * One image reference in a `tool.result` content list. Images never travel as
+ * base64: the reference names the durable attachment id and size, or (when no
+ * attachment store could admit it) its media type and byte length.
+ */
+export interface ToolResultImageItem {
+  readonly type: 'image'
+  readonly attachmentId?: string
+  readonly path?: string
+  readonly mediaType?: string
+  readonly bytes?: number
+  readonly width?: number
+  readonly height?: number
+  readonly name?: string
+}
+
+export type ToolResultItem = ToolResultTextItem | ToolResultImageItem
+
+/** Typed failure attached to a `tool.result` that did not execute or failed. */
+export interface ToolResultError {
+  readonly code: string
+  readonly message: string
+}
+
+/** PROVISIONAL (doc 113): reply to `tool.call`. */
+export interface ToolResultReply {
+  readonly type: 'tool.result'
+  readonly requestId: string
+  readonly ok: boolean
+  readonly isError: boolean
+  readonly content: readonly ToolResultItem[]
+  readonly truncated: boolean
+  readonly originalBytes: number
+  readonly durationMs: number
+  readonly usage?: Record<string, unknown>
+  readonly error?: ToolResultError
+  /** True when a durable idempotency cache replayed a previous result. */
+  readonly duplicate?: boolean
+  readonly jobId?: string
+  readonly automationId?: string
+  readonly runId?: string
+}
+
+/** Complete embedding model identity (doc 113 §1); the hub's only source of truth. */
+export interface EmbedFingerprint {
+  readonly model: string
+  readonly revision: string
+  readonly artifactHash: string
+  readonly quantization: string
+  readonly dimensions: number
+  readonly pooling: 'cls' | 'mean'
+  readonly normalization: 'l2' | 'none'
+  readonly prompts: { readonly query: string; readonly doc: string }
+  readonly maxTokens: number
+  readonly chunkerVersion: string
+}
+
+/** `POST /v1/embed` request body (provisional; doc 113 §1). */
+export interface EmbedRequest {
+  readonly requestId: string
+  readonly kind: 'query' | 'document'
+  readonly texts: readonly string[]
+  readonly timeoutMs?: number
+  readonly encoding?: 'int8-base64' | 'float'
+}
+
+/** `POST /v1/embed` success body. */
+export interface EmbedResponse {
+  readonly model: string
+  readonly revision: string
+  readonly fingerprint: EmbedFingerprint
+  readonly dimensions: number
+  readonly scale: number
+  readonly encoding: 'int8-base64' | 'float'
+  readonly vectors: readonly (string | readonly number[])[]
+}
+
+/** `GET /v1/embed/status` body and the optional `status.embed` extension. */
+export interface EmbedStatus {
+  readonly state: 'loaded' | 'unloaded' | 'loading' | 'unavailable'
+  readonly model: string | null
+  readonly revision?: string | null
+  readonly fingerprint?: EmbedFingerprint | null
+  readonly dimensions?: number | null
+  readonly reason?: string
+}
+
+/** Stream event emitted when the active embedding fingerprint changes (provisional). */
+export interface EmbedChangedEvent {
+  readonly type: 'embed.changed'
+  readonly model: string
+  readonly revision: string
+  readonly fingerprint: EmbedFingerprint
+  readonly seq?: number
+}
+
 export type HubRequest =
   | JobSubmit | JobSteer | JobCancel | AskAnswerRequest
   | MemoryAddRequest | MemoryConfirmRequest | MemoryRescindRequest
   | StatusGetRequest | ToolsRefreshRequest | StreamAckRequest
   | JobInspectRequest | JobQuestionRequest
+  | ToolsListRequest | ToolCallRequest
 
 /** Response to one hub request. `status` is rejected when the plugin refused. */
 export interface Ack {
@@ -346,16 +488,19 @@ export interface StatusEvent {
     readonly servers: readonly { readonly name: string; readonly enabled: boolean; readonly state: string; readonly toolCount?: number; readonly lastError?: string; readonly reason?: string }[]
     readonly sessions: readonly { readonly sessionId: string; readonly tools: readonly string[]; readonly servers: readonly { readonly name: string; readonly tools: readonly string[] }[] }[]
   }
+  /** PROVISIONAL (doc 113): active embedding endpoint state and fingerprint. */
+  readonly embed?: EmbedStatus
 }
 
 export type PluginEvent =
   | JobAcceptedEvent | JobProgressEvent | JobActivityEvent | AskOpenEvent
-  | AskClosedEvent | JobResultEvent | StatusEvent
+  | AskClosedEvent | JobResultEvent | StatusEvent | EmbedChangedEvent
 
 /** Event shape before the stream assigns its `seq`. */
 export type PluginEventInput<T extends PluginEvent = PluginEvent> = T extends StatusEvent
   ? T
-  : T extends JobEventBase ? Omit<T, 'seq'> : never
+  : T extends JobEventBase ? Omit<T, 'seq'>
+  : T extends EmbedChangedEvent ? Omit<T, 'seq'> : never
 
 export interface ErrorBody {
   readonly code: string

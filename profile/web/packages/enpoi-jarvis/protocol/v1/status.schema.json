@@ -339,6 +339,141 @@
         "sessions"
       ],
       "additionalProperties": false
+    },
+    "embed": {
+      "type": "object",
+      "description": "PROVISIONAL (doc 113 \u00a71): active local embedding endpoint state, model and fingerprint (same shape as embed-status.schema.json).",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "loaded",
+            "unloaded",
+            "loading",
+            "unavailable"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        },
+        "revision": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "fingerprint": {
+          "oneOf": [
+            {
+              "type": "object",
+              "description": "Complete embedding model identity: the hub re-embeds its notes whenever this changes.",
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "revision": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "artifactHash": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "quantization": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "dimensions": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65536
+                },
+                "pooling": {
+                  "type": "string",
+                  "enum": [
+                    "cls",
+                    "mean"
+                  ]
+                },
+                "normalization": {
+                  "type": "string",
+                  "enum": [
+                    "l2",
+                    "none"
+                  ]
+                },
+                "prompts": {
+                  "type": "object",
+                  "properties": {
+                    "query": {
+                      "type": "string",
+                      "maxLength": 2048
+                    },
+                    "doc": {
+                      "type": "string",
+                      "maxLength": 2048
+                    }
+                  },
+                  "required": [
+                    "query",
+                    "doc"
+                  ],
+                  "additionalProperties": false
+                },
+                "maxTokens": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "chunkerVersion": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                }
+              },
+              "required": [
+                "model",
+                "revision",
+                "artifactHash",
+                "quantization",
+                "dimensions",
+                "pooling",
+                "normalization",
+                "prompts",
+                "maxTokens",
+                "chunkerVersion"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dimensions": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 500
+        }
+      },
+      "required": [
+        "state",
+        "model"
+      ],
+      "additionalProperties": false
     }
   },
   "required": [

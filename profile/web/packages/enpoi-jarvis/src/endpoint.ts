@@ -74,6 +74,11 @@ export interface EndpointOptions {
   readonly core: WorkerCore
   readonly bearer: () => Promise<string | undefined>
   readonly log?: (message: string) => void
+  /** PROVISIONAL (doc 113): embedding endpoint on the same authenticated port. */
+  readonly embed?: {
+    embed(input: unknown): Promise<{ status: number; body: unknown }>
+    status(warm: boolean): Promise<{ status: number; body: unknown }>
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -157,8 +162,59 @@ export class ProtocolEndpoint {
     return expected !== undefined && expected.length > 0 && sameToken(token, expected)
   }
 
+  /** Read a bounded JSON body; returns the decoded value or an error response status/body. */
+  private async readJson(req: IncomingMessage): Promise<{ ok: true; value: unknown } | { ok: false; status: number; body: unknown }> {
+    const chunks: Buffer[] = []
+    let bytes = 0
+    try {
+      for await (const chunk of req) {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))
+        bytes += buffer.length
+        if (bytes > MAX_BODY) return { ok: false, status: 413, body: { ok: false, error: { code: 'protocol/body-too-large', message: 'request body is too large' } } }
+        chunks.push(buffer)
+      }
+    } catch {
+      return { ok: false, status: 400, body: { ok: false, error: { code: 'protocol/invalid', message: 'request body could not be read' } } }
+    }
+    try {
+      return { ok: true, value: JSON.parse(Buffer.concat(chunks).toString('utf8')) }
+    } catch {
+      return { ok: false, status: 400, body: { ok: false, error: { code: 'protocol/invalid', message: 'request body is not JSON' } } }
+    }
+  }
+
   private async http(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const path = (req.url ?? '').split('?')[0] ?? ''
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+    const path = url.pathname
+    if (path === '/v1/embed' || path === '/v1/embed/status') {
+      const embed = this.options.embed
+      if (embed === undefined) {
+        respond(res, 503, { ok: false, error: { code: 'embed/unavailable', message: 'the embedding endpoint is not mounted' } })
+        return
+      }
+      if (!(await this.authorized(req))) { respond(res, 401, { ok: false, error: { code: 'auth/refused', message: 'missing or invalid bearer' } }); return }
+      if (path === '/v1/embed/status') {
+        if (req.method !== 'GET') { respond(res, 405, { ok: false, error: { code: 'http/method', message: 'GET required' } }); return }
+        try {
+          const warm = url.searchParams.get('warm') === '1' || url.searchParams.get('warm') === 'true'
+          const answer = await embed.status(warm)
+          respond(res, answer.status, answer.body)
+        } catch (error) {
+          respond(res, 500, { ok: false, error: { code: 'embed/internal', message: error instanceof Error ? error.message : String(error) } })
+        }
+        return
+      }
+      if (req.method !== 'POST') { respond(res, 405, { ok: false, error: { code: 'http/method', message: 'POST required' } }); return }
+      const parsed = await this.readJson(req)
+      if (!parsed.ok) { respond(res, parsed.status, parsed.body); return }
+      try {
+        const answer = await embed.embed(parsed.value)
+        respond(res, answer.status, answer.body)
+      } catch (error) {
+        respond(res, 500, { ok: false, error: { code: 'embed/internal', message: error instanceof Error ? error.message : String(error) } })
+      }
+      return
+    }
     if (HEALTH_PATHS.has(path)) {
       if (req.method !== 'GET') { respond(res, 405, { ok: false, error: { code: 'http/method', message: 'GET required' } }); return }
       if (!(await this.authorized(req))) { respond(res, 401, { ok: false, error: { code: 'auth/refused', message: 'missing or invalid bearer' } }); return }

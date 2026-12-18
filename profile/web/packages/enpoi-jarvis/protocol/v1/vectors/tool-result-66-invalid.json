@@ -1,0 +1,20 @@
+{
+  "schema": "tool-result.schema.json",
+  "valid": false,
+  "data": {
+    "type": "tool.result",
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "ok": true,
+    "isError": false,
+    "content": [
+      {
+        "type": "image",
+        "data": "iVBORw0KGgo=",
+        "mimeType": "image/png"
+      }
+    ],
+    "truncated": false,
+    "originalBytes": 16,
+    "durationMs": 5
+  }
+}

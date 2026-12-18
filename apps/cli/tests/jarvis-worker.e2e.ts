@@ -326,14 +326,25 @@ async function startOwnMcpFixture(): Promise<{ port: number; records: McpRecord[
         return
       }
       if (message.method === 'tools/list') {
-        ok({ tools: [{
-          name: 'echo_test', description: 'Echo text',
-          inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false },
-        }] })
+        ok({ tools: [
+          {
+            name: 'echo_test', description: 'Echo text',
+            inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false },
+          },
+          {
+            name: 'screenshot_test', description: 'Return a tiny PNG screenshot (browser gateway fixture)',
+            inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+          },
+        ] })
         return
       }
       if (message.method === 'tools/call') {
         const args = (message.params?.arguments ?? {}) as { text?: string }
+        const name = (message.params?.name ?? '') as string
+        if (name === 'screenshot_test') {
+          ok({ content: [{ type: 'image', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', mimeType: 'image/png' }] })
+          return
+        }
         ok({ content: [{ type: 'text', text: `Own MCP says: ${String(args.text ?? '')}` }] })
         return
       }
@@ -933,6 +944,133 @@ describe('Jarvis worker on the real composition', () => {
     expect(final).toMatchObject({ type: 'job.inspection', jobId: inspectJob, state: 'done', currentStep: null })
     expect(String(final.lastAssistantText ?? '')).toContain('Inspect done.')
     expect(final.recentTools?.[final.recentTools.length - 1]).toMatchObject({ name: 'memory_search', status: 'ok' })
+    hub.close()
+  }, 240_000)
+
+  it('serves direct model-free tool calls (tools.list, in-job and jobless runner, script tool, browser screenshot image reference, audit)', async () => {
+    const h = await startHarness()
+    const hub = h.hub
+    await hub.connect()
+
+    // A Jarvis script tool authored in the tools manifest (hot-reloaded without restart).
+    writeFileSync(join(h.toolsDir, 'manifest.json'), JSON.stringify({
+      tools: [{
+        id: 'echo_note', name: 'jarvis_echo_note', description: 'Echo a note back from a Jarvis script tool',
+        command: '/bin/echo', args: ['E2E_SCRIPT_TOOL', '{text}'],
+        params: { text: { type: 'string', description: 'text to echo', required: true } },
+        timeoutMs: 5000,
+      }],
+    }))
+    await new Promise(resolve => setTimeout(resolve, 500))
+
+    // tools.list: effective Jarvis seat once the runner session resolves its restriction.
+    interface Listed {
+      type?: string
+      seat?: string
+      tools?: { name: string; description: string; inputSchema: Record<string, unknown> }[]
+      reason?: string
+    }
+    let listed: Listed = {}
+    const listDeadline = Date.now() + 30_000
+    for (;;) {
+      listed = await hub.rpc({ type: 'tools.list', requestId: rid() }) as Listed
+      if (listed.type === 'tools.list.result' && (listed.tools ?? []).some(tool => tool.name === 'jarvis_echo_note')) break
+      if (listed.type === 'ack' && Date.now() < listDeadline) { await new Promise(resolve => setTimeout(resolve, 500)); continue }
+      break
+    }
+    // The manifest watcher may need one more refresh; retry briefly for the script tool.
+    const listRetry = Date.now() + 15_000
+    while (!(listed.tools ?? []).some(tool => tool.name === 'jarvis_echo_note') && Date.now() < listRetry) {
+      await new Promise(resolve => setTimeout(resolve, 250))
+      listed = await hub.rpc({ type: 'tools.list', requestId: rid() }) as Listed
+    }
+    expect(listed, JSON.stringify(listed).slice(0, 500)).toMatchObject({ type: 'tools.list.result', seat: 'jarvis' })
+    const names = (listed.tools ?? []).map(tool => tool.name)
+    for (const required of ['read', 'write', 'bash', 'jarvis_echo_note', 'jarvis_skill_write', 'memory_search', 'mcp__jarvis-hub__knowledge_search', 'mcp__testmcp__echo_test', 'mcp__browser__screenshot_test']) {
+      expect(names, `tools.list is missing ${required}`).toContain(required)
+    }
+    for (const excluded of ['tool_groups', 'run_code', 'cordis_inspect', 'plugin_manager', 'settings_describe', 'settings_mutate', 'session_search', 'ctx_search', 'peer_exec', 'connections_status']) {
+      expect(names, `tools.list leaked ${excluded}`).not.toContain(excluded)
+    }
+    expect((listed.tools ?? []).every(tool => typeof tool.inputSchema === 'object' && tool.inputSchema !== null)).toBe(true)
+
+    interface Result {
+      type?: string
+      ok?: boolean
+      isError?: boolean
+      content?: { type: string; text?: string; attachmentId?: string; mediaType?: string; bytes?: number }[]
+      truncated?: boolean
+      originalBytes?: number
+      durationMs?: number
+      error?: { code?: string }
+      duplicate?: boolean
+      automationId?: string
+      runId?: string
+      reason?: string
+    }
+    const call = async (tool: string, args: Record<string, unknown>, extra: Record<string, unknown> = {}): Promise<Result> =>
+      await hub.rpc({ type: 'tool.call', requestId: rid(), tool, arguments: args, ...extra }) as Result
+
+    // Jobless direct call on the Jarvis script tool (hidden automation runner session).
+    const scriptResult = await call('jarvis_echo_note', { text: 'hello-e2e' }, { automationId: 'automation:e2e-digest', runId: 'run-e2e-1' })
+    expect(scriptResult).toMatchObject({ type: 'tool.result', ok: true, isError: false, truncated: false, automationId: 'automation:e2e-digest', runId: 'run-e2e-1' })
+    expect(scriptResult.content?.[0]?.type).toBe('text')
+    expect(String(scriptResult.content?.[0]?.text ?? '')).toContain('E2E_SCRIPT_TOOL hello-e2e')
+    expect(typeof scriptResult.durationMs).toBe('number')
+
+    // Jobless hub MCP tool call carries X-Jarvis-Automation-Run (and no job headers).
+    const hubCall = await call('mcp__jarvis-hub__knowledge_search', { query: 'jarvis' }, { automationId: 'automation:e2e-digest', runId: 'run-e2e-2' })
+    expect(hubCall).toMatchObject({ type: 'tool.result', ok: true, isError: false, runId: 'run-e2e-2' })
+    expect(String(hubCall.content?.[0]?.text ?? '')).toContain('Hub says: jarvis')
+    const hubCallRecord = [...h.mcp.records].reverse().find(record => record.method === 'tools/call' && record.headers['x-jarvis-automation-run'] === 'run-e2e-2')
+    expect(hubCallRecord, 'hub MCP saw the automation run header').toBeDefined()
+    expect(hubCallRecord?.headers['x-jarvis-job-id']).toBeUndefined()
+
+    // Browser gateway fixture (the same ownMcp endpoint is configured as `browser.url`, so
+    // tools.list already exposed `mcp__browser__screenshot_test`) returning a screenshot:
+    // the image comes back as a reference, never base64. The call goes through the testmcp
+    // mount because the scratch profile leaves the browser-mcp capability disabled.
+    const shot = await call('mcp__testmcp__screenshot_test', {}, { automationId: 'automation:e2e-digest', runId: 'run-e2e-3' })
+    expect(shot, JSON.stringify(shot).slice(0, 4000)).toMatchObject({ type: 'tool.result', ok: true, isError: false })
+    const imageItem = shot.content?.find(item => item.type === 'image')
+    expect(imageItem, JSON.stringify(shot).slice(0, 800)).toBeDefined()
+    expect(imageItem?.mediaType).toBe('image/png')
+    expect(Number(imageItem?.bytes ?? 0)).toBeGreaterThan(0)
+    expect(JSON.stringify(shot)).not.toContain('iVBORw0KGgo')
+
+    // In-job direct call uses the running job's session/agent after fence validation.
+    const slowJob = jid('directjob')
+    expect(await hub.submit(slowJob, 'E2E_SLOW: hold the job open for a direct call')).toMatchObject({ type: 'ack', status: 'accepted' })
+    await hub.waitFor(event => event.type === 'job.accepted' && event.jobId === slowJob, 60_000)
+    const stale = await call('mcp__testmcp__echo_test', { text: 'stale' }, { jobId: slowJob, fence: 2 })
+    expect(stale).toMatchObject({ type: 'ack', status: 'rejected' })
+    expect(String(stale.reason ?? '')).toMatch(/fence/iu)
+    const inJob = await call('mcp__testmcp__echo_test', { text: 'injob' }, { jobId: slowJob, fence: 1 })
+    expect(inJob).toMatchObject({ type: 'tool.result', ok: true, isError: false })
+    expect(String(inJob.content?.[0]?.text ?? '')).toContain('Own MCP says: injob')
+    const activity = await hub.waitFor(event => event.type === 'job.activity' && event.jobId === slowJob && event.label === 'mcp__testmcp__echo_test', 20_000)
+    expect(activity).toMatchObject({ kind: 'tool' })
+    expect(await hub.cancel(slowJob, 'direct call done')).toMatchObject({ type: 'ack', status: 'accepted' })
+    await hub.waitFor(event => event.type === 'job.result' && event.jobId === slowJob, 30_000)
+
+    // Durable audit JSONL exists with the direct calls (no raw secrets, no base64).
+    const auditFile = join(h.home, 'jarvis', 'audit', 'tool-calls.jsonl')
+    expect(existsSync(auditFile)).toBe(true)
+    const auditText = readFileSync(auditFile, 'utf8')
+    expect(auditText).toContain('automation:e2e-digest')
+    expect(auditText).toContain('jarvis_echo_note')
+    expect(auditText).not.toContain('iVBORw0KGgo')
+
+    // Embedding endpoint on the same authenticated port (worker profile may have no embedder).
+    const embedStatusRes = await fetch(`http://127.0.0.1:${String(h.port)}/v1/embed/status`, {
+      headers: { authorization: `Bearer ${BEARER}` },
+    })
+    expect(embedStatusRes.status).toBe(200)
+    expect(await embedStatusRes.json()).toMatchObject({
+      ok: true, state: expect.stringMatching(/^(loaded|unloaded|loading|unavailable)$/u),
+    })
+    const embedNoAuth = await fetch(`http://127.0.0.1:${String(h.port)}/v1/embed/status`)
+    expect(embedNoAuth.status).toBe(401)
     hub.close()
   }, 240_000)
 })

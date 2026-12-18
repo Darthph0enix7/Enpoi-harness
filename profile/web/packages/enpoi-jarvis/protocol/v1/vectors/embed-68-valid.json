@@ -1,0 +1,12 @@
+{
+  "schema": "embed.schema.json",
+  "valid": true,
+  "data": {
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGB",
+    "kind": "document",
+    "texts": [
+      "one note"
+    ],
+    "encoding": "float"
+  }
+}

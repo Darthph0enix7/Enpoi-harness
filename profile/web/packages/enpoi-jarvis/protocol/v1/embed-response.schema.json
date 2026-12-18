@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/embed-response.schema.json",
+  "title": "embed response v1",
+  "description": "PROVISIONAL (doc 113 \u00a71): POST /v1/embed success body. int8-base64 vectors are little-endian signed bytes encoded in base64 and dequantize as value*scale; float vectors are already dequantized normalized components.",
+  "type": "object",
+  "properties": {
+    "model": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "revision": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "fingerprint": {
+      "type": "object",
+      "description": "Complete embedding model identity: the hub re-embeds its notes whenever this changes.",
+      "properties": {
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "revision": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "artifactHash": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "quantization": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "dimensions": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65536
+        },
+        "pooling": {
+          "type": "string",
+          "enum": [
+            "cls",
+            "mean"
+          ]
+        },
+        "normalization": {
+          "type": "string",
+          "enum": [
+            "l2",
+            "none"
+          ]
+        },
+        "prompts": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "doc": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          },
+          "required": [
+            "query",
+            "doc"
+          ],
+          "additionalProperties": false
+        },
+        "maxTokens": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "chunkerVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "model",
+        "revision",
+        "artifactHash",
+        "quantization",
+        "dimensions",
+        "pooling",
+        "normalization",
+        "prompts",
+        "maxTokens",
+        "chunkerVersion"
+      ],
+      "additionalProperties": false
+    },
+    "dimensions": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65536
+    },
+    "scale": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "encoding": {
+      "type": "string",
+      "enum": [
+        "int8-base64",
+        "float"
+      ]
+    },
+    "vectors": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "oneOf": [
+          {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 131072
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "required": [
+    "model",
+    "revision",
+    "fingerprint",
+    "dimensions",
+    "scale",
+    "encoding",
+    "vectors"
+  ],
+  "additionalProperties": false
+}
