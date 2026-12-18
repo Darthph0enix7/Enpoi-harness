@@ -321,7 +321,7 @@ function validateAskClosed(value: Record<string, unknown>): AskClosedEvent {
 }
 
 function validateJobResult(value: Record<string, unknown>): JobResultEvent {
-  validateJobEventBase(value, ['status', 'summary', 'details', 'artifacts', 'usage', 'stopReason', 'effects', 'changes', 'suggestions'],
+  validateJobEventBase(value, ['status', 'summary', 'details', 'artifacts', 'usage', 'stopReason', 'effects', 'changes', 'suggestions', 'trace'],
     ['status', 'summary'])
   if (!['done', 'failed', 'cancelled', 'budget', 'interrupted'].includes(String(value.status))) fail('invalid result status')
   text(value.summary, 'summary', 1, 4096)
@@ -338,9 +338,14 @@ function validateJobResult(value: Record<string, unknown>): JobResultEvent {
   }
   if (value.usage !== undefined) {
     if (!isRecord(value.usage)) fail('"usage" must be an object')
-    keys(value.usage, ['tokens', 'cost'], ['tokens'])
+    keys(value.usage, ['tokens', 'cost', 'input', 'output', 'cacheRead', 'cacheWrite', 'reasoning', 'provider', 'model'], ['tokens'])
     integer(value.usage.tokens, 'usage.tokens', 0)
-    if (value.usage.cost !== undefined && (typeof value.usage.cost !== 'number' || value.usage.cost < 0)) fail('"usage.cost" must be a non-negative number')
+    if (value.usage.cost !== undefined && (typeof value.usage.cost !== 'number' || !Number.isFinite(value.usage.cost) || value.usage.cost < 0)) fail('"usage.cost" must be a non-negative number')
+    for (const bucket of ['input', 'output', 'cacheRead', 'cacheWrite', 'reasoning'] as const) {
+      if (value.usage[bucket] !== undefined) integer(value.usage[bucket], `usage.${bucket}`, 0)
+    }
+    optionalText(value.usage.provider, 'usage.provider', 128)
+    optionalText(value.usage.model, 'usage.model', 128)
   }
   optionalText(value.stopReason, 'stopReason', 200)
   if (value.changes !== undefined) {
@@ -359,11 +364,34 @@ function validateJobResult(value: Record<string, unknown>): JobResultEvent {
     if (!Array.isArray(value.suggestions) || value.suggestions.length > 64) fail('"suggestions" must be an array of at most 64')
     for (const [index, suggestion] of value.suggestions.entries()) {
       if (!isRecord(suggestion)) fail(`"suggestions[${String(index)}]" must be an object`)
-      keys(suggestion, ['kind', 'summary', 'evidence', 'payload'], ['kind', 'summary', 'evidence'])
-      if (!['note', 'skill', 'tool', 'automation', 'memory'].includes(String(suggestion.kind))) fail('"suggestions[].kind" is not a known suggestion kind')
+      keys(suggestion, ['kind', 'summary', 'evidence', 'title', 'body', 'trigger', 'confidence', 'payload'], ['kind', 'summary', 'evidence'])
+      if (!['note', 'skill', 'tool', 'automation', 'memory', 'fact'].includes(String(suggestion.kind))) fail('"suggestions[].kind" is not a known suggestion kind')
       text(suggestion.summary, 'suggestions[].summary', 1, 1000)
       text(suggestion.evidence, 'suggestions[].evidence', 1, 2000)
+      optionalText(suggestion.title, 'suggestions[].title', 200)
+      optionalText(suggestion.body, 'suggestions[].body', 4000)
+      optionalText(suggestion.trigger, 'suggestions[].trigger', 500)
+      if (suggestion.confidence !== undefined && (typeof suggestion.confidence !== 'number' || !Number.isFinite(suggestion.confidence) || suggestion.confidence < 0 || suggestion.confidence > 1)) {
+        fail('"suggestions[].confidence" must be a number between 0 and 1')
+      }
       if (suggestion.payload !== undefined && !isRecord(suggestion.payload)) fail('"suggestions[].payload" must be an object')
+    }
+  }
+  if (value.trace !== undefined) {
+    if (!Array.isArray(value.trace) || value.trace.length > 200) fail('"trace" must be an array of at most 200')
+    for (const [index, entry] of value.trace.entries()) {
+      if (!isRecord(entry)) fail(`"trace[${String(index)}]" must be an object`)
+      keys(entry, ['tool', 'context', 'outcome', 'durationMs'], ['tool', 'context', 'outcome', 'durationMs'])
+      text(entry.tool, 'trace[].tool', 1, 160)
+      if (!Array.isArray(entry.context) || entry.context.length > 24) fail('"trace[].context" must be an array of at most 24')
+      for (const [ci, row] of entry.context.entries()) {
+        if (!isRecord(row)) fail(`"trace[${String(index)}].context[${String(ci)}]" must be an object`)
+        keys(row, ['kind', 'value'], ['kind', 'value'])
+        text(row.kind, 'trace[].context[].kind', 1, 64)
+        text(row.value, 'trace[].context[].value', 1, 1000)
+      }
+      if (entry.outcome !== 'ok' && entry.outcome !== 'error') fail('"trace[].outcome" must be ok or error')
+      integer(entry.durationMs, 'trace[].durationMs', 0)
     }
   }
   if (value.effects === undefined) {
@@ -420,7 +448,7 @@ export function validatePluginEvent(input: unknown): PluginEvent {
 /** Validate one status snapshot (status.get reply and periodic event). */
 export function validateStatus(input: unknown): StatusEvent {
   if (!isRecord(input)) fail('status must be a JSON object')
-  keys(input, ['type', 'pluginVersion', 'protocolVersion', 'orchestrator', 'queued', 'running', 'openAsks', 'subagents', 'routes', 'usage', 'lastError', 'mcp'],
+  keys(input, ['type', 'pluginVersion', 'protocolVersion', 'orchestrator', 'queued', 'running', 'openAsks', 'subagents', 'routes', 'usage', 'lastError', 'mcp', 'notes'],
     ['type', 'pluginVersion', 'protocolVersion', 'orchestrator', 'queued', 'running', 'openAsks', 'subagents', 'routes', 'usage'])
   if (input.type !== 'status') fail('"type" must be "status"')
   text(input.pluginVersion, 'pluginVersion', 1, 64)
@@ -475,6 +503,7 @@ export function validateStatus(input: unknown): StatusEvent {
     text(input.lastError.code, 'lastError.code', 1, 64)
     optionalText(input.lastError.message, 'lastError.message', 500)
   }
+  if (input.notes !== undefined && !['available', 'unavailable', 'disabled'].includes(String(input.notes))) fail('"notes" must be available, unavailable, or disabled')
   if (input.mcp !== undefined) validateMcpStatus(input.mcp)
   return input as unknown as StatusEvent
 }
@@ -486,7 +515,8 @@ export function validateStatus(input: unknown): StatusEvent {
  */
 function validateMcpStatus(input: unknown): void {
   if (!isRecord(input)) fail('"mcp" must be an object')
-  keys(input, ['servers', 'sessions'], ['servers', 'sessions'])
+  keys(input, ['servers', 'sessions', 'notes'], ['servers', 'sessions'])
+  if (input.notes !== undefined && !['available', 'unavailable', 'disabled'].includes(String(input.notes))) fail('"mcp.notes" must be available, unavailable, or disabled')
   if (!Array.isArray(input.servers) || input.servers.length > 64) fail('"mcp.servers" must be an array of at most 64')
   for (const row of input.servers) {
     if (!isRecord(row)) fail('"mcp.servers[]" must be an object')

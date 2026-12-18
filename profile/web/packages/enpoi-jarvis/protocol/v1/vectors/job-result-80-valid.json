@@ -1,0 +1,62 @@
+{
+  "schema": "job-result.schema.json",
+  "valid": true,
+  "data": {
+    "type": "job.result",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1,
+    "status": "done",
+    "summary": "Searched a site and saved the login steps.",
+    "effects": "none",
+    "usage": {
+      "tokens": 1250,
+      "cost": 0.0012,
+      "input": 800,
+      "output": 300,
+      "cacheRead": 100,
+      "cacheWrite": 50,
+      "reasoning": 120,
+      "provider": "openai",
+      "model": "gpt-5"
+    },
+    "trace": [
+      {
+        "tool": "mcp__browser__navigate",
+        "context": [
+          {
+            "kind": "url",
+            "value": "https://example.com/login"
+          },
+          {
+            "kind": "domain",
+            "value": "example.com"
+          },
+          {
+            "kind": "mcp_server",
+            "value": "browser"
+          },
+          {
+            "kind": "tool",
+            "value": "mcp__browser__navigate"
+          }
+        ],
+        "outcome": "ok",
+        "durationMs": 410
+      }
+    ],
+    "suggestions": [
+      {
+        "kind": "fact",
+        "title": "Example login sequence",
+        "body": "Open /login, fill user and password, submit.",
+        "trigger": "example.com",
+        "summary": "Example login is two steps.",
+        "evidence": "Job navigated and observed the dashboard.",
+        "confidence": 0.8,
+        "payload": {
+          "site": "example.com"
+        }
+      }
+    ]
+  }
+}

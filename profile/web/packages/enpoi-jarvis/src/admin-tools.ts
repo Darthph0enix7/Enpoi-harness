@@ -56,7 +56,7 @@ export const JARVIS_SETTINGS_ALLOWED_KEYS: ReadonlySet<string> = new Set([
   'enabled', 'workdir', 'hub', 'listen', 'browser', 'orchestrator', 'subagents',
   'hubRouteOverride', 'allowedRoutes', 'prompt', 'visibility', 'debug', 'memory',
   'jobs', 'limits', 'asks', 'fullAccess', 'roles', 'effects', 'guard', 'resume',
-  'mcpServers', 'skills', 'tools',
+  'mcpServers', 'skills', 'tools', 'notes', 'trace', 'usage',
 ])
 
 const UNSAFE_SEGMENTS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype', '.', '..'])
@@ -638,30 +638,45 @@ export function registerJarvisAdminTools(ctx: Context): void {
   // ── learning suggestions ────────────────────────────────────────────────
   register({
     name: 'jarvis_learning_suggest',
-    description: 'Record one proposed learning suggestion (note, skill, tool, automation or memory) with evidence for the hub to review after the job. Returned in job.result suggestions[].',
+    description: 'Record one proposed learning suggestion (note, skill, tool, automation or fact) with evidence for the hub to review after the job. Pass title, reusable body, optional trigger (URL, domain, command, app) and confidence 0-1. Returned in job.result suggestions[].',
     parameters: {
       type: 'object', additionalProperties: false,
       properties: {
-        kind: { type: 'string', enum: ['note', 'skill', 'tool', 'automation', 'memory'] },
-        summary: { type: 'string', description: 'One-sentence proposal' },
+        kind: { type: 'string', enum: ['note', 'skill', 'tool', 'automation', 'fact', 'memory'] },
+        title: { type: 'string', description: 'Short learning title' },
+        body: { type: 'string', description: 'Reusable learning body or procedure' },
+        trigger: { type: 'string', description: 'When it applies: URL, domain, command, app or topic' },
+        summary: { type: 'string', description: 'One-sentence proposal (defaults to title)' },
         evidence: { type: 'string', description: 'What verified this: job, URL, tool result or observation' },
+        confidence: { type: 'number', description: '0..1 confidence' },
         payload: { type: 'object', description: 'Optional structured draft payload' },
       },
-      required: ['kind', 'summary', 'evidence'],
+      required: ['kind', 'evidence'],
     },
     output: output(defaultRender),
     isConcurrencySafe: () => true,
     async execute(args: Record<string, unknown>, exec?: unknown) {
       const { service } = await requireAdmin(ctx)
       const kind = String(args.kind ?? '')
-      if (!['note', 'skill', 'tool', 'automation', 'memory'].includes(kind)) throw new Error('suggestion kind must be note, skill, tool, automation or memory')
-      const summary = String(args.summary ?? '').trim()
+      if (!['note', 'skill', 'tool', 'automation', 'fact', 'memory'].includes(kind)) throw new Error('suggestion kind must be note, skill, tool, automation, fact or memory')
+      const rawTitle = String(args.title ?? '').trim()
+      const rawBody = String(args.body ?? '').trim()
       const evidence = String(args.evidence ?? '').trim()
-      if (summary === '' || evidence === '') throw new Error('a suggestion needs a summary and evidence')
+      const summary = (String(args.summary ?? '').trim() || rawTitle || rawBody.split(/\r?\n/u)[0]?.slice(0, 200) || '').slice(0, 1000)
+      if (summary === '' || evidence === '') throw new Error('a suggestion needs a summary (or title/body) and evidence')
+      const title = rawTitle === '' ? undefined : rawTitle.slice(0, 200)
+      const trigger = String(args.trigger ?? '').trim()
+      const confidence = typeof args.confidence === 'number' && Number.isFinite(args.confidence)
+        ? Math.max(0, Math.min(1, args.confidence))
+        : undefined
       const suggestion: JobSuggestion = {
         kind: kind as JobSuggestion['kind'],
         summary,
-        evidence,
+        ...title === undefined ? {} : { title },
+        ...rawBody === '' ? {} : { body: rawBody.slice(0, 4000) },
+        ...trigger === '' ? {} : { trigger: trigger.slice(0, 500) },
+        evidence: evidence.slice(0, 2000),
+        ...confidence === undefined ? {} : { confidence },
         ...args.payload !== null && typeof args.payload === 'object' && !Array.isArray(args.payload)
           ? { payload: args.payload as Record<string, unknown> }
           : {},

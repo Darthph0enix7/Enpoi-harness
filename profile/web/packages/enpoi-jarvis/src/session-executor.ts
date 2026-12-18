@@ -21,6 +21,13 @@ import type {
 } from './protocol/types.ts'
 import type { StoredJob } from './state.ts'
 import { randomUUID } from 'node:crypto'
+import { contentText } from './context-extract.ts'
+import {
+  callContext, callHubNotesFor, NotesDedupe, notesMessage, notesToolAvailable, renderNotes, resolveNotesSettings,
+  type NotesSettings, type ToolRegistryLike,
+} from './notes-injection.ts'
+import { TraceRecorder, type JobTraceEntry } from './trace.ts'
+import { UsageAccumulator, type ModelPrice, type UsageDetail } from './usage.ts'
 
 interface AgentLike {
   readonly id?: string
@@ -121,7 +128,25 @@ export interface SessionExecutorOptions {
   readonly guard?: () => { readonly shellTimeoutMs: number; readonly maxShellCallsPerJob: number }
   /** Called when a job starts (before its prompt is queued); e.g. refresh the hub MCP roster. */
   readonly onJobStart?: (job: StoredJob) => void | Promise<void>
+  /** Live notes-injection settings (doc 113 §3): extractors, budget, timeout. */
+  readonly notes?: () => Partial<NotesSettings> | undefined
+  /** Live trace cap (doc 113 §5); default 200. */
+  readonly trace?: () => { readonly maxEntries: number } | undefined
+  /** Live per-route usage prices (USD per 1M tokens) for `usage.cost`. */
+  readonly prices?: () => Readonly<Record<string, ModelPrice>> | undefined
   readonly log?: (message: string) => void
+}
+
+interface ToolHookExecLike {
+  readonly name: string
+  readonly arguments?: unknown
+  readonly agent?: AgentLike & { readonly inject?: (message: unknown) => void }
+  readonly origin?: { readonly sessionId?: string }
+}
+
+interface ToolHookResultLike {
+  readonly isError?: boolean
+  readonly content?: unknown
 }
 
 interface BudgetHandleLike {
@@ -159,6 +184,10 @@ export class SessionExecutor implements Executor {
   private readonly budgets = new Map<string, BudgetHandleLike>()
   private readonly shellCallsByJob = new Map<string, number>()
   private readonly subagentInfo = new Map<string, { id: string; role: string; label: string; jobId: string }>()
+  private readonly notesDedupe = new NotesDedupe()
+  private readonly traces = new Map<string, TraceRecorder>()
+  private readonly usages = new Map<string, UsageAccumulator>()
+  private readonly traceSlots = new WeakMap<object, { jobId: string; seq: number; startedAt: number }>()
 
   constructor(private readonly ctx: Context, private readonly options: SessionExecutorOptions) {}
 
@@ -259,6 +288,42 @@ export class SessionExecutor implements Executor {
     })
     if (execute !== undefined) this.disposers.push(execute)
 
+    // Doc 113 §3/§5: trace timing/order and hub notes injection run only for
+    // tracked Jarvis job sessions (root and sub-agents). Both hooks fail open.
+    const preNotes = on('tools/pre-execute', async (exec: ToolHookExecLike, next: () => Promise<unknown>) => {
+      const job = this.jobForSession(toolSessionId(exec))
+      if (job !== undefined) {
+        try {
+          const seq = this.traceRecorder(job.jobId).begin(exec.name)
+          this.traceSlots.set(exec, { jobId: job.jobId, seq, startedAt: Date.now() })
+        } catch { /* timing is best-effort */ }
+      }
+      return next()
+    })
+    if (preNotes !== undefined) this.disposers.push(preNotes)
+    const postNotes = on('tools/post-execute', async (exec: ToolHookExecLike, result: ToolHookResultLike, next: () => Promise<unknown>) => {
+      const decision = await next()
+      const job = this.jobForSession(toolSessionId(exec))
+      if (job === undefined) return decision
+      try {
+        const settings = resolveNotesSettings(this.options.notes?.())
+        const resultText = contentText(result.content)
+        const context = callContext({ name: exec.name, args: exec.arguments, resultText }, settings)
+        const slot = this.traceSlots.get(exec)
+        const startedAt = slot?.jobId === job.jobId ? slot.startedAt : Date.now()
+        const durationMs = Math.max(0, Date.now() - startedAt)
+        const outcome: 'ok' | 'error' = result.isError === true || (decision as { kind?: string } | undefined)?.kind === 'block' ? 'error' : 'ok'
+        const recorder = this.traceRecorder(job.jobId)
+        if (slot !== undefined && slot.jobId === job.jobId) recorder.complete(slot.seq, { context, outcome, durationMs })
+        else recorder.complete(recorder.begin(exec.name), { context, outcome, durationMs })
+        if (settings.enabled) await this.injectNotes(job, exec, context, settings)
+      } catch (error) {
+        this.options.log?.(`[enpoi-jarvis] notes/trace hook failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      return decision
+    })
+    if (postNotes !== undefined) this.disposers.push(postNotes)
+
     // With the W66 decider seam the core registers a scoped decider; adding
     // these listeners too would forward one ask twice.
     if (this.options.forwardAsks !== false) {
@@ -281,6 +346,10 @@ export class SessionExecutor implements Executor {
       this.options.log?.('[enpoi-jarvis] job session was created but is not live yet')
     }
     this.seedFullAccess(sessionId)
+    // A new fence is a fresh job: reset per-job notes/trace/usage accumulators.
+    this.notesDedupe.forget(job.jobId)
+    this.traces.delete(job.jobId)
+    this.usages.delete(job.jobId)
     this.sessionByJob.set(job.jobId, sessionId)
     this.jobBySession.set(sessionId, job)
     // The job may have been cancelled or superseded while the session was being created.
@@ -351,6 +420,54 @@ export class SessionExecutor implements Executor {
   /** Whether the harness budget already tripped for this job. */
   budgetExceeded(jobId: string): boolean {
     return this.budgets.get(jobId)?.read().terminal === 'budget'
+  }
+
+  /** Detailed cross-tree usage aggregate for one job (behind resultUsageDetail). */
+  usageFor(jobId: string): UsageDetail | undefined {
+    return this.usages.get(jobId)?.detail(this.options.prices?.() ?? {})
+  }
+
+  /** Bounded ordered tool-call trace for one job (behind resultTrace). */
+  traceFor(jobId: string): readonly JobTraceEntry[] {
+    const trace = this.traces.get(jobId)?.snapshot() ?? []
+    return trace.slice(-Math.max(1, Math.min(200, Math.floor(this.options.trace?.()?.maxEntries ?? 200))))
+  }
+
+  private traceRecorder(jobId: string): TraceRecorder {
+    let recorder = this.traces.get(jobId)
+    if (recorder === undefined) {
+      const max = Math.max(1, Math.min(200, Math.floor(this.options.trace?.()?.maxEntries ?? 200)))
+      recorder = new TraceRecorder(max)
+      this.traces.set(jobId, recorder)
+      pruneMap(this.traces, 200)
+    }
+    return recorder
+  }
+
+  private usageAccumulator(jobId: string): UsageAccumulator {
+    let acc = this.usages.get(jobId)
+    if (acc === undefined) {
+      acc = new UsageAccumulator()
+      this.usages.set(jobId, acc)
+      pruneMap(this.usages, 200)
+    }
+    return acc
+  }
+
+  /** Call hub `notes_for` for new context triggers and inject logged notes next step. */
+  private async injectNotes(job: StoredJob, exec: ToolHookExecLike, context: ReturnType<typeof callContext>, settings: NotesSettings): Promise<void> {
+    if (this.notesDedupe.claim(job.jobId, context) === undefined) return
+    const tools = this.ctx.get('tools') as ToolRegistryLike | undefined
+    const agent = exec.agent as (AgentLike & { readonly inject?: (message: unknown) => void }) | undefined
+    if (agent === undefined || typeof agent.inject !== 'function') return
+    if (!notesToolAvailable(tools, agent)) return
+    const result = await callHubNotesFor({ tools, agent, context, tool: exec.name, jobId: job.jobId, timeoutMs: settings.timeoutMs })
+    if (!result.supported || result.notes.length === 0) return
+    const unseen = this.notesDedupe.unseen(job.jobId, result.notes)
+    if (unseen.length === 0) return
+    const rendered = renderNotes(unseen, { tokenBudget: settings.tokenBudget, maxNotes: settings.maxNotes, tool: exec.name })
+    if (rendered === undefined) return
+    agent.inject(notesMessage(rendered.text))
   }
 
   async steer(job: StoredJob, text: string): Promise<void> {
@@ -596,8 +713,8 @@ export class SessionExecutor implements Executor {
       }
       case 'assistant/message': {
         const data = event.data as unknown as {
-          message: { content: readonly { type: string; text?: string }[] }
-          usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number }
+          message: { content: readonly { type: string; text?: string }[]; source?: { provider?: unknown; model?: unknown } }
+          usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number; reasoningTokens?: number }
         }
         const text = textOf(data.message.content)
         if (text.length > 0) {
@@ -608,6 +725,11 @@ export class SessionExecutor implements Executor {
         if (usage !== undefined) {
           const tokens = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
           hooks.usage(job.jobId, tokens)
+          const source = data.message.source
+          this.usageAccumulator(job.jobId).add(usage, {
+            ...typeof source?.provider === 'string' ? { provider: source.provider } : {},
+            ...typeof source?.model === 'string' ? { model: source.model } : {},
+          })
         }
         hooks.event({ type: 'job.activity', jobId: job.jobId, fence: job.fence, kind: 'model', label: 'model response', sessionId })
         return
@@ -652,6 +774,7 @@ export class SessionExecutor implements Executor {
     this.startedJobs.delete(jobId)
     this.pendingPromptByJob.delete(jobId)
     this.shellCallsByJob.delete(jobId)
+    this.notesDedupe.forget(jobId)
     for (const [sessionId, job] of [...this.jobBySession]) {
       if (job.jobId === jobId) this.jobBySession.delete(sessionId)
     }
@@ -973,4 +1096,12 @@ function summarize(text: string, status: ResultStatus): string {
   if (trimmed.length === 0) return status === 'done' ? 'Job finished.' : `Job ended: ${status}.`
   const first = trimmed.split(/\n{2,}/u)[0] ?? trimmed
   return first.length <= 800 ? first : `${first.slice(0, 797)}…`
+}
+
+function pruneMap<K, V>(map: Map<K, V>, max: number): void {
+  while (map.size > max) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
 }

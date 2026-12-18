@@ -1,0 +1,20 @@
+{
+  "schema": "job-result.schema.json",
+  "valid": false,
+  "data": {
+    "type": "job.result",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1,
+    "status": "done",
+    "summary": "Searched a site and saved the login steps.",
+    "effects": "none",
+    "trace": [
+      {
+        "tool": "mcp__browser__navigate",
+        "context": [],
+        "outcome": "maybe",
+        "durationMs": 10
+      }
+    ]
+  }
+}

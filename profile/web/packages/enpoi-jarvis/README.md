@@ -119,5 +119,12 @@ and `mcp` narrowing that can only remove from the role's surface. A global
 sub-agent concurrency cap is still enforced by the harness's own limit.
 
 `job.result` also carries the PROVISIONAL `changes[]` (what Jarvis created/
-changed this job) and `suggestions[]` (proposed notes/skills/tools/automations
-with evidence) arrays — see `/home/adam/dsh-migration/113-jarvis-self-admin-reply.md`.
+changed this job), `suggestions[]` (proposed notes/skills/tools/automations/
+facts) — both behind `protocolExtensions.resultLearning` — plus optional
+`trace[]` (bounded redacted tool-call trace, `protocolExtensions.resultTrace`)
+and extended `usage` buckets (`protocolExtensions.resultUsageDetail`, with
+`usage.tokens`/`usage.cost` always present). Notes injection calls the hub's
+`notes_for` MCP tool on tool-observable context (`notes.extractors`) and
+injects reference-only logged notes; it silently disables when the hub lacks
+the tool. See `/home/adam/dsh-migration/113-jarvis-self-admin-reply.md` and
+`/home/adam/dsh-migration/114-harness-reply-to-113.md`.
