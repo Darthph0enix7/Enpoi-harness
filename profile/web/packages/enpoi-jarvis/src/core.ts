@@ -10,9 +10,10 @@ import { randomUUID } from 'node:crypto'
 import type {
   Ack, AskAnswerRequest, AskAnswerValue, AskKind, AskOption, Effect, JobCancel, JobContext,
   JobInspectRequest, JobInspection, JobInspectionSubagent, JobInspectionTool, JobQuestionRequest,
-  JobChange, JobState, JobSteer, JobSubmit, JobSuggestion, MemoryAddRequest, MemoryConfirmRequest, MemoryRescindRequest,
-  PluginEvent, PluginEventInput, ResultStatus, StatusEvent,
+  JobChange, JobState, JobSteer, JobSubmit, JobSuggestion, JobTraceEntry, MemoryAddRequest, MemoryConfirmRequest, MemoryRescindRequest,
+  PluginEvent, PluginEventInput, ResultStatus, StatusEvent, Usage,
 } from './protocol/types.ts'
+import { buildResultUsage, type UsageDetail } from './usage.ts'
 import { ProtocolError } from './protocol/validate.ts'
 import type { JarvisMemory } from './memory.ts'
 import type { StateStore, StoredJob } from './state.ts'
@@ -47,6 +48,10 @@ export interface Executor {
   budgetExceeded?(jobId: string): boolean
   /** Read-only evidence for `job.inspect` (bounded by depth); optional for scripts. */
   inspect?(job: StoredJob, depth: number): Promise<JobInspectionEvidence | undefined>
+  /** Detailed cross-tree usage (behind resultUsageDetail); optional for scripts. */
+  usageFor?(jobId: string): UsageDetail | undefined
+  /** Bounded ordered tool-call trace (behind resultTrace); optional for scripts. */
+  traceFor?(jobId: string): readonly JobTraceEntry[] | undefined
 }
 
 /** Callbacks an executor uses to report live work. */
@@ -90,6 +95,14 @@ export interface WorkerCoreOptions {
     readonly resumeAfterRestart?: boolean
     /** Emit PROVISIONAL job.result changes[]/suggestions[] (off until the hub decoder accepts them). */
     readonly resultLearning?: boolean
+    /** Emit PROVISIONAL job.result.trace[] (bounded tool-call trace; off for strict hubs). */
+    readonly resultTrace?: boolean
+    /** Emit PROVISIONAL extended suggestion item shape (title/body/trigger/confidence, kind fact); off folds into legacy payload. */
+    readonly resultSuggestionDetail?: boolean
+    /** Emit PROVISIONAL extended job.result.usage buckets/provider/model (off for strict hubs). */
+    readonly resultUsageDetail?: boolean
+    /** Emit PROVISIONAL top-level status.notes (off for strict hubs; mcp.notes is always additive). */
+    readonly statusNotes?: boolean
     /** Maximum jobs running (or started) at once; default 3. 1 = old serial behaviour. */
     readonly maxConcurrent?: number
   }
@@ -101,6 +114,8 @@ export interface WorkerCoreOptions {
   readonly changesFor?: (jobId: string) => readonly JobChange[] | undefined
   /** PROVISIONAL: learning suggestions recorded during this job (included in job.result). */
   readonly suggestionsFor?: (jobId: string) => readonly JobSuggestion[] | undefined
+  /** Hub notes availability for status (`available` | `unavailable` | `disabled`). */
+  readonly notesStatus?: () => 'available' | 'unavailable' | 'disabled'
   readonly now?: () => number
 }
 
@@ -223,6 +238,8 @@ export class WorkerCore {
         this.emit({
           type: 'job.result', jobId: job.jobId, fence: job.fence, status: 'interrupted',
           summary: 'The plugin restarted before this job finished.', stopReason: 'restart', effects: 'unknown',
+          usage: this.resultUsage(job.jobId),
+          ...this.resultExtras(job.jobId),
         })
       }
     }
@@ -469,6 +486,11 @@ export class WorkerCore {
         subagents: settings.subagentsRoute ?? 'inherit',
       },
       usage: jobs.filter(job => job.usage > 0).map(job => ({ jobId: job.jobId, tokens: job.usage })),
+      ...(() => {
+        if (settings.statusNotes !== true) return {}
+        const notes = this.options.notesStatus?.()
+        return notes === undefined ? {} : { notes }
+      })(),
       ...this.state.value.lastError === undefined ? {} : { lastError: { code: 'worker', message: this.state.value.lastError } },
       ...(() => {
         const mcp = this.options.mcpStatus?.()
@@ -584,15 +606,40 @@ export class WorkerCore {
     void this.state.save()
   }
 
-  private resultExtras(jobId: string): { changes?: readonly JobChange[]; suggestions?: readonly JobSuggestion[] } {
+  private resultExtras(jobId: string): {
+    changes?: readonly JobChange[]
+    suggestions?: readonly JobSuggestion[]
+    trace?: readonly JobTraceEntry[]
+  } {
+    const settings = this.options.settings()
+    const extras: {
+      changes?: readonly JobChange[]
+      suggestions?: readonly JobSuggestion[]
+      trace?: readonly JobTraceEntry[]
+    } = {}
     // A strict hub decoder rejects unknown job.result fields; stay off until enabled.
-    if (this.options.settings().resultLearning !== true) return {}
-    const changes = this.options.changesFor?.(jobId)
-    const suggestions = this.options.suggestionsFor?.(jobId)
-    return {
-      ...changes !== undefined && changes.length > 0 ? { changes: changes.slice(0, 64) } : {},
-      ...suggestions !== undefined && suggestions.length > 0 ? { suggestions: suggestions.slice(0, 64) } : {},
+    if (settings.resultLearning === true) {
+      const changes = this.options.changesFor?.(jobId)
+      const suggestions = this.options.suggestionsFor?.(jobId)
+      if (changes !== undefined && changes.length > 0) extras.changes = changes.slice(0, 64)
+      if (suggestions !== undefined && suggestions.length > 0) {
+        const extended = settings.resultSuggestionDetail === true
+        extras.suggestions = suggestions.slice(0, 64).map(suggestion => prepareSuggestionForWire(suggestion, extended))
+      }
     }
+    if (settings.resultTrace === true) {
+      const trace = this.executor.traceFor?.(jobId)
+      if (trace !== undefined && trace.length > 0) extras.trace = trace.slice(-200)
+    }
+    return extras
+  }
+
+  /** Build the job.result usage object (always present; extended buckets gated). */
+  private resultUsage(jobId: string): Usage {
+    const job = this.state.job(jobId)
+    const tokens = job?.usage ?? 0
+    const detail = this.executor.usageFor?.(jobId)
+    return buildResultUsage(tokens, detail, this.options.settings().resultUsageDetail === true)
   }
 
   private finish(jobId: string, status: ResultStatus, summary: string, details?: string, emit = true, effects?: Effect): void {
@@ -612,7 +659,7 @@ export class WorkerCore {
       this.emit({
         type: 'job.result', jobId, fence: job.fence, status, summary,
         ...details === undefined ? {} : { details: details.length > 65536 ? details.slice(0, 65533) + '…' : details },
-        usage: { tokens: job.usage },
+        usage: this.resultUsage(jobId),
         stopReason: status,
         effects: declared,
         ...this.resultExtras(jobId),
@@ -702,7 +749,7 @@ export class WorkerCore {
     this.closeAsks(job.jobId, 'expired', 'timeout')
     this.emit({
       type: 'job.result', jobId: job.jobId, fence: job.fence, status: 'budget',
-      summary: `Stopped at the job budget: ${reason}.`, usage: { tokens: job.usage }, stopReason: reason, effects: 'unknown',
+      summary: `Stopped at the job budget: ${reason}.`, usage: this.resultUsage(job.jobId), stopReason: reason, effects: 'unknown',
       ...this.resultExtras(job.jobId),
     })
     void this.state.save()
@@ -807,6 +854,35 @@ export class WorkerCore {
   /** Debug flag for activity projection. */
   get debug(): boolean {
     return this.options.settings().debug
+  }
+}
+
+/**
+ * Shape one learning suggestion for the wire. Extended shape (doc 113 §4:
+ * `{kind note|skill|tool|automation|fact, title, body, trigger?, evidence,
+ * confidence}` plus legacy `summary`/`payload`) requires the hub decoder to
+ * accept those fields; when `protocolExtensions.resultSuggestionDetail` is
+ * off, `fact` downgrades to the hub's current `memory` kind and the extra
+ * fields ride inside the already-allowed `payload` object so the strict hub
+ * still decodes the result.
+ * @param suggestion - internal suggestion.
+ * @param extended - whether the extended wire shape is enabled.
+ * @returns wire suggestion.
+ */
+export function prepareSuggestionForWire(suggestion: JobSuggestion, extended: boolean): JobSuggestion {
+  if (extended) return suggestion
+  const { title, body, trigger, confidence, ...base } = suggestion
+  const learning: Record<string, unknown> = {
+    ...title === undefined ? {} : { title },
+    ...body === undefined ? {} : { body },
+    ...trigger === undefined ? {} : { trigger },
+    ...confidence === undefined ? {} : { confidence },
+  }
+  const payload = { ...suggestion.payload ?? {}, ...Object.keys(learning).length === 0 ? {} : { learning } }
+  return {
+    ...base,
+    kind: suggestion.kind === 'fact' ? 'memory' : suggestion.kind,
+    ...Object.keys(payload).length === 0 ? {} : { payload },
   }
 }
 

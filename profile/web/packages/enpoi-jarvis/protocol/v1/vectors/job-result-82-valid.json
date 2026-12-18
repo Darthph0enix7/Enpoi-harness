@@ -1,0 +1,22 @@
+{
+  "schema": "job-result.schema.json",
+  "valid": true,
+  "data": {
+    "type": "job.result",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1,
+    "status": "done",
+    "summary": "Searched a site and saved the login steps.",
+    "effects": "none",
+    "usage": {
+      "tokens": 10
+    },
+    "suggestions": [
+      {
+        "kind": "memory",
+        "summary": "Classic suggestion.",
+        "evidence": "Job observed it."
+      }
+    ]
+  }
+}

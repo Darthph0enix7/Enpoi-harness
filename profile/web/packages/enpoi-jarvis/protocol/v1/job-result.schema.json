@@ -75,6 +75,41 @@
         "cost": {
           "type": "number",
           "minimum": 0
+        },
+        "input": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "PROVISIONAL (doc 113 \u00a76): Uncached prompt input tokens. Emitted only behind protocolExtensions.resultUsageDetail."
+        },
+        "output": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "PROVISIONAL (doc 113 \u00a76): Output tokens (includes reasoning). Emitted only behind protocolExtensions.resultUsageDetail."
+        },
+        "cacheRead": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "PROVISIONAL (doc 113 \u00a76): Prompt cache-read tokens. Emitted only behind protocolExtensions.resultUsageDetail."
+        },
+        "cacheWrite": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "PROVISIONAL (doc 113 \u00a76): Prompt cache-write tokens. Emitted only behind protocolExtensions.resultUsageDetail."
+        },
+        "reasoning": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "PROVISIONAL (doc 113 \u00a76): Reasoning output subset (also counted in output). Emitted only behind protocolExtensions.resultUsageDetail."
+        },
+        "provider": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "PROVISIONAL (doc 113 \u00a76): provider of the primary (largest-token) route. Emitted only behind protocolExtensions.resultUsageDetail."
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "PROVISIONAL (doc 113 \u00a76): model of the primary (largest-token) route. Emitted only behind protocolExtensions.resultUsageDetail."
         }
       },
       "required": [
@@ -155,7 +190,8 @@
               "skill",
               "tool",
               "automation",
-              "memory"
+              "memory",
+              "fact"
             ]
           },
           "summary": {
@@ -170,6 +206,27 @@
           },
           "payload": {
             "type": "object"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "PROVISIONAL (doc 113 \u00a74): short learning title (defaults to summary)."
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 4000,
+            "description": "PROVISIONAL (doc 113 \u00a74): reusable learning body or procedure."
+          },
+          "trigger": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "PROVISIONAL (doc 113 \u00a74): when the learning applies (URL, domain, command, app, topic)."
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "PROVISIONAL (doc 113 \u00a74): worker confidence 0..1."
           }
         },
         "required": [
@@ -178,6 +235,64 @@
           "evidence"
         ],
         "additionalProperties": false
+      }
+    },
+    "trace": {
+      "type": "array",
+      "maxItems": 200,
+      "description": "PROVISIONAL (doc 113 \u00a75): bounded ordered tool calls with extracted context, outcome and duration; never raw arguments or results. Emitted only behind protocolExtensions.resultTrace.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "tool": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "context": {
+            "type": "array",
+            "minItems": 0,
+            "maxItems": 24,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "value": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1000
+                }
+              },
+              "required": [
+                "kind",
+                "value"
+              ]
+            }
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "error"
+            ]
+          },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "tool",
+          "context",
+          "outcome",
+          "durationMs"
+        ]
       }
     }
   },

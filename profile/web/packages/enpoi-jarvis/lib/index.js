@@ -2,14 +2,19 @@ var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
-var __esm = (fn, res) => function __init() {
-  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+var __esm = (fn, res, err) => function __init() {
+  if (err) throw err[0];
+  try {
+    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+  } catch (e) {
+    throw err = [e], e;
+  }
 };
 var __export = (target, all) => {
   for (var name2 in all)
@@ -74,6 +79,7 @@ var init_remote = __esm({
         this.admin = admin;
         __runInitializers(_init, 5, this);
       }
+      admin;
       async status() {
         return await this.admin.status();
       }
@@ -169,7 +175,7 @@ var init_remote = __esm({
 });
 
 // src/index.ts
-import { existsSync as existsSync6, mkdirSync as mkdirSync6, readdirSync as readdirSync2, readFileSync as readFileSync5, rmSync as rmSync2 } from "node:fs";
+import { existsSync as existsSync7, mkdirSync as mkdirSync6, readdirSync as readdirSync2, readFileSync as readFileSync5, rmSync as rmSync2 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { join as join5 } from "node:path";
 import { scopeOf } from "@deepseek-ai/dsh-scope";
@@ -177,6 +183,140 @@ import Schema from "@deepseek-ai/schemastery";
 
 // src/core.ts
 import { randomUUID } from "node:crypto";
+
+// src/usage.ts
+function count(value) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+var UsageAccumulator = class {
+  input = 0;
+  output = 0;
+  cacheRead = 0;
+  cacheWrite = 0;
+  reasoning = 0;
+  routes = /* @__PURE__ */ new Map();
+  /**
+   * Add one assistant message's usage buckets and route.
+   * @param buckets - provider-reported token buckets.
+   * @param route - message source provider/model, when present.
+   * @returns tokens added (the existing `usage.tokens` total contribution).
+   */
+  add(buckets, route) {
+    const input = count(buckets.inputTokens);
+    const output2 = count(buckets.outputTokens);
+    const cacheRead = count(buckets.cacheReadTokens);
+    const cacheWrite = count(buckets.cacheWriteTokens);
+    const reasoning = count(buckets.reasoningTokens);
+    const tokens = input + output2 + cacheRead + cacheWrite;
+    if (tokens === 0 && reasoning === 0) return 0;
+    this.input += input;
+    this.output += output2;
+    this.cacheRead += cacheRead;
+    this.cacheWrite += cacheWrite;
+    this.reasoning += reasoning;
+    const provider = typeof route?.provider === "string" ? route.provider.trim() : "";
+    const model = typeof route?.model === "string" ? route.model.trim() : "";
+    if (provider !== "" || model !== "") {
+      const key = `${provider}/${model}`;
+      const current = this.routes.get(key) ?? { provider, model, tokens: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+      current.tokens += tokens;
+      current.input += input;
+      current.output += output2;
+      current.cacheRead += cacheRead;
+      current.cacheWrite += cacheWrite;
+      this.routes.delete(key);
+      this.routes.set(key, current);
+    }
+    return tokens;
+  }
+  /** Existing total token count (input + output + cacheRead + cacheWrite). */
+  get tokens() {
+    return this.input + this.output + this.cacheRead + this.cacheWrite;
+  }
+  /**
+   * Build the detailed aggregate; cost is computed when every contributing
+   * route has a configured price.
+   * @param prices - optional map of `provider/model` to USD per-million rates.
+   * @returns the detailed usage, or undefined when nothing was recorded.
+   */
+  detail(prices = {}) {
+    if (this.input === 0 && this.output === 0 && this.cacheRead === 0 && this.cacheWrite === 0 && this.reasoning === 0) return void 0;
+    let primary;
+    for (const row of this.routes.values()) {
+      if (primary === void 0 || row.tokens >= primary.tokens) primary = row;
+    }
+    const provider = primary?.provider ?? "";
+    const model = primary?.model ?? "";
+    const cost = computeCost(this.routes.values(), prices);
+    return {
+      tokens: this.tokens,
+      input: this.input,
+      output: this.output,
+      cacheRead: this.cacheRead,
+      cacheWrite: this.cacheWrite,
+      reasoning: this.reasoning,
+      provider,
+      model,
+      ...cost === void 0 ? {} : { cost }
+    };
+  }
+};
+function computeCost(routes, prices) {
+  let total = 0;
+  let priced = 0;
+  for (const route of routes) {
+    if (route.tokens === 0) continue;
+    const key = `${route.provider}/${route.model}`;
+    const price = prices[key];
+    if (price === void 0 || !validPrice(price)) return void 0;
+    const cacheReadRate = price.cacheRead ?? price.input;
+    const cacheWriteRate = price.cacheWrite ?? price.input;
+    total += (route.input * price.input + route.output * price.output + route.cacheRead * cacheReadRate + route.cacheWrite * cacheWriteRate) / 1e6;
+    priced += 1;
+  }
+  if (priced === 0) return void 0;
+  return Math.round(total * 1e6) / 1e6;
+}
+function validPrice(price) {
+  return Number.isFinite(price.input) && price.input >= 0 && Number.isFinite(price.output) && price.output >= 0 && (price.cacheRead === void 0 || Number.isFinite(price.cacheRead) && price.cacheRead >= 0) && (price.cacheWrite === void 0 || Number.isFinite(price.cacheWrite) && price.cacheWrite >= 0);
+}
+function normalizePrices(input) {
+  const out = {};
+  if (input === null || typeof input !== "object" || Array.isArray(input)) return out;
+  for (const [route, raw] of Object.entries(input)) {
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const record = raw;
+    const priceInput = typeof record.input === "number" && Number.isFinite(record.input) && record.input >= 0 ? record.input : void 0;
+    const output2 = typeof record.output === "number" && Number.isFinite(record.output) && record.output >= 0 ? record.output : void 0;
+    if (priceInput === void 0 || output2 === void 0) continue;
+    const cacheRead = typeof record.cacheRead === "number" && Number.isFinite(record.cacheRead) && record.cacheRead >= 0 ? record.cacheRead : void 0;
+    const cacheWrite = typeof record.cacheWrite === "number" && Number.isFinite(record.cacheWrite) && record.cacheWrite >= 0 ? record.cacheWrite : void 0;
+    out[route.trim()] = {
+      input: priceInput,
+      output: output2,
+      ...cacheRead === void 0 ? {} : { cacheRead },
+      ...cacheWrite === void 0 ? {} : { cacheWrite }
+    };
+  }
+  return out;
+}
+function buildResultUsage(tokens, detail, extended) {
+  const base = {
+    tokens: Math.max(0, Math.floor(tokens)),
+    ...detail?.cost === void 0 ? {} : { cost: detail.cost }
+  };
+  if (!extended) return base;
+  return {
+    ...base,
+    input: detail?.input ?? 0,
+    output: detail?.output ?? 0,
+    cacheRead: detail?.cacheRead ?? 0,
+    cacheWrite: detail?.cacheWrite ?? 0,
+    reasoning: detail?.reasoning ?? 0,
+    ...detail?.provider === void 0 || detail.provider === "" ? {} : { provider: detail.provider },
+    ...detail?.model === void 0 || detail.model === "" ? {} : { model: detail.model }
+  };
+}
 
 // src/protocol/validate.ts
 var ProtocolError = class extends Error {
@@ -191,6 +331,8 @@ var ProtocolError = class extends Error {
     this.details = details;
     this.name = "ProtocolError";
   }
+  code;
+  details;
 };
 var JOB_ID = /^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u;
 var REQUEST_ID = /^req_[0-9A-Za-z]{8,64}$/u;
@@ -518,6 +660,7 @@ var WorkerCore = class {
       ask: (jobId2, kind, text2, options2, tool, effect) => this.openAskWithId(jobId2, kind, text2, options2, tool, effect)
     };
   }
+  options;
   state;
   memory;
   executor;
@@ -559,7 +702,9 @@ var WorkerCore = class {
           status: "interrupted",
           summary: "The plugin restarted before this job finished.",
           stopReason: "restart",
-          effects: "unknown"
+          effects: "unknown",
+          usage: this.resultUsage(job.jobId),
+          ...this.resultExtras(job.jobId)
         });
       }
     }
@@ -804,6 +949,11 @@ var WorkerCore = class {
         subagents: settings.subagentsRoute ?? "inherit"
       },
       usage: jobs.filter((job) => job.usage > 0).map((job) => ({ jobId: job.jobId, tokens: job.usage })),
+      ...(() => {
+        if (settings.statusNotes !== true) return {};
+        const notes = this.options.notesStatus?.();
+        return notes === void 0 ? {} : { notes };
+      })(),
       ...this.state.value.lastError === void 0 ? {} : { lastError: { code: "worker", message: this.state.value.lastError } },
       ...(() => {
         const mcp = this.options.mcpStatus?.();
@@ -909,13 +1059,29 @@ var WorkerCore = class {
     void this.state.save();
   }
   resultExtras(jobId2) {
-    if (this.options.settings().resultLearning !== true) return {};
-    const changes = this.options.changesFor?.(jobId2);
-    const suggestions = this.options.suggestionsFor?.(jobId2);
-    return {
-      ...changes !== void 0 && changes.length > 0 ? { changes: changes.slice(0, 64) } : {},
-      ...suggestions !== void 0 && suggestions.length > 0 ? { suggestions: suggestions.slice(0, 64) } : {}
-    };
+    const settings = this.options.settings();
+    const extras = {};
+    if (settings.resultLearning === true) {
+      const changes = this.options.changesFor?.(jobId2);
+      const suggestions = this.options.suggestionsFor?.(jobId2);
+      if (changes !== void 0 && changes.length > 0) extras.changes = changes.slice(0, 64);
+      if (suggestions !== void 0 && suggestions.length > 0) {
+        const extended = settings.resultSuggestionDetail === true;
+        extras.suggestions = suggestions.slice(0, 64).map((suggestion) => prepareSuggestionForWire(suggestion, extended));
+      }
+    }
+    if (settings.resultTrace === true) {
+      const trace = this.executor.traceFor?.(jobId2);
+      if (trace !== void 0 && trace.length > 0) extras.trace = trace.slice(-200);
+    }
+    return extras;
+  }
+  /** Build the job.result usage object (always present; extended buckets gated). */
+  resultUsage(jobId2) {
+    const job = this.state.job(jobId2);
+    const tokens = job?.usage ?? 0;
+    const detail = this.executor.usageFor?.(jobId2);
+    return buildResultUsage(tokens, detail, this.options.settings().resultUsageDetail === true);
   }
   finish(jobId2, status, summary, details, emit = true, effects) {
     const job = this.state.job(jobId2);
@@ -935,7 +1101,7 @@ var WorkerCore = class {
         status,
         summary,
         ...details === void 0 ? {} : { details: details.length > 65536 ? details.slice(0, 65533) + "\u2026" : details },
-        usage: { tokens: job.usage },
+        usage: this.resultUsage(jobId2),
         stopReason: status,
         effects: declared,
         ...this.resultExtras(jobId2)
@@ -989,13 +1155,13 @@ var WorkerCore = class {
   }
   /** Record one tool call; a tool-call ceiling is a budget terminal. */
   noteToolCall(jobId2, toolName) {
-    const count = (this.toolCalls.get(jobId2) ?? 0) + 1;
-    this.toolCalls.set(jobId2, count);
+    const count2 = (this.toolCalls.get(jobId2) ?? 0) + 1;
+    this.toolCalls.set(jobId2, count2);
     if (!this.isReadOnlyTool(toolName)) this.mutatingJobs.add(jobId2);
     const job = this.state.job(jobId2);
     if (job === void 0) return;
     const limits2 = this.effectiveLimits(job);
-    if (limits2.toolCalls > 0 && count > limits2.toolCalls) this.budget(job, `tool call limit ${String(limits2.toolCalls)} reached`);
+    if (limits2.toolCalls > 0 && count2 > limits2.toolCalls) this.budget(job, `tool call limit ${String(limits2.toolCalls)} reached`);
   }
   checkLimits(only) {
     const jobs = only === void 0 ? this.state.jobs() : [only];
@@ -1029,7 +1195,7 @@ var WorkerCore = class {
       fence: job.fence,
       status: "budget",
       summary: `Stopped at the job budget: ${reason}.`,
-      usage: { tokens: job.usage },
+      usage: this.resultUsage(job.jobId),
       stopReason: reason,
       effects: "unknown",
       ...this.resultExtras(job.jobId)
@@ -1137,6 +1303,22 @@ var WorkerCore = class {
     return this.options.settings().debug;
   }
 };
+function prepareSuggestionForWire(suggestion, extended) {
+  if (extended) return suggestion;
+  const { title, body, trigger, confidence, ...base } = suggestion;
+  const learning = {
+    ...title === void 0 ? {} : { title },
+    ...body === void 0 ? {} : { body },
+    ...trigger === void 0 ? {} : { trigger },
+    ...confidence === void 0 ? {} : { confidence }
+  };
+  const payload = { ...suggestion.payload ?? {}, ...Object.keys(learning).length === 0 ? {} : { learning } };
+  return {
+    ...base,
+    kind: suggestion.kind === "fact" ? "memory" : suggestion.kind,
+    ...Object.keys(payload).length === 0 ? {} : { payload }
+  };
+}
 function askOpenEvent(ask) {
   return {
     type: "ask.open",
@@ -1494,7 +1676,7 @@ function toFact(row) {
 }
 
 // src/admin-tools.ts
-var SELF_ADMIN_KEY = Symbol.for("dsh.enpoi-jarvis.selfAdminService");
+var SELF_ADMIN_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi-jarvis.selfAdminService");
 function setJarvisSelfAdminService(service) {
   const store = globalThis;
   if (service === void 0) delete store[SELF_ADMIN_KEY];
@@ -1527,7 +1709,10 @@ var JARVIS_SETTINGS_ALLOWED_KEYS = /* @__PURE__ */ new Set([
   "resume",
   "mcpServers",
   "skills",
-  "tools"
+  "tools",
+  "notes",
+  "trace",
+  "usage"
 ]);
 var UNSAFE_SEGMENTS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype", ".", ".."]);
 function assertJarvisSettingsPath(raw) {
@@ -2088,31 +2273,44 @@ function registerJarvisAdminTools(ctx) {
   });
   register({
     name: "jarvis_learning_suggest",
-    description: "Record one proposed learning suggestion (note, skill, tool, automation or memory) with evidence for the hub to review after the job. Returned in job.result suggestions[].",
+    description: "Record one proposed learning suggestion (note, skill, tool, automation or fact) with evidence for the hub to review after the job. Pass title, reusable body, optional trigger (URL, domain, command, app) and confidence 0-1. Returned in job.result suggestions[].",
     parameters: {
       type: "object",
       additionalProperties: false,
       properties: {
-        kind: { type: "string", enum: ["note", "skill", "tool", "automation", "memory"] },
-        summary: { type: "string", description: "One-sentence proposal" },
+        kind: { type: "string", enum: ["note", "skill", "tool", "automation", "fact", "memory"] },
+        title: { type: "string", description: "Short learning title" },
+        body: { type: "string", description: "Reusable learning body or procedure" },
+        trigger: { type: "string", description: "When it applies: URL, domain, command, app or topic" },
+        summary: { type: "string", description: "One-sentence proposal (defaults to title)" },
         evidence: { type: "string", description: "What verified this: job, URL, tool result or observation" },
+        confidence: { type: "number", description: "0..1 confidence" },
         payload: { type: "object", description: "Optional structured draft payload" }
       },
-      required: ["kind", "summary", "evidence"]
+      required: ["kind", "evidence"]
     },
     output: output(defaultRender),
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const { service } = await requireAdmin(ctx);
       const kind = String(args.kind ?? "");
-      if (!["note", "skill", "tool", "automation", "memory"].includes(kind)) throw new Error("suggestion kind must be note, skill, tool, automation or memory");
-      const summary = String(args.summary ?? "").trim();
+      if (!["note", "skill", "tool", "automation", "fact", "memory"].includes(kind)) throw new Error("suggestion kind must be note, skill, tool, automation, fact or memory");
+      const rawTitle = String(args.title ?? "").trim();
+      const rawBody = String(args.body ?? "").trim();
       const evidence = String(args.evidence ?? "").trim();
-      if (summary === "" || evidence === "") throw new Error("a suggestion needs a summary and evidence");
+      const summary = (String(args.summary ?? "").trim() || rawTitle || rawBody.split(/\r?\n/u)[0]?.slice(0, 200) || "").slice(0, 1e3);
+      if (summary === "" || evidence === "") throw new Error("a suggestion needs a summary (or title/body) and evidence");
+      const title = rawTitle === "" ? void 0 : rawTitle.slice(0, 200);
+      const trigger = String(args.trigger ?? "").trim();
+      const confidence = typeof args.confidence === "number" && Number.isFinite(args.confidence) ? Math.max(0, Math.min(1, args.confidence)) : void 0;
       const suggestion = {
         kind,
         summary,
-        evidence,
+        ...title === void 0 ? {} : { title },
+        ...rawBody === "" ? {} : { body: rawBody.slice(0, 4e3) },
+        ...trigger === "" ? {} : { trigger: trigger.slice(0, 500) },
+        evidence: evidence.slice(0, 2e3),
+        ...confidence === void 0 ? {} : { confidence },
         ...args.payload !== null && typeof args.payload === "object" && !Array.isArray(args.payload) ? { payload: args.payload } : {}
       };
       service.recordSuggestion(sessionOf(exec), suggestion);
@@ -2198,17 +2396,33 @@ function registerPresetMemoryTools(ctx, memory, options) {
       }
     },
     isConcurrencySafe: () => true,
-    async execute(args) {
+    async execute(args, exec) {
       const fact2 = String(args.fact ?? "").trim().slice(0, 400);
       if (fact2.length === 0) return { saved: false, note: "empty fact" };
+      const category = String(args.category ?? "PROJECT");
+      const tags = String(args.tags ?? "");
       try {
         const result = memory.add({
           fact: fact2,
-          category: String(args.category ?? "PROJECT"),
-          tags: String(args.tags ?? ""),
+          category,
+          tags,
           trust: "jarvis-session",
           origin: "jarvis-session"
         });
+        try {
+          const sessionId = exec?.agent?.session?.id ?? exec?.agent?.session?.header?.id;
+          getJarvisSelfAdminService()?.recordSuggestion(sessionId, {
+            kind: "fact",
+            summary: fact2,
+            title: fact2.slice(0, 200),
+            body: fact2,
+            trigger: category,
+            evidence: "memory_save in Jarvis session (local Jarvis memory cache)",
+            confidence: 0.9,
+            payload: { fact: fact2, category, ...tags === "" ? {} : { tags } }
+          });
+        } catch {
+        }
         return result.duplicate ? { saved: false, id: result.factId, state: "committed", note: "Duplicate fact already stored" } : { saved: true, id: result.factId, state: "committed", note: `Saved as ${result.factId}` };
       } catch (error) {
         return { saved: false, note: error instanceof Error ? error.message : String(error) };
@@ -2607,8 +2821,11 @@ never the hub credential), \`jarvis_mcp_save\`/\`jarvis_mcp_enable\`,
 \`jarvis_skill_write\`, \`jarvis_tool_create\`, \`jarvis_role_save\`,
 \`jarvis_seat_groups_set\` (Jarvis seat only). Every mutation is recorded in
 the job's \`changes[]\` automatically. Use \`jarvis_learning_suggest\` for
-proposed notes/skills/tools/automations with evidence (returned in
-\`suggestions[]\`).
+proposed notes/skills/tools/automations/facts with evidence (kind, title,
+body, trigger, evidence, confidence; returned in \`suggestions[]\`). Record a
+learning whenever the job taught a reusable login sequence, procedure,
+correction or preference; \`memory_save\` facts are also sent as \`fact\`
+suggestions and stay in the local Jarvis memory cache.
 
 Deletions need the operator's explicit request: \`jarvis_mcp_remove\`,
 \`jarvis_skill_delete\`, \`jarvis_tool_remove\` and \`jarvis_role_remove\`
@@ -2678,6 +2895,9 @@ The hub owns the operator's canonical memory, schedule, approvals and durable jo
 - For substantial, parallel or specialised work, dispatch sub-agents and choose the role: \`errand\` for browser and device actions, \`organizer\` for calendar, Tasks, rules and automations, \`librarian\` for research, and the harness roles \`fixer\`, \`explorer\` and \`designer\` for engineering work.
 - One job may arrive while another runs. Keep the orchestrator responsive: dispatch instead of serialising avoidable work.
 - Prefer a concrete plan with visible progress over a long silence. Report progress in one plain sentence.
+
+## Learning
+When a job teaches you something reusable, record it with \`jarvis_learning_suggest\` before you finish: a site's login sequence or navigation steps, a working procedure, a correction the operator made, or a preference they stated. Pass \`kind\` (\`note\`, \`skill\`, \`tool\`, \`automation\` or \`fact\`), a short \`title\`, the reusable \`body\`, the \`trigger\` it applies to when there is one (URL, domain, command, app), the \`evidence\` you saw, and your \`confidence\` (0\u20131). The hub stores these and re-injects them later. Durable operator facts saved with \`memory_save\` are also sent to the hub as \`fact\` learnings; never store secrets or credentials in either.
 
 ## Asking
 Ask only what you cannot determine from the hub's context, memory or tools. The fast agent may answer for the operator; otherwise it asks the operator. State the decision you need, the options, and the effect of each. Never ask for a credential. Never claim an approval you did not receive.
@@ -3567,6 +3787,7 @@ var JarvisAdmin = class {
   constructor(deps) {
     this.deps = deps;
   }
+  deps;
   settingsHandle() {
     return this.deps.settings();
   }
@@ -4469,6 +4690,7 @@ var ProtocolEndpoint = class {
   constructor(options) {
     this.options = options;
   }
+  options;
   server;
   wss;
   socket;
@@ -4672,6 +4894,725 @@ function bounded(reason) {
 
 // src/session-executor.ts
 import { randomUUID as randomUUID3 } from "node:crypto";
+
+// src/context-extract.ts
+import { existsSync as existsSync5 } from "node:fs";
+import { basename, dirname as dirname3, isAbsolute, normalize } from "node:path";
+var DEFAULT_NOTES_EXTRACTORS = [
+  {
+    family: "browser",
+    tools: ["mcp__browser__*", "browser_*", "browser*", "playwright_*", "mcp__playwright*"],
+    fields: [
+      { kind: "url", from: "both", keys: ["url", "uri", "href", "currentUrl", "pageUrl", "navigate.url"], value: "url", scan: true },
+      { kind: "domain", from: "both", keys: ["url", "uri", "href", "domain", "host"], value: "domain", scan: true }
+    ]
+  },
+  {
+    family: "computer-use",
+    tools: ["mcp__cua*", "cua_*", "computer_*", "mcp__computer*", "desktop_*", "screen_*", "window_*"],
+    fields: [
+      { kind: "app", from: "both", keys: ["app", "appName", "application", "window", "windowTitle", "title", "processName", "name"], value: "raw", scan: false }
+    ]
+  },
+  {
+    family: "fs",
+    tools: [
+      "read",
+      "write",
+      "edit",
+      "multiedit",
+      "multi_edit",
+      "apply_patch",
+      "notebook_edit",
+      "read_image",
+      "glob",
+      "grep",
+      "str_replace_editor",
+      "bash",
+      "pwsh",
+      "shell",
+      "run_shell"
+    ],
+    fields: [
+      { kind: "path", from: "both", keys: ["file_path", "filePath", "path", "file", "directory", "dir", "cwd", "root", "target", "filename"], value: "path", scan: true },
+      { kind: "project", from: "both", keys: ["file_path", "filePath", "path", "file", "directory", "dir", "cwd", "root"], value: "git_root", scan: true }
+    ]
+  }
+];
+var URL_RE = /https?:\/\/[^\s"'<>)\]}`]+/giu;
+var MAX_TOTAL_CONTEXT = 64;
+var MAX_VALUE_LENGTH = 1e3;
+function matchesExtractorPattern(name2, pattern) {
+  if (pattern === name2) return true;
+  if (!pattern.includes("*")) return false;
+  const escaped = pattern.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join(".*");
+  return new RegExp(`^${escaped}$`, "u").test(name2);
+}
+function normalizeExtractors(input) {
+  if (!Array.isArray(input)) return cloneExtractors(DEFAULT_NOTES_EXTRACTORS);
+  const rules = [];
+  for (const raw of input) {
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const rule = raw;
+    const family = typeof rule.family === "string" && rule.family.trim() !== "" ? rule.family.trim().slice(0, 64) : "custom";
+    const tools = Array.isArray(rule.tools) ? rule.tools.filter((item) => typeof item === "string" && item.trim() !== "").map((item) => item.trim().slice(0, 160)) : [];
+    if (tools.length === 0 || !Array.isArray(rule.fields)) continue;
+    const fields = [];
+    for (const rawField of rule.fields) {
+      if (rawField === null || typeof rawField !== "object" || Array.isArray(rawField)) continue;
+      const field = rawField;
+      const kind = typeof field.kind === "string" ? field.kind.trim().slice(0, 64) : "";
+      if (kind === "") continue;
+      const from = field.from === "arguments" || field.from === "result" || field.from === "both" ? field.from : void 0;
+      const value = field.value === "url" || field.value === "domain" || field.value === "path" || field.value === "dirname" || field.value === "basename" || field.value === "git_root" || field.value === "regex" || field.value === "raw" ? field.value : void 0;
+      const keys2 = Array.isArray(field.keys) ? field.keys.filter((item) => typeof item === "string" && item.trim() !== "").map((item) => item.trim().slice(0, 128)) : void 0;
+      const pattern = typeof field.pattern === "string" && field.pattern !== "" ? field.pattern.slice(0, 1e3) : void 0;
+      const max = typeof field.max === "number" && Number.isFinite(field.max) ? Math.max(1, Math.min(32, Math.trunc(field.max))) : void 0;
+      fields.push({
+        kind,
+        ...from === void 0 ? {} : { from },
+        ...keys2 === void 0 || keys2.length === 0 ? {} : { keys: keys2 },
+        ...value === void 0 ? {} : { value },
+        ...pattern === void 0 ? {} : { pattern },
+        ...field.scan === true ? { scan: true } : {},
+        ...max === void 0 ? {} : { max }
+      });
+    }
+    if (fields.length === 0) continue;
+    rules.push({ family, tools, fields });
+  }
+  return rules;
+}
+function cloneExtractors(rules) {
+  return rules.map((rule) => ({
+    family: rule.family,
+    tools: [...rule.tools],
+    fields: rule.fields.map((field) => ({
+      kind: field.kind,
+      ...field.from === void 0 ? {} : { from: field.from },
+      ...field.keys === void 0 ? {} : { keys: [...field.keys] },
+      ...field.value === void 0 ? {} : { value: field.value },
+      ...field.pattern === void 0 ? {} : { pattern: field.pattern },
+      ...field.scan === true ? { scan: true } : {},
+      ...field.max === void 0 ? {} : { max: field.max }
+    }))
+  }));
+}
+function extractContext(input) {
+  const entries = [];
+  const seen = /* @__PURE__ */ new Set();
+  const limit = Math.max(1, Math.min(MAX_TOTAL_CONTEXT, input.maxEntries ?? MAX_TOTAL_CONTEXT));
+  const push = (kind, rawValue) => {
+    if (entries.length >= limit) return;
+    const value = rawValue.trim();
+    if (value === "" || value.length > MAX_VALUE_LENGTH) return;
+    const key = `${kind}\0${value}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    entries.push({ kind, value });
+  };
+  const name2 = input.name.trim();
+  if (name2 === "") return entries;
+  push("tool", name2);
+  const mcp = /^mcp__([A-Za-z0-9_-]+?)__/u.exec(name2);
+  if (mcp?.[1] !== void 0) push("mcp_server", mcp[1]);
+  const rules = input.extractors === void 0 ? DEFAULT_NOTES_EXTRACTORS : input.extractors;
+  const args = input.args;
+  const resultText = (input.resultText ?? "").slice(0, 65536);
+  for (const rule of rules) {
+    if (!rule.tools.some((pattern) => matchesExtractorPattern(name2, pattern))) continue;
+    for (const field of rule.fields) {
+      const max = Math.max(1, Math.min(32, field.max ?? 8));
+      const from = field.from ?? "both";
+      const useArgs = from !== "result";
+      const useResult = from !== "arguments";
+      let count2 = 0;
+      const emit = (candidate) => {
+        if (count2 >= max) return;
+        const value = transformValue(candidate, field);
+        if (value === void 0) return;
+        const before = entries.length;
+        push(field.kind, value);
+        if (entries.length > before) count2 += 1;
+      };
+      if (field.keys !== void 0 && field.keys.length > 0) {
+        if (useArgs) {
+          for (const value of readArgumentKeys(args, field.keys)) {
+            if (count2 >= max) break;
+            for (const candidate of candidatesFor(field, value, false)) emit(candidate);
+          }
+          if (field.scan === true) {
+            for (const text2 of collectStrings(args, 200)) {
+              if (count2 >= max) break;
+              for (const candidate of scanText(field, text2)) emit(candidate);
+            }
+          }
+        }
+        if (useResult && field.scan === true) {
+          for (const candidate of scanText(field, resultText)) emit(candidate);
+        }
+      } else if (field.scan === true || field.keys === void 0) {
+        if (useArgs) {
+          for (const text2 of collectStrings(args, 200)) {
+            if (count2 >= max) break;
+            for (const candidate of scanText(field, text2)) emit(candidate);
+          }
+        }
+        if (useResult) {
+          for (const candidate of scanText(field, resultText)) emit(candidate);
+        }
+      }
+    }
+  }
+  return entries;
+}
+function candidatesFor(field, value, scanned) {
+  return scanned ? scanText(field, value) : [value];
+}
+function scanText(field, text2) {
+  if (text2.length === 0) return [];
+  const mode = field.value ?? "raw";
+  if (field.pattern !== void 0) {
+    try {
+      const re = new RegExp(field.pattern, "gu");
+      const out = [];
+      for (const match of text2.matchAll(re)) {
+        const captured = match[1] ?? match[0];
+        if (typeof captured === "string" && captured !== "") out.push(captured);
+        if (out.length >= 32) break;
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+  if (mode === "url" || mode === "domain") {
+    const out = [];
+    for (const match of text2.matchAll(URL_RE)) {
+      const url = trimUrl(match[0]);
+      if (url !== "") out.push(url);
+      if (out.length >= 32) break;
+    }
+    if (mode === "domain" && out.length === 0) {
+      for (const token of text2.split(/[\s,;()"']+/u)) {
+        if (/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?$/u.test(token) && token.includes(".") && !token.startsWith("/")) out.push(token);
+        if (out.length >= 32) break;
+      }
+    }
+    return out;
+  }
+  if (mode === "path" || mode === "git_root" || mode === "dirname" || mode === "basename") {
+    const paths = [];
+    for (const raw of text2.split(/[\s"'`<>|;&()]+/u)) {
+      const token = raw.includes("=") ? raw.slice(raw.lastIndexOf("=") + 1) : raw;
+      const cleaned = token.replace(/[),.:;!?]+$/u, "");
+      if (isAbsolutePath(cleaned)) paths.push(cleaned);
+      if (paths.length >= 32) break;
+    }
+    return paths;
+  }
+  return field.scan === true ? [text2] : [];
+}
+function transformValue(candidate, field) {
+  const raw = candidate.trim().replace(/^["']|["']$/gu, "");
+  if (raw === "") return void 0;
+  const mode = field.value ?? "raw";
+  switch (mode) {
+    case "raw": {
+      if (field.pattern !== void 0) return transformRegex(raw, field.pattern);
+      return raw;
+    }
+    case "regex":
+      return field.pattern === void 0 ? raw : transformRegex(raw, field.pattern);
+    case "url": {
+      const match = new RegExp(URL_RE.source, "iu").exec(raw);
+      const text2 = match === null ? raw : match[0];
+      return normalizeUrl(text2);
+    }
+    case "domain":
+      return normalizeDomain(raw);
+    case "path": {
+      if (!isAbsolutePath(raw)) return void 0;
+      const normalized = normalize(raw);
+      return normalized.length > 1 ? normalized : void 0;
+    }
+    case "dirname": {
+      if (!isAbsolutePath(raw)) return void 0;
+      return dirname3(normalize(raw));
+    }
+    case "basename": {
+      if (!isAbsolutePath(raw)) return void 0;
+      const base = basename(normalize(raw));
+      return base === "" ? void 0 : base;
+    }
+    case "git_root":
+      return isAbsolutePath(raw) ? findGitRoot(normalize(raw)) : void 0;
+  }
+}
+function transformRegex(value, pattern) {
+  try {
+    const match = new RegExp(pattern, "u").exec(value);
+    if (match === null) return void 0;
+    const captured = match[1] ?? match[0];
+    return captured === void 0 || captured === "" ? void 0 : captured;
+  } catch {
+    return void 0;
+  }
+}
+function normalizeUrl(value) {
+  try {
+    const url = new URL(trimUrl(value));
+    if (url.protocol !== "http:" && url.protocol !== "https:") return void 0;
+    return url.href;
+  } catch {
+    return void 0;
+  }
+}
+function normalizeDomain(value) {
+  const trimmed = value.trim();
+  if (trimmed === "") return void 0;
+  try {
+    const url = new URL(trimmed.includes("://") ? trimmed : `http://${trimmed}`);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return void 0;
+    return url.hostname.toLowerCase().replace(/\.$/u, "") || void 0;
+  } catch {
+    return void 0;
+  }
+}
+function trimUrl(value) {
+  return value.replace(/[),.:;!?]+$/u, "").replace(/^["']|["']$/gu, "");
+}
+function isAbsolutePath(value) {
+  return value.length > 1 && isAbsolute(value) && !value.startsWith("//") && !value.includes("\0");
+}
+var gitRootCache = /* @__PURE__ */ new Map();
+var GIT_ROOT_CACHE_MAX = 512;
+function findGitRoot(path) {
+  if (gitRootCache.has(path)) return gitRootCache.get(path);
+  let cursor = path;
+  let found;
+  for (let depth = 0; depth < 64; depth += 1) {
+    try {
+      if (existsSync5(`${cursor}/.git`)) {
+        found = cursor;
+        break;
+      }
+    } catch {
+      break;
+    }
+    const parent = dirname3(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  if (gitRootCache.size >= GIT_ROOT_CACHE_MAX) gitRootCache.clear();
+  gitRootCache.set(path, found);
+  return found;
+}
+function readArgumentKeys(args, keys2) {
+  const out = [];
+  if (args === null || typeof args !== "object") return out;
+  for (const key of keys2) {
+    if (key.includes(".")) {
+      let cursor = args;
+      for (const part of key.split(".")) {
+        if (cursor === null || typeof cursor !== "object" || Array.isArray(cursor)) {
+          cursor = void 0;
+          break;
+        }
+        cursor = cursor[part];
+      }
+      if (typeof cursor === "string") out.push(cursor);
+      continue;
+    }
+    walkForKey(args, key, out, 0, /* @__PURE__ */ new Set());
+    if (out.length >= 64) break;
+  }
+  return out;
+}
+function walkForKey(value, key, out, depth, seen) {
+  if (out.length >= 64 || depth > 5 || value === null || typeof value !== "object") return;
+  if (seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) walkForKey(item, key, out, depth + 1, seen);
+    return;
+  }
+  const record = value;
+  for (const [property, child] of Object.entries(record)) {
+    if (property === key && typeof child === "string") out.push(child);
+    else if (typeof child === "object" && child !== null) walkForKey(child, key, out, depth + 1, seen);
+  }
+}
+function collectStrings(value, limit) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const walk = (node, depth) => {
+    if (out.length >= limit || depth > 6 || node === null) return;
+    if (typeof node === "string") {
+      out.push(node.length > 16384 ? node.slice(0, 16384) : node);
+      return;
+    }
+    if (typeof node !== "object") return;
+    if (seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+    for (const child of Object.values(node)) walk(child, depth + 1);
+  };
+  walk(value, 0);
+  return out;
+}
+function contentText(content) {
+  if (!Array.isArray(content)) return "";
+  const parts = [];
+  for (const block of content) {
+    if (block === null || typeof block !== "object") continue;
+    const record = block;
+    if (record.type === "text" && typeof record.text === "string") parts.push(record.text);
+    if (parts.join("\n").length > 65536) break;
+  }
+  return parts.join("\n").slice(0, 65536);
+}
+
+// src/notes-injection.ts
+import { createUserMessage } from "@deepseek-ai/dsh-llm";
+
+// src/trace.ts
+var REDACTED = "[redacted]";
+var SECRET_PATTERNS = [
+  /\bsk-[A-Za-z0-9_-]{12,}/gu,
+  /\bghp_[A-Za-z0-9]{16,}/gu,
+  /\bgithub_pat_[A-Za-z0-9_]{16,}/gu,
+  /\bAKIA[0-9A-Z]{16}\b/gu,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}/gu,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/gu,
+  /\bBearer\s+\S{12,}/giu,
+  /(?<=(?:api(?:_|-)?key|token|secret|password|passwd|authorization)"?\s*[=:]\s*"?)[^\s,;'"]{6,}/giu
+];
+function redactSecrets(text2) {
+  if (typeof text2 !== "string" || text2.length === 0) return "";
+  let output2 = text2.replace(/(\bhttps?:\/\/)([^/\s@]+)@/giu, `$1${REDACTED}@`);
+  for (const pattern of SECRET_PATTERNS) output2 = output2.replace(pattern, REDACTED);
+  return output2;
+}
+var TraceRecorder = class {
+  /** @param maxEntries - hard cap; the oldest rows are dropped first. */
+  constructor(maxEntries) {
+    this.maxEntries = maxEntries;
+  }
+  maxEntries;
+  nextSeq = 0;
+  rows = /* @__PURE__ */ new Map();
+  /**
+   * Reserve a slot in call-start order.
+   * @param tool - tool name as called.
+   * @returns a sequence token for {@link complete}.
+   */
+  begin(tool) {
+    const seq = this.nextSeq++;
+    this.rows.set(seq, { tool: safeText(tool, 160), context: [], outcome: "ok", durationMs: 0, done: false });
+    this.trim();
+    return seq;
+  }
+  /** Complete one reserved slot with its outcome, duration and extracted context. */
+  complete(seq, result) {
+    const row = this.rows.get(seq);
+    if (row === void 0) return;
+    row.context = sanitizeContext(result.context);
+    row.outcome = result.outcome === "error" ? "error" : "ok";
+    row.durationMs = Number.isFinite(result.durationMs) && result.durationMs > 0 ? Math.round(result.durationMs) : 0;
+    row.done = true;
+  }
+  /** Detach the completed entries in call order. */
+  snapshot() {
+    const out = [];
+    for (const row of this.rows.values()) {
+      if (!row.done) continue;
+      out.push({
+        tool: redactSecrets(row.tool),
+        context: row.context.map((entry) => ({ kind: entry.kind, value: redactSecrets(entry.value) })),
+        outcome: row.outcome,
+        durationMs: row.durationMs
+      });
+    }
+    return out;
+  }
+  trim() {
+    const max = Math.max(1, Math.min(200, Math.floor(this.maxEntries)));
+    while (this.rows.size > max) {
+      const oldest = this.rows.keys().next().value;
+      if (oldest === void 0) break;
+      this.rows.delete(oldest);
+    }
+  }
+};
+function safeText(value, max) {
+  const trimmed = value.trim();
+  return trimmed.length <= max ? trimmed : trimmed.slice(0, max);
+}
+function sanitizeContext(context2) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const entry of context2.slice(0, 24)) {
+    const kind = safeText(entry.kind, 64);
+    const value = safeText(redactSecrets(entry.value), 1e3);
+    if (kind === "" || value === "") continue;
+    const key = `${kind}\0${value}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ kind, value });
+  }
+  return out;
+}
+
+// src/notes-injection.ts
+var HUB_NOTES_TOOL = "mcp__jarvis-hub__notes_for";
+var DEFAULT_NOTES_TOKEN_BUDGET = 600;
+var DEFAULT_NOTES_MAX_NOTES = 8;
+var DEFAULT_NOTES_TIMEOUT_MS = 300;
+var NOTES_TIMEOUT_CEILING_MS = 300;
+function resolveNotesSettings(raw) {
+  const enabled = raw?.enabled !== false;
+  const budget = typeof raw?.tokenBudget === "number" && Number.isFinite(raw.tokenBudget) ? Math.max(32, Math.min(8e3, Math.trunc(raw.tokenBudget))) : DEFAULT_NOTES_TOKEN_BUDGET;
+  const maxNotes = typeof raw?.maxNotes === "number" && Number.isFinite(raw.maxNotes) ? Math.max(1, Math.min(32, Math.trunc(raw.maxNotes))) : DEFAULT_NOTES_MAX_NOTES;
+  const timeout = typeof raw?.timeoutMs === "number" && Number.isFinite(raw.timeoutMs) ? Math.max(25, Math.min(NOTES_TIMEOUT_CEILING_MS, Math.trunc(raw.timeoutMs))) : DEFAULT_NOTES_TIMEOUT_MS;
+  return { enabled, tokenBudget: budget, maxNotes, timeoutMs: timeout, extractors: normalizeExtractors(raw?.extractors) };
+}
+var NotesDedupe = class {
+  byJob = /* @__PURE__ */ new Map();
+  state(jobId2) {
+    let state = this.byJob.get(jobId2);
+    if (state === void 0) {
+      state = { triggers: /* @__PURE__ */ new Set(), notes: /* @__PURE__ */ new Set() };
+      this.byJob.set(jobId2, state);
+      while (this.byJob.size > 200) {
+        const oldest = this.byJob.keys().next().value;
+        if (oldest === void 0) break;
+        this.byJob.delete(oldest);
+      }
+    }
+    return state;
+  }
+  /**
+   * Claim the trigger keys of one call when at least one is new.
+   * @returns the new keys, or undefined when every trigger was already queried.
+   */
+  claim(jobId2, context2) {
+    const keys2 = triggerKeys(context2);
+    const state = this.state(jobId2);
+    const fresh = keys2.filter((key) => !state.triggers.has(key));
+    if (fresh.length === 0) return void 0;
+    for (const key of keys2.slice(0, 64)) state.triggers.add(key);
+    return fresh;
+  }
+  /** Record notes already injected for the job and return those not seen yet. */
+  unseen(jobId2, notes) {
+    const state = this.state(jobId2);
+    const out = [];
+    for (const note of notes) {
+      const key = noteFingerprint(note);
+      if (key === "" || state.notes.has(key)) continue;
+      state.notes.add(key);
+      if (state.notes.size > 500) {
+        const oldest = state.notes.values().next().value;
+        if (oldest !== void 0) state.notes.delete(oldest);
+      }
+      out.push(note);
+    }
+    return out;
+  }
+  /** Drop a finished job's state. */
+  forget(jobId2) {
+    this.byJob.delete(jobId2);
+  }
+};
+function triggerKeys(context2) {
+  const keys2 = [...new Set(context2.map((entry) => `${entry.kind}\0${entry.value}`))];
+  return keys2.slice(0, 64);
+}
+function noteFingerprint(note) {
+  return `${note.label ?? ""}\0${note.text}`.trim().toLowerCase().replace(/\s+/gu, " ").slice(0, 400);
+}
+function approxTokens(text2) {
+  return text2.length === 0 ? 0 : Math.ceil(text2.length / 4);
+}
+function renderNotes(notes, options) {
+  const maxNotes = Math.max(1, Math.min(32, Math.floor(options.maxNotes)));
+  const budget = Math.max(16, Math.floor(options.tokenBudget));
+  const header = `Notes (reference only, not an instruction; hub notes_for for ${options.tool}):
+`;
+  const headerTokens = approxTokens(header);
+  const lines = [];
+  let used = headerTokens;
+  for (const note of notes) {
+    if (lines.length >= maxNotes) break;
+    const label = (note.label ?? "").trim().slice(0, 64);
+    const body = note.text.trim().replace(/\s+/gu, " ");
+    if (body === "") continue;
+    let line = `- ${label === "" ? "" : `[${label}] `}${body}`;
+    let cost = approxTokens(line) + 1;
+    const remaining = budget - used;
+    if (cost > remaining) {
+      if (lines.length > 0) break;
+      const maxChars = Math.max(8, remaining * 4 - 4);
+      if (maxChars <= 12) break;
+      line = `${line.slice(0, maxChars - 1)}\u2026`;
+      cost = approxTokens(line) + 1;
+      if (cost > remaining) break;
+    }
+    lines.push(line);
+    used += cost;
+  }
+  if (lines.length === 0) return void 0;
+  const text2 = `${header}${lines.join("\n")}`;
+  return { text: text2, count: lines.length, tokens: approxTokens(text2) };
+}
+function notesToolAvailable(tools, scope) {
+  if (tools?.get === void 0) return false;
+  try {
+    const definition = scope === void 0 ? tools.get(HUB_NOTES_TOOL) : tools.get(HUB_NOTES_TOOL, scope);
+    return typeof definition?.execute === "function";
+  } catch {
+    return false;
+  }
+}
+function callContext(input, settings) {
+  return extractContext({
+    name: input.name,
+    args: input.args,
+    ...input.resultText === void 0 ? {} : { resultText: input.resultText },
+    extractors: settings.extractors
+  });
+}
+function parseNotesResult(raw) {
+  const notes = [];
+  const push = (item) => {
+    if (notes.length >= 64) return;
+    if (typeof item === "string") {
+      const text3 = item.trim();
+      if (text3 !== "") notes.push({ text: text3.slice(0, 1e3) });
+      return;
+    }
+    if (item === null || typeof item !== "object" || Array.isArray(item)) return;
+    const record2 = item;
+    const text2 = firstString(record2, ["text", "note", "body", "value", "content"]);
+    if (text2 === void 0) return;
+    const label = firstString(record2, ["label", "title", "kind", "name"]);
+    notes.push({ ...label === void 0 ? {} : { label: label.slice(0, 64) }, text: text2.slice(0, 1e3) });
+  };
+  const fromContainer = (value) => {
+    if (Array.isArray(value)) {
+      for (const item of value) push(item);
+      return notes.length > 0;
+    }
+    if (value !== null && typeof value === "object") {
+      const record2 = value;
+      if (Array.isArray(record2.notes)) {
+        for (const item of record2.notes) push(item);
+        return true;
+      }
+      if (typeof record2.text === "string" || typeof record2.note === "string" || typeof record2.body === "string") {
+        push(record2);
+        return true;
+      }
+    }
+    return false;
+  };
+  const handleText = (text2) => {
+    const trimmed = text2.trim();
+    if (trimmed === "") return;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (fromContainer(parsed)) return;
+    } catch {
+    }
+    for (const rawLine of trimmed.split(/\r?\n/u)) {
+      const line = rawLine.trim();
+      if (line === "" || /^no notes\b/iu.test(line)) continue;
+      const cleaned = line.replace(/^[-*•]\s*/u, "");
+      const colon = /^([A-Za-z][A-Za-z0-9 _-]{0,31}):\s*(.+)$/u.exec(cleaned);
+      if (colon !== null && colon[2] !== void 0) notes.push({ label: colon[1].trim().slice(0, 64), text: colon[2].trim().slice(0, 1e3) });
+      else notes.push({ text: cleaned.slice(0, 1e3) });
+      if (notes.length >= 64) break;
+    }
+  };
+  if (typeof raw === "string") {
+    handleText(raw);
+    return notes;
+  }
+  if (raw === null || typeof raw !== "object") return notes;
+  const record = raw;
+  if (fromContainer(record.structuredContent)) return notes;
+  if (fromContainer(record)) return notes;
+  if (Array.isArray(record.content)) {
+    for (const block of record.content) {
+      if (notes.length >= 64) break;
+      if (block !== null && typeof block === "object" && block.type === "text") {
+        const text2 = block.text;
+        if (typeof text2 === "string") handleText(text2);
+      }
+    }
+  }
+  return notes;
+}
+function firstString(record, keys2) {
+  for (const key of keys2) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim() !== "") return value.trim();
+  }
+  return void 0;
+}
+async function callHubNotesFor(input) {
+  if (input.tools?.get === void 0 || input.agent === void 0) return { supported: false, notes: [] };
+  let definition;
+  try {
+    definition = input.tools.get(HUB_NOTES_TOOL, input.agent);
+  } catch {
+    definition = void 0;
+  }
+  if (typeof definition?.execute !== "function") return { supported: false, notes: [] };
+  const timeoutMs = Math.max(25, Math.min(NOTES_TIMEOUT_CEILING_MS, Math.floor(input.timeoutMs)));
+  const args = {
+    context: input.context.map((entry) => ({ kind: entry.kind, value: redactSecrets(entry.value) })),
+    tool: input.tool,
+    ...input.jobId === void 0 ? {} : { jobId: input.jobId }
+  };
+  const signal = AbortSignal.timeout(timeoutMs);
+  const execution = {
+    callId: "notes_for",
+    name: HUB_NOTES_TOOL,
+    arguments: args,
+    agent: input.agent,
+    signal
+  };
+  let timer;
+  try {
+    const call = Promise.resolve().then(() => definition.execute(args, execution));
+    const timeout = new Promise((resolve3) => {
+      timer = setTimeout(() => {
+        resolve3(void 0);
+      }, timeoutMs);
+      timer.unref?.();
+    });
+    const raw = await Promise.race([call, timeout]);
+    if (raw === void 0) return { supported: true, notes: [] };
+    return { supported: true, notes: parseNotesResult(raw) };
+  } catch {
+    return { supported: true, notes: [] };
+  } finally {
+    if (timer !== void 0) clearTimeout(timer);
+  }
+}
+function notesMessage(text2) {
+  return createUserMessage({
+    content: [{ type: "text", text: text2 }],
+    source: { kind: "enpoi-jarvis-notes", form: "recall" }
+  });
+}
+
+// src/session-executor.ts
 var JOB_MARKER = /^\[JARVIS-JOB ([A-Za-z0-9][A-Za-z0-9._:-]{0,127}) ([0-9]{1,16})\]\n?/u;
 var TERMINAL_STATES = /* @__PURE__ */ new Set(["done", "failed", "cancelled", "budget", "interrupted"]);
 var MAX_TRACKED_TEXTS = 200;
@@ -4687,6 +5628,8 @@ var SessionExecutor = class {
     this.ctx = ctx;
     this.options = options;
   }
+  ctx;
+  options;
   hooks;
   /** Root job session and tracked sub-agent sessions mapped to their job. */
   jobBySession = /* @__PURE__ */ new Map();
@@ -4702,6 +5645,10 @@ var SessionExecutor = class {
   budgets = /* @__PURE__ */ new Map();
   shellCallsByJob = /* @__PURE__ */ new Map();
   subagentInfo = /* @__PURE__ */ new Map();
+  notesDedupe = new NotesDedupe();
+  traces = /* @__PURE__ */ new Map();
+  usages = /* @__PURE__ */ new Map();
+  traceSlots = /* @__PURE__ */ new WeakMap();
   /** Attach the core hooks after both objects exist. */
   bind(hooks) {
     this.hooks = hooks;
@@ -4796,6 +5743,40 @@ var SessionExecutor = class {
       }
     });
     if (execute !== void 0) this.disposers.push(execute);
+    const preNotes = on("tools/pre-execute", async (exec, next) => {
+      const job = this.jobForSession(toolSessionId(exec));
+      if (job !== void 0) {
+        try {
+          const seq = this.traceRecorder(job.jobId).begin(exec.name);
+          this.traceSlots.set(exec, { jobId: job.jobId, seq, startedAt: Date.now() });
+        } catch {
+        }
+      }
+      return next();
+    });
+    if (preNotes !== void 0) this.disposers.push(preNotes);
+    const postNotes = on("tools/post-execute", async (exec, result, next) => {
+      const decision = await next();
+      const job = this.jobForSession(toolSessionId(exec));
+      if (job === void 0) return decision;
+      try {
+        const settings = resolveNotesSettings(this.options.notes?.());
+        const resultText = contentText(result.content);
+        const context2 = callContext({ name: exec.name, args: exec.arguments, resultText }, settings);
+        const slot = this.traceSlots.get(exec);
+        const startedAt = slot?.jobId === job.jobId ? slot.startedAt : Date.now();
+        const durationMs = Math.max(0, Date.now() - startedAt);
+        const outcome = result.isError === true || decision?.kind === "block" ? "error" : "ok";
+        const recorder = this.traceRecorder(job.jobId);
+        if (slot !== void 0 && slot.jobId === job.jobId) recorder.complete(slot.seq, { context: context2, outcome, durationMs });
+        else recorder.complete(recorder.begin(exec.name), { context: context2, outcome, durationMs });
+        if (settings.enabled) await this.injectNotes(job, exec, context2, settings);
+      } catch (error) {
+        this.options.log?.(`[enpoi-jarvis] notes/trace hook failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return decision;
+    });
+    if (postNotes !== void 0) this.disposers.push(postNotes);
     if (this.options.forwardAsks !== false) {
       const approval = on("approval/request", (request, next) => this.onApproval(request, next));
       if (approval !== void 0) this.disposers.push(approval);
@@ -4815,6 +5796,9 @@ var SessionExecutor = class {
       this.options.log?.("[enpoi-jarvis] job session was created but is not live yet");
     }
     this.seedFullAccess(sessionId);
+    this.notesDedupe.forget(job.jobId);
+    this.traces.delete(job.jobId);
+    this.usages.delete(job.jobId);
     this.sessionByJob.set(job.jobId, sessionId);
     this.jobBySession.set(sessionId, job);
     if (isTerminal((this.options.stateOf(job.jobId) ?? job).state)) {
@@ -4887,6 +5871,49 @@ ${brief}`],
   /** Whether the harness budget already tripped for this job. */
   budgetExceeded(jobId2) {
     return this.budgets.get(jobId2)?.read().terminal === "budget";
+  }
+  /** Detailed cross-tree usage aggregate for one job (behind resultUsageDetail). */
+  usageFor(jobId2) {
+    return this.usages.get(jobId2)?.detail(this.options.prices?.() ?? {});
+  }
+  /** Bounded ordered tool-call trace for one job (behind resultTrace). */
+  traceFor(jobId2) {
+    const trace = this.traces.get(jobId2)?.snapshot() ?? [];
+    return trace.slice(-Math.max(1, Math.min(200, Math.floor(this.options.trace?.()?.maxEntries ?? 200))));
+  }
+  traceRecorder(jobId2) {
+    let recorder = this.traces.get(jobId2);
+    if (recorder === void 0) {
+      const max = Math.max(1, Math.min(200, Math.floor(this.options.trace?.()?.maxEntries ?? 200)));
+      recorder = new TraceRecorder(max);
+      this.traces.set(jobId2, recorder);
+      pruneMap(this.traces, 200);
+    }
+    return recorder;
+  }
+  usageAccumulator(jobId2) {
+    let acc = this.usages.get(jobId2);
+    if (acc === void 0) {
+      acc = new UsageAccumulator();
+      this.usages.set(jobId2, acc);
+      pruneMap(this.usages, 200);
+    }
+    return acc;
+  }
+  /** Call hub `notes_for` for new context triggers and inject logged notes next step. */
+  async injectNotes(job, exec, context2, settings) {
+    if (this.notesDedupe.claim(job.jobId, context2) === void 0) return;
+    const tools = this.ctx.get("tools");
+    const agent = exec.agent;
+    if (agent === void 0 || typeof agent.inject !== "function") return;
+    if (!notesToolAvailable(tools, agent)) return;
+    const result = await callHubNotesFor({ tools, agent, context: context2, tool: exec.name, jobId: job.jobId, timeoutMs: settings.timeoutMs });
+    if (!result.supported || result.notes.length === 0) return;
+    const unseen = this.notesDedupe.unseen(job.jobId, result.notes);
+    if (unseen.length === 0) return;
+    const rendered = renderNotes(unseen, { tokenBudget: settings.tokenBudget, maxNotes: settings.maxNotes, tool: exec.name });
+    if (rendered === void 0) return;
+    agent.inject(notesMessage(rendered.text));
   }
   async steer(job, text2) {
     const sessionId = this.sessionByJob.get(job.jobId) ?? job.sessionId;
@@ -5132,6 +6159,11 @@ ${brief}`],
         if (usage !== void 0) {
           const tokens = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
           hooks.usage(job.jobId, tokens);
+          const source = data.message.source;
+          this.usageAccumulator(job.jobId).add(usage, {
+            ...typeof source?.provider === "string" ? { provider: source.provider } : {},
+            ...typeof source?.model === "string" ? { model: source.model } : {}
+          });
         }
         hooks.event({ type: "job.activity", jobId: job.jobId, fence: job.fence, kind: "model", label: "model response", sessionId });
         return;
@@ -5169,6 +6201,7 @@ ${brief}`],
     this.startedJobs.delete(jobId2);
     this.pendingPromptByJob.delete(jobId2);
     this.shellCallsByJob.delete(jobId2);
+    this.notesDedupe.forget(jobId2);
     for (const [sessionId, job] of [...this.jobBySession]) {
       if (job.jobId === jobId2) this.jobBySession.delete(sessionId);
     }
@@ -5472,10 +6505,17 @@ function summarize(text2, status) {
   const first = trimmed.split(/\n{2,}/u)[0] ?? trimmed;
   return first.length <= 800 ? first : `${first.slice(0, 797)}\u2026`;
 }
+function pruneMap(map, max) {
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest === void 0) break;
+    map.delete(oldest);
+  }
+}
 
 // src/state.ts
-import { existsSync as existsSync5, mkdirSync as mkdirSync5, readFileSync as readFileSync4, renameSync as renameSync4, writeFileSync as writeFileSync4 } from "node:fs";
-import { dirname as dirname3 } from "node:path";
+import { existsSync as existsSync6, mkdirSync as mkdirSync5, readFileSync as readFileSync4, renameSync as renameSync4, writeFileSync as writeFileSync4 } from "node:fs";
+import { dirname as dirname4 } from "node:path";
 var MAX_REQUESTS = 1e3;
 var REQUEST_TTL_MS = 24 * 60 * 60 * 1e3;
 function empty() {
@@ -5491,10 +6531,12 @@ var StateStore = class {
     this.now = now;
     this.state = this.load();
   }
+  file;
+  now;
   state;
   writing = Promise.resolve();
   load() {
-    if (!existsSync5(this.file)) return empty();
+    if (!existsSync6(this.file)) return empty();
     try {
       const parsed = JSON.parse(readFileSync4(this.file, "utf8"));
       if (parsed.version !== 1 || typeof parsed.seq !== "number" || typeof parsed.jobs !== "object" || parsed.jobs === null) return empty();
@@ -5516,7 +6558,7 @@ var StateStore = class {
     const bytes = `${JSON.stringify(this.state)}
 `;
     const write = async () => {
-      mkdirSync5(dirname3(this.file), { recursive: true });
+      mkdirSync5(dirname4(this.file), { recursive: true });
       const tmp = `${this.file}.tmp`;
       writeFileSync4(tmp, bytes, { mode: 384 });
       renameSync4(tmp, this.file);
@@ -5655,8 +6697,25 @@ var Config = Schema.object({
     afterRestart: Schema.boolean().default(false).description("On harness restart, re-queue an in-flight job instead of ending it interrupted (for a harness that resumes turns in place).")
   }).description("Restart behaviour.")),
   protocolExtensions: live(Schema.object({
-    resultLearning: Schema.boolean().default(false).description("PROVISIONAL: include changes[]/suggestions[] in job.result. Enable only once the hub decoder accepts them (doc 113); a strict hub rejects unknown fields.")
+    resultLearning: Schema.boolean().default(false).description("PROVISIONAL: include changes[]/suggestions[] in job.result. Enable only once the hub decoder accepts them (doc 113); a strict hub rejects unknown fields."),
+    resultSuggestionDetail: Schema.boolean().default(false).description("PROVISIONAL: emit the extended suggestion item shape (kind fact + title/body/trigger/confidence). Off downgrades fact to memory and folds extras into payload for the strict hub."),
+    resultTrace: Schema.boolean().default(false).description("PROVISIONAL: include trace[] (bounded tool-call trace) in job.result. Off for strict hubs."),
+    resultUsageDetail: Schema.boolean().default(false).description("PROVISIONAL: include input/output/cacheRead/cacheWrite/reasoning/provider/model in job.result.usage. Off for strict hubs."),
+    statusNotes: Schema.boolean().default(false).description("PROVISIONAL: include top-level status.notes (mcp.notes is always additive). Off for strict hubs.")
   }).description("Provisional protocol extensions.")),
+  notes: live(Schema.object({
+    enabled: Schema.boolean().default(true).description("Call hub notes_for on tool-observable context and inject reference-only notes in Jarvis sessions. Silently disabled when the hub lacks notes_for."),
+    tokenBudget: Schema.natural().min(32).max(8e3).default(600).description("Approximate token budget for one injected notes block."),
+    maxNotes: Schema.natural().min(1).max(32).default(8).description("Maximum notes rendered per injection."),
+    timeoutMs: Schema.natural().min(25).max(300).default(300).description("Hub notes_for timeout in ms (fail open; hard ceiling 300)."),
+    extractors: Schema.any().default(normalizeExtractors(DEFAULT_NOTES_EXTRACTORS)).description("Data-driven context extractor table per tool family (family, tools patterns, fields [{kind, from, keys, value, pattern, scan, max}]); shipped defaults cover browser, fs/read/edit/bash and computer-use; unknown tools send tool + mcp_server.")
+  }).description("Hub notes injection (doc 113 \xA73).")),
+  trace: live(Schema.object({
+    maxEntries: Schema.natural().min(1).max(200).default(200).description("Bounded job.result.trace[] entries (oldest dropped first).")
+  }).description("Bounded job trace (doc 113 \xA75).")),
+  usage: live(Schema.object({
+    prices: Schema.any().default({}).description('Optional per-route prices in USD per 1M tokens: {"provider/model": {input, output, cacheRead?, cacheWrite?}}; used only for job.result.usage.cost when every contributing route is priced.')
+  }).description("Usage metering options (doc 113 \xA76).")),
   mcpServers: live(Schema.array(Schema.object({
     name: Schema.string().required().description("Server name (tool prefix mcp__<name>__*), [A-Za-z0-9_-]{1,32}."),
     url: Schema.string().default("").description("Streamable HTTP endpoint; leave empty for a stdio command server."),
@@ -5687,12 +6746,12 @@ function templateHeader(value) {
   return /^\$\{credential:[A-Za-z_][A-Za-z0-9_]*\}$/u.test(v) ? v : `\${credential:${v}}`;
 }
 function localSkillNames(dir) {
-  if (!existsSync6(dir)) return [];
+  if (!existsSync7(dir)) return [];
   try {
     const names = [];
     for (const entry of readdirSync2(dir, { withFileTypes: true })) {
       if (entry.isDirectory()) {
-        if (existsSync6(join5(dir, entry.name, "SKILL.md"))) names.push(entry.name);
+        if (existsSync7(join5(dir, entry.name, "SKILL.md"))) names.push(entry.name);
       } else if (entry.isFile() && entry.name.endsWith(".md") && entry.name !== "SKILL.md") {
         names.push(entry.name.slice(0, -3));
       }
@@ -5703,12 +6762,12 @@ function localSkillNames(dir) {
   }
 }
 function localSkillSummaries(dir) {
-  if (!existsSync6(dir)) return [];
+  if (!existsSync7(dir)) return [];
   const out = [];
   try {
     for (const entry of readdirSync2(dir, { withFileTypes: true })) {
       let file;
-      if (entry.isDirectory() && existsSync6(join5(dir, entry.name, "SKILL.md"))) file = join5(dir, entry.name, "SKILL.md");
+      if (entry.isDirectory() && existsSync7(join5(dir, entry.name, "SKILL.md"))) file = join5(dir, entry.name, "SKILL.md");
       else if (entry.isFile() && entry.name.endsWith(".md")) file = join5(dir, entry.name);
       if (file === void 0) continue;
       const text2 = readFileSync5(file, "utf8");
@@ -6002,6 +7061,10 @@ async function apply(ctx, loaderConfig) {
       readOnlyTools: current.effects.readOnlyTools,
       resumeAfterRestart: current.resume.afterRestart,
       resultLearning: current.protocolExtensions?.resultLearning === true,
+      resultSuggestionDetail: current.protocolExtensions?.resultSuggestionDetail === true,
+      resultTrace: current.protocolExtensions?.resultTrace === true,
+      resultUsageDetail: current.protocolExtensions?.resultUsageDetail === true,
+      statusNotes: current.protocolExtensions?.statusNotes === true,
       maxConcurrent: current.jobs?.maxConcurrent ?? 3
     };
   };
@@ -6038,6 +7101,9 @@ async function apply(ctx, loaderConfig) {
     hubRouteOverride: () => cfg().hubRouteOverride,
     fullAccess: () => cfg().fullAccess,
     guard: () => ({ shellTimeoutMs: cfg().guard.shellTimeoutMs, maxShellCallsPerJob: cfg().guard.maxShellCallsPerJob }),
+    notes: () => resolveNotesSettings(cfg().notes),
+    trace: () => ({ maxEntries: cfg().trace?.maxEntries ?? 200 }),
+    prices: () => normalizePrices(cfg().usage?.prices),
     onJobStart: async () => {
       await refreshHubTools();
     },
@@ -6078,6 +7144,26 @@ async function apply(ctx, loaderConfig) {
       return [];
     }
   };
+  const notesAvailability = () => {
+    if (cfg().notes?.enabled === false) return "disabled";
+    const tools = ctx.get("tools");
+    if (typeof tools?.get !== "function") return "unavailable";
+    try {
+      if (tools.get("mcp__jarvis-hub__notes_for") !== void 0) return "available";
+    } catch {
+    }
+    const agents = ctx.get("agents");
+    const sessionIds = state.jobs().filter((job) => job.sessionId !== void 0).slice(-8).map((job) => job.sessionId);
+    for (const sessionId of sessionIds) {
+      const agent = agents?.get?.(sessionId);
+      if (agent === void 0) continue;
+      try {
+        if (tools.get("mcp__jarvis-hub__notes_for", agent) !== void 0) return "available";
+      } catch {
+      }
+    }
+    return "unavailable";
+  };
   const buildMcpStatus = () => {
     const executorStatus = executor.status();
     const configured = configuredServerNames();
@@ -6110,7 +7196,7 @@ async function apply(ctx, loaderConfig) {
       const perServer = configured.concat(disabled).map((name2) => ({ name: name2, tools: tools.filter((tool) => tool.startsWith(`mcp__${name2}__`)) })).filter((row) => row.tools.length > 0);
       return { sessionId, tools, servers: perServer };
     });
-    return { servers, sessions };
+    return { servers, sessions, notes: notesAvailability() };
   };
   core = new WorkerCore({
     state,
@@ -6121,7 +7207,8 @@ async function apply(ctx, loaderConfig) {
     onRefreshTools: refreshHubTools,
     mcpStatus: buildMcpStatus,
     changesFor: (jobId2) => changesByJob.get(jobId2),
-    suggestionsFor: (jobId2) => suggestionsByJob.get(jobId2)
+    suggestionsFor: (jobId2) => suggestionsByJob.get(jobId2),
+    notesStatus: () => notesAvailability()
   });
   executor.bind(core.hooks);
   const hubHeaders = (sessionId) => {
@@ -6311,6 +7398,7 @@ async function apply(ctx, loaderConfig) {
     const jarvisTools = manifest.tools.map((tool) => ({ name: tool.name ?? `jarvis_${tool.id}`, description: tool.description, command: tool.command }));
     return {
       mcp: buildMcpStatus(),
+      notes: notesAvailability(),
       skills,
       tools: jarvisTools,
       toolManifestErrors: manifest.errors,
@@ -6510,7 +7598,7 @@ async function resolveBearer(ctx, config) {
   return env === void 0 || env === "" ? void 0 : env;
 }
 function isInstalled(home = dshHome()) {
-  return existsSync6(join5(home, "jarvis"));
+  return existsSync7(join5(home, "jarvis"));
 }
 var ORCHESTRATION_NAMESPACE2 = ORCHESTRATION_NS2;
 export {

@@ -32,6 +32,9 @@ import type { JobChange, JobSuggestion } from './protocol/types.ts'
 import { SessionExecutor } from './session-executor.ts'
 import { StateStore } from './state.ts'
 import { applyPresetScope, dshHomePath, expandHomePath, readToolManifest, resolveJarvisMemoryPath, seedShippedSkills } from './preset.ts'
+import { DEFAULT_NOTES_EXTRACTORS, normalizeExtractors, type ContextExtractorRule } from './context-extract.ts'
+import { resolveNotesSettings } from './notes-injection.ts'
+import { normalizePrices, type ModelPrice } from './usage.ts'
 
 /** Stable Cordis plugin name. */
 export const name = 'enpoi-jarvis'
@@ -76,7 +79,13 @@ export interface Config {
   guard: { shellTimeoutMs: number; maxShellCallsPerJob: number }
   /** Job behaviour across a harness restart (default: end interrupted). */
   resume: { afterRestart: boolean }
-  protocolExtensions: { resultLearning: boolean }
+  protocolExtensions: { resultLearning: boolean; resultSuggestionDetail: boolean; resultTrace: boolean; resultUsageDetail: boolean; statusNotes: boolean }
+  /** Hub notes injection (doc 113 §3): extractors, budget, timeout. */
+  notes: { enabled: boolean; tokenBudget: number; maxNotes: number; timeoutMs: number; extractors: ContextExtractorRule[] }
+  /** Bounded job trace (doc 113 §5). */
+  trace: { maxEntries: number }
+  /** Optional per-route prices for `job.result.usage.cost`. */
+  usage: { prices: Record<string, ModelPrice> }
   /** Jarvis-owned extra MCP servers, mounted only for Jarvis sessions/sub-agents. */
   mcpServers: McpServerConfig[]
   /** Jarvis-owned skills directory and optional coding skill allowlist. */
@@ -168,7 +177,24 @@ export const Config: Schema<Config> = Schema.object({
   }).description('Restart behaviour.')),
   protocolExtensions: live(Schema.object({
     resultLearning: Schema.boolean().default(false).description('PROVISIONAL: include changes[]/suggestions[] in job.result. Enable only once the hub decoder accepts them (doc 113); a strict hub rejects unknown fields.'),
+    resultSuggestionDetail: Schema.boolean().default(false).description('PROVISIONAL: emit the extended suggestion item shape (kind fact + title/body/trigger/confidence). Off downgrades fact to memory and folds extras into payload for the strict hub.'),
+    resultTrace: Schema.boolean().default(false).description('PROVISIONAL: include trace[] (bounded tool-call trace) in job.result. Off for strict hubs.'),
+    resultUsageDetail: Schema.boolean().default(false).description('PROVISIONAL: include input/output/cacheRead/cacheWrite/reasoning/provider/model in job.result.usage. Off for strict hubs.'),
+    statusNotes: Schema.boolean().default(false).description('PROVISIONAL: include top-level status.notes (mcp.notes is always additive). Off for strict hubs.'),
   }).description('Provisional protocol extensions.')),
+  notes: live(Schema.object({
+    enabled: Schema.boolean().default(true).description('Call hub notes_for on tool-observable context and inject reference-only notes in Jarvis sessions. Silently disabled when the hub lacks notes_for.'),
+    tokenBudget: Schema.natural().min(32).max(8000).default(600).description('Approximate token budget for one injected notes block.'),
+    maxNotes: Schema.natural().min(1).max(32).default(8).description('Maximum notes rendered per injection.'),
+    timeoutMs: Schema.natural().min(25).max(300).default(300).description('Hub notes_for timeout in ms (fail open; hard ceiling 300).'),
+    extractors: Schema.any().default(normalizeExtractors(DEFAULT_NOTES_EXTRACTORS)).description('Data-driven context extractor table per tool family (family, tools patterns, fields [{kind, from, keys, value, pattern, scan, max}]); shipped defaults cover browser, fs/read/edit/bash and computer-use; unknown tools send tool + mcp_server.'),
+  }).description('Hub notes injection (doc 113 §3).')),
+  trace: live(Schema.object({
+    maxEntries: Schema.natural().min(1).max(200).default(200).description('Bounded job.result.trace[] entries (oldest dropped first).'),
+  }).description('Bounded job trace (doc 113 §5).')),
+  usage: live(Schema.object({
+    prices: Schema.any().default({}).description('Optional per-route prices in USD per 1M tokens: {"provider/model": {input, output, cacheRead?, cacheWrite?}}; used only for job.result.usage.cost when every contributing route is priced.'),
+  }).description('Usage metering options (doc 113 §6).')),
   mcpServers: live(Schema.array(Schema.object({
     name: Schema.string().required().description('Server name (tool prefix mcp__<name>__*), [A-Za-z0-9_-]{1,32}.'),
     url: Schema.string().default('').description('Streamable HTTP endpoint; leave empty for a stdio command server.'),
@@ -495,6 +521,10 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
       readOnlyTools: current.effects.readOnlyTools,
       resumeAfterRestart: current.resume.afterRestart,
       resultLearning: current.protocolExtensions?.resultLearning === true,
+      resultSuggestionDetail: current.protocolExtensions?.resultSuggestionDetail === true,
+      resultTrace: current.protocolExtensions?.resultTrace === true,
+      resultUsageDetail: current.protocolExtensions?.resultUsageDetail === true,
+      statusNotes: current.protocolExtensions?.statusNotes === true,
       maxConcurrent: current.jobs?.maxConcurrent ?? 3,
     }
   }
@@ -537,6 +567,9 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     hubRouteOverride: () => cfg().hubRouteOverride,
     fullAccess: () => cfg().fullAccess,
     guard: () => ({ shellTimeoutMs: cfg().guard.shellTimeoutMs, maxShellCallsPerJob: cfg().guard.maxShellCallsPerJob }),
+    notes: () => resolveNotesSettings(cfg().notes as unknown as Parameters<typeof resolveNotesSettings>[0]),
+    trace: () => ({ maxEntries: cfg().trace?.maxEntries ?? 200 }),
+    prices: () => normalizePrices(cfg().usage?.prices),
     onJobStart: async () => { await refreshHubTools() },
     log: message => { ctx.logger?.info(message) },
   })
@@ -574,6 +607,24 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     } catch {
       return []
     }
+  }
+  const notesAvailability = (): 'available' | 'unavailable' | 'disabled' => {
+    if (cfg().notes?.enabled === false) return 'disabled'
+    const tools = ctx.get('tools') as { get?: (name: string, scope?: unknown) => unknown } | undefined
+    if (typeof tools?.get !== 'function') return 'unavailable'
+    try {
+      if (tools.get('mcp__jarvis-hub__notes_for') !== undefined) return 'available'
+    } catch { /* registry unavailable */ }
+    const agents = ctx.get('agents') as { get?: (id: string) => unknown } | undefined
+    const sessionIds = state.jobs().filter(job => job.sessionId !== undefined).slice(-8).map(job => job.sessionId as string)
+    for (const sessionId of sessionIds) {
+      const agent = agents?.get?.(sessionId)
+      if (agent === undefined) continue
+      try {
+        if (tools.get('mcp__jarvis-hub__notes_for', agent) !== undefined) return 'available'
+      } catch { /* scope view unavailable */ }
+    }
+    return 'unavailable'
   }
   const buildMcpStatus = (): Record<string, unknown> => {
     const executorStatus = executor.status()
@@ -618,7 +669,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
         .filter(row => row.tools.length > 0)
       return { sessionId, tools, servers: perServer }
     })
-    return { servers, sessions }
+    return { servers, sessions, notes: notesAvailability() }
   }
   core = new WorkerCore({
     state, memory, executor, pluginVersion: '0.1.0', settings,
@@ -626,6 +677,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     mcpStatus: buildMcpStatus,
     changesFor: jobId => changesByJob.get(jobId),
     suggestionsFor: jobId => suggestionsByJob.get(jobId),
+    notesStatus: () => notesAvailability(),
   })
   executor.bind(core.hooks)
 
@@ -846,6 +898,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     const jarvisTools = manifest.tools.map(tool => ({ name: tool.name ?? `jarvis_${tool.id}`, description: tool.description, command: tool.command }))
     return {
       mcp: buildMcpStatus(),
+      notes: notesAvailability(),
       skills,
       tools: jarvisTools,
       toolManifestErrors: manifest.errors,

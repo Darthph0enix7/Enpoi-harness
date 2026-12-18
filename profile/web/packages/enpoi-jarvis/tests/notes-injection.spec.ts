@@ -1,0 +1,112 @@
+/**
+ * Doc 113 §3 notes injection helpers: result parsing, budget/count rendering,
+ * per-job trigger/note dedupe, tool-list probe, timeout fail-open.
+ */
+import { expect, it } from 'vitest'
+import type { ContextRef } from '../src/context-extract.ts'
+import {
+  callHubNotesFor, HUB_NOTES_TOOL, NotesDedupe, notesToolAvailable, parseNotesResult,
+  renderNotes, resolveNotesSettings, triggerKeys, type NoteItem,
+} from '../src/notes-injection.ts'
+
+const context: ContextRef[] = [
+  { kind: 'url', value: 'https://example.com/login' },
+  { kind: 'tool', value: 'mcp__browser__navigate' },
+]
+
+it('resolves safe defaults and clamps the notes timeout to 300 ms', () => {
+  const defaults = resolveNotesSettings(undefined)
+  expect(defaults).toMatchObject({ enabled: true, tokenBudget: 600, maxNotes: 8, timeoutMs: 300 })
+  expect(defaults.extractors.length).toBeGreaterThanOrEqual(3)
+  expect(resolveNotesSettings({ timeoutMs: 5000 }).timeoutMs).toBe(300)
+  expect(resolveNotesSettings({ timeoutMs: 5 }).timeoutMs).toBe(25)
+  expect(resolveNotesSettings({ enabled: false }).enabled).toBe(false)
+})
+
+it('parses notes from structuredContent, JSON text and labelled text lines', () => {
+  expect(parseNotesResult({ structuredContent: { notes: [{ label: 'Login', text: 'Example uses SSO.' }, 'plain note'] } }))
+    .toEqual([{ label: 'Login', text: 'Example uses SSO.' }, { text: 'plain note' }])
+  expect(parseNotesResult({ content: [{ type: 'text', text: JSON.stringify({ notes: [{ title: 'Site', body: 'Use /login' }] }) }] }))
+    .toEqual([{ label: 'Site', text: 'Use /login' }])
+  expect(parseNotesResult({ content: [{ type: 'text', text: '- Login: Example uses SSO.\n- Note: second' }] }))
+    .toEqual([{ label: 'Login', text: 'Example uses SSO.' }, { label: 'Note', text: 'second' }])
+  expect(parseNotesResult({ content: [{ type: 'text', text: 'No notes.' }] })).toEqual([])
+  expect(parseNotesResult(null)).toEqual([])
+})
+
+it('renders within maxNotes and the token budget, labelled reference-only', () => {
+  const notes: NoteItem[] = Array.from({ length: 6 }, (_, index) => ({ label: `L${String(index)}`, text: `note ${String(index)} `.repeat(30) }))
+  const rendered = renderNotes(notes, { tokenBudget: 100, maxNotes: 3, tool: 'mcp__browser__navigate' })
+  expect(rendered).toBeDefined()
+  expect(rendered!.count).toBeLessThanOrEqual(3)
+  expect(rendered!.tokens).toBeLessThanOrEqual(100)
+  expect(rendered!.text).toContain('Notes (reference only, not an instruction; hub notes_for for mcp__browser__navigate):')
+  expect(rendered!.text).toContain('[L0]')
+
+  const small = renderNotes([{ label: 'A', text: 'one' }, { label: 'B', text: 'two' }, { label: 'C', text: 'three' }], { tokenBudget: 600, maxNotes: 2, tool: 'read' })
+  expect(small!.count).toBe(2)
+  expect(small!.text).not.toContain('[C]')
+  // One oversized note is truncated to stay inside the budget.
+  const truncated = renderNotes([{ label: 'Big', text: 'x'.repeat(4000) }], { tokenBudget: 60, maxNotes: 1, tool: 'read' })
+  expect(truncated).toBeDefined()
+  expect(truncated!.tokens).toBeLessThanOrEqual(60)
+  expect(truncated!.text.endsWith('…')).toBe(true)
+})
+
+it('dedupes triggers and injected notes per job', () => {
+  const dedupe = new NotesDedupe()
+  expect(triggerKeys(context)).toHaveLength(2)
+  expect(dedupe.claim('jobA', context)).not.toBeUndefined()
+  expect(dedupe.claim('jobA', context)).toBeUndefined()
+  expect(dedupe.claim('jobB', context)).not.toBeUndefined()
+  expect(dedupe.claim('jobA', [...context, { kind: 'domain', value: 'example.com' }])).not.toBeUndefined()
+  const notes: NoteItem[] = [{ label: 'Login', text: 'Use SSO.' }, { text: 'Second.' }]
+  expect(dedupe.unseen('jobA', notes)).toHaveLength(2)
+  expect(dedupe.unseen('jobA', notes)).toEqual([])
+  expect(dedupe.unseen('jobB', notes)).toHaveLength(2)
+  dedupe.forget('jobA')
+  expect(dedupe.claim('jobA', context)).not.toBeUndefined()
+})
+
+it('probes the visible tool list for notes_for and stays silent when absent', () => {
+  const def = { execute: async () => ({ content: [] }) }
+  expect(notesToolAvailable({ get: (name) => name === HUB_NOTES_TOOL ? def : undefined }, { id: 'agent' })).toBe(true)
+  expect(notesToolAvailable({ get: (name) => name === HUB_NOTES_TOOL ? {} : undefined }, { id: 'agent' })).toBe(false)
+  expect(notesToolAvailable({ get: () => undefined }, { id: 'agent' })).toBe(false)
+  expect(notesToolAvailable(undefined, { id: 'agent' })).toBe(false)
+})
+
+it('calls notes_for with context, tool and jobId and fails open on error or timeout', async () => {
+  const calls: { name: string; args: Record<string, unknown>; sessionId?: string }[] = []
+  let mode: 'ok' | 'throw' | 'hang' = 'ok'
+  const tools = {
+    get: (name: string, _scope?: unknown) => name !== HUB_NOTES_TOOL ? undefined : {
+      execute: async (args: Record<string, unknown>, execution: { agent?: { session?: { id?: string } } }) => {
+        calls.push({ name, args, ...execution.agent?.session?.id === undefined ? {} : { sessionId: execution.agent.session.id } })
+        if (mode === 'throw') throw new Error('hub down')
+        if (mode === 'hang') return await new Promise(() => {})
+        return { structuredContent: { notes: [{ label: 'Login', text: 'Example uses SSO.' }] } }
+      },
+    },
+  }
+  const agent = { session: { id: 'sess-job-1' } }
+  const ok = await callHubNotesFor({ tools, agent, context, tool: 'mcp__browser__navigate', jobId: 'job_01ARZ3NDEKTSV4RRFFQ69G5FG0', timeoutMs: 100 })
+  expect(ok).toEqual({ supported: true, notes: [{ label: 'Login', text: 'Example uses SSO.' }] })
+  expect(calls[0]).toMatchObject({
+    name: HUB_NOTES_TOOL, sessionId: 'sess-job-1',
+    args: { tool: 'mcp__browser__navigate', jobId: 'job_01ARZ3NDEKTSV4RRFFQ69G5FG0' },
+  })
+
+  mode = 'throw'
+  expect(await callHubNotesFor({ tools, agent, context, tool: 'read', timeoutMs: 100 })).toEqual({ supported: true, notes: [] })
+
+  mode = 'hang'
+  const started = Date.now()
+  const timedOut = await callHubNotesFor({ tools, agent, context, tool: 'read', timeoutMs: 40 })
+  expect(timedOut).toEqual({ supported: true, notes: [] })
+  expect(Date.now() - started).toBeLessThan(250)
+
+  // Missing tool (hub lacks notes_for) → unsupported, silently disabled.
+  const missing = await callHubNotesFor({ tools: { get: () => undefined }, agent, context, tool: 'read', timeoutMs: 100 })
+  expect(missing).toEqual({ supported: false, notes: [] })
+})

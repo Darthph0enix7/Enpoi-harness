@@ -124,14 +124,34 @@ export function registerPresetMemoryTools(ctx: Context, memory: JarvisMemory, op
       },
     },
     isConcurrencySafe: () => true,
-    async execute(args: Record<string, unknown>) {
+    async execute(args: Record<string, unknown>, exec?: ToolExecLike) {
       const fact = String(args.fact ?? '').trim().slice(0, 400)
       if (fact.length === 0) return { saved: false, note: 'empty fact' }
+      const category = String(args.category ?? 'PROJECT')
+      const tags = String(args.tags ?? '')
       try {
         const result = memory.add({
-          fact, category: String(args.category ?? 'PROJECT'), tags: String(args.tags ?? ''),
+          fact, category, tags,
           trust: 'jarvis-session', origin: 'jarvis-session',
         })
+        // Doc 113 §4: worker memory stops being a separate silo. The hub has no
+        // plugin→hub memory write event yet (protocol memory.* is hub→plugin),
+        // and no memory MCP write tool in its current worker tools, so the fact
+        // travels as a `fact` learning suggestion in job.result alongside the
+        // local cache write; the hub will adopt suggestions[] verbatim.
+        try {
+          const sessionId = exec?.agent?.session?.id ?? exec?.agent?.session?.header?.id
+          getJarvisSelfAdminService()?.recordSuggestion(sessionId, {
+            kind: 'fact',
+            summary: fact,
+            title: fact.slice(0, 200),
+            body: fact,
+            trigger: category,
+            evidence: 'memory_save in Jarvis session (local Jarvis memory cache)',
+            confidence: 0.9,
+            payload: { fact, category, ...tags === '' ? {} : { tags } },
+          })
+        } catch { /* suggestion capture is best-effort; local save stands */ }
         return result.duplicate
           ? { saved: false, id: result.factId, state: 'committed', note: 'Duplicate fact already stored' }
           : { saved: true, id: result.factId, state: 'committed', note: `Saved as ${result.factId}` }
@@ -520,8 +540,11 @@ never the hub credential), \`jarvis_mcp_save\`/\`jarvis_mcp_enable\`,
 \`jarvis_skill_write\`, \`jarvis_tool_create\`, \`jarvis_role_save\`,
 \`jarvis_seat_groups_set\` (Jarvis seat only). Every mutation is recorded in
 the job's \`changes[]\` automatically. Use \`jarvis_learning_suggest\` for
-proposed notes/skills/tools/automations with evidence (returned in
-\`suggestions[]\`).
+proposed notes/skills/tools/automations/facts with evidence (kind, title,
+body, trigger, evidence, confidence; returned in \`suggestions[]\`). Record a
+learning whenever the job taught a reusable login sequence, procedure,
+correction or preference; \`memory_save\` facts are also sent as \`fact\`
+suggestions and stay in the local Jarvis memory cache.
 
 Deletions need the operator's explicit request: \`jarvis_mcp_remove\`,
 \`jarvis_skill_delete\`, \`jarvis_tool_remove\` and \`jarvis_role_remove\`

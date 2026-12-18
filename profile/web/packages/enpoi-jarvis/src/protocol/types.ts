@@ -175,9 +175,23 @@ export interface Ack {
   readonly fence?: number
 }
 
+/**
+ * Per-job usage (doc 113 §6). `tokens` and optional `cost` are the original
+ * canonical members; the bucket split (`input`/`output`/`cacheRead`/
+ * `cacheWrite`/`reasoning`) and route attribution (`provider`/`model`) are
+ * PROVISIONAL additive members emitted only when
+ * `protocolExtensions.resultUsageDetail` is on.
+ */
 export interface Usage {
   readonly tokens: number
   readonly cost?: number
+  readonly input?: number
+  readonly output?: number
+  readonly cacheRead?: number
+  readonly cacheWrite?: number
+  readonly reasoning?: number
+  readonly provider?: string
+  readonly model?: string
 }
 
 export interface JobSummary {
@@ -300,12 +314,34 @@ export interface JobChange {
   readonly at: string
 }
 
-/** One proposed note/skill/tool/automation learning with its evidence. */
+/** One proposed note/skill/tool/automation/fact learning with its evidence. */
 export interface JobSuggestion {
-  readonly kind: 'note' | 'skill' | 'tool' | 'automation' | 'memory'
+  readonly kind: 'note' | 'skill' | 'tool' | 'automation' | 'memory' | 'fact'
   readonly summary: string
   readonly evidence: string
+  /** PROVISIONAL (doc 113): short learning title (defaults to summary). */
+  readonly title?: string
+  /** PROVISIONAL (doc 113): learning body / reusable procedure. */
+  readonly body?: string
+  /** PROVISIONAL (doc 113): when the learning applies (trigger, URL, command). */
+  readonly trigger?: string
+  /** PROVISIONAL (doc 113): 0..1 confidence from the worker. */
+  readonly confidence?: number
   readonly payload?: Record<string, unknown>
+}
+
+/** One extracted tool-observable context entry (doc 113 §3/§5). */
+export interface JobTraceContext {
+  readonly kind: string
+  readonly value: string
+}
+
+/** One ordered tool call in the bounded job trace (PROVISIONAL, doc 113 §5). */
+export interface JobTraceEntry {
+  readonly tool: string
+  readonly context: readonly JobTraceContext[]
+  readonly outcome: 'ok' | 'error'
+  readonly durationMs: number
 }
 
 export interface JobResultEvent extends JobEventBase {
@@ -321,6 +357,8 @@ export interface JobResultEvent extends JobEventBase {
   readonly changes?: readonly JobChange[]
   /** PROVISIONAL (doc 113): proposed learning suggestions with evidence. */
   readonly suggestions?: readonly JobSuggestion[]
+  /** PROVISIONAL (doc 113 §5): bounded ordered tool-call trace (switch resultTrace). */
+  readonly trace?: readonly JobTraceEntry[]
 }
 
 export interface StatusEvent {
@@ -336,6 +374,13 @@ export interface StatusEvent {
   readonly usage: readonly { readonly jobId: string; readonly tokens: number; readonly cost?: number }[]
   readonly lastError?: { readonly code: string; readonly message: string }
   /**
+   * PROVISIONAL (doc 113 §3): hub notes availability (`available` |
+   * `unavailable` | `disabled`). Emitted only when
+   * `protocolExtensions.statusNotes` is on; `mcp.notes` carries the same value
+   * inside the existing additive `mcp` block for older decoders.
+   */
+  readonly notes?: 'available' | 'unavailable' | 'disabled'
+  /**
    * Optional additive status extension (now named in the vendored
    * `status.schema.json` as optional fields): Jarvis-owned MCP servers with
    * live status and the MCP tools visible in each Jarvis session. Hubs accept
@@ -345,6 +390,8 @@ export interface StatusEvent {
   readonly mcp?: {
     readonly servers: readonly { readonly name: string; readonly enabled: boolean; readonly state: string; readonly toolCount?: number; readonly lastError?: string; readonly reason?: string }[]
     readonly sessions: readonly { readonly sessionId: string; readonly tools: readonly string[]; readonly servers: readonly { readonly name: string; readonly tools: readonly string[] }[] }[]
+    /** PROVISIONAL (doc 113 §3): hub `notes_for` tool availability. */
+    readonly notes?: 'available' | 'unavailable' | 'disabled'
   }
 }
 

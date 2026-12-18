@@ -62,3 +62,27 @@ Pending hub adoption of the proposed schemas written verbatim in
 
 Requests stay strict (`additionalProperties: false`). Re-vendor from the hub
 contract once it publishes these fields, then remove this section.
+
+## PROVISIONAL additions (enpoi fork, lane w95, 2026-12-18; doc 113 §3–§6)
+
+Pending hub adoption of the proposed schemas written verbatim in
+`/home/adam/dsh-migration/114-harness-reply-to-113.md`:
+
+- `job-result.schema.json`: `usage` gains optional PROVISIONAL bucket/route
+  members `input`, `output`, `cacheRead`, `cacheWrite`, `reasoning`,
+  `provider`, `model` (emitted only behind `protocolExtensions.resultUsageDetail`);
+  optional `trace[]` (`tool`, `context[{kind,value}]`, `outcome
+  ok|error`, `durationMs`; max 200; emitted only behind
+  `protocolExtensions.resultTrace`); `suggestions[]` gains kind `fact` and
+  optional `title`, `body`, `trigger`, `confidence` (kept alongside
+  `summary`/`evidence`/`payload`; emitted behind `protocolExtensions.resultLearning`).
+- `status.schema.json`: optional `notes` (`available|unavailable|disabled`,
+  emitted only behind `protocolExtensions.statusNotes`) and optional
+  `mcp.notes` (same value inside the additive `mcp` block; accepted by older
+  strict decoders that decode `mcp` as raw JSON).
+- vectors `job-result-60..63` are not used; see `job-result-80-valid`,
+  `job-result-81-invalid`, `job-result-82-valid`, `job-result-83-invalid`,
+  `status-80-valid`, `status-81-invalid`.
+
+Requests stay strict (`additionalProperties: false`). Re-vendor from the hub
+contract once it publishes these fields, then remove this section.

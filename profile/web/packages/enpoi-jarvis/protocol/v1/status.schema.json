@@ -332,6 +332,15 @@
             ],
             "additionalProperties": false
           }
+        },
+        "notes": {
+          "type": "string",
+          "enum": [
+            "available",
+            "unavailable",
+            "disabled"
+          ],
+          "description": "PROVISIONAL (doc 113 \u00a73): hub notes_for availability inside the additive mcp status block."
         }
       },
       "required": [
@@ -339,6 +348,15 @@
         "sessions"
       ],
       "additionalProperties": false
+    },
+    "notes": {
+      "type": "string",
+      "enum": [
+        "available",
+        "unavailable",
+        "disabled"
+      ],
+      "description": "PROVISIONAL (doc 113 \u00a73): hub notes_for availability. Emitted only behind protocolExtensions.statusNotes; mcp.notes carries the same value inside the additive mcp block."
     }
   },
   "required": [
