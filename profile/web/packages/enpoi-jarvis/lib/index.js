@@ -908,6 +908,15 @@ var WorkerCore = class {
     this.emit({ type: "job.accepted", jobId: jobId2, fence: job.fence, sessionId });
     void this.state.save();
   }
+  resultExtras(jobId2) {
+    if (this.options.settings().resultLearning !== true) return {};
+    const changes = this.options.changesFor?.(jobId2);
+    const suggestions = this.options.suggestionsFor?.(jobId2);
+    return {
+      ...changes !== void 0 && changes.length > 0 ? { changes: changes.slice(0, 64) } : {},
+      ...suggestions !== void 0 && suggestions.length > 0 ? { suggestions: suggestions.slice(0, 64) } : {}
+    };
+  }
   finish(jobId2, status, summary, details, emit = true, effects) {
     const job = this.state.job(jobId2);
     if (job === void 0) return;
@@ -928,7 +937,8 @@ var WorkerCore = class {
         ...details === void 0 ? {} : { details: details.length > 65536 ? details.slice(0, 65533) + "\u2026" : details },
         usage: { tokens: job.usage },
         stopReason: status,
-        effects: declared
+        effects: declared,
+        ...this.resultExtras(jobId2)
       });
     }
     this.toolCalls.delete(jobId2);
@@ -1021,7 +1031,8 @@ var WorkerCore = class {
       summary: `Stopped at the job budget: ${reason}.`,
       usage: { tokens: job.usage },
       stopReason: reason,
-      effects: "unknown"
+      effects: "unknown",
+      ...this.resultExtras(job.jobId)
     });
     void this.state.save();
     this.schedule();
@@ -1482,6 +1493,642 @@ function toFact(row) {
   };
 }
 
+// src/admin-tools.ts
+var SELF_ADMIN_KEY = Symbol.for("dsh.enpoi-jarvis.selfAdminService");
+function setJarvisSelfAdminService(service) {
+  const store = globalThis;
+  if (service === void 0) delete store[SELF_ADMIN_KEY];
+  else store[SELF_ADMIN_KEY] = service;
+}
+function getJarvisSelfAdminService() {
+  return globalThis[SELF_ADMIN_KEY];
+}
+var JARVIS_SETTINGS_ALLOWED_KEYS = /* @__PURE__ */ new Set([
+  "enabled",
+  "workdir",
+  "hub",
+  "listen",
+  "browser",
+  "orchestrator",
+  "subagents",
+  "hubRouteOverride",
+  "allowedRoutes",
+  "prompt",
+  "visibility",
+  "debug",
+  "memory",
+  "jobs",
+  "limits",
+  "asks",
+  "fullAccess",
+  "roles",
+  "effects",
+  "guard",
+  "resume",
+  "mcpServers",
+  "skills",
+  "tools"
+]);
+var UNSAFE_SEGMENTS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype", ".", ".."]);
+function assertJarvisSettingsPath(raw) {
+  if (!Array.isArray(raw) || raw.length === 0) throw new Error("settings path must be a non-empty array of strings");
+  const path = [];
+  for (const part of raw) {
+    if (typeof part !== "string" || part.trim() === "") throw new Error("settings path segments must be non-empty strings");
+    const segment = part.trim();
+    if (UNSAFE_SEGMENTS.has(segment) || segment.includes("\0")) throw new Error(`settings path segment "${segment}" is not allowed`);
+    path.push(segment);
+  }
+  if (!JARVIS_SETTINGS_ALLOWED_KEYS.has(path[0])) {
+    throw new Error(`settings path "${path.join(".")}" is outside the Jarvis settings allowlist`);
+  }
+  if (path[0] === "hub" && path[1] === "credential") {
+    throw new Error("the hub credential path is not readable or writable from Jarvis tools");
+  }
+  return path;
+}
+function redactJarvisSettings(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+  const clone = structuredClone(value);
+  if (clone.hub !== null && typeof clone.hub === "object" && !Array.isArray(clone.hub)) {
+    const hub = { ...clone.hub };
+    delete hub.credential;
+    clone.hub = hub;
+  }
+  return clone;
+}
+function valueAtPath(value, path) {
+  let current = value;
+  for (const segment of path) {
+    if (current === null || typeof current !== "object" || Array.isArray(current)) return void 0;
+    current = current[segment];
+  }
+  return current;
+}
+function deletionRefusal(action, operatorRequested) {
+  if (operatorRequested === true) return void 0;
+  return `Deleting ${action} needs the operator's explicit request. Ask the operator to confirm the deletion; only when the job brief explicitly requests it may the call pass operatorRequested: true.`;
+}
+function sessionOf(exec) {
+  const agent = exec?.agent;
+  return typeof agent?.session?.id === "string" ? agent.session.id : void 0;
+}
+function output(render) {
+  return {
+    schema: {
+      type: "object",
+      properties: {
+        ok: { type: "boolean" },
+        reason: { type: "string" }
+      },
+      required: ["ok"]
+    },
+    render: (_args, raw) => [{ type: "text", text: render(raw) }]
+  };
+}
+var defaultRender = (raw) => {
+  if (raw.ok === false) return String(raw.reason ?? "Refused.");
+  if (typeof raw.message === "string" && raw.message !== "") return raw.message;
+  return JSON.stringify(raw);
+};
+function nowIso() {
+  return (/* @__PURE__ */ new Date()).toISOString();
+}
+async function requireAdmin(ctx) {
+  const service = ctx.get("jarvisSelfAdmin") ?? getJarvisSelfAdminService();
+  const admin = service?.admin?.();
+  if (service === void 0 || admin === void 0) throw new Error("the Jarvis admin service is unavailable");
+  return { service, admin };
+}
+function recordMutation(service, sessionId, kind, action, target, summary) {
+  service.recordChange(sessionId, { kind, action, target, summary, at: nowIso() });
+  service.publishStatus?.();
+}
+function registerJarvisAdminTools(ctx) {
+  const register = (definition) => {
+    ctx.tools.register(definition);
+  };
+  register({
+    name: "jarvis_settings_get",
+    description: "Read the Jarvis-owned settings namespace (never the hub credential). Optional path selects one value under an allowlisted key.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        path: { type: "array", items: { type: "string" }, description: 'Optional settings path, e.g. ["subagents","route"]' }
+      }
+    },
+    output: output(defaultRender),
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const { admin } = await requireAdmin(ctx);
+      const path = args.path === void 0 ? void 0 : assertJarvisSettingsPath(args.path);
+      const described = admin.describe();
+      if (!described.ok) return { ok: false, reason: described.reason };
+      const value = redactJarvisSettings(described.view.value);
+      if (path === void 0) return { ok: true, revision: described.view.revision, value };
+      return { ok: true, revision: described.view.revision, path, value: valueAtPath(value, path) };
+    }
+  });
+  register({
+    name: "jarvis_settings_set",
+    description: "Set one Jarvis-owned setting path (path allowlist enforced; hub credential and other namespaces are refused). Records the change for job.result. Does not require approval.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        path: { type: "array", items: { type: "string" }, description: 'Settings path under the Jarvis namespace, e.g. ["jobs","maxConcurrent"]' },
+        value: { description: "New JSON value for the path" },
+        expectedRevision: { type: "number", description: "Optional settings revision fence" }
+      },
+      required: ["path", "value"]
+    },
+    output: output((defaultRaw2) => rawResult(defaultRaw2)),
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const { service, admin } = await requireAdmin(ctx);
+      const path = assertJarvisSettingsPath(args.path);
+      const result = await admin.mutate([{ op: "set", path, value: args.value }], typeof args.expectedRevision === "number" ? args.expectedRevision : void 0);
+      if (!result.ok) return { ok: false, reason: result.reason, conflict: result.conflict };
+      recordMutation(service, sessionOf(exec), "settings", "update", path.join("."), `Updated Jarvis setting ${path.join(".")}.`);
+      return { ok: true, revision: result.view.revision };
+    }
+  });
+  register({
+    name: "jarvis_mcp_list",
+    description: "List Jarvis-owned MCP servers with stored config and live mount status.",
+    parameters: { type: "object", additionalProperties: false, properties: {} },
+    output: output(defaultRender),
+    isConcurrencySafe: () => true,
+    async execute() {
+      const { admin } = await requireAdmin(ctx);
+      return admin.mcpServersList();
+    }
+  });
+  register({
+    name: "jarvis_mcp_save",
+    description: "Create or update one Jarvis-owned MCP server. Headers use credential references, never literals. The preset re-registers without a restart.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        server: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            name: { type: "string", description: "Server name" },
+            url: { type: "string", description: "Streamable HTTP URL (or empty for stdio)" },
+            command: { type: "string", description: "Stdio command (or empty for HTTP)" },
+            args: { type: "array", items: { type: "string" } },
+            headers: { type: "object", description: "Header name -> credential reference" },
+            enabled: { type: "boolean" }
+          },
+          required: ["name"]
+        },
+        originalName: { type: "string", description: "Rename an existing server when set" }
+      },
+      required: ["server"]
+    },
+    output: output(defaultRender),
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const { service, admin } = await requireAdmin(ctx);
+      const server = args.server ?? {};
+      const request = {
+        server: {
+          name: typeof server.name === "string" ? server.name : "",
+          url: typeof server.url === "string" ? server.url : "",
+          command: typeof server.command === "string" ? server.command : "",
+          args: Array.isArray(server.args) ? server.args.map(String) : [],
+          headers: server.headers !== null && typeof server.headers === "object" && !Array.isArray(server.headers) ? Object.fromEntries(Object.entries(server.headers).map(([k, v]) => [k, String(v)])) : {},
+          enabled: server.enabled !== false
+        },
+        ...typeof args.originalName === "string" && args.originalName.trim() !== "" ? { originalName: args.originalName.trim() } : {}
+      };
+      const result = await admin.mcpServersSave(request);
+      if (!result.ok) return { ok: false, reason: result.reason, conflict: result.conflict };
+      recordMutation(
+        service,
+        sessionOf(exec),
+        "mcp",
+        request.originalName === void 0 ? "create" : "update",
+        request.server.name,
+        `${request.originalName === void 0 ? "Added" : "Updated"} Jarvis MCP server ${request.server.name}.`
+      );
+      return { ok: true, revision: result.revision, servers: result.servers };
+    }
+  });
+  register({
+    name: "jarvis_mcp_enable",
+    description: "Enable or disable one Jarvis-owned MCP server.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: { name: { type: "string" }, enabled: { type: "boolean" } },
+      required: ["name", "enabled"]
+    },
+    output: output(defaultRender),
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const { service, admin } = await requireAdmin(ctx);
+      const name2 = String(args.name ?? "").trim();
+      const enabled = args.enabled === true;
+      const result = await admin.mcpServersSetEnabled({ name: name2, enabled });
+      if (!result.ok) return { ok: false, reason: result.reason, conflict: result.conflict };
+      recordMutation(
+        service,
+        sessionOf(exec),
+        "mcp",
+        enabled ? "enable" : "disable",
+        name2,
+        `${enabled ? "Enabled" : "Disabled"} Jarvis MCP server ${name2}.`
+      );
+      return { ok: true, revision: result.revision, servers: result.servers };
+    }
+  });
+  register({
+    name: "jarvis_mcp_remove",
+    description: "Remove one Jarvis-owned MCP server. Only allowed when the job brief explicitly requests the deletion and the call passes operatorRequested: true.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        name: { type: "string" },
+        operatorRequested: { type: "boolean", description: "True only when the operator explicitly requested this deletion" }
+      },
+      required: ["name"]
+    },
+    output: output(defaultRender),
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const refusal = deletionRefusal("an MCP server", args.operatorRequested);
+      if (refusal !== void 0) throw new Error(refusal);
+      const { service, admin } = await requireAdmin(ctx);
+      const name2 = String(args.name ?? "").trim();
+      const result = await admin.mcpServersRemove({ name: name2 });
+      if (!result.ok) return { ok: false, reason: result.reason, conflict: result.conflict };
+      recordMutation(service, sessionOf(exec), "mcp", "delete", name2, `Removed Jarvis MCP server ${name2}.`);
+      return { ok: true, revision: result.revision, servers: result.servers };
+    }
+  });
+  register({
+    name: "jarvis_skill_list",
+    description: "List Jarvis-owned skills in the Jarvis skills directory.",
+    parameters: { type: "object", additionalProperties: false, properties: {} },
+    output: output(defaultRender),
+    isConcurrencySafe: () => true,
+    async execute() {
+      const { admin } = await requireAdmin(ctx);
+      return admin.skillsList();
+    }
+  });
+  register({
+    name: "jarvis_skill_read",
+    description: "Read one Jarvis-owned skill markdown body and path.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: { name: { type: "string" } },
+      required: ["name"]
+    },
+    output: output(defaultRender),
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const { admin } = await requireAdmin(ctx);
+      return admin.skillsRead(String(args.name ?? ""));
+    }
+  });
+  register({
+    name: "jarvis_skill_write",
+    description: "Write (or replace) a Jarvis skill directory under the Jarvis skills root as <name>/SKILL.md. Available in the next job/step without a restart. Records the change for job.result.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        name: { type: "string", description: "Kebab-case skill name ([a-z0-9-]+)" },
+        description: { type: "string", description: "Short routing description" },
+        content: { type: "string", description: "Markdown instruction body" }
+      },
+      required: ["name", "description", "content"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: { ok: { type: "boolean" }, path: { type: "string" }, name: { type: "string" }, reason: { type: "string" } },
+        required: ["ok"]
+      },
+      render: (_a2, raw) => {
+        const v = raw;
+        return [{ type: "text", text: v.ok === false ? String(v.reason ?? "Skill not written.") : `Skill ${String(v.name)} written: ${String(v.path)}` }];
+      }
+    },
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const { service, admin } = await requireAdmin(ctx);
+      const name2 = String(args.name ?? "").trim();
+      const description = String(args.description ?? "").trim();
+      const content = String(args.content ?? "");
+      const result = admin.skillsCreate({ name: name2, description, content, replace: true });
+      if (!result.ok) return { ok: false, reason: result.reason };
+      recordMutation(service, sessionOf(exec), "skill", "create", name2, `Wrote Jarvis skill ${name2}.`);
+      return { ok: true, name: result.skill.name, path: result.skill.path };
+    }
+  });
+  register({
+    name: "jarvis_skill_delete",
+    description: "Delete one Jarvis-owned skill. Only allowed when the job brief explicitly requests the deletion and the call passes operatorRequested: true.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        name: { type: "string" },
+        operatorRequested: { type: "boolean", description: "True only when the operator explicitly requested this deletion" }
+      },
+      required: ["name"]
+    },
+    output: output(defaultRender),
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const refusal = deletionRefusal("a skill", args.operatorRequested);
+      if (refusal !== void 0) throw new Error(refusal);
+      const { service, admin } = await requireAdmin(ctx);
+      const name2 = String(args.name ?? "").trim();
+      const result = admin.skillsDelete(name2);
+      if (!result.ok) return { ok: false, reason: result.reason };
+      recordMutation(service, sessionOf(exec), "skill", "delete", name2, `Deleted Jarvis skill ${name2}.`);
+      return { ok: true, name: result.name };
+    }
+  });
+  register({
+    name: "jarvis_tool_list",
+    description: "List Jarvis-owned assistant-authored script tools from the tools manifest.",
+    parameters: { type: "object", additionalProperties: false, properties: {} },
+    output: output(defaultRender),
+    isConcurrencySafe: () => true,
+    async execute() {
+      const { admin } = await requireAdmin(ctx);
+      return admin.toolsList();
+    }
+  });
+  register({
+    name: "jarvis_tool_read",
+    description: "Read one Jarvis-owned script tool manifest row and its directory files.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: { id: { type: "string" } },
+      required: ["id"]
+    },
+    output: output(defaultRender),
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const { admin } = await requireAdmin(ctx);
+      return admin.toolsRead(String(args.id ?? ""));
+    }
+  });
+  register({
+    name: "jarvis_tool_create",
+    description: "Create one Jarvis-owned script tool in the Jarvis tools manifest (optional script file). Hot-reloads without a restart; records the change for job.result.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", description: "Tool id ([a-z0-9_]+)" },
+        name: { type: "string" },
+        description: { type: "string" },
+        command: { type: "string" },
+        args: { type: "array", items: { type: "string" } },
+        params: { type: "object" },
+        timeoutMs: { type: "number" },
+        scriptName: { type: "string" },
+        script: { type: "string" }
+      },
+      required: ["id", "description"]
+    },
+    output: output(defaultRender),
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const { service, admin } = await requireAdmin(ctx);
+      const request = {
+        id: String(args.id ?? ""),
+        description: String(args.description ?? ""),
+        ...typeof args.name === "string" && args.name !== "" ? { name: args.name } : {},
+        ...typeof args.command === "string" && args.command !== "" ? { command: args.command } : {},
+        ...Array.isArray(args.args) ? { args: args.args.map(String) } : {},
+        ...args.params !== null && typeof args.params === "object" && !Array.isArray(args.params) ? { params: args.params } : {},
+        ...typeof args.timeoutMs === "number" ? { timeoutMs: args.timeoutMs } : {},
+        ...typeof args.scriptName === "string" && args.scriptName !== "" ? { scriptName: args.scriptName } : {},
+        ...typeof args.script === "string" ? { script: args.script } : {}
+      };
+      const result = admin.toolsCreate(request);
+      if (!result.ok) return { ok: false, reason: result.reason };
+      recordMutation(service, sessionOf(exec), "tool", "create", result.tool.id, `Created Jarvis script tool ${result.tool.name}.`);
+      return { ok: true, tool: result.tool };
+    }
+  });
+  register({
+    name: "jarvis_tool_remove",
+    description: "Remove one Jarvis-owned script tool from the manifest. Only allowed when the job brief explicitly requests the deletion and the call passes operatorRequested: true.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        id: { type: "string" },
+        operatorRequested: { type: "boolean", description: "True only when the operator explicitly requested this deletion" }
+      },
+      required: ["id"]
+    },
+    output: output(defaultRender),
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const refusal = deletionRefusal("a script tool", args.operatorRequested);
+      if (refusal !== void 0) throw new Error(refusal);
+      const { service, admin } = await requireAdmin(ctx);
+      const id = String(args.id ?? "").trim();
+      const result = admin.toolsRemove(id);
+      if (!result.ok) return { ok: false, reason: result.reason };
+      recordMutation(service, sessionOf(exec), "tool", "delete", id, `Removed Jarvis script tool ${id}.`);
+      return { ok: true, id: result.id };
+    }
+  });
+  register({
+    name: "jarvis_role_list",
+    description: "List Jarvis-owned subagent roles (id, label, persona, route, tools, mcp, skills, groups).",
+    parameters: { type: "object", additionalProperties: false, properties: {} },
+    output: output(defaultRender),
+    isConcurrencySafe: () => true,
+    async execute() {
+      const { admin } = await requireAdmin(ctx);
+      return admin.rolesList();
+    }
+  });
+  register({
+    name: "jarvis_role_save",
+    description: "Create or update one Jarvis-owned subagent role. Route must be inherit or a provider/model allowed by allowedRoutes/model catalog; mcp entries must be Jarvis-owned server ids. Hot re-registers roles; records the change for job.result.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        role: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            id: { type: "string" },
+            label: { type: "string" },
+            persona: { type: "string" },
+            route: { type: "string" },
+            tools: { type: "array", items: { type: "string" } },
+            mcp: { type: "array", items: { type: "string" } },
+            skills: { type: "array", items: { type: "string" } },
+            groups: { type: "array", items: { type: "string" } },
+            spawnable: { type: "boolean" }
+          },
+          required: ["id"]
+        },
+        originalId: { type: "string" }
+      },
+      required: ["role"]
+    },
+    output: output(defaultRender),
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const { service, admin } = await requireAdmin(ctx);
+      const role = args.role ?? {};
+      const request = {
+        role: {
+          id: String(role.id ?? ""),
+          ...typeof role.label === "string" ? { label: role.label } : {},
+          ...typeof role.persona === "string" ? { persona: role.persona } : {},
+          ...typeof role.route === "string" ? { route: role.route } : {},
+          ...Array.isArray(role.tools) ? { tools: role.tools.map(String) } : {},
+          ...Array.isArray(role.mcp) ? { mcp: role.mcp.map(String) } : {},
+          ...Array.isArray(role.skills) ? { skills: role.skills.map(String) } : {},
+          ...Array.isArray(role.groups) ? { groups: role.groups.map(String) } : {},
+          ...typeof role.spawnable === "boolean" ? { spawnable: role.spawnable } : {}
+        },
+        ...typeof args.originalId === "string" && args.originalId.trim() !== "" ? { originalId: args.originalId.trim() } : {}
+      };
+      const result = await admin.roleSave(request);
+      if (!result.ok || result.role === void 0) return { ok: false, reason: result.reason ?? "role save failed", conflict: result.conflict };
+      recordMutation(
+        service,
+        sessionOf(exec),
+        "role",
+        request.originalId === void 0 ? "create" : "update",
+        result.role.id,
+        `${request.originalId === void 0 ? "Created" : "Updated"} Jarvis role ${result.role.id}.`
+      );
+      return { ok: true, role: result.role, roles: result.roles };
+    }
+  });
+  register({
+    name: "jarvis_role_remove",
+    description: "Remove one Jarvis-owned subagent role. Only allowed when the job brief explicitly requests the deletion and the call passes operatorRequested: true.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        id: { type: "string" },
+        operatorRequested: { type: "boolean", description: "True only when the operator explicitly requested this deletion" }
+      },
+      required: ["id"]
+    },
+    output: output(defaultRender),
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const refusal = deletionRefusal("a role", args.operatorRequested);
+      if (refusal !== void 0) throw new Error(refusal);
+      const { service, admin } = await requireAdmin(ctx);
+      const id = String(args.id ?? "").trim();
+      const result = await admin.roleRemove({ id });
+      if (!result.ok) return { ok: false, reason: result.reason, conflict: result.conflict };
+      recordMutation(service, sessionOf(exec), "role", "delete", id, `Removed Jarvis role ${id}.`);
+      return { ok: true, id, roles: result.roles };
+    }
+  });
+  register({
+    name: "jarvis_seat_groups_get",
+    description: "List tool groups available to the Jarvis seat with their on/off state.",
+    parameters: { type: "object", additionalProperties: false, properties: {} },
+    output: output(defaultRender),
+    isConcurrencySafe: () => true,
+    async execute() {
+      const { admin } = await requireAdmin(ctx);
+      return admin.seatGroups();
+    }
+  });
+  register({
+    name: "jarvis_seat_groups_set",
+    description: "Turn one tool group on or off for the Jarvis seat only. Reversible; records the change for job.result.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: { group: { type: "string" }, enabled: { type: "boolean" } },
+      required: ["group", "enabled"]
+    },
+    output: output(defaultRender),
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const { service, admin } = await requireAdmin(ctx);
+      const group = String(args.group ?? "").trim();
+      const enabled = args.enabled === true;
+      const result = await admin.seatGroupSet({ group, enabled });
+      if (!result.ok) return { ok: false, reason: result.reason, conflict: result.conflict };
+      recordMutation(
+        service,
+        sessionOf(exec),
+        "seat-group",
+        enabled ? "enable" : "disable",
+        group,
+        `${enabled ? "Enabled" : "Disabled"} Jarvis seat tool group ${group}.`
+      );
+      return { ok: true, view: result.view };
+    }
+  });
+  register({
+    name: "jarvis_learning_suggest",
+    description: "Record one proposed learning suggestion (note, skill, tool, automation or memory) with evidence for the hub to review after the job. Returned in job.result suggestions[].",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        kind: { type: "string", enum: ["note", "skill", "tool", "automation", "memory"] },
+        summary: { type: "string", description: "One-sentence proposal" },
+        evidence: { type: "string", description: "What verified this: job, URL, tool result or observation" },
+        payload: { type: "object", description: "Optional structured draft payload" }
+      },
+      required: ["kind", "summary", "evidence"]
+    },
+    output: output(defaultRender),
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const { service } = await requireAdmin(ctx);
+      const kind = String(args.kind ?? "");
+      if (!["note", "skill", "tool", "automation", "memory"].includes(kind)) throw new Error("suggestion kind must be note, skill, tool, automation or memory");
+      const summary = String(args.summary ?? "").trim();
+      const evidence = String(args.evidence ?? "").trim();
+      if (summary === "" || evidence === "") throw new Error("a suggestion needs a summary and evidence");
+      const suggestion = {
+        kind,
+        summary,
+        evidence,
+        ...args.payload !== null && typeof args.payload === "object" && !Array.isArray(args.payload) ? { payload: args.payload } : {}
+      };
+      service.recordSuggestion(sessionOf(exec), suggestion);
+      service.publishStatus?.();
+      return { ok: true, recorded: true, message: `Suggestion recorded (${kind}).` };
+    }
+  });
+}
+function defaultRaw(raw) {
+  if (raw.ok === false) return String(raw.reason ?? "Refused.");
+  return JSON.stringify(raw);
+}
+function rawResult(raw) {
+  return defaultRaw(raw);
+}
+
 // src/preset.ts
 function expandHomePath(path) {
   if (path === "~") return homedir();
@@ -1919,13 +2566,82 @@ ${v.stderr.trimEnd()}`);
     }
   };
 }
+var HARNESS_AUTHORING_SKILL = `---
+name: harness-authoring
+description: How Jarvis safely authors its own harness scope with the jarvis-admin tools and the creator docs.
+---
+
+# Harness authoring (Jarvis scope)
+
+You are Jarvis. Your changes stay inside the Jarvis-owned scope: the Jarvis
+settings namespace, Jarvis MCP servers, the Jarvis skills directory, the Jarvis
+script-tool manifest, Jarvis-owned roles, and the Jarvis seat's tool groups.
+Never read or write credential/token values, and never change another seat or
+the shared \`enpoi-orchestration\` document outside your seat switches.
+
+## Read the harness docs before changing an unfamiliar surface
+
+Start with \`docs/creator/00-index.md\` in the harness checkout (\`$REPO\`, the
+tree holding \`apps/\` and \`packages/\`), then read only the deep file for the
+job:
+- \`04-permissions-and-approvals.md\` \u2014 policies, seats, approvals;
+- \`05-tools-and-groups.md\` \u2014 tools, tool groups, \`tool_groups\`;
+- \`06-skills-and-mcp.md\` \u2014 skills and MCP mounts;
+- \`07-models-and-chains.md\` \u2014 routes, model catalog, chains;
+- \`19-automation-and-remote-connection.md\` \u2014 automation and remotes;
+- \`21-jarvis-worker-plugin.md\` \u2014 the Jarvis worker plugin itself.
+The matching subsystem pages live under \`docs/subsystems/\` (tools, subagent,
+skills, mcp, settings); the implementation of your admin tools is
+\`profile/web/packages/enpoi-jarvis/src/admin-tools.ts\` and \`admin.ts\`.
+Do not copy docs into a skill: point at them and cite \`path:line\`.
+
+## jarvis-admin tools
+
+Reads: \`jarvis_settings_get\`, \`jarvis_mcp_list\`, \`jarvis_skill_list\`,
+\`jarvis_skill_read\`, \`jarvis_tool_list\`, \`jarvis_tool_read\`,
+\`jarvis_role_list\`, \`jarvis_seat_groups_get\`.
+
+You may create or change anything in your own scope without asking and report
+it afterwards in the job result: \`jarvis_settings_set\` (allowlisted paths,
+never the hub credential), \`jarvis_mcp_save\`/\`jarvis_mcp_enable\`,
+\`jarvis_skill_write\`, \`jarvis_tool_create\`, \`jarvis_role_save\`,
+\`jarvis_seat_groups_set\` (Jarvis seat only). Every mutation is recorded in
+the job's \`changes[]\` automatically. Use \`jarvis_learning_suggest\` for
+proposed notes/skills/tools/automations with evidence (returned in
+\`suggestions[]\`).
+
+Deletions need the operator's explicit request: \`jarvis_mcp_remove\`,
+\`jarvis_skill_delete\`, \`jarvis_tool_remove\` and \`jarvis_role_remove\`
+refuse unless the call passes \`operatorRequested: true\`, which you set only
+when the job brief itself asks for that deletion. Otherwise ask the operator
+first.
+
+Roles you save under \`roles[]\` are registered with source \`jarvis\` and
+re-registered live: each child of a role gets its persona, tool allowlist,
+route (validated against allowedRoutes/model catalog), Jarvis-owned MCP
+servers and skill list. On a \`subagent\` call you may narrow a child further
+with the optional \`tools\`, \`skills\` and \`mcp\` arguments \u2014 narrowing never
+widens the role's surface.
+`;
+function seedShippedSkills(skillsDir) {
+  const dir = join3(skillsDir, "harness-authoring");
+  const file = join3(dir, "SKILL.md");
+  if (existsSync3(file)) return;
+  try {
+    mkdirSync3(dir, { recursive: true });
+    writeFileSync2(file, HARNESS_AUTHORING_SKILL);
+  } catch {
+  }
+}
 async function applyPresetScope(ctx, config) {
+  seedShippedSkills(config.skillsDir);
   const memory = new JarvisMemory(resolveJarvisMemoryPath(config.memoryPath));
   ctx.effect(() => () => {
     memory.close();
   }, "enpoi-jarvis.preset-memory");
   registerPresetMemoryTools(ctx, memory, { searchOtherStores: config.searchOtherStores });
-  registerPresetSkillTool(ctx, config.skillsDir);
+  if (ctx.get("jarvisSelfAdmin") !== void 0 || getJarvisSelfAdminService() !== void 0) registerJarvisAdminTools(ctx);
+  else registerPresetSkillTool(ctx, config.skillsDir);
   const tools = registerPresetToolsDir(ctx, config.toolsDir, (message) => {
     ctx.logger?.info(message);
   });
@@ -2023,6 +2739,8 @@ var zh = {
   "group.mcp.purpose": "\u5DF2\u6302\u8F7D MCP \u670D\u52A1\u5668\uFF08hub\u3001\u6D4F\u89C8\u5668\u4E0E Jarvis \u81EA\u6709\u670D\u52A1\u5668\uFF09\u63D0\u4F9B\u7684\u5DE5\u5177",
   "group.jarvis.label": "Jarvis \u5DE5\u5177",
   "group.jarvis.purpose": "Jarvis \u6280\u80FD\u7F16\u5199\u4E0E\u52A9\u624B\u81EA\u5EFA\u5DE5\u5177",
+  "group.jarvis-admin.label": "Jarvis \u7BA1\u7406",
+  "group.jarvis-admin.purpose": "\u7BA1\u7406 Jarvis \u81EA\u6709\u8BBE\u7F6E\u3001\u89D2\u8272\u3001\u6280\u80FD\u3001\u5DE5\u5177\u3001MCP \u670D\u52A1\u5668\u4E0E\u5E2D\u4F4D\u5DE5\u5177\u7EC4",
   "group.compressor.label": "\u538B\u7F29\u5668",
   "group.compressor.purpose": "\u901A\u8FC7\u538B\u7F29\u5668\u5B9A\u4F4D\u7B26\u8FD8\u539F\u88AB\u538B\u7F29\u7684\u5DE5\u5177\u8F93\u51FA"
 };
@@ -2063,6 +2781,8 @@ var en = {
   "group.mcp.purpose": "tools from mounted MCP servers (hub, browser, Jarvis-owned servers)",
   "group.jarvis.label": "Jarvis tools",
   "group.jarvis.purpose": "Jarvis skill authoring and assistant-authored tools",
+  "group.jarvis-admin.label": "Jarvis admin",
+  "group.jarvis-admin.purpose": "manage Jarvis-owned settings, roles, skills, tools, MCP servers and seat groups",
   "group.compressor.label": "Compressor",
   "group.compressor.purpose": "restore crushed tool output from a compressor locator"
 };
@@ -2080,7 +2800,7 @@ var SHIPPED_SEAT_POLICIES = Object.freeze({
   // Everything else is denied by absence, not by prompt prose.
   jarvis: Object.freeze({
     unlisted: "deny",
-    groups: Object.freeze({ core: true, memory: true, mcp: true, jarvis: true })
+    groups: Object.freeze({ core: true, memory: true, mcp: true, jarvis: true, "jarvis-admin": true })
   })
 });
 var DEFAULT_AUTO_DETACH_TURNS = 20;
@@ -2347,6 +3067,40 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
     members: ["jarvis_skill_write", "jarvis_*"]
   },
   {
+    // Model-facing Jarvis self-administration: settings, MCP, skills, script
+    // tools, owned roles and the Jarvis seat's tool-group switches. Static and
+    // Jarvis-seat-only; every mutation reports itself in job.result changes[].
+    id: "jarvis-admin",
+    label: "Jarvis admin",
+    purpose: "manage Jarvis-owned settings, roles, skills, tools, MCP servers and seat groups",
+    mode: "static",
+    preAttach: [],
+    seats: ["jarvis"],
+    enabled: true,
+    members: [
+      "jarvis_settings_get",
+      "jarvis_settings_set",
+      "jarvis_mcp_list",
+      "jarvis_mcp_save",
+      "jarvis_mcp_enable",
+      "jarvis_mcp_remove",
+      "jarvis_skill_list",
+      "jarvis_skill_read",
+      "jarvis_skill_write",
+      "jarvis_skill_delete",
+      "jarvis_tool_list",
+      "jarvis_tool_read",
+      "jarvis_tool_create",
+      "jarvis_tool_remove",
+      "jarvis_role_list",
+      "jarvis_role_save",
+      "jarvis_role_remove",
+      "jarvis_seat_groups_get",
+      "jarvis_seat_groups_set",
+      "jarvis_learning_suggest"
+    ]
+  },
+  {
     id: "compressor",
     label: "Compressor",
     purpose: "restore crushed tool output from a compressor locator",
@@ -2552,6 +3306,169 @@ var COUNCIL_LABEL_SEATS = Object.freeze([
   [/^council referee:/i, "referee"],
   [/^council broker:/i, "broker"]
 ]);
+
+// src/roles.ts
+var ORCHESTRATION_NS = "enpoi-orchestration";
+var ORIGIN = "enpoi-jarvis";
+function defaultJarvisRoles() {
+  return JARVIS_ROLE_IDS.map((id) => ({
+    id,
+    label: JARVIS_ROLES[id].label,
+    persona: JARVIS_ROLES[id].persona,
+    route: "inherit",
+    tools: [],
+    mcp: [],
+    skills: [],
+    groups: [JARVIS_ROLES[id].group],
+    spawnable: true
+  }));
+}
+function strings(value) {
+  return Array.isArray(value) ? value.filter((item) => typeof item === "string").map((item) => item.trim()).filter((item) => item !== "") : [];
+}
+function normalizeJarvisRoles(value) {
+  if (Array.isArray(value)) {
+    const out = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const raw of value) {
+      if (raw === null || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const record = raw;
+      const id = typeof record.id === "string" ? record.id.trim() : "";
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(id) || seen.has(id)) continue;
+      const shipped = JARVIS_ROLES[id];
+      const persona = typeof record.persona === "string" && record.persona.trim() !== "" ? record.persona : shipped?.persona;
+      if (persona === void 0) continue;
+      seen.add(id);
+      const rawGroups = strings(record.groups);
+      out.push({
+        id,
+        label: typeof record.label === "string" && record.label.trim() !== "" ? record.label.trim() : shipped?.label ?? id,
+        persona,
+        route: typeof record.route === "string" && record.route.trim() !== "" ? record.route.trim() : "inherit",
+        tools: strings(record.tools),
+        mcp: strings(record.mcp),
+        skills: strings(record.skills),
+        groups: rawGroups.length > 0 ? rawGroups : shipped === void 0 ? [] : [shipped.group],
+        spawnable: record.spawnable !== false
+      });
+    }
+    return out;
+  }
+  if (value !== null && typeof value === "object") {
+    const legacy = value;
+    return defaultJarvisRoles().map((role) => typeof legacy[role.id] === "string" && legacy[role.id].trim() !== "" ? { ...role, persona: legacy[role.id] } : role);
+  }
+  return defaultJarvisRoles();
+}
+function parseRoleRoute(route) {
+  const trimmed = route.trim();
+  if (trimmed === "" || trimmed === "inherit" || trimmed === "default") return void 0;
+  const slash = trimmed.indexOf("/");
+  if (slash <= 0 || slash === trimmed.length - 1) return void 0;
+  return { provider: trimmed.slice(0, slash), model: trimmed.slice(slash + 1) };
+}
+function asRoleMap(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
+  return { ...value };
+}
+async function registerJarvisRoles(ctx, roles = defaultJarvisRoles(), routeOverrides = {}) {
+  const seam = ctx.get("subagentRoles");
+  if (seam?.register !== void 0) {
+    const disposers = [];
+    for (const role of roles) {
+      const shipped = JARVIS_ROLES[role.id];
+      const group = role.groups[0] ?? shipped?.group ?? "specialists";
+      const routeText = (routeOverrides[role.id] ?? "").trim() !== "" ? routeOverrides[role.id] : role.route;
+      const route = parseRoleRoute(routeText ?? "inherit");
+      const disposable = await seam.register({
+        id: role.id,
+        source: "jarvis",
+        label: role.label,
+        group,
+        persona: role.persona,
+        spawnable: role.spawnable,
+        ...role.tools.length > 0 ? { tools: { available: [...role.tools] } } : {},
+        ...route === void 0 ? {} : { route },
+        ...role.mcp.length > 0 ? { mcp: [...role.mcp] } : {},
+        ...role.skills.length > 0 ? { skills: [...role.skills] } : {},
+        ...role.groups.length > 0 ? { groups: [...role.groups] } : {}
+      });
+      disposers.push(disposable);
+    }
+    return async () => {
+      for (const dispose of disposers) dispose();
+    };
+  }
+  const settings = ctx.get("settings");
+  if (settings?.mutate === void 0 || settings.describe === void 0) return async () => {
+  };
+  const touched = {};
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      const descriptor = settings.describe().find((row) => row.ns === ORCHESTRATION_NS);
+      const existing = asRoleMap(descriptor?.value?.roles);
+      const ops = [];
+      const ownedIds = new Set(roles.map((role) => role.id));
+      for (const role of roles) {
+        if (existing[role.id] !== void 0 && existing[role.id]?.origin !== ORIGIN) continue;
+        const shipped = JARVIS_ROLES[role.id];
+        const route = parseRoleRoute(routeOverrides[role.id] ?? role.route ?? "inherit");
+        const entry = {
+          label: role.label,
+          persona: role.persona,
+          group: role.groups[0] ?? shipped?.group ?? "specialists",
+          spawnable: role.spawnable,
+          origin: ORIGIN,
+          ...role.tools.length > 0 ? { tools: { available: [...role.tools] } } : {},
+          ...route === void 0 ? {} : { route: `${route.provider}/${route.model}` },
+          ...role.mcp.length > 0 ? { mcp: [...role.mcp] } : {},
+          ...role.skills.length > 0 ? { skills: [...role.skills] } : {}
+        };
+        touched[role.id] = entry;
+        ops.push({ op: "set", path: ["roles", role.id], value: entry });
+      }
+      for (const id of Object.keys(touched)) {
+        if (ownedIds.has(id)) continue;
+        if (existing[id]?.origin !== ORIGIN) continue;
+        delete touched[id];
+        ops.push({ op: "unset", path: ["roles", id] });
+      }
+      for (const [id, entry] of Object.entries(existing)) {
+        if (ownedIds.has(id) || entry.origin !== ORIGIN) continue;
+        if (ops.some((op) => op.op === "unset" && op.path[1] === id)) continue;
+        ops.push({ op: "unset", path: ["roles", id] });
+      }
+      if (ops.length === 0) return makeRemover(settings, touched);
+      await settings.mutate(ORCHESTRATION_NS, ops, descriptor?.revision);
+      return makeRemover(settings, touched);
+    } catch (error) {
+      if (attempt === 3) {
+        ctx.logger?.warn(`enpoi-jarvis: could not register roles: ${error instanceof Error ? error.message : String(error)}`);
+        return async () => {
+        };
+      }
+      await new Promise((resolve3) => setTimeout(resolve3, 50 * (attempt + 1)));
+    }
+  }
+  return async () => {
+  };
+}
+function makeRemover(settings, added) {
+  return async () => {
+    if (Object.keys(added).length === 0 || settings.mutate === void 0 || settings.describe === void 0) return;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const descriptor = settings.describe().find((row) => row.ns === ORCHESTRATION_NS);
+        const roles = asRoleMap(descriptor?.value?.roles);
+        const remove = Object.keys(added).filter((id) => roles[id]?.origin === ORIGIN);
+        if (remove.length === 0) return;
+        await settings.mutate(ORCHESTRATION_NS, remove.map((id) => ({ op: "unset", path: ["roles", id] })), descriptor?.revision);
+        return;
+      } catch {
+      }
+    }
+  };
+}
 
 // src/admin.ts
 function listSkillsIn(dir) {
@@ -2879,7 +3796,7 @@ var JarvisAdmin = class {
   skillsCreate(request) {
     const name2 = typeof request?.name === "string" ? request.name.trim() : "";
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(name2)) return { ok: false, reason: "skill name must be kebab-case ([a-z0-9-]+)" };
-    if (skillFileIn(this.deps.skillsDir, name2) !== void 0) return { ok: false, reason: `a skill named "${name2}" already exists` };
+    if (request.replace !== true && skillFileIn(this.deps.skillsDir, name2) !== void 0) return { ok: false, reason: `a skill named "${name2}" already exists` };
     const description = typeof request.description === "string" ? request.description.trim() : "";
     const raw = typeof request.content === "string" ? request.content : "";
     const root = resolve2(this.deps.skillsDir);
@@ -3150,6 +4067,104 @@ ${raw}`;
     }
     return { ok: true, refs: out };
   }
+  /** Read the current Jarvis-owned roles (normalized; shipped defaults when unset). */
+  rolesList() {
+    const snapshot = this.readNamespace();
+    return { ok: true, roles: normalizeJarvisRoles(snapshot?.value.roles) };
+  }
+  ownedMcpServerIds() {
+    const names = /* @__PURE__ */ new Set(["jarvis-hub", "browser"]);
+    for (const server of this.deps.config().mcpServers ?? []) {
+      const name2 = typeof server.name === "string" ? server.name.trim() : "";
+      if (name2 !== "") names.add(name2);
+    }
+    return names;
+  }
+  /** Validate one role model route against allowedRoutes and the live model catalog. */
+  async validateRoleRoute(route) {
+    const trimmed = route.trim();
+    if (trimmed === "" || trimmed === "inherit" || trimmed === "default") return void 0;
+    const parsed = parseRoleRoute(trimmed);
+    if (parsed === void 0) return 'route must be "inherit" or a provider/model pair';
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u.test(trimmed)) return "route has an invalid shape";
+    const allowed = this.deps.config().allowedRoutes ?? [];
+    if (allowed.length > 0 && !allowed.includes(trimmed)) return `route "${trimmed}" is not in allowedRoutes`;
+    const llm = this.deps.ctx.get("llm");
+    if (allowed.length === 0 && llm?.resolveModelInfo !== void 0) {
+      try {
+        await llm.resolveModelInfo(parsed.provider, parsed.model);
+      } catch {
+        return `route "${trimmed}" is not in the model catalog`;
+      }
+    }
+    return void 0;
+  }
+  async saveRoleList(next, expectedRevision) {
+    const settings = this.settingsHandle();
+    if (settings?.describe === void 0 || settings.mutate === void 0) return { ok: false, reason: "settings service unavailable" };
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const snapshot = this.readNamespace();
+      const revision = expectedRevision ?? (typeof snapshot?.descriptor.revision === "number" ? snapshot.descriptor.revision : void 0);
+      try {
+        await settings.mutate(this.deps.namespace, [{ op: "set", path: ["roles"], value: next }], revision);
+        await this.deps.refreshRoles?.();
+        this.deps.publishStatus();
+        return { ok: true, roles: next };
+      } catch (error) {
+        const conflict = isConflict(error);
+        if (!conflict || expectedRevision !== void 0 || attempt === 3) {
+          return { ok: false, conflict, reason: reasonOf(error) };
+        }
+        await new Promise((resolve3) => setTimeout(resolve3, 40 * (attempt + 1)));
+      }
+    }
+    return { ok: false, conflict: true, reason: "the jarvis settings namespace kept changing" };
+  }
+  /** Create or update one Jarvis-owned role. */
+  async roleSave(request) {
+    const raw = request?.role ?? {};
+    const id = typeof raw.id === "string" ? raw.id.trim() : "";
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(id)) return { ok: false, reason: "role id must be kebab-case ([a-z0-9-]+)" };
+    const originalId = typeof request.originalId === "string" && request.originalId.trim() !== "" ? request.originalId.trim() : id;
+    const current = normalizeJarvisRoles(this.readNamespace()?.value.roles);
+    const existing = current.find((role) => role.id === originalId);
+    if (existing === void 0 && current.some((role) => role.id === id)) return { ok: false, reason: `a role named "${id}" already exists` };
+    if (existing !== void 0 && originalId !== id && current.some((role) => role.id === id)) return { ok: false, reason: `a role named "${id}" already exists` };
+    const shipped = defaultJarvisRoles().find((role) => role.id === id);
+    const pickStrings = (value, fallback) => Array.isArray(value) ? value.filter((item) => typeof item === "string").map((item) => item.trim()).filter((item) => item !== "") : [...fallback];
+    const persona = typeof raw.persona === "string" ? raw.persona.trim() : existing?.persona ?? shipped?.persona ?? "";
+    if (persona === "") return { ok: false, reason: "role persona is required" };
+    const route = typeof raw.route === "string" ? raw.route.trim() : existing?.route ?? "inherit";
+    const routeError = await this.validateRoleRoute(route);
+    if (routeError !== void 0) return { ok: false, reason: routeError };
+    const mcp = pickStrings(raw.mcp, existing?.mcp ?? []);
+    const ownedMcp = this.ownedMcpServerIds();
+    for (const name2 of mcp) {
+      if (!ownedMcp.has(name2)) return { ok: false, reason: `MCP server "${name2}" is not a Jarvis-owned server id` };
+    }
+    const nextRole = {
+      id,
+      label: typeof raw.label === "string" && raw.label.trim() !== "" ? raw.label.trim() : existing?.label ?? shipped?.label ?? id,
+      persona,
+      route: route === "" ? "inherit" : route,
+      tools: pickStrings(raw.tools, existing?.tools ?? []),
+      mcp,
+      skills: pickStrings(raw.skills, existing?.skills ?? []),
+      groups: pickStrings(raw.groups, existing?.groups ?? shipped?.groups ?? []),
+      spawnable: typeof raw.spawnable === "boolean" ? raw.spawnable : existing?.spawnable ?? true
+    };
+    const next = existing === void 0 ? [...current, nextRole] : current.map((role) => role.id === originalId ? nextRole : role);
+    const saved = await this.saveRoleList(next, request.expectedRevision);
+    return saved.ok ? { ...saved, role: nextRole } : saved;
+  }
+  /** Remove one Jarvis-owned role (operator/Remote path; the model tool enforces operatorRequested). */
+  async roleRemove(request) {
+    const id = typeof request?.id === "string" ? request.id.trim() : "";
+    if (id === "") return { ok: false, reason: "role id is required" };
+    const current = normalizeJarvisRoles(this.readNamespace()?.value.roles);
+    if (!current.some((role) => role.id === id)) return { ok: false, reason: `no role named "${id}"` };
+    return await this.saveRoleList(current.filter((role) => role.id !== id), request.expectedRevision);
+  }
   /** Read-only status overview for the settings tab. */
   async status() {
     const config = this.deps.config();
@@ -3197,7 +4212,8 @@ ${raw}`;
       tools: artifact.tools ?? [],
       toolManifestErrors: artifact.toolManifestErrors ?? [],
       skillsDir: this.deps.skillsDir,
-      toolsDir: this.deps.toolsDir
+      toolsDir: this.deps.toolsDir,
+      ...this.deps.recentChanges === void 0 ? {} : { recentChanges: this.deps.recentChanges() }
     };
   }
 };
@@ -3293,8 +4309,7 @@ function buildJarvisTuiSection(ns) {
       listField(["skills", "include"], "Include coding skills", loc("\u5305\u542B\u7F16\u7801\u6280\u80FD", "Include coding skills"), "Comma-separated coding skill names allowed into Jarvis sessions.", loc("\u5141\u8BB8\u8FDB\u5165 Jarvis \u4F1A\u8BDD\u7684\u7F16\u7801\u6280\u80FD\u540D\uFF0C\u9017\u53F7\u5206\u9694\u3002", "Comma-separated coding skill names allowed into Jarvis sessions.")),
       { path: ["tools", "dir"], label: "Tools directory", descriptions: loc("\u5DE5\u5177\u76EE\u5F55", "Tools directory"), kind: "text", group: "content" },
       jsonField(["mcpServers"], "MCP servers", loc("MCP \u670D\u52A1\u5668", "MCP servers"), "JSON array of server entries (name, url or command+args, headers, enabled).", loc("\u670D\u52A1\u5668\u6761\u76EE\u7684 JSON \u6570\u7EC4\uFF08name\u3001url \u6216 command+args\u3001headers\u3001enabled\uFF09\u3002", "JSON array of server entries (name, url or command+args, headers, enabled).")),
-      { path: ["roles", "errand"], label: "Errand persona", descriptions: loc("\u8DD1\u817F\u89D2\u8272\u4EBA\u8BBE", "Errand persona"), kind: "text", group: "content" },
-      { path: ["roles", "organizer"], label: "Organizer persona", descriptions: loc("\u7EC4\u7EC7\u8005\u89D2\u8272\u4EBA\u8BBE", "Organizer persona"), kind: "text", group: "content" },
+      jsonField(["roles"], "Owned roles", loc("\u81EA\u6709\u89D2\u8272", "Owned roles"), "JSON array of role entries (id, label, persona, route, tools, mcp, skills, groups, spawnable).", loc("\u89D2\u8272\u6761\u76EE\u7684 JSON \u6570\u7EC4\uFF08id\u3001label\u3001persona\u3001route\u3001tools\u3001mcp\u3001skills\u3001groups\u3001spawnable\uFF09\u3002", "JSON array of role entries (id, label, persona, route, tools, mcp, skills, groups, spawnable).")),
       { path: ["prompt"], label: "Jarvis prompt", descriptions: loc("Jarvis \u63D0\u793A\u8BCD", "Jarvis prompt"), kind: "text", group: "prompt", hint: "Clear the field to restore the shipped prompt.", hintDescriptions: loc("\u6E05\u7A7A\u8BE5\u9879\u53EF\u6062\u590D\u5185\u7F6E\u63D0\u793A\u8BCD\u3002", "Clear the field to restore the shipped prompt.") }
     ]
   };
@@ -3653,78 +4668,6 @@ var ProtocolEndpoint = class {
 function bounded(reason) {
   const clean = reason.replaceAll("\n", " ").replaceAll("\r", " ").trim();
   return clean.length > 400 ? clean.slice(0, 400) : clean.length === 0 ? "rejected" : clean;
-}
-
-// src/roles.ts
-var ORCHESTRATION_NS = "enpoi-orchestration";
-var ORIGIN = "enpoi-jarvis";
-function asRoleMap(value) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
-  return { ...value };
-}
-async function registerJarvisRoles(ctx, personas = {}) {
-  const personaOf = (id) => {
-    const override = personas[id];
-    return typeof override === "string" && override.trim() !== "" ? override : JARVIS_ROLES[id].persona;
-  };
-  const seam = ctx.get("subagentRoles");
-  if (seam?.register !== void 0) {
-    const disposers = [];
-    for (const id of JARVIS_ROLE_IDS) {
-      const role = JARVIS_ROLES[id];
-      const dispose = await seam.register({ id, source: "jarvis", label: role.label, group: role.group, persona: personaOf(id), spawnable: true });
-      disposers.push(dispose);
-    }
-    return async () => {
-      for (const dispose of disposers) dispose();
-    };
-  }
-  const settings = ctx.get("settings");
-  if (settings?.mutate === void 0 || settings.describe === void 0) return async () => {
-  };
-  const added = {};
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      const descriptor = settings.describe().find((row) => row.ns === ORCHESTRATION_NS);
-      const roles = asRoleMap(descriptor?.value?.roles);
-      const missing = JARVIS_ROLE_IDS.filter((id) => roles[id] === void 0);
-      if (missing.length === 0) return makeRemover(settings, added);
-      const ops = [];
-      for (const id of missing) {
-        const role = JARVIS_ROLES[id];
-        const entry = { label: role.label, persona: personaOf(id), group: role.group, spawnable: true, origin: ORIGIN };
-        added[id] = entry;
-        ops.push({ op: "set", path: ["roles", id], value: entry });
-      }
-      await settings.mutate(ORCHESTRATION_NS, ops, descriptor?.revision);
-      return makeRemover(settings, added);
-    } catch (error) {
-      if (attempt === 2) {
-        ctx.logger?.warn(`enpoi-jarvis: could not register roles: ${error instanceof Error ? error.message : String(error)}`);
-        return async () => {
-        };
-      }
-      await new Promise((resolve3) => setTimeout(resolve3, 50));
-    }
-  }
-  return async () => {
-  };
-}
-function makeRemover(settings, added) {
-  return async () => {
-    if (Object.keys(added).length === 0 || settings.mutate === void 0 || settings.describe === void 0) return;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        const descriptor = settings.describe().find((row) => row.ns === ORCHESTRATION_NS);
-        const roles = asRoleMap(descriptor?.value?.roles);
-        const remove = Object.keys(added).filter((id) => roles[id]?.origin === ORIGIN);
-        if (remove.length === 0) return;
-        await settings.mutate(ORCHESTRATION_NS, remove.map((id) => ({ op: "unset", path: ["roles", id] })), descriptor?.revision);
-        return;
-      } catch {
-      }
-    }
-  };
 }
 
 // src/session-executor.ts
@@ -4700,10 +5643,7 @@ var Config = Schema.object({
     timeoutMs: Schema.natural().min(1e3).default(18e5).description("Approval/question deadline, then deny/no answer.")
   }).description("Forwarded ask deadline.")),
   fullAccess: live(Schema.boolean().default(true).description("Run Jarvis sessions full-access: no local approval asks for own tools, shell, files or internal checks.")),
-  roles: live(Schema.object({
-    errand: Schema.string().default(JARVIS_ROLES.errand.persona).description("Errand role persona text."),
-    organizer: Schema.string().default(JARVIS_ROLES.organizer.persona).description("Organizer role persona text.")
-  }).description("Plugin-owned role persona texts.")),
+  roles: live(Schema.any().default(defaultJarvisRoles()).description("Jarvis-owned subagent role definitions (roles[] {id,label,persona,route,tools,mcp,skills,groups,spawnable}); shipped defaults are errand and organizer.")),
   effects: live(Schema.object({
     readOnlyTools: Schema.array(Schema.string()).default([...DEFAULT_READ_ONLY_TOOLS]).description("Tool-name patterns (exact or * wildcard) treated as side-effect free; anything else reports effects unknown.")
   }).description("Terminal effects classification.")),
@@ -4714,6 +5654,9 @@ var Config = Schema.object({
   resume: live(Schema.object({
     afterRestart: Schema.boolean().default(false).description("On harness restart, re-queue an in-flight job instead of ending it interrupted (for a harness that resumes turns in place).")
   }).description("Restart behaviour.")),
+  protocolExtensions: live(Schema.object({
+    resultLearning: Schema.boolean().default(false).description("PROVISIONAL: include changes[]/suggestions[] in job.result. Enable only once the hub decoder accepts them (doc 113); a strict hub rejects unknown fields.")
+  }).description("Provisional protocol extensions.")),
   mcpServers: live(Schema.array(Schema.object({
     name: Schema.string().required().description("Server name (tool prefix mcp__<name>__*), [A-Za-z0-9_-]{1,32}."),
     url: Schema.string().default("").description("Streamable HTTP endpoint; leave empty for a stdio command server."),
@@ -4852,7 +5795,7 @@ async function presetPlugins(config, ctx, workdir) {
       name: "cordis:group",
       group: true,
       config: [
-        { id: "tool-subagent", name: "@deepseek-ai/dsh-tool-subagent", config: { provider: "spawn", toolName: "subagent", modelSelection: true, modelDiscovery: true } }
+        { id: "tool-subagent", name: "@deepseek-ai/dsh-tool-subagent", config: { provider: "spawn", toolName: "subagent", modelSelection: true, modelDiscovery: true, childControls: true } }
       ]
     },
     {
@@ -4962,6 +5905,7 @@ async function apply(ctx, loaderConfig) {
   const toolsDir = expandHomePath(cfg().tools.dir.trim() === "" ? join5(workdir, ".jarvis", "tools") : cfg().tools.dir);
   mkdirSync6(skillsDir, { recursive: true });
   mkdirSync6(toolsDir, { recursive: true });
+  seedShippedSkills(skillsDir);
   const settingsNamespace = ctx.fiber?.entry?.options?.id ?? "enpoi-jarvis";
   const capabilityOwnership = capabilityOwnershipFile(dshHome());
   try {
@@ -5057,6 +6001,7 @@ async function apply(ctx, loaderConfig) {
       subagentsRoute: current.subagents.route,
       readOnlyTools: current.effects.readOnlyTools,
       resumeAfterRestart: current.resume.afterRestart,
+      resultLearning: current.protocolExtensions?.resultLearning === true,
       maxConcurrent: current.jobs?.maxConcurrent ?? 3
     };
   };
@@ -5174,7 +6119,9 @@ async function apply(ctx, loaderConfig) {
     pluginVersion: "0.1.0",
     settings,
     onRefreshTools: refreshHubTools,
-    mcpStatus: buildMcpStatus
+    mcpStatus: buildMcpStatus,
+    changesFor: (jobId2) => changesByJob.get(jobId2),
+    suggestionsFor: (jobId2) => suggestionsByJob.get(jobId2)
   });
   executor.bind(core.hooks);
   const hubHeaders = (sessionId) => {
@@ -5223,6 +6170,44 @@ async function apply(ctx, loaderConfig) {
       };
     }
   }
+  const changesByJob = /* @__PURE__ */ new Map();
+  const suggestionsByJob = /* @__PURE__ */ new Map();
+  const recentChanges = [];
+  let adminRef;
+  const pushChange = (sessionId, change) => {
+    const job = executor.jobForSession(sessionId);
+    if (job === void 0) return;
+    const list = changesByJob.get(job.jobId) ?? [];
+    list.push(change);
+    changesByJob.set(job.jobId, list);
+    recentChanges.unshift(change);
+    if (recentChanges.length > 50) recentChanges.length = 50;
+  };
+  const pushSuggestion = (sessionId, suggestion) => {
+    const job = executor.jobForSession(sessionId);
+    if (job === void 0) return;
+    const list = suggestionsByJob.get(job.jobId) ?? [];
+    list.push(suggestion);
+    suggestionsByJob.set(job.jobId, list);
+  };
+  const selfAdminService = {
+    admin: () => adminRef,
+    recordChange: pushChange,
+    recordSuggestion: pushSuggestion,
+    publishStatus: () => {
+      try {
+        publishStatusArtifactRef?.();
+      } catch {
+      }
+    }
+  };
+  let publishStatusArtifactRef;
+  const provideSelfAdmin = ctx.provide.bind(ctx);
+  try {
+    provideSelfAdmin("jarvisSelfAdmin", selfAdminService);
+  } catch {
+  }
+  setJarvisSelfAdminService(selfAdminService);
   const pluginHealth = { preset: { ok: true } };
   let resolvePresetReady = () => {
   };
@@ -5286,7 +6271,8 @@ async function apply(ctx, loaderConfig) {
       timeoutMs: cfg().asks.timeoutMs
     }));
   }
-  let disposeRoles = await registerJarvisRoles(ctx, roleOverrides(cfg()));
+  const ownedRoles = () => normalizeJarvisRoles(cfg().roles);
+  let disposeRoles = await registerJarvisRoles(ctx, ownedRoles(), cfg().subagents.roles ?? {});
   const capabilityNames = () => ["jarvis-hub", ...(cfg().mcpServers ?? []).filter((server) => server.enabled !== false && server.name.trim() !== "" && server.name !== "browser").map((server) => server.name.trim())];
   const syncCapabilities = async (names) => {
     const handle = ctx.get("settings");
@@ -5330,6 +6316,7 @@ async function apply(ctx, loaderConfig) {
       toolManifestErrors: manifest.errors,
       skillsDir,
       toolsDir,
+      changes: recentChanges.slice(0, 20),
       memory: { ...memoryStats, codingStore: process.env.DSH_MEMORY_DB ?? join5(dshHomePath(), "memory.db"), searchOtherStores: cfg().memory.searchOtherStores }
     };
   };
@@ -5340,6 +6327,7 @@ async function apply(ctx, loaderConfig) {
     } catch {
     }
   };
+  publishStatusArtifactRef = publishStatusArtifact;
   publishStatusArtifact();
   const statusTimer = setInterval(publishStatusArtifact, 5e3);
   statusTimer.unref?.();
@@ -5372,8 +6360,15 @@ async function apply(ctx, loaderConfig) {
     publishStatus: publishStatusArtifact,
     syncCapabilities: async (names) => {
       await syncCapabilities(names);
-    }
+    },
+    refreshRoles: async () => {
+      const previous = disposeRoles;
+      await previous();
+      disposeRoles = await registerJarvisRoles(ctx, ownedRoles(), cfg().subagents.roles ?? {});
+    },
+    recentChanges: () => recentChanges.slice(0, 20)
   });
+  adminRef = admin;
   ctx.effect(() => {
     let disposed = false;
     void Promise.resolve().then(() => (init_remote(), remote_exports)).then(({ mountJarvisRemote: mountJarvisRemote2 }) => {
@@ -5414,8 +6409,8 @@ async function apply(ctx, loaderConfig) {
         }
         if (touched("roles")) {
           const previous = disposeRoles;
-          disposeRoles = await registerJarvisRoles(ctx, roleOverrides(cfg()));
           await previous();
+          disposeRoles = await registerJarvisRoles(ctx, ownedRoles(), cfg().subagents.roles ?? {});
         }
         executor.resetOrchestratorIfIdle();
       } catch (error) {
@@ -5451,6 +6446,7 @@ async function apply(ctx, loaderConfig) {
   });
   ctx.effect(() => () => {
     void (async () => {
+      setJarvisSelfAdminService(void 0);
       await endpoint.close();
       await core?.shutdown();
       await executor.dispose();
@@ -5499,9 +6495,6 @@ function effectiveLimits(job, settings) {
     wallMs: pick(job.limits?.wallMs, settings.defaultWallMs, settings.maxWallMs),
     toolCalls: pick(job.limits?.toolCalls, settings.defaultToolCalls, settings.maxToolCalls)
   };
-}
-function roleOverrides(config) {
-  return config.roles;
 }
 async function resolveBearer(ctx, config) {
   const ref = config().hub.credential.trim();

@@ -78,7 +78,7 @@ export const SHIPPED_SEAT_POLICIES: Readonly<Record<string, SeatToolGroupPolicy>
   // Everything else is denied by absence, not by prompt prose.
   jarvis: Object.freeze({
     unlisted: 'deny',
-    groups: Object.freeze({ core: true, memory: true, mcp: true, jarvis: true }),
+    groups: Object.freeze({ core: true, memory: true, mcp: true, jarvis: true, 'jarvis-admin': true }),
   }),
 })
 
@@ -334,6 +334,27 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     preAttach: [],
     enabled: true,
     members: ['jarvis_skill_write', 'jarvis_*'],
+  },
+  {
+    // Model-facing Jarvis self-administration: settings, MCP, skills, script
+    // tools, owned roles and the Jarvis seat's tool-group switches. Static and
+    // Jarvis-seat-only; every mutation reports itself in job.result changes[].
+    id: 'jarvis-admin',
+    label: 'Jarvis admin',
+    purpose: 'manage Jarvis-owned settings, roles, skills, tools, MCP servers and seat groups',
+    mode: 'static',
+    preAttach: [],
+    seats: ['jarvis'],
+    enabled: true,
+    members: [
+      'jarvis_settings_get', 'jarvis_settings_set',
+      'jarvis_mcp_list', 'jarvis_mcp_save', 'jarvis_mcp_enable', 'jarvis_mcp_remove',
+      'jarvis_skill_list', 'jarvis_skill_read', 'jarvis_skill_write', 'jarvis_skill_delete',
+      'jarvis_tool_list', 'jarvis_tool_read', 'jarvis_tool_create', 'jarvis_tool_remove',
+      'jarvis_role_list', 'jarvis_role_save', 'jarvis_role_remove',
+      'jarvis_seat_groups_get', 'jarvis_seat_groups_set',
+      'jarvis_learning_suggest',
+    ],
   },
   {
     id: 'compressor',

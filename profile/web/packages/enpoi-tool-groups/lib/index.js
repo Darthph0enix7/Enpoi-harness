@@ -109,6 +109,8 @@ var init_locales = __esm({
       "group.mcp.purpose": "\u5DF2\u6302\u8F7D MCP \u670D\u52A1\u5668\uFF08hub\u3001\u6D4F\u89C8\u5668\u4E0E Jarvis \u81EA\u6709\u670D\u52A1\u5668\uFF09\u63D0\u4F9B\u7684\u5DE5\u5177",
       "group.jarvis.label": "Jarvis \u5DE5\u5177",
       "group.jarvis.purpose": "Jarvis \u6280\u80FD\u7F16\u5199\u4E0E\u52A9\u624B\u81EA\u5EFA\u5DE5\u5177",
+      "group.jarvis-admin.label": "Jarvis \u7BA1\u7406",
+      "group.jarvis-admin.purpose": "\u7BA1\u7406 Jarvis \u81EA\u6709\u8BBE\u7F6E\u3001\u89D2\u8272\u3001\u6280\u80FD\u3001\u5DE5\u5177\u3001MCP \u670D\u52A1\u5668\u4E0E\u5E2D\u4F4D\u5DE5\u5177\u7EC4",
       "group.compressor.label": "\u538B\u7F29\u5668",
       "group.compressor.purpose": "\u901A\u8FC7\u538B\u7F29\u5668\u5B9A\u4F4D\u7B26\u8FD8\u539F\u88AB\u538B\u7F29\u7684\u5DE5\u5177\u8F93\u51FA"
     };
@@ -149,6 +151,8 @@ var init_locales = __esm({
       "group.mcp.purpose": "tools from mounted MCP servers (hub, browser, Jarvis-owned servers)",
       "group.jarvis.label": "Jarvis tools",
       "group.jarvis.purpose": "Jarvis skill authoring and assistant-authored tools",
+      "group.jarvis-admin.label": "Jarvis admin",
+      "group.jarvis-admin.purpose": "manage Jarvis-owned settings, roles, skills, tools, MCP servers and seat groups",
       "group.compressor.label": "Compressor",
       "group.compressor.purpose": "restore crushed tool output from a compressor locator"
     };
@@ -495,7 +499,7 @@ var init_catalog = __esm({
       // Everything else is denied by absence, not by prompt prose.
       jarvis: Object.freeze({
         unlisted: "deny",
-        groups: Object.freeze({ core: true, memory: true, mcp: true, jarvis: true })
+        groups: Object.freeze({ core: true, memory: true, mcp: true, jarvis: true, "jarvis-admin": true })
       })
     });
     DEFAULT_AUTO_DETACH_TURNS = 20;
@@ -760,6 +764,40 @@ var init_catalog = __esm({
         preAttach: [],
         enabled: true,
         members: ["jarvis_skill_write", "jarvis_*"]
+      },
+      {
+        // Model-facing Jarvis self-administration: settings, MCP, skills, script
+        // tools, owned roles and the Jarvis seat's tool-group switches. Static and
+        // Jarvis-seat-only; every mutation reports itself in job.result changes[].
+        id: "jarvis-admin",
+        label: "Jarvis admin",
+        purpose: "manage Jarvis-owned settings, roles, skills, tools, MCP servers and seat groups",
+        mode: "static",
+        preAttach: [],
+        seats: ["jarvis"],
+        enabled: true,
+        members: [
+          "jarvis_settings_get",
+          "jarvis_settings_set",
+          "jarvis_mcp_list",
+          "jarvis_mcp_save",
+          "jarvis_mcp_enable",
+          "jarvis_mcp_remove",
+          "jarvis_skill_list",
+          "jarvis_skill_read",
+          "jarvis_skill_write",
+          "jarvis_skill_delete",
+          "jarvis_tool_list",
+          "jarvis_tool_read",
+          "jarvis_tool_create",
+          "jarvis_tool_remove",
+          "jarvis_role_list",
+          "jarvis_role_save",
+          "jarvis_role_remove",
+          "jarvis_seat_groups_get",
+          "jarvis_seat_groups_set",
+          "jarvis_learning_suggest"
+        ]
       },
       {
         id: "compressor",

@@ -6092,6 +6092,13 @@ export interface Config extends PresetSelectionConfig {
    */
   modelDiscovery?: boolean
   /**
+   * Expose optional per-dispatch child controls (`tools`, `skills`, `mcp`) that
+   * narrow the selected role's surface. Narrowing never widens: a requested
+   * name outside the role's surface is refused. Defaults to false; the Jarvis
+   * preset enables it.
+   */
+  childControls?: boolean
+  /**
    * Agent options applied to every child; omitted fields use child-loop defaults.
    */
   agentOptions?: AgentOptions

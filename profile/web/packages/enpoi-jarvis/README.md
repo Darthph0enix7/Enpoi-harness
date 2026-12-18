@@ -13,12 +13,13 @@ to his existing harness; removing the plugin removes everything it added.
 | Settings tab (Web + TUI) | Plugin-contributed Jarvis tab in Web Settings (`settings.section` slot) and TUI settings section (`tuiSettingsSections`), present only while enabled; status overview + all settings + MCP/skills/tools/memory CRUD, every action backed by the `enpoiJarvis.*` Remote (`remote.ts`/`admin.ts`) |
 | Workspace `Jarvis` | `~/jarvis-work` (configurable), created on enable |
 | Preset `jarvis` | Jarvis prompt + a trimmed general composition (files, shell, web, schedule, sub-agents, compaction) plus the hub and browser MCP mounts |
-| Roles `errand`, `organizer` | Plugin-owned personas; written through the harness role registry when the W66 seam exists, otherwise through `enpoi-orchestration.roles` with an ownership marker that is removed on disable |
+| Roles `errand`, `organizer` + owned `roles[]` | Plugin-owned role definitions (persona, model route, tool allowlist, Jarvis-owned MCP subset, skill list, groups) stored under settings `roles[]`; shipped `errand`/`organizer` defaults, editable/removable and creatable at runtime from the `jarvis-admin` tools; re-registered hot with source `jarvis` via `ctx.subagentRoles.register` (fallback writes legacy defaults through `enpoi-orchestration.roles` with an ownership marker removed on disable) |
 | MCP `jarvis-hub` | Hub MCP endpoint; per-call `X-Jarvis-Job-ID` / `X-Jarvis-Job-Fence` and the hub bearer (read per request, so rotation is live) come from `mcpHeaderProvider`. The roster is re-listed at every job start, on MCP `notifications/tools/list_changed`, and on a hub `tools.refresh` request; a session-less roster fetch carries the plugin bearer so the preset mounts tools before any job exists |
 | MCP `browser` | Browser gateway (`http://127.0.0.1:17746/mcp` by default) |
 | MCP `mcpServers` | Jarvis-owned extra servers from settings, mounted only in the `jarvis` preset scope (HTTP with credential-ref headers or stdio cwd=workdir); live re-register; failures in `status.get` (`mcp` extension) + `lastError` |
-| Skills | Jarvis skills dir (`skills.dir`, default `<workdir>/.jarvis/skills`) via scoped `skill-filesystem` + `tool-skill`; coding skills excluded unless `skills.include`; `jarvis_skill_write` persists a skill for the next job without restart |
+| Skills | Jarvis skills dir (`skills.dir`, default `<workdir>/.jarvis/skills`) via scoped `skill-filesystem` + `tool-skill`; coding skills excluded unless `skills.include`; seeded with the `harness-authoring` skill when absent; `jarvis_skill_write` persists a skill for the next job without restart |
 | Tools | Assistant-authored script tools from `tools.dir/manifest.json`, registered in the Jarvis preset scope, hot-reloaded, listed in settings status |
+| Admin tools | Static `jarvis-admin` group on the Jarvis seat only: `jarvis_settings_get/set` (allowlisted Jarvis paths, no hub credential), `jarvis_mcp_*`, `jarvis_skill_*`, `jarvis_tool_*`, `jarvis_role_*`, `jarvis_seat_groups_get/set`, `jarvis_learning_suggest`; every mutation records a change in `job.result changes[]`; delete tools refuse without `operatorRequested: true` |
 | Memory tools | Scoped `memory_save/search/confirm/rescind` over the Jarvis store; coding sessions keep the global store; `memory.searchOtherStores` adds read-only coding hits |
 | Protocol endpoint | Loopback canonical v1: `POST /v1/protocol/request`, one WebSocket `/v1/protocol/stream` (cursor resume), `GET /v1/protocol/health`; `/v1/rpc` and `/v1/events` stay as aliases. Bearer auth, schema-validated acks, idempotent `requestId`, fences ≥1 |
 | Orchestrator | One long-lived session in the Jarvis workspace; jobs are queued prompts carrying `[JARVIS-JOB <id> <fence>]`. New sessions are seeded full-access (`danger-full-access`, approval `never`) unless `fullAccess: false`; shell calls are bounded by a timeout + per-job call cap; a read-only `done` reports `effects: none` |
@@ -110,8 +111,13 @@ seam is absent (older 2.43 compositions):
 
 Per-job routes: `hubRouteOverride` and `allowedRoutes` are enforced when a job
 carries a route (an empty `allowedRoutes` means any route the harness catalog
-resolves). Per-role child routes still have no plugin seam: the harness reads
-them from `enpoi-orchestration.personas.<role>` (Fleet Routing), so set them
-there; `subagents.roles` is documented as advisory until that seam exists. A
-global sub-agent concurrency cap is likewise still enforced by the harness's own
-limit.
+resolves). Per-role child routes are resolved for the Jarvis tree from the
+owned role's validated `route` (with `subagents.roles.<role>` as the settings
+override and `enpoi-orchestration.personas.<role>` still the operator's
+deployment override). Per-dispatch `subagent` calls accept `tools`, `skills`
+and `mcp` narrowing that can only remove from the role's surface. A global
+sub-agent concurrency cap is still enforced by the harness's own limit.
+
+`job.result` also carries the PROVISIONAL `changes[]` (what Jarvis created/
+changed this job) and `suggestions[]` (proposed notes/skills/tools/automations
+with evidence) arrays — see `/home/adam/dsh-migration/113-jarvis-self-admin-reply.md`.

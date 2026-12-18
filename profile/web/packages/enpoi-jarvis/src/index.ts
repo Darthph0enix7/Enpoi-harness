@@ -25,11 +25,13 @@ import { migrateLegacyJarvisPrompt } from './migration.ts'
 import { makeJarvisDecider } from './decider.ts'
 import { ProtocolEndpoint } from './endpoint.ts'
 import { JarvisMemory } from './memory.ts'
-import { DEFAULT_JARVIS_PROMPT, JARVIS_ROLES } from './prompt.ts'
-import { registerJarvisRoles } from './roles.ts'
+import { DEFAULT_JARVIS_PROMPT } from './prompt.ts'
+import { defaultJarvisRoles, normalizeJarvisRoles, registerJarvisRoles, type JarvisOwnedRole } from './roles.ts'
+import { setJarvisSelfAdminService, type JarvisSelfAdminService } from './admin-tools.ts'
+import type { JobChange, JobSuggestion } from './protocol/types.ts'
 import { SessionExecutor } from './session-executor.ts'
 import { StateStore } from './state.ts'
-import { applyPresetScope, dshHomePath, expandHomePath, readToolManifest, resolveJarvisMemoryPath } from './preset.ts'
+import { applyPresetScope, dshHomePath, expandHomePath, readToolManifest, resolveJarvisMemoryPath, seedShippedSkills } from './preset.ts'
 
 /** Stable Cordis plugin name. */
 export const name = 'enpoi-jarvis'
@@ -66,14 +68,15 @@ export interface Config {
   asks: { timeoutMs: number }
   /** Full-access Jarvis preset: no local approvals; hub approvals stay hub-side. */
   fullAccess: boolean
-  /** Editable role persona texts (H4/§5.4 live reload). */
-  roles: { errand: string; organizer: string }
+  /** Jarvis-owned subagent roles (`roles[]`; shipped errand/organizer defaults). */
+  roles: JarvisOwnedRole[]
   /** Effects classification: tool-name patterns treated as side-effect free. */
   effects: { readOnlyTools: string[] }
   /** Shell stuck guard for Jarvis sessions. */
   guard: { shellTimeoutMs: number; maxShellCallsPerJob: number }
   /** Job behaviour across a harness restart (default: end interrupted). */
   resume: { afterRestart: boolean }
+  protocolExtensions: { resultLearning: boolean }
   /** Jarvis-owned extra MCP servers, mounted only for Jarvis sessions/sub-agents. */
   mcpServers: McpServerConfig[]
   /** Jarvis-owned skills directory and optional coding skill allowlist. */
@@ -152,10 +155,7 @@ export const Config: Schema<Config> = Schema.object({
     timeoutMs: Schema.natural().min(1000).default(1_800_000).description('Approval/question deadline, then deny/no answer.'),
   }).description('Forwarded ask deadline.')),
   fullAccess: live(Schema.boolean().default(true).description('Run Jarvis sessions full-access: no local approval asks for own tools, shell, files or internal checks.')),
-  roles: live(Schema.object({
-    errand: Schema.string().default(JARVIS_ROLES.errand.persona).description('Errand role persona text.'),
-    organizer: Schema.string().default(JARVIS_ROLES.organizer.persona).description('Organizer role persona text.'),
-  }).description('Plugin-owned role persona texts.')),
+  roles: live(Schema.any().default(defaultJarvisRoles()).description('Jarvis-owned subagent role definitions (roles[] {id,label,persona,route,tools,mcp,skills,groups,spawnable}); shipped defaults are errand and organizer.')),
   effects: live(Schema.object({
     readOnlyTools: Schema.array(Schema.string()).default([...DEFAULT_READ_ONLY_TOOLS]).description('Tool-name patterns (exact or * wildcard) treated as side-effect free; anything else reports effects unknown.'),
   }).description('Terminal effects classification.')),
@@ -166,6 +166,9 @@ export const Config: Schema<Config> = Schema.object({
   resume: live(Schema.object({
     afterRestart: Schema.boolean().default(false).description('On harness restart, re-queue an in-flight job instead of ending it interrupted (for a harness that resumes turns in place).'),
   }).description('Restart behaviour.')),
+  protocolExtensions: live(Schema.object({
+    resultLearning: Schema.boolean().default(false).description('PROVISIONAL: include changes[]/suggestions[] in job.result. Enable only once the hub decoder accepts them (doc 113); a strict hub rejects unknown fields.'),
+  }).description('Provisional protocol extensions.')),
   mcpServers: live(Schema.array(Schema.object({
     name: Schema.string().required().description('Server name (tool prefix mcp__<name>__*), [A-Za-z0-9_-]{1,32}.'),
     url: Schema.string().default('').description('Streamable HTTP endpoint; leave empty for a stdio command server.'),
@@ -296,7 +299,7 @@ async function presetPlugins(config: Config, ctx: Context, workdir: string): Pro
     { id: 'tool-todo', name: '@deepseek-ai/dsh-tool-todo', config: { allowParallelInProgress: true } },
     {
       id: 'delegation', name: 'cordis:group', group: true, config: [
-        { id: 'tool-subagent', name: '@deepseek-ai/dsh-tool-subagent', config: { provider: 'spawn', toolName: 'subagent', modelSelection: true, modelDiscovery: true } },
+        { id: 'tool-subagent', name: '@deepseek-ai/dsh-tool-subagent', config: { provider: 'spawn', toolName: 'subagent', modelSelection: true, modelDiscovery: true, childControls: true } },
       ],
     },
     {
@@ -383,6 +386,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   const toolsDir = expandHomePath(cfg().tools.dir.trim() === '' ? join(workdir, '.jarvis', 'tools') : cfg().tools.dir)
   mkdirSync(skillsDir, { recursive: true })
   mkdirSync(toolsDir, { recursive: true })
+  seedShippedSkills(skillsDir)
 
   // The settings namespace is this plugin's profile entry id (the settings
   // service keys descriptors by entry id); fall back to the package id when
@@ -490,6 +494,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
       subagentsRoute: current.subagents.route,
       readOnlyTools: current.effects.readOnlyTools,
       resumeAfterRestart: current.resume.afterRestart,
+      resultLearning: current.protocolExtensions?.resultLearning === true,
       maxConcurrent: current.jobs?.maxConcurrent ?? 3,
     }
   }
@@ -619,6 +624,8 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     state, memory, executor, pluginVersion: '0.1.0', settings,
     onRefreshTools: refreshHubTools,
     mcpStatus: buildMcpStatus,
+    changesFor: jobId => changesByJob.get(jobId),
+    suggestionsFor: jobId => suggestionsByJob.get(jobId),
   })
   executor.bind(core.hooks)
 
@@ -685,6 +692,42 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     }
   }
 
+
+  // ── self-admin change ledger + root-provided service ─────────────────────
+  // Jarvis's model-facing admin tools run inside the preset scope; they reach
+  // the operator admin through this root-provided service and record every
+  // mutation against the job currently running in that session. The entries
+  // travel in job.result `changes[]` and the settings/status artifact.
+  const changesByJob = new Map<string, JobChange[]>()
+  const suggestionsByJob = new Map<string, JobSuggestion[]>()
+  const recentChanges: JobChange[] = []
+  let adminRef: JarvisAdmin | undefined
+  const pushChange = (sessionId: string | undefined, change: JobChange): void => {
+    const job = executor.jobForSession(sessionId)
+    if (job === undefined) return
+    const list = changesByJob.get(job.jobId) ?? []
+    list.push(change)
+    changesByJob.set(job.jobId, list)
+    recentChanges.unshift(change)
+    if (recentChanges.length > 50) recentChanges.length = 50
+  }
+  const pushSuggestion = (sessionId: string | undefined, suggestion: JobSuggestion): void => {
+    const job = executor.jobForSession(sessionId)
+    if (job === undefined) return
+    const list = suggestionsByJob.get(job.jobId) ?? []
+    list.push(suggestion)
+    suggestionsByJob.set(job.jobId, list)
+  }
+  const selfAdminService: JarvisSelfAdminService = {
+    admin: () => adminRef,
+    recordChange: pushChange,
+    recordSuggestion: pushSuggestion,
+    publishStatus: () => { try { publishStatusArtifactRef?.() } catch { /* before status init */ } },
+  }
+  let publishStatusArtifactRef: (() => void) | undefined
+  const provideSelfAdmin = ctx.provide.bind(ctx) as (name: string, value: unknown) => unknown
+  try { provideSelfAdmin('jarvisSelfAdmin', selfAdminService) } catch { /* another provider already owns the seam */ }
+  setJarvisSelfAdminService(selfAdminService)
 
   // ── preset ───────────────────────────────────────────────────────────────
   // Registered before core.start(): a job queued at boot creates its session
@@ -758,7 +801,8 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   }
 
   // ── roles ────────────────────────────────────────────────────────────────
-  let disposeRoles = await registerJarvisRoles(ctx, roleOverrides(cfg()))
+  const ownedRoles = (): JarvisOwnedRole[] => normalizeJarvisRoles(cfg().roles)
+  let disposeRoles = await registerJarvisRoles(ctx, ownedRoles(), cfg().subagents.roles ?? {})
   // The capabilities guard gates every mcp__* tool on its operator toggle.
   // Declare this plugin's owned servers once (never override an explicit
   // operator value); best-effort when the settings service is unavailable.
@@ -806,6 +850,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
       tools: jarvisTools,
       toolManifestErrors: manifest.errors,
       skillsDir, toolsDir,
+      changes: recentChanges.slice(0, 20),
       memory: { ...memoryStats, codingStore: process.env.DSH_MEMORY_DB ?? join(dshHomePath(), 'memory.db'), searchOtherStores: cfg().memory.searchOtherStores },
     }
   }
@@ -813,6 +858,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   const publishStatusArtifact = (): void => {
     try { settingsService?.publishArtifact?.('jarvis.status', statusArtifact()) } catch { /* best effort */ }
   }
+  publishStatusArtifactRef = publishStatusArtifact
   publishStatusArtifact()
   const statusTimer = setInterval(publishStatusArtifact, 5000)
   statusTimer.unref?.()
@@ -846,7 +892,14 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     },
     publishStatus: publishStatusArtifact,
     syncCapabilities: async (names) => { await syncCapabilities(names) },
+    refreshRoles: async () => {
+      const previous = disposeRoles
+      await previous()
+      disposeRoles = await registerJarvisRoles(ctx, ownedRoles(), cfg().subagents.roles ?? {})
+    },
+    recentChanges: () => recentChanges.slice(0, 20),
   })
+  adminRef = admin
   ctx.effect(() => {
     let disposed = false
     void import('./remote.ts').then(({ mountJarvisRemote }) => {
@@ -890,8 +943,8 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
         }
         if (touched('roles')) {
           const previous = disposeRoles
-          disposeRoles = await registerJarvisRoles(ctx, roleOverrides(cfg()))
           await previous()
+          disposeRoles = await registerJarvisRoles(ctx, ownedRoles(), cfg().subagents.roles ?? {})
         }
         executor.resetOrchestratorIfIdle()
       } catch (error) {
@@ -929,6 +982,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   // ── disposal: remove registrations, keep the memory store by default ─────
   ctx.effect(() => () => {
     void (async () => {
+      setJarvisSelfAdminService(undefined)
       await endpoint.close()
       await core?.shutdown()
       await executor.dispose()
@@ -985,11 +1039,6 @@ function settingsShape(): {
     defaultTokens: 0, defaultWallMs: 0, defaultToolCalls: 0, maxTokens: 0, maxWallMs: 0, maxToolCalls: 0,
     askTimeoutMs: 0, debug: false, orchestratorRoute: null, subagentsRoute: 'inherit',
   }
-}
-
-/** Role persona overrides from the live config. */
-function roleOverrides(config: Config): { errand: string; organizer: string } {
-  return config.roles
 }
 
 /** Resolve the hub bearer from the configured credential reference, then env. */

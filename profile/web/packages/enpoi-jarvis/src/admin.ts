@@ -19,7 +19,8 @@ import {
   groupAllowedForSeat, groupVisibleTo, resolveToolGroups, seatPolicyFor,
   type ToolGroupDefinition,
 } from '../../enpoi-tool-groups/src/catalog.ts'
-import type { StatusEvent } from './protocol/types.ts'
+import type { JobChange, StatusEvent } from './protocol/types.ts'
+import { defaultJarvisRoles, normalizeJarvisRoles, parseRoleRoute, type JarvisOwnedRole } from './roles.ts'
 
 /** One settings path op (setting or unsetting a value under a namespace). */
 export interface JarvisPathOp {
@@ -47,6 +48,15 @@ export interface JarvisSettingsHandle {
 export interface JarvisDefaultsView {
   prompt: string
   roles: { errand: string; organizer: string }
+}
+
+/** One owned-role save/remove result. */
+export interface JarvisRoleListResult {
+  ok: boolean
+  conflict?: boolean
+  reason?: string
+  role?: JarvisOwnedRole
+  roles?: readonly JarvisOwnedRole[]
 }
 
 /** One tool group row as the Jarvis settings tab shows it. */
@@ -159,6 +169,8 @@ export interface JarvisStatusView {
   toolManifestErrors: unknown
   skillsDir: string
   toolsDir: string
+  /** PROVISIONAL: most recent self-admin change entries for the status view. */
+  recentChanges?: readonly JobChange[]
 }
 
 /** Memory facts view. */
@@ -194,6 +206,10 @@ export interface JarvisAdminDeps {
   hubConfigured: () => Promise<boolean>
   publishStatus: () => void
   syncCapabilities: (serverNames?: readonly string[]) => Promise<void>
+  /** Re-register the Jarvis-owned roles after a settings change. */
+  refreshRoles?: () => Promise<void>
+  /** Most recent self-admin changes (artifact/status). */
+  recentChanges?: () => readonly JobChange[]
 }
 
 /** Read skill summaries from a local skills directory (dir bundles and flat md). */
@@ -337,7 +353,7 @@ export class JarvisAdmin {
     if (settings?.mutate === undefined) return { ok: false, conflict: false, reason: 'settings service unavailable' }
     if (!Array.isArray(ops) || ops.length === 0) return { ok: false, conflict: false, reason: 'no settings changes supplied' }
     for (const op of ops) {
-      if ((op.op !== 'set' && op.op !== 'unset') || !Array.isArray(op.path) || op.path.some(part => typeof part !== 'string')) {
+      if ((op.op !== 'set' && op.op !== 'unset') || !Array.isArray(op.path) || op.path.some((part: unknown) => typeof part !== 'string')) {
         return { ok: false, conflict: false, reason: 'invalid settings operation' }
       }
     }
@@ -552,10 +568,10 @@ export class JarvisAdmin {
   }
 
   /** Create one Jarvis skill directory with SKILL.md. */
-  skillsCreate(request: { name: string; description?: string; content: string }): { ok: true; skill: JarvisSkillView } | { ok: false; reason: string } {
+  skillsCreate(request: { name: string; description?: string; content: string; replace?: boolean }): { ok: true; skill: JarvisSkillView } | { ok: false; reason: string } {
     const name = typeof request?.name === 'string' ? request.name.trim() : ''
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(name)) return { ok: false, reason: 'skill name must be kebab-case ([a-z0-9-]+)' }
-    if (skillFileIn(this.deps.skillsDir, name) !== undefined) return { ok: false, reason: `a skill named "${name}" already exists` }
+    if (request.replace !== true && skillFileIn(this.deps.skillsDir, name) !== undefined) return { ok: false, reason: `a skill named "${name}" already exists` }
     const description = typeof request.description === 'string' ? request.description.trim() : ''
     const raw = typeof request.content === 'string' ? request.content : ''
     const root = resolve(this.deps.skillsDir)
@@ -836,6 +852,114 @@ export class JarvisAdmin {
     return { ok: true, refs: out }
   }
 
+  /** Read the current Jarvis-owned roles (normalized; shipped defaults when unset). */
+  rolesList(): { ok: true; roles: JarvisOwnedRole[] } {
+    const snapshot = this.readNamespace()
+    return { ok: true, roles: normalizeJarvisRoles(snapshot?.value.roles) }
+  }
+
+  private ownedMcpServerIds(): Set<string> {
+    const names = new Set<string>(['jarvis-hub', 'browser'])
+    for (const server of this.deps.config().mcpServers ?? []) {
+      const name = typeof server.name === 'string' ? server.name.trim() : ''
+      if (name !== '') names.add(name)
+    }
+    return names
+  }
+
+  /** Validate one role model route against allowedRoutes and the live model catalog. */
+  private async validateRoleRoute(route: string): Promise<string | undefined> {
+    const trimmed = route.trim()
+    if (trimmed === '' || trimmed === 'inherit' || trimmed === 'default') return undefined
+    const parsed = parseRoleRoute(trimmed)
+    if (parsed === undefined) return 'route must be "inherit" or a provider/model pair'
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u.test(trimmed)) return 'route has an invalid shape'
+    const allowed = this.deps.config().allowedRoutes ?? []
+    if (allowed.length > 0 && !allowed.includes(trimmed)) return `route "${trimmed}" is not in allowedRoutes`
+    const llm = this.deps.ctx.get('llm') as { resolveModelInfo?: (provider: string, model: string) => Promise<unknown> } | undefined
+    if (allowed.length === 0 && llm?.resolveModelInfo !== undefined) {
+      try {
+        await llm.resolveModelInfo(parsed.provider, parsed.model)
+      } catch {
+        return `route "${trimmed}" is not in the model catalog`
+      }
+    }
+    return undefined
+  }
+
+  private async saveRoleList(next: readonly JarvisOwnedRole[], expectedRevision?: number): Promise<JarvisRoleListResult> {
+    const settings = this.settingsHandle()
+    if (settings?.describe === undefined || settings.mutate === undefined) return { ok: false, reason: 'settings service unavailable' }
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const snapshot = this.readNamespace()
+      const revision = expectedRevision ?? (typeof snapshot?.descriptor.revision === 'number' ? snapshot.descriptor.revision : undefined)
+      try {
+        await settings.mutate(this.deps.namespace, [{ op: 'set', path: ['roles'], value: next }], revision)
+        await this.deps.refreshRoles?.()
+        this.deps.publishStatus()
+        return { ok: true, roles: next }
+      } catch (error) {
+        const conflict = isConflict(error)
+        if (!conflict || expectedRevision !== undefined || attempt === 3) {
+          return { ok: false, conflict, reason: reasonOf(error) }
+        }
+        await new Promise(resolve => setTimeout(resolve, 40 * (attempt + 1)))
+      }
+    }
+    return { ok: false, conflict: true, reason: 'the jarvis settings namespace kept changing' }
+  }
+
+  /** Create or update one Jarvis-owned role. */
+  async roleSave(request: { role: Partial<JarvisOwnedRole> & { id?: string }; originalId?: string; expectedRevision?: number }): Promise<JarvisRoleListResult> {
+    const raw = request?.role ?? {}
+    const id = typeof raw.id === 'string' ? raw.id.trim() : ''
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(id)) return { ok: false, reason: 'role id must be kebab-case ([a-z0-9-]+)' }
+    const originalId = typeof request.originalId === 'string' && request.originalId.trim() !== '' ? request.originalId.trim() : id
+    const current = normalizeJarvisRoles(this.readNamespace()?.value.roles)
+    const existing = current.find(role => role.id === originalId)
+    if (existing === undefined && current.some(role => role.id === id)) return { ok: false, reason: `a role named "${id}" already exists` }
+    if (existing !== undefined && originalId !== id && current.some(role => role.id === id)) return { ok: false, reason: `a role named "${id}" already exists` }
+    const shipped = defaultJarvisRoles().find(role => role.id === id)
+    const pickStrings = (value: unknown, fallback: readonly string[]): string[] => Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === 'string').map(item => item.trim()).filter(item => item !== '')
+      : [...fallback]
+    const persona = typeof raw.persona === 'string' ? raw.persona.trim() : existing?.persona ?? shipped?.persona ?? ''
+    if (persona === '') return { ok: false, reason: 'role persona is required' }
+    const route = typeof raw.route === 'string' ? raw.route.trim() : existing?.route ?? 'inherit'
+    const routeError = await this.validateRoleRoute(route)
+    if (routeError !== undefined) return { ok: false, reason: routeError }
+    const mcp = pickStrings(raw.mcp, existing?.mcp ?? [])
+    const ownedMcp = this.ownedMcpServerIds()
+    for (const name of mcp) {
+      if (!ownedMcp.has(name)) return { ok: false, reason: `MCP server "${name}" is not a Jarvis-owned server id` }
+    }
+    const nextRole: JarvisOwnedRole = {
+      id,
+      label: typeof raw.label === 'string' && raw.label.trim() !== '' ? raw.label.trim() : existing?.label ?? shipped?.label ?? id,
+      persona,
+      route: route === '' ? 'inherit' : route,
+      tools: pickStrings(raw.tools, existing?.tools ?? []),
+      mcp,
+      skills: pickStrings(raw.skills, existing?.skills ?? []),
+      groups: pickStrings(raw.groups, existing?.groups ?? shipped?.groups ?? []),
+      spawnable: typeof raw.spawnable === 'boolean' ? raw.spawnable : existing?.spawnable ?? true,
+    }
+    const next = existing === undefined
+      ? [...current, nextRole]
+      : current.map(role => role.id === originalId ? nextRole : role)
+    const saved = await this.saveRoleList(next, request.expectedRevision)
+    return saved.ok ? { ...saved, role: nextRole } : saved
+  }
+
+  /** Remove one Jarvis-owned role (operator/Remote path; the model tool enforces operatorRequested). */
+  async roleRemove(request: { id: string; expectedRevision?: number }): Promise<JarvisRoleListResult> {
+    const id = typeof request?.id === 'string' ? request.id.trim() : ''
+    if (id === '') return { ok: false, reason: 'role id is required' }
+    const current = normalizeJarvisRoles(this.readNamespace()?.value.roles)
+    if (!current.some(role => role.id === id)) return { ok: false, reason: `no role named "${id}"` }
+    return await this.saveRoleList(current.filter(role => role.id !== id), request.expectedRevision)
+  }
+
   /** Read-only status overview for the settings tab. */
   async status(): Promise<JarvisStatusView> {
     const config = this.deps.config()
@@ -878,6 +1002,7 @@ export class JarvisAdmin {
       toolManifestErrors: artifact.toolManifestErrors ?? [],
       skillsDir: this.deps.skillsDir,
       toolsDir: this.deps.toolsDir,
+      ...this.deps.recentChanges === undefined ? {} : { recentChanges: this.deps.recentChanges() },
     }
   }
 }

@@ -71,6 +71,13 @@ export interface Config extends PresetSelectionConfig {
    */
   modelDiscovery?: boolean
   /**
+   * Expose optional per-dispatch child controls (`tools`, `skills`, `mcp`) that
+   * narrow the selected role's surface. Narrowing never widens: a requested
+   * name outside the role's surface is refused. Defaults to false; the Jarvis
+   * preset enables it.
+   */
+  childControls?: boolean
+  /**
    * Agent options applied to every child; omitted fields use child-loop defaults.
    */
   agentOptions?: AgentOptions
@@ -107,6 +114,7 @@ export const Config: z<Config> = z.object({
   toolName: z.string().default('subagent'),
   modelSelection: z.boolean().default(false),
   modelDiscovery: z.boolean().default(false),
+  childControls: z.boolean().default(false).description('Expose optional per-dispatch child controls (tools, skills, mcp); default false, the Jarvis preset enables it.'),
   // Prevent Schemastery from materializing omitted agentOptions as `{}`.
   agentOptions: z.object({
     provider: z.string(),
@@ -659,6 +667,12 @@ export interface RoleRegistryEntry {
     /** Allowlist that replaces this role's built-in child deny map. */
     available?: string[]
   }
+  /** Optional provider/model route for children of this role (Jarvis-owned roles). */
+  route?: string
+  /** Optional Jarvis-owned MCP server allowlist for children of this role. */
+  mcp?: string[]
+  /** Optional skill allowlist for children of this role. */
+  skills?: string[]
 }
 
 /** One role after the settings registry merges over the code defaults. */
@@ -690,6 +704,12 @@ export interface ResolvedRole {
   available?: readonly string[]
   /** Built-in child tool deny extras; empty for a settings-only role or when `available` replaces the deny map. */
   deny: readonly string[]
+  /** Optional per-role child model route from a plugin role descriptor. */
+  route?: { readonly provider: string; readonly model: string }
+  /** Optional Jarvis-owned MCP server allowlist from a plugin role descriptor. */
+  mcp?: readonly string[]
+  /** Optional skill allowlist from a plugin role descriptor. */
+  skills?: readonly string[]
 }
 
 /** The Settings service handle this tool reads through (`ctx.get('settings')`). */
@@ -849,6 +869,17 @@ export function listRoleRegistry(
     const available = Array.isArray(entry?.tools?.available)
       ? entry.tools.available.map(String)
       : Array.isArray(pluginEntry?.tools?.available) ? [...pluginEntry.tools.available] : undefined
+    const routeText = typeof entry?.route === 'string' ? entry.route.trim() : undefined
+    const slash = routeText === undefined ? -1 : routeText.indexOf('/')
+    const route = routeText !== undefined && routeText !== '' && routeText !== 'inherit' && routeText !== 'default' && slash > 0 && slash < routeText.length - 1
+      ? { provider: routeText.slice(0, slash), model: routeText.slice(slash + 1) }
+      : pluginEntry?.route
+    const mcp = Array.isArray(entry?.mcp) && entry.mcp.length > 0
+      ? entry.mcp.map(String)
+      : Array.isArray(pluginEntry?.mcp) && pluginEntry.mcp.length > 0 ? [...pluginEntry.mcp] : undefined
+    const skills = Array.isArray(entry?.skills) && entry.skills.length > 0
+      ? entry.skills.map(String)
+      : Array.isArray(pluginEntry?.skills) && pluginEntry.skills.length > 0 ? [...pluginEntry.skills] : undefined
     const persona = typeof entry?.persona === 'string'
       ? entry.persona
       : pluginEntry?.persona ?? builtinPersona
@@ -870,6 +901,9 @@ export function listRoleRegistry(
       ...group !== undefined ? { group } : {},
       ...available !== undefined ? { available } : {},
       ...source !== undefined ? { source } : {},
+      ...route !== undefined ? { route } : {},
+      ...mcp !== undefined ? { mcp } : {},
+      ...skills !== undefined ? { skills } : {},
     }
   }
   return registry
@@ -1131,6 +1165,135 @@ export function detectSubagentRole(
   return undefined
 }
 
+/** Model-facing per-dispatch child narrowing arguments. */
+export interface ChildControlRequest {
+  readonly tools?: readonly string[]
+  readonly skills?: readonly string[]
+  readonly mcp?: readonly string[]
+}
+
+function stringListArg(value: unknown, name: string): string[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) throw new SubagentError(`\`${name}\` must be an array of strings`, 'CHILD_CONTROL_INVALID')
+  const out: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string' || item.trim() === '') throw new SubagentError(`\`${name}\` entries must be non-empty strings`, 'CHILD_CONTROL_INVALID')
+    const trimmed = item.trim()
+    if (!out.includes(trimmed)) out.push(trimmed)
+  }
+  return out.length === 0 ? undefined : out
+}
+
+/** Read the optional per-dispatch narrowing arguments from tool args. */
+export function parseChildControls(args: Record<string, unknown>): ChildControlRequest {
+  const tools = stringListArg(args.tools, 'tools')
+  const skills = stringListArg(args.skills, 'skills')
+  const mcp = stringListArg(args.mcp, 'mcp')
+  return {
+    ...tools === undefined ? {} : { tools },
+    ...skills === undefined ? {} : { skills },
+    ...mcp === undefined ? {} : { mcp },
+  }
+}
+
+/** The MCP server id embedded in one `mcp__<server>__<tool>` name. */
+export function mcpServerOfToolName(name: string): string | undefined {
+  if (!name.startsWith('mcp__')) return undefined
+  const rest = name.slice(5)
+  const index = rest.indexOf('__')
+  if (index <= 0) return undefined
+  return rest.slice(0, index)
+}
+
+/**
+ * Apply the role's MCP server allowlist and the per-dispatch narrowing to the
+ * composed child filter. Narrowing only ever removes or keeps the role's
+ * surface: a dispatch request outside the role's tools/MCP/skills throws.
+ * @param base - the filter from {@link childToolFilter}.
+ * @param role - selected role id.
+ * @param roleEntry - resolved role.
+ * @param requests - model-supplied per-dispatch narrowing.
+ * @param knownNames - live visible tool names (for dynamic MCP tool names).
+ * @returns the narrowed filter plus the optional skill allowlist for the child.
+ */
+export function applyChildControls(
+  base: NonNullable<Config['toolFilter']>,
+  role: string,
+  roleEntry: ResolvedRole,
+  requests: ChildControlRequest,
+  knownNames: readonly string[],
+): { toolFilter: NonNullable<Config['toolFilter']>; skillFilter?: readonly string[] } {
+  let allow = base.allow === undefined ? undefined : [...base.allow]
+  const deny = [...base.deny ?? []]
+  const addDeny = (name: string): void => { if (!deny.includes(name)) deny.push(name) }
+  const addAllow = (name: string): void => { if (allow === undefined) allow = []; if (!allow.includes(name)) allow.push(name) }
+
+  // ── MCP servers: role allowlist (when set) intersected with the dispatch request ──
+  const roleMcp = roleEntry.mcp !== undefined && roleEntry.mcp.length > 0 ? new Set(roleEntry.mcp) : undefined
+  if (requests.mcp !== undefined) {
+    for (const server of requests.mcp) {
+      if (roleMcp !== undefined && !roleMcp.has(server)) {
+        throw new SubagentError(`mcp narrowing for role "${role}" cannot widen: server "${server}" is not in the role's MCP list`, 'CHILD_CONTROL_WIDENS')
+      }
+      if (server.includes('__') || server.trim() === '') {
+        throw new SubagentError(`mcp server "${server}" is not a valid server id`, 'CHILD_CONTROL_INVALID')
+      }
+    }
+  }
+  const allowedMcp = requests.mcp !== undefined
+    ? new Set(requests.mcp)
+    : roleMcp
+  if (allowedMcp !== undefined) {
+    for (const name of knownNames) {
+      const server = mcpServerOfToolName(name)
+      if (server === undefined) continue
+      if (allowedMcp.has(server)) { if (allow !== undefined) addAllow(name) } else addDeny(name)
+    }
+  }
+
+  // ── tools: requested subset must already be in the role's surface ──
+  if (requests.tools !== undefined) {
+    const known = new Set(knownNames)
+    for (const name of requests.tools) {
+      if (known.size > 0 && !known.has(name)) {
+        throw new SubagentError(`tool "${name}" is not available to narrow for role "${role}"`, 'CHILD_CONTROL_WIDENS')
+      }
+      const roleAllows = allow !== undefined ? allow.includes(name) : !deny.includes(name)
+      if (!roleAllows) {
+        throw new SubagentError(`tool "${name}" is not in role "${role}"'s surface; per-dispatch narrowing cannot widen it`, 'CHILD_CONTROL_WIDENS')
+      }
+    }
+    const requested = new Set(requests.tools)
+    allow = allow === undefined
+      ? requests.tools.filter(name => !deny.includes(name))
+      : allow.filter(name => requested.has(name))
+    if (allow.length === 0) {
+      // A filter with only deny is valid; an empty allow would hide everything.
+      // Keep at least the requested names (already checked against the role).
+      allow = [...requests.tools]
+    }
+  }
+  return {
+    toolFilter: { ...allow === undefined ? {} : { allow }, ...deny.length === 0 ? {} : { deny } },
+    ...roleSkillsOf(role, roleEntry, requests),
+  }
+}
+
+function roleSkillsOf(role: string, roleEntry: ResolvedRole, requests: ChildControlRequest): { skillFilter?: readonly string[] } {
+  const roleSkills = roleEntry.skills !== undefined && roleEntry.skills.length > 0 ? roleEntry.skills : undefined
+  if (requests.skills !== undefined) {
+    if (roleSkills !== undefined) {
+      for (const name of requests.skills) {
+        if (!roleSkills.includes(name)) {
+          throw new SubagentError(`skill narrowing for role "${role}" cannot widen: skill "${name}" is not in the role's skill list`, 'CHILD_CONTROL_WIDENS')
+        }
+      }
+    }
+    return { skillFilter: [...requests.skills] }
+  }
+  return roleSkills === undefined ? {} : { skillFilter: [...roleSkills] }
+}
+
 /** Resolve the model's optional scheduling request into one execution route. */
 
 
@@ -1151,6 +1314,7 @@ export function apply(ctx: Context, config: Config): void {
   const toolName = config.toolName ?? 'subagent'
 
   const modelSelectionEnabled = config.modelSelection === true
+  const childControlsEnabled = config.childControls === true
 
   const assertSubagentProviderConfiguration = (subagentProvider: SubagentProvider): void => {
     presets.assertProvider(subagentProvider)
@@ -1269,6 +1433,23 @@ export function apply(ctx: Context, config: Config): void {
             description: 'Reasoning effort id; requires `provider` and `model`. Omit to use that model\'s default effort.',
           },
         } : {},
+        ...childControlsEnabled ? {
+          tools: {
+            type: 'array' as const,
+            items: { type: 'string' as const },
+            description: 'Optional narrowing: exact tool names this child keeps (must be a subset of the role\'s tool surface; never widens).',
+          },
+          skills: {
+            type: 'array' as const,
+            items: { type: 'string' as const },
+            description: 'Optional narrowing: skill names this child may load (must be a subset of the role\'s skills when the role lists them).',
+          },
+          mcp: {
+            type: 'array' as const,
+            items: { type: 'string' as const },
+            description: 'Optional narrowing: Jarvis-owned MCP server ids this child may use (must be a subset of the role\'s MCP list).',
+          },
+        } : {},
       },
       output: {
         schema: {
@@ -1335,7 +1516,8 @@ export function apply(ctx: Context, config: Config): void {
             modelSelectionPolicy,
             parentOptions,
             ctx.tools.get('list_subagent_models', parent, exec.toolSet) !== undefined,
-          ) ?? resolveSubagentPersonaModel(document?.personas, role, document?.chains),
+          ) ?? resolveSubagentPersonaModel(document?.personas, role, document?.chains)
+            ?? roleEntry.route,
           parentOptions,
         )
         // A role persona route obeys the same Host allowlist as an explicit
@@ -1383,10 +1565,13 @@ export function apply(ctx: Context, config: Config): void {
         const formattedLabel = !new RegExp(`\b${escapeRegExp(role)}\b`, 'i').test(args.description)
           ? `${role.charAt(0).toUpperCase() + role.slice(1)}: ${args.description}`
           : args.description
-        const toolFilter = childToolFilter(config.toolFilter, document, role, roleEntry, {
+        const baseToolFilter = childToolFilter(config.toolFilter, document, role, roleEntry, {
           isKnown: name => ctx.tools.get(name, parent) !== undefined,
           warn: (message) => { ctx.logger.warn(message) },
         })
+        const knownNames = ctx.tools.definitions(parent).map(definition => definition.name)
+        const controls = childControlsEnabled ? parseChildControls(args as Record<string, unknown>) : {}
+        const { toolFilter, skillFilter } = applyChildControls(baseToolFilter, role, roleEntry, controls, knownNames)
         const maxDepth = ctx.subagents.resolveMaxDepth(config.maxDepth)
         const request = {
           // A continuable local child gets the budget clause from the manager;
@@ -1402,6 +1587,7 @@ export function apply(ctx: Context, config: Config): void {
           ...maxDepth !== undefined ? { maxDepth } : {},
           ...rolePersona === undefined ? {} : { persona: rolePersona },
           toolFilter,
+          ...skillFilter === undefined ? {} : { skillFilter },
           ...reportMode === undefined ? {} : { reportMode },
         }
 

@@ -74,6 +74,8 @@ export const zh = {
   'group.mcp.purpose': '已挂载 MCP 服务器（hub、浏览器与 Jarvis 自有服务器）提供的工具',
   'group.jarvis.label': 'Jarvis 工具',
   'group.jarvis.purpose': 'Jarvis 技能编写与助手自建工具',
+  'group.jarvis-admin.label': 'Jarvis 管理',
+  'group.jarvis-admin.purpose': '管理 Jarvis 自有设置、角色、技能、工具、MCP 服务器与席位工具组',
   'group.compressor.label': '压缩器',
   'group.compressor.purpose': '通过压缩器定位符还原被压缩的工具输出',
 } satisfies Record<string, string>
@@ -119,6 +121,8 @@ export const en = {
   'group.mcp.purpose': 'tools from mounted MCP servers (hub, browser, Jarvis-owned servers)',
   'group.jarvis.label': 'Jarvis tools',
   'group.jarvis.purpose': 'Jarvis skill authoring and assistant-authored tools',
+  'group.jarvis-admin.label': 'Jarvis admin',
+  'group.jarvis-admin.purpose': 'manage Jarvis-owned settings, roles, skills, tools, MCP servers and seat groups',
   'group.compressor.label': 'Compressor',
   'group.compressor.purpose': 'restore crushed tool output from a compressor locator',
 } satisfies Record<ToolGroupTextKey, string>

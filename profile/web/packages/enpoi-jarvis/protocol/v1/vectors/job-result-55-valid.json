@@ -1,0 +1,29 @@
+{
+  "schema": "job-result.schema.json",
+  "valid": true,
+  "data": {
+    "type": "job.result",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1,
+    "status": "done",
+    "summary": "Created a role and wrote a skill for the operator.",
+    "effects": "applied",
+    "changes": [
+      {
+        "kind": "role",
+        "action": "create",
+        "target": "calendar-reader",
+        "summary": "Created Jarvis role calendar-reader.",
+        "at": "2026-12-18T10:00:00Z"
+      }
+    ],
+    "suggestions": [
+      {
+        "kind": "note",
+        "summary": "The RWTH feed needs a course filter before sync.",
+        "evidence": "Job j_feed read the feed and saw unrelated courses.",
+        "payload": { "topic": "unical" }
+      }
+    ]
+  }
+}

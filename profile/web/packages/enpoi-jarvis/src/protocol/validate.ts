@@ -321,7 +321,7 @@ function validateAskClosed(value: Record<string, unknown>): AskClosedEvent {
 }
 
 function validateJobResult(value: Record<string, unknown>): JobResultEvent {
-  validateJobEventBase(value, ['status', 'summary', 'details', 'artifacts', 'usage', 'stopReason', 'effects'],
+  validateJobEventBase(value, ['status', 'summary', 'details', 'artifacts', 'usage', 'stopReason', 'effects', 'changes', 'suggestions'],
     ['status', 'summary'])
   if (!['done', 'failed', 'cancelled', 'budget', 'interrupted'].includes(String(value.status))) fail('invalid result status')
   text(value.summary, 'summary', 1, 4096)
@@ -343,6 +343,29 @@ function validateJobResult(value: Record<string, unknown>): JobResultEvent {
     if (value.usage.cost !== undefined && (typeof value.usage.cost !== 'number' || value.usage.cost < 0)) fail('"usage.cost" must be a non-negative number')
   }
   optionalText(value.stopReason, 'stopReason', 200)
+  if (value.changes !== undefined) {
+    if (!Array.isArray(value.changes) || value.changes.length > 64) fail('"changes" must be an array of at most 64')
+    for (const [index, change] of value.changes.entries()) {
+      if (!isRecord(change)) fail(`"changes[${String(index)}]" must be an object`)
+      keys(change, ['kind', 'action', 'target', 'summary', 'at'], ['kind', 'action', 'target', 'summary', 'at'])
+      text(change.kind, 'changes[].kind', 1, 64)
+      if (!['create', 'update', 'delete', 'enable', 'disable'].includes(String(change.action))) fail('"changes[].action" is not a known action')
+      text(change.target, 'changes[].target', 1, 512)
+      text(change.summary, 'changes[].summary', 1, 1000)
+      dateTime(change.at, 'changes[].at')
+    }
+  }
+  if (value.suggestions !== undefined) {
+    if (!Array.isArray(value.suggestions) || value.suggestions.length > 64) fail('"suggestions" must be an array of at most 64')
+    for (const [index, suggestion] of value.suggestions.entries()) {
+      if (!isRecord(suggestion)) fail(`"suggestions[${String(index)}]" must be an object`)
+      keys(suggestion, ['kind', 'summary', 'evidence', 'payload'], ['kind', 'summary', 'evidence'])
+      if (!['note', 'skill', 'tool', 'automation', 'memory'].includes(String(suggestion.kind))) fail('"suggestions[].kind" is not a known suggestion kind')
+      text(suggestion.summary, 'suggestions[].summary', 1, 1000)
+      text(suggestion.evidence, 'suggestions[].evidence', 1, 2000)
+      if (suggestion.payload !== undefined && !isRecord(suggestion.payload)) fail('"suggestions[].payload" must be an object')
+    }
+  }
   if (value.effects === undefined) {
     if (value.status === 'done') fail('a done result must state its effects')
   } else if (!['none', 'applied', 'unknown'].includes(String(value.effects))) {

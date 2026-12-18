@@ -15,7 +15,7 @@ it('builds a Jarvis page exposing every jarvis setting with zh/en copy', () => {
     'jobs.maxConcurrent', 'limits.defaultTokens', 'limits.maxTokens', 'limits.maxConcurrentSubagents', 'asks.timeoutMs',
     'fullAccess', 'debug', 'visibility.hideSessions', 'resume.afterRestart', 'guard.shellTimeoutMs',
     'effects.readOnlyTools', 'memory.path', 'memory.searchOtherStores', 'memory.keepOnRemove',
-    'skills.dir', 'skills.include', 'tools.dir', 'mcpServers', 'roles.errand', 'roles.organizer', 'prompt',
+    'skills.dir', 'skills.include', 'tools.dir', 'mcpServers', 'roles', 'prompt',
   ]) {
     expect(paths, expected).toContain(expected)
   }

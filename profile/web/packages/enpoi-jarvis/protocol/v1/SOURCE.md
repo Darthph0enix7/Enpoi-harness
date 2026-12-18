@@ -47,3 +47,18 @@ Pending hub adoption of the proposed schemas written verbatim in
 
 Requests stay strict (`additionalProperties: false`). Re-vendor from the hub
 contract once it publishes these schemas, then remove this section.
+
+## PROVISIONAL additions (enpoi fork, lane w91, 2026-12-18; doc 113)
+
+Pending hub adoption of the proposed schemas written verbatim in
+`/home/adam/dsh-migration/113-jarvis-self-admin-reply.md`:
+
+- `job-result.schema.json`: optional `changes[]` (`kind`, `action`, `target`,
+  `summary`, `at`) - what Jarvis created/changed/enabled/deleted this job - and
+  optional `suggestions[]` (`kind`, `summary`, `evidence`, optional `payload`)
+  - proposed learning notes/skills/tools/automations with evidence.
+- vectors `job-result-55-valid.json` (both arrays present) and
+  `job-result-56-invalid.json` (unknown suggestion kind).
+
+Requests stay strict (`additionalProperties: false`). Re-vendor from the hub
+contract once it publishes these fields, then remove this section.

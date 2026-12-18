@@ -93,6 +93,92 @@
         "applied",
         "unknown"
       ]
+    },
+    "changes": {
+      "description": "PROVISIONAL (doc 113): what Jarvis created, changed, enabled or deleted during this job. Additive optional member; omitted when nothing changed.",
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "create",
+              "update",
+              "delete",
+              "enable",
+              "disable"
+            ]
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "kind",
+          "action",
+          "target",
+          "summary",
+          "at"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "suggestions": {
+      "description": "PROVISIONAL (doc 113): proposed notes/skills/tools/automations with evidence, for the hub to review after the job. Additive optional member.",
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "note",
+              "skill",
+              "tool",
+              "automation",
+              "memory"
+            ]
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "payload": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "kind",
+          "summary",
+          "evidence"
+        ],
+        "additionalProperties": false
+      }
     }
   },
   "required": [

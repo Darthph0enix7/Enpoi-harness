@@ -17,6 +17,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { JarvisMemory, searchOtherMemoryStore } from './memory.ts'
+import { getJarvisSelfAdminService, registerJarvisAdminTools } from './admin-tools.ts'
 
 interface ToolExecLike {
   agent?: { id?: string; session?: { id?: string; header?: { id?: string; cwd?: string } } }
@@ -477,12 +478,90 @@ export function registerPresetToolsDir(
   }
 }
 
+/** Shipped Jarvis skill: how to use the harness creator docs and the jarvis-admin tools. */
+export const HARNESS_AUTHORING_SKILL = `---
+name: harness-authoring
+description: How Jarvis safely authors its own harness scope with the jarvis-admin tools and the creator docs.
+---
+
+# Harness authoring (Jarvis scope)
+
+You are Jarvis. Your changes stay inside the Jarvis-owned scope: the Jarvis
+settings namespace, Jarvis MCP servers, the Jarvis skills directory, the Jarvis
+script-tool manifest, Jarvis-owned roles, and the Jarvis seat's tool groups.
+Never read or write credential/token values, and never change another seat or
+the shared \`enpoi-orchestration\` document outside your seat switches.
+
+## Read the harness docs before changing an unfamiliar surface
+
+Start with \`docs/creator/00-index.md\` in the harness checkout (\`$REPO\`, the
+tree holding \`apps/\` and \`packages/\`), then read only the deep file for the
+job:
+- \`04-permissions-and-approvals.md\` — policies, seats, approvals;
+- \`05-tools-and-groups.md\` — tools, tool groups, \`tool_groups\`;
+- \`06-skills-and-mcp.md\` — skills and MCP mounts;
+- \`07-models-and-chains.md\` — routes, model catalog, chains;
+- \`19-automation-and-remote-connection.md\` — automation and remotes;
+- \`21-jarvis-worker-plugin.md\` — the Jarvis worker plugin itself.
+The matching subsystem pages live under \`docs/subsystems/\` (tools, subagent,
+skills, mcp, settings); the implementation of your admin tools is
+\`profile/web/packages/enpoi-jarvis/src/admin-tools.ts\` and \`admin.ts\`.
+Do not copy docs into a skill: point at them and cite \`path:line\`.
+
+## jarvis-admin tools
+
+Reads: \`jarvis_settings_get\`, \`jarvis_mcp_list\`, \`jarvis_skill_list\`,
+\`jarvis_skill_read\`, \`jarvis_tool_list\`, \`jarvis_tool_read\`,
+\`jarvis_role_list\`, \`jarvis_seat_groups_get\`.
+
+You may create or change anything in your own scope without asking and report
+it afterwards in the job result: \`jarvis_settings_set\` (allowlisted paths,
+never the hub credential), \`jarvis_mcp_save\`/\`jarvis_mcp_enable\`,
+\`jarvis_skill_write\`, \`jarvis_tool_create\`, \`jarvis_role_save\`,
+\`jarvis_seat_groups_set\` (Jarvis seat only). Every mutation is recorded in
+the job's \`changes[]\` automatically. Use \`jarvis_learning_suggest\` for
+proposed notes/skills/tools/automations with evidence (returned in
+\`suggestions[]\`).
+
+Deletions need the operator's explicit request: \`jarvis_mcp_remove\`,
+\`jarvis_skill_delete\`, \`jarvis_tool_remove\` and \`jarvis_role_remove\`
+refuse unless the call passes \`operatorRequested: true\`, which you set only
+when the job brief itself asks for that deletion. Otherwise ask the operator
+first.
+
+Roles you save under \`roles[]\` are registered with source \`jarvis\` and
+re-registered live: each child of a role gets its persona, tool allowlist,
+route (validated against allowedRoutes/model catalog), Jarvis-owned MCP
+servers and skill list. On a \`subagent\` call you may narrow a child further
+with the optional \`tools\`, \`skills\` and \`mcp\` arguments — narrowing never
+widens the role's surface.
+`
+
+/**
+ * Write the shipped harness-authoring skill into the Jarvis skills directory
+ * when it is absent (an existing operator or model-authored copy always wins).
+ */
+export function seedShippedSkills(skillsDir: string): void {
+  const dir = join(skillsDir, 'harness-authoring')
+  const file = join(dir, 'SKILL.md')
+  if (existsSync(file)) return
+  try {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(file, HARNESS_AUTHORING_SKILL)
+  } catch { /* best effort; the skills directory may be unwritable in a probe */ }
+}
+
 /** Entry point when the same plugin module is mounted inside the jarvis preset scope. */
 export async function applyPresetScope(ctx: Context, config: PresetScopeConfig): Promise<void> {
+  seedShippedSkills(config.skillsDir)
   const memory = new JarvisMemory(resolveJarvisMemoryPath(config.memoryPath))
   ctx.effect(() => () => { memory.close() }, 'enpoi-jarvis.preset-memory')
   registerPresetMemoryTools(ctx, memory, { searchOtherStores: config.searchOtherStores })
-  registerPresetSkillTool(ctx, config.skillsDir)
+  // When the root plugin provided its self-admin service, the full model-facing
+  // jarvis-admin tool surface (including jarvis_skill_write) replaces the bare
+  // skill helper. Bare preset-scope mounts without the service keep the helper.
+  if (ctx.get('jarvisSelfAdmin') !== undefined || getJarvisSelfAdminService() !== undefined) registerJarvisAdminTools(ctx)
+  else registerPresetSkillTool(ctx, config.skillsDir)
   const tools = registerPresetToolsDir(ctx, config.toolsDir, message => { ctx.logger?.info(message) })
   ctx.effect(() => () => { tools.dispose() }, 'enpoi-jarvis.preset-tools')
   const on = ctx.on.bind(ctx) as (event: string, listener: (...args: unknown[]) => unknown) => (() => void) | undefined

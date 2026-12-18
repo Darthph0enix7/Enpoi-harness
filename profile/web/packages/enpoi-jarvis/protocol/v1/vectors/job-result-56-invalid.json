@@ -1,0 +1,19 @@
+{
+  "schema": "job-result.schema.json",
+  "valid": false,
+  "data": {
+    "type": "job.result",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0",
+    "fence": 1,
+    "status": "done",
+    "summary": "Bad suggestion kind.",
+    "effects": "applied",
+    "suggestions": [
+      {
+        "kind": "plugin",
+        "summary": "Unknown kind must fail.",
+        "evidence": "Schema says note/skill/tool/automation/memory."
+      }
+    ]
+  }
+}
