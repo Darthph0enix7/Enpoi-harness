@@ -38,6 +38,12 @@ export interface PluginRoleDescriptor {
   readonly spawnable?: boolean
   /** Child tool surface; replaces the role's built-in deny map. */
   readonly tools?: { readonly available: readonly string[] }
+  /** Optional per-role child model route (provider/model). */
+  readonly route?: { readonly provider: string; readonly model: string }
+  /** Optional Jarvis-owned MCP server ids this role may use (empty/absent = all mounted). */
+  readonly mcp?: readonly string[]
+  /** Optional skill allowlist for children of this role (empty/absent = normal catalog). */
+  readonly skills?: readonly string[]
 }
 
 /**

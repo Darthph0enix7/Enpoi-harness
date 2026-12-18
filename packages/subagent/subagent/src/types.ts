@@ -232,6 +232,8 @@ export interface SubagentStartRequest {
   readonly toolFilter?: ToolRestriction
   /** Optional per-child persona shadowing the deployment persona. */
   readonly persona?: string
+  /** Optional per-child skill allowlist (local providers apply it to the skill catalog and loader). */
+  readonly skillFilter?: readonly string[]
   /** Suppress parent-visible settlement/report traffic for quiet fibers. */
   readonly quiet?: boolean
   /** Per-spawn settlement report delivery mode. */

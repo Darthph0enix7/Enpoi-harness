@@ -576,6 +576,7 @@ export class SubagentManager {
             agentPreset: spec.agentPreset,
             persona: spec.persona,
             toolFilter: spec.toolFilter,
+            ...spec.skillFilter === undefined ? {} : { skillFilter: spec.skillFilter },
             ...spec.role === undefined ? {} : { role: spec.role },
           },
           quiet: spec.quiet ?? false,

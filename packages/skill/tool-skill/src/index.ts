@@ -69,6 +69,25 @@ export interface Config {
   excludedSkills?: string[]
 }
 
+/** Optional per-agent skill allowlist provided on the agent's scoped context. */
+interface SkillFilterLike { readonly allowed?: readonly string[] }
+
+function skillFilterOf(agent: unknown): SkillFilterLike | undefined {
+  try {
+    const ctx = (agent as { ctx?: { get?: (name: string) => unknown } } | undefined)?.ctx
+    const value = ctx?.get?.('skillFilter')
+    if (value !== null && typeof value === 'object' && Array.isArray((value as SkillFilterLike).allowed)) {
+      return { allowed: (value as { allowed: readonly unknown[] }).allowed.filter((name): name is string => typeof name === 'string') }
+    }
+  } catch { /* no scoped filter */ }
+  return undefined
+}
+
+function skillAllowed(agent: unknown, name: string): boolean {
+  const filter = skillFilterOf(agent)
+  return filter?.allowed === undefined || filter.allowed.includes(name)
+}
+
 /** Validate and default the model-facing skill catalog configuration. */
 export const Config: z<Config> = z.object({
   catalogDescriptionMaxLength: z.number().default(DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH),
@@ -145,7 +164,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       const cwd = exec.agent === undefined ? undefined : await ctx.workingDirectory.ensure(exec.agent, exec.signal)
       const lookup = { cwd, signal: exec.signal, scope: exec.agent }
       const summary = (await ctx.skills.list(lookup)).find(skill => skill.name === args.name)
-      if (!summary || excludedSkills.has(args.name)) {
+      if (!summary || excludedSkills.has(args.name) || !skillAllowed(exec.agent, args.name)) {
         throw new SkillError(`skill "${args.name}" is unknown or no longer available`, 'SKILL_NOT_FOUND')
       }
       if (!isModelInvocable(summary)) {
@@ -193,7 +212,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   ): Promise<PreStepDecision> => {
     const decision = await next()
     if (decision.kind === 'reject') return decision
-    const names = invokedSkillNames(messages).filter(name => !excludedSkills.has(name))
+    const names = invokedSkillNames(messages).filter(name => !excludedSkills.has(name) && skillAllowed(agent, name))
     if (names.length === 0) return decision
     signal.throwIfAborted()
     const lookup = { cwd: await ctx.workingDirectory.ensure(agent, signal), signal, scope: agent }
@@ -235,7 +254,8 @@ export function apply(ctx: Context, config: Config = {}): void {
       ? await ctx.skills.snapshot({ cwd: await ctx.workingDirectory.ensure(agent, signal), signal, scope: agent })
       : { skills: [], complete: true }
     signal.throwIfAborted()
-    const skills = snapshot.skills.filter(skill => isModelInvocable(skill) && !excludedSkills.has(skill.name))
+    const skills = snapshot.skills.filter(skill =>
+      isModelInvocable(skill) && !excludedSkills.has(skill.name) && skillAllowed(agent, skill.name))
     const entries = catalogSourceEntries(skills, catalogDescriptionMaxLength)
     const incomplete = !snapshot.complete
     const digest = digestCatalogEntries(entries, incomplete)

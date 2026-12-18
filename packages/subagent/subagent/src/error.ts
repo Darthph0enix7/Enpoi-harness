@@ -87,6 +87,10 @@ export type SubagentErrorCode =
   | 'ROLE_UNKNOWN'
   /** The requested orchestration role exists but is not spawnable. */
   | 'ROLE_NOT_SPAWNABLE'
+  /** A per-dispatch child control argument is malformed. */
+  | 'CHILD_CONTROL_INVALID'
+  /** Per-dispatch child narrowing named a tool/MCP server/skill outside the role's surface. */
+  | 'CHILD_CONTROL_WIDENS'
 
 /** Typed failure for the subagent seam; `code` is one {@link SubagentErrorCode}. */
 export class SubagentError extends HarnessError {

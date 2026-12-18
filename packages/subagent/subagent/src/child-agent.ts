@@ -179,6 +179,8 @@ export interface ChildComposition {
   readonly persona?: string | undefined
   /** Historical descriptor tool restriction reapplied only during cold resume. */
   readonly toolFilter?: ToolRestriction | undefined
+  /** Optional skill allowlist for this child (role/dispatch narrowing). */
+  readonly skillFilter?: readonly string[] | undefined
   /** Trusted spawn role for role-scoped host policy (project briefing). */
   readonly role?: string | undefined
 }
@@ -259,6 +261,14 @@ function applyChildOverrides(childCtx: Context, composition: ChildComposition): 
   // the child's FINAL surface: a role that denies the board or a composition
   // that never mounts it must not be told to call it.
   if (composition.toolFilter !== undefined) childCtx.tools.restrict(composition.toolFilter)
+  if (composition.skillFilter !== undefined) {
+    try {
+      const provide = (childCtx as unknown as { provide?: (name: string, value: unknown) => () => void }).provide
+      if (provide !== undefined && childCtx.get('skillFilter') === undefined) {
+        provide.call(childCtx, 'skillFilter', { allowed: [...composition.skillFilter] })
+      }
+    } catch { /* a composition without the child ctx seam keeps the default skill catalog */ }
+  }
   childCtx.systemPrompt.context({
     name: 'subagent:delegation',
     order: childCtx.systemPrompt.getContextOrder('SUBAGENT_DELEGATION'),
