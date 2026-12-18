@@ -36,6 +36,10 @@ export interface ContextRunView {
   compartments: number
   /** Whether a Keeper model produced the compartments (vs deterministic). */
   keeper: boolean
+  /** Whether the Keeper attempt failed and fell back to deterministic. */
+  keeperFailed?: boolean
+  /** Failure facts when every Keeper link failed. */
+  keeperFailure?: { provider?: string; model?: string; reason: string }
 }
 
 /** Structural slice of one session event. */
@@ -80,6 +84,8 @@ interface OpenRun {
   keeper?: boolean
   /** Route of the Keeper compartment (`provider/model`), when one named it. */
   route?: string
+  /** Visible Keeper failure facts from fold telemetry. */
+  keeperFailure?: { provider?: string; model?: string; reason: string }
 }
 
 /** Incremental fold state for one session's context runs. */
@@ -171,7 +177,20 @@ export function applyContextRunEvent(state: ContextRunsState, event: ContextRunE
     run.trigger = text(event.data.trigger) ?? run.trigger
     run.durationMs = number(event.data.durationMs) ?? run.durationMs
     run.tokensBefore = number(event.data.totalTokensBefore) ?? run.tokensBefore
-    run.tokensAfter = number(event.data.totalTokensAfter) ?? run.tokensAfter
+    run.tokensAfter = number(event.data.projectedTokensAfter) ?? number(event.data.totalTokensAfter) ?? run.tokensAfter
+    const failure = isRecord(event.data.keeperFailure) ? event.data.keeperFailure : undefined
+    if (failure !== undefined) {
+      const reason = text(failure.reason)
+      if (reason !== undefined) {
+        const provider = text(failure.provider)
+        const model = text(failure.model)
+        run.keeperFailure = {
+          ...(provider === undefined ? {} : { provider }),
+          ...(model === undefined ? {} : { model }),
+          reason,
+        }
+      }
+    }
   }
 }
 
@@ -212,6 +231,7 @@ export function contextRunsFromState(state: ContextRunsState): ContextRunView[] 
       ok: run.errored !== true,
       compartments: run.compartments ?? 0,
       ...(keeper ? { keeper: true } : {}),
+      ...(run.keeperFailure === undefined ? {} : { keeperFailed: true, keeperFailure: run.keeperFailure }),
     })
   }
   return runs.sort((left, right) => right.time - left.time)

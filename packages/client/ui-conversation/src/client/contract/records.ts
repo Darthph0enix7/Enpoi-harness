@@ -285,6 +285,12 @@ export interface CompactionDetails {
     provider?: string
     model?: string
   }
+  /** Visible Keeper failure facts when the deterministic floor was used. */
+  keeperFailure?: {
+    provider?: string
+    model?: string
+    reason: string
+  }
 }
 
 /**

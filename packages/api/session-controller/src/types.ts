@@ -1631,6 +1631,25 @@ export type SessionProjectionFrame =
   | { readonly type: 'ready' }
   | SessionProjectionChange
 
+/** Outcome carried by the forwarded `api-session/context-fold` event. */
+export interface ContextFoldSignal {
+  /** Compaction identity shared with the transcript card. */
+  compactionId: string
+  /** Whether the Keeper/summariser produced a fold or failed to deterministic. */
+  status: 'finished' | 'failed'
+  /** Fold tier when the engine reported one (`Keeper`, `mixed`, `deterministic`). */
+  tier?: 'Keeper' | 'deterministic' | 'mixed'
+  /** Provider that answered (finished) or the first failing seat (failed). */
+  provider?: string
+  model?: string
+  /** Provider-equivalent tokens before the fold. */
+  tokensBefore?: number
+  /** Provider-equivalent tokens after the fold. */
+  tokensAfter?: number
+  /** Failure reason when every Keeper link failed. */
+  reason?: string
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Events {
     /**
@@ -1675,6 +1694,13 @@ declare module '@deepseek-ai/cordis' {
      * @param outcome - completed when the turn finished normally, failed when it ended with an error, stopped when it was cancelled.
      */
     'api-session/turn-end'(sessionId: SessionId, turn: number, outcome: 'completed' | 'failed' | 'stopped'): void
+    /**
+     * One context fold finished or failed while this Host served the Session.
+     * @mode emit
+     * @param sessionId - Session identity whose history folded.
+     * @param fold - durable fold outcome, route, token movement and failure reason.
+     */
+    'api-session/context-fold'(sessionId: SessionId, fold: ContextFoldSignal): void
     /**
      * One operator context-repair append committed under Agent maintenance.
      * Fired synchronously before the repair durability barrier. This is

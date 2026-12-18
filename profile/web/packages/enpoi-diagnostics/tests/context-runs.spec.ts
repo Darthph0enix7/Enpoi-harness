@@ -94,6 +94,26 @@ describe('deriveContextRuns', () => {
   })
 })
 
+it('exposes a visible Keeper failure and prefers the provider-equivalent post-fold size', () => {
+    const runs = deriveContextRuns([
+      event(1, 'context/compartment', { compartment: { id: 'det-1', tier: 'deterministic', deterministic: true } }),
+      event(2, 'compaction/start', { compactionId: 'c1' }),
+      event(3, 'compaction/summary', { compactionId: 'c1', provider: '', model: '' }),
+      event(4, 'compaction/telemetry', {
+        compactionId: 'c1', phase: 'end', trigger: 'soft', foldTier: 'deterministic', keeperStatus: 'failed',
+        totalTokensBefore: 351_535, totalTokensAfter: 291_282, projectedTokensAfter: 150_000,
+        keeperFailure: { provider: 'dead', model: 'seat', reason: 'AUTH 401: subscription ended' },
+      }),
+      event(5, 'compaction/end', { compactionId: 'c1' }),
+    ])
+    expect(runs[0]).toMatchObject({
+      keeperFailed: true,
+      keeperFailure: { provider: 'dead', model: 'seat', reason: 'AUTH 401: subscription ended' },
+      tokensBefore: 351_535,
+      tokensAfter: 150_000,
+    })
+})
+
 describe('incremental context-run state', () => {
   it('folds an ordered live stream into the same runs as a full derive', () => {
     const events: ContextRunEvent[] = [

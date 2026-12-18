@@ -1716,6 +1716,26 @@ A Session became visible or its Agent was created or disposed. Consumers upsert 
 
 Source: [`packages/api/session-controller/src/types.ts`](../../packages/api/session-controller/src/types.ts)
 
+<a id="api-sessioncontext-fold--emit"></a>
+
+#### `api-session/context-fold` — emit
+
+One context fold finished or failed while this Host served the Session.
+
+```ts cordis-catalog
+/**
+ * One context fold finished or failed while this Host served the Session.
+ * @mode emit
+ * @param sessionId - Session identity whose history folded.
+ * @param fold - durable fold outcome, route, token movement and failure reason.
+ */
+'api-session/context-fold'(sessionId: SessionId, fold: ContextFoldSignal): void
+```
+
+Types: [SessionId](core.zh.md)
+
+Source: [`packages/api/session-controller/src/types.ts`](../../packages/api/session-controller/src/types.ts)
+
 <a id="api-sessionerror--emit"></a>
 
 #### `api-session/error` — emit

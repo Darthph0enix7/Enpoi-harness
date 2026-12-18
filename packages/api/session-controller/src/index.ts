@@ -359,6 +359,48 @@ export class SessionController extends TypertRemoteService {
           ctx.emit('api-session/turn-end', session.id, event.data.turn, outcome)
         }
       }
+      const structural = event as unknown as { type: string; data: unknown }
+      if (structural.type === 'compaction/telemetry') {
+        const data = (structural.data ?? {}) as Record<string, unknown>
+        if (data['phase'] !== 'end') return
+        const failure = typeof data['keeperFailure'] === 'object' && data['keeperFailure'] !== null
+          ? data['keeperFailure'] as { provider?: unknown; model?: unknown; reason?: unknown }
+          : undefined
+        const text = (value: unknown): string | undefined => typeof value === 'string' && value.length > 0 ? value : undefined
+        const count = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) ? value : undefined
+        const answered = text(data['answeredProvider'])
+        const requested = text(data['requestedProvider'])
+        const keeperStatus = text(data['keeperStatus'])
+        const derivedStatus = keeperStatus === 'finished' || keeperStatus === 'failed'
+          ? keeperStatus
+          : answered !== undefined ? 'finished' : requested !== undefined ? 'failed' : undefined
+        if (derivedStatus !== undefined) {
+          const route = typeof data['keeperRoute'] === 'object' && data['keeperRoute'] !== null
+            ? data['keeperRoute'] as { provider?: unknown; model?: unknown }
+            : undefined
+          const provider = derivedStatus === 'finished'
+            ? answered ?? text(data['keeperProvider'])
+            : text(failure?.provider) ?? requested ?? text(route?.provider)
+          const model = derivedStatus === 'finished'
+            ? text(data['answeredModel']) ?? text(data['requestedModel'])
+            : text(failure?.model) ?? text(data['requestedModel']) ?? text(route?.model)
+          const tokensBefore = count(data['totalTokensBefore'])
+          const tokensAfter = count(data['projectedTokensAfter']) ?? count(data['totalTokensAfter'])
+          const reason = text(failure?.reason) ?? (derivedStatus === 'failed' ? 'summarizer failed' : undefined)
+          const tier = text(data['foldTier'])
+          const compactionId = text(data['compactionId']) ?? 'fold'
+          ctx.emit('api-session/context-fold', session.id, {
+            compactionId,
+            status: derivedStatus,
+            ...(tier === 'Keeper' || tier === 'deterministic' || tier === 'mixed' ? { tier } : {}),
+            ...(provider === undefined ? {} : { provider }),
+            ...(model === undefined ? {} : { model }),
+            ...(tokensBefore === undefined ? {} : { tokensBefore }),
+            ...(tokensAfter === undefined ? {} : { tokensAfter }),
+            ...(reason === undefined ? {} : { reason }),
+          })
+        }
+      }
       if (event.type === 'request/header') {
         const agent = ctx.agents.get(session.id)
         if (agent?.session === session) this.agents.consumeSelection(

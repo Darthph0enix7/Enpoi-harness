@@ -120,4 +120,5 @@ function sameState(left: NotificationSettingsState, right: NotificationSettingsS
     && left.preferences.includeSubagents === right.preferences.includeSubagents
     && left.preferences.notifyWhenFocused === right.preferences.notifyWhenFocused
     && left.preferences.notifyOnFailures === right.preferences.notifyOnFailures
+    && left.preferences.includeContextSummaries === right.preferences.includeContextSummaries
 }

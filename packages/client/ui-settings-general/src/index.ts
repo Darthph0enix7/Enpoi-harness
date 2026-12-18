@@ -25,6 +25,8 @@ export interface Config {
   desktopNotificationsFocused: Volatile<boolean>
   /** Whether failed and stopped turns raise desktop notifications. */
   desktopNotificationsFailures: Volatile<boolean>
+  /** Whether Context Keeper/summariser fold outcomes raise desktop notifications. */
+  desktopNotificationsContext: Volatile<boolean>
 }
 
 /** Live welcome preference. */
@@ -36,6 +38,7 @@ export const Config = z.object({
   desktopNotificationsSubagents: z.boolean().default(true).volatile(),
   desktopNotificationsFocused: z.boolean().default(false).volatile(),
   desktopNotificationsFailures: z.boolean().default(true).volatile(),
+  desktopNotificationsContext: z.boolean().default(true).volatile(),
 })
 
 /** The browser consumes the configuration form projection.
