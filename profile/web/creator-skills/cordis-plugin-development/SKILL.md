@@ -1,420 +1,66 @@
 ---
 name: cordis-plugin-development
-description: Create, modify, debug, or extend dynamic Cordis Plugins, including Host Services and Events, Client Slot and theme UI, Package-private Client-to-Host calls, dynamic Tools, version updates, approval failures, and runtime diagnostics. Use this Skill to route a user request to the correct platform and Inspect Provider, then define, run, repair, or roll back the Plugin.
+description: Develop, configure, debug, or repair a profile plugin in the Enpoi Harness using the real Creator tool surface. Use when the task is writing or changing a plugin under $REPO/profile/web/packages, adding or mounting a profile bundle, changing live settings, registering custom tools/roles/councils, authoring a preset, or operating the opt-in Jarvis plugin. Reads and writes go through cordis_inspect, plugin_manager, settings_describe/settings_mutate, tool_groups, council_register, schedule_*, preset-authoring remotes, and the Jarvis owner remote — never through removed dynamic Cordis mutation tools.
 ---
 
-# Develop Dynamic Cordis Plugins
+# Develop and configure Harness plugins
 
-First determine whether a capability belongs on Host or Client, then query the real interface before writing code. Never infer a complete API from a Service name, Event payload, Slot props, theme token, or example.
+The harness is a Cordis plugin tree built from TypeScript packages. There is **no** model-facing dynamic-plugin runtime: no `cordis_define`, `cordis_run`, `cordis_stop`, `cordis_undefine`, `cordis_inspect_self`, `cordis_mount`, or `cordis_unmount` exists in this fork. A capability ships as a package under `$REPO/profile/web/packages/<name>` (or an upstream `packages/*` package) composed into a profile bundle or preset row. The Creator changes the harness with the tools listed below, then rebuilds and verifies.
 
-## Standard workflow
+First read `$REPO/docs/creator/00-index.md` and the one topical deep file it names. Code and gates are authoritative; cite `path:line` for behavioral claims.
 
-1. Call `cordis_inspect` with no `query` to obtain the Providers, methods, and schemas currently registered on Host and Client.
-2. Select the smallest set of `cordis_inspect` calls (with `query: {platform, provider, method, input}`) needed to read the exact Services, Events, Builtins, Slots, Theme tokens, or Tools that the implementation will use.
-3. For a new Plugin, design its first Package. To modify an existing Plugin, first use `cordis_inspect_self(pluginId, packageId)` to read the base source and diagnostics.
-4. Write plain JavaScript in `code.host`, `code.client`, or both, then call `cordis_define`.
-5. Call `cordis_run` with the final `pluginId` and `packageId` returned by define.
-6. Handle approval, waiting, Client loading, and render failures from the Run card, steering messages, or `cordis_inspect_self`.
-7. Use `cordis_stop` to disable the Plugin temporarily. Use `cordis_undefine` only when it is no longer needed.
+## The real Creator tool surface
 
-Do not wait in the same turn for user approval or asynchronous browser results. After `cordis_run` returns `awaiting-approval` or `starting`, end the current Tool flow and wait for the system to report the final outcome through state updates and steering.
-
-## Tool usage guidance
-
-| Tool | Use it when | Do not |
+| Tool | What it is | Limits / policy |
 | --- | --- | --- |
-| `cordis_inspect` (no query) | Discover current Host/Client Providers and method schemas in one call; refresh after the runtime capability directory changes | Hard-code Provider names and skip list; treat a manifest as business data |
-| `cordis_inspect` (with query) | Confirm exact Service methods, Event modes, Builtins, Slots, tokens, or Tool schemas before writing code | Use it instead of calling a real Service from the Plugin; assume a Client query will finish without a responding page |
-| `cordis_inspect_self` | List current Plugins, inspect version pointers, or read exact Package source and runtime diagnostics | Fetch all source just to build a list; use it to modify or start a Plugin |
-| `cordis_define` | Create a Plugin's first version or append an immutable Package to an existing Plugin; let the user preview the code first | Expect define to execute `apply`, request approval, or update current |
-| `cordis_run` | Activate an exact Package; use `run` for first activation, restart, or rollback, and `update` to switch versions | Use `run` to switch versions implicitly; treat pending or starting as success |
-| `cordis_stop` | Pause current effects while preserving Packages, grants, and version pointers for later use | Use stop to mean permanent deletion |
-| `cordis_undefine` | Permanently remove a Plugin and all of its Packages and clear historical business views | Call it while rollback, inspection, or restart is still needed |
-
-## Choose a platform
-
-| Requirement | Preferred platform | Inspect first |
-| --- | --- | --- |
-| Files, commands, processes, or networking | Host | `fs`, `bash`, `subprocess`, `pty`, and `web` in `Service.listService` |
-| Agents, durable Session data, or Host lifecycle | Host | The relevant Service and `Event.listEvents` |
-| Register a dynamic Tool callable in the next model step | Host | `harness` in `Builtin.listBuiltins`, plus `Tool.listTools` |
-| Page theme, layout, or current page state | Client | `Theme.listTokens` and Client `Service.listService` |
-| Conversation Snapshot or session/workspace lists | Client | The target Slot's standard props and owner props |
-| Settings pages, sidebars, input areas, overlays, or Tool cards | Client | `Slots.listSubTree` |
-| Fetch on Host and display on Client | Both | Host Service + `harness.handle`; Client Slot + `host.call` |
-
-Prefer the capability closest to the data owner. If Slot props already provide the Conversation Snapshot, do not fetch it again through Host. If only the Package's own styles need to change, do not override the global theme. If only a small entry point is needed, do not replace an entire product UI region.
-
-## Provider navigation
-
-Select methods from the actual `cordis_inspect` directory result. Common initial methods include:
-
-- `Service.listService`: without `service`, returns every callable Service with its purpose and exact method signatures. Query the selected `service` again for access rules, structured method descriptions/parameters/returns, and only its referenced types.
-- `Event.listEvents`: without `event`, returns every Event with its purpose, dispatch mode, and exact listener signature. Query the selected `event` again for its structured listener contract and only its referenced types; a Waterfall listener must call `next()`.
-- `Builtin.listBuiltins`: returns evaluator-provided symbols and signatures that cannot be obtained through `ctx.get()`.
-- `Slots.listSubTree`: without `root`, returns compact live trees with each Slot's purpose, kind, scope, registration keys, replacement risk, and children. With an exact `root`, it also returns that selected Slot's full contract, props, and current occupants while keeping descendants compact.
-- `Theme.listTokens`: returns theme tokens that may currently be queried and overridden; it does not modify the theme.
-- `Tool.listTools`: returns Tool schemas actually visible to the current Agent, including dynamically registered Tools.
-
-Provider names, methods, and inputs must come from the current list result. The Service/Event Catalog describes which interfaces this version permits; it does not guarantee that a Service is currently mounted. At runtime, use real Services and Events rather than caching or displaying Catalog query results.
-
-## Execution environment
-
-Both `code.host` and `code.client` are plain JavaScript function bodies that return a Cordis Plugin. They are not compiled by TypeScript, JSX, or a bundler.
-
-Do not use:
-
-- `import`, `require`, TypeScript types, `as`, decorators, or JSX;
-- globals not confirmed by `Builtin.listBuiltins`;
-- guessed access to `window`, `document`, `process`, `Buffer`, `fetch`, or native timers.
-
-Client React code must use `React.createElement(...)`.
-
-Correct:
-
-```js
-return {
-  apply(ctx) {
-    const slots = ctx.get('slots')
-    if (slots === undefined) return
-    slots.inject('tool.view.cordis', () => slots.register(
-      { name: 'tool.view.cordis', key: 'self' },
-      () => React.createElement('div', null, 'Hello'),
-    ))
-  },
-}
-```
-
-Incorrect:
-
-```jsx
-return {
-  apply(ctx) {
-    return <div>Hello</div>
-  },
-}
-```
-
-JSX is not the only problem in this example. `apply()` registers lifecycle contributions and cannot return a React Element as the Plugin result. UI must be registered in a queried Slot.
-
-## Access Services
-
-Read optional capabilities with `ctx.get(name)` by default and handle their absence:
-
-```js
-return {
-  apply(ctx) {
-    const service = ctx.get('serviceName')
-    if (service === undefined) return
-    service.someMethod()
-  },
-}
-```
-
-Declare `inject` only when a Service is a hard dependency and the Plugin must enter waiting until Cordis reactivates it after the Service appears:
-
-```js
-return {
-  inject: ['requiredService'],
-  apply(ctx) {
-    ctx.requiredService.someMethod()
-  },
-}
-```
-
-Do not overuse `inject` merely to avoid an `undefined` check. Do not access `ctx.requiredService` without declaring the injection; the Guard rejects undeclared dependencies.
-
-## Manage side effects
-
-Every contribution must be removed after the Plugin is stopped, updated, or removed. Prefer Cordis lifecycle APIs:
-
-- Use `ctx.on()` to register Event listeners.
-- Use `ctx.effect()` to own an external subscription that returns a disposer.
-- Retain disposers returned by Cordis Service, Tool, Slot, timer, and theme APIs.
-- Do not create process-wide or page-wide side effects at module scope or outside `apply()`.
-
-Recommended:
-
-```js
-return {
-  apply(ctx) {
-    const service = ctx.get('serviceName')
-    if (service === undefined) return
-    ctx.effect(() => service.subscribe((value) => {
-      console.log(value)
-    }))
-  },
-}
-```
-
-If `subscribe()` does not return a disposer, first query whether the Service provides a supported cleanup mechanism. Do not assume unload automatically removes arbitrary third-party callbacks.
-
-## Host and Client timers
-
-On both platforms, the timer is a Service named `timer` with the same interface; it is not a Builtin. Query `{ "service": "timer" }` through the corresponding platform's `Service.listService` before using it. Declare `inject: ['timer']` before using the timer mixin.
-
-One-shot delay:
-
-```js
-return {
-  inject: ['timer'],
-  apply(ctx) {
-    const onClick = () => {
-      ctx.timeout(() => console.log('done'), 300)
-    }
-    // Pass onClick to a queried Slot UI.
-  },
-}
-```
-
-Periodic work in a React component:
-
-```js
-return {
-  inject: ['timer'],
-  apply(ctx) {
-    function Clock() {
-      React.useEffect(() => ctx.interval(() => console.log('tick'), 1000), [])
-      return React.createElement('div', null, 'Running')
-    }
-    // Register Clock in a queried Slot.
-  },
-}
-```
-
-Incorrect:
-
-```js
-return {
-  apply(ctx) {
-    ctx.timeout(() => console.log('invalid'), 300)
-  },
-}
-```
-
-```js
-setTimeout(() => console.log('invalid'), 300)
-```
-
-The first example does not declare the timer hard dependency. The second uses a global timer that does not exist.
-
-## Listen to Events
-
-Query the Event Provider first to confirm the platform, parameter order, return value, and `mode`.
-
-Ordinary emit Event:
-
-```js
-return {
-  apply(ctx) {
-    ctx.on('some/event', (payload) => {
-      console.log(payload)
-    })
-  },
-}
-```
-
-The last parameter of a Waterfall Event is `next`. Unless the listener intentionally stops downstream processing, it must call and return it:
-
-```js
-return {
-  apply(ctx) {
-    ctx.on('some/waterfall', (payload, next) => {
-      console.log(payload)
-      return next()
-    })
-  },
-}
-```
-
-## Register Client UI
-
-Query `Slots.listSubTree` without `root` to choose a target from the compact purpose and topology tree, then query the exact Slot with `root` before writing its registration. The exact result determines:
-
-- the Slot's purpose in the layout;
-- whether its registration protocol is `single`, `list`, `keyed`, or `chain`;
-- registration options;
-- scope standard props and business owner props;
-- current occupants, replacement risks, and descendant Slots.
-
-Use `ctx.get('slots')` and handle its absence. Then use `slots.inject` to wait for the Slot declaration and call `slots.register` inside the callback:
-
-```js
-return {
-  apply(ctx) {
-    const slots = ctx.get('slots')
-    if (slots === undefined) return
-    slots.inject('target.slot', () => slots.register(
-      { name: 'target.slot', id: 'my-view' },
-      (props) => React.createElement('div', null, String(props.someValue)),
-    ))
-  },
-}
-```
-
-`ctx.get('slots')` does not require an injection. Do not rewrite it as `ctx.slots` unless `inject: ['slots']` is declared:
-
-```js
-return {
-  apply(ctx) {
-    ctx.slots.register({ name: 'target.slot' }, () => null)
-  },
-}
-```
-
-Do not guess an `id`, `key`, selector, or props before querying the Slot protocol. Do not default to root-level `root`, `sidebar`, `conversation`, or `details` Slots; replacing an entire occupant also removes the descendant Slots it declares.
-
-### Settings pages
-
-A full settings UI should usually register its own section through `settings.section` to obtain a complete content area. `settings.general.item` is only appropriate for one compact, general-purpose preference. Query the actual subtree, options, and props for both, then select the narrowest entry point that is still sufficient.
-
-Dynamic Plugins are temporary and process-local, so their settings UI does not need persistent storage. Do not add durable settings or another persistence mechanism for it. Register the UI in the appropriate settings Slot and keep any transient interaction state in memory for the lifetime of the Plugin.
-
-### Session and page data
-
-A session-scoped Slot may provide `useSession`, `useSessions`, `useWorkspaces`, `useProjection`, input state, or actions through standard props. Follow the query result and prefer owner or standard props directly; do not add a Host RPC for data already present there.
-
-Select only the fields that the UI actually needs. Do not copy or render an entire Conversation Snapshot, Session, Tool call, or Slot props object.
-
-### Cordis Run-specific panel
-
-To place interactive UI in the latest `cordis_run` card, register `tool.view.cordis` with `key: 'self'`:
-
-When the feature needs user interaction tied to this Package's result, this region is often a good fit because it keeps the controls in the conversation flow beside the Run card. It is not the default target for every Client UI: settings, sidebars, message actions, and overlays should use their own queried Slots when those locations better match the feature.
-
-```js
-return {
-  apply(ctx) {
-    const slots = ctx.get('slots')
-    if (slots === undefined) return
-    slots.inject('tool.view.cordis', () => slots.register(
-      { name: 'tool.view.cordis', key: 'self' },
-      (props) => React.createElement('div', null, `Package ${props.packageId}`),
-    ))
-  },
-}
-```
-
-At runtime, `self` binds to `pluginId + packageId`. Do not include `pluginRunId` in the key. When the same Package runs multiple times, the latest Run card hosts the UI and older cards automatically degrade.
-
-### Ordinary Tool cards
-
-To customize the call card for an ordinary model Tool, query `tool.call.toolview`. Its key is the Tool name; registering an existing key may replace the product's default card. When customizing only a newly added Tool, first verify its schema with `Tool.listTools`, then query the complete `ToolCallOwnerProps`.
-
-### Overlays and local entry points
-
-- For toasts, status notices, and frame-wide overlays, query `shell.overlay` first; observe its pointer-events and ordering rules.
-- When the selected target is a global overlay Slot, decide whether the UI should be draggable, how the user shows and hides it, and which existing layers it must cover or remain below.
-- For small sidebar actions, prefer additive inner Slots such as `sidebar.footer.action`; do not replace the entire sidebar.
-- For supplementary content after a conversation turn, query `conversation.chat.turnTail` and register according to its returned chain selector and fallback rules.
-
-## Themes and styles
-
-Determine the scope of the change first:
-
-1. Global theme: first query `Theme.listTokens`, then query `{ "service": "theme" }` through Client `Service.listService`. Supply light and dark values for each override as required by the query, and retain the returned disposer.
-2. The Package's own components: use `styles.insert(css)` and prefer theme CSS variables for colors.
-3. New visible content: choose a Slot first, then decide between local CSS and global tokens.
-
-Do not manipulate `document.body`, `window`, or hard-coded product DOM selectors. The theme Service changes tokens but does not create UI. Slots create UI but do not replace the theme system.
-
-## Call Host from Client
-
-Host registers a Package-private method with `harness.handle(method, handler)`, and Client invokes it with `host.call(method, args)`. This is Client→Host JSON RPC.
-
-Host:
-
-```js
-return {
-  apply(ctx) {
-    harness.handle('read-state', async (args) => {
-      return { value: args.key }
-    })
-  },
-}
-```
-
-Client:
-
-```js
-return {
-  async apply(ctx) {
-    const result = await host.call('read-state', { key: 'demo' })
-    console.log(result.value)
-  },
-}
-```
-
-Arguments and return values must be lossless JSON. Do not pass functions, React elements, class instances, Contexts, Services, or other runtime objects; return `null` when there is no response data. Do not register a public Remote Service or use `ctx.remote` for Package-private communication.
-
-## Register a dynamic model Tool
-
-Host can use `harness` to register a Tool callable in the next model step. First query the current `harness` signature with Host `Builtin.listBuiltins`, then inspect existing Tool names and schemas with `Tool.listTools` to avoid conflicts.
-
-Tool arguments and return values must be JSON-compatible. `execute` owns the business result; render and presentation own only what the model and native UI see. Tool registration must belong to the current Plugin Fiber so it is automatically removed after stop or update.
-
-## Handle internal live data
-
-Service instances, Event payloads, Slot props, Session and Conversation Snapshots, Tool state, and other DSH/Cordis objects are internal live data.
-
-Do not:
-
-- call `JSON.stringify` or `structuredClone` on these objects or their descendants;
-- recursively enumerate, fully copy, or display them as a whole;
-- place Host objects in the Package's long-lived state or RPC return values.
-
-Read only the leaf fields required by the current feature. Extract the minimum strings, numbers, booleans, and other scalar values before constructing owned JSON.
-
-## Versions, approval, and repair
-
-- A Plugin is the stable instance identified by `pluginId`.
-- A Package is an immutable code version identified by `packageId`.
-- Every activation attempt has its own `pluginRunId`.
-- `currentPackageId` is the latest successful version; it does not imply that the Plugin is currently running.
-- `nextPackageId` is the target awaiting approval, activating, awaiting Client activation, or most recently failed.
-
-Choose the `cordis_run` mode as follows:
-
-| Current state | Target | mode |
-| --- | --- | --- |
-| No current | Any Package under the Plugin | `run` |
-| Has current | The same Package | `run` |
-| Has current | A different Package | `update` |
-| Update failed | `nextPackageId` | `update` to retry |
-| Update failed | `currentPackageId` | `run` to roll back |
-
-An unauthorized Client Package returns `awaiting-approval`. A single check mark authorizes only the current Package; double check marks authorize future versions of the same Plugin. A grant remains after a technical runtime failure. An authorized Package returns `starting` and completes asynchronously in the browser.
-
-After a technical failure:
-
-1. Use `cordis_inspect_self(pluginId, packageId)` to read the failed version's source and exact diagnostics.
-2. If the error involves an unknown capability, list and query the corresponding Provider again.
-3. Define a new Package under the same Plugin; do not overwrite the failed Package.
-4. Run again with the new `packageId` and the correct mode.
-
-Do not retry automatically after the user rejects approval. A failed update does not automatically restore the old physical Run; explicitly run current when recovery is required.
-
-## Modify @pluginId
-
-When the user identifies a target with `@pluginId`, do not create another Plugin. The injected context contains only identity, version pointers, and the default base Package, not source code.
-
-Modify it as follows:
-
-1. Read the base Package with `cordis_inspect_self(pluginId, packageId)`.
-2. Preserve the Host or Client half that does not need to change and modify only the target code.
-3. Call `cordis_define` with `plugin.kind: 'existing'` and the original `pluginId`.
-4. Use the returned `packageId`; when current exists, activate the new version with `update` in the usual case.
-
-If the reference is unavailable, explain that the Plugin was removed, belongs to another Session, or was lost on process restart. Do not create a same-named replacement.
-
-## Common failure checks
-
-| Failure | Check first |
+| `cordis_inspect` | Read-only runtime API and composition discovery. With no `query`, lists Host/Client providers and methods from the Cordis Inspect registry. With `query: { platform: 'host'\|'client', provider, method, input? }`, reads exact declarations, live tool schemas (the `harness` provider), the live Loader Config entries (`Config.listConfigs` on Host), one entry's projected Config JSON Schema, or the running DSH version (`Runtime.getVersion`). | Cannot invoke business Service methods, configure plugins, mutate the runtime, or execute generated code. Client queries need a connected page. |
+| `plugin_manager` | Persistent profile plugin/bundle management over the same service as Web controls. Actions: `list_plugins`, `list_bundles`, `set_plugin`, `set_bundle`, `install_bundle`, `remove_bundle`, `list_version_exemptions`, `set_version_exemption`. | Each action requires `danger-full-access` or an approval card; approval does not change the session mode. `installed agent-preset rows are read-only to Plugin Manager`; install scripts need a separate explicit approval. Read the result's `application`/`nextStep`; `restart-required` means tell the operator to restart. |
+| `settings_describe` | Read any settings namespace or path from the live profile document (redacted). Omit namespace to list namespaces, revisions, and declared secret slots; pass namespace and optional path, optionally `includeSchema` for the derived form schema/user/base layers. | Every read uses `redactSecrets: true`. A schema-declared secret path reports only `{ redacted: true, secret: true, set }`, never its value. |
+| `settings_mutate` | Revision-fenced path edits through the same `settings.mutate` the Settings UI calls: `namespace`, `expectedRevision` from `settings_describe`, and `ops: [{op:'set', path, value}\|{op:'unset', path}]`. Returns the scope summary (namespace, paths, affected sessions/seats), new revision, and redacted read-back. | Policy is **`ask`** by default so the operator sees the summary; requires approval. Credential namespaces/paths and schema-declared secret paths (including ancestors/descendants) are refused. Applies live and persists in the profile patch. |
+| `tool_groups` | `list` / `attach` / `detach` for on-demand tool-group families in this session. Durable (`tool-groups/change`) and applied at the next turn boundary. | Presentation only; every member keeps its own permission row and seat guard. Disabled groups cannot attach; seat-restricted groups refuse other seats. |
+| `council_register` / `council_list` | Validate and persist one declarative council (`roundtable`/`chorus` or custom seats), or list the registry. | `council_register` writes the shared registry and ships `ask`. Registered councils hot-register one tool per council id. |
+| `schedule_create` / `schedule_list` / `schedule_view` / `schedule_edit` | Host-wide automation tasks (scheduled prompt delivered to a target Session). Mounted only on the Creator preset through the `automation` group. | `schedule_create`/`schedule_edit` ship `allow` but guidance requires an explicit operator request. Delete does not retract a queued message; a normal `ask` can stop an unattended run. |
+| Custom tools | Operator-authored command tools stored as `enpoi-orchestration.customTools` records; each registers a real `custom_<id>` tool and hot-reloads on settings updates. | Authored in Settings → Dynamic → Skills & tools → Tools, or by `settings_mutate` on `enpoi-orchestration.customTools`. The command runs through the same shell/baseline guard as `bash`; the default policy is `ask`. |
+| Role registry | Plugin-owned roles register through `ctx.subagentRoles.register` (lifecycle, not a model tool); operator rows live in `enpoi-orchestration.roles`; `enpoiRoles.list` is the read-only effective-role Remote. Child allowlists live in `permissions.agents.<role>.available`. | A role descriptor carries id/source/persona/label/group/seat/spawnable/`tools.available`, not per-role model/skill/MCP fields. New model-facing role authoring needs code, not a remote mutation. |
+| Preset authoring | `agentPresetAuthoring` Remote (`list`, `get`, `create`, `update`, `delete`) and the loopback-fenced `/sidebar/presets` HTTP route/UI. `create` clones a base preset composition byte-for-byte and rewrites only metadata/persona suffix; `update` edits user-preset name/description/suffix; `delete` removes a user preset. | Shipped/built-in presets stay read-only/protected. Writes use the canonical `configEditor` (profile lock, validation, atomic write, reconcile, rollback). This is an owner Remote + Settings UI surface, not a model tool. |
+| Jarvis plugin admin | Opt-in `dsh-enpoi-jarvis` plugin. Its owner Remote `enpoiJarvis` exposes `status`, `describe`, `mutate`, `resetPrompt`, `seatGroups`, `seatGroupsSet`, `mcpServers*`, `skills*`, `tools*`, `memory*`, and `credentialRefs`; the Web/TUI Jarvis settings tab drives the same methods. | The plugin is not enabled in the shipped profile. Owned MCP/skills/tools/memory are scoped to the `jarvis` preset; seat group toggles write `enpoi-orchestration.toolGroups.seats.jarvis.groups`. Only the explicit `jarvis_skill_write` helper is model-facing inside Jarvis — the admin CRUD is an owner Remote. |
+
+## Pick the right mutation path
+
+1. **Configuration value already in the profile document** → `settings_describe` then `settings_mutate` with the expected revision. Do not hand-edit `settings.yaml` or `cordis.patch.yml` for a value the settings service owns (sessions, providers, permissions, tool groups, custom tools, personas, chains, catalog rules, power/idle sleep, Jarvis settings).
+2. **Installed bundle/plugin enablement or install** → `plugin_manager` (persistent, approval-gated; read `nextStep`; restart when the result says `restart-required`). Do not edit `node_modules`.
+3. **New or changed code** → edit the owning package under `$REPO/profile/web/packages/<name>/src` or harness `packages/**`; rebuild the owning artifact; run the gates. A profile plugin bundle is built with `(cd profile/web && HARNESS_ROOT=$PWD/../.. bash build-plugins.sh .)` and its `lib/` + `.bundle-fingerprints.json` commit together.
+4. **Composition row** (a new preset row, bundle row, isolate group) → edit the owning profile package's `cordis.patch.yml`, the shipped profile `cordis.patch.yml`, or a bundle's patch, then rebuild/recompose; enable/disable rows through `plugin_manager` where it owns the row. Never edit the generated profile `cordis.yml`.
+5. **Preset creation/edit** → use the Settings → Agent Presets authoring surface or the `agentPresetAuthoring` owner Remote; shipped presets are protected and user presets are cloned from a base with the shared persona prefix intact.
+6. **Session tool visibility** → `tool_groups` attach/detach for the current session; operator-wide membership/seats/auto-detach live in `enpoi-orchestration.toolGroups` and are edited with `settings_mutate` or the Settings UI.
+
+## Plugin package shape (what actually runs)
+
+- A profile package is a plain TypeScript package in `$REPO/profile/web/packages/<dir>` with `package.json` (`name: dsh-enpoi-*`, `main: lib/index.js`, optional `dsh.bundle.patch`), `src/`, `lib/`, `tests/`, and `tsconfig.json`.
+- Cordis plugins export `name`, `inject`, and `apply(ctx, config?)`. Services/effects register on `ctx`; `ctx.effect(...)` owns disposers; `ctx.tools.register(...)` contributes model tools; `ctx.on(...)` listens to events. Follow the package's existing tests and build script.
+- Host-plane vs preset-plane is a real boundary: registries (`tools`, `systemPrompt`, agents, sessions, storage, settings, credentials, sandbox/approval, model routes, subagent registry) stay in the Host composition; a preset contributes only per-session tool/persona/compaction rows. A service a preset owns must sit inside an `isolate` realm; a host capability a preset merely consumes stays outside. Never move a host provider into a preset.
+- A profile bundle is listed in `$PROFILE/package.json` → `dsh.profile.bundles`; a preset-only plugin is referenced by a row `name` in the preset declaration. `scripts/verify-profile-plugins.ts` fails `pnpm release:preflight` when a profile package is neither mounted nor explicitly classified in `profile/web/plugin-mounts.json` (with a kind and reason).
+- Fork removals are enforced: `fork-removals.json` + `scripts/verify-fork-removals.mjs` fail the preflight if a removed package/row/tool returns (currently D57 removes the model-facing `workflow` tool and its UI). Never re-add a removed surface on an upstream merge.
+- Client pieces are registered through the package's client entry/slots; validate with the client build/tests (`pnpm typecheck`, relevant `packages/client/*` suites) and `pnpm build:official` as needed.
+
+## Verification gates (quote command + output)
+
+- `pnpm typecheck` — host/client TypeScript programs.
+- `pnpm release:preflight` — official build, forced clean compilers, profile-bundle verify, plugin-mount guard, fork-removal guard, catalogs, touched checks.
+- `pnpm verify-profile-bundles` / `pnpm verify-profile-plugins` — focused profile bundle/fingerprint and mount checks.
+- Profile tests: `cd profile/web && node node_modules/vitest/vitest.mjs run <paths>` (or `pnpm --dir profile/web exec vitest ...`).
+- `cd profile/web && HARNESS_ROOT=$PWD/../.. bash build-plugins.sh .` after any profile package source change; commit `lib/*` and `.bundle-fingerprints.json`.
+- Never restart the web service from inside a turn; schedule `dsh restart --after-turn` (or use the detached mechanism only from a non-session shell) and tell the operator what still needs a restart.
+- Read `$REPO/docs/creator/11-troubleshooting.md` for diagnostics, doctor, and failure tables; keep the affected `docs/creator/` file in the same change.
+
+## Failure checks
+
+| Symptom | Check |
 | --- | --- |
-| `service "x" is not declared` | Whether code uses `ctx.x` without declaring `inject: ['x']` on the Plugin object; switch to `ctx.get('x')` with an absence check or declare a true hard dependency |
-| `cannot get property "timer" without inject` | Query the timer Service and declare `inject: ['timer']` |
-| Client parse failure | Whether the code uses JSX, TypeScript, import, or an unavailable global |
-| Slot registration failure | Whether the live subtree was queried, the Slot exists, and options, key, or selector satisfy the returned protocol |
-| UI loads but the page reports an error | Inspect the `client-render` diagnostic and stack; the error belongs to an exact Run, so define a new Package to repair it |
-| `host.call` failure | The Host handler name, current `pluginRunId`, JSON arguments, and real Service dependencies inside the handler |
-| Update failure | Preserve current/next semantics; repair next and update, or run current to roll back |
+| `cordis_inspect` unknown provider/method | Call it with no query first; provider names come from the live directory. Client queries need a connected page. |
+| `settings_mutate` returns `settings_conflict` | Re-run `settings_describe`, use the new `revision`; never guess revisions. |
+| `settings_mutate` returns `settings_secret_path` | The path is credential material or a schema-declared secret slot; manage it through credentials, not settings. |
+| `plugin_manager` says `restart-required` | Read `nextStep`/`restartReason`; tell the operator which restart applies. Do not claim it is live. |
+| Tool missing on a seat | Check `tool_groups list` (on-demand detached), capability toggle, seat restriction (`seats`, `unlisted: deny`), child fence, or whether the preset row is mounted. |
+| Profile plugin fails to mount | Read startup diagnostic; check bundle is in `dsh.profile.bundles` or a preset row, `dsh.bundle.patch` valid, fingerprint fresh; run `verify-profile-plugins`. |
+| Preset row ignores a change | Live preset declarations are inline in `$PROFILE/cordis.patch.yml` (or a user preset under `.agent-presets`); the `presets/` directory in the repo is a non-runtime snapshot. Re-run `standingKeyFor`/dump-config and parity tests. |

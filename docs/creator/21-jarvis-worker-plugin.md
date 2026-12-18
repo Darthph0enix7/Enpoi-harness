@@ -21,9 +21,11 @@ A profile plugin, not a second harness. Inside the operator's harness it adds:
 - the `jarvis-hub` and browser-gateway MCP mounts (hub tools get the job id and
   fence headers per call);
 - a loopback protocol endpoint (`/v1/rpc`, `/v1/events`) for the hub;
-- one long-lived orchestrator session that receives jobs as queued prompts;
+- parallel per-job sessions on the `jarvis` preset (one fresh session per job; `jobs.maxConcurrent` default 3 live, `context.serialKey` serializes same-key jobs) with live job inspect;
 - approval/question forwarding, per-job budgets, progress/activity/result
-  projection and a Jarvis-owned memory store.
+  projection, a Jarvis-owned memory store, Jarvis-owned MCP/skills/script
+  tools, a `jarvis` tool-group seat policy (`unlisted: deny`), and the
+  `enpoiJarvis` owner Remote behind the Jarvis settings tab.
 
 Removing the plugin disposes all of it. The memory store is kept by default.
 
@@ -77,6 +79,15 @@ the harness roles `fixer`, `explorer`, `designer`.
   `jarvis.status` settings artifact (settings `describeArtifact`) carries the
   live MCP servers/status, Jarvis skill list, tools manifest list and memory
   store path/size/fact count.
+
+## Parallel jobs, live inspect, and the Jarvis seat (2.55+)
+
+- **One fresh session per job.** `job.submit` starts a new `jarvis`-preset session rather than feeding one long-lived orchestrator. `status.orchestrator` aggregates live job sessions and `status.running[]` carries each `sessionId`. `jobs.maxConcurrent` defaults to `3` live jobs; `context.serialKey` makes jobs sharing a key run serially. Each job carries its own budget (steps/tool calls/wall/tokens), cancel, steer, and asks; `job.activity` emits `steer.received` on the durable user message.
+- **Live inspect.** `job.inspect` returns `job.inspection` (session query, budget, depth-bounded descendants, shape-only argument summaries); a stale fence is refused and a finished job returns its final state. `job.question` is refused unsupported (no cheap-route seam). `visibility.hideSessions` defaults `true` so job sessions stay out of the operator's session list unless asked.
+- **Tool-group seat.** The `jarvis` preset mounts `dsh-enpoi-tool-groups` with `seat: jarvis`. The shipped seat policy is `unlisted: deny` with only `groups: { core: true, memory: true, mcp: true, jarvis: true }` allowed; `tool_groups` stays available as the meta-tool, and `compressor_retrieve` (static `compressor` group), peer/debug, settings tools and the `mcp` lifecycle/resource tools are hidden by absence. The `jarvis` preset does not mount `tool-schedule` (automation is the creator seat's family). Children/roles inherit the mount seat (`errand: …`/`organizer: …` labels fall back to `jarvis`).
+- **Seat group settings.** The Jarvis settings tab's seat toggles call `enpoiJarvis.seatGroups` / `seatGroupsSet`, which write `enpoi-orchestration.toolGroups.seats.jarvis.groups.<id>` through a revision-fenced `settings.mutate`; the change applies to the next ensure without a harness restart. Only groups visible to the `jarvis` seat can be toggled.
+- **Owner Remote `enpoiJarvis`.** Every UI action is a Remote method on the Jarvis plugin: `status`, `describe`, `mutate`, `resetPrompt`, `seatGroups`, `seatGroupsSet`, `mcpServersList/Save/Remove/SetEnabled`, `skillsList/Read/Create/Delete`, `toolsList/Read/Create/Remove`, `memoryStatus/Search/Rescind`, `credentialRefs`. These are owner admin calls, not a model-facing `jarvis_admin` tool; inside a Jarvis session only `jarvis_skill_write` is model-facing (plus Jarvis memory tools, mounted MCP tools and `tool_groups`).
+- **Legacy prompt migration.** `migrateLegacyJarvisPrompt` strips the verbatim legacy tool-ban sentence from an operator prompt at install/boot with a revision-fenced retry; hand-edited variants get a warning and are left untouched. Shipped `DEFAULT_JARVIS_PROMPT` carries no tool-ban sentence.
 
 ## Memory
 
