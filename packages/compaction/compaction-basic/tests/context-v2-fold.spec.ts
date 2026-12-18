@@ -824,5 +824,202 @@ describe('context v2 keeper failover (W92)', () => {
       expect(telemetry.data.answeredModel).toBe('live-model')
       expect(telemetry.data.keeperFailure).toBeUndefined()
     }
+    // Only the link whose final attempt failed is marked dead; the link that
+    // answered has no open circuit.
+    const runtime = (controller as unknown as {
+      runs: WeakMap<Session, { circuits: Map<string, { failures: number; openUntil: number }> }>
+    }).runs.get(h.agent.session)
+    expect(runtime?.circuits.get('dead/dead-model')?.openUntil ?? 0).toBeGreaterThan(0)
+    expect(runtime?.circuits.get('liveker/live-model')?.openUntil ?? 0).toBe(0)
+  })
+})
+
+describe('context v2 keeper timeouts, late upgrade, chunking and pool rotation (W93)', () => {
+  it('marks a hold-timeout fold timed-out and upgrades it in place when the Keeper finishes late', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const slowRunner: KeeperRunner = async (input) => {
+      await gate
+      return { ok: true, output: keeperOutput(input.chunk), provider: MODEL, model: MODEL }
+    }
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner: slowRunner })
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budget, settings, { force: true })).toBe(true)
+    // The hold timer applies the deterministic floor while the Keeper blocks.
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: false,
+      now: Date.now() + 601_000,
+    })).toBe(true)
+    const ends = (): SessionEvent<'compaction/telemetry'>[] => h.events
+      .filter((event): event is SessionEvent<'compaction/telemetry'> =>
+        event.type === 'compaction/telemetry' && event.data.phase === 'end')
+    const timedOut = ends()[0]
+    expect(timedOut?.data.keeperStatus).toBe('timed-out')
+    expect(timedOut?.data.foldTier).toBe('deterministic')
+    expect(timedOut?.data.keeperFailure?.reason).toContain('did not finish within 600s')
+    expect(timedOut?.data.keeperFailure?.model).toBe(MODEL)
+    const surfaceText = (): string => h.agent.session.surface.nodes
+      .map(seq => h.agent.session.eventAt(seq))
+      .filter((event): event is SessionEvent<'user/message'> =>
+        event?.type === 'user/message' && event.data.source.kind === 'context-compartment')
+      .map(event => event.data.content.map(block => block.type === 'text' ? block.text : '').join(''))
+      .join('\n')
+    expect(surfaceText()).not.toContain('· Keeper]')
+    release?.()
+    await controller.whenPrepared(h.agent.session)
+    // The late Keeper replaced the deterministic compartment in place: still
+    // exactly one surface compartment, now carrying the Keeper version.
+    expect(surfaceText()).toContain('· Keeper]')
+    expect(surfaceText().match(/\[compartment /gu) ?? []).toHaveLength(1)
+    const late = ends().at(-1)
+    expect(late?.data.keeperStatus).toBe('late-upgrade')
+    expect(late?.data.compactionId).not.toBe(timedOut?.data.compactionId)
+    expect(late?.data.answeredProvider).toBe(MODEL)
+    expect(h.events.some(event => event.type === 'context/compartment'
+      && event.data.compartment.tier === 'keeper')).toBe(true)
+    const block = h.events.filter(event => event.type === 'context/keeper-block').at(-1)
+    expect(block?.type === 'context/keeper-block' ? block.data.version.source : undefined).toBe('keeper')
+    expect(() => assertSnapshotRelationships(h.agent.session)).not.toThrow()
+  })
+
+  it('chunks a large span and runs Keeper chunks with bounded concurrency', async () => {
+    const h = await harness(turnScript(6), 1_500, false, false, 0, undefined, false, {
+      parameters: {
+        context: {
+          engine: 'v2',
+          budget: { minWorkingTokens: 0, overrides: { [`${MODEL}/${MODEL}`]: { soft: 1_500, tail: 300 } } },
+          keeper: { chunkTokens: 250, concurrency: 2 },
+        },
+      },
+    })
+    await drive(h, 6)
+    let active = 0
+    let maxActive = 0
+    const calls: number[] = []
+    const parallelRunner: KeeperRunner = async (input) => {
+      active += 1
+      maxActive = Math.max(maxActive, active)
+      calls.push(input.chunk.index)
+      await new Promise(resolve => setTimeout(resolve, 5))
+      active -= 1
+      return { ok: true, output: keeperOutput(input.chunk), provider: MODEL, model: MODEL }
+    }
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner: parallelRunner })
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budget, settings, { force: true })).toBe(true)
+    await controller.whenPrepared(h.agent.session)
+    const prepared = h.events.find(event => event.type === 'context/fold-prepared')
+    const chunkCount = prepared?.type === 'context/fold-prepared' ? prepared.data.prepared.chunks.length : 0
+    expect(chunkCount).toBeGreaterThanOrEqual(2)
+    expect(calls).toHaveLength(chunkCount)
+    expect(maxActive).toBe(2)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+    const telemetry = h.events.find(event => event.type === 'compaction/telemetry' && event.data.phase === 'end')
+    expect(telemetry?.type === 'compaction/telemetry' ? telemetry.data.keeperStatus : undefined).toBe('finished')
+    expect(h.events.filter(event => event.type === 'context/compartment'
+      && event.data.compartment.tier === 'keeper')).toHaveLength(chunkCount)
+    const surface = h.agent.session.surface.nodes
+      .map(seq => h.agent.session.eventAt(seq))
+      .filter((event): event is SessionEvent<'user/message'> =>
+        event?.type === 'user/message' && event.data.source.kind === 'context-compartment')
+      .map(event => event.data.content.map(block => block.type === 'text' ? block.text : '').join(''))
+      .join('\n')
+    expect(surface.match(/· Keeper\]/gu) ?? []).toHaveLength(chunkCount)
+    expect(() => assertSnapshotRelationships(h.agent.session)).not.toThrow()
+  })
+
+  it('treats a keypool identity rotation (identity-1 AUTH → identity-2 OK) as a Keeper success, not a dead link', async () => {
+    const h = await harness(turnScript(4), 1_500, false, false, 0, undefined, false, {
+      parameters: {
+        context: {
+          engine: 'v2',
+          budget: { minWorkingTokens: 0, overrides: { [`${MODEL}/${MODEL}`]: { soft: 1_500, tail: 300 } } },
+          keeper: { chain: 'free', enabled: true },
+        },
+      },
+    })
+    await drive(h, 4)
+    const session = h.agent.session
+    let rotations = 0
+    class KeypoolAdapter extends LlmAdapter {
+      override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+        return Promise.resolve({
+          provider, id: model, name: 'pooled free seat',
+          context: { contextWindow: 128_000, source: 'configured' },
+          defaultMaxTokens: 4_000,
+        })
+      }
+      async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+        // The credential pool tries identity 1 (AUTH 403), records the rotation
+        // on the session, and answers with identity 2 inside the same request.
+        rotations += 1
+        session.append('llm/attempt-failed', {
+          provider: options.provider,
+          model: options.model,
+          identity: '1',
+          code: 'AUTH',
+          message: 'AUTH 403: subscription to the free seat has ended',
+          next: { identity: '2' },
+        }, { ignorable: true })
+        const prompt = options.messages
+          .flatMap(message => message.content)
+          .map(block => block.type === 'text' ? block.text : '')
+          .join('\n')
+        const match = /CHUNK \d+ · seq (\d+)\.\.(\d+)/u.exec(prompt)
+        const json = JSON.stringify({
+          title: 'Pooled keeper fold',
+          period: { fromSeq: Number(match?.[1] ?? 0), toSeq: Number(match?.[2] ?? 0) },
+          summary: ['The second pool identity answered.'],
+          userDirectives: [],
+          decisions: [],
+          changes: [],
+          fixes: [],
+          openItems: [],
+          vision: [],
+          memoryCandidates: [],
+        })
+        for (const chunk of textChunks(json)) yield chunk
+      }
+    }
+    h.ctx.llm.registerAdapter(['freekp'], new KeypoolAdapter())
+    h.ctx.reflect.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { links: [{ provider: 'freekp', model: 'free-model' }] }
+        : undefined,
+    })
+    const controller = new ContextV2Fold(h.ctx)
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budget, settings, { force: true, awaitKeeper: true })).toBe(true)
+    await controller.whenPrepared(session)
+    expect(rotations).toBeGreaterThan(0)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+    const telemetry = h.events.find(event => event.type === 'compaction/telemetry' && event.data.phase === 'end')
+    expect(telemetry?.type).toBe('compaction/telemetry')
+    if (telemetry?.type === 'compaction/telemetry') {
+      expect(telemetry.data.keeperStatus).toBe('finished')
+      expect(telemetry.data.keeperFailure).toBeUndefined()
+      expect(telemetry.data.answeredProvider).toBe('freekp')
+    }
+    expect(h.events.some(event => event.type === 'context/compartment'
+      && event.data.compartment.tier === 'keeper'
+      && event.data.compartment.sourceRoute === 'freekp/free-model')).toBe(true)
+    // No dead-link circuit was opened by the intermediate identity rotation.
+    const runtime = (controller as unknown as {
+      runs: WeakMap<Session, { circuits: Map<string, { failures: number; openUntil: number }> }>
+    }).runs.get(session)
+    expect(runtime?.circuits.get('freekp/free-model')?.openUntil ?? 0).toBe(0)
   })
 })
