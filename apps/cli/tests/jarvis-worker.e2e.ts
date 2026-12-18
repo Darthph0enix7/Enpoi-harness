@@ -149,8 +149,14 @@ const server = createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' })
     send({ choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] })
     if (all.includes('E2E_SLOW')) await new Promise(resolve => setTimeout(resolve, 6000))
-    if (userText.includes('E2E_CHILD_WORKER')) {
+    if (userText.includes('E2E_CHILD_WORKER_ROLE')) {
+      answer('Role child check complete.')
+    } else if (userText.includes('E2E_CHILD_WORKER')) {
       answer('Child tool check complete.')
+    } else if (userText.includes('E2E_ROLE_SAVE') && toolCount === 0) {
+      callTool('jarvis_role_save', { role: { id: 'e2e-reader', label: 'E2E Reader', persona: 'Read only the requested material.', route: 'e2e/free-a', tools: ['read', 'memory_search'], mcp: ['jarvis-hub'], skills: [], groups: ['specialists'] } })
+    } else if (userText.includes('E2E_ROLE_CHILD:') && toolCount === 0) {
+      callTool('subagent', { description: 'Probe role child', name: 'role-reader', prompt: 'E2E_CHILD_WORKER_ROLE: verify your role subset.', role: 'e2e-reader' })
     } else if (userText.includes('E2E_CHILD:') && toolCount === 0) {
       callTool('subagent', { description: 'Check child tool surface', name: 'restricted-child', prompt: 'E2E_CHILD_WORKER: verify your tool surface.', role: 'errand' })
     } else if (userText.includes('E2E_ASK') && toolCount === 0) {
@@ -180,6 +186,8 @@ const server = createServer((req, res) => {
         : userText.includes('E2E_ASK') ? 'Answered and finished.'
         : userText.includes('E2E_HUB_TOOL') ? 'Hub tool finished.'
         : userText.includes('E2E_OWN_MCP') ? 'Own MCP result: ' + lastToolText
+        : userText.includes('E2E_ROLE_SAVE') ? 'Role saved.'
+        : userText.includes('E2E_ROLE_CHILD:') ? 'Role child finished.'
         : userText.includes('E2E_SKILL_A') ? 'Skill written.'
         : userText.includes('E2E_SKILL_B') ? (all.includes('SKILL_LOADED_MARKER') ? 'Skill used: SKILL_LOADED_MARKER' : 'Skill missing.')
         : userText.includes('E2E_MEM_ADD') ? 'Memory saved.'
@@ -634,6 +642,8 @@ describe('Jarvis worker on the real composition', () => {
     }
     expect(probe.jarvis).toContain('mcp__testmcp__echo_test')
     expect(probe.jarvis).toContain('jarvis_skill_write')
+    expect(probe.jarvis).toContain('jarvis_settings_get')
+    expect(probe.jarvis).toContain('jarvis_role_list')
     expect(probe.coding).not.toContain('mcp__testmcp__echo_test')
     expect(probe.coding).not.toContain('jarvis_skill_write')
 
@@ -661,7 +671,8 @@ describe('Jarvis worker on the real composition', () => {
       'read', 'write', 'edit', 'glob', 'grep', 'bash', 'web_search', 'web_fetch',
       'ask_user_question', 'todo_write', 'skill', 'subagent',
       'memory_save', 'memory_search', 'memory_confirm', 'memory_rescind',
-      'jarvis_skill_write', 'mcp__jarvis-hub__knowledge_search', 'mcp__testmcp__echo_test',
+      'jarvis_skill_write', 'jarvis_settings_get', 'jarvis_role_list',
+      'mcp__jarvis-hub__knowledge_search', 'mcp__testmcp__echo_test',
       'tool_groups',
     ]) {
       expect(rootTools, `jarvis seat is missing ${required}`).toContain(required)
@@ -709,12 +720,44 @@ describe('Jarvis worker on the real composition', () => {
     await hub.submit(skillA, 'E2E_SKILL_A: write a skill for later')
     const skillADone = await hub.waitFor(event => event.type === 'job.result' && event.jobId === skillA, 60_000)
     expect(skillADone).toMatchObject({ status: 'done' })
+    expect(skillADone.changes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'skill', action: 'create', target: 'e2e-skill' }),
+    ]))
     expect(existsSync(join(h.skillsDir, 'e2e-skill', 'SKILL.md'))).toBe(true)
     const skillB = jid('skillb')
     await hub.submit(skillB, 'E2E_SKILL_B: use the skill')
     const skillBDone = await hub.waitFor(event => event.type === 'job.result' && event.jobId === skillB, 60_000)
     expect(skillBDone).toMatchObject({ status: 'done' })
     expect(String(skillBDone.summary ?? '') + String(skillBDone.details ?? '')).toContain('Skill used: SKILL_LOADED_MARKER')
+
+    // (2b) Runtime owned role create → child gets the role's tool/MCP/route subset.
+    const roleSaveJob = jid('rolesave')
+    expect(await hub.submit(roleSaveJob, 'E2E_ROLE_SAVE: save a read-only role')).toMatchObject({ type: 'ack', status: 'accepted' })
+    const roleSaveDone = await hub.waitFor(event => event.type === 'job.result' && event.jobId === roleSaveJob, 60_000)
+    expect(roleSaveDone).toMatchObject({ status: 'done' })
+    expect(roleSaveDone.changes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'role', action: 'create', target: 'e2e-reader' }),
+    ]))
+    const roleChildJob = jid('rolechild')
+    expect(await hub.submit(roleChildJob, 'E2E_ROLE_CHILD: spawn the saved role child')).toMatchObject({ type: 'ack', status: 'accepted' })
+    const roleChildDone = await hub.waitFor(event => event.type === 'job.result' && event.jobId === roleChildJob, 60_000)
+    expect(roleChildDone).toMatchObject({ status: 'done' })
+    const isRoleChildRow = (row: { child?: boolean; tools?: string[] }): boolean =>
+      row.child === true && (row.tools ?? []).includes('read') && !(row.tools ?? []).includes('bash')
+    let roleChildRow = readLlmRows().find(isRoleChildRow)
+    const roleChildDeadline = Date.now() + 30_000
+    while (roleChildRow === undefined && Date.now() < roleChildDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 100))
+      roleChildRow = readLlmRows().find(isRoleChildRow)
+    }
+    expect(roleChildRow, 'role child model request was logged').toBeDefined()
+    const roleChildTools = roleChildRow?.tools ?? []
+    for (const required of ['read', 'memory_search', 'mcp__jarvis-hub__knowledge_search']) {
+      expect(roleChildTools, `role child is missing ${required}`).toContain(required)
+    }
+    for (const banned of ['write', 'edit', 'bash', 'glob', 'grep', 'subagent', 'mcp__testmcp__echo_test', 'tool_groups']) {
+      expect(roleChildTools, `role child leaked ${banned}`).not.toContain(banned)
+    }
 
     // (3) Memory isolation both ways: Jarvis save → Jarvis store only; coding fact unseen.
     const memAdd = jid('memadd')

@@ -291,6 +291,23 @@ export interface Artifact {
   readonly bytes: number
 }
 
+/** One thing Jarvis created, changed, enabled or deleted during the job. */
+export interface JobChange {
+  readonly kind: string
+  readonly action: 'create' | 'update' | 'delete' | 'enable' | 'disable'
+  readonly target: string
+  readonly summary: string
+  readonly at: string
+}
+
+/** One proposed note/skill/tool/automation learning with its evidence. */
+export interface JobSuggestion {
+  readonly kind: 'note' | 'skill' | 'tool' | 'automation' | 'memory'
+  readonly summary: string
+  readonly evidence: string
+  readonly payload?: Record<string, unknown>
+}
+
 export interface JobResultEvent extends JobEventBase {
   readonly type: 'job.result'
   readonly status: ResultStatus
@@ -300,6 +317,10 @@ export interface JobResultEvent extends JobEventBase {
   readonly usage?: Usage
   readonly stopReason?: string
   readonly effects?: Effect
+  /** PROVISIONAL (doc 113): what Jarvis created/changed this job. */
+  readonly changes?: readonly JobChange[]
+  /** PROVISIONAL (doc 113): proposed learning suggestions with evidence. */
+  readonly suggestions?: readonly JobSuggestion[]
 }
 
 export interface StatusEvent {

@@ -7,10 +7,10 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-capabilities": {
-      "sourceInputs": "f124599767c29e149933f9fca90965c8f8f59074501f39dc407366390cf81bd8",
-      "outputSha": "7170c1c8180bbde7029951b95679f336331d361b7406d527f0232013c1e014fe",
+      "sourceInputs": "c6a49715669ed6b02ea081cb661da55d33561feda793e504deedd3986ab3d3dc",
+      "outputSha": "d8ef951a3955fa65de79c0b1aa4c7d87acd58037ed43fe60f1964a4a1c47dc1b",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.25.12"
+      "compiler": "0.28.2"
     },
     "enpoi-cascade": {
       "sourceInputs": "efeba53b5fc504639932d07455f75e97fb31bed62c9f4faa550ec3f527cb8871",
@@ -94,10 +94,10 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-jarvis": {
-      "sourceInputs": "7f668e371d926040539a952e9be9b01e12c322ff6e9593badaff124f6e60138a",
-      "outputSha": "4d323d140c4d8b9a160bc5560fd95de05995f945fa8104988a8dd7a6e062870d",
+      "sourceInputs": "7c1a2e523003438260763795fa70fb55266f36655c0e8baca65e8db0986dd7b2",
+      "outputSha": "082ec3c02ca4c3d76b0a3c971283b455ad37e9e6f20b099abfd055b601fde9f4",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.25.12"
+      "compiler": "0.28.2"
     },
     "enpoi-jarvis-worker": {
       "sourceInputs": "880a754b09868eeca05189b874d67c2884d93b61cbbd4c35f4f0dc0d997c1b80",
@@ -186,10 +186,10 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-tool-groups": {
-      "sourceInputs": "fa03b6bf12bbe807eb9c73d6fad03b52fd78ed20b76f107f0db8cee29cfed37f",
-      "outputSha": "26cae7e444e668064d0334bc978aa4500cf915b9e9f592415263595d079b90ec",
+      "sourceInputs": "9456bb85660774625199c85ae27eb9216c83801b0f441d897674be8a657ab805",
+      "outputSha": "bb2342c71950d068b9d332c4d8b0836f3c91e2de6823cc29da9d98c839bbd15e",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.25.12"
+      "compiler": "0.28.2"
     },
     "enpoi-ui-state": {
       "sourceInputs": "e815cd37d5d20d9274db1a7f7567ee7a6c787d0ca3fd0d22eac4ac350f1d9b35",

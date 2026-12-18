@@ -35,7 +35,7 @@ function settings(overrides: Partial<{ tokens: number; wallMs: number; toolCalls
   }
 }
 
-function makeCore(options: { memory?: JarvisMemory; state?: StateStore; settings?: ReturnType<typeof settings> } = {}) {
+function makeCore(options: { memory?: JarvisMemory; state?: StateStore; settings?: ReturnType<typeof settings>; changesFor?: ConstructorParameters<typeof WorkerCore>[0]['changesFor']; suggestionsFor?: ConstructorParameters<typeof WorkerCore>[0]['suggestionsFor'] } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'jarvis-core-'))
   roots.push(root)
   const state = options.state ?? new StateStore(join(root, 'state.json'))
@@ -43,6 +43,8 @@ function makeCore(options: { memory?: JarvisMemory; state?: StateStore; settings
   const executor = new FakeExecutor()
   const core = new WorkerCore({
     state, memory, executor, pluginVersion: '0.1.0', settings: () => options.settings ?? settings(),
+    ...options.changesFor === undefined ? {} : { changesFor: options.changesFor },
+    ...options.suggestionsFor === undefined ? {} : { suggestionsFor: options.suggestionsFor },
   })
   executor.hooks = core.hooks
   const events: PluginEvent[] = []
@@ -368,5 +370,24 @@ it('classifies the harness mcp tool and memory_search as read-only for effects',
   core.hooks.turnEnd(jobId, 'done', 'Listed servers.')
   const result = await waitFor(events, event => event.type === 'job.result' && event.jobId === jobId)
   expect(result).toMatchObject({ status: 'done', effects: 'none' })
+  await core.shutdown()
+})
+
+it('includes provisional changes[] and suggestions[] from the self-admin ledger in job.result', async () => {
+  const jobId = jid('changes')
+  const { core, events } = makeCore({
+    changesFor: id => id === jobId ? [{ kind: 'skill', action: 'create', target: 'deploy', summary: 'Wrote Jarvis skill deploy.', at: '2026-12-18T10:00:00Z' }] : undefined,
+    suggestionsFor: id => id === jobId ? [{ kind: 'note', summary: 'Remember the site login flow.', evidence: 'Job opened the login page.' }] : undefined,
+  })
+  await core.start()
+  await core.handle({ type: 'job.submit', requestId: rid('ch1'), jobId, fence: 1, goal: 'create a skill', context })
+  await waitFor(events, event => event.type === 'job.accepted')
+  core.hooks.turnEnd(jobId, 'done', 'Wrote skill deploy.')
+  const result = await waitFor(events, event => event.type === 'job.result' && event.jobId === jobId)
+  expect(result).toMatchObject({
+    status: 'done',
+    changes: [{ kind: 'skill', action: 'create', target: 'deploy' }],
+    suggestions: [{ kind: 'note', summary: 'Remember the site login flow.' }],
+  })
   await core.shutdown()
 })

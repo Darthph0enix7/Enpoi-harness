@@ -77,7 +77,7 @@ function baseConfig(overrides: Partial<Config> = {}): Config {
     limits: { defaultTokens: 0, defaultWallMs: 0, defaultToolCalls: 0, maxTokens: 0, maxWallMs: 0, maxToolCalls: 0, maxConcurrentSubagents: 4 },
     asks: { timeoutMs: 1_800_000 },
     fullAccess: true,
-    roles: { errand: 'errand', organizer: 'organizer' },
+    roles: [],
     effects: { readOnlyTools: [] },
     guard: { shellTimeoutMs: 120_000, maxShellCallsPerJob: 16 },
     resume: { afterRestart: false },

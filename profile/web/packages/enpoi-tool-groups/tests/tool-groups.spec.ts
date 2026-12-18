@@ -1243,8 +1243,8 @@ describe('Jarvis seat policy', () => {
   it('pins the shipped Jarvis seat: unlisted deny, only the Jarvis-relevant groups on', () => {
     const catalog = catalogWith()
     const policy = seatPolicyFor(catalog, 'jarvis')
-    expect(policy).toEqual({ unlisted: 'deny', groups: { core: true, memory: true, mcp: true, jarvis: true } })
-    for (const id of ['core', 'memory', 'mcp', 'jarvis']) {
+    expect(policy).toEqual({ unlisted: 'deny', groups: { core: true, memory: true, mcp: true, jarvis: true, 'jarvis-admin': true } })
+    for (const id of ['core', 'memory', 'mcp', 'jarvis', 'jarvis-admin']) {
       expect(groupAllowedForSeat(catalog, catalog.byId.get(id)!, 'jarvis')).toBe(true)
     }
     for (const id of ['goals', 'plan', 'councils', 'jobs', 'ralph', 'reporting', 'whiteboard', 'context', 'recall', 'peer', 'debug', 'compressor']) {

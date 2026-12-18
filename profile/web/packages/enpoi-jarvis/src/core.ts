@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto'
 import type {
   Ack, AskAnswerRequest, AskAnswerValue, AskKind, AskOption, Effect, JobCancel, JobContext,
   JobInspectRequest, JobInspection, JobInspectionSubagent, JobInspectionTool, JobQuestionRequest,
-  JobState, JobSteer, JobSubmit, MemoryAddRequest, MemoryConfirmRequest, MemoryRescindRequest,
+  JobChange, JobState, JobSteer, JobSubmit, JobSuggestion, MemoryAddRequest, MemoryConfirmRequest, MemoryRescindRequest,
   PluginEvent, PluginEventInput, ResultStatus, StatusEvent,
 } from './protocol/types.ts'
 import { ProtocolError } from './protocol/validate.ts'
@@ -95,6 +95,10 @@ export interface WorkerCoreOptions {
   readonly onRefreshTools?: () => void | Promise<void>
   /** Optional protocol extension snapshot: Jarvis MCP servers/tools per session. */
   readonly mcpStatus?: () => Record<string, unknown> | undefined
+  /** PROVISIONAL: what Jarvis created/changed this job (included in job.result). */
+  readonly changesFor?: (jobId: string) => readonly JobChange[] | undefined
+  /** PROVISIONAL: learning suggestions recorded during this job (included in job.result). */
+  readonly suggestionsFor?: (jobId: string) => readonly JobSuggestion[] | undefined
   readonly now?: () => number
 }
 
@@ -578,6 +582,15 @@ export class WorkerCore {
     void this.state.save()
   }
 
+  private resultExtras(jobId: string): { changes?: readonly JobChange[]; suggestions?: readonly JobSuggestion[] } {
+    const changes = this.options.changesFor?.(jobId)
+    const suggestions = this.options.suggestionsFor?.(jobId)
+    return {
+      ...changes !== undefined && changes.length > 0 ? { changes: changes.slice(0, 64) } : {},
+      ...suggestions !== undefined && suggestions.length > 0 ? { suggestions: suggestions.slice(0, 64) } : {},
+    }
+  }
+
   private finish(jobId: string, status: ResultStatus, summary: string, details?: string, emit = true, effects?: Effect): void {
     const job = this.state.job(jobId)
     if (job === undefined) return
@@ -598,6 +611,7 @@ export class WorkerCore {
         usage: { tokens: job.usage },
         stopReason: status,
         effects: declared,
+        ...this.resultExtras(jobId),
       })
     }
     this.toolCalls.delete(jobId)
@@ -685,6 +699,7 @@ export class WorkerCore {
     this.emit({
       type: 'job.result', jobId: job.jobId, fence: job.fence, status: 'budget',
       summary: `Stopped at the job budget: ${reason}.`, usage: { tokens: job.usage }, stopReason: reason, effects: 'unknown',
+      ...this.resultExtras(job.jobId),
     })
     void this.state.save()
     this.schedule()

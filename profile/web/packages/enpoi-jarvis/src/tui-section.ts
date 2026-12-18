@@ -137,8 +137,7 @@ export function buildJarvisTuiSection(ns: string): TuiSettingsSection {
       listField(['skills', 'include'], 'Include coding skills', loc('包含编码技能', 'Include coding skills'), 'Comma-separated coding skill names allowed into Jarvis sessions.', loc('允许进入 Jarvis 会话的编码技能名，逗号分隔。', 'Comma-separated coding skill names allowed into Jarvis sessions.')),
       { path: ['tools', 'dir'], label: 'Tools directory', descriptions: loc('工具目录', 'Tools directory'), kind: 'text', group: 'content' },
       jsonField(['mcpServers'], 'MCP servers', loc('MCP 服务器', 'MCP servers'), 'JSON array of server entries (name, url or command+args, headers, enabled).', loc('服务器条目的 JSON 数组（name、url 或 command+args、headers、enabled）。', 'JSON array of server entries (name, url or command+args, headers, enabled).')),
-      { path: ['roles', 'errand'], label: 'Errand persona', descriptions: loc('跑腿角色人设', 'Errand persona'), kind: 'text', group: 'content' },
-      { path: ['roles', 'organizer'], label: 'Organizer persona', descriptions: loc('组织者角色人设', 'Organizer persona'), kind: 'text', group: 'content' },
+      jsonField(['roles'], 'Owned roles', loc('自有角色', 'Owned roles'), 'JSON array of role entries (id, label, persona, route, tools, mcp, skills, groups, spawnable).', loc('角色条目的 JSON 数组（id、label、persona、route、tools、mcp、skills、groups、spawnable）。', 'JSON array of role entries (id, label, persona, route, tools, mcp, skills, groups, spawnable).')),
       { path: ['prompt'], label: 'Jarvis prompt', descriptions: loc('Jarvis 提示词', 'Jarvis prompt'), kind: 'text', group: 'prompt', hint: 'Clear the field to restore the shipped prompt.', hintDescriptions: loc('清空该项可恢复内置提示词。', 'Clear the field to restore the shipped prompt.') },
     ],
   }

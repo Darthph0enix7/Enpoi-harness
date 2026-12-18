@@ -250,6 +250,19 @@ export const SHIPPED_TOOL_DEFAULTS: Record<string, PermissionPolicy> = {
   todo_write: 'allow',
   run_code: 'allow',
   memory_search: 'allow', memory_save: 'allow', memory_rescind: 'allow', memory_confirm: 'allow',
+  // Jarvis self-administration tools (doc 113, lane w91): the model-facing
+  // jarvis-admin surface is Jarvis-seat-only via the tool-group presentation.
+  // Reads and in-scope creates/changes are allowed (Jarvis reports them after
+  // the job); deletion tools are still allow at the policy layer because their
+  // own implementation refuses unless the job brief passes operatorRequested.
+  jarvis_settings_get: 'allow', jarvis_mcp_list: 'allow', jarvis_skill_list: 'allow',
+  jarvis_skill_read: 'allow', jarvis_tool_list: 'allow', jarvis_tool_read: 'allow',
+  jarvis_role_list: 'allow', jarvis_seat_groups_get: 'allow', jarvis_learning_suggest: 'allow',
+  jarvis_settings_set: 'allow', jarvis_mcp_save: 'allow', jarvis_mcp_enable: 'allow',
+  jarvis_skill_write: 'allow', jarvis_tool_create: 'allow', jarvis_role_save: 'allow',
+  jarvis_seat_groups_set: 'allow',
+  jarvis_mcp_remove: 'allow', jarvis_skill_delete: 'allow', jarvis_tool_remove: 'allow',
+  jarvis_role_remove: 'allow',
   ctx_search: 'allow', ctx_expand: 'allow',
   oracle_review: 'allow', request_evidence: 'allow',
   roundtable: 'allow', chorus: 'allow', subagent: 'allow', task: 'allow',
