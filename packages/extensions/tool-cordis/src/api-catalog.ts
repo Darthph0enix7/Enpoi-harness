@@ -6744,6 +6744,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'sessionId', description: 'Agent and Session identity.' }, { name: 'running', description: 'whether the Agent is running.' }],
   },
   {
+    name: 'api-session/turn-end',
+    mode: 'emit',
+    signature: '\'api-session/turn-end\'(sessionId: SessionId, turn: number, outcome: \'completed\' | \'failed\' | \'stopped\'): void',
+    summary: 'One Session turn ended while this Host served it.',
+    description: 'One Session turn ended while this Host served it.',
+    parameters: [{ name: 'sessionId', description: 'Session identity whose turn ended.' }, { name: 'turn', description: 'durable turn number that ended.' }, { name: 'outcome', description: 'completed when the turn finished normally, failed when it ended with an error, stopped when it was cancelled.' }],
+  },
+  {
     name: 'app-boot/config-reload',
     mode: 'emit',
     signature: '\'app-boot/config-reload\'(): void',

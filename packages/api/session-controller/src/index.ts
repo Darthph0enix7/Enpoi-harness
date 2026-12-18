@@ -351,6 +351,14 @@ export class SessionController extends TypertRemoteService {
       ctx.emit('api-session/error', agent.id, errorChain(error))
     })
     ctx.on('session/event', (session, event) => {
+      if (event.type === 'turn/end') {
+        const outcome = event.data.reason.kind === 'error'
+          ? 'failed' as const
+          : event.data.reason.kind === 'aborted' ? 'stopped' as const : 'completed' as const
+        if (event.data.reason.kind !== 'interrupted' && event.data.reason.kind !== 'forked') {
+          ctx.emit('api-session/turn-end', session.id, event.data.turn, outcome)
+        }
+      }
       if (event.type === 'request/header') {
         const agent = ctx.agents.get(session.id)
         if (agent?.session === session) this.agents.consumeSelection(

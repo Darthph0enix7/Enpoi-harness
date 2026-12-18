@@ -1775,6 +1775,27 @@ Types: [SessionId](core.zh.md)
 
 Source: [`packages/api/session-controller/src/types.ts`](../../packages/api/session-controller/src/types.ts)
 
+<a id="api-sessionturn-end--emit"></a>
+
+#### `api-session/turn-end` — emit
+
+One Session turn ended while this Host served it.
+
+```ts cordis-catalog
+/**
+ * One Session turn ended while this Host served it.
+ * @mode emit
+ * @param sessionId - Session identity whose turn ended.
+ * @param turn - durable turn number that ended.
+ * @param outcome - completed when the turn finished normally, failed when it ended with an error, stopped when it was cancelled.
+ */
+'api-session/turn-end'(sessionId: SessionId, turn: number, outcome: 'completed' | 'failed' | 'stopped'): void
+```
+
+Types: [SessionId](core.zh.md)
+
+Source: [`packages/api/session-controller/src/types.ts`](../../packages/api/session-controller/src/types.ts)
+
 <a id="session-events"></a>
 
 ### `session/*` events

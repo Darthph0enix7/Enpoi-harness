@@ -1668,6 +1668,14 @@ declare module '@deepseek-ai/cordis' {
      */
     'api-session/error'(sessionId: SessionId, message: string): void
     /**
+     * One Session turn ended while this Host served it.
+     * @mode emit
+     * @param sessionId - Session identity whose turn ended.
+     * @param turn - durable turn number that ended.
+     * @param outcome - completed when the turn finished normally, failed when it ended with an error, stopped when it was cancelled.
+     */
+    'api-session/turn-end'(sessionId: SessionId, turn: number, outcome: 'completed' | 'failed' | 'stopped'): void
+    /**
      * One operator context-repair append committed under Agent maintenance.
      * Fired synchronously before the repair durability barrier. This is
      * optional process-local coordination, not a Session event. The current
