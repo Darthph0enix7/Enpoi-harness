@@ -88,6 +88,8 @@ export interface WorkerCoreOptions {
     readonly readOnlyTools?: readonly string[]
     /** When true, a harness restart re-queues an in-flight job instead of interrupting it. */
     readonly resumeAfterRestart?: boolean
+    /** Emit PROVISIONAL job.result changes[]/suggestions[] (off until the hub decoder accepts them). */
+    readonly resultLearning?: boolean
     /** Maximum jobs running (or started) at once; default 3. 1 = old serial behaviour. */
     readonly maxConcurrent?: number
   }
@@ -583,6 +585,8 @@ export class WorkerCore {
   }
 
   private resultExtras(jobId: string): { changes?: readonly JobChange[]; suggestions?: readonly JobSuggestion[] } {
+    // A strict hub decoder rejects unknown job.result fields; stay off until enabled.
+    if (this.options.settings().resultLearning !== true) return {}
     const changes = this.options.changesFor?.(jobId)
     const suggestions = this.options.suggestionsFor?.(jobId)
     return {

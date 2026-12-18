@@ -19,7 +19,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-function settings(overrides: Partial<{ tokens: number; wallMs: number; toolCalls: number; maxTokens: number; askTimeoutMs: number; resumeAfterRestart: boolean }> = {}) {
+function settings(overrides: Partial<{ tokens: number; wallMs: number; toolCalls: number; maxTokens: number; askTimeoutMs: number; resumeAfterRestart: boolean; resultLearning: boolean }> = {}) {
   return {
     defaultTokens: overrides.tokens ?? 0,
     defaultWallMs: 0,
@@ -88,6 +88,22 @@ it('rejects a stale fence and supersedes a running job with a higher one', async
   await core.handle({ type: 'job.submit', requestId: rid('s3'), jobId, fence: 3, goal: 'slow work again', context })
   await waitFor(events, event => event.type === 'job.result' && event.status === 'interrupted')
   expect(executor.cancels.some(row => row.jobId === jobId)).toBe(true)
+  await core.shutdown()
+})
+
+it('omits provisional changes[]/suggestions[] unless resultLearning is enabled (strict hub decoder)', async () => {
+  const jobId = jid('nochanges')
+  const { core, events } = makeCore({
+    changesFor: () => [{ kind: 'skill', action: 'create', target: 'x', summary: 's', at: '2026-12-18T10:00:00Z' }],
+    suggestionsFor: () => [{ kind: 'note', summary: 'n', evidence: 'e' }],
+  })
+  await core.start()
+  await core.handle({ type: 'job.submit', requestId: rid('nc1'), jobId, fence: 1, goal: 'g', context })
+  await waitFor(events, event => event.type === 'job.accepted')
+  core.hooks.turnEnd(jobId, 'done', 'ok')
+  const result = await waitFor(events, event => event.type === 'job.result' && event.jobId === jobId) as Record<string, unknown>
+  expect(result.changes).toBeUndefined()
+  expect(result.suggestions).toBeUndefined()
   await core.shutdown()
 })
 
@@ -376,6 +392,7 @@ it('classifies the harness mcp tool and memory_search as read-only for effects',
 it('includes provisional changes[] and suggestions[] from the self-admin ledger in job.result', async () => {
   const jobId = jid('changes')
   const { core, events } = makeCore({
+    settings: { ...settings(), resultLearning: true },
     changesFor: id => id === jobId ? [{ kind: 'skill', action: 'create', target: 'deploy', summary: 'Wrote Jarvis skill deploy.', at: '2026-12-18T10:00:00Z' }] : undefined,
     suggestionsFor: id => id === jobId ? [{ kind: 'note', summary: 'Remember the site login flow.', evidence: 'Job opened the login page.' }] : undefined,
   })

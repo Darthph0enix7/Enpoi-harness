@@ -476,6 +476,8 @@ async function startHarness(): Promise<Harness> {
     `          mcpUrl: http://127.0.0.1:${String(mcp.port)}/v1/worker-tools`,
     '        listen:',
     `          port: ${String(port)}`,
+    '        protocolExtensions:',
+    '          resultLearning: true',
     '        orchestrator:',
     '          route: e2e/free-a',
     '        subagents:',

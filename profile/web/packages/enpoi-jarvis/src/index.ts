@@ -76,6 +76,7 @@ export interface Config {
   guard: { shellTimeoutMs: number; maxShellCallsPerJob: number }
   /** Job behaviour across a harness restart (default: end interrupted). */
   resume: { afterRestart: boolean }
+  protocolExtensions: { resultLearning: boolean }
   /** Jarvis-owned extra MCP servers, mounted only for Jarvis sessions/sub-agents. */
   mcpServers: McpServerConfig[]
   /** Jarvis-owned skills directory and optional coding skill allowlist. */
@@ -165,6 +166,9 @@ export const Config: Schema<Config> = Schema.object({
   resume: live(Schema.object({
     afterRestart: Schema.boolean().default(false).description('On harness restart, re-queue an in-flight job instead of ending it interrupted (for a harness that resumes turns in place).'),
   }).description('Restart behaviour.')),
+  protocolExtensions: live(Schema.object({
+    resultLearning: Schema.boolean().default(false).description('PROVISIONAL: include changes[]/suggestions[] in job.result. Enable only once the hub decoder accepts them (doc 113); a strict hub rejects unknown fields.'),
+  }).description('Provisional protocol extensions.')),
   mcpServers: live(Schema.array(Schema.object({
     name: Schema.string().required().description('Server name (tool prefix mcp__<name>__*), [A-Za-z0-9_-]{1,32}.'),
     url: Schema.string().default('').description('Streamable HTTP endpoint; leave empty for a stdio command server.'),
@@ -490,6 +494,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
       subagentsRoute: current.subagents.route,
       readOnlyTools: current.effects.readOnlyTools,
       resumeAfterRestart: current.resume.afterRestart,
+      resultLearning: current.protocolExtensions?.resultLearning === true,
       maxConcurrent: current.jobs?.maxConcurrent ?? 3,
     }
   }
