@@ -529,6 +529,20 @@ export class SessionExecutor implements Executor {
     return false
   }
 
+  /** Root live session id of one job (tracked session or the stored ledger session). */
+  sessionForJob(jobId: string): string | undefined {
+    return this.sessionByJob.get(jobId) ?? this.options.stateOf(jobId)?.sessionId
+  }
+
+  /**
+   * Prepare a non-job Jarvis session (the hidden automation runner) with the
+   * same full-access seed and route a job session receives.
+   */
+  async seedRunnerSession(sessionId: string): Promise<void> {
+    this.seedFullAccess(sessionId)
+    await this.applyRoute(sessionId, undefined)
+  }
+
   /** The job a tracked Jarvis session (root or sub-agent) is working on, for per-call MCP headers. */
   jobForSession(sessionId: string | undefined): StoredJob | undefined {
     if (sessionId === undefined) return undefined
@@ -606,9 +620,9 @@ export class SessionExecutor implements Executor {
     // No long-lived orchestrator session exists (one session per job).
   }
 
-  private async applyRoute(sessionId: string, job: StoredJob): Promise<void> {
+  private async applyRoute(sessionId: string, job: StoredJob | undefined): Promise<void> {
     let route = this.options.route()
-    const requested = typeof job.route === 'string' && job.route.trim() !== '' ? job.route.trim() : undefined
+    const requested = job !== undefined && typeof job.route === 'string' && job.route.trim() !== '' ? job.route.trim() : undefined
     if (requested !== undefined) {
       const overrideAllowed = typeof this.options.hubRouteOverride === 'function' ? this.options.hubRouteOverride() : this.options.hubRouteOverride !== false
       if (!overrideAllowed) {

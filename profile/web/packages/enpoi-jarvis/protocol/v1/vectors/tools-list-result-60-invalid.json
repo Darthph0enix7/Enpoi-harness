@@ -1,0 +1,18 @@
+{
+  "schema": "tools-list-result.schema.json",
+  "valid": false,
+  "data": {
+    "type": "tools.list.result",
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "seat": "creator",
+    "tools": [
+      {
+        "name": "tool_groups",
+        "description": "meta",
+        "inputSchema": {
+          "type": "object"
+        }
+      }
+    ]
+  }
+}

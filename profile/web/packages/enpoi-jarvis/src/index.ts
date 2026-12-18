@@ -24,6 +24,8 @@ import { registerJarvisTuiSection } from './tui-section.ts'
 import { migrateLegacyJarvisPrompt } from './migration.ts'
 import { makeJarvisDecider } from './decider.ts'
 import { ProtocolEndpoint } from './endpoint.ts'
+import { EmbedMonitor } from './embed.ts'
+import { ToolCallGateway } from './tool-call.ts'
 import { JarvisMemory } from './memory.ts'
 import { DEFAULT_JARVIS_PROMPT } from './prompt.ts'
 import { defaultJarvisRoles, normalizeJarvisRoles, registerJarvisRoles, type JarvisOwnedRole } from './roles.ts'
@@ -90,8 +92,19 @@ export interface Config {
   mcpServers: McpServerConfig[]
   /** Jarvis-owned skills directory and optional coding skill allowlist. */
   skills: { dir: string; include: string[] }
-  /** Jarvis-owned assistant-authored tools directory (manifest.json). */
-  tools: { dir: string }
+  /** Jarvis-owned assistant-authored tools directory (manifest.json) + direct tool-call limits. */
+  tools: {
+    dir: string
+    defaultTimeoutMs?: number
+    maxTimeoutMs?: number
+    maxContentBytes?: number
+    runnerIdleMs?: number
+    excludedTools?: string[]
+    auditMaxBytes?: number
+    auditRotations?: number
+  }
+  /** Local embedding endpoint (doc 113 §1); hard-capped at 15 s. */
+  embed?: { timeoutMs?: number }
 }
 
 /** One Jarvis-owned MCP server entry. */
@@ -209,7 +222,17 @@ export const Config: Schema<Config> = Schema.object({
   }).description('Jarvis-owned skills.')),
   tools: live(Schema.object({
     dir: Schema.string().default('').description('Jarvis-owned tools directory containing manifest.json; empty uses <workdir>/.jarvis/tools (default ~/jarvis-work/.jarvis/tools).'),
-  }).description('Jarvis-owned assistant-authored tools.')),
+    defaultTimeoutMs: Schema.natural().min(1).max(600_000).default(30_000).description('Default direct tool.call deadline (doc 113 §2).'),
+    maxTimeoutMs: Schema.natural().min(1).max(600_000).default(600_000).description('Hard maximum direct tool.call deadline; the hub can never lengthen a tool timeout.'),
+    maxContentBytes: Schema.natural().min(256).default(262_144).description('Direct tool.call response content cap in bytes (256 KiB default).'),
+    runnerIdleMs: Schema.natural().default(300_000).description('Idle time before a hidden automation runner session is disposed (0 = never).'),
+    excludedTools: Schema.array(Schema.string()).default(['tool_groups', 'run_code', 'cordis_inspect', 'plugin_manager', 'settings_describe', 'settings_mutate']).description('Tool-name patterns (exact or * wildcard) excluded from tools.list/tool.call (tool_groups and run_code are always excluded).'),
+    auditMaxBytes: Schema.natural().min(1024).default(5_242_880).description('Direct tool-call audit JSONL rotation threshold in bytes.'),
+    auditRotations: Schema.natural().max(16).default(3).description('Direct tool-call audit rotated files kept (.1..N).'),
+  }).description('Jarvis-owned assistant-authored tools and direct tool-call policy.')),
+  embed: live(Schema.object({
+    timeoutMs: Schema.natural().min(1).max(15_000).default(15_000).description('Default embedding request deadline; hard-capped at 15 s (doc 113 §1).'),
+  }).description('Local embedding endpoint.')),
 })
 
 function expandHome(path: string): string {
@@ -671,6 +694,39 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     })
     return { servers, sessions, notes: notesAvailability() }
   }
+  // ── direct tool calls + local embedding endpoint (doc 113 §1/§2) ─────────
+  const toolGateway = new ToolCallGateway({
+    ctx,
+    state,
+    sessionForJob: jobId => executor.sessionForJob(jobId),
+    emitEvent: input => { core?.emit(input) },
+    emitActivity: input => { core?.hooks.event(input) },
+    presetId: PRESET_ID,
+    workdir,
+    auditFile: join(dshHome(), 'jarvis', 'audit', 'tool-calls.jsonl'),
+    settings: () => {
+      const tools = cfg().tools
+      return {
+        defaultTimeoutMs: tools.defaultTimeoutMs ?? 30_000,
+        maxTimeoutMs: tools.maxTimeoutMs ?? 600_000,
+        maxContentBytes: tools.maxContentBytes ?? 262_144,
+        runnerIdleMs: tools.runnerIdleMs ?? 300_000,
+        excludedTools: tools.excludedTools ?? ['tool_groups', 'run_code', 'cordis_inspect', 'plugin_manager', 'settings_describe', 'settings_mutate'],
+        auditMaxBytes: tools.auditMaxBytes ?? 5_242_880,
+        auditRotations: tools.auditRotations ?? 3,
+      }
+    },
+    fullAccess: () => cfg().fullAccess,
+    seedSession: async sessionId => { await executor.seedRunnerSession(sessionId) },
+    log: message => { ctx.logger?.info(message) },
+  })
+  const embedMonitor = new EmbedMonitor({
+    embedder: () => ctx.get('embedder') as never,
+    defaultTimeoutMs: () => cfg().embed?.timeoutMs ?? 15_000,
+    onChange: meta => {
+      core?.emit({ type: 'embed.changed', model: meta.model, revision: meta.revision, fingerprint: meta.fingerprint })
+    },
+  })
   core = new WorkerCore({
     state, memory, executor, pluginVersion: '0.1.0', settings,
     onRefreshTools: refreshHubTools,
@@ -678,6 +734,8 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     changesFor: jobId => changesByJob.get(jobId),
     suggestionsFor: jobId => suggestionsByJob.get(jobId),
     notesStatus: () => notesAvailability(),
+    toolGateway,
+    embedStatus: () => embedMonitor.lastStatus(),
   })
   executor.bind(core.hooks)
 
@@ -688,9 +746,11 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   // ── per-session MCP headers ──────────────────────────────────────────────
   const hubHeaders = (sessionId: string | undefined): Record<string, unknown> => {
     const job = executor.jobForSession(sessionId)
+    const automationRun = toolGateway.automationRunForSession(sessionId)
     const credential = cfg().hub.credential.trim()
     return {
       ...(job === undefined ? {} : { 'X-Jarvis-Job-ID': job.jobId, 'X-Jarvis-Job-Fence': String(job.fence) }),
+      ...(automationRun === undefined ? {} : { 'X-Jarvis-Automation-Run': automationRun }),
       ...(credential !== '' ? { authorization: { credential } }
         : process.env.DSH_JARVIS_HUB_BEARER === undefined ? {}
           : { authorization: `Bearer ${process.env.DSH_JARVIS_HUB_BEARER}` }),
@@ -707,11 +767,13 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   const jarvisHeadersFor = async (sessionId: string | undefined, serverId: string): Promise<Record<string, string> | undefined> => {
     if (serverId !== 'jarvis-hub') return undefined
     const job = executor.jobForSession(sessionId)
+    const automationRun = toolGateway.automationRunForSession(sessionId)
     const out: Record<string, string> = {}
     if (job !== undefined) {
       out['X-Jarvis-Job-ID'] = job.jobId
       out['X-Jarvis-Job-Fence'] = String(job.fence)
     }
+    if (automationRun !== undefined) out['X-Jarvis-Automation-Run'] = automationRun
     const bearer = await resolveBearer(ctx, cfg)
     if (bearer !== undefined && bearer !== '') out.authorization = `Bearer ${bearer}`
     return Object.keys(out).length === 0 ? undefined : out
@@ -871,6 +933,10 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     core,
     bearer: () => resolveBearer(ctx, cfg),
     log: message => { ctx.logger?.info(message) },
+    embed: {
+      embed: input => embedMonitor.embed(input),
+      status: warm => embedMonitor.status(warm),
+    },
   })
   let actualPort: number | undefined
   try {
@@ -915,6 +981,9 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   publishStatusArtifact()
   const statusTimer = setInterval(publishStatusArtifact, 5000)
   statusTimer.unref?.()
+  void embedMonitor.check()
+  const embedTimer = setInterval(() => { void embedMonitor.check() }, 5000)
+  embedTimer.unref?.()
   const onToolsChange = ctx.on.bind(ctx) as (event: string, listener: (...args: unknown[]) => unknown) => (() => void) | undefined
   const disposeToolsChange = onToolsChange('tools/change', () => publishStatusArtifact())
   const disposeStatus = hostStatus?.register?.({
@@ -1036,8 +1105,11 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   ctx.effect(() => () => {
     void (async () => {
       setJarvisSelfAdminService(undefined)
+      clearInterval(embedTimer)
+      embedMonitor.dispose()
       await endpoint.close()
       await core?.shutdown()
+      await toolGateway.dispose()
       await executor.dispose()
       disposeDecider?.()
       await disposeRoles()

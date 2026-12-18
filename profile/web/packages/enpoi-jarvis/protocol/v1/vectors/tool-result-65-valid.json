@@ -1,0 +1,32 @@
+{
+  "schema": "tool-result.schema.json",
+  "valid": true,
+  "data": {
+    "type": "tool.result",
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "ok": true,
+    "isError": false,
+    "content": [
+      {
+        "type": "text",
+        "text": "Hub says: jarvis"
+      },
+      {
+        "type": "image",
+        "attachmentId": "att_0123456789abcdef",
+        "mediaType": "image/png",
+        "bytes": 1234,
+        "width": 64,
+        "height": 64
+      }
+    ],
+    "truncated": false,
+    "originalBytes": 57,
+    "durationMs": 142,
+    "usage": {
+      "tokens": 0
+    },
+    "automationId": "automation:daily-digest",
+    "runId": "run_20261218_01"
+  }
+}

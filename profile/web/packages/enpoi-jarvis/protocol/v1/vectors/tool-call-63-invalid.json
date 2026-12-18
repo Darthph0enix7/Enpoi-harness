@@ -1,0 +1,13 @@
+{
+  "schema": "tool-call.schema.json",
+  "valid": false,
+  "data": {
+    "type": "tool.call",
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGC",
+    "tool": "read",
+    "arguments": {
+      "path": "/tmp/x"
+    },
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FG0"
+  }
+}

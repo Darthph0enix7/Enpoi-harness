@@ -1,0 +1,25 @@
+{
+  "schema": "embed-changed.schema.json",
+  "valid": true,
+  "data": {
+    "type": "embed.changed",
+    "model": "granite-97m-r2",
+    "revision": "d0638e6c9b1f30388df3fd3187951b547c422883",
+    "fingerprint": {
+      "model": "granite-97m-r2",
+      "revision": "d0638e6c9b1f30388df3fd3187951b547c422883",
+      "artifactHash": "a6022dd8220ea6f6595562a1328ee216f4a94faa55362f2f4747c80f1e78772e",
+      "quantization": "quint8-avx2",
+      "dimensions": 384,
+      "pooling": "cls",
+      "normalization": "l2",
+      "prompts": {
+        "query": "Query: ",
+        "doc": ""
+      },
+      "maxTokens": 512,
+      "chunkerVersion": "v1"
+    },
+    "seq": 42
+  }
+}

@@ -94,10 +94,10 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-jarvis": {
-      "sourceInputs": "c56e426d8dee4074d232f98f8ee1f8d978a1ebf66b550c382e39c89bed6b3ef4",
-      "outputSha": "815fe4e9fb8f435df4d0ce0fe08969f40e8cd21568572b06747dfd4277440c86",
+      "sourceInputs": "8b695ee2ccd051821f2139e74e9c48cf118817b3ea43d1a2e498d731c394359b",
+      "outputSha": "795815c0a64d8185d56349c87f352737db277460025555570515a7bbb5969563",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.28.2"
+      "compiler": "0.25.12"
     },
     "enpoi-jarvis-worker": {
       "sourceInputs": "880a754b09868eeca05189b874d67c2884d93b61cbbd4c35f4f0dc0d997c1b80",

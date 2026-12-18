@@ -86,3 +86,30 @@ Pending hub adoption of the proposed schemas written verbatim in
 
 Requests stay strict (`additionalProperties: false`). Re-vendor from the hub
 contract once it publishes these fields, then remove this section.
+
+## PROVISIONAL additions (enpoi fork, lane w94, 2026-12-18; doc 113 §1–§2)
+
+- NEW `tools.list` / `tool.call` / `tool.result` (doc 113 §2):
+  - `tools-list.schema.json` + `tools-list-result.schema.json`
+    (vectors `tools-list-57-valid`, `tools-list-58-invalid`,
+    `tools-list-result-59-valid`, `tools-list-result-60-invalid`).
+  - `tool-call.schema.json` (`jobId`+`fence` in-job OR `automationId`+`runId`
+    jobless; `timeoutMs` default 30 s, max 600 s).
+    Vectors `tool-call-61-valid` (in-job), `tool-call-62-valid` (jobless),
+    `tool-call-63-invalid`, `tool-call-64-invalid`.
+  - `tool-result.schema.json` (bounded content, images as references, optional
+    `usage`, `duplicate`, `error`). Vectors `tool-result-65-valid`,
+    `tool-result-66-invalid` (raw base64 image property rejected).
+- NEW local embedding endpoint (doc 113 §1, on the same authenticated port):
+  - `embed.schema.json` (POST /v1/embed body) + vectors `embed-67-valid`,
+    `embed-68-valid`, `embed-69-invalid`, `embed-70-invalid`.
+  - `embed-response.schema.json` + vectors `embed-response-71-valid`,
+    `embed-response-72-invalid`.
+  - `embed-status.schema.json` (GET /v1/embed/status; also the optional
+    `status.embed` extension on `status.schema.json`) + vectors
+    `embed-status-73-valid`, `embed-status-74-invalid`, `status-77-valid`.
+  - `embed-changed.schema.json` (stream event when the active fingerprint
+    changes) + vectors `embed-changed-75-valid`, `embed-changed-76-invalid`.
+
+Requests stay strict (`additionalProperties: false`). Re-vendor from the hub
+contract once it publishes these schemas, then remove this section.

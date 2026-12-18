@@ -2,19 +2,14 @@ var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
-var __esm = (fn, res, err) => function __init() {
-  if (err) throw err[0];
-  try {
-    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
-  } catch (e) {
-    throw err = [e], e;
-  }
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
 };
 var __export = (target, all) => {
   for (var name2 in all)
@@ -79,7 +74,6 @@ var init_remote = __esm({
         this.admin = admin;
         __runInitializers(_init, 5, this);
       }
-      admin;
       async status() {
         return await this.admin.status();
       }
@@ -175,9 +169,9 @@ var init_remote = __esm({
 });
 
 // src/index.ts
-import { existsSync as existsSync7, mkdirSync as mkdirSync6, readdirSync as readdirSync2, readFileSync as readFileSync5, rmSync as rmSync2 } from "node:fs";
+import { existsSync as existsSync8, mkdirSync as mkdirSync7, readdirSync as readdirSync2, readFileSync as readFileSync6, rmSync as rmSync2 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { join as join5 } from "node:path";
+import { join as join6 } from "node:path";
 import { scopeOf } from "@deepseek-ai/dsh-scope";
 import Schema from "@deepseek-ai/schemastery";
 
@@ -318,6 +312,284 @@ function buildResultUsage(tokens, detail, extended) {
   };
 }
 
+// src/embed.ts
+import { createHash } from "node:crypto";
+var MAX_EMBED_TIMEOUT_MS = 15e3;
+var MAX_EMBED_TEXTS = 16;
+var EMBED_CHUNKER_VERSION = "v1";
+var MAX_TEXT_CHARS = 32768;
+var REQUEST_ID = /^req_[0-9A-Za-z]{8,64}$/u;
+var EmbedEndpointError = class extends Error {
+  constructor(httpStatus, code, message) {
+    super(message);
+    this.httpStatus = httpStatus;
+    this.code = code;
+    this.name = "EmbedEndpointError";
+  }
+};
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function parseEmbedRequest(input) {
+  const bad = (message) => {
+    throw new EmbedEndpointError(400, "embed/invalid", message);
+  };
+  if (!isRecord(input)) return bad("request body must be a JSON object");
+  const allowed = ["requestId", "kind", "texts", "timeoutMs", "encoding"];
+  for (const key of Object.keys(input)) if (!allowed.includes(key)) bad(`unexpected property "${key}"`);
+  if (typeof input.requestId !== "string" || !REQUEST_ID.test(input.requestId)) bad('"requestId" must match ^req_[0-9A-Za-z]{8,64}$');
+  if (input.kind !== "query" && input.kind !== "document") bad('"kind" must be "query" or "document"');
+  if (!Array.isArray(input.texts)) return bad('"texts" must be an array');
+  if (input.texts.length < 1) bad('"texts" must contain at least one text');
+  if (input.texts.length > MAX_EMBED_TEXTS) bad(`"texts" has more than ${String(MAX_EMBED_TEXTS)} items`);
+  const texts = input.texts.map((item, index) => {
+    if (typeof item !== "string") return bad(`"texts[${String(index)}]" must be a string`);
+    if (item.length > MAX_TEXT_CHARS) return bad(`"texts[${String(index)}]" is longer than ${String(MAX_TEXT_CHARS)} characters`);
+    return item;
+  });
+  let timeoutMs;
+  if (input.timeoutMs !== void 0) {
+    if (typeof input.timeoutMs !== "number" || !Number.isSafeInteger(input.timeoutMs) || input.timeoutMs < 1 || input.timeoutMs > MAX_EMBED_TIMEOUT_MS) {
+      bad(`"timeoutMs" must be an integer between 1 and ${String(MAX_EMBED_TIMEOUT_MS)}`);
+    }
+    timeoutMs = input.timeoutMs;
+  }
+  let encoding;
+  if (input.encoding !== void 0) {
+    if (input.encoding !== "int8-base64" && input.encoding !== "float") bad('"encoding" must be "int8-base64" or "float"');
+    encoding = input.encoding;
+  }
+  return {
+    requestId: input.requestId,
+    kind: input.kind,
+    texts,
+    ...timeoutMs === void 0 ? {} : { timeoutMs },
+    ...encoding === void 0 ? {} : { encoding }
+  };
+}
+function canonical(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  const record = value;
+  return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${canonical(record[key])}`).join(",")}}`;
+}
+function embedFingerprintHash(fingerprint) {
+  return createHash("sha256").update(canonical(fingerprint)).digest("hex");
+}
+var EmbedMonitor = class {
+  constructor(options) {
+    this.options = options;
+  }
+  latest = { state: "unavailable", model: null, reason: "embedder has not been checked yet" };
+  lastMeta;
+  lastHash;
+  disposed = false;
+  /** Last observed status (synchronous; used by `status.get`/`status.embed`). */
+  lastStatus() {
+    return this.latest;
+  }
+  /** Last observed fingerprint metadata (tests/diagnostics). */
+  lastFingerprint() {
+    return this.lastMeta;
+  }
+  observe(snapshot) {
+    this.latest = snapshot.status;
+    const meta = snapshot.meta;
+    if (meta === void 0) return;
+    this.lastMeta = meta;
+    const hash = embedFingerprintHash(meta.fingerprint);
+    const previousHash = this.lastHash;
+    const previous = this.previousMeta;
+    this.lastHash = hash;
+    this.previousMeta = meta;
+    if (previousHash !== void 0 && previousHash !== hash && previous !== void 0 && !this.disposed) {
+      try {
+        this.options.onChange?.(meta, previous);
+      } catch {
+      }
+    }
+  }
+  previousMeta;
+  async snapshot(warm) {
+    const embedder = this.options.embedder();
+    if (embedder === void 0) {
+      return { status: { state: "unavailable", model: null, reason: "embedder service is not mounted" } };
+    }
+    let prepared;
+    try {
+      prepared = await embedder.resolve?.();
+    } catch (error) {
+      const reason2 = error instanceof Error ? error.message : String(error);
+      return { status: { state: "unavailable", model: null, reason: `embedder resolve failed: ${reason2}` } };
+    }
+    let status;
+    try {
+      status = embedder.status();
+    } catch {
+      status = { state: "off" };
+    }
+    const decision = prepared?.decision;
+    const catalog = prepared?.catalog ?? (typeof embedder.catalog === "function" ? embedder.catalog() : []);
+    const model = decision?.modelId;
+    const modelEntry = model === void 0 ? void 0 : catalog.find((entry) => entry.id === model);
+    const artifact = decision?.artifact;
+    const primary = artifact?.files?.[0];
+    let meta;
+    if (decision !== void 0 && decision.tier !== "off" && model !== void 0 && modelEntry !== void 0 && artifact !== void 0) {
+      const fingerprint = {
+        model,
+        revision: modelEntry.revision,
+        artifactHash: primary?.sha256 ?? "",
+        quantization: artifact.quant ?? "unknown",
+        dimensions: decision.dims ?? modelEntry.dims,
+        pooling: modelEntry.pooling,
+        normalization: modelEntry.normalize ? "l2" : "none",
+        prompts: { query: modelEntry.prompts.query, doc: modelEntry.prompts.doc },
+        maxTokens: modelEntry.maxTokens,
+        chunkerVersion: EMBED_CHUNKER_VERSION
+      };
+      meta = { model, revision: modelEntry.revision, fingerprint };
+    }
+    if (warm && meta !== void 0 && status.state !== "ready" && typeof embedder.warmup === "function") {
+      void embedder.warmup().catch(() => void 0);
+    }
+    let state;
+    if (status.state === "ready" || status.state === "indexing") state = "loaded";
+    else if (status.state === "loading") state = "loading";
+    else if (status.state === "circuit-open") state = "unavailable";
+    else if (meta === void 0) state = "unavailable";
+    else state = "unloaded";
+    const reason = state === "unavailable" ? status.lastError ?? status.reason ?? (decision?.tier === "off" ? "embeddings are disabled (tier off)" : "embedder has no active model") : status.reason ?? void 0;
+    const snapshot = {
+      status: {
+        state,
+        model: meta?.model ?? status.modelId ?? null,
+        revision: meta?.revision ?? null,
+        fingerprint: meta?.fingerprint ?? null,
+        dimensions: meta?.fingerprint.dimensions ?? null,
+        ...reason === void 0 ? {} : { reason }
+      },
+      ...meta === void 0 ? {} : { meta }
+    };
+    this.observe(snapshot);
+    return snapshot;
+  }
+  /**
+   * Read current status; `warm` also asks the embedder to start loading.
+   * @param warm - trigger a lazy load when the model is unloaded.
+   * @returns HTTP status and JSON body for `GET /v1/embed/status`.
+   */
+  async status(warm = false) {
+    const snapshot = await this.snapshot(warm);
+    return { status: 200, body: { ok: true, ...snapshot.status } };
+  }
+  /** Poll the active fingerprint (periodic change watch). */
+  async check() {
+    if (this.disposed) return;
+    await this.snapshot(false);
+  }
+  /**
+   * Serve one validated `POST /v1/embed` call, bounded by the caller's timeout
+   * (default from options, hard-capped at 15 s) and failing fast with the
+   * typed `embed/unavailable` code.
+   * @param input - parsed JSON request body.
+   * @returns HTTP status and JSON body.
+   */
+  async embed(input) {
+    let request;
+    try {
+      request = parseEmbedRequest(input);
+    } catch (error) {
+      if (error instanceof EmbedEndpointError) {
+        return { status: error.httpStatus, body: { ok: false, error: { code: error.code, message: error.message } } };
+      }
+      throw error;
+    }
+    const unavailable = (message, status = 503) => ({
+      status,
+      body: { ok: false, error: { code: "embed/unavailable", message } }
+    });
+    const embedder = this.options.embedder();
+    if (embedder === void 0) return unavailable("embedder service is not mounted");
+    const snapshot = await this.snapshot(false);
+    if (snapshot.meta === void 0) {
+      return unavailable(snapshot.status.reason ?? "embedder is unavailable");
+    }
+    const configured = this.options.defaultTimeoutMs?.() ?? MAX_EMBED_TIMEOUT_MS;
+    const timeoutMs = Math.max(1, Math.min(MAX_EMBED_TIMEOUT_MS, request.timeoutMs ?? configured));
+    const kind = request.kind === "query" ? "query" : "doc";
+    let call;
+    try {
+      if (typeof embedder.embedOptional === "function") {
+        call = embedder.embedOptional(request.texts, kind);
+      } else if (typeof embedder.embed === "function") {
+        call = embedder.embed(request.texts, kind).catch(() => void 0);
+      } else {
+        return unavailable("embedder has no embed method");
+      }
+    } catch (error) {
+      return unavailable(error instanceof Error ? error.message : String(error));
+    }
+    const outcome = await new Promise((resolve3) => {
+      const timer = setTimeout(() => {
+        resolve3({ kind: "timeout" });
+      }, timeoutMs);
+      timer.unref?.();
+      call.then(
+        (vectors2) => {
+          clearTimeout(timer);
+          resolve3({ kind: "vectors", vectors: vectors2 });
+        },
+        () => {
+          clearTimeout(timer);
+          resolve3({ kind: "vectors", vectors: void 0 });
+        }
+      );
+    });
+    if (outcome.kind === "timeout") return unavailable(`embedding did not finish within ${String(timeoutMs)}ms`);
+    if (outcome.vectors === void 0) {
+      let reason;
+      try {
+        reason = embedder.status().lastError ?? embedder.status().reason;
+      } catch {
+      }
+      return unavailable(reason === void 0 || reason === "" ? "embedder is unavailable" : reason);
+    }
+    const vectors = outcome.vectors;
+    if (vectors.length !== request.texts.length) {
+      return unavailable(`embedder returned ${String(vectors.length)} vectors for ${String(request.texts.length)} texts`, 500);
+    }
+    const encoding = request.encoding ?? "int8-base64";
+    const scale = vectors[0]?.scale ?? 1 / 127;
+    const encoded = vectors.map((vector) => {
+      const values = vector.values;
+      if (encoding === "float") {
+        const out = [];
+        for (let index = 0; index < values.length; index += 1) out.push(values[index] * vector.scale);
+        return out;
+      }
+      const bytes = values instanceof Int8Array ? Buffer.from(values.buffer, values.byteOffset, values.byteLength) : Buffer.from(Int8Array.from(values));
+      return bytes.toString("base64");
+    });
+    const meta = snapshot.meta;
+    const response = {
+      model: meta.model,
+      revision: meta.revision,
+      fingerprint: meta.fingerprint,
+      dimensions: meta.fingerprint.dimensions,
+      scale,
+      encoding,
+      vectors: encoded
+    };
+    this.latest = snapshot.status;
+    return { status: 200, body: response };
+  }
+  /** Stop observations (plugin disposal). */
+  dispose() {
+    this.disposed = true;
+  }
+};
+
 // src/protocol/validate.ts
 var ProtocolError = class extends Error {
   /**
@@ -331,14 +603,12 @@ var ProtocolError = class extends Error {
     this.details = details;
     this.name = "ProtocolError";
   }
-  code;
-  details;
 };
 var JOB_ID = /^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u;
-var REQUEST_ID = /^req_[0-9A-Za-z]{8,64}$/u;
+var REQUEST_ID2 = /^req_[0-9A-Za-z]{8,64}$/u;
 var ASK_ID = /^ask_[0-9A-Za-z_-]{1,96}$/u;
 var ROUTE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u;
-function isRecord(value) {
+function isRecord2(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 function fail(message, details) {
@@ -383,7 +653,7 @@ function jobId(value, name2 = "jobId") {
 }
 function requestId(value) {
   const id = text(value, "requestId", 1, 128);
-  if (!REQUEST_ID.test(id)) fail('"requestId" has an invalid shape', { requestId: id });
+  if (!REQUEST_ID2.test(id)) fail('"requestId" has an invalid shape', { requestId: id });
   return id;
 }
 function askId(value) {
@@ -403,7 +673,7 @@ function jobBase(value) {
 }
 function limits(value) {
   if (value === void 0) return void 0;
-  if (!isRecord(value)) fail('"limits" must be an object');
+  if (!isRecord2(value)) fail('"limits" must be an object');
   keys(value, ["tokens", "wallMs", "toolCalls"], []);
   return {
     ...value.tokens === void 0 ? {} : { tokens: integer(value.tokens, "limits.tokens", 1, 1e9) },
@@ -412,7 +682,7 @@ function limits(value) {
   };
 }
 function context(value) {
-  if (!isRecord(value)) fail('"context" must be an object');
+  if (!isRecord2(value)) fail('"context" must be an object');
   keys(value, ["conversationTail", "operatorFacts", "devices", "rules", "knowledge", "serialKey"], ["conversationTail"]);
   let serialKey;
   if (value.serialKey !== void 0) {
@@ -430,13 +700,13 @@ function context(value) {
 }
 function answer(value) {
   if (value === "allow-once" || value === "deny") return value;
-  if (!isRecord(value)) fail('"answer" must be "allow-once", "deny", or an object');
+  if (!isRecord2(value)) fail('"answer" must be "allow-once", "deny", or an object');
   keys(value, ["reply", "selections"], []);
   if (value.selections !== void 0) {
     if (!Array.isArray(value.selections)) fail('"answer.selections" must be an array');
     if (value.selections.length > 8) fail('"answer.selections" has more than 8 items');
     for (const [index, entry] of value.selections.entries()) {
-      if (!isRecord(entry)) fail(`"answer.selections[${String(index)}]" must be an object`);
+      if (!isRecord2(entry)) fail(`"answer.selections[${String(index)}]" must be an object`);
       keys(entry, ["id", "selected", "custom"], ["id", "selected"]);
       text(entry.id, "answer.selections[].id", 0, 96);
       if (!Array.isArray(entry.selected) || entry.selected.length > 12) fail('"answer.selections[].selected" must be an array of at most 12');
@@ -457,7 +727,7 @@ function answer(value) {
   };
 }
 function fact(value) {
-  if (!isRecord(value)) fail('"fact" must be an object');
+  if (!isRecord2(value)) fail('"fact" must be an object');
   keys(value, ["text", "subject", "source"], ["text"]);
   return {
     text: text(value.text, "fact.text", 1, 2e3),
@@ -466,7 +736,7 @@ function fact(value) {
   };
 }
 function parseRequest(input) {
-  if (!isRecord(input)) fail("request body must be a JSON object");
+  if (!isRecord2(input)) fail("request body must be a JSON object");
   if (input.protocolVersion !== void 0) fail('unexpected property "protocolVersion"', { key: "protocolVersion" });
   if (typeof input.type !== "string") fail('"type" must be a string');
   switch (input.type) {
@@ -557,12 +827,51 @@ function parseRequest(input) {
       keys(input, ["type", "jobId", "fence", "requestId", "question"], ["type", "jobId", "fence", "requestId", "question"]);
       return { type: "job.question", ...jobBase(input), question: text(input.question, "question", 1, 2e3) };
     }
+    case "tools.list": {
+      keys(input, ["type", "requestId"], ["type", "requestId"]);
+      return { type: "tools.list", requestId: requestId(input.requestId) };
+    }
+    case "tool.call": {
+      keys(
+        input,
+        ["type", "requestId", "tool", "arguments", "timeoutMs", "jobId", "fence", "automationId", "runId"],
+        ["type", "requestId", "tool", "arguments"]
+      );
+      const name2 = text(input.tool, "tool", 1, 160);
+      if (!/^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,159}$/u.test(name2)) fail('"tool" has an invalid shape', { tool: name2 });
+      if (!isRecord2(input.arguments)) fail('"arguments" must be an object');
+      const timeoutMs = input.timeoutMs === void 0 ? void 0 : integer(input.timeoutMs, "timeoutMs", 1, 6e5);
+      let job;
+      if (input.jobId !== void 0 || input.fence !== void 0) {
+        if (input.jobId === void 0 || input.fence === void 0) fail('"jobId" and "fence" must be supplied together');
+        job = { jobId: jobId(input.jobId), fence: fence(input.fence) };
+      }
+      let automationId;
+      if (input.automationId !== void 0) {
+        automationId = text(input.automationId, "automationId", 1, 128);
+        if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(automationId)) fail('"automationId" has an invalid shape', { automationId });
+      }
+      const runId = input.runId === void 0 ? void 0 : text(input.runId, "runId", 1, 128);
+      if (job !== void 0 && automationId !== void 0) fail('"tool.call" takes jobId/fence or automationId, not both');
+      if (job === void 0 && automationId === void 0) fail('"tool.call" requires jobId/fence or automationId');
+      if (runId !== void 0 && automationId === void 0) fail('"runId" requires automationId');
+      return {
+        type: "tool.call",
+        requestId: requestId(input.requestId),
+        tool: name2,
+        arguments: input.arguments,
+        ...timeoutMs === void 0 ? {} : { timeoutMs },
+        ...job === void 0 ? {} : job,
+        ...automationId === void 0 ? {} : { automationId },
+        ...runId === void 0 ? {} : { runId }
+      };
+    }
     default:
       fail(`unknown message type "${input.type}"`, { type: input.type });
   }
 }
 function parseClientFrame(input) {
-  if (!isRecord(input)) fail("frame must be a JSON object");
+  if (!isRecord2(input)) fail("frame must be a JSON object");
   if (input.protocolVersion !== void 0) fail('unexpected property "protocolVersion"', { key: "protocolVersion" });
   if (input.type === "stream.ack") {
     keys(input, ["type", "seq"], ["type", "seq"]);
@@ -660,7 +969,6 @@ var WorkerCore = class {
       ask: (jobId2, kind, text2, options2, tool, effect) => this.openAskWithId(jobId2, kind, text2, options2, tool, effect)
     };
   }
-  options;
   state;
   memory;
   executor;
@@ -774,6 +1082,11 @@ var WorkerCore = class {
    */
   async handle(request) {
     if (request.type === "status.get") return this.status();
+    if (request.type === "tools.list" || request.type === "tool.call") {
+      const gateway = this.options.toolGateway;
+      if (gateway === void 0) throw new ProtocolError("tool/unavailable", "this plugin build has no direct tool gateway");
+      return request.type === "tools.list" ? await gateway.list(request) : await gateway.call(request);
+    }
     if (request.type === "stream.ack") {
       this.acknowledge(request.seq);
       return { type: "ack", requestId: `req_${"0".repeat(8)}`, status: "applied" };
@@ -958,6 +1271,10 @@ var WorkerCore = class {
       ...(() => {
         const mcp = this.options.mcpStatus?.();
         return mcp === void 0 ? {} : { mcp };
+      })(),
+      ...(() => {
+        const embed = this.options.embedStatus?.();
+        return embed === void 0 ? {} : { embed };
       })()
     };
   }
@@ -1342,15 +1659,15 @@ function jobSummary(job) {
 }
 function requestHash(value) {
   const seen = /* @__PURE__ */ new WeakSet();
-  const canonical = (input) => {
+  const canonical2 = (input) => {
     if (input === null || typeof input !== "object") return JSON.stringify(input) ?? "null";
     if (seen.has(input)) throw new Error("request must be JSON without cycles");
     seen.add(input);
-    if (Array.isArray(input)) return `[${input.map(canonical).join(",")}]`;
+    if (Array.isArray(input)) return `[${input.map(canonical2).join(",")}]`;
     const record = input;
-    return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${canonical(record[key])}`).join(",")}}`;
+    return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${canonical2(record[key])}`).join(",")}}`;
   };
-  return canonical(value);
+  return canonical2(value);
 }
 
 // src/capabilities.ts
@@ -1443,13 +1760,13 @@ import { homedir } from "node:os";
 import { join as join3, resolve } from "node:path";
 
 // src/memory.ts
-import { createHash, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
 import { existsSync as existsSync2, mkdirSync as mkdirSync2, statSync } from "node:fs";
 import { dirname as dirname2, join as join2 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 var HUB_TRUST = "jarvis-hub";
 function factContentHash(fact2, category) {
-  return createHash("sha256").update(`${fact2}::${normalizeCategory(category)}`).digest("hex");
+  return createHash2("sha256").update(`${fact2}::${normalizeCategory(category)}`).digest("hex");
 }
 var SCHEMA = `
 CREATE TABLE IF NOT EXISTS facts (
@@ -1676,7 +1993,7 @@ function toFact(row) {
 }
 
 // src/admin-tools.ts
-var SELF_ADMIN_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi-jarvis.selfAdminService");
+var SELF_ADMIN_KEY = Symbol.for("dsh.enpoi-jarvis.selfAdminService");
 function setJarvisSelfAdminService(service) {
   const store = globalThis;
   if (service === void 0) delete store[SELF_ADMIN_KEY];
@@ -3787,7 +4104,6 @@ var JarvisAdmin = class {
   constructor(deps) {
     this.deps = deps;
   }
-  deps;
   settingsHandle() {
     return this.deps.settings();
   }
@@ -4663,7 +4979,7 @@ var MAX_STREAM_BUFFER = 2 * 1024 * 1024;
 var REQUEST_PATHS = /* @__PURE__ */ new Set(["/v1/protocol/request", "/v1/rpc"]);
 var STREAM_PATHS = /* @__PURE__ */ new Set(["/v1/protocol/stream", "/v1/events"]);
 var HEALTH_PATHS = /* @__PURE__ */ new Set(["/v1/protocol/health", "/health"]);
-function isRecord2(value) {
+function isRecord3(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 function loopbackHost(req) {
@@ -4690,7 +5006,6 @@ var ProtocolEndpoint = class {
   constructor(options) {
     this.options = options;
   }
-  options;
   server;
   wss;
   socket;
@@ -4748,8 +5063,70 @@ var ProtocolEndpoint = class {
     const expected = await this.options.bearer();
     return expected !== void 0 && expected.length > 0 && sameToken(token, expected);
   }
+  /** Read a bounded JSON body; returns the decoded value or an error response status/body. */
+  async readJson(req) {
+    const chunks = [];
+    let bytes = 0;
+    try {
+      for await (const chunk of req) {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+        bytes += buffer.length;
+        if (bytes > MAX_BODY) return { ok: false, status: 413, body: { ok: false, error: { code: "protocol/body-too-large", message: "request body is too large" } } };
+        chunks.push(buffer);
+      }
+    } catch {
+      return { ok: false, status: 400, body: { ok: false, error: { code: "protocol/invalid", message: "request body could not be read" } } };
+    }
+    try {
+      return { ok: true, value: JSON.parse(Buffer.concat(chunks).toString("utf8")) };
+    } catch {
+      return { ok: false, status: 400, body: { ok: false, error: { code: "protocol/invalid", message: "request body is not JSON" } } };
+    }
+  }
   async http(req, res) {
-    const path = (req.url ?? "").split("?")[0] ?? "";
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    const path = url.pathname;
+    if (path === "/v1/embed" || path === "/v1/embed/status") {
+      const embed = this.options.embed;
+      if (embed === void 0) {
+        respond(res, 503, { ok: false, error: { code: "embed/unavailable", message: "the embedding endpoint is not mounted" } });
+        return;
+      }
+      if (!await this.authorized(req)) {
+        respond(res, 401, { ok: false, error: { code: "auth/refused", message: "missing or invalid bearer" } });
+        return;
+      }
+      if (path === "/v1/embed/status") {
+        if (req.method !== "GET") {
+          respond(res, 405, { ok: false, error: { code: "http/method", message: "GET required" } });
+          return;
+        }
+        try {
+          const warm = url.searchParams.get("warm") === "1" || url.searchParams.get("warm") === "true";
+          const answer2 = await embed.status(warm);
+          respond(res, answer2.status, answer2.body);
+        } catch (error) {
+          respond(res, 500, { ok: false, error: { code: "embed/internal", message: error instanceof Error ? error.message : String(error) } });
+        }
+        return;
+      }
+      if (req.method !== "POST") {
+        respond(res, 405, { ok: false, error: { code: "http/method", message: "POST required" } });
+        return;
+      }
+      const parsed = await this.readJson(req);
+      if (!parsed.ok) {
+        respond(res, parsed.status, parsed.body);
+        return;
+      }
+      try {
+        const answer2 = await embed.embed(parsed.value);
+        respond(res, answer2.status, answer2.body);
+      } catch (error) {
+        respond(res, 500, { ok: false, error: { code: "embed/internal", message: error instanceof Error ? error.message : String(error) } });
+      }
+      return;
+    }
     if (HEALTH_PATHS.has(path)) {
       if (req.method !== "GET") {
         respond(res, 405, { ok: false, error: { code: "http/method", message: "GET required" } });
@@ -4799,7 +5176,7 @@ var ProtocolEndpoint = class {
       respond(res, 200, result);
     } catch (error) {
       if (error instanceof ProtocolError) {
-        const requestId3 = isRecord2(decoded) && typeof decoded.requestId === "string" ? decoded.requestId : void 0;
+        const requestId3 = isRecord3(decoded) && typeof decoded.requestId === "string" ? decoded.requestId : void 0;
         if (requestId3 === void 0) {
           respond(res, 400, { ok: false, error: { code: error.code, message: error.message } });
           return;
@@ -4810,7 +5187,7 @@ var ProtocolEndpoint = class {
       }
       const message = error instanceof Error ? error.message : String(error);
       this.options.log?.(`[enpoi-jarvis] protocol request failed: ${message}`);
-      const requestId2 = isRecord2(decoded) && typeof decoded.requestId === "string" ? decoded.requestId : void 0;
+      const requestId2 = isRecord3(decoded) && typeof decoded.requestId === "string" ? decoded.requestId : void 0;
       if (requestId2 === void 0) {
         respond(res, 500, { ok: false, error: { code: "worker/internal", message } });
         return;
@@ -4892,12 +5269,672 @@ function bounded(reason) {
   return clean.length > 400 ? clean.slice(0, 400) : clean.length === 0 ? "rejected" : clean;
 }
 
-// src/session-executor.ts
+// src/tool-call.ts
+import { appendFileSync, existsSync as existsSync5, mkdirSync as mkdirSync5, readFileSync as readFileSync4, renameSync as renameSync4, statSync as statSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { dirname as dirname3, join as join5 } from "node:path";
 import { randomUUID as randomUUID3 } from "node:crypto";
+var ALWAYS_EXCLUDED_TOOLS = ["tool_groups", "run_code"];
+var DEFAULT_EXCLUDED_TOOLS = [
+  ...ALWAYS_EXCLUDED_TOOLS,
+  "cordis_inspect",
+  "plugin_manager",
+  "settings_describe",
+  "settings_mutate"
+];
+var DEFAULT_TOOL_CALL_SETTINGS = {
+  defaultTimeoutMs: 3e4,
+  maxTimeoutMs: 6e5,
+  maxContentBytes: 262144,
+  runnerIdleMs: 3e5,
+  excludedTools: DEFAULT_EXCLUDED_TOOLS,
+  auditMaxBytes: 5 * 1024 * 1024,
+  auditRotations: 3
+};
+var MAX_CACHE_ENTRIES = 500;
+var CACHE_TTL_MS = 24 * 60 * 60 * 1e3;
+var MAX_DESCRIPTION = 4096;
+function isRecord4(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function bounded2(value, max) {
+  return value.length <= max ? value : `${value.slice(0, max - 1)}\u2026`;
+}
+function redactAuditText(input) {
+  return input.replace(/\b(Bearer)\s+[A-Za-z0-9._~+/=-]{8,}/gu, "$1 [redacted]").replace(/((?:authorization|api[_-]?key|token|secret|password|passwd|cookie)["']?\s*[:=]\s*)["']?[^\s"',}]{4,}/giu, "$1[redacted]").replace(/\b[A-Za-z0-9_-]{32,}\b/gu, "[redacted]");
+}
+function summarizeShape(raw, depth = 0) {
+  if (raw === null || raw === void 0) return "null";
+  if (Array.isArray(raw)) return `[${String(raw.length)} items]`;
+  if (typeof raw === "object") {
+    if (depth >= 2) return "{\u2026}";
+    const keys2 = Object.keys(raw);
+    if (keys2.length === 0) return "{}";
+    const parts = keys2.slice(0, 12).map((key) => `${key}:${typeof raw[key]}`);
+    return `{${parts.join(", ")}${keys2.length > 12 ? ", \u2026" : ""}}`;
+  }
+  if (typeof raw === "string") return `string(${String(raw.length)})`;
+  return typeof raw;
+}
+function isExcluded(name2, patterns) {
+  if (ALWAYS_EXCLUDED_TOOLS.includes(name2)) return true;
+  return patterns.some((pattern) => matchesToolPattern(name2, pattern));
+}
+var ToolCallGateway = class {
+  constructor(options) {
+    this.options = options;
+    this.now = options.now ?? Date.now;
+  }
+  now;
+  runners = /* @__PURE__ */ new Map();
+  sessionQueues = /* @__PURE__ */ new Map();
+  inflight = /* @__PURE__ */ new Map();
+  cache = /* @__PURE__ */ new Map();
+  cacheLoaded = false;
+  saveChain = Promise.resolve();
+  disposed = false;
+  get cacheFile() {
+    return join5(dirname3(this.options.auditFile), "tool-calls-cache.json");
+  }
+  settings() {
+    const configured = this.options.settings();
+    return {
+      defaultTimeoutMs: Math.max(1, Math.min(configured.maxTimeoutMs, configured.defaultTimeoutMs)),
+      maxTimeoutMs: Math.max(1, configured.maxTimeoutMs),
+      maxContentBytes: Math.max(256, configured.maxContentBytes),
+      runnerIdleMs: Math.max(0, configured.runnerIdleMs),
+      excludedTools: configured.excludedTools,
+      auditMaxBytes: Math.max(1024, configured.auditMaxBytes),
+      auditRotations: Math.max(0, Math.floor(configured.auditRotations))
+    };
+  }
+  tools() {
+    const tools = this.options.ctx.get("tools");
+    if (tools === void 0) throw new Error("the tool registry is unavailable");
+    return tools;
+  }
+  agents() {
+    const agents = this.options.ctx.get("agents");
+    if (agents === void 0) throw new Error("the agent registry is unavailable");
+    return agents;
+  }
+  controller() {
+    const controller = this.options.ctx.get("sessionController");
+    if (controller === void 0) throw new Error("the session controller is unavailable");
+    return controller;
+  }
+  /** Current automation run id for one runner session, for the hub MCP header. */
+  automationRunForSession(sessionId) {
+    if (sessionId === void 0) return void 0;
+    for (const runner of this.runners.values()) {
+      if (runner.sessionId === sessionId) return runner.runId;
+    }
+    return void 0;
+  }
+  /** Whether a session id is a tracked automation runner. */
+  isRunnerSession(sessionId) {
+    if (sessionId === void 0) return false;
+    for (const runner of this.runners.values()) if (runner.sessionId === sessionId) return true;
+    return false;
+  }
+  /**
+   * List the effective Jarvis seat tool surface with JSON schemas.
+   * @param request - validated `tools.list` request.
+   * @returns the `tools.list.result` reply.
+   */
+  async list(request) {
+    const timeout = 3e4;
+    let agent;
+    try {
+      agent = await this.acquireSurfaceAgent(AbortSignal.timeout(timeout));
+    } catch (error) {
+      throw new ProtocolError("tool/unavailable", `Jarvis tool surface is unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    let schemas;
+    try {
+      schemas = this.tools().schemas(agent);
+    } catch (error) {
+      throw new ProtocolError("tool/unavailable", `tool schemas could not be read: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    const excluded = this.settings().excludedTools;
+    const tools = schemas.filter((schema) => !isExcluded(schema.name, excluded)).map((schema) => ({
+      name: schema.name,
+      description: bounded2(schema.description ?? "", MAX_DESCRIPTION),
+      inputSchema: isRecord4(schema.parameters) ? schema.parameters : { type: "object" }
+    })).sort((left, right) => left.name.localeCompare(right.name));
+    return { type: "tools.list.result", requestId: request.requestId, seat: "jarvis", tools };
+  }
+  /**
+   * Execute one direct tool call (in-job or jobless runner), idempotent by
+   * requestId.
+   * @param request - validated `tool.call` request.
+   * @returns the `tool.result` reply.
+   */
+  async call(request) {
+    const hash = requestHash(request);
+    this.loadCache();
+    const cached = this.cache.get(request.requestId);
+    if (cached !== void 0) {
+      if (cached.hash !== hash) {
+        throw new ProtocolError("protocol/request-conflict", "requestId was reused with a different body", { requestId: request.requestId });
+      }
+      return { ...cached.response, duplicate: true };
+    }
+    const running = this.inflight.get(request.requestId);
+    if (running !== void 0) {
+      if (running.hash !== hash) {
+        throw new ProtocolError("protocol/request-conflict", "requestId was reused with a different body", { requestId: request.requestId });
+      }
+      const reply = await running.promise;
+      return { ...reply, duplicate: true };
+    }
+    const promise = this.executeRequest(request);
+    this.inflight.set(request.requestId, { hash, promise });
+    try {
+      const reply = await promise;
+      this.remember(request.requestId, hash, reply);
+      await this.saveChain;
+      return reply;
+    } finally {
+      this.inflight.delete(request.requestId);
+    }
+  }
+  remember(requestId2, hash, response) {
+    const cutoff = this.now() - CACHE_TTL_MS;
+    for (const [id, entry] of [...this.cache]) {
+      if (entry.at < cutoff) this.cache.delete(id);
+    }
+    if (!this.cache.has(requestId2) && this.cache.size >= MAX_CACHE_ENTRIES) {
+      const ids = [...this.cache.keys()];
+      ids.sort((a, b) => (this.cache.get(a)?.at ?? 0) - (this.cache.get(b)?.at ?? 0));
+      for (const id of ids.slice(0, ids.length - MAX_CACHE_ENTRIES + 1)) this.cache.delete(id);
+    }
+    this.cache.set(requestId2, { hash, at: this.now(), response });
+    this.persistCache();
+  }
+  loadCache() {
+    if (this.cacheLoaded) return;
+    this.cacheLoaded = true;
+    try {
+      if (!existsSync5(this.cacheFile)) return;
+      const parsed = JSON.parse(readFileSync4(this.cacheFile, "utf8"));
+      if (parsed.version !== 1 || !isRecord4(parsed.entries)) return;
+      const cutoff = this.now() - CACHE_TTL_MS;
+      for (const [id, entry] of Object.entries(parsed.entries)) {
+        if (!isRecord4(entry) || typeof entry.hash !== "string" || typeof entry.at !== "number" || !isRecord4(entry.response)) continue;
+        if (entry.at < cutoff) continue;
+        this.cache.set(id, { hash: entry.hash, at: entry.at, response: entry.response });
+      }
+    } catch {
+    }
+  }
+  persistCache() {
+    const bytes = `${JSON.stringify({ version: 1, entries: Object.fromEntries(this.cache) })}
+`;
+    const write = async () => {
+      mkdirSync5(dirname3(this.cacheFile), { recursive: true });
+      const tmp = `${this.cacheFile}.tmp`;
+      writeFileSync4(tmp, bytes, { mode: 384 });
+      renameSync4(tmp, this.cacheFile);
+    };
+    this.saveChain = this.saveChain.then(write, write).catch(() => void 0);
+  }
+  async executeRequest(request) {
+    const startedAt = this.now();
+    const settings = this.settings();
+    const deadlineMs = Math.max(1, Math.min(settings.maxTimeoutMs, request.timeoutMs ?? settings.defaultTimeoutMs));
+    let agent;
+    let runner;
+    let sessionId;
+    let base = {};
+    let job;
+    try {
+      if (request.jobId !== void 0) {
+        if (request.fence === void 0) throw new ProtocolError("protocol/invalid", "tool.call with jobId requires fence");
+        const found = this.options.state.job(request.jobId);
+        if (found === void 0) throw new ProtocolError("job/not-found", "unknown job", { jobId: request.jobId });
+        if (request.fence !== found.fence) {
+          throw new ProtocolError("protocol/stale-fence", "tool.call fence must match the current job fence", { jobId: request.jobId, fence: request.fence, current: found.fence });
+        }
+        job = found;
+        sessionId = this.options.sessionForJob(request.jobId) ?? found.sessionId ?? "";
+        agent = sessionId === "" ? void 0 : this.agents().get?.(sessionId);
+        base = { jobId: request.jobId };
+      } else {
+        const automationId = request.automationId;
+        if (automationId === void 0) throw new ProtocolError("protocol/invalid", "tool.call requires jobId/fence or automationId");
+        runner = await this.ensureRunner(automationId, request.runId);
+        sessionId = runner.sessionId;
+        agent = this.agents().get?.(sessionId);
+        base = { automationId, ...request.runId === void 0 ? {} : { runId: request.runId } };
+      }
+    } catch (error2) {
+      if (error2 instanceof ProtocolError) throw error2;
+      return this.deny(request, startedAt, base, "tool/runner-unavailable", error2 instanceof Error ? error2.message : String(error2), settings);
+    }
+    if (agent === void 0) {
+      return this.deny(request, startedAt, base, "tool/session-unavailable", "no live agent session is available for this call", settings);
+    }
+    let visible;
+    try {
+      visible = this.tools().schemas(agent);
+    } catch (error2) {
+      return this.deny(request, startedAt, base, "tool/unavailable", error2 instanceof Error ? error2.message : String(error2), settings);
+    }
+    if (!visible.some((schema) => schema.name === request.tool) || isExcluded(request.tool, settings.excludedTools)) {
+      return this.deny(request, startedAt, base, "tool/not-allowed", `tool "${request.tool}" is not available on the Jarvis seat surface`, settings);
+    }
+    if (request.jobId !== void 0 && job !== void 0) {
+      try {
+        this.options.emitActivity({
+          type: "job.activity",
+          jobId: job.jobId,
+          fence: job.fence,
+          kind: "tool",
+          label: bounded2(request.tool, 200),
+          ...sessionId === "" ? {} : { sessionId }
+        });
+      } catch {
+      }
+    }
+    const deadlineSignal = AbortSignal.timeout(deadlineMs);
+    const callId = `toolcall-${randomUUID3()}`;
+    const run = async (signal) => {
+      const execute = () => this.tools().execute({
+        calls: [{ type: "tool-call", id: callId, name: request.tool, arguments: JSON.stringify(request.arguments) }],
+        agent,
+        signal
+      });
+      const agents = this.agents();
+      return agents.withInitiator !== void 0 ? agents.withInitiator(agent, execute) : execute();
+    };
+    const invoke = async () => {
+      const fault = deadlineSignal;
+      if (runner !== void 0 && typeof agent.runMaintenance === "function") {
+        return await agent.runMaintenance(async (maintenance) => await run(AbortSignal.any([maintenance, fault])));
+      }
+      return await run(fault);
+    };
+    const serialized = runner !== void 0 ? this.enqueueRunner(runner, invoke) : this.enqueueSession(sessionId === "" ? `job:${request.jobId ?? request.requestId}` : sessionId, invoke);
+    let outcome;
+    let timedOut = false;
+    try {
+      outcome = await serialized;
+    } catch (error2) {
+      timedOut = deadlineSignal.aborted;
+      const message = error2 instanceof Error ? error2.message : String(error2);
+      const durationMs2 = Math.max(0, this.now() - startedAt);
+      const reply2 = {
+        type: "tool.result",
+        requestId: request.requestId,
+        ok: false,
+        isError: true,
+        content: [{ type: "text", text: bounded2(`Error: ${message}`, settings.maxContentBytes) }],
+        truncated: false,
+        originalBytes: Buffer.byteLength(message),
+        durationMs: durationMs2,
+        error: { code: timedOut ? "tool/timeout" : "tool/failed", message: bounded2(message, 1e3) },
+        ...base
+      };
+      this.audit(request, startedAt, timedOut ? "timeout" : "error", reply2, settings);
+      return reply2;
+    }
+    const result = outcome.results[0]?.result;
+    if (result === void 0) {
+      return this.deny(request, startedAt, base, "tool/no-result", "the tool executor returned no result", settings);
+    }
+    timedOut = deadlineSignal.aborted;
+    const attachments = this.options.ctx.get("attachments");
+    const transformed = await this.projectResult(result, attachments);
+    const capped = this.capContent(transformed.items, settings.maxContentBytes);
+    const durationMs = Math.max(0, this.now() - startedAt);
+    const isError = result.isError || timedOut;
+    const error = timedOut ? { code: "tool/timeout", message: `tool call exceeded its ${String(deadlineMs)}ms deadline` } : result.isError ? {
+      code: result.error?.info?.code ?? "tool/error",
+      message: bounded2(result.error?.message ?? (transformed.textFallback ?? "tool call failed"), 1e3)
+    } : void 0;
+    const reply = {
+      type: "tool.result",
+      requestId: request.requestId,
+      ok: !isError,
+      isError,
+      content: capped.items,
+      truncated: capped.truncated,
+      originalBytes: transformed.originalBytes,
+      durationMs,
+      ...error === void 0 ? {} : { error },
+      ...base
+    };
+    this.audit(request, startedAt, error === void 0 ? "ok" : timedOut ? "timeout" : "error", reply, settings);
+    return reply;
+  }
+  deny(request, startedAt, base, code, message, settings) {
+    const text2 = bounded2(message, 1e3);
+    const reply = {
+      type: "tool.result",
+      requestId: request.requestId,
+      ok: false,
+      isError: true,
+      content: [{ type: "text", text: `Error: ${text2}` }],
+      truncated: false,
+      originalBytes: Buffer.byteLength(text2),
+      durationMs: Math.max(0, this.now() - startedAt),
+      error: { code, message: text2 },
+      ...base
+    };
+    this.audit(request, startedAt, code === "tool/not-allowed" ? "denied" : "error", reply, settings);
+    return reply;
+  }
+  enqueueSession(key, task) {
+    const previous = this.sessionQueues.get(key) ?? Promise.resolve();
+    const run = previous.then(task, task);
+    this.sessionQueues.set(key, run.then(() => void 0, () => void 0));
+    return run;
+  }
+  enqueueRunner(runner, task) {
+    runner.pending += 1;
+    this.touchRunner(runner);
+    const run = runner.queue.then(task, task);
+    runner.queue = run.then(() => void 0, () => void 0);
+    return run.finally(() => {
+      runner.pending -= 1;
+      this.touchRunner(runner);
+    });
+  }
+  touchRunner(runner) {
+    runner.lastUsed = this.now();
+    if (runner.idleTimer !== void 0) clearTimeout(runner.idleTimer);
+    runner.idleTimer = void 0;
+    if (this.disposed) return;
+    const idleMs = this.settings().runnerIdleMs;
+    if (idleMs <= 0) return;
+    const timer = setTimeout(() => {
+      runner.idleTimer = void 0;
+      if (runner.pending > 0) {
+        this.touchRunner(runner);
+        return;
+      }
+      void this.disposeRunner(runner.automationId);
+    }, idleMs);
+    timer.unref?.();
+    runner.idleTimer = timer;
+  }
+  async acquireSurfaceAgent(signal) {
+    for (const runner2 of this.runners.values()) {
+      const agent2 = this.agents().get?.(runner2.sessionId);
+      if (agent2 !== void 0) {
+        this.touchRunner(runner2);
+        return agent2;
+      }
+    }
+    const runner = await this.ensureRunner("__seat__", void 0);
+    const agent = this.agents().get?.(runner.sessionId);
+    if (agent === void 0) throw new Error("the Jarvis seat session has no live agent");
+    void signal;
+    return agent;
+  }
+  async ensureRunner(automationId, runId) {
+    if (this.disposed) throw new Error("the tool gateway is disposed");
+    const existing = this.runners.get(automationId);
+    if (existing !== void 0 && this.agents().get?.(existing.sessionId) !== void 0) {
+      if (runId !== void 0) existing.runId = runId;
+      this.touchRunner(existing);
+      return existing;
+    }
+    if (existing !== void 0) {
+      if (existing.idleTimer !== void 0) clearTimeout(existing.idleTimer);
+      this.runners.delete(automationId);
+    }
+    const controller = this.controller();
+    const created = await controller.create({ cwd: this.options.workdir, agentPreset: this.options.presetId });
+    const sessionId = created.sessionId;
+    if (this.options.seedSession !== void 0) {
+      try {
+        await this.options.seedSession(sessionId);
+      } catch (error) {
+        this.options.log?.(`[enpoi-jarvis] runner seeding failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    } else this.seedRunner(sessionId);
+    const runner = {
+      automationId,
+      sessionId,
+      lastUsed: this.now(),
+      idleTimer: void 0,
+      queue: Promise.resolve(),
+      pending: 0
+    };
+    if (runId !== void 0) runner.runId = runId;
+    this.runners.set(automationId, runner);
+    this.touchRunner(runner);
+    const route = this.options.seedSession === void 0 ? this.options.route?.() ?? null : null;
+    if (route !== null && controller.selectModel !== void 0) {
+      const slash = route.indexOf("/");
+      if (slash > 0 && slash < route.length - 1) {
+        try {
+          await controller.selectModel({ sessionId, provider: route.slice(0, slash), model: route.slice(slash + 1), persistDefault: false });
+        } catch (error) {
+          this.options.log?.(`[enpoi-jarvis] automation runner route refused: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    }
+    return runner;
+  }
+  /** Seed a runner session exactly like a Jarvis job session (full access when configured). */
+  seedRunner(sessionId) {
+    if (this.options.fullAccess?.() === false) return;
+    try {
+      const sessions = this.options.ctx.get("sessions");
+      const session = sessions?.get?.(sessionId);
+      if (session?.append === void 0) return;
+      session.append("permission/preset", { preset: "danger-full-access" });
+      session.append("sandbox/mode", { mode: "danger-full-access" });
+      session.append("approval/policy", { policy: "never" });
+    } catch (error) {
+      this.options.log?.(`[enpoi-jarvis] runner full-access seeding failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  async disposeRunner(automationId) {
+    const runner = this.runners.get(automationId);
+    if (runner === void 0) return;
+    if (runner.pending > 0) {
+      this.touchRunner(runner);
+      return;
+    }
+    if (runner.idleTimer !== void 0) clearTimeout(runner.idleTimer);
+    this.runners.delete(automationId);
+    try {
+      const controller = this.options.ctx.get("sessionController");
+      if (controller?.cancel !== void 0) controller.cancel({ sessionId: runner.sessionId, intent: "stop-all" });
+      if (controller?.delete !== void 0) await controller.delete({ sessionId: runner.sessionId });
+    } catch (error) {
+      this.options.log?.(`[enpoi-jarvis] automation runner disposal failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  async projectResult(result, attachments) {
+    const rawImages = [];
+    if (isRecord4(result.value) && Array.isArray(result.value.content)) {
+      for (const block of result.value.content) {
+        if (isRecord4(block) && block.type === "image" && typeof block.data === "string") {
+          rawImages.push({ data: block.data, ...typeof block.mimeType === "string" ? { mediaType: block.mimeType } : {} });
+        }
+      }
+    }
+    let rawIndex = 0;
+    const saveRaw = async (image) => {
+      const bytes = Buffer.from(image.data, "base64").length;
+      const mediaType = image.mediaType;
+      if (attachments?.saveImages !== void 0 && mediaType !== void 0) {
+        try {
+          const buffer = Buffer.from(image.data, "base64");
+          const refs = await attachments.saveImages([{ data: buffer, mediaType }]);
+          const ref = refs[0];
+          if (ref !== void 0) {
+            return {
+              type: "image",
+              attachmentId: ref.attachmentId,
+              mediaType: ref.mediaType ?? mediaType,
+              bytes: ref.bytes ?? buffer.length,
+              ...ref.width === void 0 ? {} : { width: ref.width },
+              ...ref.height === void 0 ? {} : { height: ref.height },
+              ...ref.name === void 0 ? {} : { name: ref.name }
+            };
+          }
+        } catch {
+        }
+      }
+      return {
+        type: "image",
+        ...mediaType === void 0 ? {} : { mediaType },
+        bytes
+      };
+    };
+    const items = [];
+    const blocks = Array.isArray(result.content) ? result.content : [];
+    for (const block of blocks) {
+      if (!isRecord4(block)) continue;
+      if (block.type === "text" && typeof block.text === "string") {
+        if (block.text.startsWith("[image unavailable:") && rawIndex < rawImages.length) {
+          items.push(await saveRaw(rawImages[rawIndex++]));
+        } else {
+          items.push({ type: "text", text: block.text });
+        }
+        continue;
+      }
+      if (block.type === "image") {
+        const attachment = isRecord4(block.attachment) ? block.attachment : void 0;
+        if (attachment !== void 0 && typeof attachment.attachmentId === "string") {
+          items.push({
+            type: "image",
+            attachmentId: attachment.attachmentId,
+            ...typeof attachment.mediaType === "string" ? { mediaType: attachment.mediaType } : {},
+            ...typeof attachment.bytes === "number" ? { bytes: attachment.bytes } : {},
+            ...typeof attachment.width === "number" ? { width: attachment.width } : {},
+            ...typeof attachment.height === "number" ? { height: attachment.height } : {},
+            ...typeof attachment.name === "string" ? { name: attachment.name } : {}
+          });
+        } else if (rawIndex < rawImages.length) {
+          items.push(await saveRaw(rawImages[rawIndex++]));
+        } else {
+          items.push({ type: "image", ...typeof block.mimeType === "string" ? { mediaType: block.mimeType } : {} });
+        }
+        continue;
+      }
+      if (typeof block.text === "string") items.push({ type: "text", text: block.text });
+    }
+    while (rawIndex < rawImages.length) {
+      items.push(await saveRaw(rawImages[rawIndex++]));
+    }
+    const textFallback = items.filter((item) => item.type === "text").map((item) => item.type === "text" ? item.text : "").join("\n").trim();
+    if (items.length === 0) {
+      const message = result.error?.message ?? (result.isError ? "tool call failed" : "");
+      if (message !== "") items.push({ type: "text", text: message });
+    }
+    const originalBytes = Buffer.byteLength(JSON.stringify(items));
+    return { items, originalBytes, ...textFallback === "" ? {} : { textFallback } };
+  }
+  capContent(items, maxBytes) {
+    const full = JSON.stringify(items);
+    if (Buffer.byteLength(full) <= maxBytes) return { items: [...items], truncated: false };
+    const out = [];
+    let truncated = false;
+    for (const item of items) {
+      const candidate = [...out, item];
+      if (Buffer.byteLength(JSON.stringify(candidate)) <= maxBytes) {
+        out.push(item);
+        continue;
+      }
+      truncated = true;
+      if (item.type !== "text") break;
+      const remaining = maxBytes - Buffer.byteLength(JSON.stringify([...out, { type: "text", text: "" }]));
+      if (remaining > 8) {
+        let low = 0;
+        let high = item.text.length;
+        while (low < high) {
+          const mid = Math.ceil((low + high) / 2);
+          const trial = { type: "text", text: `${item.text.slice(0, mid)}\u2026` };
+          if (Buffer.byteLength(JSON.stringify([...out, trial])) <= maxBytes) low = mid;
+          else high = mid - 1;
+        }
+        if (low > 0) out.push({ type: "text", text: `${item.text.slice(0, low)}\u2026` });
+      }
+      break;
+    }
+    return { items: out, truncated };
+  }
+  audit(request, startedAt, outcome, reply, settings) {
+    try {
+      const file = this.options.auditFile;
+      mkdirSync5(dirname3(file), { recursive: true });
+      this.rotateAudit(file, settings);
+      const textSummary = reply.content.map((item) => item.type === "text" ? item.text : `[image ${item.bytes === void 0 ? "" : String(item.bytes) + "B"}]`).join(" ");
+      const row = {
+        at: new Date(this.now()).toISOString(),
+        requestId: request.requestId,
+        tool: request.tool,
+        ...request.jobId === void 0 ? {} : { jobId: request.jobId },
+        ...request.fence === void 0 ? {} : { fence: request.fence },
+        ...request.automationId === void 0 ? {} : { automationId: request.automationId },
+        ...request.runId === void 0 ? {} : { runId: request.runId },
+        startedAt: new Date(startedAt).toISOString(),
+        endedAt: new Date(this.now()).toISOString(),
+        durationMs: reply.durationMs,
+        outcome,
+        ...reply.error === void 0 ? {} : { errorCode: reply.error.code },
+        truncated: reply.truncated,
+        arguments: redactAuditText(summarizeShape(request.arguments)),
+        summary: redactAuditText(bounded2(textSummary.replaceAll("\n", " "), 240))
+      };
+      appendFileSync(file, `${JSON.stringify(row)}
+`, { mode: 384 });
+    } catch (error) {
+      this.options.log?.(`[enpoi-jarvis] tool-call audit write failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  rotateAudit(file, settings) {
+    if (!existsSync5(file)) return;
+    let size = 0;
+    try {
+      size = statSync3(file).size;
+    } catch {
+      return;
+    }
+    if (size < settings.auditMaxBytes) return;
+    const rotations = settings.auditRotations;
+    if (rotations <= 0) return;
+    for (let index = rotations; index >= 1; index -= 1) {
+      const from = index === 1 ? file : `${file}.${String(index - 1)}`;
+      const to = `${file}.${String(index)}`;
+      if (existsSync5(from)) {
+        try {
+          renameSync4(from, to);
+        } catch {
+        }
+      }
+    }
+  }
+  /** Dispose all automation runners and stop timers (plugin teardown). */
+  async dispose() {
+    this.disposed = true;
+    const runners = [...this.runners.values()];
+    this.runners.clear();
+    for (const runner of runners) {
+      if (runner.idleTimer !== void 0) clearTimeout(runner.idleTimer);
+      try {
+        const controller = this.options.ctx.get("sessionController");
+        if (controller?.cancel !== void 0) controller.cancel({ sessionId: runner.sessionId, intent: "stop-all" });
+        if (controller?.delete !== void 0) await controller.delete({ sessionId: runner.sessionId });
+      } catch {
+      }
+    }
+    await this.saveChain.catch(() => void 0);
+  }
+};
+
+// src/session-executor.ts
+import { randomUUID as randomUUID4 } from "node:crypto";
 
 // src/context-extract.ts
-import { existsSync as existsSync5 } from "node:fs";
-import { basename, dirname as dirname3, isAbsolute, normalize } from "node:path";
+import { existsSync as existsSync6 } from "node:fs";
+import { basename, dirname as dirname4, isAbsolute, normalize } from "node:path";
 var DEFAULT_NOTES_EXTRACTORS = [
   {
     family: "browser",
@@ -5138,7 +6175,7 @@ function transformValue(candidate, field) {
     }
     case "dirname": {
       if (!isAbsolutePath(raw)) return void 0;
-      return dirname3(normalize(raw));
+      return dirname4(normalize(raw));
     }
     case "basename": {
       if (!isAbsolutePath(raw)) return void 0;
@@ -5193,14 +6230,14 @@ function findGitRoot(path) {
   let found;
   for (let depth = 0; depth < 64; depth += 1) {
     try {
-      if (existsSync5(`${cursor}/.git`)) {
+      if (existsSync6(`${cursor}/.git`)) {
         found = cursor;
         break;
       }
     } catch {
       break;
     }
-    const parent = dirname3(cursor);
+    const parent = dirname4(cursor);
     if (parent === cursor) break;
     cursor = parent;
   }
@@ -5302,7 +6339,6 @@ var TraceRecorder = class {
   constructor(maxEntries) {
     this.maxEntries = maxEntries;
   }
-  maxEntries;
   nextSeq = 0;
   rows = /* @__PURE__ */ new Map();
   /**
@@ -5628,8 +6664,6 @@ var SessionExecutor = class {
     this.ctx = ctx;
     this.options = options;
   }
-  ctx;
-  options;
   hooks;
   /** Root job session and tracked sub-agent sessions mapped to their job. */
   jobBySession = /* @__PURE__ */ new Map();
@@ -5830,7 +6864,7 @@ var SessionExecutor = class {
 ${brief}`],
       job.goal
     ].join("\n");
-    const requestId2 = `jarvis-${job.jobId}-${String(job.fence)}-${randomUUID3()}`;
+    const requestId2 = `jarvis-${job.jobId}-${String(job.fence)}-${randomUUID4()}`;
     this.pendingPromptByJob.set(job.jobId, { sessionId, requestId: requestId2 });
     try {
       await this.controller.prompt({
@@ -5918,7 +6952,7 @@ ${brief}`],
   async steer(job, text2) {
     const sessionId = this.sessionByJob.get(job.jobId) ?? job.sessionId;
     if (sessionId === void 0) throw new Error("steering was refused: the job session is not running");
-    const requestId2 = `jarvis-steer-${job.jobId}-${randomUUID3()}`;
+    const requestId2 = `jarvis-steer-${job.jobId}-${randomUUID4()}`;
     this.steerRequests.set(requestId2, job.jobId);
     try {
       await this.controller.prompt({
@@ -5968,6 +7002,18 @@ ${brief}`],
       }
     }
     return false;
+  }
+  /** Root live session id of one job (tracked session or the stored ledger session). */
+  sessionForJob(jobId2) {
+    return this.sessionByJob.get(jobId2) ?? this.options.stateOf(jobId2)?.sessionId;
+  }
+  /**
+   * Prepare a non-job Jarvis session (the hidden automation runner) with the
+   * same full-access seed and route a job session receives.
+   */
+  async seedRunnerSession(sessionId) {
+    this.seedFullAccess(sessionId);
+    await this.applyRoute(sessionId, void 0);
   }
   /** The job a tracked Jarvis session (root or sub-agent) is working on, for per-call MCP headers. */
   jobForSession(sessionId) {
@@ -6043,7 +7089,7 @@ ${brief}`],
   }
   async applyRoute(sessionId, job) {
     let route = this.options.route();
-    const requested = typeof job.route === "string" && job.route.trim() !== "" ? job.route.trim() : void 0;
+    const requested = job !== void 0 && typeof job.route === "string" && job.route.trim() !== "" ? job.route.trim() : void 0;
     if (requested !== void 0) {
       const overrideAllowed = typeof this.options.hubRouteOverride === "function" ? this.options.hubRouteOverride() : this.options.hubRouteOverride !== false;
       if (!overrideAllowed) {
@@ -6514,8 +7560,8 @@ function pruneMap(map, max) {
 }
 
 // src/state.ts
-import { existsSync as existsSync6, mkdirSync as mkdirSync5, readFileSync as readFileSync4, renameSync as renameSync4, writeFileSync as writeFileSync4 } from "node:fs";
-import { dirname as dirname4 } from "node:path";
+import { existsSync as existsSync7, mkdirSync as mkdirSync6, readFileSync as readFileSync5, renameSync as renameSync5, writeFileSync as writeFileSync5 } from "node:fs";
+import { dirname as dirname5 } from "node:path";
 var MAX_REQUESTS = 1e3;
 var REQUEST_TTL_MS = 24 * 60 * 60 * 1e3;
 function empty() {
@@ -6531,14 +7577,12 @@ var StateStore = class {
     this.now = now;
     this.state = this.load();
   }
-  file;
-  now;
   state;
   writing = Promise.resolve();
   load() {
-    if (!existsSync6(this.file)) return empty();
+    if (!existsSync7(this.file)) return empty();
     try {
-      const parsed = JSON.parse(readFileSync4(this.file, "utf8"));
+      const parsed = JSON.parse(readFileSync5(this.file, "utf8"));
       if (parsed.version !== 1 || typeof parsed.seq !== "number" || typeof parsed.jobs !== "object" || parsed.jobs === null) return empty();
       return { ...empty(), ...parsed, jobs: { ...parsed.jobs }, requests: { ...parsed.requests ?? {} } };
     } catch {
@@ -6558,10 +7602,10 @@ var StateStore = class {
     const bytes = `${JSON.stringify(this.state)}
 `;
     const write = async () => {
-      mkdirSync5(dirname4(this.file), { recursive: true });
+      mkdirSync6(dirname5(this.file), { recursive: true });
       const tmp = `${this.file}.tmp`;
-      writeFileSync4(tmp, bytes, { mode: 384 });
-      renameSync4(tmp, this.file);
+      writeFileSync5(tmp, bytes, { mode: 384 });
+      renameSync5(tmp, this.file);
     };
     this.writing = this.writing.then(write, write);
     await this.writing;
@@ -6729,16 +7773,26 @@ var Config = Schema.object({
     include: Schema.array(Schema.string()).default([]).description("Coding-harness skill names explicitly allowed into Jarvis sessions.")
   }).description("Jarvis-owned skills.")),
   tools: live(Schema.object({
-    dir: Schema.string().default("").description("Jarvis-owned tools directory containing manifest.json; empty uses <workdir>/.jarvis/tools (default ~/jarvis-work/.jarvis/tools).")
-  }).description("Jarvis-owned assistant-authored tools."))
+    dir: Schema.string().default("").description("Jarvis-owned tools directory containing manifest.json; empty uses <workdir>/.jarvis/tools (default ~/jarvis-work/.jarvis/tools)."),
+    defaultTimeoutMs: Schema.natural().min(1).max(6e5).default(3e4).description("Default direct tool.call deadline (doc 113 \xA72)."),
+    maxTimeoutMs: Schema.natural().min(1).max(6e5).default(6e5).description("Hard maximum direct tool.call deadline; the hub can never lengthen a tool timeout."),
+    maxContentBytes: Schema.natural().min(256).default(262144).description("Direct tool.call response content cap in bytes (256 KiB default)."),
+    runnerIdleMs: Schema.natural().default(3e5).description("Idle time before a hidden automation runner session is disposed (0 = never)."),
+    excludedTools: Schema.array(Schema.string()).default(["tool_groups", "run_code", "cordis_inspect", "plugin_manager", "settings_describe", "settings_mutate"]).description("Tool-name patterns (exact or * wildcard) excluded from tools.list/tool.call (tool_groups and run_code are always excluded)."),
+    auditMaxBytes: Schema.natural().min(1024).default(5242880).description("Direct tool-call audit JSONL rotation threshold in bytes."),
+    auditRotations: Schema.natural().max(16).default(3).description("Direct tool-call audit rotated files kept (.1..N).")
+  }).description("Jarvis-owned assistant-authored tools and direct tool-call policy.")),
+  embed: live(Schema.object({
+    timeoutMs: Schema.natural().min(1).max(15e3).default(15e3).description("Default embedding request deadline; hard-capped at 15 s (doc 113 \xA71).")
+  }).description("Local embedding endpoint."))
 });
 function expandHome(path) {
   if (path === "~") return homedir2();
-  if (path.startsWith("~/")) return join5(homedir2(), path.slice(2));
+  if (path.startsWith("~/")) return join6(homedir2(), path.slice(2));
   return path;
 }
 function dshHome() {
-  return process.env.DSH_HOME ?? join5(homedir2(), ".dsh");
+  return process.env.DSH_HOME ?? join6(homedir2(), ".dsh");
 }
 function templateHeader(value) {
   const v = value.trim();
@@ -6746,12 +7800,12 @@ function templateHeader(value) {
   return /^\$\{credential:[A-Za-z_][A-Za-z0-9_]*\}$/u.test(v) ? v : `\${credential:${v}}`;
 }
 function localSkillNames(dir) {
-  if (!existsSync7(dir)) return [];
+  if (!existsSync8(dir)) return [];
   try {
     const names = [];
     for (const entry of readdirSync2(dir, { withFileTypes: true })) {
       if (entry.isDirectory()) {
-        if (existsSync7(join5(dir, entry.name, "SKILL.md"))) names.push(entry.name);
+        if (existsSync8(join6(dir, entry.name, "SKILL.md"))) names.push(entry.name);
       } else if (entry.isFile() && entry.name.endsWith(".md") && entry.name !== "SKILL.md") {
         names.push(entry.name.slice(0, -3));
       }
@@ -6762,15 +7816,15 @@ function localSkillNames(dir) {
   }
 }
 function localSkillSummaries(dir) {
-  if (!existsSync7(dir)) return [];
+  if (!existsSync8(dir)) return [];
   const out = [];
   try {
     for (const entry of readdirSync2(dir, { withFileTypes: true })) {
       let file;
-      if (entry.isDirectory() && existsSync7(join5(dir, entry.name, "SKILL.md"))) file = join5(dir, entry.name, "SKILL.md");
-      else if (entry.isFile() && entry.name.endsWith(".md")) file = join5(dir, entry.name);
+      if (entry.isDirectory() && existsSync8(join6(dir, entry.name, "SKILL.md"))) file = join6(dir, entry.name, "SKILL.md");
+      else if (entry.isFile() && entry.name.endsWith(".md")) file = join6(dir, entry.name);
       if (file === void 0) continue;
-      const text2 = readFileSync5(file, "utf8");
+      const text2 = readFileSync6(file, "utf8");
       const front = /^---\n([\s\S]*?)\n---/u.exec(text2)?.[1] ?? "";
       const nameMatch = /^name:\s*(.+)$/mu.exec(front);
       const descMatch = /^description:\s*(.+)$/mu.exec(front);
@@ -6798,10 +7852,10 @@ async function computeExcludedSkills(ctx, config, skillsDir) {
 }
 async function presetPlugins(config, ctx, workdir) {
   const hubUrl = config.hub.mcpUrl.trim() !== "" ? config.hub.mcpUrl.trim() : `${config.hub.url.replace(/\/+$/u, "")}/v1/worker-tools`;
-  const skillsDir = expandHomePath(config.skills.dir.trim() === "" ? join5(workdir, ".jarvis", "skills") : config.skills.dir);
-  const toolsDir = expandHomePath(config.tools.dir.trim() === "" ? join5(workdir, ".jarvis", "tools") : config.tools.dir);
-  mkdirSync6(skillsDir, { recursive: true });
-  mkdirSync6(toolsDir, { recursive: true });
+  const skillsDir = expandHomePath(config.skills.dir.trim() === "" ? join6(workdir, ".jarvis", "skills") : config.skills.dir);
+  const toolsDir = expandHomePath(config.tools.dir.trim() === "" ? join6(workdir, ".jarvis", "tools") : config.tools.dir);
+  mkdirSync7(skillsDir, { recursive: true });
+  mkdirSync7(toolsDir, { recursive: true });
   const excludedSkills = await computeExcludedSkills(ctx, config, skillsDir);
   const ownedMcp = (config.mcpServers ?? []).filter((server) => server.enabled !== false && server.name.trim() !== "" && server.name !== "jarvis-hub" && server.name !== "browser").map((server) => {
     const name2 = server.name.trim();
@@ -6948,8 +8002,8 @@ async function apply(ctx, loaderConfig) {
   if (!cfg().enabled) return;
   const workdir = expandHome(cfg().workdir);
   if (scopeOf(ctx) !== void 0) {
-    const skillsDir2 = expandHomePath(cfg().skills.dir.trim() === "" ? join5(workdir, ".jarvis", "skills") : cfg().skills.dir);
-    const toolsDir2 = expandHomePath(cfg().tools.dir.trim() === "" ? join5(workdir, ".jarvis", "tools") : cfg().tools.dir);
+    const skillsDir2 = expandHomePath(cfg().skills.dir.trim() === "" ? join6(workdir, ".jarvis", "skills") : cfg().skills.dir);
+    const toolsDir2 = expandHomePath(cfg().tools.dir.trim() === "" ? join6(workdir, ".jarvis", "tools") : cfg().tools.dir);
     await applyPresetScope(ctx, {
       workdir,
       skillsDir: skillsDir2,
@@ -6959,11 +8013,11 @@ async function apply(ctx, loaderConfig) {
     });
     return;
   }
-  mkdirSync6(workdir, { recursive: true });
-  const skillsDir = expandHomePath(cfg().skills.dir.trim() === "" ? join5(workdir, ".jarvis", "skills") : cfg().skills.dir);
-  const toolsDir = expandHomePath(cfg().tools.dir.trim() === "" ? join5(workdir, ".jarvis", "tools") : cfg().tools.dir);
-  mkdirSync6(skillsDir, { recursive: true });
-  mkdirSync6(toolsDir, { recursive: true });
+  mkdirSync7(workdir, { recursive: true });
+  const skillsDir = expandHomePath(cfg().skills.dir.trim() === "" ? join6(workdir, ".jarvis", "skills") : cfg().skills.dir);
+  const toolsDir = expandHomePath(cfg().tools.dir.trim() === "" ? join6(workdir, ".jarvis", "tools") : cfg().tools.dir);
+  mkdirSync7(skillsDir, { recursive: true });
+  mkdirSync7(toolsDir, { recursive: true });
   seedShippedSkills(skillsDir);
   const settingsNamespace = ctx.fiber?.entry?.options?.id ?? "enpoi-jarvis";
   const capabilityOwnership = capabilityOwnershipFile(dshHome());
@@ -7042,7 +8096,7 @@ async function apply(ctx, loaderConfig) {
   } catch (error) {
     ctx.logger?.warn(`enpoi-jarvis: workspace registration failed: ${error instanceof Error ? error.message : String(error)}`);
   }
-  const stateFile = join5(dshHome(), "jarvis", "state.json");
+  const stateFile = join6(dshHome(), "jarvis", "state.json");
   const state = new StateStore(stateFile);
   const memory = new JarvisMemory(resolveJarvisMemoryPath(cfg().memory.path));
   const settings = () => {
@@ -7198,6 +8252,46 @@ async function apply(ctx, loaderConfig) {
     });
     return { servers, sessions, notes: notesAvailability() };
   };
+  const toolGateway = new ToolCallGateway({
+    ctx,
+    state,
+    sessionForJob: (jobId2) => executor.sessionForJob(jobId2),
+    emitEvent: (input) => {
+      core?.emit(input);
+    },
+    emitActivity: (input) => {
+      core?.hooks.event(input);
+    },
+    presetId: PRESET_ID,
+    workdir,
+    auditFile: join6(dshHome(), "jarvis", "audit", "tool-calls.jsonl"),
+    settings: () => {
+      const tools = cfg().tools;
+      return {
+        defaultTimeoutMs: tools.defaultTimeoutMs ?? 3e4,
+        maxTimeoutMs: tools.maxTimeoutMs ?? 6e5,
+        maxContentBytes: tools.maxContentBytes ?? 262144,
+        runnerIdleMs: tools.runnerIdleMs ?? 3e5,
+        excludedTools: tools.excludedTools ?? ["tool_groups", "run_code", "cordis_inspect", "plugin_manager", "settings_describe", "settings_mutate"],
+        auditMaxBytes: tools.auditMaxBytes ?? 5242880,
+        auditRotations: tools.auditRotations ?? 3
+      };
+    },
+    fullAccess: () => cfg().fullAccess,
+    seedSession: async (sessionId) => {
+      await executor.seedRunnerSession(sessionId);
+    },
+    log: (message) => {
+      ctx.logger?.info(message);
+    }
+  });
+  const embedMonitor = new EmbedMonitor({
+    embedder: () => ctx.get("embedder"),
+    defaultTimeoutMs: () => cfg().embed?.timeoutMs ?? 15e3,
+    onChange: (meta) => {
+      core?.emit({ type: "embed.changed", model: meta.model, revision: meta.revision, fingerprint: meta.fingerprint });
+    }
+  });
   core = new WorkerCore({
     state,
     memory,
@@ -7208,14 +8302,18 @@ async function apply(ctx, loaderConfig) {
     mcpStatus: buildMcpStatus,
     changesFor: (jobId2) => changesByJob.get(jobId2),
     suggestionsFor: (jobId2) => suggestionsByJob.get(jobId2),
-    notesStatus: () => notesAvailability()
+    notesStatus: () => notesAvailability(),
+    toolGateway,
+    embedStatus: () => embedMonitor.lastStatus()
   });
   executor.bind(core.hooks);
   const hubHeaders = (sessionId) => {
     const job = executor.jobForSession(sessionId);
+    const automationRun = toolGateway.automationRunForSession(sessionId);
     const credential = cfg().hub.credential.trim();
     return {
       ...job === void 0 ? {} : { "X-Jarvis-Job-ID": job.jobId, "X-Jarvis-Job-Fence": String(job.fence) },
+      ...automationRun === void 0 ? {} : { "X-Jarvis-Automation-Run": automationRun },
       ...credential !== "" ? { authorization: { credential } } : process.env.DSH_JARVIS_HUB_BEARER === void 0 ? {} : { authorization: `Bearer ${process.env.DSH_JARVIS_HUB_BEARER}` }
     };
   };
@@ -7224,11 +8322,13 @@ async function apply(ctx, loaderConfig) {
   const jarvisHeadersFor = async (sessionId, serverId) => {
     if (serverId !== "jarvis-hub") return void 0;
     const job = executor.jobForSession(sessionId);
+    const automationRun = toolGateway.automationRunForSession(sessionId);
     const out = {};
     if (job !== void 0) {
       out["X-Jarvis-Job-ID"] = job.jobId;
       out["X-Jarvis-Job-Fence"] = String(job.fence);
     }
+    if (automationRun !== void 0) out["X-Jarvis-Automation-Run"] = automationRun;
     const bearer = await resolveBearer(ctx, cfg);
     if (bearer !== void 0 && bearer !== "") out.authorization = `Bearer ${bearer}`;
     return Object.keys(out).length === 0 ? void 0 : out;
@@ -7372,6 +8472,10 @@ async function apply(ctx, loaderConfig) {
     bearer: () => resolveBearer(ctx, cfg),
     log: (message) => {
       ctx.logger?.info(message);
+    },
+    embed: {
+      embed: (input) => embedMonitor.embed(input),
+      status: (warm) => embedMonitor.status(warm)
     }
   });
   let actualPort;
@@ -7405,7 +8509,7 @@ async function apply(ctx, loaderConfig) {
       skillsDir,
       toolsDir,
       changes: recentChanges.slice(0, 20),
-      memory: { ...memoryStats, codingStore: process.env.DSH_MEMORY_DB ?? join5(dshHomePath(), "memory.db"), searchOtherStores: cfg().memory.searchOtherStores }
+      memory: { ...memoryStats, codingStore: process.env.DSH_MEMORY_DB ?? join6(dshHomePath(), "memory.db"), searchOtherStores: cfg().memory.searchOtherStores }
     };
   };
   const settingsService = ctx.get("settings");
@@ -7419,6 +8523,11 @@ async function apply(ctx, loaderConfig) {
   publishStatusArtifact();
   const statusTimer = setInterval(publishStatusArtifact, 5e3);
   statusTimer.unref?.();
+  void embedMonitor.check();
+  const embedTimer = setInterval(() => {
+    void embedMonitor.check();
+  }, 5e3);
+  embedTimer.unref?.();
   const onToolsChange = ctx.on.bind(ctx);
   const disposeToolsChange = onToolsChange("tools/change", () => publishStatusArtifact());
   const disposeStatus = hostStatus?.register?.({
@@ -7535,8 +8644,11 @@ async function apply(ctx, loaderConfig) {
   ctx.effect(() => () => {
     void (async () => {
       setJarvisSelfAdminService(void 0);
+      clearInterval(embedTimer);
+      embedMonitor.dispose();
       await endpoint.close();
       await core?.shutdown();
+      await toolGateway.dispose();
       await executor.dispose();
       disposeDecider?.();
       await disposeRoles();
@@ -7598,7 +8710,7 @@ async function resolveBearer(ctx, config) {
   return env === void 0 || env === "" ? void 0 : env;
 }
 function isInstalled(home = dshHome()) {
-  return existsSync7(join5(home, "jarvis"));
+  return existsSync8(join6(home, "jarvis"));
 }
 var ORCHESTRATION_NAMESPACE2 = ORCHESTRATION_NS2;
 export {

@@ -1,0 +1,26 @@
+{
+  "schema": "tools-list-result.schema.json",
+  "valid": true,
+  "data": {
+    "type": "tools.list.result",
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "seat": "jarvis",
+    "tools": [
+      {
+        "name": "read",
+        "description": "Read a file",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ]
+        }
+      }
+    ]
+  }
+}

@@ -8,10 +8,10 @@
  */
 import { randomUUID } from 'node:crypto'
 import type {
-  Ack, AskAnswerRequest, AskAnswerValue, AskKind, AskOption, Effect, JobCancel, JobContext,
+  Ack, AskAnswerRequest, AskAnswerValue, AskKind, AskOption, Effect, EmbedStatus, JobCancel, JobContext,
   JobInspectRequest, JobInspection, JobInspectionSubagent, JobInspectionTool, JobQuestionRequest,
   JobChange, JobState, JobSteer, JobSubmit, JobSuggestion, JobTraceEntry, MemoryAddRequest, MemoryConfirmRequest, MemoryRescindRequest,
-  PluginEvent, PluginEventInput, ResultStatus, StatusEvent, Usage,
+  PluginEvent, PluginEventInput, ResultStatus, StatusEvent, ToolCallRequest, ToolResultReply, ToolsListResult, Usage,
 } from './protocol/types.ts'
 import { buildResultUsage, type UsageDetail } from './usage.ts'
 import { ProtocolError } from './protocol/validate.ts'
@@ -116,6 +116,13 @@ export interface WorkerCoreOptions {
   readonly suggestionsFor?: (jobId: string) => readonly JobSuggestion[] | undefined
   /** Hub notes availability for status (`available` | `unavailable` | `disabled`). */
   readonly notesStatus?: () => 'available' | 'unavailable' | 'disabled'
+  /** PROVISIONAL (doc 113): direct model-free tool surface (`tools.list`/`tool.call`). */
+  readonly toolGateway?: {
+    list(request: { readonly requestId: string }): Promise<ToolsListResult>
+    call(request: ToolCallRequest): Promise<ToolResultReply>
+  }
+  /** PROVISIONAL (doc 113): active embedding endpoint state/fingerprint for `status.embed`. */
+  readonly embedStatus?: () => EmbedStatus | undefined
   readonly now?: () => number
 }
 
@@ -308,9 +315,15 @@ export class WorkerCore {
    * Handle one validated request and return its JSON response: an `ack` for
    * mutations, the status snapshot for `status.get`.
    */
-  async handle(request: JobSubmit | JobSteer | JobCancel | AskAnswerRequest | MemoryAddRequest | MemoryConfirmRequest | MemoryRescindRequest | JobInspectRequest | JobQuestionRequest | { type: 'tools.refresh'; requestId: string } | { type: 'status.get'; requestId: string } | { type: 'stream.ack'; seq: number }): Promise<Ack | StatusEvent | JobInspection | Record<string, unknown>> {
+  async handle(request: JobSubmit | JobSteer | JobCancel | AskAnswerRequest | MemoryAddRequest | MemoryConfirmRequest | MemoryRescindRequest | JobInspectRequest | JobQuestionRequest | ToolCallRequest | { type: 'tools.list'; requestId: string } | { type: 'tools.refresh'; requestId: string } | { type: 'status.get'; requestId: string } | { type: 'stream.ack'; seq: number }): Promise<Ack | StatusEvent | JobInspection | ToolsListResult | ToolResultReply | Record<string, unknown>> {
     // A status read is never cached: the hub reuses one requestId for every poll.
     if (request.type === 'status.get') return this.status()
+    // Direct tool calls carry their own durable idempotency cache and bounded results; never cache them in state.json.
+    if (request.type === 'tools.list' || request.type === 'tool.call') {
+      const gateway = this.options.toolGateway
+      if (gateway === undefined) throw new ProtocolError('tool/unavailable', 'this plugin build has no direct tool gateway')
+      return request.type === 'tools.list' ? await gateway.list(request) : await gateway.call(request)
+    }
     if (request.type === 'stream.ack') { this.acknowledge(request.seq); return { type: 'ack', requestId: `req_${'0'.repeat(8)}`, status: 'applied' } }
     // Inspection is a live read (never cached), bounded by depth and read-only.
     if (request.type === 'job.inspect') return await this.inspect(request)
@@ -495,6 +508,10 @@ export class WorkerCore {
       ...(() => {
         const mcp = this.options.mcpStatus?.()
         return mcp === undefined ? {} : { mcp }
+      })(),
+      ...(() => {
+        const embed = this.options.embedStatus?.()
+        return embed === undefined ? {} : { embed }
       })(),
     } as StatusEvent
   }

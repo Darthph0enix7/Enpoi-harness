@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/tools-list.schema.json",
+  "title": "tools.list v1",
+  "description": "PROVISIONAL (doc 113 \u00a72): asks the plugin for the effective Jarvis seat tool surface with JSON schemas. The reply is tools.list.result.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "tools.list"
+    },
+    "requestId": {
+      "type": "string",
+      "pattern": "^req_[0-9A-Za-z]{8,64}$",
+      "description": "Hub request id. Repeating it returns the original result (idempotent)."
+    }
+  },
+  "required": [
+    "type",
+    "requestId"
+  ],
+  "additionalProperties": false
+}

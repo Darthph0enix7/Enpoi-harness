@@ -1,0 +1,13 @@
+{
+  "schema": "embed.schema.json",
+  "valid": true,
+  "data": {
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "kind": "query",
+    "texts": [
+      "operator preferences"
+    ],
+    "timeoutMs": 5000,
+    "encoding": "int8-base64"
+  }
+}
