@@ -378,6 +378,27 @@ export function attachSessionEvents(ctx: Context, bus: IncidentBus): void {
           })
           return
         }
+        case 'compaction/telemetry': {
+          if (data.phase !== 'end') return
+          const failure = data.keeperFailure as { provider?: unknown; model?: unknown; reason?: unknown } | undefined
+          const reason = typeof failure?.reason === 'string' ? failure.reason : ''
+          if (reason === '') return
+          const provider = typeof failure?.provider === 'string' ? failure.provider : undefined
+          const model = typeof failure?.model === 'string' ? failure.model : undefined
+          const route = provider === undefined ? '' : `${provider}${model === undefined ? '' : `/${model}`}: `
+          bus.push({
+            ...sessionAttribution(sessions, id),
+            severity: 'warn',
+            source: 'session',
+            kind: 'context-keeper-failure',
+            ...(provider === undefined ? {} : { provider }),
+            ...fingerprintIncident('context-keeper-failure', `${route}${reason}`, {
+              compactionId: data.compactionId ?? null,
+              model: model ?? null,
+            }),
+          })
+          return
+        }
         default:
           return
       }

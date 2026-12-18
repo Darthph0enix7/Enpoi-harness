@@ -6720,6 +6720,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'summary', description: 'current list row for the Session.' }],
   },
   {
+    name: 'api-session/context-fold',
+    mode: 'emit',
+    signature: '\'api-session/context-fold\'(sessionId: SessionId, fold: ContextFoldSignal): void',
+    summary: 'One context fold finished or failed while this Host served the Session.',
+    description: 'One context fold finished or failed while this Host served the Session.',
+    parameters: [{ name: 'sessionId', description: 'Session identity whose history folded.' }, { name: 'fold', description: 'durable fold outcome, route, token movement and failure reason.' }],
+  },
+  {
     name: 'api-session/error',
     mode: 'emit',
     signature: '\'api-session/error\'(sessionId: SessionId, message: string): void',
@@ -8450,6 +8458,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ContentBlockType',
     declaration: 'export type ContentBlockType = keyof ContentBlockMap;',
+  },
+  {
+    name: 'ContextFoldSignal',
+    declaration: 'export interface ContextFoldSignal {\n    compactionId: string;\n    status: \'finished\' | \'failed\';\n    tier?: \'Keeper\' | \'deterministic\' | \'mixed\';\n    provider?: string;\n    model?: string;\n    tokensBefore?: number;\n    tokensAfter?: number;\n    reason?: string;\n}',
   },
   {
     name: 'ContextPressureProjection',

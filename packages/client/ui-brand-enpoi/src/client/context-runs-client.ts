@@ -23,6 +23,10 @@ export interface ContextRunView {
   readonly compartments: number
   /** Whether a Keeper model produced the compartments (vs deterministic). */
   readonly keeper?: boolean
+  /** Whether the Keeper attempt failed and fell back to deterministic. */
+  readonly keeperFailed?: boolean
+  /** Failure facts when every Keeper link failed. */
+  readonly keeperFailure?: { provider?: string; model?: string; reason: string }
 }
 
 /** `diagnostics.contextRuns` answer. */

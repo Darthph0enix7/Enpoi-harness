@@ -22,6 +22,7 @@ export const en = {
   metaKeeper: 'Keeper run · {model}',
   metaDeterministic: 'Deterministic',
   keeperModelUnknown: 'unknown model',
+  metaKeeperFailed: 'Keeper failed · {model}: {reason}',
 }
 
 export const zh: typeof en = {
@@ -44,6 +45,7 @@ export const zh: typeof en = {
   metaKeeper: 'Keeper 运行 · {model}',
   metaDeterministic: '确定性',
   keeperModelUnknown: '未知模型',
+  metaKeeperFailed: 'Keeper 失败 · {model}：{reason}',
 }
 
 export const ja: typeof en = {
@@ -66,6 +68,7 @@ export const ja: typeof en = {
   metaKeeper: 'Keeper 実行 · {model}',
   metaDeterministic: '決定論的',
   keeperModelUnknown: '不明なモデル',
+  metaKeeperFailed: 'Keeper 失敗 · {model}: {reason}',
 }
 
 export const es: typeof en = {
@@ -88,6 +91,7 @@ export const es: typeof en = {
   metaKeeper: 'Ejecución de Keeper · {model}',
   metaDeterministic: 'Determinista',
   keeperModelUnknown: 'modelo desconocido',
+  metaKeeperFailed: 'Keeper falló · {model}: {reason}',
 }
 
 export const fr: typeof en = {
@@ -110,6 +114,7 @@ export const fr: typeof en = {
   metaKeeper: 'Exécution Keeper · {model}',
   metaDeterministic: 'Déterministe',
   keeperModelUnknown: 'modèle inconnu',
+  metaKeeperFailed: 'Échec Keeper · {model} : {reason}',
 }
 
 export const de: typeof en = {
@@ -132,6 +137,7 @@ export const de: typeof en = {
   metaKeeper: 'Keeper-Lauf · {model}',
   metaDeterministic: 'Deterministisch',
   keeperModelUnknown: 'unbekanntes Modell',
+  metaKeeperFailed: 'Keeper fehlgeschlagen · {model}: {reason}',
 }
 
 export const ru: typeof en = {
@@ -154,6 +160,7 @@ export const ru: typeof en = {
   metaKeeper: 'Запуск Keeper · {model}',
   metaDeterministic: 'Детерминированное',
   keeperModelUnknown: 'неизвестная модель',
+  metaKeeperFailed: 'Ошибка Keeper · {model}: {reason}',
 }
 
 export type ContextRunsKey = keyof typeof en
@@ -178,4 +185,5 @@ export const pt: typeof en = {
   metaKeeper: 'Execução do Keeper · {model}',
   metaDeterministic: 'Determinística',
   keeperModelUnknown: 'modelo desconhecido',
+  metaKeeperFailed: 'Falha do Keeper · {model}: {reason}',
 }

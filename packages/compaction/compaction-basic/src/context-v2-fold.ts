@@ -31,7 +31,7 @@ import type { Session, SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session
 import { deriveEventMessage } from '@deepseek-ai/dsh-session/surface'
 import { estimateToolsTokens } from '@deepseek-ai/dsh-token-meter/estimate'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { CompactionTelemetryData, CompactionTelemetryTrigger } from '@deepseek-ai/dsh-compaction'
+import type { CompactionFixedFloor, CompactionTelemetryData, CompactionTelemetryTrigger } from '@deepseek-ai/dsh-compaction'
 import type {
   CompactionId,
 } from '@deepseek-ai/dsh-compaction'
@@ -98,6 +98,17 @@ declare module '@deepseek-ai/dsh-llm' {
 const KEEPER_CIRCUIT_FAILURES = 2
 /** How long an open Keeper circuit refuses the route before a probe. */
 const KEEPER_CIRCUIT_COOLDOWN_MS = 60_000
+/**
+ * Failure text shapes that mean the seat itself is dead (bad/expired
+ * credential, missing permission, ended subscription) rather than a transient
+ * model-quality error. A dead link opens its circuit immediately for the
+ * configured dead-link cooldown and the chain fails over to the next seat.
+ */
+const KEEPER_DEAD_LINK_RE = new RegExp(
+  String.raw`(?:\bauth(?:entication|orization)?\b|unauthori[sz]ed|forbidden|permission`
+  + String.raw`|subscription|has ended|expired|invalid api key|not authorized|\b401\b|\b403\b)`,
+  'iu',
+)
 
 /** Result of one background Keeper call for one chunk. */
 export type KeeperChunkResult =
@@ -110,6 +121,8 @@ export type KeeperChunkResult =
   | {
     readonly ok: false
     readonly reason: string
+    readonly provider?: string
+    readonly model?: string
     readonly errors?: readonly KeeperValidationError[]
   }
 
@@ -154,6 +167,7 @@ interface FoldPlanMeta {
   targetReached: boolean
   eligibleTurns: number
   reclaimTokens: number
+  fixedFloor?: CompactionFixedFloor
 }
 
 /** One per-session fold runtime. */
@@ -175,6 +189,8 @@ interface FoldRuntime {
   sessionId?: import('@deepseek-ai/dsh-session').SessionId | undefined
   /** Route the current fold's Keeper uses, including which seat supplied it. */
   keeperRoute?: KeeperRouteResolution | undefined
+  /** Why the Keeper produced no compartment for the current fold (visible failure). */
+  keeperFailure?: { provider?: string; model?: string; reason: string } | undefined
   /** Latest Keeper block body, for continuity across folds. */
   previousKeeperBlock?: string | undefined
   /** Recent ledger rows, handed to the Keeper as durable knowledge. */
@@ -242,6 +258,7 @@ const SUPERSEDED_CONTEXT_KINDS = new Set([
   'skill-catalog',
   'agent-instructions',
   'context-recall',
+  'enpoi-keeper',
 ])
 
 /**
@@ -284,6 +301,7 @@ export function collectFoldTurns(
   const startAt = new Map<number, number>()
   const endAt = new Map<number, number>()
   let current: number | undefined
+  let lastTurn: number | undefined
 
   const ensure = (turn: number): void => {
     if (turnEvents.has(turn)) return
@@ -292,11 +310,42 @@ export function collectFoldTurns(
     turnNodes.set(turn, [])
   }
 
+  // Foldable surface nodes that appear between turns (a fold compartment, a
+  // digest, a superseded runtime/instruction snapshot) have no owning turn of
+  // their own. Attach them to the most recent turn so recursive compaction can
+  // reclaim them instead of letting them accumulate as permanent fixed layers;
+  // the newest snapshot of a superseded source stays fixed.
+  const attachNode = (turn: number, event: SessionEvent): void => {
+    const message = deriveEventMessage(event) ?? undefined
+    const retention: RetentionClass = classifyEvent(event) ?? 'X'
+    const sourceKind = event.type === 'user/message' ? event.data.source.kind : undefined
+    const derived = sourceKind !== undefined && DERIVED_HISTORY_KINDS.has(sourceKind)
+    const superseded = sourceKind !== undefined && (
+      derived
+      || (SUPERSEDED_CONTEXT_KINDS.has(sourceKind)
+        && Number(event.seq) < (newestSuperseded.get(sourceKind) ?? Number(event.seq))))
+    if ((retention === 'K' || retention === 'X') && !superseded) return
+    if (event.type === 'system/message' || event.type === 'developer/message') return
+    // A prior compartment/digest is a summary, not opaque runtime context:
+    // keep its text as an S report so a deterministic or Keeper re-summary
+    // carries the compacted knowledge forward.
+    const kind: RetentionClass = derived ? 'S' : retention
+    const text = messageText(message)
+    turnNodes.get(turn)?.push({
+      seq: event.seq,
+      kind,
+      text,
+      tokens: prices.get(event.seq) ?? 0,
+      event,
+    })
+  }
+
   for (let seq = 0; seq < session.seq; seq += 1) {
     const event = session.eventAt(seq as SessionSeq)
     if (event === undefined) continue
     if (event.type === 'turn/start') {
       current = event.data.turn
+      lastTurn = current
       ensure(current)
       startAt.set(current, event.time)
       turnEvents.get(current)?.push(event)
@@ -307,33 +356,29 @@ export function collectFoldTurns(
       turnEvents.get(event.data.turn)?.push(event)
       endAt.set(event.data.turn, event.time)
       ended.add(event.data.turn)
+      lastTurn = event.data.turn
       current = undefined
       continue
     }
-    if (current === undefined) continue
-    ensure(current)
-    turnEvents.get(current)?.push(event)
-    if (!surface.has(event.seq)) continue
-    const message = deriveEventMessage(event) ?? undefined
-    const retention: RetentionClass = classifyEvent(event) ?? 'X'
-    // A superseded injected-context node is foldable history; only the newest
-    // instance of that source must stay live. Every other K/X node (system
-    // head, Keeper/board, unknown source) is kept.
-    const sourceKind = event.type === 'user/message' ? event.data.source.kind : undefined
-    const superseded = sourceKind !== undefined && (
-      DERIVED_HISTORY_KINDS.has(sourceKind)
-      || (SUPERSEDED_CONTEXT_KINDS.has(sourceKind)
-        && Number(event.seq) < (newestSuperseded.get(sourceKind) ?? Number(event.seq))))
-    if ((retention === 'K' || retention === 'X') && !superseded) continue
-    if (event.type === 'system/message' || event.type === 'developer/message') continue
-    const text = messageText(message)
-    turnNodes.get(current)?.push({
-      seq: event.seq,
-      kind: retention,
-      text,
-      tokens: prices.get(event.seq) ?? 0,
-      event,
-    })
+    if (current !== undefined) {
+      ensure(current)
+      turnEvents.get(current)?.push(event)
+      if (surface.has(event.seq)) attachNode(current, event)
+      continue
+    }
+    if (!surface.has(event.seq) || lastTurn === undefined) continue
+    if (event.type !== 'user/message') continue
+    const sourceKind = event.data.source.kind
+    if (sourceKind === undefined) continue
+    // The legacy checkpoint has its own verbatim re-append path; keep its
+    // pre-existing surface behavior when it was appended between turns.
+    if (sourceKind === 'compact-checkpoint') continue
+    const derived = DERIVED_HISTORY_KINDS.has(sourceKind)
+    const oldSnapshot = SUPERSEDED_CONTEXT_KINDS.has(sourceKind)
+      && Number(event.seq) < (newestSuperseded.get(sourceKind) ?? Number(event.seq))
+    if (!derived && !oldSnapshot) continue
+    ensure(lastTurn)
+    attachNode(lastTurn, event)
   }
 
   const turns: FoldTurn[] = []
@@ -353,7 +398,6 @@ export function collectFoldTurns(
   }
   return turns
 }
-
 
 /**
  * Stable content identity of one surface node, ignoring its message id/seq, so
@@ -510,20 +554,43 @@ export function trimAtHardBarriers(session: Session, span: FoldSpan): FoldSpan |
   const from = Number(span.fromSeq)
   const to = Number(span.toSeq)
   const inSpan = new Set(span.seqs.map(seq => Number(seq)))
-  const range = session.surface.nodes.map(seq => Number(seq)).filter(seq => seq >= from && seq <= to)
+  const surface = session.surface.nodes.map(seq => Number(seq))
+  // The surface is positional, not numeric: a re-appended older compartment
+  // keeps an old seq yet sits before newer turns. Span the smallest positional
+  // window that covers every node in the plan, so older compartments and
+  // superseded snapshots are shadowed with the turns they belong to.
+  const positions = [...inSpan]
+    .map(seq => surface.indexOf(seq))
+    .filter(index => index >= 0)
+  const startIndex = positions.length > 0 ? Math.min(...positions) : surface.indexOf(from)
+  const endIndex = positions.length > 0 ? Math.max(...positions) : surface.indexOf(to)
+  const range = startIndex >= 0 && endIndex >= startIndex
+    ? surface.slice(startIndex, endIndex + 1)
+    : surface.filter(seq => seq >= from && seq <= to)
   if (range.length === 0) return undefined
   const nodeTokens = new Map<number, number>()
   for (const turn of span.turns) {
     for (const node of turn.nodes) nodeTokens.set(Number(node.seq), node.tokens)
   }
+  const blocks = (seq: number): boolean => {
+    if (inSpan.has(seq)) return false
+    const event = session.eventAt(seq as SessionSeq)
+    if (event === undefined) return false
+    if (event.type === 'user/message' || event.type === 'developer/message') return false
+    if (event.type === 'system/message') {
+      // An empty system placeholder (no content blocks) carries no prompt and
+      // can be shadowed safely; only a real system prompt is a hard barrier.
+      const data = (event as { data?: { message?: { content?: readonly unknown[] } } }).data
+      const content = data?.message?.content
+      if (Array.isArray(content) && content.length === 0) return false
+    }
+    return true
+  }
   let segments: number[][] = [[]]
   for (const seq of range) {
-    if (!inSpan.has(seq)) {
-      const event = session.eventAt(seq as SessionSeq)
-      if (event?.type !== 'user/message' && event?.type !== 'developer/message') {
-        segments.push([])
-        continue
-      }
+    if (blocks(seq)) {
+      segments.push([])
+      continue
     }
     segments[segments.length - 1]?.push(seq)
   }
@@ -546,9 +613,16 @@ export function trimAtHardBarriers(session: Session, span: FoldSpan): FoldSpan |
     .filter(turn => turn.nodes.length > 0)
   if (turns.length === 0) return undefined
   const seqs = span.seqs.filter(seq => kept.has(Number(seq)))
-  const first = turns[0]?.nodes[0]?.seq
+  // Boundary seqs must be the first and last kept span nodes in *surface*
+  // order, so the applied positional slice starts at the oldest node of the
+  // span (an older compartment can predate the first turn's first node).
+  const keptPositions = [...new Set(seqs.map(seq => Number(seq)))]
+    .map(seq => ({ seq, pos: surface.indexOf(seq) }))
+    .filter(entry => entry.pos >= 0)
+    .sort((left, right) => left.pos - right.pos)
+  const first = keptPositions[0]?.seq
   const lastTurn = turns[turns.length - 1]
-  const last = lastTurn?.nodes[lastTurn.nodes.length - 1]?.seq
+  const last = keptPositions[keptPositions.length - 1]?.seq
   if (first === undefined || last === undefined) return undefined
   const rawTokens = turns.reduce(
     (sum, turn) => sum + turn.nodes.reduce((acc, node) => acc + node.tokens, 0), 0,
@@ -560,8 +634,8 @@ export function trimAtHardBarriers(session: Session, span: FoldSpan): FoldSpan |
     turns,
     fromTurn: firstTurn.turn,
     toTurn: lastTurn.turn,
-    fromSeq: first,
-    toSeq: last,
+    fromSeq: first as SessionSeq,
+    toSeq: last as SessionSeq,
     seqs,
     rawTokens,
     projectedTokens: Math.min(span.projectedTokens, rawTokens),
@@ -658,35 +732,46 @@ export async function resolveKeeperRoute(
   signal?: AbortSignal,
 ): Promise<KeeperRouteResolution | undefined> {
   const configured = chainLinks(ctx, settings.keeper.chain)
+  let configuredUsable: { provider: string; model: string }[] = []
   if (configured.length > 0) {
-    const usable = await usableKeeperLinks(ctx, configured, signal)
-    if (usable.length > 0) {
-      return { source: 'configured', links: usable, chain: settings.keeper.chain }
+    configuredUsable = await usableKeeperLinks(ctx, configured, signal)
+    if (configuredUsable.length === 0) {
+      process.stderr.write(
+        `[context v2 keeper] configured Keeper seat "${settings.keeper.chain}" has no usable link; falling back\n`,
+      )
     }
-    process.stderr.write(
-      `[context v2 keeper] configured Keeper seat "${settings.keeper.chain}" has no usable link; falling back\n`,
-    )
   }
+  // The summariser seat and the conversation route are always appended as
+  // failover members, not only when the configured seat is absent: a seat can
+  // pass metadata resolution yet answer AUTH / permission / subscription-ended
+  // on the actual call, and the Keeper must walk on to the next live link
+  // instead of dropping straight to the deterministic floor (W92).
   const seat = resolveCompactionSeat(ctx)
+  let summarizerUsable: { provider: string; model: string }[] = []
   if (seat !== undefined) {
     const seatChain = seat.chain === undefined ? [] : chainLinks(ctx, seat.chain)
     const candidate = dedupeLinks([{ provider: seat.provider, model: seat.model }, ...seatChain])
-    const usable = await usableKeeperLinks(ctx, candidate, signal)
-    if (usable.length > 0) {
-      return {
-        source: 'summarizer',
-        links: usable,
-        ...(seat.chain === undefined ? {} : { chain: seat.chain }),
-      }
-    }
+    summarizerUsable = await usableKeeperLinks(ctx, candidate, signal)
   }
+  let sessionUsable: { provider: string; model: string }[] = []
   const route = session.requestHeader()?.config
   if (route?.provider !== undefined && route.provider.length > 0
     && route.model !== undefined && route.model.length > 0) {
-    const usable = await usableKeeperLinks(ctx, [{ provider: route.provider, model: route.model }], signal)
-    if (usable.length > 0) return { source: 'session', links: usable }
+    sessionUsable = await usableKeeperLinks(ctx, [{ provider: route.provider, model: route.model }], signal)
   }
-  return undefined
+  const links = dedupeLinks([...configuredUsable, ...summarizerUsable, ...sessionUsable])
+  if (links.length === 0) return undefined
+  if (configuredUsable.length > 0) {
+    return { source: 'configured', links, chain: settings.keeper.chain }
+  }
+  if (summarizerUsable.length > 0) {
+    return {
+      source: 'summarizer',
+      links,
+      ...(seat?.chain === undefined ? {} : { chain: seat.chain }),
+    }
+  }
+  return { source: 'session', links }
 }
 
 export class ContextV2Fold {
@@ -750,6 +835,52 @@ export class ContextV2Fold {
   ): number {
     return Math.max(0, measurement.totalTokens - turns.reduce(
       (sum, turn) => sum + turn.nodes.reduce((acc, node) => acc + node.tokens, 0), 0))
+  }
+
+  /**
+   * Break the irreducible fixed layers down by source in the same provider
+   * token scale as the fold plan (system prompt, tool schemas, instructions,
+   * reminder snapshots, stale derived history, other).
+   */
+  private floorBreakdown(
+    session: Session,
+    measurement: ReturnType<Context['tokenMeter']['measure']>,
+    turns: readonly FoldTurn[],
+  ): CompactionFixedFloor {
+    const tools = estimateToolsTokens(session.requestHeader())
+    const basis = measurement.surfaceTokens + tools
+    const raw = basis > 0 && measurement.totalTokens > 0 ? measurement.totalTokens / basis : 1
+    const scale = Number.isFinite(raw) && raw >= 0.5 && raw <= 4 ? raw : 1
+    const foldable = new Set<number>()
+    for (const turn of turns) for (const node of turn.nodes) foldable.add(Number(node.seq))
+    const floor: CompactionFixedFloor = {
+      total: 0,
+      systemPrompt: 0,
+      toolSchemas: Math.round(tools * scale),
+      instructions: 0,
+      reminders: 0,
+      derivedHistory: 0,
+      other: 0,
+    }
+    for (const node of measurement.nodes) {
+      if (foldable.has(Number(node.seq))) continue
+      const price = Math.max(0, Math.round(node.tokens * scale))
+      const event = session.eventAt(node.seq)
+      if (event?.type === 'system/message') {
+        floor.systemPrompt += price
+      } else if (event?.type === 'user/message') {
+        const kind = event.data.source.kind
+        if ((kind as string | undefined) === 'agent-instructions') floor.instructions += price
+        else if (kind !== undefined && SUPERSEDED_CONTEXT_KINDS.has(kind)) floor.reminders += price
+        else if (kind !== undefined && DERIVED_HISTORY_KINDS.has(kind)) floor.derivedHistory += price
+        else floor.other += price
+      } else {
+        floor.other += price
+      }
+    }
+    floor.total = floor.systemPrompt + floor.toolSchemas + floor.instructions
+      + floor.reminders + floor.derivedHistory + floor.other
+    return floor
   }
 
   /**
@@ -954,19 +1085,30 @@ export class ContextV2Fold {
     })
     const span = plan.span === undefined ? undefined : trimAtHardBarriers(session, plan.span)
     if (span === undefined || span.turns.length === 0) return false
-    const planMeta = this.metaForSpan(
-      measurement.totalTokens,
-      fixedTokens,
-      budget.target,
-      effective.budget.target,
-      span,
-      turns.filter(turn => turn.finished).length,
-      settings,
-    )
+    const planMeta: FoldPlanMeta = {
+      ...this.metaForSpan(
+        measurement.totalTokens,
+        fixedTokens,
+        budget.target,
+        effective.budget.target,
+        span,
+        turns.filter(turn => turn.finished).length,
+        settings,
+      ),
+      fixedFloor: this.floorBreakdown(session, measurement, turns),
+    }
     const minReclaim = Math.max(1, Math.round(
       effective.budget.soft * settings.budget.minFoldReclaimRatio,
     ))
-    if (!options.force && trigger === 'soft' && !planMeta.targetReached && planMeta.reclaimTokens < minReclaim) {
+    // Minimum reclaim: a soft fold must land at least minFoldReclaimRatio
+    // below soft. A fold that would end in the just-under-soft band is not
+    // worth the cache break and refolds almost immediately (W92); wait for
+    // more content or the hard emergency instead.
+    const projectedAfter = measurement.totalTokens - planMeta.reclaimTokens
+    const softCeiling = effective.budget.soft * (1 - settings.budget.minFoldReclaimRatio)
+    const shallow = !planMeta.targetReached && planMeta.reclaimTokens < minReclaim
+      || projectedAfter > softCeiling
+    if (!options.force && trigger === 'soft' && shallow) {
       // The surface is dominated by un-foldable content: fixed layers leave
       // less than one meaningful reclaim between soft and the fixed floor.
       // Applying this fold would repeat again after a few thousand tokens.
@@ -989,6 +1131,7 @@ export class ContextV2Fold {
     runtime.settings = settings
     runtime.deterministic = new Map()
     runtime.keeper = new Map()
+    runtime.keeperFailure = undefined
     runtime.preparedAt = this.now()
     const abort = new AbortController()
     if (options.signal !== undefined) {
@@ -1110,7 +1253,7 @@ export class ContextV2Fold {
       return
     }
     const runner = this.keeperRunner ?? ((input, runSignal) => this.runKeeperViaLlm(input, runSignal, runtime))
-    let firstError: string | undefined
+    let firstFailure: { provider?: string; model?: string; reason: string } | undefined
     for (const chunk of chunks) {
       if (signal.aborted) return
       const compartments = runtime.deterministic
@@ -1139,7 +1282,13 @@ export class ContextV2Fold {
       }
       let result = await runner(runInput, signal)
       if (!result.ok) {
-        firstError = result.reason
+        if (firstFailure === undefined) {
+          firstFailure = {
+            ...result.provider === undefined ? {} : { provider: result.provider },
+            ...result.model === undefined ? {} : { model: result.model },
+            reason: result.reason,
+          }
+        }
         result = await runner({ ...runInput, attempt: 1 }, signal)
       }
       if (result.ok) {
@@ -1148,16 +1297,29 @@ export class ContextV2Fold {
           ...result.provider === undefined ? {} : { provider: result.provider },
           ...result.model === undefined ? {} : { model: result.model },
         })
-      } else {
-        firstError ??= result.reason
+      } else if (firstFailure === undefined) {
+        firstFailure = {
+          ...result.provider === undefined ? {} : { provider: result.provider },
+          ...result.model === undefined ? {} : { model: result.model },
+          reason: result.reason,
+        }
       }
     }
     if (signal.aborted) return
     // The deterministic floor became applyable in `prepare`; the Keeper only
     // upgrades individual chunks. A fully failed Keeper leaves the same
-    // deterministic result, so record the cause for telemetry but never block.
-    if (runtime.keeper.size === 0 && firstError !== undefined) {
-      process.stderr.write(`[context v2 keeper] fell back to deterministic: ${firstError}\n`)
+    // deterministic result, so record the cause for telemetry/card/status
+    // (visible failure) while never blocking the fold.
+    if (runtime.keeper.size === 0 && firstFailure !== undefined) {
+      const firstLink = runtime.keeperRoute?.links[0]
+      const provider = firstFailure.provider ?? firstLink?.provider
+      const model = firstFailure.model ?? firstLink?.model
+      runtime.keeperFailure = {
+        ...(provider === undefined ? {} : { provider }),
+        ...(model === undefined ? {} : { model }),
+        reason: firstFailure.reason,
+      }
+      process.stderr.write(`[context v2 keeper] fell back to deterministic: ${firstFailure.reason}\n`)
     }
   }
 
@@ -1224,15 +1386,18 @@ export class ContextV2Fold {
       })
       const span = plan.span === undefined ? undefined : trimAtHardBarriers(session, plan.span)
       if (span === undefined) return false
-      runtime.planMeta = this.metaForSpan(
-        measurement.totalTokens,
-        fixedTokens,
-        budget.target,
-        effective.budget.target,
-        span,
-        turns.filter(turn => turn.finished).length,
-        settings,
-      )
+      runtime.planMeta = {
+        ...this.metaForSpan(
+          measurement.totalTokens,
+          fixedTokens,
+          budget.target,
+          effective.budget.target,
+          span,
+          turns.filter(turn => turn.finished).length,
+          settings,
+        ),
+        fixedFloor: this.floorBreakdown(session, measurement, turns),
+      }
       runtime.skipBelowTokens = undefined
       runtime.skipAfterSeq = undefined
       runtime.lastDominance = undefined
@@ -1323,14 +1488,43 @@ export class ContextV2Fold {
       runtime.keeper = new Map()
       return false
     }
-    // Live nodes already present later in the surface need no re-append.
-    const presentLater = new Set<string>()
+    // Live nodes already present later in the surface need no re-append, and a
+    // superseded injected block (runtime context, instructions, skill catalog,
+    // recall hint, keeper snapshot) or a duplicated compartment must survive
+    // only once: the newest positional instance wins (W92). Decide from the
+    // tail backwards so a newer instance in the slice also supersedes an older
+    // one, then re-append the kept survivors in their original order.
+    const kindOf = (event: SessionEvent): string | undefined => event.type === 'user/message'
+      ? (event.data.source.kind as string | undefined)
+      : undefined
+    const scopeKeyOf = (event: SessionEvent): string[] => {
+      if (event.type !== 'user/message') return []
+      const changes = (event.data.source as { changes?: readonly { scope?: string }[] }).changes
+      if (!Array.isArray(changes)) return []
+      return changes
+        .map(change => change.scope)
+        .filter((scope): scope is string => typeof scope === 'string' && scope.length > 0)
+    }
+    const presentKeys = new Set<string>()
+    const seenKinds = new Set<string>()
+    const seenScopes = new Set<string>()
     for (const seq of surface.slice(endIdx + 1)) {
       const event = session.eventAt(seq)
-      if (event !== undefined) presentLater.add(surfaceNodeKey(event))
+      if (event === undefined) continue
+      presentKeys.add(surfaceNodeKey(event))
+      const kind = kindOf(event)
+      if (kind !== undefined && SUPERSEDED_CONTEXT_KINDS.has(kind)) {
+        if (kind === 'agent-instructions') {
+          for (const scope of scopeKeyOf(event)) seenScopes.add(scope)
+        } else {
+          seenKinds.add(kind)
+        }
+      }
     }
-    const reAppend: SessionEvent[] = []
-    for (const seq of surface.slice(startIdx, endIdx + 1)) {
+    const keep = new Map<number, SessionEvent>()
+    for (let index = endIdx; index >= startIdx; index -= 1) {
+      const seq = surface[index]
+      if (seq === undefined) continue
       const value = Number(seq)
       if (spanSet.has(value)) continue
       const event = session.eventAt(seq)
@@ -1351,10 +1545,42 @@ export class ContextV2Fold {
       // `user/message` may be re-emitted; the compartment still shadows the
       // developer/system content in lineage.
       if (event.type !== 'user/message') continue
+      const kind = event.data.source.kind as string | undefined
+      const derived = kind !== undefined && DERIVED_HISTORY_KINDS.has(kind)
+      const superseded = kind !== undefined && SUPERSEDED_CONTEXT_KINDS.has(kind)
+      if (derived) {
+        const key = surfaceNodeKey(event)
+        if (presentKeys.has(key)) continue
+        presentKeys.add(key)
+        keep.set(value, event)
+        continue
+      }
+      if (superseded) {
+        if (kind === 'agent-instructions') {
+          const scopes = scopeKeyOf(event)
+          if (scopes.length > 0) {
+            if (scopes.every(scope => seenScopes.has(scope))) continue
+            for (const scope of scopes) seenScopes.add(scope)
+            keep.set(value, event)
+            continue
+          }
+        }
+        if (seenKinds.has(kind)) continue
+        seenKinds.add(kind)
+        keep.set(value, event)
+        continue
+      }
       const key = surfaceNodeKey(event)
-      if (presentLater.has(key)) continue
-      presentLater.add(key)
-      reAppend.push(event)
+      if (presentKeys.has(key)) continue
+      presentKeys.add(key)
+      keep.set(value, event)
+    }
+    const reAppend: SessionEvent[] = []
+    for (let index = startIdx; index <= endIdx; index += 1) {
+      const seq = surface[index]
+      if (seq === undefined) continue
+      const event = keep.get(Number(seq))
+      if (event !== undefined) reAppend.push(event)
     }
     // The validated V4 span is the live *positional* surface slice between the
     // two boundary seqs, not a numeric seq range: pruner/checkpoint replacements
@@ -1374,6 +1600,13 @@ export class ContextV2Fold {
     const startedAt = this.now()
     const settings = runtime.settings
     if (settings === undefined) return false
+    const beforeMeasure = this.ctx.tokenMeter.measure(session)
+    const measuredBefore = beforeMeasure.totalTokens
+    const beforeTools = estimateToolsTokens(session.requestHeader())
+    const beforeBasis = beforeMeasure.surfaceTokens + beforeTools
+    const beforeRatioRaw = beforeBasis > 0 && measuredBefore > 0 ? measuredBefore / beforeBasis : 1
+    const beforeScale = Number.isFinite(beforeRatioRaw) && beforeRatioRaw >= 0.5 && beforeRatioRaw <= 4 ? beforeRatioRaw : 1
+    const keeperFailure = runtime.keeperFailure
     const compartments: DeterministicCompartment[] = []
     const keeperByIndex = runtime.keeper
     const epoch = (runtime.epoch ?? 0) + 1
@@ -1445,26 +1678,46 @@ export class ContextV2Fold {
     this.applyTierMerge(session, currentPayload, runtime, settings)
     this.appendKeeperBlock(session, currentPayload, runtime, settings)
     session.append('compaction/end', { compactionId, turn })
-    const after = this.ctx.tokenMeter.measure(session).totalTokens
+    const afterMeasure = this.ctx.tokenMeter.measure(session)
+    const after = afterMeasure.totalTokens
+    const afterTools = estimateToolsTokens(session.requestHeader())
+    const projectedTokensAfter = Math.round((afterMeasure.surfaceTokens + afterTools) * beforeScale)
+    const keeperStatus: 'finished' | 'failed' | 'skipped' = keeperCount > 0
+      ? 'finished'
+      : keeperFailure !== undefined ? 'failed' : 'skipped'
+    const keeperFailureTelemetry = keeperFailure === undefined ? {} : {
+      ...(keeperFailure.provider === undefined ? {} : { requestedProvider: keeperFailure.provider }),
+      ...(keeperFailure.model === undefined ? {} : { requestedModel: keeperFailure.model }),
+      keeperFailure: {
+        ...(keeperFailure.provider === undefined ? {} : { provider: keeperFailure.provider }),
+        ...(keeperFailure.model === undefined ? {} : { model: keeperFailure.model }),
+        reason: keeperFailure.reason,
+      },
+    }
     try {
       const telemetrySeq = session.append('compaction/telemetry', {
         compactionId,
         phase: 'end',
         trigger: telemetryTrigger(trigger),
-        totalTokensBefore: currentPayload.span.rawTokens + after,
+        totalTokensBefore: measuredBefore,
         totalTokensAfter: after,
+        projectedTokensAfter,
         contextWindow: budget.window ?? budget.hard,
         thresholdTokens: budget.soft,
         retainTokens: budget.target,
         durationMs: Math.max(0, this.now() - startedAt),
+        foldTier: tierLabel,
+        keeperStatus,
         ...runtime.planMeta === undefined ? {} : {
           fixedTokens: runtime.planMeta.fixedTokens,
           configuredTargetTokens: runtime.planMeta.configuredTarget,
-          targetReached: runtime.planMeta.targetReached,
+          targetReached: projectedTokensAfter <= budget.target,
           eligibleTurns: runtime.planMeta.eligibleTurns,
-          reclaimTokens: runtime.planMeta.reclaimTokens,
+          reclaimTokens: Math.max(0, measuredBefore - after),
+          ...runtime.planMeta.fixedFloor === undefined ? {} : { fixedFloor: runtime.planMeta.fixedFloor },
         },
         ...routeTelemetryFacts(runtime.keeper.values()),
+        ...keeperFailureTelemetry,
         ...runtime.keeperRoute === undefined ? {} : {
           keeperRoute: {
             source: runtime.keeperRoute.source,
@@ -1781,15 +2034,18 @@ export class ContextV2Fold {
     })
     const span = plan.span === undefined ? undefined : trimAtHardBarriers(session, plan.span)
     if (span === undefined || span.turns.length === 0) return undefined
-    runtime.planMeta = this.metaForSpan(
-      measurement.totalTokens,
-      fixedTokens,
-      budget.target,
-      effective.budget.target,
-      span,
-      turns.filter(turn => turn.finished).length,
-      settings,
-    )
+    runtime.planMeta = {
+      ...this.metaForSpan(
+        measurement.totalTokens,
+        fixedTokens,
+        budget.target,
+        effective.budget.target,
+        span,
+        turns.filter(turn => turn.finished).length,
+        settings,
+      ),
+      fixedFloor: this.floorBreakdown(session, measurement, turns),
+    }
     const chunks = chunkSpan(span, Math.max(1, Math.floor(effective.budget.soft)))
     runtime.deterministic = new Map()
     runtime.keeper = new Map()
@@ -1978,12 +2234,15 @@ export class ContextV2Fold {
       return { ok: false, reason: 'no keeper route is resolvable' }
     }
     const reasons: string[] = []
+    let firstFailure: { provider: string; model: string; reason: string } | undefined
+    const deadCooldownMs = Math.max(0, input.settings.keeper.deadLinkCooldownSec) * 1_000
     for (const link of links) {
       if (signal.aborted) return { ok: false, reason: 'aborted' }
       const key = `${link.provider}/${link.model}`
       const circuit = runtime?.circuits.get(key)
       if (circuit !== undefined && circuit.openUntil > this.now()) {
         reasons.push(`${key}: circuit open`)
+        firstFailure ??= { provider: link.provider, model: link.model, reason: 'circuit open' }
         continue
       }
       let window = 0
@@ -2043,11 +2302,23 @@ export class ContextV2Fold {
           model: link.model,
         }
       }
-      reasons.push(`${key}: ${failed ?? 'no output'}`)
+      const reason = failed ?? 'no output'
+      reasons.push(`${key}: ${reason}`)
+      firstFailure ??= { provider: link.provider, model: link.model, reason }
       if (runtime !== undefined) {
         const state = runtime.circuits.get(key) ?? { failures: 0, openUntil: 0 }
+        const dead = KEEPER_DEAD_LINK_RE.test(reason)
         state.failures += 1
-        if (state.failures >= KEEPER_CIRCUIT_FAILURES) state.openUntil = this.now() + KEEPER_CIRCUIT_COOLDOWN_MS
+        if (dead) {
+          // AUTH / permission / subscription-ended: the seat is dead, open the
+          // circuit at once for the longer dead-link cooldown so the next chunk
+          // or fold walks past it to the next chain member.
+          state.openUntil = this.now() + deadCooldownMs
+          state.failures = Math.max(state.failures, KEEPER_CIRCUIT_FAILURES)
+          this.ctx.logger?.info(`context v2 Keeper: ${key} marked dead for ${String(input.settings.keeper.deadLinkCooldownSec)}s (${reason})`)
+        } else if (state.failures >= KEEPER_CIRCUIT_FAILURES) {
+          state.openUntil = this.now() + KEEPER_CIRCUIT_COOLDOWN_MS
+        }
         runtime.circuits.set(key, state)
       }
       // Invalid output is a model-quality failure, but the next member may
@@ -2055,7 +2326,11 @@ export class ContextV2Fold {
     }
     const reason = reasons.join('; ') || 'all keeper members failed'
     process.stderr.write(`[context v2 keeper] all members failed: ${reason}\n`)
-    return { ok: false, reason }
+    return {
+      ok: false,
+      reason,
+      ...(firstFailure === undefined ? {} : { provider: firstFailure.provider, model: firstFailure.model }),
+    }
   }
 
   /** One member attempt: call the model and validate against the G1 appendix. */

@@ -201,12 +201,14 @@ export function planFold(surface: readonly FoldTurn[], budget: FoldBudget): Fold
     ...budget.pasteKeepChars === undefined ? {} : { pasteKeepChars: budget.pasteKeepChars },
   }
   let needed = l4.length
+  let reached = false
   for (let count = 1; count <= l4.length; count += 1) {
     const prefix = l4.slice(0, count)
     const raw = spanTokens(prefix)
     const projected = estimateCompartmentTokens(prefix, options)
     if (totalTokens - raw + projected <= budget.target) {
       needed = count
+      reached = true
       break
     }
   }
@@ -225,9 +227,27 @@ export function planFold(surface: readonly FoldTurn[], budget: FoldBudget): Fold
     }
   }
 
-  const turns = l4.slice(0, cutIndex)
-  const rawTokens = spanTokens(turns)
-  const projected = estimateCompartmentTokens(turns, options)
+  let turns = l4.slice(0, cutIndex)
+  let rawTokens = spanTokens(turns)
+  let projected = estimateCompartmentTokens(turns, options)
+  // When the fixed layers plus the protected tail exceed the target, folding
+  // L4 alone cannot reach it (W92). Reach the target by also compacting the
+  // oldest finished tail turns, one at a time, stopping as soon as the
+  // projection reaches the target (so the newest turns stay raw whenever the
+  // target allows it). A real L4 span is still required so an all-tail surface
+  // keeps the historical no-l4 result.
+  if (!reached && projected > 0 && totalTokens - rawTokens + projected > budget.target) {
+    const tailTurns = surface.slice(l5Start).filter(turn => turn.finished)
+    for (const tailTurn of tailTurns) {
+      const candidate = [...turns, tailTurn]
+      const nextRaw = spanTokens(candidate)
+      const nextProjected = estimateCompartmentTokens(candidate, options)
+      turns = candidate
+      rawTokens = nextRaw
+      projected = nextProjected
+      if (totalTokens - rawTokens + projected <= budget.target) break
+    }
+  }
   const fromSeq = firstSeq(turns)
   const toSeq = lastSeq(turns)
   if (fromSeq === undefined || toSeq === undefined) {

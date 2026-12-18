@@ -19,6 +19,8 @@ export interface NotificationPreferences {
   notifyWhenFocused: boolean
   /** Whether failed and stopped turns notify. */
   notifyOnFailures: boolean
+  /** Whether Context Keeper/summariser fold outcomes notify. */
+  includeContextSummaries: boolean
 }
 
 /** Shipped notification preference defaults. */
@@ -27,6 +29,7 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = Object.
   includeSubagents: true,
   notifyWhenFocused: false,
   notifyOnFailures: true,
+  includeContextSummaries: true,
 })
 
 /** Browser permission state, including the unsupported non-secure case. */
@@ -38,6 +41,7 @@ export const NOTIFICATION_FIELDS = {
   includeSubagents: 'desktopNotificationsSubagents',
   notifyWhenFocused: 'desktopNotificationsFocused',
   notifyOnFailures: 'desktopNotificationsFailures',
+  includeContextSummaries: 'desktopNotificationsContext',
 } as const
 
 /** Structural view of the Host Config section as the browser receives it. */
@@ -46,6 +50,7 @@ export interface NotificationConfigFields {
   desktopNotificationsSubagents?: boolean | undefined
   desktopNotificationsFocused?: boolean | undefined
   desktopNotificationsFailures?: boolean | undefined
+  desktopNotificationsContext?: boolean | undefined
 }
 
 /**
@@ -59,6 +64,7 @@ export function notificationPreferencesOf(fields: NotificationConfigFields | und
     includeSubagents: fields?.desktopNotificationsSubagents ?? DEFAULT_NOTIFICATION_PREFERENCES.includeSubagents,
     notifyWhenFocused: fields?.desktopNotificationsFocused ?? DEFAULT_NOTIFICATION_PREFERENCES.notifyWhenFocused,
     notifyOnFailures: fields?.desktopNotificationsFailures ?? DEFAULT_NOTIFICATION_PREFERENCES.notifyOnFailures,
+    includeContextSummaries: fields?.desktopNotificationsContext ?? DEFAULT_NOTIFICATION_PREFERENCES.includeContextSummaries,
   }
 }
 
@@ -306,6 +312,81 @@ export function shouldNotify(input: DeliveryDecisionInput): boolean {
   return !input.duplicate
 }
 
+/** Outcome carried by a Keeper/summariser fold signal. */
+export type ContextFoldStatus = 'finished' | 'failed'
+
+/** Everything the Context summary notification formatter reads. */
+export interface ContextFoldNotificationFacts {
+  readonly status: ContextFoldStatus
+  readonly sessionTitle: string
+  readonly modelLabel?: string | undefined
+  readonly tokensBefore?: number | undefined
+  readonly tokensAfter?: number | undefined
+  readonly reason?: string | undefined
+}
+
+/** Compact token count for notification copy (`351k`, `1.2M`). */
+export function formatNotificationTokens(value: number): string {
+  if (!Number.isFinite(value) || value < 0) return '0'
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1).replace(/\.0$/u, '')}M`
+  if (value >= 1_000) return `${Math.round(value / 1_000)}k`
+  return String(Math.round(value))
+}
+
+/** Localized title for one context-fold notification: `<status> — <session>`. */
+export function contextFoldNotificationTitle(
+  sessionTitle: string,
+  status: ContextFoldStatus,
+  t: NotificationTranslate,
+): string {
+  const label = t(status === 'failed' ? 'notification.keeperFailed' : 'notification.keeperFinished')
+  const suffix = sessionTitle.trim()
+  return suffix === '' ? label : `${label} — ${suffix}`
+}
+
+/** Body for one context-fold notification: `<model> · 351k→150k` or the failure reason. */
+export function contextFoldNotificationBody(
+  facts: ContextFoldNotificationFacts,
+  t: NotificationTranslate,
+): string {
+  if (facts.status === 'failed') {
+    const reason = facts.reason?.trim() ?? ''
+    return reason === '' ? t('notification.keeperFailedUnknown') : reason
+  }
+  const parts: string[] = []
+  const model = facts.modelLabel?.trim() ?? ''
+  if (model !== '') parts.push(model)
+  if (facts.tokensBefore !== undefined && facts.tokensAfter !== undefined) {
+    parts.push(`${formatNotificationTokens(facts.tokensBefore)}→${formatNotificationTokens(facts.tokensAfter)}`)
+  }
+  return parts.join(' · ')
+}
+
+/** Decide whether one context-fold outcome should raise a notification. */
+export function shouldNotifyContextFold(input: {
+  readonly preferences: NotificationPreferences
+  readonly permission: NotificationPermissionState
+  readonly status: ContextFoldStatus
+  readonly isSubagent: boolean
+  readonly viewingSession: boolean
+  readonly duplicate: boolean
+}): boolean {
+  if (!input.preferences.enabled || input.permission !== 'granted') return false
+  if (!input.preferences.includeContextSummaries) return false
+  if (input.isSubagent && !input.preferences.includeSubagents) return false
+  if (input.status === 'failed' && !input.preferences.notifyOnFailures) return false
+  if (input.viewingSession && !input.preferences.notifyWhenFocused) return false
+  return !input.duplicate
+}
+
+/** Storage key prefix for Context summary notification dedupe. */
+export const CONTEXT_FOLD_DEDUPE_PREFIX = 'context-fold:'
+
+/** Dedupe key for one folded session transaction. */
+export function contextFoldNotificationKey(sessionId: string, compactionId: string): string {
+  return `${CONTEXT_FOLD_DEDUPE_PREFIX}${sessionId}:${compactionId}`
+}
+
 /** Minimal storage surface for dedupe and leader election. */
 export interface KeyValueStorage {
   getItem(key: string): string | null
@@ -350,7 +431,23 @@ export class NotificationDedupe {
    * @param turn - durable turn number.
    */
   mark(sessionId: string, turn: number): void {
-    const key = notificationKey(sessionId, turn)
+    this.markKey(notificationKey(sessionId, turn))
+  }
+
+  /**
+   * Whether an arbitrary stable notification key was already handled.
+   * @param key - dedupe key (turn or context-fold).
+   * @returns true when previously recorded.
+   */
+  hasKey(key: string): boolean {
+    return this.present.has(key)
+  }
+
+  /**
+   * Record an arbitrary stable notification key.
+   * @param key - dedupe key (turn or context-fold).
+   */
+  markKey(key: string): void {
     if (this.present.has(key)) return
     this.present.add(key)
     this.seen.push(key)

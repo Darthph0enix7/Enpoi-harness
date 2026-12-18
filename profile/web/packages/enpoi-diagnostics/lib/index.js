@@ -755,6 +755,27 @@ function attachSessionEvents(ctx, bus) {
           });
           return;
         }
+        case "compaction/telemetry": {
+          if (data.phase !== "end") return;
+          const failure = data.keeperFailure;
+          const reason = typeof failure?.reason === "string" ? failure.reason : "";
+          if (reason === "") return;
+          const provider = typeof failure?.provider === "string" ? failure.provider : void 0;
+          const model = typeof failure?.model === "string" ? failure.model : void 0;
+          const route = provider === void 0 ? "" : `${provider}${model === void 0 ? "" : `/${model}`}: `;
+          bus.push({
+            ...sessionAttribution(sessions, id),
+            severity: "warn",
+            source: "session",
+            kind: "context-keeper-failure",
+            ...provider === void 0 ? {} : { provider },
+            ...fingerprintIncident("context-keeper-failure", `${route}${reason}`, {
+              compactionId: data.compactionId ?? null,
+              model: model ?? null
+            })
+          });
+          return;
+        }
         default:
           return;
       }
@@ -850,6 +871,7 @@ var KIND_SUBSYSTEM = {
   "tool-error": { subsystem: "tools", reason: "tool calls are returning errors" },
   "plugin-failed": { subsystem: "plugin-load", reason: "a plugin fiber failed to activate" },
   "compaction-error": { subsystem: "compaction", reason: "compaction runs are failing" },
+  "context-keeper-failure": { subsystem: "compaction", reason: "context Keeper folds are failing to a deterministic fallback" },
   "client-report": { subsystem: "client", reason: "the client reported errors the host never saw" },
   "diagnostics-self": { subsystem: "diagnostics", reason: "diagnostics itself swallowed a failure" },
   "log": { subsystem: "logs", reason: "error-level log lines are flowing" }
@@ -1224,7 +1246,20 @@ function applyContextRunEvent(state, event) {
     run.trigger = text(event.data.trigger) ?? run.trigger;
     run.durationMs = number(event.data.durationMs) ?? run.durationMs;
     run.tokensBefore = number(event.data.totalTokensBefore) ?? run.tokensBefore;
-    run.tokensAfter = number(event.data.totalTokensAfter) ?? run.tokensAfter;
+    run.tokensAfter = number(event.data.projectedTokensAfter) ?? number(event.data.totalTokensAfter) ?? run.tokensAfter;
+    const failure = isRecord(event.data.keeperFailure) ? event.data.keeperFailure : void 0;
+    if (failure !== void 0) {
+      const reason = text(failure.reason);
+      if (reason !== void 0) {
+        const provider = text(failure.provider);
+        const model = text(failure.model);
+        run.keeperFailure = {
+          ...provider === void 0 ? {} : { provider },
+          ...model === void 0 ? {} : { model },
+          reason
+        };
+      }
+    }
   }
 }
 function contextRunsFromState(state) {
@@ -1258,7 +1293,8 @@ function contextRunsFromState(state) {
       ...run.tokensAfter === void 0 ? {} : { tokensAfter: run.tokensAfter },
       ok: run.errored !== true,
       compartments: run.compartments ?? 0,
-      ...keeper ? { keeper: true } : {}
+      ...keeper ? { keeper: true } : {},
+      ...run.keeperFailure === void 0 ? {} : { keeperFailed: true, keeperFailure: run.keeperFailure }
     });
   }
   return runs.sort((left, right) => right.time - left.time);

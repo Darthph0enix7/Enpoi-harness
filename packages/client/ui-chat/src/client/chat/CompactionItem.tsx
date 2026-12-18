@@ -144,6 +144,14 @@ export const CompactionItem = memo(function CompactionItem({
     : details?.keeperRoute?.source === 'session'
       ? t('message.card.keeperFallbackSession')
       : undefined
+  const keeperFailure = details?.keeperFailure === undefined
+    ? undefined
+    : t('message.card.keeperFailed', {
+      model: details.keeperFailure.provider === undefined && details.keeperFailure.model === undefined
+        ? (route ?? 'unknown')
+        : `${details.keeperFailure.provider ?? ''}/${details.keeperFailure.model ?? ''}`,
+      reason: details.keeperFailure.reason,
+    })
   return (
     <div className={css.compactionRow}>
       <Tooltip label={action} side="top" portal delayMs={200} disabled={!available}>
@@ -192,6 +200,9 @@ export const CompactionItem = memo(function CompactionItem({
           )}
           {keeperFallback !== undefined && (
             <span data-testid="context-card-keeper-fallback">{keeperFallback}</span>
+          )}
+          {keeperFailure !== undefined && (
+            <span data-testid="context-card-keeper-failure">{keeperFailure}</span>
           )}
           {details.modelSwitch !== undefined && (
             <span>{t('message.card.modelSwitch', { model: `${details.modelSwitch.provider}/${details.modelSwitch.model}` })}</span>

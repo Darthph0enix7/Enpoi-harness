@@ -177,6 +177,34 @@ describe('indexing and FTS fallback', () => {
     expect(result.hits.some(hit => hit.source === 'keeper')).toBe(true)
   })
 
+  it('keeps a folded raw span searchable in ctx_search and expandable through its compartment pointer (W92)', async () => {
+    const { store, projectId } = await makeStore()
+    const index = new RecallIndex(store, undefined)
+    const original = userEvent(6, 'we decided the heron cache layout for background workers')
+    const compartment = {
+      id: 'keeper-5-8', projectId, sessionId: 'session-a',
+      seqFrom: 5, seqTo: 8, createdAt: '2026-12-12T00:00:00.000Z', epoch: 1,
+      tier: 'keeper' as const, deterministic: false,
+      title: 'Cache layout', body: 'folded span summary: heron cache layout chosen for workers',
+    }
+    await index.addChunks(chunksForUserMessage(projectId, 'session-a', original))
+    await index.addChunks(chunksForCompartment(projectId, compartment))
+    const result = searchRecall(store, 'heron cache layout', undefined, undefined, { now: new Date('2026-12-12T01:00:00.000Z') })
+    expect(result.hits.some(hit => hit.source === 'user-message' && hit.sourceId === 'seq:6')).toBe(true)
+    expect(result.hits.some(hit => hit.source === 'compartment' && hit.sourceId === 'keeper-5-8')).toBe(true)
+    expect(renderSearch(result)).toContain('keeper-5-8')
+    const compartmentEvent = {
+      seq: 9, type: 'context/compartment', time: 0,
+      data: { compartment: { ...compartment, seqFrom: 5, seqTo: 8 } },
+    } as unknown as SessionEvent
+    const expanded = await expandContext(store.db, async () => [original, compartmentEvent], {
+      sessionId: 'session-a', compartment: 'keeper-5-8', maxTokens: 400,
+    })
+    expect(expanded.text).toContain('heron cache layout')
+    expect(expanded.seqFrom).toBe(5)
+    expect(expanded.seqTo).toBe(8)
+  })
+
   it('folds Turkish and German diacritics for natural-language queries', async () => {
     const { store, projectId } = await makeStore()
     const index = new RecallIndex(store, undefined)

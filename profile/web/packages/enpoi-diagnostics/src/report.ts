@@ -75,6 +75,7 @@ const KIND_SUBSYSTEM: Readonly<Record<string, { subsystem: string; reason: strin
   'tool-error': { subsystem: 'tools', reason: 'tool calls are returning errors' },
   'plugin-failed': { subsystem: 'plugin-load', reason: 'a plugin fiber failed to activate' },
   'compaction-error': { subsystem: 'compaction', reason: 'compaction runs are failing' },
+  'context-keeper-failure': { subsystem: 'compaction', reason: 'context Keeper folds are failing to a deterministic fallback' },
   'client-report': { subsystem: 'client', reason: 'the client reported errors the host never saw' },
   'diagnostics-self': { subsystem: 'diagnostics', reason: 'diagnostics itself swallowed a failure' },
   'log': { subsystem: 'logs', reason: 'error-level log lines are flowing' },
