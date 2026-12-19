@@ -4138,6 +4138,9 @@ var COUNCIL_LABEL_SEATS = Object.freeze([
   [/^council broker:/i, "broker"]
 ]);
 
+// src/roles.ts
+import { isDeepStrictEqual } from "node:util";
+
 // src/routes.ts
 function matchesRoutePattern(name2, pattern) {
   if (pattern === name2) return true;
@@ -4413,7 +4416,7 @@ async function registerJarvisRoles(ctx, roles = defaultJarvisRoles(), routeOverr
           ...role.skills.length > 0 ? { skills: [...role.skills] } : {}
         };
         touched[role.id] = entry;
-        ops.push({ op: "set", path: ["roles", role.id], value: entry });
+        if (!isDeepStrictEqual(existing[role.id], entry)) ops.push({ op: "set", path: ["roles", role.id], value: entry });
       }
       for (const id of Object.keys(touched)) {
         if (ownedIds.has(id)) continue;
@@ -8443,7 +8446,7 @@ async function computeExcludedSkills(ctx, config, skillsDir) {
   const include = new Set(config.skills.include ?? []);
   try {
     const skills = ctx.get("skills");
-    const globalSkills = await skills?.list?.({}) ?? [];
+    const globalSkills = await withTimeout("skills.list", Promise.resolve(skills?.list?.({})), SKILL_LIST_TIMEOUT_MS) ?? [];
     return globalSkills.map((skill) => skill.name).filter((name2) => !include.has(name2) && !jarvisNames.has(name2));
   } catch {
     return [];
@@ -8590,6 +8593,27 @@ async function presetPlugins(config, ctx, workdir) {
     { id: "enpoi-tool-groups", name: "dsh-enpoi-tool-groups", config: { seat: "jarvis" } }
   ];
 }
+var BOOT_AWAIT_MS = 5e3;
+var SKILL_LIST_TIMEOUT_MS = 2e3;
+async function withTimeout(label, work, ms = BOOT_AWAIT_MS) {
+  if (work === void 0) throw new Error(`boot await "${label}" was not started`);
+  work.catch(() => {
+  });
+  let timer;
+  try {
+    return await Promise.race([
+      work,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`boot await "${label}" timed out after ${String(ms)}ms`));
+        }, ms);
+        timer.unref?.();
+      })
+    ]);
+  } finally {
+    if (timer !== void 0) clearTimeout(timer);
+  }
+}
 async function apply(ctx, loaderConfig) {
   const readConfig = () => {
     const source = loaderConfig;
@@ -8620,7 +8644,40 @@ async function apply(ctx, loaderConfig) {
   seedShippedSkills(skillsDir);
   const settingsNamespace = ctx.fiber?.entry?.options?.id ?? "enpoi-jarvis";
   const capabilityOwnership = capabilityOwnershipFile(dshHome());
-  try {
+  const stateFile = join6(dshHome(), "jarvis", "state.json");
+  const state = new StateStore(stateFile);
+  const memory = new JarvisMemory(resolveJarvisMemoryPath(cfg().memory.path));
+  let disposed = false;
+  const bootError = (label, error) => {
+    const message = error instanceof Error ? error.message : String(error);
+    state.setLastError(`boot ${label} failed: ${message}`.slice(0, 500));
+    ctx.logger?.warn(`enpoi-jarvis: ${label} failed: ${message}`);
+  };
+  const afterReady = (label, task) => {
+    const run = () => {
+      void Promise.resolve().then(task).catch((error) => {
+        bootError(label, error);
+      });
+    };
+    const ready = ctx.get("appReady");
+    if (ready?.onReady !== void 0) {
+      let started = false;
+      const listener = () => {
+        started = true;
+        run();
+      };
+      const dispose = ready.onReady(listener);
+      if (started) dispose();
+      else ctx.effect(() => dispose, `enpoi-jarvis ${label} readiness`);
+      return;
+    }
+    const timer = setTimeout(run, 0);
+    timer.unref?.();
+    ctx.effect(() => () => {
+      clearTimeout(timer);
+    }, `enpoi-jarvis ${label} start`);
+  };
+  afterReady("prompt migration", async () => {
     await migrateLegacyJarvisPrompt(
       ctx.get("settings"),
       settingsNamespace,
@@ -8629,9 +8686,7 @@ async function apply(ctx, loaderConfig) {
         else ctx.logger?.info(message);
       }
     );
-  } catch (error) {
-    ctx.logger?.warn(`enpoi-jarvis: prompt migration failed: ${error instanceof Error ? error.message : String(error)}`);
-  }
+  });
   const disposeTuiSection = registerJarvisTuiSection(ctx, settingsNamespace);
   if (disposeTuiSection !== void 0) ctx.effect(() => disposeTuiSection, "enpoi-jarvis tui settings section");
   const refreshRegistry = /* @__PURE__ */ new Map();
@@ -8643,10 +8698,10 @@ async function apply(ctx, loaderConfig) {
         refreshRegistry.set(name2, set);
       }
       set.add(refresher);
-      let disposed = false;
+      let disposed2 = false;
       return () => {
-        if (disposed) return;
-        disposed = true;
+        if (disposed2) return;
+        disposed2 = true;
         const current = refreshRegistry.get(name2);
         if (current === void 0) return;
         current.delete(refresher);
@@ -8681,23 +8736,20 @@ async function apply(ctx, loaderConfig) {
   try {
     const existed = registry?.list?.().some((workspace) => workspace.path === workdir) === true;
     if (!existed && registry?.createOwned !== void 0) {
-      const owned = await registry.createOwned("enpoi-jarvis", workdir, {
+      const owned = await withTimeout("workspace registration", registry.createOwned("enpoi-jarvis", workdir, {
         title: WORKSPACE_TITLE,
         tags: ["jarvis"],
         hideSessions: cfg().visibility.hideSessions
-      });
+      }), 3e3);
       workspaceId = String(owned.workspace.id);
       disposeWorkspace = owned.dispose;
     } else {
-      const workspace = await registry?.create?.(workdir, WORKSPACE_TITLE);
+      const workspace = registry?.create !== void 0 ? await withTimeout("workspace lookup", registry.create(workdir, WORKSPACE_TITLE), 3e3) : void 0;
       if (workspace !== void 0 && !existed) workspaceId = String(workspace.id);
     }
   } catch (error) {
     ctx.logger?.warn(`enpoi-jarvis: workspace registration failed: ${error instanceof Error ? error.message : String(error)}`);
   }
-  const stateFile = join6(dshHome(), "jarvis", "state.json");
-  const state = new StateStore(stateFile);
-  const memory = new JarvisMemory(resolveJarvisMemoryPath(cfg().memory.path));
   const settings = () => {
     const current = cfg();
     return {
@@ -9050,7 +9102,11 @@ async function apply(ctx, loaderConfig) {
   };
   const existingPresets = ctx.get("agentPresets");
   if (existingPresets?.register !== void 0) {
-    await registerPreset(existingPresets);
+    try {
+      await withTimeout("preset registration", registerPreset(existingPresets), 4e3);
+    } catch (error) {
+      bootError("preset registration", error);
+    }
   } else {
     const injectService = ctx.inject.bind(ctx);
     injectService(["agentPresets"], (child) => {
@@ -9061,7 +9117,11 @@ async function apply(ctx, loaderConfig) {
       timer.unref?.();
     })]);
   }
-  await core.start();
+  try {
+    await withTimeout("core.start", core.start(), 4e3);
+  } catch (error) {
+    bootError("core.start", error);
+  }
   let disposeDecider;
   if (useDecider && core !== void 0) {
     disposeDecider = approvalSeam?.registerDecider?.(makeJarvisDecider({
@@ -9072,13 +9132,24 @@ async function apply(ctx, loaderConfig) {
     }));
   }
   const ownedRoles = () => normalizeJarvisRoles(cfg().roles);
-  let disposeRoles = await registerJarvisRoles(ctx, ownedRoles(), cfg().subagents.roles ?? {});
+  let disposeRoles = async () => {
+  };
+  afterReady("role registration", async () => {
+    const dispose = await registerJarvisRoles(ctx, ownedRoles(), cfg().subagents.roles ?? {});
+    if (disposed) {
+      await dispose();
+      return;
+    }
+    disposeRoles = dispose;
+  });
   const capabilityNames = () => ["jarvis-hub", ...(cfg().mcpServers ?? []).filter((server) => server.enabled !== false && server.name.trim() !== "" && server.name !== "browser").map((server) => server.name.trim())];
   const syncCapabilities = async (names) => {
     const handle = ctx.get("settings");
     await syncJarvisCapabilities(handle, names ?? capabilityNames(), capabilityOwnership);
   };
-  await syncCapabilities();
+  afterReady("capability sync", async () => {
+    await syncCapabilities();
+  });
   const endpoint = new ProtocolEndpoint({
     port: cfg().listen.port,
     core,
@@ -9093,7 +9164,7 @@ async function apply(ctx, loaderConfig) {
   });
   let actualPort;
   try {
-    actualPort = await endpoint.listen();
+    actualPort = await withTimeout("endpoint.listen", endpoint.listen(), 3e3);
   } catch (error) {
     ctx.logger?.error(`enpoi-jarvis: protocol endpoint failed to bind port ${String(cfg().listen.port)}: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -9180,9 +9251,9 @@ async function apply(ctx, loaderConfig) {
   });
   adminRef = admin;
   ctx.effect(() => {
-    let disposed = false;
+    let disposed2 = false;
     void Promise.resolve().then(() => (init_remote(), remote_exports)).then(({ mountJarvisRemote: mountJarvisRemote2 }) => {
-      if (disposed) return;
+      if (disposed2) return;
       try {
         mountJarvisRemote2(ctx, admin);
       } catch (error) {
@@ -9192,7 +9263,7 @@ async function apply(ctx, loaderConfig) {
       ctx.logger?.warn(`enpoi-jarvis: remote import failed: ${error instanceof Error ? error.message : String(error)}`);
     });
     return () => {
-      disposed = true;
+      disposed2 = true;
     };
   }, "enpoi-jarvis remote namespace");
   const onVolatileUpdate = ctx.on.bind(ctx);
@@ -9244,7 +9315,9 @@ async function apply(ctx, loaderConfig) {
       ctx.logger?.warn(`enpoi-jarvis: skill filter reload failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
-  lastSkillSignature = (await computeExcludedSkills(ctx, cfg(), skillsDir)).join("\n");
+  afterReady("skill filter", async () => {
+    lastSkillSignature = (await computeExcludedSkills(ctx, cfg(), skillsDir)).join("\n");
+  });
   let skillRefreshTimer;
   const disposeSkillsChange = onToolsChange("skills/change", () => {
     if (skillRefreshTimer !== void 0) return;
@@ -9255,6 +9328,7 @@ async function apply(ctx, loaderConfig) {
     skillRefreshTimer.unref?.();
   });
   ctx.effect(() => () => {
+    disposed = true;
     void (async () => {
       setJarvisSelfAdminService(void 0);
       clearInterval(embedTimer);

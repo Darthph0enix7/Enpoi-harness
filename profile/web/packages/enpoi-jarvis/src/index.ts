@@ -301,7 +301,7 @@ async function computeExcludedSkills(ctx: Context, config: Config, skillsDir: st
   const include = new Set(config.skills.include ?? [])
   try {
     const skills = ctx.get('skills') as { list?: (options?: Record<string, unknown>) => Promise<{ name: string }[]> } | undefined
-    const globalSkills = await skills?.list?.({}) ?? []
+    const globalSkills = await withTimeout('skills.list', Promise.resolve(skills?.list?.({})), SKILL_LIST_TIMEOUT_MS) ?? []
     return globalSkills.map(skill => skill.name).filter(name => !include.has(name) && !jarvisNames.has(name))
   } catch {
     return []
@@ -405,6 +405,37 @@ async function presetPlugins(config: Config, ctx: Context, workdir: string): Pro
 }
 
 /**
+ * Upper bound for one boot-path await. A slow or wedged dependency (settings
+ * reload, registry, endpoint) must never keep the host from completing boot:
+ * the work continues in the background and the timeout is recorded on the
+ * plugin status (`state.lastError`).
+ */
+const BOOT_AWAIT_MS = 5_000
+/** Bound for the global skill roster read during preset composition. */
+const SKILL_LIST_TIMEOUT_MS = 2_000
+
+/** Await `work` for at most `ms`; reject with a labelled timeout otherwise. */
+async function withTimeout<T>(label: string, work: Promise<T> | undefined, ms = BOOT_AWAIT_MS): Promise<T> {
+  if (work === undefined) throw new Error(`boot await "${label}" was not started`)
+  // The race below may settle first; keep a late rejection handled.
+  work.catch(() => {})
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`boot await "${label}" timed out after ${String(ms)}ms`))
+        }, ms)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+/**
  * Compose the plugin: workspace, preset, roles, endpoint and memory.
  * Every addition is disposed with the plugin.
  */
@@ -444,9 +475,45 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   // no loader entry is attached (tests, bare mounts).
   const settingsNamespace = (ctx.fiber as unknown as { entry?: { options?: { id?: string } } } | undefined)?.entry?.options?.id ?? 'enpoi-jarvis'
   const capabilityOwnership = capabilityOwnershipFile(dshHome())
+  const stateFile = join(dshHome(), 'jarvis', 'state.json')
+  const state = new StateStore(stateFile)
+  const memory = new JarvisMemory(resolveJarvisMemoryPath(cfg().memory.path))
+  let disposed = false
+  const bootError = (label: string, error: unknown): void => {
+    const message = error instanceof Error ? error.message : String(error)
+    state.setLastError(`boot ${label} failed: ${message}`.slice(0, 500))
+    ctx.logger?.warn(`enpoi-jarvis: ${label} failed: ${message}`)
+  }
+  /**
+   * Run boot work that must not block the host: after the launcher commits
+   * readiness when `appReady` is present, otherwise on the next tick.
+
+   * Settings writes and registrations issued from `apply` can trigger a live
+   * profile reload; awaiting one during boot deadlocks the loader on the very
+   * plugin still activating. Everything scheduled here continues outside apply
+   * and reports failure on the plugin status.
+   */
+  const afterReady = (label: string, task: () => Promise<void> | void): void => {
+    const run = (): void => {
+      void Promise.resolve().then(task).catch((error: unknown) => { bootError(label, error) })
+    }
+    const ready = ctx.get('appReady') as { onReady?: (listener: () => void) => () => void } | undefined
+    if (ready?.onReady !== undefined) {
+      let started = false
+      const listener = (): void => { started = true; run() }
+      const dispose = ready.onReady(listener)
+      if (started) dispose()
+      else ctx.effect(() => dispose, `enpoi-jarvis ${label} readiness`)
+      return
+    }
+    const timer = setTimeout(run, 0)
+    timer.unref?.()
+    ctx.effect(() => () => { clearTimeout(timer) }, `enpoi-jarvis ${label} start`)
+  }
   // Strip the legacy Jarvis tool-ban sentence from a live operator prompt when
-  // it matches the shipped text verbatim (tool absence now enforces it).
-  try {
+  // it matches the shipped text verbatim (tool absence now enforces it). The
+  // migration is a settings write, so it runs once the host is ready.
+  afterReady('prompt migration', async () => {
     await migrateLegacyJarvisPrompt(
       ctx.get('settings') as Parameters<typeof migrateLegacyJarvisPrompt>[0],
       settingsNamespace,
@@ -455,9 +522,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
         else ctx.logger?.info(message)
       },
     )
-  } catch (error) {
-    ctx.logger?.warn(`enpoi-jarvis: prompt migration failed: ${error instanceof Error ? error.message : String(error)}`)
-  }
+  })
   // TUI settings section: registered through the TUI's plugin seam when one is
   // mounted; the plugin fiber disposes it when disabled/removed.
   const disposeTuiSection = registerJarvisTuiSection(ctx, settingsNamespace)
@@ -513,13 +578,15 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   try {
     const existed = registry?.list?.().some(workspace => workspace.path === workdir) === true
     if (!existed && registry?.createOwned !== undefined) {
-      const owned = await registry.createOwned('enpoi-jarvis', workdir, {
+      const owned = await withTimeout('workspace registration', registry.createOwned('enpoi-jarvis', workdir, {
         title: WORKSPACE_TITLE, tags: ['jarvis'], hideSessions: cfg().visibility.hideSessions,
-      })
+      }), 3_000)
       workspaceId = String(owned.workspace.id)
       disposeWorkspace = owned.dispose
     } else {
-      const workspace = await registry?.create?.(workdir, WORKSPACE_TITLE)
+      const workspace = registry?.create !== undefined
+        ? await withTimeout('workspace lookup', registry.create(workdir, WORKSPACE_TITLE), 3_000)
+        : undefined
       if (workspace !== undefined && !existed) workspaceId = String(workspace.id)
     }
   } catch (error) {
@@ -527,9 +594,6 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   }
 
   // ── state, memory, executor, core ────────────────────────────────────────
-  const stateFile = join(dshHome(), 'jarvis', 'state.json')
-  const state = new StateStore(stateFile)
-  const memory = new JarvisMemory(resolveJarvisMemoryPath(cfg().memory.path))
   const settings = () => {
     const current = cfg()
     return {
@@ -908,7 +972,11 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   }
   const existingPresets = ctx.get('agentPresets') as Parameters<typeof registerPreset>[0]
   if (existingPresets?.register !== undefined) {
-    await registerPreset(existingPresets)
+    try {
+      await withTimeout('preset registration', registerPreset(existingPresets), 4_000)
+    } catch (error) {
+      bootError('preset registration', error)
+    }
   } else {
     const injectService = ctx.inject.bind(ctx) as (services: string[], callback: (child: Context) => void) => unknown
     injectService(['agentPresets'], child => {
@@ -919,7 +987,11 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     await Promise.race([presetReady, new Promise<void>(resolve => { const timer = setTimeout(resolve, 3000); timer.unref?.() })])
   }
 
-  await core.start()
+  try {
+    await withTimeout('core.start', core.start(), 4_000)
+  } catch (error) {
+    bootError('core.start', error)
+  }
 
   // ── asks through the W66 decider seam ────────────────────────────────────
   let disposeDecider: (() => void) | undefined
@@ -934,7 +1006,15 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
 
   // ── roles ────────────────────────────────────────────────────────────────
   const ownedRoles = (): JarvisOwnedRole[] => normalizeJarvisRoles(cfg().roles)
-  let disposeRoles = await registerJarvisRoles(ctx, ownedRoles(), cfg().subagents.roles ?? {})
+  // Role registration mirrors owned roles into enpoi-orchestration settings,
+  // which is a live profile write. Run it after readiness so the write never
+  // reloads the profile while this plugin's apply is still settling.
+  let disposeRoles: () => Promise<void> = async () => {}
+  afterReady('role registration', async () => {
+    const dispose = await registerJarvisRoles(ctx, ownedRoles(), cfg().subagents.roles ?? {})
+    if (disposed) { await dispose(); return }
+    disposeRoles = dispose
+  })
   // The capabilities guard gates every mcp__* tool on its operator toggle.
   // Declare this plugin's owned servers once (never override an explicit
   // operator value); best-effort when the settings service is unavailable.
@@ -943,7 +1023,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     const handle = ctx.get('settings') as CapabilitySettingsHandle | undefined
     await syncJarvisCapabilities(handle, names ?? capabilityNames(), capabilityOwnership)
   }
-  await syncCapabilities()
+  afterReady('capability sync', async () => { await syncCapabilities() })
 
   // ── protocol endpoint ────────────────────────────────────────────────────
   const endpoint = new ProtocolEndpoint({
@@ -958,7 +1038,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   })
   let actualPort: number | undefined
   try {
-    actualPort = await endpoint.listen()
+    actualPort = await withTimeout('endpoint.listen', endpoint.listen(), 3_000)
   } catch (error) {
     ctx.logger?.error(`enpoi-jarvis: protocol endpoint failed to bind port ${String(cfg().listen.port)}: ${error instanceof Error ? error.message : String(error)}`)
   }
@@ -1111,7 +1191,9 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
       ctx.logger?.warn(`enpoi-jarvis: skill filter reload failed: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
-  lastSkillSignature = (await computeExcludedSkills(ctx, cfg(), skillsDir)).join('\n')
+  afterReady('skill filter', async () => {
+    lastSkillSignature = (await computeExcludedSkills(ctx, cfg(), skillsDir)).join('\n')
+  })
   let skillRefreshTimer: ReturnType<typeof setTimeout> | undefined
   const disposeSkillsChange = onToolsChange('skills/change', () => {
     if (skillRefreshTimer !== undefined) return
@@ -1121,6 +1203,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
 
   // ── disposal: remove registrations, keep the memory store by default ─────
   ctx.effect(() => () => {
+    disposed = true
     void (async () => {
       setJarvisSelfAdminService(undefined)
       clearInterval(embedTimer)

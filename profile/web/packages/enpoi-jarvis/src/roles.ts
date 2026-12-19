@@ -12,6 +12,7 @@
  * two legacy personas are written into the operator settings map and removed
  * on disposal. It never touches a role the operator already defined.
  */
+import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
 import { JARVIS_ROLE_IDS, JARVIS_ROLES } from './prompt.ts'
 import { reportRouteDiagnostic, resolveRouteReference } from './routes.ts'
@@ -244,7 +245,10 @@ export async function registerJarvisRoles(
           ...role.skills.length > 0 ? { skills: [...role.skills] } : {},
         }
         touched[role.id] = entry
-        ops.push({ op: 'set', path: ['roles', role.id], value: entry })
+        // Boot mirrors the owned roles into settings; when an earlier mirror
+        // already carries this exact entry, skip the write entirely (a no-op
+        // row edit still costs a live settings update and profile write).
+        if (!isDeepStrictEqual(existing[role.id], entry)) ops.push({ op: 'set', path: ['roles', role.id], value: entry })
       }
       for (const id of Object.keys(touched)) {
         if (ownedIds.has(id)) continue

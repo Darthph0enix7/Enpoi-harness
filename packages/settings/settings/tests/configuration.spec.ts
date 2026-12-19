@@ -63,6 +63,37 @@ it('drops a retired chain the live row carries when a settings write merges it',
   expect(readFileSync(profile.patchPath, 'utf8')).toContain('chain: stable')
 })
 
+it('defers a boot-time write to an active sibling entry until readiness so apply never waits on a reload', async () => {
+  // Hang shape: during boot a plugin's apply writes settings for another
+  // entry that is already ACTIVE. Applying that write live reloads the
+  // profile while the Loader is still waiting on the writer's own apply.
+  const order: string[] = []
+  const { ctx, profile, commitReady } = await fixture({
+    appReady: 'pending',
+    hmr: false,
+    apply: async (context: Context) => {
+      order.push('apply-start')
+      // Must resolve immediately: the write is queued for readiness, not
+      // awaited through a live profile update during boot.
+      await context.settings.mutate('second', [{ op: 'set', path: ['count'], value: 9 }])
+      order.push('apply-end')
+    },
+  })
+  // Both probe entries write from inside their apply and both resolve while readiness is pending.
+  expect(order.filter(step => step === 'apply-end')).toHaveLength(order.filter(step => step === 'apply-start').length)
+  expect(order.at(-1)).toBe('apply-end')
+  const countOf = (ns: string) => (ctx.settings.describe().find(row => row.ns === ns)!.value as { count: number }).count
+  // Nothing landed during boot.
+  expect(countOf('second')).toBe(2)
+  expect(parse(readFileSync(profile.patchPath, 'utf8'))).not.toContainEqual(
+    expect.objectContaining({ id: 'second', config: expect.objectContaining({ count: 9 }) }),
+  )
+  commitReady()
+  await vi.waitFor(() => { expect(countOf('second')).toBe(9) })
+  const rows = parse(readFileSync(profile.patchPath, 'utf8')) as Array<{ id?: string; config?: Record<string, unknown> }>
+  expect(rows.find(row => row.id === 'second')?.config).toMatchObject({ count: 9 })
+})
+
 it('applies a plugin\'s own settings write from inside its apply without deadlocking', async () => {
   const { ctx, profile } = await fixture({
     apply: async (context: Context, config: unknown) => {

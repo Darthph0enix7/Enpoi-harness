@@ -709,10 +709,25 @@ export class SettingsForms extends Service {
   private async write(
     ns: string,
     change: (current: Record<string, unknown>, base: Record<string, unknown>, schema: z) => Record<string, unknown>,
-    expected?: number, paths: readonly (readonly string[])[] = [],
+    expected?: number, paths: readonly (readonly string[])[] = [], settled = false,
   ): Promise<void> {
     const entry = this.ownerContext.configEditor.entries().find(row => row.options.id === ns)
     if (entry === undefined) throw new Error(`No configurable plugin entry "${ns}"`)
+    // A plugin's apply may write settings for a sibling entry that is already
+    // ACTIVE (for example a roles/capabilities mirror into another plugin).
+    // Applying that write live reloads the profile tree while the boot Loader
+    // is still waiting on the writer's own apply: a deadlock the target-entry
+    // check below cannot see. Defer every boot-time write until the launcher
+    // commits readiness and resolve the caller now; the retry re-reads current
+    // state after boot and takes the normal active-entry path.
+    if (!settled && this.afterReadiness(ns, () => {
+      void this.write(ns, change, undefined, paths, true).catch((error: unknown) => {
+        this.ownerContext.logger.warn(
+          'settings: deferred boot write to "%s" failed: %s', ns,
+          error instanceof Error ? error.message : String(error),
+        )
+      })
+    })) return
     // A plugin may persist its own config from inside its `apply`. Its fiber is
     // not ACTIVE yet, and the live-update path below resolves through that same
     // fiber, so awaiting it here would deadlock the apply on itself. Queue the
@@ -765,6 +780,34 @@ export class SettingsForms extends Service {
     // moves the descriptor generation: do it here before projecting the write.
     this.generation += 1
     this.describe()
+  }
+
+  /**
+   * Defer a write while the launcher has not yet committed application
+   * readiness. Returns true when the write was scheduled for later; false when
+   * the host is ready already (or exposes no readiness signal).
+   * @param ns - target profile entry id, for logging.
+   * @param run - callback that re-issues the write once ready.
+   * @returns whether the caller should return without applying the write now.
+   */
+  private afterReadiness(ns: string, run: () => void): boolean {
+    const ready = this.ownerContext.get('appReady') as { onReady?: (listener: () => void) => () => void } | undefined
+    if (ready?.onReady === undefined) return false
+    let synchronous = true
+    let committed = false
+    const deferred: { run?: () => void } = {}
+    const dispose = ready.onReady(() => {
+      committed = true
+      if (!synchronous) deferred.run?.()
+    })
+    synchronous = false
+    if (committed) { dispose(); return false }
+    deferred.run = () => {
+      dispose()
+      this.ownerContext.logger.info('settings: applying the boot-time write to "%s" after application readiness', ns)
+      run()
+    }
+    return true
   }
 
   /** Run a settings write after the target plugin's activation settles. */
