@@ -4495,7 +4495,7 @@ describe('interrupt broadcasts to deployment-held resources', () => {
       const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
       await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
       const seen: SessionId[] = []
-      ctx.on('subagent/interrupted', id => { seen.push(id) })
+      ctx.on('subagent/interrupted', (id) => { seen.push(id) })
       ctx.subagents.interrupt(started.childId, { kind: 'ancestor', agent: parent })
       expect(seen).toEqual([started.childId])
       hold.resolve(undefined)
@@ -4780,6 +4780,53 @@ describe('child stall watchdog', () => {
         expect(child?.session.snapshotEvents().some(event =>
           event.type === 'tool/call' && event.data.name === 'forever-work')).toBe(true)
       })
+      await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) }, { timeout: 5_000 })
+      const notice = settlementNotices(parent)[0]!
+      expect(notice.stopReason).toBe('error')
+      expect(notice.text).toContain('(code: CHILD_STALLED)')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  }, 15_000)
+
+  it('keeps a child alive while a forwarded approval ask is pending, then stalls after it settles', async () => {
+    const adapter = new GatedAdapter([
+      { chunks: toolCallResponse('t1', 'forever-work', {}) },
+      { chunks: textResponse('parent ack') },
+    ])
+    const { ctx, parent } = await setupWith(adapter, { stallTimeoutMs: 60 })
+    let pending = true
+    ctx.provide('forwardedApprovals', {
+      resolves: () => false,
+      pending: (session: unknown) => pending && (session as { header?: { parentSession?: string } }).header?.parentSession === parent.id,
+    } as never)
+    ctx.tools.register(defineTool({
+      name: 'forever-work',
+      description: 'never settles unless its signal aborts',
+      parameters: {},
+      output: {
+        schema: { type: 'object', additionalProperties: false, properties: {} },
+        render: () => [{ type: 'text', text: 'never' }],
+      },
+      execute: async (_args, exec) => new Promise((_resolve, reject) => {
+        const abort = (): void => { reject(new Error('aborted')) }
+        if (exec.signal.aborted) abort()
+        else exec.signal.addEventListener('abort', abort, { once: true })
+      }),
+    }))
+    try {
+      const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+      const child = ctx.agents.get(started.childId)!
+      await vi.waitFor(() => {
+        expect(child.session.snapshotEvents().some(event =>
+          event.type === 'tool/call' && event.data.name === 'forever-work')).toBe(true)
+      })
+      // Several stall deadlines pass: the pending approval exempts the child.
+      await new Promise(resolve => setTimeout(resolve, 220))
+      expect(settlementNotices(parent)).toHaveLength(0)
+      expect(child.status).toBe('running')
+      // Once the approval settles (pending false), the normal watchdog applies.
+      pending = false
       await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) }, { timeout: 5_000 })
       const notice = settlementNotices(parent)[0]!
       expect(notice.stopReason).toBe('error')

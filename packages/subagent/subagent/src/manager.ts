@@ -1217,7 +1217,10 @@ export class SubagentManager {
    * Bound a child epoch that produces no durable activity. Activity is any
    * session event or streamed assistant frame, so a model that keeps streaming
    * and a tool that keeps emitting progress never trip the watchdog; a provider
-   * that never returns, or a forwarded approval nobody answers, does.
+   * that never returns does. A child waiting on a forwarded approval ask (a
+   * human card or the root's policy decision) is exempt while the ask is
+   * pending: the forwarder's approval/park timeout bounds that wait and settles
+   * the ask, so the watchdog must not kill the child mid-approval.
    *
    * An open tool call (a durable `tool/call` with no matching `tool/result`) is
    * itself activity: a long `bash`/`job`-style tool is silent by nature and
@@ -1270,6 +1273,23 @@ export class SubagentManager {
       // Idle means the settlement watcher owns the next transition; the stall
       // deadline bounds a live turn, not the gap before a claim.
       if (child.status !== 'running') return
+      // A child blocked on a forwarded approval ask is waiting for its decision,
+      // not stalled: the forwarder's card/park timeout bounds the wait and
+      // settles the ask. Keep the child alive and re-arm the watchdog.
+      let approvalPending = false
+      try {
+        const forwarded = this.ctx.get('forwardedApprovals') as
+          | { pending?: (session: unknown) => boolean }
+          | undefined
+        approvalPending = forwarded?.pending?.(child.session) === true
+      } catch (_error: unknown) {
+        // An optional deployment seam must never disable the watchdog.
+        approvalPending = false
+      }
+      if (approvalPending) {
+        timer = setTimeout(fire, timeout)
+        return
+      }
       // A running tool call that is still inside its own timeout is work in
       // progress, not a stall: re-arm for the nearest outstanding budget.
       const now = Date.now()
