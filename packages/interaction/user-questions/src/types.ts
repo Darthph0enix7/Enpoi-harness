@@ -132,7 +132,30 @@ declare module '@deepseek-ai/dsh-llm' {
      * @persistenceAttribution
      */
     'user-question-reply': { kind: 'user-question-reply'; callId: ToolCallId; outcome: 'answered' }
+    /**
+     * Notice delivered to a dispatching parent agent when a delegated child
+     * asks a question. It is the parent's model-visible prompt to answer with
+     * `answer_child` or forward it with `escalate_to_user`; the child's own
+     * `ask_user_question` call awaits the answer, not a new turn.
+     * @persistenceAttribution
+     */
+    'subagent-question': SubagentQuestionMessageSource
   }
+}
+
+/** Durable attribution for one child question delivered into its parent session. */
+export interface SubagentQuestionMessageSource {
+  readonly kind: 'subagent-question'
+  /** A runtime notice rendered as a compact transcript line (`notice` context form). */
+  readonly form: 'notice'
+  /** Session id of the child whose `ask_user_question` call is waiting. */
+  readonly childSessionId: string
+  /** Display role of the asking child, derived from its durable descriptor label. */
+  readonly childRole: string
+  /** Short task title of the child, when its descriptor carries one beside the role. */
+  readonly childTitle?: string
+  /** Question ids in the awaited batch, in ask order. */
+  readonly questionIds: string[]
 }
 
 declare module '@deepseek-ai/dsh-session-projection/types' {

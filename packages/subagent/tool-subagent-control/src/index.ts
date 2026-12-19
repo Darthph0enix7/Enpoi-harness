@@ -15,6 +15,7 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { ROOT_AGENT_NAME } from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-agent-team'
+import { registerChildQuestionTools } from './child-question-tools.ts'
 import { registerListAgents } from './list-agents.ts'
 import { registerWaitAgent } from './wait-agent.ts'
 
@@ -41,6 +42,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   const interrupt = config.interrupt !== false
   const listAgents = registerListAgents(ctx)
   registerWaitAgent(ctx)
+  registerChildQuestionTools(ctx)
   const sendMessage = defineTool({
     name: 'send_message',
     description:

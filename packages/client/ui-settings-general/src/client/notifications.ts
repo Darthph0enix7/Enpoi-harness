@@ -21,6 +21,8 @@ export interface NotificationPreferences {
   notifyOnFailures: boolean
   /** Whether Context Keeper/summariser fold outcomes notify. */
   includeContextSummaries: boolean
+  /** Whether pending approval asks notify. */
+  includeApprovals: boolean
 }
 
 /** Shipped notification preference defaults. */
@@ -30,6 +32,7 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = Object.
   notifyWhenFocused: false,
   notifyOnFailures: true,
   includeContextSummaries: true,
+  includeApprovals: true,
 })
 
 /** Browser permission state, including the unsupported non-secure case. */
@@ -42,6 +45,7 @@ export const NOTIFICATION_FIELDS = {
   notifyWhenFocused: 'desktopNotificationsFocused',
   notifyOnFailures: 'desktopNotificationsFailures',
   includeContextSummaries: 'desktopNotificationsContext',
+  includeApprovals: 'desktopNotificationsApprovals',
 } as const
 
 /** Structural view of the Host Config section as the browser receives it. */
@@ -51,6 +55,7 @@ export interface NotificationConfigFields {
   desktopNotificationsFocused?: boolean | undefined
   desktopNotificationsFailures?: boolean | undefined
   desktopNotificationsContext?: boolean | undefined
+  desktopNotificationsApprovals?: boolean | undefined
 }
 
 /**
@@ -65,6 +70,7 @@ export function notificationPreferencesOf(fields: NotificationConfigFields | und
     notifyWhenFocused: fields?.desktopNotificationsFocused ?? DEFAULT_NOTIFICATION_PREFERENCES.notifyWhenFocused,
     notifyOnFailures: fields?.desktopNotificationsFailures ?? DEFAULT_NOTIFICATION_PREFERENCES.notifyOnFailures,
     includeContextSummaries: fields?.desktopNotificationsContext ?? DEFAULT_NOTIFICATION_PREFERENCES.includeContextSummaries,
+    includeApprovals: fields?.desktopNotificationsApprovals ?? DEFAULT_NOTIFICATION_PREFERENCES.includeApprovals,
   }
 }
 
@@ -387,6 +393,40 @@ export function shouldNotifyContextFold(input: {
   if ((input.status === 'failed' || input.status === 'timed-out') && !input.preferences.notifyOnFailures) return false
   if (input.viewingSession && !input.preferences.notifyWhenFocused) return false
   return !input.duplicate
+}
+
+/** Whether one pending approval ask should raise a desktop notification. */
+export function shouldNotifyApproval(input: {
+  readonly preferences: NotificationPreferences
+  readonly permission: NotificationPermissionState
+  readonly viewingSession: boolean
+  readonly duplicate: boolean
+}): boolean {
+  if (!input.preferences.enabled || input.permission !== 'granted') return false
+  if (!input.preferences.includeApprovals) return false
+  if (input.viewingSession && !input.preferences.notifyWhenFocused) return false
+  return !input.duplicate
+}
+
+/** Localized title for one pending approval ask: `Approval needed — <role> in <session>`. */
+export function approvalNotificationTitle(
+  role: string,
+  sessionTitle: string,
+  t: NotificationTranslate,
+): string {
+  const cleanRole = role.trim() === '' ? t('notification.fallbackSubagent') : role.trim()
+  const cleanSession = sessionTitle.trim() === '' ? '' : sessionTitle.trim()
+  return cleanSession === ''
+    ? t('notification.approvalNeededBare', { role: cleanRole })
+    : t('notification.approvalNeeded', { role: cleanRole, session: cleanSession })
+}
+
+/** Storage key prefix for pending-approval notification dedupe. */
+export const APPROVAL_DEDUPE_PREFIX = 'approval:'
+
+/** Dedupe key for one pending approval ask. */
+export function approvalNotificationKey(askId: string): string {
+  return `${APPROVAL_DEDUPE_PREFIX}${askId}`
 }
 
 /** Storage key prefix for Context summary notification dedupe. */

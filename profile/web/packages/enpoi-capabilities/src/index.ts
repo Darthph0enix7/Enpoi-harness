@@ -18,6 +18,7 @@
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import type { ContextFormed, GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { hasOpenTurn } from '@deepseek-ai/dsh-user-approval'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 
@@ -1725,14 +1726,9 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
    * No `callId`: the parent session has no correlated tool call, so the card
    * renders without tool detail and the child's own log keeps the call identity.
    */
-  function requestRootApproval(query: RootAskQuery): Promise<ApprovalOutcome> {
-    const approval = ctx.get('approval') as {
-      request?: (request: Record<string, unknown>) => Promise<ApprovalOutcome>
-    } | undefined
-    if (approval?.request === undefined) {
-      return Promise.reject(new Error('the approval service is not composed'))
-    }
-    return approval.request({
+  /** The approval-request payload shared by the turn-enclosed and idle paths. */
+  function rootApprovalPayload(query: RootAskQuery): Record<string, unknown> {
+    return {
       agent: query.root.agent,
       toolName: query.toolName,
       reason: query.reason,
@@ -1750,7 +1746,58 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
         depth: query.origin.depth,
       },
       ...query.originCallId === undefined ? {} : { originCallId: query.originCallId },
-    })
+    }
+  }
+
+  function requestRootApproval(query: RootAskQuery): Promise<ApprovalOutcome> {
+    const approval = ctx.get('approval') as {
+      request?: (request: Record<string, unknown>) => Promise<ApprovalOutcome>
+    } | undefined
+    if (approval?.request === undefined) {
+      return Promise.reject(new Error('the approval service is not composed'))
+    }
+    return approval.request(rootApprovalPayload(query))
+  }
+
+  /**
+   * Present one forwarded ask as the normal approval card while the root sits
+   * between turns. The turn-enclosed `approval.request()` refuses an idle ask
+   * (its audit pair must sit inside a turn), so this uses the same
+   * turn-independent `approval/request` waterfall the peer remote-ask path
+   * (W84) raises: every answering client receives the standard pending-ask
+   * card on the root session and the first answer wins through the shared
+   * waterfall. With no attached owner client the ask throws so the forwarder
+   * keeps it parked and replays at the root's next turn instead of showing a
+   * card nobody can see.
+   */
+  function requestRootApprovalWhileIdle(query: RootAskQuery): Promise<ApprovalOutcome> {
+    const agent = query.root.agent as object | undefined
+    if (agent === undefined || agent === null) {
+      return Promise.reject(new Error('the root agent is unavailable'))
+    }
+    if (query.signal?.aborted === true) return Promise.resolve('cancelled')
+    const gateway = ctx.get('typertGateway') as { hasLiveClient?: () => boolean } | undefined
+    if (gateway?.hasLiveClient?.() === false) {
+      return Promise.reject(new Error('no attached client can show the approval card'))
+    }
+    const payload = rootApprovalPayload(query)
+    const waterfall = (ctx as unknown as {
+      waterfall?: (target: unknown, event: string, request: unknown, next: () => Promise<ApprovalOutcome>) => Promise<ApprovalOutcome>
+    }).waterfall
+    if (waterfall === undefined) {
+      return Promise.reject(new Error('the approval waterfall is unavailable'))
+    }
+    try {
+      return waterfall.call(
+        ctx,
+        scopeTarget(agent, agent),
+        'approval/request',
+        payload,
+        () => Promise.resolve<ApprovalOutcome>('unavailable'),
+      )
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)))
+    }
   }
 
   /**
@@ -1842,6 +1889,7 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
     modeOf: rootModeOf,
     parentAllowsRail,
     askRoot: requestRootApproval,
+    askRootIdle: requestRootApprovalWhileIdle,
     recommendation: forwardedRecommendation,
     parentAllowsAsk,
     isRootIdle: (root: RootHandle) => {

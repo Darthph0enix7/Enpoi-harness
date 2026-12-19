@@ -44,7 +44,7 @@ This table connects model-visible tool names to the plugin package and service s
 | `@deepseek-ai/dsh-tool-session-query` | `session_event_read`, `session_event_search`, `session_event_trace`, `session_search`, `session_trace` | `ctx.tools`, `ctx.systemPrompt`, `ctx.sessionQuery`, `ctx.agents`, `a calling Agent for workspace authority` | `tool/call`, `tool/result` | - | The five read-only tools hide provider cursors and authorize every result from the immutable calling agent session. The package is opt-in; compositions that need enforced deadlines or bounded inline output also mount the generic timeout or spill policies. |
 | `@deepseek-ai/dsh-experimental-tool-subagent-oar` | `subagent_oar` | `ctx.tools`, `ctx.subagents` | `tool/call`, `tool/result`, `parent subagent catalog and completion notices` | - | The subagent_oar tool selects among configured aliases for external providers. This catalog shows Codex and Claude Code aliases; each deployment chooses its providers. Native model and permission settings belong to the selected provider configuration. |
 | `@deepseek-ai/dsh-tool-subagent` | `list_subagent_models`, `subagent` | `ctx.tools`, `ctx.subagents`, `ctx.systemPrompt`, `ctx.sessionProjections`, `ctx.llm for model discovery and selected-route validation` | `tool/call`, `tool/result`, `child session events through the chosen provider` | `subagent`, `subagent_fork` | The load-time `toolName` selects the delegation name (default `subagent`); `modelSelection` adds optional route fields. `modelDiscovery` defaults off and registers shared discovery on one instance per scope. Web and Desktop presets enable spawn discovery and route fields and leave `subagent_fork` route fields disabled. The Host settings service records authorization for each new top-level Session; child Sessions inherit it. Without a recorded policy, discovery and explicit selection permit only the current parent route. Every delegation returns the child's name promptly; local children accept follow-ups, while external backends report their single execution automatically. |
-| `@deepseek-ai/dsh-tool-subagent-control` | `interrupt_agent`, `list_agents`, `send_message`, `wait_agent` | `ctx.tools`, `ctx.subagents`, `ctx.agents` | `tool/call`, `tool/result`, `child session events through ctx.subagents` | - | The shared control tools discover and contact agents in the subagent tree, interrupt owned descendants, and wait for input in the caller’s inbox. Provider-bound `tool-subagent` instances supply delegation tools. |
+| `@deepseek-ai/dsh-tool-subagent-control` | `answer_child`, `escalate_to_user`, `interrupt_agent`, `list_agents`, `send_message`, `wait_agent` | `ctx.tools`, `ctx.subagents`, `ctx.agents` | `tool/call`, `tool/result`, `child session events through ctx.subagents` | - | The shared control tools discover and contact agents in the subagent tree, interrupt owned descendants, and wait for input in the caller’s inbox. Provider-bound `tool-subagent` instances supply delegation tools. |
 | `@deepseek-ai/dsh-tool-jobs` | `job_kill`, `job_list`, `job_output` | `ctx.tools`, `ctx.jobs`, `ctx.systemPrompt` | `tool/call`, `tool/result`, `user/message via agent.inject() for background completion notices` | - | The kind-agnostic background-job controller: background bash commands and PTY sends are read, listed, and killed through the same three tools. Loading the plugin attaches the controller that arms producers' `ctx.jobs.start()`. |
 | `@deepseek-ai/dsh-tool-agent-team` | `team_task_create`, `team_task_get`, `team_task_list`, `team_task_update` | `ctx.tools`, `ctx.systemPrompt`, `ctx.agentTeams`, `ctx.subagents`, `an exact live Team member Agent` | `tool/call`, `team/task`, `tool/result` | - | Four task-board tools share the subagent tree’s root Session. Enabling Team mode on the root Session adds task-board guidance alongside standard subagent delegation and control tools. Standard subagent controls provide required identity independently of Team mode; their result report instruction appears only while Team mode is off. |
 | `@deepseek-ai/dsh-tool-todo` | `todo_write` | `ctx.tools`, `owning Agent session` | `tool/call`, `todo/write`, `tool/result` | - | todo_write is session-owned state; UIs render the latest todo/write event as a checklist. `allowParallelInProgress` is required with no default, so the catalog states its choice: `true`, whose description invites several `in_progress` items. A deployment choosing `false` receives the same tool with a description asking for exactly one active task. |
@@ -2308,6 +2308,57 @@ The load-time `toolName` selects the delegation name (default `subagent`); `mode
 <a id="deepseek-aidsh-tool-subagent-control"></a>
 
 ## `@deepseek-ai/dsh-tool-subagent-control`
+
+### `answer_child`
+
+Answer a pending question from a child agent as the user would. The child's ask_user_question call resumes with your answer. Answer implementation, codebase, and project-context questions yourself naturally as the user would; escalate anything about the user's taste, preferences, alternatives with trade-offs, cost, or irreversible/destructive choices. childId is the child's name or session id shown with its question.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "childId": {
+      "type": "string",
+      "description": "The waiting child: its agent name (from the question notice) or its session id."
+    },
+    "answer": {
+      "type": "string",
+      "description": "Your answer to the child, written naturally as the user would answer."
+    }
+  },
+  "required": [
+    "childId",
+    "answer"
+  ]
+}
+```
+
+Source: [`packages/subagent/tool-subagent-control/src/child-question-tools.ts`](../packages/subagent/tool-subagent-control/src/child-question-tools.ts)
+
+### `escalate_to_user`
+
+Forward a pending child agent's question to the user instead of answering it yourself. The user sees the child's original question, optionally prefixed with your framing, on the normal question card; their answer is delivered to the child's waiting ask_user_question call. Answer implementation, codebase, and project-context questions yourself naturally as the user would; escalate anything about the user's taste, preferences, alternatives with trade-offs, cost, or irreversible/destructive choices. Use this when only the user can decide; returns once the user has answered.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "childId": {
+      "type": "string",
+      "description": "The waiting child: its agent name (from the question notice) or its session id."
+    },
+    "framing": {
+      "type": "string",
+      "description": "Optional short context line prepended to the child's question so the user knows why they are being asked."
+    }
+  },
+  "required": [
+    "childId"
+  ]
+}
+```
+
+Source: [`packages/subagent/tool-subagent-control/src/child-question-tools.ts`](../packages/subagent/tool-subagent-control/src/child-question-tools.ts)
 
 ### `interrupt_agent`
 

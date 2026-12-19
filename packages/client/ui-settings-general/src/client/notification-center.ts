@@ -6,9 +6,10 @@
  * focused tab already shows, and lets one tab per browser raise them.
  */
 import {
-  NotificationDedupe, NotificationLeader, contextFoldNotificationBody, contextFoldNotificationKey,
+  NotificationDedupe, NotificationLeader, approvalNotificationKey, approvalNotificationTitle,
+  contextFoldNotificationBody, contextFoldNotificationKey,
   contextFoldNotificationTitle, formatModelLabel, notificationBody, notificationTag, notificationTitle,
-  resolvePresetDisplayName, resolveSubagentDisplayName, shouldNotify, shouldNotifyContextFold,
+  resolvePresetDisplayName, resolveSubagentDisplayName, shouldNotify, shouldNotifyApproval, shouldNotifyContextFold,
   type ContextFoldStatus, type KeyValueStorage, type ModelCatalogGroup, type ModelSelectionRef,
   type NotificationPermissionState, type NotificationPreferences, type NotificationTranslate,
   type PresetNameSource, type RoleNameSource, type TurnOutcome,
@@ -34,6 +35,15 @@ export interface NotificationContextFoldEvent {
   readonly reason?: string
 }
 
+/** One pending approval ask observed from the client approval waterfall. */
+export interface NotificationApprovalEvent {
+  readonly id: string
+  readonly sessionId: string
+  readonly toolName: string
+  /** Forwarded child/agent label; absent for a root-session ask. */
+  readonly role?: string
+}
+
 /** Session facts read at notification time; absent fields simply shorten the body. */
 export interface TurnSessionFacts {
   readonly sessionId: string
@@ -53,8 +63,8 @@ export interface ShownNotification {
   readonly tag: string
   readonly sessionId: string
   readonly turn?: number
-  readonly outcome: TurnOutcome | ContextFoldStatus
-  readonly kind?: 'turn' | 'context-fold'
+  readonly outcome: TurnOutcome | ContextFoldStatus | 'approval'
+  readonly kind?: 'turn' | 'context-fold' | 'approval'
   readonly compactionId?: string
 }
 
@@ -64,6 +74,8 @@ export interface NotificationCenterDeps {
   subscribe(listener: (event: NotificationTurnEvent) => void): () => void
   /** Subscribe to live Keeper/summariser fold outcomes; returns the disposer. */
   subscribeContextFold?(listener: (event: NotificationContextFoldEvent) => void): () => void
+  /** Subscribe to pending approval asks; returns the disposer. */
+  subscribeApproval?(listener: (event: NotificationApprovalEvent) => void): () => void
   preferences(): NotificationPreferences
   permission(): NotificationPermissionState
   session(sessionId: string): TurnSessionFacts | undefined
@@ -114,6 +126,7 @@ export class NotificationCenter {
   private disposed = false
   private readonly unsubscribe: () => void
   private readonly unsubscribeContextFold: () => void
+  private readonly unsubscribeApproval: () => void
 
   /**
    * @param deps - live sources, decision inputs, and browser sinks.
@@ -121,6 +134,7 @@ export class NotificationCenter {
   constructor(private readonly deps: NotificationCenterDeps) {
     this.unsubscribe = deps.subscribe((event) => { this.handleTurnEnd(event) })
     this.unsubscribeContextFold = deps.subscribeContextFold?.((event) => { this.handleContextFold(event) }) ?? (() => {})
+    this.unsubscribeApproval = deps.subscribeApproval?.((event) => { this.handleApprovalAsk(event) }) ?? (() => {})
   }
 
   /** Stop observing turn ends and fold outcomes. */
@@ -129,6 +143,7 @@ export class NotificationCenter {
     this.disposed = true
     this.unsubscribe()
     this.unsubscribeContextFold()
+    this.unsubscribeApproval()
     this.deps.leader.release()
   }
 
@@ -214,6 +229,37 @@ export class NotificationCenter {
       tag: `dsh-context-fold-${sessionId}-${compactionId}`,
       sessionId,
       outcome: status,
+    })
+  }
+
+  /**
+   * Evaluate one pending approval ask and notify when useful.
+   * @param event - ask identity, session, tool, and forwarded child/agent role.
+   */
+  handleApprovalAsk(event: NotificationApprovalEvent): void {
+    if (this.disposed) return
+    const key = approvalNotificationKey(event.id)
+    if (this.deps.dedupe.hasKey(key)) return
+    const facts = this.deps.session(event.sessionId)
+    const preferences = this.deps.preferences()
+    const permission = this.deps.permission()
+    const mainSession = this.deps.currentMainSessionId()
+    const viewingSession = this.deps.visibleAndFocused() && mainSession === event.sessionId
+    this.deps.dedupe.markKey(key)
+    if (!shouldNotifyApproval({ preferences, permission, viewingSession, duplicate: false })) return
+    if (!this.deps.leader.isLeader()) return
+    const translate = this.deps.translate()
+    const role = event.role === undefined || event.role.trim() === ''
+      ? event.toolName
+      : resolveSubagentDisplayName({ label: event.role }, this.deps.roles(), event.toolName)
+    const sessionTitle = facts?.displayTitle?.trim() || facts?.title?.trim() || event.sessionId
+    this.deps.show({
+      kind: 'approval',
+      title: approvalNotificationTitle(role, sessionTitle, translate),
+      body: event.toolName,
+      tag: `dsh-approval-${event.sessionId}-${event.id}`,
+      sessionId: event.sessionId,
+      outcome: 'approval',
     })
   }
 

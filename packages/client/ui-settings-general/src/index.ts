@@ -27,6 +27,8 @@ export interface Config {
   desktopNotificationsFailures: Volatile<boolean>
   /** Whether Context Keeper/summariser fold outcomes raise desktop notifications. */
   desktopNotificationsContext: Volatile<boolean>
+  /** Whether pending approval asks (including background child asks) raise desktop notifications. */
+  desktopNotificationsApprovals: Volatile<boolean>
 }
 
 /** Live welcome preference. */
@@ -39,6 +41,7 @@ export const Config = z.object({
   desktopNotificationsFocused: z.boolean().default(false).volatile(),
   desktopNotificationsFailures: z.boolean().default(true).volatile(),
   desktopNotificationsContext: z.boolean().default(true).volatile(),
+  desktopNotificationsApprovals: z.boolean().default(true).volatile(),
 })
 
 /** The browser consumes the configuration form projection.

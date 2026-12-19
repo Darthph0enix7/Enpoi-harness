@@ -107,6 +107,11 @@ export interface RecommendationModelCall {
 
 /** Truncated session id for the compact prompt (never a full uuid). */
 function shortId(id: string): string {
+  const prefix = 'session-'
+  if (id.startsWith(prefix)) {
+    const rest = id.slice(prefix.length)
+    return rest.length > 8 ? `${prefix}${rest.slice(0, 8)}` : id
+  }
   return id.length > 8 ? id.slice(0, 8) : id
 }
 

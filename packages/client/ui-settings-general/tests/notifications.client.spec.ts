@@ -10,9 +10,10 @@ import type { SessionListState, SessionSummary } from '@deepseek-ai/dsh-api-sess
 import { en } from '../src/client/locales.ts'
 import {
   NotificationDedupe, NotificationLeader, NOTIFICATION_LEADER_KEY, NOTIFICATION_SEEN_KEY,
-  DEFAULT_NOTIFICATION_PREFERENCES, formatModelLabel, notificationBody, notificationPreferencesOf,
-  notificationTag, notificationTitle, resolvePresetDisplayName, resolveSubagentDisplayName,
-  shouldNotify, titleCaseId, type KeyValueStorage, type NotificationPermissionState,
+  DEFAULT_NOTIFICATION_PREFERENCES, approvalNotificationKey, approvalNotificationTitle, formatModelLabel,
+  notificationBody, notificationPreferencesOf, notificationTag, notificationTitle,
+  resolvePresetDisplayName, resolveSubagentDisplayName, shouldNotify, shouldNotifyApproval, titleCaseId,
+  type KeyValueStorage, type NotificationPermissionState,
   type NotificationPreferences, type NotificationTranslate, type TurnOutcome,
 } from '../src/client/notifications.ts'
 import {
@@ -531,5 +532,38 @@ describe('notification session facts', () => {
     expect(parentTitleFromList(list, 'parent')).toBe('Parent task')
     expect(parentTitleFromList(list, 'missing')).toBeUndefined()
     expect(mainSessionIdFromList(list)).toBe(parent.id)
+  })
+})
+
+
+describe('pending approval ask notifications', () => {
+  it('formats the approval title as role in session and honors the preference gate', () => {
+    expect(approvalNotificationTitle('Fixer', 'Fix parser', t)).toBe('Approval needed — Fixer in Fix parser')
+    expect(approvalNotificationTitle('Fixer', '', t)).toBe('Approval needed — Fixer')
+    expect(approvalNotificationTitle('', 'Fix parser', t)).toBe('Approval needed — Subagent in Fix parser')
+    expect(approvalNotificationKey('a1')).toBe('approval:a1')
+    const base = { preferences: { ...DEFAULT_NOTIFICATION_PREFERENCES }, permission: 'granted' as const, viewingSession: false, duplicate: false }
+    expect(shouldNotifyApproval(base)).toBe(true)
+    expect(shouldNotifyApproval({ ...base, preferences: { ...base.preferences, includeApprovals: false } })).toBe(false)
+    expect(shouldNotifyApproval({ ...base, viewingSession: true })).toBe(false)
+    expect(shouldNotifyApproval({
+      ...base, viewingSession: true, preferences: { ...base.preferences, notifyWhenFocused: true },
+    })).toBe(true)
+    expect(shouldNotifyApproval({ ...base, duplicate: true })).toBe(false)
+    expect(notificationPreferencesOf({ desktopNotificationsApprovals: false }).includeApprovals)
+      .toBe(false)
+  })
+
+  it('shows one approval notification per ask through the center and dedupes replays', () => {
+    const h = harness()
+    const center = new NotificationCenter(h.deps)
+    const event = { id: 'child-1:call-9', sessionId: 's1', toolName: 'bash', role: 'Fixer: Adopt harness' }
+    center.handleApprovalAsk(event)
+    center.handleApprovalAsk(event)
+    expect(h.shown).toHaveLength(1)
+    expect(h.shown[0]).toMatchObject({
+      kind: 'approval', outcome: 'approval', sessionId: 's1', title: 'Approval needed — Fixer in Fix parser', body: 'bash',
+    })
+    center.dispose()
   })
 })

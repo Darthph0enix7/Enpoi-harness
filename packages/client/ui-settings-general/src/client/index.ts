@@ -59,7 +59,7 @@ import { reloadForNewRelease } from './clean-reload.ts'
 import { en, ja, es, fr, de, ru, pt, zh, type SettingsKey } from './locales.ts'
 import { DesktopNotificationsRow, type DesktopNotificationsRowInjected } from './DesktopNotificationsRow.tsx'
 import { NotificationPermissionChip, type NotificationPermissionChipInjected } from './NotificationPermissionChip.tsx'
-import { NotificationCenter, notificationStorage, type NotificationTurnEvent } from './notification-center.ts'
+import { NotificationCenter, notificationStorage, type NotificationApprovalEvent, type NotificationTurnEvent } from './notification-center.ts'
 import { NotificationPermissionPrompt } from './notification-permission-prompt.ts'
 import { NotificationSettingsController } from './notification-settings.ts'
 import { NotificationRegistries, fetchEffectiveRoleRows } from './notification-registries.ts'
@@ -258,6 +258,12 @@ export function apply(ctx: ClientContext): void {
       dedupe,
       leader,
     })
+    // Approval asks arrive through ui-approval's waterfall consumer (the ask
+    // has no turn-end event); expose the center as a tiny notifier so the
+    // approval UI can raise "Approval needed — <role> in <session>".
+    const disposeApprovalNotifications = ctx.reflect.provide('approvalNotifications' as never, {
+      notifyApproval: (event: NotificationApprovalEvent) => { center.handleApprovalAsk(event) },
+    })
     void notificationRegistries.refreshPresets()
     void notificationRegistries.refreshRoles()
     leader.renew()
@@ -271,6 +277,7 @@ export function apply(ctx: ClientContext): void {
       void notificationRegistries.refreshRoles()
     })
     return () => {
+      disposeApprovalNotifications()
       disposePresets()
       disposeReset()
       if (heartbeat !== undefined) clearInterval(heartbeat)

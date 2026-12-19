@@ -1527,6 +1527,12 @@ var init_policy = __esm({
       list_agents: "allow",
       wait_agent: "allow",
       interrupt_agent: "allow",
+      // Parent-side child-question controls: answering a child's question or
+      // forwarding it to the user touches only that child's waiting call (and the
+      // normal user card), never a filesystem or network effect, so an unattended
+      // root must not park on an approval card for its own delegation surface.
+      answer_child: "allow",
+      escalate_to_user: "allow",
       // The whiteboard is permanent core orchestrator context (doc 66 §3c/§67 §B):
       // its five per-feature asks fold into ONE family policy (the curated
       // `whiteboard_*` row in the Permissions UI, permissions-model.ts
@@ -2041,6 +2047,7 @@ var init_rpc = __esm({
 
 // src/index.ts
 import { createUserMessage as createUserMessage2 } from "@deepseek-ai/dsh-llm";
+import { scopeTarget } from "@deepseek-ai/dsh-scope";
 import { hasOpenTurn } from "@deepseek-ai/dsh-user-approval";
 import { resolveDshHome } from "@deepseek-ai/dsh-home-paths";
 import Schema from "@deepseek-ai/schemastery";
@@ -22854,7 +22861,7 @@ function isApprovalTurnClosed(error62) {
   return typeof error62 === "object" && error62 !== null && error62.code === APPROVAL_TURN_CLOSED_CODE;
 }
 var FORWARDED_ASK_MARKER = "[forwarded child ask]";
-var DEFAULT_PARK_TTL_MS = 10 * 60 * 1e3;
+var DEFAULT_PARK_TTL_MS = 15 * 60 * 1e3;
 var MAX_PARKED_ASKS = 32;
 var PARK_JOURNAL_SETTLED_KEEP = 50;
 var PATH_ARG_KEYS = [
@@ -22884,6 +22891,11 @@ var FS_PATH_TOOLS = /* @__PURE__ */ new Set([
   "copy"
 ]);
 function shortId(id) {
+  const prefix = "session-";
+  if (id.startsWith(prefix)) {
+    const rest = id.slice(prefix.length);
+    return rest.length > 8 ? `${prefix}${rest.slice(0, 8)}` : id;
+  }
   return id.length > 8 ? id.slice(0, 8) : id;
 }
 function windowText(ms) {
@@ -23415,33 +23427,49 @@ var ChildApprovalForwarder = class {
     }
   }
   /**
+   * Dispatch one card over the turn-independent approval waterfall (the
+   * remote-ask seam W84 uses for non-turn asks). The root may sit between
+   * turns: no root audit pair is written, but every answer client receives the
+   * normal pending-ask card and the first answer still wins through the shared
+   * waterfall. The query signal (bound to the parked entry) withdraws the card
+   * on expiry, cancellation, or disposal.
+   */
+  async dispatchIdle(query) {
+    if (this.deps.askRootIdle === void 0) throw new Error("the turn-independent approval card seam is absent");
+    if (query.signal?.aborted === true) return "cancelled";
+    return await this.deps.askRootIdle(query);
+  }
+  /**
    * Forward the ask as one root-session card and map its outcome. A card that
    * reaches a root whose turn closed in the meantime rejects with the approval
    * service's machine-readable pre-audit discriminator (before any audit event
    * is appended); that re-parks instead of denying an ask the operator never
    * saw. Every other failure fails closed.
    */
-  async askThroughCard(input2, root, origin, proposal, rail) {
+  async askThroughCard(input2, root, origin, proposal, rail, options) {
     if (input2.signal?.aborted === true) {
       return this.cancelledAsk(input2.toolName, "the asking turn was aborted before the card was dispatched");
     }
     const recommendation = await this.cardRecommendation(input2, root, origin, rail);
     const reason = forwardedAskReason(origin, input2.decision, recommendation, commandOf(input2));
+    const activeSignal = options?.signal ?? input2.signal;
     let outcome;
     try {
-      outcome = await this.dispatchRoot({
+      const query = {
         root,
         toolName: input2.toolName,
         reason,
         displayReason: forwardedAskDisplayReason(origin, input2.decision, commandOf(input2)),
         ...commandOf(input2) !== void 0 ? { command: commandOf(input2) } : {},
         ...input2.decision.broadAllow !== void 0 ? { broadAllow: input2.decision.broadAllow } : {},
-        ...input2.signal !== void 0 ? { signal: input2.signal } : {},
+        ...activeSignal !== void 0 ? { signal: activeSignal } : {},
         recommendation,
         origin,
         ...input2.callId === void 0 ? {} : { originCallId: String(input2.callId) }
-      });
+      };
+      outcome = options?.viaIdle === true ? await this.dispatchIdle(query) : await this.dispatchRoot(query);
     } catch (error62) {
+      if (options?.viaIdle === true) throw error62;
       if (this.deps.isRootIdle !== void 0 && isApprovalTurnClosed(error62)) return REPARK;
       const message = error62 instanceof Error ? error62.message : String(error62);
       return this.failClosed(
@@ -23461,7 +23489,7 @@ var ChildApprovalForwarder = class {
       case "allowed-always-broad": {
         let confirm;
         try {
-          confirm = await this.dispatchRoot({
+          const confirmQuery = {
             root,
             toolName: input2.toolName,
             reason: `${FORWARDED_ASK_MARKER} second confirmation: grant "${proposal.broadPattern ?? proposal.pattern ?? input2.toolName}" as a standing allowance for child ${shortId(origin.childSessionId)} (${origin.label}, depth ${origin.depth})?`,
@@ -23470,10 +23498,11 @@ var ChildApprovalForwarder = class {
               zh: `\u8BF7\u518D\u6B21\u786E\u8BA4\u5411 ${origin.label}\uFF08\u6DF1\u5EA6 ${origin.depth}\uFF09\u6388\u4E88 "${proposal.broadPattern ?? proposal.pattern ?? input2.toolName}" \u7684\u957F\u671F\u8BB8\u53EF\u3002`
             },
             secondConfirmation: true,
-            ...input2.signal !== void 0 ? { signal: input2.signal } : {},
+            ...activeSignal !== void 0 ? { signal: activeSignal } : {},
             origin,
             ...input2.callId === void 0 ? {} : { originCallId: String(input2.callId) }
-          });
+          };
+          confirm = options?.viaIdle === true ? await this.dispatchIdle(confirmQuery) : await this.dispatchRoot(confirmQuery);
         } catch (error62) {
           return this.failClosed(
             origin.childSessionId,
@@ -23609,7 +23638,8 @@ var ChildApprovalForwarder = class {
     const promise2 = new Promise((resolve) => {
       resolveEntry = resolve;
     });
-    const entry = { record: record2, input: input2, root, origin, proposal, rail, resolve: resolveEntry, settled: false };
+    const controller = new AbortController();
+    const entry = { record: record2, input: input2, root, origin, proposal, rail, resolve: resolveEntry, controller, settled: false };
     this.parked.set(record2.id, entry);
     this.appendJournal(record2);
     this.deps.report(
@@ -23619,6 +23649,9 @@ var ChildApprovalForwarder = class {
       this.expireParked(entry);
     }, ttl);
     entry.timer.unref?.();
+    if (mode === "interactive" && this.deps.askRootIdle !== void 0) {
+      void this.presentIdleCard(entry);
+    }
     if (input2.signal !== void 0) {
       if (input2.signal.aborted) {
         this.settleParked(entry, "cancelled", "cancelled", {
@@ -23638,6 +23671,57 @@ var ChildApprovalForwarder = class {
       }
     }
     return promise2;
+  }
+  /**
+   * Attempt to show one parked ask as a card while its root is idle. A
+   * decisive answer settles the parked entry exactly like a replayed card; a
+   * throw (no attached client, seam absent) or an `unavailable` outcome leaves
+   * the entry parked for the next turn-start replay and clears the presented
+   * marker so replay is not skipped.
+   */
+  async presentIdleCard(entry) {
+    if (entry.settled) return;
+    entry.idleCardShown = true;
+    this.deps.report(
+      `idle-card: presenting ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} (${entry.origin.label}) on root ${shortId(entry.root.id)} while it sits between turns`
+    );
+    let resolution;
+    try {
+      resolution = await this.askThroughCard(
+        entry.input,
+        entry.root,
+        entry.origin,
+        entry.proposal,
+        entry.rail,
+        { viaIdle: true, signal: AbortSignal.any([entry.controller.signal, ...entry.input.signal === void 0 ? [] : [entry.input.signal]]) }
+      );
+    } catch (error62) {
+      if (entry.settled) return;
+      entry.idleCardShown = false;
+      this.deps.report(
+        `idle-card: could not present ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} (${error62 instanceof Error ? error62.message : String(error62)}); keeping it parked for the root's next turn`
+      );
+      return;
+    }
+    if (entry.settled) return;
+    if (resolution === REPARK) {
+      entry.idleCardShown = false;
+      this.deps.report(
+        `idle-card: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} re-parks \u2014 keeping it parked for the root's next turn`
+      );
+      return;
+    }
+    if (resolution.kind === "deny" && resolution.reason.includes("left unanswered")) {
+      entry.idleCardShown = false;
+      this.deps.report(
+        `idle-card: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} was left unanswered while idle; keeping it parked for the root's next turn`
+      );
+      return;
+    }
+    this.deps.report(
+      `resolve: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} \u2014 ${resolution.kind === "allow" ? "allowed" : "denied"} via the idle approval card`
+    );
+    this.settleParked(entry, "resolved", "card", resolution);
   }
   /**
    * Resolve every ask parked for one root at its turn start, in FIFO park
@@ -23670,6 +23754,7 @@ var ChildApprovalForwarder = class {
       for (const entry of entries) {
         if (this.disposed) return;
         if (entry.settled) continue;
+        if (entry.idleCardShown === true) continue;
         const root = this.deps.findRoot(entry.record.childSessionId);
         if (root === void 0) {
           this.deps.report(`replay: no live root for parked ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)}; failing closed`);
@@ -23774,9 +23859,10 @@ var ChildApprovalForwarder = class {
     this.deps.report(
       `expire: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} \u2014 approval was not resolved in time (root ${shortId(entry.record.rootSessionId)} stayed between turns for the ${window} park window)`
     );
+    const presented = entry.idleCardShown === true;
     this.settleParked(entry, "expired", "expired", {
       kind: "deny",
-      reason: `approval was not resolved in time for ${entry.record.toolName}: the root session ${shortId(entry.record.rootSessionId)} stayed between turns for the ${window} park window. Ask again while the root is active, or run the action from the root session.`
+      reason: presented ? `approval was not resolved in time for ${entry.record.toolName}: the approval card was shown on the root session ${shortId(entry.record.rootSessionId)} and nobody answered during the ${window} park window while the root stayed between turns. To answer it, open that root session and use its approval card (or the pending-ask card in any open window) and click Allow or Reject; otherwise rerun the action while the root is active.` : `approval was not resolved in time for ${entry.record.toolName}: the root session ${shortId(entry.record.rootSessionId)} stayed between turns for the ${window} park window and no answering client showed the card. To answer next time, keep a client window open on the root session and click Allow or Reject on its approval card (or the pending-ask card in any open window), or run the action from an active root session.`
     });
   }
   /** Leave the parked queue exactly once: clear bounds, journal, resolve. */
@@ -23785,6 +23871,9 @@ var ChildApprovalForwarder = class {
     entry.settled = true;
     this.suspendTimer(entry);
     entry.removeAbort?.();
+    if (!entry.controller.signal.aborted) {
+      entry.controller.abort(new Error("the parked ask was settled"));
+    }
     this.parked.delete(entry.record.id);
     entry.record.state = state;
     entry.record.settledAt = Date.now();
@@ -23918,6 +24007,11 @@ var SYSTEM_PROMPT = [
   "Your answer is advisory: the human answers the card. Never output code, commands, or tool calls."
 ].join("\n");
 function shortId2(id) {
+  const prefix = "session-";
+  if (id.startsWith(prefix)) {
+    const rest = id.slice(prefix.length);
+    return rest.length > 8 ? `${prefix}${rest.slice(0, 8)}` : id;
+  }
   return id.length > 8 ? id.slice(0, 8) : id;
 }
 function boundedArguments(args) {
@@ -25417,12 +25511,8 @@ ${rows.map(renderMountRow).join("\n")}`;
     if (decision.kind === "deny") return false;
     return rootModeOf(query.root) === "full-access";
   }
-  function requestRootApproval(query) {
-    const approval = ctx.get("approval");
-    if (approval?.request === void 0) {
-      return Promise.reject(new Error("the approval service is not composed"));
-    }
-    return approval.request({
+  function rootApprovalPayload(query) {
+    return {
       agent: query.root.agent,
       toolName: query.toolName,
       reason: query.reason,
@@ -25440,7 +25530,41 @@ ${rows.map(renderMountRow).join("\n")}`;
         depth: query.origin.depth
       },
       ...query.originCallId === void 0 ? {} : { originCallId: query.originCallId }
-    });
+    };
+  }
+  function requestRootApproval(query) {
+    const approval = ctx.get("approval");
+    if (approval?.request === void 0) {
+      return Promise.reject(new Error("the approval service is not composed"));
+    }
+    return approval.request(rootApprovalPayload(query));
+  }
+  function requestRootApprovalWhileIdle(query) {
+    const agent = query.root.agent;
+    if (agent === void 0 || agent === null) {
+      return Promise.reject(new Error("the root agent is unavailable"));
+    }
+    if (query.signal?.aborted === true) return Promise.resolve("cancelled");
+    const gateway = ctx.get("typertGateway");
+    if (gateway?.hasLiveClient?.() === false) {
+      return Promise.reject(new Error("no attached client can show the approval card"));
+    }
+    const payload = rootApprovalPayload(query);
+    const waterfall = ctx.waterfall;
+    if (waterfall === void 0) {
+      return Promise.reject(new Error("the approval waterfall is unavailable"));
+    }
+    try {
+      return waterfall.call(
+        ctx,
+        scopeTarget(agent, agent),
+        "approval/request",
+        payload,
+        () => Promise.resolve("unavailable")
+      );
+    } catch (error62) {
+      return Promise.reject(error62 instanceof Error ? error62 : new Error(String(error62)));
+    }
   }
   async function forwardedRecommendation(query) {
     const llm = ctx.get("llm");
@@ -25507,6 +25631,7 @@ ${rows.map(renderMountRow).join("\n")}`;
     modeOf: rootModeOf,
     parentAllowsRail,
     askRoot: requestRootApproval,
+    askRootIdle: requestRootApprovalWhileIdle,
     recommendation: forwardedRecommendation,
     parentAllowsAsk,
     isRootIdle: (root) => {

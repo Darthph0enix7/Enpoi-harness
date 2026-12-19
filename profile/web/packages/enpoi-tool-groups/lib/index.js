@@ -526,7 +526,9 @@ var init_catalog = __esm({
           "web_fetch",
           "web_search",
           "write",
-          "present"
+          "present",
+          "answer_child",
+          "escalate_to_user"
         ]
       },
       {

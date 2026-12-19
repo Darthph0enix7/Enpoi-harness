@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import SessionStore, { type Session } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import ApprovalService, { hasOpenTurn } from '@deepseek-ai/dsh-user-approval'
@@ -91,6 +92,8 @@ async function sandbox(options: {
   raceClosedTurn?: boolean
   /** Hold the answerer until this settles (for a late human answer). */
   answerGate?: Promise<unknown>
+  /** Wire the turn-independent remote-ask seam the production host provides. */
+  idleCardSeam?: boolean
 }): Promise<Sandbox> {
   const ctx = new Context()
   await ctx.plugin(SessionStore)
@@ -145,6 +148,27 @@ async function sandbox(options: {
       return { signal: controller.signal, release: off }
     },
     ...options.recommendation !== undefined ? { recommendation: options.recommendation } : {},
+    // The same turn-independent waterfall the W84 remote-ask path raises; no
+    // turn is open, so the ApprovalService audit path is never touched.
+    ...options.idleCardSeam === true ? {
+      askRootIdle: (query: RootAskQuery) => ctx.waterfall(
+        scopeTarget(rootAgent as object, rootAgent as object),
+        'approval/request' as never,
+        {
+          agent: rootAgent,
+          toolName: query.toolName,
+          reason: query.reason,
+          displayReason: query.displayReason,
+          ...query.recommendation !== undefined ? { recommendation: query.recommendation } : {},
+          ...query.signal !== undefined ? { signal: query.signal } : {},
+          origin: {
+            kind: 'child', sessionId: query.origin.childSessionId, rootSessionId: query.origin.rootSessionId,
+            label: query.origin.label, depth: query.origin.depth,
+          },
+        } as never,
+        () => Promise.resolve('unavailable' as const),
+      ) as never,
+    } : {},
     // The idle probe is the harness's own exported fold, not a test double. The
     // race variant returns "not idle" once so the forwarder dispatches a card
     // into a root whose turn has in fact already closed.
@@ -192,6 +216,43 @@ describe('idle-parent park-and-replay sandbox (real ApprovalService)', () => {
     expect(box.root.types()).toEqual(['turn/start', 'approval/asked', 'approval/decided'])
     expect(box.root.decided()).toEqual(['allowed-once'])
     record('normal-card', { result, rootEvents: box.root.types(), outcomes: box.root.decided() })
+    box.stop()
+  })
+
+  it('idle remote-ask seam: shows the card immediately while the root is idle, no turn or audit needed', async () => {
+    const box = await sandbox({ mode: 'interactive', outcomes: ['allowed-once'], idleCardSeam: true })
+    const waiting = box.forwarder.forward({
+      agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'),
+    })
+    const result = await waiting
+    expect(result).toMatchObject({ kind: 'allow' })
+    // No root turn opened and no approval audit pair was appended.
+    expect(box.root.types()).toEqual([])
+    expect(box.reports.some(line => line.startsWith('park:'))).toBe(true)
+    expect(box.reports.some(line => line.startsWith('idle-card: presenting'))).toBe(true)
+    expect(box.reports.some(line => line.startsWith('resolve:') && line.includes('idle approval card'))).toBe(true)
+    record('idle-remote-ask', { result, rootEvents: box.root.types() })
+    box.stop()
+  })
+
+  it('idle remote-ask seam expiry withdraws the unanswered card and explains how to answer', async () => {
+    const answerGate = Promise.withResolvers<undefined>()
+    const box = await sandbox({
+      mode: 'interactive', outcomes: ['allowed-once'], idleCardSeam: true, parkTtlMs: 25,
+      answerGate: answerGate.promise,
+    })
+    const waiting = box.forwarder.forward({
+      agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'),
+    })
+    const result = await waiting
+    expect(result.kind).toBe('deny')
+    const reason = result.kind === 'deny' ? result.reason : ''
+    expect(reason).toContain('approval card was shown on the root session')
+    expect(reason).toContain('open that root session')
+    await vi.waitFor(() => { expect(box.approvalSignals[0]?.aborted).toBe(true) })
+    answerGate.resolve(undefined)
+    expect(box.root.types()).toEqual([])
+    record('idle-remote-ask-expiry', { result, rootEvents: box.root.types() })
     box.stop()
   })
 

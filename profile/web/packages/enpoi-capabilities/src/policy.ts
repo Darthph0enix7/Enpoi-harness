@@ -301,6 +301,11 @@ export const SHIPPED_TOOL_DEFAULTS: Record<string, PermissionPolicy> = {
   // `wait_agent` is the explicit block-on-input tool beside them: it only waits
   // for the next inbox delivery and has no side effect.
   send_message: 'allow', list_agents: 'allow', wait_agent: 'allow', interrupt_agent: 'allow',
+  // Parent-side child-question controls: answering a child's question or
+  // forwarding it to the user touches only that child's waiting call (and the
+  // normal user card), never a filesystem or network effect, so an unattended
+  // root must not park on an approval card for its own delegation surface.
+  answer_child: 'allow', escalate_to_user: 'allow',
   // The whiteboard is permanent core orchestrator context (doc 66 §3c/§67 §B):
   // its five per-feature asks fold into ONE family policy (the curated
   // `whiteboard_*` row in the Permissions UI, permissions-model.ts
