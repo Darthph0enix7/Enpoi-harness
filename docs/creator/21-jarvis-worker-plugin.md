@@ -72,7 +72,7 @@ the harness roles `fixer`, `explorer`, `designer`.
   orchestrator can call `jarvis_skill_write` (or write the file) and the skill
   is available in the next job without a restart.
 - **Tools**: `jarvis.tools.dir/manifest.json` declares script tools registered
-  in the Jarvis preset scope (`jarvis_<id>` or explicit `name`), hot-reloaded
+  in the Jarvis preset scope (`jarvis_user_<id>` or explicit `name`; the old `jarvis_<id>` default prefix was renamed so the `jarvis` group no longer overlaps `jarvis-admin`), hot-reloaded
   from the manifest, persisted across restarts and listed in the settings
   artifact.
 - **Settings view**: the Web/TUI settings form shows every setting; the
@@ -84,21 +84,28 @@ the harness roles `fixer`, `explorer`, `designer`.
 
 - **One fresh session per job.** `job.submit` starts a new `jarvis`-preset session rather than feeding one long-lived orchestrator. `status.orchestrator` aggregates live job sessions and `status.running[]` carries each `sessionId`. `jobs.maxConcurrent` defaults to `3` live jobs; `context.serialKey` makes jobs sharing a key run serially. Each job carries its own budget (steps/tool calls/wall/tokens), cancel, steer, and asks; `job.activity` emits `steer.received` on the durable user message.
 - **Live inspect.** `job.inspect` returns `job.inspection` (session query, budget, depth-bounded descendants, shape-only argument summaries); a stale fence is refused and a finished job returns its final state. `job.question` is refused unsupported (no cheap-route seam). `visibility.hideSessions` defaults `true` so job sessions stay out of the operator's session list unless asked.
-- **Tool-group seat.** The `jarvis` preset mounts `dsh-enpoi-tool-groups` with `seat: jarvis`. The shipped seat policy is `unlisted: deny` with only `groups: { core: true, memory: true, mcp: true, jarvis: true }` allowed; `tool_groups` stays available as the meta-tool, and `compressor_retrieve` (static `compressor` group), peer/debug, settings tools and the `mcp` lifecycle/resource tools are hidden by absence. The `jarvis` preset does not mount `tool-schedule` (automation is the creator seat's family). Children/roles inherit the mount seat (`errand: …`/`organizer: …` labels fall back to `jarvis`).
+- **Tool-group seat.** The `jarvis` preset mounts `dsh-enpoi-tool-groups` with `seat: jarvis`. The shipped seat policy is `unlisted: deny` with `core`, `agents`, `memory`, `mcp`, `mcp-browser`, `jarvis`, `jarvis-admin`, `peer`, `peer-host`, `peer-admin` allowed; the peer families and `mcp-browser` are ON DEMAND (listed by `tool_groups` and attachable, detached by default), so `tool_groups` stays meaningful on this seat. `compressor_retrieve` (static `compressor` group), debug, tuning, settings tools and the `mcp` lifecycle/resource tools are hidden by absence. The `jarvis` preset does not mount `tool-schedule` (automation is the creator seat's family). Children/roles inherit the mount seat (`errand: …`/`organizer: …` labels fall back to `jarvis`); `errand` and `organizer` ship explicit tool allowlists (including `mcp__*`, and `peer_*` + `tool_groups` for `errand`) instead of the old broad floor.
 - **Seat group settings.** The Jarvis settings tab's seat toggles call `enpoiJarvis.seatGroups` / `seatGroupsSet`, which write `enpoi-orchestration.toolGroups.seats.jarvis.groups.<id>` through a revision-fenced `settings.mutate`; the change applies to the next ensure without a harness restart. Only groups visible to the `jarvis` seat can be toggled.
-- **Owner Remote `enpoiJarvis`.** Every UI action is a Remote method on the Jarvis plugin: `status`, `describe`, `mutate`, `resetPrompt`, `seatGroups`, `seatGroupsSet`, `mcpServersList/Save/Remove/SetEnabled`, `skillsList/Read/Create/Delete`, `toolsList/Read/Create/Remove`, `memoryStatus/Search/Rescind`, `credentialRefs`. These are owner admin calls, not a model-facing `jarvis_admin` tool; inside a Jarvis session only `jarvis_skill_write` is model-facing (plus Jarvis memory tools, mounted MCP tools and `tool_groups`).
+- **Owner Remote `enpoiJarvis`.** Every UI action is a Remote method on the Jarvis plugin: `status`, `describe`, `mutate`, `resetPrompt`, `seatGroups`, `seatGroupsSet`, `mcpServersList/Save/Remove/SetEnabled`, `skillsList/Read/Create/Delete`, `toolsList/Read/Create/Remove`, `memoryStatus/Search/Rescind`, `credentialRefs`. These are owner admin calls, not a model-facing `jarvis_admin` tool; inside a Jarvis session the model-facing tools are the `jarvis-admin` tool family and `jarvis_skill_write`, `jarvis_memory_*`, `coding_memory_search`, mounted MCP tools, and the human tool surface (`tool_groups`, core/agents tools).
 - **Legacy prompt migration.** `migrateLegacyJarvisPrompt` strips the verbatim legacy tool-ban sentence from an operator prompt at install/boot with a revision-fenced retry; hand-edited variants get a warning and are left untouched. Shipped `DEFAULT_JARVIS_PROMPT` carries no tool-ban sentence.
 
 ## Memory
 
 The Jarvis store is separate from coding memory (`memory.path` or
-`$DSH_HOME/jarvis/memory.db`). Jarvis sessions' `memory_save/search/confirm/
-rescind` tools are overridden in the Jarvis preset scope and read/write only
-this store; coding sessions use the global `enpoi-memory` store and never see
-Jarvis facts. `memory.searchOtherStores` (default `false`) adds labelled
-read-only coding-store hits to Jarvis `memory_search`. The hub adds, confirms
-and rescinds facts over the protocol into the Jarvis store only; hub facts
-carry trust `jarvis-hub`, and a rescinded fact is never returned.
+`$DSH_HOME/jarvis/memory.db`). Jarvis's own memory tools are `jarvis_memory_save`
+/ `jarvis_memory_search` / `jarvis_memory_confirm` / `jarvis_memory_rescind`
+(renamed from the colliding `memory_*` names, doc 117) and read/write only this
+store; coding sessions keep the generic `memory_*` tools from the global
+`enpoi-memory` store and never see Jarvis facts. Jarvis gets ONE read-only tool
+for the coding sessions' shared memory, `coding_memory_search` (implemented in
+the Jarvis plugin; never writes). `memory.searchOtherStores` is deprecated and
+kept only for settings compatibility; coding memory is reached through
+`coding_memory_search`. The hub adds, confirms and rescinds facts over the
+protocol into the Jarvis store only; hub facts carry trust `jarvis-hub`, and a
+rescinded fact is never returned. Compatibility: a live operator prompt and the
+shipped harness-authoring skill are migrated on boot from `memory_*` to
+`jarvis_memory_*`; older assistant-authored script tools keep their explicit
+manifest `name` (default new tools register as `jarvis_user_<id>`).
 
 ## Restart and update
 

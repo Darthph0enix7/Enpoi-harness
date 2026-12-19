@@ -58,9 +58,10 @@ import { buildMirrorData, buildRepoMirrorData, checkMirror, mirrorPaths } from '
  * the default inventory fixture does not carry it.
  */
 const INTEGRATED_TOOLS = [
-  'create_goal', 'get_goal', 'update_goal', 'ralph',
+  'answer_child', 'escalate_to_user', 'board_read', 'board_write',
+  'oracle_review', 'council_list', 'memory_save', 'session_search',
   'tool_groups', 'cordis_inspect', 'plugin_manager',
-  'settings_describe', 'settings_mutate', 'council_register',
+  'settings_describe', 'settings_mutate',
 ] as const
 
 /** The tools the creator tool group presents to the creator seat alone. */
@@ -130,12 +131,11 @@ describe('shipped defaults drive the client decision', () => {
     expect(shippedPolicyFor('job_kill')).toBe('ask')
   })
 
-  it('classifies the eleven roster tools with the host decisions', () => {
+  it('classifies the integrated roster tools with the host decisions', () => {
     const allow = INTEGRATED_TOOLS.filter(tool => shippedPolicyFor(tool) === 'allow')
     expect([...allow].sort()).toEqual(
-      [...INTEGRATED_TOOLS].filter(tool => tool !== 'council_register' && tool !== 'settings_mutate').sort(),
+      [...INTEGRATED_TOOLS].filter(tool => tool !== 'settings_mutate').sort(),
     )
-    expect(shippedPolicyFor('council_register')).toBe('ask')
     expect(shippedPolicyFor('settings_mutate')).toBe('ask')
     expect(shippedPolicyFor('settings_describe')).toBe('allow')
     for (const tool of INTEGRATED_TOOLS) {
@@ -174,7 +174,7 @@ describe('shipped defaults drive the client decision', () => {
   it('shows the asking council register as its own row, not behind the allow-classified Councils family', () => {
     const rows = buildPermissionToolRows(undefined, [], ['council_list', 'council_register'])
     const family = rows.find(row => row.id === 'councils_*')!
-    expect(family.members).toEqual(['chorus', 'council_list', 'oracle_review', 'request_evidence', 'roundtable'])
+    expect(family.members).toEqual(['council_list', 'oracle_review', 'request_evidence'])
     const register = rows.find(row => row.id === 'council_register')!
     expect(register.kind).toBe('tool')
     const state = rowPolicyState({}, undefined, register)
@@ -185,10 +185,15 @@ describe('shipped defaults drive the client decision', () => {
 
 describe('role-surface mirror', () => {
   it('takes the shared operator surface from the host preset inventory', () => {
-    // The generated inventory is the orchestrator's advertised surface: the
-    // shared main-agent block WITHOUT the creator tool group.
-    expect(BUILT_ROLE_SURFACE.orchestrator).toEqual(OPERATOR_SURFACE)
-    expect(BUILT_ROLE_SURFACE.sysadmin).toEqual(OPERATOR_SURFACE)
+    // The generated inventory is the orchestrator's default advertised
+    // surface; the seat's own catalog groups (here the root-only tuning
+    // family) extend it as attachable tools.
+    const seatOwned = SHIPPED_TOOL_GROUP_CATALOG
+      .filter(group => group.enabled && [...(group.seats ?? []), ...group.preAttach].includes('orchestrator'))
+      .flatMap(group => group.members)
+    const expectedOrchestrator = [...new Set([...OPERATOR_SURFACE, ...seatOwned])]
+    expect(BUILT_ROLE_SURFACE.orchestrator).toEqual(expectedOrchestrator)
+    expect(BUILT_ROLE_SURFACE.sysadmin).toEqual(expectedOrchestrator)
     for (const tool of INTEGRATED_TOOLS) {
       if (CREATOR_ONLY.includes(tool)) continue
       expect(OPERATOR_SURFACE, `${tool} missing from the shared operator surface`).toContain(tool)

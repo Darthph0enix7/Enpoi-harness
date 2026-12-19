@@ -63,3 +63,36 @@ export async function migrateLegacyJarvisPrompt(
   log('warn', 'enpoi-jarvis: prompt migration skipped after repeated settings conflicts')
   return 'unavailable'
 }
+
+/**
+ * Rewrite legacy Jarvis memory tool names in a stored operator prompt to the
+ * renamed `jarvis_memory_*` tools. Only the exact legacy identifiers are
+ * rewritten; every other word of the prompt is untouched. A prompt with no
+ * legacy reference answers `unchanged` and writes nothing.
+ */
+export async function migrateLegacyJarvisMemoryPrompt(
+  settings: JarvisPromptMigrationSettings | undefined,
+  namespace: string,
+  log: (level: 'info' | 'warn', message: string) => void = () => {},
+): Promise<'unchanged' | 'rewritten' | 'unavailable'> {
+  if (settings?.describe === undefined || settings.mutate === undefined) return 'unavailable'
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const descriptor = settings.describe().find(row => row.ns === namespace)
+      if (descriptor === undefined) return 'unavailable'
+      const value = descriptor.value
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) return 'unchanged'
+      const prompt = (value as { prompt?: unknown }).prompt
+      if (typeof prompt !== 'string' || prompt.trim() === '') return 'unchanged'
+      const rewritten = prompt.replace(/(?<!jarvis_)\bmemory_(save|search|confirm|rescind)\b/gu, 'jarvis_memory_$1')
+      if (rewritten === prompt) return 'unchanged'
+      await settings.mutate(namespace, [{ op: 'set', path: ['prompt'], value: rewritten }], descriptor.revision)
+      log('info', 'enpoi-jarvis: updated legacy memory_* tool names in the operator Jarvis prompt to jarvis_memory_*')
+      return 'rewritten'
+    } catch {
+      // A concurrent settings write moved the revision; retry from a fresh read.
+    }
+  }
+  log('warn', 'enpoi-jarvis: memory prompt migration skipped after repeated settings conflicts')
+  return 'unavailable'
+}

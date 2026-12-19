@@ -239,23 +239,24 @@ describe('fresh-home boot composition', () => {
     expect(state.mcp).toEqual({})
 
     const catalog = resolveToolGroups(undefined)
-    for (const seat of ['orchestrator', 'sysadmin', 'broker', 'fixer', 'explorer', 'librarian', 'designer', 'oracle']) {
+    for (const seat of ['orchestrator', 'sysadmin', 'broker', 'fixer', 'designer', 'oracle']) {
       expect(preAttachFor(catalog, seat), `seat ${seat} pre-attach`).toEqual([])
     }
-    // The creator seat starts with both of its authoring groups attached: the
-    // creator family and the connections family (paired devices / selective
-    // sync), which the creator owns by default (see catalog.ts).
-    expect(preAttachFor(catalog, 'creator'), 'creator pre-attach').toEqual(['creator', 'connections'])
+    expect(preAttachFor(catalog, 'librarian')).toEqual(['research'])
+    expect(preAttachFor(catalog, 'explorer')).toEqual(['research'])
+    // Only the creator group pre-attaches to the creator seat; connections is
+    // on-demand and detached (doc 117 rec 7).
+    expect(preAttachFor(catalog, 'creator'), 'creator pre-attach').toEqual(['creator'])
     // C5: the recall family is static and enabled on a fresh install, so exact
     // earlier messages stay reachable for every seat without an attach step.
     expect(catalog.byId.get('recall')).toMatchObject({
       mode: 'static',
       enabled: true,
-      members: ['session_event_read', 'session_event_search', 'session_search'],
+      members: ['ctx_search', 'ctx_expand', 'session_event_read', 'session_event_search', 'session_search'],
     })
     // `debug` keeps the diagnostics surface; the recall tools no longer live there.
     expect(catalog.byId.get('debug')?.members).toEqual([
-      'diagnostics_report', 'session_debug', 'session_event_trace', 'session_trace', 'peer_debug',
+      'diagnostics_report', 'session_debug', 'session_event_trace', 'session_trace', 'fast_report',
     ])
   })
 
@@ -263,12 +264,12 @@ describe('fresh-home boot composition', () => {
     expect(ROLE_CHILD_ALLOW.librarian).toEqual([
       'bash', 'custom_research-fetch', 'custom_research-verify', 'edit', 'glob', 'grep',
       'memory_save', 'memory_search', 'read', 'read_image', 'skill', 'subagent',
-      'todo_write', 'web_fetch', 'web_search', 'whiteboard_read', 'write',
+      'todo_write', 'web_fetch', 'web_search', 'write',
     ])
     expect(ROLE_CHILD_ALLOW.oracle).toEqual([
       'bash', 'edit', 'glob', 'grep', 'memory_confirm', 'memory_rescind', 'memory_save',
       'memory_search', 'read', 'read_image', 'request_evidence', 'skill', 'subagent',
-      'todo_write', 'web_search', 'whiteboard_read', 'write',
+      'todo_write', 'web_search', 'write',
     ])
     // The role-scoped worker lists (fixer/designer) encode the live battery
     // evidence: every worker child there used bash/read/grep-class tools, so
@@ -293,7 +294,7 @@ describe('fresh-home boot composition', () => {
       expect(overlaps, `${role} allowlist overlaps the shared floor`).toEqual(reader ? ['subagent'] : [])
       expect(new Set(allow).size, `${role} allowlist duplicates`).toBe(allow.length)
       const board = allow.filter(name => SHARED_CHILD_KEEP.includes(name))
-      expect(board, `${role} board entry`).toEqual(reader ? ['whiteboard_read'] : [])
+      expect(board, `${role} board entry`).toEqual([])
     }
   })
 })

@@ -393,17 +393,17 @@ describe('resolution order (Oracle-amended)', () => {
     expect(resolvePolicy({ toolName: 'structured_output', config: { tools: { structured_output: 'deny' } } }).kind).toBe('deny')
   })
 
-  it('the whiteboard is one permanent family policy (all five tools ship allowed)', () => {
-    // Operator decision 2026-09-26: the per-feature asks (read/write/pin/
-    // unpin grants) fold into one shipped family policy; the curated
-    // `whiteboard_*` row in the Permissions UI edits this family as one entry.
+  it('the board ships allowed and the retired whiteboard_* names have no shipped row', () => {
     const config: PermissionPolicyConfig = { defaults: { unknownTools: 'ask' } }
-    for (const toolName of ['whiteboard_read', 'whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin', 'whiteboard_forget']) {
+    for (const toolName of ['board_read', 'board_write']) {
       expect(SHIPPED_TOOL_DEFAULTS[toolName]).toBe('allow')
       expect(resolvePolicy({ toolName, agent: 'orchestrator', config })).toMatchObject({ kind: 'allow', source: 'matrix:global' })
     }
-    // An operator row still outranks the shipped family default.
-    expect(resolvePolicy({ toolName: 'whiteboard_write', config: { tools: { whiteboard_write: 'deny' } } }).kind).toBe('deny')
+    for (const toolName of ['whiteboard_read', 'whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin', 'whiteboard_forget']) {
+      expect(SHIPPED_TOOL_DEFAULTS[toolName], toolName).toBeUndefined()
+    }
+    // An operator row still outranks the shipped default.
+    expect(resolvePolicy({ toolName: 'board_write', config: { tools: { board_write: 'deny' } } }).kind).toBe('deny')
   })
 
   it('agent-scoped grants only apply to that agent', () => {

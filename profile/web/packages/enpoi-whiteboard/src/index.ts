@@ -894,9 +894,9 @@ function writeRenderValue(value: JsonValue): BoardWriteValue | BoardConflictValu
 }
 
 /**
- * Register the board tools. The old entry tools stay as deprecated aliases so
- * a preset or policy that still names them does not break for one release; the
- * tool-group menu exposes only `board_read` and `board_write`.
+ * Register the board tools. The legacy `whiteboard_*` aliases are retired
+ * (doc 117 rec 4): `board_read` and `board_write` are the one canonical board
+ * surface.
  */
 function registerTools(ctx: Context, config: ResolvedConfig): void {
   const tools: ToolRuntime | undefined = ctx.tools
@@ -974,133 +974,6 @@ function registerTools(ctx: Context, config: ResolvedConfig): void {
     },
   })
 
-  // ── Deprecated aliases (hidden from the menu, removed next release) ────────
-
-  tools.register({
-    name: 'whiteboard_read',
-    description: 'Deprecated alias for board_read (reads the project briefing text).',
-    parameters: { type: 'object', properties: {}, required: [] },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: { ...BOARD_RESULT_PROPERTIES },
-        required: ['ok', 'text', 'version', 'tokens', 'budget', 'overBudget', 'migrated'],
-      },
-      render: (_args: unknown, value: JsonValue) => [{ type: 'text', text: renderRead(readRenderValue(value)) }],
-    },
-    isConcurrencySafe: () => true,
-    async execute(_args: unknown, exec: ToolExecLike) {
-      const identity = await rootIdentity(ctx, exec)
-      if ('error' in identity) {
-        return { ok: true, text: '', version: 0, tokens: 0, budget: 0, overBudget: false, migrated: false, message: identity.error }
-      }
-      return readBoardPersisting(ctx, identity, config)
-    },
-  })
-
-  tools.register({
-    name: 'whiteboard_write',
-    description: 'Deprecated alias for board_write: writes the project briefing text. Pass { text, baseVersion } or { old, new, baseVersion }; legacy { entries } append as Markdown bullets.',
-    parameters: {
-      type: 'object',
-      properties: {
-        text: { type: 'string' },
-        old: { type: 'string' },
-        new: { type: 'string' },
-        baseVersion: { type: 'number' },
-        entries: {
-          type: 'array',
-          items: {
-            type: 'object',
-            additionalProperties: false,
-            properties: {
-              id: { type: 'string' },
-              kind: { type: 'string' },
-              text: { type: 'string' },
-              pinned: { type: 'boolean' },
-            },
-            required: ['text'],
-          },
-        },
-        mode: { type: 'string' },
-        scope: { type: 'string' },
-        sessionId: { type: 'string' },
-        projectId: { type: 'string' },
-      },
-      required: [],
-    },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: { ...BOARD_RESULT_PROPERTIES },
-        required: ['ok'],
-      },
-      render: (_args: unknown, value: JsonValue) => [{ type: 'text', text: renderWrite(writeRenderValue(value)) }],
-    },
-    isConcurrencySafe: () => false,
-    async execute(args: Record<string, unknown>, exec: ToolExecLike) {
-      const identity = await rootIdentity(ctx, exec)
-      if ('error' in identity) return { ok: false, reason: 'refused', message: identity.error }
-      const document = documentOf(ctx)
-      const settings = boardBudgetSettings(document)
-      if (identity.isChild && !settings.subagentsWrite) {
-        return { ok: false, reason: 'refused', message: 'subagents read the board by default (context.board.subagentsWrite)' }
-      }
-      const current = currentBoard(document, identity)
-      const legacyArgs = Array.isArray(args.entries)
-        ? legacyEntriesToWrite(args.entries, current.text)
-        : undefined
-      const baseVersion = typeof args.baseVersion === 'number'
-        ? args.baseVersion
-        : current.version
-      const committed = await commitBoard(ctx, config, identity, exec, legacyArgs === undefined
-        ? { ...args, baseVersion }
-        : { ...legacyArgs, baseVersion })
-      return committed.value
-    },
-  })
-
-  for (const name of ['whiteboard_pin', 'whiteboard_unpin', 'whiteboard_forget'] as const) {
-    tools.register({
-      name,
-      description: `${name} is deprecated: the board is one Markdown text; edit it with board_write({ old, new, baseVersion }).`,
-      parameters: {
-        type: 'object',
-        properties: { id: { type: 'string' } },
-        required: ['id'],
-      },
-      output: {
-        schema: { type: 'object', additionalProperties: false, properties: { ...BOARD_RESULT_PROPERTIES }, required: ['ok'] },
-        render: (_args: unknown, value: JsonValue) => [{ type: 'text', text: renderWrite(writeRenderValue(value)) }],
-      },
-      isConcurrencySafe: () => false,
-      async execute() {
-        return {
-          ok: false,
-          reason: 'refused',
-          message: 'deprecated tool: the board is one free-form Markdown text — use board_read and board_write({ old, new, baseVersion })',
-        }
-      },
-    })
-  }
-}
-
-/** Render legacy `entries` args as an append to the current text. */
-function legacyEntriesToWrite(entries: readonly unknown[], currentText: string): Record<string, unknown> | undefined {
-  const lines: string[] = []
-  for (const raw of entries) {
-    if (!isObject(raw)) continue
-    const text = typeof raw.text === 'string' ? raw.text.trim() : ''
-    if (text.length === 0) continue
-    const kind = typeof raw.kind === 'string' && raw.kind.length > 0 ? raw.kind : 'note'
-    const pin = raw.pinned === true ? '📌 ' : ''
-    lines.push(`- ${pin}[${kind}] ${text}`)
-  }
-  if (lines.length === 0) return undefined
-  const separator = currentText.length === 0 || currentText.endsWith('\n') ? '' : '\n'
-  return { text: `${currentText}${separator}${lines.join('\n')}\n` }
 }
 
 /** The newest Keeper block (v2) or legacy checkpoint text for one live root. */

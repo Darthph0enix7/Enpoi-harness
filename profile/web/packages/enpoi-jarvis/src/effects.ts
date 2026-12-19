@@ -24,7 +24,7 @@ export const WRITE_CLASS_TOOLS: readonly string[] = [
   'edit', 'write', 'apply_patch', 'patch', 'str_replace_editor', 'str_replace',
   'mkdir', 'rm', 'rmdir', 'mv', 'cp', 'copy', 'delete', 'move', 'rename', 'touch',
   'create', 'create_file', 'write_file', 'edit_file', 'multi_edit', 'notebook_edit',
-  'memory_save', 'memory_confirm', 'memory_rescind',
+  'jarvis_memory_save', 'jarvis_memory_confirm', 'jarvis_memory_rescind',
   'jarvis_settings_set', 'jarvis_mcp_save', 'jarvis_mcp_enable', 'jarvis_mcp_remove',
   'jarvis_skill_write', 'jarvis_skill_delete', 'jarvis_tool_create', 'jarvis_tool_remove',
   'jarvis_role_save', 'jarvis_role_remove', 'jarvis_seat_groups_set',

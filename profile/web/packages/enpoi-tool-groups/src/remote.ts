@@ -22,8 +22,8 @@ import {
 } from 'dsh-enpoi-contracts'
 import {
   preAttachFor,
+  resolveDescriptorSeat,
   resolveToolGroups,
-  seatOfDescriptorLabel,
   toolGroupCatalogRows,
   type ResolvedToolGroups,
   type ToolGroupRow,
@@ -105,7 +105,7 @@ export class ToolGroupsRemoteService extends TypertRemoteService {
   list(request: ToolGroupsListRequest): ToolGroupsListValue {
     const agent = this.agentOf(request.sessionId)
     const groups = this.catalog()
-    const seat = seatOfAgent(agent)
+    const seat = seatOfAgent(agent, groups)
     const attached = this.attachedOf(agent, groups, seat)
     return {
       attached: [...attached],
@@ -185,7 +185,7 @@ export class ToolGroupsRemoteService extends TypertRemoteService {
 }
 
 /** Read an Agent's governing seat from its subagent descriptor, else its preset. */
-function seatOfAgent(agent: Agent): string {
+function seatOfAgent(agent: Agent, catalog: ResolvedToolGroups): string {
   try {
     const events = (agent.session as { ownEvents?: () => readonly { type?: string; data?: { label?: unknown } }[] })
       .ownEvents?.() ?? []
@@ -193,8 +193,8 @@ function seatOfAgent(agent: Agent): string {
       const event = events[index]
       if (event?.type !== 'subagent/descriptor') continue
       const label = typeof event.data?.label === 'string' ? event.data.label : undefined
-      return seatOfDescriptorLabel(label)
-        ?? (typeof agent.session.header.agentPreset === 'string' ? agent.session.header.agentPreset : 'orchestrator')
+      const mountSeat = typeof agent.session.header.agentPreset === 'string' ? agent.session.header.agentPreset : 'orchestrator'
+      return resolveDescriptorSeat(label, mountSeat, catalog)
     }
   } catch {
     // An unreadable log is no evidence; the Session's preset stays the honest default.

@@ -258,7 +258,7 @@ it('CRUDs assistant tools from the manifest and reads directory files', () => {
   })
   expect(created.ok).toBe(true)
   if (created.ok) {
-    expect(created.tool.name).toBe('jarvis_days_until')
+    expect(created.tool.name).toBe('jarvis_user_days_until')
     expect(created.tool.command).toBe('bash')
     expect(created.tool.args).toEqual(['days_until.sh'])
   }
@@ -315,7 +315,8 @@ it('lists the Jarvis seat tool groups and toggles one through enpoi-orchestratio
   expect(before.view.groups.find(group => group.id === 'memory')?.on).toBe(true)
   expect(before.view.groups.find(group => group.id === 'mcp')?.on).toBe(true)
   expect(before.view.groups.find(group => group.id === 'jarvis')?.on).toBe(true)
-  expect(before.view.groups.find(group => group.id === 'peer')?.on).toBe(false)
+  expect(before.view.groups.find(group => group.id === 'peer')?.on).toBe(true)
+  expect(before.view.groups.find(group => group.id === 'mcp-browser')?.on).toBe(true)
   expect(before.view.groups.some(group => group.id === 'creator')).toBe(false)
 
   const toggled = await f.admin.seatGroupSet({ group: 'peer', enabled: true })

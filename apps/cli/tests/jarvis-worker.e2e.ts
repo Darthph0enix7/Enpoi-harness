@@ -154,7 +154,7 @@ const server = createServer((req, res) => {
     } else if (userText.includes('E2E_CHILD_WORKER')) {
       answer('Child tool check complete.')
     } else if (userText.includes('E2E_ROLE_SAVE') && toolCount === 0) {
-      callTool('jarvis_role_save', { role: { id: 'e2e-reader', label: 'E2E Reader', persona: 'Read only the requested material.', route: 'e2e/free-a', tools: ['read', 'memory_search'], mcp: ['jarvis-hub'], skills: [], groups: ['specialists'] } })
+      callTool('jarvis_role_save', { role: { id: 'e2e-reader', label: 'E2E Reader', persona: 'Read only the requested material.', route: 'e2e/free-a', tools: ['read', 'jarvis_memory_search'], mcp: ['jarvis-hub'], skills: [], groups: ['specialists'] } })
     } else if (userText.includes('E2E_ROLE_CHILD:') && toolCount === 0) {
       callTool('subagent', { description: 'Probe role child', name: 'role-reader', prompt: 'E2E_CHILD_WORKER_ROLE: verify your role subset.', role: 'e2e-reader' })
     } else if (userText.includes('E2E_CHILD:') && toolCount === 0) {
@@ -170,11 +170,11 @@ const server = createServer((req, res) => {
     } else if (userText.includes('E2E_SKILL_B') && toolCount === 0) {
       callTool('skill', { name: 'e2e-skill' })
     } else if (userText.includes('E2E_MEM_ADD') && toolCount === 0) {
-      callTool('memory_save', { fact: 'JARVIS_ONLY_FACT about the calendar', category: 'PROJECT' })
+      callTool('jarvis_memory_save', { fact: 'JARVIS_ONLY_FACT about the calendar', category: 'PROJECT' })
     } else if (userText.includes('E2E_MEM_FIND') && toolCount === 0) {
-      callTool('memory_search', { query: 'JARVIS_ONLY_FACT' })
+      callTool('jarvis_memory_search', { query: 'JARVIS_ONLY_FACT' })
     } else if (userText.includes('E2E_MEM_SEARCH') && toolCount === 0) {
-      callTool('memory_search', { query: 'CODING_ONLY_FACT' })
+      callTool('jarvis_memory_search', { query: 'CODING_ONLY_FACT' })
     } else if (userText.includes('E2E_READONLY_BASH') && toolCount === 0) {
       callTool('bash', { command: 'ls -la && du -sh . | head -n 5', description: 'list files without changing anything' })
     } else if (userText.includes('E2E_STEER') && toolCount === 0) {
@@ -182,7 +182,7 @@ const server = createServer((req, res) => {
     } else if (userText.includes('E2E_INSPECT') && toolCount === 0) {
       callTool('bash', { command: 'sleep 1', description: 'inspect window' })
     } else if (userText.includes('E2E_INSPECT') && toolCount === 1) {
-      callTool('memory_search', { query: 'inspect' })
+      callTool('jarvis_memory_search', { query: 'inspect' })
     } else {
       const text = userText.includes('E2E_CHILD:') ? 'Child check finished.'
         : userText.includes('E2E_ASK') ? 'Answered and finished.'
@@ -415,7 +415,7 @@ async function startHarness(): Promise<Harness> {
   ], { stdio: 'pipe' })
   overlayPlugin(home, root)
 
-  // Seed a coding-memory fact before boot: Jarvis memory_search must not see it.
+  // Seed a coding-memory fact before boot: Jarvis jarvis_memory_search must not see it.
   const codingDb = join(home, 'memory.db')
   {
     const db = new DatabaseSync(codingDb)
@@ -723,7 +723,7 @@ describe('Jarvis worker on the real composition', () => {
     for (const required of [
       'read', 'write', 'edit', 'glob', 'grep', 'bash', 'web_search', 'web_fetch',
       'ask_user_question', 'todo_write', 'skill', 'subagent',
-      'memory_save', 'memory_search', 'memory_confirm', 'memory_rescind',
+      'coding_memory_search', 'jarvis_memory_save', 'jarvis_memory_search', 'jarvis_memory_confirm', 'jarvis_memory_rescind',
       'jarvis_skill_write', 'jarvis_settings_get', 'jarvis_role_list',
       'mcp__jarvis-hub__knowledge_search', 'mcp__testmcp__echo_test',
       'tool_groups',
@@ -755,7 +755,7 @@ describe('Jarvis worker on the real composition', () => {
     }
     expect(childRow, 'child model request was logged').toBeDefined()
     const childTools = childRow?.tools ?? []
-    for (const required of ['read', 'memory_save', 'mcp__jarvis-hub__knowledge_search']) {
+    for (const required of ['read', 'jarvis_memory_save', 'mcp__jarvis-hub__knowledge_search']) {
       expect(childTools, `jarvis child is missing ${required}`).toContain(required)
     }
     for (const banned of [
@@ -805,7 +805,7 @@ describe('Jarvis worker on the real composition', () => {
     }
     expect(roleChildRow, 'role child model request was logged').toBeDefined()
     const roleChildTools = roleChildRow?.tools ?? []
-    for (const required of ['read', 'memory_search', 'mcp__jarvis-hub__knowledge_search']) {
+    for (const required of ['read', 'jarvis_memory_search', 'mcp__jarvis-hub__knowledge_search']) {
       expect(roleChildTools, `role child is missing ${required}`).toContain(required)
     }
     for (const banned of ['write', 'edit', 'bash', 'glob', 'grep', 'subagent', 'mcp__testmcp__echo_test', 'tool_groups']) {
@@ -983,7 +983,7 @@ describe('Jarvis worker on the real composition', () => {
     const final = await inspect()
     expect(final).toMatchObject({ type: 'job.inspection', jobId: inspectJob, state: 'done', currentStep: null })
     expect(String(final.lastAssistantText ?? '')).toContain('Inspect done.')
-    expect(final.recentTools?.[final.recentTools.length - 1]).toMatchObject({ name: 'memory_search', status: 'ok' })
+    expect(final.recentTools?.[final.recentTools.length - 1]).toMatchObject({ name: 'jarvis_memory_search', status: 'ok' })
     hub.close()
   }, 240_000)
 
@@ -995,7 +995,7 @@ describe('Jarvis worker on the real composition', () => {
     // A Jarvis script tool authored in the tools manifest (hot-reloaded without restart).
     writeFileSync(join(h.toolsDir, 'manifest.json'), JSON.stringify({
       tools: [{
-        id: 'echo_note', name: 'jarvis_echo_note', description: 'Echo a note back from a Jarvis script tool',
+        id: 'echo_note', name: 'jarvis_user_echo_note', description: 'Echo a note back from a Jarvis script tool',
         command: '/bin/echo', args: ['E2E_SCRIPT_TOOL', '{text}'],
         params: { text: { type: 'string', description: 'text to echo', required: true } },
         timeoutMs: 5000,
@@ -1014,19 +1014,19 @@ describe('Jarvis worker on the real composition', () => {
     const listDeadline = Date.now() + 30_000
     for (;;) {
       listed = await hub.rpc({ type: 'tools.list', requestId: rid() }) as Listed
-      if (listed.type === 'tools.list.result' && (listed.tools ?? []).some(tool => tool.name === 'jarvis_echo_note')) break
+      if (listed.type === 'tools.list.result' && (listed.tools ?? []).some(tool => tool.name === 'jarvis_user_echo_note')) break
       if (listed.type === 'ack' && Date.now() < listDeadline) { await new Promise(resolve => setTimeout(resolve, 500)); continue }
       break
     }
     // The manifest watcher may need one more refresh; retry briefly for the script tool.
     const listRetry = Date.now() + 15_000
-    while (!(listed.tools ?? []).some(tool => tool.name === 'jarvis_echo_note') && Date.now() < listRetry) {
+    while (!(listed.tools ?? []).some(tool => tool.name === 'jarvis_user_echo_note') && Date.now() < listRetry) {
       await new Promise(resolve => setTimeout(resolve, 250))
       listed = await hub.rpc({ type: 'tools.list', requestId: rid() }) as Listed
     }
     expect(listed, JSON.stringify(listed).slice(0, 500)).toMatchObject({ type: 'tools.list.result', seat: 'jarvis' })
     const names = (listed.tools ?? []).map(tool => tool.name)
-    for (const required of ['read', 'write', 'bash', 'jarvis_echo_note', 'jarvis_skill_write', 'memory_search', 'mcp__jarvis-hub__knowledge_search', 'mcp__testmcp__echo_test', 'mcp__browser__screenshot_test']) {
+    for (const required of ['read', 'write', 'bash', 'jarvis_user_echo_note', 'jarvis_skill_write', 'jarvis_memory_search', 'mcp__jarvis-hub__knowledge_search', 'mcp__testmcp__echo_test']) {
       expect(names, `tools.list is missing ${required}`).toContain(required)
     }
     for (const excluded of ['tool_groups', 'run_code', 'cordis_inspect', 'plugin_manager', 'settings_describe', 'settings_mutate', 'session_search', 'ctx_search', 'peer_exec', 'connections_status']) {
@@ -1052,7 +1052,7 @@ describe('Jarvis worker on the real composition', () => {
       await hub.rpc({ type: 'tool.call', requestId: rid(), tool, arguments: args, ...extra }) as Result
 
     // Jobless direct call on the Jarvis script tool (hidden automation runner session).
-    const scriptResult = await call('jarvis_echo_note', { text: 'hello-e2e' }, { automationId: 'automation:e2e-digest', runId: 'run-e2e-1' })
+    const scriptResult = await call('jarvis_user_echo_note', { text: 'hello-e2e' }, { automationId: 'automation:e2e-digest', runId: 'run-e2e-1' })
     expect(scriptResult).toMatchObject({ type: 'tool.result', ok: true, isError: false, truncated: false, automationId: 'automation:e2e-digest', runId: 'run-e2e-1' })
     expect(scriptResult.content?.[0]?.type).toBe('text')
     expect(String(scriptResult.content?.[0]?.text ?? '')).toContain('E2E_SCRIPT_TOOL hello-e2e')
@@ -1120,7 +1120,7 @@ describe('Jarvis worker on the real composition', () => {
     expect(existsSync(auditFile)).toBe(true)
     const auditText = readFileSync(auditFile, 'utf8')
     expect(auditText).toContain('automation:e2e-digest')
-    expect(auditText).toContain('jarvis_echo_note')
+    expect(auditText).toContain('jarvis_user_echo_note')
     expect(auditText).not.toContain('iVBORw0KGgo')
 
     // Embedding endpoint on the same authenticated port (worker profile may have no embedder).

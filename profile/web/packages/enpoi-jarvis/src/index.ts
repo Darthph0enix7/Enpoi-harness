@@ -22,7 +22,7 @@ import { DEFAULT_READ_ONLY_COMMANDS } from './effects.ts'
 import { capabilityOwnershipFile, syncJarvisCapabilities, type CapabilitySettingsHandle } from './capabilities.ts'
 import { JarvisAdmin, type JarvisSettingsHandle } from './admin.ts'
 import { registerJarvisTuiSection } from './tui-section.ts'
-import { migrateLegacyJarvisPrompt } from './migration.ts'
+import { migrateLegacyJarvisMemoryPrompt, migrateLegacyJarvisPrompt } from './migration.ts'
 import { makeJarvisDecider } from './decider.ts'
 import { ProtocolEndpoint } from './endpoint.ts'
 import { EmbedMonitor } from './embed.ts'
@@ -163,7 +163,7 @@ export const Config: Schema<Config> = Schema.object({
   debug: live(Schema.boolean().default(true).description('Forward tool/sub-agent activity labels to the hub (D8).')),
   memory: live(Schema.object({
     path: Schema.string().default('').description('Jarvis memory database path; empty uses $DSH_HOME/jarvis/memory.db.'),
-    searchOtherStores: Schema.boolean().default(false).description('Let Jarvis memory_search include read-only matches from the coding memory store (D9).'),
+    searchOtherStores: Schema.boolean().default(false).description('Deprecated: coding memory is exposed through the read-only coding_memory_search tool; kept for settings compatibility.'),
     keepOnRemove: Schema.boolean().default(true).description('Keep the Jarvis memory store when the plugin is removed.'),
   }).description('Jarvis memory store.')),
   jobs: live(Schema.object({
@@ -517,6 +517,17 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   afterReady('prompt migration', async () => {
     await migrateLegacyJarvisPrompt(
       ctx.get('settings') as Parameters<typeof migrateLegacyJarvisPrompt>[0],
+      settingsNamespace,
+      (level, message) => {
+        if (level === 'warn') ctx.logger?.warn(message)
+        else ctx.logger?.info(message)
+      },
+    )
+  })
+
+  afterReady('memory prompt migration', async () => {
+    await migrateLegacyJarvisMemoryPrompt(
+      ctx.get('settings') as Parameters<typeof migrateLegacyJarvisMemoryPrompt>[0],
       settingsNamespace,
       (level, message) => {
         if (level === 'warn') ctx.logger?.warn(message)
@@ -1062,7 +1073,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     let memoryStats: { path: string; sizeBytes: number; facts: number } = { path: memory.filePath, sizeBytes: 0, facts: 0 }
     try { memoryStats = memory.stats() } catch { /* closed */ }
     const skills = localSkillSummaries(skillsDir)
-    const jarvisTools = manifest.tools.map(tool => ({ name: tool.name ?? `jarvis_${tool.id}`, description: tool.description, command: tool.command }))
+    const jarvisTools = manifest.tools.map(tool => ({ name: tool.name ?? `jarvis_user_${tool.id}`, description: tool.description, command: tool.command }))
     return {
       mcp: buildMcpStatus(),
       notes: notesAvailability(),

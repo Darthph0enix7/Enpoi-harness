@@ -1106,7 +1106,7 @@
                 These workbook paths are this machine's; where they are absent, the code and the gates in doc 11 are the authority.
 
                 ## Toolbox
-                read/grep/glob, edit/write, bash (pwsh on Windows), jobs, skills (`editing-cordis-compositions` before changing a composition; `cordis-plugin-development` for plugin work), `plugin_manager`, `cordis_inspect`, `schedule_create/list/view/edit` (Host automation tasks — the `creator` seat owns them), `connections_status/pending/sync_status`, `connections_invite/join/accept/deny/remove/rename`, `connections_sync_set/now/resolve`, `connections_remote_set` (paired devices and selective sync — doc 20), `session_debug`, `diagnostics_report`, `tool_groups` (attach/detach on-demand tool families; the authoring pair is pre-attached, the `debug` family is not — attach it through the meta-tool when self-diagnosis is needed), `ask_user_question` when a decision is blocked.
+                read/grep/glob, edit/write, bash (pwsh on Windows), jobs, skills (`editing-cordis-compositions` before changing a composition; `cordis-plugin-development` for plugin work), `plugin_manager`, `cordis_inspect`, `schedule_list`/`schedule_view` (Host automation tasks — the `creator` seat owns them; attach `automation-write` through `tool_groups` for `schedule_create`/`schedule_edit`), `tool_groups` (attach/detach on-demand tool families: the `creator` family is pre-attached; `connections`/`connections-admin` for paired devices and selective sync — doc 20 — plus `debug`, `automation-write` and the other families are on demand), `ask_user_question` when a decision is blocked.
 
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'

@@ -10,9 +10,9 @@ The captured rosters in `scripts/tool-inventory/expected-<preset>.json` record w
 |---|---|---|
 | orchestrator | Captured; count and artifact receipt in fixture | `scripts/tool-inventory/expected-orchestrator.json` |
 | sysadmin | Captured; count and artifact receipt in fixture | `scripts/tool-inventory/expected-sysadmin.json` |
-| creator | Captured; harness-authoring + settings tools, automation, and its pre-attached connections group | `scripts/tool-inventory/expected-creator.json` |
+| creator | Captured; harness-authoring + settings tools, pre-attached creator group, and static automation read tools | `scripts/tool-inventory/expected-creator.json` |
 
-The exact counts live in the fixtures, not in this file: a shipped tool-surface change (for example a new group member) must recapture all three. The creator carries the `creator` group's four harness-authoring/settings tools (`cordis_inspect`, `plugin_manager`, `settings_describe`, `settings_mutate`), the static `automation` group's four `schedule_*` tools, and the pre-attached `connections` group's tools; `peer` and `debug` are on-demand and detached unless an operator pre-attaches them, so no `peer_*` name appears in a shipped fixture.
+The exact counts live in the fixtures, not in this file: a shipped tool-surface change (for example a new group member) must recapture all three. The creator carries the `creator` group's four harness-authoring/settings tools (`cordis_inspect`, `plugin_manager`, `settings_describe`, `settings_mutate`) and the static `automation` group's two read tools (`schedule_list`, `schedule_view`); connections, connections-admin and automation-write are on-demand and detached, `peer` and `debug` are on-demand and detached unless an operator pre-attaches them, so no `peer_*`/`connections_*`/`schedule_create` name appears in a shipped fixture.
 
 Capture requires a current host build, verified profile-bundle fingerprints, and a validated client build record. Set `DSH_KEYLESS_INVENTORY_CAPTURE=1` to run it and `DSH_TOOL_INVENTORY_WRITE=1` to update fixtures after reviewing the printed tool differences. Requests are restricted to the test server's own port; this is a test guard, not an OS sandbox. The receipt records profile source/output fingerprints, external package artifacts, selected host artifacts, and the client build record. HEAD is informational, not a freshness condition. `DSH_INVENTORY_DEV_BLOCKED=1` permits only the development assertion for explicitly stale fixtures; it is not release evidence.
 
@@ -22,38 +22,51 @@ The **permission** side is complete by construction: `packages/enpoi-capabilitie
 
 A delegated child sees a narrower catalog than its parent. The board plugin refuses a mutation from a session with a durable parent unless `context.board.subagentsWrite` is on, and the child catalog exposes only the read tools by default; `SHARED_CHILD_KEEP` keeps the read-only board tool, `ctx_search`/`ctx_expand`, and `compressor_retrieve` on every child surface, including an explicit operator or role allowlist. Only an explicit operator `deny` removes a keep name (`packages/subagent/tool-subagent/src/index.ts:503-563`).
 
-The shipped group catalog is data (`packages/enpoi-tool-groups/src/catalog.ts:86-234`). Static groups are always presented; on-demand groups must be attached:
+The shipped group catalog is data (`profile/web/packages/enpoi-tool-groups/src/catalog.ts`). Static groups are always presented; on-demand groups must be attached:
 
 | Group | Mode | Members |
 |---|---|---|
-| `core` | static | ask_user_question, bash, edit, glob, grep, list_subagent_models, read, read_image, skill, subagent, todo_write, web_fetch, web_search, write, present |
-| `goals` | static | create_goal, get_goal, update_goal |
-| `plan` | static | exit_plan_mode |
-| `councils` | static | chorus, council_list, council_register, oracle_review, request_evidence, roundtable |
+| `core` | static | ask_user_question, bash, edit, glob, grep, read, read_image, skill, subagent, todo_write, web_fetch, web_search, write |
+| `agents` | static | answer_child, escalate_to_user, list_subagent_models (conditional registration; static on every root seat and Jarvis so a parent can answer a parked child without an attach turn) |
+| `plan` | static | exit_plan_mode (registered only while plan mode is active) |
+| `councils` | static | oracle_review, request_evidence, council_list |
 | `jobs` | static | job_kill, job_list, job_output |
-| `ralph` | static | ralph |
-| `reporting` | static | fast_report |
-| `whiteboard` (Board = project briefing) | static | board_read, board_write |
-| `context` (Context) | static | ctx_search, ctx_expand |
-| `memory` | static | memory_confirm, memory_rescind, memory_save, memory_search (delegates to `ctx_search source=memory` when the recall plugin is mounted) |
-| `recall` (exact-transcript backstop) | static | session_event_read, session_event_search, session_search |
-| `mcp` | static | `mcp__*` — hub, browser, and Jarvis-owned MCP tools registered in the live roster |
-| `jarvis` | static | `jarvis_skill_write`, `jarvis_*` — Jarvis skill helper and assistant-authored tools |
+| `board` (Board = project briefing) | static | board_read, board_write (legacy `whiteboard_*` aliases are retired) |
+| `memory` | static | memory_confirm, memory_rescind, memory_save, memory_search (main seats only; Jarvis uses `jarvis_memory_*`) |
+| `recall` (merged context + recall) | static | ctx_search, ctx_expand, session_event_read, session_event_search, session_search |
+| `mcp` | static | `mcp__*` — hub and Jarvis-owned MCP tools registered in the live roster |
+| `jarvis` | static | coding_memory_search, jarvis_memory_*, jarvis_skill_write, jarvis_user_* (Jarvis seat only in practice; disjoint from `jarvis-admin`) |
+| `jarvis-admin` | static (seat `jarvis`) | 19 explicit jarvis_* admin tools |
 | `compressor` | static | compressor_retrieve — presented only where `dsh-compressor` registered it and the seat allows the group |
-| `peer` | on-demand | 22 `peer_*` tools: status/sessions/find/create/models/switch_model/ask/asks/answer/cancel/dispatch/result/settings_get/set/providers/exec/fs_*/sysinfo (plus `peer_debug` in `debug`) |
-| `debug` | on-demand | diagnostics_report, session_debug, session_event_trace, session_trace, peer_debug |
-| `creator` | on-demand | cordis_inspect, plugin_manager, settings_describe, settings_mutate (pre-attached to the `creator` seat only; `seats: ['creator']`) |
-| `connections` | on-demand | connections_status/invite/join/pending/accept/deny/remove/rename/sync_status/sync_set/sync_now/sync_resolve/remote_set (pre-attached to `creator` only; `seats: ['creator']`) |
-| `automation` | static | schedule_create, schedule_edit, schedule_list, schedule_view (seat `creator` only; `seats: ['creator']`) |
+| `automation` | static (seat `creator`) | schedule_list, schedule_view |
+| `fleet` | on-demand | send_message, list_agents, wait_agent, interrupt_agent |
+| `tuning` | on-demand (seats orchestrator/sysadmin/creator) | optimize_tools, run_session_script |
+| `goals` | on-demand | create_goal, get_goal, update_goal |
+| `council-admin` | on-demand | council_register |
+| `deliberation` | on-demand | roundtable, chorus |
+| `ralph` | on-demand | ralph |
+| `research` | on-demand (seats + preAttach librarian/explorer) | custom_research-fetch, custom_research-verify |
+| `deliverables` | on-demand | present |
+| `debug` | on-demand | diagnostics_report, session_debug, session_event_trace, session_trace, fast_report |
+| `peer` | on-demand | peer_status, peer_sessions, peer_find, peer_create, peer_ask, peer_asks, peer_answer, peer_cancel, peer_dispatch, peer_result |
+| `peer-host` | on-demand | peer_exec, peer_fs_read, peer_fs_write, peer_fs_list, peer_fs_stat, peer_fs_grep, peer_sysinfo |
+| `peer-admin` | on-demand | peer_models, peer_switch_model, peer_settings_get, peer_settings_set, peer_providers, peer_debug |
+| `creator` | on-demand (preAttach + seat `creator`) | cordis_inspect, plugin_manager, settings_describe, settings_mutate |
+| `connections` | on-demand (seat `creator`) | connections_status, connections_pending, connections_sync_status |
+| `connections-admin` | on-demand (seat `creator`) | the other 10 connections_* pairing/sync mutations |
+| `automation-write` | on-demand (seat `creator`) | schedule_create, schedule_edit |
+| `mcp-browser` | on-demand | `mcp__browser__*` (browser gateway; the hub MCP server stays in static `mcp`) |
 
-The `creator`, `connections`, and `automation` groups declare `seats: ['creator']`, so orchestrator and sysadmin can neither see nor attach them; `creator` and `connections` pre-attach to the creator seat, and `automation` is static. The `peer` family is on-demand for every seat: no `seats` restriction and empty `preAttach`, so a fresh session starts with all peer tools detached, and only an operator `seats.<seat>.preAttach` entry (or `tool_groups attach`) brings one in. `peer_models` is read-only discovery; `peer_switch_model` mutates the remote session's next-turn route. Anything not named by a group is never denied by the filter — it fails open (`catalog.ts:497-525`). `tool_groups` itself is never a group member (`index.ts:54-55`). `run_code` is a reserved presentation transport and cannot be filtered (`catalog.ts:482-495`).
+Legacy group ids from pre-2.59 operator data resolve to the new ids: `whiteboard`→`board`, `context`→`recall`, `reporting`→`debug`, `peer`→`peer`+`peer-host`+`peer-admin`, `connections`→`connections`+`connections-admin`, and an old `automation` override also governs `automation-write`. `toolGroups/change` logs carrying old attached ids migrate on fold, settings toggles/overrides/preAttach expand, and `tool_groups attach`/`detach` accepts the legacy id.
+
+The `creator`, `connections`, `connections-admin`, `automation`, and `automation-write` groups declare `seats: ['creator']`, so orchestrator and sysadmin can neither see nor attach them; only `creator` still pre-attaches to the creator seat exactly like before. `tuning` is restricted to the three root seats and `research` to librarian/explorer. The peer, debug, fleet and other on-demand families are shared: no `seats` restriction and empty `preAttach`, so a fresh session starts detached and only an operator `seats.<seat>.preAttach` entry (or `tool_groups attach`) brings one in. `peer_models` is read-only discovery; `peer_switch_model` mutates the remote session's next-turn route. Anything not named by a group is never denied by the filter — it fails open. `tool_groups` itself is never a group member. `run_code` is a reserved presentation transport and cannot be filtered.
 
 ### 1a. Seat policies, `unlisted: deny`, auto-detach, and static groups
 
-- `seats.<seat>.unlisted` (`deny` | `keep`, default `keep`) — how a seat treats roster tools that belong to no group the seat may use. Shipped `jarvis` policy is `unlisted: deny` with `groups: { core: true, memory: true, mcp: true, jarvis: true }`: its surface is exactly those allowed static families (plus `tool_groups`), so `compressor_retrieve`, `mcp` lifecycle/resource tools, `settings_*`, peer/debug, etc. are hidden by absence. Operator seats keep fail-open `keep`.
+- `seats.<seat>.unlisted` (`deny` | `keep`, default `keep`) — how a seat treats roster tools that belong to no group the seat may use. Shipped `jarvis` policy is `unlisted: deny` with `core`, `agents`, `memory`, `mcp`, `mcp-browser`, `jarvis`, `jarvis-admin`, `peer`, `peer-host`, `peer-admin` allowed: `peer*` and `mcp-browser` are on-demand (attachable via `tool_groups`, detached by default), and `compressor_retrieve`, `mcp` lifecycle/resource tools, `settings_*`, debug, etc. are hidden by absence. Operator seats keep fail-open `keep`.
 - `seats.<seat>.groups` (`Record<group id, boolean>`) — per-seat on/off toggles merged over the shipped seat policy. The Jarvis Settings tab writes `toolGroups.seats.jarvis.groups.<id>` through `enpoiJarvis.seatGroupsSet` (see 21); an operator can toggle a group that is visible to the Jarvis seat without a restart.
-- `autoDetachTurns` (non-negative integer, default `20`, `0` = never) — an attached on-demand group that has no member call for N consecutive `turn/end` boundaries is detached automatically with a durable `tool-groups/change` event. Seat-declared pre-attach groups (the creator's `creator`/`connections`) are exempt; a member call resets the group's counter. Late tool registrations re-ensure every agent on `tools/change`.
-- Static shared groups `mcp` (`mcp__*`), `jarvis` (`jarvis_skill_write`, `jarvis_*`), and `compressor` (`compressor_retrieve`) resolve pattern members against the live registry roster; a tool registered only where its plugin is mounted is therefore presented only on seats whose policy allows that group (Jarvis does not allow `compressor`).
+- `autoDetachTurns` (non-negative integer, default `20`, `0` = never) — an attached on-demand group that has no member call for N consecutive `turn/end` boundaries is detached automatically with a durable `tool-groups/change` event. Seat-declared pre-attach groups (the creator's `creator` group) are exempt; a member call resets the group's counter. Late tool registrations re-ensure every agent on `tools/change`.
+- Static shared groups `mcp` (`mcp__*`), `jarvis` (`jarvis_memory_*`, `jarvis_user_*`, plus explicit names), and `compressor` (`compressor_retrieve`) resolve pattern members against the live registry roster; a tool registered only where its plugin is mounted is therefore presented only on seats whose policy allows that group (Jarvis does not allow `compressor`). `mcp-browser` (`mcp__browser__*`) is on-demand and denies its members until attached.
 - The static `recall` group stays on for every seat; only an explicit operator `groups.recall.enabled: false` hides it. Attaching/detaching is presentation only — every member keeps its own permission row and capability backstop.
 
 ## 2. The `tool_groups` meta-tool
@@ -71,7 +84,7 @@ A seat is a preset/agent identity. `Config.seat` defaults to `'default'` (`index
 - Operator override: `enpoi-orchestration.toolGroups.seats.<seat>.preAttach` (string[]).
 - Else the union of each group's own `preAttach` entries for that seat (`preAttachFor`, `catalog.ts`). A group that names the seat in `preAttach` is part of the seat's purpose, so an operator override ADDS to it rather than replacing it; an old override such as `creator: [debug]` can no longer strip the creator's authoring tools.
 - Unknown ids are ignored and disabled groups dropped; order follows the catalog.
-- Shipped group defaults: the `creator` group carries `preAttach: ['creator']` and `connections` pre-attaches to the creator seat too, so only the creator seat starts with its four creator tools (`cordis_inspect`, `plugin_manager`, `settings_describe`, `settings_mutate`) and connections tools attached; `peer` and `debug` declare `preAttach: []` and every other seat starts detached (`catalog.ts`). An operator `seats.<seat>.preAttach` entry adds to that set. `seats.<seat>.unlisted` (`deny`/`keep`) and `seats.<seat>.groups` toggles are resolved by seat policy (§1a); `autoDetachTurns` (default 20; 0 = never) detaches unused attached on-demand groups, exempting seat-declared pre-attach.
+- Shipped group defaults: only the `creator` group carries a seat pre-attach (`preAttach: ['creator']`), so the creator seat starts with its four creator tools (`cordis_inspect`, `plugin_manager`, `settings_describe`, `settings_mutate`); connections is no longer pre-attached. The `research` group pre-attaches to the delegated `librarian`/`explorer` role seats (generic `Librarian: …`/`Explorer: …` descriptor labels resolve to those seats). Every other seat starts detached (`catalog.ts`). An operator `seats.<seat>.preAttach` entry adds to that set. `seats.<seat>.unlisted` (`deny`/`keep`) and `seats.<seat>.groups` toggles are resolved by seat policy (§1a); `autoDetachTurns` (default 20; 0 = never) detaches unused attached on-demand groups, exempting seat-declared pre-attach.
 - An operator seat entry is unioned with the mandatory group-level names; it cannot strip a seat's own authoring surface. Read the profile document before asserting a seat's set; an operator override still adds groups and can disable a whole group with `groups.<id>.enabled: false`.
 - A delegated child carries the **parent's** preset; its real seat is read from its `subagent/descriptor` label — `roundtable seat: pragmatist`, `council chair: …`, etc. (`seatOfAgent`, `index.ts:300-338`; `seatOfDescriptorLabel`, `catalog.ts:464-483`). An unrecognized label falls back to the mount seat.
 

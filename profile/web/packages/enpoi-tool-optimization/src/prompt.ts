@@ -15,8 +15,8 @@ import {
   groupAllowedForSeat,
   groupVisibleTo,
   preAttachFor,
+  resolveDescriptorSeat,
   resolveToolGroups,
-  seatOfDescriptorLabel,
   toolMemberMatches,
   type ResolvedToolGroups,
 } from '../../enpoi-tool-groups/src/catalog.js'
@@ -222,8 +222,8 @@ export function seatOfAgent(agent: AgentLike): string {
       const event = events[index]
       if (event?.type !== 'subagent/descriptor') continue
       const label = asRecord(event.data)?.['label']
-      return seatOfDescriptorLabel(typeof label === 'string' ? label : undefined)
-        ?? (typeof agent.session.header.agentPreset === 'string' ? agent.session.header.agentPreset : 'orchestrator')
+      const mountSeat = typeof agent.session.header.agentPreset === 'string' ? agent.session.header.agentPreset : 'orchestrator'
+      return resolveDescriptorSeat(typeof label === 'string' ? label : undefined, mountSeat, resolveToolGroups(readOrchestrationDocument(ctx.get('settings') as SettingsDocumentReader | undefined)))
     }
   } catch {
     // An unreadable log falls back to the preset identity.

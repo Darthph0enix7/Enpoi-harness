@@ -250,6 +250,14 @@ export const SHIPPED_TOOL_DEFAULTS: Record<string, PermissionPolicy> = {
   todo_write: 'allow',
   run_code: 'allow',
   memory_search: 'allow', memory_save: 'allow', memory_rescind: 'allow', memory_confirm: 'allow',
+  // Jarvis-owned memory store (renamed from the colliding memory_* names) and
+  // the single read-only coding-memory search tool on the Jarvis seat.
+  jarvis_memory_search: 'allow', jarvis_memory_save: 'allow', jarvis_memory_rescind: 'allow', jarvis_memory_confirm: 'allow',
+  coding_memory_search: 'allow',
+  // Conditionally registered subagent model discovery (Jarvis modelDiscovery):
+  // read-only discovery, never an execution surface. Closes the unknownTools
+  // gap doc 117 §4.1 finding 7.
+  list_subagent_models: 'allow',
   // Jarvis self-administration tools (doc 113, lane w91): the model-facing
   // jarvis-admin surface is Jarvis-seat-only via the tool-group presentation.
   // Reads and in-scope creates/changes are allowed (Jarvis reports them after
@@ -316,8 +324,6 @@ export const SHIPPED_TOOL_DEFAULTS: Record<string, PermissionPolicy> = {
   // POLICY_FAMILIES). Operator decision 2026-09-26 after granting read/write/
   // pin/unpin per feature; existing standing grants stay on record but are no
   // longer needed to absorb an ask.
-  whiteboard_read: 'allow', whiteboard_write: 'allow', whiteboard_pin: 'allow',
-  whiteboard_unpin: 'allow', whiteboard_forget: 'allow',
   board_read: 'allow', board_write: 'allow',
   edit: 'allow', write: 'allow',
   bash: 'ask',

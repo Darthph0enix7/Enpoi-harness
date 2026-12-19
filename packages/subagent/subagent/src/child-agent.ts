@@ -212,17 +212,18 @@ export const SUBAGENT_DELEGATION_CONTEXT
     + 'this session; collect its output with job_output (wait: true) instead of re-running the command.'
 
 /**
- * Whiteboard guidance appended to {@link SUBAGENT_DELEGATION_CONTEXT} only when
- * the child's final composed tool surface resolves `whiteboard_read`. The
- * whiteboard is a profile plugin: a headless, SDK, ACP, or whiteboard-free
- * composition must never be told to use a tool it does not have.
+ * Board guidance appended to {@link SUBAGENT_DELEGATION_CONTEXT} only when
+ * the child's final composed tool surface resolves `board_read`. The board is
+ * a profile plugin: a headless, SDK, ACP, or board-free composition must never
+ * be told to use a tool it does not have. (Legacy whiteboard_* aliases are
+ * retired; board_read is canonical.)
  */
 export const SUBAGENT_WHITEBOARD_GUIDANCE
-  = 'Your session inherits the parent\'s pinned whiteboard (key project paths, rules, and facts) in your runtime context; use whiteboard_read if you need to query the full board.'
+  = 'Your session inherits the parent\'s project briefing board (key project paths, rules, and facts) in your runtime context; use board_read if you need to query the full board.'
 
-/** Whether the child's composed surface (after its tool filter) resolves the whiteboard read tool. */
+/** Whether the child's composed surface (after its tool filter) resolves the board read tool. */
 function hasWhiteboardTool(childCtx: Context): boolean {
-  return childCtx.get('tools')?.get('whiteboard_read', scopeOf(childCtx)) !== undefined
+  return childCtx.get('tools')?.get('board_read', scopeOf(childCtx)) !== undefined
 }
 
 /**

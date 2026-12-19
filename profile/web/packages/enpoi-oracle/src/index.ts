@@ -378,7 +378,7 @@ export function extractWhiteboardSummary(
     if (entries.length === 0) return null
     const budgetChars = whiteboardBudgetChars(settings)
     if (budgetChars === undefined) {
-      return `${DERIVED_WHITEBOARD_HEADER}\n(derived view omitted: the whiteboard budget is unavailable; use whiteboard_read)`
+      return `${DERIVED_WHITEBOARD_HEADER}\n(derived view omitted: the whiteboard budget is unavailable; use board_read)`
     }
     const ordered = [...entries].sort((left, right) => {
       if (left.pinned !== right.pinned) return left.pinned ? -1 : 1
@@ -398,7 +398,7 @@ export function extractWhiteboardSummary(
       used = next
     }
     if (truncated) {
-      const note = '… derived view truncated at the whiteboard budget; use whiteboard_read for the full resolved board'
+      const note = '… derived view truncated at the whiteboard budget; use board_read for the full resolved board'
       lines.push(used + 1 + codePointLength(note) <= budgetChars ? note : '…')
     }
     return lines.join('\n')

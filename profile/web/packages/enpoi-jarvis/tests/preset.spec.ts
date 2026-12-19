@@ -81,26 +81,37 @@ describe('Jarvis preset memory tools', () => {
     const memory = new JarvisMemory(jarvisFile)
     const { ctx, tools } = fakePresetContext()
     registerPresetMemoryTools(ctx, memory, { searchOtherStores: false })
-
-    expect([...tools.keys()]).toEqual(['memory_save', 'memory_search', 'memory_confirm', 'memory_rescind'])
-    const saved = await tools.get('memory_save')!.execute({ fact: 'jarvis fact about the calendar feed', category: 'PROJECT' }) as { saved: boolean; id: string }
-    expect(saved.saved).toBe(true)
-    const local = await tools.get('memory_search')!.execute({ query: 'calendar' }) as { facts: { fact: string }[] }
-    expect(local.facts.map(row => row.fact)).toEqual(['jarvis fact about the calendar feed'])
-    const coding = await tools.get('memory_search')!.execute({ query: 'kubernetes' }) as { facts: unknown[] }
-    expect(coding.facts).toEqual([])
-    // Coding store never sees the Jarvis fact.
-    expect(searchOtherMemoryStore(codingFile, 'calendar')).toEqual([])
-    // Rescind hides the Jarvis fact.
-    await tools.get('memory_rescind')!.execute({ id: saved.id })
-    expect((await tools.get('memory_search')!.execute({ query: 'calendar' }) as { facts: unknown[] }).facts).toEqual([])
-    // The Jarvis file is its own database, not the coding file.
-    expect(existsSync(jarvisFile)).toBe(true)
-    expect(jarvisFile).not.toBe(codingFile)
+    const previous = process.env.DSH_MEMORY_DB
+    process.env.DSH_MEMORY_DB = codingFile
+    try {
+      expect([...tools.keys()]).toEqual(['jarvis_memory_save', 'jarvis_memory_search', 'jarvis_memory_confirm', 'jarvis_memory_rescind', 'coding_memory_search'])
+      const saved = await tools.get('jarvis_memory_save')!.execute({ fact: 'jarvis fact about the calendar feed', category: 'PROJECT' }) as { saved: boolean; id: string }
+      expect(saved.saved).toBe(true)
+      const local = await tools.get('jarvis_memory_search')!.execute({ query: 'calendar' }) as { facts: { fact: string }[] }
+      expect(local.facts.map(row => row.fact)).toEqual(['jarvis fact about the calendar feed'])
+      const codingInJarvis = await tools.get('jarvis_memory_search')!.execute({ query: 'kubernetes' }) as { facts: unknown[] }
+      expect(codingInJarvis.facts).toEqual([])
+      // The single read-only coding search tool sees the coding store and labels it.
+      const coding = await tools.get('coding_memory_search')!.execute({ query: 'kubernetes' }) as { facts: { origin: string; fact: string }[] }
+      expect(coding.facts).toHaveLength(1)
+      expect(coding.facts[0]?.origin).toBe('coding:memory_save')
+      expect(coding.facts[0]?.fact).toContain('kubernetes')
+      // Coding store never sees the Jarvis fact.
+      expect(searchOtherMemoryStore(codingFile, 'calendar')).toEqual([])
+      // Rescind hides the Jarvis fact.
+      await tools.get('jarvis_memory_rescind')!.execute({ id: saved.id })
+      expect((await tools.get('jarvis_memory_search')!.execute({ query: 'calendar' }) as { facts: unknown[] }).facts).toEqual([])
+      // The Jarvis file is its own database, not the coding file.
+      expect(existsSync(jarvisFile)).toBe(true)
+      expect(jarvisFile).not.toBe(codingFile)
+    } finally {
+      if (previous === undefined) delete process.env.DSH_MEMORY_DB
+      else process.env.DSH_MEMORY_DB = previous
+    }
     memory.close()
   })
 
-  it('includes read-only coding facts only when searchOtherStores is enabled', async () => {
+  it('keeps the deprecated searchOtherStores flag from merging coding facts into Jarvis search', async () => {
     const root = mkdtempSync(join(tmpdir(), 'jarvis-preset-other-'))
     roots.push(root)
     const codingFile = join(root, 'memory.db')
@@ -109,14 +120,14 @@ describe('Jarvis preset memory tools', () => {
     memory.add({ fact: 'jarvis fact about the operator', category: 'PROJECT' })
     const { ctx, tools } = fakePresetContext()
     registerPresetMemoryTools(ctx, memory, { searchOtherStores: true })
-    // Point the coding store lookup at this fixture file.
     const previous = process.env.DSH_MEMORY_DB
     process.env.DSH_MEMORY_DB = codingFile
     try {
-      const result = await tools.get('memory_search')!.execute({ query: 'kubernetes' }) as { facts: { origin: string; fact: string }[] }
-      expect(result.facts).toHaveLength(1)
-      expect(result.facts[0]?.origin).toBe('coding:memory_save')
-      expect(result.facts[0]?.fact).toContain('kubernetes')
+      const result = await tools.get('jarvis_memory_search')!.execute({ query: 'kubernetes' }) as { facts: unknown[] }
+      expect(result.facts).toEqual([])
+      const coding = await tools.get('coding_memory_search')!.execute({ query: 'kubernetes' }) as { facts: { origin: string; fact: string }[] }
+      expect(coding.facts).toHaveLength(1)
+      expect(coding.facts[0]?.origin).toBe('coding:memory_save')
     } finally {
       if (previous === undefined) delete process.env.DSH_MEMORY_DB
       else process.env.DSH_MEMORY_DB = previous
@@ -159,9 +170,9 @@ describe('Jarvis assistant-authored tools directory', () => {
     }]))
     const { ctx, tools } = fakePresetContext('hello-output\n')
     const dir = registerPresetToolsDir(ctx, toolsDir)
-    expect(dir.list().map(row => row.name)).toEqual(['jarvis_echo'])
-    expect(tools.has('jarvis_echo')).toBe(true)
-    const value = await tools.get('jarvis_echo')!.execute({ who: 'operator' }) as { command: string; stdout: string; error: string }
+    expect(dir.list().map(row => row.name)).toEqual(['jarvis_user_echo'])
+    expect(tools.has('jarvis_user_echo')).toBe(true)
+    const value = await tools.get('jarvis_user_echo')!.execute({ who: 'operator' }) as { command: string; stdout: string; error: string }
     expect(value.command).toContain("echo 'operator'")
     expect(value.stdout).toContain('hello-output')
     expect(value.error).toBe('')
@@ -171,8 +182,8 @@ describe('Jarvis assistant-authored tools directory', () => {
       { id: 'ping', description: 'Ping', command: 'bash', args: ['-c', 'echo pong'] },
     ]))
     dir.reload()
-    expect(dir.list().map(row => row.name).sort()).toEqual(['jarvis_echo', 'jarvis_ping'])
+    expect(dir.list().map(row => row.name).sort()).toEqual(['jarvis_user_echo', 'jarvis_user_ping'])
     dir.dispose()
-    expect(tools.has('jarvis_echo')).toBe(false)
+    expect(tools.has('jarvis_user_echo')).toBe(false)
   })
 })

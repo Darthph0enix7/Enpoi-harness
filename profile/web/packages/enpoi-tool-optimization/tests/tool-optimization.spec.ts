@@ -616,11 +616,14 @@ describe('optimize_tools model tool', () => {
     expect(allowedRoot.kind).toBe('allow')
   })
 
-  it('is listed in the tool-groups core group catalogue', () => {
+  it('is listed in the root-only on-demand tuning group catalogue', () => {
     const catalog = resolveToolGroups(undefined)
-    const core = catalog.byId.get('core')
-    expect(core?.members).toContain(OPTIMIZE_TOOLS_TOOL)
-    expect(core?.members).toContain(RUN_SESSION_SCRIPT_TOOL)
+    const tuning = catalog.byId.get('tuning')
+    expect(tuning?.mode).toBe('on-demand')
+    expect(tuning?.seats).toEqual(['orchestrator', 'sysadmin', 'creator'])
+    expect(tuning?.members).toContain(OPTIMIZE_TOOLS_TOOL)
+    expect(tuning?.members).toContain(RUN_SESSION_SCRIPT_TOOL)
+    expect(catalog.byId.get('core')?.members).not.toContain(OPTIMIZE_TOOLS_TOOL)
   })
 })
 

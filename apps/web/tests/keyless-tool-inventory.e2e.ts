@@ -104,6 +104,9 @@ function childEnvironment(root: string, nonce: string, head: string, worker = fa
     TMPDIR: join(root, 'tmp'),
     TEMP: join(root, 'tmp'),
     TMP: join(root, 'tmp'),
+    ...(process.env.DSH_TOOL_INVENTORY_SCHEMA_SUMMARY === undefined
+      ? {}
+      : { DSH_TOOL_INVENTORY_SCHEMA_SUMMARY: process.env.DSH_TOOL_INVENTORY_SCHEMA_SUMMARY }),
   })
   if (worker) {
     delete env.DSH_WIRE_LOG
