@@ -369,6 +369,84 @@ describe('context v2 fold apply moments', () => {
     })).toBe(true)
   })
 
+  it('ignores an already-applied prepared fold on resume and never replans below soft', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const slow: KeeperRunner = async (input) => {
+      await gate
+      return {
+        ok: true,
+        output: {
+          title: 'Late Keeper fold',
+          period: { fromSeq: input.chunk.fromSeq, toSeq: input.chunk.toSeq },
+          summary: ['Late Keeper improved the deterministic floor.'],
+          userDirectives: [],
+          decisions: [],
+          changes: [],
+          fixes: [],
+          openItems: [],
+          vision: [],
+          memoryCandidates: [],
+        },
+        provider: MODEL,
+        model: MODEL,
+      }
+    }
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner: slow })
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budgetOf(h), settings, { force: true })).toBe(true)
+    // Hold timeout lands the deterministic floor while the Keeper still runs.
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: false,
+      workingSetTokens: 1,
+      hard: 1_000_000,
+      now: Date.now() + 601_000,
+    })).toBe(true)
+    // Late Keeper upgrades the applied fold in place; the machine is idle with
+    // no readyAt and the upgrade carries no fold token movement.
+    release?.()
+    await controller.whenPrepared(h.agent.session)
+    expect(controller.stateOf(h.agent.session)).toMatchObject({ state: 'idle' })
+    expect(controller.stateOf(h.agent.session).readyAt).toBeUndefined()
+    const ends = h.events.filter((event): event is SessionEvent<'compaction/telemetry'> =>
+      event.type === 'compaction/telemetry' && event.data.phase === 'end')
+    const late = ends.at(-1)
+    expect(late?.data.keeperStatus).toBe('late-upgrade')
+    expect(late?.data.totalTokensBefore).toBeUndefined()
+    expect(late?.data.totalTokensAfter).toBeUndefined()
+
+    const preparedBefore = h.events.filter(event => event.type === 'context/fold-prepared').length
+    // Resume scans the persisted log: the old prepared payload is already
+    // followed by its compaction summary, so it must not be resurrected.
+    const restarted = new ContextV2Fold(h.ctx, { keeperRunner: keeper })
+    restarted.restore(h.agent.session)
+    expect(restarted.stateOf(h.agent.session)).toMatchObject({ state: 'idle' })
+    expect(restarted.stateOf(h.agent.session).readyAt).toBeUndefined()
+    // A turn end below soft must not create a new plan or apply a stale one.
+    expect(restarted.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: 1,
+      hard: 1_000_000,
+    })).toBe(false)
+    const wide = { ...budgetOf(h), soft: 2_000_000, hard: 4_000_000, target: 1_000_000 }
+    expect(await restarted.prepare(h.agent, wide as never, settings, { trigger: 'soft' })).toBe(false)
+    expect(h.events.filter(event => event.type === 'context/fold-prepared')).toHaveLength(preparedBefore)
+  })
+
+  it('never accepts holdTimeout as a prepare trigger', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner: keeper })
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budgetOf(h), settings, {
+      trigger: 'holdTimeout' as never,
+      force: true,
+    })).toBe(false)
+    expect(h.events.some(event => event.type === 'context/fold-prepared')).toBe(false)
+  })
+
   it('re-prepares deterministically once when the prepared span went stale', async () => {
     const h = await harness(turnScript(4))
     await drive(h, 4)
