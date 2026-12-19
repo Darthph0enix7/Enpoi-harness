@@ -192,6 +192,7 @@ function resolveSubagentPersonaModel(
   personas: OrchestrationSettingsDocument['personas'],
   role: string,
   chains?: OrchestrationSettingsDocument['chains'],
+  resolveChain?: (id: string) => ReadonlyArray<{ provider?: unknown; model?: unknown }> | undefined,
 ): AgentOptions | undefined {
   // The selected role is the only routing key: a task word that merely matches
   // some persona key must never change the child's model. The caller refuses a
@@ -201,9 +202,12 @@ function resolveSubagentPersonaModel(
   // like an absent one.
   if (entry === undefined || entry === null) return undefined
   if (entry.chain !== undefined) {
+    const resolvedLinks = resolveChain === undefined ? undefined : resolveChain(entry.chain)
     const chain = chains?.[entry.chain]
-    const link = chain?.disabled === true ? undefined : chain?.links?.[0]
-    if (link?.provider === undefined || link.model === undefined) return undefined
+    const link = resolveChain !== undefined
+      ? resolvedLinks?.[0]
+      : chain?.disabled === true ? undefined : chain?.links?.[0]
+    if (typeof link?.provider !== 'string' || typeof link.model !== 'string') return undefined
     // Resolve the group to its first link: the child starts on a concrete
     // route (truthful header) and keeps the group id so the runtime can
     // still fail over to the next link.
@@ -669,6 +673,8 @@ export interface RoleRegistryEntry {
   }
   /** Optional provider/model route for children of this role (Jarvis-owned roles). */
   route?: string
+  /** Optional model-group id carried with the role route for failover. */
+  chain?: string
   /** Optional Jarvis-owned MCP server allowlist for children of this role. */
   mcp?: string[]
   /** Optional skill allowlist for children of this role. */
@@ -705,7 +711,7 @@ export interface ResolvedRole {
   /** Built-in child tool deny extras; empty for a settings-only role or when `available` replaces the deny map. */
   deny: readonly string[]
   /** Optional per-role child model route from a plugin role descriptor. */
-  route?: { readonly provider: string; readonly model: string }
+  route?: { readonly provider: string; readonly model: string; readonly chain?: string }
   /** Optional Jarvis-owned MCP server allowlist from a plugin role descriptor. */
   mcp?: readonly string[]
   /** Optional skill allowlist from a plugin role descriptor. */
@@ -847,6 +853,7 @@ export function listRoleRegistry(
   settings?: OrchestrationSettingsHandle,
   read?: OrchestrationDocumentRead,
   pluginRoles?: ReadonlyMap<string, PluginRoleDescriptor>,
+  resolveChain?: (id: string) => ReadonlyArray<{ provider?: unknown; model?: unknown }> | undefined,
 ): Record<string, ResolvedRole> {
   const document = read === undefined ? readOrchestrationDocument(settings) : read.document
   const configured: unknown = document?.roles
@@ -871,9 +878,26 @@ export function listRoleRegistry(
       : Array.isArray(pluginEntry?.tools?.available) ? [...pluginEntry.tools.available] : undefined
     const routeText = typeof entry?.route === 'string' ? entry.route.trim() : undefined
     const slash = routeText === undefined ? -1 : routeText.indexOf('/')
-    const route = routeText !== undefined && routeText !== '' && routeText !== 'inherit' && routeText !== 'default' && slash > 0 && slash < routeText.length - 1
-      ? { provider: routeText.slice(0, slash), model: routeText.slice(slash + 1) }
-      : pluginEntry?.route
+    const explicitChain = typeof entry?.chain === 'string' && entry.chain.trim() !== '' ? entry.chain.trim() : undefined
+    let route: { readonly provider: string; readonly model: string; readonly chain?: string } | undefined
+    if (routeText !== undefined && routeText !== '' && routeText !== 'inherit' && routeText !== 'default' && slash > 0 && slash < routeText.length - 1) {
+      route = {
+        provider: routeText.slice(0, slash), model: routeText.slice(slash + 1),
+        ...explicitChain === undefined ? {} : { chain: explicitChain },
+      }
+    } else if (routeText !== undefined && routeText !== '' && routeText !== 'inherit' && routeText !== 'default') {
+      // A bare route value is a model-group id: resolve it to its first ready
+      // member through the live chain registry (or fall back to none so the
+      // child inherits the parent instead of failing the spawn).
+      const links = resolveChain === undefined ? undefined : resolveChain(routeText)
+      const link = links?.[0]
+      const provider = typeof link?.provider === 'string' ? link.provider : undefined
+      const model = typeof link?.model === 'string' ? link.model : undefined
+      route = provider !== undefined && model !== undefined && provider !== '' && model !== ''
+        ? { provider, model, chain: routeText }
+        : undefined
+    }
+    if (route === undefined) route = pluginEntry?.route
     const mcp = Array.isArray(entry?.mcp) && entry.mcp.length > 0
       ? entry.mcp.map(String)
       : Array.isArray(pluginEntry?.mcp) && pluginEntry.mcp.length > 0 ? [...pluginEntry.mcp] : undefined
@@ -1477,7 +1501,16 @@ export function apply(ctx: Context, config: Config): void {
         // delegation about to start, so they never describe the document again.
         seedSubagentLimitSnapshot(ctx.subagents, document)
         const pluginRoles = (ctx.get('subagentRoles') as PluginRoleRegistry | undefined)?.effective()
-        const registry = listRoleRegistry(settingsHandle, { document }, pluginRoles)
+        const chainLinks = (id: string): ReadonlyArray<{ provider?: unknown; model?: unknown }> | undefined => {
+          try {
+            const service = ctx.get('modelChains') as { resolve?: (chainId: string) => { links?: ReadonlyArray<{ provider?: unknown; model?: unknown }> } | undefined } | undefined
+            if (typeof service?.resolve !== 'function') return undefined
+            return service.resolve(id)?.links
+          } catch {
+            return undefined
+          }
+        }
+        const registry = listRoleRegistry(settingsHandle, { document }, pluginRoles, chainLinks)
         const role = typeof (args as { role?: unknown }).role === 'string'
           ? (args as { role: string }).role
           : undefined
@@ -1516,7 +1549,7 @@ export function apply(ctx: Context, config: Config): void {
             modelSelectionPolicy,
             parentOptions,
             ctx.tools.get('list_subagent_models', parent, exec.toolSet) !== undefined,
-          ) ?? resolveSubagentPersonaModel(document?.personas, role, document?.chains)
+          ) ?? resolveSubagentPersonaModel(document?.personas, role, document?.chains, chainLinks)
             ?? roleEntry.route,
           parentOptions,
         )

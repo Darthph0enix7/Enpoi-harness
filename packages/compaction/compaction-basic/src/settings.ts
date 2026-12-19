@@ -44,6 +44,8 @@ export interface CompactionSeatRoute {
  * independently composable.
  */
 export interface CompactionSettingsHandle {
+  get?: (ns: string) => unknown
+  describeNamespace?: (ns: string) => { value?: unknown } | undefined
   describe?: () => ReadonlyArray<{ ns: string; value?: unknown }>
 }
 
@@ -65,6 +67,54 @@ interface CompactionModelChainsHandle {
 
 /** Reasons a named seat group could not supply a route, deduped per context. */
 const warnedSeatGroups = new WeakMap<Context, Set<string>>()
+/** Read one settings document from any settings service generation. */
+function readSettingsNamespace(ctx: Context, ns: string): Record<string, unknown> | undefined {
+  try {
+    const settings = ctx.get('settings') as CompactionSettingsHandle | undefined
+    const direct = settings?.get?.(ns)
+    if (direct !== undefined) return isRecord(direct) ? direct : undefined
+    const narrow = settings?.describeNamespace?.(ns)
+    if (narrow !== undefined) return isRecord(narrow.value) ? narrow.value : undefined
+    const value = settings?.describe?.().find(entry => entry.ns === ns)?.value
+    return isRecord(value) ? value : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Live catalogue verdict for one route (`unknown` while the catalogue is unloaded). */
+function catalogRouteState(ctx: Context, provider: string, model: string): 'available' | 'deprecated' | 'missing' | 'unknown' {
+  const document = readSettingsNamespace(ctx, 'llm-pi-ai')
+  if (document === undefined) return 'unknown'
+  const providers = document.providers
+  if (!isRecord(providers) || Object.keys(providers).length === 0) return 'unknown'
+  const profile = providers[provider]
+  if (!isRecord(profile)) return 'missing'
+  const models = profile.models
+  if (!Array.isArray(models)) return 'missing'
+  if (models.length === 0) return 'unknown'
+  for (const raw of models) {
+    if (!isRecord(raw) || raw.id !== model) continue
+    return raw.deprecated === true ? 'deprecated' : 'available'
+  }
+  return 'missing'
+}
+
+/** Report one stale summariser route in diagnostics + stderr, once per context/key. */
+function reportStaleSeatRoute(ctx: Context, message: string): void {
+  let seen = warnedSeatGroups.get(ctx)
+  if (seen === undefined) { seen = new Set(); warnedSeatGroups.set(ctx, seen) }
+  if (seen.has(message)) return
+  seen.add(message)
+  try { ctx.logger.warn(message) } catch { /* logger unavailable */ }
+  process.stderr.write(`[compaction-basic] ${message}\n`)
+  try {
+    const diagnostics = ctx.get('diagnostics') as { report?: (request: { kind?: string; message?: string }) => unknown } | undefined
+    diagnostics?.report?.({ kind: 'model-routes/stale-summariser-route', message })
+  } catch {
+    // Diagnostics are observability only.
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -227,9 +277,22 @@ export function resolveCompactionSeat(ctx: Context): CompactionSeatRoute | undef
   const provider = nonEmptyString(entry.provider)
   const model = nonEmptyString(entry.model)
   if (provider !== undefined && model !== undefined) {
+    const state = catalogRouteState(ctx, provider, model)
+    if (state === 'missing' || state === 'deprecated') {
+      // A stale explicit seat route falls through to the named chain's next
+      // ready member (or the conversation/session default when none).
+      const reason = state === 'deprecated' ? 'deprecated in the live catalogue' : 'not in the live catalogue'
+      const link = chain === undefined ? undefined : resolveSeatGroup(ctx, chain)
+      reportStaleSeatRoute(
+        ctx,
+        `compaction summariser route "${provider}/${model}" is stale (${reason}); `
+        + (link === undefined ? 'inheriting the session model' : `falling through to "${link.provider}/${link.model}"`),
+      )
+      return link === undefined ? undefined : { ...link, ...chain === undefined ? {} : { chain } }
+    }
     return chain === undefined ? { provider, model } : { provider, model, chain }
   }
   if (chain === undefined) return undefined
   const link = resolveSeatGroup(ctx, chain)
-  return link === undefined ? undefined : { ...link, chain }
+  return link === undefined ? undefined : { ...link, ...chain === undefined ? {} : { chain } }
 }

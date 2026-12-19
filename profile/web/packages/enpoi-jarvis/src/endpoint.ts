@@ -215,6 +215,59 @@ export class ProtocolEndpoint {
       }
       return
     }
+    // Doc 113 §2 / doc 115 §3: the hub client's direct tool surface aliases.
+    // `POST /v1/tool.call` accepts the hub's HarnessRequest body (no `type`,
+    // `runId` may be a number) and answers a tool.result; `POST /v1/tools.list`
+    // accepts `{requestId}`. Same bearer, loopback and body cap as the protocol.
+    if (path === '/v1/tool.call' || path === '/v1/tools.list') {
+      if (req.method !== 'POST') { respond(res, 405, { ok: false, error: { code: 'http/method', message: 'POST required' } }); return }
+      if (!(await this.authorized(req))) { respond(res, 401, { ok: false, error: { code: 'auth/refused', message: 'missing or invalid bearer' } }); return }
+      const parsed = await this.readJson(req)
+      if (!parsed.ok) { respond(res, parsed.status, parsed.body); return }
+      const body = isRecord(parsed.value) ? parsed.value : {}
+      const requestIdRaw = typeof body.requestId === 'string' ? body.requestId : undefined
+      const adapted = path === '/v1/tools.list'
+        ? { type: 'tools.list', requestId: body.requestId }
+        : {
+            ...body,
+            type: 'tool.call',
+            ...body.arguments === undefined ? { arguments: {} } : typeof body.arguments === 'string'
+              ? (() => { try { return { arguments: JSON.parse(body.arguments as string) as unknown } } catch { return { arguments: body.arguments } } })()
+              : {},
+            ...typeof body.runId === 'number' || typeof body.runId === 'bigint' ? { runId: String(body.runId) } : {},
+          }
+      try {
+        const request = parseRequest(adapted)
+        const result = await this.options.core.handle(request)
+        if (path === '/v1/tool.call') {
+          const reply = result as Record<string, unknown>
+          // Hub HarnessResult shape: omit protocol-only `type`/`originalBytes`.
+          const { type: _type, originalBytes: _originalBytes, ...hubReply } = reply
+          respond(res, 200, hubReply)
+        } else {
+          respond(res, 200, result)
+        }
+      } catch (error) {
+        if (error instanceof ProtocolError) {
+          if (path === '/v1/tool.call' && requestIdRaw !== undefined) {
+            const message = bounded(error.message)
+            respond(res, 200, {
+              requestId: requestIdRaw, ok: false, isError: true,
+              content: [{ type: 'text', text: message }],
+              truncated: false, originalBytes: 0, durationMs: 0,
+              error: { code: error.code, message },
+            })
+            return
+          }
+          respond(res, 400, { ok: false, error: { code: error.code, message: error.message }, ...requestIdRaw === undefined ? {} : { requestId: requestIdRaw } })
+          return
+        }
+        const message = error instanceof Error ? error.message : String(error)
+        this.options.log?.(`[enpoi-jarvis] ${path} failed: ${message}`)
+        respond(res, 500, { ok: false, error: { code: 'tool/internal', message } })
+      }
+      return
+    }
     if (HEALTH_PATHS.has(path)) {
       if (req.method !== 'GET') { respond(res, 405, { ok: false, error: { code: 'http/method', message: 'GET required' } }); return }
       if (!(await this.authorized(req))) { respond(res, 401, { ok: false, error: { code: 'auth/refused', message: 'missing or invalid bearer' } }); return }

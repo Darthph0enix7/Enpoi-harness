@@ -27,6 +27,8 @@ import {
   type NotesSettings, type ToolRegistryLike,
 } from './notes-injection.ts'
 import { TraceRecorder, type JobTraceEntry } from './trace.ts'
+import { parseDeclaredEffect } from './effects.ts'
+import { reportRouteDiagnostic, resolveRouteReference, routeAllowedByPatterns, type ResolvedRoute } from './routes.ts'
 import { UsageAccumulator, type ModelPrice, type UsageDetail } from './usage.ts'
 
 interface AgentLike {
@@ -45,7 +47,10 @@ interface SessionControllerLike {
     content: readonly { type: 'text'; text: string }[]
   }, signal: AbortSignal): Promise<{ accepted: true }>
   cancel(request: { sessionId: string; intent?: 'detach' | 'stop-all' }): { accepted: true }
-  selectModel?(request: { sessionId: string; provider: string; model: string; persistDefault: boolean }): Promise<unknown>
+  selectModel?(request: {
+    sessionId: string; provider: string; model: string; persistDefault: boolean
+    chain?: string; reasoningEffort?: string
+  }): Promise<unknown>
   updateQueue?(request: {
     sessionId: string
     itemId: string
@@ -185,6 +190,8 @@ export class SessionExecutor implements Executor {
   private readonly shellCallsByJob = new Map<string, number>()
   private readonly subagentInfo = new Map<string, { id: string; role: string; label: string; jobId: string }>()
   private readonly notesDedupe = new NotesDedupe()
+  private readonly routeRefusals = new Map<string, string>()
+  private readonly declaredEffectByJob = new Map<string, 'none' | 'applied' | 'unknown'>()
   private readonly traces = new Map<string, TraceRecorder>()
   private readonly usages = new Map<string, UsageAccumulator>()
   private readonly traceSlots = new WeakMap<object, { jobId: string; seq: number; startedAt: number }>()
@@ -621,47 +628,90 @@ export class SessionExecutor implements Executor {
   }
 
   private async applyRoute(sessionId: string, job: StoredJob | undefined): Promise<void> {
-    let route = this.options.route()
+    const configured = this.options.route()
     const requested = job !== undefined && typeof job.route === 'string' && job.route.trim() !== '' ? job.route.trim() : undefined
+    let configuredFailure: string | undefined
     if (requested !== undefined) {
       const overrideAllowed = typeof this.options.hubRouteOverride === 'function' ? this.options.hubRouteOverride() : this.options.hubRouteOverride !== false
       if (!overrideAllowed) {
-        this.options.log?.(`[enpoi-jarvis] hub-requested route "${requested}" ignored (hubRouteOverride=false)`)
-      } else if (await this.routeAllowed(requested)) {
-        route = requested
+        this.refuseRoute(job, sessionId, `requested route "${requested}" refused: hubRouteOverride is false`)
       } else {
-        this.options.log?.(`[enpoi-jarvis] hub-requested route "${requested}" refused (not in allowedRoutes / not harness-visible)`)
+        const resolution = await resolveRouteReference(this.ctx, requested)
+        if (!resolution.ok) {
+          this.refuseRoute(job, sessionId, `requested route "${requested}" refused: ${resolution.reason}`)
+        } else {
+          const rawAllowed = this.options.allowedRoutes
+          const allowed = typeof rawAllowed === 'function' ? rawAllowed() : rawAllowed ?? []
+          if (!routeAllowedByPatterns(requested, allowed, resolution)) {
+            this.refuseRoute(job, sessionId, `requested route "${requested}" refused: not in allowedRoutes`)
+          } else if (await this.selectRoute(sessionId, resolution)) {
+            return
+          } else {
+            this.refuseRoute(job, sessionId, `requested route "${requested}" refused: the session controller rejected the route`)
+          }
+        }
       }
     }
-    if (route === null || this.controller.selectModel === undefined) return
-    const slash = route.indexOf('/')
-    if (slash <= 0 || slash === route.length - 1) return
-    const provider = route.slice(0, slash)
-    const model = route.slice(slash + 1)
-    try {
-      await this.controller.selectModel({ sessionId, provider, model, persistDefault: false })
-    } catch (error) {
-      this.options.log?.(`[enpoi-jarvis] job route "${route}" was refused: ${error instanceof Error ? error.message : String(error)}`)
+    if (configured === null || configured.trim() === '' || configured.trim() === 'default' || configured.trim() === 'inherit') return
+    const configuredRef = configured.trim()
+    const resolution = await resolveRouteReference(this.ctx, configuredRef)
+    if (!resolution.ok) {
+      configuredFailure = resolution.reason
+    } else if (await this.selectRoute(sessionId, resolution)) {
+      return
+    } else {
+      configuredFailure = 'the session controller rejected the route'
+    }
+    if (configuredFailure !== undefined) {
+      // Configured route is stale or unusable: fall through to the session
+      // default (the harness's own default selection) and name the stale ref.
+      const message = `configured job route "${configuredRef}" is stale/unusable: ${configuredFailure}; falling through to the session default (${job === undefined ? 'runner session' : `job ${job.jobId}`})`
+      reportRouteDiagnostic(this.ctx, 'model-routes/stale-route', message, this.options.log)
+      if (job !== undefined && this.hooks !== undefined) {
+        this.hooks.event({ type: 'job.activity', jobId: job.jobId, fence: job.fence, kind: 'route.stale', label: message, sessionId })
+      }
     }
   }
 
-  /** Whether a hub-requested route is permitted by settings and the harness catalog. */
-  private async routeAllowed(route: string): Promise<boolean> {
-    const rawAllowed = this.options.allowedRoutes
-    const allowed = typeof rawAllowed === 'function' ? rawAllowed() : rawAllowed ?? []
-    if (allowed.length > 0) return allowed.includes(route)
-    const slash = route.indexOf('/')
-    if (slash <= 0 || slash === route.length - 1) return false
-    const llm = this.ctx.get('llm') as {
-      resolveModelInfo?: (provider: string, model: string) => Promise<unknown>
-    } | undefined
-    if (llm?.resolveModelInfo === undefined) return true
+  /** Select one resolved route on a session; false when selectModel is unavailable or refuses it. */
+  private async selectRoute(sessionId: string, route: ResolvedRoute): Promise<boolean> {
+    if (this.controller.selectModel === undefined) return false
     try {
-      await llm.resolveModelInfo(route.slice(0, slash), route.slice(slash + 1))
+      await this.controller.selectModel({
+        sessionId, provider: route.provider, model: route.model, persistDefault: false,
+        ...route.chain === undefined ? {} : { chain: route.chain },
+        ...route.effort === undefined ? {} : { reasoningEffort: route.effort },
+      })
       return true
-    } catch {
+    } catch (error) {
+      this.options.log?.(`[enpoi-jarvis] job route "${route.route}" was refused: ${error instanceof Error ? error.message : String(error)}`)
       return false
     }
+  }
+
+  /** Record one refused hub-requested route and surface it as activity + result note. */
+  private refuseRoute(job: StoredJob | undefined, sessionId: string, reason: string): void {
+    this.options.log?.(`[enpoi-jarvis] ${reason}`)
+    if (job === undefined) return
+    this.routeRefusals.set(job.jobId, reason)
+    while (this.routeRefusals.size > 500) {
+      const oldest = this.routeRefusals.keys().next().value
+      if (oldest === undefined) break
+      this.routeRefusals.delete(oldest)
+    }
+    if (this.hooks !== undefined) {
+      this.hooks.event({ type: 'job.activity', jobId: job.jobId, fence: job.fence, kind: 'route.refused', label: reason, sessionId })
+    }
+  }
+
+  /** Route refusal note for job.result (empty when none). */
+  routeRefusal(jobId: string): string | undefined {
+    return this.routeRefusals.get(jobId)
+  }
+
+  /** Explicit effects declaration from the model's final answer, when present. */
+  declaredEffects(jobId: string): 'none' | 'applied' | 'unknown' | undefined {
+    return this.declaredEffectByJob.get(jobId)
   }
 
   /** Route one session event to the job it belongs to. */
@@ -719,10 +769,15 @@ export class SessionExecutor implements Executor {
     if (job === undefined) return
     switch (event.type) {
       case 'tool/call': {
-        const data = event.data as unknown as { name: string }
+        const data = event.data as unknown as { name: string; arguments?: unknown }
         hooks.event({ type: 'job.progress', jobId: job.jobId, fence: job.fence, text: `Using ${data.name}.` })
         hooks.event({ type: 'job.activity', jobId: job.jobId, fence: job.fence, kind: 'tool', label: data.name, sessionId })
-        this.noteToolCall(job.jobId, data.name)
+        const parsedArgs = parseToolArguments(data.arguments)
+        const readOnlyHint = this.toolReadOnlyHint(data.name, sessionId)
+        this.noteToolCall(job.jobId, data.name, {
+          ...parsedArgs === undefined ? {} : { arguments: parsedArgs },
+          ...readOnlyHint === undefined ? {} : { readOnlyHint },
+        })
         return
       }
       case 'assistant/message': {
@@ -733,6 +788,15 @@ export class SessionExecutor implements Executor {
         const text = textOf(data.message.content)
         if (text.length > 0) {
           this.textByJob.set(job.jobId, text)
+          const declared = parseDeclaredEffect(text)
+          if (declared !== undefined) {
+            this.declaredEffectByJob.set(job.jobId, declared)
+            while (this.declaredEffectByJob.size > 500) {
+              const oldest = this.declaredEffectByJob.keys().next().value
+              if (oldest === undefined) break
+              this.declaredEffectByJob.delete(oldest)
+            }
+          }
           this.pruneTexts()
         }
         const usage = data.usage
@@ -797,8 +861,24 @@ export class SessionExecutor implements Executor {
     }
   }
 
-  private noteToolCall(jobId: string, toolName?: string): void {
-    this.hooks?.toolCall(jobId, toolName)
+  private noteToolCall(jobId: string, toolName?: string, detail?: { readonly arguments?: unknown; readonly readOnlyHint?: boolean }): void {
+    this.hooks?.toolCall(jobId, toolName, detail)
+  }
+
+  /** Read a tool definition's declared readOnlyHint (MCP annotations / script declaration). */
+  private toolReadOnlyHint(name: string, sessionId: string): boolean | undefined {
+    try {
+      const tools = this.ctx.get('tools') as { get?: (name: string, scope?: unknown) => { annotations?: Record<string, unknown>; readOnly?: boolean } | undefined } | undefined
+      if (tools?.get === undefined) return undefined
+      const agents = this.ctx.get('agents') as { get?: (id: string) => unknown } | undefined
+      const definition = tools.get(name, agents?.get?.(sessionId))
+      if (definition === undefined) return undefined
+      if (definition.annotations?.readOnlyHint === true || definition.readOnly === true) return true
+      if (definition.annotations?.readOnlyHint === false) return false
+      return undefined
+    } catch {
+      return undefined
+    }
   }
 
   /**
@@ -1023,6 +1103,12 @@ export class SessionExecutor implements Executor {
   private localAnswer(askId: string, value: AskAnswerValue): void {
     this.hooks?.localAnswer(askId, value)
   }
+}
+
+/** Parse a tool/call event's JSON argument string; undefined when absent or unreadable. */
+function parseToolArguments(raw: unknown): unknown {
+  if (typeof raw !== 'string' || raw.trim() === '') return undefined
+  try { return JSON.parse(raw) as unknown } catch { return undefined }
 }
 
 /** Flatten a canonical hub context object into labelled prompt text. */

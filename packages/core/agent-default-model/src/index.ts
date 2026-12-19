@@ -112,6 +112,61 @@ interface ProviderRouteRegistry {
   listProviders(): readonly { id: string }[]
 }
 
+/** Structural view of the settings service (read-only catalogue check). */
+interface SettingsReaderLike {
+  get?: (ns: string) => unknown
+  describeNamespace?: (ns: string) => { value?: unknown } | undefined
+  describe?: () => ReadonlyArray<{ ns: string; value?: unknown }>
+}
+
+/** Structural view of the optional modelChains registry. */
+interface ChainRegistryLike {
+  resolve?: (id: string) => { links?: ReadonlyArray<{ provider?: unknown; model?: unknown; effort?: unknown }> } | undefined
+}
+
+/** Structural view of the diagnostics incident sink. */
+interface DiagnosticsLike {
+  report?: (request: { kind?: string; message?: string }) => unknown
+}
+
+/** Live catalogue state for one route. */
+type CatalogRouteState = 'available' | 'deprecated' | 'missing' | 'unknown'
+
+/** Read one settings document from a pre- or post-0.1.7 settings service. */
+function readSettingsDocumentLike(settings: SettingsReaderLike | undefined, ns: string): Record<string, unknown> | undefined {
+  try {
+    const direct = settings?.get?.(ns)
+    if (direct !== undefined) return direct !== null && typeof direct === 'object' ? direct as Record<string, unknown> : undefined
+    const narrow = settings?.describeNamespace?.(ns)
+    if (narrow !== undefined) return narrow.value !== null && typeof narrow.value === 'object' ? narrow.value as Record<string, unknown> : undefined
+    const value = settings?.describe?.().find(entry => entry.ns === ns)?.value
+    return value !== null && typeof value === 'object' ? value as Record<string, unknown> : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Check one route against the live `llm-pi-ai` catalogue document. */
+function catalogRouteState(settings: SettingsReaderLike | undefined, provider: string, model: string): CatalogRouteState {
+  const document = readSettingsDocumentLike(settings, 'llm-pi-ai')
+  if (document === undefined) return 'unknown'
+  const providers = document.providers
+  if (providers === null || typeof providers !== 'object' || Array.isArray(providers)) return 'unknown'
+  const map = providers as Record<string, unknown>
+  if (Object.keys(map).length === 0) return 'unknown'
+  const profile = map[provider]
+  if (profile === null || typeof profile !== 'object' || Array.isArray(profile)) return 'missing'
+  const models = (profile as { models?: unknown }).models
+  if (!Array.isArray(models) || models.length === 0) return Array.isArray(models) ? 'unknown' : 'missing'
+  for (const raw of models) {
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const entry = raw as { id?: unknown; deprecated?: unknown }
+    if (entry.id !== model) continue
+    return entry.deprecated === true ? 'deprecated' : 'available'
+  }
+  return 'missing'
+}
+
 /**
  * Owns the default model selection independently of any Host or transport.
  * Each operation reads the owning Config references.
@@ -120,6 +175,8 @@ export class AgentDefaultModelConfig extends Service {
   private saves: Promise<void> = Promise.resolve()
   /** Providers already warned about, so one dangling route warns once. */
   private readonly warnedMissing = new Set<string>()
+  /** Stale routes already diagnosed, so one dangling route reports once. */
+  private readonly warnedStale = new Set<string>()
 
   static Config = z.object({
     provider: z.string().required().volatile(),
@@ -161,6 +218,47 @@ export class AgentDefaultModelConfig extends Service {
     )
   }
 
+  /** First usable link of a chain through the live `modelChains` registry. */
+  private firstChainLink(chainId: string | undefined): { provider: string; model: string; effort?: string } | undefined {
+    if (chainId === undefined) return undefined
+    try {
+      const registry = this.ownerContext.get('modelChains') as ChainRegistryLike | undefined
+      const group = registry?.resolve?.(chainId)
+      for (const link of group?.links ?? []) {
+        const provider = typeof link.provider === 'string' ? link.provider.trim() : ''
+        const model = typeof link.model === 'string' ? link.model.trim() : ''
+        if (provider === '' || model === '') continue
+        const effort = typeof link.effort === 'string' && link.effort.trim() !== '' ? link.effort.trim() : undefined
+        return { provider, model, ...effort === undefined ? {} : { effort } }
+      }
+    } catch {
+      // A broken registry fails open to the baseline/default.
+    }
+    return undefined
+  }
+
+  /**
+   * Diagnose a default route that is absent or deprecated in the live
+   * catalogue and report one diagnostics row naming the stale reference.
+   * @param route - the resolved default route.
+   * @param state - catalogue verdict.
+   */
+  private diagnoseStaleRoute(route: ModelSelection, state: 'missing' | 'deprecated'): void {
+    const key = `${route.provider}/${route.model}`
+    const memo = `${key}\u0000${route.chain ?? ''}`
+    if (this.warnedStale.has(memo)) return
+    this.warnedStale.add(memo)
+    const reason = state === 'deprecated' ? 'deprecated in the live catalogue' : 'not in the live catalogue'
+    const message = `agent-default-model: default route "${key}" is stale (${reason}); falling through to the next chain member or session default${route.chain === undefined ? '' : ` (chain "${route.chain}")`}`
+    this.ownerContext.logger.warn(message)
+    try {
+      const diagnostics = this.ownerContext.get('diagnostics') as DiagnosticsLike | undefined
+      diagnostics?.report?.({ kind: 'model-routes/stale-default', message })
+    } catch {
+      // Diagnostics are observability only.
+    }
+  }
+
   /**
    * Read the current default model selection.
    * @returns a detached provider, model, and optional reasoning selection.
@@ -189,6 +287,33 @@ export class AgentDefaultModelConfig extends Service {
         : implicitFree ? { chain: BASELINE_CHAIN } : {},
       ...reasoningEffort === undefined ? {} : { reasoningEffort },
     })
+    const state = catalogRouteState(this.ownerContext.get('settings') as SettingsReaderLike | undefined, resolved.provider, resolved.model)
+    if (state === 'missing' || state === 'deprecated') {
+      this.diagnoseStaleRoute(resolved, state)
+      // Fall through gracefully: next ready chain member, then the baseline
+      // pair/group. The stored configuration is never rewritten here.
+      const rescued = this.firstChainLink(resolved.chain)
+      if (rescued !== undefined) {
+        const fallback = selection({
+          provider: rescued.provider,
+          model: rescued.model,
+          ...resolved.chain === undefined ? {} : { chain: resolved.chain },
+          ...rescued.effort === undefined ? {} : { reasoningEffort: rescued.effort },
+        })
+        this.diagnoseMissingRoute(fallback.provider)
+        return fallback
+      }
+      const baselineFallback = resolveBaseline({ provider: '', model: '' }, this.config.baseline.get())
+      const baselineLink = this.firstChainLink(baselineFallback.chain)
+      const fallback = selection({
+        provider: baselineLink?.provider ?? baselineFallback.provider,
+        model: baselineLink?.model ?? baselineFallback.model,
+        ...baselineLink?.effort !== undefined ? { reasoningEffort: baselineLink.effort } : {},
+        ...baselineFallback.chain === undefined ? {} : { chain: baselineFallback.chain },
+      })
+      this.diagnoseMissingRoute(fallback.provider)
+      return fallback
+    }
     this.diagnoseMissingRoute(resolved.provider)
     return resolved
   }

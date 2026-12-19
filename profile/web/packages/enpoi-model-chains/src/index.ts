@@ -66,7 +66,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
-import { readOrchestrationDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
+import { readCatalogRouteState, readOrchestrationDocument, type CatalogRouteState, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
 
 export const name = 'enpoi-model-chains'
 
@@ -489,6 +489,14 @@ export interface ModelChainsResolverOptions {
   /** Warning sink; defaults to stderr. */
   warn?: (line: string) => void
   /**
+   * Live catalogue readiness for one route. `missing`/`deprecated` drops the
+   * member with a warning so a stale chain link is skipped instead of failing
+   * the request; `unknown` keeps the member.
+   */
+  routeState?: (provider: string, model: string) => CatalogRouteState
+  /** Called once per dropped stale member (diagnostics row hook). */
+  onStaleMember?: (info: { readonly chainId: string; readonly provider: string; readonly model: string; readonly reason: string }) => void
+  /**
    * Built-in group inventory. A settings row with the same id replaces the
    * built-in entirely; an id only here resolves without any settings write.
    */
@@ -718,6 +726,7 @@ export class ModelChainsResolver implements ModelChainsService {
   private readonly announced = new Set<string>()
   private readonly lastResolved = new Map<string, readonly ModelChainLink[]>()
   private readonly baselines = new Map<string, Set<string>>()
+  private readonly staleReported = new Set<string>()
   /** Built-in groups: a settings row with the same id replaces one entirely. */
   private readonly builtin: Record<string, unknown>
   /** Memoized resolved-group projection; cleared whenever an input moves. */
@@ -767,6 +776,52 @@ export class ModelChainsResolver implements ModelChainsService {
    */
   invalidateResolvedGroups(): void {
     this.resolved = undefined
+  }
+
+  /**
+   * Why one route link is stale in the live catalogue, or undefined when it is
+   * usable (or the catalogue cannot prove it). A dropped link is reported
+   * once through `onStaleMember`.
+   * @param chainId - owning chain id (or the route string for a plain pair).
+   * @param link - candidate link.
+   * @returns a short stale reason, or undefined.
+   */
+  private staleReason(chainId: string, link: Readonly<ModelChainLink>): string | undefined {
+    if (this.options.routeState === undefined) return undefined
+    let state: CatalogRouteState
+    try {
+      state = this.options.routeState(link.provider, link.model)
+    } catch {
+      return undefined
+    }
+    if (state !== 'missing' && state !== 'deprecated') return undefined
+    const key = `${chainId}\u0000${linkKey(link)}`
+    if (!this.staleReported.has(key)) {
+      this.staleReported.add(key)
+      try {
+        this.options.onStaleMember?.({
+          chainId, provider: link.provider, model: link.model,
+          reason: state === 'deprecated' ? 'deprecated in the live catalogue' : 'not in the live catalogue',
+        })
+      } catch {
+        // A diagnostics sink must never break resolution.
+      }
+    }
+    return state === 'deprecated' ? 'deprecated in the live catalogue' : 'not in the live catalogue'
+  }
+
+  /** Filter stale links out of one ordered list, collecting warning lines. */
+  private filterLinks(chainId: string, links: readonly Readonly<ModelChainLink>[], warnings: string[]): ModelChainLink[] {
+    const out: ModelChainLink[] = []
+    for (const link of links) {
+      const reason = this.staleReason(chainId, link)
+      if (reason !== undefined) {
+        warnings.push(`[enpoi-model-chains] chain "${chainId}": skipped stale member "${linkKey(link)}" (${reason})\n`)
+        continue
+      }
+      out.push(link)
+    }
+    return out
   }
 
   /**
@@ -892,7 +947,8 @@ export class ModelChainsResolver implements ModelChainsService {
       seen.add(key)
       links.push(link)
     }
-    for (const link of chain.links) add(link)
+    const explicitLinks = this.filterLinks(chain.id, chain.links, warnings)
+    for (const link of explicitLinks) add(link)
     const selectors = chain.selectors ?? []
     selectors.forEach((selector, index) => {
       const selectorWarnings: string[] = []
@@ -926,7 +982,8 @@ export class ModelChainsResolver implements ModelChainsService {
         selectorWarnings.push(line)
         warnings.push(line)
       }
-      const matches = expansion.links.map(link => Object.freeze({ provider: link.provider, model: link.model }))
+      const rawMatches = expansion.links.map(link => Object.freeze({ provider: link.provider, model: link.model }))
+      const matches = this.filterLinks(chain.id, rawMatches, warnings)
       selectorMatches.push(Object.freeze({
         index,
         when: selector.when,
@@ -953,7 +1010,8 @@ export class ModelChainsResolver implements ModelChainsService {
     // produced a member. Once discovery populates the catalogue the selectors
     // answer and these frozen links are never reached.
     if (links.length === 0 && chain.fallbackLinks !== undefined) {
-      for (const link of chain.fallbackLinks) add(link)
+      const fallback = this.filterLinks(chain.id, chain.fallbackLinks, warnings)
+      for (const link of fallback) add(link)
     }
     if (candidates.length > 0) {
       const names = candidates.map(linkKey).join(', ')
@@ -1008,8 +1066,22 @@ export class ModelChainsResolver implements ModelChainsService {
     if (key === '') return undefined
     const chain = this.chainOf(key)
     if (chain === undefined) return this.routeChain(key)
-    if (chain.selectors === undefined) return chain
-    if (chain.selectors === undefined) return chain
+    if (chain.selectors === undefined) {
+      const warnings: string[] = []
+      let links = this.filterLinks(key, chain.links, warnings)
+      if (links.length === 0 && chain.fallbackLinks !== undefined) {
+        links = this.filterLinks(key, chain.fallbackLinks, warnings)
+      }
+      if (warnings.length > 0) this.reportWarnings(key, warnings)
+      if (links.length === 0) {
+        this.warn(`[enpoi-model-chains] chain "${key}" has no usable links — ignored\n`)
+        return undefined
+      }
+      if (links.length === chain.links.length) return chain
+      const frozenLinks = Object.freeze(links.map(link => Object.freeze(link)))
+      this.lastResolved.set(key, frozenLinks)
+      return Object.freeze({ ...chain, links: frozenLinks })
+    }
     const expanded = this.expandChain(chain, true)
     this.reportWarnings(key, expanded.warnings)
     if (expanded.links.length === 0) {
@@ -1044,6 +1116,11 @@ export class ModelChainsResolver implements ModelChainsService {
     const model = key.slice(slash + 1).trim()
     if (provider === '' || model === '') return undefined
     const link = Object.freeze({ provider, model })
+    const stale = this.staleReason(key, link)
+    if (stale !== undefined) {
+      this.warn(`[enpoi-model-chains] route "${key}": skipped stale route (${stale})\n`)
+      return undefined
+    }
     return Object.freeze({ id: key, label: key, links: Object.freeze([link]) })
   }
 
@@ -1171,9 +1248,20 @@ export function apply(ctx: Context, config: Config = {}): void {
       warnings: [`[enpoi-model-chains] chain "${chainId}" selector #${String(selectorIndex + 1)}: catalogRules service absent — selector ignored\n`],
     }
   }
+  const readSettings = (): SettingsDocumentReader | undefined => ctx.get('settings') as SettingsDocumentReader | undefined
   const resolver = new ModelChainsResolver(() => readRawChains(ctx), {
     expandSelector: expander,
     builtinChains: builtinChainsOf(config),
+    routeState: (provider, model) => readCatalogRouteState(readSettings(), provider, model),
+    onStaleMember: (info) => {
+      const line = `[enpoi-model-chains] chain "${info.chainId}" skipped stale member "${info.provider}/${info.model}": ${info.reason}`
+      try {
+        const diagnostics = ctx.get('diagnostics') as { report?: (request: { kind?: string; message?: string }) => unknown } | undefined
+        diagnostics?.report?.({ kind: 'model-routes/stale-member', message: line })
+      } catch {
+        // Diagnostics are observability only.
+      }
+    },
     waitForCatalogueChange: (timeoutMs, signal) => new Promise<boolean>((resolve) => {
       let settled = false
       let timer: ReturnType<typeof setTimeout> | undefined

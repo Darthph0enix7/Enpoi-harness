@@ -619,6 +619,18 @@ export declare function readSettingsDocument(settings: SettingsDocumentReader | 
  * @returns the document, or undefined when no surface answers.
  */
 export declare function readOrchestrationDocument(settings: SettingsDocumentReader | undefined): Record<string, unknown> | undefined;
+/** Readiness of one route in the live synced model catalogue. */
+export type CatalogRouteState = 'available' | 'deprecated' | 'missing' | 'unknown';
+/**
+ * Check one `provider/model` route against the live `llm-pi-ai` catalogue.
+ * `unknown` means the catalogue has not loaded yet (no providers or an empty
+ * provider model list), so a caller must not treat the route as stale.
+ * @param settings - the `settings` service handle.
+ * @param provider - provider route id.
+ * @param model - model id.
+ * @returns catalogue verdict for the route.
+ */
+export declare function readCatalogRouteState(settings: SettingsDocumentReader | undefined, provider: string, model: string): CatalogRouteState;
 /**
  * Explicit operator tool denies for one trusted role id, read from the live
  * orchestration document. Spawn paths whose child carries the parent preset

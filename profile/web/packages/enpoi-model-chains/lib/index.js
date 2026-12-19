@@ -1,6 +1,6 @@
 // src/index.ts
 import Schema from "@deepseek-ai/schemastery";
-import { readOrchestrationDocument } from "dsh-enpoi-contracts";
+import { readCatalogRouteState, readOrchestrationDocument } from "dsh-enpoi-contracts";
 var name = "enpoi-model-chains";
 var BuiltinChainSelectorSchema = Schema.object({
   when: Schema.dict(Schema.any()).required(),
@@ -248,6 +248,7 @@ var ModelChainsResolver = class {
   announced = /* @__PURE__ */ new Set();
   lastResolved = /* @__PURE__ */ new Map();
   baselines = /* @__PURE__ */ new Map();
+  staleReported = /* @__PURE__ */ new Set();
   /** Built-in groups: a settings row with the same id replaces one entirely. */
   builtin;
   /** Memoized resolved-group projection; cleared whenever an input moves. */
@@ -280,6 +281,52 @@ var ModelChainsResolver = class {
    */
   invalidateResolvedGroups() {
     this.resolved = void 0;
+  }
+  /**
+   * Why one route link is stale in the live catalogue, or undefined when it is
+   * usable (or the catalogue cannot prove it). A dropped link is reported
+   * once through `onStaleMember`.
+   * @param chainId - owning chain id (or the route string for a plain pair).
+   * @param link - candidate link.
+   * @returns a short stale reason, or undefined.
+   */
+  staleReason(chainId, link) {
+    if (this.options.routeState === void 0) return void 0;
+    let state;
+    try {
+      state = this.options.routeState(link.provider, link.model);
+    } catch {
+      return void 0;
+    }
+    if (state !== "missing" && state !== "deprecated") return void 0;
+    const key = `${chainId}\0${linkKey(link)}`;
+    if (!this.staleReported.has(key)) {
+      this.staleReported.add(key);
+      try {
+        this.options.onStaleMember?.({
+          chainId,
+          provider: link.provider,
+          model: link.model,
+          reason: state === "deprecated" ? "deprecated in the live catalogue" : "not in the live catalogue"
+        });
+      } catch {
+      }
+    }
+    return state === "deprecated" ? "deprecated in the live catalogue" : "not in the live catalogue";
+  }
+  /** Filter stale links out of one ordered list, collecting warning lines. */
+  filterLinks(chainId, links, warnings) {
+    const out = [];
+    for (const link of links) {
+      const reason = this.staleReason(chainId, link);
+      if (reason !== void 0) {
+        warnings.push(`[enpoi-model-chains] chain "${chainId}": skipped stale member "${linkKey(link)}" (${reason})
+`);
+        continue;
+      }
+      out.push(link);
+    }
+    return out;
   }
   /**
    * Project every stored group into its resolved state for the published
@@ -393,7 +440,8 @@ var ModelChainsResolver = class {
       seen.add(key);
       links.push(link);
     };
-    for (const link of chain.links) add(link);
+    const explicitLinks = this.filterLinks(chain.id, chain.links, warnings);
+    for (const link of explicitLinks) add(link);
     const selectors = chain.selectors ?? [];
     selectors.forEach((selector, index) => {
       const selectorWarnings = [];
@@ -435,7 +483,8 @@ var ModelChainsResolver = class {
         selectorWarnings.push(line);
         warnings.push(line);
       }
-      const matches = expansion.links.map((link) => Object.freeze({ provider: link.provider, model: link.model }));
+      const rawMatches = expansion.links.map((link) => Object.freeze({ provider: link.provider, model: link.model }));
+      const matches = this.filterLinks(chain.id, rawMatches, warnings);
       selectorMatches.push(Object.freeze({
         index,
         when: selector.when,
@@ -459,7 +508,8 @@ var ModelChainsResolver = class {
       }
     });
     if (links.length === 0 && chain.fallbackLinks !== void 0) {
-      for (const link of chain.fallbackLinks) add(link);
+      const fallback = this.filterLinks(chain.id, chain.fallbackLinks, warnings);
+      for (const link of fallback) add(link);
     }
     if (candidates.length > 0) {
       const names = candidates.map(linkKey).join(", ");
@@ -513,8 +563,23 @@ var ModelChainsResolver = class {
     if (key === "") return void 0;
     const chain = this.chainOf(key);
     if (chain === void 0) return this.routeChain(key);
-    if (chain.selectors === void 0) return chain;
-    if (chain.selectors === void 0) return chain;
+    if (chain.selectors === void 0) {
+      const warnings = [];
+      let links = this.filterLinks(key, chain.links, warnings);
+      if (links.length === 0 && chain.fallbackLinks !== void 0) {
+        links = this.filterLinks(key, chain.fallbackLinks, warnings);
+      }
+      if (warnings.length > 0) this.reportWarnings(key, warnings);
+      if (links.length === 0) {
+        this.warn(`[enpoi-model-chains] chain "${key}" has no usable links \u2014 ignored
+`);
+        return void 0;
+      }
+      if (links.length === chain.links.length) return chain;
+      const frozenLinks2 = Object.freeze(links.map((link) => Object.freeze(link)));
+      this.lastResolved.set(key, frozenLinks2);
+      return Object.freeze({ ...chain, links: frozenLinks2 });
+    }
     const expanded = this.expandChain(chain, true);
     this.reportWarnings(key, expanded.warnings);
     if (expanded.links.length === 0) {
@@ -546,6 +611,12 @@ var ModelChainsResolver = class {
     const model = key.slice(slash + 1).trim();
     if (provider === "" || model === "") return void 0;
     const link = Object.freeze({ provider, model });
+    const stale = this.staleReason(key, link);
+    if (stale !== void 0) {
+      this.warn(`[enpoi-model-chains] route "${key}": skipped stale route (${stale})
+`);
+      return void 0;
+    }
     return Object.freeze({ id: key, label: key, links: Object.freeze([link]) });
   }
   /**
@@ -631,9 +702,19 @@ function apply(ctx, config = {}) {
 `]
     };
   };
+  const readSettings = () => ctx.get("settings");
   const resolver = new ModelChainsResolver(() => readRawChains(ctx), {
     expandSelector: expander,
     builtinChains: builtinChainsOf(config),
+    routeState: (provider, model) => readCatalogRouteState(readSettings(), provider, model),
+    onStaleMember: (info) => {
+      const line = `[enpoi-model-chains] chain "${info.chainId}" skipped stale member "${info.provider}/${info.model}": ${info.reason}`;
+      try {
+        const diagnostics = ctx.get("diagnostics");
+        diagnostics?.report?.({ kind: "model-routes/stale-member", message: line });
+      } catch {
+      }
+    },
     waitForCatalogueChange: (timeoutMs, signal) => new Promise((resolve) => {
       let settled = false;
       let timer;

@@ -18,6 +18,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import Schema from '@deepseek-ai/schemastery'
 import { DEFAULT_READ_ONLY_TOOLS, WorkerCore } from './core.ts'
+import { DEFAULT_READ_ONLY_COMMANDS } from './effects.ts'
 import { capabilityOwnershipFile, syncJarvisCapabilities, type CapabilitySettingsHandle } from './capabilities.ts'
 import { JarvisAdmin, type JarvisSettingsHandle } from './admin.ts'
 import { registerJarvisTuiSection } from './tui-section.ts'
@@ -75,8 +76,8 @@ export interface Config {
   fullAccess: boolean
   /** Jarvis-owned subagent roles (`roles[]`; shipped errand/organizer defaults). */
   roles: JarvisOwnedRole[]
-  /** Effects classification: tool-name patterns treated as side-effect free. */
-  effects: { readOnlyTools: string[] }
+  /** Effects classification: tool-name patterns and shell commands treated as side-effect free. */
+  effects: { readOnlyTools: string[]; readOnlyCommands: string[] }
   /** Shell stuck guard for Jarvis sessions. */
   guard: { shellTimeoutMs: number; maxShellCallsPerJob: number }
   /** Job behaviour across a harness restart (default: end interrupted). */
@@ -180,6 +181,7 @@ export const Config: Schema<Config> = Schema.object({
   roles: live(Schema.any().default(defaultJarvisRoles()).description('Jarvis-owned subagent role definitions (roles[] {id,label,persona,route,tools,mcp,skills,groups,spawnable}); shipped defaults are errand and organizer.')),
   effects: live(Schema.object({
     readOnlyTools: Schema.array(Schema.string()).default([...DEFAULT_READ_ONLY_TOOLS]).description('Tool-name patterns (exact or * wildcard) treated as side-effect free; anything else reports effects unknown.'),
+    readOnlyCommands: Schema.array(Schema.string()).default([...DEFAULT_READ_ONLY_COMMANDS]).description('Shell command basenames treated as read-only by the effects parser; redirects, tee, sed -i, find -delete/-exec and unknown commands stay mutating.'),
   }).description('Terminal effects classification.')),
   guard: live(Schema.object({
     shellTimeoutMs: Schema.natural().min(1000).default(120_000).description('Per-call shell timeout in Jarvis sessions; expiry aborts and kills the command.'),
@@ -542,6 +544,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
       orchestratorRoute: current.orchestrator.route === 'default' ? null : current.orchestrator.route,
       subagentsRoute: current.subagents.route,
       readOnlyTools: current.effects.readOnlyTools,
+      readOnlyCommands: current.effects.readOnlyCommands ?? [...DEFAULT_READ_ONLY_COMMANDS],
       resumeAfterRestart: current.resume.afterRestart,
       resultLearning: current.protocolExtensions?.resultLearning === true,
       resultSuggestionDetail: current.protocolExtensions?.resultSuggestionDetail === true,
@@ -738,6 +741,21 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     embedStatus: () => embedMonitor.lastStatus(),
   })
   executor.bind(core.hooks)
+  // Optional per-job output-token cap (doc 115 §5): `limits.maxOutputTokens`
+  // on job.submit caps each step's model maxTokens for that job session only.
+  const disposeMaxTokens = (ctx.on.bind(ctx) as (event: string, listener: (...args: never[]) => unknown, options?: Record<string, unknown>) => (() => void) | undefined)(
+    'agent/request',
+    async (payload: { agent?: { session?: { id?: string } } }, next: () => Promise<Record<string, unknown>>) => {
+      const config = await next()
+      const job = executor.jobForSession(payload.agent?.session?.id)
+      const cap = job?.limits?.maxOutputTokens
+      if (cap === undefined || !Number.isFinite(cap) || cap <= 0) return config
+      const current = typeof config.maxTokens === 'number' && Number.isFinite(config.maxTokens) ? config.maxTokens : undefined
+      return { ...config, maxTokens: current === undefined ? Math.floor(cap) : Math.min(current, Math.floor(cap)) }
+    },
+    { prepend: true },
+  )
+  if (disposeMaxTokens !== undefined) ctx.effect(() => disposeMaxTokens, 'enpoi-jarvis maxOutputTokens cap')
 
   // Install the per-session MCP header provider BEFORE the preset registers:
   // the preset's hub MCP client connects immediately, and a header provider

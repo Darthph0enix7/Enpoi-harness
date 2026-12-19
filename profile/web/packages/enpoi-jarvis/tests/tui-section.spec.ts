@@ -14,7 +14,7 @@ it('builds a Jarvis page exposing every jarvis setting with zh/en copy', () => {
     'orchestrator.route', 'subagents.route', 'subagents.roles', 'hubRouteOverride', 'allowedRoutes',
     'jobs.maxConcurrent', 'limits.defaultTokens', 'limits.maxTokens', 'limits.maxConcurrentSubagents', 'asks.timeoutMs',
     'fullAccess', 'debug', 'visibility.hideSessions', 'resume.afterRestart', 'guard.shellTimeoutMs',
-    'effects.readOnlyTools', 'memory.path', 'memory.searchOtherStores', 'memory.keepOnRemove',
+    'effects.readOnlyTools', 'effects.readOnlyCommands', 'memory.path', 'memory.searchOtherStores', 'memory.keepOnRemove',
     'skills.dir', 'skills.include', 'tools.dir', 'mcpServers', 'roles', 'prompt',
   ]) {
     expect(paths, expected).toContain(expected)

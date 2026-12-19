@@ -456,6 +456,7 @@ export function registerJarvisAdminTools(ctx: Context): void {
         args: { type: 'array', items: { type: 'string' } },
         params: { type: 'object' },
         timeoutMs: { type: 'number' },
+        readOnly: { type: 'boolean', description: 'Declare the script read-only for job effects classification' },
         scriptName: { type: 'string' },
         script: { type: 'string' },
       },
@@ -475,6 +476,7 @@ export function registerJarvisAdminTools(ctx: Context): void {
           ? { params: args.params as Record<string, { type?: string; description?: string; required?: boolean }> }
           : {},
         ...typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {},
+        ...args.readOnly === true ? { readOnly: true } : {},
         ...typeof args.scriptName === 'string' && args.scriptName !== '' ? { scriptName: args.scriptName } : {},
         ...typeof args.script === 'string' ? { script: args.script } : {},
       }

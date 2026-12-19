@@ -99,6 +99,12 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 1000000
+        },
+        "maxOutputTokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000,
+          "description": "PROVISIONAL (doc 115 \u00a75): per-job model output-token cap applied as maxTokens on each step of the job session; absent leaves the route default."
         }
       },
       "required": [],

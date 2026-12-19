@@ -121,14 +121,15 @@ function jobBase(value: Record<string, unknown>): { jobId: string; fence: number
   }
 }
 
-function limits(value: unknown): { tokens?: number; wallMs?: number; toolCalls?: number } | undefined {
+function limits(value: unknown): { tokens?: number; wallMs?: number; toolCalls?: number; maxOutputTokens?: number } | undefined {
   if (value === undefined) return undefined
   if (!isRecord(value)) fail('"limits" must be an object')
-  keys(value, ['tokens', 'wallMs', 'toolCalls'], [])
+  keys(value, ['tokens', 'wallMs', 'toolCalls', 'maxOutputTokens'], [])
   return {
     ...value.tokens === undefined ? {} : { tokens: integer(value.tokens, 'limits.tokens', 1, 1_000_000_000) },
     ...value.wallMs === undefined ? {} : { wallMs: integer(value.wallMs, 'limits.wallMs', 1000, 86_400_000) },
     ...value.toolCalls === undefined ? {} : { toolCalls: integer(value.toolCalls, 'limits.toolCalls', 1, 1_000_000) },
+    ...value.maxOutputTokens === undefined ? {} : { maxOutputTokens: integer(value.maxOutputTokens, 'limits.maxOutputTokens', 1, 1_000_000) },
   }
 }
 
