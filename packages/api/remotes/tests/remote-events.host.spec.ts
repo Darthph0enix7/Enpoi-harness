@@ -172,6 +172,8 @@ describe('Remote event Host source', () => {
       ['api-session/error', ['s-error', 'boom'], 's-error'],
       ['api-session/removed', ['s-removed'], 's-removed'],
       ['api-session/status', ['s-status', true], 's-status'],
+      ['api-session/turn-end', ['s-turn', 2, 'completed'], 's-turn'],
+      ['api-session/context-fold', ['s-fold', { compactionId: 'c1', status: 'finished' }], 's-fold'],
     ]
     for (const [event, args, sessionId] of cases) {
       emitRaw(ctx, event, args)

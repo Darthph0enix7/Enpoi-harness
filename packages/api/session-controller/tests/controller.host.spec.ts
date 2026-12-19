@@ -170,6 +170,38 @@ describe('SessionController facade', () => {
     })
     abort.abort()
     await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined })
+
+    // A closed turn is forwarded with its terminal outcome; interrupted and
+    // forked tails stay local.
+    const turnEnd = vi.fn()
+    const fold = vi.fn()
+    ctx.on('api-session/turn-end', turnEnd)
+    ctx.on('api-session/context-fold', fold)
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    session.append('turn/end', { turn: 2, reason: { kind: 'error', error: { code: 'failed', message: 'boom' } } })
+    session.append('turn/end', { turn: 3, reason: { kind: 'interrupted' } })
+    expect(turnEnd.mock.calls).toEqual([
+      [sessionId, 1, 'completed'],
+      [sessionId, 2, 'failed'],
+    ])
+    session.append('compaction/telemetry', {
+      compactionId: 'c-1' as never,
+      phase: 'end',
+      trigger: 'manual',
+      keeperStatus: 'finished',
+      answeredProvider: 'fixture',
+      answeredModel: 'fixture-model',
+      totalTokensBefore: 351_400,
+      projectedTokensAfter: 150_200,
+    })
+    expect(fold).toHaveBeenCalledExactlyOnceWith(sessionId, {
+      compactionId: 'c-1',
+      status: 'finished',
+      provider: 'fixture',
+      model: 'fixture-model',
+      tokensBefore: 351_400,
+      tokensAfter: 150_200,
+    })
   })
 
   it.each(['success', 'domain-error', 'throw'] as const)(
