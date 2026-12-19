@@ -1,8 +1,37 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-18T20:14:00.204Z",
+  "generatedAt": "2026-12-19T08:41:46.569Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.57",
+      "commit": "c91b0a6",
+      "releasedAt": "2026-12-19T08:18:40.000Z",
+      "notes": [
+        "fix(tool-subagent): fall back to settings chain links when the live chain registry is absent; recapture inventory receipts",
+        "feat(jarvis): chain-aware routes, stale-ref fallback, effects classifier, HTTP tool aliases and per-job output cap; fix worker profile integration + inventory receipts",
+        "test(notifications): cover assembled client delivery, leader election, focus suppression, and Host event forwarding",
+        "fix(client): re-ask default desktop notification permission and forward context folds",
+        "chore(inventory): recapture receipts after client rebuild",
+        "chore(inventory): recapture receipts after w94 merge",
+        "chore(tool-inventory): refresh expected fixture receipts for w94 jarvis bundle",
+        "chore(inventory): recapture receipts for integration",
+        "feat(jarvis): hub notes injection, job trace, usage detail and learning suggestions (doc 113 §3–§6)",
+        "feat(jarvis): embed endpoint + direct tools.list/tool.call with automation runner (doc 113 §1-§2)",
+        "feat(ui): Context Keeper timed-out and late-upgrade card text and notifications (W93)",
+        "test(context): distinct fake model info for pooled keeper rotation (W93)",
+        "fix(jarvis): gate provisional job.result changes/suggestions behind protocolExtensions.resultLearning (strict hub decoder)",
+        "chore(catalog): refresh cordis api catalog for child controls",
+        "docs(tool-subagent): note childControls default is off outside Jarvis",
+        "chore(catalog): refresh config catalog for Jarvis role settings",
+        "docs(creator): align creator skills and docs with the real tool surface",
+        "feat(creator): model-facing settings tools and refreshed tool inventory",
+        "feat(notifications): Context Keeper fold signals, Context summaries toggle, and failure diagnostics (W92)",
+        "fix(context): Keeper chain failover and visible failure, aggressive recursive folds, honest floor telemetry (W92)",
+        "feat(jarvis): model-facing jarvis-admin tools, owned roles, changes and suggestions",
+        "feat(tool-subagent): role route/mcp/skill descriptors and per-dispatch child narrowing"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.56",
       "commit": "a28db89",
@@ -540,14 +569,6 @@
       "releasedAt": "2026-12-06T16:17:13.000Z",
       "notes": [
         "fix(install): read tailnet state by parsing JSON, not a spaced grep"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.11",
-      "commit": "4a9d129",
-      "releasedAt": "2026-12-06T15:33:51.000Z",
-      "notes": [
-        "fix(update): never pin profile deps to an old release; tool-groups never bricks presets"
       ]
     }
   ]
