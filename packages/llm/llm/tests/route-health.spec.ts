@@ -66,8 +66,12 @@ class ScriptedAdapter extends LlmAdapter {
 const POLICY: RouteHealthPolicy = {
   emptyResponseCooldownMs: 600_000,
   authCooldownMs: 21_600_000,
+  subscriptionCooldownMs: 3_600_000,
   rateLimitCooldownMs: 60_000,
+  timeoutCooldownMs: 180_000,
+  idleCooldownMs: 180_000,
   serverCooldownMs: 180_000,
+  invalidCooldownMs: 60_000,
 }
 
 function ledger(now: () => number = Date.now): RouteHealthLedger {
@@ -97,7 +101,7 @@ describe('RouteHealthLedger', () => {
     const health = ledger(() => 0)
     health.recordFailure('p', 'm', EMPTY_RESPONSE_CODE)
     health.recordFailure('p', 'm', 'SERVER')
-    expect(health.snapshot()[0]).toMatchObject({ class: 'server', failures: 1 })
+    expect(health.snapshot()[0]).toMatchObject({ class: 'provider_5xx', failures: 1 })
   })
 
   it('clears the run and the cooldown on success', () => {
@@ -148,14 +152,15 @@ describe('RouteHealthLedger', () => {
     expect(health.snapshot()).toEqual([])
   })
 
-  it('cools a provider gate like auth instead of retrying it every step', () => {
+  it('cools a provider gate under the subscription class instead of retrying it every step', () => {
     const health = ledger(() => 0)
     expect(health.recordFailure('p', 'm', 'FREE_TIER_GATED')).toBe(true)
-    expect(health.snapshot()[0]!.class).toBe('auth')
-    expect(health.snapshot()[0]!.coolingUntil).toBe(POLICY.authCooldownMs)
+    expect(health.snapshot()[0]!.class).toBe('subscription')
+    expect(health.snapshot()[0]!.reason).toBe('subscription')
+    expect(health.snapshot()[0]!.coolingUntil).toBe(POLICY.subscriptionCooldownMs)
     expect(health.recordFailure('q', 'm', 'ENTITLEMENT_GATED')).toBe(true)
     expect(health.snapshot().find(entry => entry.provider === 'q')!.coolingUntil)
-      .toBe(POLICY.authCooldownMs)
+      .toBe(POLICY.subscriptionCooldownMs)
   })
 
   it('drops an expired cooldown and restores the declared order', () => {

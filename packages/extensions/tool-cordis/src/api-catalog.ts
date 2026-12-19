@@ -2994,6 +2994,17 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'a prepared config and its registration-bound stream entry point.',
       },
       {
+        signature: 'reportRouteFailure(report: RouteFailureReport): RouteHealthEntry | undefined',
+        description: 'Shared ledger write for a classified route failure. Interactive chain attempts, single-model requests, and background helpers all funnel here, so one cooldown view is read and written by every caller. The classified event (`llm/route-failure`) carries the category and absolute reset epoch for quota/reset parking (W103 seam).',
+        parameters: [{ name: 'report', description: 'route, optional category/code, and reset facts.' }],
+        returns: 'the resulting cooling entry, or undefined when unclassified.',
+      },
+      {
+        signature: 'reportRouteSuccess(provider: string, model: string): void',
+        description: 'Shared ledger write for a recovered route: clears its cooldown and run. Background helpers call this after an answer so their success also lifts an interactive cooldown.',
+        parameters: [{ name: 'provider', description: 'provider route id.' }, { name: 'model', description: 'model id.' }],
+      },
+      {
         signature: 'stream(options: GenerateOptions): AsyncIterable<StreamChunk>',
         description: 'Stream one model call as raw chunks (token-level deltas). Replay state is retained only when the same adapter instance owns its historical provider and the target provider. Final adapter selection remains fixed through asynchronous exact-model resolution and dispatch. Adapter selection, dispatch, and iteration failures become terminal `error` or `aborted` finish chunks; middleware, nested-call, cleanup, and consumer failures remain thrown.',
         parameters: [{ name: 'options', description: 'the full request; `options.provider` selects the adapter.' }],
@@ -7052,6 +7063,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'provider', description: 'route whose model catalog changed.' }],
   },
   {
+    name: 'llm/route-failure',
+    mode: 'emit',
+    signature: '\'llm/route-failure\'(event: LlmRouteFailureEvent): void',
+    summary: 'One classified route failure was written to the shared ledger.',
+    description: 'One classified route failure was written to the shared ledger. Consumed by quota/reset parking: `category` names the failure class and `resetAt` carries the absolute epoch (ms) when the cooldown ends, when known. Listener failures are contained and never change the request outcome.',
+    parameters: [{ name: 'event', description: 'the classified failure facts and optional absolute reset epoch.' }],
+  },
+  {
     name: 'llm/route-health-updated',
     mode: 'emit',
     signature: '\'llm/route-health-updated\'(): void',
@@ -9453,7 +9472,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'GenerateOptions',
-    declaration: 'export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {\n    provider: string;\n    model: string;\n    chain?: string;\n    reasoningEffort?: ReasoningEffortId;\n    messages: RequestMessage[];\n    system?: string;\n    tools?: ToolSchema[];\n    toolHistory?: ToolHistory;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: Purpose;\n}',
+    declaration: 'export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {\n    provider: string;\n    model: string;\n    chain?: string;\n    chainDeadlines?: {\n        readonly firstByteTimeoutMs?: number;\n        readonly idleTimeoutMs?: number;\n        readonly rounds?: number;\n    };\n    reasoningEffort?: ReasoningEffortId;\n    messages: RequestMessage[];\n    system?: string;\n    tools?: ToolSchema[];\n    toolHistory?: ToolHistory;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: Purpose;\n}',
   },
   {
     name: 'GenericCallView',
@@ -9922,6 +9941,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'LlmResolvedModelInfo',
     declaration: 'export interface LlmResolvedModelInfo extends LlmModelInfo {\n    context?: LlmModelContext;\n    maxOutputTokens?: number;\n    maxOutputTokensSource?: LlmModelCapacitySource;\n    defaultMaxTokens?: number;\n    reasoning?: LlmModelReasoningInfo;\n    systemPromptUpdate?: SystemPromptUpdate;\n    toolUpdate?: ToolUpdate;\n    nativeFileInputs?: LlmNativeFileInputs;\n}',
+  },
+  {
+    name: 'LlmRouteFailureEvent',
+    declaration: 'export interface LlmRouteFailureEvent {\n    readonly provider: string;\n    readonly model: string;\n    readonly category: RouteFailureCategory;\n    readonly code: string;\n    readonly message?: string;\n    readonly resetAt?: number;\n    readonly retryAfterMs?: number;\n    readonly chain?: string;\n}',
   },
   {
     name: 'LlmRuntime',
@@ -11820,12 +11843,20 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type ReviewVerdict = \'approved\' | \'changes-requested\' | \'commented\' | \'dismissed\';',
   },
   {
+    name: 'RouteFailureCategory',
+    declaration: 'export type RouteFailureCategory = RouteHealthClass;',
+  },
+  {
+    name: 'RouteFailureReport',
+    declaration: 'export interface RouteFailureReport {\n    readonly provider: string;\n    readonly model: string;\n    readonly category?: RouteFailureCategory;\n    readonly code?: string;\n    readonly message?: string;\n    readonly resetAt?: number;\n    readonly providerRetryAfterMs?: number;\n    readonly chain?: string;\n}',
+  },
+  {
     name: 'RouteHealthClass',
-    declaration: 'export type RouteHealthClass = \'empty\' | \'auth\' | \'rate_limit\' | \'server\';',
+    declaration: 'export type RouteHealthClass = \'empty\' | \'auth\' | \'subscription\' | \'rate_limit\' | \'timeout\' | \'idle\' | \'provider_5xx\' | \'invalid\';',
   },
   {
     name: 'RouteHealthEntry',
-    declaration: 'export interface RouteHealthEntry {\n    readonly provider: string;\n    readonly model: string;\n    readonly class: RouteHealthClass;\n    readonly failures: number;\n    readonly code: string;\n    readonly coolingUntil: number;\n    readonly cooling: boolean;\n}',
+    declaration: 'export interface RouteHealthEntry {\n    readonly provider: string;\n    readonly model: string;\n    readonly class: RouteHealthClass;\n    readonly reason: string;\n    readonly failures: number;\n    readonly code: string;\n    readonly coolingUntil: number;\n    readonly cooling: boolean;\n}',
   },
   {
     name: 'RpcId',

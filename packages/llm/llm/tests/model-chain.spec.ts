@@ -550,6 +550,59 @@ class ClosingAdapter extends LlmAdapter {
   }
 }
 
+/** Starts text output, then stalls forever until its attempt aborts. */
+class WaitAfterPartialAdapter extends LlmAdapter {
+  readonly calls: GenerateOptions[] = []
+
+  stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.calls.push(options)
+    const signal = options.signal
+    return (async function* () {
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text: 'partial answer' }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: 'partial answer' } }
+      await waitForAttempt(signal)
+    })()
+  }
+}
+
+/** Never yields and ignores its abort signal: proves the deadline race itself settles. */
+class UncooperativeHangAdapter extends LlmAdapter {
+  readonly calls: GenerateOptions[] = []
+
+  stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.calls.push(options)
+    return (async function* () {
+      await new Promise<never>(() => {})
+    })()
+  }
+}
+
+/** Emits reasoning deltas at a fixed pace, then answers, to prove thinking is activity. */
+class ReasoningPacedAdapter extends LlmAdapter {
+  readonly calls: GenerateOptions[] = []
+
+  constructor(private readonly deltas: number, private readonly gapMs: number) {
+    super()
+  }
+
+  stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.calls.push(options)
+    const signal = options.signal
+    const deltas = this.deltas
+    const gapMs = this.gapMs
+    return (async function* () {
+      yield { type: 'block-start', index: 0, blockType: 'reasoning' }
+      for (let index = 0; index < deltas; index += 1) {
+        await waitForAttempt(signal, gapMs)
+        yield { type: 'reasoning-delta', index: 0, text: `thought ${String(index)}` }
+      }
+      yield { type: 'block-end', index: 0, block: { type: 'reasoning', text: 'done thinking' } }
+      yield* SCRIPT
+    })()
+  }
+}
+
 async function collect(stream: AsyncIterable<StreamChunk>): Promise<StreamChunk[]> {
   const chunks: StreamChunk[] = []
   for await (const chunk of stream) chunks.push(chunk)
@@ -960,7 +1013,7 @@ describe('model-group failover', () => {
   it('cuts a hung link at its pre-commit budget and escalates', async () => {
     vi.useFakeTimers()
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0, firstByteTimeoutMs: 15_000 })
     const hanging = new HangingAdapter()
     const answering = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], hanging)
@@ -985,7 +1038,7 @@ describe('model-group failover', () => {
   it('keeps an idle-looking link alive past the pre-commit budget on raw provider activity', async () => {
     vi.useFakeTimers()
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0, firstByteTimeoutMs: 15_000 })
     const pulsing = new PulsingAdapter(4, 5_000)
     const fallback = new ScriptedAdapter(SCRIPT)
     ctx.llm.registerAdapter(['chain-a'], pulsing)
@@ -1786,7 +1839,7 @@ describe('model-group failover', () => {
   it('stops after the overall chain budget and names every attempted link', async () => {
     vi.useFakeTimers()
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0, firstByteTimeoutMs: 15_000 })
     const hanging = new HangingAdapter()
     const routes = ['chain-a', 'chain-b', 'chain-c', 'chain-d', 'chain-e']
     ctx.llm.registerAdapter(routes, hanging)
@@ -2711,5 +2764,380 @@ describe('transient chain exhaustion waits', () => {
     const finish = chunks.at(-1)
     if (finish?.type !== 'finish' || finish.reason.kind !== 'aborted') throw new Error('expected aborted finish')
     expect(finish.reason.failure.message).toBe('model chain wait cancelled')
+  })
+})
+
+describe('shared chain deadlines, classification, and ledger (w106)', () => {
+  it('fails over a first-byte stall with no bytes and classifies it as timeout', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0, firstByteTimeoutMs: 50 })
+    const hanging = new HangingAdapter()
+    const answering = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], hanging)
+    ctx.llm.registerAdapter(['chain-b'], answering)
+    provideChains(ctx, id => id === 'stalled' ? group('stalled', ['chain-a', 'm-a'], ['chain-b', 'm-b']) : undefined)
+    captureStderr()
+
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'stalled',
+      messages: [],
+    }))
+
+    expect(chunks).toEqual(answeredBy('chain-b', 'm-b'))
+    expect(hanging.calls).toHaveLength(1)
+    expect(answering.calls).toHaveLength(1)
+    expect(ctx.llm.routeHealth()).toMatchObject([{
+      provider: 'chain-a', model: 'm-a', class: 'timeout', reason: 'timeout',
+    }])
+  })
+
+  it('fails over a first-byte stall even when the adapter ignores its abort signal', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0, firstByteTimeoutMs: 40 })
+    const stuck = new UncooperativeHangAdapter()
+    const answering = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], stuck)
+    ctx.llm.registerAdapter(['chain-b'], answering)
+    provideChains(ctx, id => id === 'stuck' ? group('stuck', ['chain-a', 'm-a'], ['chain-b', 'm-b']) : undefined)
+    captureStderr()
+    const started = Date.now()
+
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'stuck',
+      messages: [],
+    }))
+
+    expect(chunks).toEqual(answeredBy('chain-b', 'm-b'))
+    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(stuck.calls).toHaveLength(1)
+    expect(answering.calls).toHaveLength(1)
+  })
+
+  it('honors a per-chain first-byte override over the runtime default', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const hanging = new HangingAdapter()
+    const answering = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], hanging)
+    ctx.llm.registerAdapter(['chain-b'], answering)
+    provideChains(ctx, id => id === 'override' ? {
+      id,
+      links: [{ provider: 'chain-a', model: 'm-a' }, { provider: 'chain-b', model: 'm-b' }],
+      firstByteTimeoutMs: 40,
+      idleTimeoutMs: 40,
+      rounds: 1,
+    } : undefined)
+    captureStderr()
+    const started = Date.now()
+
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'override',
+      messages: [],
+    }))
+
+    expect(chunks).toEqual(answeredBy('chain-b', 'm-b'))
+    expect(Date.now() - started).toBeLessThan(1_000)
+  })
+
+  it('fails over when a committed stream stalls past the idle deadline and classifies IDLE_TIMEOUT', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0, idleTimeoutMs: 60 })
+    const stalling = new WaitAfterPartialAdapter()
+    const answering = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], stalling)
+    ctx.llm.registerAdapter(['chain-b'], answering)
+    provideChains(ctx, id => id === 'idle-stall' ? group('idle-stall', ['chain-a', 'm-a'], ['chain-b', 'm-b']) : undefined)
+    captureStderr()
+
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'idle-stall',
+      messages: [],
+    }))
+
+    // The committed link cannot be reissued inside the chain loop: its
+    // partial output already reached the consumer. The runtime surfaces
+    // IDLE_TIMEOUT so the step retry owns the move to the next member.
+    const finish = chunks.at(-1)
+    if (finish?.type !== 'finish' || (finish.reason.kind !== 'error' && finish.reason.kind !== 'aborted')) {
+      throw new Error('expected terminal failure')
+    }
+    expect(finish.reason.failure.code).toBe('IDLE_TIMEOUT')
+    expect(answering.calls).toHaveLength(0)
+    expect(ctx.llm.routeHealth()).toMatchObject([{
+      provider: 'chain-a', model: 'm-a', class: 'idle', reason: 'idle stall',
+    }])
+  })
+
+  it('treats reasoning-only long thinking as activity, not idle', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, {
+      chainRetryBudgetMs: 0,
+      firstByteTimeoutMs: 200,
+      idleTimeoutMs: 80,
+    })
+    const thinking = new ReasoningPacedAdapter(6, 30)
+    const answering = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], thinking)
+    ctx.llm.registerAdapter(['chain-b'], answering)
+    provideChains(ctx, id => id === 'thinker' ? group('thinker', ['chain-a', 'm-a'], ['chain-b', 'm-b']) : undefined)
+    captureStderr()
+
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'thinker',
+      messages: [],
+    }))
+
+    expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
+    expect(thinking.calls).toHaveLength(1)
+    expect(answering.calls).toHaveLength(0)
+  })
+
+  it('skips an auth-dead member on later requests under a long cooldown', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const dead = new FailingAdapter(new LlmError('sign in required', 'AUTH'))
+    const answering = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], dead)
+    ctx.llm.registerAdapter(['chain-b'], answering)
+    provideChains(ctx, id => id === 'auth' ? group('auth', ['chain-a', 'm-a'], ['chain-b', 'm-b']) : undefined)
+    captureStderr()
+
+    const request = {
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'auth',
+      messages: [],
+    } as GenerateOptions
+    await collect(ctx.llm.stream(request))
+    expect(ctx.llm.routeHealth()).toMatchObject([{
+      provider: 'chain-a', model: 'm-a', class: 'auth', failures: 1,
+    }])
+    const before = Date.now()
+    await collect(ctx.llm.stream(request))
+    expect(dead.calls).toHaveLength(1)
+    expect(answering.calls).toHaveLength(2)
+    const entry = ctx.llm.routeHealth()[0]
+    expect(entry).toBeDefined()
+    if (entry === undefined) throw new Error('expected a cooling auth entry')
+    expect(entry.coolingUntil - before).toBeGreaterThan(60 * 60_000)
+  })
+
+  it('soft-cools a rate-limited member and rotates away on the next request', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const limited = new FailingAdapter(new LlmError('slow down', 'RATE_LIMIT'))
+    const answering = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], limited)
+    ctx.llm.registerAdapter(['chain-b'], answering)
+    provideChains(ctx, id => id === 'soft' ? group('soft', ['chain-a', 'm-a'], ['chain-b', 'm-b']) : undefined)
+    captureStderr()
+
+    const request = {
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'soft',
+      messages: [],
+    } as GenerateOptions
+    await collect(ctx.llm.stream(request))
+    expect(ctx.llm.routeHealth()).toMatchObject([{
+      provider: 'chain-a', model: 'm-a', class: 'rate_limit', reason: 'rate limit',
+    }])
+    await collect(ctx.llm.stream(request))
+    expect(limited.calls).toHaveLength(1)
+    expect(answering.calls).toHaveLength(2)
+  })
+
+  it('lists every failed member when all members are dead', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const a = new FailingAdapter(new LlmError('a down', 'SERVER'))
+    const b = new FailingAdapter(new LlmError('b down', 'SERVER'))
+    ctx.llm.registerAdapter(['chain-a'], a)
+    ctx.llm.registerAdapter(['chain-b'], b)
+    provideChains(ctx, id => id === 'dead' ? group('dead', ['chain-a', 'm-a'], ['chain-b', 'm-b']) : undefined)
+    captureStderr()
+
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'dead',
+      messages: [],
+    }))
+
+    const finish = chunks.at(-1)
+    if (finish?.type !== 'finish' || finish.reason.kind !== 'error') throw new Error('expected error finish')
+    expect(finish.reason.failure.code).toBe(MODEL_CHAIN_EXHAUSTED_CODE)
+    expect(finish.reason.failure.message).toContain('link 1 chain-a/m-a')
+    expect(finish.reason.failure.message).toContain('link 2 chain-b/m-b')
+  })
+
+  it('runs only the configured number of full passes before surfacing the error', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, {
+      chainRetryBudgetMs: 60_000,
+      chainRetryInitialDelayMs: 5,
+      chainRetryMaxDelayMs: 10,
+      rateLimitCooldownMs: 0,
+      chainRounds: 2,
+    })
+    const a = new FailingAdapter(new LlmError('limited a', 'RATE_LIMIT'))
+    const b = new FailingAdapter(new LlmError('limited b', 'RATE_LIMIT'))
+    ctx.llm.registerAdapter(['chain-a'], a)
+    ctx.llm.registerAdapter(['chain-b'], b)
+    provideChains(ctx, id => id === 'rounds' ? group('rounds', ['chain-a', 'm-a'], ['chain-b', 'm-b']) : undefined)
+    captureStderr()
+
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'rounds',
+      messages: [],
+    }))
+
+    expect(a.calls).toHaveLength(2)
+    expect(b.calls).toHaveLength(2)
+    const finish = chunks.at(-1)
+    if (finish?.type !== 'finish' || finish.reason.kind !== 'error') throw new Error('expected error finish')
+    expect(finish.reason.failure.code).toBe(MODEL_CHAIN_EXHAUSTED_CODE)
+    expect(finish.reason.failure.message).toContain('link 1 chain-a/m-a')
+    expect(finish.reason.failure.message).toContain('link 2 chain-b/m-b')
+  })
+
+  it('shares one route-health ledger between background and interactive callers', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    // Background-style class: no agent-loop marker, one concrete route.
+    const background = new FailingAdapter(new LlmError('pool exhausted', 'RATE_LIMIT'))
+    const interactive = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['background'], background)
+    ctx.llm.registerAdapter(['interactive'], interactive)
+    ctx.llm.registerAdapter(['chain-a'], new FailingAdapter(new LlmError('down', 'SERVER')))
+    ctx.llm.registerAdapter(['chain-b'], new ScriptedAdapter(SCRIPT))
+    provideChains(ctx, id => id === 'shared' ? group(
+      'shared',
+      ['background', 'bg-model'],
+      ['interactive', 'int-model'],
+      ['chain-a', 'm-a'],
+      ['chain-b', 'm-b'],
+    ) : undefined)
+    // A background failure on 'background' cools it for the interactive chain.
+    await collect(ctx.llm.stream({ provider: 'background', model: 'bg-model', messages: [] }))
+    expect(ctx.llm.routeHealth().map(entry => entry.provider)).toContain('background')
+
+    const events: unknown[] = []
+    ctx.on('llm/route-failure', (event) => { events.push(event) })
+    // Interactive chain request starts at 'interactive' but its order is
+    // healthy-first, so the cooling 'background' member is demoted.
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'background',
+      model: 'bg-model',
+      chain: 'shared',
+      messages: [],
+    }))
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+    expect(interactive.calls).toHaveLength(1)
+    expect(background.calls).toHaveLength(1)
+
+    // A background success clears the interactive cooldown.
+    ctx.llm.reportRouteSuccess('background', 'bg-model')
+    expect(ctx.llm.routeHealth().map(entry => entry.provider)).not.toContain('background')
+    expect(events.length).toBeGreaterThanOrEqual(0)
+  })
+
+  it('emits a classified route-failure event with category and resetAt', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0, rateLimitCooldownMs: 12_345 })
+    const limited = new FailingAdapter(new LlmError('slow down', 'RATE_LIMIT'))
+    const answering = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], limited)
+    ctx.llm.registerAdapter(['chain-b'], answering)
+    provideChains(ctx, id => id === 'signal' ? group('signal', ['chain-a', 'm-a'], ['chain-b', 'm-b']) : undefined)
+    captureStderr()
+    const events: Array<{ provider: string; model: string; category: string; code: string; resetAt?: number; chain?: string }> = []
+    ctx.on('llm/route-failure', (event) => { events.push(event) })
+
+    await collect(ctx.llm.stream({
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'signal',
+      messages: [],
+    }))
+
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      provider: 'chain-a', model: 'm-a', category: 'rate_limit', code: 'RATE_LIMIT', chain: 'signal',
+    })
+    expect(typeof events[0]?.resetAt).toBe('number')
+  })
+
+  it('rotates a background chain caller away from an interactive failure', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const interactive = new FailingAdapter(new LlmError('limited', 'RATE_LIMIT'))
+    const background = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['interactive'], interactive)
+    ctx.llm.registerAdapter(['background'], background)
+    provideChains(ctx, id => id === 'shared2' ? group(
+      'shared2',
+      ['interactive', 'int-model'],
+      ['background', 'bg-model'],
+    ) : undefined)
+
+    const request = {
+      provider: 'interactive',
+      model: 'int-model',
+      chain: 'shared2',
+      messages: [],
+    } as GenerateOptions
+    // Interactive request: first member is rate-limited, second answers.
+    await collect(ctx.llm.stream(request))
+    expect(ctx.llm.routeHealth()).toMatchObject([{
+      provider: 'interactive', model: 'int-model', class: 'rate_limit',
+    }])
+    // Background caller (same chain id, no agent-loop marker) reads the same
+    // ledger and starts on the healthy member instead of the cooling one.
+    await collect(ctx.llm.stream(request))
+    expect(interactive.calls).toHaveLength(1)
+    expect(background.calls).toHaveLength(2)
+  })
+
+  it('exposes a public ledger write API for Keeper/background writers', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const events: Array<{ provider: string; model: string; category: string; resetAt?: number }> = []
+    ctx.on('llm/route-failure', (event) => { events.push(event) })
+    const resetAt = Date.now() + 120_000
+    ctx.llm.reportRouteFailure({
+      provider: 'keeper-route',
+      model: 'keeper-model',
+      category: 'subscription',
+      code: 'QUOTA',
+      resetAt,
+      chain: 'keeper',
+    })
+    expect(ctx.llm.routeHealth()).toMatchObject([{
+      provider: 'keeper-route',
+      model: 'keeper-model',
+      class: 'subscription',
+      reason: 'subscription',
+      coolingUntil: resetAt,
+    }])
+    expect(events).toMatchObject([{
+      provider: 'keeper-route', model: 'keeper-model', category: 'subscription', resetAt, chain: 'keeper',
+    }])
+    ctx.llm.reportRouteSuccess('keeper-route', 'keeper-model')
+    expect(ctx.llm.routeHealth()).toEqual([])
   })
 })

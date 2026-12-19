@@ -53,13 +53,20 @@ import {
   ENTITLEMENT_GATED_CODE,
   FREE_TIER_GATED_CODE,
   HarnessError,
+  IDLE_TIMEOUT_CODE,
   INVALID_CREDENTIAL_CODE,
   STREAM_CLOSED_CODE,
 } from './error.ts'
 import type { LlmFailureCode } from './error.ts'
 import { STREAM_CUT_CODE } from './assembler.ts'
 import { normalizeLlmFailure } from './adapter-failure.ts'
-import { RouteHealthLedger, resolveRouteHealthPolicy, type RouteHealthEntry } from './route-health.ts'
+import {
+  RouteHealthLedger,
+  resolveRouteHealthPolicy,
+  routeHealthClassOf,
+  type RouteFailureCategory,
+  type RouteHealthEntry,
+} from './route-health.ts'
 import { captureWireRequest } from './wire-sessions.ts'
 import {
   contentHasFile,
@@ -285,6 +292,33 @@ export interface Config {
    * to disable the wait.
    */
   chainReadinessTimeoutMs?: number
+  /**
+   * First-byte deadline for one chain link: the longest a link may stay
+   * silent before any semantic output before the chain fails over. Default
+   * 45 s for interactive requests; a chain row may override it. `0` disables
+   * the separate deadline.
+   */
+  firstByteTimeoutMs?: number
+  /**
+   * Idle (inter-chunk) deadline after a link has started answering: the
+   * longest it may go without another chunk (reasoning deltas and raw
+   * provider activity count) before the attempt is aborted. Default 90 s; a
+   * chain row may override it. `0` disables the separate deadline.
+   */
+  idleTimeoutMs?: number
+  /**
+   * Full passes across a group's members before surfacing an error. Default 2.
+   * `0` or `1` keeps a single pass.
+   */
+  chainRounds?: number
+  /** Cooldown after a subscription/entitlement/quota gate, default ~1 h. */
+  subscriptionCooldownMs?: number
+  /** Cooldown after a provider timeout, default ~3 min. */
+  timeoutCooldownMs?: number
+  /** Cooldown after an idle stall, default ~3 min. */
+  idleCooldownMs?: number
+  /** Cooldown after a malformed/invalid provider response, default ~60 s. */
+  invalidCooldownMs?: number
 }
 
 /** Runtime schema for {@link Config}. */
@@ -297,21 +331,31 @@ export const Config: Schema<Config> = Schema.object({
   chainRetryInitialDelayMs: Schema.natural().default(2_000),
   chainRetryMaxDelayMs: Schema.natural().default(30_000),
   chainReadinessTimeoutMs: Schema.natural().default(10_000),
+  firstByteTimeoutMs: Schema.natural().default(45_000),
+  idleTimeoutMs: Schema.natural().default(90_000),
+  chainRounds: Schema.natural().default(2),
+  subscriptionCooldownMs: Schema.natural().default(60 * 60_000),
+  timeoutCooldownMs: Schema.natural().default(3 * 60_000),
+  idleCooldownMs: Schema.natural().default(3 * 60_000),
+  invalidCooldownMs: Schema.natural().default(60_000),
 })
 
 /**
- * Silence budget for one chain link's pre-commit phase: the longest the link
- * may make no progress before the chain escalates. Adapter-reported raw
- * activity restarts it. The first semantic non-usage chunk commits the attempt,
- * streams live, and stops the clock for good; silence after that belongs to the
- * adapter's own watchdog.
+ * Shipped first-byte deadline for one chain link (interactive default). The
+ * runtime config may override it and a chain row may override per group.
  */
-const CHAIN_LINK_BUDGET_MS = 15_000
+const DEFAULT_FIRST_BYTE_TIMEOUT_MS = 45_000
+
+/** Shipped idle (inter-chunk) deadline after a link committed its first output. */
+const DEFAULT_IDLE_TIMEOUT_MS = 90_000
+
+/** Shipped number of full passes across a group's members before failing. */
+const DEFAULT_CHAIN_ROUNDS = 2
 
 /**
  * Wall-clock budget for starting another link in one request's chain. Reaching
- * it never cancels a link already started: that link keeps its own silence
- * budget and a committed generation runs to its end.
+ * it never cancels a link already started: that link keeps its own deadlines
+ * and a committed generation runs to its end.
  */
 const CHAIN_BUDGET_MS = 60_000
 
@@ -408,6 +452,29 @@ const CHAIN_PROVIDER_WIDE_THRESHOLD = 3
  */
 export const LLM_CHAIN_WAITING_EVENT = 'llm/chain-waiting'
 
+/**
+ * Durable session record announcing an operator-visible model switch after a
+ * committed stream stalled and the step is retried on the next ready member.
+ * Ignorable: readers that do not know it skip it.
+ */
+export const LLM_CHAIN_SWITCHED_EVENT = 'llm/chain-switched'
+
+/** Payload of one {@link LLM_CHAIN_SWITCHED_EVENT} record. */
+export interface LlmChainSwitchedEventData {
+  /** Model group id the switch happened under. */
+  readonly chain: string
+  /** Turn of the retried step. */
+  readonly turn: number
+  /** Step of the retried step. */
+  readonly step: number
+  /** Member that stalled after partial output. */
+  readonly from: { readonly provider: string; readonly model: string }
+  /** Member that takes over the retried step. */
+  readonly to: { readonly provider: string; readonly model: string }
+  /** Short user-visible notice, e.g. `switched to beta after stall`. */
+  readonly message: string
+}
+
 /** Payload of one {@link LLM_CHAIN_WAITING_EVENT} record. */
 export interface LlmChainWaitingEventData {
   /** Model group being retried. */
@@ -467,6 +534,26 @@ export interface LlmAttemptFailedFacts {
   readonly requestId?: ProviderRequestId
   /** Provider-requested reset delay in milliseconds, when available. */
   readonly providerRetryAfterMs?: number
+}
+
+/** One classified route failure reported to the shared ledger. */
+export interface RouteFailureReport {
+  /** Provider route id the attempt ran on. */
+  readonly provider: string
+  /** Model id the attempt ran on. */
+  readonly model: string
+  /** Failure category; derived from `code` when absent. */
+  readonly category?: RouteFailureCategory
+  /** Stable provider-neutral failure code; defaults to the category name. */
+  readonly code?: string
+  /** Human-readable failure detail. */
+  readonly message?: string
+  /** Absolute epoch milliseconds when the cooldown ends (provider reset). */
+  readonly resetAt?: number
+  /** Provider-requested relative reset hint in milliseconds. */
+  readonly providerRetryAfterMs?: number
+  /** Model-group id the attempt ran under, when carried. */
+  readonly chain?: string
 }
 
 /** Record of one chain link that failed before commit. */
@@ -1030,6 +1117,12 @@ export class LlmRuntime extends TypertRemoteService {
   private readonly chainRetryMaxDelayMs: number
   /** Longest wait for a declared selector group whose catalogue is still loading. */
   private readonly chainReadinessTimeoutMs: number
+  /** Default per-attempt first-byte deadline for chain links. */
+  private readonly firstByteTimeoutMs: number
+  /** Default per-attempt idle (inter-chunk) deadline after commit. */
+  private readonly idleTimeoutMs: number
+  /** Default full passes across a group's members before surfacing an error. */
+  private readonly chainRounds: number
 
   constructor(ctx: Context, config: Partial<Config> = {}) {
     super(ctx, 'llm')
@@ -1038,6 +1131,9 @@ export class LlmRuntime extends TypertRemoteService {
     this.chainRetryInitialDelayMs = config.chainRetryInitialDelayMs ?? 2_000
     this.chainRetryMaxDelayMs = config.chainRetryMaxDelayMs ?? 30_000
     this.chainReadinessTimeoutMs = config.chainReadinessTimeoutMs ?? 10_000
+    this.firstByteTimeoutMs = config.firstByteTimeoutMs ?? DEFAULT_FIRST_BYTE_TIMEOUT_MS
+    this.idleTimeoutMs = config.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
+    this.chainRounds = Math.max(1, Math.floor(config.chainRounds ?? DEFAULT_CHAIN_ROUNDS))
   }
 
   /**
@@ -2127,22 +2223,79 @@ export class LlmRuntime extends TypertRemoteService {
   }
 
   /**
+   * Shared ledger write for a classified route failure. Interactive chain
+   * attempts, single-model requests, and background helpers all funnel here,
+   * so one cooldown view is read and written by every caller. The classified
+   * event (`llm/route-failure`) carries the category and absolute reset epoch
+   * for quota/reset parking (W103 seam).
+   * @param report - route, optional category/code, and reset facts.
+   * @returns the resulting cooling entry, or undefined when unclassified.
+   */
+  reportRouteFailure(report: RouteFailureReport): RouteHealthEntry | undefined {
+    const code = report.code ?? report.category?.toUpperCase()
+    const category = report.category ?? (code === undefined ? undefined : routeHealthClassOf(code))
+    if (category === undefined || code === undefined) return undefined
+    this.health.recordCategory(report.provider, report.model, category, {
+      code,
+      ...(report.providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs: report.providerRetryAfterMs }),
+      ...(report.resetAt === undefined ? {} : { resetAt: report.resetAt }),
+    })
+    const entry = this.health.snapshot().find(row => row.provider === report.provider && row.model === report.model)
+    this.publishRouteHealth()
+    const event = Object.freeze({
+      provider: report.provider,
+      model: report.model,
+      category,
+      code,
+      ...(report.message === undefined ? {} : { message: report.message }),
+      ...(report.resetAt !== undefined
+        ? { resetAt: report.resetAt }
+        : entry === undefined ? {} : { resetAt: entry.coolingUntil }),
+      ...(report.providerRetryAfterMs === undefined ? {} : { retryAfterMs: report.providerRetryAfterMs }),
+      ...(report.chain === undefined ? {} : { chain: report.chain }),
+    })
+    try {
+      this.ctx.emit('llm/route-failure', event)
+    } catch (error: unknown) {
+      this.ctx.logger.warn('llm: an llm/route-failure listener failed')
+      this.ctx.logger.warn(error)
+    }
+    return entry
+  }
+
+  /**
+   * Shared ledger write for a recovered route: clears its cooldown and run.
+   * Background helpers call this after an answer so their success also lifts
+   * an interactive cooldown.
+   * @param provider - provider route id.
+   * @param model - model id.
+   */
+  reportRouteSuccess(provider: string, model: string): void {
+    if (this.health.recordSuccess(provider, model)) this.publishRouteHealth()
+  }
+
+  /**
    * Feed one failed attempt into the process-local route-health ledger — the
    * same point that appends the durable attempt record when a session log
    * exists, so a sessionless request still demotes a dead route.
    */
-  private noteRouteFailure(link: ModelChainLink, failure: LlmFailure): void {
+  private noteRouteFailure(link: ModelChainLink, failure: LlmFailure, chain?: string): void {
     // A refusal describes the request, not the route, so it carries no
     // cooldown. Only the canonical code opts out; status and prose do not.
     if (CHAIN_TERMINAL_CODES.has(failure.code)) return
-    if (this.health.recordFailure(link.provider, link.model, failure.code, failure.providerRetryAfterMs)) {
-      this.publishRouteHealth()
-    }
+    this.reportRouteFailure({
+      provider: link.provider,
+      model: link.model,
+      code: failure.code,
+      message: failure.message,
+      ...(failure.providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs: failure.providerRetryAfterMs }),
+      ...(chain === undefined ? {} : { chain }),
+    })
   }
 
   /** Feed one answered attempt: a success clears the route's run and cooldown. */
   private noteRouteSuccess(route: ModelRoute): void {
-    if (this.health.recordSuccess(route.provider, route.model)) this.publishRouteHealth()
+    this.reportRouteSuccess(route.provider, route.model)
   }
 
   /**
@@ -2185,7 +2338,25 @@ export class LlmRuntime extends TypertRemoteService {
   ): AsyncGenerator<StreamChunk> {
     const chain = options.chain === undefined ? undefined : await this.resolveChain(options.chain, options.signal)
     if (chain === undefined) {
-      yield* this.adapterStream(options, prepared)
+      // Single-model dispatch also feeds the shared ledger: a direct caller
+      // (title, tool optimization, Jarvis job) cools the route for interactive
+      // requests too, and vice versa.
+      let terminal: Extract<StreamChunk, { type: 'finish' }> | undefined
+      for await (const chunk of this.adapterStream(options, prepared)) {
+        if (chunk.type === 'finish') terminal = chunk
+        yield chunk
+      }
+      const reason = terminal?.reason
+      if (reason !== undefined && (reason.kind === 'error' || reason.kind === 'aborted')) {
+        const callerCancelled = options.signal?.aborted === true
+        if (!callerCancelled) {
+          this.noteRouteFailure(
+            { provider: options.provider, model: options.model },
+            reason.failure,
+            options.chain,
+          )
+        }
+      }
       return
     }
     yield* this.chainStream(options, prepared, chain)
@@ -2234,7 +2405,18 @@ export class LlmRuntime extends TypertRemoteService {
       warnChainFailOpen(id, 'the group declares no usable links')
       return undefined
     }
-    return { id, links: Object.freeze(links) }
+    const numeric = (value: unknown): number | undefined =>
+      typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined
+    const firstByteTimeoutMs = numeric((resolved as { firstByteTimeoutMs?: unknown }).firstByteTimeoutMs)
+    const idleTimeoutMs = numeric((resolved as { idleTimeoutMs?: unknown }).idleTimeoutMs)
+    const rounds = numeric((resolved as { rounds?: unknown }).rounds)
+    return {
+      id,
+      links: Object.freeze(links),
+      ...(firstByteTimeoutMs === undefined ? {} : { firstByteTimeoutMs }),
+      ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
+      ...(rounds === undefined || rounds < 1 ? {} : { rounds }),
+    }
   }
 
   /**
@@ -2254,6 +2436,11 @@ export class LlmRuntime extends TypertRemoteService {
     // Monotonic clocks only: a wall-clock adjustment must not stretch a
     // failover or retry budget while links are being tried.
     const retryBudgetEnd = performance.now() + this.chainRetryBudgetMs
+    const firstByteMs = chain.firstByteTimeoutMs ?? options.chainDeadlines?.firstByteTimeoutMs ?? this.firstByteTimeoutMs
+    const idleMs = chain.idleTimeoutMs ?? options.chainDeadlines?.idleTimeoutMs ?? this.idleTimeoutMs
+    const maxRounds = Math.max(1, Math.floor(
+      chain.rounds ?? options.chainDeadlines?.rounds ?? this.chainRounds,
+    ))
     let retryRound = 0
     /** One cumulative report across links and passes; per-link costs stay provider facts. */
     let reportedUsage: TokenUsage | undefined
@@ -2286,7 +2473,7 @@ export class LlmRuntime extends TypertRemoteService {
         // The chain budget gates whether this link starts; a started link owns
         // its full silence budget.
         const controller = new AbortController()
-        const linkStream = this.chainLink(options, prepared, link, CHAIN_LINK_BUDGET_MS, controller)
+        const linkStream = this.chainLink(options, prepared, link, firstByteMs, idleMs, controller)
         let outcome: ChainLinkOutcome | undefined
         try {
           let linkStep = await linkStream.next()
@@ -2311,7 +2498,7 @@ export class LlmRuntime extends TypertRemoteService {
           // unhealthy for later requests.
           const terminal = outcome.finish.reason
           if (terminal.kind === 'error' || terminal.kind === 'aborted') {
-            this.noteRouteFailure(link, withRoute(terminal.failure, linkRoute(link)))
+            this.noteRouteFailure(link, withRoute(terminal.failure, linkRoute(link)), chain.id)
           }
           // One cumulative report precedes the single terminal finish; the held
           // per-link usage chunks never reach the consumer on their own.
@@ -2321,7 +2508,7 @@ export class LlmRuntime extends TypertRemoteService {
         }
         const failure = withRoute(outcome.failure, linkRoute(link))
         attempted.push({ link, failure })
-        this.noteRouteFailure(link, failure)
+        this.noteRouteFailure(link, failure, chain.id)
         if (CHAIN_PROVIDER_SKIP_CODES.has(failure.code)) skippedProviders.add(link.provider)
         this.recordProviderWideGate(link.provider, failure.code, providerGateCounts, skippedProviders)
         const nextStep = this.nextChainStep(order, step, skippedProviders)
@@ -2351,7 +2538,9 @@ export class LlmRuntime extends TypertRemoteService {
       const passFailures = attempted.slice(passStart)
       const retryablePass = passFailures.length > 0
         && passFailures.every(entry => CHAIN_TRANSIENT_CODES.has(entry.failure.code))
-      if (!passTerminal || !retryablePass) {
+      // Rounds cap: after `maxRounds` full passes across the members the
+      // chain surfaces one error listing every attempt instead of looping.
+      if (!passTerminal || !retryablePass || retryRound + 1 >= maxRounds) {
         if (reportedUsage !== undefined) yield { type: 'usage', usage: reportedUsage }
         yield chainFailureChunk(chain.id, attempted, budgetElapsed)
         return
@@ -2598,7 +2787,8 @@ export class LlmRuntime extends TypertRemoteService {
     options: GenerateOptions,
     prepared: PreparedDispatch | undefined,
     link: ModelChainLink,
-    budgetMs: number,
+    firstByteMs: number,
+    idleMs: number,
     controller: AbortController,
   ): AsyncGenerator<StreamChunk, ChainLinkOutcome, void> {
     const caller = options.signal
@@ -2606,22 +2796,37 @@ export class LlmRuntime extends TypertRemoteService {
     let committed = false
     let usage: TokenUsage | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
-    /** Start or restart the silence clock; only raw activity reaches this. */
+    /** Set when this attempt's own deadline fired, so the failure is classified. */
+    let stalled: { readonly code: string; readonly message: string } | undefined
+    /** Rejects the in-flight iterator demand when this attempt's own deadline fires. */
+    let rejectStall: ((reason: unknown) => void) | undefined
+    const stallPromise = new Promise<never>((_, reject) => { rejectStall = reject })
+    void stallPromise.catch(() => undefined)
+    /**
+     * Arm the phase-appropriate deadline: the first-byte ceiling before any
+     * semantic chunk, the idle (inter-chunk) ceiling after commit. Raw
+     * provider activity and every emitted chunk restart the current phase.
+     * A non-positive budget disables the separate deadline.
+     */
     const arm = (): void => {
       clearTimeout(timer)
+      const budgetMs = committed ? idleMs : firstByteMs
+      if (!(budgetMs > 0)) return
+      const code = committed ? IDLE_TIMEOUT_CODE : 'TIMEOUT'
+      const message = committed
+        ? `link ${link.provider}/${link.model} stalled after output (${String(budgetMs)}ms idle)`
+        : `link ${link.provider}/${link.model} produced no output (${String(budgetMs)}ms first-byte deadline)`
       timer = setTimeout(() => {
-        controller.abort(new LlmError('chain link budget elapsed', 'TIMEOUT'))
+        stalled = Object.freeze({ code, message })
+        const error = new LlmError(message, code)
+        controller.abort(error)
+        rejectStall?.(error)
       }, budgetMs)
-    }
-    /** Stop the silence clock permanently at the first semantic chunk. */
-    const stopClock = (): void => {
-      clearTimeout(timer)
     }
     // A pulse arrives from the adapter on this attempt's exact signal, so a
     // torn-down attempt's late bytes never restart a later attempt's clock.
-    const unsubscribe = onAttemptActivity(controller.signal, () => {
-      if (!committed) arm()
-    })
+    // Keepalive/keepalive deltas and reasoning deltas count as activity.
+    const unsubscribe = onAttemptActivity(controller.signal, () => { arm() })
     /** Release the clock, the caller bridge, and the activity subscription once. */
     const disarm = (): void => {
       clearTimeout(timer)
@@ -2635,8 +2840,28 @@ export class LlmRuntime extends TypertRemoteService {
     // A prepared dispatch serves only the exact config it prepared. A link can
     // change effort or sampling, so any mismatch dispatches fresh.
     const usePrepared = prepared !== undefined && callConfigEquals(linkRequest, prepared.config)
+    const iterator = this.adapterStream(linkRequest, usePrepared ? prepared : undefined)[Symbol.asyncIterator]()
+    let exhausted = false
     try {
-      for await (const chunk of this.adapterStream(linkRequest, usePrepared ? prepared : undefined)) {
+      for (;;) {
+        let result: IteratorResult<StreamChunk>
+        try {
+          // Race the adapter demand with this attempt's own deadline so a
+          // provider that ignores its abort signal still fails over on time.
+          result = await Promise.race([iterator.next(), stallPromise])
+        } catch (error: unknown) {
+          try { void iterator.return?.(undefined)?.catch?.(() => undefined) } catch { /* teardown is best effort */ }
+          if (stalled === undefined) throw error
+          result = {
+            done: false,
+            value: { type: 'finish', reason: { kind: 'aborted', failure: normalizeLlmFailure(error) } },
+          }
+        }
+        if (result.done) {
+          exhausted = true
+          break
+        }
+        const chunk = result.value
         if (chunk.type === 'finish') {
           const finishChunk: Extract<StreamChunk, { type: 'finish' }> = chunk
           if (finishChunk.reason.kind !== 'error' && finishChunk.reason.kind !== 'aborted') {
@@ -2647,8 +2872,15 @@ export class LlmRuntime extends TypertRemoteService {
             }
           }
           // The link that ran names the failure, whether the chain leaves it
-          // behind or the consumer sees it.
-          const failure = withRoute(finishChunk.reason.failure, linkRoute(link))
+          // behind or the consumer sees it. A deadline this attempt enforced
+          // owns the classification even when the adapter reported ABORTED or
+          // UNKNOWN for its own cancellation.
+          const failure = withRoute(
+            stalled !== undefined
+              ? { message: stalled.message, code: stalled.code }
+              : finishChunk.reason.failure,
+            linkRoute(link),
+          )
           const retryable = caller?.aborted !== true
             && !committed
             && !CHAIN_TERMINAL_CODES.has(failure.code)
@@ -2673,11 +2905,11 @@ export class LlmRuntime extends TypertRemoteService {
           continue
         }
         // The first semantic non-usage chunk is a binding commitment: it
-        // streams immediately and ends internal failover.
-        if (!committed) {
-          committed = true
-          stopClock()
-        }
+        // streams immediately and ends internal failover. The clock then
+        // switches from the first-byte ceiling to the idle (inter-chunk)
+        // ceiling; every chunk (reasoning included) restarts it.
+        if (!committed) committed = true
+        arm()
         yield chunk
       }
       // The adapter ended without a terminal event.
@@ -2724,6 +2956,9 @@ export class LlmRuntime extends TypertRemoteService {
       }
     } finally {
       disarm()
+      if (!exhausted) {
+        try { void iterator.return?.(undefined)?.catch?.(() => undefined) } catch { /* teardown is best effort */ }
+      }
     }
   }
 

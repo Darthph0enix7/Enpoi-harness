@@ -28,6 +28,7 @@ import {
   type GroupWriteFailure, type ModelGroup, type ModelGroupLink,
 } from './model-groups.ts'
 import type { ModelPickerFace } from './picker-face.ts'
+import { coolingStatusFor, useRouteHealth } from './route-health.ts'
 import type { ModelsWire } from './store.ts'
 import type { en } from './locales.ts'
 import css from './ModelGroups.module.css'
@@ -79,6 +80,14 @@ function linkOfSelection(selection: PickerSelection): ModelGroupLink {
   }
 }
 
+/** Format an epoch cooldown as local HH:MM. */
+function clockOf(epochMs: number): string {
+  const date = new Date(epochMs)
+  const hours = String(date.getHours()).padStart(2, '0')
+  const minutes = String(date.getMinutes()).padStart(2, '0')
+  return `${hours}:${minutes}`
+}
+
 /** Monochrome chain glyph (stroke currentColor, same style as the picker icons). */
 function ChainGlyph({ size = 13 }: { size?: number }): ReactNode {
   return (
@@ -128,6 +137,8 @@ export function ModelGroupsRow({
   const [dragLink, setDragLink] = useState<number | null>(null)
 
   const groups = optimistic ?? stored
+  const health = useRouteHealth()
+  const now = Date.now()
 
   // The settings mirror is the push signal: the host republished the artifact
   // before forwarding the event, so re-reading here sees the new projection.
@@ -414,6 +425,40 @@ export function ModelGroupsRow({
                 {group.members.length === 0 && group.selectors.length === 0 && (
                   <div className={css.groupWarning}>{t('groupsDangling')}</div>
                 )}
+                {group.members.length > 0 && (
+                  <div className={css.memberHealth}>
+                    {group.members.map((link) => {
+                      const cooling = coolingStatusFor(health, link.provider, link.model, now)
+                      const reason = cooling?.reason ?? cooling?.class ?? 'cooling'
+                      return (
+                        <span
+                          key={`${link.provider}/${link.model}`}
+                          className={cooling === undefined ? css.memberReady : css.memberCooling}
+                          data-health={cooling === undefined ? 'ready' : 'cooling'}
+                        >
+                          {linkLabel(link)}: {cooling === undefined
+                            ? t('groupsHealthReady')
+                            : t('groupsHealthCooling', { time: clockOf(cooling.coolingUntil), reason })}
+                        </span>
+                      )
+                    })}
+                  </div>
+                )}
+                {(() => {
+                  const failing = group.members
+                    .map(link => ({ link, status: health.find(entry => entry.provider === link.provider && entry.model === link.model) }))
+                    .find(entry => entry.status !== undefined && (entry.status.failures ?? 0) >= 2)
+                  if (failing?.status === undefined) return null
+                  return (
+                    <div className={css.groupWarning} role="status">
+                      {t('groupsHealthDiagnostics', {
+                        model: linkLabel(failing.link),
+                        count: failing.status.failures ?? 0,
+                        reason: failing.status.reason ?? failing.status.class ?? 'cooling',
+                      })}
+                    </div>
+                  )
+                })()}
               </div>
               <div className={css.groupActions}>
                 {group.source === 'builtin' ? (

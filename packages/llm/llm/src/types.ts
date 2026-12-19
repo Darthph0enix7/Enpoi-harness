@@ -9,6 +9,7 @@ import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-att
 import type { LocalizedText } from '@deepseek-ai/dsh-package-manifest'
 import type { MessageId, ToolCallId, ProviderRequestId, ReasoningEffortId } from './brand.ts'
 import type { Message, UserMessage } from './message.ts'
+import type { RouteFailureCategory } from './route-health.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
@@ -31,6 +32,15 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      */
     'llm/route-health-updated'(): void
+    /**
+     * One classified route failure was written to the shared ledger. Consumed
+     * by quota/reset parking: `category` names the failure class and `resetAt`
+     * carries the absolute epoch (ms) when the cooldown ends, when known.
+     * Listener failures are contained and never change the request outcome.
+     * @mode emit
+     * @param event - the classified failure facts and optional absolute reset epoch.
+     */
+    'llm/route-failure'(event: LlmRouteFailureEvent): void
     /**
      * A provider's advertised models or display metadata changed; consumers reload `listModels()`.
      * @mode emit
@@ -1012,7 +1022,36 @@ export interface ResolvedModelChain {
   label?: string
   /** Ordered links; mixed providers are the point. */
   links: readonly ModelChainLink[]
+  /** Per-chain first-byte deadline override in milliseconds (absent = runtime default). */
+  firstByteTimeoutMs?: number
+  /** Per-chain idle (inter-chunk) deadline override in milliseconds (absent = runtime default). */
+  idleTimeoutMs?: number
+  /** Per-chain full-pass count before surfacing an error (absent = runtime default). */
+  rounds?: number
 }
+
+/** Payload of one classified route failure written to the shared ledger. */
+export interface LlmRouteFailureEvent {
+  /** Provider route the attempt ran on. */
+  readonly provider: string
+  /** Model id the attempt ran on. */
+  readonly model: string
+  /** Failure category (also the route-health class). */
+  readonly category: RouteFailureCategory
+  /** Stable provider-neutral failure code. */
+  readonly code: string
+  /** Human-readable failure detail, when available. */
+  readonly message?: string
+  /** Epoch milliseconds at which the cooldown ends, when known. */
+  readonly resetAt?: number
+  /** Provider-requested reset hint in milliseconds, when available. */
+  readonly retryAfterMs?: number
+  /** Model-group id the attempt ran under, when carried by the request. */
+  readonly chain?: string
+}
+
+/** Alias so consumers can name the payload without the Llm prefix. */
+export type RouteFailureEvent = LlmRouteFailureEvent
 
 /**
  * Optional `modelChains` service resolving a group id to its ordered links.
@@ -1084,6 +1123,15 @@ export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {
    * unknown, or link-less group ids keep today's single-model dispatch.
    */
   chain?: string
+  /**
+   * Optional per-request deadline/round overrides for this call's group walk.
+   * A chain row override still wins; absent values use the runtime defaults.
+   */
+  chainDeadlines?: {
+    readonly firstByteTimeoutMs?: number
+    readonly idleTimeoutMs?: number
+    readonly rounds?: number
+  }
   /** Adapter-owned reasoning effort selected for this exact model. */
   reasoningEffort?: ReasoningEffortId
   /**

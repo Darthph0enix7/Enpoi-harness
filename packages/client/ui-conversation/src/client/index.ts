@@ -53,10 +53,10 @@ export type {
 } from './contract/snapshot.ts'
 export type {
   AssistantBlock, AssistantMessageNode, AssistantProvenanceView, AssistantProviderMetadataView, AssistantRequestConfig,
-  AssistantTiming, CommandNode, CompactionDetails, CompactionSummaryNode, ContextMessageNode, ConversationNode, FoldSummary,
-  MaxTokensContinuationNode, ModelRetryNode, PartialAssistant, PreparingToolCall, RunningToolCall, StartedToolCall,
-  SteeringMessageNode, TodoItem, ToolCallBlock, ToolArgs, ToolResultNode, TurnErrorNode, TurnMaxTokensNode,
-  UnknownSurfaceNode, UserMessageNode,
+  AssistantTiming, ChainSwitchNode, CommandNode, CompactionDetails, CompactionSummaryNode, ContextMessageNode,
+  ConversationNode, FoldSummary, MaxTokensContinuationNode, ModelRetryNode, PartialAssistant, PreparingToolCall,
+  RunningToolCall, StartedToolCall, SteeringMessageNode, TodoItem, ToolCallBlock, ToolArgs, ToolResultNode,
+  TurnErrorNode, TurnMaxTokensNode, UnknownSurfaceNode, UserMessageNode,
 } from './contract/records.ts'
 export type {
   ContextProducerView, ContextRole, KnownContextForm,

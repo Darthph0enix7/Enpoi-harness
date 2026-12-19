@@ -26,7 +26,10 @@ import type {
   ResolvedRetryPolicy,
 } from '@deepseek-ai/dsh-llm'
 import {
+  IDLE_TIMEOUT_CODE,
+  LLM_CHAIN_SWITCHED_EVENT,
   LlmError,
+  MODEL_CHAIN_EXHAUSTED_CODE,
   ReasoningEffortId,
   createAssistantMessage,
   createDeveloperMessage,
@@ -50,6 +53,13 @@ import { RuntimeContextProjection } from './runtime-context.ts'
 import { AssistantStreamAttempt } from './assistant-stream.ts'
 import { orderToolBatches, completeToolBatches } from './request-order.ts'
 import { MAX_TOKENS_CONTINUATION_SOURCE, createMaxTokensContinuationMessage } from './max-tokens-continuation.ts'
+
+declare module '@deepseek-ai/dsh-session/types' {
+  interface SessionEventMap {
+    /** Ignorable notice that a stalled committed stream switched to another group member. */
+    'llm/chain-switched': import('@deepseek-ai/dsh-llm').LlmChainSwitchedEventData
+  }
+}
 
 /** Projected facts consumed by this driver; registration stays with the factory. */
 interface LoopProjections {
@@ -634,6 +644,8 @@ export class ReactLoopAgent implements Agent {
     let chain: ChainSnapshot | undefined
     let chainStart: number | undefined
     let lastRoute: { provider: string; model: string } | undefined
+    /** Routes whose committed stream stalled and were retried on a later member. */
+    const stalledAttempts: { provider: string; model: string; reason: string }[] = []
     while (true) {
       const link = this.chainLinkAt(chain, chainStart, attemptIndex)
       const { config, preparedCall } = await this.prepareRequest(turn, step, decision.selection, signal, link)
@@ -800,6 +812,47 @@ export class ReactLoopAgent implements Agent {
             () => this.session.append('assistant/attempt', { turn, step, stream: live.stream }).seq,
           )
           const failed = this.failedRequestRoute(request, preparedCall, finish.failure)
+          // A committed stream that stalled past its idle deadline is retried
+          // on the next ready member: the partial output is discarded by the
+          // attempt settlement above and the step restarts with a clean
+          // assembler. A visible notice names the member that took over.
+          if (finish.failure.code === IDLE_TIMEOUT_CODE && chain !== undefined && !signal.aborted) {
+            const nextAttempt = attemptIndex + 1
+            const stallNext = this.chainLinkAt(chain, chainStart, nextAttempt)
+            if (stallNext !== undefined && lastRoute !== undefined
+              && (stallNext.provider !== lastRoute.provider || stallNext.model !== lastRoute.model)) {
+              stalledAttempts.push({ ...lastRoute, reason: finish.failure.message })
+              const message = `switched to ${stallNext.model} after stall`
+              try {
+                this.session.append(LLM_CHAIN_SWITCHED_EVENT, {
+                  chain: chain.id,
+                  turn,
+                  step,
+                  from: { provider: lastRoute.provider, model: lastRoute.model },
+                  to: { provider: stallNext.provider, model: stallNext.model },
+                  message,
+                }, { ignorable: true })
+              } catch {
+                // A diagnostics notice never changes the retry outcome.
+              }
+              process.stderr.write(
+                `[model-chain] ${chain.id}: step ${turn}/${step} stall → `
+                + `link ${String((chainStart ?? 0) + nextAttempt + 1)} ${stallNext.provider}/${stallNext.model}\n`,
+              )
+              attemptIndex = nextAttempt
+              continue
+            }
+            stalledAttempts.push({ ...failed, reason: finish.failure.message })
+            if (stalledAttempts.length > 0) {
+              const named = stalledAttempts
+                .map(entry => `${entry.provider}/${entry.model} (${IDLE_TIMEOUT_CODE}: ${entry.reason})`)
+                .join('; ')
+              throw new LlmError(
+                `model chain "${chain.id}" failed after ${String(stalledAttempts.length)} stalled attempt(s): ${named}`,
+                MODEL_CHAIN_EXHAUSTED_CODE,
+              )
+            }
+          }
           const action = await this.dispatch.waterfall(
             'agent/request-error', {
               turn,
@@ -814,6 +867,15 @@ export class ReactLoopAgent implements Agent {
           )
           signal.throwIfAborted()
           if (action?.kind !== 'retry') {
+            if (stalledAttempts.length > 0 && chain !== undefined) {
+              const named = stalledAttempts
+                .map(entry => `${entry.provider}/${entry.model} (stalled: ${entry.reason})`)
+                .join('; ')
+              throw new LlmError(
+                `model chain "${chain.id}" failed after ${String(stalledAttempts.length)} stalled attempt(s): ${named}`,
+                MODEL_CHAIN_EXHAUSTED_CODE,
+              )
+            }
             throw LlmError.fromFailure(finish.failure)
           }
           attemptIndex += 1

@@ -89,6 +89,29 @@ describe('enpoi-model-chains parseChainEntry', () => {
     expect(warn).toHaveBeenCalledTimes(3)
   })
 
+  it('parses per-chain deadline and round overrides and ignores invalid values', () => {
+    const chain = parseChainEntry('timed', {
+      links: [{ provider: 'p', model: 'm' }],
+      firstByteTimeoutMs: 12_000.9,
+      idleTimeoutMs: 0,
+      rounds: 3.8,
+    }, () => {})
+    expect(chain).toMatchObject({
+      firstByteTimeoutMs: 12_000,
+      idleTimeoutMs: 0,
+      rounds: 3,
+    })
+    const invalid = parseChainEntry('invalid', {
+      links: [{ provider: 'p', model: 'm' }],
+      firstByteTimeoutMs: -1,
+      idleTimeoutMs: 'soon',
+      rounds: 0,
+    }, () => {})
+    expect(invalid).not.toHaveProperty('firstByteTimeoutMs')
+    expect(invalid).not.toHaveProperty('idleTimeoutMs')
+    expect(invalid).not.toHaveProperty('rounds')
+  })
+
   it('omits attempts/onCut when undeclared and invalid values are ignored', () => {
     const chain = parseChainEntry('plain', { links: [{ provider: 'p', model: 'm' }], attempts: 0, onCut: 'weird' }, () => {})
     expect(chain).toEqual({ id: 'plain', links: [{ provider: 'p', model: 'm' }] })

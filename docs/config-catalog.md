@@ -2912,7 +2912,7 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-llm`
 
-- `source`: [`packages/llm/llm/src/index.ts:263`](../packages/llm/llm/src/index.ts)
+- `source`: [`packages/llm/llm/src/index.ts:270`](../packages/llm/llm/src/index.ts)
 
 ```ts config-catalog
 /**
@@ -2948,6 +2948,33 @@ export interface Config {
    * to disable the wait.
    */
   chainReadinessTimeoutMs?: number
+  /**
+   * First-byte deadline for one chain link: the longest a link may stay
+   * silent before any semantic output before the chain fails over. Default
+   * 45 s for interactive requests; a chain row may override it. `0` disables
+   * the separate deadline.
+   */
+  firstByteTimeoutMs?: number
+  /**
+   * Idle (inter-chunk) deadline after a link has started answering: the
+   * longest it may go without another chunk (reasoning deltas and raw
+   * provider activity count) before the attempt is aborted. Default 90 s; a
+   * chain row may override it. `0` disables the separate deadline.
+   */
+  idleTimeoutMs?: number
+  /**
+   * Full passes across a group's members before surfacing an error. Default 2.
+   * `0` or `1` keeps a single pass.
+   */
+  chainRounds?: number
+  /** Cooldown after a subscription/entitlement/quota gate, default ~1 h. */
+  subscriptionCooldownMs?: number
+  /** Cooldown after a provider timeout, default ~3 min. */
+  timeoutCooldownMs?: number
+  /** Cooldown after an idle stall, default ~3 min. */
+  idleCooldownMs?: number
+  /** Cooldown after a malformed/invalid provider response, default ~60 s. */
+  invalidCooldownMs?: number
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-llm -->

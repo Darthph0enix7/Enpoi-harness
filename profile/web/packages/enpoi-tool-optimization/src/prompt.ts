@@ -472,21 +472,11 @@ export function resolvePlannerRoute(
   return undefined
 }
 
-/** One concrete planner link: the selected route or a model-group member. */
-interface PlannerLink {
-  readonly provider: string
-  readonly model: string
-  readonly reasoningEffort?: string
-}
-
-/** Per-attempt deadline expiry for a planner link (fails over to the next member). */
-class PlannerAttemptTimeout extends Error {
-  readonly category: 'timeout' | 'idle'
-
-  constructor(category: 'timeout' | 'idle', message: string) {
+/** Failure from one planner call; `retryable` marks a route-side failure. */
+class PlannerCallError extends Error {
+  constructor(message: string, readonly retryable: boolean) {
     super(message)
-    this.name = 'PlannerAttemptTimeout'
-    this.category = category
+    this.name = 'PlannerCallError'
   }
 }
 
@@ -496,63 +486,38 @@ function swallowAbandoned(promise: Promise<unknown> | undefined): void {
 }
 
 /**
- * Resolve every link one planner call walks: the selected route first, then
- * every remaining member of its model group in declared order (deduped). A
- * session route inside a group therefore fails over across ALL members instead
- * of collapsing to the first link.
+ * One bounded planner call through the shared LLM chain runtime. The runtime
+ * owns per-attempt first-byte/idle deadlines, member rotation, rounds, and the
+ * shared route-health ledger; only the planner's total wall-clock ceiling and
+ * response validation live here.
  */
-function resolvePlannerLinks(ctx: StoreContext, route: PlannerRoute): PlannerLink[] {
-  const primary: PlannerLink = {
-    provider: route.provider,
-    model: route.model,
-    ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
-  }
-  if (route.chain === undefined) return [primary]
-  const service = ctx.get('modelChains') as
-    | {
-      resolve?: (id: string) => { links?: readonly { provider?: unknown; model?: unknown; effort?: unknown }[] } | undefined
-    }
-    | undefined
-  let groupLinks: readonly { provider?: unknown; model?: unknown; effort?: unknown }[] = []
-  try {
-    groupLinks = service?.resolve?.(route.chain)?.links ?? []
-  } catch {
-    groupLinks = []
-  }
-  const links: PlannerLink[] = [primary]
-  const seen = new Set([`${route.provider}/${route.model}`])
-  for (const link of groupLinks) {
-    if (typeof link?.provider !== 'string' || link.provider.length === 0
-      || typeof link.model !== 'string' || link.model.length === 0) continue
-    const key = `${link.provider}/${link.model}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    const effort = typeof link.effort === 'string' && link.effort.length > 0
-      ? link.effort
-      : route.reasoningEffort
-    links.push({
-      provider: link.provider,
-      model: link.model,
-      ...(effort === undefined ? {} : { reasoningEffort: effort }),
-    })
-  }
-  return links
-}
-
-/** One bounded planner call against one concrete link. */
-async function runPlannerLink(
+async function runPlannerCall(
   ctx: StoreContext,
   input: PlannerInput,
-  link: PlannerLink,
+  route: PlannerRoute,
   settings: ToolOptimizationSettings,
 ): Promise<string> {
   const llm = ctx.get('llm') as { stream?: (options: GenerateOptions) => AsyncIterable<unknown> } | undefined
   if (typeof llm?.stream !== 'function') throw new Error('llm service is unavailable')
   const controller = new AbortController()
+  let rejectTimeout: ((reason: unknown) => void) | undefined
+  const timeoutSignal = new Promise<never>((_, reject) => { rejectTimeout = reject })
+  swallowAbandoned(timeoutSignal)
+  const timer = setTimeout(() => {
+    const error = new PlannerCallError(`planner attempt timeout after ${String(settings.timeoutMs)}ms`, true)
+    controller.abort(error)
+    rejectTimeout?.(error)
+  }, Math.max(1, settings.timeoutMs))
   const options: GenerateOptions = {
-    provider: link.provider,
-    model: link.model,
-    ...link.reasoningEffort === undefined ? {} : { reasoningEffort: link.reasoningEffort as never },
+    provider: route.provider,
+    model: route.model,
+    ...route.chain === undefined ? {} : { chain: route.chain },
+    chainDeadlines: {
+      firstByteTimeoutMs: settings.firstByteTimeoutMs,
+      idleTimeoutMs: settings.idleTimeoutMs,
+      rounds: settings.failoverRounds,
+    },
+    ...route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort as never },
     system: PLANNER_SYSTEM_PROMPT,
     maxTokens: settings.maxOutputTokens,
     temperature: 0,
@@ -562,102 +527,67 @@ async function runPlannerLink(
       source: { kind: 'user' },
     })],
   }
-  const iterator = llm.stream(options)[Symbol.asyncIterator]()
   const assembler = new BlockAssembler()
-  let first = true
-  const startedAt = performance.now()
+  const iterator = llm.stream(options)[Symbol.asyncIterator]()
   try {
     for (;;) {
-      const elapsed = performance.now() - startedAt
-      const totalRemaining = settings.timeoutMs - elapsed
-      if (totalRemaining <= 0) {
-        throw new PlannerAttemptTimeout('timeout', `planner attempt timeout after ${String(settings.timeoutMs)}ms`)
-      }
-      let limit = first ? settings.firstByteTimeoutMs : settings.idleTimeoutMs
-      let label = first ? 'first byte' : 'idle'
-      let category: 'timeout' | 'idle' = first ? 'timeout' : 'idle'
-      if (limit <= 0 || limit > totalRemaining) {
-        limit = totalRemaining
-        label = 'attempt'
-        category = 'timeout'
-      }
-      let timer: ReturnType<typeof setTimeout> | undefined
-      let expired = false
       const next = iterator.next()
-      const guard = next.catch((error: unknown) => {
-        if (expired) return { done: true as const, value: undefined as never }
-        throw error
-      })
-      const deadline = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          expired = true
-          reject(new PlannerAttemptTimeout(
-            category,
-            `planner ${label} timeout after ${String(Math.max(1, Math.round(limit)))}ms`,
-          ))
-        }, Math.max(1, limit))
-      })
       let result: IteratorResult<unknown>
       try {
-        result = await Promise.race([guard, deadline])
+        result = await Promise.race([next, timeoutSignal])
       } catch (error: unknown) {
-        if (error instanceof PlannerAttemptTimeout) {
-          controller.abort(error)
-          swallowAbandoned(next)
-          try {
-            swallowAbandoned(iterator.return?.(undefined))
-          } catch {
-            // Teardown is best effort; the deadline already settled this attempt.
-          }
-        }
+        swallowAbandoned(next)
+        try { swallowAbandoned(iterator.return?.(undefined)) } catch { /* teardown is best effort */ }
         throw error
-      } finally {
-        if (timer !== undefined) clearTimeout(timer)
       }
       if (result.done) break
-      first = false
       assembler.push(result.value as never)
     }
   } finally {
+    clearTimeout(timer)
     controller.abort('planner attempt finished')
   }
-  const finish = assembler.finish as { kind?: string; failure?: { message?: string } } | undefined
+  const finish = assembler.finish as { kind?: string; failure?: { message?: string; code?: string } } | undefined
   if (finish?.kind === 'error' || finish?.kind === 'aborted') {
-    throw new Error(finish.failure?.message ?? `planner stream ended ${finish.kind}`)
+    const message = finish.failure?.message ?? `planner stream ended ${finish.kind}`
+    const code = finish.failure?.code
+    throw new PlannerCallError(
+      code === undefined ? message : `${message} [${code}]`,
+      code !== 'POLICY_REFUSAL' && code !== 'INVALID_REQUEST',
+    )
   }
-  if (finish?.kind === 'max-tokens') throw new Error('planner output reached maxTokens')
-  if (finish?.kind === 'tool-calls') throw new Error('planner unexpectedly requested a tool')
+  if (finish?.kind === 'max-tokens') throw new PlannerCallError('planner output reached maxTokens', false)
+  if (finish?.kind === 'tool-calls') throw new PlannerCallError('planner unexpectedly requested a tool', false)
   const blocks = assembler.blocks() as readonly { readonly type?: unknown; readonly text?: unknown }[]
   const text = blocks
     .filter((block): block is { type: 'text'; text: string } => block.type === 'text' && typeof block.text === 'string')
     .map(block => block.text)
     .join('')
     .trim()
-  if (text === '') throw new Error('planner returned an empty response')
+  if (text === '') throw new PlannerCallError('planner returned an empty response', true)
   return text
 }
 
 /**
- * The production planner: one isolated, bounded, tool-less model call that
- * walks every link of the route's model group with per-attempt first-byte,
- * idle, and total deadlines, failing over across members for up to
- * `failoverRounds` passes before giving up (fail-open at the caller).
+ * The production planner: one isolated, bounded, tool-less model call through
+ * the shared chain runtime (per-attempt first-byte/idle deadlines, member
+ * rotation, rounds, shared route-health ledger). A committed stall that the
+ * runtime cannot retract is retried here; the ledger demotes the stalled
+ * member so the retry starts on the next ready one.
  */
 export function createLlmPlanner(ctx: StoreContext, settings: ToolOptimizationSettings): PlannerCall {
   return async (input, route) => {
     const llm = ctx.get('llm') as { stream?: (options: GenerateOptions) => AsyncIterable<unknown> } | undefined
     if (typeof llm?.stream !== 'function') throw new Error('llm service is unavailable')
-    const links = resolvePlannerLinks(ctx, route)
-    const reasons: string[] = []
     const rounds = Math.max(1, Math.floor(settings.failoverRounds ?? 2))
+    const reasons: string[] = []
     for (let round = 0; round < rounds; round += 1) {
-      for (const link of links) {
-        try {
-          return await runPlannerLink(ctx, input, link, settings)
-        } catch (error: unknown) {
-          const detail = (error instanceof Error ? error.message : String(error)).replace(/\s+/gu, ' ').trim()
-          reasons.push(`${link.provider}/${link.model}${rounds > 1 ? ` round ${String(round + 1)}` : ''}: ${detail}`)
-        }
+      try {
+        return await runPlannerCall(ctx, input, route, settings)
+      } catch (error: unknown) {
+        const detail = (error instanceof Error ? error.message : String(error)).replace(/\s+/gu, ' ').trim()
+        reasons.push(`${route.provider}/${route.model}${rounds > 1 ? ` round ${String(round + 1)}` : ''}: ${detail}`)
+        if (error instanceof PlannerCallError && !error.retryable) throw error
       }
     }
     throw new Error(`tool-optimization planner failed on every link: ${reasons.join('; ')}`)

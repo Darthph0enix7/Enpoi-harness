@@ -9,7 +9,7 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import LlmRuntime, { createUserMessage, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { LLM_CHAIN_SWITCHED_EVENT, MODEL_CHAIN_EXHAUSTED_CODE, createUserMessage, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { ModelChainLink, ModelChainResolver } from '@deepseek-ai/dsh-llm'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -18,9 +18,9 @@ import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { MockAdapter, textResponse } from './mock-adapter.ts'
 
-async function harness(adapter: MockAdapter): Promise<Context> {
+async function harness(adapter: MockAdapter, config: Record<string, unknown> = {}): Promise<Context> {
   const ctx = new Context()
-  await ctx.plugin(LlmRuntime)
+  await ctx.plugin(LlmRuntime, config)
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
@@ -301,5 +301,117 @@ describe('step model-group escalation', () => {
     expect(agent.session.snapshotEvents().find(event => event.type === 'turn/end')).toMatchObject({
       data: { reason: { kind: 'error', error: { code: 'UNKNOWN_MODEL' } } },
     })
+  })
+})
+
+describe('stream stall failover with per-attempt deadlines (w106)', () => {
+  it('rotates a first-byte stall with no bytes so the interactive turn completes', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const adapter = new MockAdapter([
+      { hangAfter: [] },
+      textResponse('answered by beta'),
+    ])
+    const ctx = await harness(adapter, { firstByteTimeoutMs: 50, idleTimeoutMs: 50, chainRetryBudgetMs: 0 })
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'stable'
+        ? { id, links: [{ provider: 'mock', model: 'alpha' }, { provider: 'mock', model: 'beta' }] }
+        : undefined,
+    } satisfies ModelChainResolver)
+    const agent = await ctx.agentLoop.create(SessionId('stall-first-byte'), {
+      provider: 'mock', model: 'alpha', chain: 'stable',
+    })
+
+    send(agent)
+    await agent.whenIdle()
+
+    expect(adapter.requests.map(request => request.model)).toEqual(['alpha', 'beta'])
+    const events = agent.session.snapshotEvents()
+    expect(events.filter(event => event.type === 'turn/start')).toHaveLength(1)
+    expect(events.filter(event => event.type === 'step/start')).toHaveLength(1)
+    expect(events.find(event => event.type === 'assistant/message')).toMatchObject({
+      data: { message: { source: { provider: 'mock', model: 'beta' } } },
+    })
+    expect(events.find(event => event.type === 'turn/end')).toMatchObject({
+      data: { reason: { kind: 'completed' } },
+    })
+  })
+
+  it('retries a committed stall on the next member and emits a visible switch notice', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const adapter = new MockAdapter([
+      {
+        hangAfter: [
+          { type: 'block-start', index: 0, blockType: 'text' },
+          { type: 'text-delta', index: 0, text: 'partial that must be discarded' },
+        ],
+      },
+      textResponse('the full answer'),
+    ])
+    const ctx = await harness(adapter, { firstByteTimeoutMs: 50, idleTimeoutMs: 50, chainRetryBudgetMs: 0 })
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'stable'
+        ? { id, links: [{ provider: 'mock', model: 'alpha' }, { provider: 'mock', model: 'beta' }] }
+        : undefined,
+    } satisfies ModelChainResolver)
+    const agent = await ctx.agentLoop.create(SessionId('stall-after-partial'), {
+      provider: 'mock', model: 'alpha', chain: 'stable',
+    })
+    const retries: number[] = []
+    ctx.on('agent/request-error', async () => { retries.push(1); return undefined })
+
+    send(agent)
+    await agent.whenIdle()
+
+    expect(adapter.requests.map(request => request.model)).toEqual(['alpha', 'beta'])
+    expect(retries).toEqual([])
+    const events = agent.session.snapshotEvents()
+    expect(events.filter(event => event.type === 'turn/start')).toHaveLength(1)
+    expect(events.filter(event => event.type === 'step/start')).toHaveLength(1)
+    const switched = events.find(event => event.type === LLM_CHAIN_SWITCHED_EVENT)
+    expect(switched?.data).toMatchObject({
+      chain: 'stable',
+      turn: 1,
+      step: 1,
+      from: { provider: 'mock', model: 'alpha' },
+      to: { provider: 'mock', model: 'beta' },
+      message: 'switched to beta after stall',
+    })
+    expect(events.find(event => event.type === 'assistant/message')).toMatchObject({
+      data: { message: { source: { provider: 'mock', model: 'beta' } } },
+    })
+    expect(events.find(event => event.type === 'turn/end')).toMatchObject({
+      data: { reason: { kind: 'completed' } },
+    })
+  })
+
+  it('surfaces an error listing every stalled member when all members stall', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const partial = {
+      hangAfter: [
+        { type: 'block-start' as const, index: 0, blockType: 'text' as const },
+        { type: 'text-delta' as const, index: 0, text: 'partial' },
+      ],
+    }
+    const adapter = new MockAdapter([partial, partial])
+    const ctx = await harness(adapter, { firstByteTimeoutMs: 50, idleTimeoutMs: 50, chainRetryBudgetMs: 0 })
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'stable'
+        ? { id, links: [{ provider: 'mock', model: 'alpha' }, { provider: 'mock', model: 'beta' }] }
+        : undefined,
+    } satisfies ModelChainResolver)
+    const agent = await ctx.agentLoop.create(SessionId('stall-all'), {
+      provider: 'mock', model: 'alpha', chain: 'stable',
+    })
+
+    send(agent)
+    await agent.whenIdle()
+
+    const events = agent.session.snapshotEvents()
+    const ended = events.find(event => event.type === 'turn/end')
+    expect(ended).toMatchObject({ data: { reason: { kind: 'error' } } })
+    const reason = (ended?.data as { reason: { error: { code: string; message: string } } }).reason
+    expect(reason.error.code).toBe(MODEL_CHAIN_EXHAUSTED_CODE)
+    expect(reason.error.message).toContain('mock/alpha')
+    expect(reason.error.message).toContain('mock/beta')
   })
 })
