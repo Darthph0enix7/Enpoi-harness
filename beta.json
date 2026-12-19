@@ -1,8 +1,23 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-19T13:33:28.642Z",
+  "generatedAt": "2026-12-19T14:40:37.674Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.59",
+      "commit": "88f435b",
+      "releasedAt": "2026-12-19T14:18:41.000Z",
+      "notes": [
+        "chore(release): rebuild stale bundles, recapture receipts, update child-keep expectations",
+        "chore(permissions): regenerate mirror after w99+w101 merge",
+        "chore(profile): expose child-question tools in the core group and refresh bundles, catalogs and inventory receipts",
+        "feat(user-questions): route child questions through the dispatching parent agent",
+        "feat(tool-optimization): fold-triggered session tool-surface optimization, session skills/scripts, optimize_tools (W99)",
+        "feat(notifications): notify on pending approval asks including background child asks",
+        "fix(recall): make automatic hints relevant, clean, and expandable",
+        "fix(enpoi-capabilities): present idle forwarded child approvals immediately over the remote-ask seam"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.58",
       "commit": "2cb528c",
@@ -561,14 +576,6 @@
       "releasedAt": "2026-12-06T17:27:53.000Z",
       "notes": [
         "fix(sync): a resolution on one device clears the conflict on the other"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.13",
-      "commit": "48cf4a2",
-      "releasedAt": "2026-12-06T17:19:00.000Z",
-      "notes": [
-        "fix(connections): re-key stored the peer's bearers unswapped"
       ]
     }
   ]
