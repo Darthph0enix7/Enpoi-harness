@@ -489,6 +489,39 @@ function windowText(ms: number): string {
 }
 
 /**
+ * Human-readable cause behind an aborted asking turn. The child runtime passes
+ * its cancel cause (`user`/`parent`/`disposed`/`hook`) as the tool signal's
+ * abort reason, a registered forwarder interrupt passes an `Error` message,
+ * and a batched ask's shared controller carries the originating cause. Every
+ * cancellation message names this cause so the operator knows WHO stopped the
+ * ask instead of a generic "aborted while pending".
+ * @param reason - `AbortSignal.reason`, as thrown by the aborting layer.
+ * @returns one phrase naming the aborter.
+ */
+export function abortReasonText(reason: unknown): string {
+  if (reason instanceof Error) return reason.message.trim() !== '' ? reason.message : reason.name
+  if (typeof reason === 'object' && reason !== null) {
+    const record = reason as { kind?: unknown; reason?: unknown }
+    switch (record.kind) {
+      case 'user':
+        return 'the user stopped the turn'
+      case 'parent':
+        return 'the parent cancelled the child turn'
+      case 'disposed':
+        return 'the session was disposed'
+      case 'hook':
+        return typeof record.reason === 'string' && record.reason.trim() !== ''
+          ? `a hook stopped the turn: ${record.reason}`
+          : 'a hook stopped the turn'
+    }
+    if (typeof record.kind === 'string' && record.kind !== '') return `cancel cause: ${record.kind}`
+    if (typeof record.reason === 'string' && record.reason !== '') return record.reason
+  }
+  if (typeof reason === 'string' && reason.trim() !== '') return reason
+  return 'no cancel cause was reported'
+}
+
+/**
  * Read the delegated-child provenance of one live agent, or undefined when the
  * agent is not a delegated child (no persisted parent session). The label is the
  * newest `subagent/descriptor` the spawning tool authored; reviewer tools label
@@ -888,6 +921,18 @@ export class ChildApprovalForwarder {
     return this.allowedCalls.get(childSessionId)?.get(callId) === toolName
   }
 
+  /**
+   * Whether one child session currently has a forwarded approval ask awaiting
+   * a decision (pending card, parked ask, or idle-card presentation). The
+   * subagent stall watchdog reads this through the `forwardedApprovals` seam:
+   * a child blocked on a human approval is waiting, not stalled.
+   * @param childSessionId - the delegated child session id.
+   * @returns `true` while at least one ask for that child is unresolved.
+   */
+  hasPendingAsk(childSessionId: string): boolean {
+    return (this.activeAsks.get(childSessionId)?.size ?? 0) > 0
+  }
+
   /** Resolve one child ask through the parent; see {@link forward}. */
   private async resolveAsk(original: ChildAskInput): Promise<ChildAskResolution> {
     const child = delegatedChildOf(original.agent)
@@ -1035,18 +1080,22 @@ export class ChildApprovalForwarder {
   ): Promise<void> {
     let result: CardResolution
     try {
-      // Idle-parent path: the root sits between turns, so the turn-enclosed
-      // approval audit cannot carry the ask. The ask parks (durable journal,
-      // bounded window) AND, when the host supplies the turn-independent
-      // remote-ask seam, immediately presents the normal approval card so a
-      // background child's ask is visible and answerable right now. Replay at
-      // the root's next turn start stays the fallback for every park that
-      // could not be presented. Full access parks too: the parent policy
-      // decides at the root's next turn, not in the gap.
-      const run = (this.deps.isRootIdle?.(root) ?? false)
-        ? this.parkAsk(input, root, origin, mode, proposal, rail)
-        : mode === 'full-access'
-          ? this.fullAccessDecision(input, root, origin)
+      // Full access matches the ROOT's standing consent at once, whether or
+      // not the root currently has a turn open: the decision reads the root's
+      // effective policy and never appends a turn-enclosed audit pair, so an
+      // idle full-access root must not park a background child's ask on a
+      // non-existent next turn (the live 2026-12-19 stall: root idle, child
+      // parked 15 minutes, watchdog aborted it). Only interactive asks wait
+      // for a root turn/card: while the root sits between turns the ask parks
+      // (durable journal, bounded window) AND, when the host supplies the
+      // turn-independent remote-ask seam, immediately presents the normal
+      // approval card so the operator can answer right now. Replay at the
+      // root's next turn start stays the fallback for every park that could
+      // not be presented.
+      const run = mode === 'full-access'
+        ? this.fullAccessDecision(input, root, origin)
+        : (this.deps.isRootIdle?.(root) ?? false)
+          ? this.parkAsk(input, root, origin, mode, proposal, rail)
           : this.askThroughCard(input, root, origin, proposal, rail)
       result = await run
       if (result === REPARK) {
@@ -1098,8 +1147,9 @@ export class ChildApprovalForwarder {
     return new Promise<ChildAskResolution>((resolve) => {
       const signal = input.signal
       if (signal?.aborted === true) {
-        resolve(this.cancelledAsk(input.toolName, 'the asking turn was aborted before the card was shared'))
-        this.abortBatchIfEmpty(batch)
+        const why = abortReasonText(signal.reason)
+        resolve(this.cancelledAsk(input.toolName, `the asking turn was aborted before the card was shared (${why})`))
+        this.abortBatchIfEmpty(batch, why)
         return
       }
       const participant: BatchParticipant = { resolve, settled: false, detach: undefined }
@@ -1110,8 +1160,9 @@ export class ChildApprovalForwarder {
         participant.settled = true
         batch.participants.delete(participant)
         participant.detach = undefined
-        resolve(this.cancelledAsk(input.toolName, 'the asking turn was aborted while the card was pending'))
-        this.abortBatchIfEmpty(batch)
+        const why = abortReasonText(signal.reason)
+        resolve(this.cancelledAsk(input.toolName, `the asking turn was aborted while the card was pending (${why})`))
+        this.abortBatchIfEmpty(batch, why)
       }
       signal.addEventListener('abort', onAbort, { once: true })
       participant.detach = () => signal.removeEventListener('abort', onAbort)
@@ -1119,10 +1170,10 @@ export class ChildApprovalForwarder {
   }
 
   /** Cancel the shared card once no caller can use its answer. */
-  private abortBatchIfEmpty(batch: BatchedAsk): void {
+  private abortBatchIfEmpty(batch: BatchedAsk, why = 'no cancel cause was reported'): void {
     if (batch.done || batch.participants.size > 0) return
     if (!batch.controller.signal.aborted) {
-      batch.controller.abort(new Error('every batched asking turn was aborted'))
+      batch.controller.abort(new Error(`every batched asking turn was aborted (${why})`))
     }
   }
 
@@ -1515,16 +1566,19 @@ export class ChildApprovalForwarder {
     }
     if (input.signal !== undefined) {
       if (input.signal.aborted) {
+        const why = abortReasonText(input.signal.reason)
+        this.deps.report(`cancel: ${input.toolName} from child ${shortId(origin.childSessionId)} — the asking turn was aborted before the ask was parked (${why})`)
         this.settleParked(entry, 'cancelled', 'cancelled', {
           kind: 'deny',
-          reason: `approval for ${input.toolName} was cancelled before it was parked`,
+          reason: `approval for ${input.toolName} was cancelled before it was parked (${why})`,
         })
       } else {
         const onAbort = (): void => {
-          this.deps.report(`cancel: ${input.toolName} from child ${shortId(origin.childSessionId)} — the asking turn was aborted while parked`)
+          const why = abortReasonText(input.signal?.reason)
+          this.deps.report(`cancel: ${input.toolName} from child ${shortId(origin.childSessionId)} — the asking turn was aborted while parked (${why})`)
           this.settleParked(entry, 'cancelled', 'cancelled', {
             kind: 'deny',
-            reason: `approval for ${input.toolName} was cancelled: the asking turn was aborted while the ask was parked`,
+            reason: `approval for ${input.toolName} was cancelled: the asking turn was aborted while the ask was parked (${why})`,
           })
         }
         input.signal.addEventListener('abort', onAbort, { once: true })
@@ -1645,12 +1699,13 @@ export class ChildApprovalForwarder {
           ))
           continue
         }
-        if (this.deps.isRootIdle?.(root) ?? false) {
+        const mode = this.deps.modeOf(root)
+        if (mode !== 'full-access' && (this.deps.isRootIdle?.(root) ?? false)) {
           // The root's turn closed before this entry's turn; leave this and
-          // every later entry parked for the next turn start.
+          // every later entry parked for the next turn start. Full access
+          // matches the root's standing consent and needs no open turn.
           return
         }
-        const mode = this.deps.modeOf(root)
         let resolution: CardResolution
         if (mode === 'full-access') {
           resolution = await this.fullAccessDecision(entry.input, root, entry.origin)
@@ -1840,12 +1895,17 @@ function sessionIdOf(session: unknown): string | undefined {
  */
 export function forwardedApprovalsSeam(forwarder: ChildApprovalForwarder): {
   resolves(session: unknown, callId: unknown, toolName: unknown): boolean
+  pending(session: unknown): boolean
 } {
   return {
     resolves: (session, callId, toolName) => {
       const childSessionId = sessionIdOf(session)
       return childSessionId !== undefined && typeof callId === 'string' && typeof toolName === 'string'
         && forwarder.resolvesFinalCall(childSessionId, callId, toolName)
+    },
+    pending: (session) => {
+      const childSessionId = sessionIdOf(session)
+      return childSessionId !== undefined && forwarder.hasPendingAsk(childSessionId)
     },
   }
 }

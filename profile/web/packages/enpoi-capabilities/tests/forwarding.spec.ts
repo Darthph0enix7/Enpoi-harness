@@ -13,7 +13,7 @@ import {
   ChildApprovalForwarder,
   recommendationSessionId,
   type ChildAskInput, DEFAULT_PARK_TTL_MS, FORWARDED_ASK_MARKER, MAX_PARKED_ASKS, delegatedChildOf,
-  forwardedApprovalsSeam, hasReasoningMaterial, railHitOf, shortId,
+  abortReasonText, forwardedApprovalsSeam, hasReasoningMaterial, railHitOf, shortId,
   recommendationOf, workspaceRelationOf,
   type ApprovalOutcome, type ChildAgentLike, type ForwardingDeps, type ForwardingOrigin, type ParkJournal, type ParkedAskRecord,
   type ParentAskQuery, type ParentRailQuery, type RecommendationQuery, type RootAskQuery, type RootHandle, type RootMode,
@@ -70,7 +70,7 @@ function bashAsk(command: string) {
 
 function fakeDeps(overrides: {
   outcomes?: ApprovalOutcome[]
-  mode?: RootMode | undefined
+  mode?: RootMode | (() => RootMode | undefined) | undefined
   root?: RootHandle | undefined
   railAllows?: boolean
   depthCap?: number
@@ -89,7 +89,7 @@ function fakeDeps(overrides: {
   const parentAskQueries: ParentAskQuery[] = []
   const deps: ForwardingDeps = {
     findRoot: () => overrides.root === undefined && 'root' in overrides ? undefined : ROOT,
-    modeOf: () => overrides.mode ?? 'interactive',
+    modeOf: () => (typeof overrides.mode === 'function' ? overrides.mode() : overrides.mode) ?? 'interactive',
     parentAllowsRail: (query) => {
       railQueries.push(query)
       return overrides.railAllows ?? false
@@ -1032,23 +1032,43 @@ describe('idle-parent park and replay', () => {
     expect(f.asks).toHaveLength(1)
   })
 
-  it('replays a parked Full-access ask as the root consent: allow, audit line, no card', async () => {
+  it('full-access root decides immediately while idle: allow, audit line, no card, never parks', async () => {
     let idle = true
     const f = fakeDeps({ mode: 'full-access', parentAllowsAsk: true, isRootIdle: () => idle })
+    const result = await f.forwarder.forward({
+      agent: childAgent(), toolName: 'str_replace_editor', args: { file_path: '/ws/a.txt' }, decision: editorAsk(),
+    })
+    // The root's standing consent does not depend on an open turn: no park,
+    // no replay wait, no card and no recommendation model call.
+    expect(result.kind).toBe('allow')
+    expect(result.kind === 'allow' && result.reason).toContain('Full access')
+    expect(idle).toBe(true)
+    expect(f.asks).toHaveLength(0)
+    expect(f.recQueries).toHaveLength(0)
+    expect(f.reports.some(line => line.startsWith('park:'))).toBe(false)
+    expect(f.reports.some(line => line.includes('audit: parent Full access allows'))).toBe(true)
+  })
+
+  it('replays a parked ask as the root consent once the root becomes Full access, even while idle', async () => {
+    let mode: RootMode = 'interactive'
+    let idle = true
+    const f = fakeDeps({ mode: () => mode, parentAllowsAsk: true, isRootIdle: () => idle })
     const waiting = f.forwarder.forward({
       agent: childAgent(), toolName: 'str_replace_editor', args: { file_path: '/ws/a.txt' }, decision: editorAsk(),
     })
+    expect(f.reports.some(line => line.startsWith('park:'))).toBe(true)
     expect(f.asks).toHaveLength(0)
 
-    idle = false
+    // The root switched to Full access while the ask was parked; the replay
+    // matches the root consent without waiting for an open turn.
+    mode = 'full-access'
     f.forwarder.replayParked('root-1')
     const result = await waiting
     expect(result.kind).toBe('allow')
-    expect(result.kind === 'allow' && result.reason).toContain('Full access')
     expect(f.asks).toHaveLength(0)
-    expect(f.recQueries).toHaveLength(0)
     expect(f.reports.some(line => line.includes('audit: parent Full access allows'))).toBe(true)
     expect(f.reports.some(line => line.startsWith('resolve:') && line.includes('Full access, no card'))).toBe(true)
+    void idle
   })
 
   it('denies with the named reason when the root never returns inside the park window', async () => {
@@ -1150,18 +1170,72 @@ describe('idle-parent park and replay', () => {
     first.forwarder.dispose()
   })
 
-  it('settles a parked ask when its asking turn aborts', async () => {
+  it('settles a parked ask when its asking turn aborts, naming who aborted it', async () => {
     const controller = new AbortController()
     const f = fakeDeps({ isRootIdle: () => true })
     const waiting = f.forwarder.forward({
       agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'), signal: controller.signal,
     })
-    controller.abort()
+    controller.abort({ kind: 'user' })
     const result = await waiting
     expect(result.kind).toBe('deny')
     expect(result.kind === 'deny' && result.reason).toContain('cancelled')
-    expect(f.reports.some(line => line.startsWith('cancel:') && line.includes('aborted'))).toBe(true)
+    expect(result.kind === 'deny' && result.reason).toContain('the user stopped the turn')
+    expect(f.reports.some(line => line.startsWith('cancel:') && line.includes('aborted') && line.includes('the user stopped the turn'))).toBe(true)
     expect(f.asks).toHaveLength(0)
+  })
+
+  it('withdraws the idle card and names who aborted when the asking turn aborts', async () => {
+    const idleQueries: RootAskQuery[] = []
+    const f = fakeDeps({
+      isRootIdle: () => true,
+      askRootIdle: (query) => {
+        idleQueries.push(query)
+        return new Promise<ApprovalOutcome>((resolve) => {
+          query.signal?.addEventListener('abort', () => { resolve('cancelled') }, { once: true })
+        })
+      },
+    })
+    const controller = new AbortController()
+    const waiting = f.forwarder.forward({
+      agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'), signal: controller.signal,
+    })
+    await vi.waitFor(() => { expect(idleQueries).toHaveLength(1) })
+    expect(idleQueries[0]?.signal?.aborted).toBe(false)
+
+    controller.abort({ kind: 'user' })
+    const result = await waiting
+    expect(result.kind).toBe('deny')
+    expect(result.kind === 'deny' && result.reason).toContain('the asking turn was aborted while the card was pending')
+    expect(result.kind === 'deny' && result.reason).toContain('the user stopped the turn')
+    await vi.waitFor(() => { expect(idleQueries[0]?.signal?.aborted).toBe(true) })
+    expect(f.reports.some(line => line.startsWith('cancel:') && line.includes('the user stopped the turn'))).toBe(true)
+  })
+
+  it('abortReasonText names parent, disposed, hook, and Error cancellation causes', () => {
+    expect(abortReasonText({ kind: 'parent' })).toBe('the parent cancelled the child turn')
+    expect(abortReasonText({ kind: 'disposed' })).toBe('the session was disposed')
+    expect(abortReasonText({ kind: 'hook', reason: 'watchdog' })).toBe('a hook stopped the turn: watchdog')
+    expect(abortReasonText(new Error('the parent interrupted this child before the approval was answered')))
+      .toBe('the parent interrupted this child before the approval was answered')
+    expect(abortReasonText(undefined)).toBe('no cancel cause was reported')
+  })
+
+  it('exposes a pending ask to the forwarder seam until it settles', async () => {
+    const f = fakeDeps({ isRootIdle: () => true })
+    // A parked ask with no idle-card seam stays pending until its signal ends.
+    const controller = new AbortController()
+    const waiting = f.forwarder.forward({
+      agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'), signal: controller.signal,
+    })
+    expect(f.forwarder.hasPendingAsk('child-1')).toBe(true)
+    const seam = forwardedApprovalsSeam(f.forwarder)
+    expect(seam.pending({ header: { id: 'child-1' } })).toBe(true)
+    expect(seam.pending({ header: { id: 'other' } })).toBe(false)
+    controller.abort({ kind: 'parent' })
+    await waiting
+    expect(f.forwarder.hasPendingAsk('child-1')).toBe(false)
+    expect(seam.pending({ header: { id: 'child-1' } })).toBe(false)
   })
 
   it('releases a parked ask when its session ends, with a corrective reason', async () => {
