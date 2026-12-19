@@ -1177,6 +1177,7 @@ describe('shipped seat tool policy (peer family, battery fix-36)', () => {
     'peer_answer', 'peer_cancel', 'peer_debug', 'peer_dispatch', 'peer_exec', 'peer_fs_grep',
     'peer_fs_list', 'peer_fs_read', 'peer_fs_stat', 'peer_fs_write', 'peer_providers', 'peer_result',
     'peer_settings_get', 'peer_settings_set', 'peer_sysinfo',
+    'peer_device_info', 'peer_update', 'peer_restart',
   ] as const
 
   it('allows the whole peer family on the orchestrator seat without an approval card', () => {

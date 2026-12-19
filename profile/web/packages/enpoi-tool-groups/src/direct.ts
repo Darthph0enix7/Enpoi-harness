@@ -6,10 +6,10 @@
  * seat) without attaching that group to a model session. This module is the
  * process-global registry each preset mount publishes: given an Agent it
  * answers the names the seat's catalog allows directly (static + enabled
- * on-demand groups the seat policy permits), and it can lift the mount's
- * presentation restriction for the duration of one direct call, restoring it
- * afterwards. Nothing here widens what the model itself sees: the session's
- * `tools.restrict({ deny })` filter is only suspended inside `withDirect`.
+ * on-demand groups the seat policy permits). Nothing here widens what the model
+ * itself sees: the session's `tools.restrict({ deny })` filter stays installed,
+ * and the direct call runs inside the tool registry's per-call admission token
+ * (`tools.withToolAdmission`) so a concurrent model step never observes it.
  *
  * @module dsh-enpoi-tool-groups/direct
  */
@@ -24,13 +24,6 @@ export interface ToolGroupsDirectHandler {
    * @param agent - live Agent awaiting a direct call.
    */
   callable(agent: unknown): readonly string[] | undefined
-  /**
-   * Run one direct call with the mount's presentation restriction lifted for
-   * the Agent, restoring it in a finally block.
-   * @param agent - Agent the call executes as.
-   * @param fn - the direct execution body.
-   */
-  withDirect<T>(agent: unknown, fn: () => Promise<T>): Promise<T>
 }
 
 /** Process-global registry: host root context → seat → handler. */

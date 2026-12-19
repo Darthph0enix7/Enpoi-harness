@@ -4370,7 +4370,10 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
       "peer_settings_get",
       "peer_settings_set",
       "peer_providers",
-      "peer_debug"
+      "peer_debug",
+      "peer_device_info",
+      "peer_update",
+      "peer_restart"
     ]
   },
   {

@@ -4,7 +4,7 @@
   "captureSource": "apps/web/tests/keyless-tool-inventory.e2e.ts",
   "captureReceipt": {
     "version": "0.2.3-enpoi.2",
-    "head": "01179dc5664508bc9d83bb7837daebbce54fb169",
+    "head": "629b6e49bb3fa9812c241d04bfbe0384fa0fe649",
     "profileFingerprints": {
       "dsh-enpoi-agent-switch": {
         "dir": "enpoi-agent-switch",
@@ -13,8 +13,8 @@
       },
       "dsh-enpoi-capabilities": {
         "dir": "enpoi-capabilities",
-        "sourceInputs": "572d0f8d7fd8fc02fdd78d0e3e10ce4b6342b8d40af5467252a64c347d49ac16",
-        "outputSha": "a481d447c68f1c7078e297c8790cfd6674e37eb9dc019738b372f714db1f9a26"
+        "sourceInputs": "f831439def8a8d7b89842f2f22f75a309227f29335020587c563a1b16bb54c93",
+        "outputSha": "98efd69d87e5a7059809ddc4b8dd99a4be28fd4b270c20d4c7713f02df2d2510"
       },
       "dsh-enpoi-cascade": {
         "dir": "enpoi-cascade",
@@ -43,8 +43,8 @@
       },
       "dsh-enpoi-context-keeper": {
         "dir": "enpoi-context-keeper",
-        "sourceInputs": "dc4a80a8bd36cc6a6e024a8a97c7d7d5554a8128c927761f61faf379e03fb929",
-        "outputSha": "bbc7e98b07a347a420f3ce08f66110ab8427ea2724d1f7ab83d18904ed63c1d9"
+        "sourceInputs": "4c81965aed1be99e2b6a213912568a817e3155f4f2cf4efabe6e4343d291c47c",
+        "outputSha": "d38bd5c9a9bc360b5f48ca0d5a303304bcaf542aad03aca6fc818a10be0c8d66"
       },
       "dsh-enpoi-contracts": {
         "dir": "enpoi-contracts",
@@ -93,8 +93,8 @@
       },
       "dsh-enpoi-jarvis": {
         "dir": "enpoi-jarvis",
-        "sourceInputs": "1b5689bd90fd9f349d2a3f92d8b924a9fdf19ed7f945ef6b6a8007e27eb9e158",
-        "outputSha": "7628fbbc24f0ce00d38e56efd89cc6c7739424f9f24c9f8308634804aaa06339"
+        "sourceInputs": "85bf33be943bef050058b49e572c2afd425ce48b17d32da92429bbd63acd7f25",
+        "outputSha": "a36bd301855d951c7d914467d2e9fe19768fe48a31fe09d78ab8753610f611ed"
       },
       "dsh-enpoi-jarvis-worker": {
         "dir": "enpoi-jarvis-worker",
@@ -118,8 +118,8 @@
       },
       "dsh-enpoi-model-chains": {
         "dir": "enpoi-model-chains",
-        "sourceInputs": "b43f3d6af8933ce2328f54156c50af2408ddca8331069dd4a081452957df131c",
-        "outputSha": "096100918e9bbf21aab4541b0860bd8cebf901e725285f9b3f9a73dec989f94a"
+        "sourceInputs": "39551257b7e349c71263f70155aef79a1ff60b3dfe6bff229f978a908e24385d",
+        "outputSha": "8e33c1cdf90c8e193b5815cb9b23abfafb7a52ee4e67e42611b6afd9b6824438"
       },
       "dsh-enpoi-oracle": {
         "dir": "enpoi-oracle",
@@ -128,8 +128,8 @@
       },
       "dsh-enpoi-peer-bridge": {
         "dir": "enpoi-peer-bridge",
-        "sourceInputs": "37ed89a8110ab24149a298af5df5cdd5ef1d7e8247ac5f9525cce7d05524d040",
-        "outputSha": "2f70cffcf375fb70970c696e38a6ddffa60bb78952e983c419b0209430eeff1d"
+        "sourceInputs": "8eaeead636d607b30e93a8a96d068ad0afe4e4adce3f7d40155d759235420525",
+        "outputSha": "aea5c42944709a9013634c4958aae08559376d59a4764744ed1c3ea78299aab9"
       },
       "dsh-enpoi-peer-carrier": {
         "dir": "enpoi-peer-carrier",
@@ -148,8 +148,8 @@
       },
       "dsh-enpoi-power": {
         "dir": "enpoi-power",
-        "sourceInputs": "63d0e71820f232eef5ba31d89410601b62a8323edf7dbface99b7fbdefcd2bed",
-        "outputSha": "b2406f5914f25d6d29c6fb417a2b4ddc08230c00f85f6e5f0f74e874e3da4cab"
+        "sourceInputs": "39b3cc0e534098c811da81d6c7dda99df6e61404196cfde97a47b727097b1476",
+        "outputSha": "d2ba16501ea2b72eded405ba8aac6eca902a00bbd256c98dd0275b4532f265cb"
       },
       "dsh-enpoi-preset-authoring": {
         "dir": "enpoi-preset-authoring",
@@ -178,13 +178,13 @@
       },
       "dsh-enpoi-tool-groups": {
         "dir": "enpoi-tool-groups",
-        "sourceInputs": "1e6f212a73e078deb2131cd8c573280d85751f61e12b84de3bc5877eb405473e",
-        "outputSha": "2089a2b9685d1216781d9d3257e57a5d3a7657922361109e35a97c0847d42467"
+        "sourceInputs": "d5a684dedf2987b299f8269ba8c596a6ce4e788d6be2b539da0acfae73dfbfe5",
+        "outputSha": "7bf6504cb8a8326d5ddc88e2ee7aad7840a2ddb79e0f100dd878067e0cacb417"
       },
       "dsh-enpoi-tool-optimization": {
         "dir": "enpoi-tool-optimization",
-        "sourceInputs": "f241f6c5fc6ff0609332703a33359da2bc71a97917ebd5751babcf72ad5d5ddf",
-        "outputSha": "2fcd8864502b28c4a1b8a30354690babd07761bbdab5dc15d0ff99ca03481952"
+        "sourceInputs": "66d03b59823498f9111ad01491b59cdbb2d14ae19c25a115ed9fd440915ffc8c",
+        "outputSha": "f263b425002c38af9d940f6fbcd82dd49e3acdebe90aeb1b5f98f0db79f4153d"
       },
       "dsh-enpoi-ui-state": {
         "dir": "enpoi-ui-state",
@@ -203,8 +203,8 @@
       },
       "dsh-enpoi-whiteboard": {
         "dir": "enpoi-whiteboard",
-        "sourceInputs": "c9889cc1124473c80e8753f8add7563996f13d39d14796e69cd8b2b0271d7e66",
-        "outputSha": "4152b299ba638eb77646ba7aa1f9f253050871b29f8f7cc36ac85c8d25ad8016"
+        "sourceInputs": "7de9040b8cd5aa138233a0a00aa5b97bb15eea3bd553076d1ca4c7fe5b1af272",
+        "outputSha": "dd5286ab946e390d502c5506a303172133b49e81bc5a303a04cded3fac7fc582"
       },
       "dsh-enpoi-worker-app": {
         "dir": "enpoi-worker-app",
@@ -288,7 +288,7 @@
         "name": "@deepseek-ai/dsh-llm",
         "version": "0.2.3-enpoi.2",
         "packageJson": "2e4656a4a85c2f9cf3a72eab621536dd7b824eea9a1d8145c9ddeb53c0f9912a",
-        "entry": "99ff38447856a8574a194b437e9456a1d89146a7003f15e72611fbe4485d4ea5"
+        "entry": "8d65c77fc177930ee7b9eaec25a773e03cbba5c570ca759156689647e3170bb1"
       },
       "@deepseek-ai/dsh-base": {
         "name": "@deepseek-ai/dsh-base",
@@ -303,16 +303,16 @@
         "entry": "2f0270d17bd12682bfce0a94a0eb0e6d88c2a33cd2bc2f66d0d992f73748ac53"
       }
     },
-    "combinedDigest": "e1b02389cc75deab66728d6b469a545da8cc51701b76575ee439bf658646776f"
+    "combinedDigest": "23c64ec376e4be77ad665e613d3eb7a685141b1286b8d31130a7f61403287046"
   },
   "captureClientBuild": {
     "artifacts": {
       "fileCount": 413,
-      "sha256": "2a40b70e3c0d7dbd927ec17692a6ddf52a02b10e6d2cdd5a1b99ebcc54213897"
+      "sha256": "ede4e5cb476998c24c8b4b6e398964e1309c1d204b6c0adf3056b11d8e3bf50f"
     },
     "environment": {
       "DSH_CLIENT_BUILD_PROFILE": "official",
-      "DSH_CLIENT_COMMIT_HASH": "01179dc",
+      "DSH_CLIENT_COMMIT_HASH": "629b6e4",
       "DSH_CLIENT_TITLE": "DeepSeek Harness",
       "DSH_CLIENT_VERSION": "0.2.3-enpoi.2"
     }
@@ -347,7 +347,6 @@
     "read_image",
     "request_evidence",
     "run_code",
-    "run_session_script",
     "schedule_list",
     "schedule_view",
     "session_event_read",
@@ -357,7 +356,6 @@
     "settings_mutate",
     "skill",
     "subagent",
-    "switch_child_model",
     "todo_write",
     "tool_groups",
     "web_fetch",

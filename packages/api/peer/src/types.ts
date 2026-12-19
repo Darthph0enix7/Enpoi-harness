@@ -444,6 +444,8 @@ export type PeerCapability =
   | 'session-archive'
   /** `peer.settingsGet`/`peer.settingsSet`: policy-gated deployment settings control. */
   | 'settings-control'
+  /** `peer.admin.*`: remote device info, two-phase update, and graceful restart under `debug` exposure. */
+  | 'device-admin'
 
 /** One pairing as the serving host reports it; never carries a token. */
 export interface PeerPairingSummary {
@@ -2102,3 +2104,5 @@ export interface PeerShareSetValue {
 export interface PeerShareListValue {
   readonly sessions: readonly string[]
 }
+
+export type * from './admin/types.ts'

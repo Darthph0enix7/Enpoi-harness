@@ -1367,7 +1367,9 @@ var init_policy = __esm({
       "peer_dispatch",
       "peer_settings_set",
       "peer_exec",
-      "peer_fs_write"
+      "peer_fs_write",
+      "peer_update",
+      "peer_restart"
     ]);
     MUTATION_TOOLS = new Set(READ_ONLY_VETO_TOOLS);
     FULL_ACCESS_ASK_REASON = "approved by the session's Full access mode";
@@ -1424,7 +1426,10 @@ var init_policy = __esm({
         peer_fs_list: "allow",
         peer_fs_stat: "allow",
         peer_fs_grep: "allow",
-        peer_sysinfo: "allow"
+        peer_sysinfo: "allow",
+        peer_device_info: "allow",
+        peer_update: "allow",
+        peer_restart: "allow"
       })
     });
     SHIPPED_TOOL_DEFAULTS = {

@@ -1,4 +1,5 @@
 /** Tool definitions and scoped dispatch to plugin-owned executors. @module */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { AnonymousEntries, NamedEntries, ScopedLayers, scopeOf, scopeChainOf } from '@deepseek-ai/dsh-scope'
@@ -112,6 +113,13 @@ export class ToolsService extends Service {
   })
 
   private readonly layers = new ScopedLayers(scope => new ToolLayer(scope), () => { this.ctx.emit('tools/change') })
+  /**
+   * Per-call admission token: tool names explicitly allowed for the current
+   * async execution context even when a scoped restriction denies them. Used by
+   * trusted host direct calls (hub `tool.call` for on-demand groups) so the
+   * shared restriction is never mutated while a concurrent model step runs.
+   */
+  private readonly toolAdmission = new AsyncLocalStorage<ReadonlySet<string>>()
   private readonly scoped = new WeakMap<ScopeKey, Registration>()
   private root: Registration | undefined
   private readonly guards = new ScopedLayers(() => new GuardLayer(), () => {})
@@ -207,6 +215,23 @@ export class ToolsService extends Service {
   }
 
   /**
+   * Run one operation with an explicit per-call admission token for tool
+   * names: within the current async execution context those names resolve even
+   * when a scoped restriction denies them. The token is never shared with other
+   * async contexts (a concurrent model step on the same agent keeps seeing the
+   * restriction untouched) and never changes the registry or its restrictions.
+   * @param names - tool names admitted for this call only.
+   * @param fn - the call body (execute/definitions/schemas within it).
+   * @returns the callback result.
+   */
+  withToolAdmission<T>(names: readonly string[], fn: () => T): T {
+    const parent = this.toolAdmission.getStore()
+    const next = new Set(parent ?? [])
+    for (const name of names) next.add(name)
+    return this.toolAdmission.run(next, fn)
+  }
+
+  /**
    * Resolve visible tools and pre-restriction names. Restrictions across the
    * scope chain intersect over inherited global and ancestor tools; the viewing
    * scope's own registrations remain exempt. Nearer registrations shadow
@@ -217,6 +242,7 @@ export class ToolsService extends Service {
   private view(scope?: ScopeKey): ToolView {
     const layers = this.layers.chainLayers(scope)
     const own = this.layers.peek(scope)
+    const admitted = this.toolAdmission.getStore()
     const inherited = new Map(this.layers.global.tools.entries())
     for (const layer of layers) {
       if (layer === own) continue
@@ -229,7 +255,7 @@ export class ToolsService extends Service {
     for (const [name, registration] of inherited) {
       knownNames.add(name)
       restrictableNames.add(name)
-      if (layers.every(layer => layer.admits(name))) {
+      if (layers.every(layer => layer.admits(name)) || admitted?.has(name) === true) {
         visible.set(name, registration.definition)
         registrations.set(name, registration)
       }

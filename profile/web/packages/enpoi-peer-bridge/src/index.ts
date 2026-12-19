@@ -77,6 +77,8 @@ import {
 } from './engagement.js'
 import { registerRemoteExecTools } from './remote-exec-tools.js'
 import { LocalPeerClient, type LocalPeerService, type LocalTarget } from './local-client.ts'
+import { registerPeerAdminTools } from './admin-tools.js'
+import { hintFor } from '@deepseek-ai/dsh-api-peer'
 import type { DialablePairing, PairingDocument } from './pairings.js'
 import { callerPairings, defaultPairingsPath, describeCallerPairings, dialAlias, loadCallerPairing, readPairingDocument } from './pairings.js'
 
@@ -376,6 +378,15 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
   // Native remote-execution tools (peer.exec.*) ride the same pairing document
   // and carrier; they are a self-contained module registered here.
   registerRemoteExecTools(ctx, {
+    pairingsPath,
+    ...(config.device === undefined ? {} : { device: config.device }),
+    ...(config.maxReconnects === undefined ? {} : { maxReconnects: config.maxReconnects }),
+  }, effectiveDeps)
+
+  // Remote device administration tools (peer.admin.*): info, two-phase
+  // update, and graceful restart for paired devices plus `self`, in a
+  // self-contained module like remote exec.
+  registerPeerAdminTools(ctx, {
     pairingsPath,
     ...(config.device === undefined ? {} : { device: config.device }),
     ...(config.maxReconnects === undefined ? {} : { maxReconnects: config.maxReconnects }),
@@ -3999,6 +4010,9 @@ function failureFrom(error: unknown, endpoint: string): ToolFailure {
         : error.message
     const offline = error.code === 'peer/target-unreachable'
     const lastSeen = lastSeenByEndpoint.get(error.endpoint)
+    const guidance = offline
+      ? undefined
+      : hintFor(error.code, typeof reason === 'string' ? reason : undefined, error.details).hint
     return {
       ok: false,
       error: {
@@ -4013,7 +4027,7 @@ function failureFrom(error: unknown, endpoint: string): ToolFailure {
               hint: 'the peer device did not answer; the caller owns backoff',
               ...(lastSeen === undefined ? {} : { lastSeen }),
             }
-          : {}),
+          : guidance === undefined ? {} : { hint: guidance }),
       },
     }
   }

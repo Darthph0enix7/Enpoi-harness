@@ -79,6 +79,8 @@ interface ToolsLike {
   schemas(scope?: unknown): readonly ToolSchemaLike[]
   get?(name: string, scope?: unknown): { readonly annotations?: Record<string, unknown>; readonly readOnly?: unknown } | undefined
   definitions?(scope?: unknown): readonly ToolDefinitionLike[]
+  /** Per-call admission token: names admitted for the current async call only. */
+  withToolAdmission?<T>(names: readonly string[], fn: () => T): T
   execute(input: {
     readonly calls: readonly { readonly type: 'tool-call'; readonly id: string; readonly name: string; readonly arguments: string }[]
     readonly agent?: unknown
@@ -213,11 +215,11 @@ function isExcluded(name: string, patterns: readonly string[]): boolean {
 /**
  * Direct-call handlers published by the mounted tool-groups presets (doc 120
  * C1): names the seat's catalog allows for a hub `tool.call` even while the
- * group is on-demand, plus a scoped presentation-restriction lift.
+ * group is on-demand. The call itself runs inside the tool registry's per-call
+ * admission token — the shared presentation restriction is never mutated.
  */
 interface ToolGroupsDirectHandler {
   callable(agent: unknown): readonly string[] | undefined
-  withDirect<T>(agent: unknown, fn: () => Promise<T>): Promise<T>
 }
 
 function directHandlersFor(ctx: unknown): readonly ToolGroupsDirectHandler[] {
@@ -516,6 +518,9 @@ export class ToolCallGateway {
     if ((!visible.some(schema => schema.name === request.tool) && !directAllowed) || isExcluded(request.tool, settings.excludedTools)) {
       return this.deny(request, startedAt, base, 'tool/not-allowed', `tool "${request.tool}" is not available on the Jarvis seat surface`, settings)
     }
+    if (directAllowed && typeof this.tools().withToolAdmission !== 'function') {
+      return this.deny(request, startedAt, base, 'tool/unavailable', 'the tool registry does not support per-call tool admission', settings)
+    }
     if (request.jobId !== undefined && job !== undefined) {
       try {
         this.options.emitActivity({
@@ -544,15 +549,10 @@ export class ToolCallGateway {
     }
     const invokeDirect = async (): Promise<ToolBatchResultLike> => {
       if (!directAllowed) return await invoke()
-      for (const handler of directHandlersFor(this.options.ctx)) {
-        let names: readonly string[] | undefined
-        try { names = handler.callable(agent) } catch { names = undefined }
-        if (names?.includes(request.tool) === true) {
-          const inner = invoke
-          return await handler.withDirect(agent, inner)
-        }
-      }
-      return await invoke()
+      // Per-call admission token: the restriction stays installed for every
+      // concurrent model step; only this call id may execute the hidden tool.
+      const tools = this.tools()
+      return await tools.withToolAdmission!([request.tool], () => invoke())
     }
     const serialized = runner !== undefined
       ? this.enqueueRunner(runner, invokeDirect)

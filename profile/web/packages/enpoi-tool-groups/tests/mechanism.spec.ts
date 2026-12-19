@@ -85,6 +85,59 @@ describe('real composition: scope filter + plugin', () => {
     }
   })
 
+  it('a direct-call admission token never exposes a hidden tool to a concurrent model step', async () => {
+    const ctx = await setup()
+    try {
+      const session = fakeAgentSession('session-direct-race')
+      const agent = { id: 'agent-direct-race', session }
+      const projections = { stateOf: () => undefined }
+      const settings = { get: () => undefined }
+      await ctx.plugin({
+        name: 'tool-groups-direct-race',
+        inject: ['tools', 'systemPrompt'],
+        apply(probeCtx: any) { apply(probeCtx, { seat: 'orchestrator' }, { projections, settings, log: () => {} }) },
+      } as never)
+      const definition = ctx.tools.get('tool_groups')
+      expect(definition).toBeDefined()
+      await definition!.execute({ action: 'list' }, { agent } as never)
+      expect(ctx.tools.schemas(agent).map(tool => tool.name)).not.toContain('peer_status')
+
+      const call = (callId: string) => executeModelToolFixture(ctx, {
+        signal: new AbortController().signal,
+        callId: callId as never,
+        name: 'peer_status',
+        arguments: {},
+        agent: agent as never,
+      })
+
+      // A hidden tool is refused for the model step before any direct call.
+      expect((await call('c-model-before')).isError).toBe(true)
+
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      let entered!: () => void
+      const inside = new Promise<void>(resolve => { entered = resolve })
+      const direct = ctx.tools.withToolAdmission(['peer_status'], async () => {
+        entered()
+        await gate
+        return await call('c-direct')
+      })
+      await inside
+      // While the direct call is parked inside its admission token, a concurrent
+      // model step on the same agent still cannot see or execute the tool.
+      expect(ctx.tools.schemas(agent).map(tool => tool.name)).not.toContain('peer_status')
+      expect((await call('c-model-concurrent')).isError).toBe(true)
+      release()
+      const directResult = await direct
+      expect(directResult.isError).toBe(false)
+      // After the direct call the shared model surface is unchanged.
+      expect(ctx.tools.schemas(agent).map(tool => tool.name)).not.toContain('peer_status')
+      expect((await call('c-model-after')).isError).toBe(true)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('hides exactly the on-demand members and reveals an attached group at the turn boundary', async () => {
     const ctx = await setup()
     try {

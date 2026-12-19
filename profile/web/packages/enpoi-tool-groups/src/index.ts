@@ -114,7 +114,7 @@ export interface ToolGroupsSeams {
  * whichever instance installs for the agent first lift the previous one, so a
  * switch leaves exactly one seat's filter on that agent.
  */
-const liveAgentRestrictions = new Map<string, { dispose: () => void; restore: () => void }>()
+const liveAgentRestrictions = new Map<string, () => void>()
 /** Per-agent prompt-section scopes installed by a trusted host. */
 const liveContextScopes = new Map<string, { dispose: () => void }>()
 
@@ -136,36 +136,26 @@ function scopeInstaller(ctx: Context): RestrictionInstaller {
         scope = createScope(ctx, agent)
         scopes.set(agent, scope)
       }
-      let currentDispose = scope.ctx.tools.restrict({ deny: [...deny] })
+      const currentDispose = scope.ctx.tools.restrict({ deny: [...deny] })
       const key = restrictionKeyOf(agent)
       if (key === undefined) return currentDispose
       // Lift any filter a previous preset mount installed for this agent BEFORE
       // publishing the new one, so the two never intersect.
       const previous = liveAgentRestrictions.get(key)
       let live = true
-      const record = {
-        dispose: () => {
-          if (!live) return
-          live = false
-          if (liveAgentRestrictions.get(key) === record) liveAgentRestrictions.delete(key)
-          currentDispose()
-        },
-        // Re-install the same deny filter after a direct call parked it.
-        restore: () => {
-          if (live) return
-          if (liveAgentRestrictions.get(key) !== undefined) return
-          live = true
-          currentDispose = scope.ctx.tools.restrict({ deny: [...deny] })
-          liveAgentRestrictions.set(key, record)
-        },
+      const dispose = (): void => {
+        if (!live) return
+        live = false
+        if (liveAgentRestrictions.get(key) === dispose) liveAgentRestrictions.delete(key)
+        currentDispose()
       }
-      liveAgentRestrictions.set(key, record)
-      previous?.dispose()
-      return record.dispose
+      liveAgentRestrictions.set(key, dispose)
+      previous?.()
+      return dispose
     },
     release(agent) {
       const key = restrictionKeyOf(agent)
-      if (key !== undefined) liveAgentRestrictions.get(key)?.dispose()
+      if (key !== undefined) liveAgentRestrictions.get(key)?.()
       const scope = scopes.get(agent)
       if (scope === undefined) return
       scopes.delete(agent)
@@ -595,8 +585,9 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
 
   // Direct tool-call surface (doc 120 C1): the hub's `tool.call` may invoke an
   // on-demand group's tool without attaching the group to a model session.
-  // `callable` reports the seat's allowed on-demand names; `withDirect` parks
-  // the presentation restriction for the duration of one such call.
+  // `callable` reports the seat's allowed on-demand names; the executing host
+  // admits one of them through the registry's per-call admission token without
+  // ever touching the shared presentation restriction (no race with model steps).
   try {
     directHandlers(toolGroupControlRoot(ctx)).set(seat, {
       seat,
@@ -622,18 +613,6 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
           return [...names]
         } catch {
           return undefined
-        }
-      },
-      withDirect: async (agent, fn) => {
-        const key = restrictionKeyOf(agent as Agent)
-        const record = key === undefined ? undefined : liveAgentRestrictions.get(key)
-        if (record === undefined) return await fn()
-        const restore = record.restore
-        record.dispose()
-        try {
-          return await fn()
-        } finally {
-          restore()
         }
       },
     })

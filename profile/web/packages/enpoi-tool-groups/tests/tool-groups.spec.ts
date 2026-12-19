@@ -18,6 +18,7 @@ const PEER_HOST = [
 ]
 const PEER_ADMIN = [
   'peer_models', 'peer_switch_model', 'peer_settings_get', 'peer_settings_set', 'peer_providers', 'peer_debug',
+  'peer_device_info', 'peer_update', 'peer_restart',
 ]
 const PEER_ALL = [...PEER, ...PEER_HOST, ...PEER_ADMIN]
 const DEBUG = ['diagnostics_report', 'session_debug', 'session_event_trace', 'session_trace', 'fast_report']
@@ -68,7 +69,7 @@ function expectedDenied(attached: readonly string[] = []): string[] {
  * peer tool that stays ungrouped would remain presented after `detach peer`.
  */
 function peerBridgeRegistrations(): string[] {
-  const files = ['index.ts', 'debug-tools.ts', 'remote-exec-tools.ts']
+  const files = ['index.ts', 'debug-tools.ts', 'remote-exec-tools.ts', 'admin-tools.ts']
     .map(name => new URL(`../../enpoi-peer-bridge/src/${name}`, import.meta.url))
   // A profile-only checkout without the sibling source skips the contract.
   if (files.some(file => !existsSync(file))) return [...PEER]

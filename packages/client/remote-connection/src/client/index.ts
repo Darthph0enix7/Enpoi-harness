@@ -1,5 +1,5 @@
 /** Remote connection settings registration; invitation credentials stay in this plugin's memory. */
-import { createElement, useSyncExternalStore } from 'react'
+import { createElement, Fragment, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import remoteConnectionRemote from '@deepseek-ai/dsh-client-remote-connection/remote'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
@@ -22,6 +22,7 @@ import { PairingApproval } from './pairing-approval.ts'
 import { ConnectionsPendingToast } from './ConnectionsPendingToast.tsx'
 import { ConnectionsSyncController, type ConnectionsSyncApi } from './sync-controller.ts'
 import { ConnectionsDevices } from './ConnectionsDevices.tsx'
+import { DevicesAdminCard } from './DevicesAdminCard.tsx'
 import { de as connectionsDe, en as connectionsEn, es as connectionsEs, fr as connectionsFr, ja as connectionsJa, pt as connectionsPt, ru as connectionsRu, zh as connectionsZh, type ConnectionsLocaleKey } from './connections-locales.ts'
 import { requestsResource } from './pairing-resource.ts'
 import { PairingToast, type PairingInjected } from './PairingRequests.tsx'
@@ -85,7 +86,9 @@ export async function apply(ctx: Context): Promise<void> {
     type DevicesProps = Parameters<typeof ConnectionsDevices>[0]
     const DevicesSection = (slotProps: DevicesProps) => {
       const remoteEnabled = useSyncExternalStore(device.store.subscribe, () => device.store.getSnapshot().status?.remote.enabled === true)
-      return createElement(ConnectionsDevices, { ...slotProps, remoteEnabled })
+      return createElement(Fragment, null,
+        createElement(DevicesAdminCard, { t: slotProps.t }),
+        createElement(ConnectionsDevices, { ...slotProps, remoteEnabled }))
     }
     scope.effect(() => scope.slots.inject('settings.connections.pairs', () => scope.slots.register({
       name: 'settings.connections.pairs', id: 'connections-devices', locale: 'connections', inject: () => devicesFace,

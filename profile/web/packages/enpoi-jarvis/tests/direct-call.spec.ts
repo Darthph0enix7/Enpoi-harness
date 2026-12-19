@@ -2,7 +2,8 @@
  * Hub `tool.call` for on-demand groups (doc 120 C1): peer tools stay hidden
  * from the Jarvis model surface while the `peer` group is detached, yet the
  * hub can list and call them directly — the seat's catalog still bounds what
- * is callable, and the presentation restriction is only lifted for that call.
+ * is callable, and the presentation restriction stays installed — the direct
+ * call runs inside the registry's per-call admission token only.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -23,7 +24,6 @@ afterEach(async () => {
 
 interface DirectHandler {
   callable(agent: unknown): readonly string[] | undefined
-  withDirect<T>(agent: unknown, fn: () => Promise<T>): Promise<T>
 }
 
 function harness() {
@@ -50,6 +50,23 @@ function harness() {
       if (name === 'tools') {
         return {
           schemas: (scope?: unknown) => scope === undefined ? globalSchemas : seatSchemas,
+          withToolAdmission: <T,>(names: readonly string[], fn: () => T): T => {
+            if (!names.includes('peer_status') && !names.includes('peer_create')) return fn()
+            directActive = true
+            lifted = true
+            const settle = (): void => { lifted = false; directActive = false }
+            try {
+              const result = fn()
+              if (result !== null && typeof result === 'object' && typeof (result as { then?: unknown }).then === 'function') {
+                return (result as Promise<unknown>).finally(settle) as T
+              }
+              settle()
+              return result
+            } catch (error) {
+              settle()
+              throw error
+            }
+          },
           execute: async (input: { calls: readonly { name: string }[] }) => {
             executed += 1
             liftedDuringExecute = lifted
@@ -87,16 +104,6 @@ function harness() {
   }
   const handler: DirectHandler = {
     callable: (candidate) => candidate === agent ? ['peer_status', 'peer_create'] : undefined,
-    withDirect: async <T,>(_candidate: unknown, fn: () => Promise<T>): Promise<T> => {
-      directActive = true
-      lifted = true
-      try {
-        return await fn()
-      } finally {
-        lifted = false
-        directActive = false
-      }
-    },
   }
   slots.set('jarvis', handler)
   const settings: ToolCallSettings = {

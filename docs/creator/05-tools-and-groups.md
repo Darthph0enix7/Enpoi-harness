@@ -51,7 +51,7 @@ The shipped group catalog is data (`profile/web/packages/enpoi-tool-groups/src/c
 | `debug` | on-demand | diagnostics_report, session_debug, session_event_trace, session_trace, fast_report |
 | `peer` | on-demand | peer_status, peer_sessions, peer_find, peer_create, peer_ask, peer_asks, peer_answer, peer_cancel, peer_dispatch, peer_result |
 | `peer-host` | on-demand | peer_exec, peer_fs_read, peer_fs_write, peer_fs_list, peer_fs_stat, peer_fs_grep, peer_sysinfo |
-| `peer-admin` | on-demand | peer_models, peer_switch_model, peer_settings_get, peer_settings_set, peer_providers, peer_debug |
+| `peer-admin` | on-demand | peer_models, peer_switch_model, peer_settings_get, peer_settings_set, peer_providers, peer_debug, peer_device_info, peer_update, peer_restart |
 | `creator` | on-demand (preAttach + seat `creator`) | cordis_inspect, plugin_manager, settings_describe, settings_mutate |
 | `connections` | on-demand (seat `creator`) | connections_status, connections_pending, connections_sync_status |
 | `connections-admin` | on-demand (seat `creator`) | the other 10 connections_* pairing/sync mutations |
