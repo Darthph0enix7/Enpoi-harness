@@ -20,6 +20,7 @@ import ApprovalService, { type ApprovalRequest } from '@deepseek-ai/dsh-user-app
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PeerService, PEER_CAPABILITIES, PEER_CAPABILITY_LEDGER, PLANNED_PEER_CAPABILITIES, withPeerAuth, type Config } from '../src/host.ts'
+import { withLocalPeer } from '../src/local-peer.ts'
 import { HARNESS_VERSION } from '../src/version.ts'
 import { MODEL_HOP_RECORD_TYPE } from '../src/exposure.ts'
 import { PEER_BUDGET_STOP_REASON } from '../src/latch.ts'
@@ -64,11 +65,17 @@ const IMAGE_LIMITS: ImageAttachmentLimits = Object.freeze({
  * the directory and the registry refuses to register a new one.
  */
 function provideEmptyWorkspaceRegistry(ctx: Context): void {
+  const archivedSessionIds: string[] = []
   ctx.provide('workspaceRegistry', {
     get: () => undefined,
     list: () => [],
     create: async () => { throw new Error('workspace registration is not configured in this test') },
-    archivedSessionIds: [],
+    archiveSession: async (sessionId: string) => { archivedSessionIds.push(sessionId) },
+    unarchiveSession: async (sessionId: string) => {
+      const index = archivedSessionIds.indexOf(sessionId)
+      if (index >= 0) archivedSessionIds.splice(index, 1)
+    },
+    archivedSessionIds,
   } as never)
 }
 
@@ -4558,5 +4565,72 @@ describe('peer session surface: discovery, policy, attach, and asked-turn cancel
     expect(journal.asks.some(ask => ask.kind === 'approval' && ask.state === 'cancelled')).toBe(true)
     hold.release()
     await waitFor(async () => (await peer.state({ target })).state.latch === 'idle')
+  })
+})
+
+describe('local self target (doc 120 C1)', () => {
+  it('creates, prompts, reads the bounded transcript, and archives in-process via alias self without a pairing entry', async () => {
+    const h = await setup()
+    const participant = { kind: 'peer' as const, name: 'serverlocal' }
+    const titles: string[] = []
+    ;(h.ctx as unknown as { provide: (name: string, value: unknown) => void }).provide('sessionTitle', {
+      rename: (_session: unknown, title: string) => {
+        titles.push(title)
+        return { title, eventSeq: 1 }
+      },
+    })
+    const created = await withLocalPeer(() => h.peer.create({
+      alias: 'self' as never,
+      participant,
+      requestId: 'local-self-create-1' as never,
+      cwd: join(h.root, 'work'),
+      title: 'Local self session',
+    }))
+    expect(created.created).toBe(true)
+    expect(titles).toEqual(['Local self session'])
+    const sessionId = created.target.sessionId
+    expect(created.target.alias).toBe('self')
+    const transcriptTarget = { kind: 'session' as const, sessionId }
+    // Local self handshake authenticates through the synthetic pairing.
+    const handshake = await withLocalPeer(() => h.peer.handshake({
+      protocolVersion: 1,
+      harnessVersion: 'test',
+      schemaDigest: 'digest',
+      device: 'serverlocal',
+    }))
+    expect(handshake.hostDevice).toBe('serverlocal')
+    expect(handshake.capabilities).toEqual(expect.arrayContaining(['transcript-tail', 'session-archive']))
+    await withLocalPeer(() => h.peer.prompt({
+      target: transcriptTarget,
+      participant,
+      requestId: 'local-self-prompt-1' as never,
+      content: [{ type: 'text', text: 'local hello' }],
+    }, NEVER_ABORTED))
+    await waitFor(async () => (await withLocalPeer(() => h.peer.state({ target: transcriptTarget }))).state.latch === 'idle')
+    const transcript = await withLocalPeer(() => h.peer.transcript({ target: transcriptTarget }))
+    expect(transcript.status).toBe('idle')
+    expect(transcript.lastAssistantText).toContain('reply-')
+    expect(transcript.messages.map(message => message.role)).toEqual(expect.arrayContaining(['user', 'assistant']))
+    expect(transcript.messages.some(message => message.text.includes('local hello'))).toBe(true)
+    const tiny = await withLocalPeer(() => h.peer.transcript({ target: transcriptTarget, limit: 1, maxChars: 64 }))
+    expect(tiny.messages.length).toBeLessThanOrEqual(1)
+    const archived = await withLocalPeer(() => h.peer.archive({ target: transcriptTarget, participant }))
+    expect(archived.archived).toBe(true)
+    const registry = h.ctx.get('workspaceRegistry') as unknown as { archivedSessionIds: readonly string[] }
+    expect(registry.archivedSessionIds).toContain(sessionId)
+    // The synthetic pairing never authorizes over the wire: an HTTP-style call
+    // without the local marker is refused.
+    let unpaired: unknown
+    try {
+      h.peer.handshake({
+        protocolVersion: 1,
+        harnessVersion: 'test',
+        schemaDigest: 'digest',
+        device: 'serverlocal',
+      })
+    } catch (error) {
+      unpaired = error
+    }
+    expect(unpaired).toBeInstanceOf(RemoteError)
   })
 })

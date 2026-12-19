@@ -438,6 +438,10 @@ export type PeerCapability =
   | 'session-attach'
   /** `peer.share`: mark a Session as visible under a `sessionAccess: shared` pairing. */
   | 'session-share'
+  /** `peer.transcript`: bounded transcript tail with normalized status and pending question. */
+  | 'transcript-tail'
+  /** `peer.archive`: archive a resolved Session in the target's Workspace registry. */
+  | 'session-archive'
   /** `peer.settingsGet`/`peer.settingsSet`: policy-gated deployment settings control. */
   | 'settings-control'
 
@@ -666,6 +670,8 @@ export interface PeerCreateRequest {
   readonly systemAppend?: string
   /** Named role whose persona text is appended in the session's agent scope. */
   readonly persona?: string
+  /** Optional title applied to a freshly created Session (ignored on adoption). */
+  readonly title?: string
   /** Enter the native plan-mode selection before the first turn (worker pairings only). */
   readonly planMode?: boolean
   /**
@@ -1386,6 +1392,70 @@ export type PeerFollowFrame =
   | PeerFollowAssistantStreamFrame
   | PeerFollowGapFrame
   | PeerFollowEndFrame
+
+// ── Transcript tail and archive (doc 120 C1) ────────────────────────────────
+
+/** `peer.transcript` request: one resolved target plus bounded tail options. */
+export interface PeerTranscriptRequest {
+  readonly target: PeerTarget
+  /** Maximum recent messages to return (1..100, default 20). */
+  readonly limit?: number
+  /** Maximum characters kept per message (64..65536, default 4000). */
+  readonly maxChars?: number
+}
+
+/** One transcript message in the bounded tail. */
+export interface PeerTranscriptMessage {
+  readonly role: 'user' | 'assistant'
+  readonly text: string
+  /** Turn number when the event carried one. */
+  readonly turn?: number
+  /** Event time (epoch ms) when available. */
+  readonly time?: number
+  /** True when the text was cut to the requested maxChars. */
+  readonly truncated?: boolean
+}
+
+/** Normalized session status a controller can act on. */
+export type PeerTranscriptStatus = 'idle' | 'running' | 'waiting_for_user' | 'failed'
+
+/** One pending question as `peer.transcript` reports it. */
+export interface PeerTranscriptQuestion {
+  readonly askId: string
+  readonly questions: readonly {
+    readonly id: string
+    readonly question: string
+    readonly options: readonly string[]
+    readonly multiSelect?: boolean
+  }[]
+}
+
+/** `peer.transcript` value: status, last assistant text, pending question, and the bounded tail. */
+export interface PeerTranscriptValue {
+  readonly target: PeerTargetResolved
+  readonly status: PeerTranscriptStatus
+  readonly latch: PeerLatch
+  readonly lastAssistantText: string
+  readonly pendingQuestion?: PeerTranscriptQuestion
+  readonly messages: readonly PeerTranscriptMessage[]
+  /** True when older messages exist before the returned tail. */
+  readonly hasMore: boolean
+}
+
+/** `peer.archive` request: resolved target, participant, and whether to stop active work. */
+export interface PeerArchiveRequest {
+  readonly target: PeerTarget
+  readonly participant: PeerParticipant
+  /** Stop active work before archiving an active Session. */
+  readonly stopActivity?: boolean
+}
+
+/** `peer.archive` value: the archived target and whether activity was stopped. */
+export interface PeerArchiveValue {
+  readonly target: PeerTargetResolved
+  readonly archived: boolean
+  readonly stopped?: boolean
+}
 
 // ── Session discovery, attach, and sharing ──────────────────────────────────
 

@@ -200,3 +200,32 @@ at once:
 A concurrent user prompt and agent prompt are processed user-first: the user's
 message is admitted, the agent's is queued, and the agent is told the user is
 active.
+
+## Local self target, transcript tail, archive, and completion events (doc 120 C1)
+
+The caller bridge also addresses **this host's own harness** through the same
+`peer_*` tools without a pairing entry or network hop:
+
+- `alias: "self"` (or `"local"`) resolves to a synthetic local pairing in
+  `packages/api/peer` (`withLocalPeer` AsyncLocalStorage marker; unreachable
+  over HTTP). Approvals, questions, guards, and policy run exactly as for a
+  remote caller; `self` bindings stay in memory and are never persisted.
+- `peer_read` returns a bounded transcript tail (`limit` 1–100, default 20;
+  `maxChars` 64–65536, default 4000) plus normalized `status`
+  (`idle`/`running`/`waiting_for_user`/`failed`), `lastAssistantText`, and
+  `pendingQuestion` (host `peer.transcript`, capability `transcript-tail`).
+- `peer_archive` archives the resolved Session in the target's Workspace
+  registry (`stopActivity` for an active Session; host `peer.archive`,
+  capability `session-archive`).
+- `peer_status` returns `status`/`lastAssistantText`/`pendingQuestion` and,
+  with no alias, the device list (`id`, `name`, `online`, `workspaces`,
+  `lastSeen`). An unreachable device yields `error.code: "device_offline"` with
+  `reason: "peer/target-unreachable"` and `lastSeen`.
+- `peer_create` accepts an optional `title` for a freshly created Session.
+- After every followed turn settles or parks the bridge emits the cordis
+  event `peer/session-changed`; `enpoi-jarvis` forwards it to the hub stream as
+  `session.changed` only when `protocolExtensions.sessionChanged` is enabled
+  (default off for strict hub decoders).
+- The `peer` group is marked `directCall: true` in the tool-group catalog so
+  `tools.list`/`tool.call` can list and invoke its tools while the group stays
+  attached only on demand for model sessions.

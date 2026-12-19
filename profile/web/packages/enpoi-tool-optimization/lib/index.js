@@ -403,6 +403,9 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
     mode: "on-demand",
     preAttach: [],
     enabled: true,
+    // Session control is the hub's direct-call surface (doc 120 C1): listed
+    // in tools.list and callable via tool.call without attaching the group.
+    directCall: true,
     // Every tool enpoi-peer-bridge registers belongs to one of the three peer
     // families; the bridge's registration names are pinned against this catalog
     // by tests/tool-groups.spec.ts (read from its source keylessly).
@@ -410,7 +413,9 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
       "peer_status",
       "peer_sessions",
       "peer_find",
+      "peer_read",
       "peer_create",
+      "peer_archive",
       "peer_ask",
       "peer_asks",
       "peer_answer",
@@ -755,7 +760,8 @@ function resolveToolGroups(document, options = {}) {
       mode,
       preAttach: group.preAttach,
       ...seats2 === void 0 ? {} : { seats: seats2 },
-      enabled: typeof override?.["enabled"] === "boolean" ? override["enabled"] : group.enabled
+      enabled: typeof override?.["enabled"] === "boolean" ? override["enabled"] : group.enabled,
+      ...group.directCall === true ? { directCall: true } : {}
     };
   });
   const shippedIds = new Set(SHIPPED_TOOL_GROUPS.map((group) => group.id));

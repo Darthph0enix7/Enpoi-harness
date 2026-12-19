@@ -96,6 +96,8 @@ export interface PeerClientOptions {
   readonly requireSealedFollow?: boolean
   /** Receives an advisory digest mismatch without echoing untrusted wire text. */
   readonly onCompatibilityWarning?: (message: string) => void
+  /** Called after a successful call, so callers can record `lastSeen`. */
+  readonly onContact?: () => void
 }
 
 /** One selectable option on a remote question. */
@@ -427,6 +429,33 @@ export interface PeerAttachValue {
 }
 
 /** `peer.create` value. */
+/** `peer.transcript` message row. */
+export interface PeerTranscriptMessageRecord {
+  readonly role: 'user' | 'assistant'
+  readonly text: string
+  readonly turn?: number
+  readonly time?: number
+  readonly truncated?: boolean
+}
+
+/** `peer.transcript` value: status, last assistant text, pending question, and the bounded tail. */
+export interface PeerTranscriptValue {
+  readonly target: { readonly device: string; readonly sessionId: string; readonly exposure: string; readonly alias?: string }
+  readonly status: string
+  readonly latch: string
+  readonly lastAssistantText: string
+  readonly pendingQuestion?: Record<string, unknown>
+  readonly messages: readonly PeerTranscriptMessageRecord[]
+  readonly hasMore: boolean
+}
+
+/** `peer.archive` value: archived target and whether active work was stopped. */
+export interface PeerArchiveValue {
+  readonly target: { readonly device: string; readonly sessionId: string; readonly exposure: string; readonly alias?: string }
+  readonly archived: boolean
+  readonly stopped?: boolean
+}
+
 export interface PeerCreateValue {
   readonly target: { readonly device: string; readonly sessionId: string; readonly exposure: string; readonly alias?: string }
   readonly created: boolean
@@ -701,6 +730,8 @@ export class PeerClient {
     readonly chain?: string
     /** Adapter-owned reasoning effort for the pinned route. */
     readonly reasoningEffort?: string
+    /** Optional title applied to a freshly created Session. */
+    readonly title?: string
     readonly maxTotalTokens?: number
     readonly job?: PeerCreateJobRequest
   }): Promise<PeerCreateValue> {
@@ -809,6 +840,16 @@ export class PeerClient {
   /** Read one backwards history window for repair. */
   page(request: { readonly target: PeerTarget; readonly throughSeq: number; readonly beforeSeq?: number; readonly maxMessages?: number }, signal?: AbortSignal): Promise<{ readonly records: readonly PeerEventRecord[]; readonly hasMore: boolean }> {
     return this.rpc('page', request, signal)
+  }
+
+  /** Read a bounded transcript tail plus normalized status (capability `transcript-tail`). */
+  transcript(request: { readonly target: PeerTarget; readonly limit?: number; readonly maxChars?: number }): Promise<PeerTranscriptValue> {
+    return this.rpc('transcript', request)
+  }
+
+  /** Archive one resolved Session in the target's Workspace registry (capability `session-archive`). */
+  archive(request: { readonly target: PeerTarget; readonly participant: PeerParticipant; readonly stopActivity?: boolean }): Promise<PeerArchiveValue> {
+    return this.rpc('archive', request)
   }
 
   /** Read the one-call Session digest (debug exposure only). */
@@ -1167,6 +1208,7 @@ export class PeerClient {
         const value = await this.rpcAt<T>(candidate, method, args, signal, namespace)
         this.endpoint = candidate
         noteEndpointHealth(candidate, true)
+        try { this.options.onContact?.() } catch { /* contact bookkeeping must never fail a call */ }
         return value
       } catch (error) {
         if (!isTransportFailure(error)) throw error

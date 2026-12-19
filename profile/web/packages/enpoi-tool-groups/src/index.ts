@@ -30,10 +30,11 @@ import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import { readOrchestrationDocument, readSettingsDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
 import {
-  denyNames, planGroupAction, preAttachFor, renderMenuText, resolveDescriptorSeat, resolveToolGroups,
+  denyNames, groupAllowedForSeat, planGroupAction, preAttachFor, renderMenuText, resolveDescriptorSeat, resolveToolGroups,
   toolGroupRows, toolMemberMatches, type ToolGroupRow,
   type ResolvedToolGroups,
 } from './catalog.js'
+import { directHandlers } from './direct.js'
 import { toolGroupControlRoot } from './control-root.js'
 import { localeFromPreference, type HostLocale } from './locales.js'
 import { toolGroupsProjection, type ToolGroupsProjectionState } from './projection.js'
@@ -113,7 +114,7 @@ export interface ToolGroupsSeams {
  * whichever instance installs for the agent first lift the previous one, so a
  * switch leaves exactly one seat's filter on that agent.
  */
-const liveAgentRestrictions = new Map<string, { dispose: () => void }>()
+const liveAgentRestrictions = new Map<string, { dispose: () => void; restore: () => void }>()
 /** Per-agent prompt-section scopes installed by a trusted host. */
 const liveContextScopes = new Map<string, { dispose: () => void }>()
 
@@ -135,9 +136,9 @@ function scopeInstaller(ctx: Context): RestrictionInstaller {
         scope = createScope(ctx, agent)
         scopes.set(agent, scope)
       }
-      const dispose = scope.ctx.tools.restrict({ deny: [...deny] })
+      let currentDispose = scope.ctx.tools.restrict({ deny: [...deny] })
       const key = restrictionKeyOf(agent)
-      if (key === undefined) return dispose
+      if (key === undefined) return currentDispose
       // Lift any filter a previous preset mount installed for this agent BEFORE
       // publishing the new one, so the two never intersect.
       const previous = liveAgentRestrictions.get(key)
@@ -147,7 +148,15 @@ function scopeInstaller(ctx: Context): RestrictionInstaller {
           if (!live) return
           live = false
           if (liveAgentRestrictions.get(key) === record) liveAgentRestrictions.delete(key)
-          dispose()
+          currentDispose()
+        },
+        // Re-install the same deny filter after a direct call parked it.
+        restore: () => {
+          if (live) return
+          if (liveAgentRestrictions.get(key) !== undefined) return
+          live = true
+          currentDispose = scope.ctx.tools.restrict({ deny: [...deny] })
+          liveAgentRestrictions.set(key, record)
         },
       }
       liveAgentRestrictions.set(key, record)
@@ -583,6 +592,54 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
       return renderMenuText(groups, appliedSet, pending, seatOfAgent(context.scope as Agent))
     },
   })
+
+  // Direct tool-call surface (doc 120 C1): the hub's `tool.call` may invoke an
+  // on-demand group's tool without attaching the group to a model session.
+  // `callable` reports the seat's allowed on-demand names; `withDirect` parks
+  // the presentation restriction for the duration of one such call.
+  try {
+    directHandlers(toolGroupControlRoot(ctx)).set(seat, {
+      seat,
+      callable: (agent) => {
+        try {
+          if (seatOfAgent(agent as Agent) !== seat) return undefined
+          const groups = catalog()
+          const roster = knownToolNames()
+          const names = new Set<string>()
+          for (const group of groups.groups) {
+            if (!group.enabled || group.mode !== 'on-demand' || group.directCall !== true) continue
+            if (!groupAllowedForSeat(groups, group, seat)) continue
+            for (const member of group.members) {
+              if (!member.includes('*')) {
+                names.add(member)
+                continue
+              }
+              for (const name of roster ?? []) {
+                if (toolMemberMatches(member, name)) names.add(name)
+              }
+            }
+          }
+          return [...names]
+        } catch {
+          return undefined
+        }
+      },
+      withDirect: async (agent, fn) => {
+        const key = restrictionKeyOf(agent as Agent)
+        const record = key === undefined ? undefined : liveAgentRestrictions.get(key)
+        if (record === undefined) return await fn()
+        const restore = record.restore
+        record.dispose()
+        try {
+          return await fn()
+        } finally {
+          restore()
+        }
+      },
+    })
+  } catch (error: unknown) {
+    ctx.logger?.warn(`enpoi-tool-groups: direct-call surface registration failed: ${String(error)}`)
+  }
 
   // The meta-tool: visible to every agent of this preset, never group-filtered.
   ctx.tools.register({

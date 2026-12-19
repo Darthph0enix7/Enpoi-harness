@@ -658,6 +658,28 @@ Host service backing the generated `ctx.remote.peer` namespace.
 @Remote('create') async create(request: PeerCreateRequest): Promise<PeerCreateValue>
 
 /**
+ * Read a bounded transcript tail plus the normalized execution status of one
+ * resolved Session. Unlike the debug read surface this is ordinary control:
+ * it returns user/assistant message text (truncated per the request) and the
+ * last assistant text, enough for a controller to check what a session did
+ * without streaming the whole session.
+ * @param request - resolved target and bounded window options.
+ * @param signal - carrier cancellation for persistence reads.
+ * @returns status, latch, last assistant text, pending question, and tail.
+ */
+@Remote('transcript') async transcript(request: PeerTranscriptRequest, signal?: AbortSignal): Promise<PeerTranscriptValue>
+
+/**
+ * Archive one resolved Session in the target's Workspace registry (the same
+ * archive set the GUI and workspace-controller use). An active Session is
+ * refused unless `stopActivity` is set; the caller may answer a pending ask
+ * and resume instead.
+ * @param request - resolved target, participant, and stop option.
+ * @returns the archived target and whether work was stopped.
+ */
+@Remote('archive') async archive(request: PeerArchiveRequest): Promise<PeerArchiveValue>
+
+/**
  * Policy-filtered model and chain discovery for one alias.
  * @param request - alias, participant, optional filter, cursor, and page limit.
  * @returns selectable chains/models with the policy echoed for the caller.

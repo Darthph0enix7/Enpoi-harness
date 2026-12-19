@@ -10,8 +10,8 @@ import { apply, TOOL_GROUPS_TOOL } from '../src/index.js'
 import { validateRegisteredToolOutputs } from '../../../tests/tool-output-schema.js'
 
 const PEER = [
-  'peer_status', 'peer_sessions', 'peer_find', 'peer_create', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel',
-  'peer_dispatch', 'peer_result',
+  'peer_status', 'peer_sessions', 'peer_find', 'peer_read', 'peer_create', 'peer_archive',
+  'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_result',
 ]
 const PEER_HOST = [
   'peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo',
@@ -454,7 +454,7 @@ describe('tool-group catalog', () => {
     expect(text).toContain('attach')
     expect(text).toContain('- peer —')
     expect(text).toContain('cross-device peer sessions')
-    expect(text).toContain('(10 tools, attached)')
+    expect(text).toContain('(12 tools, attached)')
     expect(text).toContain('- debug —')
     expect(text).toContain('session log, event trace, diagnostics, and fast progress reports')
     expect(text).toContain('(5 tools, not attached)')
@@ -475,7 +475,7 @@ describe('tool-group catalog', () => {
 
   it('lists every on-demand family in the fresh menu: visible ones with state, hidden ones as a notice', () => {
     const text = renderMenuText(catalogWith(), new Set(), [], 'orchestrator')
-    expect(text).toContain('- peer — cross-device peer sessions, asks, dispatch, and results (10 tools, not attached)')
+    expect(text).toContain('- peer — cross-device peer sessions, asks, dispatch, and results (12 tools, not attached)')
     expect(text).toContain('- debug — session log, event trace, diagnostics, and fast progress reports (5 tools, not attached)')
     expect(text).toContain('- creator — Creator-seat-only family (4 tools)')
     expect(text).toContain('- research — Librarian/Explorer-seat-only family (2 tools)')
@@ -941,7 +941,7 @@ describe('tool_groups plugin', () => {
     expect(text).toContain('- debug —')
     // Aware of the hidden family, with no attach state for it.
     expect(text).toContain('- creator — Creator-seat-only family (4 tools)')
-    expect(text).toContain('(10 tools, not attached)')
+    expect(text).toContain('(12 tools, not attached)')
     expect(menu.text({ scope: undefined })).toBe('')
   })
 

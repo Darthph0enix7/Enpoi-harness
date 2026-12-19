@@ -91,6 +91,7 @@ running job's `sessionId`.
 | `protocolExtensions.statusNotes` | bool | `false` | Include PROVISIONAL top-level `status.notes`; `status.mcp.notes` is always sent inside the additive `mcp` block |
 | `protocolExtensions.resultEffectsDetail` | bool | `false` | Include PROVISIONAL `job.result.effectUnknownReason` naming the command/tool that kept effects unknown (doc 120 A1) |
 | `protocolExtensions.resultOutcome` | bool | `false` | Include PROVISIONAL `job.result.outcome`/`reason` (`incomplete`/`wall_budget`, `provider_unavailable` + chain/pool failure summary; doc 120 D1/D2). `stopReason` carries `wall_budget` / `provider_unavailable` even when off |
+| `protocolExtensions.sessionChanged` | bool | `false` | Emit PROVISIONAL `session.changed` stream events when a peer-created Session finishes, waits for the user, or fails (doc 120 C1) |
 
 Effective per-job budget: the hub request wins when non-zero, otherwise the
 operator default; `limits.max*` clamps both. Tokens are cumulative across a job's session and all its sub-agents and include cache reads/writes.

@@ -47,6 +47,13 @@ export interface ToolGroupDefinition {
   readonly seats?: readonly string[]
   /** Operator switch; `false` means never present and never attachable. */
   readonly enabled: boolean
+  /**
+   * Hub direct-call surface (doc 120 C1): when true, the tools of this
+   * on-demand group stay callable (and listed for the hub) through the
+   * Jarvis `tool.call` path even while the group is detached from a model
+   * session. Shipped true only for the `peer` family.
+   */
+  readonly directCall?: boolean
 }
 
 /** One seat's resolved pre-attach list. */
@@ -371,12 +378,15 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     mode: 'on-demand',
     preAttach: [],
     enabled: true,
+    // Session control is the hub's direct-call surface (doc 120 C1): listed
+    // in tools.list and callable via tool.call without attaching the group.
+    directCall: true,
     // Every tool enpoi-peer-bridge registers belongs to one of the three peer
     // families; the bridge's registration names are pinned against this catalog
     // by tests/tool-groups.spec.ts (read from its source keylessly).
     members: [
-      'peer_status', 'peer_sessions', 'peer_find', 'peer_create', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel',
-      'peer_dispatch', 'peer_result',
+      'peer_status', 'peer_sessions', 'peer_find', 'peer_read', 'peer_create', 'peer_archive',
+      'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_result',
     ],
   },
   {
@@ -785,6 +795,7 @@ export function resolveToolGroups(
       preAttach: group.preAttach,
       ...(seats === undefined ? {} : { seats }),
       enabled: typeof override?.['enabled'] === 'boolean' ? override['enabled'] : group.enabled,
+      ...(group.directCall === true ? { directCall: true } : {}),
     }
   })
   const shippedIds = new Set(SHIPPED_TOOL_GROUPS.map(group => group.id))

@@ -568,13 +568,34 @@ export interface StatusEvent {
 
 export type PluginEvent =
   | JobAcceptedEvent | JobProgressEvent | JobActivityEvent | AskOpenEvent
-  | AskClosedEvent | JobResultEvent | StatusEvent | EmbedChangedEvent
+  | AskClosedEvent | JobResultEvent | StatusEvent | EmbedChangedEvent | SessionChangedEvent
+
+/**
+ * PROVISIONAL (doc 120 C1): a peer-created Session changed state — finished,
+ * is waiting for the user, or failed. Emitted only when
+ * `protocolExtensions.sessionChanged` is on (the strict hub decoders reject
+ * unknown event types). `seq` is the stream sequence assigned by the plugin.
+ */
+export interface SessionChangedEvent {
+  readonly type: 'session.changed'
+  readonly seq: number
+  readonly alias: string
+  readonly sessionId?: string
+  readonly requestId?: string
+  readonly created?: boolean
+  readonly status: string
+  readonly settlement: string
+  readonly answer?: string
+  readonly error?: { readonly code: string; readonly message: string }
+  readonly at: string
+}
 
 /** Event shape before the stream assigns its `seq`. */
 export type PluginEventInput<T extends PluginEvent = PluginEvent> = T extends StatusEvent
   ? T
   : T extends JobEventBase ? Omit<T, 'seq'>
-  : T extends EmbedChangedEvent ? Omit<T, 'seq'> : never
+  : T extends EmbedChangedEvent ? Omit<T, 'seq'>
+  : T extends SessionChangedEvent ? Omit<T, 'seq'> : never
 
 export interface ErrorBody {
   readonly code: string
