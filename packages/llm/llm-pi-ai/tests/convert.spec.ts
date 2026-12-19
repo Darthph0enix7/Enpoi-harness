@@ -1004,6 +1004,7 @@ describe('mapStopReason / mapUsage', () => {
         message: body,
         code: 'RATE_LIMIT',
         providerRetryAfterMs: 17_337_000,
+        providerRetryAfterSource: 'body:retry_after',
       },
     })
   })
@@ -1037,6 +1038,7 @@ describe('mapStopReason / mapUsage', () => {
         code: 'RATE_LIMIT',
         status: 429,
         providerRetryAfterMs: 120_000,
+        providerRetryAfterSource: 'retry-after',
       },
     })
   })
@@ -1074,7 +1076,7 @@ describe('mapStopReason / mapUsage', () => {
       errorMessage: '{"error":{"type":"rate_limit_error","message":"slow down","retry_after":90}}',
     }))).toEqual({
       kind: 'error',
-      failure: { message: '{"error":{"type":"rate_limit_error","message":"slow down","retry_after":90}}', code: 'RATE_LIMIT', providerRetryAfterMs: 90_000 },
+      failure: { message: '{"error":{"type":"rate_limit_error","message":"slow down","retry_after":90}}', code: 'RATE_LIMIT', providerRetryAfterMs: 90_000, providerRetryAfterSource: 'body:retry_after' },
     })
   })
 

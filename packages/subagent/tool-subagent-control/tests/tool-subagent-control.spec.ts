@@ -721,4 +721,52 @@ describe('dsh-tool-subagent-control interrupt_agent', () => {
     expect(text(result)).toContain('requires a calling agent')
     expect(result.error?.info).toEqual({ name: 'ToolContextUnavailableError', code: 'TOOL_CONTEXT_UNAVAILABLE' })
   })
+  it('exposes switch_child_model with the user-authorized description and switches a live child route', async () => {
+    const release = Promise.withResolvers<undefined>()
+    const { ctx, parent } = await setupWith(new GatedAdapter([
+      { chunks: textResponse('parent done') },
+      { chunks: textResponse('child done'), gate: release.promise },
+    ]), false)
+    parent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'parent work' }],
+      source: { kind: 'user' },
+    }))
+    await parent.whenIdle()
+    parkParent(ctx, parent)
+    const schema = ctx.tools.schemas(parent).find(item => item.name === 'switch_child_model')
+    expect(schema).toBeDefined()
+    expect(schema?.description).toContain('ONLY call this when the user asked')
+    expect(schema?.description).toContain('otherwise ask the user')
+    const started = await ctx.subagents.startActivation({
+      delivery: 'parent',
+      provider: 'spawn',
+      label: 'Fixer: parked work',
+      prompt: [{ type: 'text', text: 'do the task' }],
+      parent,
+      signal: testToolSignal,
+    })
+    await vi.waitFor(() => { expect(ctx.agents.get(started.childId)).toBeDefined() })
+    const child = ctx.agents.get(started.childId)!
+    const result = await callTool(ctx, 'switch_child_model', {
+      agent: started.name,
+      model: 'mock/other-model',
+    }, parent)
+    expect(result.isError).not.toBe(true)
+    expect(text(result)).toContain(`child ${started.name} switched to mock/other-model`)
+    expect(child.session.snapshotEvents().some(event =>
+      event.type === 'model/selection'
+      && (event.data as { provider?: string; model?: string }).provider === 'mock'
+      && (event.data as { model?: string }).model === 'other-model')).toBe(true)
+    // Chain form resolves the group's first link and carries the group id.
+    const chainResult = await callTool(ctx, 'switch_child_model', {
+      agent: started.childId,
+      chain: 'mock-chain',
+    }, parent)
+    expect(chainResult.isError).toBe(true)
+    expect(text(chainResult)).toContain('unknown or has no usable links')
+    release.resolve(undefined)
+    await child.whenIdle()
+    await vi.waitFor(() => { expect(ctx.agents.get(started.childId)).toBeUndefined() }, { timeout: 5_000 })
+  })
+
 })

@@ -14,7 +14,8 @@ import {
   ENTITLEMENT_GATED_EXPLANATION, FREE_TIER_GATED_CODE, FREE_TIER_GATED_EXPLANATION,
   isContextWindowExceededError, isCredentialExpiredError, isEntitlementGatedError,
   isFreeTierGatedError, isModelUnavailableError, isQuotaExceededError,
-  isSubscriptionEndedError, LlmError, parseProviderRetryAfterMs, POLICY_REFUSAL_CODE, QUOTA_EXCEEDED_CODE,
+  isSubscriptionEndedError, LlmError, parseProviderRetryAfterHint,
+  POLICY_REFUSAL_CODE, QUOTA_EXCEEDED_CODE,
 } from '@deepseek-ai/dsh-llm'
 import type { FinishReason, StreamChunk, TokenUsage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { isContextOverflow } from '@earendil-works/pi-ai/utils/overflow'
@@ -332,9 +333,9 @@ function envelopeRefusal(text: string): boolean {
  * is not the principal enforcing the limit. The captured header is the
  * fallback for a hint the body does not repeat; the core parser interprets both.
  */
-function providerResetMs(text: string, facts: HttpResponseFacts | undefined): number | undefined {
-  return parseProviderRetryAfterMs({ message: text })
-    ?? parseProviderRetryAfterMs({ retryAfterHeader: facts?.retryAfterHeader })
+function providerResetHint(text: string, facts: HttpResponseFacts | undefined): ReturnType<typeof parseProviderRetryAfterHint> {
+  return parseProviderRetryAfterHint({ message: text, headers: facts?.resetHeaders })
+    ?? parseProviderRetryAfterHint({ retryAfterHeader: facts?.retryAfterHeader })
 }
 
 /**
@@ -455,7 +456,7 @@ export function mapStopReason(
       // pi-ai flattens a pre-stream HTTP failure to text, so the response body
       // becomes the message envelope here; the captured header is the only
       // remaining source for a `Retry-After` the SDK consumed.
-      const retryAfterMs = providerResetMs(text, responseFacts)
+      const retryHint = providerResetHint(text, responseFacts)
       const status = responseFacts?.status
       return {
         kind: 'error',
@@ -463,7 +464,7 @@ export function mapStopReason(
           message: explained,
           code,
           ...status === undefined ? {} : { status },
-          ...retryAfterMs === undefined ? {} : { providerRetryAfterMs: retryAfterMs },
+          ...retryHint === undefined ? {} : { providerRetryAfterMs: retryHint.delayMs, providerRetryAfterSource: retryHint.source },
         },
       }
     }

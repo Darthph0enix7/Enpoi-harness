@@ -6,7 +6,7 @@
 
 import { HarnessError } from './error.ts'
 import type { BuiltinLlmFailureCode } from './error.ts'
-import { parseProviderRetryAfterMs } from './provider-retry.ts'
+import { parseProviderRetryAfterHint, type ProviderRetryAfterHint } from './provider-retry.ts'
 import type { LlmFailure } from './types.ts'
 
 /**
@@ -26,11 +26,11 @@ export function normalizeLlmFailure(value: unknown): LlmFailure {
     return withRetryHint(carried, retryHintOf(error))
   }
   const message = errorMessage(error)
-  const retryAfterMs = retryHintOf(error)
+  const hint = retryHintOf(error)
   return Object.freeze({
     message,
     code: harnessErrorCode(error),
-    ...retryAfterMs === undefined ? {} : { providerRetryAfterMs: retryAfterMs },
+    ...hint === undefined ? {} : { providerRetryAfterMs: hint.delayMs, providerRetryAfterSource: hint.source },
   })
 }
 
@@ -41,16 +41,19 @@ export function normalizeLlmFailure(value: unknown): LlmFailure {
  * does, so a 429 rejected before streaming hands `llm-retry` the same window an
  * in-stream failure does.
  */
-function retryHintOf(error: Error): number | undefined {
+function retryHintOf(error: Error): ProviderRetryAfterHint | undefined {
   let retryAfterHeader: string | null | undefined
+  let headers: Headers | undefined
   let body: unknown
   let message: string | undefined
   try {
-    const headers: unknown = (error as { headers?: unknown }).headers
-    if (typeof headers === 'object' && headers !== null
-      && 'get' in headers && typeof (headers as { get?: unknown }).get === 'function') {
-      const value = (headers as { get(name: string): unknown }).get('retry-after')
+    const rawHeaders: unknown = (error as { headers?: unknown }).headers
+    if (typeof rawHeaders === 'object' && rawHeaders !== null
+      && 'get' in rawHeaders && typeof (rawHeaders as { get?: unknown }).get === 'function') {
+      const reader = rawHeaders as { get(name: string): unknown }
+      const value = reader.get('retry-after')
       if (typeof value === 'string') retryAfterHeader = value
+      headers = rawHeaders as Headers
     }
   } catch (_sdkHeadersTrap) {
     // A trapped headers getter simply yields no header hint.
@@ -70,13 +73,17 @@ function retryHintOf(error: Error): number | undefined {
   } catch (_sdkMessageGetter) {
     // A trapped message getter simply yields no text hint.
   }
-  return parseProviderRetryAfterMs({ retryAfterHeader, body, message })
+  return parseProviderRetryAfterHint({ retryAfterHeader, headers, body, message })
 }
 
 /** Attach a reset hint recovered beside a carried failure snapshot. */
-function withRetryHint(failure: LlmFailure, hint: number | undefined): LlmFailure {
+function withRetryHint(failure: LlmFailure, hint: ProviderRetryAfterHint | undefined): LlmFailure {
   if (failure.providerRetryAfterMs !== undefined || hint === undefined) return failure
-  return Object.freeze({ ...failure, providerRetryAfterMs: hint })
+  return Object.freeze({
+    ...failure,
+    providerRetryAfterMs: hint.delayMs,
+    ...hint.source.length === 0 ? {} : { providerRetryAfterSource: hint.source },
+  })
 }
 
 /** Render a non-Error throw without letting hostile coercion escape normalization. */
@@ -120,6 +127,7 @@ function failureSnapshot(value: unknown): LlmFailure | undefined {
     const code = candidate.code
     const status = candidate.status
     const providerRetryAfterMs = candidate.providerRetryAfterMs
+    const providerRetryAfterSource = candidate.providerRetryAfterSource
     const requestId = candidate.requestId
     const offloadImages = candidate.offloadImages
     const pool = poolSnapshot(candidate.pool)
@@ -128,6 +136,8 @@ function failureSnapshot(value: unknown): LlmFailure | undefined {
       || (status !== undefined && (!Number.isInteger(status) || status < 100 || status > 599))
       || (providerRetryAfterMs !== undefined
         && (!Number.isFinite(providerRetryAfterMs) || providerRetryAfterMs <= 0))
+      || (providerRetryAfterSource !== undefined
+        && (typeof providerRetryAfterSource !== 'string' || providerRetryAfterSource.length === 0))
       || (requestId !== undefined && (typeof requestId !== 'string' || requestId.length === 0))
       || (offloadImages !== undefined && (!Number.isSafeInteger(offloadImages) || offloadImages <= 0))) return undefined
     return Object.freeze({
@@ -135,6 +145,7 @@ function failureSnapshot(value: unknown): LlmFailure | undefined {
       code,
       ...status === undefined ? {} : { status },
       ...providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs },
+      ...providerRetryAfterSource === undefined ? {} : { providerRetryAfterSource },
       ...requestId === undefined ? {} : { requestId },
       ...offloadImages === undefined ? {} : { offloadImages },
       ...pool === undefined ? {} : { pool },

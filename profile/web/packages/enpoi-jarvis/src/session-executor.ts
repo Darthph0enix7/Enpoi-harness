@@ -139,6 +139,8 @@ export interface SessionExecutorOptions {
   readonly trace?: () => { readonly maxEntries: number } | undefined
   /** Live per-route usage prices (USD per 1M tokens) for `usage.cost`. */
   readonly prices?: () => Readonly<Record<string, ModelPrice>> | undefined
+  /** Whether provisional quota.parked/quota.resumed job.activity records may be emitted. */
+  readonly quotaActivity?: () => boolean
   readonly log?: (message: string) => void
 }
 
@@ -777,6 +779,22 @@ export class SessionExecutor implements Executor {
         this.noteToolCall(job.jobId, data.name, {
           ...parsedArgs === undefined ? {} : { arguments: parsedArgs },
           ...readOnlyHint === undefined ? {} : { readOnlyHint },
+        })
+        return
+      }
+      case 'quota/parked':
+      case 'quota/resumed': {
+        if (this.options.quotaActivity?.() !== true) return
+        const data = event.data as unknown as { provider?: unknown; model?: unknown; resetAt?: unknown }
+        const provider = typeof data.provider === 'string' ? data.provider : 'provider'
+        const model = typeof data.model === 'string' ? data.model : 'model'
+        const resetAt = typeof data.resetAt === 'number' && Number.isFinite(data.resetAt) ? data.resetAt : undefined
+        const kind = event.type === 'quota/parked' ? 'quota.parked' : 'quota.resumed'
+        hooks.event({
+          type: 'job.activity', jobId: job.jobId, fence: job.fence, kind,
+          label: `${event.type === 'quota/parked' ? 'waiting for quota reset of' : 'resumed after quota reset of'} ${provider}/${model}`,
+          sessionId,
+          ...resetAt === undefined ? {} : { resetAt },
         })
         return
       }

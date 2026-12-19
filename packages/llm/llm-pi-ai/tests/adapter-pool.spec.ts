@@ -186,6 +186,8 @@ describe('PiAiAdapter credential pools', () => {
         code: 'RATE_LIMIT',
         message: '429: {"message":"Rate limit exceeded. Resets in 46min."}',
         status: 429,
+        providerRetryAfterMs: 2_760_000,
+        providerRetryAfterSource: 'message:resets-in',
         next: { identity: 'healthy' },
       },
       opts: { ignorable: true },

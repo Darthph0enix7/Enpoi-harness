@@ -29,6 +29,8 @@ export interface Config {
   desktopNotificationsContext: Volatile<boolean>
   /** Whether pending approval asks (including background child asks) raise desktop notifications. */
   desktopNotificationsApprovals: Volatile<boolean>
+  /** Whether quota-reset parking and automatic resumption raise desktop notifications. */
+  desktopNotificationsQuota: Volatile<boolean>
 }
 
 /** Live welcome preference. */
@@ -42,6 +44,7 @@ export const Config = z.object({
   desktopNotificationsFailures: z.boolean().default(true).volatile(),
   desktopNotificationsContext: z.boolean().default(true).volatile(),
   desktopNotificationsApprovals: z.boolean().default(true).volatile(),
+  desktopNotificationsQuota: z.boolean().default(true).volatile(),
 })
 
 /** The browser consumes the configuration form projection.

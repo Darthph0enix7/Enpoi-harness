@@ -1,15 +1,18 @@
 import { defineConfig } from 'tsdown'
 
-/** Build the package root as a self-contained bundle. */
+const build = (entry: string) => ({
+  entry: [entry],
+  outDir: 'lib',
+  format: ['esm'] as const,
+  platform: 'node' as const,
+  target: 'es2024' as const,
+  fixedExtension: false,
+  dts: false,
+  clean: false,
+})
+
+/** Build the package root and the quota-park plugin entry as self-contained bundles. */
 export default defineConfig([
-  {
-    entry: ['lib/types/index.js'],
-    outDir: 'lib',
-    format: ['esm'],
-    platform: 'node',
-    target: 'es2024',
-    fixedExtension: false,
-    dts: false,
-    clean: false,
-  },
+  build('lib/types/index.js'),
+  build('lib/types/quota-park.js'),
 ])

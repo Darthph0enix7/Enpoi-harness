@@ -67,6 +67,20 @@ export interface RetryChatData {
   readonly current: ModelRetryNode
 }
 
+/** Compact quota-reset park/resume status card. */
+export interface QuotaParkChatData {
+  readonly phase: 'parked' | 'resumed'
+  readonly provider: string
+  readonly model: string
+  readonly resetAt: number
+  readonly source: string
+  readonly turn: number
+  readonly step: number
+  readonly seq: number
+  readonly time: number
+  readonly outcome?: 'reset' | 'cancelled'
+}
+
 /** One provider/model route that contributed a billed request attempt. */
 export interface TurnTokenUsageRoute {
   readonly provider: string

@@ -219,7 +219,7 @@ export class WorkerCore {
     this.now = options.now ?? Date.now
     this.hooks = {
       event: input => {
-        if (input.type === 'job.activity' && !this.options.settings().debug && input.kind !== 'route.refused' && input.kind !== 'effects.unknown') return
+        if (input.type === 'job.activity' && !this.options.settings().debug && input.kind !== 'route.refused' && input.kind !== 'effects.unknown' && input.kind !== 'quota.parked' && input.kind !== 'quota.resumed') return
         this.emit(input)
       },
       started: (jobId, sessionId) => { this.started(jobId, sessionId) },

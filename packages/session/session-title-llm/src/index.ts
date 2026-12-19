@@ -221,8 +221,18 @@ function terminalFinish(finish: FinishReason): SessionTitleLlmFinish {
       return finish
     case 'error':
     case 'aborted': {
-      const error = new Error(finish.failure.message) as Error & { code?: string }
+      const error = new Error(finish.failure.message) as Error & {
+        code?: string
+        providerRetryAfterMs?: number
+        providerRetryAfterSource?: string
+      }
       error.code = finish.failure.code
+      if (finish.failure.providerRetryAfterMs !== undefined) {
+        error.providerRetryAfterMs = finish.failure.providerRetryAfterMs
+        if (finish.failure.providerRetryAfterSource !== undefined) {
+          error.providerRetryAfterSource = finish.failure.providerRetryAfterSource
+        }
+      }
       throw error
     }
     /* v8 ignore next -- closed FinishReason union exhaustiveness guard */

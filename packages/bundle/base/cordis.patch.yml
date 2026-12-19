@@ -120,6 +120,11 @@
     - id: llm-retry
       name: '@deepseek-ai/dsh-llm-retry'
 
+    # Deterministic quota-reset parking: a provider reset with a known time
+    # parks the open request/turn durably and resumes automatically at reset.
+    - id: quota
+      name: '@deepseek-ai/dsh-llm-retry/quota-park'
+
     # Live Config forms persist through the active profile patch.
 
     # Live configuration forms persist through the launcher's profile.

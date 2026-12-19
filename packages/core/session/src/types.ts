@@ -624,6 +624,8 @@ export interface SessionEventMap {
       requestId?: string
       /** Provider reset hint in milliseconds, when the failure carried one. */
       providerRetryAfterMs?: number
+      /** Header or body field that supplied the provider reset hint. */
+      providerRetryAfterSource?: string
       chain: string
       link: number
       next: { provider: string; model: string }
@@ -637,6 +639,8 @@ export interface SessionEventMap {
       requestId?: string
       /** Provider reset hint in milliseconds, when the failure carried one. */
       providerRetryAfterMs?: number
+      /** Header or body field that supplied the provider reset hint. */
+      providerRetryAfterSource?: string
       identity: string
       next: { identity: string }
     }

@@ -23,11 +23,16 @@
       "default": "./lib/types/types.js"
     },
     "./package.json": "./package.json",
-    "./locale/*.json": "./locale/*.json"
+    "./locale/*.json": "./locale/*.json",
+    "./quota-park": {
+      "types": "./lib/types/quota-park.d.ts",
+      "default": "./lib/quota-park.js"
+    }
   },
   "files": [
     "locale/*.json",
     "lib/index.js",
+    "lib/quota-park.js",
     "lib/types/**/*.js",
     "lib/types/**/*.d.ts",
     "lib/types/**/*.d.ts.map",

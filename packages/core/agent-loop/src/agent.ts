@@ -878,7 +878,7 @@ export class ReactLoopAgent implements Agent {
             }
             throw LlmError.fromFailure(finish.failure)
           }
-          attemptIndex += 1
+          if (action.sameRoute !== true) attemptIndex += 1
           const nextLink = this.chainLinkAt(chain, chainStart, attemptIndex)
           if (chain !== undefined && nextLink !== undefined
             && (nextLink.provider !== lastRoute.provider || nextLink.model !== lastRoute.model)) {

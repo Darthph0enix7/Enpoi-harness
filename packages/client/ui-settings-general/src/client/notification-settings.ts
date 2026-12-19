@@ -122,4 +122,5 @@ function sameState(left: NotificationSettingsState, right: NotificationSettingsS
     && left.preferences.notifyOnFailures === right.preferences.notifyOnFailures
     && left.preferences.includeContextSummaries === right.preferences.includeContextSummaries
     && left.preferences.includeApprovals === right.preferences.includeApprovals
+    && left.preferences.includeQuota === right.preferences.includeQuota
 }

@@ -43,6 +43,87 @@ export function apply(ctx: Context, config: Config = {}): void {
   const listAgents = registerListAgents(ctx)
   registerWaitAgent(ctx)
   registerChildQuestionTools(ctx)
+  ctx.tools.register(defineTool({
+    name: 'switch_child_model',
+    description:
+      'Switch the model route of a live child subagent, for example one waiting for a provider quota reset. '
+      + 'ONLY call this when the user asked for the switch or explicitly permitted changing the child\'s model; '
+      + 'otherwise ask the user how to continue. '
+      + 'The parent must NOT switch a child\'s model on its own by default.',
+    parameters: {
+      agent: {
+        type: 'string',
+        required: true,
+        description: 'The name of the child agent (or its session id).',
+      },
+      model: {
+        type: 'string',
+        description: 'New route as "provider/model". Mutually exclusive with chain.',
+      },
+      chain: {
+        type: 'string',
+        description: 'Model-group id to route the child through (its first link is selected and the group stays attached). Mutually exclusive with model.',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          childId: { type: 'string', required: true },
+          provider: { type: 'string', required: true },
+          model: { type: 'string', required: true },
+          chain: { type: 'string' },
+          restarted: { type: 'boolean', required: true },
+        },
+      },
+      render: (args, value) => [{
+        type: 'text',
+        text: `child ${args.agent} switched to ${value.provider}/${value.model}`
+          + `${value.chain === undefined ? '' : ` (group ${value.chain})`}`
+          + `${value.restarted ? '; parked wait cancelled and task continued' : ''}`,
+      }],
+    },
+    async execute(args, exec) {
+      const caller = exec.agent
+      if (!caller) throw new ToolContextUnavailableError('switch_child_model requires a calling agent (exec.agent was undefined)')
+      const hasModel = typeof args.model === 'string' && args.model.trim().length > 0
+      const hasChain = typeof args.chain === 'string' && args.chain.trim().length > 0
+      if (hasModel === hasChain) throw new Error('switch_child_model requires exactly one of model ("provider/model") or chain')
+      const targetId = await ctx.subagents.resolveName(caller, args.agent, exec.signal)
+      let route: { provider: string; model: string; chain?: string }
+      if (hasChain) {
+        const chainId = String(args.chain ?? '').trim()
+        const chains = ctx.get('modelChains') as
+          | { resolve?: (id: string) => { links?: readonly { provider: string; model: string }[] } | undefined }
+          | undefined
+        let resolved = chains?.resolve?.(chainId)
+        if (resolved === undefined && chains !== undefined && 'resolveWhenReady' in chains) {
+          type ReadyChains = {
+            resolveWhenReady: (id: string, o?: unknown) => Promise<{ links?: readonly { provider: string; model: string }[] } | undefined>
+          }
+          resolved = await (chains as unknown as ReadyChains)
+            .resolveWhenReady(chainId, { timeoutMs: 10_000, signal: exec.signal })
+        }
+        const link = resolved?.links?.[0]
+        if (link === undefined) throw new Error(`model group "${chainId}" is unknown or has no usable links`)
+        route = { provider: link.provider, model: link.model, chain: chainId }
+      } else {
+        const raw = String(args.model ?? '').trim()
+        const slash = raw.indexOf('/')
+        if (slash <= 0 || slash === raw.length - 1) throw new Error('model must be supplied as "provider/model"')
+        route = { provider: raw.slice(0, slash), model: raw.slice(slash + 1) }
+      }
+      const result = await ctx.subagents.switchChildModel(caller, targetId, route)
+      return {
+        childId: result.childId,
+        provider: result.provider,
+        model: result.model,
+        ...result.chain === undefined ? {} : { chain: result.chain },
+        restarted: result.restarted,
+      }
+    },
+  }))
   const sendMessage = defineTool({
     name: 'send_message',
     description:

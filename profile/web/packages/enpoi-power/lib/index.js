@@ -51,6 +51,8 @@ function apply(ctx, config) {
   let evaluating = false;
   const visibleSockets = /* @__PURE__ */ new Set();
   const blockers = /* @__PURE__ */ new Map();
+  const parkedUntil = /* @__PURE__ */ new Map();
+  const parkedSessions = /* @__PURE__ */ new Set();
   const emit = ctx.emit.bind(ctx);
   const on = ctx.on.bind(ctx);
   const enabled = () => field(config.idleSleep?.enabled) !== false;
@@ -128,6 +130,9 @@ function apply(ctx, config) {
     try {
       if (jobs?.list?.().some((job) => job.status === "running" || job.status === "stopping")) return true;
     } catch {
+    }
+    for (const resetAt of parkedUntil.values()) {
+      if (Number.isFinite(resetAt) && resetAt <= Date.now() + idleMs()) return true;
     }
     const scheduleService = ctx.get("schedule");
     try {
@@ -231,13 +236,37 @@ function apply(ctx, config) {
     touch(typeof args[0] === "string" ? args[0] : "activity");
   }, { global: true });
   const offEvents = on("session/event", (...args) => {
+    const session = args[0];
+    const key = typeof session?.id === "string" ? session.id : "";
     const event = args[1];
     if (event?.type === "turn/start") {
       activeTurns += 1;
       noteActivity("turn");
     } else if (event?.type === "turn/end") {
-      activeTurns = Math.max(0, activeTurns - 1);
+      if (key !== "" && parkedSessions.delete(key)) {
+        parkedUntil.delete(key);
+        activeTurns = Math.max(0, activeTurns - 1);
+      } else {
+        activeTurns = Math.max(0, activeTurns - 1);
+      }
       noteActivity("turn");
+    } else if (event?.type === "quota/parked") {
+      const resetAt = typeof event.data?.["resetAt"] === "number" ? event.data.resetAt : Number.NaN;
+      if (key !== "") {
+        parkedUntil.set(key, resetAt);
+        if (!parkedSessions.has(key)) {
+          parkedSessions.add(key);
+          activeTurns = Math.max(0, activeTurns - 1);
+        }
+      }
+      schedule();
+    } else if (event?.type === "quota/resumed") {
+      if (key !== "") {
+        parkedUntil.delete(key);
+        if (parkedSessions.delete(key)) activeTurns += 1;
+      }
+      if (state === "sleeping") wake("quota-resumed");
+      else schedule();
     } else if (event?.type === "user/message") {
       noteActivity("message");
     }

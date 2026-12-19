@@ -347,6 +347,7 @@ export class SummarizationReplayError extends LlmError {
     super(error.message, error.code, {
       ...error.failure.status === undefined ? {} : { status: error.failure.status },
       ...error.failure.providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs: error.failure.providerRetryAfterMs },
+      ...error.failure.providerRetryAfterSource === undefined ? {} : { providerRetryAfterSource: error.failure.providerRetryAfterSource },
       ...error.failure.requestId === undefined ? {} : { requestId: error.failure.requestId },
       ...error.failure.provider === undefined ? {} : { provider: error.failure.provider },
       ...error.failure.model === undefined ? {} : { model: error.failure.model },

@@ -29,7 +29,9 @@
         "tool",
         "subagent",
         "model",
-        "steer.received"
+        "steer.received",
+        "quota.parked",
+        "quota.resumed"
       ]
     },
     "label": {
@@ -45,6 +47,11 @@
       "type": "string",
       "maxLength": 128,
       "description": "PROVISIONAL: for kind steer.received, the steer prompt requestId admitted as a durable user/message."
+    },
+    "resetAt": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "PROVISIONAL: epoch milliseconds of the quota reset, present on quota.parked and quota.resumed."
     }
   },
   "required": [

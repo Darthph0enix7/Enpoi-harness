@@ -1,6 +1,6 @@
 /** Normalize HTTP and in-band Messages errors into provider-neutral failures. */
 
-import { isContextWindowExceededError, isQuotaExceededError, LlmError, parseProviderRetryAfterMs, POLICY_REFUSAL_CODE, ProviderRequestId } from '@deepseek-ai/dsh-llm'
+import { isContextWindowExceededError, isQuotaExceededError, LlmError, parseProviderRetryAfterHint, POLICY_REFUSAL_CODE, ProviderRequestId } from '@deepseek-ai/dsh-llm'
 
 /** Structured refusal evidence read only from provider fields, never message prose. */
 export interface ProviderRefusalEvidence {
@@ -200,14 +200,15 @@ export function providerError(raw: unknown, status: number | undefined, headers?
   else if (status === 400 || status === 413 || type === 'invalid_request_error') code = 'INVALID_REQUEST'
   else if ((status !== undefined && status >= 500) || ['api_error', 'overloaded_error'].includes(type)) code = 'SERVER'
   else code = status === undefined ? 'SERVER' : `HTTP_${status}`
-  const delay = parseProviderRetryAfterMs({
+  const hint = parseProviderRetryAfterHint({
     retryAfterHeader: headers?.get('retry-after'),
+    headers,
     body: raw,
     message: bodyText,
   })
   return new LlmError(message, code, {
     ...status === undefined ? {} : { status },
     ...id ? { requestId: ProviderRequestId(id) } : {},
-    ...delay === undefined ? {} : { providerRetryAfterMs: delay },
+    ...hint === undefined ? {} : { providerRetryAfterMs: hint.delayMs, providerRetryAfterSource: hint.source },
   })
 }

@@ -11,6 +11,7 @@ import { registerMessageConversationNode } from './message.ts'
 import { registerRequestPromptConversationNode } from './request-prompt.ts'
 import { registerChainSwitchConversationNode } from './chain-switch.ts'
 import { registerRetryConversationNode } from './retry.ts'
+import { registerQuotaParkConversationNode } from './quota-park.ts'
 import { registerToolConversationNode } from './tool.ts'
 import { registerTurnErrorConversationNode } from './turn-error.ts'
 import { registerTurnMaxTokensConversationNode } from './turn-max-tokens.ts'
@@ -34,6 +35,7 @@ export function registerConversationNodes(ctx: Context): void {
   registerInheritedHistoryConversationNode(ctx)
   registerRetryConversationNode(ctx)
   registerChainSwitchConversationNode(ctx)
+  registerQuotaParkConversationNode(ctx)
   registerTurnErrorConversationNode(ctx)
   registerTurnMaxTokensConversationNode(ctx)
   registerMaxTokensContinuationConversationNode(ctx)

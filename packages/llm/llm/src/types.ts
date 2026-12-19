@@ -117,6 +117,8 @@ export interface LlmFailure {
   readonly status?: number
   /** Provider-requested delay in milliseconds, when valid and available. */
   readonly providerRetryAfterMs?: number
+  /** Field or header that supplied {@link providerRetryAfterMs}, when known. */
+  readonly providerRetryAfterSource?: string
   /** Opaque provider-issued request identifier for diagnostics. */
   readonly requestId?: ProviderRequestId
   /**

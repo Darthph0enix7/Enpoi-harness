@@ -1114,6 +1114,44 @@ type SessionLogUploadExclusion = (request: SessionLogUploadRequest) => boolean
 
 Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnpm run verify-cordis-catalog` in doc-sync; regenerate with `pnpm run gen-cordis-catalog`) — the language sides differ only in locale-specific paired document paths. Signature blocks use a `ts cordis-catalog` fence and keep the original source JSDoc; dispatch modes are defined in the [primer](../cordis-primer.md#dispatch-modes), and the framework-inherited `ctx` API lives in [cordis-api/inherited.md](../cordis-api/inherited.md).
 
+<a id="ctxquotapark--quotaparkservice"></a>
+
+### `ctx.quotaPark` — `QuotaParkService`
+
+Service published as `ctx.quotaPark`.
+
+```ts cordis-catalog
+/**
+ * Whether the session currently has an active park wait.
+ * @param sessionId - durable session identity.
+ * @returns true while the session is parked.
+ */
+isParked(sessionId: SessionId): boolean
+
+/**
+ * Detached list of active park waits.
+ * @returns copies of every active park record.
+ */
+parked(): readonly QuotaParkRecord[]
+
+/**
+ * Cancel one session's park wait (aborting its turn).
+ * @param sessionId - durable session identity.
+ * @returns false when the session has no active park wait.
+ */
+cancel(sessionId: SessionId): boolean
+
+/**
+ * Re-arm dangling durable parks found in persisted logs (boot recovery).
+ * @returns once the persisted-log scan scheduled every dangling park.
+ */
+rearm(): Promise<void>
+```
+
+Types: [SessionId](core.md)
+
+Source: [`packages/llm/llm-retry/src/quota-park.ts`](../../packages/llm/llm-retry/src/quota-park.ts)
+
 <a id="ctxsessionbudgets--sessionbudgetservice"></a>
 
 ### `ctx.sessionBudgets` — `SessionBudgetService`
@@ -1756,6 +1794,26 @@ Types: [SessionId](core.md)
 
 Source: [`packages/api/session-controller/src/types.ts`](../../packages/api/session-controller/src/types.ts)
 
+<a id="api-sessionquota-park--emit"></a>
+
+#### `api-session/quota-park` — emit
+
+One request parked on or resumed from a deterministic quota reset.
+
+```ts cordis-catalog
+/**
+ * One request parked on or resumed from a deterministic quota reset.
+ * @mode emit
+ * @param sessionId - Session identity the wait belongs to.
+ * @param signal - parked/resumed phase, route, and reset instant.
+ */
+'api-session/quota-park'(sessionId: SessionId, signal: SessionQuotaParkSignal): void
+```
+
+Types: [SessionId](core.md)
+
+Source: [`packages/api/session-controller/src/types.ts`](../../packages/api/session-controller/src/types.ts)
+
 <a id="api-sessionremoved--emit"></a>
 
 #### `api-session/removed` — emit
@@ -1815,6 +1873,44 @@ One Session turn ended while this Host served it.
 Types: [SessionId](core.md)
 
 Source: [`packages/api/session-controller/src/types.ts`](../../packages/api/session-controller/src/types.ts)
+
+<a id="quota-events"></a>
+
+### `quota/*` events
+
+<a id="quotaparked--emit"></a>
+
+#### `quota/parked` — emit
+
+A request entered a durable quota-reset wait.
+
+```ts cordis-catalog
+/**
+ * A request entered a durable quota-reset wait.
+ * @mode emit
+ * @param payload - session, route, reset instant, and park coordinates.
+ */
+'quota/parked'(payload: QuotaParkSignal): void
+```
+
+Source: [`packages/llm/llm-retry/src/quota-park.ts`](../../packages/llm/llm-retry/src/quota-park.ts)
+
+<a id="quotaresumed--emit"></a>
+
+#### `quota/resumed` — emit
+
+A quota-reset wait ended by timer or cancellation.
+
+```ts cordis-catalog
+/**
+ * A quota-reset wait ended by timer or cancellation.
+ * @mode emit
+ * @param payload - session, route, reset instant, outcome, and park coordinates.
+ */
+'quota/resumed'(payload: QuotaParkSignal): void
+```
+
+Source: [`packages/llm/llm-retry/src/quota-park.ts`](../../packages/llm/llm-retry/src/quota-park.ts)
 
 <a id="session-events"></a>
 

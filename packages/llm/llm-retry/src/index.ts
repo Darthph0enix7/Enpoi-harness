@@ -174,6 +174,7 @@ function providerWaitError(failure: LlmFailure, hintMs: number): LlmError {
     cause: failure,
     ...failure.status === undefined ? {} : { status: failure.status },
     providerRetryAfterMs: hintMs,
+    ...failure.providerRetryAfterSource === undefined ? {} : { providerRetryAfterSource: failure.providerRetryAfterSource },
     ...failure.requestId === undefined ? {} : { requestId: failure.requestId },
     ...failure.provider === undefined ? {} : { provider: failure.provider },
     ...failure.model === undefined ? {} : { model: failure.model },
@@ -244,6 +245,9 @@ function retryGuardError(
       ...failure.providerRetryAfterMs === undefined
         ? {}
         : { providerRetryAfterMs: failure.providerRetryAfterMs },
+      ...failure.providerRetryAfterSource === undefined
+        ? {}
+        : { providerRetryAfterSource: failure.providerRetryAfterSource },
       ...failure.requestId === undefined ? {} : { requestId: failure.requestId },
       provider: failure.provider ?? provider,
       model: failure.model ?? model,

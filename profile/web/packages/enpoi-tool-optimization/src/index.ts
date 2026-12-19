@@ -18,7 +18,7 @@
 
 import { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, deterministicResetHintOf } from '@deepseek-ai/dsh-llm'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-tools'
 import { readOrchestrationDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
@@ -639,6 +639,13 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
       return await runOptimization(agent, options)
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : String(error)
+      const reset = deterministicResetHintOf(error)
+      if (reset !== undefined) {
+        // Background seat: deterministic quota reset skips silently with a
+        // diagnostic instead of blocking the fold or retrying in place.
+        reportFailure('skipped-quota', `${reset.source}; retry after ${Math.ceil(reset.delayMs / 1000)}s: ${reason}`, agent.session)
+        return { ok: false, changed: false, summary: '', reason, notice: '' }
+      }
       reportFailure('failed', reason, agent.session)
       return { ok: false, changed: false, summary: '', reason, notice: '' }
     }

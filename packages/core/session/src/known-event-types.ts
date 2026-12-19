@@ -71,6 +71,8 @@ export const KNOWN_SESSION_EVENT_TYPES: ReadonlySet<string> = new Set([
   'model/selection',
   'permission/preset',
   'plan/mode',
+  'quota/parked',
+  'quota/resumed',
   'request/context',
   'request/header',
   'revert/branch',

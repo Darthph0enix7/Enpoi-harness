@@ -142,6 +142,10 @@ export function apply(ctx: Context, config: Config): void {
   let evaluating = false
   const visibleSockets = new Set<object>()
   const blockers = new Map<string, () => boolean | Promise<boolean>>()
+  /** Sessions parked on a deterministic quota reset, mapped to their reset instant. */
+  const parkedUntil = new Map<string, number>()
+  /** Sessions whose parked turn was removed from the active-turn count. */
+  const parkedSessions = new Set<string>()
 
   const emit = ctx.emit.bind(ctx) as (event: string, ...args: unknown[]) => void
   const on = ctx.on.bind(ctx) as (event: string, listener: (...args: unknown[]) => unknown, options?: { global?: boolean; prepend?: boolean }) => () => void
@@ -215,6 +219,11 @@ export function apply(ctx: Context, config: Config): void {
     try {
       if (jobs?.list?.().some(job => job.status === 'running' || job.status === 'stopping')) return true
     } catch { /* missing seam cannot block sleep */ }
+    // A parked quota timer due inside the idle window is a due wake-up, not
+    // activity: keep the host awake until it fires (like a scheduled delivery).
+    for (const resetAt of parkedUntil.values()) {
+      if (Number.isFinite(resetAt) && resetAt <= Date.now() + idleMs()) return true
+    }
     const scheduleService = ctx.get('schedule') as {
       list?: (request: { active?: boolean; limit?: number }) => Promise<{ items?: readonly { scheduledAt?: string }[] }>
     } | undefined
@@ -305,13 +314,41 @@ export function apply(ctx: Context, config: Config): void {
     touch(typeof args[0] === 'string' ? args[0] : 'activity')
   }, { global: true })
   const offEvents = on('session/event', (...args: unknown[]) => {
-    const event = args[1] as { type?: string } | undefined
+    const session = args[0] as { id?: string } | undefined
+    const key = typeof session?.id === 'string' ? session.id : ''
+    const event = args[1] as { type?: string; data?: Record<string, unknown> } | undefined
     if (event?.type === 'turn/start') {
       activeTurns += 1
       noteActivity('turn')
     } else if (event?.type === 'turn/end') {
-      activeTurns = Math.max(0, activeTurns - 1)
+      if (key !== '' && parkedSessions.delete(key)) {
+        parkedUntil.delete(key)
+        activeTurns = Math.max(0, activeTurns - 1)
+      } else {
+        activeTurns = Math.max(0, activeTurns - 1)
+      }
       noteActivity('turn')
+    } else if (event?.type === 'quota/parked') {
+      // A parked turn waits on a timer: it is not running work, and entering
+      // the park must not reset the idle clock (no noteActivity).
+      const resetAt = typeof event.data?.['resetAt'] === 'number' ? event.data.resetAt : Number.NaN
+      if (key !== '') {
+        parkedUntil.set(key, resetAt)
+        if (!parkedSessions.has(key)) {
+          parkedSessions.add(key)
+          activeTurns = Math.max(0, activeTurns - 1)
+        }
+      }
+      schedule()
+    } else if (event?.type === 'quota/resumed') {
+      if (key !== '') {
+        parkedUntil.delete(key)
+        if (parkedSessions.delete(key)) activeTurns += 1
+      }
+      // The due timer wakes a sleeping host; the resumed request itself is
+      // ordinary turn work again.
+      if (state === 'sleeping') wake('quota-resumed')
+      else schedule()
     } else if (event?.type === 'user/message') {
       noteActivity('message')
     }

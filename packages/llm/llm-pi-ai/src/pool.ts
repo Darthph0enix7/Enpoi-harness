@@ -27,6 +27,7 @@ import {
   isModelUnavailableError,
   isSubscriptionEndedError,
   POLICY_REFUSAL_CODE,
+  resetsInTextMs,
 } from '@deepseek-ai/dsh-llm'
 import type {
   LlmPoolAttemptFailure,
@@ -340,40 +341,10 @@ function ruleMatches(compiled: CompiledRule, message: string): boolean {
  *   no hint follows the phrase.
  */
 export function parseResetMs(message: string): number | undefined {
-  const anchor = message.match(/resets?\s+in\s+/i)
-  if (anchor === null || anchor.index === undefined) return undefined
-  const tail = message.slice(anchor.index + anchor[0].length)
-  const UNIT: Record<string, number> = {
-    days: 86_400_000, day: 86_400_000, d: 86_400_000,
-    hours: 3_600_000, hour: 3_600_000, hr: 3_600_000, h: 3_600_000,
-    minutes: 60_000, minute: 60_000, min: 60_000, m: 60_000,
-    weeks: 604_800_000, week: 604_800_000, w: 604_800_000,
-    months: 2_592_000_000, month: 2_592_000_000,
-    seconds: 1000, second: 1000, sec: 1000, s: 1000,
-  }
-  const trimmed = tail.trimStart()
-  if (trimmed.length === 0) return undefined
-  // Longest unit spelling first so `min` wins over `m` and `hr` over `h`.
-  const re = /(\d+)\s*(days|day|d|hours|hour|hr|h|minutes|minute|min|m|weeks|week|w|months|month|seconds|second|sec|s)\b/gi
-  let total = 0
-  let count = 0
-  let pos = 0
-  while (true) {
-    re.lastIndex = pos
-    const match = re.exec(trimmed)
-    if (match === null || match.index === undefined) break
-    const gap = trimmed.slice(pos, match.index)
-    if (gap.length > 0 && !/^\s*$/.test(gap)) break
-    const unit = UNIT[match[2]?.toLowerCase() ?? '']
-    const amount = Number.parseInt(match[1] ?? '0', 10)
-    if (unit !== undefined && Number.isFinite(amount)) {
-      total += amount * unit
-      count += 1
-    }
-    pos = match.index + match[0].length
-  }
-  if (count === 0 || total <= 0) return undefined
-  return Math.min(Math.max(total, 30_000), 24 * 3600_000)
+  // Shared with the provider-retry parser (and the harness reset display) so
+  // every seat reads the same "Resets in …" phrase identically.
+  const parsed = resetsInTextMs(message)
+  return parsed === undefined ? undefined : Math.min(Math.max(parsed, 30_000), 24 * 3600_000)
 }
 
 /** Structured facts accompanying a flattened provider failure. */

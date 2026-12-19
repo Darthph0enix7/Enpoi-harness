@@ -410,11 +410,13 @@ export interface JobProgressEvent extends JobEventBase {
 
 export interface JobActivityEvent extends JobEventBase {
   readonly type: 'job.activity'
-  readonly kind: 'tool' | 'subagent' | 'model' | 'steer.received'
+  readonly kind: 'tool' | 'subagent' | 'model' | 'steer.received' | 'quota.parked' | 'quota.resumed'
   readonly label: string
   readonly sessionId?: string
   /** The steer prompt requestId that was admitted as a durable user/message. */
   readonly requestId?: string
+  /** PROVISIONAL: reset instant (epoch ms) carried by quota.parked/quota.resumed. */
+  readonly resetAt?: number
 }
 
 export interface AskOption {
