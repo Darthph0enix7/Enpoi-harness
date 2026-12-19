@@ -24,7 +24,7 @@ The [format references](persistence-changes/historical-formats/README.md) cover 
 | `SessionEventEnvelope` | envelope | `5776e5553ff2dfe3f5bc202dbb1e7c9f93e35a531aebb7764c23b2b6153b2ccc` | [`union (3 variants)`](#persistence-type-sha256-5776e5553ff2dfe3f5bc202dbb1e7c9f93e35a531aebb7764c23b2b6153b2ccc) |
 | `event:action-cards/decision` | event | `492fa1aa4c50b0476e236570fe9865de7959d2a4eeffc044ec47dcedf02909ec` | [`{ type: "action-cards/decision" }`](#persistence-type-sha256-492fa1aa4c50b0476e236570fe9865de7959d2a4eeffc044ec47dcedf02909ec) |
 | `event:agent-preset/selected` | event | `a10c17474eaf2ddab7095a099e0fe3d046fc18e56c3e344fc8894c05ff9ef97b` | [`{ type: "agent-preset/selected" }`](#persistence-type-sha256-a10c17474eaf2ddab7095a099e0fe3d046fc18e56c3e344fc8894c05ff9ef97b) |
-| `event:agent/inbox/spliced` | event | `e86b5918651c252eb08f3028c60e57f62165a71dd2357e13d1aa7862d2c0e1b8` | [`{ type: "agent/inbox/spliced" }`](#persistence-type-sha256-e86b5918651c252eb08f3028c60e57f62165a71dd2357e13d1aa7862d2c0e1b8) |
+| `event:agent/inbox/spliced` | event | `56d475f033d8272c2e7d2b6faebbe14de198ae5340505ade4ebd84bca3913ef2` | [`{ type: "agent/inbox/spliced" }`](#persistence-type-sha256-56d475f033d8272c2e7d2b6faebbe14de198ae5340505ade4ebd84bca3913ef2) |
 | `event:approval/asked` | event | `3bfeb47b58606f4661904bc723da612782214c463d01e6d61cd6d6193d7374e1` | [`{ type: "approval/asked" }`](#persistence-type-sha256-3bfeb47b58606f4661904bc723da612782214c463d01e6d61cd6d6193d7374e1) |
 | `event:approval/decided` | event | `a2448bcb223dc12996b55ac351064b0000d71b95f196724c23f2fe2a097c3b32` | [`{ type: "approval/decided" }`](#persistence-type-sha256-a2448bcb223dc12996b55ac351064b0000d71b95f196724c23f2fe2a097c3b32) |
 | `event:approval/policy` | event | `26718e15e7e395bce9642dba5bbe09b3b1a4ce2213d20d566cd9207d7fc5fb78` | [`{ type: "approval/policy" }`](#persistence-type-sha256-26718e15e7e395bce9642dba5bbe09b3b1a4ce2213d20d566cd9207d7fc5fb78) |
@@ -44,7 +44,7 @@ The [format references](persistence-changes/historical-formats/README.md) cover 
 | `event:context/keeper-block` | event | `5e3e3698744b8dc1a2fb631b507be822fd848f9915e9506dd93c85084b4a1f57` | [`{ type: "context/keeper-block" }`](#persistence-type-sha256-5e3e3698744b8dc1a2fb631b507be822fd848f9915e9506dd93c85084b4a1f57) |
 | `event:context/ledger` | event | `488dc7ffac23fac83098aed8ce88ea34ea35d042d5888ee86387ef63a1a704d7` | [`{ type: "context/ledger" }`](#persistence-type-sha256-488dc7ffac23fac83098aed8ce88ea34ea35d042d5888ee86387ef63a1a704d7) |
 | `event:deliverables/presented` | event | `13d3d180f977bf78081d487ffa0ecb75857349bcab29a5a3fb48189fca2a6176` | [`{ type: "deliverables/presented" }`](#persistence-type-sha256-13d3d180f977bf78081d487ffa0ecb75857349bcab29a5a3fb48189fca2a6176) |
-| `event:developer/message` | event | `6f03bfd6c8638b513a1122bb5a6b278ee5e64f375ecc7d454f960f97630e11b0` | [`{ type: "developer/message" }`](#persistence-type-sha256-6f03bfd6c8638b513a1122bb5a6b278ee5e64f375ecc7d454f960f97630e11b0) |
+| `event:developer/message` | event | `f61803c97fe61ca8016bca94f7f8dd51a7a3ed54ff56d376d15811adc6218e65` | [`{ type: "developer/message" }`](#persistence-type-sha256-f61803c97fe61ca8016bca94f7f8dd51a7a3ed54ff56d376d15811adc6218e65) |
 | `event:feedback/message-delete` | event | `3ee93b06f3a125850337602bcdf155d2538c43a5c944ec55b1b3c365152d6796` | [`{ type: "feedback/message-delete" }`](#persistence-type-sha256-3ee93b06f3a125850337602bcdf155d2538c43a5c944ec55b1b3c365152d6796) |
 | `event:feedback/message-put` | event | `b5086d249e8502e9ead1d39156bb8d559bde7951cac0f14ce150345b4e42a2bf` | [`{ type: "feedback/message-put" }`](#persistence-type-sha256-b5086d249e8502e9ead1d39156bb8d559bde7951cac0f14ce150345b4e42a2bf) |
 | `event:feedback/record` | event | `b54940ff095c17e874c5be03815f4c2145a256cf3a1d34dae4ab2f7769dfffe8` | [`{ type: "feedback/record" }`](#persistence-type-sha256-b54940ff095c17e874c5be03815f4c2145a256cf3a1d34dae4ab2f7769dfffe8) |
@@ -73,7 +73,7 @@ The [format references](persistence-changes/historical-formats/README.md) cover 
 | `event:session-log-deepseek/delivery-accepted` | event | `d63b8b8ffad9c02fd80c43a17df4f240c1fe8118ecca9de34f9d5871838ab5b9` | [`{ type: "session-log-deepseek/delivery-accepted" }`](#persistence-type-sha256-d63b8b8ffad9c02fd80c43a17df4f240c1fe8118ecca9de34f9d5871838ab5b9) |
 | `event:session/end-seed` | event | `5e6db6e24948d4a853c71cb9fabd252ad051ce93d4672c1266cf837c1c17b84e` | [`{ type: "session/end-seed" }`](#persistence-type-sha256-5e6db6e24948d4a853c71cb9fabd252ad051ce93d4672c1266cf837c1c17b84e) |
 | `event:session/title` | event | `1b912703e2d64f91c99c675b8f805b01076c8325b905c1218ad81ef0b24909d5` | [`{ type: "session/title" }`](#persistence-type-sha256-1b912703e2d64f91c99c675b8f805b01076c8325b905c1218ad81ef0b24909d5) |
-| `event:session/title-llm-request` | event | `e64d7dfddd7c2770c2fb40a62ac0ce355892263992aad7a79982f5cb2c90ad44` | [`{ type: "session/title-llm-request" }`](#persistence-type-sha256-e64d7dfddd7c2770c2fb40a62ac0ce355892263992aad7a79982f5cb2c90ad44) |
+| `event:session/title-llm-request` | event | `a99f505cb6c21b5c650d8736254021d605f2ccc7890b8d8724f86c71b898c507` | [`{ type: "session/title-llm-request" }`](#persistence-type-sha256-a99f505cb6c21b5c650d8736254021d605f2ccc7890b8d8724f86c71b898c507) |
 | `event:step/end` | event | `e0a787e6ec76c7c94fecbc501b489164ab0293db05bc947914077ad01e674f05` | [`{ type: "step/end" }`](#persistence-type-sha256-e0a787e6ec76c7c94fecbc501b489164ab0293db05bc947914077ad01e674f05) |
 | `event:step/start` | event | `4513e088d43e6c68425be30451b9f961cc264fe7318ca62681c41d4d78615986` | [`{ type: "step/start" }`](#persistence-type-sha256-4513e088d43e6c68425be30451b9f961cc264fe7318ca62681c41d4d78615986) |
 | `event:subagent/catalog` | event | `d49164d37eab0f0f70fa787c65d887abbea869c010ccb103d717fab3519c3a41` | [`{ type: "subagent/catalog" }`](#persistence-type-sha256-d49164d37eab0f0f70fa787c65d887abbea869c010ccb103d717fab3519c3a41) |
@@ -92,7 +92,7 @@ The [format references](persistence-changes/historical-formats/README.md) cover 
 | `event:tool/result` | event | `7c9f44e90a0058f4cc532ae20dad0c10afa6eba22e70a6c79fc79490bad64397` | [`{ type: "tool/result" }`](#persistence-type-sha256-7c9f44e90a0058f4cc532ae20dad0c10afa6eba22e70a6c79fc79490bad64397) |
 | `event:turn/end` | event | `54c880f9aa3a28f3507f58101746fcf34b8cefad7d622812c4eefddd032af188` | [`{ type: "turn/end" }`](#persistence-type-sha256-54c880f9aa3a28f3507f58101746fcf34b8cefad7d622812c4eefddd032af188) |
 | `event:turn/start` | event | `aa0957eca50aeb28bcd2e6930b95809926edacb550c8c340ba526ba6b861b3d8` | [`{ type: "turn/start" }`](#persistence-type-sha256-aa0957eca50aeb28bcd2e6930b95809926edacb550c8c340ba526ba6b861b3d8) |
-| `event:user/message` | event | `3e93db72f5ebb4ff1b0ff879e29c9f1e6dd11cbbe0f122e335edc8e015017cae` | [`{ type: "user/message" }`](#persistence-type-sha256-3e93db72f5ebb4ff1b0ff879e29c9f1e6dd11cbbe0f122e335edc8e015017cae) |
+| `event:user/message` | event | `c9a1b66717a2d6c3ef414aa6a07f3f85f919a26102cab3434d7d36153a97fe5c` | [`{ type: "user/message" }`](#persistence-type-sha256-c9a1b66717a2d6c3ef414aa6a07f3f85f919a26102cab3434d7d36153a97fe5c) |
 | `event:verify/unmet` | event | `e891cfa7e9fdced1a0da31d1040120268aacd24293850150f2ebcb4e769b1a35` | [`{ type: "verify/unmet" }`](#persistence-type-sha256-e891cfa7e9fdced1a0da31d1040120268aacd24293850150f2ebcb4e769b1a35) |
 | `event:web/deepseek-search-llm-request` | event | `0c556c9b9f2a96238a6b9bbb99e748206cbff2ed6203041c9571f04ae5802f52` | [`{ type: "web/deepseek-search-llm-request" }`](#persistence-type-sha256-0c556c9b9f2a96238a6b9bbb99e748206cbff2ed6203041c9571f04ae5802f52) |
 | `event:working-directory/change` | event | `124aa62078ca3311353b39cc3bf6c75da281338be6bbf672f8b361d828cddca3` | [`{ type: "working-directory/change" }`](#persistence-type-sha256-124aa62078ca3311353b39cc3bf6c75da281338be6bbf672f8b361d828cddca3) |
@@ -3545,6 +3545,14 @@ SHA-256: `aacda84a69739238aa782eea902d3073017d9d74b9808de2bf5a83c9738cbdc6`
 
 `"subagent"`
 
+<a id="persistence-type-sha256-4402099d7196da5596281a42287f8d0e7d2feddfa2d6e43a1cfba37268362700"></a>
+
+### `"subagent-question"`
+
+SHA-256: `4402099d7196da5596281a42287f8d0e7d2feddfa2d6e43a1cfba37268362700`
+
+`"subagent-question"`
+
 <a id="persistence-type-sha256-bf16d2e98a7f13894ded2cffe5ce857bf473954a0e3c0ed9bc7739e2e1c7b78a"></a>
 
 ### `"subagent-settled"`
@@ -4805,7 +4813,7 @@ Sources: [`packages/web/web-search-deepseek/src/provider.ts:71`](../packages/web
 | `body` | required | [`{ max_tokens, messages, model, thinking?, … }`](#persistence-type-sha256-9c001ecb5e1d3c3894410db2a1e383842e5f8454fb52182338686158abc1b3ee) |
 | `endpoint` | required | `string` |
 
-<a id="persistence-type-sha256-ad6199346e7a1a3d6c49d8010fb334f2a7dd3dc03cf57d24b7bb5e8e97f1c8e9"></a>
+<a id="persistence-type-sha256-02809fc29d50b03717971b82bc6de614a15522995da23fed3b110ad322a45ff4"></a>
 
 <a id="persistence-type-developermessage"></a>
 
@@ -4813,7 +4821,7 @@ Sources: [`packages/web/web-search-deepseek/src/provider.ts:71`](../packages/web
 
 ### `DeveloperMessage`
 
-SHA-256: `ad6199346e7a1a3d6c49d8010fb334f2a7dd3dc03cf57d24b7bb5e8e97f1c8e9`
+SHA-256: `02809fc29d50b03717971b82bc6de614a15522995da23fed3b110ad322a45ff4`
 
 Sources: [`packages/llm/llm/src/message.ts:205`](../packages/llm/llm/src/message.ts)
 
@@ -4822,11 +4830,11 @@ Sources: [`packages/llm/llm/src/message.ts:205`](../packages/llm/llm/src/message
 | `content` | required | [`ContentBlock[]`](#persistence-type-sha256-b52f215a6cd691058a3413c12f161fa3b563a2f4895adb3df6f744ec4b0a6ef1) |
 | `id` | required | `string` |
 | `role` | required | `"developer"` |
-| `source` | required | [`MessageSource`](#persistence-type-sha256-9b94e35a34bb1b2aa76338abb03233662cad418f2bd4f9024d65c81da45aae4d) |
+| `source` | required | [`MessageSource`](#persistence-type-sha256-e3546f430a75a63b788e474a0b5bf6b556c292a8be6056de4748c41015a2a5c0) |
 
 Source compatibility: `source` — `session-source-attribution` v1; `session.developer-message.source`; `kind`; `preserve`.
 
-Attribution-only additions: `action-cards`, `context-compartment`, `context-digest`, `tmux-context`, `user-question-reply`, `working-directory`.
+Attribution-only additions: `action-cards`, `context-compartment`, `context-digest`, `subagent-question`, `tmux-context`, `user-question-reply`, `working-directory`.
 
 <a id="persistence-type-sha256-9a930283b91d493d6347146f2475bb107294b379415ca02162354f46a64164f7"></a>
 
@@ -5902,7 +5910,7 @@ Sources: [`packages/core/agent-loop/src/max-tokens-continuation.ts:16`](../packa
 | `kind` | required | `"max-tokens-continuation"` |
 | `summary` | required | `string` |
 
-<a id="persistence-type-sha256-5077db5fabac33539b1b6fba925518924669747c61cdf2ce7c04f61656d346a5"></a>
+<a id="persistence-type-sha256-eccf80adab19a0746109d964b6ccb066433da4a379ae9f6ae9b63bcae8b34c6a"></a>
 
 <a id="persistence-type-message"></a>
 
@@ -5910,17 +5918,17 @@ Sources: [`packages/core/agent-loop/src/max-tokens-continuation.ts:16`](../packa
 
 ### `Message`
 
-SHA-256: `5077db5fabac33539b1b6fba925518924669747c61cdf2ce7c04f61656d346a5`
+SHA-256: `eccf80adab19a0746109d964b6ccb066433da4a379ae9f6ae9b63bcae8b34c6a`
 
 Sources: [`packages/llm/llm/src/message.ts:244`](../packages/llm/llm/src/message.ts)
 
 One of:
 
-- [`AssistantMessage`](#persistence-type-sha256-9d63ec89401a8749139079eb5f873d4cb927b235ed07e6ec60277808eaa90973)
+- [`DeveloperMessage`](#persistence-type-sha256-02809fc29d50b03717971b82bc6de614a15522995da23fed3b110ad322a45ff4)
 - [`ToolResultMessage`](#persistence-type-sha256-4b259f7f8f0a44ad5e90b70a73553ced1df27012d126921d397ff403b6c86731)
+- [`UserMessage`](#persistence-type-sha256-4d61f378138da0f1c12ad102998dae48e945792cf85763d7a701a3fbbaf3281c)
 - [`SystemMessage`](#persistence-type-sha256-04c12e59a9ed4d7a59b642223a9bdd3b4303c1d27873c72c5e487760892bbb08)
-- [`DeveloperMessage`](#persistence-type-sha256-ad6199346e7a1a3d6c49d8010fb334f2a7dd3dc03cf57d24b7bb5e8e97f1c8e9)
-- [`UserMessage`](#persistence-type-sha256-8491cfd0610b7ddd1e7b2a7d0eccff55bd127edbc1490e6cefecdcf88050ba23)
+- [`AssistantMessage`](#persistence-type-sha256-9d63ec89401a8749139079eb5f873d4cb927b235ed07e6ec60277808eaa90973)
 
 <a id="persistence-type-sha256-7c6129b6961cf4b2a030f36c78d2b0a5be38617651a9b81322e054ee512bee06"></a>
 
@@ -5995,7 +6003,7 @@ One of:
 - `"negative"`
 - `"positive"`
 
-<a id="persistence-type-sha256-9b94e35a34bb1b2aa76338abb03233662cad418f2bd4f9024d65c81da45aae4d"></a>
+<a id="persistence-type-sha256-e3546f430a75a63b788e474a0b5bf6b556c292a8be6056de4748c41015a2a5c0"></a>
 
 <a id="persistence-type-messagesource"></a>
 
@@ -6003,7 +6011,7 @@ One of:
 
 ### `MessageSource`
 
-SHA-256: `9b94e35a34bb1b2aa76338abb03233662cad418f2bd4f9024d65c81da45aae4d`
+SHA-256: `e3546f430a75a63b788e474a0b5bf6b556c292a8be6056de4748c41015a2a5c0`
 
 Sources: [`packages/llm/llm/src/message.ts:184`](../packages/llm/llm/src/message.ts)
 
@@ -6089,6 +6097,7 @@ Sources: [`packages/llm/llm/src/message.ts:184`](../packages/llm/llm/src/message
 | `session-reference` | `"recall"` | `references`: [`{ capturedFormatVersion?, capturedThroughSeq, compacted, inputIndex, … }[]`](#persistence-type-sha256-df843efd87c78cf8de98f8e0d0216956cd568d0d0e56a22c853663e274aa1a18); `version`: `1` | [`SessionReferenceSource`](#persistence-type-sha256-f56c5b59ca0161310c338d31dd16cf14287ccd602ff4181058df178c1c286d7f) |
 | `skill-catalog` | `"catalog"` | `entries`: [`{ description, name }[]`](#persistence-type-sha256-aba175fb20ffc71112c55efe70458ff5d7dbfb83501892b4ba8d077f0ea5d7ba) | [`SkillCatalogSource`](#persistence-type-sha256-65d583e66518c5236015e0846470fb32efcf92375ed306aef14e50a9d2cd2099) |
 | `skill-invocation` | `"instructions"` | `name`: `string` | [`SkillInvocationSource`](#persistence-type-sha256-672c4aa2a9b736e3d6e5da6346d2e2ed5e3573f2d0baafa18e7407c9f3fee3db) |
+| `subagent-question` | `"notice"` | `childRole`: `string`; `childSessionId`: `string`; `questionIds`: [`string[]`](#persistence-type-sha256-93c33d9687613293f8c95d46c4d922fe9ceae83b84c384beff5c3315abe005f2) | [`SubagentQuestionMessageSource`](#persistence-type-sha256-829cc0c119ff667342273570db0c362bb59eaa0f1487c1cb82495136c9c7930e) |
 | `subagent-settled` | `"notice"` | `senderSessionId`: `string`; `summary`: `string` | [`SubagentSettledMessageSource`](#persistence-type-sha256-848639f8787f035b480ec53cb5686850897c5e8006d87ca231cd8a9ee8634936) |
 | `system-prompt` | not declared | none | [`SystemPromptMessageSource`](#persistence-type-sha256-3d1339bcc98cb53714bf31ac4a6e7c9ce15a412dd58451778a383627367a4666) |
 | `team-message` | not declared | `messageId`: `string`; `senderId`: `string`; `senderName`: `string`; `teamId`: `string` | [`TeamMessageSource`](#persistence-type-sha256-2152caf1a71e588e4df2358a806dea24936c1c47131134f01a12939d12cdc0c0) |
@@ -6137,13 +6146,13 @@ Sources: [`packages/llm/llm/src/message.ts:184`](../packages/llm/llm/src/message
 | `webhook` | `"notice"` | `deliveryId`: `string`; `provider`: `string`; `ruleId`: `string`; `source`: `string`; `summary`: `string` | [`{ kind: "webhook", form: "notice" }`](#persistence-type-sha256-9edc162949abf93bd5ff049191b345454ba104f583937ce5580fb50f067d2b94) |
 | `working-directory` | not declared | none | [`{ kind: "working-directory" }`](#persistence-type-sha256-2235d957bf4b7c6cf959231d480f0ba1f3a6d72d82981493fb6c7c963021d3d5) |
 
-<a id="persistence-type-sha256-7c635a3d53b363214b8c2e097a7b6e52b582d20ae9eb56d4fe6c8bddd9ed4f7b"></a>
+<a id="persistence-type-sha256-e6368d158bd8d55aaf3befb1f8e64ffca5185180cce1ee9b83e35fd39a6931c4"></a>
 
 ### `Message[]`
 
-SHA-256: `7c635a3d53b363214b8c2e097a7b6e52b582d20ae9eb56d4fe6c8bddd9ed4f7b`
+SHA-256: `e6368d158bd8d55aaf3befb1f8e64ffca5185180cce1ee9b83e35fd39a6931c4`
 
-Array of [`Message`](#persistence-type-sha256-5077db5fabac33539b1b6fba925518924669747c61cdf2ce7c04f61656d346a5).
+Array of [`Message`](#persistence-type-sha256-eccf80adab19a0746109d964b6ccb066433da4a379ae9f6ae9b63bcae8b34c6a).
 
 <a id="persistence-type-sha256-11c3981720ecd123cde0ec0bd3affb913e71d562eb5c88fdc2c7772d4c91b23a"></a>
 
@@ -6532,7 +6541,7 @@ Sources: [`packages/session/session-title/src/types.ts:41`](../packages/session/
 | `source` | required | [`SessionTitleSource`](#persistence-type-sha256-30d5a537b296685770b1241c4b4bbde19d5a31ff81aa23df73fab5e90b8fc65f) |
 | `title` | required | `string` |
 
-<a id="persistence-type-sha256-b66cd9fe5233158f5d4d54301c4665fb5378e4a4f44d18193640cf81e1190fa4"></a>
+<a id="persistence-type-sha256-225de098cf9fb408da296bb481f99f420cdf1add61b8cc721ccfb86d3a3db0de"></a>
 
 <a id="persistence-type-packagessessionsession-title-llmsrcindextssessiontitlellmrequesteventdata"></a>
 
@@ -6540,7 +6549,7 @@ Sources: [`packages/session/session-title/src/types.ts:41`](../packages/session/
 
 ### `SessionTitleLlmRequestEventData`
 
-SHA-256: `b66cd9fe5233158f5d4d54301c4665fb5378e4a4f44d18193640cf81e1190fa4`
+SHA-256: `225de098cf9fb408da296bb481f99f420cdf1add61b8cc721ccfb86d3a3db0de`
 
 Sources: [`packages/session/session-title-llm/src/index.ts:43`](../packages/session/session-title-llm/src/index.ts)
 
@@ -6548,7 +6557,7 @@ Sources: [`packages/session/session-title-llm/src/index.ts:43`](../packages/sess
 |---|---|---|
 | `maxTokens` | required | `number` |
 | `messageSeqs` | required | [`number[]`](#persistence-type-sha256-5d03ba38734809bcbd2a55221bd938b3b3fc34b49bb686c6113e9e4931e3aa78) |
-| `messages` | required | [`Message[]`](#persistence-type-sha256-7c635a3d53b363214b8c2e097a7b6e52b582d20ae9eb56d4fe6c8bddd9ed4f7b) |
+| `messages` | required | [`Message[]`](#persistence-type-sha256-e6368d158bd8d55aaf3befb1f8e64ffca5185180cce1ee9b83e35fd39a6931c4) |
 | `reasoningEffort` | optional | `string` |
 | `route` | required | [`AnsweringLink`](#persistence-type-sha256-07e1a58c58b593f507b8e7f25723bb0aa42baae6e00f5ecfddf28cb1e64d3235) |
 | `system` | required | `string` |
@@ -6689,6 +6698,27 @@ One of:
 
 - [`OneShotSubagentDescriptorData`](#persistence-type-sha256-5f758f3de5f00c18968a7c6d347083aac5c9ae13f6a79c78f6611b23c4973564)
 - [`ContinuableSubagentDescriptorData`](#persistence-type-sha256-eb48b4a7f08276efea47dea7c25d524635aa3fb19968c1192a6b83df07ce336b)
+
+<a id="persistence-type-sha256-829cc0c119ff667342273570db0c362bb59eaa0f1487c1cb82495136c9c7930e"></a>
+
+<a id="persistence-type-packagesinteractionuser-questionssrctypestssubagentquestionmessagesource"></a>
+
+<a id="persistence-type-subagentquestionmessagesource"></a>
+
+### `SubagentQuestionMessageSource`
+
+SHA-256: `829cc0c119ff667342273570db0c362bb59eaa0f1487c1cb82495136c9c7930e`
+
+Sources: [`packages/interaction/user-questions/src/types.ts:147`](../packages/interaction/user-questions/src/types.ts)
+
+| Property | Presence | Type |
+|---|---|---|
+| `childRole` | required | `string` |
+| `childSessionId` | required | `string` |
+| `childTitle` | optional | `string` |
+| `form` | required | `"notice"` |
+| `kind` | required | `"subagent-question"` |
+| `questionIds` | required | [`string[]`](#persistence-type-sha256-93c33d9687613293f8c95d46c4d922fe9ceae83b84c384beff5c3315abe005f2) |
 
 <a id="persistence-type-sha256-848639f8787f035b480ec53cb5686850897c5e8006d87ca231cd8a9ee8634936"></a>
 
@@ -7154,7 +7184,7 @@ Sources: [`packages/core/session/src/types.ts:269`](../packages/core/session/src
 | `interrupted` | not declared | none | [`{ kind: "interrupted" }`](#persistence-type-sha256-56b7c047694875a843ba020dfea3c8380d54ae4ff88ab349e72004dc21e07c23) |
 | `max-tokens` | not declared | none | [`{ kind: "max-tokens" }`](#persistence-type-sha256-ab7ec5f9eb2c6dfacca5da4c37cf7ba85d04172053ee6b1ebf1709ffcd99c1a7) |
 
-<a id="persistence-type-sha256-8491cfd0610b7ddd1e7b2a7d0eccff55bd127edbc1490e6cefecdcf88050ba23"></a>
+<a id="persistence-type-sha256-4d61f378138da0f1c12ad102998dae48e945792cf85763d7a701a3fbbaf3281c"></a>
 
 <a id="persistence-type-packagesllmllmsrcmessagetsusermessage"></a>
 
@@ -7162,7 +7192,7 @@ Sources: [`packages/core/session/src/types.ts:269`](../packages/core/session/src
 
 ### `UserMessage`
 
-SHA-256: `8491cfd0610b7ddd1e7b2a7d0eccff55bd127edbc1490e6cefecdcf88050ba23`
+SHA-256: `4d61f378138da0f1c12ad102998dae48e945792cf85763d7a701a3fbbaf3281c`
 
 Sources: [`packages/llm/llm/src/message.ts:210`](../packages/llm/llm/src/message.ts)
 
@@ -7171,19 +7201,19 @@ Sources: [`packages/llm/llm/src/message.ts:210`](../packages/llm/llm/src/message
 | `content` | required | [`ContentBlock[]`](#persistence-type-sha256-b52f215a6cd691058a3413c12f161fa3b563a2f4895adb3df6f744ec4b0a6ef1) |
 | `id` | required | `string` |
 | `role` | required | `"user"` |
-| `source` | required | [`MessageSource`](#persistence-type-sha256-9b94e35a34bb1b2aa76338abb03233662cad418f2bd4f9024d65c81da45aae4d) |
+| `source` | required | [`MessageSource`](#persistence-type-sha256-e3546f430a75a63b788e474a0b5bf6b556c292a8be6056de4748c41015a2a5c0) |
 
 Source compatibility: `source` — `session-source-attribution` v1; `session.user-message.source`; `kind`; `preserve`.
 
-Attribution-only additions: `action-cards`, `context-compartment`, `context-digest`, `tmux-context`, `user-question-reply`, `working-directory`.
+Attribution-only additions: `action-cards`, `context-compartment`, `context-digest`, `subagent-question`, `tmux-context`, `user-question-reply`, `working-directory`.
 
-<a id="persistence-type-sha256-329271e134e30578232977d483d597941960c5adb8426212bc13a6418a3b5bb6"></a>
+<a id="persistence-type-sha256-85d05837648a9ceadbc764c8bf89eee20ec7f649290f7e3f74507482b094af8e"></a>
 
 ### `UserMessage[]`
 
-SHA-256: `329271e134e30578232977d483d597941960c5adb8426212bc13a6418a3b5bb6`
+SHA-256: `85d05837648a9ceadbc764c8bf89eee20ec7f649290f7e3f74507482b094af8e`
 
-Array of [`UserMessage`](#persistence-type-sha256-8491cfd0610b7ddd1e7b2a7d0eccff55bd127edbc1490e6cefecdcf88050ba23).
+Array of [`UserMessage`](#persistence-type-sha256-4d61f378138da0f1c12ad102998dae48e945792cf85763d7a701a3fbbaf3281c).
 
 <a id="persistence-type-sha256-aa93010d0e521ad7c42273f58d5c9b8bf1dfc94edf1b805a3971b364a35c1877"></a>
 
@@ -8583,18 +8613,18 @@ Sources: [`packages/core/session/src/types.ts:433`](../packages/core/session/src
 | `reason` | required | [`RequestHeaderReason`](#persistence-type-sha256-530da6c0267813bb4511af72883cc518834e624e3b3220a7062955fd57a788a6) |
 | `startsSeries` | optional | `true` |
 
-<a id="persistence-type-sha256-991f8e69c52a923ecbeb3f115929c449e8adf2948b4002c1890bcc8503e511c0"></a>
+<a id="persistence-type-sha256-d12f06f602cbfff71128b4a2e44fa8af5eefa4b6199b2bbbffe1b319f0cd83da"></a>
 
 ### `{ headerSeq?, message, step, turn }`
 
-SHA-256: `991f8e69c52a923ecbeb3f115929c449e8adf2948b4002c1890bcc8503e511c0`
+SHA-256: `d12f06f602cbfff71128b4a2e44fa8af5eefa4b6199b2bbbffe1b319f0cd83da`
 
 Sources: [`packages/core/session/src/types.ts:355`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
 | `headerSeq` | optional | `number` |
-| `message` | required | [`DeveloperMessage`](#persistence-type-sha256-ad6199346e7a1a3d6c49d8010fb334f2a7dd3dc03cf57d24b7bb5e8e97f1c8e9) |
+| `message` | required | [`DeveloperMessage`](#persistence-type-sha256-02809fc29d50b03717971b82bc6de614a15522995da23fed3b110ad322a45ff4) |
 | `step` | required | `number` |
 | `turn` | required | `number` |
 
@@ -8704,17 +8734,17 @@ Sources: [`packages/core/session/src/types.ts:473`](../packages/core/session/src
 |---|---|---|
 | `inherited` | optional | `true` |
 
-<a id="persistence-type-sha256-e95d1a0f5d48e85aad0bcceb5979ddc57f23994932177864ad72f8491f444206"></a>
+<a id="persistence-type-sha256-5dbf7f90e5ef9adda81229a2e09c14f2495ff0bdc3398ec0e21990b1ec71de60"></a>
 
 ### `{ inserted, outcome?, removedCount?, start, … }`
 
-SHA-256: `e95d1a0f5d48e85aad0bcceb5979ddc57f23994932177864ad72f8491f444206`
+SHA-256: `5dbf7f90e5ef9adda81229a2e09c14f2495ff0bdc3398ec0e21990b1ec71de60`
 
 Sources: [`packages/core/agent/src/types.ts:116`](../packages/core/agent/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
-| `inserted` | required | [`UserMessage[]`](#persistence-type-sha256-329271e134e30578232977d483d597941960c5adb8426212bc13a6418a3b5bb6) |
+| `inserted` | required | [`UserMessage[]`](#persistence-type-sha256-85d05837648a9ceadbc764c8bf89eee20ec7f649290f7e3f74507482b094af8e) |
 | `outcome` | optional | `"canceled"` |
 | `removedCount` | optional | `number` |
 | `start` | required | `number` |
@@ -10519,17 +10549,17 @@ SHA-256: `a10c17474eaf2ddab7095a099e0fe3d046fc18e56c3e344fc8894c05ff9ef97b`
 | `time` | required | `number` |
 | `type` | required | `"agent-preset/selected"` |
 
-<a id="persistence-type-sha256-e86b5918651c252eb08f3028c60e57f62165a71dd2357e13d1aa7862d2c0e1b8"></a>
+<a id="persistence-type-sha256-56d475f033d8272c2e7d2b6faebbe14de198ae5340505ade4ebd84bca3913ef2"></a>
 
 <a id="persistence-type-eventagentinboxspliced"></a>
 
 ### `{ type: "agent/inbox/spliced" }`
 
-SHA-256: `e86b5918651c252eb08f3028c60e57f62165a71dd2357e13d1aa7862d2c0e1b8`
+SHA-256: `56d475f033d8272c2e7d2b6faebbe14de198ae5340505ade4ebd84bca3913ef2`
 
 | Property | Presence | Type |
 |---|---|---|
-| `data` | required | [`{ inserted, outcome?, removedCount?, start, … }`](#persistence-type-sha256-e95d1a0f5d48e85aad0bcceb5979ddc57f23994932177864ad72f8491f444206) |
+| `data` | required | [`{ inserted, outcome?, removedCount?, start, … }`](#persistence-type-sha256-5dbf7f90e5ef9adda81229a2e09c14f2495ff0bdc3398ec0e21990b1ec71de60) |
 | `ignorable` | optional | `true` |
 | `seq` | required | `number` |
 | `time` | required | `number` |
@@ -10882,17 +10912,17 @@ SHA-256: `13d3d180f977bf78081d487ffa0ecb75857349bcab29a5a3fb48189fca2a6176`
 | `time` | required | `number` |
 | `type` | required | `"deliverables/presented"` |
 
-<a id="persistence-type-sha256-6f03bfd6c8638b513a1122bb5a6b278ee5e64f375ecc7d454f960f97630e11b0"></a>
+<a id="persistence-type-sha256-f61803c97fe61ca8016bca94f7f8dd51a7a3ed54ff56d376d15811adc6218e65"></a>
 
 <a id="persistence-type-eventdevelopermessage"></a>
 
 ### `{ type: "developer/message" }`
 
-SHA-256: `6f03bfd6c8638b513a1122bb5a6b278ee5e64f375ecc7d454f960f97630e11b0`
+SHA-256: `f61803c97fe61ca8016bca94f7f8dd51a7a3ed54ff56d376d15811adc6218e65`
 
 | Property | Presence | Type |
 |---|---|---|
-| `data` | required | [`{ headerSeq?, message, step, turn }`](#persistence-type-sha256-991f8e69c52a923ecbeb3f115929c449e8adf2948b4002c1890bcc8503e511c0) |
+| `data` | required | [`{ headerSeq?, message, step, turn }`](#persistence-type-sha256-d12f06f602cbfff71128b4a2e44fa8af5eefa4b6199b2bbbffe1b319f0cd83da) |
 | `ignorable` | optional | `true` |
 | `seq` | required | `number` |
 | `sourceEventSeqs` | optional | [`number[]`](#persistence-type-sha256-5d03ba38734809bcbd2a55221bd938b3b3fc34b49bb686c6113e9e4931e3aa78) |
@@ -11405,17 +11435,17 @@ SHA-256: `1b912703e2d64f91c99c675b8f805b01076c8325b905c1218ad81ef0b24909d5`
 | `time` | required | `number` |
 | `type` | required | `"session/title"` |
 
-<a id="persistence-type-sha256-e64d7dfddd7c2770c2fb40a62ac0ce355892263992aad7a79982f5cb2c90ad44"></a>
+<a id="persistence-type-sha256-a99f505cb6c21b5c650d8736254021d605f2ccc7890b8d8724f86c71b898c507"></a>
 
 <a id="persistence-type-eventsessiontitle-llm-request"></a>
 
 ### `{ type: "session/title-llm-request" }`
 
-SHA-256: `e64d7dfddd7c2770c2fb40a62ac0ce355892263992aad7a79982f5cb2c90ad44`
+SHA-256: `a99f505cb6c21b5c650d8736254021d605f2ccc7890b8d8724f86c71b898c507`
 
 | Property | Presence | Type |
 |---|---|---|
-| `data` | required | [`SessionTitleLlmRequestEventData`](#persistence-type-sha256-b66cd9fe5233158f5d4d54301c4665fb5378e4a4f44d18193640cf81e1190fa4) |
+| `data` | required | [`SessionTitleLlmRequestEventData`](#persistence-type-sha256-225de098cf9fb408da296bb481f99f420cdf1add61b8cc721ccfb86d3a3db0de) |
 | `ignorable` | optional | `true` |
 | `seq` | required | `number` |
 | `time` | required | `number` |
@@ -11790,17 +11820,17 @@ Sources: [`packages/llm/llm/src/types.ts:939`](../packages/llm/llm/src/types.ts)
 | `type` | required | `"usage"` |
 | `usage` | required | [`TokenUsage`](#persistence-type-sha256-fec5442b9ee4122e10514d81d5a43648003fe8bfb7ee2ba50c0cdbdd383ed394) |
 
-<a id="persistence-type-sha256-3e93db72f5ebb4ff1b0ff879e29c9f1e6dd11cbbe0f122e335edc8e015017cae"></a>
+<a id="persistence-type-sha256-c9a1b66717a2d6c3ef414aa6a07f3f85f919a26102cab3434d7d36153a97fe5c"></a>
 
 <a id="persistence-type-eventusermessage"></a>
 
 ### `{ type: "user/message" }`
 
-SHA-256: `3e93db72f5ebb4ff1b0ff879e29c9f1e6dd11cbbe0f122e335edc8e015017cae`
+SHA-256: `c9a1b66717a2d6c3ef414aa6a07f3f85f919a26102cab3434d7d36153a97fe5c`
 
 | Property | Presence | Type |
 |---|---|---|
-| `data` | required | [`UserMessage`](#persistence-type-sha256-8491cfd0610b7ddd1e7b2a7d0eccff55bd127edbc1490e6cefecdcf88050ba23) |
+| `data` | required | [`UserMessage`](#persistence-type-sha256-4d61f378138da0f1c12ad102998dae48e945792cf85763d7a701a3fbbaf3281c) |
 | `ignorable` | optional | `true` |
 | `seq` | required | `number` |
 | `sourceEventSeqs` | optional | [`number[]`](#persistence-type-sha256-5d03ba38734809bcbd2a55221bd938b3b3fc34b49bb686c6113e9e4931e3aa78) |

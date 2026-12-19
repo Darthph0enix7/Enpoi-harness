@@ -6148,7 +6148,7 @@ export interface PresetSelectionConfig {
 ## `@deepseek-ai/dsh-tool-subagent-control`
 
 - `inject`: `tools` · `subagents` · `agents` · `systemPrompt`
-- `source`: [`packages/subagent/tool-subagent-control/src/index.ts:25`](../packages/subagent/tool-subagent-control/src/index.ts)
+- `source`: [`packages/subagent/tool-subagent-control/src/index.ts:26`](../packages/subagent/tool-subagent-control/src/index.ts)
 
 ```ts config-catalog
 /** Optional subagent control tools. */
@@ -6333,6 +6333,36 @@ export interface Config {
 export type ApprovalPolicy = 'ask' | 'never'
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-user-approval -->
+
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-user-questions -->
+<a id="deepseek-aidsh-user-questions"></a>
+
+## `@deepseek-ai/dsh-user-questions`
+
+- `source`: [`packages/interaction/user-questions/src/index.ts:66`](../packages/interaction/user-questions/src/index.ts)
+
+```ts config-catalog
+/** Plugin config for the user-questions service. */
+export interface Config {
+  /** Subagent child-question routing settings. */
+  subagentQuestions?: SubagentQuestionsSettings
+}
+
+/** Subagent child-question routing settings (`subagentQuestions`). */
+export interface SubagentQuestionsSettings {
+  /**
+   * Route a subagent child's question to its dispatching parent agent first.
+   * Defaults to true; false keeps the previous direct behaviour.
+   */
+  routeToParent?: boolean
+  /**
+   * Seconds the parent has to answer or escalate the child's question before
+   * it goes straight to the user. Defaults to 120.
+   */
+  parentTimeoutSec?: number
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-user-questions -->
 
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-web -->
 <a id="deepseek-aidsh-web"></a>
@@ -6948,7 +6978,6 @@ export interface Config {
 | `@deepseek-ai/dsh-tool-session-control` | `tools` · `sessionController` · `workspaceRegistry` | [`packages/session/tool-session-control/src/index.ts`](../packages/session/tool-session-control/src/index.ts) |
 | `@deepseek-ai/dsh-tool-session-list` | `tools` · `sessions` · `sessionQuery` · `workspaceRegistry` · `sessionProjections` | [`packages/session-query/tool-session-list/src/index.ts`](../packages/session-query/tool-session-list/src/index.ts) |
 | `@deepseek-ai/dsh-tools` | `systemPrompt` | [`packages/core/tools/src/index.ts`](../packages/core/tools/src/index.ts) |
-| `@deepseek-ai/dsh-user-questions` | — | [`packages/interaction/user-questions/src/index.ts`](../packages/interaction/user-questions/src/index.ts) |
 | `@deepseek-ai/dsh-web-setup` | `configEditor` | [`packages/web/web-setup/src/index.ts`](../packages/web/web-setup/src/index.ts) |
 | `@deepseek-ai/dsh-webhook` | `agents` · `agentDefaultModel` · `agentPresets` · `permissionPresets` · `sessionTitle` · `workspaceRegistry` | [`packages/experimental/webhook/src/index.ts`](../packages/experimental/webhook/src/index.ts) |
 | `@deepseek-ai/dsh-workspace` | `storageDomain` · `sessionPersistence` | [`packages/workspace/workspace/src/index.ts`](../packages/workspace/workspace/src/index.ts) |

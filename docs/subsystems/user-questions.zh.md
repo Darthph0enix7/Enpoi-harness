@@ -237,6 +237,27 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 
 ```ts cordis-catalog
 /**
+ * Answer one pending child question as the user would.
+ * @param agent - Live dispatching parent agent.
+ * @param childId - Child session id, tree name, or unique role label.
+ * @param answer - Natural-language answer text.
+ * @returns Receipt naming the child and the structured batch delivered to it.
+ */
+answerChild(agent: Agent, childId: string, answer: string): { childId: string; role: string }
+
+/**
+ * Forward one pending child question to the normal user question card,
+ * optionally prefixed with the parent's framing. The user's answer resolves
+ * the child's waiting call.
+ * @param agent - Live dispatching parent agent.
+ * @param childId - Child session id, tree name, or unique role label.
+ * @param framing - Optional lead-in prepended to the child's question.
+ * @param signal - Parent tool-call cancellation for the user card.
+ * @returns Receipt carrying the user's answer once it settles.
+ */
+async escalateChildToUser( agent: Agent, childId: string, framing?: string, signal?: AbortSignal, ): Promise<{ childId: string; role: string }>
+
+/**
  * Answer a continued question. The reply is steered into the agent as a
  * user message whose source names the call; that message is also the
  * record that closes the question in the projection.

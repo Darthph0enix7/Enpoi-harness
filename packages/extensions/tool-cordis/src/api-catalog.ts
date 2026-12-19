@@ -6055,6 +6055,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: '`ctx.userQuestions`: validation plus the scoped answerer waterfall.',
     methods: [
       {
+        signature: 'answerChild(agent: Agent, childId: string, answer: string): { childId: string; role: string }',
+        description: 'Answer one pending child question as the user would.',
+        parameters: [{ name: 'agent', description: 'Live dispatching parent agent.' }, { name: 'childId', description: 'Child session id, tree name, or unique role label.' }, { name: 'answer', description: 'Natural-language answer text.' }],
+        returns: 'Receipt naming the child and the structured batch delivered to it.',
+      },
+      {
+        signature: 'async escalateChildToUser( agent: Agent, childId: string, framing?: string, signal?: AbortSignal, ): Promise<{ childId: string; role: string }>',
+        description: 'Forward one pending child question to the normal user question card, optionally prefixed with the parent\'s framing. The user\'s answer resolves the child\'s waiting call.',
+        parameters: [{ name: 'agent', description: 'Live dispatching parent agent.' }, { name: 'childId', description: 'Child session id, tree name, or unique role label.' }, { name: 'framing', description: 'Optional lead-in prepended to the child\'s question.' }, { name: 'signal', description: 'Parent tool-call cancellation for the user card.' }],
+        returns: 'Receipt carrying the user\'s answer once it settles.',
+      },
+      {
         signature: '@Remote answer(agent: Agent, callId: ToolCallId, answer: AskUserQuestionAnswer): boolean',
         description: 'Answer a continued question. The reply is steered into the agent as a user message whose source names the call; that message is also the record that closes the question in the projection.\n\nThe only call this method can answer is one the projection lists as `continued` on this Session, and it steers a user message into the running turn, so it speaks for the person the Session runs for. A LiveShare reader reaches it through the Session read role, which is safe only while an approval question cannot become `continued`: the projection tracks only calls made under the timed `ask_user_question` schema, and a call becomes `continued` only by returning the pending result a timed wait produces (or, for PTC, a pending dispatch) or by resume repair recording `TOOL_OUTCOME_UNKNOWN` for a call the process never finished. Plan review (`plan-review`) and the CUA approvals (`approval`) reach `ctx.userQuestions.ask` without a `wait` and without a `timeout`, so their result is a settled answer, an abort, or a failure, never a pending result, and they stay out of the projection. A future approval surface must keep asking without `wait`/`timeout`, or it must gain its own owner-only gate; giving it a timed form makes an approval answerable by a share viewer.',
         parameters: [{ name: 'agent', description: 'Live root agent for the owning Session.' }, { name: 'callId', description: 'Continued question identity.' }, { name: 'answer', description: 'Complete structured answer batch, one item per question of the call.' }],
