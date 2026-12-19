@@ -7884,6 +7884,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type AttachmentId = Branded<\'AttachmentId\'>;',
   },
   {
+    name: 'AttemptDeadlineOptions',
+    declaration: 'export interface AttemptDeadlineOptions {\n    readonly firstByteMs?: number;\n    readonly idleMs?: number;\n}',
+  },
+  {
     name: 'AuthenticationProvider',
     declaration: 'export interface AuthenticationProvider {\n    authenticate(request: ConnectionTrustRequest): PeerScope | undefined;\n}',
   },
@@ -9453,7 +9457,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'GenerateOptions',
-    declaration: 'export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {\n    provider: string;\n    model: string;\n    chain?: string;\n    reasoningEffort?: ReasoningEffortId;\n    messages: RequestMessage[];\n    system?: string;\n    tools?: ToolSchema[];\n    toolHistory?: ToolHistory;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: Purpose;\n}',
+    declaration: 'export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {\n    provider: string;\n    model: string;\n    chain?: string;\n    reasoningEffort?: ReasoningEffortId;\n    messages: RequestMessage[];\n    system?: string;\n    tools?: ToolSchema[];\n    toolHistory?: ToolHistory;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: Purpose;\n    attemptDeadlines?: AttemptDeadlineOptions;\n}',
   },
   {
     name: 'GenericCallView',
@@ -9837,7 +9841,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmFailure',
-    declaration: 'export interface LlmFailure {\n    readonly message: string;\n    readonly code: string;\n    readonly status?: number;\n    readonly providerRetryAfterMs?: number;\n    readonly requestId?: ProviderRequestId;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly offloadImages?: number;\n}',
+    declaration: 'export interface LlmFailure {\n    readonly message: string;\n    readonly code: string;\n    readonly status?: number;\n    readonly providerRetryAfterMs?: number;\n    readonly requestId?: ProviderRequestId;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly offloadImages?: number;\n    readonly pool?: LlmPoolFailureSummary;\n}',
   },
   {
     name: 'LlmImageRequestPrice',
@@ -9896,8 +9900,24 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface LlmNativeFileTokenReserve {\n    readonly perFile: number;\n    readonly perByte: number;\n}',
   },
   {
+    name: 'LlmPoolAttemptFailure',
+    declaration: 'export interface LlmPoolAttemptFailure {\n    readonly identity: string;\n    readonly category: LlmPoolFailureCategory;\n    readonly detail: string;\n}',
+  },
+  {
+    name: 'LlmPoolFailureCategory',
+    declaration: 'export type LlmPoolFailureCategory = \'auth\' | \'subscription\' | \'entitlement\' | \'quota\' | \'rate_limit\' | \'model_unavailable\' | \'timeout\' | \'idle\' | \'stream_closed\' | \'malformed\' | \'provider_5xx\' | \'unknown\';',
+  },
+  {
+    name: 'LlmPoolFailureScope',
+    declaration: 'export type LlmPoolFailureScope = \'key\' | \'model\' | \'provider\';',
+  },
+  {
+    name: 'LlmPoolFailureSummary',
+    declaration: 'export interface LlmPoolFailureSummary {\n    readonly category: LlmPoolFailureCategory;\n    readonly scope: LlmPoolFailureScope;\n    readonly resetAt?: number;\n    readonly attempts: readonly LlmPoolAttemptFailure[];\n}',
+  },
+  {
     name: 'LlmPoolIdentityStatus',
-    declaration: 'export interface LlmPoolIdentityStatus {\n    id: string;\n    credentialRef: string;\n    priority?: number;\n    enabled?: boolean;\n    cooldownUntil: number;\n    consecutiveFailures: number;\n    lastStatus?: number;\n    lastError?: string;\n    quota?: {\n        remainingFraction?: number | null;\n        resetTime?: string | number | null;\n        source?: string;\n    };\n}',
+    declaration: 'export interface LlmPoolIdentityStatus {\n    id: string;\n    credentialRef: string;\n    priority?: number;\n    enabled?: boolean;\n    cooldownUntil: number;\n    consecutiveFailures: number;\n    lastStatus?: number;\n    lastError?: string;\n    quota?: {\n        remainingFraction?: number | null;\n        resetTime?: string | number | null;\n        source?: string;\n    };\n    state?: \'ready\' | \'cooling\' | \'dead\';\n    stateDetail?: string;\n    deadSince?: number;\n}',
   },
   {
     name: 'LlmPoolOperations',
