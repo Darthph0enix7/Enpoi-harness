@@ -240,8 +240,8 @@
   en: 5775e52a72c0ce94
   zh: fa211a35b4660c10
 /session-persistence-event-catalog/events/session/session-title-llm-request-log-only:
-  en: 59b02baa2be32ca0
-  zh: 3637c99652ca89cf
+  en: 31b425cc353156bb
+  zh: c4b1de328d2e0d47
 /session-persistence-event-catalog/events/session-log-deepseek:
   en: 7b827672c80aecdd
   zh: 7b827672c80aecdd
@@ -1623,8 +1623,8 @@
   en: 07c65c0eeb387643
   zh: c12c14a274ab11b6
 /session-persistence-event-catalog/resolved-persistence-types/sessiontitlellmrequesteventdata:
-  en: 1c1c8400f7daa94a
-  zh: 295889db1535a4eb
+  en: 2bd0d04157782686
+  zh: 5a0fee058db04983
 /session-persistence-event-catalog/resolved-persistence-types/sessiontitlesource:
   en: 8e07874aa7841b0b
   zh: d93527a0f8837075

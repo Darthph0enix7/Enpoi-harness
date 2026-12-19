@@ -26,6 +26,7 @@ import type {
   ContentBlock,
   FinishReason,
   GenerateOptions,
+  StreamChunk,
   LlmResolvedModelInfo,
   Message,
   ReasoningEffortId,
@@ -299,9 +300,42 @@ export async function executeSessionTitleLlm(
   })
   callDeadline.signal.throwIfAborted()
   const assembler = new BlockAssembler()
-  for await (const chunk of call.stream(options)) {
-    callDeadline.signal.throwIfAborted()
-    assembler.push(chunk)
+  // Race each iterator demand with the request deadline: an adapter that
+  // stalls mid-stream and ignores its abort signal must not hold the title
+  // task past `timeoutMs`. The abandoned demand is swallowed rather than awaited.
+  const swallow = (promise: Promise<unknown> | undefined): void => {
+    try { void promise?.catch(() => undefined) } catch { /* teardown is best effort */ }
+  }
+  let rejectAbort: ((reason: unknown) => void) | undefined
+  const abortPromise = new Promise<never>((_, reject) => { rejectAbort = reject })
+  swallow(abortPromise)
+  const onAbort = (): void => {
+    rejectAbort?.(callDeadline.signal.reason ?? new Error('session-title request aborted'))
+  }
+  if (callDeadline.signal.aborted) onAbort()
+  else callDeadline.signal.addEventListener('abort', onAbort, { once: true })
+  const iterator = call.stream(options)[Symbol.asyncIterator]()
+  try {
+    for (;;) {
+      let result: IteratorResult<StreamChunk>
+      const next = iterator.next()
+      try {
+        result = await Promise.race([next, abortPromise])
+      } catch (error: unknown) {
+        swallow(next)
+        try {
+          swallow(iterator.return?.(undefined))
+        } catch {
+          // Teardown is best effort; the deadline already settled this call.
+        }
+        throw error
+      }
+      if (result.done) break
+      callDeadline.signal.throwIfAborted()
+      assembler.push(result.value)
+    }
+  } finally {
+    callDeadline.signal.removeEventListener('abort', onAbort)
   }
   callDeadline.signal.throwIfAborted()
   const finish = terminalFinish(assembler.finish)

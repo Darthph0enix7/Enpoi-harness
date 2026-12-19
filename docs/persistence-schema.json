@@ -193,7 +193,7 @@
     {"digest":"21fb6a90d5068f6a0003b7ab316ed2f56342477146a65c00db0f13c4d8df667d","names":[],"sources":[]},
     {"digest":"2235d957bf4b7c6cf959231d480f0ba1f3a6d72d82981493fb6c7c963021d3d5","names":[],"sources":["packages/session/working-directory/src/index.ts:49"]},
     {"digest":"224aa11d4d5f88c450822d01b99e6ca5e3a9c7f26a5ede10bae33384a09ef4dc","names":[],"sources":[]},
-    {"digest":"225de098cf9fb408da296bb481f99f420cdf1add61b8cc721ccfb86d3a3db0de","names":["packages/session/session-title-llm/src/index.ts#SessionTitleLlmRequestEventData"],"sources":["packages/session/session-title-llm/src/index.ts:43"]},
+    {"digest":"225de098cf9fb408da296bb481f99f420cdf1add61b8cc721ccfb86d3a3db0de","names":["packages/session/session-title-llm/src/index.ts#SessionTitleLlmRequestEventData"],"sources":["packages/session/session-title-llm/src/index.ts:44"]},
     {"digest":"2266e44ee32ac921b518b86541995111b5a07fe2c0983550541752e34cb38ee5","names":["packages/compaction/context-engine/src/keeper-schema.ts#KeeperMemoryCandidate"],"sources":["packages/compaction/context-engine/src/keeper-schema.ts:56"]},
     {"digest":"22c6899a78214dd841c266348ae997027ef391174ddb21127f1b71dc1b362824","names":["packages/core/session/src/types.ts#SessionHeader"],"sources":["packages/core/session/src/types.ts:97"]},
     {"digest":"22f6f37d2e289d9af174338c4c8cc493b4fb4b34390def7f6269ff60e5f0e8f3","names":[],"sources":[]},

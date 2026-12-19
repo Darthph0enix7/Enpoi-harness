@@ -1023,3 +1023,301 @@ describe('context v2 keeper timeouts, late upgrade, chunking and pool rotation (
     expect(runtime?.circuits.get('freekp/free-model')?.openUntil ?? 0).toBe(0)
   })
 })
+
+// W102: per-attempt Keeper deadlines, full-chain failover and visible failure.
+class HangingAdapter extends LlmAdapter {
+  calls = 0
+
+  constructor(private readonly mode: 'never' | 'after-first' | 'fail-once' | 'answer') {
+    super()
+  }
+
+  override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    return Promise.resolve({
+      provider,
+      id: model,
+      name: 'hanging keeper seat',
+      context: { contextWindow: 128_000, source: 'configured' },
+      defaultMaxTokens: 4_000,
+    })
+  }
+
+  async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.calls += 1
+    if (this.mode === 'never') {
+      await new Promise<never>(() => {})
+      return
+    }
+    if (this.mode === 'fail-once' && this.calls === 1) {
+      throw new Error('transient upstream failure')
+    }
+    if (this.mode === 'after-first') {
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text: 'partial answer' }
+      await new Promise<never>(() => {})
+      return
+    }
+    const prompt = options.messages
+      .flatMap(message => message.content)
+      .map(block => block.type === 'text' ? block.text : '')
+      .join('\n')
+    const match = /CHUNK \d+ · seq (\d+)\.\.(\d+)/u.exec(prompt)
+    const json = JSON.stringify({
+      title: 'Answered after failover',
+      period: { fromSeq: Number(match?.[1] ?? 0), toSeq: Number(match?.[2] ?? 0) },
+      summary: ['A later link answered the Keeper chunk.'],
+      userDirectives: [],
+      decisions: [],
+      changes: [],
+      fixes: [],
+      openItems: [],
+      vision: [],
+      memoryCandidates: [],
+    })
+    for (const chunk of textChunks(json)) yield chunk
+  }
+}
+
+function keeperOrchestration(keeper: Record<string, unknown>, personas?: Record<string, unknown>): Record<string, unknown> {
+  return {
+    parameters: {
+      context: {
+        engine: 'v2',
+        budget: { minWorkingTokens: 0, overrides: { [`${MODEL}/${MODEL}`]: { soft: 1_500, hard: 2_100, tail: 300 } } },
+        keeper: { chain: 'free', enabled: true, ...keeper },
+      },
+    },
+    ...(personas === undefined ? {} : { personas }),
+  }
+}
+
+describe('context v2 keeper deadlines and failover (W102)', () => {
+  it('resolves every member of a configured selector group in declared order through resolveWhenReady', async () => {
+    const h = await harness(turnScript(2), 1_500, false, false, 0, undefined, false, keeperOrchestration({ chain: 'free' }))
+    await drive(h, 2)
+    h.ctx.reflect.provide('modelChains', {
+      resolve: () => undefined,
+      resolveWhenReady: async (id: string) => id === 'free'
+        ? {
+          links: [
+            { provider: 'one', model: 'first' },
+            { provider: 'two', model: 'second' },
+            { provider: 'three', model: 'third' },
+          ],
+        }
+        : undefined,
+    })
+    const settings = readContextSettings(h.ctx)
+    const route = await resolveKeeperRoute(h.ctx, settings, h.agent.session)
+    expect(route?.source).toBe('configured')
+    expect(route?.links.slice(0, 3)).toEqual([
+      { provider: 'one', model: 'first' },
+      { provider: 'two', model: 'second' },
+      { provider: 'three', model: 'third' },
+    ])
+  })
+
+  it('fails over from a first link that never yields and lands Keeper well before the hold', async () => {
+    const h = await harness(turnScript(4), 1_500, false, false, 0, undefined, false, keeperOrchestration({
+      chain: 'free',
+      firstByteTimeoutSec: 1,
+      idleTimeoutSec: 1,
+      requestTimeoutSec: 5,
+      softFailureCooldownSec: 7,
+      holdTimeoutSec: 60,
+    }))
+    await drive(h, 4)
+    const stall = new HangingAdapter('never')
+    const live = new HangingAdapter('answer')
+    h.ctx.llm.registerAdapter(['stall'], stall)
+    h.ctx.llm.registerAdapter(['live'], live)
+    h.ctx.reflect.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { links: [{ provider: 'stall', model: 'one' }, { provider: 'live', model: 'two' }] }
+        : undefined,
+    })
+    const controller = new ContextV2Fold(h.ctx)
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    const startedAt = Date.now()
+    expect(await controller.prepare(h.agent, budget, settings, { force: true, awaitKeeper: true })).toBe(true)
+    const elapsed = Date.now() - startedAt
+    expect(elapsed).toBeLessThan(5_000)
+    expect(stall.calls).toBe(1)
+    expect(live.calls).toBeGreaterThanOrEqual(1)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+    const telemetry = h.events.find(event => event.type === 'compaction/telemetry' && event.data.phase === 'end')
+    expect(telemetry?.type).toBe('compaction/telemetry')
+    if (telemetry?.type === 'compaction/telemetry') {
+      expect(telemetry.data.keeperStatus).toBe('finished')
+      expect(telemetry.data.keeperFailure).toBeUndefined()
+      expect(telemetry.data.answeredProvider).toBe('live')
+      expect(telemetry.data.answeredModel).toBe('two')
+    }
+    expect(h.events.some(event => event.type === 'context/compartment'
+      && event.data.compartment.tier === 'keeper'
+      && event.data.compartment.sourceRoute === 'live/two')).toBe(true)
+    const runtime = (controller as unknown as {
+      runs: WeakMap<Session, { circuits: Map<string, { failures: number; openUntil: number }> }>
+    }).runs.get(h.agent.session)
+    const circuit = runtime?.circuits.get('stall/one')
+    expect(circuit?.failures).toBe(1)
+    expect((circuit?.openUntil ?? 0) - Date.now()).toBeGreaterThan(0)
+    expect((circuit?.openUntil ?? 0) - Date.now()).toBeLessThanOrEqual(8_000)
+  })
+
+  it('fails over when the first link stalls after its first chunk (idle deadline)', async () => {
+    const h = await harness(turnScript(4), 1_500, false, false, 0, undefined, false, keeperOrchestration({
+      chain: 'free',
+      firstByteTimeoutSec: 2,
+      idleTimeoutSec: 1,
+      requestTimeoutSec: 5,
+      holdTimeoutSec: 60,
+    }))
+    await drive(h, 4)
+    const stall = new HangingAdapter('after-first')
+    const live = new HangingAdapter('answer')
+    h.ctx.llm.registerAdapter(['stall'], stall)
+    h.ctx.llm.registerAdapter(['live'], live)
+    h.ctx.reflect.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { links: [{ provider: 'stall', model: 'one' }, { provider: 'live', model: 'two' }] }
+        : undefined,
+    })
+    const controller = new ContextV2Fold(h.ctx)
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    const startedAt = Date.now()
+    expect(await controller.prepare(h.agent, budget, settings, { force: true, awaitKeeper: true })).toBe(true)
+    expect(Date.now() - startedAt).toBeLessThan(5_000)
+    expect(stall.calls).toBe(1)
+    expect(live.calls).toBeGreaterThanOrEqual(1)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+    const telemetry = h.events.find(event => event.type === 'compaction/telemetry' && event.data.phase === 'end')
+    expect(telemetry?.type === 'compaction/telemetry' ? telemetry.data.keeperStatus : undefined).toBe('finished')
+    expect(h.events.some(event => event.type === 'context/compartment'
+      && event.data.compartment.tier === 'keeper'
+      && event.data.compartment.sourceRoute === 'live/two')).toBe(true)
+  })
+
+  it('reports a visible all-links failure listing every tried link before the hold', async () => {
+    const h = await harness(turnScript(4), 1_500, false, false, 0, undefined, false, keeperOrchestration({
+      chain: 'free',
+      firstByteTimeoutSec: 1,
+      idleTimeoutSec: 1,
+      requestTimeoutSec: 2,
+      failoverRounds: 1,
+      holdTimeoutSec: 30,
+    }))
+    await drive(h, 4)
+    const stallA = new HangingAdapter('never')
+    const stallB = new HangingAdapter('never')
+    h.ctx.llm.registerAdapter(['stallA'], stallA)
+    h.ctx.llm.registerAdapter(['stallB'], stallB)
+    h.ctx.reflect.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { links: [{ provider: 'stallA', model: 'a' }, { provider: 'stallB', model: 'b' }] }
+        : undefined,
+    })
+    const controller = new ContextV2Fold(h.ctx)
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    const startedAt = Date.now()
+    expect(await controller.prepare(h.agent, budget, settings, { force: true, awaitKeeper: true })).toBe(true)
+    expect(Date.now() - startedAt).toBeLessThan(7_000)
+    expect(stallA.calls).toBe(1)
+    expect(stallB.calls).toBe(1)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+    const telemetry = h.events.find(event => event.type === 'compaction/telemetry' && event.data.phase === 'end')
+    expect(telemetry?.type).toBe('compaction/telemetry')
+    if (telemetry?.type === 'compaction/telemetry') {
+      expect(telemetry.data.keeperStatus).toBe('failed')
+      expect(telemetry.data.keeperFailure?.reason).toContain('stallA/a')
+      expect(telemetry.data.keeperFailure?.reason).toContain('stallB/b')
+      expect(telemetry.data.keeperFailure?.reason).toContain('timeout')
+      expect(telemetry.data.keeperFailure?.reason).not.toContain('did not finish within')
+    }
+  })
+
+  it('skips a link cooling in the shared runtime route-health ledger when a live member remains', async () => {
+    const h = await harness(turnScript(4), 1_500, false, false, 0, undefined, false, keeperOrchestration({
+      chain: 'free',
+      firstByteTimeoutSec: 1,
+      idleTimeoutSec: 1,
+      requestTimeoutSec: 3,
+      holdTimeoutSec: 30,
+    }))
+    await drive(h, 4)
+    const cool = new HangingAdapter('never')
+    const live = new HangingAdapter('answer')
+    h.ctx.llm.registerAdapter(['cool'], cool)
+    h.ctx.llm.registerAdapter(['live'], live)
+    h.ctx.reflect.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { links: [{ provider: 'cool', model: 'c' }, { provider: 'live', model: 'l' }] }
+        : undefined,
+    })
+    const llm = h.ctx.llm as unknown as { routeHealth: () => readonly unknown[] }
+    const originalHealth = llm.routeHealth.bind(llm)
+    llm.routeHealth = () => [
+      ...originalHealth(),
+      { provider: 'cool', model: 'c', class: 'server', failures: 1, code: 'TIMEOUT', coolingUntil: Date.now() + 60_000, cooling: true },
+    ]
+    const controller = new ContextV2Fold(h.ctx)
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budget, settings, { force: true, awaitKeeper: true })).toBe(true)
+    expect(cool.calls).toBe(0)
+    expect(live.calls).toBeGreaterThanOrEqual(1)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+    const telemetry = h.events.find(event => event.type === 'compaction/telemetry' && event.data.phase === 'end')
+    expect(telemetry?.type === 'compaction/telemetry' ? telemetry.data.keeperStatus : undefined).toBe('finished')
+  })
+
+  it('retries a failed link on the next failover round', async () => {
+    const h = await harness(turnScript(4), 1_500, false, false, 0, undefined, false, keeperOrchestration({
+      chain: 'free',
+      firstByteTimeoutSec: 1,
+      idleTimeoutSec: 1,
+      requestTimeoutSec: 3,
+      failoverRounds: 2,
+      holdTimeoutSec: 30,
+    }))
+    await drive(h, 4)
+    const flaky = new HangingAdapter('fail-once')
+    h.ctx.llm.registerAdapter(['flaky'], flaky)
+    h.ctx.reflect.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { links: [{ provider: 'flaky', model: 'one' }] }
+        : undefined,
+    })
+    const controller = new ContextV2Fold(h.ctx)
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budget, settings, { force: true, awaitKeeper: true })).toBe(true)
+    expect(flaky.calls).toBe(2)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+    const telemetry = h.events.find(event => event.type === 'compaction/telemetry' && event.data.phase === 'end')
+    expect(telemetry?.type === 'compaction/telemetry' ? telemetry.data.keeperStatus : undefined).toBe('finished')
+  })
+})
