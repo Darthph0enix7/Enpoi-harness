@@ -38,6 +38,7 @@ interface FakeOptions {
   delayMs?: number
   returnsUndefined?: boolean
   never?: boolean
+  extraStatus?: Record<string, unknown>
 }
 
 function fakeEmbedder(options: FakeOptions = {}): EmbedderLike & { warmups: number; calls: { texts: readonly string[]; kind: string }[]; model: EmbedModelLike; statusState: string } {
@@ -50,7 +51,7 @@ function fakeEmbedder(options: FakeOptions = {}): EmbedderLike & { warmups: numb
     calls: [] as { texts: readonly string[]; kind: string }[],
     statusState: options.state ?? 'ready',
     status() {
-      return { state: embedder.statusState, modelId: embedder.model.id, reason: 'fake', lastError: options.summary }
+      return { state: embedder.statusState, modelId: embedder.model.id, reason: 'fake', lastError: options.summary, ...options.extraStatus }
     },
     async resolve() {
       const current = embedder.model
@@ -255,4 +256,24 @@ it('changes status.embed.fingerprint and emits embed.changed when the active fin
   expect(second.embed).toMatchObject({ model: 'second-model', fingerprint: { model: 'second-model', revision: 'rev-ccc' } })
   await h.monitor.check()
   expect(h.core.replay(0).filter(event => event.type === 'embed.changed')).toHaveLength(1)
+})
+
+it('exposes lastCrashReason, crashCount and circuitOpenUntil in embed.status and status.get (A4)', async () => {
+  const embedder = fakeEmbedder({
+    state: 'circuit-open',
+    extraStatus: { lastCrashReason: 'CPU watchdog: 95% for over 60 s', crashCount: 3, circuitOpenUntil: 1_900_000_000_000 },
+  })
+  const h = await embedHarness(embedder)
+  const response = await h.status('')
+  expect(response.status).toBe(200)
+  expect(response.json).toMatchObject({
+    ok: true, state: 'unavailable',
+    lastCrashReason: 'CPU watchdog: 95% for over 60 s', crashCount: 3, circuitOpenUntil: 1_900_000_000_000,
+  })
+  expect(() => validateEmbedStatus(response.json)).not.toThrow()
+  const snapshot = await h.hubStatus() as { embed?: Record<string, unknown> }
+  expect(snapshot.embed).toMatchObject({
+    lastCrashReason: 'CPU watchdog: 95% for over 60 s', crashCount: 3, circuitOpenUntil: 1_900_000_000_000,
+  })
+  expect(() => validateEmbedStatus(snapshot.embed)).not.toThrow()
 })

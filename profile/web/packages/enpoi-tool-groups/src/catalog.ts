@@ -84,7 +84,7 @@ export const SHIPPED_SEAT_POLICIES: Readonly<Record<string, SeatToolGroupPolicy>
     unlisted: 'deny',
     groups: Object.freeze({
       core: true, agents: true, memory: true, mcp: true, 'mcp-browser': true,
-      jarvis: true, 'jarvis-admin': true,
+      jarvis: true, 'jarvis-admin': true, scripts: true,
       peer: true, 'peer-host': true, 'peer-admin': true,
     }),
   }),
@@ -211,16 +211,29 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     members: ['send_message', 'list_agents', 'wait_agent', 'interrupt_agent'],
   },
   {
-    // Root seats only: the optimizer refuses non-root seats and Jarvis has no
-    // session scripts to run, so both tools stay hidden from Jarvis.
+    // Root seats only: the optimizer refuses non-root seats, so optimize_tools
+    // stays a root-only on-demand family.
     id: 'tuning',
     label: 'Tool tuning',
-    purpose: 'optimize the session tool surface and run session-local scripts',
+    purpose: 'optimize the session tool surface',
     mode: 'on-demand',
     preAttach: [],
     seats: ['orchestrator', 'sysadmin', 'creator'],
     enabled: true,
-    members: ['optimize_tools', 'run_session_script'],
+    members: ['optimize_tools'],
+  },
+  {
+    // Session scripts created by tool optimization run through normal bash
+    // policy and must stay visible to subagent children (owner decision
+    // 2026-12-19); static and group-list visible on every seat, including
+    // Jarvis (turned on in the Jarvis seat policy above).
+    id: 'scripts',
+    label: 'Session scripts',
+    purpose: 'run session-created scripts (available to subagent children too)',
+    mode: 'static',
+    preAttach: [],
+    enabled: true,
+    members: ['run_session_script'],
   },
   {
     id: 'goals',
@@ -474,7 +487,7 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     mode: 'static',
     preAttach: [],
     enabled: true,
-    members: ['mcp__*'],
+    members: ['mcp', 'mcp__*'],
   },
   {
     id: 'mcp-browser',

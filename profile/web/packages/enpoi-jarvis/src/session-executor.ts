@@ -194,6 +194,8 @@ export class SessionExecutor implements Executor {
   private readonly notesDedupe = new NotesDedupe()
   private readonly routeRefusals = new Map<string, string>()
   private readonly declaredEffectByJob = new Map<string, 'none' | 'applied' | 'unknown'>()
+  private readonly providerAttempts = new Map<string, string[]>()
+  private readonly providerFailureByJob = new Map<string, { readonly summary: string; readonly everyRouteFailed: boolean }>()
   private readonly traces = new Map<string, TraceRecorder>()
   private readonly usages = new Map<string, UsageAccumulator>()
   private readonly traceSlots = new WeakMap<object, { jobId: string; seq: number; startedAt: number }>()
@@ -359,6 +361,8 @@ export class SessionExecutor implements Executor {
     this.notesDedupe.forget(job.jobId)
     this.traces.delete(job.jobId)
     this.usages.delete(job.jobId)
+    this.providerAttempts.delete(job.jobId)
+    this.providerFailureByJob.delete(job.jobId)
     this.sessionByJob.set(job.jobId, sessionId)
     this.jobBySession.set(sessionId, job)
     // The job may have been cancelled or superseded while the session was being created.
@@ -711,6 +715,72 @@ export class SessionExecutor implements Executor {
     return this.routeRefusals.get(jobId)
   }
 
+  /** Provider/route failure summary when every route failed (doc 120 D1). */
+  providerFailure(jobId: string): { readonly summary: string; readonly everyRouteFailed: boolean } | undefined {
+    return this.providerFailureByJob.get(jobId)
+  }
+
+  /** Record one durable provider-attempt failure (bounded per job). */
+  private recordProviderAttempt(jobId: string, raw: unknown): void {
+    if (typeof raw !== 'object' || raw === null) return
+    const data = raw as Record<string, unknown>
+    const provider = typeof data.provider === 'string' ? data.provider : ''
+    const model = typeof data.model === 'string' ? data.model : ''
+    const code = typeof data.code === 'string' ? data.code : 'UNKNOWN'
+    const message = typeof data.message === 'string' ? data.message.replace(/\s+/gu, ' ').trim().slice(0, 300) : ''
+    const next = typeof data.next === 'object' && data.next !== null
+      ? (() => {
+          const row = data.next as Record<string, unknown>
+          return typeof row.provider === 'string' && typeof row.model === 'string' ? `${row.provider}/${row.model}` : typeof row.identity === 'string' ? row.identity : ''
+        })()
+      : ''
+    const label = `${provider === '' ? 'provider' : provider}/${model === '' ? 'model' : model}`
+    const line = `${label}: ${code}${message === '' ? '' : ` (${message})`}${next === '' ? '' : ` → ${next}`}`
+    const list = this.providerAttempts.get(jobId) ?? []
+    list.push(line.length > 400 ? `${line.slice(0, 399)}…` : line)
+    if (list.length > 8) list.splice(0, list.length - 8)
+    this.providerAttempts.set(jobId, list)
+    while (this.providerAttempts.size > 500) {
+      const oldest = this.providerAttempts.keys().next().value
+      if (oldest === undefined) break
+      this.providerAttempts.delete(oldest)
+    }
+  }
+
+  /** Whether one LlmFailure-like error names a provider/route failure rather than a tool or harness bug. */
+  private isProviderFailure(error: unknown): boolean {
+    if (typeof error !== 'object' || error === null) return false
+    const row = error as Record<string, unknown>
+    const code = typeof row.code === 'string' ? row.code : ''
+    if (code === 'TOOL_ACTIVATION_FAILED' || code === 'UNKNOWN') return false
+    if (['MODEL_CHAIN_EXHAUSTED', 'PROVIDER_POOL_EXHAUSTED', 'TIMEOUT', 'EMPTY_RESPONSE', 'STREAM_CUT', 'STREAM_CLOSED', 'MALFORMED_RESPONSE', 'RATE_LIMIT', 'SERVER', 'TRANSPORT', 'AUTH', 'QUOTA', 'ENTITLEMENT_GATED', 'UPSTREAM'].includes(code)) return true
+    if (/PROVIDER|ROUTE|CHAIN|POOL|TIMEOUT|EMPTY|STREAM|TRANSPORT|UPSTREAM|RATE|QUOTA|AUTH|SERVER/i.test(code)) return true
+    const message = typeof row.message === 'string' ? row.message : ''
+    return /exhausted|all routes|provider.*(unavailable|failed|timeout)|timed? ?out|empty response|connection error/i.test(message)
+  }
+
+  /** Build and store the provider failure summary for one failed turn (doc 120 D1). */
+  private recordProviderFailure(jobId: string, error: unknown): void {
+    const attempts = this.providerAttempts.get(jobId) ?? []
+    const row = typeof error === 'object' && error !== null ? error as Record<string, unknown> : {}
+    const code = typeof row.code === 'string' ? row.code : 'UNKNOWN'
+    const message = typeof row.message === 'string' ? row.message.replace(/\s+/gu, ' ').trim().slice(0, 400) : ''
+    const final = `${code}${message === '' ? '' : `: ${message}`}`
+    const parts = [...attempts.slice(-4)]
+    if (!parts.some(part => part.includes(code))) parts.push(`final: ${final}`)
+    else parts.push(`final: ${code}`)
+    const summary = parts.join('; ')
+    this.providerFailureByJob.set(jobId, {
+      summary: summary.length > 1000 ? `${summary.slice(0, 999)}…` : summary,
+      everyRouteFailed: true,
+    })
+    while (this.providerFailureByJob.size > 500) {
+      const oldest = this.providerFailureByJob.keys().next().value
+      if (oldest === undefined) break
+      this.providerFailureByJob.delete(oldest)
+    }
+  }
+
   /** Explicit effects declaration from the model's final answer, when present. */
   declaredEffects(jobId: string): 'none' | 'applied' | 'unknown' | undefined {
     return this.declaredEffectByJob.get(jobId)
@@ -770,6 +840,10 @@ export class SessionExecutor implements Executor {
     const job = this.jobBySession.get(sessionId)
     if (job === undefined) return
     switch (event.type) {
+      case 'llm/attempt-failed': {
+        this.recordProviderAttempt(job.jobId, event.data)
+        return
+      }
       case 'tool/call': {
         const data = event.data as unknown as { name: string; arguments?: unknown }
         hooks.event({ type: 'job.progress', jobId: job.jobId, fence: job.fence, text: `Using ${data.name}.` })
@@ -833,7 +907,7 @@ export class SessionExecutor implements Executor {
       case 'turn/end': {
         // Only the job's root session turn ends the job; a child's turn/end is not the job end.
         if (this.sessionByJob.get(job.jobId) !== sessionId) return
-        const data = event.data as unknown as { reason: { kind: string } }
+        const data = event.data as unknown as { reason: { kind: string; error?: unknown } }
         const kind = data.reason.kind
         const budget = this.budgets.get(job.jobId)
         const budgetTerminal = budget?.read().terminal === 'budget'
@@ -842,6 +916,11 @@ export class SessionExecutor implements Executor {
           : kind === 'aborted' ? 'cancelled'
             : kind === 'interrupted' ? 'interrupted'
               : 'failed'
+        if (!budgetTerminal && status !== 'done' && status !== 'interrupted' && data.reason.error !== undefined && this.isProviderFailure(data.reason.error)) {
+          this.recordProviderFailure(job.jobId, data.reason.error)
+        } else if (!budgetTerminal && status === 'failed' && (this.providerAttempts.get(job.jobId)?.length ?? 0) > 0) {
+          this.recordProviderFailure(job.jobId, { code: 'PROVIDER_UNAVAILABLE', message: 'model route failed after retries' })
+        }
         const text = this.textByJob.get(job.jobId) ?? ''
         const summary = summarize(text, status)
         const details = text.length > 0 ? text : undefined
@@ -1138,6 +1217,7 @@ function contextText(context: JobContext | undefined): string {
   if (context.devices !== undefined && context.devices.length > 0) lines.push(`Devices:\n- ${context.devices.join('\n- ')}`)
   if (context.rules !== undefined && context.rules.length > 0) lines.push(`Rules:\n- ${context.rules.join('\n- ')}`)
   if (context.knowledge !== undefined && context.knowledge.length > 0) lines.push(`Knowledge:\n${context.knowledge}`)
+  if (context.targets?.includes('harness') === true) lines.push('Targets: harness (editing harness source is permitted for this job; otherwise treat harness source as read-only and report).')
   return lines.join('\n')
 }
 

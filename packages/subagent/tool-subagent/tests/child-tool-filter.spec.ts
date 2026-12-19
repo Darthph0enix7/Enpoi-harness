@@ -229,7 +229,7 @@ describe('dsh-tool-subagent per-child tool filter', () => {
     // The board is read-only for delegated children: the keep floor carries
     // `board_read`, and every mutation is on the shared deny floor so no
     // child catalog offers a tool the plugin refuses at execution.
-    expect(SHARED_CHILD_KEEP).toEqual(['board_read', 'compressor_retrieve', 'ctx_search', 'ctx_expand'])
+    expect(SHARED_CHILD_KEEP).toEqual(['board_read', 'compressor_retrieve', 'ctx_search', 'ctx_expand', 'run_session_script'])
     const requests = [
       await captureRequest('fixer', 'Fixer: patch the parser bug'),
       await captureRequest('librarian', 'Librarian: research the API documentation'),
@@ -344,7 +344,7 @@ describe('dsh-tool-subagent per-child tool filter', () => {
         extendBuiltins: { sharedKeep: { remove: ['board_read'] } },
       },
     })
-    expect(request.toolFilter?.allow).toEqual([...new Set(['read', ...auditedBuiltin('explorer').filter(name => name !== 'read'), 'compressor_retrieve', 'ctx_search', 'ctx_expand'])])
+    expect(request.toolFilter?.allow).toEqual([...new Set(['read', ...auditedBuiltin('explorer').filter(name => name !== 'read'), 'compressor_retrieve', 'ctx_search', 'ctx_expand', 'run_session_script'])])
   })
 
   it('audits extendBuiltins sharedKeep additions against the live registry', async () => {
@@ -387,6 +387,7 @@ describe('dsh-tool-subagent per-child tool filter', () => {
         name !== 'board_read' && name !== 'board_write'
         && name !== 'compressor_retrieve'
         && name !== 'ctx_search' && name !== 'ctx_expand'
+        && name !== 'run_session_script'
         && audit.isKnown(name),
       warn: audit.warn,
     }

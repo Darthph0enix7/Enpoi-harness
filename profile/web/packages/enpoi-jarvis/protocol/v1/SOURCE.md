@@ -113,3 +113,22 @@ contract once it publishes these fields, then remove this section.
 
 Requests stay strict (`additionalProperties: false`). Re-vendor from the hub
 contract once it publishes these schemas, then remove this section.
+
+## PROVISIONAL additions (enpoi fork, lane w110, 2026-12-19; doc 120)
+
+Pending hub adoption of the fields requested in doc 120:
+
+- `job-submit.schema.json`: `goal.maxLength` raised to 32768 (configurable as
+  `limits.goalMaxChars`; the structured refusal body is
+  `{code:"invalid_request", field:"goal", reason:"too long", limit}`) and
+  optional `context.targets: ["harness"]` (doc 114 §7 prompt rule).
+- `job-result.schema.json`: optional `effectUnknownReason` (behind
+  `protocolExtensions.resultEffectsDetail`), optional `outcome`/`reason`
+  (behind `protocolExtensions.resultOutcome`; `incomplete`/`wall_budget`,
+  `provider_unavailable` with the chain/pool failure summary).
+- `embed-status.schema.json`: optional `lastCrashReason`, `crashCount`,
+  `circuitOpenUntil` (and legacy `circuitUntil`) diagnostics.
+- `tools-list-result.schema.json`: every entry carries `readOnly` and, when a
+  declaration exists, `readOnlyHint`.
+
+Requests stay strict (`additionalProperties: false`).

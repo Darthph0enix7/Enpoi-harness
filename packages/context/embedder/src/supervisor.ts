@@ -32,8 +32,12 @@ export interface EmbedderStatus {
   rssMB?: number | undefined
   pid?: number | undefined
   circuitUntil?: number | undefined
+  /** When an open circuit reopens for a trial (same instant as circuitUntil). */
+  circuitOpenUntil?: number | undefined
   crashCount: number
   lastError?: string | undefined
+  /** Last crash/kill cause, kept separate from the circuit-open `lastError`. */
+  lastCrashReason?: string | undefined
 }
 
 /** Minimal child-process surface the supervisor needs. */
@@ -170,12 +174,15 @@ export class SidecarSupervisor {
   private crashes: number[] = []
   private circuitUntil = 0
   private lastError: string | undefined
+  private lastCrashReason: string | undefined
+  private halfOpen = false
   private rssMB: number | undefined
   private sampling = false
   private cpuSample: { ticks: number; at: number } | undefined
   private highCpuSince: number | undefined
   private pressureLowTicks = 0
   private indexing = false
+  private indexingDepth = 0
   private disposed = false
 
   constructor(options: SupervisorOptions) {
@@ -187,12 +194,20 @@ export class SidecarSupervisor {
     return (this.options.now ?? Date.now)()
   }
 
+  /** Warn-level lifecycle log for every exit/kill/circuit reason. */
+  private log(line: string): void {
+    this.options.logger?.(line)
+  }
+
   /** Start the child and load the model. Concurrent callers share one start. */
   async ensureStarted(): Promise<void> {
     if (this.disposed) throw new Error('embedder supervisor is disposed')
     if (this.state === 'circuit-open') {
       if (this.now() < this.circuitUntil) throw new CircuitOpenError(this.circuitUntil)
+      // Cooldown elapsed: half-open, allow one trial. A successful start clears
+      // the crash window; another failure re-opens the circuit.
       this.state = 'off'
+      this.halfOpen = true
     }
     if (this.ready && this.child !== undefined) return
     this.startPromise ??= this.startChild().finally(() => { this.startPromise = undefined })
@@ -221,6 +236,12 @@ export class SidecarSupervisor {
     this.ready = true
     this.state = 'ready'
     this.lastUsed = this.now()
+    if (this.halfOpen) {
+      this.halfOpen = false
+      this.crashes = []
+      this.circuitUntil = 0
+      this.log('embedder circuit half-open trial succeeded; crash window reset')
+    }
   }
 
   private startWatchdog(): void {
@@ -326,18 +347,23 @@ export class SidecarSupervisor {
     this.pressureLowTicks = 0
     this.rssMB = undefined
     this.rejectPending(new SidecarExitedError(`embedder sidecar exited (code ${String(code)}, signal ${String(signal)})`))
+    this.log(`embedder sidecar exit (code=${String(code)}, signal=${String(signal)}, expected=${String(expected)})`)
     if (expected) {
       if (this.state !== 'circuit-open') this.state = 'off'
       this.expectedExit = false
       return
     }
-    this.lastError = `sidecar exited (code ${String(code)}, signal ${String(signal)})`
+    const reason = `sidecar exited (code ${String(code)}, signal ${String(signal)})`
+    this.lastCrashReason = reason
+    this.lastError = reason
     this.recordCrash()
   }
 
   private onError(error: unknown): void {
     const message = error instanceof Error ? error.message : String(error)
+    this.lastCrashReason = message
     this.lastError = message
+    this.log(`embedder sidecar error: ${message}`)
     this.crash(message)
   }
 
@@ -356,7 +382,9 @@ export class SidecarSupervisor {
     if (this.crashes.length >= 3) {
       this.circuitUntil = now + CIRCUIT_MS
       this.state = 'circuit-open'
+      this.halfOpen = false
       this.lastError = `circuit open after ${this.crashes.length} crashes in 10 minutes`
+      this.log(`embedder circuit open until ${new Date(this.circuitUntil).toISOString()} after ${this.crashes.length} crashes; last crash: ${this.lastCrashReason ?? 'unknown'}`)
       this.terminate()
     } else {
       this.state = 'off'
@@ -364,7 +392,9 @@ export class SidecarSupervisor {
   }
 
   private crash(reason: string): void {
+    this.lastCrashReason = reason
     this.lastError = reason
+    this.log(`embedder crash: ${reason}`)
     this.terminate()
     this.recordCrash()
   }
@@ -415,10 +445,12 @@ export class SidecarSupervisor {
     return this.ready
   }
 
-  /** Mark bulk indexing so the CPU watchdog does not mistake it for a hang. */
+  /** Mark bulk indexing so the CPU watchdog does not mistake it for a hang (nested calls ref-count). */
   setIndexing(indexing: boolean): void {
-    this.indexing = indexing
-    if (this.ready) this.state = indexing ? 'indexing' : 'ready'
+    if (indexing) this.indexingDepth += 1
+    else this.indexingDepth = Math.max(0, this.indexingDepth - 1)
+    this.indexing = this.indexingDepth > 0
+    if (this.ready) this.state = this.indexing ? 'indexing' : 'ready'
   }
 
   /** Quantized embeddings for one batch group; splits at `batchSize`. */
@@ -472,16 +504,22 @@ export class SidecarSupervisor {
 
   /** Current status for the Context Insights panel and diagnostics. */
   status(): EmbedderStatus {
+    // After cooldown the circuit is half-open (a trial is allowed); report it
+    // as off rather than staying circuit-open.
+    const cooldownElapsed = this.state === 'circuit-open' && this.now() >= this.circuitUntil
+    const state = cooldownElapsed ? 'off' : this.state
     return {
-      state: this.state,
+      state,
       modelId: this.options.modelId,
       tier: this.options.tier,
       reason: this.options.reason,
       rssMB: this.rssMB,
       pid: this.child?.pid,
-      circuitUntil: this.state === 'circuit-open' ? this.circuitUntil : undefined,
+      circuitUntil: state === 'circuit-open' ? this.circuitUntil : undefined,
+      circuitOpenUntil: state === 'circuit-open' ? this.circuitUntil : undefined,
       crashCount: this.crashes.length,
       lastError: this.lastError,
+      lastCrashReason: this.lastCrashReason,
     }
   }
 }

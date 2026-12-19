@@ -176,6 +176,42 @@ it('flattens the canonical context object into labelled prompt text', async () =
   expect(text).toContain('Devices:\n- pc: online')
   expect(text).toContain('Rules:\n- ask before writing')
   expect(text).toContain('Knowledge:\nRWTH feed')
+  expect(text).not.toContain('Targets: harness')
+  await core.shutdown()
+})
+
+it('applies the context.targets ["harness"] prompt rule only when declared (A3)', async () => {
+  const { core, calls } = await harness('provider/model-x')
+  const jobId = jid('targets')
+  await core.handle({
+    type: 'job.submit', requestId: rid('tg1'), jobId, fence: 1, goal: 'Edit the harness preset',
+    context: { conversationTail: [], targets: ['harness'] },
+  })
+  const text = (calls.prompts[0] as { content: { text: string }[] }).content[0]!.text
+  expect(text).toContain('Targets: harness')
+  expect(text).toContain('editing harness source is permitted')
+  await core.shutdown()
+})
+
+it('builds a provider failure summary from durable attempt failures on turn/end error (D1)', async () => {
+  const { core, fake, events, executor } = await harness('provider/model-x')
+  const jobId = jid('provider')
+  await core.handle({ type: 'job.submit', requestId: rid('pv1'), jobId, fence: 1, goal: 'call the model', context })
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'call the model') }] } })
+  await waitFor(events, event => event.type === 'job.accepted')
+  await fake.emit('session/event', { id: 'sess-job-1' }, {
+    type: 'llm/attempt-failed', seq: 2, time: 2,
+    data: { provider: 'opencode-go', model: 'deepseek-v4.1-flash', code: 'TIMEOUT', message: 'empty answer', chain: 'free', link: 0, next: { provider: 'opencode-go', model: 'backup' } },
+  })
+  await fake.emit('session/event', { id: 'sess-job-1' }, {
+    type: 'turn/end', seq: 3, time: 3,
+    data: { turn: 1, reason: { kind: 'error', error: { code: 'MODEL_CHAIN_EXHAUSTED', message: 'all route links failed' } } },
+  })
+  const result = await waitFor(events, event => event.type === 'job.result' && event.jobId === jobId) as Record<string, unknown>
+  expect(result).toMatchObject({ status: 'failed', stopReason: expect.stringContaining('provider_unavailable') })
+  expect(String(result.summary)).toContain('opencode-go/deepseek-v4.1-flash: TIMEOUT')
+  expect(String(result.summary)).toContain('MODEL_CHAIN_EXHAUSTED')
+  expect(executor.providerFailure(jobId)?.everyRouteFailed).toBe(true)
   await core.shutdown()
 })
 

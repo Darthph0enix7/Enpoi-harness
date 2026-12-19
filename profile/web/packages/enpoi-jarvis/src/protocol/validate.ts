@@ -28,6 +28,15 @@ export class ProtocolError extends Error {
   }
 }
 
+/** Shipped goal character limit (doc 120 A2; settings `limits.goalMaxChars`). */
+export const DEFAULT_GOAL_MAX_CHARS = 32_768
+
+/** Optional validation overrides driven by live plugin settings. */
+export interface ParseRequestOptions {
+  /** Maximum `job.submit.goal` length in characters (default 32_768). */
+  readonly goalMaxChars?: number
+}
+
 const JOB_ID = /^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u
 const REQUEST_ID = /^req_[0-9A-Za-z]{8,64}$/u
 const ASK_ID = /^ask_[0-9A-Za-z_-]{1,96}$/u
@@ -133,13 +142,25 @@ function limits(value: unknown): { tokens?: number; wallMs?: number; toolCalls?:
   }
 }
 
-function context(value: unknown): { conversationTail: string[]; operatorFacts?: string[]; devices?: string[]; rules?: string[]; knowledge?: string; serialKey?: string } {
+function context(value: unknown): { conversationTail: string[]; operatorFacts?: string[]; devices?: string[]; rules?: string[]; knowledge?: string; serialKey?: string; targets?: 'harness'[] } {
   if (!isRecord(value)) fail('"context" must be an object')
-  keys(value, ['conversationTail', 'operatorFacts', 'devices', 'rules', 'knowledge', 'serialKey'], ['conversationTail'])
+  keys(value, ['conversationTail', 'operatorFacts', 'devices', 'rules', 'knowledge', 'serialKey', 'targets'], ['conversationTail'])
   let serialKey: string | undefined
   if (value.serialKey !== undefined) {
     serialKey = text(value.serialKey, 'context.serialKey', 1, 128)
     if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(serialKey)) fail('"context.serialKey" has an invalid shape')
+  }
+  let targets: 'harness'[] | undefined
+  if (value.targets !== undefined) {
+    if (!Array.isArray(value.targets)) fail('"context.targets" must be an array')
+    if (value.targets.length > 8) fail('"context.targets" has more than 8 items')
+    const out: 'harness'[] = []
+    for (const [index, item] of value.targets.entries()) {
+      const target = text(item, `context.targets[${String(index)}]`, 1, 64)
+      if (target !== 'harness') fail(`"context.targets[${String(index)}]" must be "harness"`)
+      if (!out.includes('harness')) out.push('harness')
+    }
+    targets = out
   }
   return {
     conversationTail: stringArray(value.conversationTail, 'context.conversationTail', 24, 2000),
@@ -148,7 +169,20 @@ function context(value: unknown): { conversationTail: string[]; operatorFacts?: 
     ...value.rules === undefined ? {} : { rules: stringArray(value.rules, 'context.rules', 32, 500) },
     ...value.knowledge === undefined ? {} : { knowledge: text(value.knowledge, 'context.knowledge', 0, 65536) },
     ...serialKey === undefined ? {} : { serialKey },
+    ...targets === undefined ? {} : { targets },
   }
+}
+
+/** Validate `job.submit.goal`, raising a structured `invalid_request` when too long (doc 120 A2). */
+function goalText(value: unknown, max: number): string {
+  if (typeof value !== 'string') fail('"goal" must be a string', { field: 'goal' })
+  if (value.trim().length === 0) fail('"goal" must not be empty', { field: 'goal', reason: 'empty' })
+  if (value.length > max) {
+    throw new ProtocolError('invalid_request', `"goal" is longer than ${String(max)} characters`, {
+      field: 'goal', reason: 'too long', limit: max,
+    })
+  }
+  return value
 }
 
 function answer(value: unknown): 'allow-once' | 'deny' | { reply?: string; selections?: { id: string; selected: string[]; custom?: string }[] } {
@@ -196,7 +230,7 @@ function fact(value: unknown): { text: string; subject?: string; source?: string
  * @returns the typed canonical request.
  * @throws ProtocolError when the value violates protocol v1.
  */
-export function parseRequest(input: unknown): HubRequest {
+export function parseRequest(input: unknown, options: ParseRequestOptions = {}): HubRequest {
   if (!isRecord(input)) fail('request body must be a JSON object')
   if (input.protocolVersion !== undefined) fail('unexpected property "protocolVersion"', { key: 'protocolVersion' })
   if (typeof input.type !== 'string') fail('"type" must be a string')
@@ -211,7 +245,7 @@ export function parseRequest(input: unknown): HubRequest {
       }
       return {
         type: 'job.submit', ...jobBase(input),
-        goal: text(input.goal, 'goal', 1, 8192),
+        goal: goalText(input.goal, options.goalMaxChars ?? DEFAULT_GOAL_MAX_CHARS),
         context: context(input.context),
         ...limits(input.limits) === undefined ? {} : { limits: limits(input.limits)! },
         ...route === undefined ? {} : { route },
@@ -358,7 +392,7 @@ function validateAskClosed(value: Record<string, unknown>): AskClosedEvent {
 }
 
 function validateJobResult(value: Record<string, unknown>): JobResultEvent {
-  validateJobEventBase(value, ['status', 'summary', 'details', 'artifacts', 'usage', 'stopReason', 'effects', 'changes', 'suggestions', 'trace'],
+  validateJobEventBase(value, ['status', 'summary', 'details', 'artifacts', 'usage', 'stopReason', 'effects', 'changes', 'suggestions', 'trace', 'effectUnknownReason', 'outcome', 'reason'],
     ['status', 'summary'])
   if (!['done', 'failed', 'cancelled', 'budget', 'interrupted'].includes(String(value.status))) fail('invalid result status')
   text(value.summary, 'summary', 1, 4096)
@@ -431,6 +465,9 @@ function validateJobResult(value: Record<string, unknown>): JobResultEvent {
       integer(entry.durationMs, 'trace[].durationMs', 0)
     }
   }
+  optionalText(value.effectUnknownReason, 'effectUnknownReason', 1000)
+  optionalText(value.outcome, 'outcome', 64)
+  optionalText(value.reason, 'reason', 1000)
   if (value.effects === undefined) {
     if (value.status === 'done') fail('a done result must state its effects')
   } else if (!['none', 'applied', 'unknown'].includes(String(value.effects))) {
@@ -645,10 +682,12 @@ export function validateToolsListResult(input: unknown): ToolsListResult {
   if (!Array.isArray(input.tools) || input.tools.length > 1024) fail('"tools" must be an array of at most 1024')
   for (const [index, row] of input.tools.entries()) {
     if (!isRecord(row)) fail(`"tools[${String(index)}]" must be an object`)
-    keys(row, ['name', 'description', 'inputSchema'], ['name', 'description', 'inputSchema'])
+    keys(row, ['name', 'description', 'inputSchema', 'readOnly', 'readOnlyHint'], ['name', 'description', 'inputSchema'])
     text(row.name, 'tools[].name', 1, 160)
     text(row.description, 'tools[].description', 0, 4096)
     if (!isRecord(row.inputSchema)) fail('"tools[].inputSchema" must be an object')
+    if (row.readOnly !== undefined) bool(row.readOnly, 'tools[].readOnly')
+    if (row.readOnlyHint !== undefined) bool(row.readOnlyHint, 'tools[].readOnlyHint')
   }
   return input as unknown as ToolsListResult
 }
@@ -732,7 +771,7 @@ function validateEmbedFingerprint(value: unknown): EmbedFingerprint {
  */
 export function validateEmbedStatus(input: unknown): EmbedStatus {
   if (!isRecord(input)) fail('embed status must be a JSON object')
-  keys(input, ['ok', 'state', 'model', 'revision', 'fingerprint', 'dimensions', 'reason'], ['state', 'model'])
+  keys(input, ['ok', 'state', 'model', 'revision', 'fingerprint', 'dimensions', 'reason', 'lastCrashReason', 'crashCount', 'circuitOpenUntil', 'circuitUntil'], ['state', 'model'])
   if (input.ok !== undefined) bool(input.ok, 'ok')
   if (!['loaded', 'unloaded', 'loading', 'unavailable'].includes(String(input.state))) fail('"state" must be loaded, unloaded, loading, or unavailable')
   if (input.model !== null) text(input.model, 'model', 1, 200)
@@ -740,6 +779,10 @@ export function validateEmbedStatus(input: unknown): EmbedStatus {
   if (input.fingerprint !== undefined && input.fingerprint !== null) validateEmbedFingerprint(input.fingerprint)
   if (input.dimensions !== undefined && input.dimensions !== null) integer(input.dimensions, 'dimensions', 1, 65_536)
   optionalText(input.reason, 'reason', 500)
+  optionalText(input.lastCrashReason, 'lastCrashReason', 1000)
+  if (input.crashCount !== undefined) integer(input.crashCount, 'crashCount', 0)
+  if (input.circuitOpenUntil !== undefined) integer(input.circuitOpenUntil, 'circuitOpenUntil', 0)
+  if (input.circuitUntil !== undefined) integer(input.circuitUntil, 'circuitUntil', 0)
   return input as unknown as EmbedStatus
 }
 

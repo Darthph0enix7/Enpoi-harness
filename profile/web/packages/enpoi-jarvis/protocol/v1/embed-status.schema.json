@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/embed-status.schema.json",
   "title": "embed status v1",
-  "description": "PROVISIONAL (doc 113 \u00a71): GET /v1/embed/status body (and the optional status.embed extension). loaded|unloaded|loading|unavailable plus model and fingerprint. ?warm=1 triggers a lazy load.",
+  "description": "PROVISIONAL (doc 113 §1): GET /v1/embed/status body (and the optional status.embed extension). loaded|unloaded|loading|unavailable plus model and fingerprint. ?warm=1 triggers a lazy load.",
   "type": "object",
   "properties": {
     "ok": {
@@ -131,6 +131,26 @@
     "reason": {
       "type": "string",
       "maxLength": 500
+    },
+    "lastCrashReason": {
+      "type": "string",
+      "maxLength": 1000,
+      "description": "Last sidecar crash/kill cause (signal, code, RSS/CPU watchdog, timeout), kept separate from the circuit-open message."
+    },
+    "crashCount": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Crashes in the rolling 10-minute window."
+    },
+    "circuitOpenUntil": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Epoch ms when an open circuit becomes half-open for a trial."
+    },
+    "circuitUntil": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Legacy alias of circuitOpenUntil."
     }
   },
   "required": [

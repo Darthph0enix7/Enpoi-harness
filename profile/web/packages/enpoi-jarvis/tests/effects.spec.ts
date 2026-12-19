@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { WorkerCore } from '../src/core.ts'
 import {
-  classifyShellCommand, classifyToolCall, DEFAULT_READ_ONLY_COMMANDS, parseDeclaredEffect, WRITE_CLASS_TOOLS,
+  classifyShellCommand, classifyToolCall, DEFAULT_READ_ONLY_COMMANDS, parseDeclaredEffect, toolReadOnlyMetadata, WRITE_CLASS_TOOLS,
 } from '../src/effects.ts'
 import { JarvisMemory } from '../src/memory.ts'
 import type { PluginEvent } from '../src/protocol/types.ts'
@@ -37,6 +37,14 @@ it('parses conservative read-only shell commands and rejects any write syntax', 
     'git diff HEAD~1', 'git show HEAD', 'ps aux', 'free -m', 'uptime',
     'ls | grep foo | wc -l', 'ls && du -sh .', 'cat a || cat b',
     'sed -n "1,10p" file', 'LC_ALL=C ls',
+    // A1 (doc 120): /dev/null and fd-duplication redirects are non-writing.
+    'ls 2>/dev/null', 'ls 1>/dev/null', 'ls >/dev/null', 'ls &>/dev/null', 'ls 2>&1',
+    'ls >&2', 'ls 2>&1 | head -5', 'du -sh . 2>/dev/null; ls | sort -rn | head -5',
+    // A1: extended read filter allowlist.
+    'sort -rn', 'uniq file', 'wc -l *.ts', 'cut -d: -f1 file', 'tr a-z A-Z',
+    'awk \'{print $1}\' file', 'jq . file', 'du -sh .', 'df -h', 'stat file', 'file a',
+    'xargs grep foo', 'xargs -I@ cat @', 'env LC_ALL=C ls', 'printenv PATH',
+    'which node', 'realpath .', 'basename /a/b', 'dirname /a/b', 'tree -L 2',
   ]) {
     expect(classifyShellCommand(command).readOnly, command).toBe(true)
   }
@@ -47,11 +55,18 @@ it('parses conservative read-only shell commands and rejects any write syntax', 
     'git push', 'git commit -m x', 'git diff --output=patch', 'date -s "2020-01-01"',
     'ls; echo $(rm x)', 'echo `touch x`', 'ls &', '(ls)', 'ls $(pwd)', 'unknowncmd --x',
     'ls <<< x', 'xargs rm', 'env rm x', 'echo "unterminated',
+    // A1: redirects other than /dev/null or fd duplication remain writes.
+    'ls 2>err', 'ls > out', 'ls >> out', 'cat < in', 'ls 2>&-', 'ls > /dev/null/extra',
+    'ls 2>/dev/null > out',
+    // A1: read filters with write-capable modes are still refused.
+    'sort -o out', 'sort --output=out file', 'sort --compress-program=cat file',
+    'uniq in out', 'awk -i inplace \'{print}\' file',
+    'awk \'BEGIN{system("rm -rf /")}\'',
+    'awk \'{print $1 > "out"}\' file', 'awk \'{print $1 | "sh"}\' file',
+    'tree -o out', 'env -S "rm x" ls', 'xargs sh -c "rm x"',
   ]) {
     expect(classifyShellCommand(command).readOnly, command).toBe(false)
   }
-  expect(classifyShellCommand('jq . file').readOnly).toBe(false)
-  expect(classifyShellCommand('jq . file', [...DEFAULT_READ_ONLY_COMMANDS, 'jq']).readOnly).toBe(true)
 })
 
 it('classifies read-only tools, MCP readOnlyHint, script declarations and write-class tools', () => {
@@ -70,8 +85,20 @@ it('classifies read-only tools, MCP readOnlyHint, script declarations and write-
   expect(classifyToolCall({ name: 'bash', arguments: JSON.stringify({ command: 'du -sh .' }) }).writeClass).toBe(false)
   expect(classifyToolCall({ name: 'bash', arguments: { command: 'touch x' } }).writeClass).toBe(true)
   expect(classifyToolCall({ name: 'bash' }).writeClass).toBe(true)
-  expect(classifyToolCall({ name: 'bash', arguments: { command: 'jq . f' } }).writeClass).toBe(true)
-  expect(classifyToolCall({ name: 'bash', arguments: { command: 'jq . f' } }, { readOnlyCommands: ['jq'] }).writeClass).toBe(false)
+  expect(classifyToolCall({ name: 'bash', arguments: { command: 'du -sh . 2>/dev/null | sort -rn | head -5' } }).writeClass).toBe(false)
+  expect(classifyToolCall({ name: 'bash', arguments: { command: 'jq . f' } }).writeClass).toBe(false)
+})
+
+it('derives guaranteed read-only metadata for tools.list entries (doc 120 C5)', () => {
+  expect(toolReadOnlyMetadata('read')).toEqual({ readOnly: true })
+  expect(toolReadOnlyMetadata('bash')).toEqual({ readOnly: false })
+  expect(toolReadOnlyMetadata('unknown_tool')).toEqual({ readOnly: false })
+  expect(toolReadOnlyMetadata('mcp')).toEqual({ readOnly: false })
+  expect(toolReadOnlyMetadata('mcp__hub__search')).toEqual({ readOnly: false })
+  expect(toolReadOnlyMetadata('mcp__hub__search', { annotations: { readOnlyHint: true } })).toEqual({ readOnly: true, readOnlyHint: true })
+  expect(toolReadOnlyMetadata('mcp__hub__write', { annotations: { readOnlyHint: false } })).toEqual({ readOnly: false, readOnlyHint: false })
+  expect(toolReadOnlyMetadata('jarvis_user_echo', { annotations: { readOnlyHint: true } })).toEqual({ readOnly: true, readOnlyHint: true })
+  expect(toolReadOnlyMetadata('jarvis_user_write', {})).toEqual({ readOnly: false })
 })
 
 it('parses explicit model effect declarations', () => {
@@ -93,6 +120,7 @@ it('reports effects none for read-only bash, unknown for write-class, and honors
       defaultTokens: 0, defaultWallMs: 0, defaultToolCalls: 0, maxTokens: 0, maxWallMs: 0, maxToolCalls: 0,
       askTimeoutMs: 500, debug: true, orchestratorRoute: 'test/model', subagentsRoute: 'inherit',
       readOnlyCommands: [...DEFAULT_READ_ONLY_COMMANDS],
+      resultEffectsDetail: true,
     }),
   })
   executor.hooks = core.hooks
@@ -104,7 +132,7 @@ it('reports effects none for read-only bash, unknown for write-class, and honors
   const readJob = jid('readbash')
   await core.handle({ type: 'job.submit', requestId: rid('eb1'), jobId: readJob, fence: 1, goal: 'list', context })
   await waitFor(events, event => event.type === 'job.accepted' && event.jobId === readJob)
-  core.hooks.toolCall(readJob, 'bash', { arguments: { command: 'ls -la && du -sh . | head -n 5' } })
+  core.hooks.toolCall(readJob, 'bash', { arguments: { command: 'ls -la 2>/dev/null && du -sh . | sort -rn | head -n 5' } })
   executor.hooks.turnEnd(readJob, 'done', 'Listed files.')
   expect(events.find(event => event.type === 'job.result' && event.jobId === readJob)).toMatchObject({ status: 'done', effects: 'none' })
 
@@ -115,7 +143,9 @@ it('reports effects none for read-only bash, unknown for write-class, and honors
   await waitFor(events, event => event.type === 'job.accepted' && event.jobId === writeJob)
   core.hooks.toolCall(writeJob, 'bash', { arguments: { command: 'ls > list.txt' } })
   executor.hooks.turnEnd(writeJob, 'done', 'Wrote list.')
-  expect(events.find(event => event.type === 'job.result' && event.jobId === writeJob)).toMatchObject({ status: 'done', effects: 'unknown' })
+  const writeResult = events.find(event => event.type === 'job.result' && event.jobId === writeJob)
+  expect(writeResult).toMatchObject({ status: 'done', effects: 'unknown' })
+  expect(String((writeResult as { effectUnknownReason?: string }).effectUnknownReason ?? '')).toContain('bash')
 
   // No write-class call: an explicit model declaration is accepted.
   Object.assign(executor, { declaredEffects: () => 'applied' as const })

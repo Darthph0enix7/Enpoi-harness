@@ -40,7 +40,8 @@ The shipped group catalog is data (`profile/web/packages/enpoi-tool-groups/src/c
 | `compressor` | static | compressor_retrieve — presented only where `dsh-compressor` registered it and the seat allows the group |
 | `automation` | static (seat `creator`) | schedule_list, schedule_view |
 | `fleet` | on-demand | send_message, list_agents, wait_agent, interrupt_agent |
-| `tuning` | on-demand (seats orchestrator/sysadmin/creator) | optimize_tools, run_session_script |
+| `tuning` | on-demand (seats orchestrator/sysadmin/creator) | optimize_tools |
+| `scripts` | static (all seats, including children) | run_session_script |
 | `goals` | on-demand | create_goal, get_goal, update_goal |
 | `council-admin` | on-demand | council_register |
 | `deliberation` | on-demand | roundtable, chorus |
@@ -59,7 +60,7 @@ The shipped group catalog is data (`profile/web/packages/enpoi-tool-groups/src/c
 
 Legacy group ids from pre-2.59 operator data resolve to the new ids: `whiteboard`→`board`, `context`→`recall`, `reporting`→`debug`, `peer`→`peer`+`peer-host`+`peer-admin`, `connections`→`connections`+`connections-admin`, and an old `automation` override also governs `automation-write`. `toolGroups/change` logs carrying old attached ids migrate on fold, settings toggles/overrides/preAttach expand, and `tool_groups attach`/`detach` accepts the legacy id.
 
-The `creator`, `connections`, `connections-admin`, `automation`, and `automation-write` groups declare `seats: ['creator']`, so orchestrator and sysadmin can neither see nor attach them; only `creator` still pre-attaches to the creator seat exactly like before. `tuning` is restricted to the three root seats and `research` to librarian/explorer. The peer, debug, fleet and other on-demand families are shared: no `seats` restriction and empty `preAttach`, so a fresh session starts detached and only an operator `seats.<seat>.preAttach` entry (or `tool_groups attach`) brings one in. `peer_models` is read-only discovery; `peer_switch_model` mutates the remote session's next-turn route. Anything not named by a group is never denied by the filter — it fails open. `tool_groups` itself is never a group member. `run_code` is a reserved presentation transport and cannot be filtered.
+The `creator`, `connections`, `connections-admin`, `automation`, and `automation-write` groups declare `seats: ['creator']`, so orchestrator and sysadmin can neither see nor attach them; only `creator` still pre-attaches to the creator seat exactly like before. `tuning` is restricted to the three root seats and `research` to librarian/explorer. The peer, debug, fleet and other on-demand families are shared: no `seats` restriction and empty `preAttach`, so a fresh session starts detached and only an operator `seats.<seat>.preAttach` entry (or `tool_groups attach`) brings one in. `peer_models` is read-only discovery; `peer_switch_model` mutates the remote session's next-turn route. Anything not named by a group is never denied by the filter — it fails open. The `scripts` family is static and carries `run_session_script` so session scripts created by tool optimization stay runnable by subagent children; `optimize_tools` remains root-only in `tuning`. `tool_groups` itself is never a group member. `run_code` is a reserved presentation transport and cannot be filtered.
 
 ### 1a. Seat policies, `unlisted: deny`, auto-detach, and static groups
 

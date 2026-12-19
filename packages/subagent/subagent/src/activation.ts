@@ -72,7 +72,7 @@ interface ActivationBase {
    * Harness-recorded failure that outranks the log-derived terminal reason,
    * e.g. the stall watchdog's `CHILD_STALLED`. Set only by this runtime.
    */
-  stallFailure?: { code: string; recoverable?: boolean } | undefined
+  stallFailure?: { code: string; recoverable?: boolean; reason?: string } | undefined
   /**
    * A user/ancestor accepted an interrupt for the CURRENT turn. Set
    * synchronously before the cancel dispatch, cleared by the next `turn/start`

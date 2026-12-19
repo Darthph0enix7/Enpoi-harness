@@ -79,37 +79,37 @@
         "input": {
           "type": "integer",
           "minimum": 0,
-          "description": "PROVISIONAL (doc 113 \u00a76): Uncached prompt input tokens. Emitted only behind protocolExtensions.resultUsageDetail."
+          "description": "PROVISIONAL (doc 113 §6): Uncached prompt input tokens. Emitted only behind protocolExtensions.resultUsageDetail."
         },
         "output": {
           "type": "integer",
           "minimum": 0,
-          "description": "PROVISIONAL (doc 113 \u00a76): Output tokens (includes reasoning). Emitted only behind protocolExtensions.resultUsageDetail."
+          "description": "PROVISIONAL (doc 113 §6): Output tokens (includes reasoning). Emitted only behind protocolExtensions.resultUsageDetail."
         },
         "cacheRead": {
           "type": "integer",
           "minimum": 0,
-          "description": "PROVISIONAL (doc 113 \u00a76): Prompt cache-read tokens. Emitted only behind protocolExtensions.resultUsageDetail."
+          "description": "PROVISIONAL (doc 113 §6): Prompt cache-read tokens. Emitted only behind protocolExtensions.resultUsageDetail."
         },
         "cacheWrite": {
           "type": "integer",
           "minimum": 0,
-          "description": "PROVISIONAL (doc 113 \u00a76): Prompt cache-write tokens. Emitted only behind protocolExtensions.resultUsageDetail."
+          "description": "PROVISIONAL (doc 113 §6): Prompt cache-write tokens. Emitted only behind protocolExtensions.resultUsageDetail."
         },
         "reasoning": {
           "type": "integer",
           "minimum": 0,
-          "description": "PROVISIONAL (doc 113 \u00a76): Reasoning output subset (also counted in output). Emitted only behind protocolExtensions.resultUsageDetail."
+          "description": "PROVISIONAL (doc 113 §6): Reasoning output subset (also counted in output). Emitted only behind protocolExtensions.resultUsageDetail."
         },
         "provider": {
           "type": "string",
           "maxLength": 128,
-          "description": "PROVISIONAL (doc 113 \u00a76): provider of the primary (largest-token) route. Emitted only behind protocolExtensions.resultUsageDetail."
+          "description": "PROVISIONAL (doc 113 §6): provider of the primary (largest-token) route. Emitted only behind protocolExtensions.resultUsageDetail."
         },
         "model": {
           "type": "string",
           "maxLength": 128,
-          "description": "PROVISIONAL (doc 113 \u00a76): model of the primary (largest-token) route. Emitted only behind protocolExtensions.resultUsageDetail."
+          "description": "PROVISIONAL (doc 113 §6): model of the primary (largest-token) route. Emitted only behind protocolExtensions.resultUsageDetail."
         }
       },
       "required": [
@@ -210,23 +210,23 @@
           "title": {
             "type": "string",
             "maxLength": 200,
-            "description": "PROVISIONAL (doc 113 \u00a74): short learning title (defaults to summary)."
+            "description": "PROVISIONAL (doc 113 §4): short learning title (defaults to summary)."
           },
           "body": {
             "type": "string",
             "maxLength": 4000,
-            "description": "PROVISIONAL (doc 113 \u00a74): reusable learning body or procedure."
+            "description": "PROVISIONAL (doc 113 §4): reusable learning body or procedure."
           },
           "trigger": {
             "type": "string",
             "maxLength": 500,
-            "description": "PROVISIONAL (doc 113 \u00a74): when the learning applies (URL, domain, command, app, topic)."
+            "description": "PROVISIONAL (doc 113 §4): when the learning applies (URL, domain, command, app, topic)."
           },
           "confidence": {
             "type": "number",
             "minimum": 0,
             "maximum": 1,
-            "description": "PROVISIONAL (doc 113 \u00a74): worker confidence 0..1."
+            "description": "PROVISIONAL (doc 113 §4): worker confidence 0..1."
           }
         },
         "required": [
@@ -240,7 +240,7 @@
     "trace": {
       "type": "array",
       "maxItems": 200,
-      "description": "PROVISIONAL (doc 113 \u00a75): bounded ordered tool calls with extracted context, outcome and duration; never raw arguments or results. Emitted only behind protocolExtensions.resultTrace.",
+      "description": "PROVISIONAL (doc 113 §5): bounded ordered tool calls with extracted context, outcome and duration; never raw arguments or results. Emitted only behind protocolExtensions.resultTrace.",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -294,6 +294,21 @@
           "durationMs"
         ]
       }
+    },
+    "effectUnknownReason": {
+      "type": "string",
+      "maxLength": 1000,
+      "description": "PROVISIONAL (doc 120 A1): bounded command/tool reason when effects stayed unknown. Emitted only behind protocolExtensions.resultEffectsDetail."
+    },
+    "outcome": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "PROVISIONAL (doc 120 D1/D2): classified outcome such as incomplete or provider_unavailable. Emitted only behind protocolExtensions.resultOutcome."
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 1000,
+      "description": "PROVISIONAL (doc 120 D1/D2): outcome reason (wall_budget, token_budget, chain/pool failure summary). Emitted only behind protocolExtensions.resultOutcome."
     }
   },
   "required": [

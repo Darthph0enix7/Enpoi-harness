@@ -26,7 +26,7 @@
     "goal": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 8192
+      "maxLength": 32768
     },
     "context": {
       "type": "object",
@@ -74,6 +74,17 @@
           "maxLength": 128,
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
           "description": "PROVISIONAL additive optional scheduling key: jobs with the same key run one after another; jobs without a key run in parallel."
+        },
+        "targets": {
+          "type": "array",
+          "maxItems": 8,
+          "description": "PROVISIONAL (doc 114 §7, doc 120 A3): explicit job targets; only \"harness\" is accepted today and permits editing harness source per the Jarvis prompt rule.",
+          "items": {
+            "type": "string",
+            "enum": [
+              "harness"
+            ]
+          }
         }
       },
       "required": [
@@ -104,7 +115,7 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 1000000,
-          "description": "PROVISIONAL (doc 115 \u00a75): per-job model output-token cap applied as maxTokens on each step of the job session; absent leaves the route default."
+          "description": "PROVISIONAL (doc 115 §5): per-job model output-token cap applied as maxTokens on each step of the job session; absent leaves the route default."
         }
       },
       "required": [],

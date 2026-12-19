@@ -8991,7 +8991,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'EmbedderStatus',
-    declaration: 'export interface EmbedderStatus {\n    state: EmbedderState;\n    modelId?: string | undefined;\n    tier?: string | undefined;\n    reason?: string | undefined;\n    rssMB?: number | undefined;\n    pid?: number | undefined;\n    circuitUntil?: number | undefined;\n    crashCount: number;\n    lastError?: string | undefined;\n}',
+    declaration: 'export interface EmbedderStatus {\n    state: EmbedderState;\n    modelId?: string | undefined;\n    tier?: string | undefined;\n    reason?: string | undefined;\n    rssMB?: number | undefined;\n    pid?: number | undefined;\n    circuitUntil?: number | undefined;\n    circuitOpenUntil?: number | undefined;\n    crashCount: number;\n    lastError?: string | undefined;\n    lastCrashReason?: string | undefined;\n}',
   },
   {
     name: 'EmbeddingTier',

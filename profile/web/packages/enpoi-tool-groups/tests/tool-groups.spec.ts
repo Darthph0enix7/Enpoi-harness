@@ -30,7 +30,8 @@ const CONNECTIONS_ADMIN = [
   'connections_sync_resolve', 'connections_remote_set',
 ]
 const FLEET = ['send_message', 'list_agents', 'wait_agent', 'interrupt_agent']
-const TUNING = ['optimize_tools', 'run_session_script']
+const TUNING = ['optimize_tools']
+const SCRIPTS = ['run_session_script']
 const GOALS = ['create_goal', 'get_goal', 'update_goal']
 const COUNCIL_ADMIN = ['council_register']
 const DELIBERATION = ['roundtable', 'chorus']
@@ -277,13 +278,16 @@ describe('tool-group catalog', () => {
     expect(byId.get('automation-write')?.members).toEqual(AUTOMATION_WRITE)
     expect(byId.get('automation')?.seats).toEqual(['creator'])
     expect(byId.get('core')?.members.length).toBe(13)
+    expect(byId.get('scripts')?.mode).toBe('static')
+    expect(byId.get('scripts')?.members).toEqual(SCRIPTS)
     expect(byId.get('agents')?.mode).toBe('static')
     expect(byId.get('agents')?.members).toEqual(['answer_child', 'escalate_to_user', 'list_subagent_models', 'switch_child_model'])
     expect(byId.get('tuning')?.seats).toEqual(['orchestrator', 'sysadmin', 'creator'])
+    expect(byId.get('tuning')?.members).toEqual(['optimize_tools'])
     expect(byId.get('research')?.seats).toEqual(['librarian', 'explorer'])
     expect(byId.get('research')?.preAttach).toEqual(['librarian', 'explorer'])
     expect(byId.get('compressor')?.members).toEqual(['compressor_retrieve'])
-    expect(byId.get('mcp')?.members).toEqual(['mcp__*'])
+    expect(byId.get('mcp')?.members).toEqual(['mcp', 'mcp__*'])
     expect(byId.get('mcp-browser')?.members).toEqual(['mcp__browser__*'])
     expect(byId.get('jarvis')?.members).toEqual(['coding_memory_search', 'jarvis_memory_*', 'jarvis_skill_write', 'jarvis_user_*'])
     expect(byId.get('jarvis-admin')?.members).not.toContain('jarvis_skill_write')
@@ -1351,7 +1355,7 @@ describe('toolGroupRows', () => {
 /** A roster mirroring the live Jarvis preset plus host globals it must not see. */
 const JARVIS_ALLOWED = [
   'ask_user_question', 'bash', 'edit', 'glob', 'grep', 'read', 'read_image', 'skill', 'subagent',
-  'todo_write', 'web_fetch', 'web_search', 'write',
+  'todo_write', 'web_fetch', 'web_search', 'write', 'mcp', 'run_session_script',
   'answer_child', 'escalate_to_user', 'list_subagent_models',
   'coding_memory_search', 'jarvis_memory_confirm', 'jarvis_memory_rescind', 'jarvis_memory_save', 'jarvis_memory_search',
   'jarvis_skill_write', 'jarvis_user_echo', 'jarvis_settings_get', 'jarvis_role_list',
@@ -1361,10 +1365,10 @@ const JARVIS_ALLOWED = [
 const JARVIS_DENIED = [
   'session_search', 'session_event_read', 'ctx_search', 'ctx_expand', 'compressor_retrieve',
   'diagnostics_report', 'fast_report', 'harness_restart', 'send_message', 'wait_agent', 'list_agents',
-  'list_mcp_resources', 'read_mcp_resource', 'mcp', 'custom_research-fetch', 'schedule_create',
+  'list_mcp_resources', 'read_mcp_resource', 'custom_research-fetch', 'schedule_create',
   'peer_status', 'peer_exec', 'peer_models', 'peer_debug', 'connections_status', 'board_read', 'council_list', 'roundtable',
   'chorus', 'create_goal', 'job_list', 'ralph', 'exit_plan_mode', 'present', 'mcp__browser__browser',
-  'optimize_tools', 'run_session_script',
+  'optimize_tools',
 ]
 const JARVIS_ROSTER: ReadonlySet<string> = new Set([...JARVIS_ALLOWED, ...JARVIS_DENIED])
 
@@ -1380,10 +1384,10 @@ describe('Jarvis seat policy', () => {
       unlisted: 'deny',
       groups: {
         core: true, agents: true, memory: true, mcp: true, 'mcp-browser': true,
-        jarvis: true, 'jarvis-admin': true, peer: true, 'peer-host': true, 'peer-admin': true,
+        jarvis: true, 'jarvis-admin': true, scripts: true, peer: true, 'peer-host': true, 'peer-admin': true,
       },
     })
-    for (const id of ['core', 'agents', 'memory', 'mcp', 'mcp-browser', 'jarvis', 'jarvis-admin', 'peer', 'peer-host', 'peer-admin']) {
+    for (const id of ['core', 'agents', 'memory', 'mcp', 'mcp-browser', 'jarvis', 'jarvis-admin', 'scripts', 'peer', 'peer-host', 'peer-admin']) {
       expect(groupAllowedForSeat(catalog, catalog.byId.get(id)!, 'jarvis')).toBe(true)
     }
     for (const id of ['goals', 'plan', 'councils', 'jobs', 'ralph', 'board', 'recall', 'debug', 'compressor', 'tuning', 'fleet', 'creator', 'connections', 'automation']) {

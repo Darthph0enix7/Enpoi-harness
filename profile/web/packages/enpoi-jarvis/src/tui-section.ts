@@ -121,6 +121,7 @@ export function buildJarvisTuiSection(ns: string): TuiSettingsSection {
       { path: ['limits', 'maxTokens'], label: 'Max tokens', descriptions: loc('最大令牌数', 'Max tokens'), kind: 'number', group: 'limits' },
       { path: ['limits', 'maxWallMs'], label: 'Max wall time (ms)', descriptions: loc('最大墙钟时间 (ms)', 'Max wall time (ms)'), kind: 'number', group: 'limits' },
       { path: ['limits', 'maxToolCalls'], label: 'Max tool calls', descriptions: loc('最大工具调用数', 'Max tool calls'), kind: 'number', group: 'limits' },
+      { path: ['limits', 'goalMaxChars'], label: 'Max goal characters', descriptions: loc('目标最大字符数', 'Max goal characters'), kind: 'number', group: 'limits' },
       { path: ['limits', 'maxConcurrentSubagents'], label: 'Max concurrent sub-agents', descriptions: loc('最大并发的子代理', 'Max concurrent sub-agents'), kind: 'number', group: 'limits' },
       { path: ['asks', 'timeoutMs'], label: 'Ask timeout (ms)', descriptions: loc('询问超时 (ms)', 'Ask timeout (ms)'), kind: 'number', group: 'limits' },
       { path: ['fullAccess'], label: 'Full access', descriptions: loc('完全访问', 'Full access'), kind: 'boolean', group: 'behavior' },

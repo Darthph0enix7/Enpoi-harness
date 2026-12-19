@@ -14,6 +14,9 @@ import { DEFAULT_READ_ONLY_TOOLS, matchesToolPattern } from './core.ts'
 export const DEFAULT_READ_ONLY_COMMANDS: readonly string[] = [
   'ls', 'du', 'df', 'cat', 'head', 'tail', 'find', 'grep', 'rg', 'stat', 'wc',
   'file', 'which', 'echo', 'pwd', 'date', 'git', 'ps', 'free', 'uptime', 'sed',
+  // Common read filters (doc 120 A1).
+  'sort', 'uniq', 'cut', 'tr', 'awk', 'jq', 'xargs', 'tree',
+  'env', 'printenv', 'realpath', 'basename', 'dirname',
 ]
 
 /** Shell tool names whose command argument goes through the command parser. */
@@ -50,6 +53,50 @@ export interface ShellCommandClassification {
 interface ShellToken {
   readonly value: string
   readonly quoted: boolean
+}
+
+/**
+ * Parse one shell redirection at `index` (pointing at `<`, `>` or `&>`).
+ * Only non-writing forms from doc 120 A1 are accepted: output to `/dev/null`
+ * (`>`, `>>`, `N>`, `&>`, `&>>`, `>&`) and fd duplication (`2>&1`, `>&2`).
+ * @returns the index after the redirection, or a refusal reason.
+ */
+function parseRedirect(command: string, index: number): { next: number; problem?: string } {
+  let cursor = index
+  const char = command[cursor] ?? ''
+  if (char === '<') return { next: cursor + 1, problem: 'shell redirect' }
+  if (char === '&') {
+    // `&>` / `&>>` send both stdout and stderr to a file.
+    if (command[cursor + 1] !== '>') return { next: cursor + 1, problem: 'background command' }
+    cursor += 2
+    if (command[cursor] === '>') cursor += 1
+    return parseRedirectTarget(command, cursor)
+  }
+  // char === '>'
+  cursor += 1
+  if (command[cursor] === '>') cursor += 1
+  if (command[cursor] === '&') {
+    cursor += 1
+    const start = cursor
+    while (/[0-9]/u.test(command[cursor] ?? '')) cursor += 1
+    if (cursor === start) return { next: cursor, problem: 'shell redirect' }
+    const after = command[cursor]
+    if (after !== undefined && !/[\s;|&)]/u.test(after)) return { next: cursor, problem: 'shell redirect' }
+    return { next: cursor }
+  }
+  return parseRedirectTarget(command, cursor)
+}
+
+function parseRedirectTarget(command: string, cursor: number): { next: number; problem?: string } {
+  while (command[cursor] === ' ' || command[cursor] === '\t') cursor += 1
+  const rest = command.slice(cursor)
+  if (rest.startsWith('/dev/null')) {
+    const after = command[cursor + '/dev/null'.length]
+    if (after === undefined || /[\s;|&)]/u.test(after)) {
+      return { next: cursor + '/dev/null'.length }
+    }
+  }
+  return { next: cursor, problem: 'shell redirect' }
 }
 
 /** Split one shell command into operator-separated segments, rejecting any write syntax. */
@@ -141,9 +188,25 @@ function splitShellSegments(command: string): { segments: string[][]; problem?: 
         pushSegment()
         continue
       }
+      if (command[index + 1] === '>') {
+        const redirect = parseRedirect(command, index)
+        if (redirect.problem !== undefined) return problem(redirect.problem)
+        index = redirect.next - 1
+        continue
+      }
       return problem('background command')
     }
-    if (char === '>' || char === '<') return problem('shell redirect')
+    if (char === '>' || char === '<') {
+      // An attached fd prefix (`2>/dev/null`, `2>&1`) is not an argument.
+      if (inToken && !tokenQuoted && /^[0-9]+$/u.test(token)) {
+        token = ''
+        inToken = false
+      }
+      const redirect = parseRedirect(command, index)
+      if (redirect.problem !== undefined) return problem(redirect.problem)
+      index = redirect.next - 1
+      continue
+    }
     if (char === '(' || char === ')' || char === '{' || char === '}') return problem('shell grouping')
     token += char
     inToken = true
@@ -154,7 +217,8 @@ function splitShellSegments(command: string): { segments: string[][]; problem?: 
 }
 
 /** Commands with write-capable flags checked even when the command is allowlisted. */
-function segmentProblem(tokens: readonly string[], command: string, args: readonly string[]): string | undefined {
+function segmentProblem(tokens: readonly string[], command: string, args: readonly string[], allowed: ReadonlySet<string>, depth = 0): string | undefined {
+  if (depth > 4) return 'nested command depth exceeded'
   if (command === 'tee') return 'tee writes files'
   if (command === 'find') {
     if (args.some(arg => ['-delete', '-exec', '-execdir', '-ok', '-okdir', '-fprint', '-fprint0', '-fprintf', '-fls'].includes(arg))) {
@@ -187,6 +251,79 @@ function segmentProblem(tokens: readonly string[], command: string, args: readon
   if (command === 'date') {
     if (args.some(arg => arg === '-s' || arg === '--set' || arg.startsWith('--set='))) return 'date --set changes the clock'
   }
+  if (command === 'sort') {
+    for (let cursor = 0; cursor < args.length; cursor += 1) {
+      const arg = args[cursor] ?? ''
+      if (arg === '-o' || arg === '--output' || arg.startsWith('--output=') || (arg.startsWith('-o') && arg.length > 2)) return 'sort output file'
+      if (arg === '--compress-program' || arg.startsWith('--compress-program=')) return 'sort compress program executes'
+      if (arg === '-T' || arg === '--temporary-directory' || arg.startsWith('--temporary-directory=')) return 'sort temporary directory'
+    }
+  }
+  if (command === 'uniq') {
+    let positional = 0
+    let cursor = 0
+    while (cursor < args.length) {
+      const arg = args[cursor] ?? ''
+      if (arg === '--') { positional += args.length - cursor - 1; break }
+      if (arg === '-f' || arg === '-s' || arg === '-w' || arg === '--skip-fields' || arg === '--skip-chars' || arg === '--check-chars') { cursor += 2; continue }
+      if (arg.startsWith('-') && arg !== '-') { cursor += 1; continue }
+      positional += 1
+      if (positional > 1) return 'uniq output file'
+      cursor += 1
+    }
+  }
+  if (command === 'tree') {
+    if (args.some(arg => arg === '-o' || arg === '--output' || arg.startsWith('--output=') || (arg.startsWith('-o') && arg.length > 2))) return 'tree output file'
+  }
+  if (command === 'awk') {
+    for (let cursor = 0; cursor < args.length; cursor += 1) {
+      const arg = args[cursor] ?? ''
+      if (arg === '-i' || arg.startsWith('-i') || arg === '--include' || arg.startsWith('--include=') || arg === '--in-place') return 'awk in-place option'
+      if (arg === '-f' || arg === '--file' || arg === '-v' || arg === '--assign' || arg === '-F' || arg === '--field-separator') { cursor += 1; continue }
+      if (arg.startsWith('-')) continue
+      if (/\bsystem\s*\(/u.test(arg)) return 'awk system() executes commands'
+      if (arg.includes('|')) return 'awk pipe executes commands'
+      if (/\bprint[f]?\b[^;{}\n]*>>?/u.test(arg)) return 'awk redirect writes files'
+    }
+  }
+  if (command === 'env') {
+    let cursor = 0
+    while (cursor < args.length) {
+      const arg = args[cursor] ?? ''
+      if (arg === '--') { cursor += 1; break }
+      if (arg === '-i' || arg === '--ignore-environment' || arg === '-0' || arg === '--null' || arg === '-v' || arg === '--debug') { cursor += 1; continue }
+      if (arg === '-u' || arg === '--unset' || arg === '-C' || arg === '--chdir') { cursor += 2; continue }
+      if (arg.startsWith('--unset=') || arg.startsWith('--chdir=')) { cursor += 1; continue }
+      if (arg === '-S' || arg.startsWith('-S') || arg === '--split-string' || arg.startsWith('--split-string=')) return 'env split-string could smuggle a command'
+      if (arg.startsWith('-')) return `env option ${arg}`
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(arg)) { cursor += 1; continue }
+      break
+    }
+    const child = args[cursor]
+    if (child === undefined) return undefined
+    const childArgs = args.slice(cursor + 1)
+    const raw = child.includes('/') ? child.slice(child.lastIndexOf('/') + 1) : child
+    if (!allowed.has(raw)) return `unknown command ${raw}`
+    return segmentProblem(tokens, raw, childArgs, allowed, depth + 1)
+  }
+  if (command === 'xargs') {
+    let cursor = 0
+    while (cursor < args.length) {
+      const arg = args[cursor] ?? ''
+      if (arg === '--') { cursor += 1; break }
+      if (['-0', '--null', '-r', '--no-run-if-empty', '-t', '--verbose', '-x', '--exit'].includes(arg)) { cursor += 1; continue }
+      if (['-n', '-L', '-P', '-I', '-d', '-s', '-E', '-e', '-a', '--max-args', '--max-lines', '--max-procs', '--replace', '--delimiter', '--max-chars', '--eof', '--arg-file'].includes(arg)) { cursor += 2; continue }
+      if (arg.startsWith('--max-args=') || arg.startsWith('--max-lines=') || arg.startsWith('--max-procs=') || arg.startsWith('--replace=') || arg.startsWith('--delimiter=') || arg.startsWith('--max-chars=') || arg.startsWith('--eof=') || arg.startsWith('--arg-file=')) { cursor += 1; continue }
+      if (/^-(?:n|L|P|I|d|s|E|e|a).+/u.test(arg)) { cursor += 1; continue }
+      if (arg.startsWith('-')) return `xargs option ${arg}`
+      break
+    }
+    const child = args[cursor] ?? 'echo'
+    const childArgs = args.slice(cursor + 1)
+    const raw = child.includes('/') ? child.slice(child.lastIndexOf('/') + 1) : child
+    if (!allowed.has(raw)) return `unknown command ${raw}`
+    return segmentProblem(tokens, raw, childArgs, allowed, depth + 1)
+  }
   void tokens
   return undefined
 }
@@ -218,7 +355,7 @@ export function classifyShellCommand(
     const rawCommand = first.includes('/') ? first.slice(first.lastIndexOf('/') + 1) : first
     const args = segment.slice(cursor + 1)
     if (!allowed.has(rawCommand)) return { readOnly: false, reason: `unknown command ${rawCommand}` }
-    const problem = segmentProblem(segment, rawCommand, args)
+    const problem = segmentProblem(segment, rawCommand, args, allowed)
     if (problem !== undefined) return { readOnly: false, reason: problem }
   }
   return { readOnly: true, reason: 'read-only command chain' }
@@ -277,6 +414,42 @@ export function classifyToolCall(call: EffectToolCall, settings: EffectClassifie
   if (WRITE_CLASS_SET.has(name)) return { writeClass: true, reason: 'write-class tool' }
   if (name.startsWith('mcp__')) return { writeClass: true, reason: 'MCP tool without readOnlyHint' }
   return { writeClass: true, reason: 'unknown tool' }
+}
+
+/** Tool definition fields that declare read-only intent (MCP annotations / script manifest). */
+export interface ToolDefinitionReadOnlyLike {
+  readonly readOnly?: unknown
+  readonly annotations?: Record<string, unknown> | undefined
+}
+
+/** Read-only metadata guaranteed for every `tools.list` entry (doc 120 C5). */
+export interface ToolReadOnlyMetadata {
+  readonly readOnly: boolean
+  readonly readOnlyHint?: boolean
+}
+
+/**
+ * Derive the read-only metadata for one tool: a declared MCP/scipt hint wins,
+ * MCP tools without a hint are conservative, and the built-in read-only
+ * classification table covers the rest. Unknown tools are explicitly `false`.
+ * @param name - tool name.
+ * @param definition - live definition (annotations/readOnly), when available.
+ * @param readOnlyTools - shipped/configured read-only patterns.
+ * @returns guaranteed readOnly plus the declared hint when one exists.
+ */
+export function toolReadOnlyMetadata(
+  name: string,
+  definition?: ToolDefinitionReadOnlyLike | undefined,
+  readOnlyTools: readonly string[] = DEFAULT_READ_ONLY_TOOLS,
+): ToolReadOnlyMetadata {
+  const hintValue = definition?.annotations?.readOnlyHint
+  if (hintValue === true || definition?.readOnly === true) return { readOnly: true, readOnlyHint: true }
+  if (hintValue === false || definition?.readOnly === false) return { readOnly: false, readOnlyHint: false }
+  if (name.startsWith('mcp__')) return { readOnly: false }
+  if (name === 'mcp') return { readOnly: false }
+  // Built-in table: read-only patterns; write-class and unknown tools stay false.
+  const readOnly = !WRITE_CLASS_SET.has(name) && readOnlyTools.some(pattern => matchesToolPattern(name, pattern))
+  return { readOnly }
 }
 
 /** Parse an explicit model declaration like `effects: none` in the final answer. */

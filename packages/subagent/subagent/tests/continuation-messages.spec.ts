@@ -169,6 +169,17 @@ describe('continuable settlement content', () => {
     })
   })
 
+  it('carries the provider/route reason in the stall notice and diagnostic (doc 120 D1)', () => {
+    const message = createSettlementMessage(childId, {
+      stopReason: 'error',
+      failure: { code: 'CHILD_STALLED', recoverable: true, reason: 'opencode-go/model: TIMEOUT (empty answer)' },
+    }, { limits })
+    const text = message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')
+    expect(text).toContain('(code: CHILD_STALLED)')
+    expect(text).toContain('— reason: opencode-go/model: TIMEOUT (empty answer)')
+    expect(text).toContain('Diagnostic: code=CHILD_STALLED; recoverability=yes; reason="opencode-go/model: TIMEOUT (empty answer)".')
+  })
+
   it('keeps an image in the closing report while excluding nontext diagnostics', () => {
     const image: ContentBlock = {
       type: 'image',

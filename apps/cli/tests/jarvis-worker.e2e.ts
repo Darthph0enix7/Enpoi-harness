@@ -285,6 +285,7 @@ async function startMcpFixture(): Promise<{ port: number; records: McpRecord[]; 
           tools: [{
             name: 'knowledge_search', description: `Read-only knowledge search ${String(listCount)}.`,
             inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false },
+            annotations: { readOnlyHint: true },
           }],
         })
         return
@@ -446,6 +447,23 @@ async function startHarness(): Promise<Harness> {
   const port = await freePort()
   const mcp = await startMcpFixture()
   const ownMcp = await startOwnMcpFixture()
+  // C4: an operator-configured, on-demand-but-unmounted capabilities-catalog MCP
+  // server the Jarvis job can discover with `mcp list`, mount, use and unmount.
+  {
+    const settingsFile = join(home, 'settings.yaml')
+    let settingsText = readFileSync(settingsFile, 'utf8')
+    settingsText = settingsText.replace('      jarvis-hub: true\n', '      jarvis-hub: true\n      pullmcp: true\n')
+    settingsText = settingsText.replace('enpoi-orchestration:\n', [
+      'enpoi-orchestration:',
+      '  mcpServers:',
+      '    pullmcp:',
+      '      serverName: pullmcp',
+      `      url: http://127.0.0.1:${String(ownMcp.port)}/mcp`,
+      '      mode: on-demand',
+      '',
+    ].join('\n'))
+    writeFileSync(settingsFile, settingsText)
+  }
   writeFileSync(join(root, 'llm.mjs'), LLM_FIXTURE)
   const llmLog = join(root, 'llm.log')
   writeFileSync(llmLog, '')
@@ -726,14 +744,14 @@ describe('Jarvis worker on the real composition', () => {
       'coding_memory_search', 'jarvis_memory_save', 'jarvis_memory_search', 'jarvis_memory_confirm', 'jarvis_memory_rescind',
       'jarvis_skill_write', 'jarvis_settings_get', 'jarvis_role_list',
       'mcp__jarvis-hub__knowledge_search', 'mcp__testmcp__echo_test',
-      'tool_groups',
+      'tool_groups', 'mcp', 'run_session_script',
     ]) {
       expect(rootTools, `jarvis seat is missing ${required}`).toContain(required)
     }
     for (const banned of [
       'session_search', 'session_event_search', 'ctx_search', 'ctx_expand', 'peer_status',
       'peer_exec', 'connections_status', 'board_read', 'whiteboard_read', 'council_list',
-      'chorus', 'roundtable', 'diagnostics_report', 'fast_report', 'harness_restart', 'mcp',
+      'chorus', 'roundtable', 'diagnostics_report', 'fast_report', 'harness_restart',
       'list_mcp_resources', 'read_mcp_resource', 'compressor_retrieve', 'send_message',
       'list_agents', 'wait_agent', 'schedule_create', 'schedule_list',
       'custom_research-fetch',
@@ -755,7 +773,7 @@ describe('Jarvis worker on the real composition', () => {
     }
     expect(childRow, 'child model request was logged').toBeDefined()
     const childTools = childRow?.tools ?? []
-    for (const required of ['read', 'jarvis_memory_save', 'mcp__jarvis-hub__knowledge_search']) {
+    for (const required of ['read', 'jarvis_memory_save', 'mcp__jarvis-hub__knowledge_search', 'run_session_script']) {
       expect(childTools, `jarvis child is missing ${required}`).toContain(required)
     }
     for (const banned of [
@@ -1007,7 +1025,7 @@ describe('Jarvis worker on the real composition', () => {
     interface Listed {
       type?: string
       seat?: string
-      tools?: { name: string; description: string; inputSchema: Record<string, unknown> }[]
+      tools?: { name: string; description: string; inputSchema: Record<string, unknown>; readOnly?: boolean; readOnlyHint?: boolean }[]
       reason?: string
     }
     let listed: Listed = {}
@@ -1026,9 +1044,18 @@ describe('Jarvis worker on the real composition', () => {
     }
     expect(listed, JSON.stringify(listed).slice(0, 500)).toMatchObject({ type: 'tools.list.result', seat: 'jarvis' })
     const names = (listed.tools ?? []).map(tool => tool.name)
-    for (const required of ['read', 'write', 'bash', 'jarvis_user_echo_note', 'jarvis_skill_write', 'jarvis_memory_search', 'mcp__jarvis-hub__knowledge_search', 'mcp__testmcp__echo_test']) {
+    for (const required of ['read', 'write', 'bash', 'jarvis_user_echo_note', 'jarvis_skill_write', 'jarvis_memory_search', 'mcp', 'mcp__jarvis-hub__knowledge_search', 'mcp__testmcp__echo_test']) {
       expect(names, `tools.list is missing ${required}`).toContain(required)
     }
+    // C5: every listed tool carries an explicit readOnly boolean; declared MCP/
+    // script hints are forwarded and unknown tools are explicitly readOnly:false.
+    for (const entry of listed.tools ?? []) expect(typeof entry.readOnly, `${entry.name} readOnly`).toBe('boolean')
+    const listedByName = new Map((listed.tools ?? []).map(entry => [entry.name, entry]))
+    expect(listedByName.get('read')?.readOnly).toBe(true)
+    expect(listedByName.get('bash')?.readOnly).toBe(false)
+    expect(listedByName.get('mcp')?.readOnly).toBe(false)
+    expect(listedByName.get('jarvis_user_echo_note')?.readOnly).toBe(false)
+    expect(listedByName.get('mcp__jarvis-hub__knowledge_search')).toMatchObject({ readOnly: true, readOnlyHint: true })
     for (const excluded of ['tool_groups', 'run_code', 'cordis_inspect', 'plugin_manager', 'settings_describe', 'settings_mutate', 'session_search', 'ctx_search', 'peer_exec', 'connections_status']) {
       expect(names, `tools.list leaked ${excluded}`).not.toContain(excluded)
     }
@@ -1057,6 +1084,33 @@ describe('Jarvis worker on the real composition', () => {
     expect(scriptResult.content?.[0]?.type).toBe('text')
     expect(String(scriptResult.content?.[0]?.text ?? '')).toContain('E2E_SCRIPT_TOOL hello-e2e')
     expect(typeof scriptResult.durationMs).toBe('number')
+
+    // C4: list a configured-but-unmounted MCP server, mount it for this jobless
+    // runner, see the mounted tools in tools.list and call one via tool.call,
+    // then unmount it.
+    const mcpList = await call('mcp', { action: 'list' }, { automationId: 'automation:e2e-mcp' })
+    expect(mcpList).toMatchObject({ type: 'tool.result', ok: true, isError: false })
+    const mcpListText = String(mcpList.content?.[0]?.text ?? '')
+    expect(mcpListText).toContain('pullmcp')
+    expect(mcpListText).toMatch(/pullmcp[^\n]*(available|disabled)/u)
+    const mcpMount = await call('mcp', { action: 'mount', server: 'pullmcp' }, { automationId: 'automation:e2e-mcp' })
+    expect(mcpMount).toMatchObject({ type: 'tool.result', ok: true, isError: false })
+    expect(String(mcpMount.content?.[0]?.text ?? '')).toContain('mounted "pullmcp"')
+    let mountedListed: Listed = {}
+    const mountDeadline = Date.now() + 20_000
+    for (;;) {
+      mountedListed = await hub.rpc({ type: 'tools.list', requestId: rid() }) as Listed
+      if ((mountedListed.tools ?? []).some(tool => tool.name === 'mcp__pullmcp__echo_test')) break
+      if (Date.now() > mountDeadline) break
+      await new Promise(resolve => setTimeout(resolve, 250))
+    }
+    expect((mountedListed.tools ?? []).map(tool => tool.name), 'mounted MCP tool appears in tools.list').toContain('mcp__pullmcp__echo_test')
+    const mountedCall = await call('mcp__pullmcp__echo_test', { text: 'via-mcp-tool' }, { automationId: 'automation:e2e-mcp' })
+    expect(mountedCall).toMatchObject({ type: 'tool.result', ok: true, isError: false })
+    expect(String(mountedCall.content?.[0]?.text ?? '')).toContain('Own MCP says: via-mcp-tool')
+    const mcpUnmount = await call('mcp', { action: 'unmount', server: 'pullmcp' }, { automationId: 'automation:e2e-mcp' })
+    expect(mcpUnmount).toMatchObject({ type: 'tool.result', ok: true, isError: false })
+    expect(String(mcpUnmount.content?.[0]?.text ?? '')).toContain('unmounted "pullmcp"')
 
     // Jobless hub MCP tool call carries X-Jarvis-Automation-Run (and no job headers).
     const hubCall = await call('mcp__jarvis-hub__knowledge_search', { query: 'jarvis' }, { automationId: 'automation:e2e-digest', runId: 'run-e2e-2' })

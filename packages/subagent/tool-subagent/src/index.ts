@@ -472,6 +472,10 @@ export const SHARED_CHILD_KEEP: readonly string[] = [
   // history (the same project store, because it inherits the parent cwd).
   'ctx_search',
   'ctx_expand',
+  // Session-created scripts (automation helpers) from tool optimization are
+  // visible to the root session's children and run through the normal bash
+  // permission/sandbox pipeline; optimize_tools itself stays root-only.
+  'run_session_script',
 ]
 
 /**

@@ -19,10 +19,10 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-function settings(overrides: Partial<{ tokens: number; wallMs: number; toolCalls: number; maxTokens: number; askTimeoutMs: number; resumeAfterRestart: boolean; resultLearning: boolean }> = {}) {
+function settings(overrides: Partial<{ tokens: number; wallMs: number; toolCalls: number; maxTokens: number; askTimeoutMs: number; resumeAfterRestart: boolean; resultLearning: boolean; resultOutcome: boolean; resultEffectsDetail: boolean }> = {}) {
   return {
     defaultTokens: overrides.tokens ?? 0,
-    defaultWallMs: 0,
+    defaultWallMs: overrides.wallMs ?? 0,
     defaultToolCalls: 0,
     maxTokens: overrides.maxTokens ?? 0,
     maxWallMs: 0,
@@ -32,6 +32,8 @@ function settings(overrides: Partial<{ tokens: number; wallMs: number; toolCalls
     orchestratorRoute: 'test/model',
     subagentsRoute: 'inherit',
     resumeAfterRestart: overrides.resumeAfterRestart ?? false,
+    resultOutcome: overrides.resultOutcome ?? false,
+    resultEffectsDetail: overrides.resultEffectsDetail ?? false,
   }
 }
 
@@ -407,5 +409,41 @@ it('includes provisional changes[] and suggestions[] from the self-admin ledger 
     changes: [{ kind: 'skill', action: 'create', target: 'deploy' }],
     suggestions: [{ kind: 'note', summary: 'Remember the site login flow.' }],
   })
+  await core.shutdown()
+})
+
+it('reports provider_unavailable with the chain/pool failure summary when every route failed (D1)', async () => {
+  const { core, executor, events } = makeCore({ settings: settings({ resultOutcome: true }) })
+  await core.start()
+  const jobId = jid('provfail')
+  await core.handle({ type: 'job.submit', requestId: rid('pf1'), jobId, fence: 1, goal: 'work', context })
+  await waitFor(events, event => event.type === 'job.accepted')
+  Object.assign(executor, {
+    providerFailure: (id: string) => id === jobId
+      ? { summary: 'opencode-go/model: TIMEOUT (empty answer) → opencode-go/backup; final: MODEL_CHAIN_EXHAUSTED', everyRouteFailed: true }
+      : undefined,
+  })
+  executor.hooks.turnEnd(jobId, 'failed', 'Model call failed.')
+  const result = await waitFor(events, event => event.type === 'job.result' && event.jobId === jobId) as Record<string, unknown>
+  expect(result).toMatchObject({
+    status: 'failed', outcome: 'provider_unavailable',
+    stopReason: expect.stringContaining('provider_unavailable'),
+  })
+  expect(String(result.stopReason)).toContain('MODEL_CHAIN_EXHAUSTED')
+  expect(String(result.summary)).toContain('Provider unavailable')
+  expect(String(result.reason)).toContain('MODEL_CHAIN_EXHAUSTED')
+  await core.shutdown()
+})
+
+it('classifies a wall-budget ending as incomplete/wall_budget with a stable stopReason (D2)', async () => {
+  const { core, events } = makeCore({ settings: settings({ wallMs: 1, resultOutcome: true }) })
+  await core.start()
+  const jobId = jid('wall')
+  await core.handle({ type: 'job.submit', requestId: rid('wb1'), jobId, fence: 1, goal: 'work in progress one moment', context })
+  const result = await waitFor(events, event => event.type === 'job.result' && event.jobId === jobId) as Record<string, unknown>
+  expect(result).toMatchObject({
+    status: 'budget', stopReason: 'wall_budget', outcome: 'incomplete', reason: 'wall_budget',
+  })
+  expect(String(result.summary)).toContain('wall time limit')
   await core.shutdown()
 })
