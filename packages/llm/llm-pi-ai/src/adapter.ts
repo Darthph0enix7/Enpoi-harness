@@ -132,6 +132,7 @@ function attemptFailureFacts(failure: LlmFailure | undefined): LlmErrorOptions {
   return {
     ...failure.status === undefined ? {} : { status: failure.status },
     ...failure.providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs: failure.providerRetryAfterMs },
+    ...failure.providerRetryAfterSource === undefined ? {} : { providerRetryAfterSource: failure.providerRetryAfterSource },
     ...failure.requestId === undefined ? {} : { requestId: failure.requestId },
     ...failure.provider === undefined ? {} : { provider: failure.provider },
     ...failure.model === undefined ? {} : { model: failure.model },
@@ -1044,6 +1045,7 @@ export class PiAiAdapter extends LlmAdapter {
               next: Object.freeze({ identity: nextIdentity.id }),
               ...failure?.status === undefined ? {} : { status: failure.status },
               ...failure?.providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs: failure.providerRetryAfterMs },
+              ...failure?.providerRetryAfterSource === undefined ? {} : { providerRetryAfterSource: failure.providerRetryAfterSource },
             }))
           }
           attemptController.abort('llm-pi-ai pool rotated to the next identity')

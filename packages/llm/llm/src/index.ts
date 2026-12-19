@@ -123,6 +123,8 @@ export interface LlmErrorOptions extends ErrorOptions {
   status?: number
   /** Positive finite provider-requested delay in milliseconds. */
   providerRetryAfterMs?: number
+  /** Non-empty source label for the provider reset hint (header or body field). */
+  providerRetryAfterSource?: string
   /** Non-empty opaque provider request id. */
   requestId?: ProviderRequestId
   /** Registered provider route the failure came from, when the raiser knows it. */
@@ -213,6 +215,10 @@ export class LlmError extends HarnessError {
       && (!Number.isFinite(options.providerRetryAfterMs) || options.providerRetryAfterMs <= 0)) {
       throw new Error('LlmError providerRetryAfterMs must be a positive finite number')
     }
+    if (options?.providerRetryAfterSource !== undefined
+      && (typeof options.providerRetryAfterSource !== 'string' || options.providerRetryAfterSource.length === 0)) {
+      throw new Error('LlmError providerRetryAfterSource must be a non-empty string')
+    }
     if (options?.requestId !== undefined
       && (typeof options.requestId !== 'string' || options.requestId.length === 0)) {
       throw new Error('LlmError requestId must be a non-empty string')
@@ -232,6 +238,7 @@ export class LlmError extends HarnessError {
       code,
       ...options?.status === undefined ? {} : { status: options.status },
       ...options?.providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs: options.providerRetryAfterMs },
+      ...options?.providerRetryAfterSource === undefined ? {} : { providerRetryAfterSource: options.providerRetryAfterSource },
       ...options?.requestId === undefined ? {} : { requestId: options.requestId },
       ...options?.provider === undefined ? {} : { provider: options.provider },
       ...options?.model === undefined ? {} : { model: options.model },
@@ -467,6 +474,8 @@ export interface LlmAttemptFailedFacts {
   readonly requestId?: ProviderRequestId
   /** Provider-requested reset delay in milliseconds, when available. */
   readonly providerRetryAfterMs?: number
+  /** Field or header that supplied {@link providerRetryAfterMs}, when available. */
+  readonly providerRetryAfterSource?: string
 }
 
 /** Record of one chain link that failed before commit. */
@@ -639,6 +648,9 @@ function chainFailureChunk(
         ...last.failure.providerRetryAfterMs === undefined
           ? {}
           : { providerRetryAfterMs: last.failure.providerRetryAfterMs },
+        ...last.failure.providerRetryAfterSource === undefined
+          ? {}
+          : { providerRetryAfterSource: last.failure.providerRetryAfterSource },
         ...last.failure.requestId === undefined ? {} : { requestId: last.failure.requestId },
       }, linkRoute(last.link)),
     },
@@ -2356,6 +2368,18 @@ export class LlmRuntime extends TypertRemoteService {
         yield chainFailureChunk(chain.id, attempted, budgetElapsed)
         return
       }
+      // Every member of the pass failed with a known deterministic reset
+      // window: do not loop inside the runtime. Surface the exhausted chain so
+      // the agent layer can park the same request until the earliest reset.
+      const deterministicPass = passFailures.every(entry =>
+        entry.failure.providerRetryAfterMs !== undefined
+        && Number.isFinite(entry.failure.providerRetryAfterMs)
+        && entry.failure.providerRetryAfterMs > 0)
+      if (deterministicPass) {
+        if (reportedUsage !== undefined) yield { type: 'usage', usage: reportedUsage }
+        yield chainFailureChunk(chain.id, attempted, budgetElapsed)
+        return
+      }
       const wait = this.chainRetryWaitMs(passFailures, retryRound)
       const retryRemaining = retryBudgetEnd - performance.now()
       if (wait === undefined) {
@@ -2771,6 +2795,7 @@ export class LlmRuntime extends TypertRemoteService {
       ...failure.status === undefined ? {} : { status: failure.status },
       ...failure.requestId === undefined ? {} : { requestId: failure.requestId },
       ...failure.providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs: failure.providerRetryAfterMs },
+      ...failure.providerRetryAfterSource === undefined ? {} : { providerRetryAfterSource: failure.providerRetryAfterSource },
     })
     appendAttemptFailedRecord(this.ctx.get('sessions') as AttemptRecordSink | undefined, sessionId, record)
   }

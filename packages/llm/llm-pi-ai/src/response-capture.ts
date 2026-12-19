@@ -28,7 +28,20 @@ export interface HttpResponseFacts {
   readonly status?: number
   /** Raw `Retry-After` header of that response: integer seconds or an HTTP-date. */
   readonly retryAfterHeader?: string
+  /** Rate-limit reset headers the response carried (lower-case names). */
+  readonly resetHeaders?: Readonly<Record<string, string>>
 }
+
+/** Response headers that can carry a deterministic provider reset time. */
+const RESET_HEADER_NAMES = [
+  'retry-after-ms',
+  'x-ratelimit-reset-requests',
+  'x-ratelimit-reset-tokens',
+  'x-ratelimit-reset',
+  'anthropic-ratelimit-requests-reset',
+  'anthropic-ratelimit-tokens-reset',
+  'anthropic-ratelimit-unified-reset',
+] as const
 
 /** Liveness reporting for the response body one attempt's SDK reads. */
 export interface ResponseCaptureOptions {
@@ -168,9 +181,15 @@ export function captureResponse(api: string, options: ResponseCaptureOptions = {
         : observeStreamActivity(response, onStreamActivity, activitySignal)
     }
     const retryAfter = response.headers.get('retry-after')
+    const resetHeaders: Record<string, string> = {}
+    for (const name of RESET_HEADER_NAMES) {
+      const value = response.headers.get(name)
+      if (value !== null) resetHeaders[name] = value
+    }
     recorded = {
       status: response.status,
       ...retryAfter === null ? {} : { retryAfterHeader: retryAfter },
+      ...Object.keys(resetHeaders).length === 0 ? {} : { resetHeaders },
     }
     return response
   }

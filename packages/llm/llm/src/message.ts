@@ -160,6 +160,8 @@ export interface MessageSourceMap {
   model: ModelMessageSource
   tool: ToolMessageSource
   'system-prompt': SystemPromptMessageSource
+  /** Quota-reset parking notice injected into a parent or resumed session. */
+  'quota-park': { kind: 'quota-park'; form?: 'notice'; summary?: string }
 }
 
 /**

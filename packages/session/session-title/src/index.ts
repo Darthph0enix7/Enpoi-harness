@@ -9,7 +9,7 @@ import { z as zod } from 'zod'
 import type { ZodType } from 'zod'
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
-import { isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
+import { deterministicResetHintOf, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { assertNever, deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {
@@ -531,6 +531,13 @@ export class SessionTitleService extends Service {
         await this.ensureFallback(session)
       } catch (error: unknown) {
         if (!this.serviceActive()) return
+        const reset = deterministicResetHintOf(error)
+        if (reset !== undefined) {
+          this.ctx.logger.warn(
+            `session "${session.id}": automatic title skipped on quota reset (${reset.source}, ${Math.ceil(reset.delayMs / 1000)}s)`,
+          )
+          return
+        }
         this.ctx.logger.warn(`session "${session.id}": fallback title update failed: ${String(error)}`)
       }
     })
@@ -582,6 +589,16 @@ export class SessionTitleService extends Service {
         await this.startProvider(session, work, route)
       } catch (error: unknown) {
         if (work.signal.aborted || !this.serviceActive()) return
+        const reset = deterministicResetHintOf(error)
+        if (reset !== undefined) {
+          // A background title seat skips silently on a known provider quota
+          // window; it never parks or blocks the session. Diagnostics keep
+          // the skip visible to the operator.
+          this.ctx.logger.warn(
+            `session "${session.id}": automatic title skipped on quota reset (${reset.source}, ${Math.ceil(reset.delayMs / 1000)}s)`,
+          )
+          return
+        }
         this.ctx.logger.warn(`session "${session.id}": automatic title generation failed: ${String(error)}`)
       }
     })

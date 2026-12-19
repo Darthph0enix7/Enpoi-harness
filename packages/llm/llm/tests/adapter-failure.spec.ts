@@ -78,6 +78,7 @@ describe('adapter failure reset hints', () => {
       message: '429: Too Many Requests',
       code: 'UNKNOWN',
       providerRetryAfterMs: 2_000,
+      providerRetryAfterSource: 'retry-after',
     })
 
     const body = Object.assign(new Error('429 refused'), {
@@ -88,6 +89,7 @@ describe('adapter failure reset hints', () => {
       message: '429 refused',
       code: 'UNKNOWN',
       providerRetryAfterMs: 2_500,
+      providerRetryAfterSource: 'body:retry_after_ms',
     })
 
     const text = new Error('429: {"type":"error","error":{"retry_after":17}}')
@@ -95,6 +97,7 @@ describe('adapter failure reset hints', () => {
       message: text.message,
       code: 'UNKNOWN',
       providerRetryAfterMs: 17_000,
+      providerRetryAfterSource: 'body:retry_after',
     })
   })
 
@@ -107,6 +110,7 @@ describe('adapter failure reset hints', () => {
       status: 429,
       requestId: 'req-1',
       providerRetryAfterMs: 3_000,
+      providerRetryAfterSource: 'retry-after',
     })
   })
 })
