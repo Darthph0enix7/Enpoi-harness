@@ -19,8 +19,7 @@ attached.
 - **Model effect**: the on-demand schemas leave the tool block until attached; the menu adds one
   line per on-demand group. Attach/detach is durable (`tool-groups/change`) and applied at the
   next turn boundary, so a request's tool block never changes mid-flight.
-- **Token effect**: the base block drops the 6 peer + 4 debug schemas (and, outside the creator
-  seat, the 3 creator schemas); the menu costs ~120 tokens.
+- **Token effect**: the base block drops every on-demand family schema (peer split, debug, creator, connections split, fleet, goals, tuning, council-admin, deliberation, ralph, deliverables, research, automation-write, mcp-browser); the menu names each family.
 - **KV-cache effect**: attach/detach costs exactly one prefix rebuild at the next turn; nothing
   else in the prefix changes. The creator seat presents the creator trio and its menu shows that
   family's attach state; other seats show the seat-only notice, so a creator↔main-agent switch
@@ -51,10 +50,10 @@ and every other string in the menu and meta-tool output stays English.
   pre-attaches.
 - `seats.<seat>.preAttach` (string[]) — replaces the group-level pre-attach union, as before.
 - `seats.<seat>.unlisted` (`deny` | `keep`, default `keep`) — how a seat treats tools that belong to no group it may use. `deny` is the shipped Jarvis seat policy: every roster tool outside the seat's allowed static/attached groups is removed from the presented catalog (the `tool_groups` meta-tool stays visible). Operator seats keep `keep` (fail open).
-- `seats.<seat>.groups` (`Record<groupId, boolean>`) — per-seat group on/off toggles, merged over the shipped seat defaults. The Jarvis seat ships `{ core: true, memory: true, mcp: true, jarvis: true }`; the Settings → Jarvis tab edits these toggles in `enpoi-orchestration.toolGroups.seats.jarvis.groups`.
+- `seats.<seat>.groups` (`Record<groupId, boolean>`) — per-seat group on/off toggles, merged over the shipped seat defaults. The Jarvis seat ships `core`, `agents`, `memory`, `mcp`, `mcp-browser`, `jarvis`, `jarvis-admin`, `peer`, `peer-host`, `peer-admin` (peer and mcp-browser are on-demand/attachable, detached by default); the Settings → Jarvis tab edits these toggles in `enpoi-orchestration.toolGroups.seats.jarvis.groups`.
 - `autoDetachTurns` (non-negative integer, default `20`, `0` = never) — an attached on-demand group that has no member call for this many consecutive `turn/end` boundaries is detached automatically with a durable `tool-groups/change` event. Seat-declared pre-attach groups (the creator's authoring trio) are exempt. A member call in a turn resets the group's counter.
 
-Two shipped static groups carry pattern members resolved against the live registry roster: `mcp` (`mcp__*`: hub/browser/Jarvis-owned MCP tools) and `jarvis` (`jarvis_skill_write`, `jarvis_*`: assistant-authored tools). The `compressor` static group owns `compressor_retrieve`, so the tool is presented only where `dsh-compressor` registered it and the seat allows the group (the Jarvis seat does not).
+Static groups with pattern members resolve against the live registry roster: `mcp` (`mcp__*`: hub/Jarvis-owned MCP tools; browser MCP moved to on-demand `mcp-browser`), and `jarvis` (`jarvis_memory_*`, `jarvis_user_*` plus explicit `jarvis_skill_write` and `coding_memory_search`). The `compressor` static group owns `compressor_retrieve`, so the tool is presented only where `dsh-compressor` registered it and the seat allows the group (the Jarvis seat does not).
 
 Effective (post-override) membership is visible two ways: `tool_groups` action `list` shows
 every enabled on-demand family with its member names, and the boot witness logs one
@@ -69,9 +68,8 @@ all fail **open**: nothing is hidden.
   registered only in an agent-key scope cannot be enumerated and would be dropped from an
   operator override (with the usual warning).
 - Membership is deny-driven: a custom on-demand group that names a tool a static group also owns
-  hides that tool while detached. Keep custom groups to tools no shipped group owns.
-- Only `peer`, `debug`, `creator`, and `connections` ship as on-demand; the other families stay static until the
-  pilot's measurement clears them (doc 80 §7).
+  hides that tool while detached. Keep custom groups to tools no shipped group owns. Legacy group ids from pre-2.59 documents and session logs (`whiteboard`, `context`, `reporting`, `peer`, `connections`) are migrated/aliased to the current ids; new `tool-groups/change` events carry `v: 2` so a current id is never re-expanded.
+- On-demand families are the doc 117 regrouped set; every rare family (goals, ralph, fleet, tuning, council-admin, deliberation, deliverables, research, peer split, debug, mcp-browser, connections split, automation-write) ships on-demand.
 - Seat `groups` toggles are stored in the orchestration document; a group restricted by its own `seats` list (for
   example `automation` to `creator`) is still unavailable to the Jarvis seat even if its toggle is turned on.
 - The menu section uses a literal order (`2950`); a named `SECTION_ORDERS` entry in

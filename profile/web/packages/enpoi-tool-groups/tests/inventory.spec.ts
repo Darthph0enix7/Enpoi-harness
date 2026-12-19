@@ -97,9 +97,11 @@ describe('tool-inventory fixtures', () => {
     }
   })
 
-  it('pins the shipped pre-attach intent: creator trio and connections on the creator seat alone, debug detached', () => {
+  it('pins the shipped pre-attach intent: creator group on the creator seat alone, research on librarian/explorer, debug detached', () => {
     const catalog = resolveToolGroups(undefined)
-    expect(preAttachFor(catalog, 'creator').sort()).toEqual(['connections', 'creator'])
+    expect(preAttachFor(catalog, 'creator').sort()).toEqual(['creator'])
+    expect(preAttachFor(catalog, 'librarian')).toEqual(['research'])
+    expect(preAttachFor(catalog, 'explorer')).toEqual(['research'])
     for (const seat of ['orchestrator', 'sysadmin', 'broker', 'skeptic', 'default']) {
       expect(preAttachFor(catalog, seat), `${seat} must not pre-attach a family`).toEqual([])
     }
@@ -114,16 +116,15 @@ describe('tool-inventory fixtures', () => {
       .flatMap(group => [...group.members])
     // Names the audit observed on the live default wire but that no group owns:
     // the deny-only filter must never hide them (fail open).
-    const ungrouped = [
-      'run_code', 'custom_research-fetch', 'custom_research-verify',
-      'send_message', 'interrupt_agent', 'list_agents', 'wait_agent', 'mcp', 'tool_groups',
-    ]
+    const ungrouped = ['run_code', 'mcp', 'tool_groups']
 
     for (const seat of SEATS) {
       const attached = new Set(preAttachFor(catalog, seat))
       const denied = new Set(denyNames(catalog, attached))
       for (const group of SHIPPED_TOOL_GROUPS.filter(candidate => candidate.mode === 'on-demand' && candidate.enabled)) {
         for (const name of group.members) {
+          // Pattern members resolve against the live roster; no roster here.
+          if (name.includes('*')) continue
           if (attached.has(group.id)) {
             expect(denied, `${name} is attached for ${seat} and must stay presented`).not.toContain(name)
           } else {
@@ -135,6 +136,7 @@ describe('tool-inventory fixtures', () => {
       // fresh non-creator session does not present it and a detach can hide it.
       if (!attached.has('peer')) expect(denied).toContain('peer_sessions')
       for (const name of staticMembers) {
+        if (name.includes('*')) continue
         expect(denied, `${name} is static and must stay presented for ${seat}`).not.toContain(name)
       }
       for (const name of ungrouped) {

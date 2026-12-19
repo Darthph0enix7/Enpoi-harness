@@ -425,7 +425,7 @@ ${bounded}`;
     const budgetChars = whiteboardBudgetChars(settings);
     if (budgetChars === void 0) {
       return `${DERIVED_WHITEBOARD_HEADER}
-(derived view omitted: the whiteboard budget is unavailable; use whiteboard_read)`;
+(derived view omitted: the whiteboard budget is unavailable; use board_read)`;
     }
     const ordered = [...entries].sort((left, right) => {
       if (left.pinned !== right.pinned) return left.pinned ? -1 : 1;
@@ -445,7 +445,7 @@ ${bounded}`;
       used = next;
     }
     if (truncated) {
-      const note = "\u2026 derived view truncated at the whiteboard budget; use whiteboard_read for the full resolved board";
+      const note = "\u2026 derived view truncated at the whiteboard budget; use board_read for the full resolved board";
       lines.push(used + 1 + codePointLength(note) <= budgetChars ? note : "\u2026");
     }
     return lines.join("\n");

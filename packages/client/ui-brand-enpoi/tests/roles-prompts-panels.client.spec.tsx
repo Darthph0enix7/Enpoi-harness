@@ -177,12 +177,12 @@ describe('RolesPanel', () => {
     expect(mutations[0]?.payload.args.ops[0]?.value).toEqual({
       label: 'Fixer', group: 'specialists', seat: true,
       tools: {
-        // The built-in fixer surface plus the read-only child-keep whiteboard
-        // floor (SHARED_CHILD_KEEP in tool-subagent).
+        // The built-in fixer surface plus the read-only child-keep floor
+        // (SHARED_CHILD_KEEP in tool-subagent).
         available: [
-          'bash', 'board_read', 'compressor_retrieve', 'ctx_expand', 'ctx_search', 'edit', 'glob', 'grep', 'memory_save', 'memory_search', 'read_image', 'run_session_script', 'skill',
+          'bash', 'board_read', 'compressor_retrieve', 'ctx_expand', 'ctx_search', 'edit', 'glob', 'grep', 'memory_save', 'memory_search', 'read_image', 'skill',
           'todo_write', 'web_search',
-          'whiteboard_read', 'write',
+          'write',
         ],
       },
     })

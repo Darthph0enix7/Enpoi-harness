@@ -141,7 +141,7 @@ describe('preset prompt parity (cache-neutral switch contract)', () => {
     const orchestratorAttach = preAttachFor(catalog, 'orchestrator')
     expect(orchestratorAttach).toEqual([])
     expect(orchestratorAttach).toEqual(preAttachFor(catalog, 'sysadmin'))
-    expect(preAttachFor(catalog, 'creator')).toEqual(['creator', 'connections'])
+    expect(preAttachFor(catalog, 'creator')).toEqual(['creator'])
     const menu = (seat: string): string => renderMenuText(catalog, new Set(preAttachFor(catalog, seat)), [], seat)
     expect(menu('orchestrator')).toBe(menu('sysadmin'))
     expect(menu('orchestrator')).toContain('peer')

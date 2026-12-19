@@ -43,7 +43,7 @@ describe('shared keep list against the child tool restriction', () => {
     expect(warnings[0]).toContain('child keep list names')
     // The exact application the spawn performs (`child-agent.ts`: the child's
     // scoped `tools.restrict(composition.toolFilter)`), which threw
-    // `names unknown global tools "whiteboard_read", ...` before the audit.
+    // `names unknown global tools "board_read", ...` before the audit.
     const { childCtx, child } = await mintChildScope(ctx, 'unmounted-fixer-child')
     expect(() => applyChildComposition(childCtx, fakeAgent('parent'), { toolFilter: filter! })).not.toThrow()
     expect(ctx.tools.schemas(child).map(row => row.name).sort())
@@ -70,19 +70,19 @@ describe('shared keep list against the child tool restriction', () => {
   it('keeps operator deny precedence over the mounted keep union', async () => {
     let seen: SubagentStartRequest | undefined
     const ctx = await setup(
-      { provider: 'mock', toolFilter: { deny: ['whiteboard_read'] } },
+      { provider: 'mock', toolFilter: { deny: ['board_read'] } },
       { onStart: (request) => { seen = request } },
     )
     await callSubagent(ctx, { description: 'Fixer: patch the parser bug', prompt: 'work' })
     const filter = seen!.toolFilter!
-    expect(filter.allow).toContain('whiteboard_read')
-    expect(filter.deny).toContain('whiteboard_read')
+    expect(filter.allow).toContain('board_read')
+    expect(filter.deny).toContain('board_read')
     const { childCtx, child } = await mintChildScope(ctx, 'denied-fixer-child')
     applyChildComposition(childCtx, fakeAgent('parent'), { toolFilter: filter })
     const names = ctx.tools.schemas(child).map(row => row.name)
-    expect(names).not.toContain('whiteboard_read')
+    expect(names).not.toContain('board_read')
     expect(names).toContain('compressor_retrieve')
-    expect(names).not.toContain('whiteboard_write')
+    expect(names).not.toContain('board_write')
   })
 
   it('audits the keep union on a code-authored configured allow list too', async () => {

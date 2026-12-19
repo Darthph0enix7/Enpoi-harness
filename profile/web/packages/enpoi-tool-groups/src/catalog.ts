@@ -73,14 +73,65 @@ export interface SeatToolGroupPolicy {
 /** Shipped per-seat policies; the operator document overrides them. */
 export const SHIPPED_SEAT_POLICIES: Readonly<Record<string, SeatToolGroupPolicy>> = Object.freeze({
   // The Jarvis seat sees only its own working surface: file/shell/web/ask/
-  // todo/skill/subagent tools, its Jarvis memory store, mounted MCP tools
-  // (hub, browser, Jarvis-owned servers) and Jarvis skill/assistant tools.
-  // Everything else is denied by absence, not by prompt prose.
+  // todo/skill/subagent tools, the delegation-answer pair, its Jarvis memory
+  // store, mounted MCP tools (hub, Jarvis-owned servers), Jarvis
+  // skill/assistant tools and the peer families. The peer families are ON
+  // DEMAND: listed in the menu and attachable through `tool_groups`, never
+  // attached by default, so `tool_groups` stays meaningful on this seat.
+  // Browser MCP is on-demand too (the hub server stays static). Everything
+  // else is denied by absence, not by prompt prose.
   jarvis: Object.freeze({
     unlisted: 'deny',
-    groups: Object.freeze({ core: true, memory: true, mcp: true, jarvis: true, 'jarvis-admin': true }),
+    groups: Object.freeze({
+      core: true, agents: true, memory: true, mcp: true, 'mcp-browser': true,
+      jarvis: true, 'jarvis-admin': true,
+      peer: true, 'peer-host': true, 'peer-admin': true,
+    }),
   }),
 })
+
+/**
+ * Retired group ids → the shipped ids that replaced them. Live operator data
+ * (settings toggles/overrides, session `tool-groups/change` logs, remote
+ * clients) may still carry the pre-regrouping ids; every read path resolves
+ * them so no session or settings document breaks.
+ *
+ * `automation` is handled specially in settings resolution because its id
+ * still exists as the read half; attached-state migration has no `automation`
+ * entry (the old group was static and never appears in an attached set).
+ */
+export const LEGACY_GROUP_ALIASES: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  whiteboard: Object.freeze(['board']),
+  context: Object.freeze(['recall']),
+  reporting: Object.freeze(['debug']),
+  peer: Object.freeze(['peer', 'peer-host', 'peer-admin']),
+  connections: Object.freeze(['connections', 'connections-admin']),
+})
+
+/** Expand legacy group ids in an attached set; unknown ids pass through unchanged. */
+export function migrateAttachedGroupIds(ids: readonly string[]): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const id of ids) {
+    const targets = LEGACY_GROUP_ALIASES[id]
+    const mapped = targets ?? [id]
+    for (const target of mapped) {
+      if (seen.has(target)) continue
+      seen.add(target)
+      out.push(target)
+    }
+  }
+  return out
+}
+
+/**
+ * Expand legacy group ids named by an attach/detach/preAttach list. The old
+ * `connections` pre-attach becomes both halves; a bare legacy id in a group
+ * toggle is expanded by the settings resolver instead.
+ */
+export function expandLegacyGroupIds(ids: readonly string[]): string[] {
+  return migrateAttachedGroupIds(ids)
+}
 
 /** Shipped auto-detach threshold for unused on-demand groups (0 = never). */
 export const DEFAULT_AUTO_DETACH_TURNS = 20
@@ -119,6 +170,9 @@ export interface ResolveToolGroupsOptions {
 /** Shipped defaults, frozen against the live registry roster. */
 export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze([
   {
+    // Everyday implementation surface (doc 117 rec 1): delegation answers,
+    // root-only tuning and deliverables live in their own groups so rare
+    // families no longer ride every request.
     id: 'core',
     label: 'Core',
     purpose: 'the everyday implementation surface',
@@ -126,17 +180,51 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     preAttach: [],
     enabled: true,
     members: [
-      'ask_user_question', 'bash', 'edit', 'glob', 'grep', 'list_subagent_models', 'read', 'read_image',
-      'skill', 'subagent', 'todo_write', 'web_fetch', 'web_search', 'write', 'present',
-      'answer_child', 'escalate_to_user',
-      'optimize_tools', 'run_session_script',
+      'ask_user_question', 'bash', 'edit', 'glob', 'grep', 'read', 'read_image',
+      'skill', 'subagent', 'todo_write', 'web_fetch', 'web_search', 'write',
     ],
+  },
+  {
+    // Static for every root seat (and Jarvis): answer_child/escalate_to_user
+    // only matter while a child is parked, and the pair is tiny (~1.7k chars),
+    // so an on-demand attach would cost a whole turn while a child waits.
+    // list_subagent_models is conditional (registered only where
+    // modelDiscovery is on, e.g. Jarvis) and stays grouped so a group filter
+    // can still hide it.
+    id: 'agents',
+    label: 'Agents',
+    purpose: 'answer a child question and escalate a blocked child to the user',
+    mode: 'static',
+    preAttach: [],
+    enabled: true,
+    members: ['answer_child', 'escalate_to_user', 'list_subagent_models'],
+  },
+  {
+    id: 'fleet',
+    label: 'Fleet controls',
+    purpose: 'message, list, wait for, and interrupt delegated child agents',
+    mode: 'on-demand',
+    preAttach: [],
+    enabled: true,
+    members: ['send_message', 'list_agents', 'wait_agent', 'interrupt_agent'],
+  },
+  {
+    // Root seats only: the optimizer refuses non-root seats and Jarvis has no
+    // session scripts to run, so both tools stay hidden from Jarvis.
+    id: 'tuning',
+    label: 'Tool tuning',
+    purpose: 'optimize the session tool surface and run session-local scripts',
+    mode: 'on-demand',
+    preAttach: [],
+    seats: ['orchestrator', 'sysadmin', 'creator'],
+    enabled: true,
+    members: ['optimize_tools', 'run_session_script'],
   },
   {
     id: 'goals',
     label: 'Goals',
     purpose: 'create, read, and update the session goal',
-    mode: 'static',
+    mode: 'on-demand',
     preAttach: [],
     enabled: true,
     members: ['create_goal', 'get_goal', 'update_goal'],
@@ -153,11 +241,29 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
   {
     id: 'councils',
     label: 'Councils',
-    purpose: 'oracle review, roundtable debate, and chorus brainstorming',
+    purpose: 'oracle review, evidence requests, and the council roster',
     mode: 'static',
     preAttach: [],
     enabled: true,
-    members: ['chorus', 'council_list', 'council_register', 'oracle_review', 'request_evidence', 'roundtable'],
+    members: ['oracle_review', 'request_evidence', 'council_list'],
+  },
+  {
+    id: 'council-admin',
+    label: 'Council admin',
+    purpose: 'register a new council in the shared registry',
+    mode: 'on-demand',
+    preAttach: [],
+    enabled: true,
+    members: ['council_register'],
+  },
+  {
+    id: 'deliberation',
+    label: 'Deliberation',
+    purpose: 'roundtable debate and chorus brainstorming',
+    mode: 'on-demand',
+    preAttach: [],
+    enabled: true,
+    members: ['roundtable', 'chorus'],
   },
   {
     id: 'jobs',
@@ -172,22 +278,15 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     id: 'ralph',
     label: 'Ralph',
     purpose: 'run deterministic ralph loops',
-    mode: 'static',
+    mode: 'on-demand',
     preAttach: [],
     enabled: true,
     members: ['ralph'],
   },
   {
-    id: 'reporting',
-    label: 'Reporting',
-    purpose: 'fast structured progress reports',
-    mode: 'static',
-    preAttach: [],
-    enabled: true,
-    members: ['fast_report'],
-  },
-  {
-    id: 'whiteboard',
+    // Renamed from `whiteboard` (doc 117 rec 4). The legacy whiteboard_*
+    // aliases are retired; board_* is the one canonical board surface.
+    id: 'board',
     label: 'Board (project briefing)',
     purpose: 'read and edit the project briefing shared with every subagent',
     mode: 'static',
@@ -205,54 +304,82 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     members: ['memory_confirm', 'memory_rescind', 'memory_save', 'memory_search'],
   },
   {
-    // With the context store mounted, recall is the time-aware hybrid search:
-    // keyword + semantic over the project's own derived index (D3 §7).
-    id: 'context',
-    label: 'Context',
+    // Merged context + recall (doc 117 rec 8): one time-aware family keeps
+    // post-compaction continuity without advertising two overlapping surfaces.
+    id: 'recall',
+    label: 'Recall',
     purpose: 'time-aware recall of decisions, changes, compartments and earlier messages',
     mode: 'static',
     preAttach: [],
     enabled: true,
-    members: ['ctx_search', 'ctx_expand'],
+    members: [
+      'ctx_search', 'ctx_expand', 'session_event_read', 'session_event_search', 'session_search',
+    ],
   },
   {
-    // Recall stays static and enabled for EVERY seat: the harness promoted
-    // session_event_search/read and session_search into an always-available
-    // family, so a truncated context is never a dead end. The compaction
-    // instruction and the persona both rely on these tools being callable
-    // without an attach step.
-    id: 'recall',
-    label: 'Recall',
-    purpose: 'search and read earlier messages of this and other sessions',
-    mode: 'static',
+    // Research workers keep their custom tools without an attach turn: the
+    // generic subagent descriptor label (`Librarian: …` / `Explorer: …`)
+    // resolves to these seats and pre-attaches the group. Main seats only see
+    // the seat-only notice and never pay the schemas.
+    id: 'research',
+    label: 'Research',
+    purpose: 'archive public sources and mechanically verify claims against them',
+    mode: 'on-demand',
+    preAttach: ['librarian', 'explorer'],
+    seats: ['librarian', 'explorer'],
+    enabled: true,
+    members: ['custom_research-fetch', 'custom_research-verify'],
+  },
+  {
+    id: 'deliverables',
+    label: 'Deliverables',
+    purpose: 'declare deliverables produced by this task',
+    mode: 'on-demand',
     preAttach: [],
     enabled: true,
-    members: ['session_event_read', 'session_event_search', 'session_search'],
+    members: ['present'],
   },
   {
     id: 'peer',
     label: 'Peer interconnect',
-    purpose: 'cross-device peer sessions, dispatch, and native execution: status, discovery, asks, files, commands',
+    purpose: 'cross-device peer sessions, asks, dispatch, and results',
     mode: 'on-demand',
     preAttach: [],
     enabled: true,
-    // Every tool enpoi-peer-bridge registers belongs here, INCLUDING the
-    // read-only `peer_sessions` discovery listing: an ungrouped registration
-    // would stay presented after `detach peer`, so the family could never be
-    // hidden as a whole. The bridge's registration names are pinned against
-    // this list by tests/tool-groups.spec.ts (read from its source keylessly).
-    // `peer_debug` is the one bridge tool in the debug family (below).
+    // Every tool enpoi-peer-bridge registers belongs to one of the three peer
+    // families; the bridge's registration names are pinned against this catalog
+    // by tests/tool-groups.spec.ts (read from its source keylessly).
     members: [
-      'peer_status', 'peer_sessions', 'peer_find', 'peer_create', 'peer_models', 'peer_switch_model', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel',
+      'peer_status', 'peer_sessions', 'peer_find', 'peer_create', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel',
       'peer_dispatch', 'peer_result',
-      'peer_settings_get', 'peer_settings_set', 'peer_providers',
+    ],
+  },
+  {
+    id: 'peer-host',
+    label: 'Peer host access',
+    purpose: 'native execution and filesystem access on a paired device',
+    mode: 'on-demand',
+    preAttach: [],
+    enabled: true,
+    members: [
       'peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo',
+    ],
+  },
+  {
+    id: 'peer-admin',
+    label: 'Peer admin',
+    purpose: 'peer model discovery, remote session settings, providers, and debug',
+    mode: 'on-demand',
+    preAttach: [],
+    enabled: true,
+    members: [
+      'peer_models', 'peer_switch_model', 'peer_settings_get', 'peer_settings_set', 'peer_providers', 'peer_debug',
     ],
   },
   {
     id: 'debug',
     label: 'Debug & observability',
-    purpose: 'session log, event trace, and diagnostics inspection',
+    purpose: 'session log, event trace, diagnostics, and fast progress reports',
     mode: 'on-demand',
     // Nothing pre-attaches by default: a fresh session starts with every
     // on-demand family detached and the menu names it as attachable. The
@@ -262,7 +389,7 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     preAttach: [],
     enabled: true,
     members: [
-      'diagnostics_report', 'session_debug', 'session_event_trace', 'session_trace', 'peer_debug',
+      'diagnostics_report', 'session_debug', 'session_event_trace', 'session_trace', 'fast_report',
     ],
   },
   {
@@ -286,36 +413,55 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
   },
   {
     id: 'connections',
-    label: 'Connections & sync',
-    purpose: 'pair devices, inspect connections, and drive selective sync',
+    label: 'Connections status',
+    purpose: 'inspect connection pairing and sync status',
     mode: 'on-demand',
-    // The creator owns the connections surface by default. `seats` keeps it out
-    // of the other main seats' menus until an operator explicitly assigns it by
-    // clearing `seats` and adding the group to that seat's `preAttach`.
-    preAttach: ['creator'],
+    // Owner decision: connections split read/write and the creator no longer
+    // pre-attaches it (doc 117 rec 7). Both halves are creator-seat-only.
+    preAttach: [],
+    seats: ['creator'],
+    enabled: true,
+    members: ['connections_status', 'connections_pending', 'connections_sync_status'],
+  },
+  {
+    id: 'connections-admin',
+    label: 'Connections admin',
+    purpose: 'pair devices and drive selective sync',
+    mode: 'on-demand',
+    preAttach: [],
     seats: ['creator'],
     enabled: true,
     members: [
-      'connections_status', 'connections_invite', 'connections_join', 'connections_pending',
-      'connections_accept', 'connections_deny', 'connections_remove', 'connections_rename',
-      'connections_sync_status', 'connections_sync_set', 'connections_sync_now',
+      'connections_invite', 'connections_join', 'connections_accept', 'connections_deny',
+      'connections_remove', 'connections_rename', 'connections_sync_set', 'connections_sync_now',
       'connections_sync_resolve', 'connections_remote_set',
     ],
   },
   {
     id: 'automation',
     label: 'Automation tasks',
-    purpose: 'create, list, view, and edit Host-wide scheduled tasks',
-    // Static so the creator always has the scheduler beside its authoring tools.
-    // The seat restriction keeps the family out of the orchestrator/sysadmin
-    // prompt menu: an automation intent there is handed off to the creator,
-    // which owns task authoring (the Web page opens a creator Session for its
-    // recommendation tiles and "create in a session" entry).
+    purpose: 'list and view Host-wide scheduled tasks',
+    // Static so the creator always has the scheduler catalog beside its
+    // authoring tools. The seat restriction keeps the family out of the
+    // orchestrator/sysadmin prompt menu: an automation intent there is handed
+    // off to the creator, which owns task authoring (the Web page opens a
+    // creator Session for its recommendation tiles and "create in a session"
+    // entry).
     mode: 'static',
     preAttach: [],
     seats: ['creator'],
     enabled: true,
-    members: ['schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view'],
+    members: ['schedule_list', 'schedule_view'],
+  },
+  {
+    id: 'automation-write',
+    label: 'Automation write',
+    purpose: 'create and edit Host-wide scheduled tasks',
+    mode: 'on-demand',
+    preAttach: [],
+    seats: ['creator'],
+    enabled: true,
+    members: ['schedule_create', 'schedule_edit'],
   },
   {
     id: 'mcp',
@@ -329,18 +475,32 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     members: ['mcp__*'],
   },
   {
+    id: 'mcp-browser',
+    label: 'MCP browser',
+    purpose: 'browser gateway MCP tools (on-demand; hub MCP stays static)',
+    mode: 'on-demand',
+    preAttach: [],
+    enabled: true,
+    members: ['mcp__browser__*'],
+  },
+  {
     id: 'jarvis',
     label: 'Jarvis tools',
-    purpose: 'Jarvis skill authoring and assistant-authored tools',
+    purpose: 'Jarvis memory, skill authoring, and assistant-authored tools',
     mode: 'static',
     preAttach: [],
     enabled: true,
-    members: ['jarvis_skill_write', 'jarvis_*'],
+    // Disjoint from jarvis-admin: the dynamic assistant tools use the
+    // `jarvis_user_*` prefix (the old `jarvis_*` wildcard overlapped every
+    // explicit admin name), and Jarvis memory renamed to `jarvis_memory_*`.
+    members: ['coding_memory_search', 'jarvis_memory_*', 'jarvis_skill_write', 'jarvis_user_*'],
   },
   {
     // Model-facing Jarvis self-administration: settings, MCP, skills, script
     // tools, owned roles and the Jarvis seat's tool-group switches. Static and
     // Jarvis-seat-only; every mutation reports itself in job.result changes[].
+    // Explicit names, disjoint from the `jarvis` group (jarvis_skill_write is
+    // owned by `jarvis` now) so each group toggles independently.
     id: 'jarvis-admin',
     label: 'Jarvis admin',
     purpose: 'manage Jarvis-owned settings, roles, skills, tools, MCP servers and seat groups',
@@ -351,7 +511,7 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     members: [
       'jarvis_settings_get', 'jarvis_settings_set',
       'jarvis_mcp_list', 'jarvis_mcp_save', 'jarvis_mcp_enable', 'jarvis_mcp_remove',
-      'jarvis_skill_list', 'jarvis_skill_read', 'jarvis_skill_write', 'jarvis_skill_delete',
+      'jarvis_skill_list', 'jarvis_skill_read', 'jarvis_skill_delete',
       'jarvis_tool_list', 'jarvis_tool_read', 'jarvis_tool_create', 'jarvis_tool_remove',
       'jarvis_role_list', 'jarvis_role_save', 'jarvis_role_remove',
       'jarvis_seat_groups_get', 'jarvis_seat_groups_set',
@@ -517,6 +677,45 @@ function warnMalformed(
   }
 }
 
+/** Legacy ids that no longer exist as current group ids (renamed). */
+const LEGACY_RENAMED_ALIASES: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  whiteboard: Object.freeze(['board']),
+  context: Object.freeze(['recall']),
+  reporting: Object.freeze(['debug']),
+})
+
+/** Expand one legacy group-toggle key to the current ids it governs. */
+function expandGroupToggleKey(id: string): readonly string[] {
+  if (SHIPPED_TOOL_GROUPS.some(group => group.id === id)) return [id]
+  if (id === 'automation') return ['automation', 'automation-write']
+  return LEGACY_GROUP_ALIASES[id] ?? [id]
+}
+
+/**
+ * Translate legacy `toolGroups.groups` override keys (renamed group ids only).
+ * Current ids — including the split families' primary ids (`peer`,
+ * `connections`, `automation`) — keep their authored override, so a new
+ * operator override always means the current group. Explicit current-id
+ * overrides always win over a legacy alias.
+ */
+function normalizeGroupOverrides(raw: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (raw === undefined) return undefined
+  const out: Record<string, unknown> = {}
+  for (const [id, value] of Object.entries(raw)) {
+    if (Object.hasOwn(LEGACY_RENAMED_ALIASES, id) && !SHIPPED_TOOL_GROUPS.some(group => group.id === id)) continue
+    out[id] = value
+  }
+  for (const [oldId, targets] of Object.entries(LEGACY_RENAMED_ALIASES)) {
+    if (!Object.hasOwn(raw, oldId)) continue
+    const record = asRecord(raw[oldId])
+    if (record === undefined) continue
+    for (const target of targets) {
+      if (!(target in out)) out[target] = record
+    }
+  }
+  return out
+}
+
 /**
  * Resolve the effective catalog from the operator document. Never throws and
  * never removes a shipped group: a malformed or missing document leaves the
@@ -541,7 +740,7 @@ export function resolveToolGroups(
 ): ResolvedToolGroups {
   const doc = asRecord(document)
   const toolGroups = asRecord(doc?.['toolGroups'])
-  const groupOverrides = asRecord(toolGroups?.['groups'])
+  const groupOverrides = normalizeGroupOverrides(asRecord(toolGroups?.['groups']))
   const locale = options.locale ?? 'en'
   const groups: ToolGroupDefinition[] = SHIPPED_TOOL_GROUPS.map((group): ToolGroupDefinition => {
     const override = asRecord(groupOverrides?.[group.id])
@@ -611,7 +810,7 @@ export function resolveToolGroups(
         continue
       }
       const preAttach = asStringList(record['preAttach'])
-      if (preAttach !== undefined) seats.set(seat, preAttach)
+      if (preAttach !== undefined) seats.set(seat, expandLegacyGroupIds(preAttach))
       const shipped = SHIPPED_SEAT_POLICIES[seat]
       const base: SeatToolGroupPolicy = shipped === undefined
         ? { unlisted: 'keep', groups: {} }
@@ -631,7 +830,15 @@ export function resolveToolGroups(
           options.warn?.(`toolGroups.seats.${seat}: ignoring malformed groups (must be a record of boolean toggles)`)
         } else {
           touchedPolicy = true
-          for (const [groupId, enabled] of Object.entries(rawToggles)) {
+          const entries = Object.entries(rawToggles)
+          // Legacy ids first so an explicit current-id toggle in the same
+          // document always wins.
+          for (const [groupId, enabled] of entries) {
+            if (expandGroupToggleKey(groupId).length === 1 && !Object.hasOwn(LEGACY_GROUP_ALIASES, groupId) && groupId !== 'automation') continue
+            if (typeof enabled !== 'boolean') continue
+            for (const target of expandGroupToggleKey(groupId)) groupToggles[target] = enabled
+          }
+          for (const [groupId, enabled] of entries) {
             if (typeof enabled === 'boolean') groupToggles[groupId] = enabled
             else options.warn?.(`toolGroups.seats.${seat}.groups.${groupId}: ignoring malformed toggle (must be a boolean)`)
           }
@@ -666,7 +873,7 @@ export function preAttachFor(catalog: ResolvedToolGroups, seat: string): string[
   const mandatory = catalog.groups
     .filter(group => group.preAttach.includes(seat))
     .map(group => group.id)
-  const candidates = override === undefined ? mandatory : [...override, ...mandatory]
+  const candidates = override === undefined ? mandatory : [...expandLegacyGroupIds(override), ...mandatory]
   return sortGroupIds(candidates.filter((id) => {
     const group = catalog.byId.get(id)
     return group !== undefined && group.enabled && groupAllowedForSeat(catalog, group, seat)
@@ -831,6 +1038,45 @@ export function seatOfDescriptorLabel(label: string | undefined): string | undef
 }
 
 /**
+ * The delegated-role id a generic `<Role>: <description>` descriptor label
+ * carries, when it names one (e.g. `Librarian: research X` → `librarian`).
+ * Council seat labels and free-form labels answer undefined.
+ * @param label - the descriptor label authored by the spawning tool.
+ * @returns the lowercase leading role id, or undefined.
+ */
+export function descriptorRoleOf(label: string | undefined): string | undefined {
+  if (typeof label !== 'string') return undefined
+  const trimmed = label.trim()
+  if (trimmed === '') return undefined
+  if (/seat:/i.test(trimmed)) return undefined
+  const match = /^([A-Za-z][A-Za-z0-9-]*):\s+\S/u.exec(trimmed)
+  if (match === null || match[1] === undefined) return undefined
+  return match[1].toLowerCase()
+}
+
+/**
+ * Resolve the seat id a delegated child governs, using the catalog as the
+ * data-driven allowlist for role seats: council labels resolve directly; a
+ * generic `<Role>: …` label resolves to the role id only when some group names
+ * that role in `seats` or `preAttach` (the research group for librarian and
+ * explorer). Every other child falls back to the mount seat, so the Jarvis
+ * seat policy still applies to Jarvis-owned roles such as errand/organizer.
+ * @param label - the newest `subagent/descriptor` label, when any.
+ * @param mountSeat - the preset seat that mounted the catalog.
+ * @param catalog - the resolved catalog.
+ * @returns the governing seat id.
+ */
+export function resolveDescriptorSeat(label: string | undefined, mountSeat: string, catalog: ResolvedToolGroups): string {
+  const direct = seatOfDescriptorLabel(label)
+  if (direct !== undefined) return direct
+  const role = descriptorRoleOf(label)
+  if (role !== undefined && catalog.groups.some(group => group.seats?.includes(role) === true || group.preAttach.includes(role))) {
+    return role
+  }
+  return mountSeat
+}
+
+/**
  * Tool names the presentation transport owns. `tools.restrict()` refuses a
  * filter that names one, and the transport is inserted outside capability
  * filtering, so a group definition can never remove it.
@@ -921,6 +1167,40 @@ export function planGroupAction(
   groupId: string,
   seat?: string,
 ): GroupActionPlan {
+  const legacyTargets = catalog.byId.get(groupId) === undefined ? LEGACY_GROUP_ALIASES[groupId] : undefined
+  if (legacyTargets !== undefined) {
+    if (legacyTargets.length === 1) {
+      groupId = legacyTargets[0]!
+    } else if (action === 'attach') {
+      let current = new Set(attached)
+      let changed = false
+      for (const target of legacyTargets) {
+        const plan = planGroupAction(catalog, current, 'attach', target, seat)
+        if (plan.ok) {
+          current = new Set(plan.attached)
+          changed = true
+        } else if (!plan.reason.includes('is already attached')) {
+          return plan
+        }
+      }
+      return changed
+        ? { ok: true, attached: sortGroupIds(current) }
+        : { ok: false, reason: `tool group "${groupId}" is already attached` }
+    } else {
+      let current = new Set(attached)
+      let changed = false
+      for (const target of legacyTargets) {
+        if (!current.has(target)) continue
+        const plan = planGroupAction(catalog, current, 'detach', target, seat)
+        if (!plan.ok) return plan
+        current = new Set(plan.attached)
+        changed = true
+      }
+      return changed
+        ? { ok: true, attached: sortGroupIds(current) }
+        : { ok: false, reason: `tool group "${groupId}" is not attached` }
+    }
+  }
   const group = catalog.byId.get(groupId)
   if (group === undefined) {
     const known = catalog.groups.map(candidate => candidate.id).join(', ')

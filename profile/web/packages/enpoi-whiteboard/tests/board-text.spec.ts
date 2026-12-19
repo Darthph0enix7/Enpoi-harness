@@ -341,20 +341,14 @@ describe('board tools', () => {
     expect(provider!({ session: root, role: 'fixer' })).toBe('')
   })
 
-  it('keeps the deprecated aliases working over the text', async () => {
+  it('retires the legacy whiteboard_* aliases from the tool surface', () => {
     const settings = makeSettings()
     const root = rootSession()
     const { ctx, definitions } = makeCtx(settings, { 'sess-root': root })
     applyBoard(ctx as never, {})
-    const exec = { agent: { session: root } }
-    const legacyWrite = await definitions.get('whiteboard_write')!.execute({
-      entries: [{ kind: 'fact', text: 'legacy entry' }],
-    }, exec)
-    expect(legacyWrite).toMatchObject({ ok: true, version: 1 })
-    const read = await definitions.get('whiteboard_read')!.execute({}, exec)
-    expect(read.text).toContain('- [fact] legacy entry')
-    const refused = await definitions.get('whiteboard_pin')!.execute({ id: 'x' }, exec)
-    expect(refused).toMatchObject({ ok: false, reason: 'refused' })
+    for (const name of ['whiteboard_read', 'whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin', 'whiteboard_forget']) {
+      expect(definitions.get(name), name).toBeUndefined()
+    }
   })
 })
 

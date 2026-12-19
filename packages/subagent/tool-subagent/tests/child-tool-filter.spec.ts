@@ -36,13 +36,9 @@ const SHARED_DENY = [
   // `wait_agent` is control-plane: a delegated child reports with send_message,
   // never by parking on another agent's inbox.
   'wait_agent',
-  // Board mutations belong to the main session; the whiteboard plugin refuses
+  // Board mutations belong to the main session; the board plugin refuses
   // every child mutation, so the child catalog drops them instead of offering
-  // a tool that can only error. `whiteboard_read` stays in the keep list.
-  'whiteboard_write',
-  'whiteboard_pin',
-  'whiteboard_unpin',
-  'whiteboard_forget',
+  // a tool that can only error. `board_read` stays in the keep list.
   'board_write',
   'plugin_manager',
   'cordis_inspect',
@@ -187,12 +183,12 @@ describe('dsh-tool-subagent per-child tool filter', () => {
     expect(ROLE_CHILD_ALLOW.librarian).toEqual([
       'bash', 'custom_research-fetch', 'custom_research-verify', 'edit', 'glob', 'grep',
       'memory_save', 'memory_search', 'read', 'read_image', 'skill', 'subagent',
-      'todo_write', 'web_fetch', 'web_search', 'whiteboard_read', 'write',
+      'todo_write', 'web_fetch', 'web_search', 'write',
     ])
     expect(ROLE_CHILD_ALLOW.oracle).toEqual([
       'bash', 'edit', 'glob', 'grep', 'memory_confirm', 'memory_rescind', 'memory_save',
       'memory_search', 'read', 'read_image', 'request_evidence', 'skill', 'subagent',
-      'todo_write', 'web_search', 'whiteboard_read', 'write',
+      'todo_write', 'web_search', 'write',
     ])
     expect(ROLE_CHILD_ALLOW.explorer).toEqual([
       'bash', 'custom_research-fetch', 'custom_research-verify', 'glob', 'grep',
@@ -229,11 +225,11 @@ describe('dsh-tool-subagent per-child tool filter', () => {
     expect(request.toolFilter?.allow).toEqual([...new Set([...auditedBuiltin('explorer'), ...SHARED_CHILD_KEEP])])
   })
 
-  it('advertises the read-only whiteboard to every role and denies its mutations', async () => {
+  it('advertises the read-only board to every role and denies its mutations', async () => {
     // The board is read-only for delegated children: the keep floor carries
-    // `whiteboard_read`, and every mutation is on the shared deny floor so no
+    // `board_read`, and every mutation is on the shared deny floor so no
     // child catalog offers a tool the plugin refuses at execution.
-    expect(SHARED_CHILD_KEEP).toEqual(['whiteboard_read', 'board_read', 'compressor_retrieve', 'ctx_search', 'ctx_expand', 'run_session_script'])
+    expect(SHARED_CHILD_KEEP).toEqual(['board_read', 'compressor_retrieve', 'ctx_search', 'ctx_expand'])
     const requests = [
       await captureRequest('fixer', 'Fixer: patch the parser bug'),
       await captureRequest('librarian', 'Librarian: research the API documentation'),
@@ -246,15 +242,15 @@ describe('dsh-tool-subagent per-child tool filter', () => {
       for (const tool of SHARED_CHILD_KEEP) {
         expect(request.toolFilter?.deny ?? []).not.toContain(tool)
       }
-      for (const tool of ['whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin', 'whiteboard_forget', 'board_write']) {
+      for (const tool of ['board_write']) {
         expect(request.toolFilter?.deny ?? []).toContain(tool)
       }
     }
     // An allowlisted surface keeps only the read tool; a deny-only surface has
     // no allow mask, so the shared deny is what removes the mutations.
     for (const request of requests.filter(request => request.toolFilter?.allow !== undefined)) {
-      expect(request.toolFilter?.allow).toContain('whiteboard_read')
-      expect(request.toolFilter?.allow).not.toContain('whiteboard_write')
+      expect(request.toolFilter?.allow).toContain('board_read')
+      expect(request.toolFilter?.allow).not.toContain('board_write')
     }
   })
 
@@ -345,10 +341,10 @@ describe('dsh-tool-subagent per-child tool filter', () => {
     const request = await captureRequest('explorer', 'Explorer: map the delegation surface', {
       toolFilter: { allow: ['read'] },
       settingsDocument: {
-        extendBuiltins: { sharedKeep: { remove: ['whiteboard_read'] } },
+        extendBuiltins: { sharedKeep: { remove: ['board_read'] } },
       },
     })
-    expect(request.toolFilter?.allow).toEqual([...new Set(['read', ...auditedBuiltin('explorer').filter(name => name !== 'read'), 'board_read', 'compressor_retrieve', 'ctx_search', 'ctx_expand', 'run_session_script'])])
+    expect(request.toolFilter?.allow).toEqual([...new Set(['read', ...auditedBuiltin('explorer').filter(name => name !== 'read'), 'compressor_retrieve', 'ctx_search', 'ctx_expand'])])
   })
 
   it('audits extendBuiltins sharedKeep additions against the live registry', async () => {
@@ -388,9 +384,9 @@ describe('dsh-tool-subagent per-child tool filter', () => {
     }
     const unmounted = {
       isKnown: (name: string): boolean =>
-        name !== 'whiteboard_read' && name !== 'board_read' && name !== 'whiteboard_write' && name !== 'whiteboard_pin'
-        && name !== 'whiteboard_unpin' && name !== 'compressor_retrieve'
-        && name !== 'ctx_search' && name !== 'ctx_expand' && name !== 'run_session_script'
+        name !== 'board_read' && name !== 'board_write'
+        && name !== 'compressor_retrieve'
+        && name !== 'ctx_search' && name !== 'ctx_expand'
         && audit.isKnown(name),
       warn: audit.warn,
     }

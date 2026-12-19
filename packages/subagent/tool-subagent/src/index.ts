@@ -422,17 +422,10 @@ export const SHARED_CHILD_DENY: readonly string[] = [
   'list_agents',
   // A worker must not block on its own inbox (upstream control tool, absent from the fork).
   'wait_agent',
-  // Board mutations belong to the main session: the whiteboard plugin refuses
+  // Board mutations belong to the main session: the board plugin refuses
   // every mutation from a session with a durable parent, so a child catalog
   // must not offer tools whose only outcome is that refusal. Reads stay in
-  // SHARED_CHILD_KEEP.
-  'whiteboard_write',
-  'whiteboard_pin',
-  'whiteboard_unpin',
-  'whiteboard_forget',
-  // The free-form Board has the same rule as the legacy whiteboard: children
-  // may read the root board, but `board_write` is refused by the plugin for a
-  // delegated session and is removed from the advertised child catalog.
+  // SHARED_CHILD_KEEP. (The legacy whiteboard_* aliases are retired.)
   'board_write',
   // Harness authoring (creator seat) and reviewer-exec (reviewer seats): the
   // pre-execute guards refuse them for delegated children, so no child catalog
@@ -473,16 +466,12 @@ export const SHARED_CHILD_DENY: readonly string[] = [
  * or compressor still spawns children.
  */
 export const SHARED_CHILD_KEEP: readonly string[] = [
-  'whiteboard_read',
   'board_read',
   'compressor_retrieve',
   // Read-only context recall: a child searches and expands the parent project's
   // history (the same project store, because it inherits the parent cwd).
   'ctx_search',
   'ctx_expand',
-  // Session-created scripts are visible to the root session's children and
-  // run through the normal bash permission/sandbox pipeline (no free pass).
-  'run_session_script',
 ]
 
 /**
@@ -572,7 +561,6 @@ export const ROLE_CHILD_ALLOW: Readonly<Record<string, readonly string[]>> = Obj
     'todo_write',
     'web_fetch',
     'web_search',
-    'whiteboard_read',
     'write',
   ]),
   designer: Object.freeze([
@@ -644,7 +632,6 @@ export const ROLE_CHILD_ALLOW: Readonly<Record<string, readonly string[]>> = Obj
     'subagent',
     'todo_write',
     'web_search',
-    'whiteboard_read',
     'write',
   ]),
 })
@@ -959,6 +946,11 @@ interface AvailabilityAudit {
   readonly isKnown: (name: string) => boolean
   /** Warning sink for each dropped name. */
   readonly warn: (message: string) => void
+  /**
+   * Expand one `*` pattern against the live registry names. Omitted in tests
+   * and older seams: a wildcard then degrades to an unknown name (dropped).
+   */
+  readonly expand?: (pattern: string) => string[]
 }
 
 /**
@@ -977,6 +969,15 @@ function auditAvailability(
 ): string[] {
   const kept: string[] = []
   for (const name of available) {
+    if (name.includes('*') && audit.expand !== undefined) {
+      const matches = audit.expand(name)
+      if (matches.length > 0) {
+        for (const match of matches) kept.push(match)
+        continue
+      }
+      audit.warn(`tool-subagent: ${source} names unavailable tool pattern "${name}" — matching no live tool, dropping it so the child still spawns`)
+      continue
+    }
     if (audit.isKnown(name)) kept.push(name)
     else audit.warn(`tool-subagent: ${source} names unavailable tool "${name}" — dropping it so the child still spawns`)
   }
@@ -1609,6 +1610,12 @@ export function apply(ctx: Context, config: Config): void {
         const baseToolFilter = childToolFilter(config.toolFilter, document, role, roleEntry, {
           isKnown: name => ctx.tools.get(name, parent) !== undefined,
           warn: (message) => { ctx.logger.warn(message) },
+          expand: (pattern) => {
+            const escaped = pattern.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('.*')
+            const matcher = new RegExp(`^${escaped}$`, 'u')
+            return [...new Set(ctx.tools.definitions(parent).map(definition => definition.name))]
+              .filter(name => matcher.test(name))
+          },
         })
         const knownNames = ctx.tools.definitions(parent).map(definition => definition.name)
         const controls = childControlsEnabled ? parseChildControls(args as Record<string, unknown>) : {}

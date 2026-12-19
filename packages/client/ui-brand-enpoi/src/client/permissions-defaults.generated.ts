@@ -18,9 +18,9 @@
  * tool-defaults completeness spec verifies it from the other side.
  */
 
-export const HOST_DEFAULTS_DIGEST = '3ab92c828215fd11304faceaff88f9e4291f37ae3af4a789d66e1149031d715c'
+export const HOST_DEFAULTS_DIGEST = '4279da5be15406b3acb244167a5ea62b9abdfee5751333fc2d208351d8c815b3'
 
-export const MIRROR_SOURCE_DIGEST = '730f782c342e1bf2e1e0926338735f12c31f6fdea99685540c47cc0664c34f86'
+export const MIRROR_SOURCE_DIGEST = 'e491c8115f981d74dfc96b87e0e97c4552ba75036b9ec11dea612189fe395fc1'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
@@ -30,6 +30,7 @@ export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'd
   'board_read': 'allow',
   'board_write': 'allow',
   'chorus': 'allow',
+  'coding_memory_search': 'allow',
   'compressor_retrieve': 'allow',
   'connections_accept': 'ask',
   'connections_deny': 'ask',
@@ -66,6 +67,10 @@ export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'd
   'jarvis_mcp_list': 'allow',
   'jarvis_mcp_remove': 'allow',
   'jarvis_mcp_save': 'allow',
+  'jarvis_memory_confirm': 'allow',
+  'jarvis_memory_rescind': 'allow',
+  'jarvis_memory_save': 'allow',
+  'jarvis_memory_search': 'allow',
   'jarvis_role_list': 'allow',
   'jarvis_role_remove': 'allow',
   'jarvis_role_save': 'allow',
@@ -85,6 +90,7 @@ export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'd
   'job_list': 'allow',
   'job_output': 'allow',
   'list_agents': 'allow',
+  'list_subagent_models': 'allow',
   'mcp': 'allow',
   'memory_confirm': 'allow',
   'memory_rescind': 'allow',
@@ -129,11 +135,6 @@ export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'd
   'wait_agent': 'allow',
   'web_fetch': 'allow',
   'web_search': 'allow',
-  'whiteboard_forget': 'allow',
-  'whiteboard_pin': 'allow',
-  'whiteboard_read': 'allow',
-  'whiteboard_unpin': 'allow',
-  'whiteboard_write': 'allow',
   'write': 'allow',
 })
 
@@ -163,15 +164,43 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
     label: 'Core',
     purpose: 'the everyday implementation surface',
     mode: 'static',
-    members: Object.freeze(['ask_user_question', 'bash', 'edit', 'glob', 'grep', 'list_subagent_models', 'read', 'read_image', 'skill', 'subagent', 'todo_write', 'web_fetch', 'web_search', 'write', 'present', 'answer_child', 'escalate_to_user', 'optimize_tools', 'run_session_script']),
+    members: Object.freeze(['ask_user_question', 'bash', 'edit', 'glob', 'grep', 'read', 'read_image', 'skill', 'subagent', 'todo_write', 'web_fetch', 'web_search', 'write']),
     preAttach: Object.freeze([]),
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'agents',
+    label: 'Agents',
+    purpose: 'answer a child question and escalate a blocked child to the user',
+    mode: 'static',
+    members: Object.freeze(['answer_child', 'escalate_to_user', 'list_subagent_models']),
+    preAttach: Object.freeze([]),
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'fleet',
+    label: 'Fleet controls',
+    purpose: 'message, list, wait for, and interrupt delegated child agents',
+    mode: 'on-demand',
+    members: Object.freeze(['send_message', 'list_agents', 'wait_agent', 'interrupt_agent']),
+    preAttach: Object.freeze([]),
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'tuning',
+    label: 'Tool tuning',
+    purpose: 'optimize the session tool surface and run session-local scripts',
+    mode: 'on-demand',
+    members: Object.freeze(['optimize_tools', 'run_session_script']),
+    preAttach: Object.freeze([]),
+    seats: Object.freeze(['orchestrator', 'sysadmin', 'creator']),
     enabled: true,
   }),
   Object.freeze({
     id: 'goals',
     label: 'Goals',
     purpose: 'create, read, and update the session goal',
-    mode: 'static',
+    mode: 'on-demand',
     members: Object.freeze(['create_goal', 'get_goal', 'update_goal']),
     preAttach: Object.freeze([]),
     enabled: true,
@@ -188,9 +217,27 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
   Object.freeze({
     id: 'councils',
     label: 'Councils',
-    purpose: 'oracle review, roundtable debate, and chorus brainstorming',
+    purpose: 'oracle review, evidence requests, and the council roster',
     mode: 'static',
-    members: Object.freeze(['chorus', 'council_list', 'council_register', 'oracle_review', 'request_evidence', 'roundtable']),
+    members: Object.freeze(['oracle_review', 'request_evidence', 'council_list']),
+    preAttach: Object.freeze([]),
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'council-admin',
+    label: 'Council admin',
+    purpose: 'register a new council in the shared registry',
+    mode: 'on-demand',
+    members: Object.freeze(['council_register']),
+    preAttach: Object.freeze([]),
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'deliberation',
+    label: 'Deliberation',
+    purpose: 'roundtable debate and chorus brainstorming',
+    mode: 'on-demand',
+    members: Object.freeze(['roundtable', 'chorus']),
     preAttach: Object.freeze([]),
     enabled: true,
   }),
@@ -207,22 +254,13 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
     id: 'ralph',
     label: 'Ralph',
     purpose: 'run deterministic ralph loops',
-    mode: 'static',
+    mode: 'on-demand',
     members: Object.freeze(['ralph']),
     preAttach: Object.freeze([]),
     enabled: true,
   }),
   Object.freeze({
-    id: 'reporting',
-    label: 'Reporting',
-    purpose: 'fast structured progress reports',
-    mode: 'static',
-    members: Object.freeze(['fast_report']),
-    preAttach: Object.freeze([]),
-    enabled: true,
-  }),
-  Object.freeze({
-    id: 'whiteboard',
+    id: 'board',
     label: 'Board (project briefing)',
     purpose: 'read and edit the project briefing shared with every subagent',
     mode: 'static',
@@ -240,38 +278,66 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
     enabled: true,
   }),
   Object.freeze({
-    id: 'context',
-    label: 'Context',
+    id: 'recall',
+    label: 'Recall',
     purpose: 'time-aware recall of decisions, changes, compartments and earlier messages',
     mode: 'static',
-    members: Object.freeze(['ctx_search', 'ctx_expand']),
+    members: Object.freeze(['ctx_search', 'ctx_expand', 'session_event_read', 'session_event_search', 'session_search']),
     preAttach: Object.freeze([]),
     enabled: true,
   }),
   Object.freeze({
-    id: 'recall',
-    label: 'Recall',
-    purpose: 'search and read earlier messages of this and other sessions',
-    mode: 'static',
-    members: Object.freeze(['session_event_read', 'session_event_search', 'session_search']),
+    id: 'research',
+    label: 'Research',
+    purpose: 'archive public sources and mechanically verify claims against them',
+    mode: 'on-demand',
+    members: Object.freeze(['custom_research-fetch', 'custom_research-verify']),
+    preAttach: Object.freeze(['librarian', 'explorer']),
+    seats: Object.freeze(['librarian', 'explorer']),
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'deliverables',
+    label: 'Deliverables',
+    purpose: 'declare deliverables produced by this task',
+    mode: 'on-demand',
+    members: Object.freeze(['present']),
     preAttach: Object.freeze([]),
     enabled: true,
   }),
   Object.freeze({
     id: 'peer',
     label: 'Peer interconnect',
-    purpose: 'cross-device peer sessions, dispatch, and native execution: status, discovery, asks, files, commands',
+    purpose: 'cross-device peer sessions, asks, dispatch, and results',
     mode: 'on-demand',
-    members: Object.freeze(['peer_status', 'peer_sessions', 'peer_find', 'peer_create', 'peer_models', 'peer_switch_model', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_result', 'peer_settings_get', 'peer_settings_set', 'peer_providers', 'peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo']),
+    members: Object.freeze(['peer_status', 'peer_sessions', 'peer_find', 'peer_create', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_result']),
+    preAttach: Object.freeze([]),
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'peer-host',
+    label: 'Peer host access',
+    purpose: 'native execution and filesystem access on a paired device',
+    mode: 'on-demand',
+    members: Object.freeze(['peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo']),
+    preAttach: Object.freeze([]),
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'peer-admin',
+    label: 'Peer admin',
+    purpose: 'peer model discovery, remote session settings, providers, and debug',
+    mode: 'on-demand',
+    members: Object.freeze(['peer_models', 'peer_switch_model', 'peer_settings_get', 'peer_settings_set', 'peer_providers', 'peer_debug']),
     preAttach: Object.freeze([]),
     enabled: true,
   }),
   Object.freeze({
     id: 'debug',
     label: 'Debug & observability',
-    purpose: 'session log, event trace, and diagnostics inspection',
+    purpose: 'session log, event trace, diagnostics, and fast progress reports',
     mode: 'on-demand',
-    members: Object.freeze(['diagnostics_report', 'session_debug', 'session_event_trace', 'session_trace', 'peer_debug']),
+    members: Object.freeze(['diagnostics_report', 'session_debug', 'session_event_trace', 'session_trace', 'fast_report']),
     preAttach: Object.freeze([]),
     enabled: true,
   }),
@@ -287,20 +353,40 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
   }),
   Object.freeze({
     id: 'connections',
-    label: 'Connections & sync',
-    purpose: 'pair devices, inspect connections, and drive selective sync',
+    label: 'Connections status',
+    purpose: 'inspect connection pairing and sync status',
     mode: 'on-demand',
-    members: Object.freeze(['connections_status', 'connections_invite', 'connections_join', 'connections_pending', 'connections_accept', 'connections_deny', 'connections_remove', 'connections_rename', 'connections_sync_status', 'connections_sync_set', 'connections_sync_now', 'connections_sync_resolve', 'connections_remote_set']),
-    preAttach: Object.freeze(['creator']),
+    members: Object.freeze(['connections_status', 'connections_pending', 'connections_sync_status']),
+    preAttach: Object.freeze([]),
+    seats: Object.freeze(['creator']),
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'connections-admin',
+    label: 'Connections admin',
+    purpose: 'pair devices and drive selective sync',
+    mode: 'on-demand',
+    members: Object.freeze(['connections_invite', 'connections_join', 'connections_accept', 'connections_deny', 'connections_remove', 'connections_rename', 'connections_sync_set', 'connections_sync_now', 'connections_sync_resolve', 'connections_remote_set']),
+    preAttach: Object.freeze([]),
     seats: Object.freeze(['creator']),
     enabled: true,
   }),
   Object.freeze({
     id: 'automation',
     label: 'Automation tasks',
-    purpose: 'create, list, view, and edit Host-wide scheduled tasks',
+    purpose: 'list and view Host-wide scheduled tasks',
     mode: 'static',
-    members: Object.freeze(['schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view']),
+    members: Object.freeze(['schedule_list', 'schedule_view']),
+    preAttach: Object.freeze([]),
+    seats: Object.freeze(['creator']),
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'automation-write',
+    label: 'Automation write',
+    purpose: 'create and edit Host-wide scheduled tasks',
+    mode: 'on-demand',
+    members: Object.freeze(['schedule_create', 'schedule_edit']),
     preAttach: Object.freeze([]),
     seats: Object.freeze(['creator']),
     enabled: true,
@@ -315,11 +401,20 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
     enabled: true,
   }),
   Object.freeze({
+    id: 'mcp-browser',
+    label: 'MCP browser',
+    purpose: 'browser gateway MCP tools (on-demand; hub MCP stays static)',
+    mode: 'on-demand',
+    members: Object.freeze(['mcp__browser__*']),
+    preAttach: Object.freeze([]),
+    enabled: true,
+  }),
+  Object.freeze({
     id: 'jarvis',
     label: 'Jarvis tools',
-    purpose: 'Jarvis skill authoring and assistant-authored tools',
+    purpose: 'Jarvis memory, skill authoring, and assistant-authored tools',
     mode: 'static',
-    members: Object.freeze(['jarvis_skill_write', 'jarvis_*']),
+    members: Object.freeze(['coding_memory_search', 'jarvis_memory_*', 'jarvis_skill_write', 'jarvis_user_*']),
     preAttach: Object.freeze([]),
     enabled: true,
   }),
@@ -328,7 +423,7 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
     label: 'Jarvis admin',
     purpose: 'manage Jarvis-owned settings, roles, skills, tools, MCP servers and seat groups',
     mode: 'static',
-    members: Object.freeze(['jarvis_settings_get', 'jarvis_settings_set', 'jarvis_mcp_list', 'jarvis_mcp_save', 'jarvis_mcp_enable', 'jarvis_mcp_remove', 'jarvis_skill_list', 'jarvis_skill_read', 'jarvis_skill_write', 'jarvis_skill_delete', 'jarvis_tool_list', 'jarvis_tool_read', 'jarvis_tool_create', 'jarvis_tool_remove', 'jarvis_role_list', 'jarvis_role_save', 'jarvis_role_remove', 'jarvis_seat_groups_get', 'jarvis_seat_groups_set', 'jarvis_learning_suggest']),
+    members: Object.freeze(['jarvis_settings_get', 'jarvis_settings_set', 'jarvis_mcp_list', 'jarvis_mcp_save', 'jarvis_mcp_enable', 'jarvis_mcp_remove', 'jarvis_skill_list', 'jarvis_skill_read', 'jarvis_skill_delete', 'jarvis_tool_list', 'jarvis_tool_read', 'jarvis_tool_create', 'jarvis_tool_remove', 'jarvis_role_list', 'jarvis_role_save', 'jarvis_role_remove', 'jarvis_seat_groups_get', 'jarvis_seat_groups_set', 'jarvis_learning_suggest']),
     preAttach: Object.freeze([]),
     seats: Object.freeze(['jarvis']),
     enabled: true,
@@ -383,10 +478,10 @@ export const SHIPPED_SEAT_TOOL_POLICY: Readonly<Record<string, Readonly<Record<s
 })
 
 /** Tools every child keeps regardless of role surface (host keep list). */
-export const SHARED_CHILD_KEEP: readonly string[] = Object.freeze(['whiteboard_read', 'board_read', 'compressor_retrieve', 'ctx_search', 'ctx_expand', 'run_session_script'])
+export const SHARED_CHILD_KEEP: readonly string[] = Object.freeze(['board_read', 'compressor_retrieve', 'ctx_search', 'ctx_expand'])
 
 /** Tools denied to every child (host anti-leak floor). */
-export const SHARED_CHILD_DENY: readonly string[] = Object.freeze(['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'roundtable', 'chorus', 'oracle_review', 'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'plan_mode', 'goal', 'ralph', 'ask_user_question', 'send_message', 'interrupt_agent', 'list_agents', 'wait_agent', 'whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin', 'whiteboard_forget', 'board_write', 'plugin_manager', 'cordis_inspect', 'settings_describe', 'settings_mutate', 'review_run', 'optimize_tools', 'fast_report'])
+export const SHARED_CHILD_DENY: readonly string[] = Object.freeze(['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'roundtable', 'chorus', 'oracle_review', 'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'plan_mode', 'goal', 'ralph', 'ask_user_question', 'send_message', 'interrupt_agent', 'list_agents', 'wait_agent', 'board_write', 'plugin_manager', 'cordis_inspect', 'settings_describe', 'settings_mutate', 'review_run', 'optimize_tools', 'fast_report'])
 
 /** Extra per-role child denials (host role table). */
 export const ROLE_CHILD_DENY: Readonly<Record<string, readonly string[]>> = Object.freeze({
@@ -394,4 +489,4 @@ export const ROLE_CHILD_DENY: Readonly<Record<string, readonly string[]>> = Obje
 })
 
 /** The main-agent advertised surface (shipped preset inventory). */
-export const OPERATOR_SURFACE: readonly string[] = Object.freeze(['ask_user_question', 'bash', 'board_read', 'board_write', 'chorus', 'compressor_retrieve', 'council_list', 'council_register', 'create_goal', 'ctx_expand', 'ctx_search', 'custom_research-fetch', 'custom_research-verify', 'edit', 'fast_report', 'get_goal', 'glob', 'grep', 'interrupt_agent', 'job_kill', 'job_list', 'job_output', 'list_agents', 'mcp', 'memory_confirm', 'memory_rescind', 'memory_save', 'memory_search', 'optimize_tools', 'oracle_review', 'present', 'ralph', 'read', 'read_image', 'request_evidence', 'roundtable', 'run_code', 'run_session_script', 'send_message', 'session_event_read', 'session_event_search', 'session_search', 'skill', 'subagent', 'todo_write', 'tool_groups', 'update_goal', 'wait_agent', 'web_fetch', 'whiteboard_forget', 'whiteboard_pin', 'whiteboard_read', 'whiteboard_unpin', 'whiteboard_write', 'write'])
+export const OPERATOR_SURFACE: readonly string[] = Object.freeze(['answer_child', 'ask_user_question', 'bash', 'board_read', 'board_write', 'compressor_retrieve', 'council_list', 'ctx_expand', 'ctx_search', 'edit', 'escalate_to_user', 'glob', 'grep', 'job_kill', 'job_list', 'job_output', 'mcp', 'memory_confirm', 'memory_rescind', 'memory_save', 'memory_search', 'oracle_review', 'read', 'read_image', 'request_evidence', 'run_code', 'session_event_read', 'session_event_search', 'session_search', 'skill', 'subagent', 'todo_write', 'tool_groups', 'web_fetch', 'write'])

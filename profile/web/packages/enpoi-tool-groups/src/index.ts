@@ -30,7 +30,7 @@ import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import { readOrchestrationDocument, readSettingsDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
 import {
-  denyNames, planGroupAction, preAttachFor, renderMenuText, resolveToolGroups, seatOfDescriptorLabel,
+  denyNames, planGroupAction, preAttachFor, renderMenuText, resolveDescriptorSeat, resolveToolGroups,
   toolGroupRows, toolMemberMatches, type ToolGroupRow,
   type ResolvedToolGroups,
 } from './catalog.js'
@@ -381,7 +381,7 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
         const event = events[index]
         if (event?.type !== 'subagent/descriptor') continue
         const label = typeof event.data?.label === 'string' ? event.data.label : undefined
-        return seatOfDescriptorLabel(label) ?? seat
+        return resolveDescriptorSeat(label, seat, catalog())
       }
     } catch {
       // An unreadable log is no evidence; the mount seat stays the honest default.
@@ -504,7 +504,7 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
         if (drop.size === 0) return
         const next = durable.filter(id => !drop.has(id))
         if (next.length === durable.length) return
-        state.agent.session.append(CHANGE_EVENT, { attached: next }, { ignorable: true })
+        state.agent.session.append(CHANGE_EVENT, { attached: next, v: 2 }, { ignorable: true })
         for (const id of drop) {
           state.unusedTurns.delete(id)
           state.usedThisTurn.delete(id)
@@ -630,7 +630,7 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
       }
       const planned = planGroupAction(groups, new Set(durable), action, groupId, seat)
       if (!planned.ok) return empty(action, groupId, planned.reason)
-      agent.session.append(CHANGE_EVENT, { attached: [...planned.attached] }, { ignorable: true })
+      agent.session.append(CHANGE_EVENT, { attached: [...planned.attached], v: 2 }, { ignorable: true })
       return { ok: true, action, group: groupId, attached: [...planned.attached], groups: rows, reason: '' }
     },
   })
@@ -697,7 +697,7 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
       } finally {
         probe?.()
       }
-      agent.session.append(CHANGE_EVENT, { attached: final }, { ignorable: true })
+      agent.session.append(CHANGE_EVENT, { attached: final, v: 2 }, { ignorable: true })
       // The validation probe installed and disposed a filter on this agent,
       // which lifted the previously live restriction through the shared
       // per-agent installer registry. The cached AgentState still names the
@@ -724,7 +724,7 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
         // caller disposes a freshly created session, so no partial create is
         // ever adopted.
         try {
-          agent.session.append(CHANGE_EVENT, { attached: previous }, { ignorable: true })
+          agent.session.append(CHANGE_EVENT, { attached: previous, v: 2 }, { ignorable: true })
           const cached = states.get(agent.session.id)
           if (cached !== undefined) {
             cached.restriction = undefined
@@ -993,6 +993,6 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
   })
 }
 
-export { resolveToolGroups, denyNames, groupVisibleTo, planGroupAction, preAttachFor, renderMenuText, seatOfDescriptorLabel, toolGroupRows, SHIPPED_TOOL_GROUPS } from './catalog.js'
+export { resolveToolGroups, denyNames, groupVisibleTo, planGroupAction, preAttachFor, renderMenuText, seatOfDescriptorLabel, resolveDescriptorSeat, descriptorRoleOf, migrateAttachedGroupIds, expandLegacyGroupIds, LEGACY_GROUP_ALIASES, toolGroupRows, SHIPPED_TOOL_GROUPS } from './catalog.js'
 export { toolGroupsProjection, applyToolGroupsProjection } from './projection.js'
 export type { ResolvedToolGroups, ResolveToolGroupsOptions, ToolGroupDefinition, ToolGroupMode, ToolGroupRow } from './catalog.js'

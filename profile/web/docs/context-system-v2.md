@@ -78,8 +78,8 @@ The board is one free-form Markdown text per project, not an entry list.
 - **Client:** Watchtower shows “Project briefing (shared with subagents)” and
   saves through the same version-CAS host path as `board_write`.
 
-The five legacy `whiteboard_*` tools remain registered as hidden, deprecated
-aliases for one release; the tool-group menu shows only `board`.
+The five legacy `whiteboard_*` aliases are retired (doc 117); `board_read`
+and `board_write` are the only board tools and the tool group is `board`.
 
 ## 4. Recall: `ctx_search`, `ctx_expand`, hints
 
@@ -95,7 +95,7 @@ aliases for one release; the tool-group menu shows only `board`.
 - Hints: a small reference-only block on a user message, and a one-line
   ledger hint before edit/write when the path has history. Both are settings.
 - Children keep `ctx_search`, `ctx_expand` and the read-only board; the legacy
-  `whiteboard_*` mutations and `board_write` are denied to them.
+  `board_write` is denied to them (the legacy `whiteboard_*` aliases are retired).
 - `memory_search` delegates to `ctx_search source=memory` when recall is
   mounted; the local memory DB remains the fallback.
 

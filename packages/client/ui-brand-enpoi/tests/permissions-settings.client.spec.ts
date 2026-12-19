@@ -95,32 +95,30 @@ describe('registry role surfaces', () => {
 
   it('roleSurfaceFor resolves a registry-only role surface and unions the kept read-only tools', () => {
     expect(roleSurfaceFor('muse', mergeRoleRegistry({ muse: { tools: { available: ['read'] } } })))
-      .toEqual(['read', 'whiteboard_read', 'board_read', 'compressor_retrieve', 'ctx_search', 'ctx_expand', 'run_session_script'])
+      .toEqual(['read', 'board_read', 'compressor_retrieve', 'ctx_search', 'ctx_expand'])
     expect(roleSurfaceFor('muse')).toBeUndefined()
     expect(roleSurfaceFor(undefined)).toBeUndefined()
     // The child-keep list is a floor, not an override: the role still keeps
     // the read-only board tool and the compressor rescue.
-    expect(builtRoleAvailability('oracle', 'whiteboard_read', mergeRoleRegistry({ oracle: { tools: { available: [] } } }))).toBe(true)
-    expect(builtRoleAvailability('oracle', 'whiteboard_write', mergeRoleRegistry({ oracle: { tools: { available: [] } } }))).toBe(false)
+    expect(builtRoleAvailability('oracle', 'board_read', mergeRoleRegistry({ oracle: { tools: { available: [] } } }))).toBe(true)
+    expect(builtRoleAvailability('oracle', 'board_write', mergeRoleRegistry({ oracle: { tools: { available: [] } } }))).toBe(false)
   })
 
-  it('reads the whiteboard family row checked for the operator agents, children keep only the host keep floor', () => {
+  it('reads the board family row checked for the operator agents, children keep only the host keep floor', () => {
     const family = buildPermissionToolRows(undefined)
-      .find(row => row.id === 'whiteboard_*')!
+      .find(row => row.id === 'board_*')!
     for (const agent of ['orchestrator', 'sysadmin', 'creator']) {
       // The operators author the board: the full curated family is theirs.
-      expect(roleSurfaceFor(agent)).toContain('whiteboard_forget')
+      expect(roleSurfaceFor(agent)).toContain('board_write')
       expect(roleRowChecked(family, roleSurfaceFor(agent)!)).toBe(true)
     }
     // A child mirrors the subagent runtime's read-only keep list: only
-    // `whiteboard_read`, never a board mutation (`SHARED_CHILD_KEEP` in
+    // `board_read`, never a board mutation (`SHARED_CHILD_KEEP` in
     // tool-subagent; the plugin refuses child mutations at execution).
     for (const agent of ['fixer', 'oracle', 'librarian']) {
       const child = roleSurfaceFor(agent)!
-      expect(child).toContain('whiteboard_read')
-      for (const mutation of ['whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin', 'whiteboard_forget']) {
-        expect(child).not.toContain(mutation)
-      }
+      expect(child).toContain('board_read')
+      expect(child).not.toContain('board_write')
     }
   })
 })
@@ -165,9 +163,12 @@ describe('shippedPolicyFor', () => {
     expect(shippedPolicyFor('designer')).toBeUndefined()
   })
 
-  it('ships the whole whiteboard family allowed as one permanent policy', () => {
-    for (const tool of ['whiteboard_read', 'whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin', 'whiteboard_forget']) {
+  it('ships the board family allowed and retires the whiteboard_* rows', () => {
+    for (const tool of ['board_read', 'board_write']) {
       expect(shippedPolicyFor(tool)).toBe('allow')
+    }
+    for (const tool of ['whiteboard_read', 'whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin', 'whiteboard_forget']) {
+      expect(shippedPolicyFor(tool)).toBeUndefined()
     }
   })
 })
@@ -177,7 +178,7 @@ describe('buildPermissionToolRows', () => {
     const rows = buildPermissionToolRows(
       { plane: { serverName: 'plane' } },
       ['mcp__plane__list_projects', 'mcp__plane__create_issue'],
-      ['bash', 'whiteboard_read', 'whiteboard_write', 'mcp__plane__list_projects', 'mcp__plane__create_issue'],
+      ['bash', 'board_read', 'board_write', 'mcp__plane__list_projects', 'mcp__plane__create_issue'],
     )
     const ids = rows.map(row => row.id)
     expect(ids.filter(id => id === 'bash')).toHaveLength(1)
@@ -194,8 +195,8 @@ describe('buildPermissionToolRows', () => {
     expect(ids).not.toContain('mcp__plane__create_issue')
     // No redundant mcp__* master row
     expect(ids).not.toContain('mcp__*')
-    // The whiteboard folds into ONE family row; its members are not separate rows.
-    expect(rows.find(row => row.id === 'whiteboard_*')).toMatchObject({
+    // The board folds into ONE family row; its members are not separate rows.
+    expect(rows.find(row => row.id === 'board_*')).toMatchObject({
       name: 'Board (project briefing)',
       kind: 'family',
       members: ['board_read', 'board_write'],
@@ -222,8 +223,8 @@ describe('buildPermissionToolRows', () => {
     const rows = buildPermissionToolRows(undefined, [])
     expect(rows.map(row => row.id)).toContain('read')
     expect(rows.map(row => row.id)).not.toContain('mcp__x*')
-    // The permanent whiteboard policy survives an unmounted plugin.
-    expect(rows.find(row => row.id === 'whiteboard_*')).toMatchObject({ kind: 'family' })
+    // The permanent board policy survives an unmounted plugin.
+    expect(rows.find(row => row.id === 'board_*')).toMatchObject({ kind: 'family' })
   })
 })
 
@@ -390,7 +391,7 @@ describe("Adam's live fixture (2026-09-26)", () => {
     const rows = buildPermissionToolRows({ plane: { serverName: 'plane' } }, [], liveTools)
     const ids = rows.map(row => row.id)
     expect(ids).not.toContain('board_write')
-    const family = rows.find(row => row.id === 'whiteboard_*')
+    const family = rows.find(row => row.id === 'board_*')
     expect(family).toMatchObject({ kind: 'family' })
     expect(family?.members).toHaveLength(2)
     const state = rowPolicyState(perms, undefined, family!)

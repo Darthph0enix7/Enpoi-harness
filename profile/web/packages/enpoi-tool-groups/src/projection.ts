@@ -14,6 +14,7 @@
 import { z } from 'zod'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import type { SessionEvent } from '@deepseek-ai/dsh-session/types'
+import { migrateAttachedGroupIds } from './catalog.js'
 
 declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {
@@ -21,7 +22,7 @@ declare module '@deepseek-ai/dsh-session/types' {
      * Durable attached-group set change. Carries the complete post-change set;
      * `ignorable` so a build that predates this event can still read the log.
      */
-    'tool-groups/change': { attached: string[] }
+    'tool-groups/change': { attached: string[]; v?: number }
   }
 }
 
@@ -53,7 +54,12 @@ export function applyToolGroupsProjection(
   event: SessionEvent,
 ): ToolGroupsProjectionState {
   if (event.type !== 'tool-groups/change') return state
-  return { attached: [...new Set(event.data.attached)] }
+  const unique = [...new Set(event.data.attached)]
+  // Pre-regrouping logs carry no `v` marker: their ids (`whiteboard`, `peer`,
+  // `connections`, …) migrate to the replacement ids so the session keeps its
+  // surface. Current writes set `v: 2` and keep the exact new id (`peer` stays
+  // the 10-tool family, never the old superset).
+  return { attached: event.data.v === 2 ? unique : migrateAttachedGroupIds(unique) }
 }
 
 /** The `toolGroups` projection unit registered by the plugin. */

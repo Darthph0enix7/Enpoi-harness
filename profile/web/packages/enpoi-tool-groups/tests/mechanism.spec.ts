@@ -17,7 +17,7 @@ import { executeModelToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { apply } from '../src/index.js'
 
-const PEER = ['peer_status', 'peer_sessions', 'peer_models', 'peer_switch_model', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel']
+const PEER = ['peer_status', 'peer_sessions', 'peer_find', 'peer_create', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_result']
 const DEBUG = ['diagnostics_report', 'session_debug', 'session_event_trace', 'session_trace']
 const RECALL = ['session_event_read', 'session_event_search', 'session_search']
 
@@ -123,7 +123,7 @@ describe('real composition: scope filter + plugin', () => {
       expect(base).toContain('synthetic_ungrouped')
 
       await definition!.execute({ action: 'attach', group: 'peer' }, { agent } as never)
-      expect(appended.at(-1)).toEqual({ type: 'tool-groups/change', data: { attached: ['peer'] } })
+      expect(appended.at(-1)).toEqual({ type: 'tool-groups/change', data: { attached: ['peer'], v: 2 } })
 
       // Before the boundary the peer tool is not callable: the call must carry
       // the next-turn hint, not a bare UNKNOWN_TOOL.
@@ -258,7 +258,7 @@ describe('real composition: scope filter + plugin', () => {
 
       const attached = await definition!.execute({ action: 'attach', group: 'house' }, { agent } as never) as { ok: boolean }
       expect(attached.ok).toBe(true)
-      expect(appended.at(-1)).toEqual({ type: 'tool-groups/change', data: { attached: ['house'] } })
+      expect(appended.at(-1)).toEqual({ type: 'tool-groups/change', data: { attached: ['house'], v: 2 } })
 
       ctx.emit('session/event', agent.session as never, { type: 'turn/end', data: { turn: 1 }, seq: agent.session.seq } as never)
       expect(ctx.tools.schemas(agent).map(tool => tool.name)).toContain('synthetic_ungrouped')

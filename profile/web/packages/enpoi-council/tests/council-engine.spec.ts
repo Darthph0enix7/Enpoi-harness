@@ -93,9 +93,9 @@ describe('evidence fencing (doc 54 §6, Wave 9 correction)', () => {
   it('keeps the pinned whiteboard in every fencing tier (debaters, chair, broker, registered councils)', () => {
     expect(COUNCIL_KEPT_TOOLS).toContain('board_read')
     expect(COUNCIL_KEPT_TOOLS).toContain('board_write')
-    // The deprecated aliases stay kept for an older composition.
-    expect(COUNCIL_KEPT_TOOLS).toContain('whiteboard_read')
-    expect(COUNCIL_KEPT_TOOLS).toContain('whiteboard_write')
+    // The legacy whiteboard_* aliases are retired.
+    expect(COUNCIL_KEPT_TOOLS).not.toContain('whiteboard_read')
+    expect(COUNCIL_KEPT_TOOLS).not.toContain('whiteboard_write')
     for (const tool of COUNCIL_KEPT_TOOLS) {
       expect(DEBATER_DENIED_TOOLS).not.toContain(tool)
       expect(COUNCIL_DENIED_TOOLS).not.toContain(tool)

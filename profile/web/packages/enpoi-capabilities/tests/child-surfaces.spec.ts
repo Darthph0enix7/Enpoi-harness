@@ -87,18 +87,14 @@ const REGISTRY: readonly string[] = [...new Set([
  * the guard instead of silently shrinking the universe.
  */
 const LIVE_OBSERVED_TOOLS: readonly string[] = [
-  'ask_user_question', 'bash', 'chorus', 'compressor_retrieve', 'cordis_inspect',
-  'council_list', 'council_register', 'create_goal', 'custom_research-fetch',
-  'custom_research-verify', 'edit', 'exit_plan_mode', 'fast_report', 'get_goal', 'glob',
-  'grep', 'job_kill', 'job_list', 'job_output', 'list_agents', 'mcp', 'memory_confirm',
-  'memory_rescind', 'memory_save', 'memory_search', 'oracle_review', 'plugin_manager',
-  'present', 'ralph', 'read', 'read_image', 'request_evidence', 'roundtable', 'send_message',
-  'session_event_read', 'session_event_search', 'session_search', 'skill', 'subagent',
-  'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update', 'todo_write',
-  'interrupt_agent',
-  'tool_groups', 'update_goal', 'wait_agent', 'web_fetch', 'whiteboard_forget',
-  'whiteboard_pin', 'whiteboard_read', 'whiteboard_unpin', 'whiteboard_write',
-  'write',
+  'answer_child', 'ask_user_question', 'bash', 'board_read', 'board_write',
+  'compressor_retrieve', 'cordis_inspect', 'council_list', 'ctx_expand', 'ctx_search',
+  'edit', 'escalate_to_user', 'glob', 'grep', 'job_kill', 'job_list', 'job_output',
+  'mcp', 'memory_confirm', 'memory_rescind', 'memory_save', 'memory_search',
+  'oracle_review', 'plugin_manager', 'read', 'read_image', 'request_evidence', 'run_code',
+  'schedule_list', 'schedule_view', 'session_event_read', 'session_event_search',
+  'session_search', 'settings_describe', 'settings_mutate', 'skill', 'subagent',
+  'todo_write', 'tool_groups', 'web_fetch', 'write',
 ].sort()
 
 
@@ -483,7 +479,7 @@ describe('child surfaces vs execution refusals', () => {
     // Every enabled on-demand group stays visible to at least one seat a child
     // can resolve to, so no family is statically unreachable.
     const catalog = resolveToolGroups(undefined)
-    const seats = [...PARENT_SEATS, ...childRoleFixtures().map(fixture => fixture.seat).filter((seat): seat is string => seat !== undefined)]
+    const seats = [...PARENT_SEATS, ...childRoleFixtures().map(fixture => fixture.seat).filter((seat): seat is string => seat !== undefined), 'librarian', 'explorer']
     for (const group of SHIPPED_TOOL_GROUPS.filter(candidate => candidate.mode === 'on-demand' && candidate.enabled)) {
       const visible = seats.some(seat => group.seats === undefined || group.seats.includes(seat))
       expect(visible, `on-demand group ${group.id} is unreachable for every child seat`).toBe(true)

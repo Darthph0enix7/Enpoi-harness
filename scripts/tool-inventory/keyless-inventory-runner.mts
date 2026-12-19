@@ -33,7 +33,7 @@ const COMPATIBILITY_FILE = join(PROFILE_DIR, 'compatibility.json')
 const PRESETS = ['orchestrator', 'sysadmin', 'creator'] as const
 const PROVIDER = 'inventory-capture'
 const MODEL = 'inventory-capture'
-const REQUIRED_TOOLS = ['compressor_retrieve', 'custom_research-fetch', 'custom_research-verify', 'run_code', 'web_fetch'] as const
+const REQUIRED_TOOLS = ['answer_child', 'board_read', 'compressor_retrieve', 'ctx_search', 'run_code', 'web_fetch'] as const
 
 type RpcResult<T> = { ok: true; value: T } | { ok: false; error: { code: string; message: string } }
 
@@ -547,6 +547,7 @@ async function main(): Promise<void> {
 
     class CaptureAdapter extends llm.LlmAdapter {
       readonly mainTools = new Map<string, string[]>()
+      readonly schemaChars = new Map<string, number>()
       readonly requestCount = new Map<string, number>()
 
       override async listModels(provider: string) { return [{ provider, id: MODEL, name: MODEL, contextWindow: 128_000 }] }
@@ -563,6 +564,7 @@ async function main(): Promise<void> {
         this.requestCount.set(sessionId, (this.requestCount.get(sessionId) ?? 0) + 1)
         if (options.purpose === undefined && options.sessionId !== undefined) {
           this.mainTools.set(options.sessionId, (options.tools ?? []).map(tool => tool.name))
+          this.schemaChars.set(options.sessionId, (options.tools ?? []).reduce((sum, tool) => sum + JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.parameters }).length, 0))
         }
         yield { type: 'block-start', index: 0, blockType: 'text' }
         yield { type: 'text-delta', index: 0, text: 'OK' }
@@ -605,6 +607,7 @@ async function main(): Promise<void> {
 
     const creatorFamily = ['cordis_inspect', 'plugin_manager', 'settings_describe', 'settings_mutate']
     const captured: Record<string, string[]> = {}
+    const schemaChars: Record<string, number> = {}
     const presetsSeen = new Set<string>()
     for (const preset of PRESETS) {
       const created = await remote<{ sessionId: string }>('session/create', {
@@ -642,6 +645,7 @@ async function main(): Promise<void> {
         fail(`${preset}: fake adapter saw no request`)
       }
       captured[preset] = [...tools].sort()
+      schemaChars[preset] = adapter.schemaChars.get(sessionId) ?? 0
       for (const required of REQUIRED_TOOLS) {
         if (!captured[preset]!.includes(required)) fail(`${preset}: required shipped tool ${required} is missing (partial composition)`)
       }
@@ -666,8 +670,18 @@ async function main(): Promise<void> {
       }
     }
     if (readiness.clientBuild === undefined) fail('client build record unavailable after readiness check')
+    const schemaSummaryPath = process.env.DSH_TOOL_INVENTORY_SCHEMA_SUMMARY
+    if (schemaSummaryPath !== undefined && schemaSummaryPath !== '') {
+      writeFileSync(schemaSummaryPath, JSON.stringify({
+        seats: Object.fromEntries(Object.keys(captured).map(preset => [preset, {
+          tools: captured[preset]!.length,
+          schemaChars: schemaChars[preset] ?? 0,
+        }])),
+      }, null, 2))
+    }
     writeFileSync(join(root, 'result.json'), JSON.stringify({
       captured,
+      schemaChars,
       receipt,
       clientBuild: { artifacts: readiness.clientBuild.artifacts, environment: readiness.clientBuild.environment },
       diagnostics: {

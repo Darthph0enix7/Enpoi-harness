@@ -150,10 +150,11 @@ export const COUNCIL_DENIED_TOOLS = [
   'settings_describe',
   'settings_mutate',
   'review_run',
-  // Root-session-only instrumentation and Team board controls: a council seat
-  // deliberates on the shared board/prompt, never on the operator's diagnostics
-  // card or another session's Team tasks.
-  'fast_report',
+  // Root-session-only instrumentation, delegation answers, tool tuning and
+  // Team board controls: a council seat deliberates on the shared board/prompt,
+  // never on the operator's diagnostics card, a child's question loop, the
+  // root optimizer's scripts or another session's Team tasks.
+  'fast_report', 'answer_child', 'escalate_to_user', 'optimize_tools', 'run_session_script',
   'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
   // Session/global tooling and review cards are root-session surfaces: a
   // council seat must not re-shape its own catalog (the tool_groups meta-tool
@@ -193,9 +194,6 @@ export const RETRIEVAL_TOOLS = [
  */
 export const COUNCIL_KEPT_TOOLS = [
   'board_read', 'board_write',
-  // Deprecated aliases kept so an older composition/seat still retains the
-  // shared deliberation board after the canonical rename.
-  'whiteboard_read', 'whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin',
 ] as const
 
 const isKeptTool = (name: string): boolean => (COUNCIL_KEPT_TOOLS as readonly string[]).includes(name)
