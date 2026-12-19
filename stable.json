@@ -1,8 +1,16 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-19T08:41:46.535Z",
+  "generatedAt": "2026-12-19T13:33:28.597Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.58",
+      "commit": "2cb528c",
+      "releasedAt": "2026-12-19T12:37:41.000Z",
+      "notes": [
+        "fix(jarvis): never block host boot on apply-time settings writes or unbounded awaits"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.57",
       "commit": "c91b0a6",
@@ -561,14 +569,6 @@
       "releasedAt": "2026-12-06T17:19:00.000Z",
       "notes": [
         "fix(connections): re-key stored the peer's bearers unswapped"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.12",
-      "commit": "29cbf0e",
-      "releasedAt": "2026-12-06T16:17:13.000Z",
-      "notes": [
-        "fix(install): read tailnet state by parsing JSON, not a spaced grep"
       ]
     }
   ]
