@@ -7,10 +7,10 @@
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-capabilities": {
-      "sourceInputs": "4d433f0204aa7c0d9e4a54f25306d78b151b1b695469aa6f69f281a3234efb0f",
-      "outputSha": "a1ce066bbc56e973b636f1821809aa8ce4385f424696b62046a93d4112905366",
+      "sourceInputs": "ddf5901824e93403aa8564bd3b4257d3c9a9422453236a54e226e5f07e47fb29",
+      "outputSha": "b17c082fc3cbffbda9f32f46fbe3054e8e877ae702d8863e9d455c3928e083a1",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.25.12"
+      "compiler": "0.28.2"
     },
     "enpoi-cascade": {
       "sourceInputs": "efeba53b5fc504639932d07455f75e97fb31bed62c9f4faa550ec3f527cb8871",

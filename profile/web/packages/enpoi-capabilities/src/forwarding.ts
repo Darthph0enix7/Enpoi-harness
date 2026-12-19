@@ -281,6 +281,14 @@ export interface ForwardingDeps {
   parkJournal?: ParkJournal
   /** Park window override; default {@link DEFAULT_PARK_TTL_MS}. */
   parkTtlMs?(): number
+  /**
+   * Present one forwarded ask as a card while the root sits between turns,
+   * over the turn-independent `approval/request` waterfall (the same remote
+   * ask seam a peer exec ask uses, so every answer client sees the normal
+   * pending-ask card). Absent keeps the park-only failsafe; a throw or
+   * non-decisive outcome leaves the ask parked for the next turn start.
+   */
+  askRootIdle?(query: RootAskQuery): Promise<ApprovalOutcome>
 }
 
 /** One delegated child ask entering the forwarder. */
@@ -339,6 +347,10 @@ interface ParkedEntry {
   resolve: (resolution: ChildAskResolution) => void
   timer?: ReturnType<typeof setTimeout> | undefined
   removeAbort?: (() => void) | undefined
+  /** Aborts the idle-card dispatch when the entry settles (expiry/cancel/dispose). */
+  readonly controller: AbortController
+  /** True while the ask is presented on the turn-independent idle card path. */
+  idleCardShown?: boolean
   settled: boolean
 }
 
@@ -376,7 +388,7 @@ export const FORWARDED_ASK_MARKER = '[forwarded child ask]'
  * The window bounds the wait FOR THE ROOT only: once the root's turn opens,
  * the card's own answer timeout bounds the answer.
  */
-export const DEFAULT_PARK_TTL_MS = 10 * 60 * 1000
+export const DEFAULT_PARK_TTL_MS = 15 * 60 * 1000
 
 /**
  * Most forwarded asks one process keeps parked at once. Beyond the cap a new
@@ -456,8 +468,18 @@ const FS_PATH_TOOLS: ReadonlySet<string> = new Set([
   'read', 'read_image', 'read_image_file', 'write', 'edit', 'str_replace_editor', 'list_dir', 'delete', 'move', 'copy',
 ])
 
-/** Truncated session id used in human-facing provenance text. */
-function shortId(id: string): string {
+/**
+ * Truncated session id used in human-facing provenance text. Web-created
+ * sessions carry a `session-<uuid>` id; a raw `slice(0, 8)` produced the
+ * useless prefix `session-`, so strip that prefix before shortening and keep
+ * it on the label to stay recognizable.
+ */
+export function shortId(id: string): string {
+  const prefix = 'session-'
+  if (id.startsWith(prefix)) {
+    const rest = id.slice(prefix.length)
+    return rest.length > 8 ? `${prefix}${rest.slice(0, 8)}` : id
+  }
   return id.length > 8 ? id.slice(0, 8) : id
 }
 
@@ -1013,10 +1035,14 @@ export class ChildApprovalForwarder {
   ): Promise<void> {
     let result: CardResolution
     try {
-      // Idle-parent failsafe: a card cannot be audited or answered while the
-      // root sits between turns, so the ask parks and replays at the root's
-      // next turn start (or expires with a bounded denial). Full access parks
-      // too: the parent policy decides at the root's next turn, not in the gap.
+      // Idle-parent path: the root sits between turns, so the turn-enclosed
+      // approval audit cannot carry the ask. The ask parks (durable journal,
+      // bounded window) AND, when the host supplies the turn-independent
+      // remote-ask seam, immediately presents the normal approval card so a
+      // background child's ask is visible and answerable right now. Replay at
+      // the root's next turn start stays the fallback for every park that
+      // could not be presented. Full access parks too: the parent policy
+      // decides at the root's next turn, not in the gap.
       const run = (this.deps.isRootIdle?.(root) ?? false)
         ? this.parkAsk(input, root, origin, mode, proposal, rail)
         : mode === 'full-access'
@@ -1229,6 +1255,20 @@ export class ChildApprovalForwarder {
   }
 
   /**
+   * Dispatch one card over the turn-independent approval waterfall (the
+   * remote-ask seam W84 uses for non-turn asks). The root may sit between
+   * turns: no root audit pair is written, but every answer client receives the
+   * normal pending-ask card and the first answer still wins through the shared
+   * waterfall. The query signal (bound to the parked entry) withdraws the card
+   * on expiry, cancellation, or disposal.
+   */
+  private async dispatchIdle(query: RootAskQuery): Promise<ApprovalOutcome> {
+    if (this.deps.askRootIdle === undefined) throw new Error('the turn-independent approval card seam is absent')
+    if (query.signal?.aborted === true) return 'cancelled'
+    return await this.deps.askRootIdle(query)
+  }
+
+  /**
    * Forward the ask as one root-session card and map its outcome. A card that
    * reaches a root whose turn closed in the meantime rejects with the approval
    * service's machine-readable pre-audit discriminator (before any audit event
@@ -1241,6 +1281,7 @@ export class ChildApprovalForwarder {
     origin: ForwardingOrigin,
     proposal: GrantProposal,
     rail: RailHit | undefined,
+    options?: { readonly viaIdle?: boolean; readonly signal?: AbortSignal },
   ): Promise<CardResolution> {
     // Every batched caller aborted before dispatch: never append an audit pair
     // or show a card nobody can use.
@@ -1249,21 +1290,26 @@ export class ChildApprovalForwarder {
     }
     const recommendation = await this.cardRecommendation(input, root, origin, rail)
     const reason = forwardedAskReason(origin, input.decision, recommendation, commandOf(input))
+    const activeSignal = options?.signal ?? input.signal
     let outcome: ApprovalOutcome
     try {
-      outcome = await this.dispatchRoot({
+      const query: RootAskQuery = {
         root,
         toolName: input.toolName,
         reason,
         displayReason: forwardedAskDisplayReason(origin, input.decision, commandOf(input)),
         ...commandOf(input) !== undefined ? { command: commandOf(input) } : {},
         ...input.decision.broadAllow !== undefined ? { broadAllow: input.decision.broadAllow } : {},
-        ...input.signal !== undefined ? { signal: input.signal } : {},
+        ...activeSignal !== undefined ? { signal: activeSignal } : {},
         recommendation,
         origin,
         ...input.callId === undefined ? {} : { originCallId: String(input.callId) },
-      })
+      }
+      outcome = options?.viaIdle === true ? await this.dispatchIdle(query) : await this.dispatchRoot(query)
     } catch (error) {
+      // The idle presentation keeps the entry parked as the replay fallback;
+      // the caller decides whether the failure is deliverable later.
+      if (options?.viaIdle === true) throw error
       // The pre-audit refusal proves nothing was presented, so the ask can be
       // parked again. Re-parking is opt-in with the idle seam (the host that
       // owns the park journal and the `turn/start` replay); any other error —
@@ -1289,7 +1335,7 @@ export class ChildApprovalForwarder {
       case 'allowed-always-broad': {
         let confirm: ApprovalOutcome
         try {
-          confirm = await this.dispatchRoot({
+          const confirmQuery: RootAskQuery = {
             root,
             toolName: input.toolName,
             reason: `${FORWARDED_ASK_MARKER} second confirmation: grant "${proposal.broadPattern ?? proposal.pattern ?? input.toolName}" as a `
@@ -1299,10 +1345,11 @@ export class ChildApprovalForwarder {
               zh: `请再次确认向 ${origin.label}（深度 ${origin.depth}）授予 "${proposal.broadPattern ?? proposal.pattern ?? input.toolName}" 的长期许可。`,
             },
             secondConfirmation: true,
-            ...input.signal !== undefined ? { signal: input.signal } : {},
+            ...activeSignal !== undefined ? { signal: activeSignal } : {},
             origin,
             ...input.callId === undefined ? {} : { originCallId: String(input.callId) },
-          })
+          }
+          confirm = options?.viaIdle === true ? await this.dispatchIdle(confirmQuery) : await this.dispatchRoot(confirmQuery)
         } catch (error) {
           return this.failClosed(
             origin.childSessionId,
@@ -1448,7 +1495,8 @@ export class ChildApprovalForwarder {
     }
     let resolveEntry!: (resolution: ChildAskResolution) => void
     const promise = new Promise<ChildAskResolution>((resolve) => { resolveEntry = resolve })
-    const entry: ParkedEntry = { record, input, root, origin, proposal, rail, resolve: resolveEntry, settled: false }
+    const controller = new AbortController()
+    const entry: ParkedEntry = { record, input, root, origin, proposal, rail, resolve: resolveEntry, controller, settled: false }
     this.parked.set(record.id, entry)
     this.appendJournal(record)
     this.deps.report(
@@ -1458,6 +1506,13 @@ export class ChildApprovalForwarder {
     )
     entry.timer = setTimeout(() => { this.expireParked(entry) }, ttl)
     ;(entry.timer as { unref?: () => void }).unref?.()
+    // Present the normal approval card immediately over the turn-independent
+    // remote-ask seam when the host provides it, so the operator can answer a
+    // background child's ask now instead of waiting for the root's next turn.
+    // The entry stays parked as the replay fallback and as the bounded window.
+    if (mode === 'interactive' && this.deps.askRootIdle !== undefined) {
+      void this.presentIdleCard(entry)
+    }
     if (input.signal !== undefined) {
       if (input.signal.aborted) {
         this.settleParked(entry, 'cancelled', 'cancelled', {
@@ -1477,6 +1532,65 @@ export class ChildApprovalForwarder {
       }
     }
     return promise
+  }
+
+  /**
+   * Attempt to show one parked ask as a card while its root is idle. A
+   * decisive answer settles the parked entry exactly like a replayed card; a
+   * throw (no attached client, seam absent) or an `unavailable` outcome leaves
+   * the entry parked for the next turn-start replay and clears the presented
+   * marker so replay is not skipped.
+   */
+  private async presentIdleCard(entry: ParkedEntry): Promise<void> {
+    if (entry.settled) return
+    entry.idleCardShown = true
+    this.deps.report(
+      `idle-card: presenting ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} `
+      + `(${entry.origin.label}) on root ${shortId(entry.root.id)} while it sits between turns`,
+    )
+    let resolution: CardResolution
+    try {
+      resolution = await this.askThroughCard(
+        entry.input,
+        entry.root,
+        entry.origin,
+        entry.proposal,
+        entry.rail,
+        { viaIdle: true, signal: AbortSignal.any([entry.controller.signal, ...(entry.input.signal === undefined ? [] : [entry.input.signal])]) },
+      )
+    } catch (error) {
+      if (entry.settled) return
+      entry.idleCardShown = false
+      this.deps.report(
+        `idle-card: could not present ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} `
+        + `(${error instanceof Error ? error.message : String(error)}); keeping it parked for the root's next turn`,
+      )
+      return
+    }
+    if (entry.settled) return
+    if (resolution === REPARK) {
+      entry.idleCardShown = false
+      this.deps.report(
+        `idle-card: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} re-parks — `
+        + "keeping it parked for the root's next turn",
+      )
+      return
+    }
+    if (resolution.kind === 'deny' && resolution.reason.includes('left unanswered')) {
+      // No answerer claimed the idle card: leave the entry parked so replay at
+      // the root's next turn start stays the fallback (the ttl still bounds it).
+      entry.idleCardShown = false
+      this.deps.report(
+        `idle-card: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} was left unanswered `
+        + "while idle; keeping it parked for the root's next turn",
+      )
+      return
+    }
+    this.deps.report(
+      `resolve: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} — `
+      + `${resolution.kind === 'allow' ? 'allowed' : 'denied'} via the idle approval card`,
+    )
+    this.settleParked(entry, 'resolved', 'card', resolution)
   }
 
   /**
@@ -1520,6 +1634,9 @@ export class ChildApprovalForwarder {
       for (const entry of entries) {
         if (this.disposed) return
         if (entry.settled) continue
+        // Already presented on the idle card path and still awaiting its
+        // answer: do not dispatch a duplicate card at the turn start.
+        if (entry.idleCardShown === true) continue
         const root = this.deps.findRoot(entry.record.childSessionId)
         if (root === undefined) {
           this.deps.report(`replay: no live root for parked ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)}; failing closed`)
@@ -1636,11 +1753,18 @@ export class ChildApprovalForwarder {
       `expire: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} — approval was not resolved in `
       + `time (root ${shortId(entry.record.rootSessionId)} stayed between turns for the ${window} park window)`,
     )
+    const presented = entry.idleCardShown === true
     this.settleParked(entry, 'expired', 'expired', {
       kind: 'deny',
-      reason: `approval was not resolved in time for ${entry.record.toolName}: the root session `
-        + `${shortId(entry.record.rootSessionId)} stayed between turns for the ${window} park window. Ask again while `
-        + 'the root is active, or run the action from the root session.',
+      reason: presented
+        ? `approval was not resolved in time for ${entry.record.toolName}: the approval card was shown on the root session `
+          + `${shortId(entry.record.rootSessionId)} and nobody answered during the ${window} park window while the root `
+          + 'stayed between turns. To answer it, open that root session and use its approval card (or the pending-ask card '
+          + 'in any open window) and click Allow or Reject; otherwise rerun the action while the root is active.'
+        : `approval was not resolved in time for ${entry.record.toolName}: the root session `
+          + `${shortId(entry.record.rootSessionId)} stayed between turns for the ${window} park window and no answering `
+          + 'client showed the card. To answer next time, keep a client window open on the root session and click Allow or '
+          + 'Reject on its approval card (or the pending-ask card in any open window), or run the action from an active root session.',
     })
   }
 
@@ -1655,6 +1779,9 @@ export class ChildApprovalForwarder {
     entry.settled = true
     this.suspendTimer(entry)
     entry.removeAbort?.()
+    if (!entry.controller.signal.aborted) {
+      entry.controller.abort(new Error('the parked ask was settled'))
+    }
     this.parked.delete(entry.record.id)
     entry.record.state = state
     entry.record.settledAt = Date.now()

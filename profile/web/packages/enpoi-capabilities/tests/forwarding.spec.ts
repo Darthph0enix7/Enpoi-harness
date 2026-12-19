@@ -13,7 +13,7 @@ import {
   ChildApprovalForwarder,
   recommendationSessionId,
   type ChildAskInput, DEFAULT_PARK_TTL_MS, FORWARDED_ASK_MARKER, MAX_PARKED_ASKS, delegatedChildOf,
-  forwardedApprovalsSeam, hasReasoningMaterial, railHitOf,
+  forwardedApprovalsSeam, hasReasoningMaterial, railHitOf, shortId,
   recommendationOf, workspaceRelationOf,
   type ApprovalOutcome, type ChildAgentLike, type ForwardingDeps, type ForwardingOrigin, type ParkJournal, type ParkedAskRecord,
   type ParentAskQuery, type ParentRailQuery, type RecommendationQuery, type RootAskQuery, type RootHandle, type RootMode,
@@ -77,6 +77,7 @@ function fakeDeps(overrides: {
   recommendation?: ForwardingDeps['recommendation']
   parentAllowsAsk?: boolean
   isRootIdle?: ((root: RootHandle) => boolean) | undefined
+  askRootIdle?: ((query: RootAskQuery) => Promise<ApprovalOutcome>) | undefined
   parkJournal?: ParkJournal | undefined
   parkTtlMs?: (() => number) | undefined
 } = {}) {
@@ -102,6 +103,7 @@ function fakeDeps(overrides: {
       const outcome = outcomes.shift()
       return outcome === undefined ? Promise.resolve('rejected') : Promise.resolve(outcome)
     },
+    ...overrides.askRootIdle === undefined ? {} : { askRootIdle: overrides.askRootIdle },
     ...overrides.recommendation === undefined ? {} : {
       recommendation: (query: RecommendationQuery) => {
         recQueries.push(query)
@@ -1202,8 +1204,72 @@ describe('idle-parent park and replay', () => {
     await Promise.all(waiters)
   })
 
-  it('documents the default park window and the ten-minute rationale', () => {
-    expect(DEFAULT_PARK_TTL_MS).toBe(600_000)
+  it('documents the default park window and the fifteen-minute approval-seam rationale', () => {
+    expect(DEFAULT_PARK_TTL_MS).toBe(900_000)
+  })
+})
+
+describe('idle-card presentation and short ids', () => {
+  it('shortId keeps the meaningful prefix of a session-<uuid> id', () => {
+    expect(shortId('session-013b0295-6366-4dd7-9439-611125edd6d0')).toBe('session-013b0295')
+    expect(shortId('013b0295-6366-4dd7-9439-611125edd6d0')).toBe('013b0295')
+    expect(shortId('child-1')).toBe('child-1')
+  })
+
+  it('presents the normal card immediately over the idle seam while keeping the park record', async () => {
+    const idleAsks: RootAskQuery[] = []
+    const f = fakeDeps({
+      isRootIdle: () => true,
+      askRootIdle: (query) => {
+        idleAsks.push(query)
+        return Promise.resolve('allowed-once')
+      },
+    })
+    const result = await f.forwarder.forward({
+      agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'),
+    })
+    expect(result).toMatchObject({ kind: 'allow' })
+    expect(idleAsks).toHaveLength(1)
+    expect(f.asks).toHaveLength(0)
+    expect(f.reports.some(line => line.startsWith('idle-card: presenting'))).toBe(true)
+    expect(f.reports.some(line => line.startsWith('resolve:') && line.includes('idle approval card'))).toBe(true)
+  })
+
+  it('keeps the ask parked for replay when the idle card cannot be presented', async () => {
+    let idle = true
+    const f = fakeDeps({
+      isRootIdle: () => idle,
+      askRootIdle: () => Promise.reject(new Error('no attached client can show the approval card')),
+      outcomes: ['allowed-once'],
+    })
+    const waiting = f.forwarder.forward({
+      agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'),
+    })
+    await vi.waitFor(() => {
+      expect(f.reports.some(line => line.startsWith('idle-card:') && line.includes('keeping it parked'))).toBe(true)
+    })
+    expect(f.asks).toHaveLength(0)
+    idle = false
+    f.forwarder.replayParked('root-1')
+    expect(await waiting).toMatchObject({ kind: 'allow' })
+    expect(f.asks).toHaveLength(1)
+  })
+
+  it('expiry names the shown card and how to answer it', async () => {
+    const f = fakeDeps({
+      isRootIdle: () => true,
+      askRootIdle: () => new Promise<ApprovalOutcome>(() => {}),
+      parkTtlMs: () => 15,
+    })
+    const result = await f.forwarder.forward({
+      agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'),
+    })
+    expect(result.kind).toBe('deny')
+    const reason = result.kind === 'deny' ? result.reason : ''
+    expect(reason).toContain('approval was not resolved in time')
+    expect(reason).toContain('approval card was shown on the root session')
+    expect(reason).toContain('open that root session')
+    expect(reason).toContain('park window')
   })
 })
 
