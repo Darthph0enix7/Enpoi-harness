@@ -215,6 +215,16 @@ export class ToolsService extends Service {
   }
 
   /**
+   * Whether the current async execution context carries a per-call admission
+   * token for this tool name.
+   * @param name - tool name to test.
+   * @returns true only inside a matching {@link withToolAdmission} call.
+   */
+  admits(name: string): boolean {
+    return this.toolAdmission.getStore()?.has(name) === true
+  }
+
+  /**
    * Run one operation with an explicit per-call admission token for tool
    * names: within the current async execution context those names resolve even
    * when a scoped restriction denies them. The token is never shared with other

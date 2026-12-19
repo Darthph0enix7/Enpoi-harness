@@ -21000,34 +21000,24 @@ function scopeInstaller(ctx) {
         scope = createScope(ctx, agent);
         scopes.set(agent, scope);
       }
-      let currentDispose = scope.ctx.tools.restrict({ deny: [...deny] });
+      const currentDispose = scope.ctx.tools.restrict({ deny: [...deny] });
       const key = restrictionKeyOf(agent);
       if (key === void 0) return currentDispose;
       const previous = liveAgentRestrictions.get(key);
       let live = true;
-      const record2 = {
-        dispose: () => {
-          if (!live) return;
-          live = false;
-          if (liveAgentRestrictions.get(key) === record2) liveAgentRestrictions.delete(key);
-          currentDispose();
-        },
-        // Re-install the same deny filter after a direct call parked it.
-        restore: () => {
-          if (live) return;
-          if (liveAgentRestrictions.get(key) !== void 0) return;
-          live = true;
-          currentDispose = scope.ctx.tools.restrict({ deny: [...deny] });
-          liveAgentRestrictions.set(key, record2);
-        }
+      const dispose = () => {
+        if (!live) return;
+        live = false;
+        if (liveAgentRestrictions.get(key) === dispose) liveAgentRestrictions.delete(key);
+        currentDispose();
       };
-      liveAgentRestrictions.set(key, record2);
-      previous?.dispose();
-      return record2.dispose;
+      liveAgentRestrictions.set(key, dispose);
+      previous?.();
+      return dispose;
     },
     release(agent) {
       const key = restrictionKeyOf(agent);
-      if (key !== void 0) liveAgentRestrictions.get(key)?.dispose();
+      if (key !== void 0) liveAgentRestrictions.get(key)?.();
       const scope = scopes.get(agent);
       if (scope === void 0) return;
       scopes.delete(agent);
@@ -21344,18 +21334,6 @@ function mount(ctx, config2, seams) {
         } catch {
           return void 0;
         }
-      },
-      withDirect: async (agent, fn) => {
-        const key = restrictionKeyOf(agent);
-        const record2 = key === void 0 ? void 0 : liveAgentRestrictions.get(key);
-        if (record2 === void 0) return await fn();
-        const restore = record2.restore;
-        record2.dispose();
-        try {
-          return await fn();
-        } finally {
-          restore();
-        }
       }
     });
   } catch (error62) {
@@ -21593,6 +21571,10 @@ function mount(ctx, config2, seams) {
   const groupCallHint = (exec) => {
     const agent = exec.agent;
     if (agent === void 0) return void 0;
+    try {
+      if (ctx.tools.admits(exec.name)) return void 0;
+    } catch {
+    }
     const state = states.get(agent.session.id);
     if (state === void 0) return void 0;
     const groups = catalog();

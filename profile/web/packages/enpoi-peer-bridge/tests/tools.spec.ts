@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import type { PeerExecutionState, PeerPendingAsk, PeerWebSocket } from '../src/peer-client.ts'
 import { registerTools } from '../src/index.ts'
 import { FakeSocket, rpcResponse, SNAPSHOT } from './helpers.ts'
+import { exerciseToolOutput, outputViolations } from '../../../tests/tool-output-schema'
 
 const PAIRING_DOC = [
   'version: 1',
@@ -127,7 +128,10 @@ interface RegisteredTool {
   readonly name: string
   readonly description: string
   readonly execute: (args: unknown, exec: Record<string, unknown>) => Promise<Record<string, unknown>>
-  readonly output: { readonly render: (args: unknown, value: unknown) => { type: string; text: string }[] }
+  readonly output: {
+    readonly schema: unknown
+    readonly render: (args: unknown, value: unknown) => { type: string; text: string }[]
+  }
 }
 
 function createHarness(options: HostOptions = {}) {
@@ -199,6 +203,20 @@ function createHarness(options: HostOptions = {}) {
           previous: { provider: 'antigravity', model: 'old' },
           replayed: args.requestId === 'sw-replay',
         })
+      case 'transcript':
+        return ok({
+          target: { device: 'serverlocal', sessionId: String(args.target && typeof args.target === 'object' && 'sessionId' in args.target ? (args.target as { sessionId: string }).sessionId : 'sess-1'), exposure: 'debug', alias: 'scratch' },
+          status: 'idle',
+          latch: 'idle',
+          lastAssistantText: 'remote answer text',
+          messages: [
+            { role: 'user', text: 'run it', turn: 1, time: 4 },
+            { role: 'assistant', text: 'remote answer text', turn: 1, time: 5 },
+          ],
+          hasMore: false,
+        })
+      case 'archive':
+        return ok({ target: { device: 'serverlocal', sessionId: 'sess-1' }, archived: true, stopped: false })
       case 'state':
         if (followStarted) probeCalls += 1
         if (probeDown) throw new Error('econnrefused')
@@ -718,6 +736,32 @@ describe('enpoi-peer-bridge tools', () => {
     for (const tool of harness.tools.values()) {
       expect(tool.description.length).toBeGreaterThan(40)
       expect(typeof tool.output.render).toBe('function')
+    }
+  })
+
+  it('new peer tool results conform to their shipped output schemas', async () => {
+    const harness = createHarness({ capabilities: ['state-latch', 'transcript-tail', 'session-archive', 'session-discovery'] })
+    const samples: Array<{ name: string; args: Record<string, unknown> }> = [
+      { name: 'peer_read', args: { alias: 'scratch', limit: 5 } },
+      { name: 'peer_read', args: {} },
+      { name: 'peer_archive', args: { alias: 'scratch' } },
+      { name: 'peer_archive', args: {} },
+      { name: 'peer_status', args: { alias: 'scratch' } },
+      { name: 'peer_status', args: {} },
+    ]
+    for (const sample of samples) {
+      const tool = harness.tools.get(sample.name)!
+      await exerciseToolOutput(tool as never, sample.args, harness.exec, JSON.stringify(sample))
+    }
+    const failing = createHarness({ networkFail: true })
+    for (const [name, args] of [
+      ['peer_read', { alias: 'scratch' }],
+      ['peer_archive', { alias: 'scratch' }],
+      ['peer_status', { alias: 'scratch' }],
+    ] as const) {
+      const tool = failing.tools.get(name)!
+      const value = await exerciseToolOutput(tool as never, args, failing.exec, `${name} failure`)
+      expect(outputViolations(tool as never, value)).toEqual([])
     }
   })
 

@@ -682,6 +682,26 @@ register(definition: ToolDefinition, options: ToolRegistrationOptions = {}): () 
 restrict(filter: ToolRestriction): () => void
 
 /**
+ * Whether the current async execution context carries a per-call admission
+ * token for this tool name.
+ * @param name - tool name to test.
+ * @returns true only inside a matching {@link withToolAdmission} call.
+ */
+admits(name: string): boolean
+
+/**
+ * Run one operation with an explicit per-call admission token for tool
+ * names: within the current async execution context those names resolve even
+ * when a scoped restriction denies them. The token is never shared with other
+ * async contexts (a concurrent model step on the same agent keeps seeing the
+ * restriction untouched) and never changes the registry or its restrictions.
+ * @param names - tool names admitted for this call only.
+ * @param fn - the call body (execute/definitions/schemas within it).
+ * @returns the callback result.
+ */
+withToolAdmission<T>(names: readonly string[], fn: () => T): T
+
+/**
  * Look up a tool as one scope sees it (scoped
  * shadows global; a restricted-away global reads as absent). Presenters pass
  * the calling agent so the rendered card matches the definition that

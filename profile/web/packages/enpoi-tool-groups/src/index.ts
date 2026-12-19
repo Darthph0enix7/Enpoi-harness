@@ -923,6 +923,12 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
   const groupCallHint = (exec: ToolExecution): string | undefined => {
     const agent = exec.agent
     if (agent === undefined) return undefined
+    // Per-call admission token (trusted host direct call, e.g. hub tool.call):
+    // the tool is explicitly admitted for this call id only, so the group
+    // presentation hint must not refuse it.
+    try {
+      if (ctx.tools.admits(exec.name)) return undefined
+    } catch { /* an older registry has no token */ }
     const state = states.get(agent.session.id)
     if (state === undefined) return undefined
     const groups = catalog()

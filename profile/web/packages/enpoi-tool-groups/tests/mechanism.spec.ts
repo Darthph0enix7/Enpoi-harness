@@ -129,7 +129,7 @@ describe('real composition: scope filter + plugin', () => {
       expect((await call('c-model-concurrent')).isError).toBe(true)
       release()
       const directResult = await direct
-      expect(directResult.isError).toBe(false)
+      expect(directResult.isError, JSON.stringify(directResult.content)).toBe(false)
       // After the direct call the shared model surface is unchanged.
       expect(ctx.tools.schemas(agent).map(tool => tool.name)).not.toContain('peer_status')
       expect((await call('c-model-after')).isError).toBe(true)

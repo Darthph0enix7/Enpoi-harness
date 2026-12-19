@@ -2994,6 +2994,23 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'a prepared config and its registration-bound stream entry point.',
       },
       {
+        signature: 'reportRouteFailure(report: RouteFailureReport): RouteHealthEntry | undefined',
+        description: 'Shared ledger write for a classified route failure. Interactive chain attempts, single-model requests, and background helpers all funnel here, so one cooldown view is read and written by every caller. The classified event (`llm/route-failure`) carries the category and absolute reset epoch for quota/reset parking (W103 seam).',
+        parameters: [{ name: 'report', description: 'route, optional category/code, and reset facts.' }],
+        returns: 'the resulting cooling entry, or undefined when unclassified.',
+      },
+      {
+        signature: 'reportRouteSuccess(provider: string, model: string): void',
+        description: 'Shared ledger write for a recovered route: clears its cooldown and run. Background helpers call this after an answer so their success also lifts an interactive cooldown.',
+        parameters: [{ name: 'provider', description: 'provider route id.' }, { name: 'model', description: 'model id.' }],
+      },
+      {
+        signature: 'async callValidated( options: GenerateOptions, validate: (text: string, finishKind: string) => LlmCallValidationResult | Promise<LlmCallValidationResult>, config: LlmValidatedCallOptions = {}, ): Promise<LlmValidatedCallResult>',
+        description: 'Validation-capable chain call: walk an ordered (possibly synthetic) link list through the shared runtime `chainLink` attempt executor with the chain deadlines and the shared route-health ledger, collect each member\'s full text, and hand it to the caller\'s validator. A reply rejected after commit is recorded as an `invalid` route failure and the runtime moves on to the next member; the local repair callback may re-ask the same member (default one repair) before it is marked invalid.',
+        parameters: [{ name: 'options', description: 'base request; `chainDeadlines` carries the per-member budget.' }, { name: 'validate', description: 'caller-owned validation over the collected text/finish kind.' }, { name: 'config', description: 'synthetic link list, chain id, and local repair callback.' }],
+        returns: 'the accepted reply or a failure listing every tried member.',
+      },
+      {
         signature: 'stream(options: GenerateOptions): AsyncIterable<StreamChunk>',
         description: 'Stream one model call as raw chunks (token-level deltas). Replay state is retained only when the same adapter instance owns its historical provider and the target provider. Final adapter selection remains fixed through asynchronous exact-model resolution and dispatch. Adapter selection, dispatch, and iteration failures become terminal `error` or `aborted` finish chunks; middleware, nested-call, cleanup, and consumer failures remain thrown.',
         parameters: [{ name: 'options', description: 'the full request; `options.provider` selects the adapter.' }],
@@ -3436,6 +3453,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [{ name: 'request', description: 'pairing alias, participant, optional requestId/session, routing, and token ceiling.' }],
         returns: 'the resolved target, whether a new Session was created, and receipt metadata when `requestId` was supplied.',
         throws: ['{@link RemoteError} `peer/not-paired`; `peer/forbidden` for auth, scope limits (`workspace-not-allowed`, `cwd-not-allowed`, `preset-not-allowed`, `session-adoption`), policy refusal, a missing routing service, a ceiling on a host without the usage seam (reason `budget-unmetered`), or an adopt without `allowModelChange`; `peer/conflict` (`reason: \'request-id-reuse\'`); `peer/unavailable` when receipt persistence fails; `peer/not-found` for a deeper create failure.'],
+      },
+      {
+        signature: '@Remote(\'transcript\') async transcript(request: PeerTranscriptRequest, signal?: AbortSignal): Promise<PeerTranscriptValue>',
+        description: 'Read a bounded transcript tail plus the normalized execution status of one resolved Session. Unlike the debug read surface this is ordinary control: it returns user/assistant message text (truncated per the request) and the last assistant text, enough for a controller to check what a session did without streaming the whole session.',
+        parameters: [{ name: 'request', description: 'resolved target and bounded window options.' }, { name: 'signal', description: 'carrier cancellation for persistence reads.' }],
+        returns: 'status, latch, last assistant text, pending question, and tail.',
+      },
+      {
+        signature: '@Remote(\'archive\') async archive(request: PeerArchiveRequest): Promise<PeerArchiveValue>',
+        description: 'Archive one resolved Session in the target\'s Workspace registry (the same archive set the GUI and workspace-controller use). An active Session is refused unless `stopActivity` is set; the caller may answer a pending ask and resume instead.',
+        parameters: [{ name: 'request', description: 'resolved target, participant, and stop option.' }],
+        returns: 'the archived target and whether work was stopped.',
       },
       {
         signature: '@Remote(\'models\') async models(request: PeerModelsRequest): Promise<PeerModelsValue>',
@@ -3952,6 +3981,37 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Execute resolved inputs; program outcomes resolve as result fields.',
         parameters: [{ name: 'spec', description: 'directory, deadline, program, bindings, cancellation and supported policy.' }],
         returns: 'Captured output and the execution outcome.',
+      },
+    ],
+  },
+  {
+    key: 'quotaPark',
+    summary: 'Service published as `ctx.quotaPark`.',
+    description: 'Service published as `ctx.quotaPark`.',
+    methods: [
+      {
+        signature: 'isParked(sessionId: SessionId): boolean',
+        description: 'Whether the session currently has an active park wait.',
+        parameters: [{ name: 'sessionId', description: 'durable session identity.' }],
+        returns: 'true while the session is parked.',
+      },
+      {
+        signature: 'parked(): readonly QuotaParkRecord[]',
+        description: 'Detached list of active park waits.',
+        parameters: [],
+        returns: 'copies of every active park record.',
+      },
+      {
+        signature: 'cancel(sessionId: SessionId): boolean',
+        description: 'Cancel one session\'s park wait (aborting its turn).',
+        parameters: [{ name: 'sessionId', description: 'durable session identity.' }],
+        returns: 'false when the session has no active park wait.',
+      },
+      {
+        signature: 'rearm(): Promise<void>',
+        description: 'Re-arm dangling durable parks found in persisted logs (boot recovery).',
+        parameters: [],
+        returns: 'once the persisted-log scan scheduled every dangling park.',
       },
     ],
   },
@@ -5456,6 +5516,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['{SubagentError} `UNAUTHORIZED` when the authority does not own the live target.'],
       },
       {
+        signature: 'switchChildModel( caller: Agent, targetSessionId: SessionId, selection: { provider: string; model: string; chain?: string; reasoningEffort?: string }, ): Promise<{ childId: SessionId; provider: string; model: string; chain?: string; restarted: boolean }>',
+        description: 'Switch a live local child\'s model route on an ancestor\'s request. When the child is parked on a quota reset, cancel the wait and continue the task on the new route.',
+        parameters: [{ name: 'caller', description: 'exact live ancestor agent.' }, { name: 'targetSessionId', description: 'durable child session id.' }, { name: 'selection', description: 'provider/model route and optional model group.' }],
+        returns: 'switch receipt.',
+      },
+      {
         signature: 'async drainDescendants(parents: readonly Agent[]): Promise<void>',
         description: 'Close admission and stop all instances in the selected subagent trees, then await pending startup and cleanup. Ordinary members are ignored. The cutoff lasts until each exact root leaves the registry; unrelated subagent trees remain live.',
         parameters: [{ name: 'parents', description: 'exact live subagent tree roots entering teardown.' }],
@@ -5854,6 +5920,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Restrict global tools for the calling agent scope. Empty filters, unknown `allow` names, scope-local names, and a reserved transport name in `allow` fail. An explicit `deny` of the reserved transport is accepted and removes it from this scope. Unknown `deny` names are a harmless no-op so a role or child filter can name per-child tools. Restrictions intersect; scoped registrations remain visible.',
         parameters: [{ name: 'filter', description: 'global-tool mask: `allow` (keep only) and/or `deny` (remove).' }],
         returns: 'the exact disposer that lifts this restriction.',
+      },
+      {
+        signature: 'admits(name: string): boolean',
+        description: 'Whether the current async execution context carries a per-call admission token for this tool name.',
+        parameters: [{ name: 'name', description: 'tool name to test.' }],
+        returns: 'true only inside a matching {@link withToolAdmission} call.',
+      },
+      {
+        signature: 'withToolAdmission<T>(names: readonly string[], fn: () => T): T',
+        description: 'Run one operation with an explicit per-call admission token for tool names: within the current async execution context those names resolve even when a scoped restriction denies them. The token is never shared with other async contexts (a concurrent model step on the same agent keeps seeing the restriction untouched) and never changes the registry or its restrictions.',
+        parameters: [{ name: 'names', description: 'tool names admitted for this call only.' }, { name: 'fn', description: 'the call body (execute/definitions/schemas within it).' }],
+        returns: 'the callback result.',
       },
       {
         signature: 'get(name: string, scope?: ScopeKey, toolSet?: ResolvedToolSet): ToolDefinition | undefined',
@@ -6748,6 +6826,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'sessionId', description: 'Agent and Session identity.' }, { name: 'message', description: 'user-safe failure chain.' }],
   },
   {
+    name: 'api-session/quota-park',
+    mode: 'emit',
+    signature: '\'api-session/quota-park\'(sessionId: SessionId, signal: SessionQuotaParkSignal): void',
+    summary: 'One request parked on or resumed from a deterministic quota reset.',
+    description: 'One request parked on or resumed from a deterministic quota reset.',
+    parameters: [{ name: 'sessionId', description: 'Session identity the wait belongs to.' }, { name: 'signal', description: 'parked/resumed phase, route, and reset instant.' }],
+  },
+  {
     name: 'api-session/removed',
     mode: 'emit',
     signature: '\'api-session/removed\'(sessionId: SessionId): void',
@@ -7052,6 +7138,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'provider', description: 'route whose model catalog changed.' }],
   },
   {
+    name: 'llm/route-failure',
+    mode: 'emit',
+    signature: '\'llm/route-failure\'(event: LlmRouteFailureEvent): void',
+    summary: 'One classified route failure was written to the shared ledger.',
+    description: 'One classified route failure was written to the shared ledger. Consumed by quota/reset parking: `category` names the failure class and `resetAt` carries the absolute epoch (ms) when the cooldown ends, when known. Listener failures are contained and never change the request outcome.',
+    parameters: [{ name: 'event', description: 'the classified failure facts and optional absolute reset epoch.' }],
+  },
+  {
     name: 'llm/route-health-updated',
     mode: 'emit',
     signature: '\'llm/route-health-updated\'(): void',
@@ -7162,6 +7256,22 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'The configured index sources changed.',
     description: 'The configured index sources changed.',
     parameters: [],
+  },
+  {
+    name: 'quota/parked',
+    mode: 'emit',
+    signature: '\'quota/parked\'(payload: QuotaParkSignal): void',
+    summary: 'A request entered a durable quota-reset wait.',
+    description: 'A request entered a durable quota-reset wait.',
+    parameters: [{ name: 'payload', description: 'session, route, reset instant, and park coordinates.' }],
+  },
+  {
+    name: 'quota/resumed',
+    mode: 'emit',
+    signature: '\'quota/resumed\'(payload: QuotaParkSignal): void',
+    summary: 'A quota-reset wait ended by timer or cancellation.',
+    description: 'A quota-reset wait ended by timer or cancellation.',
+    parameters: [{ name: 'payload', description: 'session, route, reset instant, outcome, and park coordinates.' }],
   },
   {
     name: 'schedule/changed',
@@ -7882,6 +7992,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'AttachmentId',
     declaration: 'export type AttachmentId = Branded<\'AttachmentId\'>;',
+  },
+  {
+    name: 'AttemptDeadlineOptions',
+    declaration: 'export interface AttemptDeadlineOptions {\n    readonly firstByteMs?: number;\n    readonly idleMs?: number;\n}',
   },
   {
     name: 'AuthenticationProvider',
@@ -8901,7 +9015,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'EmbedderStatus',
-    declaration: 'export interface EmbedderStatus {\n    state: EmbedderState;\n    modelId?: string | undefined;\n    tier?: string | undefined;\n    reason?: string | undefined;\n    rssMB?: number | undefined;\n    pid?: number | undefined;\n    circuitUntil?: number | undefined;\n    crashCount: number;\n    lastError?: string | undefined;\n}',
+    declaration: 'export interface EmbedderStatus {\n    state: EmbedderState;\n    modelId?: string | undefined;\n    tier?: string | undefined;\n    reason?: string | undefined;\n    rssMB?: number | undefined;\n    pid?: number | undefined;\n    circuitUntil?: number | undefined;\n    circuitOpenUntil?: number | undefined;\n    crashCount: number;\n    lastError?: string | undefined;\n    lastCrashReason?: string | undefined;\n}',
   },
   {
     name: 'EmbeddingTier',
@@ -9453,7 +9567,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'GenerateOptions',
-    declaration: 'export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {\n    provider: string;\n    model: string;\n    chain?: string;\n    reasoningEffort?: ReasoningEffortId;\n    messages: RequestMessage[];\n    system?: string;\n    tools?: ToolSchema[];\n    toolHistory?: ToolHistory;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: Purpose;\n}',
+    declaration: 'export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {\n    provider: string;\n    model: string;\n    chain?: string;\n    chainDeadlines?: {\n        readonly firstByteTimeoutMs?: number;\n        readonly idleTimeoutMs?: number;\n        readonly rounds?: number;\n    };\n    reasoningEffort?: ReasoningEffortId;\n    messages: RequestMessage[];\n    system?: string;\n    tools?: ToolSchema[];\n    toolHistory?: ToolHistory;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: Purpose;\n    attemptDeadlines?: AttemptDeadlineOptions;\n}',
   },
   {
     name: 'GenericCallView',
@@ -9824,6 +9938,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface LlmCallControls {\n    reasoningEffort?: ReasoningEffortId;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n}',
   },
   {
+    name: 'LlmCallValidationResult',
+    declaration: 'export interface LlmCallValidationResult {\n    readonly ok: boolean;\n    readonly reason?: string;\n    readonly code?: string;\n    readonly errors?: readonly unknown[];\n}',
+  },
+  {
     name: 'LlmConfigurableProvider',
     declaration: 'export interface LlmConfigurableProvider {\n    provider: string;\n    displayName: string;\n    settingsNs: string;\n    settingsPath: readonly string[];\n    declared?: boolean;\n    defaultBaseURL?: string;\n    baseURLEnv?: readonly string[];\n    nativeAuth?: LlmNativeAuth;\n    error?: string;\n}',
   },
@@ -9837,7 +9955,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmFailure',
-    declaration: 'export interface LlmFailure {\n    readonly message: string;\n    readonly code: string;\n    readonly status?: number;\n    readonly providerRetryAfterMs?: number;\n    readonly requestId?: ProviderRequestId;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly offloadImages?: number;\n}',
+    declaration: 'export interface LlmFailure {\n    readonly message: string;\n    readonly code: string;\n    readonly status?: number;\n    readonly providerRetryAfterMs?: number;\n    readonly providerRetryAfterSource?: string;\n    readonly requestId?: ProviderRequestId;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly offloadImages?: number;\n    readonly pool?: LlmPoolFailureSummary;\n}',
   },
   {
     name: 'LlmImageRequestPrice',
@@ -9896,8 +10014,24 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface LlmNativeFileTokenReserve {\n    readonly perFile: number;\n    readonly perByte: number;\n}',
   },
   {
+    name: 'LlmPoolAttemptFailure',
+    declaration: 'export interface LlmPoolAttemptFailure {\n    readonly identity: string;\n    readonly category: LlmPoolFailureCategory;\n    readonly detail: string;\n}',
+  },
+  {
+    name: 'LlmPoolFailureCategory',
+    declaration: 'export type LlmPoolFailureCategory = \'auth\' | \'subscription\' | \'entitlement\' | \'quota\' | \'rate_limit\' | \'model_unavailable\' | \'timeout\' | \'idle\' | \'stream_closed\' | \'malformed\' | \'provider_5xx\' | \'unknown\';',
+  },
+  {
+    name: 'LlmPoolFailureScope',
+    declaration: 'export type LlmPoolFailureScope = \'key\' | \'model\' | \'provider\';',
+  },
+  {
+    name: 'LlmPoolFailureSummary',
+    declaration: 'export interface LlmPoolFailureSummary {\n    readonly category: LlmPoolFailureCategory;\n    readonly scope: LlmPoolFailureScope;\n    readonly resetAt?: number;\n    readonly attempts: readonly LlmPoolAttemptFailure[];\n}',
+  },
+  {
     name: 'LlmPoolIdentityStatus',
-    declaration: 'export interface LlmPoolIdentityStatus {\n    id: string;\n    credentialRef: string;\n    priority?: number;\n    enabled?: boolean;\n    cooldownUntil: number;\n    consecutiveFailures: number;\n    lastStatus?: number;\n    lastError?: string;\n    quota?: {\n        remainingFraction?: number | null;\n        resetTime?: string | number | null;\n        source?: string;\n    };\n}',
+    declaration: 'export interface LlmPoolIdentityStatus {\n    id: string;\n    credentialRef: string;\n    priority?: number;\n    enabled?: boolean;\n    cooldownUntil: number;\n    consecutiveFailures: number;\n    lastStatus?: number;\n    lastError?: string;\n    quota?: {\n        remainingFraction?: number | null;\n        resetTime?: string | number | null;\n        source?: string;\n    };\n    state?: \'ready\' | \'cooling\' | \'dead\';\n    stateDetail?: string;\n    deadSince?: number;\n}',
   },
   {
     name: 'LlmPoolOperations',
@@ -9924,8 +10058,20 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface LlmResolvedModelInfo extends LlmModelInfo {\n    context?: LlmModelContext;\n    maxOutputTokens?: number;\n    maxOutputTokensSource?: LlmModelCapacitySource;\n    defaultMaxTokens?: number;\n    reasoning?: LlmModelReasoningInfo;\n    systemPromptUpdate?: SystemPromptUpdate;\n    toolUpdate?: ToolUpdate;\n    nativeFileInputs?: LlmNativeFileInputs;\n}',
   },
   {
+    name: 'LlmRouteFailureEvent',
+    declaration: 'export interface LlmRouteFailureEvent {\n    readonly provider: string;\n    readonly model: string;\n    readonly category: RouteFailureCategory;\n    readonly code: string;\n    readonly message?: string;\n    readonly resetAt?: number;\n    readonly retryAfterMs?: number;\n    readonly chain?: string;\n}',
+  },
+  {
     name: 'LlmRuntime',
     declaration: 'export class LlmRuntime extends TypertRemoteService {\n    static Config: Schema<Config>;\n    constructor(ctx: Context, config: Partial<Config> = {});\n    routeHealth(): readonly RouteHealthEntry[];\n    registerAdapter(providers: string[], adapter: LlmAdapter): AdapterRegistrationHandle;\n    @Remote\n    listProviders(): LlmProviderInfo[];\n    registerConfigurableProviders(entries: readonly LlmConfigurableProvider[]): DirectoryRegistrationHandle;\n    @Remote\n    listConfigurableProviders(): LlmConfigurableProvider[];\n    registerModelDiscovery(settingsNs: string, discover: (request: LlmModelDiscoveryRequest, signal?: AbortSignal) => Promise<readonly LlmDiscoveredModel[]>): () => void;\n    async discoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal?: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    registerPoolOperations(settingsNs: string, ops: LlmPoolOperations): () => void;\n    @Remote\n    async poolStatus(settingsNs: string, provider: string): Promise<LlmPoolIdentityStatus[]>;\n    @Remote\n    async poolResetCooldown(settingsNs: string, provider: string, identityId?: string): Promise<void>;\n    @Remote\n    async poolTestIdentity(settingsNs: string, provider: string, identityId: string, apiKey?: string): Promise<{\n        ok: boolean;\n        status?: number;\n        latencyMs?: number;\n        error?: string;\n        modelsCount?: number;\n    }>;\n    @Remote(\'discoverModels\')\n    async remoteDiscoverModels(settingsNs: string, request: LlmModelDiscoveryR /* …truncated — full shape in source */',
+  },
+  {
+    name: 'LlmValidatedCallOptions',
+    declaration: 'export interface LlmValidatedCallOptions {\n    readonly chainLinks?: readonly ModelChainLink[];\n    readonly chain?: string;\n    readonly repair?: (options: GenerateOptions, validation: LlmCallValidationResult) => GenerateOptions | undefined;\n    readonly maxRepairs?: number;\n    readonly classifyFailure?: (failure: LlmFailure) => {\n        readonly category: RouteFailureCategory;\n        readonly code?: string;\n    } | undefined;\n}',
+  },
+  {
+    name: 'LlmValidatedCallResult',
+    declaration: 'export interface LlmValidatedCallResult {\n    readonly ok: boolean;\n    readonly text?: string;\n    readonly finishKind?: string;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly reason?: string;\n    readonly category?: RouteFailureCategory | \'provider\';\n    readonly errors?: readonly unknown[];\n}',
   },
   {
     name: 'LoadedPeerPairings',
@@ -10277,7 +10423,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'MessageSourceMap',
-    declaration: 'export interface MessageSourceMap {\n    user: {\n        kind: \'user\';\n        participant?: ParticipantTag;\n        authority?: MessageAuthority;\n    };\n    model: ModelMessageSource;\n    tool: ToolMessageSource;\n    \'system-prompt\': SystemPromptMessageSource;\n}',
+    declaration: 'export interface MessageSourceMap {\n    user: {\n        kind: \'user\';\n        participant?: ParticipantTag;\n        authority?: MessageAuthority;\n    };\n    model: ModelMessageSource;\n    tool: ToolMessageSource;\n    \'system-prompt\': SystemPromptMessageSource;\n    \'quota-park\': {\n        kind: \'quota-park\';\n        form?: \'notice\';\n        summary?: string;\n    };\n}',
   },
   {
     name: 'ModDefinition',
@@ -10298,6 +10444,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ModelCatalogModel',
     declaration: 'export interface ModelCatalogModel {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n    readonly contextWindow?: number;\n    readonly contextWindowSource?: ModelCatalogCapacitySource;\n    readonly maxInputTokens?: number;\n    readonly maxInputTokensSource?: ModelCatalogCapacitySource;\n    readonly maxTokens?: number;\n    readonly maxTokensSource?: ModelCatalogCapacitySource;\n    readonly defaultMaxTokens?: number;\n    readonly inputModalities?: readonly ModelModality[];\n    readonly advertisedInputModalities?: readonly ModelModality[];\n    readonly tools?: boolean;\n    readonly unverified?: boolean;\n    readonly unsupportedReasoningEfforts?: readonly string[];\n    readonly reasoning?: ModelReasoning;\n    readonly badge?: LlmModelBadge;\n}',
+  },
+  {
+    name: 'ModelChainLink',
+    declaration: 'export interface ModelChainLink {\n    provider: string;\n    model: string;\n    effort?: string;\n}',
   },
   {
     name: 'ModelFile',
@@ -10572,6 +10722,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type PeerApprovalOutcome = \'allowed-once\' | \'allowed-always-job\' | \'rejected\';',
   },
   {
+    name: 'PeerArchiveRequest',
+    declaration: 'export interface PeerArchiveRequest {\n    readonly target: PeerTarget;\n    readonly participant: PeerParticipant;\n    readonly stopActivity?: boolean;\n}',
+  },
+  {
+    name: 'PeerArchiveValue',
+    declaration: 'export interface PeerArchiveValue {\n    readonly target: PeerTargetResolved;\n    readonly archived: boolean;\n    readonly stopped?: boolean;\n}',
+  },
+  {
     name: 'PeerAskId',
     declaration: 'export type PeerAskId = Branded<\'PeerAskId\'>;',
   },
@@ -10617,7 +10775,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerCapability',
-    declaration: 'export type PeerCapability = \'state-latch\' | \'derived-latch\' | \'assistant-stream\' | \'answer-routing\' | \'runaway-ceiling\' | \'session-create\' | \'model-discovery\' | \'model-routing-at-create\' | \'model-switch\' | \'model-attribution\' | \'token-ceiling\' | \'create-receipts\' | \'prompt-receipts\' | \'input-disposition\' | \'fresh-only-create\' | \'job-binding\' | \'profile-identity\' | \'worker-capacity\' | \'ready\' | \'job-result\' | \'prompt-steer\' | \'interrupt\' | \'progress-projection\' | \'health\' | \'export-root\' | \'shape-digest\' | \'durable-asks\' | \'ask-idempotent-answer\' | \'stop-intent\' | \'cancel-drop-queued\' | \'wait-quiescent\' | \'bounded-follow\' | \'follow-gap-frames\' | \'sealed-follow\' | \'debug-surface\' | \'session-discovery\' | \'session-attach\' | \'session-share\' | \'settings-control\' | \'device-admin\';',
+    declaration: 'export type PeerCapability = \'state-latch\' | \'derived-latch\' | \'assistant-stream\' | \'answer-routing\' | \'runaway-ceiling\' | \'session-create\' | \'model-discovery\' | \'model-routing-at-create\' | \'model-switch\' | \'model-attribution\' | \'token-ceiling\' | \'create-receipts\' | \'prompt-receipts\' | \'input-disposition\' | \'fresh-only-create\' | \'job-binding\' | \'profile-identity\' | \'worker-capacity\' | \'ready\' | \'job-result\' | \'prompt-steer\' | \'interrupt\' | \'progress-projection\' | \'health\' | \'export-root\' | \'shape-digest\' | \'durable-asks\' | \'ask-idempotent-answer\' | \'stop-intent\' | \'cancel-drop-queued\' | \'wait-quiescent\' | \'bounded-follow\' | \'follow-gap-frames\' | \'sealed-follow\' | \'debug-surface\' | \'session-discovery\' | \'session-attach\' | \'session-share\' | \'transcript-tail\' | \'session-archive\' | \'settings-control\' | \'device-admin\';',
   },
   {
     name: 'PeerChainInfo',
@@ -10637,7 +10795,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerCreateRequest',
-    declaration: 'export interface PeerCreateRequest {\n    readonly alias: PeerAlias;\n    readonly participant: PeerParticipant;\n    readonly requestId?: PeerRequestId;\n    readonly sessionId?: SessionId;\n    readonly workspaceId?: string;\n    readonly cwd?: string;\n    readonly agentPreset?: string;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly chain?: string;\n    readonly reasoningEffort?: string;\n    readonly toolGroups?: PeerToolGroupSelection;\n    readonly systemAppend?: string;\n    readonly persona?: string;\n    readonly planMode?: boolean;\n    readonly maxTotalTokens?: number;\n    readonly job?: PeerCreateJobRequest;\n}',
+    declaration: 'export interface PeerCreateRequest {\n    readonly alias: PeerAlias;\n    readonly participant: PeerParticipant;\n    readonly requestId?: PeerRequestId;\n    readonly sessionId?: SessionId;\n    readonly workspaceId?: string;\n    readonly cwd?: string;\n    readonly agentPreset?: string;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly chain?: string;\n    readonly reasoningEffort?: string;\n    readonly toolGroups?: PeerToolGroupSelection;\n    readonly systemAppend?: string;\n    readonly persona?: string;\n    readonly title?: string;\n    readonly planMode?: boolean;\n    readonly maxTotalTokens?: number;\n    readonly job?: PeerCreateJobRequest;\n}',
   },
   {
     name: 'PeerCreateValue',
@@ -11176,6 +11334,26 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface PeerToolGroupSelection {\n    readonly attach?: readonly string[];\n    readonly detach?: readonly string[];\n}',
   },
   {
+    name: 'PeerTranscriptMessage',
+    declaration: 'export interface PeerTranscriptMessage {\n    readonly role: \'user\' | \'assistant\';\n    readonly text: string;\n    readonly turn?: number;\n    readonly time?: number;\n    readonly truncated?: boolean;\n}',
+  },
+  {
+    name: 'PeerTranscriptQuestion',
+    declaration: 'export interface PeerTranscriptQuestion {\n    readonly askId: string;\n    readonly questions: readonly {\n        readonly id: string;\n        readonly question: string;\n        readonly options: readonly string[];\n        readonly multiSelect?: boolean;\n    }[];\n}',
+  },
+  {
+    name: 'PeerTranscriptRequest',
+    declaration: 'export interface PeerTranscriptRequest {\n    readonly target: PeerTarget;\n    readonly limit?: number;\n    readonly maxChars?: number;\n}',
+  },
+  {
+    name: 'PeerTranscriptStatus',
+    declaration: 'export type PeerTranscriptStatus = \'idle\' | \'running\' | \'waiting_for_user\' | \'failed\';',
+  },
+  {
+    name: 'PeerTranscriptValue',
+    declaration: 'export interface PeerTranscriptValue {\n    readonly target: PeerTargetResolved;\n    readonly status: PeerTranscriptStatus;\n    readonly latch: PeerLatch;\n    readonly lastAssistantText: string;\n    readonly pendingQuestion?: PeerTranscriptQuestion;\n    readonly messages: readonly PeerTranscriptMessage[];\n    readonly hasMore: boolean;\n}',
+  },
+  {
     name: 'PeerTurnError',
     declaration: 'export interface PeerTurnError {\n    readonly code: string;\n    readonly message: string;\n    readonly provider?: string;\n    readonly model?: string;\n}',
   },
@@ -11548,6 +11726,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type QueueAction = {\n    readonly kind: \'edit\';\n    readonly content: readonly TextBlock[];\n} | {\n    readonly kind: \'remove\';\n} | {\n    readonly kind: \'steer\';\n} | {\n    readonly kind: \'wake\';\n};',
   },
   {
+    name: 'QuotaParkRecord',
+    declaration: 'export interface QuotaParkRecord {\n    readonly sessionId: SessionId;\n    readonly provider: string;\n    readonly model: string;\n    readonly resetAt: number;\n    readonly source: string;\n    readonly turn: number;\n    readonly step: number;\n}',
+  },
+  {
+    name: 'QuotaParkSignal',
+    declaration: 'export interface QuotaParkSignal extends QuotaParkRecord {\n    readonly outcome?: \'reset\' | \'cancelled\';\n    readonly resumedAt?: number;\n}',
+  },
+  {
     name: 'ReadFileLine',
     declaration: 'export interface ReadFileLine {\n    number: number;\n    text: string;\n}',
   },
@@ -11721,7 +11907,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'RequestErrorAction',
-    declaration: 'export type RequestErrorAction = {\n    kind: \'retry\';\n} | undefined;',
+    declaration: 'export type RequestErrorAction = {\n    kind: \'retry\';\n    sameRoute?: true;\n} | undefined;',
   },
   {
     name: 'RequestHeaderReason',
@@ -11820,12 +12006,20 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type ReviewVerdict = \'approved\' | \'changes-requested\' | \'commented\' | \'dismissed\';',
   },
   {
+    name: 'RouteFailureCategory',
+    declaration: 'export type RouteFailureCategory = RouteHealthClass;',
+  },
+  {
+    name: 'RouteFailureReport',
+    declaration: 'export interface RouteFailureReport {\n    readonly provider: string;\n    readonly model: string;\n    readonly category?: RouteFailureCategory;\n    readonly poolCategory?: import(\'./types.ts\').LlmPoolFailureCategory;\n    readonly code?: string;\n    readonly message?: string;\n    readonly resetAt?: number;\n    readonly providerRetryAfterMs?: number;\n    readonly chain?: string;\n}',
+  },
+  {
     name: 'RouteHealthClass',
-    declaration: 'export type RouteHealthClass = \'empty\' | \'auth\' | \'rate_limit\' | \'server\';',
+    declaration: 'export type RouteHealthClass = \'empty\' | \'auth\' | \'subscription\' | \'quota\' | \'rate_limit\' | \'timeout\' | \'idle\' | \'provider_5xx\' | \'invalid\';',
   },
   {
     name: 'RouteHealthEntry',
-    declaration: 'export interface RouteHealthEntry {\n    readonly provider: string;\n    readonly model: string;\n    readonly class: RouteHealthClass;\n    readonly failures: number;\n    readonly code: string;\n    readonly coolingUntil: number;\n    readonly cooling: boolean;\n}',
+    declaration: 'export interface RouteHealthEntry {\n    readonly provider: string;\n    readonly model: string;\n    readonly class: RouteHealthClass;\n    readonly reason: string;\n    readonly failures: number;\n    readonly code: string;\n    readonly coolingUntil: number;\n    readonly cooling: boolean;\n}',
   },
   {
     name: 'RpcId',
@@ -12610,6 +12804,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionQueuedItem',
     declaration: 'export interface SessionQueuedItem {\n    readonly id: MessageId;\n    readonly placement: \'queued\' | \'steering\' | \'context\';\n    readonly rpcId?: SessionRequestId;\n    readonly content: readonly JsonValue[];\n}',
+  },
+  {
+    name: 'SessionQuotaParkSignal',
+    declaration: 'export interface SessionQuotaParkSignal {\n    phase: \'parked\' | \'resumed\';\n    provider: string;\n    model: string;\n    resetAt: number;\n    source: string;\n    turn: number;\n    step: number;\n    outcome?: \'reset\' | \'cancelled\';\n}',
   },
   {
     name: 'SessionReadAction',
@@ -13953,7 +14151,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ToolsService',
-    declaration: 'export class ToolsService extends Service {\n    static inject;\n    static Config;\n    constructor(ctx: Context);\n    register(definition: ToolDefinition, options: ToolRegistrationOptions = {}): () => void;\n    restrict(filter: ToolRestriction): () => void;\n    get(name: string, scope?: ScopeKey, toolSet?: ResolvedToolSet): ToolDefinition | undefined;\n    executable(name: string, scope?: ScopeKey, toolSet?: ResolvedToolSet): ToolDefinition | undefined;\n    denies(name: string, scope?: ScopeKey): boolean;\n    async resolve(context: ToolActivationContext): Promise<ResolvedToolSet>;\n    definitions(scope?: ScopeKey, toolSet?: ResolvedToolSet): readonly ToolDefinition[];\n    schemas(scope?: ScopeKey, toolSet?: ResolvedToolSet): ToolSchema[];\n    setExecutor(executor: ToolExecutor): () => void;\n    async execute(input: ToolBatchInput): Promise<ToolBatchResult>;\n    guard(guard: ToolGuard): () => void;\n    checkGuards(exec: ToolExecution): ToolGuardDenial | undefined;\n}',
+    declaration: 'export class ToolsService extends Service {\n    static inject;\n    static Config;\n    constructor(ctx: Context);\n    register(definition: ToolDefinition, options: ToolRegistrationOptions = {}): () => void;\n    restrict(filter: ToolRestriction): () => void;\n    admits(name: string): boolean;\n    withToolAdmission<T>(names: readonly string[], fn: () => T): T;\n    get(name: string, scope?: ScopeKey, toolSet?: ResolvedToolSet): ToolDefinition | undefined;\n    executable(name: string, scope?: ScopeKey, toolSet?: ResolvedToolSet): ToolDefinition | undefined;\n    denies(name: string, scope?: ScopeKey): boolean;\n    async resolve(context: ToolActivationContext): Promise<ResolvedToolSet>;\n    definitions(scope?: ScopeKey, toolSet?: ResolvedToolSet): readonly ToolDefinition[];\n    schemas(scope?: ScopeKey, toolSet?: ResolvedToolSet): ToolSchema[];\n    setExecutor(executor: ToolExecutor): () => void;\n    async execute(input: ToolBatchInput): Promise<ToolBatchResult>;\n    guard(guard: ToolGuard): () => void;\n    checkGuards(exec: ToolExecution): ToolGuardDenial | undefined;\n}',
   },
   {
     name: 'ToolUpdate',

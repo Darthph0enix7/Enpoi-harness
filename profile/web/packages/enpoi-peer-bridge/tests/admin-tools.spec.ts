@@ -12,10 +12,15 @@ process.env.DSH_PEER_HARNESS_VERSION = '0.2.3-enpoi.2.60'
 import { registerPeerAdminTools, waitForReconnect } from '../src/admin-tools.ts'
 import { PeerClient } from '../src/peer-client.ts'
 import { rpcResponse } from './helpers.ts'
+import { exerciseToolOutput } from '../../../tests/tool-output-schema'
 
 interface RegisteredTool {
   name: string
   execute: (args: unknown, exec: unknown) => Promise<Record<string, unknown>>
+  output: {
+    schema: unknown
+    render: (args: unknown, value: unknown) => unknown
+  }
 }
 
 const roots: string[] = []
@@ -167,6 +172,44 @@ describe('peer_device_info', () => {
     const { tools } = setup(() => { throw new Error('connect ECONNREFUSED') })
     const result = await tools.get('peer_device_info')!.execute({ device: 'hostb' }, {})
     expect(result).toMatchObject({ ok: false, error: { code: 'peer/target-unreachable' } })
+  })
+})
+
+describe('device admin tool output schemas', () => {
+  it('validates real execute results of the device tools against their shipped output schemas', async () => {
+    const { tools } = setup((path, body) => {
+      if (path === '/api/peer/handshake') return rpcResponse(HANDSHAKE)
+      if (path === '/api/peer.admin/info') return rpcResponse(INFO)
+      if (path === '/api/peer.admin/update') {
+        return rpcResponse({
+          ok: true,
+          action: (body as { args?: { request?: { action?: string } } }).args?.request?.action ?? 'check',
+          accepted: true,
+          note: 'ok',
+          state: { service: 'ready', state: 'available', currentVersion: '0.2.3-enpoi.2.60', channel: 'stable', latestVersion: '0.2.3-enpoi.2.61', prepared: false },
+          run: { runId: 'r1', target: '0.2.3-enpoi.2.61', channel: 'stable', mode: 'check', phase: 'checking', step: 1, steps: 3, staged: false, result: null },
+        })
+      }
+      if (path === '/api/peer.admin/restart') {
+        return rpcResponse({ ok: true, scheduled: true, mode: 'after-turn', waitAll: true, note: 'restart scheduled', deadlineAt: 1700000060000 })
+      }
+      return rpcResponse({})
+    })
+    for (const [name, args] of [
+      ['peer_device_info', { device: 'hostb' }],
+      ['peer_update', { device: 'hostb', action: 'check' }],
+      ['peer_restart', { device: 'hostb', maxWaitSec: 60 }],
+    ] as const) {
+      await exerciseToolOutput(tools.get(name)! as never, args, {}, name)
+    }
+    const failing = setup(() => { throw new Error('connect ECONNREFUSED') })
+    for (const [name, args] of [
+      ['peer_device_info', { device: 'hostb' }],
+      ['peer_update', { device: 'hostb', action: 'check' }],
+      ['peer_restart', { device: 'hostb', maxWaitSec: 60 }],
+    ] as const) {
+      await exerciseToolOutput(failing.tools.get(name)! as never, args, {}, `${name} offline`)
+    }
   })
 })
 
