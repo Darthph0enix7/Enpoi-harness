@@ -8,10 +8,10 @@
       "compiler": "0.25.12"
     },
     "enpoi-capabilities": {
-      "sourceInputs": "8d40405233701e6907e268597b6dac0d501035424cb55b839919b61757bb09f5",
-      "outputSha": "26338185f8dab86ef590ef281be5a0b7b5193a0956f6bfd791473ded53547f03",
+      "sourceInputs": "3fda12344ebd0482638acde4a77df9d3c500214f8148be376401672a3cacf580",
+      "outputSha": "9d18847aadf7998bdc0463c967b028649592221c7dc4270fe49db869ef0aaa5b",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.25.12"
+      "compiler": "0.28.2"
     },
     "enpoi-cascade": {
       "sourceInputs": "efeba53b5fc504639932d07455f75e97fb31bed62c9f4faa550ec3f527cb8871",

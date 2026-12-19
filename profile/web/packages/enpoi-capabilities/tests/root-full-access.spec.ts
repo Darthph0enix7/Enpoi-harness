@@ -162,8 +162,9 @@ describe('delegated child under a Full-access root matches the parent', () => {
     args: Record<string, unknown>,
     config: Record<string, unknown> = {},
     services: Record<string, unknown> = {},
+    rootEvents: FakeEvent[] = FULL_ACCESS_LIVE_EVENTS,
   ) {
-    const root = agentWith(FULL_ACCESS_LIVE_EVENTS, { id: 'root-1', cwd: '/ws', agentPreset: 'orchestrator' })
+    const root = agentWith(rootEvents, { id: 'root-1', cwd: '/ws', agentPreset: 'orchestrator' })
     const child = agentWith(CHILD_EVENTS, {
       id: 'child-1', parentSession: 'root-1', delegationDepth: 1, cwd: '/ws', agentPreset: 'orchestrator',
     }, 'Fixer: probe')
@@ -182,6 +183,22 @@ describe('delegated child under a Full-access root matches the parent', () => {
       const decision = await callChild(name, args)
       expect(decision.kind, String(args.command)).toBe('allow')
     }
+  })
+
+  it('allows an idle full-access root child ask immediately, with no root turn and no card', async () => {
+    // The child of a Full-access root follows the root's mode even while the
+    // root sits between turns: the standing consent needs no open turn, so it
+    // must not park until a turn that may never come.
+    const decision = await callChild(
+      'bash', { command: `python3 -c 'print(1)'` }, {}, {}, FULL_ACCESS_EVENTS,
+    )
+    expect(decision.kind).toBe('allow')
+    const denied = await callChild(
+      'bash', { command: 'sh tooling/kotlin/roundtrip.sh' },
+      { permissions: { get: () => ({ agents: { orchestrator: { tools: { bash: 'deny' } } } }) } },
+      {}, FULL_ACCESS_EVENTS,
+    )
+    expect(denied.kind).toBe('deny')
   })
 
   it('matches a forced ordinary pytest ask through the root consent', async () => {

@@ -307,24 +307,18 @@ describe('idle-parent park-and-replay sandbox (real ApprovalService)', () => {
     box.stop()
   })
 
-  it('full access: parks while idle, then matches the root consent with an audit line and no card', async () => {
+  it('full access: matches the root consent immediately while the root is idle, audit line, no card', async () => {
     const box = await sandbox({ mode: 'full-access', parentAllowsAsk: true })
-    const waiting = box.forwarder.forward({
+    const result = await box.forwarder.forward({
       agent: childAgent(), toolName: 'str_replace_editor', args: { file_path: '/ws/a.txt' }, decision: askOf('str_replace_editor'),
     })
+    expect(result).toMatchObject({ kind: 'allow' })
+    // Still idle (no root turn, no park, no replay), no card, no audit pair.
     expect(box.root.types()).toEqual([])
     expect(box.askQueries).toHaveLength(0)
-
-    box.turnStart()
-    box.forwarder.replayParked('root-1')
-    const result = await waiting
-    expect(result).toMatchObject({ kind: 'allow' })
-    // No card and no audit pair in the root log: the mode is the consent.
-    expect(box.root.types()).toEqual(['turn/start'])
-    expect(box.askQueries).toHaveLength(0)
+    expect(box.reports.some(line => line.startsWith('park:'))).toBe(false)
     expect(box.reports.some(line => line.includes('audit: parent Full access allows') && line.includes('effective decision'))).toBe(true)
-    expect(box.reports.some(line => line.startsWith('resolve:') && line.includes('Full access, no card'))).toBe(true)
-    record('full-access-yolo', { result, rootEvents: box.root.types(), reports: box.reports.filter(line => line.startsWith('resolve:')) })
+    record('full-access-yolo', { result, rootEvents: box.root.types(), reports: box.reports.filter(line => line.includes('audit: parent Full access')) })
     box.stop()
   })
 
