@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   browserLocalStorage, browserNotificationPermission, browserVisibleAndFocused,
   focusBrowserWindow, requestBrowserNotificationPermission, showBrowserNotification,
-  watchBrowserFocus,
+  watchBrowserFocus, watchUserGesture,
 } from '../src/client/notification-browser.ts'
 
 interface FakeNotification {
@@ -88,6 +88,26 @@ describe('browser notification boundary', () => {
     expect(throwing.instances).toEqual([])
     vi.stubGlobal('Notification', undefined)
     expect(() => { showBrowserNotification({ title: 'x', body: '', tag: 't', sessionId: 's', turn: 1, outcome: 'completed' }, onClick) }).not.toThrow()
+  })
+
+  it('watches user gestures anywhere and ignores the permission-chip dismiss control', () => {
+    const gesture = vi.fn()
+    const dispose = watchUserGesture(gesture)
+    window.dispatchEvent(new Event('pointerdown'))
+    window.dispatchEvent(new Event('keydown'))
+    expect(gesture).toHaveBeenCalledTimes(2)
+    const dismiss = document.createElement('button')
+    dismiss.setAttribute('data-notification-permission-dismiss', '')
+    const icon = document.createElement('span')
+    dismiss.appendChild(icon)
+    document.body.appendChild(dismiss)
+    icon.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    dismiss.dispatchEvent(new Event('keydown', { bubbles: true }))
+    expect(gesture).toHaveBeenCalledTimes(2)
+    dispose()
+    window.dispatchEvent(new Event('pointerdown'))
+    expect(gesture).toHaveBeenCalledTimes(2)
+    dismiss.remove()
   })
 
   it('watches visibility and focus, reports visible+focused, and focuses the window', () => {

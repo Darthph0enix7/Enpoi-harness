@@ -50,6 +50,30 @@ export async function requestBrowserNotificationPermission(): Promise<Notificati
 }
 
 /**
+ * Observe the next explicit user activation anywhere in the app. Pointer and
+ * key events are the browser's transient-activation gestures; capture ensures
+ * a later stopPropagation cannot hide the gesture from the permission prompt.
+ * @param gesture - called once per gesture event.
+ * @returns disposer removing the listeners.
+ */
+export function watchUserGesture(gesture: () => void): () => void {
+  if (typeof window === 'undefined') return () => {}
+  // Dismissing the permission chip is itself a gesture; never turn that click
+  // into the very permission prompt the user just declined.
+  const onGesture = (event: Event): void => {
+    const target = event.target
+    if (target instanceof Element && target.closest('[data-notification-permission-dismiss]') !== null) return
+    gesture()
+  }
+  window.addEventListener('pointerdown', onGesture, true)
+  window.addEventListener('keydown', onGesture, true)
+  return () => {
+    window.removeEventListener('pointerdown', onGesture, true)
+    window.removeEventListener('keydown', onGesture, true)
+  }
+}
+
+/**
  * Observe tab visibility and window focus changes.
  * @param changed - called after each change.
  * @returns disposer removing the listeners.

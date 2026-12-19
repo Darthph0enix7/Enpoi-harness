@@ -58,7 +58,9 @@ import { HostReleasePrompt, type HostReleasePromptInjected } from './HostRelease
 import { reloadForNewRelease } from './clean-reload.ts'
 import { en, ja, es, fr, de, ru, pt, zh, type SettingsKey } from './locales.ts'
 import { DesktopNotificationsRow, type DesktopNotificationsRowInjected } from './DesktopNotificationsRow.tsx'
+import { NotificationPermissionChip, type NotificationPermissionChipInjected } from './NotificationPermissionChip.tsx'
 import { NotificationCenter, notificationStorage, type NotificationTurnEvent } from './notification-center.ts'
+import { NotificationPermissionPrompt } from './notification-permission-prompt.ts'
 import { NotificationSettingsController } from './notification-settings.ts'
 import { NotificationRegistries, fetchEffectiveRoleRows } from './notification-registries.ts'
 import { sessionFactsFromList, parentTitleFromList, mainSessionIdFromList } from './notification-session.ts'
@@ -68,7 +70,7 @@ import {
 } from './notifications.ts'
 import {
   browserLocalStorage, browserNotificationPermission, browserVisibleAndFocused, focusBrowserWindow,
-  requestBrowserNotificationPermission, showBrowserNotification, watchBrowserFocus,
+  requestBrowserNotificationPermission, showBrowserNotification, watchBrowserFocus, watchUserGesture,
 } from './notification-browser.ts'
 
 export type {
@@ -162,12 +164,42 @@ export function apply(ctx: ClientContext): void {
   // Desktop notifications: Host-synced preferences, one General settings row,
   // and the live turn-end center over the sessions/workspace services.
   const notificationConfig = ctx.configForms.get<NotificationConfigFields>('ui-settings-general')
+  const requestNotificationPermission = async () => {
+    const result = await requestBrowserNotificationPermission()
+    // A gesture or chip request changes permission outside the focus watcher;
+    // republish so delivery and the settings switch read the new state.
+    notificationSettings.refresh()
+    return result
+  }
   const notificationSettings = new NotificationSettingsController(notificationConfig, {
     get: browserNotificationPermission,
-    request: requestBrowserNotificationPermission,
+    request: requestNotificationPermission,
     subscribe: watchBrowserFocus,
   })
   ctx.effect(() => () => { notificationSettings.dispose() }, 'ui-settings-general: desktop notification settings')
+  const notificationPermissionPrompt = new NotificationPermissionPrompt({
+    enabled: () => notificationSettings.store.getSnapshot().preferences.enabled,
+    permission: browserNotificationPermission,
+    request: requestNotificationPermission,
+    subscribe: (listener) => {
+      const unwatchFocus = watchBrowserFocus(listener)
+      const unwatchSettings = notificationSettings.store.subscribe(listener)
+      return () => {
+        unwatchFocus()
+        unwatchSettings()
+      }
+    },
+    gestures: watchUserGesture,
+  })
+  ctx.effect(() => () => { notificationPermissionPrompt.dispose() }, 'ui-settings-general: desktop notification permission prompt')
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+    name: 'shell.overlay', id: 'desktop-notification-permission', locale: NS,
+    inject: (): NotificationPermissionChipInjected => ({
+      hooks: { prompt: notificationPermissionPrompt.store },
+      allow: () => { void notificationPermissionPrompt.allow() },
+      dismiss: () => { notificationPermissionPrompt.dismiss() },
+    }),
+  }, NotificationPermissionChip))
   ctx.slots.inject('settings.general.item', () => ctx.slots.register({
     name: 'settings.general.item', id: 'desktop-notifications', order: 12, locale: NS,
     inject: (): DesktopNotificationsRowInjected => ({
@@ -200,6 +232,9 @@ export function apply(ctx: ClientContext): void {
       subscribe: listener => ctx.remote.$on('api-session/turn-end', (sessionId, turn, outcome) => {
         const event: NotificationTurnEvent = { sessionId, turn, outcome }
         listener(event)
+      }),
+      subscribeContextFold: listener => ctx.remote.$on('api-session/context-fold', (sessionId, fold) => {
+        listener({ sessionId, ...fold })
       }),
       preferences: () => notificationSettings.store.getSnapshot().preferences,
       permission: () => notificationSettings.store.getSnapshot().permission,

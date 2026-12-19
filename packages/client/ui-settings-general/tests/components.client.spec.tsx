@@ -14,6 +14,8 @@ import { DesktopChannelSource } from '../src/client/desktop-channel-source.ts'
 import type { DesktopChannelChangeResult, DesktopChannelState } from '../src/types.ts'
 import { DeveloperToolsRow } from '../src/client/DeveloperToolsRow.tsx'
 import { DesktopNotificationsRow } from '../src/client/DesktopNotificationsRow.tsx'
+import { NotificationPermissionChip } from '../src/client/NotificationPermissionChip.tsx'
+import type { NotificationPermissionPromptState } from '../src/client/notification-permission-prompt.ts'
 import { DEFAULT_NOTIFICATION_PREFERENCES } from '../src/client/notifications.ts'
 import type { NotificationSettingsState } from '../src/client/notification-settings.ts'
 import { createSnapshotStore, SELF_RELOAD_MARKER_KEY } from '@deepseek-ai/dsh-client-store'
@@ -520,4 +522,30 @@ it('renders desktop notification options, writes toggles, and reports permission
   state.set({ ...state.getSnapshot(), permission: 'unsupported', effectiveEnabled: false })
   view.rerender(<DesktopNotificationsRow {...props} />)
   expect(screen.getByRole('status').textContent).toBe(en['notifications.permission.unsupported'])
+})
+
+
+it('renders the dismissible desktop-notification permission chip and wires its actions', () => {
+  const state = createSnapshotStore<NotificationPermissionPromptState>({
+    visible: true, permission: 'default', enabled: true,
+  })
+  const allow = vi.fn()
+  const dismiss = vi.fn()
+  const props = {
+    ...kit, t,
+    usePrompt: bindSnapshotSelector(state),
+    allow,
+    dismiss,
+  }
+  const view = render(<NotificationPermissionChip {...props} />)
+  expect(screen.getByRole('status').textContent).toContain(en['notifications.prompt.title'])
+  fireEvent.click(screen.getByRole('button', { name: en['notifications.prompt.allow'] }))
+  expect(allow).toHaveBeenCalledOnce()
+  const dismissButton = screen.getByRole('button', { name: en['notifications.prompt.dismiss'] })
+  expect(dismissButton.hasAttribute('data-notification-permission-dismiss')).toBe(true)
+  fireEvent.click(dismissButton)
+  expect(dismiss).toHaveBeenCalledOnce()
+  state.set({ visible: false, permission: 'granted', enabled: true })
+  view.rerender(<NotificationPermissionChip {...props} />)
+  expect(screen.queryByRole('status')).toBeNull()
 })
