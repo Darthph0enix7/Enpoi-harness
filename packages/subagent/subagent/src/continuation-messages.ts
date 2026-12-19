@@ -663,6 +663,9 @@ function diagnosticSummary(terminal: ActivationTerminal): string | undefined {
       ? 'unknown'
       : failure.recoverable ? 'yes' : 'no (the ending discarded the input)'}`,
   ]
+  if (failure.reason !== undefined && failure.reason.trim() !== '') {
+    parts.push(`reason=${JSON.stringify(publicTextExcerpt(failure.reason))}`)
+  }
   const operation = terminal.lastSuccessfulOperation
   if (operation !== undefined) {
     parts.push(`last successful tool result at event seq ${Number(operation.seq)}`)
@@ -691,6 +694,10 @@ function richSettlementSummary(
   // states a capability, not a promise that the failed work recovers.
   const recovery = `inspect its session ${childId} or continue it with a follow-up`
   const code = terminal.failure === undefined ? undefined : diagnosticCode(terminal.failure.code)
+  const reason = terminal.failure?.reason === undefined || terminal.failure.reason.trim() === ''
+    ? undefined
+    : publicTextExcerpt(terminal.failure.reason)
+  const reasonNote = reason === undefined ? '' : ` — reason: ${reason}`
   const summary = (() => {
     switch (terminal.stopReason) {
       case 'completed':
@@ -700,14 +707,14 @@ function richSettlementSummary(
       case 'aborted':
         // Only a harness-signalled stop (the stall watchdog) adds noise here;
         // an ordinary user/parent cancel needs no internal routing code.
-        return `${subject} was stopped before it finished${code === 'CHILD_STALLED' ? ` (code: ${code})` : ''} — ${recovery}.`
+        return `${subject} was stopped before it finished${code === 'CHILD_STALLED' ? ` (code: ${code})` : ''}${reasonNote} — ${recovery}.`
       case 'max-tokens':
         return `${subject} hit the output token limit and used up its automatic continuations `
           + 'before it finished — continue it with a follow-up.'
       case 'refusal':
         return `${subject} declined the task — ${recovery}.`
       case 'error':
-        return `${subject} failed before it finished${code === undefined ? '' : ` (code: ${code})`} — ${recovery}.`
+        return `${subject} failed before it finished${code === undefined ? '' : ` (code: ${code})`}${reasonNote} — ${recovery}.`
       /* v8 ignore next 4 -- merge-extensible stop reason; an unnameable ending is unfinished. */
       default:
         return `${subject} ended abnormally (${String(terminal.stopReason)}) before it finished — ${recovery}.`
@@ -731,7 +738,9 @@ function settlementSummary(
   stopReason: SubagentResult['stopReason'],
   continuable: boolean,
   failureCode?: string,
+  failureReason?: string,
 ): string {
+  const reasonNote = failureReason === undefined ? '' : ` — reason: ${failureReason}`
   const subject = `Background subagent ${childName}`
   switch (stopReason) {
     case 'completed':
@@ -739,13 +748,13 @@ function settlementSummary(
         ? `${subject} finished and will do no further work unless you send it more.`
         : `${subject} finished. It cannot receive follow-up messages.`
     case 'aborted':
-      return `${subject} was stopped before it finished${failureCode === 'CHILD_STALLED' ? ` (code: ${failureCode})` : ''}.`
+      return `${subject} was stopped before it finished${failureCode === 'CHILD_STALLED' ? ` (code: ${failureCode})` : ''}${reasonNote}.`
     case 'max-tokens':
       return `${subject} ran out of room before it finished.`
     case 'refusal':
       return `${subject} declined the task.`
     case 'error':
-      return `${subject} failed before it finished${failureCode === undefined ? '' : ` (code: ${failureCode})`}.`
+      return `${subject} failed before it finished${failureCode === undefined ? '' : ` (code: ${failureCode})`}${reasonNote}.`
     /* v8 ignore next 4 -- merge-extensible stop reason; an unnameable ending is unfinished. */
     default:
       return `${subject} ended abnormally (${String(stopReason)}) before it finished.`
@@ -823,6 +832,9 @@ export function createSettlementMessage(
   const namedFailureCode = terminal.failure === undefined
     ? undefined
     : diagnosticCode(terminal.failure.code)
+  const namedFailureReason = terminal.failure?.reason === undefined || terminal.failure.reason.trim() === ''
+    ? undefined
+    : publicTextExcerpt(terminal.failure.reason)
   const summary = options.childName === undefined
     ? richSettlementSummary(childId, terminal, options.flushFailed ?? false)
     : `${settlementSummary(
@@ -830,6 +842,7 @@ export function createSettlementMessage(
       terminal.stopReason,
       options.continuable ?? true,
       namedFailureCode === 'UNKNOWN' ? undefined : namedFailureCode,
+      namedFailureReason,
     )}`
       + (options.flushFailed === true
         ? ' Its final session flush failed, so its persisted state may be stale.'

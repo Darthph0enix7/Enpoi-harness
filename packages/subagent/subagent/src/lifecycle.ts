@@ -46,6 +46,8 @@ export interface ActivationFailure {
    * must not be read as a recovery promise.
    */
   readonly recoverable?: boolean
+  /** Bounded provider/route failure reason that led to a harness stall, when known. */
+  readonly reason?: string
 }
 
 /**

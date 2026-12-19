@@ -20,7 +20,8 @@ import type {
   ToolResultReply, ToolsListResult,
 } from './protocol/types.ts'
 import { ProtocolError } from './protocol/validate.ts'
-import { matchesToolPattern, requestHash } from './core.ts'
+import { DEFAULT_READ_ONLY_TOOLS, matchesToolPattern, requestHash } from './core.ts'
+import { toolReadOnlyMetadata } from './effects.ts'
 import type { StoredJob } from './state.ts'
 
 /** Presentation/meta names excluded from the protocol surface unconditionally. */
@@ -71,6 +72,7 @@ interface ToolBatchResultLike {
 
 interface ToolsLike {
   schemas(scope?: unknown): readonly ToolSchemaLike[]
+  get?(name: string, scope?: unknown): { readonly annotations?: Record<string, unknown>; readonly readOnly?: unknown } | undefined
   execute(input: {
     readonly calls: readonly { readonly type: 'tool-call'; readonly id: string; readonly name: string; readonly arguments: string }[]
     readonly agent?: unknown
@@ -115,7 +117,7 @@ export interface ToolCallGatewayOptions {
   /** Cordis context (structural `.get` so tests can pass a fake). */
   readonly ctx: { get(name: string): unknown }
   /** Durable job ledger. */
-  readonly state: { job(jobId: string): StoredJob | undefined }
+  readonly state: { job(jobId: string): StoredJob | undefined; jobs?(): readonly StoredJob[] }
   /** Root session id of a live job, when tracked. */
   readonly sessionForJob: (jobId: string) => string | undefined
   /** Core event sink (stream + replay). */
@@ -273,26 +275,46 @@ export class ToolCallGateway {
    */
   async list(request: { requestId: string }): Promise<ToolsListResult> {
     const timeout = 30_000
-    let agent: AgentLike
+    let agents: AgentLike[] = []
     try {
-      agent = await this.acquireSurfaceAgent(AbortSignal.timeout(timeout))
+      agents = await this.surfaceAgents(AbortSignal.timeout(timeout))
     } catch (error) {
       throw new ProtocolError('tool/unavailable', `Jarvis tool surface is unavailable: ${error instanceof Error ? error.message : String(error)}`)
     }
-    let schemas: readonly ToolSchemaLike[]
-    try {
-      schemas = this.tools().schemas(agent)
-    } catch (error) {
-      throw new ProtocolError('tool/unavailable', `tool schemas could not be read: ${error instanceof Error ? error.message : String(error)}`)
-    }
+    const registry = this.tools() as ToolsLike
     const excluded = this.settings().excludedTools
-    const tools: ToolListEntry[] = schemas
-      .filter(schema => !isExcluded(schema.name, excluded))
-      .map((schema) => ({
-        name: schema.name,
-        description: bounded(schema.description ?? '', MAX_DESCRIPTION),
-        inputSchema: isRecord(schema.parameters) ? schema.parameters : { type: 'object' },
-      }))
+    const merged = new Map<string, { schema: ToolSchemaLike; agent: AgentLike }>()
+    for (const agent of agents) {
+      let schemas: readonly ToolSchemaLike[]
+      try {
+        schemas = registry.schemas(agent)
+      } catch {
+        if (merged.size === 0 && agents.length === 1) {
+          throw new ProtocolError('tool/unavailable', 'tool schemas could not be read')
+        }
+        continue
+      }
+      for (const schema of schemas) {
+        if (isExcluded(schema.name, excluded)) continue
+        if (!merged.has(schema.name)) merged.set(schema.name, { schema, agent })
+      }
+    }
+    if (merged.size === 0 && agents.length === 1) {
+      throw new ProtocolError('tool/unavailable', 'tool schemas could not be read')
+    }
+    const tools: ToolListEntry[] = [...merged.values()]
+      .map(({ schema, agent }) => {
+        let definition: { readonly annotations?: Record<string, unknown>; readonly readOnly?: unknown } | undefined
+        try { definition = registry.get?.(schema.name, agent) } catch { definition = undefined }
+        const metadata = toolReadOnlyMetadata(schema.name, definition, DEFAULT_READ_ONLY_TOOLS)
+        return {
+          name: schema.name,
+          description: bounded(schema.description ?? '', MAX_DESCRIPTION),
+          inputSchema: isRecord(schema.parameters) ? schema.parameters : { type: 'object' },
+          readOnly: metadata.readOnly,
+          ...metadata.readOnlyHint === undefined ? {} : { readOnlyHint: metadata.readOnlyHint },
+        }
+      })
       .sort((left, right) => left.name.localeCompare(right.name))
     return { type: 'tools.list.result', requestId: request.requestId, seat: 'jarvis', tools }
   }
@@ -556,6 +578,27 @@ export class ToolCallGateway {
     }, idleMs)
     timer.unref?.()
     runner.idleTimer = timer
+  }
+
+  /** Every live Jarvis agent whose mounted tools make up the listed surface. */
+  private async surfaceAgents(signal: AbortSignal): Promise<AgentLike[]> {
+    const agents = new Map<string, AgentLike>()
+    for (const runner of this.runners.values()) {
+      const agent = this.agents().get?.(runner.sessionId)
+      if (agent !== undefined) {
+        this.touchRunner(runner)
+        agents.set(runner.sessionId, agent)
+      }
+    }
+    for (const job of this.options.state.jobs?.() ?? []) {
+      if (job.state !== 'running' && job.state !== 'waiting') continue
+      const sessionId = this.options.sessionForJob(job.jobId) ?? job.sessionId
+      if (sessionId === undefined || agents.has(sessionId)) continue
+      const agent = this.agents().get?.(sessionId)
+      if (agent !== undefined) agents.set(sessionId, agent)
+    }
+    if (agents.size === 0) agents.set('__seat__', await this.acquireSurfaceAgent(signal))
+    return [...agents.values()]
   }
 
   private async acquireSurfaceAgent(signal: AbortSignal): Promise<AgentLike> {

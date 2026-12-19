@@ -8,7 +8,7 @@
  * `ws` is CommonJS; it is resolved at runtime so this bundle stays ESM and a
  * clean checkout needs no `ws` types. The release profile already ships `ws`.
  */
-import { timingSafeEqual } from 'node:crypto'
+import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
@@ -79,6 +79,8 @@ export interface EndpointOptions {
     embed(input: unknown): Promise<{ status: number; body: unknown }>
     status(warm: boolean): Promise<{ status: number; body: unknown }>
   }
+  /** Live `job.submit.goal` ceiling (settings `limits.goalMaxChars`; doc 120 A2). */
+  readonly goalMaxChars?: () => number
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -220,8 +222,31 @@ export class ProtocolEndpoint {
     // `runId` may be a number) and answers a tool.result; `POST /v1/tools.list`
     // accepts `{requestId}`. Same bearer, loopback and body cap as the protocol.
     if (path === '/v1/tool.call' || path === '/v1/tools.list') {
-      if (req.method !== 'POST') { respond(res, 405, { ok: false, error: { code: 'http/method', message: 'POST required' } }); return }
+      const allowGet = path === '/v1/tools.list' && req.method === 'GET'
+      if (!allowGet && req.method !== 'POST') {
+        respond(res, 405, { ok: false, error: { code: 'http/method', message: path === '/v1/tools.list' ? 'GET or POST required' : 'POST required' } })
+        return
+      }
       if (!(await this.authorized(req))) { respond(res, 401, { ok: false, error: { code: 'auth/refused', message: 'missing or invalid bearer' } }); return }
+      if (allowGet) {
+        const requested = url.searchParams.get('requestId')
+        const requestId = requested !== null && /^req_[0-9A-Za-z]{8,64}$/u.test(requested)
+          ? requested
+          : `req_get${randomUUID().replaceAll('-', '').slice(0, 24)}`
+        try {
+          const request = parseRequest({ type: 'tools.list', requestId })
+          respond(res, 200, await this.options.core.handle(request))
+        } catch (error) {
+          if (error instanceof ProtocolError) {
+            respond(res, 400, { ok: false, error: { code: error.code, message: error.message } })
+            return
+          }
+          const message = error instanceof Error ? error.message : String(error)
+          this.options.log?.(`[enpoi-jarvis] ${path} failed: ${message}`)
+          respond(res, 500, { ok: false, error: { code: 'tool/internal', message } })
+        }
+        return
+      }
       const parsed = await this.readJson(req)
       if (!parsed.ok) { respond(res, parsed.status, parsed.body); return }
       const body = isRecord(parsed.value) ? parsed.value : {}
@@ -237,7 +262,7 @@ export class ProtocolEndpoint {
             ...typeof body.runId === 'number' || typeof body.runId === 'bigint' ? { runId: String(body.runId) } : {},
           }
       try {
-        const request = parseRequest(adapted)
+        const request = parseRequest(adapted, { ...this.options.goalMaxChars === undefined ? {} : { goalMaxChars: this.options.goalMaxChars() } })
         const result = await this.options.core.handle(request)
         if (path === '/v1/tool.call') {
           const reply = result as Record<string, unknown>
@@ -300,12 +325,25 @@ export class ProtocolEndpoint {
       return
     }
     try {
-      const request = parseRequest(decoded)
+      const request = parseRequest(decoded, { ...this.options.goalMaxChars === undefined ? {} : { goalMaxChars: this.options.goalMaxChars() } })
       const result = await this.options.core.handle(request)
       // A status.get reply is the raw snapshot; every other request answers ack.
       respond(res, 200, result)
     } catch (error) {
       if (error instanceof ProtocolError) {
+        // Structured validation refusals (doc 120 A2): HTTP 400 with the
+        // machine-readable field/reason/limit body the hub surfaces.
+        if (error.code === 'invalid_request' && error.details?.field !== undefined) {
+          respond(res, 400, {
+            ok: false,
+            code: error.code,
+            field: error.details.field,
+            ...error.details.reason === undefined ? {} : { reason: error.details.reason },
+            ...error.details.limit === undefined ? {} : { limit: error.details.limit },
+            error: { code: error.code, message: error.message },
+          })
+          return
+        }
         const requestId = isRecord(decoded) && typeof decoded.requestId === 'string' ? decoded.requestId : undefined
         if (requestId === undefined) {
           respond(res, 400, { ok: false, error: { code: error.code, message: error.message } })

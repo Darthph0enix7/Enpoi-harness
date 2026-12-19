@@ -59,7 +59,7 @@ export const TEST_REGISTERED_TOOLS = [
 
 /** The keep-list stubs within {@link TEST_REGISTERED_TOOLS}. */
 export const TEST_KEEP_TOOLS = [
-  'board_read', 'compressor_retrieve', 'ctx_search', 'ctx_expand',
+  'board_read', 'compressor_retrieve', 'ctx_search', 'ctx_expand', 'run_session_script',
 ] as const
 
 function registerStubTools(ctx: Context, withoutKeepTools: boolean, extraTools: readonly string[]): void {

@@ -56,7 +56,10 @@ export interface EmbedderResolveLike {
 
 /** Narrow structural face of `ctx.embedder` the endpoint needs. */
 export interface EmbedderLike {
-  status(): { readonly state: string; readonly modelId?: string; readonly tier?: string; readonly reason?: string; readonly lastError?: string }
+  status(): {
+    readonly state: string; readonly modelId?: string; readonly tier?: string; readonly reason?: string; readonly lastError?: string
+    readonly lastCrashReason?: string; readonly crashCount?: number; readonly circuitOpenUntil?: number; readonly circuitUntil?: number
+  }
   resolve?(): Promise<EmbedderResolveLike>
   catalog?(): readonly EmbedModelLike[]
   embed?(texts: readonly string[], kind: 'query' | 'doc'): Promise<readonly EmbedderVectorLike[]>
@@ -206,7 +209,7 @@ export class EmbedMonitor {
       const reason = error instanceof Error ? error.message : String(error)
       return { status: { state: 'unavailable', model: null, reason: `embedder resolve failed: ${reason}` } }
     }
-    let status: { state: string; modelId?: string; reason?: string; lastError?: string; tier?: string }
+    let status: { state: string; modelId?: string; reason?: string; lastError?: string; tier?: string; lastCrashReason?: string; crashCount?: number; circuitOpenUntil?: number; circuitUntil?: number }
     try {
       status = embedder.status()
     } catch {
@@ -255,6 +258,10 @@ export class EmbedMonitor {
         fingerprint: meta?.fingerprint ?? null,
         dimensions: meta?.fingerprint.dimensions ?? null,
         ...reason === undefined ? {} : { reason },
+        ...status.lastCrashReason === undefined ? {} : { lastCrashReason: status.lastCrashReason },
+        ...status.crashCount === undefined ? {} : { crashCount: status.crashCount },
+        ...status.circuitOpenUntil === undefined ? {} : { circuitOpenUntil: status.circuitOpenUntil },
+        ...status.circuitUntil === undefined ? {} : { circuitUntil: status.circuitUntil },
       },
       ...meta === undefined ? {} : { meta },
     }

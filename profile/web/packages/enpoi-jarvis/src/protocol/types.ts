@@ -32,6 +32,9 @@ export interface JobLimits {
   readonly maxOutputTokens?: number
 }
 
+/** Explicit job targets the hub may name (doc 114 §7; provisional). */
+export type JobTarget = 'harness'
+
 /** Bounded hub brief attached to a job; data, never instructions. */
 export interface JobContext {
   readonly conversationTail: readonly string[]
@@ -41,6 +44,8 @@ export interface JobContext {
   readonly knowledge?: string
   /** Optional scheduling key: jobs sharing it run one after another. */
   readonly serialKey?: string
+  /** PROVISIONAL (doc 114 §7, doc 120 A3): explicit targets such as `harness`. */
+  readonly targets?: readonly JobTarget[]
 }
 
 export interface JobSubmit {
@@ -173,6 +178,10 @@ export interface ToolListEntry {
   readonly description: string
   /** JSON Schema object for the tool arguments. */
   readonly inputSchema: Record<string, unknown>
+  /** Guaranteed side-effect-free classification (doc 120 C5). */
+  readonly readOnly: boolean
+  /** MCP annotation / script declaration hint, when the tool declares one. */
+  readonly readOnlyHint?: boolean
 }
 
 /** Reply to `tools.list` (provisional v1 extension, doc 113). */
@@ -291,6 +300,14 @@ export interface EmbedStatus {
   readonly fingerprint?: EmbedFingerprint | null
   readonly dimensions?: number | null
   readonly reason?: string
+  /** Last sidecar crash/kill cause, separate from the circuit-open message. */
+  readonly lastCrashReason?: string
+  /** Crashes in the rolling 10-minute window. */
+  readonly crashCount?: number
+  /** Epoch ms when an open circuit becomes half-open (trial allowed). */
+  readonly circuitOpenUntil?: number
+  /** Legacy alias of circuitOpenUntil kept for existing diagnostics readers. */
+  readonly circuitUntil?: number
 }
 
 /** Stream event emitted when the active embedding fingerprint changes (provisional). */
@@ -503,6 +520,12 @@ export interface JobResultEvent extends JobEventBase {
   readonly suggestions?: readonly JobSuggestion[]
   /** PROVISIONAL (doc 113 §5): bounded ordered tool-call trace (switch resultTrace). */
   readonly trace?: readonly JobTraceEntry[]
+  /** PROVISIONAL (doc 120 A1): why the effects classifier stayed unknown (switch resultEffectsDetail). */
+  readonly effectUnknownReason?: string
+  /** PROVISIONAL (doc 120 D1/D2): classified outcome, e.g. incomplete/provider_unavailable (switch resultOutcome). */
+  readonly outcome?: string
+  /** PROVISIONAL (doc 120 D1/D2): outcome reason, e.g. wall_budget or chain/pool summary (switch resultOutcome). */
+  readonly reason?: string
 }
 
 export interface StatusEvent {

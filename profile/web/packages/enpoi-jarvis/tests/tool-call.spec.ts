@@ -35,6 +35,7 @@ interface FakeOptions {
   jobs?: StoredJob[]
   jobSessions?: Record<string, string>
   attachments?: { saveImages?: (inputs: readonly { data: Buffer; mediaType: string }[]) => Promise<unknown[]> }
+  definitions?: Record<string, { annotations?: Record<string, unknown>; readOnly?: boolean }>
 }
 
 function makeAgent(id: string, withMaintenance = true): AgentLike & { appended: { type: string; data: unknown }[] } {
@@ -79,6 +80,7 @@ function harness(options: FakeOptions = {}) {
   const services: Record<string, unknown> = {
     tools: {
       schemas: () => schemas,
+      get: (name: string) => options.definitions?.[name],
       execute: async (input: ExecuteInput) => {
         executed.push({ input, startedAt: Date.now() })
         if (options.execute !== undefined) return await options.execute(input)
@@ -352,4 +354,35 @@ it('writes redacted audit rows and rotates the JSONL file', async () => {
     expect(String(row.arguments)).toContain('path:string')
   }
   expect(existsSync(`${h.auditFile}.1`)).toBe(true)
+})
+
+it('guarantees readOnly on every tools.list entry and forwards declared readOnlyHint (C5)', async () => {
+  const h = harness({
+    schemas: [
+      { name: 'read', description: 'Read', parameters: { type: 'object' } },
+      { name: 'jarvis_user_ro', description: 'Read-only script', parameters: { type: 'object' } },
+      { name: 'jarvis_user_rw', description: 'Writable script', parameters: { type: 'object' } },
+      { name: 'mcp__jarvis-hub__lookup', description: 'MCP read', parameters: { type: 'object' } },
+      { name: 'mcp__jarvis-hub__mutate', description: 'MCP write', parameters: { type: 'object' } },
+      { name: 'mystery_tool', description: 'Unknown', parameters: { type: 'object' } },
+    ],
+    definitions: {
+      read: { annotations: { readOnlyHint: true } },
+      jarvis_user_ro: { annotations: { readOnlyHint: true } },
+      jarvis_user_rw: { readOnly: false },
+      'mcp__jarvis-hub__lookup': { annotations: { readOnlyHint: true } },
+      'mcp__jarvis-hub__mutate': { annotations: { readOnlyHint: false } },
+    },
+  })
+  const listed = await h.gateway.list({ requestId: 'req_01ARZ3NDEKTSV4RRFFQ69G5FGA' })
+  expect(() => validateToolsListResult(listed)).not.toThrow()
+  for (const entry of listed.tools) expect(typeof entry.readOnly).toBe('boolean')
+  const byName = new Map(listed.tools.map(entry => [entry.name, entry]))
+  expect(byName.get('read')).toMatchObject({ readOnly: true, readOnlyHint: true })
+  expect(byName.get('jarvis_user_ro')).toMatchObject({ readOnly: true, readOnlyHint: true })
+  expect(byName.get('jarvis_user_rw')).toMatchObject({ readOnly: false, readOnlyHint: false })
+  expect(byName.get('mcp__jarvis-hub__lookup')).toMatchObject({ readOnly: true, readOnlyHint: true })
+  expect(byName.get('mcp__jarvis-hub__mutate')).toMatchObject({ readOnly: false, readOnlyHint: false })
+  expect(byName.get('mystery_tool')).toMatchObject({ readOnly: false })
+  expect(byName.get('mystery_tool')?.readOnlyHint).toBeUndefined()
 })

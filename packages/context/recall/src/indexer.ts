@@ -20,6 +20,8 @@ import { dequeueChunk, enqueueChunk, loadQueue } from './queue-store.ts'
 export interface EmbedderLike {
   embedOptional(texts: readonly string[], kind?: 'query' | 'doc'): Promise<Int8Vector[] | undefined>
   embed(texts: readonly string[], kind?: 'query' | 'doc'): Promise<Int8Vector[]>
+  /** Optional bulk-indexing signal so the embedder CPU watchdog stays quiet. */
+  setIndexing?(indexing: boolean): void
 }
 
 /** Indexer policy. */
@@ -183,6 +185,7 @@ export class RecallIndex {
     if (this.paused && !this.indexDuringTurns) return 0
     let written = 0
     this.indexing = true
+    this.embedder.setIndexing?.(true)
     try {
       while (this.queue.length > 0) {
         const batch = this.queue.splice(0, this.batchSize)
@@ -213,6 +216,7 @@ export class RecallIndex {
       }
     } finally {
       this.indexing = false
+      this.embedder.setIndexing?.(false)
     }
     return written
   }
@@ -275,6 +279,7 @@ export class RecallIndex {
     const done = embeddedChunkIds(this.db, this.store.projectId, namespace)
     const pending = chunks.filter(chunk => !done.has(chunk.id))
     this.indexing = true
+    this.embedder.setIndexing?.(true)
     try {
       for (let offset = 0; offset < pending.length; offset += this.batchSize) {
         const batch = pending.slice(offset, offset + this.batchSize)
@@ -299,6 +304,7 @@ export class RecallIndex {
       }
     } finally {
       this.indexing = false
+      this.embedder.setIndexing?.(false)
     }
     const progress = this.progress(namespace)
     if (progress.embedded >= progress.total) await this.swap(namespace)

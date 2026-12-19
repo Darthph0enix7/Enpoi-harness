@@ -70,6 +70,8 @@ export interface Config {
     defaultTokens: number; defaultWallMs: number; defaultToolCalls: number
     maxTokens: number; maxWallMs: number; maxToolCalls: number
     maxConcurrentSubagents: number
+    /** Maximum `job.submit.goal` characters (doc 120 A2; default 32768). */
+    goalMaxChars: number
   }
   asks: { timeoutMs: number }
   /** Full-access Jarvis preset: no local approvals; hub approvals stay hub-side. */
@@ -82,7 +84,10 @@ export interface Config {
   guard: { shellTimeoutMs: number; maxShellCallsPerJob: number }
   /** Job behaviour across a harness restart (default: end interrupted). */
   resume: { afterRestart: boolean }
-  protocolExtensions: { resultLearning: boolean; resultSuggestionDetail: boolean; resultTrace: boolean; resultUsageDetail: boolean; statusNotes: boolean }
+  protocolExtensions: {
+    resultLearning: boolean; resultSuggestionDetail: boolean; resultTrace: boolean; resultUsageDetail: boolean; statusNotes: boolean
+    resultEffectsDetail: boolean; resultOutcome: boolean
+  }
   /** Hub notes injection (doc 113 §3): extractors, budget, timeout. */
   notes: { enabled: boolean; tokenBudget: number; maxNotes: number; timeoutMs: number; extractors: ContextExtractorRule[] }
   /** Bounded job trace (doc 113 §5). */
@@ -173,6 +178,7 @@ export const Config: Schema<Config> = Schema.object({
     defaultTokens: Schema.natural().default(0), defaultWallMs: Schema.natural().default(0), defaultToolCalls: Schema.natural().default(0),
     maxTokens: Schema.natural().default(0), maxWallMs: Schema.natural().default(0), maxToolCalls: Schema.natural().default(0),
     maxConcurrentSubagents: Schema.natural().min(1).max(64).default(4),
+    goalMaxChars: Schema.natural().min(1).max(1_000_000).default(32_768).description('Maximum job.submit.goal characters; longer goals are refused with a structured 400 (code invalid_request, field goal, reason too long, limit).'),
   }).description('Per-job budgets; 0 means unlimited.')),
   asks: live(Schema.object({
     timeoutMs: Schema.natural().min(1000).default(1_800_000).description('Approval/question deadline, then deny/no answer.'),
@@ -196,6 +202,8 @@ export const Config: Schema<Config> = Schema.object({
     resultTrace: Schema.boolean().default(false).description('PROVISIONAL: include trace[] (bounded tool-call trace) in job.result. Off for strict hubs.'),
     resultUsageDetail: Schema.boolean().default(false).description('PROVISIONAL: include input/output/cacheRead/cacheWrite/reasoning/provider/model in job.result.usage. Off for strict hubs.'),
     statusNotes: Schema.boolean().default(false).description('PROVISIONAL: include top-level status.notes (mcp.notes is always additive). Off for strict hubs.'),
+    resultEffectsDetail: Schema.boolean().default(false).description('PROVISIONAL: include job.result.effectUnknownReason when effects stayed unknown (doc 120 A1). Off for strict hubs.'),
+    resultOutcome: Schema.boolean().default(false).description('PROVISIONAL: include job.result.outcome/reason classification (incomplete/wall_budget, provider_unavailable; doc 120 D1/D2). Off for strict hubs.'),
   }).description('Provisional protocol extensions.')),
   notes: live(Schema.object({
     enabled: Schema.boolean().default(true).description('Call hub notes_for on tool-observable context and inject reference-only notes in Jarvis sessions. Silently disabled when the hub lacks notes_for.'),
@@ -626,6 +634,9 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
       resultTrace: current.protocolExtensions?.resultTrace === true,
       resultUsageDetail: current.protocolExtensions?.resultUsageDetail === true,
       statusNotes: current.protocolExtensions?.statusNotes === true,
+      resultEffectsDetail: current.protocolExtensions?.resultEffectsDetail === true,
+      resultOutcome: current.protocolExtensions?.resultOutcome === true,
+      goalMaxChars: current.limits?.goalMaxChars ?? 32_768,
       maxConcurrent: current.jobs?.maxConcurrent ?? 3,
     }
   }
@@ -1042,6 +1053,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     core,
     bearer: () => resolveBearer(ctx, cfg),
     log: message => { ctx.logger?.info(message) },
+    goalMaxChars: () => cfg().limits?.goalMaxChars ?? 32_768,
     embed: {
       embed: input => embedMonitor.embed(input),
       status: warm => embedMonitor.status(warm),

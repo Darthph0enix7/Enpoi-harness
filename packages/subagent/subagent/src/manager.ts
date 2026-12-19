@@ -1235,6 +1235,8 @@ export class SubagentManager {
     const child = activation.handle.agent
     let timer: ReturnType<typeof setTimeout> | undefined
     let stopped = false
+    /** Last provider/route failure reason observed in this turn, for the stall notice. */
+    let lastFailure: string | undefined
     /** Open durable tool calls: `callId` -> start time and its own budget. */
     const openCalls = new Map<string, { startedAt: number; budget: number | undefined }>()
     const clear = (): void => {
@@ -1290,9 +1292,13 @@ export class SubagentManager {
       // keepInbox continuation is judged on its own activity. There is no
       // automatic re-arm or invented anti-loop cap. A Stop-all window still
       // parks the notice because placement checks it before the stop reason.
-      activation.stallFailure = { code: 'CHILD_STALLED', recoverable: true }
+      const reason = lastFailure === undefined ? undefined : lastFailure.slice(0, 400)
+      activation.stallFailure = {
+        code: 'CHILD_STALLED', recoverable: true,
+        ...reason === undefined ? {} : { reason },
+      }
       this.ctx.logger.warn(
-        `subagent "${activation.childId}" produced no durable activity for ${timeout}ms; cancelling the stalled turn`,
+        `subagent "${activation.childId}" produced no durable activity for ${timeout}ms; cancelling the stalled turn${reason === undefined ? '' : ` (reason: ${reason})`}`,
       )
       try {
         child.cancel({ kind: 'parent' }, { keepInbox: true })
@@ -1314,7 +1320,15 @@ export class SubagentManager {
         // cleanly on its own activity.
         activation.stallFailure = undefined
         activation.manualStop = false
+        lastFailure = undefined
         openCalls.clear()
+      } else if (event.type === 'llm/attempt-failed') {
+        const data = event.data as unknown as { provider?: unknown; model?: unknown; code?: unknown; message?: unknown; next?: unknown }
+        const provider = typeof data.provider === 'string' ? data.provider : 'provider'
+        const model = typeof data.model === 'string' ? data.model : 'model'
+        const code = typeof data.code === 'string' ? data.code : 'UNKNOWN'
+        const message = typeof data.message === 'string' ? data.message.replace(/\s+/gu, ' ').trim() : ''
+        lastFailure = `${provider}/${model}: ${code}${message === '' ? '' : ` (${message})`}`
       } else if (event.type === 'tool/call') {
         openCalls.set(event.data.callId, {
           startedAt: Date.now(),

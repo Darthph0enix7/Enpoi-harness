@@ -39,6 +39,10 @@ async function harness(overrides: { tokens?: number; maxTokens?: number; askTime
       askTimeoutMs: overrides.askTimeoutMs ?? 1000, debug: true,
       orchestratorRoute: 'test/model', subagentsRoute: 'inherit',
     }),
+    toolGateway: {
+      list: async request => ({ type: 'tools.list.result', requestId: request.requestId, seat: 'jarvis', tools: [] }),
+      call: async () => { throw new Error('unused') },
+    },
   })
   executor.hooks = core.hooks
   await core.start()
@@ -212,4 +216,37 @@ it('serves the hub HTTP aliases POST /v1/tool.call and POST /v1/tools.list on th
   expect(unauth.status).toBe(401)
   const getMethod = await fetch(`http://127.0.0.1:${String(port)}/v1/tool.call`, { headers: { authorization: `Bearer ${BEARER}` } })
   expect(getMethod.status).toBe(405)
+})
+
+it('answers a structured HTTP 400 body when job.submit.goal exceeds the limit (A2)', async () => {
+  const { hub } = await harness()
+  const response = await fetch(`${hub.base}/v1/protocol/request`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${BEARER}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      type: 'job.submit', requestId: rid('goal'), jobId: jid('goal'), fence: 1,
+      goal: 'x'.repeat(32_769), context: { conversationTail: [] },
+    }),
+  })
+  expect(response.status).toBe(400)
+  expect(await response.json()).toMatchObject({
+    code: 'invalid_request', field: 'goal', reason: 'too long', limit: 32_768,
+  })
+})
+
+it('accepts GET /v1/tools.list with the bearer (A5) and still refuses wrong methods with the allowed method named', async () => {
+  const { hub } = await harness()
+  const noAuth = await fetch(`${hub.base}/v1/tools.list`)
+  expect(noAuth.status).toBe(401)
+  const get = await fetch(`${hub.base}/v1/tools.list?requestId=${rid('getlist')}`, {
+    headers: { authorization: `Bearer ${BEARER}` },
+  })
+  expect(get.status).toBe(200)
+  expect(await get.json()).toMatchObject({ type: 'tools.list.result', seat: 'jarvis', tools: [] })
+  const getGenerated = await fetch(`${hub.base}/v1/tools.list`, { headers: { authorization: `Bearer ${BEARER}` } })
+  expect(getGenerated.status).toBe(200)
+  expect(await getGenerated.json()).toMatchObject({ type: 'tools.list.result', seat: 'jarvis' })
+  const put = await fetch(`${hub.base}/v1/tools.list`, { method: 'PUT', headers: { authorization: `Bearer ${BEARER}` } })
+  expect(put.status).toBe(405)
+  expect(await put.json()).toMatchObject({ ok: false, error: { code: 'http/method', message: 'GET or POST required' } })
 })

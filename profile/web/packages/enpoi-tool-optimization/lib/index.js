@@ -14,7 +14,7 @@ var zh = {
   "group.fleet.label": "\u8230\u961F\u63A7\u5236",
   "group.fleet.purpose": "\u5411\u5B50\u4EE3\u7406\u53D1\u6D88\u606F\u3001\u5217\u51FA\u3001\u7B49\u5F85\u5E76\u4E2D\u65AD\u5B50\u4EE3\u7406",
   "group.tuning.label": "\u5DE5\u5177\u8C03\u4F18",
-  "group.tuning.purpose": "\u4F18\u5316\u4F1A\u8BDD\u5DE5\u5177\u9762\u5E76\u8FD0\u884C\u4F1A\u8BDD\u672C\u5730\u811A\u672C",
+  "group.tuning.purpose": "\u4F18\u5316\u4F1A\u8BDD\u5DE5\u5177\u9762",
   "group.goals.label": "\u76EE\u6807",
   "group.goals.purpose": "\u521B\u5EFA\u3001\u8BFB\u53D6\u5E76\u66F4\u65B0\u4F1A\u8BDD\u76EE\u6807",
   "group.plan.label": "\u8BA1\u5212\u6A21\u5F0F",
@@ -57,6 +57,8 @@ var zh = {
   "group.automation.purpose": "\u5217\u51FA\u5E76\u67E5\u770B\u5BBF\u4E3B\u673A\u5B9A\u65F6\u4EFB\u52A1",
   "group.automation-write.label": "\u81EA\u52A8\u5316\u5199\u5165",
   "group.automation-write.purpose": "\u521B\u5EFA\u5E76\u7F16\u8F91\u5BBF\u4E3B\u673A\u5B9A\u65F6\u4EFB\u52A1",
+  "group.scripts.label": "\u4F1A\u8BDD\u811A\u672C",
+  "group.scripts.purpose": "\u8FD0\u884C\u4F1A\u8BDD\u521B\u5EFA\u7684\u811A\u672C\uFF08\u5B50\u4EE3\u7406\u540C\u6837\u53EF\u7528\uFF09",
   "group.mcp.label": "MCP \u670D\u52A1\u5668",
   "group.mcp.purpose": "\u5DF2\u6302\u8F7D MCP \u670D\u52A1\u5668\uFF08hub\u3001\u6D4F\u89C8\u5668\u4E0E Jarvis \u81EA\u6709\u670D\u52A1\u5668\uFF09\u63D0\u4F9B\u7684\u5DE5\u5177",
   "group.mcp-browser.label": "MCP \u6D4F\u89C8\u5668",
@@ -76,7 +78,7 @@ var en = {
   "group.fleet.label": "Fleet controls",
   "group.fleet.purpose": "message, list, wait for, and interrupt delegated child agents",
   "group.tuning.label": "Tool tuning",
-  "group.tuning.purpose": "optimize the session tool surface and run session-local scripts",
+  "group.tuning.purpose": "optimize the session tool surface",
   "group.goals.label": "Goals",
   "group.goals.purpose": "create, read, and update the session goal",
   "group.plan.label": "Plan mode",
@@ -119,6 +121,8 @@ var en = {
   "group.automation.purpose": "list and view Host-wide scheduled tasks",
   "group.automation-write.label": "Automation write",
   "group.automation-write.purpose": "create and edit Host-wide scheduled tasks",
+  "group.scripts.label": "Session scripts",
+  "group.scripts.purpose": "run session-created scripts (available to subagent children too)",
   "group.mcp.label": "MCP servers",
   "group.mcp.purpose": "tools from mounted MCP servers (hub, browser, Jarvis-owned servers)",
   "group.mcp-browser.label": "MCP browser",
@@ -156,6 +160,7 @@ var SHIPPED_SEAT_POLICIES = Object.freeze({
       "mcp-browser": true,
       jarvis: true,
       "jarvis-admin": true,
+      scripts: true,
       peer: true,
       "peer-host": true,
       "peer-admin": true
@@ -239,16 +244,29 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
     members: ["send_message", "list_agents", "wait_agent", "interrupt_agent"]
   },
   {
-    // Root seats only: the optimizer refuses non-root seats and Jarvis has no
-    // session scripts to run, so both tools stay hidden from Jarvis.
+    // Root seats only: the optimizer refuses non-root seats, so optimize_tools
+    // stays a root-only on-demand family.
     id: "tuning",
     label: "Tool tuning",
-    purpose: "optimize the session tool surface and run session-local scripts",
+    purpose: "optimize the session tool surface",
     mode: "on-demand",
     preAttach: [],
     seats: ["orchestrator", "sysadmin", "creator"],
     enabled: true,
-    members: ["optimize_tools", "run_session_script"]
+    members: ["optimize_tools"]
+  },
+  {
+    // Session scripts created by tool optimization run through normal bash
+    // policy and must stay visible to subagent children (owner decision
+    // 2026-12-19); static and group-list visible on every seat, including
+    // Jarvis (turned on in the Jarvis seat policy above).
+    id: "scripts",
+    label: "Session scripts",
+    purpose: "run session-created scripts (available to subagent children too)",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["run_session_script"]
   },
   {
     id: "goals",
@@ -536,7 +554,7 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
     mode: "static",
     preAttach: [],
     enabled: true,
-    members: ["mcp__*"]
+    members: ["mcp", "mcp__*"]
   },
   {
     id: "mcp-browser",

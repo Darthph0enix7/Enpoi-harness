@@ -57,6 +57,8 @@ export interface Executor {
   routeRefusal?(jobId: string): string | undefined
   /** Explicit effects declaration from the model's final answer (doc 115 §2). */
   declaredEffects?(jobId: string): Effect | undefined
+  /** Provider/route failure summary when the job could not complete because every route failed (doc 120 D1). */
+  providerFailure?(jobId: string): { readonly summary: string; readonly everyRouteFailed: boolean } | undefined
 }
 
 /** Callbacks an executor uses to report live work. */
@@ -110,6 +112,10 @@ export interface WorkerCoreOptions {
     readonly resultUsageDetail?: boolean
     /** Emit PROVISIONAL top-level status.notes (off for strict hubs; mcp.notes is always additive). */
     readonly statusNotes?: boolean
+    /** Emit PROVISIONAL job.result.effectUnknownReason when effects stayed unknown (doc 120 A1). */
+    readonly resultEffectsDetail?: boolean
+    /** Emit PROVISIONAL job.result.outcome/reason classification (doc 120 D1/D2). */
+    readonly resultOutcome?: boolean
     /** Maximum jobs running (or started) at once; default 3. 1 = old serial behaviour. */
     readonly maxConcurrent?: number
   }
@@ -205,6 +211,7 @@ export class WorkerCore {
   private readonly mutatingJobs = new Set<string>()
   private readonly writeClassReasons = new Map<string, string[]>()
   private readonly grantedApprovals = new Set<string>()
+  private readonly outcomeByJob = new Map<string, { readonly outcome: string; readonly reason?: string }>()
   private readonly subscribers = new Set<(event: PluginEvent) => void>()
   private statusTimer: ReturnType<typeof setInterval> | undefined
   private watchdog: ReturnType<typeof setInterval> | undefined
@@ -635,12 +642,18 @@ export class WorkerCore {
     changes?: readonly JobChange[]
     suggestions?: readonly JobSuggestion[]
     trace?: readonly JobTraceEntry[]
+    effectUnknownReason?: string
+    outcome?: string
+    reason?: string
   } {
     const settings = this.options.settings()
     const extras: {
       changes?: readonly JobChange[]
       suggestions?: readonly JobSuggestion[]
       trace?: readonly JobTraceEntry[]
+      effectUnknownReason?: string
+      outcome?: string
+      reason?: string
     } = {}
     // A strict hub decoder rejects unknown job.result fields; stay off until enabled.
     if (settings.resultLearning === true) {
@@ -656,7 +669,36 @@ export class WorkerCore {
       const trace = this.executor.traceFor?.(jobId)
       if (trace !== undefined && trace.length > 0) extras.trace = trace.slice(-200)
     }
+    if (settings.resultEffectsDetail === true) {
+      const reason = this.effectUnknownReasonFor(jobId)
+      if (reason !== undefined) extras.effectUnknownReason = reason
+    }
+    if (settings.resultOutcome === true) {
+      const classification = this.classificationFor(jobId)
+      if (classification !== undefined) {
+        extras.outcome = classification.outcome
+        if (classification.reason !== undefined) extras.reason = classification.reason
+      }
+    }
     return extras
+  }
+
+  /** Why one job's effects stayed unknown (first bounded write-class reasons). */
+  private effectUnknownReasonFor(jobId: string): string | undefined {
+    if (this.mutatingJobs.has(jobId)) {
+      const reasons = this.writeClassReasons.get(jobId) ?? []
+      const text = reasons.length > 0 ? reasons.join('; ') : 'write-class tool or unclassified call'
+      return text.length > 1000 ? `${text.slice(0, 999)}…` : text
+    }
+    if (this.grantedApprovals.has(jobId)) return 'approval granted during the job'
+    return undefined
+  }
+
+  /** Provisional outcome classification (doc 120 D1/D2). */
+  private classificationFor(jobId: string): { readonly outcome: string; readonly reason?: string } | undefined {
+    const provider = this.executor.providerFailure?.(jobId)
+    if (provider !== undefined) return { outcome: 'provider_unavailable', reason: provider.summary }
+    return this.outcomeByJob.get(jobId)
   }
 
   /** Build the job.result usage object (always present; extended buckets gated). */
@@ -683,9 +725,16 @@ export class WorkerCore {
       const declared: Effect = effects ?? this.effectsFor(jobId, status)
       const refusal = this.executor.routeRefusal?.(jobId)
       const refusalNote = refusal === undefined || refusal === '' ? undefined : refusal.length > 160 ? `${refusal.slice(0, 159)}…` : refusal
-      const finalSummary = refusalNote === undefined ? summary
+      const provider = this.executor.providerFailure?.(jobId)
+      const providerSummary = provider === undefined ? undefined
+        : provider.summary.length > 200 ? `${provider.summary.slice(0, 199)}…` : provider.summary
+      let finalSummary = refusalNote === undefined ? summary
         : `${summary.length > 0 ? `${summary}\n` : ''}Route note: ${refusalNote}`.slice(0, 4096)
-      const stopReason = refusalNote === undefined ? status : `${status}; route refused: ${refusalNote}`.slice(0, 200)
+      if (providerSummary !== undefined) {
+        finalSummary = `Provider unavailable: ${providerSummary}${finalSummary.length > 0 ? `\n${finalSummary}` : ''}`.slice(0, 4096)
+      }
+      const stopReason = providerSummary !== undefined ? `provider_unavailable: ${providerSummary}`.slice(0, 200)
+        : refusalNote === undefined ? status : `${status}; route refused: ${refusalNote}`.slice(0, 200)
       this.emit({
         type: 'job.result', jobId, fence: job.fence, status, summary: finalSummary.length === 0 ? status : finalSummary,
         ...details === undefined ? {} : { details: details.length > 65536 ? details.slice(0, 65533) + '…' : details },
@@ -699,6 +748,7 @@ export class WorkerCore {
     this.mutatingJobs.delete(jobId)
     this.writeClassReasons.delete(jobId)
     this.grantedApprovals.delete(jobId)
+    this.outcomeByJob.delete(jobId)
     void this.state.save()
     this.schedule()
   }
@@ -793,9 +843,14 @@ export class WorkerCore {
     this.state.putJob(job)
     this.dispatched.delete(job.jobId)
     this.closeAsks(job.jobId, 'expired', 'timeout')
+    const wall = reason.startsWith('wall time limit')
+    const outcomeReason = wall ? 'wall_budget' : reason.startsWith('token limit') ? 'token_budget' : reason.startsWith('tool call limit') ? 'tool_call_budget' : undefined
+    if (outcomeReason !== undefined) this.outcomeByJob.set(job.jobId, { outcome: 'incomplete', reason: outcomeReason })
+    else this.outcomeByJob.set(job.jobId, { outcome: 'incomplete' })
     this.emit({
       type: 'job.result', jobId: job.jobId, fence: job.fence, status: 'budget',
-      summary: `Stopped at the job budget: ${reason}.`, usage: this.resultUsage(job.jobId), stopReason: reason, effects: 'unknown',
+      summary: `Stopped at the job budget: ${reason}.`, usage: this.resultUsage(job.jobId),
+      stopReason: wall ? 'wall_budget' : reason, effects: 'unknown',
       ...this.resultExtras(job.jobId),
     })
     void this.state.save()

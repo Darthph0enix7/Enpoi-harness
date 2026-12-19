@@ -76,3 +76,29 @@ it('accepts the optional additive mcp status extension and rejects malformed mcp
   expect(() => validateStatus({ ...base, mcp: { servers: [{ name: 'x', enabled: 'yes', state: 'connected' }], sessions: [] } })).toThrow()
   expect(() => validateStatus({ ...base, mcp: { servers: [] } })).toThrow()
 })
+
+it('accepts goals above the old 8192 limit and returns a structured refusal above goalMaxChars (A2)', () => {
+  const base = {
+    type: 'job.submit', jobId: 'job_01ARZ3NDEKTSV4RRFFQ69G5FG0', fence: 1, requestId: 'req_01ARZ3NDEKTSV4RRFFQ69G5FGA',
+    context: { conversationTail: [] },
+  }
+  expect(() => parseRequest({ ...base, goal: 'x'.repeat(12_000) })).not.toThrow()
+  expect(() => parseRequest({ ...base, goal: 'x'.repeat(32_768) })).not.toThrow()
+  let error: unknown
+  try { parseRequest({ ...base, goal: 'x'.repeat(32_769) }) } catch (caught) { error = caught }
+  expect(error).toMatchObject({
+    code: 'invalid_request',
+    details: { field: 'goal', reason: 'too long', limit: 32_768 },
+  })
+  expect(() => parseRequest({ ...base, goal: 'x'.repeat(101) }, { goalMaxChars: 100 })).toThrow(/longer than 100/u)
+})
+
+it('accepts optional context.targets ["harness"] and rejects unknown targets (A3)', () => {
+  const base = {
+    type: 'job.submit', jobId: 'job_01ARZ3NDEKTSV4RRFFQ69G5FG0', fence: 1, requestId: 'req_01ARZ3NDEKTSV4RRFFQ69G5FGA',
+    goal: 'edit harness', context: { conversationTail: [], targets: ['harness'] },
+  }
+  expect(parseRequest(base)).toMatchObject({ context: { targets: ['harness'] } })
+  expect(() => parseRequest({ ...base, context: { conversationTail: [], targets: ['other'] } })).toThrow(/harness/u)
+  expect(() => parseRequest({ ...base, context: { conversationTail: [], targets: 'harness' } })).toThrow(/array/u)
+})

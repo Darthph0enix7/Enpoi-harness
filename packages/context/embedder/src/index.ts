@@ -356,7 +356,7 @@ export class EmbedderService extends Service {
       pressureUnloadTicks: this.settings.pressureUnloadTicks,
       pressurePolicy: this.pressurePolicy(),
       readPressure: readHostPressure,
-      logger: (line) => { this.ctx.logger.debug(line) },
+      logger: (line) => { this.ctx.logger.warn(line) },
     })
     return this.supervisor
   }
@@ -392,7 +392,13 @@ export class EmbedderService extends Service {
       if (!decision.allow) throw new Error(`embedder deferred: ${decision.reason}`)
     }
     const supervisor = this.ensureSupervisor(prepared)
-    return await supervisor.embed(texts, kind)
+    // Bulk requests keep the CPU watchdog quiet while legitimate load runs.
+    if (texts.length > 1) supervisor.setIndexing(true)
+    try {
+      return await supervisor.embed(texts, kind)
+    } finally {
+      if (texts.length > 1) supervisor.setIndexing(false)
+    }
   }
 
   /** Warm the sidecar without an embedding request. */
@@ -439,6 +445,7 @@ export class EmbedderService extends Service {
       reason: decision?.reason,
       crashCount: 0,
       lastError: this.lastError,
+      lastCrashReason: this.lastError,
     }
   }
 

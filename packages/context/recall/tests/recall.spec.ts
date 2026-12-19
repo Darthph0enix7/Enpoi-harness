@@ -46,8 +46,9 @@ function vectorFor(text: string, dims = 16): Int8Vector {
   return { values, scale: 1 / 127 }
 }
 
-function fakeEmbedder(options: { failAfter?: number; dims?: number } = {}): EmbedderLike & { calls: number } {
+function fakeEmbedder(options: { failAfter?: number; dims?: number } = {}): EmbedderLike & { calls: number; indexing: boolean[] } {
   const state = { calls: 0 }
+  const indexing: boolean[] = []
   const embed = async (texts: readonly string[]): Promise<Int8Vector[]> => {
     state.calls += 1
     if (options.failAfter !== undefined && state.calls > options.failAfter) throw new Error('simulated kill')
@@ -55,6 +56,8 @@ function fakeEmbedder(options: { failAfter?: number; dims?: number } = {}): Embe
   }
   return {
     get calls() { return state.calls },
+    indexing,
+    setIndexing: (active: boolean) => { indexing.push(active) },
     embed,
     embedOptional: async (texts: readonly string[]) => {
       try {
@@ -241,6 +244,19 @@ describe('vector namespace, re-embed and atomic swap', () => {
     // Old namespace vectors are gone; only the new namespace remains.
     const remaining = store.db.prepare('SELECT model_key FROM embedding_vectors WHERE project_id = ?').all(projectId) as Array<{ model_key: string }>
     expect(new Set(remaining.map(row => row.model_key))).toEqual(new Set([fingerprintHash(fp2)]))
+  })
+})
+
+describe('bulk embedding indexing signal', () => {
+  it('marks setIndexing(true) around reembed and clears it afterwards', async () => {
+    const { store, projectId } = await makeStore()
+    const embedder = fakeEmbedder()
+    const index = new RecallIndex(store, embedder, { batchSize: 1 })
+    await index.addChunks(chunksForUserMessage(projectId, 'session-a', userEvent(1, 'alpha beta gamma')))
+    await index.addChunks(chunksForUserMessage(projectId, 'session-a', userEvent(2, 'delta epsilon zeta')))
+    const progress = await index.reembed(fingerprint('int8'))
+    expect(progress.complete).toBe(true)
+    expect(embedder.indexing).toEqual([true, false])
   })
 })
 

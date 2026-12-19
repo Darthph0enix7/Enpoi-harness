@@ -298,3 +298,69 @@ describe('SidecarSupervisor', () => {
     await expect(supervisor.embed(['a'], 'doc')).rejects.toThrow('boom')
   })
 })
+
+describe('SidecarSupervisor crash diagnostics and half-open circuit (doc 120 A4)', () => {
+  it('keeps lastCrashReason separate from the circuit message and warns every exit/kill', async () => {
+    const logs: string[] = []
+    const supervisor = new SidecarSupervisor(options({
+      spawn: () => new FakeChild({ crashOnInit: true }),
+      now: () => 5000,
+      logger: line => logs.push(line),
+    }))
+    for (let attempt = 0; attempt < 3; attempt += 1) await expect(supervisor.ensureStarted()).rejects.toThrow()
+    const status = supervisor.status()
+    expect(status).toMatchObject({ state: 'circuit-open', crashCount: 3 })
+    expect(status.lastError).toContain('circuit open after 3 crashes')
+    expect(status.lastCrashReason).toContain('sidecar exited')
+    expect(status.circuitOpenUntil).toBe(status.circuitUntil)
+    expect(logs.some(line => line.includes('crash'))).toBe(true)
+    expect(logs.some(line => line.includes('sidecar exit'))).toBe(true)
+    expect(logs.some(line => line.includes('circuit open'))).toBe(true)
+  })
+
+  it('exposes watchdog crash reasons separately', async () => {
+    const rss = new SidecarSupervisor(options({
+      spawn: () => new FakeChild(), readRss: () => 5000, maxRssMB: 800, logger: () => {},
+    }))
+    await rss.ensureStarted()
+    await rss.checkNow()
+    expect(rss.status().lastCrashReason).toContain('rss ceiling')
+  })
+
+  it('becomes half-open after the cooldown and closes again on a successful trial', async () => {
+    let now = 0
+    let spawns = 0
+    const supervisor = new SidecarSupervisor(options({
+      spawn: () => {
+        spawns += 1
+        return new FakeChild(spawns <= 3 ? { crashOnInit: true } : {})
+      },
+      now: () => now,
+      logger: () => {},
+    }))
+    for (let attempt = 0; attempt < 3; attempt += 1) await expect(supervisor.ensureStarted()).rejects.toThrow()
+    expect(supervisor.status().state).toBe('circuit-open')
+    expect(supervisor.status().circuitOpenUntil).toBeGreaterThan(now)
+    // During the cooldown a request still fails fast.
+    await expect(supervisor.ensureStarted()).rejects.toBeInstanceOf(CircuitOpenError)
+    // Past the cooldown the circuit reports off (half-open) and a trial may start.
+    now = supervisor.status().circuitOpenUntil ?? 0
+    expect(supervisor.status().state).toBe('off')
+    expect(supervisor.status().circuitOpenUntil).toBeUndefined()
+    await supervisor.ensureStarted()
+    expect(supervisor.status()).toMatchObject({ state: 'ready', crashCount: 0 })
+    expect(supervisor.status().circuitOpenUntil).toBeUndefined()
+  })
+
+  it('ref-counts nested setIndexing calls for batch embedding', async () => {
+    const supervisor = new SidecarSupervisor(options({ spawn: () => new FakeChild() }))
+    await supervisor.ensureStarted()
+    supervisor.setIndexing(true)
+    supervisor.setIndexing(true)
+    expect(supervisor.status().state).toBe('indexing')
+    supervisor.setIndexing(false)
+    expect(supervisor.status().state).toBe('indexing')
+    supervisor.setIndexing(false)
+    expect(supervisor.status().state).toBe('ready')
+  })
+})
