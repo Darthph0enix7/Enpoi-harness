@@ -1058,7 +1058,9 @@ var BOARD_RESULT_PROPERTIES = {
   budget: { type: "number" },
   overBudget: { type: "boolean" },
   migrated: { type: "boolean" },
-  changed: { type: "boolean" }
+  changed: { type: "boolean" },
+  updatedAt: { type: "number" },
+  author: { type: "string" }
 };
 function isObject(value2) {
   return typeof value2 === "object" && value2 !== null && !Array.isArray(value2);
@@ -1199,34 +1201,47 @@ function renderProjectBriefing(ctx, request) {
     return "";
   }
 }
-function installBriefing(ctx) {
-  const host = ctx.get("subagents");
-  if (host?.setBriefingProvider === void 0) return;
-  const dispose = host.setBriefingProvider((request) => renderProjectBriefing(ctx, request));
-  ctx.effect(() => dispose, "enpoi-whiteboard: project briefing provider");
-}
-function installInjection(ctx) {
-  const systemPrompt = ctx.get("systemPrompt");
-  if (systemPrompt?.context === void 0) {
-    process.stderr.write("[enpoi-whiteboard] no systemPrompt service \u2014 runtime-context injection skipped\n");
+function onService(ctx, name2, mount) {
+  if (typeof ctx.inject === "function") {
+    ctx.inject([name2], (scope) => {
+      mount(scope);
+    });
     return;
   }
-  const dispose = systemPrompt.context({
-    name: BOARD_CONTEXT_NAME,
-    order: BOARD_CONTEXT_ORDER,
-    text: (assembly) => {
-      try {
-        const identity = rootIdentitySync(ctx, assembly?.session);
-        if (identity === void 0 || identity.isChild) return "";
-        const document = documentOf(ctx);
-        const current = currentBoard(document, identity);
-        return renderBoardInjection(current.text, current.version);
-      } catch {
-        return "";
-      }
-    }
+  mount(ctx);
+}
+function installBriefing(ctx) {
+  onService(ctx, "subagents", (scope) => {
+    const host = scope.get("subagents");
+    if (host?.setBriefingProvider === void 0) return;
+    const dispose = host.setBriefingProvider((request) => renderProjectBriefing(scope, request));
+    scope.effect(() => dispose, "enpoi-whiteboard: project briefing provider");
   });
-  ctx.effect(() => dispose, "enpoi-whiteboard: runtime-context injection");
+}
+function installInjection(ctx) {
+  onService(ctx, "systemPrompt", (scope) => {
+    const systemPrompt = scope.get("systemPrompt");
+    if (systemPrompt?.context === void 0) {
+      process.stderr.write("[enpoi-whiteboard] no systemPrompt service \u2014 runtime-context injection skipped\n");
+      return;
+    }
+    const dispose = systemPrompt.context({
+      name: BOARD_CONTEXT_NAME,
+      order: BOARD_CONTEXT_ORDER,
+      text: (assembly) => {
+        try {
+          const identity = rootIdentitySync(scope, assembly?.session);
+          if (identity === void 0 || identity.isChild) return "";
+          const document = documentOf(scope);
+          const current = currentBoard(document, identity);
+          return renderBoardInjection(current.text, current.version);
+        } catch {
+          return "";
+        }
+      }
+    });
+    scope.effect(() => dispose, "enpoi-whiteboard: runtime-context injection");
+  });
 }
 async function boardReadForSession(ctx, sessionId) {
   const header = await headerOf(ctx, sessionId);

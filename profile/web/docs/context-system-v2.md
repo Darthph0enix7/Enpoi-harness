@@ -74,6 +74,14 @@ The board is one free-form Markdown text per project, not an entry list.
   `## Current state` from the newest Keeper block — as a system section, so
   `includeRuntimeContext: false` cannot drop it. A spawn prompt therefore
   carries the task, scope, and acceptance only, never the project explanation.
+  The same seam covers every local spawn path: the `subagent` tool, the Oracle
+  reviewer and its evidence-research child, and council seats/broker
+  (debater, referee, chair, curator). Council seats also receive the parent's
+  Living Brief in their council prompt; that deliberation context is separate
+  from the board, which is not an exemption. Roles are gated by
+  `context.subagents.briefingRoles` (default all roles). The section is
+  re-evaluated at each assembly, so a continuable child sees a later board
+  update on its next step.
 - **Budget:** `context.board.*` — `ratio` 0.01, `min` 2000, `max` 3000 tokens.
 - **Client:** Watchtower shows “Project briefing (shared with subagents)” and
   saves through the same version-CAS host path as `board_write`.

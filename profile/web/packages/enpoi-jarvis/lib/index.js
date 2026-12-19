@@ -1438,7 +1438,7 @@ var WorkerCore = class {
     this.now = options.now ?? Date.now;
     this.hooks = {
       event: (input) => {
-        if (input.type === "job.activity" && !this.options.settings().debug && input.kind !== "route.refused" && input.kind !== "effects.unknown") return;
+        if (input.type === "job.activity" && !this.options.settings().debug && input.kind !== "route.refused" && input.kind !== "effects.unknown" && input.kind !== "quota.parked" && input.kind !== "quota.resumed") return;
         this.emit(input);
       },
       started: (jobId2, sessionId) => {
@@ -2678,7 +2678,8 @@ function registerJarvisAdminTools(ctx) {
       if (!described.ok) return { ok: false, reason: described.reason };
       const value = redactJarvisSettings(described.view.value);
       if (path === void 0) return { ok: true, revision: described.view.revision, value };
-      return { ok: true, revision: described.view.revision, path, value: valueAtPath(value, path) };
+      const resolved = valueAtPath(value, path);
+      return { ok: true, revision: described.view.revision, path, ...resolved === void 0 ? {} : { value: resolved } };
     }
   });
   register({
@@ -4070,16 +4071,18 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
     // Static for every root seat (and Jarvis): answer_child/escalate_to_user
     // only matter while a child is parked, and the pair is tiny (~1.7k chars),
     // so an on-demand attach would cost a whole turn while a child waits.
-    // list_subagent_models is conditional (registered only where
-    // modelDiscovery is on, e.g. Jarvis) and stays grouped so a group filter
-    // can still hide it.
+    // switch_child_model rides here too: a parent reacting to a quota-park
+    // notice must be able to reroute the parked child without spending a turn
+    // attaching another group. list_subagent_models is conditional (registered
+    // only where modelDiscovery is on, e.g. Jarvis) and stays grouped so a
+    // group filter can still hide it.
     id: "agents",
     label: "Agents",
     purpose: "answer a child question and escalate a blocked child to the user",
     mode: "static",
     preAttach: [],
     enabled: true,
-    members: ["answer_child", "escalate_to_user", "list_subagent_models"]
+    members: ["answer_child", "escalate_to_user", "list_subagent_models", "switch_child_model"]
   },
   {
     id: "fleet",
@@ -8489,6 +8492,25 @@ ${brief}`],
         });
         return;
       }
+      case "quota/parked":
+      case "quota/resumed": {
+        if (this.options.quotaActivity?.() !== true) return;
+        const data = event.data;
+        const provider = typeof data.provider === "string" ? data.provider : "provider";
+        const model = typeof data.model === "string" ? data.model : "model";
+        const resetAt = typeof data.resetAt === "number" && Number.isFinite(data.resetAt) ? data.resetAt : void 0;
+        const kind = event.type === "quota/parked" ? "quota.parked" : "quota.resumed";
+        hooks.event({
+          type: "job.activity",
+          jobId: job.jobId,
+          fence: job.fence,
+          kind,
+          label: `${event.type === "quota/parked" ? "waiting for quota reset of" : "resumed after quota reset of"} ${provider}/${model}`,
+          sessionId,
+          ...resetAt === void 0 ? {} : { resetAt }
+        });
+        return;
+      }
       case "assistant/message": {
         const data = event.data;
         const text2 = textOf(data.message.content);
@@ -9081,6 +9103,7 @@ var Config = Schema.object({
     resultTrace: Schema.boolean().default(false).description("PROVISIONAL: include trace[] (bounded tool-call trace) in job.result. Off for strict hubs."),
     resultUsageDetail: Schema.boolean().default(false).description("PROVISIONAL: include input/output/cacheRead/cacheWrite/reasoning/provider/model in job.result.usage. Off for strict hubs."),
     statusNotes: Schema.boolean().default(false).description("PROVISIONAL: include top-level status.notes (mcp.notes is always additive). Off for strict hubs."),
+    quotaActivity: Schema.boolean().default(false).description("PROVISIONAL: emit job.activity kinds quota.parked and quota.resumed (with resetAt). Off for strict hubs whose job.activity decoder does not recognize them."),
     resultEffectsDetail: Schema.boolean().default(false).description("PROVISIONAL: include job.result.effectUnknownReason when effects stayed unknown (doc 120 A1). Off for strict hubs."),
     resultOutcome: Schema.boolean().default(false).description("PROVISIONAL: include job.result.outcome/reason classification (incomplete/wall_budget, provider_unavailable; doc 120 D1/D2). Off for strict hubs.")
   }).description("Provisional protocol extensions.")),
@@ -9516,6 +9539,7 @@ async function apply(ctx, loaderConfig) {
       resultTrace: current.protocolExtensions?.resultTrace === true,
       resultUsageDetail: current.protocolExtensions?.resultUsageDetail === true,
       statusNotes: current.protocolExtensions?.statusNotes === true,
+      quotaActivity: current.protocolExtensions?.quotaActivity === true,
       resultEffectsDetail: current.protocolExtensions?.resultEffectsDetail === true,
       resultOutcome: current.protocolExtensions?.resultOutcome === true,
       goalMaxChars: current.limits?.goalMaxChars ?? 32768,
@@ -9545,6 +9569,7 @@ async function apply(ctx, loaderConfig) {
   const approvalSeam = ctx.get("approvals");
   const useDecider = approvalSeam?.registerDecider !== void 0;
   const executor = new SessionExecutor(ctx, {
+    quotaActivity: () => settings().quotaActivity === true,
     cwd: workdir,
     presetId: PRESET_ID,
     route: () => settings().orchestratorRoute,

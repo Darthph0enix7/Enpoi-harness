@@ -873,6 +873,8 @@ const BOARD_RESULT_PROPERTIES = {
   overBudget: { type: 'boolean' as const },
   migrated: { type: 'boolean' as const },
   changed: { type: 'boolean' as const },
+  updatedAt: { type: 'number' as const },
+  author: { type: 'string' as const },
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -1044,16 +1046,34 @@ interface BriefingProviderHost {
 }
 
 /**
+ * Run `mount` once the named service is active, and re-run it whenever that
+ * service is replaced. A one-shot `ctx.get(name)` at apply time silently
+ * returns undefined when the providing fiber is still initializing (for
+ * example the subagent runtime awaits its session projections), which left
+ * the briefing provider uninstalled in the real profile composition. Fakes
+ * without `ctx.inject` (unit tests) fall back to one immediate attempt.
+ */
+function onService(ctx: Context, name: string, mount: (scope: Context) => void): void {
+  if (typeof ctx.inject === 'function') {
+    ctx.inject([name], (scope) => { mount(scope) })
+    return
+  }
+  mount(ctx)
+}
+
+/**
  * Attach the project-briefing provider to the subagent runtime. The provider is
  * consulted from the child's own scoped system prompt, so it does not depend on
  * runtime-context suppression and applies to every local spawn path (tool,
  * Oracle, Council).
  */
 function installBriefing(ctx: Context): void {
-  const host = ctx.get('subagents') as BriefingProviderHost | undefined
-  if (host?.setBriefingProvider === undefined) return
-  const dispose = host.setBriefingProvider((request) => renderProjectBriefing(ctx, request))
-  ctx.effect(() => dispose, 'enpoi-whiteboard: project briefing provider')
+  onService(ctx, 'subagents', (scope) => {
+    const host = scope.get('subagents') as BriefingProviderHost | undefined
+    if (host?.setBriefingProvider === undefined) return
+    const dispose = host.setBriefingProvider((request) => renderProjectBriefing(scope, request))
+    scope.effect(() => dispose, 'enpoi-whiteboard: project briefing provider')
+  })
 }
 
 /**
@@ -1064,27 +1084,29 @@ function installBriefing(ctx: Context): void {
  * duplicated in every child request.
  */
 function installInjection(ctx: Context): void {
-  const systemPrompt = ctx.get('systemPrompt') as SystemPromptLike | undefined
-  if (systemPrompt?.context === undefined) {
-    process.stderr.write('[enpoi-whiteboard] no systemPrompt service — runtime-context injection skipped\n')
-    return
-  }
-  const dispose = systemPrompt.context({
-    name: BOARD_CONTEXT_NAME,
-    order: BOARD_CONTEXT_ORDER,
-    text: (assembly) => {
-      try {
-        const identity = rootIdentitySync(ctx, assembly?.session)
-        if (identity === undefined || identity.isChild) return ''
-        const document = documentOf(ctx)
-        const current = currentBoard(document, identity)
-        return renderBoardInjection(current.text, current.version)
-      } catch {
-        return ''
-      }
-    },
+  onService(ctx, 'systemPrompt', (scope) => {
+    const systemPrompt = scope.get('systemPrompt') as SystemPromptLike | undefined
+    if (systemPrompt?.context === undefined) {
+      process.stderr.write('[enpoi-whiteboard] no systemPrompt service — runtime-context injection skipped\n')
+      return
+    }
+    const dispose = systemPrompt.context({
+      name: BOARD_CONTEXT_NAME,
+      order: BOARD_CONTEXT_ORDER,
+      text: (assembly) => {
+        try {
+          const identity = rootIdentitySync(scope, assembly?.session)
+          if (identity === undefined || identity.isChild) return ''
+          const document = documentOf(scope)
+          const current = currentBoard(document, identity)
+          return renderBoardInjection(current.text, current.version)
+        } catch {
+          return ''
+        }
+      },
+    })
+    scope.effect(() => dispose, 'enpoi-whiteboard: runtime-context injection')
   })
-  ctx.effect(() => dispose, 'enpoi-whiteboard: runtime-context injection')
 }
 
 /** Resolve one session id to its root tree and read the board (Remote-facing). */
