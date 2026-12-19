@@ -877,6 +877,11 @@ describe('context v2 keeper timeouts, late upgrade, chunking and pool rotation (
     const late = ends().at(-1)
     expect(late?.data.keeperStatus).toBe('late-upgrade')
     expect(late?.data.compactionId).not.toBe(timedOut?.data.compactionId)
+    // A late upgrade is an in-place summary improvement, not a new fold: its
+    // telemetry must not report fold token movement that looks like a cut.
+    expect(late?.data.totalTokensBefore).toBeUndefined()
+    expect(late?.data.totalTokensAfter).toBeUndefined()
+    expect(late?.data.projectedTokensAfter).toBeUndefined()
     expect(late?.data.answeredProvider).toBe(MODEL)
     expect(h.events.some(event => event.type === 'context/compartment'
       && event.data.compartment.tier === 'keeper')).toBe(true)

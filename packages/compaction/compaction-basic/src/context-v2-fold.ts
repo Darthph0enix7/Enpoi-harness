@@ -337,6 +337,12 @@ interface AppliedFold {
   rows: Map<number, CompartmentRecord>
 }
 
+/**
+ * Trigger that may start a new plan. `holdTimeout` is only an apply reason for
+ * an already-prepared fold and must never create a plan below soft.
+ */
+export type ContextFoldPrepareTrigger = Exclude<ContextFoldTrigger, 'holdTimeout'>
+
 /** Options for {@link ContextV2Fold}. */
 export interface ContextV2FoldOptions {
   /** Inject a scripted Keeper runner (tests). */
@@ -1050,17 +1056,48 @@ export class ContextV2Fold {
     runtime.preparing = undefined
     runtime.budget = undefined
     runtime.planMeta = undefined
+    runtime.preparedAt = undefined
   }
 
   /** Restore a held fold from the last `context/fold-prepared` event. */
   restore(session: Session): FoldMachineState {
     const runtime = this.runtime(session)
     let prepared: ContextFoldPreparedEventData | undefined
+    let appliedAfterPrepared = false
     for (let seq = 0; seq < session.seq; seq += 1) {
       const event = session.eventAt(seq as SessionSeq)
-      if (event?.type === 'context/fold-prepared') prepared = event.data.prepared
+      if (event?.type === 'context/fold-prepared') {
+        prepared = event.data.prepared
+        appliedAfterPrepared = false
+      } else if (prepared !== undefined && event?.type === 'compaction/summary') {
+        // A persisted prepared payload is a hold candidate only until a fold
+        // applies. The log keeps every `context/fold-prepared` forever, so
+        // later resumes must never resurrect an already-applied plan.
+        appliedAfterPrepared = true
+      }
     }
     if (prepared === undefined) return runtime.machine
+    const surface = new Set(session.surface.nodes.map(seq => Number(seq)))
+    const spanStillLive = Array.isArray(prepared.span?.seqs)
+      && prepared.span.seqs.length > 0
+      && prepared.span.seqs.every(seq => surface.has(Number(seq)))
+    const measured = this.ctx.tokenMeter.measure(session).totalTokens
+    const belowSoft = measured < prepared.soft
+    const staleHold = appliedAfterPrepared
+      || prepared.trigger === 'holdTimeout'
+      || !spanStillLive
+      || belowSoft
+    if (staleHold) {
+      // Return to idle with no readyAt; a new plan only starts on a real
+      // pressure trigger from the normal planning path.
+      runtime.machine = initialFoldState()
+      runtime.lastPayload = undefined
+      runtime.preparedAt = undefined
+      runtime.budget = undefined
+      runtime.deterministic = new Map()
+      runtime.keeper = new Map()
+      return runtime.machine
+    }
     this.repairOrphanCompaction(session)
     runtime.machine = restoreFoldState(prepared)
     runtime.lastPayload = prepared
@@ -1125,11 +1162,12 @@ export class ContextV2Fold {
     agent: Agent,
     budget: ResolvedBudget,
     settings: ContextSettings,
-    options: { trigger?: ContextFoldTrigger; signal?: AbortSignal; force?: boolean; awaitKeeper?: boolean } = {},
+    options: { trigger?: ContextFoldPrepareTrigger; signal?: AbortSignal; force?: boolean; awaitKeeper?: boolean } = {},
   ): Promise<boolean> {
     const session = agent.session
     const runtime = this.runtime(session)
     this.flushDeferredTelemetry(session)
+    if ((options.trigger as string | undefined) === 'holdTimeout') return false
     if (runtime.preparing !== undefined) return false
     if (runtime.machine.state === 'preparing' || runtime.machine.state === 'ready'
       || runtime.machine.state === 'deterministic-ready' || runtime.machine.state === 'applying') return false
@@ -1507,7 +1545,7 @@ export class ContextV2Fold {
     agent: Agent,
     budget: ResolvedBudget,
     settings: ContextSettings,
-    trigger: ContextFoldTrigger,
+    trigger: ContextFoldPrepareTrigger,
   ): boolean {
     const session = agent.session
     const runtime = this.runtime(session)
@@ -1598,10 +1636,27 @@ export class ContextV2Fold {
     })
     const stale = checkSpanStale(payload, current)
     if (stale.stale) {
+      const measuredNow = this.ctx.tokenMeter.measure(session).totalTokens
+      const pressureTrigger = trigger === 'hard' || trigger === 'modelSwitch'
+        || trigger === 'overflow' || trigger === 'manual'
+      if (measuredNow < payload.soft && !pressureTrigger) {
+        // No pressure crossing exists to justify a fresh plan below soft.
+        runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
+        runtime.lastPayload = undefined
+        runtime.deterministic = new Map()
+        runtime.keeper = new Map()
+        runtime.preparedAt = undefined
+        return false
+      }
       // Re-prepare once inline (deterministic, no LLM); if the rebuilt span is
-      // still stale or empty, discard and let the caller fall back.
+      // still stale or empty, discard and let the caller fall back. The
+      // rebuilt payload keeps the original planning trigger, never an apply
+      // reason such as holdTimeout.
+      const rebuiltTrigger: ContextFoldPrepareTrigger = currentPayload.trigger === 'holdTimeout'
+        ? 'soft'
+        : currentPayload.trigger
       const rebuilt = runtime.machine.attempts < 1
-        ? this.rebuildDeterministic(session, runtime, trigger)
+        ? this.rebuildDeterministic(session, runtime, rebuiltTrigger)
         : undefined
       if (rebuilt === undefined) {
         runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
@@ -1935,6 +1990,7 @@ export class ContextV2Fold {
     }
     runtime.lastPayload = undefined
     runtime.budget = undefined
+    runtime.preparedAt = undefined
     runtime.skipBelowTokens = undefined
     runtime.skipAfterSeq = undefined
     this.ctx.logger?.info(
@@ -2138,6 +2194,11 @@ export class ContextV2Fold {
     }
     runtime.keeper = new Map()
     runtime.deterministic = new Map()
+    if (runtime.machine.state === 'ready' || runtime.machine.state === 'deterministic-ready') {
+      runtime.machine = initialFoldState()
+      runtime.preparedAt = undefined
+      runtime.lastPayload = undefined
+    }
   }
 
   /** Whether the deterministic fold is still the latest on the surface. */
@@ -2254,7 +2315,6 @@ export class ContextV2Fold {
     })
     const compactionId = brandString<CompactionId>(randomUUID())
     const turn = this.openTurn(session) ?? null
-    const beforeMeasure = this.ctx.tokenMeter.measure(session)
     session.append('compaction/start', { compactionId, turn })
     const firstKeeper = keepers[0]
     const summarySeq = session.append('compaction/summary', {
@@ -2274,10 +2334,7 @@ export class ContextV2Fold {
     })
     this.appendKeeperBlock(session, applied.payload, runtime, settings)
     session.append('compaction/end', { compactionId, turn })
-    this.appendLateTelemetry(session, runtime, applied, keepers, {
-      compactionId,
-      before: beforeMeasure.totalTokens,
-    })
+    this.appendLateTelemetry(session, runtime, applied, keepers)
     const line = `context v2 Keeper late upgrade: replaced ${String(compartments.length)} compartment(s) `
       + `(${tierLabel}) from seqs ${String(applied.payload.span.fromSeq)}-${String(applied.payload.span.toSeq)}`
     try { this.ctx.logger?.info(line) } catch { /* logger is optional */ }
@@ -2290,18 +2347,16 @@ export class ContextV2Fold {
     runtime: FoldRuntime,
     applied: AppliedFold,
     keepers: readonly { output: KeeperOutput; provider?: string; model?: string }[],
-    meta?: { compactionId: CompactionId; before: number },
   ): void {
     const firstKeeper = keepers[0]
     try {
       session.append('compaction/telemetry', {
-        compactionId: meta?.compactionId ?? brandString<CompactionId>(randomUUID()),
+        // A late Keeper upgrade is an in-place summary improvement on an
+        // already applied fold, not a new fold: never report fold token
+        // movement (totalTokensBefore/After) that suggests a second cut.
+        compactionId: brandString<CompactionId>(randomUUID()),
         phase: 'end',
         trigger: 'pressure',
-        ...meta === undefined ? {} : {
-          totalTokensBefore: meta.before,
-          totalTokensAfter: this.ctx.tokenMeter.measure(session).totalTokens,
-        },
         retainTokens: applied.payload.target,
         thresholdTokens: applied.payload.soft,
         contextWindow: applied.payload.window,
@@ -2412,7 +2467,7 @@ export class ContextV2Fold {
   private rebuildDeterministic(
     session: Session,
     runtime: FoldRuntime,
-    trigger: ContextFoldTrigger,
+    trigger: ContextFoldPrepareTrigger,
   ): ContextFoldPreparedEventData | undefined {
     const settings = runtime.settings
     const budget = runtime.budget
@@ -2891,7 +2946,7 @@ export class ContextV2Fold {
     rawTokens: number,
     fromSeq: number,
     toSeq: number,
-    trigger: ContextFoldTrigger,
+    trigger: ContextFoldPrepareTrigger,
   ): void {
     const budget = runtime.budget
     const chunks: ContextFoldPreparedChunk[] = [...runtime.deterministic.entries()].map(([index, compartment]) => ({

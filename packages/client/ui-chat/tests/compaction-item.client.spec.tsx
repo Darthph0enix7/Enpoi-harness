@@ -92,6 +92,32 @@ describe('CompactionItem context card', () => {
   })
 })
 
+describe('CompactionItem late Keeper upgrade', () => {
+  it('renders a compact Summary improved note without fold token movement', () => {
+    const opener = deferredOpener()
+    const node: CompactionSummaryNode = {
+      ...foldMarker(9),
+      time: new Date(2026, 11, 19, 15, 31).getTime(),
+      details: {
+        trigger: 'pressure',
+        keeper: true,
+        keeperStatus: 'late-upgrade',
+        provider: 'free',
+        model: 'auto',
+      },
+      bodyAvailable: true,
+    }
+    const view = render(<CompactionItem t={t} node={node} openCompaction={opener.open} />)
+    const text = view.container.textContent ?? ''
+    expect(text).toContain('摘要已改进（Keeper，延迟）')
+    expect(text).not.toContain('上下文已折叠')
+    expect(text).not.toContain('tokens')
+    expect(text).not.toContain('触发')
+    expect(view.queryByTestId('context-card-details')).toBeNull()
+    expect(button(view)).toHaveProperty('disabled', false)
+  })
+})
+
 describe('CompactionItem open requests', () => {
   it('disables a marker until the summary event enters the loaded history', () => {
     const opener = deferredOpener()

@@ -107,27 +107,30 @@ export const CompactionItem = memo(function CompactionItem({
       if (!controller.signal.aborted) setOpening(false)
     }
   }
-  const summary = node.fold !== undefined
-    ? t('message.fold.completed', {
-      from: node.fold.fromTurn,
-      to: node.fold.toTurn,
-      compartments: node.fold.compartments,
-      tier: node.fold.tier,
-      seconds: node.fold.seconds.toFixed(1),
-    })
-    : node.shadowedItemCount !== null && node.shadowedTokenCount !== null
-      ? t('message.compaction.completed', {
-        items: node.shadowedItemCount,
-        tokens: node.shadowedTokenCount,
-      })
-      : fallbackSummary ?? t('message.compaction.landed')
-  const action = t('message.compaction.open')
   const details = node.details
+  const lateUpgrade = details?.keeperStatus === 'late-upgrade'
+  const summary = lateUpgrade
+    ? clock(node.time)
+    : node.fold !== undefined
+      ? t('message.fold.completed', {
+        from: node.fold.fromTurn,
+        to: node.fold.toTurn,
+        compartments: node.fold.compartments,
+        tier: node.fold.tier,
+        seconds: node.fold.seconds.toFixed(1),
+      })
+      : node.shadowedItemCount !== null && node.shadowedTokenCount !== null
+        ? t('message.compaction.completed', {
+          items: node.shadowedItemCount,
+          tokens: node.shadowedTokenCount,
+        })
+        : fallbackSummary ?? t('message.compaction.landed')
+  const action = t('message.compaction.open')
   const keeper = details === undefined
     ? node.fold === undefined ? undefined : node.fold.tier
     : details.keeper ? 'Keeper' : 'deterministic'
   const route = details?.model === undefined ? undefined : `${details.provider ?? ''}/${details.model}`
-  const tokenLine = details?.tokensBefore !== undefined && details.tokensAfter !== undefined
+  const tokenLine = !lateUpgrade && details?.tokensBefore !== undefined && details.tokensAfter !== undefined
     ? t('message.card.tokens', { before: tokens(details.tokensBefore), after: tokens(details.tokensAfter) })
     : undefined
   const duration = details?.durationMs !== undefined
@@ -174,13 +177,13 @@ export const CompactionItem = memo(function CompactionItem({
               <IconChevronRightOutlineRegular />
             </span>
           </span>
-          <span className={css.compactionTitle}>{title ?? (node.fold === undefined ? t('message.compaction') : t('message.fold'))}</span>
+          <span className={css.compactionTitle}>{title ?? (lateUpgrade ? t('message.fold.lateUpgrade') : node.fold === undefined ? t('message.compaction') : t('message.fold'))}</span>
           <span className={css.compactionSep} aria-hidden />
-          <span className={css.compactionSummary}>{clock(node.time)} · {summary}</span>
+          <span className={css.compactionSummary}>{lateUpgrade ? summary : `${clock(node.time)} · ${summary}`}</span>
           {available && <span className={a11yCss.visuallyHidden}>{action}</span>}
         </button>
       </Tooltip>
-      {details !== undefined && (
+      {details !== undefined && !lateUpgrade && (
         <div className={css.compactionDetailLine} data-testid="context-card-details">
           <span>{t('message.card.trigger', { trigger: triggerLabel(details.trigger, t) })}</span>
           {tokenLine !== undefined && <span>{tokenLine}</span>}
