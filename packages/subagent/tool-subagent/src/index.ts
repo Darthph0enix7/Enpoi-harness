@@ -204,8 +204,10 @@ function resolveSubagentPersonaModel(
   if (entry.chain !== undefined) {
     const resolvedLinks = resolveChain === undefined ? undefined : resolveChain(entry.chain)
     const chain = chains?.[entry.chain]
-    const link = resolveChain !== undefined
-      ? resolvedLinks?.[0]
+    // The live chain registry wins when it knows the group (it skips stale and
+    // cooling members); otherwise fall back to the settings document's links.
+    const link = resolvedLinks !== undefined
+      ? resolvedLinks[0]
       : chain?.disabled === true ? undefined : chain?.links?.[0]
     if (typeof link?.provider !== 'string' || typeof link.model !== 'string') return undefined
     // Resolve the group to its first link: the child starts on a concrete
