@@ -167,6 +167,9 @@ var SHIPPED_SEAT_POLICIES = Object.freeze({
     })
   })
 });
+var SHIPPED_SEAT_PREATTACH = Object.freeze({
+  jarvis: Object.freeze(["peer"])
+});
 var LEGACY_GROUP_ALIASES = Object.freeze({
   whiteboard: Object.freeze(["board"]),
   context: Object.freeze(["recall"]),
@@ -845,7 +848,8 @@ function resolveToolGroups(document, options = {}) {
 function preAttachFor(catalog, seat) {
   const override = catalog.seats.get(seat);
   const mandatory = catalog.groups.filter((group) => group.preAttach.includes(seat)).map((group) => group.id);
-  const candidates = override === void 0 ? mandatory : [...expandLegacyGroupIds(override), ...mandatory];
+  const shippedSeat = SHIPPED_SEAT_PREATTACH[seat] ?? [];
+  const candidates = override === void 0 ? [...shippedSeat, ...mandatory] : [...expandLegacyGroupIds(override), ...mandatory];
   return sortGroupIds(candidates.filter((id) => {
     const group = catalog.byId.get(id);
     return group !== void 0 && group.enabled && groupAllowedForSeat(catalog, group, seat);

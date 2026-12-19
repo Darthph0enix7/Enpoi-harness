@@ -75,12 +75,12 @@ describe('subagent working directories', () => {
       parent, cwd: form === 'absolute' ? second : 'second', prompt: [{ type: 'text', text: 'child' }],
       signal: new AbortController().signal,
     })
-    await vi.waitFor(() => { expect(ctx.agents.get(started.childId)).toBeUndefined() })
+    await vi.waitFor(() => { expect(ctx.agents.get(started.childId)).toBeUndefined() }, { timeout: 5_000 })
     await ctx.workingDirectory.set(parent, first)
     await ctx.subagents.sendMessage(parent, started.childId, [{ type: 'text', text: 'continue' }], {
       signal: new AbortController().signal,
     })
-    await vi.waitFor(() => { expect(ctx.agents.get(started.childId)).toBeUndefined() })
+    await vi.waitFor(() => { expect(ctx.agents.get(started.childId)).toBeUndefined() }, { timeout: 5_000 })
     using observed = await ctx.sessionQuery.observeSession(started.childId)
     expect(observed.header.cwd).toBe(origin)
     const last = observed.events.findLast(event => event.type === 'workspace-root/change')

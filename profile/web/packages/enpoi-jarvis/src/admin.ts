@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Config, McpServerConfig } from './index.ts'
 import type { JarvisMemory, MemoryFact } from './memory.ts'
-import { readToolManifest } from './preset.ts'
+import { canonicalJarvisToolName, readToolManifest } from './preset.ts'
 import { DEFAULT_JARVIS_PROMPT, JARVIS_ROLES } from './prompt.ts'
 import type { WorkerCore } from './core.ts'
 import {
@@ -739,7 +739,7 @@ export class JarvisAdmin {
       }
     }
     const timeoutMs = typeof request.timeoutMs === 'number' && Number.isFinite(request.timeoutMs) && request.timeoutMs > 0 ? Math.min(request.timeoutMs, 600_000) : 60_000
-    const name = typeof request.name === 'string' && request.name.trim() !== '' ? request.name.trim() : `jarvis_user_${id}`
+    const name = canonicalJarvisToolName(id, typeof request.name === 'string' ? request.name : undefined)
     const row: Record<string, unknown> = { id, name, description, command, args: finalArgs, params, timeoutMs, ...request.readOnly === true ? { readOnly: true } : {} }
     try {
       this.writeManifest(manifest.shape, [...manifest.rows, row])

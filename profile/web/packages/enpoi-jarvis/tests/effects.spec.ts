@@ -167,3 +167,23 @@ it('reports effects none for read-only bash, unknown for write-class, and honors
 
   await core.shutdown()
 })
+
+it('classifies hub MCP read-only allow-list tools and peer reads as read-only (doc 120 A1/C1)', async () => {
+  const { classifyToolCall, toolReadOnlyMetadata, DEFAULT_HUB_READ_ONLY_TOOLS } = await import('../src/effects.ts')
+  // Hub notes_for without a readOnlyHint annotation is known read-only by name.
+  expect(classifyToolCall({ name: 'mcp__jarvis-hub__notes_for', arguments: {} }).writeClass).toBe(false)
+  expect(classifyToolCall({ name: 'mcp__jarvis-hub__devices_status', arguments: {} }).writeClass).toBe(false)
+  // The allow-list is configurable; an unknown hub tool without a hint stays write-class.
+  expect(classifyToolCall({ name: 'mcp__jarvis-hub__unknown_tool', arguments: {} }).writeClass).toBe(true)
+  expect(classifyToolCall({ name: 'mcp__jarvis-hub__custom_read', arguments: {} }, { hubReadOnlyTools: ['custom_read'] }).writeClass).toBe(false)
+  expect(DEFAULT_HUB_READ_ONLY_TOOLS).toContain('notes_for')
+  // Peer read tools are read-only; peer writes/exec stay write-class.
+  for (const name of ['peer_status', 'peer_sessions', 'peer_find', 'peer_asks', 'peer_result', 'peer_device_info']) {
+    expect(classifyToolCall({ name, arguments: {} }).writeClass, name).toBe(false)
+  }
+  expect(classifyToolCall({ name: 'peer_exec', arguments: { device: 'pc', command: 'ls' } }).writeClass).toBe(true)
+  expect(classifyToolCall({ name: 'peer_fs_write', arguments: { device: 'pc', path: '/x' } }).writeClass).toBe(true)
+  // tools.list metadata classifies the same hub read tool read-only.
+  expect(toolReadOnlyMetadata('mcp__jarvis-hub__notes_for')).toEqual({ readOnly: true })
+  expect(toolReadOnlyMetadata('mcp__jarvis-hub__unknown_tool')).toEqual({ readOnly: false })
+})

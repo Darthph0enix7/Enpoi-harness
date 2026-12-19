@@ -91,6 +91,16 @@ export const SHIPPED_SEAT_POLICIES: Readonly<Record<string, SeatToolGroupPolicy>
 })
 
 /**
+ * Shipped per-seat pre-attach defaults (doc 120 C1): the Jarvis worker runs
+ * single-turn jobs, so its peer session family is attached from the first
+ * turn instead of waiting for an attach turn. An operator
+ * `toolGroups.seats.<seat>.preAttach` override replaces this list.
+ */
+export const SHIPPED_SEAT_PREATTACH: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  jarvis: Object.freeze(['peer']),
+})
+
+/**
  * Retired group ids → the shipped ids that replaced them. Live operator data
  * (settings toggles/overrides, session `tool-groups/change` logs, remote
  * clients) may still carry the pre-regrouping ids; every read path resolves
@@ -888,7 +898,10 @@ export function preAttachFor(catalog: ResolvedToolGroups, seat: string): string[
   const mandatory = catalog.groups
     .filter(group => group.preAttach.includes(seat))
     .map(group => group.id)
-  const candidates = override === undefined ? mandatory : [...expandLegacyGroupIds(override), ...mandatory]
+  // Shipped per-seat defaults (Jarvis pre-attaches only the peer session
+  // family; the destructive peer-host/peer-admin families stay on-demand).
+  const shippedSeat = SHIPPED_SEAT_PREATTACH[seat] ?? []
+  const candidates = override === undefined ? [...shippedSeat, ...mandatory] : [...expandLegacyGroupIds(override), ...mandatory]
   return sortGroupIds(candidates.filter((id) => {
     const group = catalog.byId.get(id)
     return group !== undefined && group.enabled && groupAllowedForSeat(catalog, group, seat)

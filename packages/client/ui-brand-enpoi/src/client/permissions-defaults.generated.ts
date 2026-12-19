@@ -18,9 +18,9 @@
  * tool-defaults completeness spec verifies it from the other side.
  */
 
-export const HOST_DEFAULTS_DIGEST = '4279da5be15406b3acb244167a5ea62b9abdfee5751333fc2d208351d8c815b3'
+export const HOST_DEFAULTS_DIGEST = 'd7e74257bd7673732a21a4ee71c4e2a0b75ca94c4ff92a541622f6af9a72d2c4'
 
-export const MIRROR_SOURCE_DIGEST = '026978503a7edade6eb739d030cee9c912ae3fe85660bd3ac64ec87b35679deb'
+export const MIRROR_SOURCE_DIGEST = 'f87b5f2bc8b75fa0766d9c0608ebae61c62ec097d86e211a687acbe3ada11d9e'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
@@ -124,6 +124,7 @@ export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'd
   'str_replace_editor': 'ask',
   'structured_output': 'allow',
   'subagent': 'allow',
+  'switch_child_model': 'allow',
   'task': 'allow',
   'team_task_create': 'allow',
   'team_task_get': 'allow',
@@ -173,7 +174,7 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
     label: 'Agents',
     purpose: 'answer a child question and escalate a blocked child to the user',
     mode: 'static',
-    members: Object.freeze(['answer_child', 'escalate_to_user', 'list_subagent_models']),
+    members: Object.freeze(['answer_child', 'escalate_to_user', 'list_subagent_models', 'switch_child_model']),
     preAttach: Object.freeze([]),
     enabled: true,
   }),
@@ -498,4 +499,4 @@ export const ROLE_CHILD_DENY: Readonly<Record<string, readonly string[]>> = Obje
 })
 
 /** The main-agent advertised surface (shipped preset inventory). */
-export const OPERATOR_SURFACE: readonly string[] = Object.freeze(['answer_child', 'ask_user_question', 'bash', 'board_read', 'board_write', 'compressor_retrieve', 'council_list', 'ctx_expand', 'ctx_search', 'edit', 'escalate_to_user', 'glob', 'grep', 'job_kill', 'job_list', 'job_output', 'mcp', 'memory_confirm', 'memory_rescind', 'memory_save', 'memory_search', 'oracle_review', 'read', 'read_image', 'request_evidence', 'run_code', 'run_session_script', 'session_event_read', 'session_event_search', 'session_search', 'skill', 'subagent', 'todo_write', 'tool_groups', 'web_fetch', 'write'])
+export const OPERATOR_SURFACE: readonly string[] = Object.freeze(['answer_child', 'ask_user_question', 'bash', 'board_read', 'board_write', 'compressor_retrieve', 'council_list', 'ctx_expand', 'ctx_search', 'edit', 'escalate_to_user', 'glob', 'grep', 'job_kill', 'job_list', 'job_output', 'mcp', 'memory_confirm', 'memory_rescind', 'memory_save', 'memory_search', 'oracle_review', 'read', 'read_image', 'request_evidence', 'run_code', 'run_session_script', 'session_event_read', 'session_event_search', 'session_search', 'skill', 'subagent', 'switch_child_model', 'todo_write', 'tool_groups', 'web_fetch', 'write'])

@@ -414,3 +414,55 @@ describe('P-02 & C-03 pre-execute authority enforcement', () => {
     expect(childDecision.kind).toBe('allow')
   })
 })
+
+describe('Jarvis peer policy seam (doc 120 C1)', () => {
+  const JARVIS_HEADER = { agentPreset: 'jarvis' }
+  const seam = {
+    decide: (input: { toolName: string; arguments?: unknown }) => {
+      const args = (input.arguments ?? {}) as { alias?: string }
+      if (input.toolName === 'peer_exec') return { kind: 'ask', reason: 'peer_exec is destructive' }
+      return args.alias === 'pc' ? { kind: 'allow', reason: 'within the Jarvis peer allowed devices' } : { kind: 'ask', reason: 'device outside the allowed list' }
+    },
+  }
+  it('allows an in-list peer call without a card and asks for an out-of-list device in normal mode', async () => {
+    const { call } = harness({ services: { jarvisPeerPolicy: seam } })
+    const normalEvents: FakeEvent[] = [
+      { type: 'sandbox/mode', data: { mode: 'workspace-write' } },
+      { type: 'approval/policy', data: { policy: 'ask', source: 'user' } },
+    ]
+    const allowed = await call(
+      { name: 'peer_status', arguments: { alias: 'pc' }, agent: agentWith(normalEvents, JARVIS_HEADER) },
+      async () => ({ kind: 'ask' }),
+    )
+    expect(allowed).toMatchObject({ kind: 'allow' })
+    const ask = await call(
+      { name: 'peer_status', arguments: { alias: 'elsewhere' }, agent: agentWith(normalEvents, JARVIS_HEADER) },
+      async () => ({ kind: 'allow' }),
+    )
+    expect(ask.kind).toBe('ask')
+    if (ask.kind === 'ask') expect(ask.reason).toContain('outside the allowed list')
+  })
+  it('bounds Full access: an out-of-list or destructive peer call is denied, not auto-allowed', async () => {
+    const { call } = harness({ services: { jarvisPeerPolicy: seam } })
+    const out = await call(
+      { name: 'peer_status', arguments: { alias: 'elsewhere' }, agent: agentWith(FULL_ACCESS_EVENTS, JARVIS_HEADER) },
+      async () => ({ kind: 'allow' }),
+    )
+    expect(out.kind).toBe('deny')
+    if (out.kind === 'deny') expect(out.reason).toContain('Jarvis peer allow-list bounds Full access')
+    const destructive = await call(
+      { name: 'peer_exec', arguments: { device: 'pc', command: 'ls' }, agent: agentWith(FULL_ACCESS_EVENTS, JARVIS_HEADER) },
+      async () => ({ kind: 'allow' }),
+    )
+    expect(destructive.kind).toBe('deny')
+    if (destructive.kind === 'deny') expect(destructive.reason).toContain('destructive')
+  })
+  it('does not touch non-Jarvis seats', async () => {
+    const { call } = harness({ services: { jarvisPeerPolicy: seam } })
+    const decision = await call(
+      { name: 'peer_status', arguments: { alias: 'elsewhere' }, agent: agentWith(FULL_ACCESS_EVENTS, { agentPreset: 'orchestrator' }) },
+      async () => ({ kind: 'allow' }),
+    )
+    expect(decision.kind).toBe('allow')
+  })
+})

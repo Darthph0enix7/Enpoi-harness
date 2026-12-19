@@ -750,25 +750,66 @@ export class SessionExecutor implements Executor {
   /** Whether one LlmFailure-like error names a provider/route failure rather than a tool or harness bug. */
   private isProviderFailure(error: unknown): boolean {
     if (typeof error !== 'object' || error === null) return false
-    const row = error as Record<string, unknown>
+    const outer = error as Record<string, unknown>
+    const row = typeof outer.failure === 'object' && outer.failure !== null
+      ? outer.failure as Record<string, unknown>
+      : outer
     const code = typeof row.code === 'string' ? row.code : ''
     if (code === 'TOOL_ACTIVATION_FAILED' || code === 'UNKNOWN') return false
-    if (['MODEL_CHAIN_EXHAUSTED', 'PROVIDER_POOL_EXHAUSTED', 'TIMEOUT', 'EMPTY_RESPONSE', 'STREAM_CUT', 'STREAM_CLOSED', 'MALFORMED_RESPONSE', 'RATE_LIMIT', 'SERVER', 'TRANSPORT', 'AUTH', 'QUOTA', 'ENTITLEMENT_GATED', 'UPSTREAM'].includes(code)) return true
-    if (/PROVIDER|ROUTE|CHAIN|POOL|TIMEOUT|EMPTY|STREAM|TRANSPORT|UPSTREAM|RATE|QUOTA|AUTH|SERVER/i.test(code)) return true
+    // Unified LLM failure vocabulary (packages/llm/llm error.ts / retry-policy):
+    // empty answers and first-token/idle timeouts are provider failures too.
+    if ([
+      'MODEL_CHAIN_EXHAUSTED', 'PROVIDER_POOL_EXHAUSTED', 'TIMEOUT', 'IDLE_TIMEOUT', 'EMPTY_RESPONSE',
+      'STREAM_CUT', 'STREAM_CLOSED', 'MALFORMED_RESPONSE', 'INVALID_RESPONSE', 'RATE_LIMIT', 'SERVER',
+      'TRANSPORT', 'AUTH', 'QUOTA', 'ACCOUNT_QUOTA', 'ENTITLEMENT_GATED', 'FREE_TIER_GATED',
+      'POLICY_REFUSAL', 'CONTENT_REFUSED', 'UPSTREAM',
+    ].includes(code)) return true
+    if (/PROVIDER|ROUTE|CHAIN|POOL|TIMEOUT|EMPTY|STREAM|TRANSPORT|UPSTREAM|RATE|QUOTA|AUTH|SERVER|IDLE/i.test(code)) return true
+    if (typeof row.pool === 'object' && row.pool !== null) return true
     const message = typeof row.message === 'string' ? row.message : ''
-    return /exhausted|all routes|provider.*(unavailable|failed|timeout)|timed? ?out|empty response|connection error/i.test(message)
+    return /exhausted|all routes|provider.*(unavailable|failed|timeout)|timed? ?out|idle timeout|empty (response|answer)|connection error/i.test(message)
+  }
+
+  /** Render the unified LlmFailure.pool summary (category/scope + attempts). */
+  private formatPoolFailure(pool: unknown): string {
+    if (typeof pool !== 'object' || pool === null) return ''
+    const raw = pool as Record<string, unknown>
+    const category = typeof raw.category === 'string' ? raw.category : ''
+    const scope = typeof raw.scope === 'string' ? raw.scope : ''
+    const attempts = Array.isArray(raw.attempts) ? raw.attempts : []
+    const rows: string[] = []
+    for (const item of attempts.slice(0, 8)) {
+      if (typeof item !== 'object' || item === null) continue
+      const record = item as Record<string, unknown>
+      const identity = typeof record.identity === 'string' ? record.identity : 'identity'
+      const kind = typeof record.category === 'string' ? record.category : 'unknown'
+      const detail = typeof record.detail === 'string' ? record.detail.replace(/\s+/gu, ' ').trim().slice(0, 160) : ''
+      rows.push(`${identity}: ${kind}${detail === '' ? '' : ` (${detail})`}`)
+    }
+    if (category === '' && rows.length === 0) return ''
+    const head = `pool ${category === '' ? 'unknown' : category}/${scope === '' ? 'unknown' : scope}`
+    return rows.length === 0 ? head : `${head}: ${rows.join(', ')}`
   }
 
   /** Build and store the provider failure summary for one failed turn (doc 120 D1). */
   private recordProviderFailure(jobId: string, error: unknown): void {
     const attempts = this.providerAttempts.get(jobId) ?? []
-    const row = typeof error === 'object' && error !== null ? error as Record<string, unknown> : {}
+    const outer = typeof error === 'object' && error !== null ? error as Record<string, unknown> : {}
+    // turn/end carries the unified LlmFailure (code/message/provider/model/pool);
+    // some callers wrap it under `failure`.
+    const row = typeof outer.failure === 'object' && outer.failure !== null
+      ? outer.failure as Record<string, unknown>
+      : outer
     const code = typeof row.code === 'string' ? row.code : 'UNKNOWN'
     const message = typeof row.message === 'string' ? row.message.replace(/\s+/gu, ' ').trim().slice(0, 400) : ''
-    const final = `${code}${message === '' ? '' : `: ${message}`}`
+    const provider = typeof row.provider === 'string' ? row.provider : ''
+    const model = typeof row.model === 'string' ? row.model : ''
+    const route = provider === '' && model === '' ? '' : `${provider === '' ? 'provider' : provider}/${model === '' ? 'model' : model} `
+    const pool = this.formatPoolFailure(row.pool)
+    const final = `${route}${code}${message === '' ? '' : `: ${message}`}${pool === '' ? '' : ` [${pool}]`}`
     const parts = [...attempts.slice(-4)]
     if (!parts.some(part => part.includes(code))) parts.push(`final: ${final}`)
-    else parts.push(`final: ${code}`)
+    else parts.push(`final: ${route}${code}${pool === '' ? '' : ` [${pool}]`}`)
     const summary = parts.join('; ')
     this.providerFailureByJob.set(jobId, {
       summary: summary.length > 1000 ? `${summary.slice(0, 999)}…` : summary,

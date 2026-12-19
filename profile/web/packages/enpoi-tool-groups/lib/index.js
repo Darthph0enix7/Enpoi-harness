@@ -434,7 +434,8 @@ function resolveToolGroups(document, options = {}) {
 function preAttachFor(catalog, seat) {
   const override = catalog.seats.get(seat);
   const mandatory = catalog.groups.filter((group) => group.preAttach.includes(seat)).map((group) => group.id);
-  const candidates = override === void 0 ? mandatory : [...expandLegacyGroupIds(override), ...mandatory];
+  const shippedSeat = SHIPPED_SEAT_PREATTACH[seat] ?? [];
+  const candidates = override === void 0 ? [...shippedSeat, ...mandatory] : [...expandLegacyGroupIds(override), ...mandatory];
   return sortGroupIds(candidates.filter((id) => {
     const group = catalog.byId.get(id);
     return group !== void 0 && group.enabled && groupAllowedForSeat(catalog, group, seat);
@@ -624,7 +625,7 @@ function renderMenuText(catalog, attached, pending = [], seat) {
     ...lines
   ].join("\n");
 }
-var SHIPPED_SEAT_POLICIES, LEGACY_GROUP_ALIASES, DEFAULT_AUTO_DETACH_TURNS, SHIPPED_TOOL_GROUPS, GROUP_ORDER, RETIRED_MEMBER_ALIASES, migratedMemberWarnings, LEGACY_RENAMED_ALIASES, COUNCIL_LABEL_SEATS, RESERVED_PRESENTATION_NAMES, META_TOOL_EXEMPT;
+var SHIPPED_SEAT_POLICIES, SHIPPED_SEAT_PREATTACH, LEGACY_GROUP_ALIASES, DEFAULT_AUTO_DETACH_TURNS, SHIPPED_TOOL_GROUPS, GROUP_ORDER, RETIRED_MEMBER_ALIASES, migratedMemberWarnings, LEGACY_RENAMED_ALIASES, COUNCIL_LABEL_SEATS, RESERVED_PRESENTATION_NAMES, META_TOOL_EXEMPT;
 var init_catalog = __esm({
   "src/catalog.ts"() {
     "use strict";
@@ -654,6 +655,9 @@ var init_catalog = __esm({
           "peer-admin": true
         })
       })
+    });
+    SHIPPED_SEAT_PREATTACH = Object.freeze({
+      jarvis: Object.freeze(["peer"])
     });
     LEGACY_GROUP_ALIASES = Object.freeze({
       whiteboard: Object.freeze(["board"]),

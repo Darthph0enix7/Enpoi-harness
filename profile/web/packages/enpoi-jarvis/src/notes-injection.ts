@@ -247,7 +247,10 @@ export function parseNotesResult(raw: unknown): NoteItem[] {
     }
     if (item === null || typeof item !== 'object' || Array.isArray(item)) return
     const record = item as Record<string, unknown>
-    const text = firstString(record, ['text', 'note', 'body', 'value', 'content'])
+    // Hub `notes_for` returns {notes:[{id,title,item,tokens,matched}]}: `item`
+    // is the short labelled line, `title` its label. Other producers use
+    // text/note/body/value/content.
+    const text = firstString(record, ['item', 'text', 'note', 'body', 'value', 'content'])
     if (text === undefined) return
     const label = firstString(record, ['label', 'title', 'kind', 'name'])
     notes.push({ ...label === undefined ? {} : { label: label.slice(0, 64) }, text: text.slice(0, 1000) })
@@ -261,7 +264,7 @@ export function parseNotesResult(raw: unknown): NoteItem[] {
       const record = value as Record<string, unknown>
       if (Array.isArray(record.notes)) {
         for (const item of record.notes) push(item)
-        return true
+        return notes.length > 0
       }
       if (typeof record.text === 'string' || typeof record.note === 'string' || typeof record.body === 'string') {
         push(record)

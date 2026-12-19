@@ -169,9 +169,9 @@ var init_remote = __esm({
 });
 
 // src/index.ts
-import { existsSync as existsSync8, mkdirSync as mkdirSync7, readdirSync as readdirSync2, readFileSync as readFileSync6, rmSync as rmSync2 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { join as join6 } from "node:path";
+import { existsSync as existsSync8, mkdirSync as mkdirSync7, readdirSync as readdirSync3, readFileSync as readFileSync7, rmSync as rmSync2 } from "node:fs";
+import { homedir as homedir3 } from "node:os";
+import { join as join7 } from "node:path";
 import { scopeOf } from "@deepseek-ai/dsh-scope";
 import Schema from "@deepseek-ai/schemastery";
 
@@ -313,6 +313,51 @@ function buildResultUsage(tokens, detail, extended) {
 }
 
 // src/effects.ts
+var DEFAULT_HUB_READ_ONLY_TOOLS = [
+  "notes_for",
+  "notes_search",
+  "devices_status",
+  "knowledge_search",
+  "knowledge_facts",
+  "calendar_agenda",
+  "calendar_events_list",
+  "tasks_list",
+  "task_list",
+  "unical_events",
+  "unical_changes",
+  "unical_course_rules_list",
+  "operator_rules_list",
+  "automation_list",
+  "automation_status",
+  "automation_get",
+  "automation_history",
+  "automation_candidates_list",
+  "automation_playbook_get",
+  "approval_status",
+  "report_progress",
+  "collection_list",
+  "collection_get",
+  "collection_search",
+  "index_list",
+  "playbook_get",
+  "learning_suggestions_list",
+  "fast_tool_list",
+  "memory_search",
+  "memory_list",
+  "memory_get",
+  "revoked"
+];
+function matchesHubReadOnlyTool(name2, allowList = DEFAULT_HUB_READ_ONLY_TOOLS) {
+  for (const entry of allowList) {
+    const pattern = entry.trim();
+    if (pattern === "") continue;
+    if (matchesToolPattern(name2, pattern)) return true;
+    for (const prefix of ["mcp__jarvis-hub__", "mcp__jarvis__"]) {
+      if (matchesToolPattern(name2, `${prefix}${pattern}`)) return true;
+    }
+  }
+  return false;
+}
 var DEFAULT_READ_ONLY_COMMANDS = [
   "ls",
   "du",
@@ -742,6 +787,9 @@ function classifyToolCall(call, settings = {}) {
   const patterns = settings.readOnlyTools ?? DEFAULT_READ_ONLY_TOOLS;
   if (patterns.some((pattern) => matchesToolPattern(name2, pattern))) return { writeClass: false, reason: "read-only tool allowlist" };
   if (call.readOnlyHint === true) return { writeClass: false, reason: "tool declared readOnlyHint" };
+  if (call.readOnlyHint !== false && matchesHubReadOnlyTool(name2, settings.hubReadOnlyTools ?? DEFAULT_HUB_READ_ONLY_TOOLS)) {
+    return { writeClass: false, reason: "hub MCP read-only allowlist" };
+  }
   if (SHELL_TOOLS.has(name2)) {
     const command = shellCommandOf(call.arguments);
     if (command === void 0) return { writeClass: true, reason: "shell call without a readable command" };
@@ -752,10 +800,11 @@ function classifyToolCall(call, settings = {}) {
   if (name2.startsWith("mcp__")) return { writeClass: true, reason: "MCP tool without readOnlyHint" };
   return { writeClass: true, reason: "unknown tool" };
 }
-function toolReadOnlyMetadata(name2, definition, readOnlyTools = DEFAULT_READ_ONLY_TOOLS) {
+function toolReadOnlyMetadata(name2, definition, readOnlyTools = DEFAULT_READ_ONLY_TOOLS, hubReadOnlyTools = DEFAULT_HUB_READ_ONLY_TOOLS) {
   const hintValue = definition?.annotations?.readOnlyHint;
   if (hintValue === true || definition?.readOnly === true) return { readOnly: true, readOnlyHint: true };
   if (hintValue === false || definition?.readOnly === false) return { readOnly: false, readOnlyHint: false };
+  if (matchesHubReadOnlyTool(name2, hubReadOnlyTools)) return { readOnly: true };
   if (name2.startsWith("mcp__")) return { readOnly: false };
   if (name2 === "mcp") return { readOnly: false };
   const readOnly = !WRITE_CLASS_SET.has(name2) && readOnlyTools.some((pattern) => matchesToolPattern(name2, pattern));
@@ -990,19 +1039,19 @@ var EmbedMonitor = class {
     } catch (error) {
       return unavailable(error instanceof Error ? error.message : String(error));
     }
-    const outcome = await new Promise((resolve3) => {
+    const outcome = await new Promise((resolve4) => {
       const timer = setTimeout(() => {
-        resolve3({ kind: "timeout" });
+        resolve4({ kind: "timeout" });
       }, timeoutMs);
       timer.unref?.();
       call.then(
         (vectors2) => {
           clearTimeout(timer);
-          resolve3({ kind: "vectors", vectors: vectors2 });
+          resolve4({ kind: "vectors", vectors: vectors2 });
         },
         () => {
           clearTimeout(timer);
-          resolve3({ kind: "vectors", vectors: void 0 });
+          resolve4({ kind: "vectors", vectors: void 0 });
         }
       );
     });
@@ -1381,6 +1430,22 @@ var DEFAULT_READ_ONLY_TOOLS = [
   "read_image",
   "glob",
   "grep",
+  // Peer read-only tools (doc 120 C1 / H2): discovery, status, asks and result reads.
+  "peer_status",
+  "peer_sessions",
+  "peer_find",
+  "peer_asks",
+  "peer_result",
+  "peer_device_info",
+  "peer_models",
+  "peer_providers",
+  "peer_settings_get",
+  "peer_debug",
+  "peer_fs_read",
+  "peer_fs_list",
+  "peer_fs_stat",
+  "peer_fs_grep",
+  "peer_sysinfo",
   "list_mcp_resources",
   "list_mcp_resource_templates",
   "read_mcp_resource",
@@ -1438,7 +1503,7 @@ var WorkerCore = class {
     this.now = options.now ?? Date.now;
     this.hooks = {
       event: (input) => {
-        if (input.type === "job.activity" && !this.options.settings().debug && input.kind !== "route.refused" && input.kind !== "effects.unknown") return;
+        if (input.type === "job.activity" && !this.options.settings().debug && input.kind !== "route.refused" && input.kind !== "effects.unknown" && input.kind !== "quota.parked" && input.kind !== "quota.resumed") return;
         this.emit(input);
       },
       started: (jobId2, sessionId) => {
@@ -1965,7 +2030,8 @@ ${finalSummary}` : ""}`.slice(0, 4096);
     const settings = this.options.settings();
     const verdict = classifyToolCall(call, {
       readOnlyTools: settings.readOnlyTools,
-      readOnlyCommands: settings.readOnlyCommands
+      readOnlyCommands: settings.readOnlyCommands,
+      ...settings.readOnlyHubTools === void 0 ? {} : { hubReadOnlyTools: settings.readOnlyHubTools }
     });
     if (verdict.writeClass) {
       this.mutatingJobs.add(jobId2);
@@ -2076,7 +2142,7 @@ ${finalSummary}` : ""}`.slice(0, 4096);
     const openedAt = this.now();
     const expiresAt = openedAt + this.options.settings().askTimeoutMs;
     const effectClass = effect !== void 0 && EFFECT_CLASSES.has(effect) ? effect : void 0;
-    const answer2 = new Promise((resolve3) => {
+    const answer2 = new Promise((resolve4) => {
       const ask = {
         askId: askId2,
         jobId: jobId2,
@@ -2088,7 +2154,7 @@ ${finalSummary}` : ""}`.slice(0, 4096);
         ...effectClass === void 0 ? {} : { effect: effectClass },
         openedAt,
         expiresAt,
-        resolve: resolve3,
+        resolve: resolve4,
         timer: void 0
       };
       ask.timer = setTimeout(() => {
@@ -2288,7 +2354,7 @@ async function syncJarvisCapabilities(settings, serverNames, ownershipFile) {
       writeOwnedCapabilityKeys(ownershipFile, [...nextOwned]);
       return { added: added.sort(), removed: removed.sort() };
     } catch {
-      await new Promise((resolve3) => setTimeout(resolve3, 150 * (attempt + 1)));
+      await new Promise((resolve4) => setTimeout(resolve4, 150 * (attempt + 1)));
     }
   }
   return { added: [], removed: [] };
@@ -3497,8 +3563,7 @@ function readToolManifest(toolsDir) {
         continue;
       }
       const explicitName = typeof r.name === "string" && r.name.trim() !== "" ? r.name.trim() : "";
-      const migrated = explicitName.startsWith("jarvis_") && !/^jarvis_(?:user_|memory_|settings_|mcp_|skill_|tool_|role_|seat_groups_|learning_)/u.test(explicitName) ? `jarvis_user_${explicitName.slice("jarvis_".length)}` : explicitName;
-      const toolName = migrated !== "" ? migrated : `jarvis_user_${id}`;
+      const toolName = canonicalJarvisToolName(id, explicitName);
       if (seen.has(toolName)) {
         errors.push(`${id}: duplicate tool name ${toolName}`);
         continue;
@@ -3525,6 +3590,14 @@ function readToolManifest(toolsDir) {
   } catch (error) {
     return { tools: [], errors: [error instanceof Error ? error.message : String(error)] };
   }
+}
+function canonicalJarvisToolName(id, explicitName) {
+  const explicit = typeof explicitName === "string" ? explicitName.trim() : "";
+  if (explicit === "") return `jarvis_user_${id}`;
+  if (/^jarvis_(?:memory_|settings_|mcp_|skill_|tool_|role_|seat_groups_|learning_)/u.test(explicit)) return explicit;
+  if (explicit.startsWith("jarvis_user_")) return explicit;
+  if (explicit.startsWith("jarvis_")) return `jarvis_user_${explicit.slice("jarvis_".length)}`;
+  return `jarvis_user_${explicit}`;
 }
 function registerPresetToolsDir(ctx, toolsDir, log) {
   mkdirSync3(toolsDir, { recursive: true });
@@ -4014,6 +4087,9 @@ var SHIPPED_SEAT_POLICIES = Object.freeze({
     })
   })
 });
+var SHIPPED_SEAT_PREATTACH = Object.freeze({
+  jarvis: Object.freeze(["peer"])
+});
 var LEGACY_GROUP_ALIASES = Object.freeze({
   whiteboard: Object.freeze(["board"]),
   context: Object.freeze(["recall"]),
@@ -4070,16 +4146,18 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
     // Static for every root seat (and Jarvis): answer_child/escalate_to_user
     // only matter while a child is parked, and the pair is tiny (~1.7k chars),
     // so an on-demand attach would cost a whole turn while a child waits.
-    // list_subagent_models is conditional (registered only where
-    // modelDiscovery is on, e.g. Jarvis) and stays grouped so a group filter
-    // can still hide it.
+    // switch_child_model rides here too: a parent reacting to a quota-park
+    // notice must be able to reroute the parked child without spending a turn
+    // attaching another group. list_subagent_models is conditional (registered
+    // only where modelDiscovery is on, e.g. Jarvis) and stays grouped so a
+    // group filter can still hide it.
     id: "agents",
     label: "Agents",
     purpose: "answer a child question and escalate a blocked child to the user",
     mode: "static",
     preAttach: [],
     enabled: true,
-    members: ["answer_child", "escalate_to_user", "list_subagent_models"]
+    members: ["answer_child", "escalate_to_user", "list_subagent_models", "switch_child_model"]
   },
   {
     id: "fleet",
@@ -4999,7 +5077,7 @@ async function registerJarvisRoles(ctx, roles = defaultJarvisRoles(), routeOverr
         return async () => {
         };
       }
-      await new Promise((resolve3) => setTimeout(resolve3, 50 * (attempt + 1)));
+      await new Promise((resolve4) => setTimeout(resolve4, 50 * (attempt + 1)));
     }
   }
   return async () => {
@@ -5503,7 +5581,7 @@ ${raw}`;
       }
     }
     const timeoutMs = typeof request.timeoutMs === "number" && Number.isFinite(request.timeoutMs) && request.timeoutMs > 0 ? Math.min(request.timeoutMs, 6e5) : 6e4;
-    const name2 = typeof request.name === "string" && request.name.trim() !== "" ? request.name.trim() : `jarvis_user_${id}`;
+    const name2 = canonicalJarvisToolName(id, typeof request.name === "string" ? request.name : void 0);
     const row = { id, name: name2, description, command, args: finalArgs, params, timeoutMs, ...request.readOnly === true ? { readOnly: true } : {} };
     try {
       this.writeManifest(manifest.shape, [...manifest.rows, row]);
@@ -5668,7 +5746,7 @@ ${raw}`;
         if (!conflict || expectedRevision !== void 0 || attempt === 3) {
           return { ok: false, conflict, reason: reasonOf(error) };
         }
-        await new Promise((resolve3) => setTimeout(resolve3, 40 * (attempt + 1)));
+        await new Promise((resolve4) => setTimeout(resolve4, 40 * (attempt + 1)));
       }
     }
     return { ok: false, conflict: true, reason: "the jarvis settings namespace kept changing" };
@@ -6061,10 +6139,10 @@ var ProtocolEndpoint = class {
     server.on("upgrade", (req, socket, head) => {
       void this.upgrade(req, socket, head);
     });
-    await new Promise((resolve3, reject) => {
+    await new Promise((resolve4, reject) => {
       server.once("error", reject);
       server.listen(this.options.port, this.options.host ?? "127.0.0.1", () => {
-        resolve3();
+        resolve4();
       });
     });
     const address = server.address();
@@ -6083,15 +6161,15 @@ var ProtocolEndpoint = class {
     this.server = void 0;
     this.wss = void 0;
     await Promise.all([
-      server === void 0 ? Promise.resolve() : new Promise((resolve3) => {
+      server === void 0 ? Promise.resolve() : new Promise((resolve4) => {
         server.close(() => {
-          resolve3();
+          resolve4();
         });
         server.closeAllConnections?.();
       }),
-      wss === void 0 ? Promise.resolve() : new Promise((resolve3) => {
+      wss === void 0 ? Promise.resolve() : new Promise((resolve4) => {
         wss.close(() => {
-          resolve3();
+          resolve4();
         });
       })
     ]);
@@ -6549,7 +6627,7 @@ var ToolCallGateway = class {
       } catch {
         definition = void 0;
       }
-      const metadata = toolReadOnlyMetadata(schema.name, definition, DEFAULT_READ_ONLY_TOOLS);
+      const metadata = toolReadOnlyMetadata(schema.name, definition, DEFAULT_READ_ONLY_TOOLS, this.options.hubReadOnlyTools?.() ?? DEFAULT_HUB_READ_ONLY_TOOLS);
       return {
         name: schema.name,
         description: bounded2(schema.description ?? "", MAX_DESCRIPTION),
@@ -7710,7 +7788,7 @@ function parseNotesResult(raw) {
     }
     if (item === null || typeof item !== "object" || Array.isArray(item)) return;
     const record2 = item;
-    const text2 = firstString(record2, ["text", "note", "body", "value", "content"]);
+    const text2 = firstString(record2, ["item", "text", "note", "body", "value", "content"]);
     if (text2 === void 0) return;
     const label = firstString(record2, ["label", "title", "kind", "name"]);
     notes.push({ ...label === void 0 ? {} : { label: label.slice(0, 64) }, text: text2.slice(0, 1e3) });
@@ -7724,7 +7802,7 @@ function parseNotesResult(raw) {
       const record2 = value;
       if (Array.isArray(record2.notes)) {
         for (const item of record2.notes) push(item);
-        return true;
+        return notes.length > 0;
       }
       if (typeof record2.text === "string" || typeof record2.note === "string" || typeof record2.body === "string") {
         push(record2);
@@ -7803,9 +7881,9 @@ async function callHubNotesFor(input) {
   let timer;
   try {
     const call = Promise.resolve().then(() => definition.execute(args, execution));
-    const timeout = new Promise((resolve3) => {
+    const timeout = new Promise((resolve4) => {
       timer = setTimeout(() => {
-        resolve3(void 0);
+        resolve4(void 0);
       }, timeoutMs);
       timer.unref?.();
     });
@@ -8380,24 +8458,72 @@ ${brief}`],
   /** Whether one LlmFailure-like error names a provider/route failure rather than a tool or harness bug. */
   isProviderFailure(error) {
     if (typeof error !== "object" || error === null) return false;
-    const row = error;
+    const outer = error;
+    const row = typeof outer.failure === "object" && outer.failure !== null ? outer.failure : outer;
     const code = typeof row.code === "string" ? row.code : "";
     if (code === "TOOL_ACTIVATION_FAILED" || code === "UNKNOWN") return false;
-    if (["MODEL_CHAIN_EXHAUSTED", "PROVIDER_POOL_EXHAUSTED", "TIMEOUT", "EMPTY_RESPONSE", "STREAM_CUT", "STREAM_CLOSED", "MALFORMED_RESPONSE", "RATE_LIMIT", "SERVER", "TRANSPORT", "AUTH", "QUOTA", "ENTITLEMENT_GATED", "UPSTREAM"].includes(code)) return true;
-    if (/PROVIDER|ROUTE|CHAIN|POOL|TIMEOUT|EMPTY|STREAM|TRANSPORT|UPSTREAM|RATE|QUOTA|AUTH|SERVER/i.test(code)) return true;
+    if ([
+      "MODEL_CHAIN_EXHAUSTED",
+      "PROVIDER_POOL_EXHAUSTED",
+      "TIMEOUT",
+      "IDLE_TIMEOUT",
+      "EMPTY_RESPONSE",
+      "STREAM_CUT",
+      "STREAM_CLOSED",
+      "MALFORMED_RESPONSE",
+      "INVALID_RESPONSE",
+      "RATE_LIMIT",
+      "SERVER",
+      "TRANSPORT",
+      "AUTH",
+      "QUOTA",
+      "ACCOUNT_QUOTA",
+      "ENTITLEMENT_GATED",
+      "FREE_TIER_GATED",
+      "POLICY_REFUSAL",
+      "CONTENT_REFUSED",
+      "UPSTREAM"
+    ].includes(code)) return true;
+    if (/PROVIDER|ROUTE|CHAIN|POOL|TIMEOUT|EMPTY|STREAM|TRANSPORT|UPSTREAM|RATE|QUOTA|AUTH|SERVER|IDLE/i.test(code)) return true;
+    if (typeof row.pool === "object" && row.pool !== null) return true;
     const message = typeof row.message === "string" ? row.message : "";
-    return /exhausted|all routes|provider.*(unavailable|failed|timeout)|timed? ?out|empty response|connection error/i.test(message);
+    return /exhausted|all routes|provider.*(unavailable|failed|timeout)|timed? ?out|idle timeout|empty (response|answer)|connection error/i.test(message);
+  }
+  /** Render the unified LlmFailure.pool summary (category/scope + attempts). */
+  formatPoolFailure(pool) {
+    if (typeof pool !== "object" || pool === null) return "";
+    const raw = pool;
+    const category = typeof raw.category === "string" ? raw.category : "";
+    const scope = typeof raw.scope === "string" ? raw.scope : "";
+    const attempts = Array.isArray(raw.attempts) ? raw.attempts : [];
+    const rows = [];
+    for (const item of attempts.slice(0, 8)) {
+      if (typeof item !== "object" || item === null) continue;
+      const record = item;
+      const identity = typeof record.identity === "string" ? record.identity : "identity";
+      const kind = typeof record.category === "string" ? record.category : "unknown";
+      const detail = typeof record.detail === "string" ? record.detail.replace(/\s+/gu, " ").trim().slice(0, 160) : "";
+      rows.push(`${identity}: ${kind}${detail === "" ? "" : ` (${detail})`}`);
+    }
+    if (category === "" && rows.length === 0) return "";
+    const head = `pool ${category === "" ? "unknown" : category}/${scope === "" ? "unknown" : scope}`;
+    return rows.length === 0 ? head : `${head}: ${rows.join(", ")}`;
   }
   /** Build and store the provider failure summary for one failed turn (doc 120 D1). */
   recordProviderFailure(jobId2, error) {
     const attempts = this.providerAttempts.get(jobId2) ?? [];
-    const row = typeof error === "object" && error !== null ? error : {};
+    const outer = typeof error === "object" && error !== null ? error : {};
+    const row = typeof outer.failure === "object" && outer.failure !== null ? outer.failure : outer;
     const code = typeof row.code === "string" ? row.code : "UNKNOWN";
     const message = typeof row.message === "string" ? row.message.replace(/\s+/gu, " ").trim().slice(0, 400) : "";
-    const final = `${code}${message === "" ? "" : `: ${message}`}`;
+    const provider = typeof row.provider === "string" ? row.provider : "";
+    const model = typeof row.model === "string" ? row.model : "";
+    const route = provider === "" && model === "" ? "" : `${provider === "" ? "provider" : provider}/${model === "" ? "model" : model} `;
+    const pool = this.formatPoolFailure(row.pool);
+    const final = `${route}${code}${message === "" ? "" : `: ${message}`}${pool === "" ? "" : ` [${pool}]`}`;
     const parts = [...attempts.slice(-4)];
     if (!parts.some((part) => part.includes(code))) parts.push(`final: ${final}`);
-    else parts.push(`final: ${code}`);
+    else parts.push(`final: ${route}${code}${pool === "" ? "" : ` [${pool}]`}`);
     const summary = parts.join("; ");
     this.providerFailureByJob.set(jobId2, {
       summary: summary.length > 1e3 ? `${summary.slice(0, 999)}\u2026` : summary,
@@ -8486,6 +8612,25 @@ ${brief}`],
         this.noteToolCall(job.jobId, data.name, {
           ...parsedArgs === void 0 ? {} : { arguments: parsedArgs },
           ...readOnlyHint === void 0 ? {} : { readOnlyHint }
+        });
+        return;
+      }
+      case "quota/parked":
+      case "quota/resumed": {
+        if (this.options.quotaActivity?.() !== true) return;
+        const data = event.data;
+        const provider = typeof data.provider === "string" ? data.provider : "provider";
+        const model = typeof data.model === "string" ? data.model : "model";
+        const resetAt = typeof data.resetAt === "number" && Number.isFinite(data.resetAt) ? data.resetAt : void 0;
+        const kind = event.type === "quota/parked" ? "quota.parked" : "quota.resumed";
+        hooks.event({
+          type: "job.activity",
+          jobId: job.jobId,
+          fence: job.fence,
+          kind,
+          label: `${event.type === "quota/parked" ? "waiting for quota reset of" : "resumed after quota reset of"} ${provider}/${model}`,
+          sessionId,
+          ...resetAt === void 0 ? {} : { resetAt }
         });
         return;
       }
@@ -8997,6 +9142,474 @@ var StateStore = class {
   }
 };
 
+// src/peer-policy.ts
+import { homedir as homedir2 } from "node:os";
+import { isAbsolute as isAbsolute2, normalize as normalize2, resolve as resolve3, sep } from "node:path";
+
+// ../enpoi-peer-bridge/src/pairings.ts
+import { readFileSync as readFileSync6, readdirSync as readdirSync2 } from "node:fs";
+import { dirname as dirname6, join as join6 } from "node:path";
+var PairingDocumentError = class extends Error {
+  /** Line number (1-based) the failure points at; 0 when the document is empty. */
+  line;
+  /**
+   * @param message - human-readable failure.
+   * @param line - source line, 1-based.
+   */
+  constructor(message, line) {
+    super(line > 0 ? `${message} (line ${String(line)})` : message);
+    this.name = "PairingDocumentError";
+    this.line = line;
+  }
+};
+function parsePairingDocument(raw, path) {
+  const lines = significantLines(raw);
+  if (lines.length === 0) throw new PairingDocumentError(`peer pairings ${path} is empty`, 0);
+  const [document, next] = parseBlock(lines, 0, lines[0].indent);
+  if (next !== lines.length) {
+    throw new PairingDocumentError(`peer pairings ${path} has trailing content`, lines[next].line);
+  }
+  if (!isRecord5(document)) throw new PairingDocumentError(`peer pairings ${path} must be a mapping`, 1);
+  if (document.version !== 1) throw new PairingDocumentError(`peer pairings ${path} must declare version: 1`, 1);
+  const device = requireNonEmptyString(document.device, `${path}: device`);
+  const rawList = document.pairings;
+  if (!Array.isArray(rawList)) throw new PairingDocumentError(`peer pairings ${path} must declare a pairings list`, 1);
+  const pairings = [];
+  for (const [index, entry] of rawList.entries()) {
+    if (!isRecord5(entry)) throw new PairingDocumentError(`${path}: pairings[${index}] must be a mapping`, 1);
+    pairings.push(parseEntry(entry, `${path}#pairings[${index}]`));
+  }
+  return { version: 1, device, pairings };
+}
+function readPairingDocument(path) {
+  let raw;
+  try {
+    raw = readFileSync6(path, "utf8");
+  } catch (error) {
+    throw new PairingDocumentError(
+      `peer pairings ${path} could not be read: ${error instanceof Error ? error.message : String(error)}`,
+      0
+    );
+  }
+  const stripped = raw.charCodeAt(0) === 65279 ? raw.slice(1) : raw;
+  return mergePairDirectory(parsePairingDocument(stripped, path), dirname6(path));
+}
+function mergePairDirectory(document, baseDir) {
+  const dir = process.env.DSH_CONNECTIONS_PAIRS_DIR ?? join6(baseDir, "connections", "pairs");
+  let files = [];
+  try {
+    files = readdirSync2(dir).filter((name2) => name2.endsWith(".yaml") && !name2.startsWith(".")).sort();
+  } catch {
+    return document;
+  }
+  const entries = [];
+  for (const file of files) {
+    try {
+      const raw = readFileSync6(join6(dir, file), "utf8");
+      const parsed = parsePairingDocument(raw, join6(dir, file));
+      entries.push(...parsed.pairings.map((entry) => ({ ...entry, localDevice: parsed.device })));
+    } catch {
+    }
+  }
+  if (entries.length === 0) return document;
+  const pairAliases = new Set(entries.map((entry) => entry.alias));
+  const pairPeers = new Set(entries.map((entry) => entry.peer));
+  const fleet = document.pairings.filter((entry) => !pairAliases.has(entry.alias) && !pairPeers.has(entry.peer));
+  return { ...document, pairings: [...fleet, ...entries] };
+}
+var ALIAS_PATTERN = /^[A-Za-z0-9._-]+$/;
+function parseEntry(entry, subject) {
+  if (Object.hasOwn(entry, "token")) {
+    throw new PairingDocumentError(
+      `${subject}: ambiguous key "token" is not allowed; use "tokenHash" or "inboundToken" for inbound auth, or "outboundToken" for outbound calls`,
+      1
+    );
+  }
+  const alias = requireNonEmptyString(entry.alias, `${subject}: alias`);
+  if (!ALIAS_PATTERN.test(alias)) {
+    throw new PairingDocumentError(`${subject}: alias must match [A-Za-z0-9._-]+ (received ${JSON.stringify(alias)})`, 1);
+  }
+  const peer = requireNonEmptyString(entry.peer, `${subject}: peer`);
+  const endpoint = typeof entry.endpoint === "string" && entry.endpoint !== "" ? entry.endpoint : void 0;
+  if (endpoint !== void 0 && !/^https?:\/\//u.test(endpoint)) {
+    throw new PairingDocumentError(`${subject}: endpoint must be an http(s) URL (received ${JSON.stringify(endpoint)})`, 1);
+  }
+  const endpoints = Array.isArray(entry.endpoints) ? entry.endpoints.map((value, index) => {
+    if (typeof value !== "string" || !/^https?:\/\//u.test(value)) {
+      throw new PairingDocumentError(`${subject}: endpoints[${String(index)}] must be an http(s) URL`, 1);
+    }
+    return value;
+  }) : void 0;
+  const pairId = typeof entry.pairId === "string" && entry.pairId !== "" ? entry.pairId : void 0;
+  const localPairId = typeof entry.localPairId === "string" && entry.localPairId !== "" ? entry.localPairId : void 0;
+  const sealKey = typeof entry.sealKey === "string" && entry.sealKey !== "" ? entry.sealKey : void 0;
+  const optionalString = (key) => {
+    const value = entry[key];
+    if (value === void 0 || value === null) return void 0;
+    if (typeof value !== "string" || value === "") {
+      throw new PairingDocumentError(`${subject}: ${key} must be a non-empty string when present`, 1);
+    }
+    return value;
+  };
+  const create = entry.create === void 0 || entry.create === null ? void 0 : isRecord5(entry.create) ? entry.create : (() => {
+    throw new PairingDocumentError(`${subject}: create must be a mapping`, 1);
+  })();
+  const createRouting = parseCreateRouting(create, subject);
+  const runawayCeiling = entry.runawayCeiling === void 0 || entry.runawayCeiling === null ? void 0 : typeof entry.runawayCeiling === "number" && Number.isFinite(entry.runawayCeiling) && entry.runawayCeiling > 0 ? entry.runawayCeiling : (() => {
+    throw new PairingDocumentError(`${subject}: runawayCeiling must be a positive number`, 1);
+  })();
+  const exposure = optionalString("exposure");
+  if (exposure !== void 0 && exposure !== "answer-only" && exposure !== "debug" && exposure !== "full") {
+    throw new PairingDocumentError(`${subject}: exposure must be answer-only, debug, or full (received ${JSON.stringify(exposure)})`, 1);
+  }
+  const debug = entry.debug === void 0 || entry.debug === null ? void 0 : typeof entry.debug === "boolean" ? entry.debug : (() => {
+    throw new PairingDocumentError(`${subject}: debug must be a boolean when present`, 1);
+  })();
+  const outboundToken = optionalString("outboundToken");
+  const remoteSessionId = optionalString("remoteSessionId");
+  const remoteAlias = optionalString("remoteAlias");
+  if (remoteAlias !== void 0 && !ALIAS_PATTERN.test(remoteAlias)) {
+    throw new PairingDocumentError(`${subject}: remoteAlias must match [A-Za-z0-9._-]+ (received ${JSON.stringify(remoteAlias)})`, 1);
+  }
+  const sessionId = optionalString("sessionId");
+  return {
+    alias,
+    peer,
+    ...endpoint === void 0 ? {} : { endpoint },
+    ...endpoints === void 0 ? {} : { endpoints },
+    ...pairId === void 0 ? {} : { pairId },
+    ...localPairId === void 0 ? {} : { localPairId },
+    ...remoteAlias === void 0 ? {} : { remoteAlias },
+    ...sealKey === void 0 ? {} : { sealKey },
+    ...exposure === void 0 ? {} : { exposure },
+    ...debug === void 0 ? {} : { debug },
+    ...outboundToken === void 0 ? {} : { outboundToken },
+    ...remoteSessionId === void 0 ? {} : { remoteSessionId },
+    ...sessionId === void 0 ? {} : { sessionId },
+    ...create === void 0 ? {} : { create },
+    ...createRouting === void 0 ? {} : { createRouting },
+    ...runawayCeiling === void 0 ? {} : { runawayCeiling }
+  };
+}
+function parseCreateRouting(create, subject) {
+  if (create === void 0) return void 0;
+  const provider = createField(create, "provider", subject);
+  const model = createField(create, "model", subject);
+  if (provider === void 0 && model === void 0) return void 0;
+  if (provider === void 0 || model === void 0) {
+    throw new PairingDocumentError(`${subject}: create.provider and create.model must be provided together`, 1);
+  }
+  const chain = createField(create, "chain", subject);
+  const reasoningEffort = createField(create, "reasoningEffort", subject);
+  return {
+    provider,
+    model,
+    ...chain === void 0 ? {} : { chain },
+    ...reasoningEffort === void 0 ? {} : { reasoningEffort }
+  };
+}
+function createField(create, key, subject) {
+  const value = create[key];
+  if (value === void 0 || value === null) return void 0;
+  if (typeof value !== "string" || value === "") {
+    throw new PairingDocumentError(`${subject}: create.${key} must be a non-empty string when present`, 1);
+  }
+  return value;
+}
+function requireNonEmptyString(value, subject) {
+  if (typeof value !== "string" || value === "") {
+    throw new PairingDocumentError(`${subject} must be a non-empty string`, 1);
+  }
+  return value;
+}
+function significantLines(raw) {
+  const out = [];
+  const rows = raw.split(/\r?\n/u);
+  for (const [index, row] of rows.entries()) {
+    const text2 = stripComment(row);
+    if (text2.trim() === "") continue;
+    out.push({
+      indent: text2.length - text2.trimStart().length,
+      text: text2.trim(),
+      line: index + 1
+    });
+  }
+  return out;
+}
+function stripComment(raw) {
+  let quote;
+  for (let index = 0; index < raw.length; index += 1) {
+    const char = raw[index];
+    if (quote !== void 0) {
+      if (char === quote) quote = void 0;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if (char === "#" && (index === 0 || /\s/u.test(raw[index - 1]))) return raw.slice(0, index);
+  }
+  return raw;
+}
+function parseBlock(lines, start, indent) {
+  const first = lines[start];
+  if (first === void 0) return [null, start];
+  if (first.indent < indent) return [null, start];
+  if (isSequenceLine(first.text)) return parseSequence(lines, start, first.indent);
+  return parseMapping(lines, start, first.indent);
+}
+function isSequenceLine(text2) {
+  return text2 === "-" || text2.startsWith("- ");
+}
+function parseMapping(lines, start, indent, firstPair) {
+  const out = {};
+  let index = start;
+  let pending = firstPair;
+  while (true) {
+    let text2;
+    let line;
+    if (pending !== void 0) {
+      text2 = pending.text;
+      line = pending.line;
+      pending = void 0;
+    } else {
+      const current = lines[index];
+      if (current === void 0 || current.indent !== indent || isSequenceLine(current.text)) break;
+      text2 = current.text;
+      line = current.line;
+      index += 1;
+    }
+    const colon = findColon(text2);
+    if (colon < 0) throw new PairingDocumentError(`expected "key: value"`, line);
+    const key = unquote(text2.slice(0, colon).trim());
+    const rest = text2.slice(colon + 1).trim();
+    if (rest === "" || rest === "|" || rest === ">") {
+      const next = lines[index];
+      if (next !== void 0 && next.indent > indent) {
+        const [value, consumed] = parseBlock(lines, index, next.indent);
+        out[key] = value;
+        index = consumed;
+      } else {
+        out[key] = null;
+      }
+    } else {
+      out[key] = parseScalar(rest, line);
+    }
+  }
+  return [out, index];
+}
+function parseSequence(lines, start, indent) {
+  const out = [];
+  let index = start;
+  while (index < lines.length) {
+    const current = lines[index];
+    if (current.indent !== indent || !isSequenceLine(current.text)) break;
+    const rest = current.text.slice(1).trim();
+    index += 1;
+    if (rest === "") {
+      const next2 = lines[index];
+      if (next2 !== void 0 && next2.indent > indent) {
+        const [value2, consumed2] = parseBlock(lines, index, next2.indent);
+        out.push(value2);
+        index = consumed2;
+      } else {
+        out.push(null);
+      }
+      continue;
+    }
+    const colon = findColon(rest);
+    if (colon < 0) {
+      out.push(parseScalar(rest, current.line));
+      continue;
+    }
+    const next = lines[index];
+    const childIndent = next !== void 0 && next.indent > indent ? next.indent : indent + 2;
+    const [value, consumed] = parseMapping(lines, index, childIndent, { text: rest, line: current.line });
+    out.push(value);
+    index = consumed;
+  }
+  return [out, index];
+}
+function findColon(text2) {
+  let quote;
+  for (let index = 0; index < text2.length; index += 1) {
+    const char = text2[index];
+    if (quote !== void 0) {
+      if (char === quote) quote = void 0;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if (char === ":") return index;
+  }
+  return -1;
+}
+function parseScalar(text2, line) {
+  if (text2 === "null" || text2 === "~") return null;
+  if (text2 === "true") return true;
+  if (text2 === "false") return false;
+  if (text2 === "[]") return [];
+  if (text2 === "{}") return {};
+  if (/^-?\d+$/u.test(text2)) return Number.parseInt(text2, 10);
+  if (/^-?\d+\.\d+$/u.test(text2)) return Number.parseFloat(text2);
+  if (text2.startsWith('"') && text2.endsWith('"') || text2.startsWith("'") && text2.endsWith("'")) {
+    return unquote(text2);
+  }
+  if (text2.startsWith('"') || text2.startsWith("'")) {
+    throw new PairingDocumentError("unterminated quoted scalar", line);
+  }
+  return text2;
+}
+function unquote(text2) {
+  if (text2.length >= 2 && text2.startsWith('"') && text2.endsWith('"')) {
+    return text2.slice(1, -1).replace(/\\(["\\nt])/gu, (_match, escape) => {
+      if (escape === "n") return "\n";
+      if (escape === "t") return "	";
+      return escape;
+    });
+  }
+  if (text2.length >= 2 && text2.startsWith("'") && text2.endsWith("'")) {
+    return text2.slice(1, -1).replace(/''/gu, "'");
+  }
+  return text2;
+}
+function isRecord5(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// src/peer-policy.ts
+var PEER_DESTRUCTIVE_TOOLS = Object.freeze([
+  "peer_exec",
+  "peer_fs_write",
+  "peer_settings_set",
+  "peer_update",
+  "peer_restart"
+]);
+var DEFAULT_PEER_ALLOWED_WORKSPACES = Object.freeze(["~"]);
+var SELF_NAMES = /* @__PURE__ */ new Set(["self", "local", "localhost", "127.0.0.1"]);
+function pairedDevices(pairingsPath) {
+  const aliases = [];
+  const nameToAlias = /* @__PURE__ */ new Map();
+  try {
+    const doc = readPairingDocument(pairingsPath);
+    for (const entry of doc.pairings) {
+      if (entry.endpoint === void 0) continue;
+      const alias = entry.alias.trim();
+      if (alias === "") continue;
+      if (!aliases.includes(alias)) aliases.push(alias);
+      if (entry.peer.trim() !== "") nameToAlias.set(entry.peer.trim(), alias);
+    }
+  } catch {
+  }
+  return { aliases, nameToAlias };
+}
+function defaultPeerPairingsPath(env = process.env) {
+  const home = env.DSH_HOME !== void 0 && env.DSH_HOME !== "" ? env.DSH_HOME : resolve3(homedir2(), ".dsh");
+  return resolve3(home, "pairings.yaml");
+}
+function expandWorkspace(value, home) {
+  const trimmed = value.trim();
+  if (trimmed === "~") return normalize2(home);
+  if (trimmed.startsWith("~/")) return normalize2(resolve3(home, trimmed.slice(2)));
+  return isAbsolute2(trimmed) ? normalize2(trimmed) : normalize2(resolve3(home, trimmed));
+}
+function resolvePeerPolicy(settings, options = {}) {
+  const home = options.home ?? homedir2();
+  const pairingsPath = options.pairingsPath ?? defaultPeerPairingsPath();
+  const paired = pairedDevices(pairingsPath);
+  const configuredDevices = (settings?.allowedDevices ?? []).map((entry) => entry.trim()).filter((entry) => entry !== "");
+  const allowedDevices = configuredDevices.length === 0 ? ["self", ...paired.aliases] : configuredDevices;
+  const configuredWorkspaces = (settings?.allowedWorkspaces ?? []).map((entry) => entry.trim()).filter((entry) => entry !== "");
+  const allowedWorkspaces = (configuredWorkspaces.length === 0 ? [...DEFAULT_PEER_ALLOWED_WORKSPACES] : configuredWorkspaces).map((entry) => entry === "*" ? "*" : expandWorkspace(entry, home));
+  return {
+    allowedDevices,
+    allowedWorkspaces,
+    allowDestructive: settings?.allowDestructive === true,
+    pairedAliases: paired.aliases,
+    nameToAlias: paired.nameToAlias
+  };
+}
+function stringArgs(args) {
+  return args !== null && typeof args === "object" && !Array.isArray(args) ? args : {};
+}
+function targetDevices(args) {
+  const out = [];
+  for (const key of ["alias", "device", "peer", "target", "to"]) {
+    const value = args[key];
+    if (typeof value === "string" && value.trim() !== "") out.push(value.trim());
+    else if (Array.isArray(value)) {
+      for (const item of value) if (typeof item === "string" && item.trim() !== "") out.push(item.trim());
+    }
+  }
+  return [...new Set(out)];
+}
+function deviceAllowed(targets, policy) {
+  const allowed = new Set(policy.allowedDevices.map((name2) => name2.toLowerCase()));
+  if (allowed.has("*")) return true;
+  if (targets.length === 0) {
+    if (policy.pairedAliases.length === 0) return allowed.has("self") || allowed.has("local");
+    return policy.pairedAliases.every((alias) => allowed.has(alias.toLowerCase()));
+  }
+  for (const target of targets) {
+    const lower = target.toLowerCase();
+    if (SELF_NAMES.has(lower) && (allowed.has("self") || allowed.has("local"))) continue;
+    if (allowed.has(lower)) continue;
+    const mapped = policy.nameToAlias.get(target) ?? policy.nameToAlias.get(lower);
+    if (mapped !== void 0 && allowed.has(mapped.toLowerCase())) continue;
+    return false;
+  }
+  return true;
+}
+function pathUnderRoot(candidate, root, home) {
+  if (root === "*") return true;
+  const path = expandWorkspace(candidate, home);
+  return path === root || path.startsWith(`${root}${sep}`);
+}
+function workspaceTargets(args) {
+  const out = [];
+  for (const key of ["cwd", "path", "workspace", "directory", "dir"]) {
+    const value = args[key];
+    if (typeof value === "string" && value.trim() !== "") out.push(value.trim());
+    else if (Array.isArray(value)) {
+      for (const item of value) if (typeof item === "string" && item.trim() !== "") out.push(item.trim());
+    }
+  }
+  return [...new Set(out)];
+}
+function workspacesAllowed(targets, policy, home) {
+  if (targets.length === 0) return true;
+  return targets.every((target) => policy.allowedWorkspaces.some((root) => pathUnderRoot(target, root, home)));
+}
+function decidePeerTool(toolName, args, policy, home = homedir2()) {
+  if (!toolName.startsWith("peer_")) return void 0;
+  const record = stringArgs(args);
+  const destructive = PEER_DESTRUCTIVE_TOOLS.includes(toolName);
+  if (destructive && !policy.allowDestructive) {
+    return {
+      kind: "ask",
+      reason: `${toolName} is a destructive peer-admin tool; it asks unless the operator sets enpoi-jarvis peer.allowDestructive or an operator permission row allows it`
+    };
+  }
+  const devices = targetDevices(record);
+  if (!deviceAllowed(devices, policy)) {
+    return {
+      kind: "ask",
+      reason: `${toolName} targets ${devices.length === 0 ? "a device" : devices.join(", ")} outside the Jarvis peer allowedDevices list (${policy.allowedDevices.join(", ")})`
+    };
+  }
+  const workspaces = workspaceTargets(record);
+  if (!workspacesAllowed(workspaces, policy, home)) {
+    return {
+      kind: "ask",
+      reason: `${toolName} targets a workspace outside the Jarvis peer allowedWorkspaces list (${policy.allowedWorkspaces.join(", ")})`
+    };
+  }
+  return { kind: "allow", reason: "within the Jarvis peer allowed devices and workspaces" };
+}
+
 // src/index.ts
 var name = "enpoi-jarvis";
 var inject = ["sessionController", "agents", "tools"];
@@ -9063,10 +9676,16 @@ var Config = Schema.object({
     timeoutMs: Schema.natural().min(1e3).default(18e5).description("Approval/question deadline, then deny/no answer.")
   }).description("Forwarded ask deadline.")),
   fullAccess: live(Schema.boolean().default(true).description("Run Jarvis sessions full-access: no local approval asks for own tools, shell, files or internal checks.")),
+  peer: live(Schema.object({
+    allowedDevices: Schema.array(Schema.string()).default([]).description('Peer target aliases the Jarvis seat may use without asking; empty means the local "self" target plus every paired device (shipped default).'),
+    allowedWorkspaces: Schema.array(Schema.string()).default(["~"]).description('Workspace roots (absolute paths or ~) the Jarvis peer tools may target without asking; "*" allows every path.'),
+    allowDestructive: Schema.boolean().default(false).description("Allow destructive peer-admin tools (peer_exec, peer_fs_write, peer_settings_set, peer_update, peer_restart) without an ask; default asks unless an operator permission row allows them.")
+  }).description("Jarvis peer-tool allow-lists and destructive opt-in (doc 120 C1).")),
   roles: live(Schema.any().default(defaultJarvisRoles()).description("Jarvis-owned subagent role definitions (roles[] {id,label,persona,route,tools,mcp,skills,groups,spawnable}); shipped defaults are errand and organizer.")),
   effects: live(Schema.object({
     readOnlyTools: Schema.array(Schema.string()).default([...DEFAULT_READ_ONLY_TOOLS]).description("Tool-name patterns (exact or * wildcard) treated as side-effect free; anything else reports effects unknown."),
-    readOnlyCommands: Schema.array(Schema.string()).default([...DEFAULT_READ_ONLY_COMMANDS]).description("Shell command basenames treated as read-only by the effects parser; redirects, tee, sed -i, find -delete/-exec and unknown commands stay mutating.")
+    readOnlyCommands: Schema.array(Schema.string()).default([...DEFAULT_READ_ONLY_COMMANDS]).description("Shell command basenames treated as read-only by the effects parser; redirects, tee, sed -i, find -delete/-exec and unknown commands stay mutating."),
+    hubReadOnlyTools: Schema.array(Schema.string()).default([...DEFAULT_HUB_READ_ONLY_TOOLS]).description("Hub MCP tools known read-only (raw names like notes_for, or full mcp__jarvis-hub__<name> patterns); classified read-only even without a readOnlyHint annotation.")
   }).description("Terminal effects classification.")),
   guard: live(Schema.object({
     shellTimeoutMs: Schema.natural().min(1e3).default(12e4).description("Per-call shell timeout in Jarvis sessions; expiry aborts and kills the command."),
@@ -9081,6 +9700,7 @@ var Config = Schema.object({
     resultTrace: Schema.boolean().default(false).description("PROVISIONAL: include trace[] (bounded tool-call trace) in job.result. Off for strict hubs."),
     resultUsageDetail: Schema.boolean().default(false).description("PROVISIONAL: include input/output/cacheRead/cacheWrite/reasoning/provider/model in job.result.usage. Off for strict hubs."),
     statusNotes: Schema.boolean().default(false).description("PROVISIONAL: include top-level status.notes (mcp.notes is always additive). Off for strict hubs."),
+    quotaActivity: Schema.boolean().default(false).description("PROVISIONAL: emit job.activity kinds quota.parked and quota.resumed (with resetAt). Off for strict hubs whose job.activity decoder does not recognize them."),
     resultEffectsDetail: Schema.boolean().default(false).description("PROVISIONAL: include job.result.effectUnknownReason when effects stayed unknown (doc 120 A1). Off for strict hubs."),
     resultOutcome: Schema.boolean().default(false).description("PROVISIONAL: include job.result.outcome/reason classification (incomplete/wall_budget, provider_unavailable; doc 120 D1/D2). Off for strict hubs.")
   }).description("Provisional protocol extensions.")),
@@ -9124,12 +9744,12 @@ var Config = Schema.object({
   }).description("Local embedding endpoint."))
 });
 function expandHome(path) {
-  if (path === "~") return homedir2();
-  if (path.startsWith("~/")) return join6(homedir2(), path.slice(2));
+  if (path === "~") return homedir3();
+  if (path.startsWith("~/")) return join7(homedir3(), path.slice(2));
   return path;
 }
 function dshHome() {
-  return process.env.DSH_HOME ?? join6(homedir2(), ".dsh");
+  return process.env.DSH_HOME ?? join7(homedir3(), ".dsh");
 }
 function templateHeader(value) {
   const v = value.trim();
@@ -9140,9 +9760,9 @@ function localSkillNames(dir) {
   if (!existsSync8(dir)) return [];
   try {
     const names = [];
-    for (const entry of readdirSync2(dir, { withFileTypes: true })) {
+    for (const entry of readdirSync3(dir, { withFileTypes: true })) {
       if (entry.isDirectory()) {
-        if (existsSync8(join6(dir, entry.name, "SKILL.md"))) names.push(entry.name);
+        if (existsSync8(join7(dir, entry.name, "SKILL.md"))) names.push(entry.name);
       } else if (entry.isFile() && entry.name.endsWith(".md") && entry.name !== "SKILL.md") {
         names.push(entry.name.slice(0, -3));
       }
@@ -9156,12 +9776,12 @@ function localSkillSummaries(dir) {
   if (!existsSync8(dir)) return [];
   const out = [];
   try {
-    for (const entry of readdirSync2(dir, { withFileTypes: true })) {
+    for (const entry of readdirSync3(dir, { withFileTypes: true })) {
       let file;
-      if (entry.isDirectory() && existsSync8(join6(dir, entry.name, "SKILL.md"))) file = join6(dir, entry.name, "SKILL.md");
-      else if (entry.isFile() && entry.name.endsWith(".md")) file = join6(dir, entry.name);
+      if (entry.isDirectory() && existsSync8(join7(dir, entry.name, "SKILL.md"))) file = join7(dir, entry.name, "SKILL.md");
+      else if (entry.isFile() && entry.name.endsWith(".md")) file = join7(dir, entry.name);
       if (file === void 0) continue;
-      const text2 = readFileSync6(file, "utf8");
+      const text2 = readFileSync7(file, "utf8");
       const front = /^---\n([\s\S]*?)\n---/u.exec(text2)?.[1] ?? "";
       const nameMatch = /^name:\s*(.+)$/mu.exec(front);
       const descMatch = /^description:\s*(.+)$/mu.exec(front);
@@ -9189,8 +9809,8 @@ async function computeExcludedSkills(ctx, config, skillsDir) {
 }
 async function presetPlugins(config, ctx, workdir) {
   const hubUrl = config.hub.mcpUrl.trim() !== "" ? config.hub.mcpUrl.trim() : `${config.hub.url.replace(/\/+$/u, "")}/v1/worker-tools`;
-  const skillsDir = expandHomePath(config.skills.dir.trim() === "" ? join6(workdir, ".jarvis", "skills") : config.skills.dir);
-  const toolsDir = expandHomePath(config.tools.dir.trim() === "" ? join6(workdir, ".jarvis", "tools") : config.tools.dir);
+  const skillsDir = expandHomePath(config.skills.dir.trim() === "" ? join7(workdir, ".jarvis", "skills") : config.skills.dir);
+  const toolsDir = expandHomePath(config.tools.dir.trim() === "" ? join7(workdir, ".jarvis", "tools") : config.tools.dir);
   mkdirSync7(skillsDir, { recursive: true });
   mkdirSync7(toolsDir, { recursive: true });
   const excludedSkills = await computeExcludedSkills(ctx, config, skillsDir);
@@ -9360,8 +9980,8 @@ async function apply(ctx, loaderConfig) {
   if (!cfg().enabled) return;
   const workdir = expandHome(cfg().workdir);
   if (scopeOf(ctx) !== void 0) {
-    const skillsDir2 = expandHomePath(cfg().skills.dir.trim() === "" ? join6(workdir, ".jarvis", "skills") : cfg().skills.dir);
-    const toolsDir2 = expandHomePath(cfg().tools.dir.trim() === "" ? join6(workdir, ".jarvis", "tools") : cfg().tools.dir);
+    const skillsDir2 = expandHomePath(cfg().skills.dir.trim() === "" ? join7(workdir, ".jarvis", "skills") : cfg().skills.dir);
+    const toolsDir2 = expandHomePath(cfg().tools.dir.trim() === "" ? join7(workdir, ".jarvis", "tools") : cfg().tools.dir);
     await applyPresetScope(ctx, {
       workdir,
       skillsDir: skillsDir2,
@@ -9372,15 +9992,28 @@ async function apply(ctx, loaderConfig) {
     return;
   }
   mkdirSync7(workdir, { recursive: true });
-  const skillsDir = expandHomePath(cfg().skills.dir.trim() === "" ? join6(workdir, ".jarvis", "skills") : cfg().skills.dir);
-  const toolsDir = expandHomePath(cfg().tools.dir.trim() === "" ? join6(workdir, ".jarvis", "tools") : cfg().tools.dir);
+  const skillsDir = expandHomePath(cfg().skills.dir.trim() === "" ? join7(workdir, ".jarvis", "skills") : cfg().skills.dir);
+  const toolsDir = expandHomePath(cfg().tools.dir.trim() === "" ? join7(workdir, ".jarvis", "tools") : cfg().tools.dir);
   mkdirSync7(skillsDir, { recursive: true });
   mkdirSync7(toolsDir, { recursive: true });
   seedShippedSkills(skillsDir);
   const settingsNamespace = ctx.fiber?.entry?.options?.id ?? "enpoi-jarvis";
   const capabilityOwnership = capabilityOwnershipFile(dshHome());
-  const stateFile = join6(dshHome(), "jarvis", "state.json");
+  const stateFile = join7(dshHome(), "jarvis", "state.json");
   const state = new StateStore(stateFile);
+  if (ctx.get("jarvisPeerPolicy") === void 0) {
+    try {
+      ctx.provide("jarvisPeerPolicy", {
+        decide: (input) => {
+          if (input.seat !== "jarvis") return void 0;
+          const peer = cfg().peer ?? { allowedDevices: [], allowedWorkspaces: ["~"], allowDestructive: false };
+          const policy = resolvePeerPolicy(peer, { pairingsPath: defaultPeerPairingsPath() });
+          return decidePeerTool(input.toolName, input.arguments, policy);
+        }
+      });
+    } catch {
+    }
+  }
   const memory = new JarvisMemory(resolveJarvisMemoryPath(cfg().memory.path));
   let disposed = false;
   const bootError = (label, error) => {
@@ -9510,12 +10143,14 @@ async function apply(ctx, loaderConfig) {
       subagentsRoute: current.subagents.route,
       readOnlyTools: current.effects.readOnlyTools,
       readOnlyCommands: current.effects.readOnlyCommands ?? [...DEFAULT_READ_ONLY_COMMANDS],
+      readOnlyHubTools: current.effects.hubReadOnlyTools ?? [...DEFAULT_HUB_READ_ONLY_TOOLS],
       resumeAfterRestart: current.resume.afterRestart,
       resultLearning: current.protocolExtensions?.resultLearning === true,
       resultSuggestionDetail: current.protocolExtensions?.resultSuggestionDetail === true,
       resultTrace: current.protocolExtensions?.resultTrace === true,
       resultUsageDetail: current.protocolExtensions?.resultUsageDetail === true,
       statusNotes: current.protocolExtensions?.statusNotes === true,
+      quotaActivity: current.protocolExtensions?.quotaActivity === true,
       resultEffectsDetail: current.protocolExtensions?.resultEffectsDetail === true,
       resultOutcome: current.protocolExtensions?.resultOutcome === true,
       goalMaxChars: current.limits?.goalMaxChars ?? 32768,
@@ -9545,6 +10180,7 @@ async function apply(ctx, loaderConfig) {
   const approvalSeam = ctx.get("approvals");
   const useDecider = approvalSeam?.registerDecider !== void 0;
   const executor = new SessionExecutor(ctx, {
+    quotaActivity: () => settings().quotaActivity === true,
     cwd: workdir,
     presetId: PRESET_ID,
     route: () => settings().orchestratorRoute,
@@ -9664,7 +10300,7 @@ async function apply(ctx, loaderConfig) {
     },
     presetId: PRESET_ID,
     workdir,
-    auditFile: join6(dshHome(), "jarvis", "audit", "tool-calls.jsonl"),
+    auditFile: join7(dshHome(), "jarvis", "audit", "tool-calls.jsonl"),
     settings: () => {
       const tools = cfg().tools;
       return {
@@ -9678,6 +10314,7 @@ async function apply(ctx, loaderConfig) {
       };
     },
     fullAccess: () => cfg().fullAccess,
+    hubReadOnlyTools: () => cfg().effects?.hubReadOnlyTools ?? [...DEFAULT_HUB_READ_ONLY_TOOLS],
     seedSession: async (sessionId) => {
       await executor.seedRunnerSession(sessionId);
     },
@@ -9811,8 +10448,8 @@ async function apply(ctx, loaderConfig) {
   const pluginHealth = { preset: { ok: true } };
   let resolvePresetReady = () => {
   };
-  const presetReady = new Promise((resolve3) => {
-    resolvePresetReady = resolve3;
+  const presetReady = new Promise((resolve4) => {
+    resolvePresetReady = resolve4;
   });
   let disposePreset;
   const presetDefinitionFor = async (current) => ({
@@ -9860,8 +10497,8 @@ async function apply(ctx, loaderConfig) {
     injectService(["agentPresets"], (child) => {
       void registerPreset(child.get("agentPresets"));
     });
-    await Promise.race([presetReady, new Promise((resolve3) => {
-      const timer = setTimeout(resolve3, 3e3);
+    await Promise.race([presetReady, new Promise((resolve4) => {
+      const timer = setTimeout(resolve4, 3e3);
       timer.unref?.();
     })]);
   }
@@ -9942,7 +10579,7 @@ async function apply(ctx, loaderConfig) {
       skillsDir,
       toolsDir,
       changes: recentChanges.slice(0, 20),
-      memory: { ...memoryStats, codingStore: process.env.DSH_MEMORY_DB ?? join6(dshHomePath(), "memory.db"), searchOtherStores: cfg().memory.searchOtherStores }
+      memory: { ...memoryStats, codingStore: process.env.DSH_MEMORY_DB ?? join7(dshHomePath(), "memory.db"), searchOtherStores: cfg().memory.searchOtherStores }
     };
   };
   const settingsService = ctx.get("settings");
@@ -10146,7 +10783,7 @@ async function resolveBearer(ctx, config) {
   return env === void 0 || env === "" ? void 0 : env;
 }
 function isInstalled(home = dshHome()) {
-  return existsSync8(join6(home, "jarvis"));
+  return existsSync8(join7(home, "jarvis"));
 }
 var ORCHESTRATION_NAMESPACE2 = ORCHESTRATION_NS2;
 export {

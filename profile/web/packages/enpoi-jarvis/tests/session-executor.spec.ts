@@ -215,6 +215,45 @@ it('builds a provider failure summary from durable attempt failures on turn/end 
   await core.shutdown()
 })
 
+it('uses the unified LlmFailure vocabulary and pool summary for provider_unavailable (D1)', async () => {
+  const { core, fake, events, executor } = await harness('provider/model-x')
+  const jobId = jid('providerpool')
+  await core.handle({ type: 'job.submit', requestId: rid('pv2'), jobId, fence: 1, goal: 'call the model', context })
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'call the model') }] } })
+  await waitFor(events, event => event.type === 'job.accepted')
+  await fake.emit('session/event', { id: 'sess-job-1' }, {
+    type: 'llm/attempt-failed', seq: 2, time: 2,
+    data: { provider: 'kilo', model: 'free-a', code: 'TIMEOUT', message: 'first token timeout', identity: 'key-a', next: { identity: 'key-b' } },
+  })
+  await fake.emit('session/event', { id: 'sess-job-1' }, {
+    type: 'turn/end', seq: 3, time: 3,
+    data: {
+      turn: 1,
+      reason: {
+        kind: 'error',
+        error: {
+          provider: 'kilo', model: 'free-a', code: 'PROVIDER_POOL_EXHAUSTED', message: 'all pool identities failed',
+          pool: {
+            category: 'timeout', scope: 'provider',
+            attempts: [
+              { identity: 'key-a', category: 'timeout', detail: 'first token timeout' },
+              { identity: 'key-b', category: 'empty', detail: 'empty response' },
+            ],
+          },
+        },
+      },
+    },
+  })
+  const result = await waitFor(events, event => event.type === 'job.result' && event.jobId === jobId) as Record<string, unknown>
+  expect(result).toMatchObject({ status: 'failed', stopReason: expect.stringContaining('provider_unavailable') })
+  expect(String(result.summary)).toContain('kilo/free-a')
+  expect(String(result.summary)).toContain('PROVIDER_POOL_EXHAUSTED')
+  expect(String(result.summary)).toContain('pool timeout/provider')
+  expect(String(result.summary)).toContain('key-a: timeout (first token timeout)')
+  expect(executor.providerFailure(jobId)?.everyRouteFailed).toBe(true)
+  await core.shutdown()
+})
+
 it('honors an allowed hub-requested route and refuses a disallowed one', async () => {
   const { core, calls } = await harness('config/model')
   await core.handle({

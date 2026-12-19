@@ -134,7 +134,7 @@ const server = createServer((req, res) => {
     const lastUser = jobUser ?? messages.filter(m => m.role === 'user').at(-1)
     const userText = lastUser === undefined ? '' : textOf(lastUser)
     const toolCount = lastUser === undefined ? 0 : messages.slice(messages.lastIndexOf(lastUser) + 1).filter(m => m.role === 'tool').length
-    if (log) { try { appendFileSync(log, JSON.stringify({ model: body.model, allTools: toolNames.filter(n => n.includes('testmcp')), tools: toolNames, child: all.includes('E2E_CHILD_WORKER'), jobUser: !!jobUser, userText: userText.slice(0, 160), toolCount, lastUser: textOf(messages.filter(m => m.role === 'user').at(-1) ?? {}).slice(0, 120), toolResults: messages.filter(m => m.role === 'tool').map(m => textOf(m).slice(0, 600)) }) + '\\n') } catch {} }
+    if (log) { try { appendFileSync(log, JSON.stringify({ model: body.model, allTools: toolNames.filter(n => n.includes('testmcp')), tools: toolNames, child: all.includes('E2E_CHILD_WORKER'), jobUser: !!jobUser, userText: userText.slice(0, 160), toolCount, noteSeen: all.includes('H5_NOTE_MARKER'), lastUser: textOf(messages.filter(m => m.role === 'user').at(-1) ?? {}).slice(0, 120), toolResults: messages.filter(m => m.role === 'tool').map(m => textOf(m).slice(0, 600)) }) + '\\n') } catch {} }
     const lastTool = messages.filter(m => m.role === 'tool').at(-1)
     const lastToolText = lastTool === undefined ? '' : textOf(lastTool)
     const send = (delta) => res.write('data: ' + JSON.stringify({ id: 'chatcmpl-e2e', object: 'chat.completion.chunk', created: 0, model: body.model ?? 'free-a', ...delta }) + '\\n\\n')
@@ -161,6 +161,8 @@ const server = createServer((req, res) => {
       callTool('subagent', { description: 'Check child tool surface', name: 'restricted-child', prompt: 'E2E_CHILD_WORKER: verify your tool surface.', role: 'errand' })
     } else if (userText.includes('E2E_ASK') && toolCount === 0) {
       callTool('ask_user_question', { questions: [{ id: 'q1', header: 'Choose', question: 'Pick a letter', options: [{ label: 'A' }, { label: 'B' }] }] })
+    } else if (userText.includes('E2E_TOOL_CREATE') && toolCount === 0) {
+      callTool('jarvis_tool_create', { id: 'live_echo', name: 'jarvis_live_echo', description: 'Live created echo tool', command: '/bin/echo', args: ['LIVE_TOOL', '{text}'], params: { text: { type: 'string', description: 'text', required: true } } })
     } else if (userText.includes('E2E_HUB_TOOL') && toolCount === 0) {
       callTool('mcp__jarvis-hub__knowledge_search', { query: 'jarvis' })
     } else if (userText.includes('E2E_OWN_MCP') && toolCount === 0) {
@@ -186,6 +188,7 @@ const server = createServer((req, res) => {
     } else {
       const text = userText.includes('E2E_CHILD:') ? 'Child check finished.'
         : userText.includes('E2E_ASK') ? 'Answered and finished.'
+        : userText.includes('E2E_TOOL_CREATE') ? 'Tool created.'
         : userText.includes('E2E_HUB_TOOL') ? 'Hub tool finished.'
         : userText.includes('E2E_OWN_MCP') ? 'Own MCP result: ' + lastToolText
         : userText.includes('E2E_ROLE_SAVE') ? 'Role saved.'
@@ -286,11 +289,25 @@ async function startMcpFixture(): Promise<{ port: number; records: McpRecord[]; 
             name: 'knowledge_search', description: `Read-only knowledge search ${String(listCount)}.`,
             inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false },
             annotations: { readOnlyHint: true },
+          }, {
+            name: 'notes_for', description: 'Return short labelled notes matching tool context.',
+            inputSchema: { type: 'object', properties: { context: { type: 'array', items: { type: 'object' } }, tool: { type: 'string' }, jobId: { type: 'string' } }, required: ['context'], additionalProperties: false },
           }],
         })
         return
       }
       if (message.method === 'tools/call') {
+        const calledName = String((message.params as { name?: unknown } | undefined)?.name ?? '')
+        if (calledName === 'notes_for') {
+          ok({
+            content: [{ type: 'text', text: 'Notes for context' }],
+            structuredContent: {
+              notes: [{ id: 'note_h5', title: 'Login', item: 'H5_NOTE_MARKER Example login uses SSO.', tokens: 9, matched: ['tool:mcp__jarvis-hub__knowledge_search'] }],
+              text: 'H5_NOTE_MARKER Example login uses SSO.', tokens: 9, budget_tokens: 600, epoch: 1, status: 'ok',
+            },
+          })
+          return
+        }
         ok({ content: [{ type: 'text', text: 'Hub says: jarvis' }] })
         return
       }
@@ -629,7 +646,7 @@ describe('Jarvis worker on the real composition', () => {
     expect(hubDone).toMatchObject({ status: 'done', effects: 'none' })
     expect(mcp.requests).toContain('POST /v1/worker-tools')
     expect(mcp.records.some(record => record.method === 'tools/list')).toBe(true)
-    const call = mcp.records.find(record => record.method === 'tools/call')
+    const call = mcp.records.find(record => record.method === 'tools/call' && (record.body.params as { name?: string } | undefined)?.name === 'knowledge_search')
     expect(call).toBeDefined()
     expect(call?.headers.authorization).toBe(`Bearer ${BEARER}`)
     expect(call?.headers['x-jarvis-job-id']).toBe(hubJob)
@@ -744,12 +761,12 @@ describe('Jarvis worker on the real composition', () => {
       'coding_memory_search', 'jarvis_memory_save', 'jarvis_memory_search', 'jarvis_memory_confirm', 'jarvis_memory_rescind',
       'jarvis_skill_write', 'jarvis_settings_get', 'jarvis_role_list',
       'mcp__jarvis-hub__knowledge_search', 'mcp__testmcp__echo_test',
-      'tool_groups', 'mcp', 'run_session_script',
+      'tool_groups', 'mcp', 'run_session_script', 'peer_status',
     ]) {
       expect(rootTools, `jarvis seat is missing ${required}`).toContain(required)
     }
     for (const banned of [
-      'session_search', 'session_event_search', 'ctx_search', 'ctx_expand', 'peer_status',
+      'session_search', 'session_event_search', 'ctx_search', 'ctx_expand',
       'peer_exec', 'connections_status', 'board_read', 'whiteboard_read', 'council_list',
       'chorus', 'roundtable', 'diagnostics_report', 'fast_report', 'harness_restart',
       'list_mcp_resources', 'read_mcp_resource', 'compressor_retrieve', 'send_message',
@@ -1187,6 +1204,69 @@ describe('Jarvis worker on the real composition', () => {
     })
     const embedNoAuth = await fetch(`http://127.0.0.1:${String(h.port)}/v1/embed/status`)
     expect(embedNoAuth.status).toBe(401)
+    hub.close()
+  }, 240_000)
+
+  it('injects hub notes into the next model request (H5) and calls a freshly created script tool via tool.call', async () => {
+    const h = await startHarness()
+    const hub = h.hub
+    await hub.connect()
+    // H5: a tool call extracts context, calls the mounted hub notes_for (real
+    // hub response shape {notes:[{id,title,item,...}], text,...}), and the note
+    // text reaches the next model request as an enpoi-jarvis-notes message.
+    const notesJob = jid('h5notes')
+    expect(await hub.submit(notesJob, 'E2E_HUB_TOOL: search the knowledge')).toMatchObject({ type: 'ack', status: 'accepted' })
+    const notesDone = await hub.waitFor(event => event.type === 'job.result' && event.jobId === notesJob, 60_000)
+    expect(notesDone).toMatchObject({ status: 'done' })
+    const callName = (record: McpRecord): string | undefined =>
+      (record.body.params as { name?: string } | undefined)?.name
+    const notesCall = h.mcp.records.find(record => record.method === 'tools/call' && callName(record) === 'notes_for')
+    expect(notesCall, JSON.stringify(h.mcp.records.map(record => [record.method, callName(record)]))).toBeDefined()
+    expect(notesCall?.headers['x-jarvis-job-id']).toBe(notesJob)
+    const notesRows = readFileSync(h.llmLog, 'utf8').trim().split('\n').filter(line => line.trim() !== '')
+      .map(line => JSON.parse(line) as { userText?: string; noteSeen?: boolean })
+      .filter(row => (row.userText ?? '').includes('E2E_HUB_TOOL'))
+    expect(notesRows.some(row => row.noteSeen === true), JSON.stringify(notesRows)).toBe(true)
+
+    // 2d: create a script tool through jarvis_tool_create; it hot-registers as
+    // jarvis_user_<id>, appears in tools.list, and runs via tool.call jobless
+    // and inside a live job.
+    const createJob = jid('toolcreate')
+    expect(await hub.submit(createJob, 'E2E_TOOL_CREATE: make a reusable echo tool')).toMatchObject({ type: 'ack', status: 'accepted' })
+    expect(await hub.waitFor(event => event.type === 'job.result' && event.jobId === createJob, 60_000)).toMatchObject({ status: 'done' })
+    interface Listed { type?: string; tools?: { name: string }[] }
+    let listed: Listed = {}
+    const deadline = Date.now() + 20_000
+    for (;;) {
+      listed = await hub.rpc({ type: 'tools.list', requestId: rid() }) as Listed
+      if ((listed.tools ?? []).some(tool => tool.name === 'jarvis_user_live_echo')) break
+      if (Date.now() > deadline) break
+      await new Promise(resolve => setTimeout(resolve, 250))
+    }
+    expect((listed.tools ?? []).map(tool => tool.name), JSON.stringify(listed).slice(0, 1000)).toContain('jarvis_user_live_echo')
+    interface Result {
+      ok?: boolean
+      isError?: boolean
+      content?: { type: string; text?: string }[]
+      error?: { code?: string; message?: string }
+    }
+    const jobless = await hub.rpc({
+      type: 'tool.call', requestId: rid(), tool: 'jarvis_user_live_echo',
+      arguments: { text: 'fresh-jobless' }, automationId: 'automation:e2e-live-tool',
+    }) as Result
+    expect(jobless, JSON.stringify(jobless)).toMatchObject({ ok: true, isError: false })
+    expect(String(jobless.content?.[0]?.text ?? '')).toContain('LIVE_TOOL fresh-jobless')
+    const slowJob = jid('livejob')
+    expect(await hub.submit(slowJob, 'E2E_SLOW: hold for live tool call')).toMatchObject({ type: 'ack', status: 'accepted' })
+    await hub.waitFor(event => event.type === 'job.accepted' && event.jobId === slowJob, 60_000)
+    const inJob = await hub.rpc({
+      type: 'tool.call', requestId: rid(), tool: 'jarvis_user_live_echo',
+      arguments: { text: 'fresh-injob' }, jobId: slowJob, fence: 1,
+    }) as Result
+    expect(inJob, JSON.stringify(inJob)).toMatchObject({ ok: true, isError: false })
+    expect(String(inJob.content?.[0]?.text ?? '')).toContain('LIVE_TOOL fresh-injob')
+    expect(await hub.cancel(slowJob, 'tool call done')).toMatchObject({ type: 'ack', status: 'accepted' })
+    await hub.waitFor(event => event.type === 'job.result' && event.jobId === slowJob, 30_000)
     hub.close()
   }, 240_000)
 })

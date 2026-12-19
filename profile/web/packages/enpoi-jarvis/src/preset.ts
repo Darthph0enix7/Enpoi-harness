@@ -365,15 +365,9 @@ export function readToolManifest(toolsDir: string): { tools: ManifestTool[]; err
       if (description === '') { errors.push(`${id}: description required`); continue }
       if (command === '') { errors.push(`${id}: command required`); continue }
       const explicitName = typeof r.name === 'string' && r.name.trim() !== '' ? r.name.trim() : ''
-      // Compatibility migration: an older manifest named a script tool
-      // `jarvis_<id>` explicitly (the old default prefix). Rewrite those to
-      // `jarvis_user_<id>` so the `jarvis` group stays disjoint from
-      // `jarvis-admin`; reserved admin/memory prefixes pass through verbatim.
-      const migrated = explicitName.startsWith('jarvis_')
-        && !/^jarvis_(?:user_|memory_|settings_|mcp_|skill_|tool_|role_|seat_groups_|learning_)/u.test(explicitName)
-        ? `jarvis_user_${explicitName.slice('jarvis_'.length)}`
-        : explicitName
-      const toolName = migrated !== '' ? migrated : `jarvis_user_${id}`
+      // Canonical `jarvis_user_*` naming keeps every self-built script tool in
+      // the Jarvis seat's `jarvis` group; older `jarvis_<id>` manifests migrate.
+      const toolName = canonicalJarvisToolName(id, explicitName)
       if (seen.has(toolName)) { errors.push(`${id}: duplicate tool name ${toolName}`); continue }
       seen.add(toolName)
       const args = Array.isArray(r.args) ? r.args.map(String) : []
@@ -397,6 +391,25 @@ export function readToolManifest(toolsDir: string): { tools: ManifestTool[]; err
   } catch (error) {
     return { tools: [], errors: [error instanceof Error ? error.message : String(error)] }
   }
+}
+
+/**
+ * Canonical wire name for one Jarvis assistant-authored script tool (doc 117
+ * / W104 regroup): every self-built tool lives under `jarvis_user_*` so it is
+ * a member of the Jarvis seat's `jarvis` tool group. An older manifest that
+ * named a tool `jarvis_<id>` migrates to `jarvis_user_<id>`; an explicit
+ * `jarvis_user_*` passes through. Reserved admin/memory prefixes pass through
+ * verbatim (they are not script tools and collide at registration).
+ * @param id - manifest row id.
+ * @param explicitName - optional authored name.
+ */
+export function canonicalJarvisToolName(id: string, explicitName?: string): string {
+  const explicit = typeof explicitName === 'string' ? explicitName.trim() : ''
+  if (explicit === '') return `jarvis_user_${id}`
+  if (/^jarvis_(?:memory_|settings_|mcp_|skill_|tool_|role_|seat_groups_|learning_)/u.test(explicit)) return explicit
+  if (explicit.startsWith('jarvis_user_')) return explicit
+  if (explicit.startsWith('jarvis_')) return `jarvis_user_${explicit.slice('jarvis_'.length)}`
+  return `jarvis_user_${explicit}`
 }
 
 /** Load, register and live-reload assistant-authored script tools from the tools dir. */

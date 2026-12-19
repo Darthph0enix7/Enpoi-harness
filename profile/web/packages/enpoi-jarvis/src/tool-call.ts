@@ -21,7 +21,7 @@ import type {
 } from './protocol/types.ts'
 import { ProtocolError } from './protocol/validate.ts'
 import { DEFAULT_READ_ONLY_TOOLS, matchesToolPattern, requestHash } from './core.ts'
-import { toolReadOnlyMetadata } from './effects.ts'
+import { DEFAULT_HUB_READ_ONLY_TOOLS, toolReadOnlyMetadata } from './effects.ts'
 import type { StoredJob } from './state.ts'
 
 /** Presentation/meta names excluded from the protocol surface unconditionally. */
@@ -128,6 +128,8 @@ export interface ToolCallGatewayOptions {
   readonly workdir: string
   /** Durable audit JSONL path (rotated). */
   readonly auditFile: string
+  /** Hub MCP read-only allow-list for tools.list metadata. */
+  readonly hubReadOnlyTools?: () => readonly string[]
   /** Read fresh settings on each call so edits stay live. */
   readonly settings: () => ToolCallSettings
   readonly fullAccess?: () => boolean
@@ -306,7 +308,7 @@ export class ToolCallGateway {
       .map(({ schema, agent }) => {
         let definition: { readonly annotations?: Record<string, unknown>; readonly readOnly?: unknown } | undefined
         try { definition = registry.get?.(schema.name, agent) } catch { definition = undefined }
-        const metadata = toolReadOnlyMetadata(schema.name, definition, DEFAULT_READ_ONLY_TOOLS)
+        const metadata = toolReadOnlyMetadata(schema.name, definition, DEFAULT_READ_ONLY_TOOLS, this.options.hubReadOnlyTools?.() ?? DEFAULT_HUB_READ_ONLY_TOOLS)
         return {
           name: schema.name,
           description: bounded(schema.description ?? '', MAX_DESCRIPTION),

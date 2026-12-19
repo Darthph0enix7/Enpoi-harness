@@ -108,7 +108,9 @@ afterEach(async () => {
 
 async function home(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-llm-dynamic-'))
-  cleanups.push(() => rm(dir, { recursive: true, force: true }))
+  // Wire-capture writes are queued off the request stack and may still land
+  // for a tick after disposal; retry ENOTEMPTY instead of flaking the cleanup.
+  cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 }))
   return dir
 }
 

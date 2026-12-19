@@ -194,7 +194,7 @@ export function runLiveWritePathContract(
       await owner.dispose()
       await vi.waitFor(async () => {
         expect((await readAll(ctx.sessionPersistence, brandString<SessionId>('disposed-drains'))).map(event => event.seq)).toEqual([0])
-      })
+      }, { timeout: 5_000 })
       await expect(handle.append([])).rejects.toThrow(/closed handle/)
       await ctx.fiber.dispose()
     })

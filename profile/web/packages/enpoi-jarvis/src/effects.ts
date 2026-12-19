@@ -10,6 +10,35 @@
  */
 import { DEFAULT_READ_ONLY_TOOLS, matchesToolPattern } from './core.ts'
 
+/**
+ * Shipped hub MCP tools known read-only (raw hub tool names; the
+ * `mcp__jarvis-hub__<name>` / `mcp__jarvis__<name>` spellings match too).
+ * Configurable through `effects.hubReadOnlyTools`.
+ */
+export const DEFAULT_HUB_READ_ONLY_TOOLS: readonly string[] = [
+  'notes_for', 'notes_search', 'devices_status', 'knowledge_search', 'knowledge_facts',
+  'calendar_agenda', 'calendar_events_list', 'tasks_list', 'task_list',
+  'unical_events', 'unical_changes', 'unical_course_rules_list', 'operator_rules_list',
+  'automation_list', 'automation_status', 'automation_get', 'automation_history',
+  'automation_candidates_list', 'automation_playbook_get', 'approval_status',
+  'report_progress', 'collection_list', 'collection_get', 'collection_search',
+  'index_list', 'playbook_get', 'learning_suggestions_list', 'fast_tool_list',
+  'memory_search', 'memory_list', 'memory_get', 'revoked',
+]
+
+/** Whether a tool name is one of the read-only hub MCP tools in the allow-list. */
+export function matchesHubReadOnlyTool(name: string, allowList: readonly string[] = DEFAULT_HUB_READ_ONLY_TOOLS): boolean {
+  for (const entry of allowList) {
+    const pattern = entry.trim()
+    if (pattern === '') continue
+    if (matchesToolPattern(name, pattern)) return true
+    for (const prefix of ['mcp__jarvis-hub__', 'mcp__jarvis__']) {
+      if (matchesToolPattern(name, `${prefix}${pattern}`)) return true
+    }
+  }
+  return false
+}
+
 /** Shipped read-only shell command allowlist (requirements doc 115 §2). */
 export const DEFAULT_READ_ONLY_COMMANDS: readonly string[] = [
   'ls', 'du', 'df', 'cat', 'head', 'tail', 'find', 'grep', 'rg', 'stat', 'wc',
@@ -388,6 +417,8 @@ export interface EffectToolCall {
 export interface EffectClassifierSettings {
   readonly readOnlyTools?: readonly string[]
   readonly readOnlyCommands?: readonly string[]
+  /** Hub MCP read-only allow-list (raw or prefixed names; default {@link DEFAULT_HUB_READ_ONLY_TOOLS}). */
+  readonly hubReadOnlyTools?: readonly string[]
 }
 
 /**
@@ -405,6 +436,9 @@ export function classifyToolCall(call: EffectToolCall, settings: EffectClassifie
   const patterns = settings.readOnlyTools ?? DEFAULT_READ_ONLY_TOOLS
   if (patterns.some(pattern => matchesToolPattern(name, pattern))) return { writeClass: false, reason: 'read-only tool allowlist' }
   if (call.readOnlyHint === true) return { writeClass: false, reason: 'tool declared readOnlyHint' }
+  if (call.readOnlyHint !== false && matchesHubReadOnlyTool(name, settings.hubReadOnlyTools ?? DEFAULT_HUB_READ_ONLY_TOOLS)) {
+    return { writeClass: false, reason: 'hub MCP read-only allowlist' }
+  }
   if (SHELL_TOOLS.has(name)) {
     const command = shellCommandOf(call.arguments)
     if (command === undefined) return { writeClass: true, reason: 'shell call without a readable command' }
@@ -441,10 +475,12 @@ export function toolReadOnlyMetadata(
   name: string,
   definition?: ToolDefinitionReadOnlyLike | undefined,
   readOnlyTools: readonly string[] = DEFAULT_READ_ONLY_TOOLS,
+  hubReadOnlyTools: readonly string[] = DEFAULT_HUB_READ_ONLY_TOOLS,
 ): ToolReadOnlyMetadata {
   const hintValue = definition?.annotations?.readOnlyHint
   if (hintValue === true || definition?.readOnly === true) return { readOnly: true, readOnlyHint: true }
   if (hintValue === false || definition?.readOnly === false) return { readOnly: false, readOnlyHint: false }
+  if (matchesHubReadOnlyTool(name, hubReadOnlyTools)) return { readOnly: true }
   if (name.startsWith('mcp__')) return { readOnly: false }
   if (name === 'mcp') return { readOnly: false }
   // Built-in table: read-only patterns; write-class and unknown tools stay false.

@@ -39,6 +39,7 @@ import { evaluateToolCall } from './enforcement'
 import {
   resolvePolicy, grantProposalFor, grantProposalForOutcome, standingGrantRecord, agentRoleOf, reviewerSeatOf, mcpServerNameOf, mcpPolicyRemovalOps,
   SHIPPED_TOOL_DEFAULTS, SHIPPED_BASH_PATTERNS, isFullAccessMode, FULL_ACCESS_ASK_REASON, REVIEW_RUN_TOOL, seatToolDenyFor,
+  READ_ONLY_VETO_TOOLS,
   type AgentLike, type PermissionPolicyConfig, type GrantProposal, type StandingGrant,
 } from './policy'
 import { canFenceMcpWrites, type McpCatalogSettings, type SettingsPathOp } from './mcp-tools'
@@ -2025,6 +2026,31 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
     const authority = classifySessionAuthority((exec.agent as { session?: { header?: SessionAuthorityHeader } } | undefined)?.session?.header)
     const delegated = delegatedChildOf(exec.agent as ChildAgentLike | undefined)
     const isDelegated = authority.kind === 'delegated' || approvalPolicy?.delegated === true
+    // Jarvis peer policy seam (doc 120 C1): when registered by enpoi-jarvis, a
+    // Jarvis-seat peer_* call resolves allow/ask by the allowed device and
+    // workspace lists. Explicit operator rows for the tool win (opt-in).
+    const explicitPeerRow = config.tools?.[exec.name] !== undefined
+      || (agentRole !== undefined && config.agents?.[agentRole]?.tools?.[exec.name] !== undefined)
+    if (!isDelegated && !explicitPeerRow && agentRole === 'jarvis' && exec.name.startsWith('peer_')) {
+      const seam = ctx.get('jarvisPeerPolicy') as { decide?: (input: { toolName: string; arguments?: unknown; seat?: string; agent?: unknown }) => { kind: 'allow' | 'ask' | 'deny'; reason?: string } | undefined } | undefined
+      let seamDecision: { kind: 'allow' | 'ask' | 'deny'; reason?: string } | undefined
+      try { seamDecision = seam?.decide?.({ toolName: exec.name, arguments: exec.arguments, seat: agentRole, agent: exec.agent }) } catch { seamDecision = undefined }
+      if (seamDecision?.kind === 'deny') return { kind: 'deny', reason: seamDecision.reason ?? `Jarvis peer policy denied ${exec.name}` }
+      if (seamDecision?.kind === 'ask') {
+        if (isFullAccessMode(approvalPolicy?.policy, readSandboxMode(exec.agent))) {
+          return {
+            kind: 'deny',
+            reason: `${seamDecision.reason ?? `${exec.name} requires approval`} (the Jarvis peer allow-list bounds Full access; widen enpoi-jarvis peer settings or add an operator permission row)`,
+          }
+        }
+        return { kind: 'ask', reason: seamDecision.reason ?? `Jarvis peer policy asks for ${exec.name}`, grantTier: 'tool' }
+      }
+      if (seamDecision?.kind === 'allow' && !(readSandboxMode(exec.agent) === 'read-only' && READ_ONLY_VETO_TOOLS.includes(exec.name))) {
+        const downstream = await next()
+        if (downstream.kind === 'deny') { discardCustomSnapshot(); return downstream }
+        return { kind: 'allow', reason: seamDecision.reason ?? 'within the Jarvis peer policy lists' }
+      }
+    }
     const decision = resolvePolicy({
       toolName: exec.name,
       command: isBash && typeof exec.arguments?.command === 'string' ? exec.arguments.command : undefined,

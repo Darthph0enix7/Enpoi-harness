@@ -1360,13 +1360,13 @@ const JARVIS_ALLOWED = [
   'coding_memory_search', 'jarvis_memory_confirm', 'jarvis_memory_rescind', 'jarvis_memory_save', 'jarvis_memory_search',
   'jarvis_skill_write', 'jarvis_user_echo', 'jarvis_settings_get', 'jarvis_role_list',
   'mcp__jarvis-hub__knowledge_search', 'mcp__testmcp__echo_test',
-  'tool_groups',
+  'tool_groups', 'peer_status',
 ]
 const JARVIS_DENIED = [
   'session_search', 'session_event_read', 'ctx_search', 'ctx_expand', 'compressor_retrieve',
   'diagnostics_report', 'fast_report', 'harness_restart', 'send_message', 'wait_agent', 'list_agents',
   'list_mcp_resources', 'read_mcp_resource', 'custom_research-fetch', 'schedule_create',
-  'peer_status', 'peer_exec', 'peer_models', 'peer_debug', 'connections_status', 'board_read', 'council_list', 'roundtable',
+  'peer_exec', 'peer_models', 'peer_debug', 'connections_status', 'board_read', 'council_list', 'roundtable',
   'chorus', 'create_goal', 'job_list', 'ralph', 'exit_plan_mode', 'present', 'mcp__browser__browser',
   'optimize_tools',
 ]
@@ -1393,6 +1393,9 @@ describe('Jarvis seat policy', () => {
     for (const id of ['goals', 'plan', 'councils', 'jobs', 'ralph', 'board', 'recall', 'debug', 'compressor', 'tuning', 'fleet', 'creator', 'connections', 'automation']) {
       expect(groupAllowedForSeat(catalog, catalog.byId.get(id)!, 'jarvis'), id).toBe(false)
     }
+    // Jarvis single-turn worker jobs start with the peer session family attached
+    // (doc 120 C1); the destructive peer-host/peer-admin families stay on-demand.
+    expect(preAttachFor(catalog, 'jarvis')).toEqual(['peer'])
     // Operator seats keep the fail-open behaviour and never inherit the policy.
     expect(seatPolicyFor(catalog, 'orchestrator')).toBeUndefined()
     expect(groupAllowedForSeat(catalog, catalog.byId.get('peer')!, 'orchestrator')).toBe(true)
@@ -1400,7 +1403,7 @@ describe('Jarvis seat policy', () => {
 
   it('gives the Jarvis seat exactly the Jarvis-relevant tool set and denies every unlisted host tool', () => {
     const catalog = catalogWith()
-    const denied = denyNames(catalog, new Set(), { seat: 'jarvis', roster: JARVIS_ROSTER })
+    const denied = denyNames(catalog, new Set(preAttachFor(catalog, 'jarvis')), { seat: 'jarvis', roster: JARVIS_ROSTER })
     const visible = [...JARVIS_ROSTER].filter(name => !denied.includes(name)).sort()
     expect(visible).toEqual([...JARVIS_ALLOWED].sort())
     for (const banned of JARVIS_DENIED) {

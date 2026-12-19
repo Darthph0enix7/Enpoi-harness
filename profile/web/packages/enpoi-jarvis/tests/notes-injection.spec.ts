@@ -110,3 +110,19 @@ it('calls notes_for with context, tool and jobId and fails open on error or time
   const missing = await callHubNotesFor({ tools: { get: () => undefined }, agent, context, tool: 'read', timeoutMs: 100 })
   expect(missing).toEqual({ supported: false, notes: [] })
 })
+
+it('parses the hub notes_for response shape {notes:[{id,title,item,tokens,matched}], text, ...}', () => {
+  const raw = {
+    content: [{ type: 'text', text: 'Notes for context' }],
+    structuredContent: {
+      notes: [{ id: 'n1', title: 'Login', item: 'Example login uses SSO.', tokens: 6, matched: ['domain:example.com'] }],
+      text: 'Example login uses SSO.', tokens: 6, budget_tokens: 600, epoch: 1, status: 'ok',
+    },
+  }
+  const parsed = parseNotesResult(raw)
+  expect(parsed).toEqual([{ label: 'Login', text: 'Example login uses SSO.' }])
+  // An empty notes array must not fall back to the header text.
+  expect(parseNotesResult({ structuredContent: { notes: [], text: '', status: 'ok' } })).toEqual([])
+  // Plain text fallback stays supported for older hub builds.
+  expect(parseNotesResult({ content: [{ type: 'text', text: '- Login: use SSO' }] })).toEqual([{ label: 'Login', text: 'use SSO' }])
+})
