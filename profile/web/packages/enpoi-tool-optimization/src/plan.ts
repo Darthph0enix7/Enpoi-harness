@@ -29,7 +29,14 @@ export interface ToolOptimizationSettings {
   readonly maxSummaryChars: number
   readonly maxMessageChars: number
   readonly maxOutputTokens: number
+  /** Per-attempt total wall-clock ceiling for one planner link call. */
   readonly timeoutMs: number
+  /** Per-attempt first-chunk deadline; 0 disables the separate deadline. */
+  readonly firstByteTimeoutMs: number
+  /** Per-attempt idle deadline after the first chunk; 0 disables it. */
+  readonly idleTimeoutMs: number
+  /** Full passes across the resolved model-group links before declaring failure. */
+  readonly failoverRounds: number
   readonly languages: readonly string[]
 }
 
@@ -49,6 +56,9 @@ export const DEFAULT_TOOL_OPTIMIZATION_SETTINGS: ToolOptimizationSettings = Obje
   maxMessageChars: 500,
   maxOutputTokens: 800,
   timeoutMs: 20_000,
+  firstByteTimeoutMs: 10_000,
+  idleTimeoutMs: 10_000,
+  failoverRounds: 2,
   languages: Object.freeze(['bash', 'node', 'python']),
 })
 
@@ -97,6 +107,9 @@ export function readToolOptimizationSettings(document: SettingsRecord | undefine
     maxMessageChars: intField(record, 'maxMessageChars', d.maxMessageChars, 40, 10_000),
     maxOutputTokens: intField(record, 'maxOutputTokens', d.maxOutputTokens, 100, 8000),
     timeoutMs: intField(record, 'timeoutMs', d.timeoutMs, 1000, 120_000),
+    firstByteTimeoutMs: intField(record, 'firstByteTimeoutMs', d.firstByteTimeoutMs, 0, 120_000),
+    idleTimeoutMs: intField(record, 'idleTimeoutMs', d.idleTimeoutMs, 0, 120_000),
+    failoverRounds: intField(record, 'failoverRounds', d.failoverRounds, 1, 8),
     languages: languages.length > 0 ? Object.freeze(languages) : d.languages,
   }
 }

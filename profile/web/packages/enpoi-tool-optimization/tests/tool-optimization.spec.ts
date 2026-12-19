@@ -8,7 +8,8 @@ import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { apply, OPTIMIZE_TOOLS_TOOL, RUN_SESSION_SCRIPT_TOOL, type ToolOptimizationSeams } from '../src/index.ts'
 import { resolveToolGroups } from '../../enpoi-tool-groups/src/catalog.js'
-import type { PlannerInput } from '../src/prompt.ts'
+import { createLlmPlanner, type PlannerInput } from '../src/prompt.ts'
+import { readToolOptimizationSettings } from '../src/plan.ts'
 
 interface FakeEvent {
   type: string
@@ -662,5 +663,89 @@ describe('fail-open behavior', () => {
     expect(result.ok).toBe(false)
     expect(result.reason).toMatch(/tool group control handler is unavailable/i)
     expect(root.events.some((event: FakeEvent) => event.type === 'user/message')).toBe(false)
+  })
+})
+
+
+describe('tool optimization planner deadlines and failover (W102)', () => {
+  function fakeStream(chunks: readonly unknown[], hang: boolean) {
+    let index = 0
+    return {
+      [Symbol.asyncIterator]() { return this },
+      next() {
+        if (hang) return new Promise<never>(() => {})
+        return Promise.resolve(index < chunks.length
+          ? { done: false as const, value: chunks[index++] }
+          : { done: true as const, value: undefined })
+      },
+      return() { return Promise.resolve({ done: true as const, value: undefined }) },
+    }
+  }
+
+  const liveChunks = [
+    { type: 'block-start', index: 0, blockType: 'text' },
+    { type: 'block-end', index: 0, block: { type: 'text', text: '{"note":"ok"}' } },
+    { type: 'finish', reason: { kind: 'stop' } },
+  ]
+
+  function plannerContext(stallHang: boolean, liveHang: boolean) {
+    const calls = { stall: 0, live: 0 }
+    const settings = readToolOptimizationSettings({
+      toolOptimization: {
+        timeoutMs: 1000,
+        firstByteTimeoutMs: 50,
+        idleTimeoutMs: 50,
+        failoverRounds: 1,
+        maxOutputTokens: 400,
+      },
+    })
+    const ctx: any = {
+      get: (name: string) => {
+        if (name === 'llm') {
+          return {
+            stream: (options: { provider: string }) => {
+              if (options.provider === 'stall') {
+                calls.stall += 1
+                return fakeStream([], stallHang)
+              }
+              calls.live += 1
+              return fakeStream(liveChunks, liveHang)
+            },
+          }
+        }
+        if (name === 'modelChains') {
+          return {
+            resolve: (id: string) => id === 'group'
+              ? { links: [{ provider: 'stall', model: 'a' }, { provider: 'live', model: 'b' }] }
+              : undefined,
+          }
+        }
+        return undefined
+      },
+    }
+    return { ctx, calls, settings }
+  }
+
+  it('fails over from a stalled first group link and returns the second answer', async () => {
+    const { ctx, calls, settings } = plannerContext(true, false)
+    const planner = createLlmPlanner(ctx, settings)
+    const startedAt = Date.now()
+    const output = await planner({} as PlannerInput, { provider: 'stall', model: 'a', chain: 'group' })
+    expect(output).toBe('{"note":"ok"}')
+    expect(Date.now() - startedAt).toBeLessThan(900)
+    expect(calls.stall).toBe(1)
+    expect(calls.live).toBe(1)
+  })
+
+  it('reports a failure only after every group link is tried', async () => {
+    const { ctx, calls, settings } = plannerContext(true, true)
+    const planner = createLlmPlanner(ctx, settings)
+    const error = await planner({} as PlannerInput, { provider: 'stall', model: 'a', chain: 'group' })
+      .catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toContain('stall/a')
+    expect((error as Error).message).toContain('live/b')
+    expect(calls.stall).toBe(1)
+    expect(calls.live).toBe(1)
   })
 })
