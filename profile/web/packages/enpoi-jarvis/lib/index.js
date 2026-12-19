@@ -2744,7 +2744,8 @@ function registerJarvisAdminTools(ctx) {
       if (!described.ok) return { ok: false, reason: described.reason };
       const value = redactJarvisSettings(described.view.value);
       if (path === void 0) return { ok: true, revision: described.view.revision, value };
-      return { ok: true, revision: described.view.revision, path, value: valueAtPath(value, path) };
+      const resolved = valueAtPath(value, path);
+      return { ok: true, revision: described.view.revision, path, ...resolved === void 0 ? {} : { value: resolved } };
     }
   });
   register({

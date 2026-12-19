@@ -6,6 +6,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import type { JsonSchemaNode } from '@deepseek-ai/dsh-tools'
+import { validateRegisteredToolOutputs } from '../../../tests/tool-output-schema.js'
 import { JarvisAdmin, type JarvisAdminDeps, type JarvisPathOp } from '../src/admin.ts'
 import { assertJarvisSettingsPath, deletionRefusal, redactJarvisSettings, registerJarvisAdminTools, type JarvisSelfAdminService } from '../src/admin-tools.ts'
 import { JarvisMemory } from '../src/memory.ts'
@@ -106,11 +108,16 @@ function fixture() {
     recordChange: (_session, change) => { changes.push(change) },
     recordSuggestion: (_session, suggestion) => { suggestions.push(suggestion) },
   }
-  const tools = new Map<string, { execute: (args: Record<string, unknown>, exec?: unknown) => Promise<unknown> }>()
+  type CapturedTool = {
+    name: string
+    output: { schema: JsonSchemaNode; render: (args: unknown, value: unknown) => unknown }
+    execute: (args: Record<string, unknown>, exec?: unknown) => Promise<unknown>
+  }
+  const tools = new Map<string, CapturedTool>()
   const ctx = {
     get: (name: string) => name === 'jarvisSelfAdmin' ? service : undefined,
     tools: {
-      register: (definition: { name: string; execute: (args: Record<string, unknown>, exec?: unknown) => Promise<unknown> }) => {
+      register: (definition: CapturedTool) => {
         tools.set(definition.name, definition)
         return () => { tools.delete(definition.name) }
       },
@@ -212,5 +219,33 @@ describe('jarvis-admin owned roles and suggestions', () => {
     expect(rec.ok).toBe(true)
     expect(f.suggestions).toEqual([{ kind: 'note', summary: 'Cache the feed filter.', evidence: 'Job saw unrelated courses.' }])
     await expect(suggest.execute({ kind: 'plugin', summary: 'x', evidence: 'y' }, exec)).rejects.toThrow(/kind/u)
+  })
+})
+
+describe('jarvis-admin tool output schema conformance', () => {
+  it('validates every registered jarvis-admin result through the shipped output gate', async () => {
+    const f = fixture()
+    await validateRegisteredToolOutputs([...f.tools.values()], {
+      jarvis_settings_get: [{ args: {} }, { args: { path: ['debug'] } }],
+      jarvis_settings_set: [{ args: { path: ['debug'], value: false } }],
+      jarvis_mcp_list: [{ args: {} }],
+      jarvis_mcp_save: [{ args: { server: { name: 'out-srv', url: 'http://127.0.0.1:9/mcp' } } }],
+      jarvis_mcp_enable: [{ args: { name: 'out-srv', enabled: true } }],
+      jarvis_mcp_remove: [{ args: { name: 'out-srv', operatorRequested: true } }],
+      jarvis_skill_list: [{ args: {} }],
+      jarvis_skill_read: [{ args: { name: 'out-missing' } }],
+      jarvis_skill_write: [{ args: { name: 'out-skill', description: 'output test skill', content: '# Skill\nBody' } }],
+      jarvis_skill_delete: [{ args: { name: 'out-skill', operatorRequested: true } }],
+      jarvis_tool_list: [{ args: {} }],
+      jarvis_tool_read: [{ args: { id: 'out-missing' } }],
+      jarvis_tool_create: [{ args: { id: 'out_tool', description: 'output test tool' } }],
+      jarvis_tool_remove: [{ args: { id: 'out_tool', operatorRequested: true } }],
+      jarvis_role_list: [{ args: {} }],
+      jarvis_role_save: [{ args: { role: { id: 'out-role', label: 'Out role', persona: 'p', route: 'inherit' } } }],
+      jarvis_role_remove: [{ args: { id: 'out-role', operatorRequested: true } }],
+      jarvis_seat_groups_get: [{ args: {} }],
+      jarvis_seat_groups_set: [{ args: { group: 'peer', enabled: true } }],
+      jarvis_learning_suggest: [{ args: { kind: 'note', title: 't', evidence: 'observed' } }],
+    })
   })
 })

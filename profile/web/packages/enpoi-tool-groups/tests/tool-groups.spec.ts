@@ -7,6 +7,7 @@ import {
 } from '../src/catalog.js'
 import { applyToolGroupsProjection, toolGroupsProjection } from '../src/projection.js'
 import { apply, TOOL_GROUPS_TOOL } from '../src/index.js'
+import { validateRegisteredToolOutputs } from '../../../tests/tool-output-schema.js'
 
 const PEER = [
   'peer_status', 'peer_sessions', 'peer_find', 'peer_create', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel',
@@ -1587,5 +1588,24 @@ describe('auto-detach of unused on-demand groups', () => {
     creator.ctx.fire('session/event', creatorAgent.session, { type: 'turn/end', data: { turn: 1 } })
     await flushMicrotasks()
     expect(creatorAgent.appended.filter(row => row.type === 'tool-groups/change')).toHaveLength(0)
+  })
+})
+
+describe('tool_groups output schema conformance', () => {
+  it('validates every tool_groups result shape through the shipped output gate', async () => {
+    const projections = fakeProjections()
+    const mounted = mount({ projections, seat: 'orchestrator' })
+    const agent = fakeAgent('sess-output')
+    mounted.ctx.fire('agent/created', { agent, source: 'fresh' })
+    await validateRegisteredToolOutputs(mounted.ctx.registeredTools, {
+      [TOOL_GROUPS_TOOL]: [
+        { label: 'list', args: { action: 'list' }, exec: EXEC(agent) },
+        { label: 'attach', args: { action: 'attach', group: 'peer' }, exec: EXEC(agent) },
+        { label: 'detach', args: { action: 'detach', group: 'peer' }, exec: EXEC(agent) },
+        { label: 'invalid action', args: { action: 'explode' }, exec: EXEC(agent) },
+        { label: 'missing group', args: { action: 'attach' }, exec: EXEC(agent) },
+        { label: 'missing agent', args: { action: 'list' }, exec: undefined },
+      ],
+    })
   })
 })

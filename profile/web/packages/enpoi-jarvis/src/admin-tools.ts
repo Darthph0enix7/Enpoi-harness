@@ -188,7 +188,10 @@ export function registerJarvisAdminTools(ctx: Context): void {
       if (!described.ok) return { ok: false, reason: described.reason }
       const value = redactJarvisSettings(described.view.value) as Record<string, unknown>
       if (path === undefined) return { ok: true, revision: described.view.revision, value }
-      return { ok: true, revision: described.view.revision, path, value: valueAtPath(value, path) }
+      const resolved = valueAtPath(value, path)
+      // Tool outputs are lossless JSON: an unset path omits `value` instead of
+      // emitting `undefined` (which the runtime output gate rejects).
+      return { ok: true, revision: described.view.revision, path, ...resolved === undefined ? {} : { value: resolved } }
     },
   })
 

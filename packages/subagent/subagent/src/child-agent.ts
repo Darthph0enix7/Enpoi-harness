@@ -291,9 +291,13 @@ function applyChildOverrides(childCtx: Context, composition: ChildComposition): 
       order: 10,
       text: (assembly) => {
         try {
-          return assembly?.session === undefined
-            ? ''
-            : briefingFor({ session: assembly.session, ...role === undefined ? {} : { role } })
+          if (assembly?.session === undefined) return ''
+          // Resolve the host at render time (method-bound through property
+          // access) so a board change re-renders on the child's next assembly
+          // and a replaced subagent service is picked up.
+          const host = childCtx.get('subagents') as ChildBriefingHost | undefined
+          if (host?.briefingFor === undefined) return ''
+          return host.briefingFor({ session: assembly.session, ...role === undefined ? {} : { role } })
         } catch {
           return ''
         }

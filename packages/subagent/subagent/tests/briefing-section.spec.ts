@@ -53,4 +53,32 @@ describe('child project briefing section', () => {
     expect((section.text as (assembly: { session?: unknown }) => string)({})).toBe('')
     expect((section.text as (assembly: { session?: unknown }) => string)({ session: { id: 'child' } })).toBe('')
   })
+
+  it('resolves the host at render time so a later provider or board change shows on the next assembly', () => {
+    const sections: CapturedSection[] = []
+    interface Host {
+      briefing: string
+      briefingFor(request: { session: unknown; role?: string }): string
+    }
+    let current: Host = {
+      briefing: 'FIRST',
+      briefingFor() { return this.briefing },
+    }
+    const ctx = {
+      get: (name: string): Host | undefined => name === 'subagents' ? current : undefined,
+      systemPrompt: {
+        context: () => () => {},
+        section: (input: CapturedSection) => { sections.push(input); return () => {} },
+        getContextOrder: () => 120,
+        getSectionOrder: () => 0,
+      },
+      tools: { restrict: () => {} },
+    }
+    applyChildComposition(ctx as never, undefined, { role: 'fixer' })
+    const section = sections.find(item => item.name === 'project:briefing')!
+    const render = section.text as (assembly: { session?: unknown }) => string
+    expect(render({ session: { id: 'child' } })).toBe('FIRST')
+    current = { briefing: 'SECOND', briefingFor() { return this.briefing } }
+    expect(render({ session: { id: 'child' } })).toBe('SECOND')
+  })
 })
