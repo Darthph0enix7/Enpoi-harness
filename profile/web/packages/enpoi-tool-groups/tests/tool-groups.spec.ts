@@ -219,7 +219,7 @@ describe('tool-group catalog', () => {
     expect(byId.get('automation')?.mode).toBe('static')
     expect(byId.get('automation')?.seats).toEqual(['creator'])
     // Core is the everyday surface; every shipped member is registered nowhere else.
-    expect(byId.get('core')?.members.length).toBe(15)
+    expect(byId.get('core')?.members.length).toBe(17)
     // The Jarvis surface groups ship static and shared; the Jarvis seat policy
     // turns only its four down-selected groups on.
     expect(byId.get('compressor')?.members).toEqual(['compressor_retrieve'])
