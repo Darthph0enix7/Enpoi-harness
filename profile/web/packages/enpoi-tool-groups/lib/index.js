@@ -526,7 +526,9 @@ var init_catalog = __esm({
           "web_fetch",
           "web_search",
           "write",
-          "present"
+          "present",
+          "optimize_tools",
+          "run_session_script"
         ]
       },
       {
@@ -21075,11 +21077,22 @@ function mount(ctx, config2, seams) {
       probe?.();
     }
     agent.session.append(CHANGE_EVENT, { attached: final }, { ignorable: true });
+    const cached2 = states.get(agent.session.id);
+    if (cached2 !== void 0) {
+      cached2.restriction = void 0;
+      cached2.denyKey = void 0;
+      if (selection.rebuildPresentation === true) cached2.rebuildPending = true;
+    }
     const state = ensure(agent);
     const applied = state?.applied;
     if (applied === null || applied === void 0 || applied.length !== final.length || applied.some((id, index) => id !== final[index])) {
       try {
         agent.session.append(CHANGE_EVENT, { attached: previous }, { ignorable: true });
+        const cached3 = states.get(agent.session.id);
+        if (cached3 !== void 0) {
+          cached3.restriction = void 0;
+          cached3.denyKey = void 0;
+        }
         safeEnsure(agent);
       } catch (error62) {
         throw new Error(`tool group filter failed to install and could not be reverted: ${String(error62)}`);

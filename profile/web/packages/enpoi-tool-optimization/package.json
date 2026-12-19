@@ -1,0 +1,25 @@
+{
+  "name": "dsh-enpoi-tool-optimization",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Session tool-surface optimization after context folds: compact model-planned tool group attach/detach, MCP mount/unmount and bounded session-local skills/scripts",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    }
+  },
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --format=esm --platform=node --target=node22 --external:@deepseek-ai/* --external:schemastery --outfile=lib/index.js"
+  },
+  "dependencies": {
+    "dsh-enpoi-contracts": "workspace:*"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

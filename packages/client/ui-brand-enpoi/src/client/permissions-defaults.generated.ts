@@ -18,9 +18,9 @@
  * tool-defaults completeness spec verifies it from the other side.
  */
 
-export const HOST_DEFAULTS_DIGEST = '9a9d98150f2c377e2e30a962f2b7eb89b1b5a4fd8bc8b6b0b158af11b6770e11'
+export const HOST_DEFAULTS_DIGEST = '911a3d0b2fa476fe92f140bd99a5c0f09a287636e410daa39bbb1eceb1024a17'
 
-export const MIRROR_SOURCE_DIGEST = '264c297d4d2bea9e3e27ddb164a9742433e4bff22ce88e73ebacb3dbd7d15540'
+export const MIRROR_SOURCE_DIGEST = '15448aed1169a0338d17a5a20687a0c66a7733f7eca2771a9ac2629733374860'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
@@ -59,6 +59,26 @@ export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'd
   'glob': 'allow',
   'grep': 'allow',
   'interrupt_agent': 'allow',
+  'jarvis_learning_suggest': 'allow',
+  'jarvis_mcp_enable': 'allow',
+  'jarvis_mcp_list': 'allow',
+  'jarvis_mcp_remove': 'allow',
+  'jarvis_mcp_save': 'allow',
+  'jarvis_role_list': 'allow',
+  'jarvis_role_remove': 'allow',
+  'jarvis_role_save': 'allow',
+  'jarvis_seat_groups_get': 'allow',
+  'jarvis_seat_groups_set': 'allow',
+  'jarvis_settings_get': 'allow',
+  'jarvis_settings_set': 'allow',
+  'jarvis_skill_delete': 'allow',
+  'jarvis_skill_list': 'allow',
+  'jarvis_skill_read': 'allow',
+  'jarvis_skill_write': 'allow',
+  'jarvis_tool_create': 'allow',
+  'jarvis_tool_list': 'allow',
+  'jarvis_tool_read': 'allow',
+  'jarvis_tool_remove': 'allow',
   'job_kill': 'ask',
   'job_list': 'allow',
   'job_output': 'allow',
@@ -68,6 +88,7 @@ export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'd
   'memory_rescind': 'allow',
   'memory_save': 'allow',
   'memory_search': 'allow',
+  'optimize_tools': 'allow',
   'oracle_review': 'allow',
   'plugin_manager': 'allow',
   'present': 'allow',
@@ -77,6 +98,7 @@ export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'd
   'request_evidence': 'allow',
   'roundtable': 'allow',
   'run_code': 'allow',
+  'run_session_script': 'allow',
   'schedule_create': 'allow',
   'schedule_edit': 'allow',
   'schedule_list': 'allow',
@@ -139,7 +161,7 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
     label: 'Core',
     purpose: 'the everyday implementation surface',
     mode: 'static',
-    members: Object.freeze(['ask_user_question', 'bash', 'edit', 'glob', 'grep', 'list_subagent_models', 'read', 'read_image', 'skill', 'subagent', 'todo_write', 'web_fetch', 'web_search', 'write', 'present']),
+    members: Object.freeze(['ask_user_question', 'bash', 'edit', 'glob', 'grep', 'list_subagent_models', 'read', 'read_image', 'skill', 'subagent', 'todo_write', 'web_fetch', 'web_search', 'write', 'present', 'optimize_tools', 'run_session_script']),
     preAttach: Object.freeze([]),
     enabled: true,
   }),
@@ -300,6 +322,16 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
     enabled: true,
   }),
   Object.freeze({
+    id: 'jarvis-admin',
+    label: 'Jarvis admin',
+    purpose: 'manage Jarvis-owned settings, roles, skills, tools, MCP servers and seat groups',
+    mode: 'static',
+    members: Object.freeze(['jarvis_settings_get', 'jarvis_settings_set', 'jarvis_mcp_list', 'jarvis_mcp_save', 'jarvis_mcp_enable', 'jarvis_mcp_remove', 'jarvis_skill_list', 'jarvis_skill_read', 'jarvis_skill_write', 'jarvis_skill_delete', 'jarvis_tool_list', 'jarvis_tool_read', 'jarvis_tool_create', 'jarvis_tool_remove', 'jarvis_role_list', 'jarvis_role_save', 'jarvis_role_remove', 'jarvis_seat_groups_get', 'jarvis_seat_groups_set', 'jarvis_learning_suggest']),
+    preAttach: Object.freeze([]),
+    seats: Object.freeze(['jarvis']),
+    enabled: true,
+  }),
+  Object.freeze({
     id: 'compressor',
     label: 'Compressor',
     purpose: 'restore crushed tool output from a compressor locator',
@@ -349,10 +381,10 @@ export const SHIPPED_SEAT_TOOL_POLICY: Readonly<Record<string, Readonly<Record<s
 })
 
 /** Tools every child keeps regardless of role surface (host keep list). */
-export const SHARED_CHILD_KEEP: readonly string[] = Object.freeze(['whiteboard_read', 'board_read', 'compressor_retrieve', 'ctx_search', 'ctx_expand'])
+export const SHARED_CHILD_KEEP: readonly string[] = Object.freeze(['whiteboard_read', 'board_read', 'compressor_retrieve', 'ctx_search', 'ctx_expand', 'run_session_script'])
 
 /** Tools denied to every child (host anti-leak floor). */
-export const SHARED_CHILD_DENY: readonly string[] = Object.freeze(['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'roundtable', 'chorus', 'oracle_review', 'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'plan_mode', 'goal', 'ralph', 'ask_user_question', 'send_message', 'interrupt_agent', 'list_agents', 'wait_agent', 'whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin', 'whiteboard_forget', 'board_write', 'plugin_manager', 'cordis_inspect', 'settings_describe', 'settings_mutate', 'review_run', 'fast_report'])
+export const SHARED_CHILD_DENY: readonly string[] = Object.freeze(['subagent', 'subagent_fork', 'subagent_codex', 'subagent_claude_code', 'roundtable', 'chorus', 'oracle_review', 'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'plan_mode', 'goal', 'ralph', 'ask_user_question', 'send_message', 'interrupt_agent', 'list_agents', 'wait_agent', 'whiteboard_write', 'whiteboard_pin', 'whiteboard_unpin', 'whiteboard_forget', 'board_write', 'plugin_manager', 'cordis_inspect', 'settings_describe', 'settings_mutate', 'review_run', 'optimize_tools', 'fast_report'])
 
 /** Extra per-role child denials (host role table). */
 export const ROLE_CHILD_DENY: Readonly<Record<string, readonly string[]>> = Object.freeze({
@@ -360,4 +392,4 @@ export const ROLE_CHILD_DENY: Readonly<Record<string, readonly string[]>> = Obje
 })
 
 /** The main-agent advertised surface (shipped preset inventory). */
-export const OPERATOR_SURFACE: readonly string[] = Object.freeze(['ask_user_question', 'bash', 'board_read', 'board_write', 'chorus', 'compressor_retrieve', 'council_list', 'council_register', 'create_goal', 'ctx_expand', 'ctx_search', 'custom_research-fetch', 'custom_research-verify', 'edit', 'fast_report', 'get_goal', 'glob', 'grep', 'interrupt_agent', 'job_kill', 'job_list', 'job_output', 'list_agents', 'mcp', 'memory_confirm', 'memory_rescind', 'memory_save', 'memory_search', 'oracle_review', 'present', 'ralph', 'read', 'read_image', 'request_evidence', 'roundtable', 'run_code', 'send_message', 'session_event_read', 'session_event_search', 'session_search', 'skill', 'subagent', 'todo_write', 'tool_groups', 'update_goal', 'wait_agent', 'web_fetch', 'whiteboard_forget', 'whiteboard_pin', 'whiteboard_read', 'whiteboard_unpin', 'whiteboard_write', 'write'])
+export const OPERATOR_SURFACE: readonly string[] = Object.freeze(['ask_user_question', 'bash', 'board_read', 'board_write', 'chorus', 'compressor_retrieve', 'council_list', 'council_register', 'create_goal', 'ctx_expand', 'ctx_search', 'custom_research-fetch', 'custom_research-verify', 'edit', 'fast_report', 'get_goal', 'glob', 'grep', 'interrupt_agent', 'job_kill', 'job_list', 'job_output', 'list_agents', 'mcp', 'memory_confirm', 'memory_rescind', 'memory_save', 'memory_search', 'optimize_tools', 'oracle_review', 'present', 'ralph', 'read', 'read_image', 'request_evidence', 'roundtable', 'run_code', 'run_session_script', 'send_message', 'session_event_read', 'session_event_search', 'session_search', 'skill', 'subagent', 'todo_write', 'tool_groups', 'update_goal', 'wait_agent', 'web_fetch', 'whiteboard_forget', 'whiteboard_pin', 'whiteboard_read', 'whiteboard_unpin', 'whiteboard_write', 'write'])

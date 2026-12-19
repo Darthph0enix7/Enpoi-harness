@@ -663,7 +663,7 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
   // restriction immediately so the FIRST turn sees the requested set. Only the
   // orchestrator mount provides it; a session on another preset is refused
   // rather than silently filtered by the wrong seat.
-  const controlHandler = async (agent: Agent, selection: { readonly attach?: readonly string[], readonly detach?: readonly string[] }) => {
+  const controlHandler = async (agent: Agent, selection: { readonly attach?: readonly string[], readonly detach?: readonly string[], readonly rebuildPresentation?: boolean }) => {
       if (agent.session.header.agentPreset !== seat) {
         throw new Error(`tool group control is not available for preset ${JSON.stringify(agent.session.header.agentPreset ?? 'default')}`)
       }
@@ -687,6 +687,9 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
       const final = groups.groups.filter(group => attached.has(group.id)).map(group => group.id)
       // Probe the exact filter first. The probe is disposed immediately; a
       // filter that cannot install fails the create before the durable event.
+      // The installer lifts any previously live restriction when the probe
+      // installs; the cached AgentState markers are cleared below after the
+      // durable append so ensure() reinstalls the real post-change filter.
       const deny = denyNames(groups, attached)
       let probe: (() => void) | undefined
       try {
@@ -695,6 +698,24 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
         probe?.()
       }
       agent.session.append(CHANGE_EVENT, { attached: final }, { ignorable: true })
+      // The validation probe installed and disposed a filter on this agent,
+      // which lifted the previously live restriction through the shared
+      // per-agent installer registry. The cached AgentState still names the
+      // lifted restriction and its deny key, which would make applyEffective
+      // short-circuit on an identical deny set and leave the agent with NO
+      // filter at all. Drop both markers so ensure() installs the real,
+      // post-change restriction now.
+      const cached = states.get(agent.session.id)
+      if (cached !== undefined) {
+        cached.restriction = undefined
+        cached.denyKey = undefined
+        // At a deliberate epoch boundary (a fold-triggered optimization) the
+        // caller asks for the applied set to be presented compactly now: the
+        // prompt cache is already invalid, so a detached family must not keep
+        // its schemas until the NEXT fold. Manual in-epoch changes keep the
+        // W83 rule.
+        if (selection.rebuildPresentation === true) cached.rebuildPending = true
+      }
       const state = ensure(agent)
       const applied = state?.applied
       if (applied === null || applied === undefined || applied.length !== final.length
@@ -704,6 +725,11 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
         // ever adopted.
         try {
           agent.session.append(CHANGE_EVENT, { attached: previous }, { ignorable: true })
+          const cached = states.get(agent.session.id)
+          if (cached !== undefined) {
+            cached.restriction = undefined
+            cached.denyKey = undefined
+          }
           safeEnsure(agent)
         } catch (error) {
           throw new Error(`tool group filter failed to install and could not be reverted: ${String(error)}`)

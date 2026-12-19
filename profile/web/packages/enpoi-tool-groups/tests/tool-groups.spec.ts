@@ -192,6 +192,31 @@ function mount(options: {
 const EXEC = (agent: any) => ({ agent, signal: new AbortController().signal })
 
 describe('tool-group catalog', () => {
+  it('keeps a live filter installed after a control-handler detach (probe lifecycle regression)', async () => {
+    const projections = fakeProjections()
+    projections.set('sess-detach', ['peer'])
+    const installer = fakeInstaller()
+    const mounted = mount({ projections, installer, seat: 'orchestrator', document: {} })
+    const agent = fakeAgent('sess-detach', (type, data) => {
+      if (type === 'tool-groups/change') projections.set('sess-detach', data.attached)
+    })
+    ;(agent as any).session.header = { id: 'sess-detach', agentPreset: 'orchestrator' }
+    mounted.ctx.fire('agent/created', { agent })
+    const before = installer.live()
+    expect(before).not.toBeNull()
+    const root = (mounted.ctx as any)[Symbol.for('cordis.root')] ?? mounted.ctx
+    const registry = (globalThis as Record<symbol, unknown>)[Symbol.for('dsh.enpoi.toolGroupControl')] as
+      | WeakMap<object, Map<string, (a: any, s: any) => Promise<{ attached: readonly string[] } | undefined>>>
+      | undefined
+    const handler = registry?.get(root)?.get('orchestrator')
+    expect(handler).toBeDefined()
+    const applied = await handler!(agent, { detach: ['peer'] })
+    expect(applied?.attached).toEqual([])
+    // The probe install lifted the previous scope filter; ensure() must have
+    // installed a fresh one instead of short-circuiting on the stale deny key.
+    expect(installer.live()).not.toBeNull()
+  })
+
   it('ships peer, debug, creator, and connections as the only on-demand groups and keeps every other family static', () => {
     const onDemand = SHIPPED_TOOL_GROUPS.filter(group => group.mode === 'on-demand').map(group => group.id)
     expect(onDemand).toEqual(['peer', 'debug', 'creator', 'connections'])
@@ -219,7 +244,7 @@ describe('tool-group catalog', () => {
     expect(byId.get('automation')?.mode).toBe('static')
     expect(byId.get('automation')?.seats).toEqual(['creator'])
     // Core is the everyday surface; every shipped member is registered nowhere else.
-    expect(byId.get('core')?.members.length).toBe(15)
+    expect(byId.get('core')?.members.length).toBe(17)
     // The Jarvis surface groups ship static and shared; the Jarvis seat policy
     // turns only its four down-selected groups on.
     expect(byId.get('compressor')?.members).toEqual(['compressor_retrieve'])

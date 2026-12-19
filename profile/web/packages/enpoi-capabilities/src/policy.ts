@@ -349,6 +349,12 @@ export const SHIPPED_TOOL_DEFAULTS: Record<string, PermissionPolicy> = {
   // Attach/detach only decide which advertised rows this session MAY call —
   // every row keeps its own policy — and both directions are reversible.
   tool_groups: 'allow',
+  // Tool-surface optimization (W99): bounded, session-local, reversible; the
+  // plugin itself gates optimize_tools to root orchestrator/sysadmin/creator
+  // seats and refuses built-ins/global skills. Session scripts run through
+  // the normal bash policy pipeline (the inner bash call still asks/denies).
+  optimize_tools: 'allow',
+  run_session_script: 'allow',
   // Harness introspection is read-only. The creator tool group keeps it off
   // the orchestrator and sysadmin advertised surfaces; this default decides
   // the creator seat (and any future seat that advertises the tool). Upstream

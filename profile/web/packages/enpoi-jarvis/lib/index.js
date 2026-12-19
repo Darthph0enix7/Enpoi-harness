@@ -3658,7 +3658,9 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
       "web_fetch",
       "web_search",
       "write",
-      "present"
+      "present",
+      "optimize_tools",
+      "run_session_script"
     ]
   },
   {
