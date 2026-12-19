@@ -18,9 +18,9 @@
  * tool-defaults completeness spec verifies it from the other side.
  */
 
-export const HOST_DEFAULTS_DIGEST = '3ab92c828215fd11304faceaff88f9e4291f37ae3af4a789d66e1149031d715c'
+export const HOST_DEFAULTS_DIGEST = '6c93794cd4f04eeafa64eefd6dbac1700ef796fb22214ad6dda387c3afcc79c1'
 
-export const MIRROR_SOURCE_DIGEST = '730f782c342e1bf2e1e0926338735f12c31f6fdea99685540c47cc0664c34f86'
+export const MIRROR_SOURCE_DIGEST = 'c477d1f462046af471ebfa50fc2517c80f52681bd4b0fc58fe5573a9909cb0ef'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
@@ -118,6 +118,7 @@ export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'd
   'str_replace_editor': 'ask',
   'structured_output': 'allow',
   'subagent': 'allow',
+  'switch_child_model': 'allow',
   'task': 'allow',
   'team_task_create': 'allow',
   'team_task_get': 'allow',
@@ -394,4 +395,4 @@ export const ROLE_CHILD_DENY: Readonly<Record<string, readonly string[]>> = Obje
 })
 
 /** The main-agent advertised surface (shipped preset inventory). */
-export const OPERATOR_SURFACE: readonly string[] = Object.freeze(['ask_user_question', 'bash', 'board_read', 'board_write', 'chorus', 'compressor_retrieve', 'council_list', 'council_register', 'create_goal', 'ctx_expand', 'ctx_search', 'custom_research-fetch', 'custom_research-verify', 'edit', 'fast_report', 'get_goal', 'glob', 'grep', 'interrupt_agent', 'job_kill', 'job_list', 'job_output', 'list_agents', 'mcp', 'memory_confirm', 'memory_rescind', 'memory_save', 'memory_search', 'optimize_tools', 'oracle_review', 'present', 'ralph', 'read', 'read_image', 'request_evidence', 'roundtable', 'run_code', 'run_session_script', 'send_message', 'session_event_read', 'session_event_search', 'session_search', 'skill', 'subagent', 'todo_write', 'tool_groups', 'update_goal', 'wait_agent', 'web_fetch', 'whiteboard_forget', 'whiteboard_pin', 'whiteboard_read', 'whiteboard_unpin', 'whiteboard_write', 'write'])
+export const OPERATOR_SURFACE: readonly string[] = Object.freeze(['answer_child', 'ask_user_question', 'bash', 'board_read', 'board_write', 'chorus', 'compressor_retrieve', 'council_list', 'council_register', 'create_goal', 'ctx_expand', 'ctx_search', 'custom_research-fetch', 'custom_research-verify', 'edit', 'escalate_to_user', 'fast_report', 'get_goal', 'glob', 'grep', 'interrupt_agent', 'job_kill', 'job_list', 'job_output', 'list_agents', 'mcp', 'memory_confirm', 'memory_rescind', 'memory_save', 'memory_search', 'optimize_tools', 'oracle_review', 'present', 'ralph', 'read', 'read_image', 'request_evidence', 'roundtable', 'run_code', 'run_session_script', 'send_message', 'session_event_read', 'session_event_search', 'session_search', 'skill', 'subagent', 'switch_child_model', 'todo_write', 'tool_groups', 'update_goal', 'wait_agent', 'web_fetch', 'whiteboard_forget', 'whiteboard_pin', 'whiteboard_read', 'whiteboard_unpin', 'whiteboard_write', 'write'])

@@ -462,11 +462,12 @@ export function validatePluginEvent(input: unknown): PluginEvent {
       return input as unknown as JobProgressEvent
     }
     case 'job.activity': {
-      validateJobEventBase(input, ['kind', 'label', 'sessionId', 'requestId'], ['kind', 'label', 'seq'])
-      if (!['tool', 'subagent', 'model', 'steer.received'].includes(String(input.kind))) fail('"kind" must be tool, subagent, model, or steer.received')
+      validateJobEventBase(input, ['kind', 'label', 'sessionId', 'requestId', 'resetAt'], ['kind', 'label', 'seq'])
+      if (!['tool', 'subagent', 'model', 'steer.received', 'quota.parked', 'quota.resumed'].includes(String(input.kind))) fail('"kind" must be tool, subagent, model, steer.received, quota.parked, or quota.resumed')
       text(input.label, 'label', 1, 200)
       optionalText(input.sessionId, 'sessionId', 128)
       optionalText(input.requestId, 'requestId', 128)
+      if (input.resetAt !== undefined && (typeof input.resetAt !== 'number' || !Number.isFinite(input.resetAt) || input.resetAt < 0)) fail('"resetAt" must be a non-negative number')
       return input as unknown as JobActivityEvent
     }
     case 'ask.open':

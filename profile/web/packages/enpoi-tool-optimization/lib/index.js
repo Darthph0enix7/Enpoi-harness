@@ -1,7 +1,7 @@
 // src/index.ts
 import { Context } from "@deepseek-ai/cordis";
 import Schema from "@deepseek-ai/schemastery";
-import { createUserMessage as createUserMessage2 } from "@deepseek-ai/dsh-llm";
+import { createUserMessage as createUserMessage2, deterministicResetHintOf } from "@deepseek-ai/dsh-llm";
 import { readOrchestrationDocument as readOrchestrationDocument2 } from "dsh-enpoi-contracts";
 import { createScope } from "@deepseek-ai/dsh-scope";
 
@@ -1141,6 +1141,7 @@ var SessionToolStore = class {
   constructor(ctx) {
     this.ctx = ctx;
   }
+  ctx;
   sessions = /* @__PURE__ */ new Map();
   cache = /* @__PURE__ */ new WeakMap();
   /** Remember a live session for parent-child lineage resolution. */
@@ -1573,7 +1574,15 @@ function createLlmPlanner(ctx, settings) {
       }
       const finish = assembler.finish;
       if (finish?.kind === "error" || finish?.kind === "aborted") {
-        throw new Error(finish.failure?.message ?? `planner stream ended ${finish.kind}`);
+        const error = new Error(finish.failure?.message ?? `planner stream ended ${finish.kind}`);
+        if (finish.failure?.code !== void 0) error.code = finish.failure.code;
+        if (finish.failure?.providerRetryAfterMs !== void 0) {
+          error.providerRetryAfterMs = finish.failure.providerRetryAfterMs;
+          if (finish.failure.providerRetryAfterSource !== void 0) {
+            error.providerRetryAfterSource = finish.failure.providerRetryAfterSource;
+          }
+        }
+        throw error;
       }
       if (finish?.kind === "max-tokens") throw new Error("planner output reached maxTokens");
       if (finish?.kind === "tool-calls") throw new Error("planner unexpectedly requested a tool");
@@ -1596,7 +1605,7 @@ var RUN_SESSION_SCRIPT_TOOL = "run_session_script";
 var SESSION_SKILL_PROVIDER = "enpoi-session-skills";
 var ROOT_SEATS = /* @__PURE__ */ new Set(["orchestrator", "sysadmin", "creator"]);
 function toolGroupControlHandler(ctx, agent) {
-  const registry = globalThis[Symbol.for("dsh.enpoi.toolGroupControl")];
+  const registry = globalThis[/* @__PURE__ */ Symbol.for("dsh.enpoi.toolGroupControl")];
   const root = ctx[Context.root] ?? ctx;
   const handlers = registry?.get(root);
   if (handlers === void 0) return void 0;
@@ -2048,6 +2057,11 @@ function apply(ctx, _config = {}, seams = {}) {
       return await runOptimization(agent, options);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
+      const reset = deterministicResetHintOf(error);
+      if (reset !== void 0) {
+        reportFailure("skipped-quota", `${reset.source}; retry after ${Math.ceil(reset.delayMs / 1e3)}s: ${reason}`, agent.session);
+        return { ok: false, changed: false, summary: "", reason, notice: "" };
+      }
       reportFailure("failed", reason, agent.session);
       return { ok: false, changed: false, summary: "", reason, notice: "" };
     }

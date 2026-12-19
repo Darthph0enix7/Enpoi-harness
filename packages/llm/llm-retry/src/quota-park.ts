@@ -1,0 +1,631 @@
+/**
+ * Deterministic quota-reset parking for model requests.
+ *
+ * A provider failure that carries a known reset time (a `Retry-After` header,
+ * a rate-limit reset header, a provider body field, or a reset phrase in the
+ * flattened message) does not fail the turn. The failing step parks in place:
+ * a durable `quota/parked` record stores the route and reset instant, the step
+ * waits for that instant (plus a small jitter), and the same open turn/step is
+ * reissued. The waiter survives process restart through a boot re-arm over the
+ * persisted logs, and cancellation ends it through the ordinary abort path.
+ *
+ * @module @deepseek-ai/dsh-llm-retry/quota-park
+ */
+
+import type { Context, Volatile } from '@deepseek-ai/cordis'
+import Schema from '@deepseek-ai/schemastery'
+import type { Agent, RequestErrorAction } from '@deepseek-ai/dsh-agent'
+import { createUserMessage, type LlmFailure } from '@deepseek-ai/dsh-llm'
+import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
+
+/** Cordis plugin name. */
+export const name = 'quota-park'
+
+/** Required host services. */
+export const inject = ['agents']
+
+/** Runtime schema for the `quota` settings namespace. */
+export interface Config {
+  /** Largest reset delay that parks; a farther reset stays a normal error (default 12 h). */
+  parkMaxHours: Volatile<number>
+}
+
+/** Mark a schema subtree live-editable; older vendored schemastery predates `.volatile()`. */
+function live<T extends object>(schema: T): T {
+  return (schema as T & { volatile?: () => T }).volatile?.() ?? schema
+}
+
+/** Schema for the `quota` settings namespace. */
+export const Config: Schema<Config> = Schema.object({
+  parkMaxHours: live(Schema.number().min(0.001).max(168).default(12)
+    .description('Largest deterministic reset delay that parks a request; farther resets stay normal errors.')),
+}) as unknown as Schema<Config>
+
+/** Durable record appended when a request parks on a known reset. */
+export interface QuotaParkedEventData {
+  /** Provider route that reported the reset. */
+  readonly provider: string
+  /** Provider model that reported the reset. */
+  readonly model: string
+  /** Epoch milliseconds at which the provider window resets. */
+  readonly resetAt: number
+  /** Header or body field that supplied the reset time. */
+  readonly source: string
+  /** Open turn the parked request belongs to. */
+  readonly turn: number
+  /** Open step the parked request belongs to. */
+  readonly step: number
+}
+
+/** Durable record appended when a park ends (timer, cancellation, or switch). */
+export interface QuotaResumedEventData {
+  /** Provider route of the parked request. */
+  readonly provider: string
+  /** Model of the parked request. */
+  readonly model: string
+  /** Reset instant the park targeted. */
+  readonly resetAt: number
+  /** Whether the reset timer fired or the wait was cancelled. */
+  readonly outcome: 'reset' | 'cancelled'
+  /** Epoch milliseconds at which the park ended. */
+  readonly resumedAt: number
+  /** Open turn the parked request belonged to. */
+  readonly turn: number
+  /** Open step the parked request belonged to. */
+  readonly step: number
+}
+
+/** One active or recorded park observation. */
+export interface QuotaParkRecord {
+  readonly sessionId: SessionId
+  readonly provider: string
+  readonly model: string
+  readonly resetAt: number
+  readonly source: string
+  readonly turn: number
+  readonly step: number
+}
+
+/** Signal published on Cordis when a park starts or ends. */
+export interface QuotaParkSignal extends QuotaParkRecord {
+  readonly outcome?: 'reset' | 'cancelled'
+  readonly resumedAt?: number
+}
+
+declare module '@deepseek-ai/dsh-session/types' {
+  interface SessionEventMap {
+    /** Durable record of a request parked until a known provider quota reset. */
+    'quota/parked': QuotaParkedEventData
+    /** Durable record that a parked quota wait ended (reset timer or cancellation). */
+    'quota/resumed': QuotaResumedEventData
+  }
+}
+
+
+/** Service published as `ctx.quotaPark`. */
+export interface QuotaParkService {
+  /**
+   * Whether the session currently has an active park wait.
+   * @param sessionId - durable session identity.
+   * @returns true while the session is parked.
+   */
+  isParked(sessionId: SessionId): boolean
+  /**
+   * Detached list of active park waits.
+   * @returns copies of every active park record.
+   */
+  parked(): readonly QuotaParkRecord[]
+  /**
+   * Cancel one session's park wait (aborting its turn).
+   * @param sessionId - durable session identity.
+   * @returns false when the session has no active park wait.
+   */
+  cancel(sessionId: SessionId): boolean
+  /**
+   * Re-arm dangling durable parks found in persisted logs (boot recovery).
+   * @returns once the persisted-log scan scheduled every dangling park.
+   */
+  rearm(): Promise<void>
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    /** Deterministic quota-reset parking service. */
+    quotaPark: QuotaParkService
+  }
+  interface Events {
+    /**
+     * A request entered a durable quota-reset wait.
+     * @mode emit
+     * @param payload - session, route, reset instant, and park coordinates.
+     */
+    'quota/parked'(payload: QuotaParkSignal): void
+    /**
+     * A quota-reset wait ended by timer or cancellation.
+     * @mode emit
+     * @param payload - session, route, reset instant, outcome, and park coordinates.
+     */
+    'quota/resumed'(payload: QuotaParkSignal): void
+  }
+}
+
+/** Deterministic test seams (clock and jitter). */
+export interface QuotaParkInternals {
+  readonly now?: () => number
+  /** Jitter sample in [0, 1); 0 disables the added delay. */
+  readonly random?: () => number
+  readonly log?: (line: string) => void
+  /** Delay before the initial boot re-arm scan (default 0 = next macrotask). */
+  readonly bootScanDelayMs?: number
+}
+
+interface ActivePark {
+  readonly record: QuotaParkRecord
+  readonly agent: Agent
+  readonly promise: Promise<QuotaParkOutcome>
+  readonly resolve: (outcome: QuotaParkOutcome) => void
+  timer?: ReturnType<typeof setTimeout>
+  signalListener?: () => void
+  signal?: AbortSignal
+  done: boolean
+}
+
+type QuotaParkOutcome = { readonly kind: 'reset' } | { readonly kind: 'cancelled' } | { readonly kind: 'aborted' }
+
+/** Read one live volatile config value. */
+function field<T>(value: T | Volatile<T>): T {
+  return typeof (value as Volatile<T> | undefined)?.get === 'function'
+    ? (value as Volatile<T>).get() as unknown as T
+    : value as T
+}
+
+/** Format one epoch as local HH:MM. */
+export function clockHHMM(epoch: number): string {
+  const date = new Date(epoch)
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+}
+
+/** Failure codes whose deterministic reset represents quota/rate/capacity exhaustion. */
+function isParkableCode(code: string): boolean {
+  return code !== 'POLICY_REFUSAL' && code !== 'ABORTED' && code !== 'CONTEXT_WINDOW_EXCEEDED'
+}
+
+/** Whether one failure itself carries a positive reset hint. */
+function failureHint(failure: LlmFailure): { delayMs: number; source: string } | undefined {
+  const delayMs = failure.providerRetryAfterMs
+  if (delayMs === undefined || !Number.isFinite(delayMs) || delayMs <= 0) return undefined
+  return { delayMs, source: failure.providerRetryAfterSource ?? 'provider-reset' }
+}
+
+/** Attempt-failed records appended after the step opened for this failed request. */
+function stepAttemptFailures(session: Session, step: number): readonly Record<string, unknown>[] {
+  const events = session.snapshotEvents()
+  let stepStart = -1
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event?.type === 'step/start' && event.data.step === step && event.data.turn !== undefined) {
+      stepStart = event.seq
+      break
+    }
+  }
+  if (stepStart < 0) return []
+  const records: Record<string, unknown>[] = []
+  for (const event of events) {
+    if (event.seq < stepStart) continue
+    if (event.type !== 'llm/attempt-failed') continue
+    records.push(event.data as unknown as Record<string, unknown>)
+  }
+  return records
+}
+
+/**
+ * Resolve the deterministic park window for one terminal request failure.
+ * Chain/pool failures require every attempted member to carry a known reset;
+ * the park target is the earliest such reset.
+ */
+function resolveParkWindow(
+  session: Session,
+  failure: LlmFailure,
+  step: number,
+  now: number,
+): { resetAt: number; provider: string; model: string; source: string } | undefined {
+  if (!isParkableCode(failure.code)) return undefined
+  const attempts = stepAttemptFailures(session, step)
+  const members = attempts.map(record => ({
+    provider: typeof record['provider'] === 'string' ? record['provider'] : failure.provider ?? 'unknown',
+    model: typeof record['model'] === 'string' ? record['model'] : failure.model ?? 'unknown',
+    delayMs: typeof record['providerRetryAfterMs'] === 'number' ? record['providerRetryAfterMs'] : undefined,
+    source: typeof record['providerRetryAfterSource'] === 'string' ? record['providerRetryAfterSource'] : undefined,
+  }))
+  const aggregate = failure.code === 'MODEL_CHAIN_EXHAUSTED' || failure.code === 'PROVIDER_POOL_EXHAUSTED' || attempts.length > 0
+  if (!aggregate || (failure.code !== 'MODEL_CHAIN_EXHAUSTED' && failure.code !== 'PROVIDER_POOL_EXHAUSTED' && attempts.length === 0)) {
+    const hint = failureHint(failure)
+    if (hint === undefined) return undefined
+    return {
+      resetAt: now + hint.delayMs,
+      provider: failure.provider ?? 'unknown',
+      model: failure.model ?? 'unknown',
+      source: hint.source,
+    }
+  }
+  // Include the terminal failure itself as the last attempted member.
+  const last = failureHint(failure)
+  const all = [
+    ...members,
+    {
+      provider: failure.provider ?? 'unknown',
+      model: failure.model ?? 'unknown',
+      delayMs: last?.delayMs,
+      source: last?.source,
+    },
+  ]
+  // Deduplicate the terminal failure when its own attempt-failed record exists.
+  const deduped = all.filter((member, index) => index === all.length - 1
+    || member.provider !== failure.provider || member.model !== failure.model
+    || member.delayMs !== last?.delayMs)
+  let earliest: typeof deduped[number] | undefined
+  let earliestDelay = Number.POSITIVE_INFINITY
+  for (const member of deduped) {
+    const delayMs = member.delayMs
+    if (delayMs === undefined || !Number.isFinite(delayMs) || delayMs <= 0) {
+      // One member without a known reset means the request cannot be proven
+      // blocked by deterministic windows; keep the normal error path.
+      return undefined
+    }
+    if (delayMs < earliestDelay) {
+      earliest = member
+      earliestDelay = delayMs
+    }
+  }
+  if (earliest === undefined) return undefined
+  return {
+    resetAt: now + earliestDelay,
+    provider: earliest.provider,
+    model: earliest.model,
+    source: earliest.source ?? 'provider-reset',
+  }
+}
+
+/** Role and task label for one child session's descriptor. */
+function childRoleTask(session: Session): { role: string; task: string } {
+  let label: string | undefined
+  for (const raw of session.snapshotEvents()) {
+    const event = raw as unknown as { type: string; data?: unknown }
+    if (event.type === 'subagent/descriptor' && typeof (event.data as { label?: unknown } | undefined)?.label === 'string') {
+      label = (event.data as { label: string }).label
+    }
+  }
+  if (label === undefined || label.trim() === '') return { role: 'subagent', task: 'task' }
+  const match = /^([^:]{1,48}):\s*(.+)$/u.exec(label.trim())
+  if (match !== null) return { role: (match[1] ?? '').trim(), task: (match[2] ?? '').trim() }
+  return { role: 'subagent', task: label.trim() }
+}
+
+/** Build the parent-injected notice text for a parked child. */
+export function childParkNoticeText(role: string, task: string, provider: string, model: string, resetAt: number): string {
+  return `${role} (${task}) is waiting for quota reset of ${provider}/${model} until ${clockHHMM(resetAt)}; `
+    + 'it will continue automatically. You can wait, cancel it, or ask the user whether to switch its model.'
+}
+
+/**
+ * Mount the quota-park plugin.
+ * @param ctx - host context.
+ * @param config - `quota` settings namespace values.
+ * @param internals - deterministic test seams.
+ */
+export function apply(ctx: Context, config: Config, internals: QuotaParkInternals = {}): void {
+  const now = internals.now ?? Date.now
+  const random = internals.random ?? Math.random
+  const log = internals.log ?? ((line: string) => { process.stderr.write(`${line}\n`) })
+  const active = new Map<SessionId, ActivePark>()
+  const disposed = new AbortController()
+  const pendingRearm = new Set<SessionId>()
+
+  const maxDelayMs = (): number => {
+    const hours = Number(field(config.parkMaxHours))
+    return Number.isFinite(hours) && hours > 0 ? hours * 3_600_000 : 12 * 3_600_000
+  }
+
+  const emitSignal = (event: 'quota/parked' | 'quota/resumed', record: QuotaParkRecord, extra: Partial<QuotaParkSignal> = {}): void => {
+    try {
+      ctx.emit(event, { ...record, ...extra })
+    } catch (error: unknown) {
+      log(`[quota-park] ${event} listener failed: ${String(error)}`)
+    }
+  }
+
+  const appendParked = (session: Session, record: QuotaParkRecord): void => {
+    session.append('quota/parked', {
+      provider: record.provider,
+      model: record.model,
+      resetAt: record.resetAt,
+      source: record.source,
+      turn: record.turn,
+      step: record.step,
+    })
+  }
+
+  const appendResumed = (session: Session, record: QuotaParkRecord, outcome: 'reset' | 'cancelled'): void => {
+    const resumedAt = now()
+    session.append('quota/resumed', {
+      provider: record.provider,
+      model: record.model,
+      resetAt: record.resetAt,
+      outcome,
+      resumedAt,
+      turn: record.turn,
+      step: record.step,
+    })
+    emitSignal('quota/resumed', record, { outcome, resumedAt })
+  }
+
+  const notifyParent = (session: Session, record: QuotaParkRecord): void => {
+    const parentId = session.header.parentSession
+    if (parentId === undefined || parentId === session.id) return
+    const parent = ctx.agents.get(parentId)
+    if (parent === undefined) return
+    const { role, task } = childRoleTask(session)
+    const text = childParkNoticeText(role, task, record.provider, record.model, record.resetAt)
+    try {
+      const message = createUserMessage({
+        content: [{ type: 'text', text }],
+        source: { kind: 'quota-park', form: 'notice', summary: `Waiting for quota reset of ${record.provider}/${record.model}` },
+      })
+      // An idle parent wakes to read the wait notice; a running parent receives
+      // it at its next step without interrupting the live request.
+      if (parent.status === 'idle') parent.followup(message)
+      else parent.steer(message)
+    } catch (error: unknown) {
+      log(`[quota-park] parent notice injection failed for "${session.id}": ${String(error)}`)
+    }
+  }
+
+  const finish = (sessionId: SessionId, outcome: QuotaParkOutcome, emit: boolean): void => {
+    const entry = active.get(sessionId)
+    if (entry === undefined || entry.done) return
+    entry.done = true
+    if (entry.timer !== undefined) clearTimeout(entry.timer)
+    if (entry.signal !== undefined && entry.signalListener !== undefined) {
+      entry.signal.removeEventListener('abort', entry.signalListener)
+    }
+    active.delete(sessionId)
+    if (emit && outcome.kind !== 'reset') {
+      try { appendResumed(entry.agent.session, entry.record, 'cancelled') } catch (error: unknown) {
+        log(`[quota-park] resume record append failed for "${sessionId}": ${String(error)}`)
+      }
+    }
+    entry.resolve(outcome)
+  }
+
+  const service: QuotaParkService = {
+    isParked: sessionId => active.has(sessionId),
+    parked: () => [...active.values()].map(entry => ({ ...entry.record })),
+    cancel: (sessionId) => {
+      const entry = active.get(sessionId)
+      if (entry === undefined) return false
+      try { entry.agent.cancel({ kind: 'user' }) } catch (_cancelFailure) {
+        finish(sessionId, { kind: 'cancelled' }, true)
+      }
+      if (!entry.done) finish(sessionId, { kind: 'aborted' }, true)
+      return true
+    },
+    rearm: async () => { await rearm() },
+  }
+  ctx.provide('quotaPark', service)
+
+  const startPark = async (
+    agent: Agent,
+    turn: number,
+    step: number,
+    signal: AbortSignal,
+    window: { resetAt: number; provider: string; model: string; source: string },
+  ): Promise<RequestErrorAction> => {
+    const record: QuotaParkRecord = {
+      sessionId: agent.id,
+      provider: window.provider,
+      model: window.model,
+      resetAt: window.resetAt,
+      source: window.source,
+      turn,
+      step,
+    }
+    // A second request-error for an already-parked session is not nested.
+    if (active.has(agent.id)) return undefined
+    const waiter = Promise.withResolvers<QuotaParkOutcome>()
+    const entry: ActivePark = {
+      record,
+      agent,
+      promise: waiter.promise,
+      resolve: waiter.resolve,
+      done: false,
+      signal,
+    }
+    active.set(agent.id, entry)
+    appendParked(agent.session, record)
+    emitSignal('quota/parked', record)
+    if (agent.session.header.origin === 'subagent' || agent.session.header.parentSession !== undefined) {
+      notifyParent(agent.session, record)
+    }
+    if (signal.aborted) {
+      finish(agent.id, { kind: 'aborted' }, true)
+      return undefined
+    }
+    const onAbort = (): void => { finish(agent.id, { kind: 'aborted' }, true) }
+    signal.addEventListener('abort', onAbort, { once: true })
+    entry.signalListener = onAbort
+    const remaining = Math.max(0, record.resetAt - now())
+    const jitter = Math.floor(Math.max(0, Math.min(1, random())) * Math.min(1_000, remaining * 0.05 + 250))
+    const delay = remaining + jitter
+    entry.timer = setTimeout(() => {
+      if (entry.done) return
+      entry.done = true
+      if (entry.signal !== undefined && entry.signalListener !== undefined) {
+        entry.signal.removeEventListener('abort', entry.signalListener)
+      }
+      active.delete(agent.id)
+      try {
+        appendResumed(agent.session, record, 'reset')
+      } catch (error: unknown) {
+        log(`[quota-park] resume record append failed for "${agent.id}": ${String(error)}`)
+      }
+      entry.resolve({ kind: 'reset' })
+    }, Math.min(delay, 2_147_483_647))
+    entry.timer.unref?.()
+
+    const outcome = await waiter.promise
+    if (outcome.kind === 'reset') return { kind: 'retry', sameRoute: true }
+    return undefined
+  }
+
+  const onRequestError = async (
+    payload: Parameters<NonNullable<import('@deepseek-ai/cordis').Events['agent/request-error']>>[0],
+    next: () => Promise<RequestErrorAction>,
+  ): Promise<RequestErrorAction> => {
+    if (disposed.signal.aborted) return next()
+    const { agent, turn, step, failure, signal } = payload
+    if (signal.aborted) return next()
+    const window = resolveParkWindow(agent.session, failure, step, now())
+    if (window === undefined) return next()
+    const resetDelay = window.resetAt - now()
+    if (!Number.isFinite(resetDelay) || resetDelay <= 0) return next()
+    if (resetDelay > maxDelayMs()) return next()
+    return startPark(agent, turn, step, signal, window)
+  }
+  // Outermost listener: a deterministic reset parks before llm-retry's local
+  // wait or another policy can consume retry budget on the same failure.
+  const disposeRequestError = ctx.on('agent/request-error', onRequestError, { prepend: true })
+
+  /** Resume one dangling persisted park when its timer fires. */
+  const resumePersisted = async (
+    sessionId: SessionId,
+    record: QuotaParkRecord,
+    liveAgent?: Agent,
+  ): Promise<void> => {
+    let agent = liveAgent ?? ctx.agents.get(sessionId)
+    if (agent === undefined) {
+      try {
+        const handle = await ctx.agents.resume({ resumeSessionId: sessionId })
+        agent = handle.agent
+      } catch (error: unknown) {
+        log(`[quota-park] re-arm resume failed for "${sessionId}": ${String(error)}`)
+        return
+      }
+    }
+    try {
+      appendResumed(agent.session, record, 'reset')
+      const message = createUserMessage({
+        content: [{
+          type: 'text' as const,
+          text: `The quota reset window for ${record.provider}/${record.model} has ended. Continue the interrupted task.`,
+        }],
+        source: { kind: 'quota-park', form: 'notice', summary: `Quota reset for ${record.provider}/${record.model} ended` },
+      })
+      agent.followup(message)
+    } catch (error: unknown) {
+      log(`[quota-park] re-arm resume failed for "${sessionId}": ${String(error)}`)
+    }
+  }
+
+  const schedulePersisted = (sessionId: SessionId, record: QuotaParkRecord, liveAgent?: Agent): void => {
+    if (pendingRearm.has(sessionId) || active.has(sessionId)) return
+    pendingRearm.add(sessionId)
+    const delay = Math.max(0, record.resetAt - now())
+    if (delay > maxDelayMs()) {
+      pendingRearm.delete(sessionId)
+      return
+    }
+    const timer = setTimeout(() => {
+      pendingRearm.delete(sessionId)
+      if (disposed.signal.aborted) return
+      void resumePersisted(sessionId, record, liveAgent)
+    }, Math.min(delay, 2_147_483_647))
+    timer.unref?.()
+    ctx.effect(() => () => { clearTimeout(timer); pendingRearm.delete(sessionId) }, `quota-park rearm ${sessionId}`)
+  }
+
+  /** Fold one persisted event list to its latest dangling parked record. */
+  const danglingParkOf = (sessionId: SessionId, events: readonly SessionEvent[]): QuotaParkRecord | undefined => {
+    let parked: QuotaParkRecord | undefined
+    for (const event of events) {
+      if (event.type === 'quota/parked') {
+        const data = event.data
+        parked = {
+          sessionId,
+          provider: data.provider,
+          model: data.model,
+          resetAt: data.resetAt,
+          source: data.source,
+          turn: data.turn,
+          step: data.step,
+        }
+      } else if (event.type === 'quota/resumed') {
+        const data = event.data
+        if (parked !== undefined && data.provider === parked.provider
+          && data.model === parked.model && data.resetAt === parked.resetAt) {
+          parked = undefined
+        }
+      } else if (event.type === 'turn/end') {
+        // A turn that closed after the park already resumed through the normal
+        // error path or cancellation; nothing to re-arm.
+        if (parked !== undefined) parked = undefined
+      }
+    }
+    return parked
+  }
+
+  const rearm = async (): Promise<void> => {
+    const persistence = ctx.get('sessionPersistence') as
+      | {
+        list?: (options?: { signal?: AbortSignal }) => Promise<readonly { header: { id: SessionId } }[]>
+        open?: (id: SessionId, access: 'read', options?: { signal?: AbortSignal }) => Promise<{
+          read?: (from: number, to: undefined, options?: { signal?: AbortSignal }) => Promise<{ events: readonly SessionEvent[] }>
+          close?: () => Promise<void> | void
+        }>
+      }
+      | undefined
+    if (persistence?.list === undefined || persistence.open === undefined) return
+    let snapshots: readonly { header: { id: SessionId } }[]
+    try {
+      snapshots = await persistence.list({ signal: disposed.signal })
+    } catch (error: unknown) {
+      log(`[quota-park] boot scan list failed: ${String(error)}`)
+      return
+    }
+    for (const snapshot of snapshots) {
+      if (disposed.signal.aborted) return
+      const id = snapshot.header.id
+      if (active.has(id)) continue
+      let handle: Awaited<ReturnType<NonNullable<typeof persistence.open>>> | undefined
+      try {
+        handle = await persistence.open(id, 'read', { signal: disposed.signal })
+        const read = await handle.read?.(0, undefined, { signal: disposed.signal })
+        if (read === undefined) continue
+        const dangling = danglingParkOf(id, read.events)
+        if (dangling !== undefined && dangling.resetAt - now() <= maxDelayMs()) {
+          schedulePersisted(id, dangling, ctx.agents.get(id))
+        }
+      } catch (error: unknown) {
+        log(`[quota-park] boot scan read failed for "${id}": ${String(error)}`)
+      } finally {
+        try { await handle?.close?.() } catch { /* read handle close is best-effort */ }
+      }
+    }
+  }
+
+  const bootDelay = internals.bootScanDelayMs ?? 0
+  const bootTimer = setTimeout(() => {
+    if (disposed.signal.aborted) return
+    void rearm()
+  }, bootDelay)
+  bootTimer.unref?.()
+
+  ctx.effect(() => () => {
+    disposed.abort()
+    clearTimeout(bootTimer)
+    for (const sessionId of [...active.keys()]) finish(sessionId, { kind: 'cancelled' }, false)
+    pendingRearm.clear()
+  }, 'quota-park: dispose listeners and timers')
+  ctx.effect(() => disposeRequestError, 'quota-park: request-error listener')
+}
+
+export default { name, inject, Config, apply }

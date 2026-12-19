@@ -586,6 +586,35 @@ export const RetryNodeView = memo(function RetryNodeView({ node, t }: ChatNodeVi
   return <ModelRetryItem node={data.current} active={data.current.retryState === 'scheduled'} t={t} />
 })
 
+/** Injected cancel action for a live quota-reset park card. */
+export interface QuotaParkInjected {
+  /** Abort the parked turn; the Host records the cancelled wait. */
+  cancel: () => void
+}
+
+/** Compact quota-reset park/resume status card keyed Chat renderer. */
+export const QuotaParkNodeView = memo(function QuotaParkNodeView({ node, cancel, t }: ChatNodeViewProps<'quota-park'> & InjectFace<QuotaParkInjected>) {
+  const data = node.data
+  const date = new Date(data.resetAt)
+  const time = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+  const model = `${data.provider}/${data.model}`
+  const text = data.phase === 'parked'
+    ? t('quota.waiting', { model, time })
+    : data.outcome === 'cancelled'
+      ? t('quota.cancelled', { model })
+      : t('quota.resumed', { model })
+  return (
+    <div className={css.retryRow} role="status" data-active={data.phase === 'parked' || undefined}>
+      <span className={css.retrySummary}>
+        <span className={css.retryText}>{text}</span>
+      </span>
+      {data.phase === 'parked' && (
+        <button type="button" onClick={cancel}>{t('quota.cancel')}</button>
+      )}
+    </div>
+  )
+})
+
 /** Terminal turn-error keyed Chat renderer. */
 export const TurnErrorNodeView = memo(function TurnErrorNodeView({ node, t }: ChatNodeViewProps<'turn-error'>) {
   return <TurnErrorItem node={node.data} t={t} />

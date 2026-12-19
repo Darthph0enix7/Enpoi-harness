@@ -2,14 +2,19 @@ var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
-var __esm = (fn, res) => function __init() {
-  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+var __esm = (fn, res, err) => function __init() {
+  if (err) throw err[0];
+  try {
+    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+  } catch (e) {
+    throw err = [e], e;
+  }
 };
 var __export = (target, all) => {
   for (var name2 in all)
@@ -74,6 +79,7 @@ var init_remote = __esm({
         this.admin = admin;
         __runInitializers(_init, 5, this);
       }
+      admin;
       async status() {
         return await this.admin.status();
       }
@@ -594,6 +600,8 @@ var EmbedEndpointError = class extends Error {
     this.code = code;
     this.name = "EmbedEndpointError";
   }
+  httpStatus;
+  code;
 };
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -648,6 +656,7 @@ var EmbedMonitor = class {
   constructor(options) {
     this.options = options;
   }
+  options;
   latest = { state: "unavailable", model: null, reason: "embedder has not been checked yet" };
   lastMeta;
   lastHash;
@@ -871,6 +880,8 @@ var ProtocolError = class extends Error {
     this.details = details;
     this.name = "ProtocolError";
   }
+  code;
+  details;
 };
 var JOB_ID = /^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u;
 var REQUEST_ID2 = /^req_[0-9A-Za-z]{8,64}$/u;
@@ -1219,7 +1230,7 @@ var WorkerCore = class {
     this.now = options.now ?? Date.now;
     this.hooks = {
       event: (input) => {
-        if (input.type === "job.activity" && !this.options.settings().debug && input.kind !== "route.refused" && input.kind !== "effects.unknown") return;
+        if (input.type === "job.activity" && !this.options.settings().debug && input.kind !== "route.refused" && input.kind !== "effects.unknown" && input.kind !== "quota.parked" && input.kind !== "quota.resumed") return;
         this.emit(input);
       },
       started: (jobId2, sessionId) => {
@@ -1238,6 +1249,7 @@ var WorkerCore = class {
       ask: (jobId2, kind, text2, options2, tool, effect) => this.openAskWithId(jobId2, kind, text2, options2, tool, effect)
     };
   }
+  options;
   state;
   memory;
   executor;
@@ -2284,7 +2296,7 @@ function toFact(row) {
 }
 
 // src/admin-tools.ts
-var SELF_ADMIN_KEY = Symbol.for("dsh.enpoi-jarvis.selfAdminService");
+var SELF_ADMIN_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi-jarvis.selfAdminService");
 function setJarvisSelfAdminService(service) {
   const store = globalThis;
   if (service === void 0) delete store[SELF_ADMIN_KEY];
@@ -4562,6 +4574,7 @@ var JarvisAdmin = class {
   constructor(deps) {
     this.deps = deps;
   }
+  deps;
   settingsHandle() {
     return this.deps.settings();
   }
@@ -5466,6 +5479,7 @@ var ProtocolEndpoint = class {
   constructor(options) {
     this.options = options;
   }
+  options;
   server;
   wss;
   socket;
@@ -5847,6 +5861,7 @@ var ToolCallGateway = class {
     this.options = options;
     this.now = options.now ?? Date.now;
   }
+  options;
   now;
   runners = /* @__PURE__ */ new Map();
   sessionQueues = /* @__PURE__ */ new Map();
@@ -6862,6 +6877,7 @@ var TraceRecorder = class {
   constructor(maxEntries) {
     this.maxEntries = maxEntries;
   }
+  maxEntries;
   nextSeq = 0;
   rows = /* @__PURE__ */ new Map();
   /**
@@ -7187,6 +7203,8 @@ var SessionExecutor = class {
     this.ctx = ctx;
     this.options = options;
   }
+  ctx;
+  options;
   hooks;
   /** Root job session and tracked sub-agent sessions mapped to their job. */
   jobBySession = /* @__PURE__ */ new Map();
@@ -7767,6 +7785,25 @@ ${brief}`],
         });
         return;
       }
+      case "quota/parked":
+      case "quota/resumed": {
+        if (this.options.quotaActivity?.() !== true) return;
+        const data = event.data;
+        const provider = typeof data.provider === "string" ? data.provider : "provider";
+        const model = typeof data.model === "string" ? data.model : "model";
+        const resetAt = typeof data.resetAt === "number" && Number.isFinite(data.resetAt) ? data.resetAt : void 0;
+        const kind = event.type === "quota/parked" ? "quota.parked" : "quota.resumed";
+        hooks.event({
+          type: "job.activity",
+          jobId: job.jobId,
+          fence: job.fence,
+          kind,
+          label: `${event.type === "quota/parked" ? "waiting for quota reset of" : "resumed after quota reset of"} ${provider}/${model}`,
+          sessionId,
+          ...resetAt === void 0 ? {} : { resetAt }
+        });
+        return;
+      }
       case "assistant/message": {
         const data = event.data;
         const text2 = textOf(data.message.content);
@@ -8182,6 +8219,8 @@ var StateStore = class {
     this.now = now;
     this.state = this.load();
   }
+  file;
+  now;
   state;
   writing = Promise.resolve();
   load() {
@@ -8351,7 +8390,8 @@ var Config = Schema.object({
     resultSuggestionDetail: Schema.boolean().default(false).description("PROVISIONAL: emit the extended suggestion item shape (kind fact + title/body/trigger/confidence). Off downgrades fact to memory and folds extras into payload for the strict hub."),
     resultTrace: Schema.boolean().default(false).description("PROVISIONAL: include trace[] (bounded tool-call trace) in job.result. Off for strict hubs."),
     resultUsageDetail: Schema.boolean().default(false).description("PROVISIONAL: include input/output/cacheRead/cacheWrite/reasoning/provider/model in job.result.usage. Off for strict hubs."),
-    statusNotes: Schema.boolean().default(false).description("PROVISIONAL: include top-level status.notes (mcp.notes is always additive). Off for strict hubs.")
+    statusNotes: Schema.boolean().default(false).description("PROVISIONAL: include top-level status.notes (mcp.notes is always additive). Off for strict hubs."),
+    quotaActivity: Schema.boolean().default(false).description("PROVISIONAL: emit job.activity kinds quota.parked and quota.resumed (with resetAt). Off for strict hubs whose job.activity decoder does not recognize them.")
   }).description("Provisional protocol extensions.")),
   notes: live(Schema.object({
     enabled: Schema.boolean().default(true).description("Call hub notes_for on tool-observable context and inject reference-only notes in Jarvis sessions. Silently disabled when the hub lacks notes_for."),
@@ -8775,6 +8815,7 @@ async function apply(ctx, loaderConfig) {
       resultTrace: current.protocolExtensions?.resultTrace === true,
       resultUsageDetail: current.protocolExtensions?.resultUsageDetail === true,
       statusNotes: current.protocolExtensions?.statusNotes === true,
+      quotaActivity: current.protocolExtensions?.quotaActivity === true,
       maxConcurrent: current.jobs?.maxConcurrent ?? 3
     };
   };
@@ -8801,6 +8842,7 @@ async function apply(ctx, loaderConfig) {
   const approvalSeam = ctx.get("approvals");
   const useDecider = approvalSeam?.registerDecider !== void 0;
   const executor = new SessionExecutor(ctx, {
+    quotaActivity: () => settings().quotaActivity === true,
     cwd: workdir,
     presetId: PRESET_ID,
     route: () => settings().orchestratorRoute,

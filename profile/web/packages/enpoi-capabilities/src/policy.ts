@@ -301,6 +301,10 @@ export const SHIPPED_TOOL_DEFAULTS: Record<string, PermissionPolicy> = {
   // `wait_agent` is the explicit block-on-input tool beside them: it only waits
   // for the next inbox delivery and has no side effect.
   send_message: 'allow', list_agents: 'allow', wait_agent: 'allow', interrupt_agent: 'allow',
+  // Switching a waiting child's model route touches only that child's route
+  // (the tool instructions require an explicit user request or permission),
+  // so an unattended root must not park on an approval card for it.
+  switch_child_model: 'allow',
   // Parent-side child-question controls: answering a child's question or
   // forwarding it to the user touches only that child's waiting call (and the
   // normal user card), never a filesystem or network effect, so an unattended

@@ -126,4 +126,20 @@ describe('enpoi-power', () => {
     expect(h.service().status().state).toBe('awake')
     h.cleanup()
   })
+  it('treats a parked quota timer as a due wake-up instead of active turn work', async () => {
+    const h = harness({ idleMinutes: 1 })
+    const session = { id: 'parked-session' }
+    h.emit('session/event', session, { type: 'turn/start' })
+    h.emit('session/event', session, { type: 'quota/parked', data: { resetAt: Date.now() + 30_000 } })
+    // The parked turn no longer blocks sleep; its due reset sits inside the
+    // idle horizon, so it counts as a due wake-up just like a scheduled item.
+    h.emit('session/event', session, { type: 'quota/parked', data: { resetAt: Date.now() + 30_000 } })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(h.service().state).toBe('awake')
+    // Advance past the reset: the due timer fires and the park ends.
+    h.emit('session/event', session, { type: 'quota/resumed', data: {} })
+    h.emit('session/event', session, { type: 'turn/end' })
+    h.cleanup()
+  })
+
 })

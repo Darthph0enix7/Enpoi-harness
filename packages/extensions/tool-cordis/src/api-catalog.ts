@@ -3956,6 +3956,37 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'quotaPark',
+    summary: 'Service published as `ctx.quotaPark`.',
+    description: 'Service published as `ctx.quotaPark`.',
+    methods: [
+      {
+        signature: 'isParked(sessionId: SessionId): boolean',
+        description: 'Whether the session currently has an active park wait.',
+        parameters: [{ name: 'sessionId', description: 'durable session identity.' }],
+        returns: 'true while the session is parked.',
+      },
+      {
+        signature: 'parked(): readonly QuotaParkRecord[]',
+        description: 'Detached list of active park waits.',
+        parameters: [],
+        returns: 'copies of every active park record.',
+      },
+      {
+        signature: 'cancel(sessionId: SessionId): boolean',
+        description: 'Cancel one session\'s park wait (aborting its turn).',
+        parameters: [{ name: 'sessionId', description: 'durable session identity.' }],
+        returns: 'false when the session has no active park wait.',
+      },
+      {
+        signature: 'rearm(): Promise<void>',
+        description: 'Re-arm dangling durable parks found in persisted logs (boot recovery).',
+        parameters: [],
+        returns: 'once the persisted-log scan scheduled every dangling park.',
+      },
+    ],
+  },
+  {
     key: 'remoteAccess',
     summary: 'Registry of access policies, the Gateway\'s access decisions, list filtering, and the per-Peer access snapshot.',
     description: 'Registry of access policies, the Gateway\'s access decisions, list filtering, and the per-Peer access snapshot. Every composition that mounts the Gateway mounts this service too.',
@@ -5456,6 +5487,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['{SubagentError} `UNAUTHORIZED` when the authority does not own the live target.'],
       },
       {
+        signature: 'switchChildModel( caller: Agent, targetSessionId: SessionId, selection: { provider: string; model: string; chain?: string; reasoningEffort?: string }, ): Promise<{ childId: SessionId; provider: string; model: string; chain?: string; restarted: boolean }>',
+        description: 'Switch a live local child\'s model route on an ancestor\'s request. When the child is parked on a quota reset, cancel the wait and continue the task on the new route.',
+        parameters: [{ name: 'caller', description: 'exact live ancestor agent.' }, { name: 'targetSessionId', description: 'durable child session id.' }, { name: 'selection', description: 'provider/model route and optional model group.' }],
+        returns: 'switch receipt.',
+      },
+      {
         signature: 'async drainDescendants(parents: readonly Agent[]): Promise<void>',
         description: 'Close admission and stop all instances in the selected subagent trees, then await pending startup and cleanup. Ordinary members are ignored. The cutoff lasts until each exact root leaves the registry; unrelated subagent trees remain live.',
         parameters: [{ name: 'parents', description: 'exact live subagent tree roots entering teardown.' }],
@@ -6748,6 +6785,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'sessionId', description: 'Agent and Session identity.' }, { name: 'message', description: 'user-safe failure chain.' }],
   },
   {
+    name: 'api-session/quota-park',
+    mode: 'emit',
+    signature: '\'api-session/quota-park\'(sessionId: SessionId, signal: SessionQuotaParkSignal): void',
+    summary: 'One request parked on or resumed from a deterministic quota reset.',
+    description: 'One request parked on or resumed from a deterministic quota reset.',
+    parameters: [{ name: 'sessionId', description: 'Session identity the wait belongs to.' }, { name: 'signal', description: 'parked/resumed phase, route, and reset instant.' }],
+  },
+  {
     name: 'api-session/removed',
     mode: 'emit',
     signature: '\'api-session/removed\'(sessionId: SessionId): void',
@@ -7162,6 +7207,22 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'The configured index sources changed.',
     description: 'The configured index sources changed.',
     parameters: [],
+  },
+  {
+    name: 'quota/parked',
+    mode: 'emit',
+    signature: '\'quota/parked\'(payload: QuotaParkSignal): void',
+    summary: 'A request entered a durable quota-reset wait.',
+    description: 'A request entered a durable quota-reset wait.',
+    parameters: [{ name: 'payload', description: 'session, route, reset instant, and park coordinates.' }],
+  },
+  {
+    name: 'quota/resumed',
+    mode: 'emit',
+    signature: '\'quota/resumed\'(payload: QuotaParkSignal): void',
+    summary: 'A quota-reset wait ended by timer or cancellation.',
+    description: 'A quota-reset wait ended by timer or cancellation.',
+    parameters: [{ name: 'payload', description: 'session, route, reset instant, outcome, and park coordinates.' }],
   },
   {
     name: 'schedule/changed',
@@ -9837,7 +9898,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmFailure',
-    declaration: 'export interface LlmFailure {\n    readonly message: string;\n    readonly code: string;\n    readonly status?: number;\n    readonly providerRetryAfterMs?: number;\n    readonly requestId?: ProviderRequestId;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly offloadImages?: number;\n}',
+    declaration: 'export interface LlmFailure {\n    readonly message: string;\n    readonly code: string;\n    readonly status?: number;\n    readonly providerRetryAfterMs?: number;\n    readonly providerRetryAfterSource?: string;\n    readonly requestId?: ProviderRequestId;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly offloadImages?: number;\n}',
   },
   {
     name: 'LlmImageRequestPrice',
@@ -10277,7 +10338,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'MessageSourceMap',
-    declaration: 'export interface MessageSourceMap {\n    user: {\n        kind: \'user\';\n        participant?: ParticipantTag;\n        authority?: MessageAuthority;\n    };\n    model: ModelMessageSource;\n    tool: ToolMessageSource;\n    \'system-prompt\': SystemPromptMessageSource;\n}',
+    declaration: 'export interface MessageSourceMap {\n    user: {\n        kind: \'user\';\n        participant?: ParticipantTag;\n        authority?: MessageAuthority;\n    };\n    model: ModelMessageSource;\n    tool: ToolMessageSource;\n    \'system-prompt\': SystemPromptMessageSource;\n    \'quota-park\': {\n        kind: \'quota-park\';\n        form?: \'notice\';\n        summary?: string;\n    };\n}',
   },
   {
     name: 'ModDefinition',
@@ -11548,6 +11609,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type QueueAction = {\n    readonly kind: \'edit\';\n    readonly content: readonly TextBlock[];\n} | {\n    readonly kind: \'remove\';\n} | {\n    readonly kind: \'steer\';\n} | {\n    readonly kind: \'wake\';\n};',
   },
   {
+    name: 'QuotaParkRecord',
+    declaration: 'export interface QuotaParkRecord {\n    readonly sessionId: SessionId;\n    readonly provider: string;\n    readonly model: string;\n    readonly resetAt: number;\n    readonly source: string;\n    readonly turn: number;\n    readonly step: number;\n}',
+  },
+  {
+    name: 'QuotaParkSignal',
+    declaration: 'export interface QuotaParkSignal extends QuotaParkRecord {\n    readonly outcome?: \'reset\' | \'cancelled\';\n    readonly resumedAt?: number;\n}',
+  },
+  {
     name: 'ReadFileLine',
     declaration: 'export interface ReadFileLine {\n    number: number;\n    text: string;\n}',
   },
@@ -11721,7 +11790,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'RequestErrorAction',
-    declaration: 'export type RequestErrorAction = {\n    kind: \'retry\';\n} | undefined;',
+    declaration: 'export type RequestErrorAction = {\n    kind: \'retry\';\n    sameRoute?: true;\n} | undefined;',
   },
   {
     name: 'RequestHeaderReason',
@@ -12610,6 +12679,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionQueuedItem',
     declaration: 'export interface SessionQueuedItem {\n    readonly id: MessageId;\n    readonly placement: \'queued\' | \'steering\' | \'context\';\n    readonly rpcId?: SessionRequestId;\n    readonly content: readonly JsonValue[];\n}',
+  },
+  {
+    name: 'SessionQuotaParkSignal',
+    declaration: 'export interface SessionQuotaParkSignal {\n    phase: \'parked\' | \'resumed\';\n    provider: string;\n    model: string;\n    resetAt: number;\n    source: string;\n    turn: number;\n    step: number;\n    outcome?: \'reset\' | \'cancelled\';\n}',
   },
   {
     name: 'SessionReadAction',

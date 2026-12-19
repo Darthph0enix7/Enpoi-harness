@@ -662,6 +662,17 @@ async sendMessage( sender: Agent, targetId: SessionId, content: ContentBlock[], 
 interrupt(targetSessionId: SessionId, authority: SubagentInterruptAuthority): void
 
 /**
+ * Switch a live local child's model route on an ancestor's request. When the
+ * child is parked on a quota reset, cancel the wait and continue the task on
+ * the new route.
+ * @param caller - exact live ancestor agent.
+ * @param targetSessionId - durable child session id.
+ * @param selection - provider/model route and optional model group.
+ * @returns switch receipt.
+ */
+switchChildModel( caller: Agent, targetSessionId: SessionId, selection: { provider: string; model: string; chain?: string; reasoningEffort?: string }, ): Promise<{ childId: SessionId; provider: string; model: string; chain?: string; restarted: boolean }>
+
+/**
  * Close admission and stop all instances in the selected subagent trees, then await
  * pending startup and cleanup. Ordinary members are ignored. The cutoff lasts
  * until each exact root leaves the registry; unrelated subagent trees remain live.

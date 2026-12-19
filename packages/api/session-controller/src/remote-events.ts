@@ -7,6 +7,7 @@ type SessionControllerRemoteEvent =
   | 'api-session/status'
   | 'api-session/turn-end'
   | 'api-session/context-fold'
+  | 'api-session/quota-park'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface TypertRemoteEventSelection extends

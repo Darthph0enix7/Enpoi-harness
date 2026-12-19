@@ -23,6 +23,8 @@ export interface NotificationPreferences {
   includeContextSummaries: boolean
   /** Whether pending approval asks notify. */
   includeApprovals: boolean
+  /** Whether quota-reset park waits and automatic resumptions notify. */
+  includeQuota: boolean
 }
 
 /** Shipped notification preference defaults. */
@@ -33,6 +35,7 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = Object.
   notifyOnFailures: true,
   includeContextSummaries: true,
   includeApprovals: true,
+  includeQuota: true,
 })
 
 /** Browser permission state, including the unsupported non-secure case. */
@@ -46,6 +49,7 @@ export const NOTIFICATION_FIELDS = {
   notifyOnFailures: 'desktopNotificationsFailures',
   includeContextSummaries: 'desktopNotificationsContext',
   includeApprovals: 'desktopNotificationsApprovals',
+  includeQuota: 'desktopNotificationsQuota',
 } as const
 
 /** Structural view of the Host Config section as the browser receives it. */
@@ -56,6 +60,7 @@ export interface NotificationConfigFields {
   desktopNotificationsFailures?: boolean | undefined
   desktopNotificationsContext?: boolean | undefined
   desktopNotificationsApprovals?: boolean | undefined
+  desktopNotificationsQuota?: boolean | undefined
 }
 
 /**
@@ -71,6 +76,7 @@ export function notificationPreferencesOf(fields: NotificationConfigFields | und
     notifyOnFailures: fields?.desktopNotificationsFailures ?? DEFAULT_NOTIFICATION_PREFERENCES.notifyOnFailures,
     includeContextSummaries: fields?.desktopNotificationsContext ?? DEFAULT_NOTIFICATION_PREFERENCES.includeContextSummaries,
     includeApprovals: fields?.desktopNotificationsApprovals ?? DEFAULT_NOTIFICATION_PREFERENCES.includeApprovals,
+    includeQuota: fields?.desktopNotificationsQuota ?? DEFAULT_NOTIFICATION_PREFERENCES.includeQuota,
   }
 }
 
@@ -406,6 +412,55 @@ export function shouldNotifyApproval(input: {
   if (!input.preferences.includeApprovals) return false
   if (input.viewingSession && !input.preferences.notifyWhenFocused) return false
   return !input.duplicate
+}
+
+/** Whether one quota park/resume signal should raise a desktop notification. */
+export function shouldNotifyQuota(input: {
+  readonly preferences: NotificationPreferences
+  readonly permission: NotificationPermissionState
+  readonly isSubagent: boolean
+  readonly viewingSession: boolean
+  readonly duplicate: boolean
+}): boolean {
+  if (!input.preferences.enabled || input.permission !== 'granted') return false
+  if (!input.preferences.includeQuota) return false
+  if (input.isSubagent && !input.preferences.includeSubagents) return false
+  if (input.viewingSession && !input.preferences.notifyWhenFocused) return false
+  return !input.duplicate
+}
+
+/** Title for one quota park/resume notification. */
+export function quotaParkNotificationTitle(
+  sessionTitle: string,
+  phase: 'parked' | 'resumed',
+  t: NotificationTranslate,
+): string {
+  const label = t(phase === 'parked' ? 'notification.quotaParked' : 'notification.quotaResumed')
+  const suffix = sessionTitle.trim()
+  return suffix === '' ? label : `${label} — ${suffix}`
+}
+
+/** Body for one quota park/resume notification: route, reset clock, continue note. */
+export function quotaParkNotificationBody(
+  facts: {
+    readonly phase: 'parked' | 'resumed'
+    readonly provider: string
+    readonly model: string
+    readonly resetAt: number
+  },
+  t: NotificationTranslate,
+): string {
+  const date = new Date(facts.resetAt)
+  const time = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+  return t(facts.phase === 'parked' ? 'notification.quotaParkedBody' : 'notification.quotaResumedBody', {
+    model: `${facts.provider}/${facts.model}`,
+    time,
+  })
+}
+
+/** Dedupe key for one quota park/resume phase of one session wait. */
+export function quotaParkNotificationKey(sessionId: string, phase: string, resetAt: number): string {
+  return `quota-park:${sessionId}:${phase}:${String(resetAt)}`
 }
 
 /** Localized title for one pending approval ask: `Approval needed — <role> in <session>`. */

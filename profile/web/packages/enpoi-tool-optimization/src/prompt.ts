@@ -498,9 +498,24 @@ export function createLlmPlanner(ctx: StoreContext, settings: ToolOptimizationSe
       for await (const chunk of llm.stream(options)) {
         assembler.push(chunk as never)
       }
-      const finish = assembler.finish as { kind?: string; failure?: { message?: string } } | undefined
+      const finish = assembler.finish as {
+        kind?: string
+        failure?: { message?: string; code?: string; providerRetryAfterMs?: number; providerRetryAfterSource?: string }
+      } | undefined
       if (finish?.kind === 'error' || finish?.kind === 'aborted') {
-        throw new Error(finish.failure?.message ?? `planner stream ended ${finish.kind}`)
+        const error = new Error(finish.failure?.message ?? `planner stream ended ${finish.kind}`) as Error & {
+          code?: string
+          providerRetryAfterMs?: number
+          providerRetryAfterSource?: string
+        }
+        if (finish.failure?.code !== undefined) error.code = finish.failure.code
+        if (finish.failure?.providerRetryAfterMs !== undefined) {
+          error.providerRetryAfterMs = finish.failure.providerRetryAfterMs
+          if (finish.failure.providerRetryAfterSource !== undefined) {
+            error.providerRetryAfterSource = finish.failure.providerRetryAfterSource
+          }
+        }
+        throw error
       }
       if (finish?.kind === 'max-tokens') throw new Error('planner output reached maxTokens')
       if (finish?.kind === 'tool-calls') throw new Error('planner unexpectedly requested a tool')

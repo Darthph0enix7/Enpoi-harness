@@ -82,7 +82,7 @@ export interface Config {
   guard: { shellTimeoutMs: number; maxShellCallsPerJob: number }
   /** Job behaviour across a harness restart (default: end interrupted). */
   resume: { afterRestart: boolean }
-  protocolExtensions: { resultLearning: boolean; resultSuggestionDetail: boolean; resultTrace: boolean; resultUsageDetail: boolean; statusNotes: boolean }
+  protocolExtensions: { resultLearning: boolean; resultSuggestionDetail: boolean; resultTrace: boolean; resultUsageDetail: boolean; statusNotes: boolean; quotaActivity: boolean }
   /** Hub notes injection (doc 113 §3): extractors, budget, timeout. */
   notes: { enabled: boolean; tokenBudget: number; maxNotes: number; timeoutMs: number; extractors: ContextExtractorRule[] }
   /** Bounded job trace (doc 113 §5). */
@@ -196,6 +196,7 @@ export const Config: Schema<Config> = Schema.object({
     resultTrace: Schema.boolean().default(false).description('PROVISIONAL: include trace[] (bounded tool-call trace) in job.result. Off for strict hubs.'),
     resultUsageDetail: Schema.boolean().default(false).description('PROVISIONAL: include input/output/cacheRead/cacheWrite/reasoning/provider/model in job.result.usage. Off for strict hubs.'),
     statusNotes: Schema.boolean().default(false).description('PROVISIONAL: include top-level status.notes (mcp.notes is always additive). Off for strict hubs.'),
+    quotaActivity: Schema.boolean().default(false).description('PROVISIONAL: emit job.activity kinds quota.parked and quota.resumed (with resetAt). Off for strict hubs whose job.activity decoder does not recognize them.'),
   }).description('Provisional protocol extensions.')),
   notes: live(Schema.object({
     enabled: Schema.boolean().default(true).description('Call hub notes_for on tool-observable context and inject reference-only notes in Jarvis sessions. Silently disabled when the hub lacks notes_for.'),
@@ -615,6 +616,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
       resultTrace: current.protocolExtensions?.resultTrace === true,
       resultUsageDetail: current.protocolExtensions?.resultUsageDetail === true,
       statusNotes: current.protocolExtensions?.statusNotes === true,
+      quotaActivity: current.protocolExtensions?.quotaActivity === true,
       maxConcurrent: current.jobs?.maxConcurrent ?? 3,
     }
   }
@@ -647,6 +649,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   } | undefined
   const useDecider = approvalSeam?.registerDecider !== undefined
   const executor = new SessionExecutor(ctx, {
+    quotaActivity: () => settings().quotaActivity === true,
     cwd: workdir,
     presetId: PRESET_ID,
     route: () => settings().orchestratorRoute,

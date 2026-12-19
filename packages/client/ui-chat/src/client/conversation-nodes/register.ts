@@ -10,6 +10,7 @@ import { registerInheritedHistoryConversationNode } from './inherited-history.ts
 import { registerMessageConversationNode } from './message.ts'
 import { registerRequestPromptConversationNode } from './request-prompt.ts'
 import { registerRetryConversationNode } from './retry.ts'
+import { registerQuotaParkConversationNode } from './quota-park.ts'
 import { registerToolConversationNode } from './tool.ts'
 import { registerTurnErrorConversationNode } from './turn-error.ts'
 import { registerTurnMaxTokensConversationNode } from './turn-max-tokens.ts'
@@ -32,6 +33,7 @@ export function registerConversationNodes(ctx: Context): void {
   registerCompactionConversationNode(ctx)
   registerInheritedHistoryConversationNode(ctx)
   registerRetryConversationNode(ctx)
+  registerQuotaParkConversationNode(ctx)
   registerTurnErrorConversationNode(ctx)
   registerTurnMaxTokensConversationNode(ctx)
   registerMaxTokensContinuationConversationNode(ctx)

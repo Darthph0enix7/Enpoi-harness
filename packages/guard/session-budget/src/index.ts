@@ -182,6 +182,8 @@ export class SessionBudgetService extends Service {
   })
 
   private readonly records = new Map<string, BudgetRecord>()
+  /** Durable-time-excluded quota park intervals per session (wall clock pauses while parked). */
+  private readonly parkIntervals = new Map<string, { start: number; end?: number }[]>()
   private readonly membership = new Map<string, Set<string>>()
   private readonly recordsByRoot = new Map<string, Set<string>>()
 
@@ -317,8 +319,19 @@ export class SessionBudgetService extends Service {
   }
 
   private onEvent(session: Session, event: SessionEvent): void {
-    const budgetIds = this.membership.get(String(session.id))
+    const id = String(session.id)
+    const budgetIds = this.membership.get(id)
     if (budgetIds === undefined || budgetIds.size === 0) return
+    const eventType = event.type as string
+    if (eventType === 'quota/parked') {
+      const list = this.parkIntervals.get(id) ?? []
+      if (list.at(-1)?.end === undefined) list.push({ start: Date.now() })
+      this.parkIntervals.set(id, list)
+    } else if (eventType === 'quota/resumed' || event.type === 'turn/end') {
+      const list = this.parkIntervals.get(id)
+      const open = list?.at(-1)
+      if (open !== undefined && open.end === undefined) open.end = Date.now()
+    }
     for (const budgetId of budgetIds) {
       const record = this.records.get(budgetId)
       if (record === undefined) continue
@@ -366,7 +379,37 @@ export class SessionBudgetService extends Service {
       tokens += record.tokens.get(member) ?? record.fallbackTokens.get(member) ?? 0
       toolCalls += record.toolCalls.get(member) ?? 0
     }
-    return { tokens, toolCalls, wallMs: Math.max(0, Date.now() - record.startedAt) }
+    return { tokens, toolCalls, wallMs: Math.max(0, Date.now() - record.startedAt - this.pausedMs(record)) }
+  }
+
+  /** Union of quota-park intervals of every member, clipped to this budget's lifetime. */
+  private pausedMs(record: BudgetRecord): number {
+    const now = Date.now()
+    const spans: { start: number; end: number }[] = []
+    for (const member of record.members) {
+      for (const interval of this.parkIntervals.get(member) ?? []) {
+        const start = Math.max(record.startedAt, interval.start)
+        const end = Math.min(now, interval.end ?? now)
+        if (end > start) spans.push({ start, end })
+      }
+    }
+    const first = spans[0]
+    if (first === undefined) return 0
+    spans.sort((left, right) => left.start - right.start)
+    let total = 0
+    let currentStart = first.start
+    let currentEnd = first.end
+    for (const span of spans.slice(1)) {
+      if (span.start <= currentEnd) {
+        if (span.end > currentEnd) currentEnd = span.end
+      } else {
+        total += currentEnd - currentStart
+        currentStart = span.start
+        currentEnd = span.end
+      }
+    }
+    total += currentEnd - currentStart
+    return total
   }
 
   private reportOf(record: BudgetRecord): SessionBudgetReport {

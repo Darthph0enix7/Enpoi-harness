@@ -1656,6 +1656,26 @@ export interface ContextFoldSignal {
   reason?: string
 }
 
+/** Signal carried by the forwarded `api-session/quota-park` event. */
+export interface SessionQuotaParkSignal {
+  /** Whether the request entered a quota wait or ended one. */
+  phase: 'parked' | 'resumed'
+  /** Provider route whose quota reset is targeted. */
+  provider: string
+  /** Model whose quota reset is targeted. */
+  model: string
+  /** Epoch milliseconds of the reset. */
+  resetAt: number
+  /** Header or body field that supplied the reset time. */
+  source: string
+  /** Open turn of the parked request. */
+  turn: number
+  /** Open step of the parked request. */
+  step: number
+  /** When `resumed`, whether the timer fired or the wait was cancelled. */
+  outcome?: 'reset' | 'cancelled'
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Events {
     /**
@@ -1707,6 +1727,13 @@ declare module '@deepseek-ai/cordis' {
      * @param fold - durable fold outcome, route, token movement and failure reason.
      */
     'api-session/context-fold'(sessionId: SessionId, fold: ContextFoldSignal): void
+    /**
+     * One request parked on or resumed from a deterministic quota reset.
+     * @mode emit
+     * @param sessionId - Session identity the wait belongs to.
+     * @param signal - parked/resumed phase, route, and reset instant.
+     */
+    'api-session/quota-park'(sessionId: SessionId, signal: SessionQuotaParkSignal): void
     /**
      * One operator context-repair append committed under Agent maintenance.
      * Fired synchronously before the repair durability barrier. This is

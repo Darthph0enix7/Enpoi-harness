@@ -359,6 +359,45 @@ export class SessionController extends TypertRemoteService {
           ctx.emit('api-session/turn-end', session.id, event.data.turn, outcome)
         }
       }
+      const eventView = event as unknown as { type: string; data: unknown }
+      if (eventView.type === 'quota/parked') {
+        const data = eventView.data as {
+          provider: string
+          model: string
+          resetAt: number
+          source: string
+          turn: number
+          step: number
+        }
+        ctx.emit('api-session/quota-park', session.id, {
+          phase: 'parked',
+          provider: data.provider,
+          model: data.model,
+          resetAt: data.resetAt,
+          source: data.source,
+          turn: data.turn,
+          step: data.step,
+        })
+      } else if (eventView.type === 'quota/resumed') {
+        const data = eventView.data as {
+          provider: string
+          model: string
+          resetAt: number
+          outcome: 'reset' | 'cancelled'
+          turn: number
+          step: number
+        }
+        ctx.emit('api-session/quota-park', session.id, {
+          phase: 'resumed',
+          provider: data.provider,
+          model: data.model,
+          resetAt: data.resetAt,
+          source: 'quota-park',
+          turn: data.turn,
+          step: data.step,
+          outcome: data.outcome,
+        })
+      }
       const structural = event as unknown as { type: string; data: unknown }
       if (structural.type === 'compaction/telemetry') {
         const data = (structural.data ?? {}) as Record<string, unknown>

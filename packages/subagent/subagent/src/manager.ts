@@ -381,6 +381,78 @@ export class SubagentManager {
   }
 
   /**
+   * Switch one live local child's model selection. When the child is currently
+   * parked on a quota reset, cancel that wait and continue its task on the new
+   * route after the aborted turn settles.
+   * @param caller - exact live ancestor requesting the switch.
+   * @param targetId - durable child session id.
+   * @param selection - new provider/model route, optionally carrying a group.
+   * @returns receipt describing the child and whether a parked wait was restarted.
+   */
+  async switchChildModel(
+    caller: Agent,
+    targetId: SessionId,
+    selection: { provider: string; model: string; chain?: string; reasoningEffort?: string },
+  ): Promise<{ childId: SessionId; provider: string; model: string; chain?: string; restarted: boolean }> {
+    if (this.ctx.agents.get(caller.id) !== caller) {
+      throw new SubagentError('switching a child model requires the exact live caller agent', 'UNAUTHORIZED')
+    }
+    const activation = this.resident.get(targetId)
+    if (activation === undefined) {
+      throw new SubagentError(`subagent "${targetId}" is not a live resident child`, 'UNAUTHORIZED')
+    }
+    if (activation.root !== caller && !activation.ancestors.includes(caller.id)) {
+      throw new SubagentError(`subagent "${targetId}" is not a descendant of agent "${caller.id}"`, 'UNAUTHORIZED')
+    }
+    if (activation.kind !== 'local') {
+      throw new SubagentError(`subagent "${targetId}" is an external execution and cannot switch models`, 'UNSUPPORTED_CAPABILITY')
+    }
+    const child = activation.handle.agent
+    const prev = child.model.current()
+    child.model.select({
+      provider: selection.provider,
+      model: selection.model,
+      ...selection.chain === undefined ? {} : { chain: selection.chain },
+      ...selection.reasoningEffort === undefined ? {} : { reasoningEffort: selection.reasoningEffort as never },
+    })
+    let restarted = false
+    const quotaPark = this.ctx.get('quotaPark') as { isParked?: (id: SessionId) => boolean } | undefined
+    if (quotaPark?.isParked?.(targetId) === true) {
+      restarted = true
+      const park = this.ctx.get('quotaPark') as { cancel?: (id: SessionId) => boolean } | undefined
+      if (park?.cancel?.(targetId) === true) {
+        // The park abort settles the child's open turn; a follow-up turn then
+        // resumes the same task under the new model selection.
+        await child.whenIdle().catch(() => undefined)
+        try {
+          child.followup(createUserMessage({
+            content: [{
+              type: 'text',
+              text: `The parent switched this task to ${selection.provider}/${selection.model}`
+                + `${selection.chain === undefined ? '' : ` (group ${selection.chain})`}. Continue the interrupted task.`,
+            }],
+            source: { kind: 'quota-park', form: 'notice', summary: 'Model switched after quota wait' },
+          }))
+        } catch (error: unknown) {
+          this.ctx.logger.warn(`subagent "${targetId}" model switch continuation failed: ${failureMessage(error)}`)
+        }
+      }
+    }
+    this.ctx.logger.info?.(
+      `subagent "${targetId}" model switched`
+      + `${prev?.provider === undefined ? '' : ` from ${prev.provider}/${prev.model}`}`
+      + ` to ${selection.provider}/${selection.model}`,
+    )
+    return {
+      childId: targetId,
+      provider: selection.provider,
+      model: selection.model,
+      ...selection.chain === undefined ? {} : { chain: selection.chain },
+      restarted,
+    }
+  }
+
+  /**
    * Close admission, await every already-admitted materialization through
    * publication or rollback, then dispose every agent in the subagent tree.
    */

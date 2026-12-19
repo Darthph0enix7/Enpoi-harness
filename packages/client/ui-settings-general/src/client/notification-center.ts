@@ -9,7 +9,9 @@ import {
   NotificationDedupe, NotificationLeader, approvalNotificationKey, approvalNotificationTitle,
   contextFoldNotificationBody, contextFoldNotificationKey,
   contextFoldNotificationTitle, formatModelLabel, notificationBody, notificationTag, notificationTitle,
+  quotaParkNotificationBody, quotaParkNotificationKey, quotaParkNotificationTitle,
   resolvePresetDisplayName, resolveSubagentDisplayName, shouldNotify, shouldNotifyApproval, shouldNotifyContextFold,
+  shouldNotifyQuota,
   type ContextFoldStatus, type KeyValueStorage, type ModelCatalogGroup, type ModelSelectionRef,
   type NotificationPermissionState, type NotificationPreferences, type NotificationTranslate,
   type PresetNameSource, type RoleNameSource, type TurnOutcome,
@@ -44,6 +46,19 @@ export interface NotificationApprovalEvent {
   readonly role?: string
 }
 
+/** One quota-reset park or resume observed from the Host. */
+export interface NotificationQuotaParkEvent {
+  readonly sessionId: string
+  readonly phase: 'parked' | 'resumed'
+  readonly provider: string
+  readonly model: string
+  readonly resetAt: number
+  readonly source: string
+  readonly turn: number
+  readonly step: number
+  readonly outcome?: 'reset' | 'cancelled'
+}
+
 /** Session facts read at notification time; absent fields simply shorten the body. */
 export interface TurnSessionFacts {
   readonly sessionId: string
@@ -63,8 +78,8 @@ export interface ShownNotification {
   readonly tag: string
   readonly sessionId: string
   readonly turn?: number
-  readonly outcome: TurnOutcome | ContextFoldStatus | 'approval'
-  readonly kind?: 'turn' | 'context-fold' | 'approval'
+  readonly outcome: TurnOutcome | ContextFoldStatus | 'approval' | 'quota-park'
+  readonly kind?: 'turn' | 'context-fold' | 'approval' | 'quota-park'
   readonly compactionId?: string
 }
 
@@ -76,6 +91,8 @@ export interface NotificationCenterDeps {
   subscribeContextFold?(listener: (event: NotificationContextFoldEvent) => void): () => void
   /** Subscribe to pending approval asks; returns the disposer. */
   subscribeApproval?(listener: (event: NotificationApprovalEvent) => void): () => void
+  /** Subscribe to quota-reset park/resume signals; returns the disposer. */
+  subscribeQuotaPark?(listener: (event: NotificationQuotaParkEvent) => void): () => void
   preferences(): NotificationPreferences
   permission(): NotificationPermissionState
   session(sessionId: string): TurnSessionFacts | undefined
@@ -127,6 +144,7 @@ export class NotificationCenter {
   private readonly unsubscribe: () => void
   private readonly unsubscribeContextFold: () => void
   private readonly unsubscribeApproval: () => void
+  private readonly unsubscribeQuotaPark: () => void
 
   /**
    * @param deps - live sources, decision inputs, and browser sinks.
@@ -135,6 +153,7 @@ export class NotificationCenter {
     this.unsubscribe = deps.subscribe((event) => { this.handleTurnEnd(event) })
     this.unsubscribeContextFold = deps.subscribeContextFold?.((event) => { this.handleContextFold(event) }) ?? (() => {})
     this.unsubscribeApproval = deps.subscribeApproval?.((event) => { this.handleApprovalAsk(event) }) ?? (() => {})
+    this.unsubscribeQuotaPark = deps.subscribeQuotaPark?.((event) => { this.handleQuotaPark(event) }) ?? (() => {})
   }
 
   /** Stop observing turn ends and fold outcomes. */
@@ -144,6 +163,7 @@ export class NotificationCenter {
     this.unsubscribe()
     this.unsubscribeContextFold()
     this.unsubscribeApproval()
+    this.unsubscribeQuotaPark()
     this.deps.leader.release()
   }
 
@@ -260,6 +280,40 @@ export class NotificationCenter {
       tag: `dsh-approval-${event.sessionId}-${event.id}`,
       sessionId: event.sessionId,
       outcome: 'approval',
+    })
+  }
+
+  /**
+   * Evaluate one quota park/resume signal and notify when useful.
+   * @param event - session, phase, route, and reset instant.
+   */
+  handleQuotaPark(event: NotificationQuotaParkEvent): void {
+    if (this.disposed) return
+    const key = quotaParkNotificationKey(event.sessionId, event.phase, event.resetAt)
+    if (this.deps.dedupe.hasKey(key)) return
+    const facts = this.deps.session(event.sessionId)
+    const isSubagent = facts?.isSubagent === true
+    const preferences = this.deps.preferences()
+    const permission = this.deps.permission()
+    const mainSession = this.deps.currentMainSessionId()
+    const viewingSession = this.deps.visibleAndFocused() && mainSession === event.sessionId
+    this.deps.dedupe.markKey(key)
+    if (!shouldNotifyQuota({ preferences, permission, isSubagent, viewingSession, duplicate: false })) return
+    if (!this.deps.leader.isLeader()) return
+    const translate = this.deps.translate()
+    const sessionTitle = facts?.displayTitle?.trim() || facts?.title?.trim() || event.sessionId
+    this.deps.show({
+      kind: 'quota-park',
+      title: quotaParkNotificationTitle(sessionTitle, event.phase, translate),
+      body: quotaParkNotificationBody({
+        phase: event.phase,
+        provider: event.provider,
+        model: event.model,
+        resetAt: event.resetAt,
+      }, translate),
+      tag: `dsh-quota-park-${event.sessionId}-${event.phase}-${String(event.resetAt)}`,
+      sessionId: event.sessionId,
+      outcome: 'quota-park',
     })
   }
 

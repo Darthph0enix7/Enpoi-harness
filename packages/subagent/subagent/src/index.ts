@@ -380,7 +380,7 @@ function limitSnapshotOf(owner: object): LimitSnapshot | undefined {
 /** Attach or clear the limit snapshot on a runtime (or its Cordis proxy). */
 function setLimitSnapshot(owner: object, snapshot: LimitSnapshot | undefined): void {
   const record = owner as { [LIMIT_SNAPSHOT]?: LimitSnapshot }
-  if (snapshot === undefined) delete record[LIMIT_SNAPSHOT]
+  if (snapshot === undefined) Reflect.deleteProperty(record, LIMIT_SNAPSHOT)
   else record[LIMIT_SNAPSHOT] = snapshot
 }
 
@@ -722,6 +722,23 @@ export class SubagentRuntime extends TypertRemoteService {
    */
   interrupt(targetSessionId: SessionId, authority: SubagentInterruptAuthority): void {
     this.manager?.interrupt(targetSessionId, authority)
+  }
+
+  /**
+   * Switch a live local child's model route on an ancestor's request. When the
+   * child is parked on a quota reset, cancel the wait and continue the task on
+   * the new route.
+   * @param caller - exact live ancestor agent.
+   * @param targetSessionId - durable child session id.
+   * @param selection - provider/model route and optional model group.
+   * @returns switch receipt.
+   */
+  switchChildModel(
+    caller: Agent,
+    targetSessionId: SessionId,
+    selection: { provider: string; model: string; chain?: string; reasoningEffort?: string },
+  ): Promise<{ childId: SessionId; provider: string; model: string; chain?: string; restarted: boolean }> {
+    return this.requireManager().switchChildModel(caller, targetSessionId, selection)
   }
 
   /**

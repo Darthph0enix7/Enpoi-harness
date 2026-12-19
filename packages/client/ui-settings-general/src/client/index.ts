@@ -59,7 +59,7 @@ import { reloadForNewRelease } from './clean-reload.ts'
 import { en, ja, es, fr, de, ru, pt, zh, type SettingsKey } from './locales.ts'
 import { DesktopNotificationsRow, type DesktopNotificationsRowInjected } from './DesktopNotificationsRow.tsx'
 import { NotificationPermissionChip, type NotificationPermissionChipInjected } from './NotificationPermissionChip.tsx'
-import { NotificationCenter, notificationStorage, type NotificationApprovalEvent, type NotificationTurnEvent } from './notification-center.ts'
+import { NotificationCenter, notificationStorage, type NotificationApprovalEvent, type NotificationQuotaParkEvent, type NotificationTurnEvent } from './notification-center.ts'
 import { NotificationPermissionPrompt } from './notification-permission-prompt.ts'
 import { NotificationSettingsController } from './notification-settings.ts'
 import { NotificationRegistries, fetchEffectiveRoleRows } from './notification-registries.ts'
@@ -235,6 +235,10 @@ export function apply(ctx: ClientContext): void {
       }),
       subscribeContextFold: listener => ctx.remote.$on('api-session/context-fold', (sessionId, fold) => {
         listener({ sessionId, ...fold })
+      }),
+      subscribeQuotaPark: listener => ctx.remote.$on('api-session/quota-park', (sessionId, signal) => {
+        const event: NotificationQuotaParkEvent = { sessionId, ...signal }
+        listener(event)
       }),
       preferences: () => notificationSettings.store.getSnapshot().preferences,
       permission: () => notificationSettings.store.getSnapshot().permission,
