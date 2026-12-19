@@ -83,6 +83,8 @@ export interface Config {
   snippetChars?: number
   /** Minimum fused score for a hint. */
   hintThreshold?: number
+  /** Clean one-line gist length (characters) in a hint. */
+  hintGistChars?: number
   /** Turns between automatic hint blocks; 1 injects every turn. */
   hintIntervalTurns?: number
   /** Deterministic pre-edit hint. */
@@ -115,10 +117,11 @@ export const Config: z<Config> = z.object({
   supersededBoost: z.number().min(0).max(1).default(0.6),
   sameSessionBoost: z.number().min(1).default(1.1),
   includeOwnTraces: z.boolean().default(false),
-  hintCount: z.number().step(1).min(0).default(2),
+  hintCount: z.number().step(1).min(0).default(1),
   hintTokens: z.number().step(1).min(0).default(400),
   snippetChars: z.number().step(1).min(80).max(2_000).default(320),
-  hintThreshold: z.number().min(0).default(0.02),
+  hintThreshold: z.number().min(0).default(0.04),
+  hintGistChars: z.number().step(1).min(60).max(400).default(200),
   hintIntervalTurns: z.number().step(1).min(1).default(3),
   preEditHints: z.boolean().default(true),
   scope: z.union([z.const('session'), z.const('project')]).default('project'),
@@ -577,6 +580,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         .toLowerCase()
       const block = selectHints(result, visible, {
         ...cfg,
+        query,
         excludeKeys: state.keys,
         excludeFingerprints: state.fingerprints,
       })
@@ -642,10 +646,11 @@ export function resolveConfig(config: Config = {}): RecallSettings {
     supersededBoost: config.supersededBoost ?? 0.6,
     sameSessionBoost: config.sameSessionBoost ?? 1.1,
     includeOwnTraces: config.includeOwnTraces ?? false,
-    hintCount: config.hintCount ?? 2,
+    hintCount: config.hintCount ?? 1,
     hintTokens: config.hintTokens ?? 400,
     snippetChars: config.snippetChars ?? 320,
-    hintThreshold: config.hintThreshold ?? 0.02,
+    hintThreshold: config.hintThreshold ?? 0.04,
+    hintGistChars: config.hintGistChars ?? 200,
     hintIntervalTurns: config.hintIntervalTurns ?? 3,
     preEditHints: config.preEditHints ?? true,
     scope: config.scope ?? 'project',
@@ -670,7 +675,7 @@ export { searchRecall, fuseCandidates, groupHits, renderSearch, RRF_K } from './
 export type { RecallHit, SearchResult, SearchSettings } from './retrieval.ts'
 export { expandContext, renderEvent, DEFAULT_EXPAND_TOKENS } from './expand.ts'
 export type { ExpandRequest, ExpandResult } from './expand.ts'
-export { selectHints, preEditHint, isEditTool, editTargetPath, visibleText } from './hints.ts'
+export { selectHints, preEditHint, isEditTool, editTargetPath, visibleText, cleanGist, stripMarkdown } from './hints.ts'
 export { registerRecallTools } from './tools.ts'
 export type { RecallToolRuntime } from './tools.ts'
 export { encodeVector, decodeVector, scanVectors, shouldUseAnn, upsertVector } from './vectors.ts'

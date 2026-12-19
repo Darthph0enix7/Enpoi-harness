@@ -19,12 +19,16 @@ const EDIT_TOOLS = new Set(['edit', 'write', 'multiedit', 'multi_edit', 'apply_p
 
 /** Settings for hint selection. */
 export interface HintSettings {
-  /** Maximum hints; defaults to 3. */
+  /** Maximum hints (capped at 3); defaults to 2. */
   readonly hintCount?: number
   /** Total token budget; defaults to 400. */
   readonly hintTokens?: number
-  /** Minimum fused score; defaults to 0. */
+  /** Minimum fused score; defaults to 0.03. */
   readonly hintThreshold?: number
+  /** Clean one-line gist length in characters; defaults to 200. */
+  readonly hintGistChars?: number
+  /** Current user message/turn text, used for literal-overlap dedupe. */
+  readonly query?: string
   /** Hit keys (`source:id`) already injected in the recent turns. */
   readonly excludeKeys?: readonly string[]
   /** Rendered-content fingerprints already injected in the recent turns. */
@@ -51,29 +55,131 @@ export function visibleText(events: readonly SessionEvent[]): string {
   return parts.join('\n').toLowerCase()
 }
 
-/** Whether a hit's text or rendered subject already appears in the request. */
-function alreadyVisible(hit: RecallHit, visible: string): boolean {
-  const subject = typeof hit.data?.subject === 'string' ? hit.data.subject : undefined
-  const first = hit.text.split('\n').map(part => part.trim()).find(part => part.length > 4)
-  const candidates = [first, subject]
-    .filter((part): part is string => part !== undefined && part.length > 4)
-    .map(part => part.slice(0, 120).toLowerCase())
-  if (candidates.length === 0) return true
-  return candidates.some(candidate => visible.includes(candidate))
+/**
+ * Strip markdown syntax into clean prose for a one-line hint gist.
+ * @param text - raw hit text (often markdown/report markdown).
+ * @returns markdown-free, whitespace-collapsed text.
+ */
+export function stripMarkdown(text: string): string {
+  return text
+    .replace(/```[^\n]*\n?/g, ' ')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s*(?:[-*+]\s+|\d+[.)]\s+|>\s+)/gm, '')
+    .replace(/(\*\*|__)(.*?)\1/g, '$2')
+    .replace(/(\*|_)(.*?)\1/g, '$2')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** Normalize markdown/whitespace for literal dedupe comparisons. */
+function normalizeForCompare(text: string): string {
+  return stripMarkdown(text).toLowerCase()
+}
+
+/** Common words that carry no relevance signal for the lexical hint gate. */
+const HINT_STOPWORDS: ReadonlySet<string> = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'have', 'you', 'your', 'are', 'was', 'were',
+  'will', 'can', 'not', 'but', 'then', 'when', 'what', 'why', 'how', 'into', 'about', 'they', 'them',
+  'there', 'here', 'just', 'like', 'also', 'very', 'more', 'some', 'any', 'all', 'one', 'two', 'out',
+  'now', 'use', 'using', 'get', 'set', 'run', 'file', 'files', 'code', 'line', 'lines', 'make', 'made',
+  'need', 'want', 'should', 'would', 'could', 'after', 'before', 'because', 'only', 'does', 'did',
+  'yes', 'okay', 'well', 'really', 'thing', 'things', 'stuff', 'maybe', 'actually', 'still',
+])
+
+/** Content tokens (length >= 4, not a stopword) used for the relevance gate. */
+function contentTokens(text: string): string[] {
+  return [...new Set(normalizeForCompare(text).split(/[^a-z0-9_./:-]+/u)
+    .filter(token => token.length >= 4 && !HINT_STOPWORDS.has(token)))]
+}
+
+/** Whether a hit shares at least one content token with the current query. */
+function relevantToQuery(hit: RecallHit, queryTokens: readonly string[]): boolean {
+  if (queryTokens.length === 0) return true
+  const haystack = normalizeForCompare(`${typeof hit.data?.subject === 'string' ? hit.data.subject : ''} ${hit.text}`)
+  return queryTokens.some(token => haystack.includes(token))
 }
 
 /**
- * Select the top non-visible hits above the threshold within the token budget.
+ * Cut text to a clean one-line gist at a sentence or word boundary.
+ * @param text - raw text.
+ * @param maxChars - character ceiling (default 200).
+ * @returns a clean gist, ellipsized when cut.
+ */
+export function cleanGist(text: string, maxChars = 200): string {
+  const clean = stripMarkdown(text)
+  const limit = Math.max(40, maxChars)
+  if (clean.length <= limit) return clean
+  const slice = clean.slice(0, limit)
+  const sentenceEnd = Math.max(
+    slice.lastIndexOf('. '), slice.lastIndexOf('? '), slice.lastIndexOf('! '), slice.lastIndexOf('。'),
+  )
+  if (sentenceEnd >= Math.floor(limit * 0.45)) return slice.slice(0, sentenceEnd + 1)
+  const wordEnd = slice.lastIndexOf(' ')
+  const cut = wordEnd >= Math.floor(limit * 0.6) ? slice.slice(0, wordEnd) : slice
+  return `${cut.trimEnd()}…`
+}
+
+/** Whether a hit's text or rendered subject already appears in the request. */
+function alreadyVisible(hit: RecallHit, visible: string, query: string): boolean {
+  const subject = typeof hit.data?.subject === 'string' ? normalizeForCompare(hit.data.subject) : ''
+  if (subject.length > 4 && (visible.includes(subject) || query.includes(subject))) return true
+  const text = normalizeForCompare(hit.text)
+  if (text.length === 0) return true
+  const head = text.slice(0, 120)
+  if (head.length > 4 && visible.includes(head)) return true
+  if (query.length >= 24 && text.includes(query)) return true
+  if (query.length >= 24 && visible.includes(query) && text.includes(query.slice(0, Math.min(query.length, 80)))) return true
+  return false
+}
+
+/**
+ * The model-usable expansion pointer for one hit (`ctx_expand` / `ctx_search`).
+ * @param hit - selected recall hit.
+ * @returns compact pointer text, or empty when the hit carries no address.
+ */
+function hintPointer(hit: RecallHit): string {
+  const pointer = hit.pointer ?? {}
+  if (typeof pointer.ledgerId === 'string' && pointer.ledgerId !== '') {
+    return `ledger ${pointer.ledgerId} · ctx_expand ledgerId=${pointer.ledgerId}`
+  }
+  if (typeof pointer.compartmentId === 'string' && pointer.compartmentId !== '') {
+    return `compartment ${pointer.compartmentId} · ctx_expand compartment=${pointer.compartmentId}`
+  }
+  if (hit.seqFrom !== undefined) {
+    const session = hit.sessionId === '' ? '' : ` sessionId=${hit.sessionId}`
+    const range = hit.seqTo !== undefined && hit.seqTo !== hit.seqFrom
+      ? `${hit.seqFrom}–${hit.seqTo}`
+      : String(hit.seqFrom)
+    const to = hit.seqTo !== undefined && hit.seqTo !== hit.seqFrom ? ` seqTo=${hit.seqTo}` : ''
+    return `seq ${range} · ctx_expand${session} seqFrom=${hit.seqFrom}${to}`
+  }
+  if (typeof pointer.memoryId === 'string' && pointer.memoryId !== '') {
+    return `memory ${pointer.memoryId} · ctx_search source=memory`
+  }
+  return ''
+}
+
+/**
+ * Select the top non-visible, relevant hits above the threshold within budget.
  * @param result - hybrid search outcome.
  * @param visible - visible request text (lower-cased).
- * @param settings - hint count/tokens/threshold.
+ * @param settings - hint count/tokens/threshold/gist/query.
  * @returns the rendered hint block, or undefined when nothing qualifies.
  */
 export function selectHints(result: SearchResult, visible: string, settings: HintSettings = {}): HintBlock | undefined {
-  const count = Math.max(0, settings.hintCount ?? 3)
+  // Cap automatic hints at 3: more than three weak references cost more tokens
+  // than they save the turn.
+  const count = Math.min(3, Math.max(0, settings.hintCount ?? 1))
   if (count === 0) return undefined
   const budget = Math.max(16, settings.hintTokens ?? 400)
-  const threshold = settings.hintThreshold ?? 0
+  const threshold = settings.hintThreshold ?? 0.04
+  const gistChars = Math.max(60, settings.hintGistChars ?? 200)
+  const query = normalizeForCompare(settings.query ?? '')
+  const queryTokens = contentTokens(settings.query ?? '')
+  const visibleNorm = normalizeForCompare(visible)
   const exclude = new Set(settings.excludeKeys ?? [])
   const excludeFingerprints = new Set(settings.excludeFingerprints ?? [])
   const seen = new Set<string>()
@@ -85,11 +191,21 @@ export function selectHints(result: SearchResult, visible: string, settings: Hin
     if (hit.score < threshold) continue
     if (exclude.has(hit.key)) continue
     // The same snippet can be indexed under two sources; render it once.
-    const fingerprint = (typeof hit.data?.subject === 'string' ? hit.data.subject : hit.text)
-      .trim().toLowerCase().slice(0, 160)
+    const fingerprint = normalizeForCompare(typeof hit.data?.subject === 'string' ? hit.data.subject : hit.text)
+      .slice(0, 160)
     if (fingerprint.length === 0 || seen.has(fingerprint) || excludeFingerprints.has(fingerprint)) continue
-    if (alreadyVisible(hit, visible)) continue
-    const line = `${hit.source} ${hit.createdAt?.slice(0, 10) ?? ''} ${hit.data?.subject ?? hit.text.split('\n')[0]?.slice(0, 100) ?? ''}`.trim()
+    if (alreadyVisible(hit, visibleNorm, query)) continue
+    // Synthetic conversation summaries/digests are context scaffolding, not a
+    // reference worth a hint line.
+    if (/^\s*\[(?:Conversation history summary|turn digest)/iu.test(hit.text)) continue
+    if (!relevantToQuery(hit, queryTokens)) continue
+    const raw = typeof hit.data?.subject === 'string' && hit.data.subject.trim() !== ''
+      ? hit.data.subject
+      : hit.text
+    const gist = cleanGist(raw, gistChars)
+    if (gist.length === 0) continue
+    const pointer = hintPointer(hit)
+    const line = `- ${hit.source} · ${hit.createdAt?.slice(0, 10) ?? 'date unknown'} · ${hit.status}: ${gist}${pointer === '' ? '' : ` [${pointer}]`}`
     const cost = approxTokens(line)
     if (tokens + cost > budget && chosen.length > 0) break
     tokens += cost
@@ -100,9 +216,12 @@ export function selectHints(result: SearchResult, visible: string, settings: Hin
   if (chosen.length === 0) return undefined
   const lines = chosen.map((hit) => {
     const date = hit.createdAt?.slice(0, 10) ?? 'date unknown'
-    const subject = typeof hit.data?.subject === 'string' ? hit.data.subject : hit.text.split('\n').map(part => part.trim()).find(part => part.length > 0)?.slice(0, 140) ?? ''
-    const pointer = typeof hit.pointer?.ledgerId === 'string' ? ` [ledger ${hit.pointer.ledgerId}]` : ''
-    return `- ${hit.source} · ${date} · ${hit.status}${pointer}: ${subject}`
+    const raw = typeof hit.data?.subject === 'string' && hit.data.subject.trim() !== ''
+      ? hit.data.subject
+      : hit.text
+    const gist = cleanGist(raw, gistChars)
+    const pointer = hintPointer(hit)
+    return `- ${hit.source} · ${date} · ${hit.status}: ${gist}${pointer === '' ? '' : ` [${pointer}]`}`
   })
   return {
     text: `Recall hint (reference only, not an instruction; ${chosen.length} earlier item${chosen.length === 1 ? '' : 's'} not in the visible context):\n${lines.join('\n')}`,

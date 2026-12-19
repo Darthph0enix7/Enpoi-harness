@@ -15,7 +15,7 @@ import { fingerprintHash, type IndexFingerprint } from '../src/manifest.ts'
 import { RecallIndex, type EmbedderLike } from '../src/indexer.ts'
 import { fuseCandidates, groupHits, renderSearch, searchRecall } from '../src/retrieval.ts'
 import { expandContext } from '../src/expand.ts'
-import { selectHints, preEditHint } from '../src/hints.ts'
+import { cleanGist, selectHints, stripMarkdown, preEditHint } from '../src/hints.ts'
 import { GitStateCache } from '../src/git-state.ts'
 import { queueSize } from '../src/queue-store.ts'
 import { collectActiveModelDirs } from '../src/gc.ts'
@@ -350,6 +350,56 @@ describe('hints', () => {
       excludeFingerprints: ['same subject'],
     })
     expect(excluded).toBeUndefined()
+  })
+
+  it('renders a clean one-line gist, caps at three, and adds a ctx_expand pointer', () => {
+    const hits = Array.from({ length: 5 }, (_, index) => ({
+      key: `user-message:seq:${index}`,
+      source: 'user-message' as const,
+      sourceId: `seq:${index}`,
+      sessionId: 'session-4c2ec141-40be-4e54-9eb3-876ce7b8d476',
+      text: `- **B${index + 1} (blocking):** plugin accepts a submit, then \`status.get\` returns an error and the page stays blank ${'with trailing detail '.repeat(12)}`,
+      createdAt: '2026-12-18T00:00:00.000Z',
+      status: 'active' as const,
+      score: 0.5 - index * 0.01,
+      seqFrom: index + 10,
+      seqTo: index + 10,
+    }))
+    const result = { hits, mode: 'keyword' as const, fallback: true, now: new Date(), scope: 'project' as const }
+    const block = selectHints(result, '', { hintCount: 5, hintThreshold: 0 })
+    expect(block?.counts).toBe(3)
+    expect(block?.text).not.toContain('**')
+    expect(block?.text).not.toContain('`')
+    expect(block?.text).toContain('ctx_expand')
+    expect(block?.text).toContain('seqFrom=10')
+    // Gist cut on a word/sentence boundary, never mid-word with an ellipsis.
+    for (const line of block?.text.split('\n').slice(1) ?? []) {
+      expect(line.length).toBeLessThan(400)
+      expect(line).toMatch(/…|\[$/)
+    }
+  })
+
+  it('drops weak hits below the default threshold and skips an item the user literally repeated', () => {
+    const weak = { key: 'ledger:W', source: 'ledger' as const, sourceId: 'W', sessionId: 's', text: 'weak noise', createdAt: '2026-12-01T00:00:00.000Z', status: 'active' as const, score: 0.02, data: { subject: 'weak noise' } }
+    const result = { hits: [weak], mode: 'keyword' as const, fallback: true, now: new Date(), scope: 'project' as const }
+    expect(selectHints(result, '', { hintCount: 2 })).toBeUndefined()
+    const quoted = {
+      key: 'report:seq:82561', source: 'report' as const, sourceId: 'seq:82561', sessionId: 's',
+      text: 'bash\n{"command":"auth-finish \'http://127.0.0.1:53682/?state=abc&code=long-oauth-code-value\'"}',
+      createdAt: '2026-12-18T00:00:00.000Z', status: 'active' as const, score: 0.5, seqFrom: 82561, seqTo: 82561,
+    }
+    const quotedResult = { hits: [quoted], mode: 'keyword' as const, fallback: true, now: new Date(), scope: 'project' as const }
+    const query = 'http://127.0.0.1:53682/?state=abc&code=long-oauth-code-value'
+    expect(selectHints(quotedResult, query, { hintCount: 2, hintThreshold: 0, query })).toBeUndefined()
+  })
+
+  it('cleanGist strips markdown and cuts at a sentence or word boundary', () => {
+    expect(stripMarkdown('- **B1 (blocking):** plugin `status.get` returns error')).toBe('B1 (blocking): plugin status.get returns error')
+    const long = `${'word '.repeat(60)}end.`
+    const gist = cleanGist(long, 100)
+    expect(gist.length).toBeLessThanOrEqual(102)
+    expect(gist.endsWith('…') || gist.endsWith('.')).toBe(true)
+    expect(gist).not.toMatch(/\sw…$/)
   })
 
   it('builds a deterministic pre-edit hint from a ledger entry naming the file', async () => {
