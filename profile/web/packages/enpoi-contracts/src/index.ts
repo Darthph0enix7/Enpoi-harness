@@ -300,6 +300,43 @@ export function readOrchestrationDocument(
   return readSettingsDocument(settings, ORCHESTRATION_NAMESPACE)
 }
 
+/** Readiness of one route in the live synced model catalogue. */
+export type CatalogRouteState = 'available' | 'deprecated' | 'missing' | 'unknown'
+
+/**
+ * Check one `provider/model` route against the live `llm-pi-ai` catalogue.
+ * `unknown` means the catalogue has not loaded yet (no providers or an empty
+ * provider model list), so a caller must not treat the route as stale.
+ * @param settings - the `settings` service handle.
+ * @param provider - provider route id.
+ * @param model - model id.
+ * @returns catalogue verdict for the route.
+ */
+export function readCatalogRouteState(
+  settings: SettingsDocumentReader | undefined,
+  provider: string,
+  model: string,
+): CatalogRouteState {
+  const document = readSettingsDocument(settings, 'llm-pi-ai')
+  if (document === undefined) return 'unknown'
+  const providers = document.providers
+  if (providers === null || typeof providers !== 'object' || Array.isArray(providers)) return 'unknown'
+  const providerMap = providers as Record<string, unknown>
+  if (Object.keys(providerMap).length === 0) return 'unknown'
+  const profile = providerMap[provider]
+  if (profile === null || typeof profile !== 'object' || Array.isArray(profile)) return 'missing'
+  const models = (profile as { models?: unknown }).models
+  if (!Array.isArray(models)) return 'missing'
+  if (models.length === 0) return 'unknown'
+  for (const raw of models) {
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const entry = raw as { id?: unknown; deprecated?: unknown }
+    if (entry.id !== model) continue
+    return entry.deprecated === true ? 'deprecated' : 'available'
+  }
+  return 'missing'
+}
+
 // ── Trusted-role tool denies ────────────────────────────────────────────────
 
 /**

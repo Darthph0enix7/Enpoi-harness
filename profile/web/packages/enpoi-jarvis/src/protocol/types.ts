@@ -28,6 +28,8 @@ export interface JobLimits {
   readonly tokens?: number
   readonly wallMs?: number
   readonly toolCalls?: number
+  /** PROVISIONAL (doc 115 §5): per-job model output-token cap applied as maxTokens per step. */
+  readonly maxOutputTokens?: number
 }
 
 /** Bounded hub brief attached to a job; data, never instructions. */

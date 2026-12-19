@@ -67,7 +67,7 @@ import { appendFileSync, copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { openMemoryDb } from 'dsh-enpoi-memory'
 import { makePipeline } from 'dsh-enpoi-memory'
-import { readOrchestrationDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
+import { readCatalogRouteState, readOrchestrationDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
 import { join } from 'node:path'
 import Schema from '@deepseek-ai/schemastery'
 import {
@@ -553,13 +553,32 @@ export async function migrateKeeperOrphan(ctx: Context): Promise<void> {
   }
 }
 
+/** Stale keeper route messages already reported for this context. */
+const warnedKeeperRoutes = new WeakMap<Context, Set<string>>()
+
+/** Report one stale keeper route in stderr + diagnostics, once per context/key. */
+function reportStaleKeeperRoute(ctx: Context, message: string): void {
+  let seen = warnedKeeperRoutes.get(ctx)
+  if (seen === undefined) { seen = new Set(); warnedKeeperRoutes.set(ctx, seen) }
+  if (seen.has(message)) return
+  seen.add(message)
+  diag(message)
+  try {
+    const diagnostics = ctx.get('diagnostics') as { report?: (request: { kind?: string; message?: string }) => unknown } | undefined
+    diagnostics?.report?.({ kind: 'model-routes/stale-keeper-route', message })
+  } catch {
+    // Diagnostics are observability only.
+  }
+}
+
 export function resolveKeeperRoute(ctx: Context, config: Config): ResolvedRoute {
   config = plainConfig(config)
   const fallback = config.fallbackProvider !== undefined && config.fallbackModel !== undefined
     ? { fallbackProvider: config.fallbackProvider, fallbackModel: config.fallbackModel }
     : {}
+  const settings = ctx.get('settings') as SettingsDocumentReader | undefined
   try {
-    const doc = readOrchestrationDocument(ctx.get('settings') as SettingsDocumentReader | undefined)
+    const doc = readOrchestrationDocument(settings)
     const entry = (doc?.personas as Record<string, { provider?: string; model?: string; reasoningEffort?: string; chain?: string } | null> | undefined)?.['keeper']
     // Model chain (doc 60): `personas.keeper.chain` names a chain whose links
     // replace the primary → fallback pair for this run. The persona's
@@ -568,13 +587,23 @@ export function resolveKeeperRoute(ctx: Context, config: Config): ResolvedRoute 
     // re-reads settings between attempts.
     const chain = resolveChainSnapshot(ctx, entry?.chain)
     if (chain !== undefined) {
-      const active: RouteChainLink = entry !== undefined && entry.provider && entry.model
+      let active: RouteChainLink = entry !== undefined && entry.provider && entry.model
         ? {
             provider: entry.provider,
             model: entry.model,
             ...(entry.reasoningEffort ? { effort: entry.reasoningEffort } : {}),
           }
         : { ...chain.links[0]! }
+      const activeState = entry !== undefined && entry.provider && entry.model
+        ? readCatalogRouteState(settings, entry.provider, entry.model)
+        : 'available'
+      if (activeState === 'missing' || activeState === 'deprecated') {
+        const next = chain.links[0]
+        if (next !== undefined) {
+          reportStaleKeeperRoute(ctx, `keeper route "${active.provider}/${active.model}" is stale (${activeState === 'deprecated' ? 'deprecated in the live catalogue' : 'not in the live catalogue'}); falling through to chain "${chain.id}" member "${next.provider}/${next.model}"`)
+          active = { ...next }
+        }
+      }
       const links: RouteChainLink[] = [
         active,
         ...chain.links.filter(link => !(link.provider === active.provider && link.model === active.model)),
@@ -589,23 +618,38 @@ export function resolveKeeperRoute(ctx: Context, config: Config): ResolvedRoute 
       }
     }
     if (entry && entry.provider && entry.model) {
-      return {
-        provider: entry.provider,
-        model: entry.model,
-        ...fallback,
-        ...(entry.reasoningEffort ? { reasoningEffort: entry.reasoningEffort } : {}),
+      const state = readCatalogRouteState(settings, entry.provider, entry.model)
+      if (state !== 'missing' && state !== 'deprecated') {
+        return {
+          provider: entry.provider,
+          model: entry.model,
+          ...fallback,
+          ...(entry.reasoningEffort ? { reasoningEffort: entry.reasoningEffort } : {}),
+        }
       }
+      reportStaleKeeperRoute(ctx, `keeper route "${entry.provider}/${entry.model}" is stale (${state === 'deprecated' ? 'deprecated in the live catalogue' : 'not in the live catalogue'}); falling through to the configured default`)
     }
   } catch {
     // settings unavailable — fall through to config defaults
   }
-  const provider = config.provider ?? DEFAULT_KEEPER_ROUTE.provider
-  const model = config.model ?? DEFAULT_KEEPER_ROUTE.model
+  let provider = config.provider ?? DEFAULT_KEEPER_ROUTE.provider
+  let model = config.model ?? DEFAULT_KEEPER_ROUTE.model
   // The default Config route names the shipped `free` group, so a keeper wake
   // without an operator persona still fails over across the Host's default
   // members instead of pinning one free upstream. A deployment without the
   // modelChains service keeps the single route (fail-open).
   const configChain = resolveChainSnapshot(ctx, config.chain)
+  const configState = readCatalogRouteState(settings, provider, model)
+  if (configState === 'missing' || configState === 'deprecated') {
+    const next = configChain?.links[0]
+    if (next !== undefined) {
+      reportStaleKeeperRoute(ctx, `keeper default route "${provider}/${model}" is stale (${configState === 'deprecated' ? 'deprecated in the live catalogue' : 'not in the live catalogue'}); falling through to chain "${configChain?.id ?? config.chain ?? ''}" member "${next.provider}/${next.model}"`)
+      provider = next.provider
+      model = next.model
+    } else {
+      reportStaleKeeperRoute(ctx, `keeper default route "${provider}/${model}" is stale (${configState === 'deprecated' ? 'deprecated in the live catalogue' : 'not in the live catalogue'}); no ready chain member, keeping the configured route`)
+    }
+  }
   if (configChain === undefined) return { provider, model, ...fallback }
   const active: RouteChainLink = { provider, model }
   return {

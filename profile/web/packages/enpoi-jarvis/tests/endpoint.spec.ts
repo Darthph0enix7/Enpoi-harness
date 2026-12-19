@@ -160,3 +160,56 @@ it('validates the body before touching job state', async () => {
   expect(() => validateStatus(status)).not.toThrow()
   expect(status).toMatchObject({ type: 'status', queued: [], running: [] })
 })
+
+it('serves the hub HTTP aliases POST /v1/tool.call and POST /v1/tools.list on the same bearer', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'jarvis-endpoint-alias-'))
+  roots.push(root)
+  const state = new StateStore(join(root, 'state.json'))
+  const memory = new JarvisMemory(join(root, 'memory.db'))
+  const executor = new FakeExecutor()
+  const calls: Record<string, unknown>[] = []
+  const core = new WorkerCore({
+    state, memory, executor, pluginVersion: '0.1.0',
+    settings: () => ({
+      defaultTokens: 0, defaultWallMs: 0, defaultToolCalls: 0, maxTokens: 0, maxWallMs: 0, maxToolCalls: 0,
+      askTimeoutMs: 1000, debug: true, orchestratorRoute: 'test/model', subagentsRoute: 'inherit',
+    }),
+    toolGateway: {
+      list: async request => ({ type: 'tools.list.result', requestId: request.requestId, seat: 'jarvis', tools: [{ name: 'a', description: 'A', inputSchema: { type: 'object' } }] }),
+      call: async request => {
+        calls.push(request as unknown as Record<string, unknown>)
+        return { type: 'tool.result', requestId: request.requestId, ok: true, isError: false, content: [{ type: 'text', text: 'alias-ok' }], truncated: false, originalBytes: 8, durationMs: 2 }
+      },
+    },
+  })
+  executor.hooks = core.hooks
+  await core.start()
+  const endpoint = new ProtocolEndpoint({ port: 0, core, bearer: async () => BEARER })
+  const port = await endpoint.listen()
+  stops.push(async () => { await endpoint.close(); await core.shutdown(); memory.close() })
+
+  const requestId = rid('alias')
+  const callResponse = await fetch(`http://127.0.0.1:${String(port)}/v1/tool.call`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${BEARER}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ requestId, tool: 'mcp__testmcp__echo_test', arguments: { text: 'hi' }, timeoutMs: 5000, automationId: 'automation:e2e', runId: 42 }),
+  })
+  expect(callResponse.status).toBe(200)
+  const callBody = await callResponse.json() as Record<string, unknown>
+  expect(callBody).toMatchObject({ requestId, ok: true, isError: false, content: [{ type: 'text', text: 'alias-ok' }], truncated: false, durationMs: 2 })
+  expect(callBody.type).toBeUndefined()
+  expect(calls[0]).toMatchObject({ type: 'tool.call', requestId, tool: 'mcp__testmcp__echo_test', arguments: { text: 'hi' }, automationId: 'automation:e2e', runId: '42' })
+
+  const listResponse = await fetch(`http://127.0.0.1:${String(port)}/v1/tools.list`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${BEARER}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ requestId: rid('aliaslist') }),
+  })
+  expect(listResponse.status).toBe(200)
+  expect(await listResponse.json()).toMatchObject({ type: 'tools.list.result', seat: 'jarvis', tools: [{ name: 'a' }] })
+
+  const unauth = await fetch(`http://127.0.0.1:${String(port)}/v1/tool.call`, { method: 'POST', body: '{}' })
+  expect(unauth.status).toBe(401)
+  const getMethod = await fetch(`http://127.0.0.1:${String(port)}/v1/tool.call`, { headers: { authorization: `Bearer ${BEARER}` } })
+  expect(getMethod.status).toBe(405)
+})

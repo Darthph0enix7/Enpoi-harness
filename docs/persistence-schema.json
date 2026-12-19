@@ -270,7 +270,7 @@
     {"digest":"3bec87f9e6ab3da03346f49923d3c51621debc0159df68605e543c3b2a026f90","names":[],"sources":["packages/llm/llm/src/types.ts:934"]},
     {"digest":"3bfeb47b58606f4661904bc723da612782214c463d01e6d61cd6d6193d7374e1","names":[],"sources":[]},
     {"digest":"3c2535ca0a2062f172f15344f8040755002b5ac506cf94fc4ebaa822b15feb8c","names":[],"sources":[]},
-    {"digest":"3cfc3a56502da1f8c6153c2c56657bab4b749056968634dd0991d325ec1c919f","names":["packages/core/tools/src/contracts.ts#ToolRestriction"],"sources":["packages/core/tools/src/contracts.ts:443"]},
+    {"digest":"3cfc3a56502da1f8c6153c2c56657bab4b749056968634dd0991d325ec1c919f","names":["packages/core/tools/src/contracts.ts#ToolRestriction"],"sources":["packages/core/tools/src/contracts.ts:445"]},
     {"digest":"3d1339bcc98cb53714bf31ac4a6e7c9ce15a412dd58451778a383627367a4666","names":["packages/llm/llm/src/message.ts#SystemPromptMessageSource"],"sources":["packages/llm/llm/src/message.ts:60"]},
     {"digest":"3d1acee4beaece4720c724e9cb1e0930752aba92cb4c770992598d2ba1080051","names":[],"sources":[]},
     {"digest":"3d52ad8d40f5cf6ae1a702fd3a6dbcb9421b47178f254c693b2cf69c6d085505","names":[],"sources":["packages/core/session/src/types.ts:341"]},

@@ -175,6 +175,8 @@ const server = createServer((req, res) => {
       callTool('memory_search', { query: 'JARVIS_ONLY_FACT' })
     } else if (userText.includes('E2E_MEM_SEARCH') && toolCount === 0) {
       callTool('memory_search', { query: 'CODING_ONLY_FACT' })
+    } else if (userText.includes('E2E_READONLY_BASH') && toolCount === 0) {
+      callTool('bash', { command: 'ls -la && du -sh . | head -n 5', description: 'list files without changing anything' })
     } else if (userText.includes('E2E_STEER') && toolCount === 0) {
       callTool('bash', { command: 'sleep 2', description: 'wait for steer' })
     } else if (userText.includes('E2E_INSPECT') && toolCount === 0) {
@@ -195,6 +197,8 @@ const server = createServer((req, res) => {
         : userText.includes('E2E_MEM_SEARCH') ? 'MEM_RESULT: ' + lastToolText
         : userText.includes('E2E_STEER') ? 'Steer seen: ' + (all.includes('STEER_PAYLOAD') ? 'yes' : 'no')
         : userText.includes('E2E_INSPECT') ? 'Inspect done.'
+        : userText.includes('E2E_CHAIN') ? 'Chain job finished.'
+        : userText.includes('E2E_READONLY_BASH') ? 'Nothing was modified.'
         : userText.includes('E2E_SLOW') ? 'Slow job finished.' : 'E2E job finished.'
       answer(text)
     }
@@ -467,10 +471,25 @@ async function startHarness(): Promise<Harness> {
     '            contextWindow: 131072',
     '            maxTokens: 4096',
     '            cost: { input: 0, output: 0 }',
+    '          - id: free-b',
+    '            tools: true',
+    '            input: [text]',
+    '            contextWindow: 131072',
+    '            maxTokens: 4096',
+    '            cost: { input: 0, output: 0 }',
     '- id: agent-default-model',
     '  config:',
     '    provider: e2e',
-    '    model: free-a',
+    '    model: free-b',
+    '- id: enpoi-model-chains',
+    '  config:',
+    '    builtinChains:',
+    '      e2e-chain:',
+    '        links:',
+    '          - provider: e2e',
+    '            model: stale-model',
+    '          - provider: e2e',
+    '            model: free-a',
     '- insert:',
     '    - id: e2e-probe',
     '      name: e2e-probe',
@@ -490,7 +509,7 @@ async function startHarness(): Promise<Harness> {
     '        protocolExtensions:',
     '          resultLearning: true',
     '        orchestrator:',
-    '          route: e2e/free-a',
+    '          route: e2e/free-b',
     '        subagents:',
     '          route: inherit',
     '        prompt: "You are Jarvis. Complete the job in one turn."',
@@ -571,7 +590,7 @@ async function startHarness(): Promise<Harness> {
 }
 describe('Jarvis worker on the real composition', () => {
   it('runs a job through a preset session, exposes hub tools per job, forwards a question, and cancels', async () => {
-    const { hub, mcp, port } = await startHarness()
+    const { hub, mcp, port, llmLog } = await startHarness()
     await hub.connect()
 
     // Ask round-trip: read-only question job reports effects none (H2).
@@ -597,6 +616,27 @@ describe('Jarvis worker on the real composition', () => {
     expect(call?.headers.authorization).toBe(`Bearer ${BEARER}`)
     expect(call?.headers['x-jarvis-job-id']).toBe(hubJob)
     expect(call?.headers['x-jarvis-job-fence']).toBe('1')
+
+    // Doc 115 §1: a chain id per-job route resolves to its first ready member
+    // (stale-model skipped) and carries the chain on the session selection.
+    const chainJob = jid('chainjob')
+    expect(await hub.rpc({
+      type: 'job.submit', requestId: rid(), jobId: chainJob, fence: 1,
+      goal: 'E2E_CHAIN: run on the e2e chain', context: { conversationTail: [] }, route: 'e2e-chain',
+    })).toMatchObject({ type: 'ack', status: 'accepted' })
+    const chainDone = await hub.waitFor(event => event.type === 'job.result' && event.jobId === chainJob, 60_000)
+    expect(chainDone).toMatchObject({ status: 'done' })
+    const chainRow = readFileSync(llmLog, 'utf8').trim().split('\n').filter(line => line.trim() !== '')
+      .map(line => JSON.parse(line) as { model?: string; userText?: string })
+      .find(row => (row.userText ?? '').includes('E2E_CHAIN'))
+    expect(chainRow, 'chain job reached the model').toBeDefined()
+    expect(chainRow?.model).toBe('free-a')
+
+    // Doc 115 §2: a read-only bash job (ls/du/head chain) reports effects none.
+    const roBashJob = jid('robash')
+    expect(await hub.submit(roBashJob, 'E2E_READONLY_BASH: list files without changing anything')).toMatchObject({ type: 'ack', status: 'accepted' })
+    const roBashDone = await hub.waitFor(event => event.type === 'job.result' && event.jobId === roBashJob, 60_000)
+    expect(roBashDone).toMatchObject({ status: 'done', effects: 'none' })
 
     // Cancel emits a terminal cancelled result (H5).
     const slowJob = jid('slow')
@@ -1025,6 +1065,28 @@ describe('Jarvis worker on the real composition', () => {
     const hubCallRecord = [...h.mcp.records].reverse().find(record => record.method === 'tools/call' && record.headers['x-jarvis-automation-run'] === 'run-e2e-2')
     expect(hubCallRecord, 'hub MCP saw the automation run header').toBeDefined()
     expect(hubCallRecord?.headers['x-jarvis-job-id']).toBeUndefined()
+
+    // Doc 115 §3 / 114 §2: the hub HTTP aliases map to the same tool gateway.
+    const aliasRequest = rid()
+    const aliasResponse = await fetch(`http://127.0.0.1:${String(h.port)}/v1/tool.call`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${BEARER}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        requestId: aliasRequest, tool: 'mcp__jarvis-hub__knowledge_search', arguments: { query: 'jarvis' },
+        timeoutMs: 5000, automationId: 'automation:e2e-alias', runId: 7,
+      }),
+    })
+    expect(aliasResponse.status).toBe(200)
+    const aliasBody = await aliasResponse.json() as Result
+    expect(aliasBody).toMatchObject({ requestId: aliasRequest, ok: true, isError: false })
+    expect(String(aliasBody.content?.[0]?.text ?? '')).toContain('Hub says: jarvis')
+    const aliasToolsList = await fetch(`http://127.0.0.1:${String(h.port)}/v1/tools.list`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${BEARER}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ requestId: rid() }),
+    })
+    expect(aliasToolsList.status).toBe(200)
+    expect(await aliasToolsList.json()).toMatchObject({ type: 'tools.list.result', seat: 'jarvis' })
 
     // Browser gateway fixture (the same ownMcp endpoint is configured as `browser.url`, so
     // tools.list already exposed `mcp__browser__screenshot_test`) returning a screenshot:

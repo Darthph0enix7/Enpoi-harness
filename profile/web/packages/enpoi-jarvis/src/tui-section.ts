@@ -130,6 +130,7 @@ export function buildJarvisTuiSection(ns: string): TuiSettingsSection {
       { path: ['guard', 'shellTimeoutMs'], label: 'Shell timeout (ms)', descriptions: loc('Shell 超时 (ms)', 'Shell timeout (ms)'), kind: 'number', group: 'behavior' },
       { path: ['guard', 'maxShellCallsPerJob'], label: 'Max shell calls per job', descriptions: loc('每任务最大 Shell 调用', 'Max shell calls per job'), kind: 'number', group: 'behavior' },
       listField(['effects', 'readOnlyTools'], 'Read-only tool patterns', loc('只读工具模式', 'Read-only tool patterns'), 'Comma-separated tool names or * patterns.', loc('只读工具名或 * 模式，逗号分隔。', 'Comma-separated tool names or * patterns.')),
+      listField(['effects', 'readOnlyCommands'], 'Read-only shell commands', loc('只读 Shell 命令', 'Read-only shell commands'), 'Comma-separated shell command basenames treated as read-only by the effects parser.', loc('被效果解析器视为只读的 Shell 命令名，逗号分隔。', 'Comma-separated shell command basenames treated as read-only by the effects parser.')),
       { path: ['memory', 'path'], label: 'Memory database path', descriptions: loc('记忆数据库路径', 'Memory database path'), kind: 'text', group: 'memory' },
       { path: ['memory', 'searchOtherStores'], label: 'Search coding store', descriptions: loc('搜索编码记忆库', 'Search coding store'), kind: 'boolean', group: 'memory' },
       { path: ['memory', 'keepOnRemove'], label: 'Keep memory on remove', descriptions: loc('移除时保留记忆', 'Keep memory on remove'), kind: 'boolean', group: 'memory' },

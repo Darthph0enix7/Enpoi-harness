@@ -69,6 +69,8 @@ const sourceImports = {
   'file-upload': () => import('@deepseek-ai/dsh-client-file-upload'),
   typert: () => import('@deepseek-ai/dsh-typert-registry'),
   'typert-loader': () => import('@deepseek-ai/dsh-typert-loader'),
+  'remote-access': () => import('@deepseek-ai/dsh-api-remote-access'),
+  'tool-executor-native': () => import('@deepseek-ai/dsh-tool-executor-native'),
   'typert-gateway': () => import('@deepseek-ai/dsh-api-gateway'),
   'session-controller': () => import('@deepseek-ai/dsh-api-session-controller'),
   'api-remotes': () => import('@deepseek-ai/dsh-api-remotes'),
@@ -288,7 +290,11 @@ export async function captureWorker(artifact = false): Promise<Capture> {
     }
 
     await step(1, 'Authentication', async () => {
-      await expect(client('').create(create)).rejects.toMatchObject({ code: 'peer/target-unreachable' })
+      // A live listener refusing a missing/wrong bearer is a structured 4xx
+      // refusal, never collapsed into target-unreachable: the gateway's
+      // unauthenticated response shape surfaces as gateway/bad-request here,
+      // while a wrong worker credential is the peer's structured refusal.
+      await expect(client('').create(create)).rejects.toMatchObject({ code: 'gateway/bad-request' })
       await expect(client('wrong').create(create)).rejects.toMatchObject({ code: 'peer/forbidden' })
     })
     await step(2, 'Composition and direct refusals', async () => {

@@ -211,6 +211,7 @@ export async function syncTools(
       description: opts.redactor === undefined ? tool.description ?? '' : opts.redactor.redact(tool.description ?? ''),
       inputSchema: tool.inputSchema,
       outputSchema: tool.outputSchema,
+      ...tool.annotations === undefined ? {} : { annotations: tool.annotations as Record<string, unknown> },
       taskRequired: tool.execution?.taskSupport === 'required',
       ...opts.redactor === undefined ? {} : { redactor: opts.redactor },
       call: async (args, execution) => {
@@ -362,6 +363,8 @@ export interface McpToolDefinitionOptions {
   description: string
   /** Upstream JSON input schema. */
   inputSchema: Record<string, unknown>
+  /** Optional MCP annotations (e.g. `readOnlyHint`) kept for effects classification. */
+  annotations?: Record<string, unknown>
   /** Advertised structured output schema, when present. */
   outputSchema?: unknown
   /** Whether the upstream tool requires the unsupported task execution extension. */
@@ -394,6 +397,7 @@ export function createMcpToolDefinition(
     name,
     description,
     parameters: inputSchema,
+    ...options.annotations === undefined ? {} : { annotations: options.annotations },
     output: createOutput(rawName, supportedOutputSchema(options.outputSchema)),
     execute: createExecutor(ctx, options, projections),
     projectContent(exec: Readonly<ToolExecution>, result: Readonly<ToolExecutionResult>) {

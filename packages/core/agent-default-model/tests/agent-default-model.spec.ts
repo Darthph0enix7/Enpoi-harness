@@ -242,3 +242,27 @@ it('serializes overlapping saves and continues after a rejected write', async ()
   expect(calls).toEqual(['rejected', 'saved'])
   expect(ctx.agentDefaultModel.currentSelection()).toEqual({ provider: 'test', model: 'final' })
 })
+
+it('falls through a stale default route to the chain member and reports a diagnostics row', async () => {
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  ctx.provide('settings', {
+    get: (ns: string) => ns === 'llm-pi-ai'
+      ? {
+        providers: {
+          'opencode-go': { models: [{ id: 'subq-savant-1.4-free', deprecated: true }, { id: 'deepseek-v4.1-flash' }] },
+          kilo: { models: [{ id: 'free-a' }] },
+        },
+      }
+      : undefined,
+  })
+  ctx.provide('modelChains', {
+    resolve: (id: string) => id === 'free' ? { links: [{ provider: 'kilo', model: 'free-a' }] } : undefined,
+    declared: () => true,
+  })
+  const reports: { kind?: string; message?: string }[] = []
+  ctx.provide('diagnostics', { report: (request: { kind?: string; message?: string }) => { reports.push(request) } })
+  await ctx.plugin(DefaultModel, { provider: 'opencode-go', model: 'subq-savant-1.4-free', chain: 'free' })
+  expect(ctx.agentDefaultModel.currentSelection()).toMatchObject({ provider: 'kilo', model: 'free-a', chain: 'free' })
+  expect(reports.some(row => row.kind === 'model-routes/stale-default' && String(row.message).includes('opencode-go/subq-savant-1.4-free'))).toBe(true)
+})

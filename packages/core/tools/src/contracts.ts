@@ -67,6 +67,8 @@ export interface ToolOutputDefinition {
 
 /** A registered tool: its schema plus the execution function. */
 export interface ToolDefinition extends ToolSchema {
+  /** Optional model-neutral tool annotations (e.g. MCP `readOnlyHint`); never model-visible. */
+  readonly annotations?: Readonly<Record<string, unknown>>
   /** Mandatory canonical output declaration. */
   readonly output: ToolOutputDefinition
   /**

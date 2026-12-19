@@ -125,6 +125,7 @@ export interface JarvisToolView {
   args: string[]
   params: Record<string, { type: string; description?: string; required?: boolean }>
   timeoutMs: number
+  readOnly?: boolean
 }
 
 /** One text file shown beside a tool (script, README, ...). */
@@ -628,6 +629,7 @@ export class JarvisAdmin {
         args: [...(tool.args ?? [])],
         params: { ...(tool.params ?? {}) },
         timeoutMs: tool.timeoutMs ?? 60_000,
+        ...tool.readOnly === true ? { readOnly: true } : {},
       })),
     }
   }
@@ -693,6 +695,7 @@ export class JarvisAdmin {
     args?: string[]
     params?: Record<string, { type?: string; description?: string; required?: boolean }>
     timeoutMs?: number
+    readOnly?: boolean
     scriptName?: string
     script?: string
   }): { ok: true; tool: JarvisToolView } | { ok: false; reason: string } {
@@ -737,14 +740,14 @@ export class JarvisAdmin {
     }
     const timeoutMs = typeof request.timeoutMs === 'number' && Number.isFinite(request.timeoutMs) && request.timeoutMs > 0 ? Math.min(request.timeoutMs, 600_000) : 60_000
     const name = typeof request.name === 'string' && request.name.trim() !== '' ? request.name.trim() : `jarvis_${id}`
-    const row: Record<string, unknown> = { id, name, description, command, args: finalArgs, params, timeoutMs }
+    const row: Record<string, unknown> = { id, name, description, command, args: finalArgs, params, timeoutMs, ...request.readOnly === true ? { readOnly: true } : {} }
     try {
       this.writeManifest(manifest.shape, [...manifest.rows, row])
       this.deps.publishStatus()
     } catch (error) {
       return { ok: false, reason: reasonOf(error) }
     }
-    return { ok: true, tool: { id, name, description, command, args: finalArgs, params, timeoutMs } }
+    return { ok: true, tool: { id, name, description, command, args: finalArgs, params, timeoutMs, ...request.readOnly === true ? { readOnly: true } : {} } }
   }
 
   /** Remove one assistant tool from the manifest (script files stay). */

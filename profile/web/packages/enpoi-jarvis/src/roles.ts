@@ -14,6 +14,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { JARVIS_ROLE_IDS, JARVIS_ROLES } from './prompt.ts'
+import { reportRouteDiagnostic, resolveRouteReference } from './routes.ts'
 
 const ORCHESTRATION_NS = 'enpoi-orchestration'
 const ORIGIN = 'enpoi-jarvis'
@@ -116,7 +117,7 @@ interface RoleSeam {
   register?: (definition: {
     id: string; source: string; label: string; group: string; persona: string; spawnable: boolean
     tools?: { available: readonly string[] }
-    route?: { provider: string; model: string }
+    route?: { provider: string; model: string; chain?: string }
     mcp?: readonly string[]
     skills?: readonly string[]
     groups?: readonly string[]
@@ -136,6 +137,7 @@ interface RoleEntry {
   origin?: string
   tools?: { available?: string[] }
   route?: string
+  chain?: string
   mcp?: string[]
   skills?: string[]
 }
@@ -143,6 +145,39 @@ interface RoleEntry {
 function asRoleMap(value: unknown): Record<string, RoleEntry> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return {}
   return { ...value as Record<string, RoleEntry> }
+}
+
+/**
+ * Resolve one owned role's route text through the shared route resolver:
+ * `provider/model`, a chain id (carrying the chain for failover), or
+ * `inherit`/`default`/empty (undefined). A stale or refused route falls through
+ * to inheritance with one diagnostics row naming the role and stale reference.
+ * @param ctx - plugin context.
+ * @param roleId - owning role id.
+ * @param routeText - configured route text.
+ * @returns the resolved route, or undefined to inherit.
+ */
+async function resolveOwnedRoleRoute(
+  ctx: Context,
+  roleId: string,
+  routeText: string,
+): Promise<{ provider: string; model: string; chain?: string } | undefined> {
+  const trimmed = routeText.trim()
+  if (trimmed === '' || trimmed === 'inherit' || trimmed === 'default') return undefined
+  const resolution = await resolveRouteReference(ctx, trimmed, { timeoutMs: 2000 })
+  if (!resolution.ok) {
+    reportRouteDiagnostic(
+      ctx,
+      'model-routes/stale-role-route',
+      `role "${roleId}" route "${trimmed}" is stale/unusable: ${resolution.reason}; child inherits parent route`,
+    )
+    return undefined
+  }
+  return {
+    provider: resolution.provider,
+    model: resolution.model,
+    ...resolution.chain === undefined ? {} : { chain: resolution.chain },
+  }
 }
 
 /**
@@ -163,7 +198,7 @@ export async function registerJarvisRoles(
       const shipped = JARVIS_ROLES[role.id as keyof typeof JARVIS_ROLES]
       const group = role.groups[0] ?? shipped?.group ?? 'specialists'
       const routeText = (routeOverrides[role.id] ?? '').trim() !== '' ? routeOverrides[role.id] : role.route
-      const route = parseRoleRoute(routeText ?? 'inherit')
+      const route = await resolveOwnedRoleRoute(ctx, role.id, routeText ?? 'inherit')
       const disposable = await seam.register({
         id: role.id,
         source: 'jarvis',
@@ -198,12 +233,13 @@ export async function registerJarvisRoles(
       for (const role of roles) {
         if (existing[role.id] !== undefined && existing[role.id]?.origin !== ORIGIN) continue
         const shipped = JARVIS_ROLES[role.id as keyof typeof JARVIS_ROLES]
-        const route = parseRoleRoute(routeOverrides[role.id] ?? role.route ?? 'inherit')
+        const route = await resolveOwnedRoleRoute(ctx, role.id, routeOverrides[role.id] ?? role.route ?? 'inherit')
         const entry: RoleEntry = {
           label: role.label, persona: role.persona, group: role.groups[0] ?? shipped?.group ?? 'specialists',
           spawnable: role.spawnable, origin: ORIGIN,
           ...role.tools.length > 0 ? { tools: { available: [...role.tools] } } : {},
           ...route === undefined ? {} : { route: `${route.provider}/${route.model}` },
+          ...route?.chain === undefined ? {} : { chain: route.chain },
           ...role.mcp.length > 0 ? { mcp: [...role.mcp] } : {},
           ...role.skills.length > 0 ? { skills: [...role.skills] } : {},
         }

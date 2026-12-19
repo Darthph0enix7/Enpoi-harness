@@ -304,6 +304,8 @@ interface ManifestTool {
   readonly args?: readonly string[]
   readonly params?: Readonly<Record<string, ManifestParam>>
   readonly timeoutMs?: number
+  /** Explicit read-only declaration; absent means write-class for effects. */
+  readonly readOnly?: boolean
 }
 
 function quotePosix(value: string): string {
@@ -355,7 +357,7 @@ export function readToolManifest(toolsDir: string): { tools: ManifestTool[]; err
         }
       }
       const timeoutMs = typeof r.timeoutMs === 'number' && Number.isFinite(r.timeoutMs) && r.timeoutMs > 0 ? Math.min(r.timeoutMs, 600_000) : 60_000
-      tools.push({ id, name: toolName, description, command, args, params, timeoutMs })
+      tools.push({ id, name: toolName, description, command, args, params, timeoutMs, readOnly: r.readOnly === true })
     }
     return { tools, errors }
   } catch (error) {
@@ -392,6 +394,7 @@ export function registerPresetToolsDir(
     const definition = {
       name: toolName,
       description: tool.description,
+      ...tool.readOnly === true ? { annotations: { readOnlyHint: true } } : {},
       parameters: { type: 'object', properties, ...required.length > 0 ? { required } : {}, additionalProperties: false },
       timeoutMs: tool.timeoutMs ?? 60_000,
       output: {

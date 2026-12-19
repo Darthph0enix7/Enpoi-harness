@@ -4165,6 +4165,26 @@ function readSettingsDocument(settings, ns) {
 function readOrchestrationDocument(settings) {
   return readSettingsDocument(settings, ORCHESTRATION_NAMESPACE);
 }
+function readCatalogRouteState(settings, provider, model) {
+  const document = readSettingsDocument(settings, "llm-pi-ai");
+  if (document === void 0) return "unknown";
+  const providers = document.providers;
+  if (providers === null || typeof providers !== "object" || Array.isArray(providers)) return "unknown";
+  const providerMap = providers;
+  if (Object.keys(providerMap).length === 0) return "unknown";
+  const profile = providerMap[provider];
+  if (profile === null || typeof profile !== "object" || Array.isArray(profile)) return "missing";
+  const models = profile.models;
+  if (!Array.isArray(models)) return "missing";
+  if (models.length === 0) return "unknown";
+  for (const raw of models) {
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const entry = raw;
+    if (entry.id !== model) continue;
+    return entry.deprecated === true ? "deprecated" : "available";
+  }
+  return "missing";
+}
 function configuredRoleToolDenies(document, role) {
   const permissions = document?.permissions;
   if (permissions === null || typeof permissions !== "object") return [];
@@ -4185,6 +4205,7 @@ export {
   livingBriefStateSchema,
   livingBriefViewSchema,
   provenanceSchema,
+  readCatalogRouteState,
   readOrchestrationDocument,
   readSettingsDocument,
   subagentReturnSchema,

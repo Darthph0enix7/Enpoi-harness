@@ -312,6 +312,274 @@ function buildResultUsage(tokens, detail, extended) {
   };
 }
 
+// src/effects.ts
+var DEFAULT_READ_ONLY_COMMANDS = [
+  "ls",
+  "du",
+  "df",
+  "cat",
+  "head",
+  "tail",
+  "find",
+  "grep",
+  "rg",
+  "stat",
+  "wc",
+  "file",
+  "which",
+  "echo",
+  "pwd",
+  "date",
+  "git",
+  "ps",
+  "free",
+  "uptime",
+  "sed"
+];
+var SHELL_TOOLS = /* @__PURE__ */ new Set(["bash", "pwsh", "shell", "run_shell"]);
+var WRITE_CLASS_TOOLS = [
+  "edit",
+  "write",
+  "apply_patch",
+  "patch",
+  "str_replace_editor",
+  "str_replace",
+  "mkdir",
+  "rm",
+  "rmdir",
+  "mv",
+  "cp",
+  "copy",
+  "delete",
+  "move",
+  "rename",
+  "touch",
+  "create",
+  "create_file",
+  "write_file",
+  "edit_file",
+  "multi_edit",
+  "notebook_edit",
+  "memory_save",
+  "memory_confirm",
+  "memory_rescind",
+  "jarvis_settings_set",
+  "jarvis_mcp_save",
+  "jarvis_mcp_enable",
+  "jarvis_mcp_remove",
+  "jarvis_skill_write",
+  "jarvis_skill_delete",
+  "jarvis_tool_create",
+  "jarvis_tool_remove",
+  "jarvis_role_save",
+  "jarvis_role_remove",
+  "jarvis_seat_groups_set"
+];
+var WRITE_CLASS_SET = new Set(WRITE_CLASS_TOOLS);
+function splitShellSegments(command) {
+  const segments = [];
+  let segment = [];
+  let token = "";
+  let tokenQuoted = false;
+  let inToken = false;
+  const pushToken = () => {
+    if (!inToken) return;
+    segment.push(token);
+    token = "";
+    tokenQuoted = false;
+    inToken = false;
+  };
+  const pushSegment = () => {
+    pushToken();
+    if (segment.length > 0) segments.push(segment);
+    segment = [];
+  };
+  const problem = (reason) => ({ segments, problem: reason });
+  for (let index = 0; index < command.length; index += 1) {
+    const char = command[index] ?? "";
+    if (char === "'") {
+      const end = command.indexOf("'", index + 1);
+      if (end < 0) return problem("unterminated single quote");
+      const value = command.slice(index + 1, end);
+      if (value.includes("`") || value.includes("$(")) return problem("command substitution");
+      token += value;
+      tokenQuoted = true;
+      inToken = true;
+      index = end;
+      continue;
+    }
+    if (char === '"') {
+      let value = "";
+      let closed = false;
+      let cursor = index + 1;
+      for (; cursor < command.length; cursor += 1) {
+        const inner = command[cursor] ?? "";
+        if (inner === '"') {
+          closed = true;
+          break;
+        }
+        if (inner === "\\" && cursor + 1 < command.length) {
+          cursor += 1;
+          value += command[cursor] ?? "";
+          continue;
+        }
+        value += inner;
+      }
+      if (!closed) return problem("unterminated double quote");
+      if (value.includes("`") || value.includes("$(")) return problem("command substitution");
+      token += value;
+      tokenQuoted = true;
+      inToken = true;
+      index = cursor;
+      continue;
+    }
+    if (char === "`") return problem("command substitution");
+    if (char === "$" && command[index + 1] === "(") return problem("command substitution");
+    if (char === "\\" && index + 1 < command.length) {
+      index += 1;
+      token += command[index] ?? "";
+      inToken = true;
+      continue;
+    }
+    if (char === " " || char === "	" || char === "\r") {
+      pushToken();
+      continue;
+    }
+    if (char === "\n") {
+      pushSegment();
+      continue;
+    }
+    if (char === ";") {
+      pushSegment();
+      continue;
+    }
+    if (char === "|") {
+      if (command[index + 1] === "|" || command[index + 1] === "&") {
+        if (command[index + 1] === "&") return problem("pipe to stderr is mutating");
+        index += 1;
+      }
+      pushSegment();
+      continue;
+    }
+    if (char === "&") {
+      if (command[index + 1] === "&") {
+        index += 1;
+        pushSegment();
+        continue;
+      }
+      return problem("background command");
+    }
+    if (char === ">" || char === "<") return problem("shell redirect");
+    if (char === "(" || char === ")" || char === "{" || char === "}") return problem("shell grouping");
+    token += char;
+    inToken = true;
+  }
+  pushSegment();
+  void tokenQuoted;
+  return { segments };
+}
+function segmentProblem(tokens, command, args) {
+  if (command === "tee") return "tee writes files";
+  if (command === "find") {
+    if (args.some((arg) => ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"].includes(arg))) {
+      return "find with a write or exec action";
+    }
+  }
+  if (command === "sed") {
+    if (args.some((arg) => arg === "-i" || arg.startsWith("-i") && !arg.startsWith("--") || arg === "--in-place" || arg.startsWith("--in-place="))) {
+      return "sed in-place edit";
+    }
+    const scripts = args.filter((arg) => !arg.startsWith("-"));
+    for (const script of scripts) {
+      if (/(?:^|[;{\s])(?:w|W|e)(?:\s|$)/u.test(script) || /\/[wWe]\b/u.test(script)) return "sed script writes or executes";
+    }
+  }
+  if (command === "git") {
+    let cursor = 0;
+    while (cursor < args.length) {
+      const arg = args[cursor] ?? "";
+      if (arg === "-C" || arg === "--git-dir" || arg === "--work-tree") {
+        cursor += 2;
+        continue;
+      }
+      if (arg.startsWith("--git-dir=") || arg.startsWith("--work-tree=") || arg === "--no-pager") {
+        cursor += 1;
+        continue;
+      }
+      if (arg.startsWith("-")) return `git global option ${arg}`;
+      break;
+    }
+    const sub = args[cursor];
+    if (sub === void 0) return "git without a subcommand";
+    if (!["status", "log", "diff", "show"].includes(sub)) return `git ${sub} is not read-only`;
+    if (args.slice(cursor + 1).some((arg) => arg === "--output" || arg.startsWith("--output="))) return "git --output writes a file";
+  }
+  if (command === "date") {
+    if (args.some((arg) => arg === "-s" || arg === "--set" || arg.startsWith("--set="))) return "date --set changes the clock";
+  }
+  void tokens;
+  return void 0;
+}
+function classifyShellCommand(command, allowedCommands = DEFAULT_READ_ONLY_COMMANDS) {
+  const trimmed = command.trim();
+  if (trimmed === "") return { readOnly: false, reason: "empty shell command" };
+  const split = splitShellSegments(trimmed);
+  if (split.problem !== void 0) return { readOnly: false, reason: split.problem };
+  if (split.segments.length === 0) return { readOnly: false, reason: "no command" };
+  const allowed = new Set(allowedCommands.map((name2) => name2.trim()).filter((name2) => name2 !== ""));
+  for (const segment of split.segments) {
+    let cursor = 0;
+    while (cursor < segment.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(segment[cursor] ?? "")) cursor += 1;
+    const first = segment[cursor];
+    if (first === void 0) return { readOnly: false, reason: "assignment-only command" };
+    const rawCommand = first.includes("/") ? first.slice(first.lastIndexOf("/") + 1) : first;
+    const args = segment.slice(cursor + 1);
+    if (!allowed.has(rawCommand)) return { readOnly: false, reason: `unknown command ${rawCommand}` };
+    const problem = segmentProblem(segment, rawCommand, args);
+    if (problem !== void 0) return { readOnly: false, reason: problem };
+  }
+  return { readOnly: true, reason: "read-only command chain" };
+}
+function shellCommandOf(args) {
+  let parsed = args;
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      return void 0;
+    }
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return void 0;
+  const record = parsed;
+  for (const key of ["command", "cmd", "script"]) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim() !== "") return value;
+  }
+  return void 0;
+}
+function classifyToolCall(call, settings = {}) {
+  const name2 = call.name.trim();
+  if (name2 === "") return { writeClass: true, reason: "unnamed tool" };
+  const patterns = settings.readOnlyTools ?? DEFAULT_READ_ONLY_TOOLS;
+  if (patterns.some((pattern) => matchesToolPattern(name2, pattern))) return { writeClass: false, reason: "read-only tool allowlist" };
+  if (call.readOnlyHint === true) return { writeClass: false, reason: "tool declared readOnlyHint" };
+  if (SHELL_TOOLS.has(name2)) {
+    const command = shellCommandOf(call.arguments);
+    if (command === void 0) return { writeClass: true, reason: "shell call without a readable command" };
+    const parsed = classifyShellCommand(command, settings.readOnlyCommands ?? DEFAULT_READ_ONLY_COMMANDS);
+    return { writeClass: !parsed.readOnly, reason: `shell: ${parsed.reason}` };
+  }
+  if (WRITE_CLASS_SET.has(name2)) return { writeClass: true, reason: "write-class tool" };
+  if (name2.startsWith("mcp__")) return { writeClass: true, reason: "MCP tool without readOnlyHint" };
+  return { writeClass: true, reason: "unknown tool" };
+}
+function parseDeclaredEffect(text2) {
+  const match = /\beffects\b["'`]?\s*(?:[:=]|is)\s*["'`]?(none|applied|unknown)\b/iu.exec(text2);
+  if (match === null) return void 0;
+  const value = (match[1] ?? "").toLowerCase();
+  return value === "none" || value === "applied" || value === "unknown" ? value : void 0;
+}
+
 // src/embed.ts
 import { createHash } from "node:crypto";
 var MAX_EMBED_TIMEOUT_MS = 15e3;
@@ -674,11 +942,12 @@ function jobBase(value) {
 function limits(value) {
   if (value === void 0) return void 0;
   if (!isRecord2(value)) fail('"limits" must be an object');
-  keys(value, ["tokens", "wallMs", "toolCalls"], []);
+  keys(value, ["tokens", "wallMs", "toolCalls", "maxOutputTokens"], []);
   return {
     ...value.tokens === void 0 ? {} : { tokens: integer(value.tokens, "limits.tokens", 1, 1e9) },
     ...value.wallMs === void 0 ? {} : { wallMs: integer(value.wallMs, "limits.wallMs", 1e3, 864e5) },
-    ...value.toolCalls === void 0 ? {} : { toolCalls: integer(value.toolCalls, "limits.toolCalls", 1, 1e6) }
+    ...value.toolCalls === void 0 ? {} : { toolCalls: integer(value.toolCalls, "limits.toolCalls", 1, 1e6) },
+    ...value.maxOutputTokens === void 0 ? {} : { maxOutputTokens: integer(value.maxOutputTokens, "limits.maxOutputTokens", 1, 1e6) }
   };
 }
 function context(value) {
@@ -950,7 +1219,7 @@ var WorkerCore = class {
     this.now = options.now ?? Date.now;
     this.hooks = {
       event: (input) => {
-        if (input.type === "job.activity" && !this.options.settings().debug) return;
+        if (input.type === "job.activity" && !this.options.settings().debug && input.kind !== "route.refused" && input.kind !== "effects.unknown") return;
         this.emit(input);
       },
       started: (jobId2, sessionId) => {
@@ -962,8 +1231,8 @@ var WorkerCore = class {
       turnEnd: (jobId2, status, summary, details) => {
         this.finish(jobId2, status, summary, details);
       },
-      toolCall: (jobId2, toolName) => {
-        this.noteToolCall(jobId2, toolName);
+      toolCall: (jobId2, toolName, detail) => {
+        this.noteToolCall(jobId2, toolName, detail);
       },
       localAnswer: (askId2, value) => this.localAnswer(askId2, value),
       ask: (jobId2, kind, text2, options2, tool, effect) => this.openAskWithId(jobId2, kind, text2, options2, tool, effect)
@@ -979,6 +1248,7 @@ var WorkerCore = class {
   asks = /* @__PURE__ */ new Map();
   toolCalls = /* @__PURE__ */ new Map();
   mutatingJobs = /* @__PURE__ */ new Set();
+  writeClassReasons = /* @__PURE__ */ new Map();
   grantedApprovals = /* @__PURE__ */ new Set();
   subscribers = /* @__PURE__ */ new Set();
   statusTimer;
@@ -1411,35 +1681,56 @@ var WorkerCore = class {
     this.closeAsks(jobId2, status === "cancelled" ? "cancelled" : "expired", status === "cancelled" ? "cancel" : "expired");
     if (emit) {
       const declared = effects ?? this.effectsFor(jobId2, status);
+      const refusal = this.executor.routeRefusal?.(jobId2);
+      const refusalNote = refusal === void 0 || refusal === "" ? void 0 : refusal.length > 160 ? `${refusal.slice(0, 159)}\u2026` : refusal;
+      const finalSummary = refusalNote === void 0 ? summary : `${summary.length > 0 ? `${summary}
+` : ""}Route note: ${refusalNote}`.slice(0, 4096);
+      const stopReason = refusalNote === void 0 ? status : `${status}; route refused: ${refusalNote}`.slice(0, 200);
       this.emit({
         type: "job.result",
         jobId: jobId2,
         fence: job.fence,
         status,
-        summary,
+        summary: finalSummary.length === 0 ? status : finalSummary,
         ...details === void 0 ? {} : { details: details.length > 65536 ? details.slice(0, 65533) + "\u2026" : details },
         usage: this.resultUsage(jobId2),
-        stopReason: status,
+        stopReason,
         effects: declared,
         ...this.resultExtras(jobId2)
       });
     }
     this.toolCalls.delete(jobId2);
     this.mutatingJobs.delete(jobId2);
+    this.writeClassReasons.delete(jobId2);
     this.grantedApprovals.delete(jobId2);
     void this.state.save();
     this.schedule();
   }
-  /** Whether a tool call is side-effect free under the current settings. */
-  isReadOnlyTool(name2) {
-    if (name2 === void 0 || name2 === "") return false;
-    const patterns = this.options.settings().readOnlyTools ?? DEFAULT_READ_ONLY_TOOLS;
-    return patterns.some((pattern) => matchesToolPattern(name2, pattern));
+  /** Classify one observed tool call against the effects grammar. */
+  classifyToolCall(jobId2, call) {
+    const settings = this.options.settings();
+    const verdict = classifyToolCall(call, {
+      readOnlyTools: settings.readOnlyTools,
+      readOnlyCommands: settings.readOnlyCommands
+    });
+    if (verdict.writeClass) {
+      this.mutatingJobs.add(jobId2);
+      const reasons = this.writeClassReasons.get(jobId2) ?? [];
+      if (reasons.length < 16) reasons.push(`${call.name}: ${verdict.reason}`);
+      this.writeClassReasons.set(jobId2, reasons);
+    }
   }
-  /** Derive a terminal result's effect declaration from observed tool calls. */
+  /**
+   * Derive a terminal result's effect declaration from observed tool calls.
+   * A write-class call or granted approval is `unknown` (the model's
+   * declaration is ignored). With no write-class call, the model's explicit
+   * declaration is honored when present, otherwise `none`.
+   */
   effectsFor(jobId2, status) {
     if (this.mutatingJobs.has(jobId2) || this.grantedApprovals.has(jobId2)) return "unknown";
     void status;
+    const declared = this.executor.declaredEffects?.(jobId2);
+    if (declared !== void 0) return declared;
     return "none";
   }
   addUsage(jobId2, tokens) {
@@ -1471,10 +1762,10 @@ var WorkerCore = class {
     };
   }
   /** Record one tool call; a tool-call ceiling is a budget terminal. */
-  noteToolCall(jobId2, toolName) {
+  noteToolCall(jobId2, toolName, detail) {
     const count2 = (this.toolCalls.get(jobId2) ?? 0) + 1;
     this.toolCalls.set(jobId2, count2);
-    if (!this.isReadOnlyTool(toolName)) this.mutatingJobs.add(jobId2);
+    if (toolName !== void 0) this.classifyToolCall(jobId2, { name: toolName, ...detail });
     const job = this.state.job(jobId2);
     if (job === void 0) return;
     const limits2 = this.effectiveLimits(job);
@@ -2403,6 +2694,7 @@ function registerJarvisAdminTools(ctx) {
         args: { type: "array", items: { type: "string" } },
         params: { type: "object" },
         timeoutMs: { type: "number" },
+        readOnly: { type: "boolean", description: "Declare the script read-only for job effects classification" },
         scriptName: { type: "string" },
         script: { type: "string" }
       },
@@ -2420,6 +2712,7 @@ function registerJarvisAdminTools(ctx) {
         ...Array.isArray(args.args) ? { args: args.args.map(String) } : {},
         ...args.params !== null && typeof args.params === "object" && !Array.isArray(args.params) ? { params: args.params } : {},
         ...typeof args.timeoutMs === "number" ? { timeoutMs: args.timeoutMs } : {},
+        ...args.readOnly === true ? { readOnly: true } : {},
         ...typeof args.scriptName === "string" && args.scriptName !== "" ? { scriptName: args.scriptName } : {},
         ...typeof args.script === "string" ? { script: args.script } : {}
       };
@@ -2945,7 +3238,7 @@ function readToolManifest(toolsDir) {
         }
       }
       const timeoutMs = typeof r.timeoutMs === "number" && Number.isFinite(r.timeoutMs) && r.timeoutMs > 0 ? Math.min(r.timeoutMs, 6e5) : 6e4;
-      tools.push({ id, name: toolName, description, command, args, params, timeoutMs });
+      tools.push({ id, name: toolName, description, command, args, params, timeoutMs, readOnly: r.readOnly === true });
     }
     return { tools, errors };
   } catch (error) {
@@ -2977,6 +3270,7 @@ function registerPresetToolsDir(ctx, toolsDir, log) {
     const definition = {
       name: toolName,
       description: tool.description,
+      ...tool.readOnly === true ? { annotations: { readOnlyHint: true } } : {},
       parameters: { type: "object", properties, ...required.length > 0 ? { required } : {}, additionalProperties: false },
       timeoutMs: tool.timeoutMs ?? 6e4,
       output: {
@@ -3844,6 +4138,144 @@ var COUNCIL_LABEL_SEATS = Object.freeze([
   [/^council broker:/i, "broker"]
 ]);
 
+// src/routes.ts
+function matchesRoutePattern(name2, pattern) {
+  if (pattern === name2) return true;
+  if (pattern === "*") return true;
+  if (!pattern.includes("*")) return false;
+  const escaped = pattern.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join(".*");
+  return new RegExp(`^${escaped}$`, "u").test(name2);
+}
+function routeAllowedByPatterns(requested, allowed, resolved) {
+  const patterns = allowed.map((pattern) => pattern.trim()).filter((pattern) => pattern !== "");
+  if (patterns.length === 0) return true;
+  if (patterns.some((pattern) => matchesRoutePattern(requested, pattern))) return true;
+  if (resolved !== void 0) {
+    if (patterns.some((pattern) => matchesRoutePattern(resolved.route, pattern))) return true;
+    if (resolved.chain !== void 0 && patterns.some((pattern) => matchesRoutePattern(resolved.chain, pattern))) return true;
+  }
+  return false;
+}
+function coolingRoutes(ctx, now) {
+  const out = /* @__PURE__ */ new Set();
+  try {
+    const llm = ctx.get("llm");
+    const rows = llm?.routeHealth?.() ?? [];
+    for (const row of rows) {
+      const provider = typeof row.provider === "string" ? row.provider : "";
+      const model = typeof row.model === "string" ? row.model : "";
+      const until = typeof row.coolingUntil === "number" ? row.coolingUntil : 0;
+      if (provider !== "" && model !== "" && until > now) out.add(`${provider}/${model}`);
+    }
+  } catch {
+  }
+  return out;
+}
+async function routeCatalogVerdict(ctx, entry, signal) {
+  try {
+    const rules = ctx.get("catalogRules");
+    if (rules?.decide !== void 0) {
+      const decision = rules.decide(entry.provider, entry.model);
+      if (decision !== void 0) {
+        if (decision.deprecated === true) return { state: "stale", reason: "deprecated in the live catalogue" };
+        return { state: "ready" };
+      }
+      if (rules.catalogue !== void 0) {
+        const catalogue = rules.catalogue();
+        if (catalogue.length > 0) return { state: "stale", reason: "not in the live catalogue" };
+      }
+    }
+  } catch {
+  }
+  try {
+    const llm = ctx.get("llm");
+    if (llm?.resolveModelInfo !== void 0) {
+      await llm.resolveModelInfo(entry.provider, entry.model, signal);
+      return { state: "ready" };
+    }
+  } catch (error) {
+    return { state: "stale", reason: `not available: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  return { state: "unknown" };
+}
+async function resolveRouteReference(ctx, reference, options = {}) {
+  const trimmed = reference.trim();
+  if (trimmed === "") return { ok: false, reason: "empty route reference" };
+  const chains = ctx.get("modelChains");
+  const now = Date.now();
+  const cooling = coolingRoutes(ctx, now);
+  const slash = trimmed.indexOf("/");
+  const declaredChain = chains?.declared?.(trimmed) === true || chains?.resolve?.(trimmed) !== void 0;
+  if (chains !== void 0 && (slash <= 0 || declaredChain)) {
+    let snapshot;
+    try {
+      const timeoutMs = Math.max(0, options.timeoutMs ?? 1e4);
+      snapshot = chains.resolveWhenReady !== void 0 ? await chains.resolveWhenReady(trimmed, { timeoutMs, ...options.signal === void 0 ? {} : { signal: options.signal } }) : chains.resolve?.(trimmed);
+    } catch (error) {
+      return { ok: false, reason: `chain "${trimmed}" could not be resolved: ${error instanceof Error ? error.message : String(error)}`, chain: trimmed };
+    }
+    if (snapshot === void 0) {
+      if (chains.declared?.(trimmed) === true) {
+        return { ok: false, reason: `chain "${trimmed}" has no ready member`, chain: trimmed };
+      }
+      if (slash <= 0) return { ok: false, reason: `unknown chain or route "${trimmed}"` };
+    } else {
+      const links = Array.isArray(snapshot.links) ? snapshot.links : [];
+      if (links.length === 0) return { ok: false, reason: `chain "${trimmed}" has no ready member`, chain: trimmed };
+      const stale = [];
+      for (const link of links) {
+        const provider2 = typeof link.provider === "string" ? link.provider.trim() : "";
+        const model2 = typeof link.model === "string" ? link.model.trim() : "";
+        if (provider2 === "" || model2 === "") continue;
+        const key = `${provider2}/${model2}`;
+        if (cooling.has(key)) continue;
+        const verdict2 = await routeCatalogVerdict(ctx, { provider: provider2, model: model2 }, options.signal);
+        if (verdict2.state === "stale") {
+          stale.push(`${key} (${verdict2.reason ?? "stale"})`);
+          continue;
+        }
+        return {
+          ok: true,
+          provider: provider2,
+          model: model2,
+          chain: trimmed,
+          source: "chain",
+          route: key,
+          ...typeof link.effort === "string" && link.effort.trim() !== "" ? { effort: link.effort.trim() } : {}
+        };
+      }
+      const staleNote = stale.length > 0 ? ` (stale: ${stale.join(", ")})` : "";
+      return { ok: false, reason: `chain "${trimmed}" has no ready member${staleNote}`, chain: trimmed };
+    }
+  }
+  if (slash <= 0) {
+    return { ok: false, reason: `unknown chain or route "${trimmed}"` };
+  }
+  if (slash === trimmed.length - 1) {
+    return { ok: false, reason: `route "${trimmed}" is not a provider/model pair` };
+  }
+  const provider = trimmed.slice(0, slash).trim();
+  const model = trimmed.slice(slash + 1).trim();
+  if (provider === "" || model === "") return { ok: false, reason: `route "${trimmed}" is not a provider/model pair` };
+  const verdict = await routeCatalogVerdict(ctx, { provider, model }, options.signal);
+  if (verdict.state === "stale") {
+    return { ok: false, reason: `route "${trimmed}" is ${verdict.reason ?? "stale"}` };
+  }
+  return { ok: true, provider, model, source: "route", route: `${provider}/${model}` };
+}
+function reportRouteDiagnostic(ctx, kind, message, log) {
+  const bounded3 = message.replaceAll("\n", " ").slice(0, 1e3);
+  try {
+    log?.(`[enpoi-jarvis] ${bounded3}`);
+  } catch {
+  }
+  try {
+    const diagnostics = ctx.get("diagnostics");
+    if (typeof diagnostics?.report === "function") diagnostics.report({ kind, message: bounded3 });
+  } catch {
+  }
+}
+
 // src/roles.ts
 var ORCHESTRATION_NS = "enpoi-orchestration";
 var ORIGIN = "enpoi-jarvis";
@@ -3908,6 +4340,24 @@ function asRoleMap(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
   return { ...value };
 }
+async function resolveOwnedRoleRoute(ctx, roleId, routeText) {
+  const trimmed = routeText.trim();
+  if (trimmed === "" || trimmed === "inherit" || trimmed === "default") return void 0;
+  const resolution = await resolveRouteReference(ctx, trimmed, { timeoutMs: 2e3 });
+  if (!resolution.ok) {
+    reportRouteDiagnostic(
+      ctx,
+      "model-routes/stale-role-route",
+      `role "${roleId}" route "${trimmed}" is stale/unusable: ${resolution.reason}; child inherits parent route`
+    );
+    return void 0;
+  }
+  return {
+    provider: resolution.provider,
+    model: resolution.model,
+    ...resolution.chain === void 0 ? {} : { chain: resolution.chain }
+  };
+}
 async function registerJarvisRoles(ctx, roles = defaultJarvisRoles(), routeOverrides = {}) {
   const seam = ctx.get("subagentRoles");
   if (seam?.register !== void 0) {
@@ -3916,7 +4366,7 @@ async function registerJarvisRoles(ctx, roles = defaultJarvisRoles(), routeOverr
       const shipped = JARVIS_ROLES[role.id];
       const group = role.groups[0] ?? shipped?.group ?? "specialists";
       const routeText = (routeOverrides[role.id] ?? "").trim() !== "" ? routeOverrides[role.id] : role.route;
-      const route = parseRoleRoute(routeText ?? "inherit");
+      const route = await resolveOwnedRoleRoute(ctx, role.id, routeText ?? "inherit");
       const disposable = await seam.register({
         id: role.id,
         source: "jarvis",
@@ -3949,7 +4399,7 @@ async function registerJarvisRoles(ctx, roles = defaultJarvisRoles(), routeOverr
       for (const role of roles) {
         if (existing[role.id] !== void 0 && existing[role.id]?.origin !== ORIGIN) continue;
         const shipped = JARVIS_ROLES[role.id];
-        const route = parseRoleRoute(routeOverrides[role.id] ?? role.route ?? "inherit");
+        const route = await resolveOwnedRoleRoute(ctx, role.id, routeOverrides[role.id] ?? role.route ?? "inherit");
         const entry = {
           label: role.label,
           persona: role.persona,
@@ -3958,6 +4408,7 @@ async function registerJarvisRoles(ctx, roles = defaultJarvisRoles(), routeOverr
           origin: ORIGIN,
           ...role.tools.length > 0 ? { tools: { available: [...role.tools] } } : {},
           ...route === void 0 ? {} : { route: `${route.provider}/${route.model}` },
+          ...route?.chain === void 0 ? {} : { chain: route.chain },
           ...role.mcp.length > 0 ? { mcp: [...role.mcp] } : {},
           ...role.skills.length > 0 ? { skills: [...role.skills] } : {}
         };
@@ -4392,7 +4843,8 @@ ${raw}`;
         command: tool.command,
         args: [...tool.args ?? []],
         params: { ...tool.params ?? {} },
-        timeoutMs: tool.timeoutMs ?? 6e4
+        timeoutMs: tool.timeoutMs ?? 6e4,
+        ...tool.readOnly === true ? { readOnly: true } : {}
       }))
     };
   }
@@ -4488,14 +4940,14 @@ ${raw}`;
     }
     const timeoutMs = typeof request.timeoutMs === "number" && Number.isFinite(request.timeoutMs) && request.timeoutMs > 0 ? Math.min(request.timeoutMs, 6e5) : 6e4;
     const name2 = typeof request.name === "string" && request.name.trim() !== "" ? request.name.trim() : `jarvis_${id}`;
-    const row = { id, name: name2, description, command, args: finalArgs, params, timeoutMs };
+    const row = { id, name: name2, description, command, args: finalArgs, params, timeoutMs, ...request.readOnly === true ? { readOnly: true } : {} };
     try {
       this.writeManifest(manifest.shape, [...manifest.rows, row]);
       this.deps.publishStatus();
     } catch (error) {
       return { ok: false, reason: reasonOf(error) };
     }
-    return { ok: true, tool: { id, name: name2, description, command, args: finalArgs, params, timeoutMs } };
+    return { ok: true, tool: { id, name: name2, description, command, args: finalArgs, params, timeoutMs, ...request.readOnly === true ? { readOnly: true } : {} } };
   }
   /** Remove one assistant tool from the manifest (script files stay). */
   toolsRemove(id) {
@@ -4839,6 +5291,7 @@ function buildJarvisTuiSection(ns) {
       { path: ["guard", "shellTimeoutMs"], label: "Shell timeout (ms)", descriptions: loc("Shell \u8D85\u65F6 (ms)", "Shell timeout (ms)"), kind: "number", group: "behavior" },
       { path: ["guard", "maxShellCallsPerJob"], label: "Max shell calls per job", descriptions: loc("\u6BCF\u4EFB\u52A1\u6700\u5927 Shell \u8C03\u7528", "Max shell calls per job"), kind: "number", group: "behavior" },
       listField(["effects", "readOnlyTools"], "Read-only tool patterns", loc("\u53EA\u8BFB\u5DE5\u5177\u6A21\u5F0F", "Read-only tool patterns"), "Comma-separated tool names or * patterns.", loc("\u53EA\u8BFB\u5DE5\u5177\u540D\u6216 * \u6A21\u5F0F\uFF0C\u9017\u53F7\u5206\u9694\u3002", "Comma-separated tool names or * patterns.")),
+      listField(["effects", "readOnlyCommands"], "Read-only shell commands", loc("\u53EA\u8BFB Shell \u547D\u4EE4", "Read-only shell commands"), "Comma-separated shell command basenames treated as read-only by the effects parser.", loc("\u88AB\u6548\u679C\u89E3\u6790\u5668\u89C6\u4E3A\u53EA\u8BFB\u7684 Shell \u547D\u4EE4\u540D\uFF0C\u9017\u53F7\u5206\u9694\u3002", "Comma-separated shell command basenames treated as read-only by the effects parser.")),
       { path: ["memory", "path"], label: "Memory database path", descriptions: loc("\u8BB0\u5FC6\u6570\u636E\u5E93\u8DEF\u5F84", "Memory database path"), kind: "text", group: "memory" },
       { path: ["memory", "searchOtherStores"], label: "Search coding store", descriptions: loc("\u641C\u7D22\u7F16\u7801\u8BB0\u5FC6\u5E93", "Search coding store"), kind: "boolean", group: "memory" },
       { path: ["memory", "keepOnRemove"], label: "Keep memory on remove", descriptions: loc("\u79FB\u9664\u65F6\u4FDD\u7559\u8BB0\u5FC6", "Keep memory on remove"), kind: "boolean", group: "memory" },
@@ -5124,6 +5577,69 @@ var ProtocolEndpoint = class {
         respond(res, answer2.status, answer2.body);
       } catch (error) {
         respond(res, 500, { ok: false, error: { code: "embed/internal", message: error instanceof Error ? error.message : String(error) } });
+      }
+      return;
+    }
+    if (path === "/v1/tool.call" || path === "/v1/tools.list") {
+      if (req.method !== "POST") {
+        respond(res, 405, { ok: false, error: { code: "http/method", message: "POST required" } });
+        return;
+      }
+      if (!await this.authorized(req)) {
+        respond(res, 401, { ok: false, error: { code: "auth/refused", message: "missing or invalid bearer" } });
+        return;
+      }
+      const parsed = await this.readJson(req);
+      if (!parsed.ok) {
+        respond(res, parsed.status, parsed.body);
+        return;
+      }
+      const body = isRecord3(parsed.value) ? parsed.value : {};
+      const requestIdRaw = typeof body.requestId === "string" ? body.requestId : void 0;
+      const adapted = path === "/v1/tools.list" ? { type: "tools.list", requestId: body.requestId } : {
+        ...body,
+        type: "tool.call",
+        ...body.arguments === void 0 ? { arguments: {} } : typeof body.arguments === "string" ? (() => {
+          try {
+            return { arguments: JSON.parse(body.arguments) };
+          } catch {
+            return { arguments: body.arguments };
+          }
+        })() : {},
+        ...typeof body.runId === "number" || typeof body.runId === "bigint" ? { runId: String(body.runId) } : {}
+      };
+      try {
+        const request = parseRequest(adapted);
+        const result = await this.options.core.handle(request);
+        if (path === "/v1/tool.call") {
+          const reply = result;
+          const { type: _type, originalBytes: _originalBytes, ...hubReply } = reply;
+          respond(res, 200, hubReply);
+        } else {
+          respond(res, 200, result);
+        }
+      } catch (error) {
+        if (error instanceof ProtocolError) {
+          if (path === "/v1/tool.call" && requestIdRaw !== void 0) {
+            const message2 = bounded(error.message);
+            respond(res, 200, {
+              requestId: requestIdRaw,
+              ok: false,
+              isError: true,
+              content: [{ type: "text", text: message2 }],
+              truncated: false,
+              originalBytes: 0,
+              durationMs: 0,
+              error: { code: error.code, message: message2 }
+            });
+            return;
+          }
+          respond(res, 400, { ok: false, error: { code: error.code, message: error.message }, ...requestIdRaw === void 0 ? {} : { requestId: requestIdRaw } });
+          return;
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        this.options.log?.(`[enpoi-jarvis] ${path} failed: ${message}`);
+        respond(res, 500, { ok: false, error: { code: "tool/internal", message } });
       }
       return;
     }
@@ -6680,6 +7196,8 @@ var SessionExecutor = class {
   shellCallsByJob = /* @__PURE__ */ new Map();
   subagentInfo = /* @__PURE__ */ new Map();
   notesDedupe = new NotesDedupe();
+  routeRefusals = /* @__PURE__ */ new Map();
+  declaredEffectByJob = /* @__PURE__ */ new Map();
   traces = /* @__PURE__ */ new Map();
   usages = /* @__PURE__ */ new Map();
   traceSlots = /* @__PURE__ */ new WeakMap();
@@ -7088,44 +7606,87 @@ ${brief}`],
   resetOrchestratorIfIdle() {
   }
   async applyRoute(sessionId, job) {
-    let route = this.options.route();
+    const configured = this.options.route();
     const requested = job !== void 0 && typeof job.route === "string" && job.route.trim() !== "" ? job.route.trim() : void 0;
+    let configuredFailure;
     if (requested !== void 0) {
       const overrideAllowed = typeof this.options.hubRouteOverride === "function" ? this.options.hubRouteOverride() : this.options.hubRouteOverride !== false;
       if (!overrideAllowed) {
-        this.options.log?.(`[enpoi-jarvis] hub-requested route "${requested}" ignored (hubRouteOverride=false)`);
-      } else if (await this.routeAllowed(requested)) {
-        route = requested;
+        this.refuseRoute(job, sessionId, `requested route "${requested}" refused: hubRouteOverride is false`);
       } else {
-        this.options.log?.(`[enpoi-jarvis] hub-requested route "${requested}" refused (not in allowedRoutes / not harness-visible)`);
+        const resolution2 = await resolveRouteReference(this.ctx, requested);
+        if (!resolution2.ok) {
+          this.refuseRoute(job, sessionId, `requested route "${requested}" refused: ${resolution2.reason}`);
+        } else {
+          const rawAllowed = this.options.allowedRoutes;
+          const allowed = typeof rawAllowed === "function" ? rawAllowed() : rawAllowed ?? [];
+          if (!routeAllowedByPatterns(requested, allowed, resolution2)) {
+            this.refuseRoute(job, sessionId, `requested route "${requested}" refused: not in allowedRoutes`);
+          } else if (await this.selectRoute(sessionId, resolution2)) {
+            return;
+          } else {
+            this.refuseRoute(job, sessionId, `requested route "${requested}" refused: the session controller rejected the route`);
+          }
+        }
       }
     }
-    if (route === null || this.controller.selectModel === void 0) return;
-    const slash = route.indexOf("/");
-    if (slash <= 0 || slash === route.length - 1) return;
-    const provider = route.slice(0, slash);
-    const model = route.slice(slash + 1);
-    try {
-      await this.controller.selectModel({ sessionId, provider, model, persistDefault: false });
-    } catch (error) {
-      this.options.log?.(`[enpoi-jarvis] job route "${route}" was refused: ${error instanceof Error ? error.message : String(error)}`);
+    if (configured === null || configured.trim() === "" || configured.trim() === "default" || configured.trim() === "inherit") return;
+    const configuredRef = configured.trim();
+    const resolution = await resolveRouteReference(this.ctx, configuredRef);
+    if (!resolution.ok) {
+      configuredFailure = resolution.reason;
+    } else if (await this.selectRoute(sessionId, resolution)) {
+      return;
+    } else {
+      configuredFailure = "the session controller rejected the route";
+    }
+    if (configuredFailure !== void 0) {
+      const message = `configured job route "${configuredRef}" is stale/unusable: ${configuredFailure}; falling through to the session default (${job === void 0 ? "runner session" : `job ${job.jobId}`})`;
+      reportRouteDiagnostic(this.ctx, "model-routes/stale-route", message, this.options.log);
+      if (job !== void 0 && this.hooks !== void 0) {
+        this.hooks.event({ type: "job.activity", jobId: job.jobId, fence: job.fence, kind: "route.stale", label: message, sessionId });
+      }
     }
   }
-  /** Whether a hub-requested route is permitted by settings and the harness catalog. */
-  async routeAllowed(route) {
-    const rawAllowed = this.options.allowedRoutes;
-    const allowed = typeof rawAllowed === "function" ? rawAllowed() : rawAllowed ?? [];
-    if (allowed.length > 0) return allowed.includes(route);
-    const slash = route.indexOf("/");
-    if (slash <= 0 || slash === route.length - 1) return false;
-    const llm = this.ctx.get("llm");
-    if (llm?.resolveModelInfo === void 0) return true;
+  /** Select one resolved route on a session; false when selectModel is unavailable or refuses it. */
+  async selectRoute(sessionId, route) {
+    if (this.controller.selectModel === void 0) return false;
     try {
-      await llm.resolveModelInfo(route.slice(0, slash), route.slice(slash + 1));
+      await this.controller.selectModel({
+        sessionId,
+        provider: route.provider,
+        model: route.model,
+        persistDefault: false,
+        ...route.chain === void 0 ? {} : { chain: route.chain },
+        ...route.effort === void 0 ? {} : { reasoningEffort: route.effort }
+      });
       return true;
-    } catch {
+    } catch (error) {
+      this.options.log?.(`[enpoi-jarvis] job route "${route.route}" was refused: ${error instanceof Error ? error.message : String(error)}`);
       return false;
     }
+  }
+  /** Record one refused hub-requested route and surface it as activity + result note. */
+  refuseRoute(job, sessionId, reason) {
+    this.options.log?.(`[enpoi-jarvis] ${reason}`);
+    if (job === void 0) return;
+    this.routeRefusals.set(job.jobId, reason);
+    while (this.routeRefusals.size > 500) {
+      const oldest = this.routeRefusals.keys().next().value;
+      if (oldest === void 0) break;
+      this.routeRefusals.delete(oldest);
+    }
+    if (this.hooks !== void 0) {
+      this.hooks.event({ type: "job.activity", jobId: job.jobId, fence: job.fence, kind: "route.refused", label: reason, sessionId });
+    }
+  }
+  /** Route refusal note for job.result (empty when none). */
+  routeRefusal(jobId2) {
+    return this.routeRefusals.get(jobId2);
+  }
+  /** Explicit effects declaration from the model's final answer, when present. */
+  declaredEffects(jobId2) {
+    return this.declaredEffectByJob.get(jobId2);
   }
   /** Route one session event to the job it belongs to. */
   onSessionEvent(sessionId, event) {
@@ -7191,7 +7752,12 @@ ${brief}`],
         const data = event.data;
         hooks.event({ type: "job.progress", jobId: job.jobId, fence: job.fence, text: `Using ${data.name}.` });
         hooks.event({ type: "job.activity", jobId: job.jobId, fence: job.fence, kind: "tool", label: data.name, sessionId });
-        this.noteToolCall(job.jobId, data.name);
+        const parsedArgs = parseToolArguments(data.arguments);
+        const readOnlyHint = this.toolReadOnlyHint(data.name, sessionId);
+        this.noteToolCall(job.jobId, data.name, {
+          ...parsedArgs === void 0 ? {} : { arguments: parsedArgs },
+          ...readOnlyHint === void 0 ? {} : { readOnlyHint }
+        });
         return;
       }
       case "assistant/message": {
@@ -7199,6 +7765,15 @@ ${brief}`],
         const text2 = textOf(data.message.content);
         if (text2.length > 0) {
           this.textByJob.set(job.jobId, text2);
+          const declared = parseDeclaredEffect(text2);
+          if (declared !== void 0) {
+            this.declaredEffectByJob.set(job.jobId, declared);
+            while (this.declaredEffectByJob.size > 500) {
+              const oldest = this.declaredEffectByJob.keys().next().value;
+              if (oldest === void 0) break;
+              this.declaredEffectByJob.delete(oldest);
+            }
+          }
           this.pruneTexts();
         }
         const usage = data.usage;
@@ -7255,8 +7830,23 @@ ${brief}`],
       if (steerJobId === jobId2) this.steerRequests.delete(requestId2);
     }
   }
-  noteToolCall(jobId2, toolName) {
-    this.hooks?.toolCall(jobId2, toolName);
+  noteToolCall(jobId2, toolName, detail) {
+    this.hooks?.toolCall(jobId2, toolName, detail);
+  }
+  /** Read a tool definition's declared readOnlyHint (MCP annotations / script declaration). */
+  toolReadOnlyHint(name2, sessionId) {
+    try {
+      const tools = this.ctx.get("tools");
+      if (tools?.get === void 0) return void 0;
+      const agents = this.ctx.get("agents");
+      const definition = tools.get(name2, agents?.get?.(sessionId));
+      if (definition === void 0) return void 0;
+      if (definition.annotations?.readOnlyHint === true || definition.readOnly === true) return true;
+      if (definition.annotations?.readOnlyHint === false) return false;
+      return void 0;
+    } catch {
+      return void 0;
+    }
   }
   /**
    * Read-only inspection evidence for one job: session log via `sessionQuery`,
@@ -7477,6 +8067,14 @@ ${question.detail}`).join("\n\n");
     this.hooks?.localAnswer(askId2, value);
   }
 };
+function parseToolArguments(raw) {
+  if (typeof raw !== "string" || raw.trim() === "") return void 0;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return void 0;
+  }
+}
 function contextText(context2) {
   if (context2 === void 0) return "";
   const lines = [];
@@ -7731,7 +8329,8 @@ var Config = Schema.object({
   fullAccess: live(Schema.boolean().default(true).description("Run Jarvis sessions full-access: no local approval asks for own tools, shell, files or internal checks.")),
   roles: live(Schema.any().default(defaultJarvisRoles()).description("Jarvis-owned subagent role definitions (roles[] {id,label,persona,route,tools,mcp,skills,groups,spawnable}); shipped defaults are errand and organizer.")),
   effects: live(Schema.object({
-    readOnlyTools: Schema.array(Schema.string()).default([...DEFAULT_READ_ONLY_TOOLS]).description("Tool-name patterns (exact or * wildcard) treated as side-effect free; anything else reports effects unknown.")
+    readOnlyTools: Schema.array(Schema.string()).default([...DEFAULT_READ_ONLY_TOOLS]).description("Tool-name patterns (exact or * wildcard) treated as side-effect free; anything else reports effects unknown."),
+    readOnlyCommands: Schema.array(Schema.string()).default([...DEFAULT_READ_ONLY_COMMANDS]).description("Shell command basenames treated as read-only by the effects parser; redirects, tee, sed -i, find -delete/-exec and unknown commands stay mutating.")
   }).description("Terminal effects classification.")),
   guard: live(Schema.object({
     shellTimeoutMs: Schema.natural().min(1e3).default(12e4).description("Per-call shell timeout in Jarvis sessions; expiry aborts and kills the command."),
@@ -8113,6 +8712,7 @@ async function apply(ctx, loaderConfig) {
       orchestratorRoute: current.orchestrator.route === "default" ? null : current.orchestrator.route,
       subagentsRoute: current.subagents.route,
       readOnlyTools: current.effects.readOnlyTools,
+      readOnlyCommands: current.effects.readOnlyCommands ?? [...DEFAULT_READ_ONLY_COMMANDS],
       resumeAfterRestart: current.resume.afterRestart,
       resultLearning: current.protocolExtensions?.resultLearning === true,
       resultSuggestionDetail: current.protocolExtensions?.resultSuggestionDetail === true,
@@ -8307,6 +8907,19 @@ async function apply(ctx, loaderConfig) {
     embedStatus: () => embedMonitor.lastStatus()
   });
   executor.bind(core.hooks);
+  const disposeMaxTokens = ctx.on.bind(ctx)(
+    "agent/request",
+    async (payload, next) => {
+      const config = await next();
+      const job = executor.jobForSession(payload.agent?.session?.id);
+      const cap = job?.limits?.maxOutputTokens;
+      if (cap === void 0 || !Number.isFinite(cap) || cap <= 0) return config;
+      const current = typeof config.maxTokens === "number" && Number.isFinite(config.maxTokens) ? config.maxTokens : void 0;
+      return { ...config, maxTokens: current === void 0 ? Math.floor(cap) : Math.min(current, Math.floor(cap)) };
+    },
+    { prepend: true }
+  );
+  if (disposeMaxTokens !== void 0) ctx.effect(() => disposeMaxTokens, "enpoi-jarvis maxOutputTokens cap");
   const hubHeaders = (sessionId) => {
     const job = executor.jobForSession(sessionId);
     const automationRun = toolGateway.automationRunForSession(sessionId);

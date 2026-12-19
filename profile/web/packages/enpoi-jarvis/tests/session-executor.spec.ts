@@ -438,3 +438,67 @@ it('refuses job.question with a clear unsupported error', async () => {
   await expect(core.handle({ type: 'job.question', requestId: rid('q109b'), jobId, fence: 1, question: 'How far?' })).rejects.toMatchObject({ code: 'job/unsupported' })
   await core.shutdown()
 })
+
+it('resolves a per-job chain id to its first ready member and carries the chain id for failover', async () => {
+  const services = {
+    modelChains: {
+      declared: (id: string) => id === 'free',
+      resolveWhenReady: async () => ({
+        id: 'free',
+        links: [
+          { provider: 'stale', model: 'gone' },
+          { provider: 'kilo', model: 'free-a' },
+        ],
+      }),
+    },
+    catalogRules: {
+      catalogue: () => [{ provider: 'stale', id: 'gone', deprecated: true }, { provider: 'kilo', id: 'free-a' }],
+      decide: (p: string, m: string) => p === 'stale' && m === 'gone' ? { deprecated: true } : p === 'kilo' && m === 'free-a' ? {} : undefined,
+    },
+  }
+  const { core, calls } = await harness('config/model', false, [], true, { services })
+  const jobId = jid('chain')
+  await core.handle({ type: 'job.submit', requestId: rid('ch1'), jobId, fence: 1, goal: 'run on chain', context, route: 'free' })
+  expect(calls.models[0]).toMatchObject({ sessionId: 'sess-job-1', provider: 'kilo', model: 'free-a', chain: 'free', persistDefault: false })
+  await core.shutdown()
+})
+
+it('reports a refused per-job route in activity and job.result instead of silently defaulting', async () => {
+  const { core, calls, fake, events } = await harness('config/model', false, ['only/this'], true, {
+    services: { diagnostics: { report: () => {} } },
+  })
+  const jobId = jid('refuse')
+  await core.handle({ type: 'job.submit', requestId: rid('rf1'), jobId, fence: 1, goal: 'run', context, route: 'unknown/route' })
+  expect(calls.models[0]).toMatchObject({ provider: 'config', model: 'model' })
+  const activity = events.find(event => event.type === 'job.activity' && event.kind === 'route.refused')
+  expect(activity).toMatchObject({ kind: 'route.refused' })
+  expect(String((activity as { label?: string }).label)).toContain('unknown/route')
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'run') }] } })
+  await waitFor(events, event => event.type === 'job.accepted' && event.jobId === jobId)
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'turn/end', seq: 2, time: 2, data: { turn: 1, reason: { kind: 'completed' } } })
+  const result = await waitFor(events, event => event.type === 'job.result' && event.jobId === jobId)
+  expect(result).toMatchObject({ status: 'done' })
+  expect(String((result as { stopReason?: string }).stopReason)).toContain('route refused')
+  expect(String((result as { summary?: string }).summary)).toContain('Route note:')
+  expect(String((result as { summary?: string }).summary)).toContain('unknown/route')
+  await core.shutdown()
+})
+
+it('falls through to the session default and reports a diagnostics row when the configured route is stale', async () => {
+  const reports: { kind?: string; message?: string }[] = []
+  const services = {
+    llm: {
+      resolveModelInfo: async (provider: string) => {
+        if (provider === 'stale') throw new Error('model is not registered')
+        return {}
+      },
+    },
+    diagnostics: { report: (request: { kind?: string; message?: string }) => { reports.push(request) } },
+  }
+  const { core, calls } = await harness('stale/route', false, [], true, { services })
+  const jobId = jid('stale')
+  await core.handle({ type: 'job.submit', requestId: rid('st1'), jobId, fence: 1, goal: 'run', context })
+  expect(calls.models).toHaveLength(0)
+  expect(reports.some(row => row.kind === 'model-routes/stale-route' && String(row.message).includes('stale/route'))).toBe(true)
+  await core.shutdown()
+})

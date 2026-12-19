@@ -243,6 +243,7 @@ export function mountLazyTools(ctx: Context, settings: LazyTools): void {
         if (redactor.hasSecret(JSON.stringify([name, tool]))) throw new Error('MCP static tool metadata contains a credential')
         unregister.push(ctx.tools.register(createMcpToolDefinition(ctx, {
           name, rawName: tool.name, description: tool.description, inputSchema: tool.inputSchema, redactor,
+          ...tool.annotations === undefined ? {} : { annotations: tool.annotations },
           call: async (args, exec) => {
             // Local authorization/capacity refusals all read the same way to the
             // model: no credential, no connection, or a drifted roster is not a

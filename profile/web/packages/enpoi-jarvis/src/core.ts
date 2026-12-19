@@ -14,6 +14,7 @@ import type {
   PluginEvent, PluginEventInput, ResultStatus, StatusEvent, ToolCallRequest, ToolResultReply, ToolsListResult, Usage,
 } from './protocol/types.ts'
 import { buildResultUsage, type UsageDetail } from './usage.ts'
+import { classifyToolCall, type EffectToolCall } from './effects.ts'
 import { ProtocolError } from './protocol/validate.ts'
 import type { JarvisMemory } from './memory.ts'
 import type { StateStore, StoredJob } from './state.ts'
@@ -52,6 +53,10 @@ export interface Executor {
   usageFor?(jobId: string): UsageDetail | undefined
   /** Bounded ordered tool-call trace (behind resultTrace); optional for scripts. */
   traceFor?(jobId: string): readonly JobTraceEntry[] | undefined
+  /** Per-job route refusal note for job.result stopReason/summary (doc 115 §1). */
+  routeRefusal?(jobId: string): string | undefined
+  /** Explicit effects declaration from the model's final answer (doc 115 §2). */
+  declaredEffects?(jobId: string): Effect | undefined
 }
 
 /** Callbacks an executor uses to report live work. */
@@ -60,8 +65,8 @@ export interface ExecutorHooks {
   readonly started: (jobId: string, sessionId: string) => void
   readonly usage: (jobId: string, tokens: number) => void
   readonly turnEnd: (jobId: string, status: ResultStatus, summary: string, details?: string) => void
-  /** One tool call; the model-facing tool name lets the core classify side effects. */
-  readonly toolCall: (jobId: string, toolName?: string) => void
+  /** One tool call; the model-facing tool name, arguments and read-only hint classify side effects. */
+  readonly toolCall: (jobId: string, toolName?: string, detail?: { readonly arguments?: unknown; readonly readOnlyHint?: boolean }) => void
   readonly localAnswer: (askId: string, value: AskAnswerValue) => boolean
   readonly ask: (jobId: string, kind: AskKind, text: string, options?: readonly AskOption[], tool?: string, effect?: string) => { readonly askId: string; readonly answer: Promise<AskAnswerValue | undefined> }
 }
@@ -91,6 +96,8 @@ export interface WorkerCoreOptions {
     readonly subagentsRoute: string | null
     /** Tool-name patterns (exact or `*` wildcard) treated as side-effect free. */
     readonly readOnlyTools?: readonly string[]
+    /** Shell command basenames treated as read-only by the effects classifier. */
+    readonly readOnlyCommands?: readonly string[]
     /** When true, a harness restart re-queues an in-flight job instead of interrupting it. */
     readonly resumeAfterRestart?: boolean
     /** Emit PROVISIONAL job.result changes[]/suggestions[] (off until the hub decoder accepts them). */
@@ -196,6 +203,7 @@ export class WorkerCore {
   private readonly asks = new Map<string, PendingAsk>()
   private readonly toolCalls = new Map<string, number>()
   private readonly mutatingJobs = new Set<string>()
+  private readonly writeClassReasons = new Map<string, string[]>()
   private readonly grantedApprovals = new Set<string>()
   private readonly subscribers = new Set<(event: PluginEvent) => void>()
   private statusTimer: ReturnType<typeof setInterval> | undefined
@@ -211,13 +219,13 @@ export class WorkerCore {
     this.now = options.now ?? Date.now
     this.hooks = {
       event: input => {
-        if (input.type === 'job.activity' && !this.options.settings().debug) return
+        if (input.type === 'job.activity' && !this.options.settings().debug && input.kind !== 'route.refused' && input.kind !== 'effects.unknown') return
         this.emit(input)
       },
       started: (jobId, sessionId) => { this.started(jobId, sessionId) },
       usage: (jobId, tokens) => { this.addUsage(jobId, tokens) },
       turnEnd: (jobId, status, summary, details) => { this.finish(jobId, status, summary, details) },
-      toolCall: (jobId, toolName) => { this.noteToolCall(jobId, toolName) },
+      toolCall: (jobId, toolName, detail) => { this.noteToolCall(jobId, toolName, detail) },
       localAnswer: (askId, value) => this.localAnswer(askId, value),
       ask: (jobId, kind, text, options, tool, effect) => this.openAskWithId(jobId, kind, text, options, tool, effect),
     }
@@ -673,35 +681,56 @@ export class WorkerCore {
     this.closeAsks(jobId, status === 'cancelled' ? 'cancelled' : 'expired', status === 'cancelled' ? 'cancel' : 'expired')
     if (emit) {
       const declared: Effect = effects ?? this.effectsFor(jobId, status)
+      const refusal = this.executor.routeRefusal?.(jobId)
+      const refusalNote = refusal === undefined || refusal === '' ? undefined : refusal.length > 160 ? `${refusal.slice(0, 159)}…` : refusal
+      const finalSummary = refusalNote === undefined ? summary
+        : `${summary.length > 0 ? `${summary}\n` : ''}Route note: ${refusalNote}`.slice(0, 4096)
+      const stopReason = refusalNote === undefined ? status : `${status}; route refused: ${refusalNote}`.slice(0, 200)
       this.emit({
-        type: 'job.result', jobId, fence: job.fence, status, summary,
+        type: 'job.result', jobId, fence: job.fence, status, summary: finalSummary.length === 0 ? status : finalSummary,
         ...details === undefined ? {} : { details: details.length > 65536 ? details.slice(0, 65533) + '…' : details },
         usage: this.resultUsage(jobId),
-        stopReason: status,
+        stopReason,
         effects: declared,
         ...this.resultExtras(jobId),
       })
     }
     this.toolCalls.delete(jobId)
     this.mutatingJobs.delete(jobId)
+    this.writeClassReasons.delete(jobId)
     this.grantedApprovals.delete(jobId)
     void this.state.save()
     this.schedule()
   }
 
-  /** Whether a tool call is side-effect free under the current settings. */
-  private isReadOnlyTool(name: string | undefined): boolean {
-    if (name === undefined || name === '') return false
-    const patterns = this.options.settings().readOnlyTools ?? DEFAULT_READ_ONLY_TOOLS
-    return patterns.some(pattern => matchesToolPattern(name, pattern))
+  /** Classify one observed tool call against the effects grammar. */
+  private classifyToolCall(jobId: string, call: EffectToolCall): void {
+    const settings = this.options.settings()
+    const verdict = classifyToolCall(call, {
+      readOnlyTools: settings.readOnlyTools,
+      readOnlyCommands: settings.readOnlyCommands,
+    })
+    if (verdict.writeClass) {
+      this.mutatingJobs.add(jobId)
+      const reasons = this.writeClassReasons.get(jobId) ?? []
+      if (reasons.length < 16) reasons.push(`${call.name}: ${verdict.reason}`)
+      this.writeClassReasons.set(jobId, reasons)
+    }
   }
 
-  /** Derive a terminal result's effect declaration from observed tool calls. */
+  /**
+   * Derive a terminal result's effect declaration from observed tool calls.
+   * A write-class call or granted approval is `unknown` (the model's
+   * declaration is ignored). With no write-class call, the model's explicit
+   * declaration is honored when present, otherwise `none`.
+   */
   private effectsFor(jobId: string, status: ResultStatus): Effect {
     if (this.mutatingJobs.has(jobId) || this.grantedApprovals.has(jobId)) return 'unknown'
     // No potentially-mutating tool ran and no approval was granted: nothing
     // external could have changed. A cancelled/failed read-only job is `none` too.
     void status
+    const declared = this.executor.declaredEffects?.(jobId)
+    if (declared !== undefined) return declared
     return 'none'
   }
 
@@ -733,10 +762,10 @@ export class WorkerCore {
   }
 
   /** Record one tool call; a tool-call ceiling is a budget terminal. */
-  noteToolCall(jobId: string, toolName?: string): void {
+  noteToolCall(jobId: string, toolName?: string, detail?: { readonly arguments?: unknown; readonly readOnlyHint?: boolean }): void {
     const count = (this.toolCalls.get(jobId) ?? 0) + 1
     this.toolCalls.set(jobId, count)
-    if (!this.isReadOnlyTool(toolName)) this.mutatingJobs.add(jobId)
+    if (toolName !== undefined) this.classifyToolCall(jobId, { name: toolName, ...detail })
     const job = this.state.job(jobId)
     if (job === undefined) return
     const limits = this.effectiveLimits(job)
