@@ -7,10 +7,10 @@ import type { TurnProcessSpec } from './turn-process.ts'
 
 export type {
   AssistantBlock, AssistantMessageNode, AssistantProviderMetadataView, AssistantRequestConfig,
-  AssistantTiming, CommandNode, CompactionDetails, CompactionSummaryNode, ContextMessageNode, ConversationNode, FoldSummary,
-  MaxTokensContinuationNode, ModelRetryNode, PartialAssistant, PreparingToolCall, RunningToolCall, StartedToolCall,
-  SteeringMessageNode, TodoItem, ToolArgs, ToolCallBlock, ToolResultNode, TurnErrorNode, TurnMaxTokensNode, UnknownSurfaceNode,
-  UserMessageNode,
+  AssistantTiming, ChainSwitchNode, CommandNode, CompactionDetails, CompactionSummaryNode, ContextMessageNode,
+  ConversationNode, FoldSummary, MaxTokensContinuationNode, ModelRetryNode, PartialAssistant, PreparingToolCall,
+  RunningToolCall, StartedToolCall, SteeringMessageNode, TodoItem, ToolArgs, ToolCallBlock, ToolResultNode,
+  TurnErrorNode, TurnMaxTokensNode, UnknownSurfaceNode, UserMessageNode,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 
 /** Per-key observable used by one mounted Chat Node Seat. */

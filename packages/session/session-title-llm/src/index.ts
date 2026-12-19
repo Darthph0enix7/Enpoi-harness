@@ -280,9 +280,19 @@ export async function executeSessionTitleLlm(
     const effort = prepared.selectReasoningEffort(model)
     return { ...controls, ...effort === undefined ? {} : { reasoningEffort: effort } }
   })
+  // Per-attempt chain deadlines come from the shared LLM runtime: split the
+  // total title budget across the default two rounds so a stalled first member
+  // fails over to the next ready member before the end-to-end deadline fires.
+  // A chain row's own firstByteTimeoutMs/idleTimeoutMs override still wins.
+  const perAttemptMs = Math.max(1, Math.floor(config.timeoutMs / 2))
   const options: GenerateOptions = deepFreeze({
     ...call.config,
     chain,
+    chainDeadlines: {
+      firstByteTimeoutMs: perAttemptMs,
+      idleTimeoutMs: perAttemptMs,
+      rounds: 2,
+    },
     messages,
     system: prepared.system,
     sessionId: request.session.id,

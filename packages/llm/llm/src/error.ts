@@ -74,6 +74,14 @@ export const LLM_FAILURE_CODES = {
 export type BuiltinLlmFailureCode = keyof typeof LLM_FAILURE_CODES | `HTTP_${number}`
 
 /**
+ * Code raised when a committed stream stalls past its idle (inter-chunk)
+ * deadline. A committed link cannot be reissued inside the chain loop — its
+ * partial output already reached the consumer — so the agent loop retries the
+ * step on the next ready member after emitting a visible switch notice.
+ */
+export const IDLE_TIMEOUT_CODE = 'IDLE_TIMEOUT' satisfies EnpoiLlmFailureCode
+
+/**
  * Stable failure codes this fork adds to the provider-neutral vocabulary: a
  * provider policy refusal, the OpenCode free-tier and account-entitlement
  * gates, and the summariser's private-reasoning and empty-region framing
@@ -81,6 +89,7 @@ export type BuiltinLlmFailureCode = keyof typeof LLM_FAILURE_CODES | `HTTP_${num
  * adapter, so it belongs in the vocabulary beside the built-in set.
  */
 export type EnpoiLlmFailureCode =
+  | 'IDLE_TIMEOUT'
   | 'ENTITLEMENT_GATED'
   | 'FREE_TIER_GATED'
   | 'POLICY_REFUSAL'

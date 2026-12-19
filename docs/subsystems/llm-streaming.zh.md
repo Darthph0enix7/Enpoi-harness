@@ -1398,6 +1398,26 @@ async resolveCallConfig(config: LlmCallConfig, signal?: AbortSignal): Promise<Ll
 async prepareCall( config: LlmCallConfig, signal?: AbortSignal, configure?: ConfigureCall, ): Promise<PreparedLlmCall>
 
 /**
+ * Shared ledger write for a classified route failure. Interactive chain
+ * attempts, single-model requests, and background helpers all funnel here,
+ * so one cooldown view is read and written by every caller. The classified
+ * event (`llm/route-failure`) carries the category and absolute reset epoch
+ * for quota/reset parking (W103 seam).
+ * @param report - route, optional category/code, and reset facts.
+ * @returns the resulting cooling entry, or undefined when unclassified.
+ */
+reportRouteFailure(report: RouteFailureReport): RouteHealthEntry | undefined
+
+/**
+ * Shared ledger write for a recovered route: clears its cooldown and run.
+ * Background helpers call this after an answer so their success also lifts
+ * an interactive cooldown.
+ * @param provider - provider route id.
+ * @param model - model id.
+ */
+reportRouteSuccess(provider: string, model: string): void
+
+/**
  * Stream one model call as raw chunks (token-level deltas). Replay state is
  * retained only when the same adapter instance owns its historical provider
  * and the target provider. Final adapter selection remains fixed through
@@ -1453,6 +1473,26 @@ A provider's advertised models or display metadata changed; consumers reload `li
  * @param provider - route whose model catalog changed.
  */
 'llm/models-updated'(provider: string): void
+```
+
+Source: [`packages/llm/llm/src/types.ts`](../../packages/llm/llm/src/types.ts)
+
+<a id="llmroute-failure--emit"></a>
+
+#### `llm/route-failure` — emit
+
+One classified route failure was written to the shared ledger. Consumed by quota/reset parking: `category` names the failure class and `resetAt` carries the absolute epoch (ms) when the cooldown ends, when known. Listener failures are contained and never change the request outcome.
+
+```ts cordis-catalog
+/**
+ * One classified route failure was written to the shared ledger. Consumed
+ * by quota/reset parking: `category` names the failure class and `resetAt`
+ * carries the absolute epoch (ms) when the cooldown ends, when known.
+ * Listener failures are contained and never change the request outcome.
+ * @mode emit
+ * @param event - the classified failure facts and optional absolute reset epoch.
+ */
+'llm/route-failure'(event: LlmRouteFailureEvent): void
 ```
 
 Source: [`packages/llm/llm/src/types.ts`](../../packages/llm/llm/src/types.ts)

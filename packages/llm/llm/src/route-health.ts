@@ -23,10 +23,22 @@ import { EMPTY_RESPONSE_CODE } from './error.ts'
 import type { LlmPoolFailureCategory } from './types.ts'
 
 /**
- * Failure classes this ledger cools down. `RATE_LIMIT` prefers the provider's
- * own reset hint; the other classes use the configured cooldown.
+ * Failure classes this ledger cools down. `rate_limit` prefers the provider's
+ * own reset hint; every other class uses its configured cooldown.
  */
-export type RouteHealthClass = 'empty' | 'auth' | 'rate_limit' | 'server'
+export type RouteHealthClass =
+  | 'empty'
+  | 'auth'
+  | 'subscription'
+  | 'quota'
+  | 'rate_limit'
+  | 'timeout'
+  | 'idle'
+  | 'provider_5xx'
+  | 'invalid'
+
+/** Alias used by the classified-failure seam: one failure category per class. */
+export type RouteFailureCategory = RouteHealthClass
 
 /** Cooldown durations (milliseconds) for every failure class. */
 export interface RouteHealthPolicy {
@@ -34,18 +46,30 @@ export interface RouteHealthPolicy {
   readonly emptyResponseCooldownMs: number
   /** Cooldown after an auth/sign-in gate. */
   readonly authCooldownMs: number
+  /** Cooldown after a subscription/entitlement/quota gate. */
+  readonly subscriptionCooldownMs: number
   /** Fallback cooldown after a rate limit with no provider reset hint. */
   readonly rateLimitCooldownMs: number
-  /** Cooldown after a server failure or a timeout. */
+  /** Cooldown after a provider timeout (first-byte or attempt ceiling). */
+  readonly timeoutCooldownMs: number
+  /** Cooldown after an idle/inter-chunk stall. */
+  readonly idleCooldownMs: number
+  /** Cooldown after a provider 5xx/server/transport failure. */
   readonly serverCooldownMs: number
+  /** Cooldown after a malformed/invalid provider response (0 disables cooling). */
+  readonly invalidCooldownMs: number
 }
 
-/** Shipped defaults: ~10 min empty, ~6 h auth, ~60 s rate limit, ~3 min server. */
+/** Shipped defaults: 10 min empty, 6 h auth, 1 h subscription, 60 s rate limit, 3 min timeout/idle/5xx, 60 s invalid. */
 export const DEFAULT_ROUTE_HEALTH_POLICY: RouteHealthPolicy = Object.freeze({
   emptyResponseCooldownMs: 10 * 60_000,
   authCooldownMs: 6 * 60 * 60_000,
+  subscriptionCooldownMs: 60 * 60_000,
   rateLimitCooldownMs: 60_000,
+  timeoutCooldownMs: 3 * 60_000,
+  idleCooldownMs: 3 * 60_000,
   serverCooldownMs: 3 * 60_000,
+  invalidCooldownMs: 60_000,
 })
 
 /** One route as the ledger keys it. */
@@ -62,13 +86,15 @@ export interface RouteHealthEntry {
   readonly provider: string
   /** Model id within that route. */
   readonly model: string
-  /** Failure class of the latest consecutive run. */
+  /** Failure class (category) of the latest consecutive run. */
   readonly class: RouteHealthClass
+  /** Human-readable reason for the cooldown (`rate limit`, `auth`, `timeout`, ...). */
+  readonly reason: string
   /** Consecutive failures of that class since the last success. */
   readonly failures: number
   /** Failure code of the latest attempt. */
   readonly code: string
-  /** Epoch milliseconds at which the cooldown ends. */
+  /** Epoch milliseconds at which the cooldown ends (also the classified-failure `resetAt`). */
   readonly coolingUntil: number
   /** Whether the cooldown still holds when the view was read (always true in {@link RouteHealthLedger.snapshot}). */
   readonly cooling: boolean
@@ -82,6 +108,21 @@ interface RouteHealthRecord {
   readonly failures: number
   readonly code: string
   readonly coolingUntil: number
+}
+
+/** Human-readable status reason for one failure class. */
+export function routeHealthReasonOf(failureClass: RouteHealthClass): string {
+  switch (failureClass) {
+    case 'empty': return 'empty response'
+    case 'auth': return 'auth'
+    case 'subscription': return 'subscription'
+    case 'quota': return 'quota'
+    case 'rate_limit': return 'rate limit'
+    case 'timeout': return 'timeout'
+    case 'idle': return 'idle stall'
+    case 'provider_5xx': return 'provider 5xx'
+    case 'invalid': return 'invalid response'
+  }
 }
 
 /** `provider/model` ledger key. */
@@ -102,39 +143,59 @@ export function routeHealthClassOf(
 ): RouteHealthClass | undefined {
   switch (code) {
     case EMPTY_RESPONSE_CODE: return 'empty'
-    // A provider gate (sign-in, subscription, free-tier) is a property of the
-    // route, not a transient failure: cool it like auth instead of retrying it
-    // on every step.
+    // A sign-in gate is a property of the route, not a transient failure.
     case 'AUTH':
+    case 'MISSING_CREDENTIAL':
+    case 'INVALID_CREDENTIAL':
+    case 'ACCOUNT_SIGN_IN_REQUIRED':
+    case 'ACCOUNT_TOKEN_INVALID': return 'auth'
+    // Subscription / entitlement / quota gates carry their own class and
+    // cooldown so a gated plan is not treated like a broken credential.
     case 'FREE_TIER_GATED':
-    case 'ENTITLEMENT_GATED': return 'auth'
+    case 'ENTITLEMENT_GATED': return 'subscription'
+    case 'QUOTA':
+    case 'ACCOUNT_QUOTA': return 'quota'
     case 'RATE_LIMIT': return 'rate_limit'
     // A credential-pool exhaustion carries the pool's dominant category; map
     // by cause instead of flattening every exhaustion into a rate limit.
     case 'PROVIDER_POOL_EXHAUSTED':
       return poolFailureHealthClass(poolCategory)
+    case 'TIMEOUT': return 'timeout'
+    case 'IDLE_TIMEOUT': return 'idle'
     case 'SERVER':
-    case 'TIMEOUT': return 'server'
-    default: return undefined
+    case 'TRANSPORT':
+    case 'PROVIDER_MODEL_OUTAGE':
+    case 'STREAM_CLOSED':
+    case 'STREAM_CUT': return 'provider_5xx'
+    case 'INVALID_RESPONSE':
+    case 'MALFORMED_RESPONSE':
+    case 'UNKNOWN_MODEL':
+    case 'NO_ADAPTER':
+    case 'INVALID_CONFIG': return 'invalid'
+    default:
+      if (/^HTTP_5\d\d$/u.test(code)) return 'provider_5xx'
+      if (code === 'HTTP_401' || code === 'HTTP_403') return 'auth'
+      if (code === 'HTTP_429') return 'rate_limit'
+      return undefined
   }
 }
 
 /** Route-health class for the dominant category of an exhausted pool. */
 function poolFailureHealthClass(category: LlmPoolFailureCategory | undefined): RouteHealthClass | undefined {
   switch (category) {
-    case 'auth':
+    case 'auth': return 'auth'
     case 'subscription':
-    case 'entitlement': return 'auth'
-    case 'quota':
+    case 'entitlement': return 'subscription'
+    case 'quota': return 'quota'
     case 'rate_limit':
     case undefined: return 'rate_limit'
+    case 'timeout': return 'timeout'
+    case 'idle': return 'idle'
+    case 'malformed': return 'invalid'
     case 'model_unavailable': return undefined
     case 'provider_5xx':
-    case 'timeout':
-    case 'idle':
     case 'stream_closed':
-    case 'malformed':
-    case 'unknown': return 'server'
+    case 'unknown': return 'provider_5xx'
   }
 }
 
@@ -147,8 +208,12 @@ function duration(value: number | undefined, fallback: number): number {
 export interface RouteHealthPolicyInput {
   emptyResponseCooldownMs?: number
   authCooldownMs?: number
+  subscriptionCooldownMs?: number
   rateLimitCooldownMs?: number
+  timeoutCooldownMs?: number
+  idleCooldownMs?: number
   serverCooldownMs?: number
+  invalidCooldownMs?: number
 }
 
 /**
@@ -162,8 +227,12 @@ export function resolveRouteHealthPolicy(input: RouteHealthPolicyInput = {}): Ro
   return Object.freeze({
     emptyResponseCooldownMs: duration(input.emptyResponseCooldownMs, DEFAULT_ROUTE_HEALTH_POLICY.emptyResponseCooldownMs),
     authCooldownMs: duration(input.authCooldownMs, DEFAULT_ROUTE_HEALTH_POLICY.authCooldownMs),
+    subscriptionCooldownMs: duration(input.subscriptionCooldownMs, DEFAULT_ROUTE_HEALTH_POLICY.subscriptionCooldownMs),
     rateLimitCooldownMs: duration(input.rateLimitCooldownMs, DEFAULT_ROUTE_HEALTH_POLICY.rateLimitCooldownMs),
+    timeoutCooldownMs: duration(input.timeoutCooldownMs, DEFAULT_ROUTE_HEALTH_POLICY.timeoutCooldownMs),
+    idleCooldownMs: duration(input.idleCooldownMs, DEFAULT_ROUTE_HEALTH_POLICY.idleCooldownMs),
     serverCooldownMs: duration(input.serverCooldownMs, DEFAULT_ROUTE_HEALTH_POLICY.serverCooldownMs),
+    invalidCooldownMs: duration(input.invalidCooldownMs, DEFAULT_ROUTE_HEALTH_POLICY.invalidCooldownMs),
   })
 }
 
@@ -202,33 +271,88 @@ export class RouteHealthLedger {
   ): boolean {
     const failureClass = routeHealthClassOf(code, poolCategory)
     if (failureClass === undefined) return false
+    this.recordClassified(provider, model, failureClass, {
+      code,
+      ...(providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs }),
+    })
+    return true
+  }
+
+  /**
+   * Record one already-classified failure. Shared ledger writers that classify
+   * outside the runtime (Keeper, background helpers) call this with the
+   * category they derived and an optional absolute `resetAt` epoch given by the
+   * provider.
+   * @param provider - provider route id the attempt ran on.
+   * @param model - model id the attempt ran on.
+   * @param category - failure class to cool the route under.
+   * @param options - optional code, message, relative hint, and absolute reset epoch.
+   * @returns whether the ledger changed.
+   */
+  recordCategory(
+    provider: string,
+    model: string,
+    category: RouteFailureCategory,
+    options: {
+      readonly code?: string
+      readonly providerRetryAfterMs?: number
+      readonly resetAt?: number
+    } = {},
+  ): boolean {
+    this.recordClassified(provider, model, category, options)
+    return true
+  }
+
+  /** Shared write path for both code-classified and caller-classified failures. */
+  private recordClassified(
+    provider: string,
+    model: string,
+    failureClass: RouteHealthClass,
+    options: {
+      readonly code?: string
+      readonly providerRetryAfterMs?: number
+      readonly resetAt?: number
+    },
+  ): void {
     const key = `${provider}/${model}`
     const at = this.now()
     const previous = this.records.get(key)
     const active = previous !== undefined && previous.coolingUntil > at ? previous : undefined
     const failures = active !== undefined && active.class === failureClass ? active.failures + 1 : 1
-    const hint = providerRetryAfterMs !== undefined && Number.isFinite(providerRetryAfterMs) && providerRetryAfterMs > 0
-      ? providerRetryAfterMs
+    const hint = options.providerRetryAfterMs !== undefined
+      && Number.isFinite(options.providerRetryAfterMs) && options.providerRetryAfterMs > 0
+      ? options.providerRetryAfterMs
       : undefined
-    const cooldown = failureClass === 'rate_limit' && hint !== undefined ? hint : this.cooldownOf(failureClass)
+    const resetAt = options.resetAt !== undefined && Number.isFinite(options.resetAt) && options.resetAt > at
+      ? options.resetAt
+      : undefined
+    const cooldown = resetAt !== undefined
+      ? resetAt - at
+      : failureClass === 'rate_limit' && hint !== undefined
+        ? hint
+        : this.cooldownOf(failureClass)
     this.records.set(key, Object.freeze({
       provider,
       model,
       class: failureClass,
       failures,
-      code,
-      coolingUntil: at + cooldown,
+      code: options.code ?? failureClass.toUpperCase(),
+      coolingUntil: resetAt ?? at + cooldown,
     }))
-    return true
   }
 
   /** The configured cooldown for one failure class. */
   private cooldownOf(failureClass: RouteHealthClass): number {
     switch (failureClass) {
-      case 'empty': return this.policy.emptyResponseCooldownMs
-      case 'auth': return this.policy.authCooldownMs
-      case 'rate_limit': return this.policy.rateLimitCooldownMs
-      case 'server': return this.policy.serverCooldownMs
+      case 'empty': return this.policy.emptyResponseCooldownMs ?? DEFAULT_ROUTE_HEALTH_POLICY.emptyResponseCooldownMs
+      case 'auth': return this.policy.authCooldownMs ?? DEFAULT_ROUTE_HEALTH_POLICY.authCooldownMs
+      case 'subscription': return this.policy.subscriptionCooldownMs ?? DEFAULT_ROUTE_HEALTH_POLICY.subscriptionCooldownMs
+      case 'quota': return this.policy.rateLimitCooldownMs ?? DEFAULT_ROUTE_HEALTH_POLICY.rateLimitCooldownMs
+      case 'rate_limit': return this.policy.rateLimitCooldownMs ?? DEFAULT_ROUTE_HEALTH_POLICY.rateLimitCooldownMs
+      case 'timeout': return this.policy.timeoutCooldownMs ?? DEFAULT_ROUTE_HEALTH_POLICY.timeoutCooldownMs
+      case 'idle': return this.policy.idleCooldownMs ?? DEFAULT_ROUTE_HEALTH_POLICY.idleCooldownMs
+      case 'provider_5xx': return this.policy.serverCooldownMs ?? DEFAULT_ROUTE_HEALTH_POLICY.serverCooldownMs
+      case 'invalid': return this.policy.invalidCooldownMs ?? DEFAULT_ROUTE_HEALTH_POLICY.invalidCooldownMs
     }
   }
 
@@ -302,6 +426,7 @@ export class RouteHealthLedger {
         provider: record.provider,
         model: record.model,
         class: record.class,
+        reason: routeHealthReasonOf(record.class),
         failures: record.failures,
         code: record.code,
         coolingUntil: record.coolingUntil,

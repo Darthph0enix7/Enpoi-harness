@@ -133,6 +133,25 @@ export type ModelRetryNode = LlmRetryEventData & {
   retryState: 'scheduled' | 'started' | 'cancelled'
 }
 
+/** Durable notice that a committed stream stalled and the step retried on another model. */
+export interface ChainSwitchNode {
+  kind: 'chain-switch'
+  /** Seq of the llm/chain-switched event. */
+  seq: number
+  /** Unix epoch ms from the event. */
+  time: number
+  turn: number
+  step: number
+  /** Model group id the switch happened under. */
+  chain: string
+  /** Short visible notice, e.g. `switched to beta after stall`. */
+  message: string
+  /** Member that stalled after partial output. */
+  from: { readonly provider: string; readonly model: string }
+  /** Member that took over the retried step. */
+  to: { readonly provider: string; readonly model: string }
+}
+
 /**
  * Durable terminal notice for a turn that ended with an error, a sign-out
  * cancellation, or an interruption by a DSH stop; the turn's settled retry
@@ -349,6 +368,7 @@ export type ConversationNode =
   | SteeringMessageNode
   | ContextMessageNode
   | ModelRetryNode
+  | ChainSwitchNode
   | TurnErrorNode
   | TurnMaxTokensNode
   | MaxTokensContinuationNode

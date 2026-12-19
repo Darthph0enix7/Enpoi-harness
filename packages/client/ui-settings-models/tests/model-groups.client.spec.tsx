@@ -417,7 +417,7 @@ describe('Model groups row', () => {
     // count members, not stored links, and must not call it dangling.
     expect(screen.getByText('1 model')).toBeTruthy()
     expect(screen.queryByText(en.groupsDangling)).toBeNull()
-    expect(screen.getByText(/groq/)).toBeTruthy()
+    expect(screen.getAllByText(/groq/).length).toBeGreaterThan(0)
   })
 
   it('keeps the optimistic overlay across a settings echo with the same groups', async () => {

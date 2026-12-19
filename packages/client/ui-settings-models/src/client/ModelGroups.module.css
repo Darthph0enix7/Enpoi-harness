@@ -407,3 +407,23 @@
     --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
   }
 }
+
+
+.memberHealth {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.memberReady {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.memberCooling {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}

@@ -7,7 +7,7 @@ import { IconBranchOutlineRegular, JsonBlock, StateDot, TextShimmer } from '@dee
 import type {
   ChatNodeOwnerProps, ChatNodeViewProps, ChatViewSlotProps, UserContentAttachment, UserContentData, UserContentInput,
 } from '../contract/slots.ts'
-import type { ModelRetryNode, TurnErrorNode, UserMessageNode } from '../contract/snapshot.ts'
+import type { ChainSwitchNode, ModelRetryNode, TurnErrorNode, UserMessageNode } from '../contract/snapshot.ts'
 import { CommandStatusRow } from './CommandStatusRow.tsx'
 import { CompactionItem, type CompactionRowInjected } from './CompactionItem.tsx'
 import { ContextInjectionRow } from './ContextInjectionRow.tsx'
@@ -589,6 +589,20 @@ export const RetryNodeView = memo(function RetryNodeView({ node, t }: ChatNodeVi
 /** Terminal turn-error keyed Chat renderer. */
 export const TurnErrorNodeView = memo(function TurnErrorNodeView({ node, t }: ChatNodeViewProps<'turn-error'>) {
   return <TurnErrorItem node={node.data} t={t} />
+})
+
+/** Visible notice that a stalled stream was retried on another group member. */
+function ChainSwitchItem({ node }: { node: ChainSwitchNode }) {
+  return (
+    <div className={css.continuationRow} role="status">
+      <span className={css.continuationText}>{node.message}</span>
+    </div>
+  )
+}
+
+/** Model-group stall-switch notice keyed Chat renderer. */
+export const ChainSwitchNodeView = memo(function ChainSwitchNodeView({ node }: ChatNodeViewProps<'chain-switch'>) {
+  return <ChainSwitchItem node={node.data} />
 })
 
 /** Quiet inline note for the seed of an automatic max-tokens continuation. */

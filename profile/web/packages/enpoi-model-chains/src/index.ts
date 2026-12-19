@@ -350,6 +350,12 @@ export interface ModelChain {
   attempts?: number
   /** Cut policy (absent = caller's `failover` default). */
   onCut?: 'failover' | 'continue'
+  /** Per-chain first-byte deadline override in milliseconds (absent = runtime default 45 s). */
+  firstByteTimeoutMs?: number
+  /** Per-chain idle (inter-chunk) deadline override in milliseconds (absent = runtime default 90 s). */
+  idleTimeoutMs?: number
+  /** Per-chain full-pass count before surfacing an error (absent = runtime default 2). */
+  rounds?: number
 }
 
 /** One selector's expansion, as the resolved-group artifact carries it. */
@@ -395,6 +401,12 @@ export interface ResolvedModelGroup {
   attempts?: number
   /** Cut policy declared by the operator, when declared. */
   onCut?: 'failover' | 'continue'
+  /** Per-chain first-byte deadline override in milliseconds, when declared. */
+  firstByteTimeoutMs?: number
+  /** Per-chain idle (inter-chunk) deadline override in milliseconds, when declared. */
+  idleTimeoutMs?: number
+  /** Per-chain full-pass count before surfacing an error, when declared. */
+  rounds?: number
   /** Retire switch; a disabled group stays visible (as disabled) but never resolves. */
   disabled: boolean
   /** Where the group came from: a settings row, or the composition's built-in inventory. */
@@ -641,6 +653,14 @@ function parseChainRaw(
     ? Math.floor(attemptsValue)
     : undefined
   const onCut = raw.onCut === 'continue' ? 'continue' as const : raw.onCut === 'failover' ? 'failover' as const : undefined
+  const millis = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined
+  const roundsValue = raw.rounds
+  const rounds = typeof roundsValue === 'number' && Number.isFinite(roundsValue) && roundsValue >= 1
+    ? Math.floor(roundsValue)
+    : undefined
+  const firstByteTimeoutMs = millis(raw.firstByteTimeoutMs)
+  const idleTimeoutMs = millis(raw.idleTimeoutMs)
   return {
     disabled,
     chain: Object.freeze({
@@ -651,6 +671,9 @@ function parseChainRaw(
       ...(fallbackLinks.length > 0 ? { fallbackLinks: Object.freeze(fallbackLinks) } : {}),
       ...(attempts !== undefined ? { attempts } : {}),
       ...(onCut !== undefined ? { onCut } : {}),
+      ...(firstByteTimeoutMs !== undefined ? { firstByteTimeoutMs } : {}),
+      ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
+      ...(rounds !== undefined ? { rounds } : {}),
     }),
   }
 }
@@ -859,6 +882,9 @@ export class ModelChainsResolver implements ModelChainsService {
         ]),
         ...(chain.attempts !== undefined ? { attempts: chain.attempts } : {}),
         ...(chain.onCut !== undefined ? { onCut: chain.onCut } : {}),
+        ...(chain.firstByteTimeoutMs !== undefined ? { firstByteTimeoutMs: chain.firstByteTimeoutMs } : {}),
+        ...(chain.idleTimeoutMs !== undefined ? { idleTimeoutMs: chain.idleTimeoutMs } : {}),
+        ...(chain.rounds !== undefined ? { rounds: chain.rounds } : {}),
         disabled,
         source: migration === undefined ? source : 'builtin',
         ...migration === undefined && source === 'settings' && Object.hasOwn(this.builtin, id)

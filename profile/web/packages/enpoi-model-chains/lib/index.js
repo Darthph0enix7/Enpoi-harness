@@ -191,6 +191,11 @@ function parseChainRaw(id, raw, warn) {
   const attemptsValue = raw.attempts;
   const attempts = typeof attemptsValue === "number" && Number.isFinite(attemptsValue) && attemptsValue >= 1 ? Math.floor(attemptsValue) : void 0;
   const onCut = raw.onCut === "continue" ? "continue" : raw.onCut === "failover" ? "failover" : void 0;
+  const millis = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : void 0;
+  const roundsValue = raw.rounds;
+  const rounds = typeof roundsValue === "number" && Number.isFinite(roundsValue) && roundsValue >= 1 ? Math.floor(roundsValue) : void 0;
+  const firstByteTimeoutMs = millis(raw.firstByteTimeoutMs);
+  const idleTimeoutMs = millis(raw.idleTimeoutMs);
   return {
     disabled,
     chain: Object.freeze({
@@ -200,7 +205,10 @@ function parseChainRaw(id, raw, warn) {
       ...selectors.length > 0 ? { selectors: Object.freeze(selectors) } : {},
       ...fallbackLinks.length > 0 ? { fallbackLinks: Object.freeze(fallbackLinks) } : {},
       ...attempts !== void 0 ? { attempts } : {},
-      ...onCut !== void 0 ? { onCut } : {}
+      ...onCut !== void 0 ? { onCut } : {},
+      ...firstByteTimeoutMs !== void 0 ? { firstByteTimeoutMs } : {},
+      ...idleTimeoutMs !== void 0 ? { idleTimeoutMs } : {},
+      ...rounds !== void 0 ? { rounds } : {}
     })
   };
 }
@@ -361,6 +369,9 @@ var ModelChainsResolver = class {
         ]),
         ...chain.attempts !== void 0 ? { attempts: chain.attempts } : {},
         ...chain.onCut !== void 0 ? { onCut: chain.onCut } : {},
+        ...chain.firstByteTimeoutMs !== void 0 ? { firstByteTimeoutMs: chain.firstByteTimeoutMs } : {},
+        ...chain.idleTimeoutMs !== void 0 ? { idleTimeoutMs: chain.idleTimeoutMs } : {},
+        ...chain.rounds !== void 0 ? { rounds: chain.rounds } : {},
         disabled,
         source: migration === void 0 ? source : "builtin",
         ...migration === void 0 && source === "settings" && Object.hasOwn(this.builtin, id) ? { overridesBuiltin: true } : {},

@@ -667,29 +667,43 @@ describe('fail-open behavior', () => {
 })
 
 
-describe('tool optimization planner deadlines and failover (W102)', () => {
-  function fakeStream(chunks: readonly unknown[], hang: boolean) {
-    let index = 0
-    return {
-      [Symbol.asyncIterator]() { return this },
-      next() {
-        if (hang) return new Promise<never>(() => {})
-        return Promise.resolve(index < chunks.length
-          ? { done: false as const, value: chunks[index++] }
-          : { done: true as const, value: undefined })
-      },
-      return() { return Promise.resolve({ done: true as const, value: undefined }) },
-    }
-  }
-
-  const liveChunks = [
-    { type: 'block-start', index: 0, blockType: 'text' },
-    { type: 'block-end', index: 0, block: { type: 'text', text: '{"note":"ok"}' } },
-    { type: 'finish', reason: { kind: 'stop' } },
-  ]
-
-  function plannerContext(stallHang: boolean, liveHang: boolean) {
+describe('tool optimization planner deadlines and failover (W102/w106)', () => {
+  /** Adapter that stalls until its attempt aborts, then answers the fallback. */
+  async function plannerContext(stallHang: boolean, liveHang: boolean) {
+    const { default: LlmRuntime } = await import('@deepseek-ai/dsh-llm')
+    const { LlmAdapter } = await import('@deepseek-ai/dsh-llm')
     const calls = { stall: 0, live: 0 }
+    const liveChunks = [
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'block-end', index: 0, block: { type: 'text', text: '{"note":"ok"}' } },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ]
+    class PlannerAdapter extends LlmAdapter {
+      stream(options: { provider: string; signal?: AbortSignal }) {
+        if (options.provider === 'stall') calls.stall += 1
+        else calls.live += 1
+        const hang = options.provider === 'stall' ? stallHang : liveHang
+        const signal = options.signal
+        return (async function* () {
+          if (hang) {
+            await new Promise<never>((_, reject) => {
+              const stop = (): void => { reject(signal?.reason ?? new Error('aborted')) }
+              if (signal?.aborted === true) { stop(); return }
+              signal?.addEventListener('abort', stop, { once: true })
+            })
+          }
+          yield* liveChunks as never
+        })()
+      }
+    }
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0, firstByteTimeoutMs: 50, idleTimeoutMs: 50 })
+    ctx.llm.registerAdapter(['stall', 'live'], new PlannerAdapter())
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'group'
+        ? { id, links: [{ provider: 'stall', model: 'a' }, { provider: 'live', model: 'b' }] }
+        : undefined,
+    } as never)
     const settings = readToolOptimizationSettings({
       toolOptimization: {
         timeoutMs: 1000,
@@ -699,36 +713,12 @@ describe('tool optimization planner deadlines and failover (W102)', () => {
         maxOutputTokens: 400,
       },
     })
-    const ctx: any = {
-      get: (name: string) => {
-        if (name === 'llm') {
-          return {
-            stream: (options: { provider: string }) => {
-              if (options.provider === 'stall') {
-                calls.stall += 1
-                return fakeStream([], stallHang)
-              }
-              calls.live += 1
-              return fakeStream(liveChunks, liveHang)
-            },
-          }
-        }
-        if (name === 'modelChains') {
-          return {
-            resolve: (id: string) => id === 'group'
-              ? { links: [{ provider: 'stall', model: 'a' }, { provider: 'live', model: 'b' }] }
-              : undefined,
-          }
-        }
-        return undefined
-      },
-    }
     return { ctx, calls, settings }
   }
 
   it('fails over from a stalled first group link and returns the second answer', async () => {
-    const { ctx, calls, settings } = plannerContext(true, false)
-    const planner = createLlmPlanner(ctx, settings)
+    const { ctx, calls, settings } = await plannerContext(true, false)
+    const planner = createLlmPlanner(ctx as never, settings)
     const startedAt = Date.now()
     const output = await planner({} as PlannerInput, { provider: 'stall', model: 'a', chain: 'group' })
     expect(output).toBe('{"note":"ok"}')
@@ -738,8 +728,8 @@ describe('tool optimization planner deadlines and failover (W102)', () => {
   })
 
   it('reports a failure only after every group link is tried', async () => {
-    const { ctx, calls, settings } = plannerContext(true, true)
-    const planner = createLlmPlanner(ctx, settings)
+    const { ctx, calls, settings } = await plannerContext(true, true)
+    const planner = createLlmPlanner(ctx as never, settings)
     const error = await planner({} as PlannerInput, { provider: 'stall', model: 'a', chain: 'group' })
       .catch((caught: unknown) => caught)
     expect(error).toBeInstanceOf(Error)
