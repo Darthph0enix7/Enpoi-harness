@@ -1,5 +1,6 @@
 /** W66 seam adapters: plugin roles use the registry and are fully disposed. */
 import { expect, it } from 'vitest'
+import { JARVIS_ROLES } from '../src/prompt.ts'
 import { registerJarvisRoles, type JarvisOwnedRole } from '../src/roles.ts'
 
 it('registers errand and organizer through ctx.subagentRoles and disposes both', async () => {
@@ -52,17 +53,19 @@ it('skips an identical mirrored role entry instead of writing the profile on eve
   const writes: unknown[] = []
   const identical = {
     label: 'Errand',
-    persona: 'You are Jarvis\'s errand runner. Perform browser and device actions the orchestrator assigns: open pages, fill forms, operate paired devices through the available peers, and bring back evidence (URLs, screenshots, exact values). Work only within the assigned errand; do not widen scope, make purchases, send messages or change account settings without an explicit instruction. Report what you did and what you observed, and say plainly when an action failed or was refused.',
+    persona: JARVIS_ROLES.errand.persona,
     group: 'specialists',
     spawnable: true,
     origin: 'enpoi-jarvis',
+    tools: { available: [...JARVIS_ROLES.errand.tools] },
   }
   const sameOrganizer = {
     label: 'Organizer',
-    persona: 'You are Jarvis\'s organizer. Work on the operator\'s calendar, Tasks, rules, automations and the university feed. Read before writing; plan the exact set of changes; then apply only the events, tasks or rules the job names. Never invent courses, deadlines or meetings. When an automation is requested, save it so it can run again, and state its trigger and effect. Verify every write and report the exact objects created, changed or left untouched.',
+    persona: JARVIS_ROLES.organizer.persona,
     group: 'specialists',
     spawnable: true,
     origin: 'enpoi-jarvis',
+    tools: { available: [...JARVIS_ROLES.organizer.tools] },
   }
   const ctx = {
     get: (name: string) => name === 'settings' ? {

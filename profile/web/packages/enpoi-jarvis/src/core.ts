@@ -167,7 +167,7 @@ export const DEFAULT_READ_ONLY_TOOLS: readonly string[] = [
   'read', 'read_image', 'glob', 'grep',
   'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource',
   'ask_user_question', 'todo_read', 'web_search', 'web_fetch',
-  'mcp', 'memory_search', 'skill',
+  'mcp', 'jarvis_memory_search', 'coding_memory_search', 'skill',
   'mcp__jarvis-hub__knowledge_search', 'mcp__jarvis-hub__knowledge_facts',
   'mcp__jarvis-hub__calendar_agenda', 'mcp__jarvis-hub__calendar_events_list',
   'mcp__jarvis-hub__tasks_list', 'mcp__jarvis-hub__devices_status',

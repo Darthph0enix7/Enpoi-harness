@@ -79,7 +79,7 @@ export function resolveJarvisMemoryPath(configured: string): string {
 const CATEGORIES = ['RULES', 'ARCHITECTURE', 'CONSTRAINTS', 'CONFIG_VALUES', 'NAMING', 'PROJECT'] as const
 
 /** Register the Jarvis-scoped memory tools over the Jarvis store. */
-export function registerPresetMemoryTools(ctx: Context, memory: JarvisMemory, options: { searchOtherStores: boolean }): void {
+export function registerPresetMemoryTools(ctx: Context, memory: JarvisMemory, _options: { searchOtherStores: boolean } = { searchOtherStores: false }): void {
   const factsSchema = {
     type: 'object', additionalProperties: false,
     properties: {
@@ -101,7 +101,7 @@ export function registerPresetMemoryTools(ctx: Context, memory: JarvisMemory, op
   } as const
 
   ctx.tools.register({
-    name: 'memory_save',
+    name: 'jarvis_memory_save',
     description: 'Save one durable fact to the Jarvis memory store (separate from coding memory). One self-contained sentence, <=400 chars, no secrets.',
     parameters: {
       type: 'object',
@@ -147,7 +147,7 @@ export function registerPresetMemoryTools(ctx: Context, memory: JarvisMemory, op
             title: fact.slice(0, 200),
             body: fact,
             trigger: category,
-            evidence: 'memory_save in Jarvis session (local Jarvis memory cache)',
+            evidence: 'jarvis_memory_save in Jarvis session (local Jarvis memory cache)',
             confidence: 0.9,
             payload: { fact, category, ...tags === '' ? {} : { tags } },
           })
@@ -162,8 +162,8 @@ export function registerPresetMemoryTools(ctx: Context, memory: JarvisMemory, op
   } as never)
 
   ctx.tools.register({
-    name: 'memory_search',
-    description: 'Search the Jarvis memory store (separate from coding memory). Returns saved facts with id, category, origin, date, state and trust. With memory.searchOtherStores enabled, read-only matches from the coding memory store are included and labelled.',
+    name: 'jarvis_memory_search',
+    description: 'Search the Jarvis memory store (separate from coding memory). Returns saved facts with id, category, origin, date, state and trust. Use coding_memory_search for the coding sessions\' shared memory store.',
     parameters: {
       type: 'object',
       properties: {
@@ -189,23 +189,13 @@ export function registerPresetMemoryTools(ctx: Context, memory: JarvisMemory, op
         id: fact.id, category: fact.category, origin: fact.origin,
         savedAt: new Date(fact.createdAt).toISOString(), state: String(fact.state), trust: fact.trust, fact: fact.fact,
       }))
-      if (options.searchOtherStores) {
-        const other = searchOtherMemoryStore(codingMemoryPath(), query, limit)
-        for (const fact of other) {
-          if (rows.some(row => row.id === fact.id)) continue
-          rows.push({
-            id: fact.id, category: fact.category, origin: `coding:${fact.origin}`,
-            savedAt: new Date(fact.createdAt).toISOString(), state: fact.state, trust: fact.trust, fact: fact.fact,
-          })
-        }
-      }
       const facts = rows.slice(0, limit)
       return { facts, note: `${facts.length} fact(s)`, ...rows.length > limit ? { omitted: rows.length - limit } : {} }
     },
   } as never)
 
   ctx.tools.register({
-    name: 'memory_confirm',
+    name: 'jarvis_memory_confirm',
     description: 'Confirm (commit) a Jarvis memory fact by id.',
     parameters: { type: 'object', properties: { id: { type: 'string', description: 'Fact id' } }, required: ['id'] },
     output: {
@@ -223,7 +213,7 @@ export function registerPresetMemoryTools(ctx: Context, memory: JarvisMemory, op
   } as never)
 
   ctx.tools.register({
-    name: 'memory_rescind',
+    name: 'jarvis_memory_rescind',
     description: 'Rescind (tombstone) a Jarvis memory fact by id or content hash.',
     parameters: { type: 'object', properties: { id: { type: 'string', description: 'Fact id' }, reason: { type: 'string', description: 'Optional reason' } }, required: ['id'] },
     output: {
@@ -238,6 +228,41 @@ export function registerPresetMemoryTools(ctx: Context, memory: JarvisMemory, op
       const id = String(args.id ?? '')
       const ok = memory.rescind(id, String(args.reason ?? ''))
       return ok ? { rescinded: true } : { rescinded: false, note: `No active fact with id ${id}` }
+    },
+  } as never)
+
+  // One read-only pointer into the coding sessions' shared memory (owner
+  // decision, doc 117 §5.5 rec 3): Jarvis never registers the coding memory_*
+  // tools; this single search surface is the only coding-memory access.
+  ctx.tools.register({
+    name: 'coding_memory_search',
+    description: 'Read-only search of the coding sessions\' shared memory store (separate from Jarvis memory). Returns matching facts labelled with origin; it never writes, confirms or rescinds.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'What you are looking for — natural language or keywords' },
+        limit: { type: 'integer', description: 'Max results' },
+      },
+      required: ['query'],
+    },
+    output: {
+      schema: factsSchema,
+      render: (_args: unknown, raw: unknown) => {
+        const v = raw as { facts?: { id: string; category: string; origin: string; savedAt: string; state: string; trust: string; fact: string }[] }
+        const rows = Array.isArray(v.facts) ? v.facts.map(f => `• ${f.id} ${f.category} [${f.origin} ${f.savedAt}] state=${f.state} trust=${f.trust} — ${f.fact}`) : []
+        return [{ type: 'text', text: rows.join('\n') || 'No matching coding memory.' }]
+      },
+    },
+    isConcurrencySafe: () => true,
+    async execute(args: Record<string, unknown>) {
+      const query = String(args.query ?? '')
+      const rawLimit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.trunc(args.limit) : 10
+      const limit = Math.max(1, Math.min(50, rawLimit))
+      const facts = searchOtherMemoryStore(codingMemoryPath(), query, limit).map(fact => ({
+        id: fact.id, category: fact.category, origin: `coding:${fact.origin}`,
+        savedAt: new Date(fact.createdAt).toISOString(), state: fact.state, trust: fact.trust, fact: fact.fact,
+      }))
+      return { facts, note: `${facts.length} fact(s)` }
     },
   } as never)
 }
@@ -339,7 +364,16 @@ export function readToolManifest(toolsDir: string): { tools: ManifestTool[]; err
       if (!/^[a-z0-9_]+$/u.test(id)) { errors.push(`entry ${String(index)}: invalid id`); continue }
       if (description === '') { errors.push(`${id}: description required`); continue }
       if (command === '') { errors.push(`${id}: command required`); continue }
-      const toolName = typeof r.name === 'string' && r.name.trim() !== '' ? r.name.trim() : `jarvis_${id}`
+      const explicitName = typeof r.name === 'string' && r.name.trim() !== '' ? r.name.trim() : ''
+      // Compatibility migration: an older manifest named a script tool
+      // `jarvis_<id>` explicitly (the old default prefix). Rewrite those to
+      // `jarvis_user_<id>` so the `jarvis` group stays disjoint from
+      // `jarvis-admin`; reserved admin/memory prefixes pass through verbatim.
+      const migrated = explicitName.startsWith('jarvis_')
+        && !/^jarvis_(?:user_|memory_|settings_|mcp_|skill_|tool_|role_|seat_groups_|learning_)/u.test(explicitName)
+        ? `jarvis_user_${explicitName.slice('jarvis_'.length)}`
+        : explicitName
+      const toolName = migrated !== '' ? migrated : `jarvis_user_${id}`
       if (seen.has(toolName)) { errors.push(`${id}: duplicate tool name ${toolName}`); continue }
       seen.add(toolName)
       const args = Array.isArray(r.args) ? r.args.map(String) : []
@@ -384,7 +418,7 @@ export function registerPresetToolsDir(
   }
 
   const register = (tool: ManifestTool): void => {
-    const toolName = tool.name ?? `jarvis_${tool.id}`
+    const toolName = tool.name ?? `jarvis_user_${tool.id}`
     const properties: Record<string, unknown> = {}
     const required: string[] = []
     for (const [key, param] of Object.entries(tool.params ?? {})) {
@@ -458,14 +492,14 @@ export function registerPresetToolsDir(
   const reload = (): void => {
     const { tools, errors } = readToolManifest(toolsDir)
     if (errors.length > 0) log?.(`[enpoi-jarvis] jarvis tools manifest errors: ${errors.join('; ')}`)
-    const next = new Map(tools.map(tool => [tool.name ?? `jarvis_${tool.id}`, tool]))
+    const next = new Map(tools.map(tool => [tool.name ?? `jarvis_user_${tool.id}`, tool]))
     for (const [name, dispose] of [...registered]) {
       if (next.has(name)) continue
       try { dispose() } catch { /* already gone */ }
       registered.delete(name)
     }
     for (const tool of tools) {
-      const name = tool.name ?? `jarvis_${tool.id}`
+      const name = tool.name ?? `jarvis_user_${tool.id}`
       if (registered.has(name)) continue
       try { register(tool) } catch (error) {
         log?.(`[enpoi-jarvis] could not register jarvis tool ${tool.id}: ${error instanceof Error ? error.message : String(error)}`)
@@ -491,7 +525,7 @@ export function registerPresetToolsDir(
 
   return {
     reload,
-    list: () => current.map(tool => ({ name: tool.name ?? `jarvis_${tool.id}`, description: tool.description, command: tool.command })),
+    list: () => current.map(tool => ({ name: tool.name ?? `jarvis_user_${tool.id}`, description: tool.description, command: tool.command })),
     dispose: () => {
       if (timer !== undefined) clearTimeout(timer)
       watcher?.close()
@@ -546,8 +580,9 @@ the job's \`changes[]\` automatically. Use \`jarvis_learning_suggest\` for
 proposed notes/skills/tools/automations/facts with evidence (kind, title,
 body, trigger, evidence, confidence; returned in \`suggestions[]\`). Record a
 learning whenever the job taught a reusable login sequence, procedure,
-correction or preference; \`memory_save\` facts are also sent as \`fact\`
-suggestions and stay in the local Jarvis memory cache.
+correction or preference; \`jarvis_memory_save\` facts are also sent as \`fact\`
+suggestions and stay in the local Jarvis memory cache. Use \`coding_memory_search\` for
+read-only lookups in the coding sessions' shared memory.
 
 Deletions need the operator's explicit request: \`jarvis_mcp_remove\`,
 \`jarvis_skill_delete\`, \`jarvis_tool_remove\` and \`jarvis_role_remove\`
@@ -570,8 +605,16 @@ widens the role's surface.
 export function seedShippedSkills(skillsDir: string): void {
   const dir = join(skillsDir, 'harness-authoring')
   const file = join(dir, 'SKILL.md')
-  if (existsSync(file)) return
   try {
+    if (existsSync(file)) {
+      // Live reference migration: an older seeded copy cited the pre-rename
+      // `memory_save`; rewrite only the shipped skill file, never an
+      // operator-authored one outside this exact path.
+      const current = readFileSync(file, 'utf8')
+      const rewritten = current.replace(/(?<!jarvis_)\bmemory_(save|search|confirm|rescind)\b/gu, 'jarvis_memory_$1')
+      if (rewritten !== current) writeFileSync(file, rewritten)
+      return
+    }
     mkdirSync(dir, { recursive: true })
     writeFileSync(file, HARNESS_AUTHORING_SKILL)
   } catch { /* best effort; the skills directory may be unwritable in a probe */ }

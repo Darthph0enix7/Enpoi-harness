@@ -366,7 +366,7 @@ it('downgrades extended suggestions for the strict hub when resultSuggestionDeta
   expect(prepareSuggestionForWire(note, false)).toEqual(note)
 })
 
-it('memory_save records a fact learning suggestion for the hub and keeps the local cache', async () => {
+it('jarvis_memory_save records a fact learning suggestion for the hub and keeps the local cache', async () => {
   const root = mkdtempSync(join(tmpdir(), 'jarvis-mem-'))
   roots.push(root)
   const memory = new JarvisMemory(join(root, 'memory.db'))
@@ -382,7 +382,7 @@ it('memory_save records a fact learning suggestion for the hub and keeps the loc
     recordChange: () => {},
     recordSuggestion: (_sessionId, suggestion) => { recorded.push(suggestion) },
   })
-  const saved = await tools.get('memory_save')!.execute(
+  const saved = await tools.get('jarvis_memory_save')!.execute(
     { fact: 'The lab printer queue is printer-3.', category: 'PROJECT', tags: 'printer' },
     { agent: { session: { id: 'sess-job-1' } } },
   ) as { saved: boolean; id: string }

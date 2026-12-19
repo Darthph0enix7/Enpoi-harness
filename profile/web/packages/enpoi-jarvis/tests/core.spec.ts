@@ -375,14 +375,15 @@ it('reports the optional mcp status extension with servers and per-session tools
   await core.shutdown()
 })
 
-it('classifies the harness mcp tool and memory_search as read-only for effects', async () => {
+it('classifies the harness mcp tool, Jarvis memory search and coding memory search as read-only for effects', async () => {
   const { core, events } = makeCore()
   await core.start()
   const jobId = jid('mcpread')
   await core.handle({ type: 'job.submit', requestId: rid('mr1'), jobId, fence: 1, goal: 'read only tools', context })
   await waitFor(events, event => event.type === 'job.accepted')
   core.hooks.toolCall(jobId, 'mcp')
-  core.hooks.toolCall(jobId, 'memory_search')
+  core.hooks.toolCall(jobId, 'jarvis_memory_search')
+  core.hooks.toolCall(jobId, 'coding_memory_search')
   core.hooks.turnEnd(jobId, 'done', 'Listed servers.')
   const result = await waitFor(events, event => event.type === 'job.result' && event.jobId === jobId)
   expect(result).toMatchObject({ status: 'done', effects: 'none' })

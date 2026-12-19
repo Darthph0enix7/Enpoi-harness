@@ -623,7 +623,7 @@ export class JarvisAdmin {
       errors: manifest.errors,
       tools: manifest.tools.map(tool => ({
         id: tool.id,
-        name: tool.name ?? `jarvis_${tool.id}`,
+        name: tool.name ?? `jarvis_user_${tool.id}`,
         description: tool.description,
         command: tool.command,
         args: [...(tool.args ?? [])],
@@ -739,7 +739,7 @@ export class JarvisAdmin {
       }
     }
     const timeoutMs = typeof request.timeoutMs === 'number' && Number.isFinite(request.timeoutMs) && request.timeoutMs > 0 ? Math.min(request.timeoutMs, 600_000) : 60_000
-    const name = typeof request.name === 'string' && request.name.trim() !== '' ? request.name.trim() : `jarvis_${id}`
+    const name = typeof request.name === 'string' && request.name.trim() !== '' ? request.name.trim() : `jarvis_user_${id}`
     const row: Record<string, unknown> = { id, name, description, command, args: finalArgs, params, timeoutMs, ...request.readOnly === true ? { readOnly: true } : {} }
     try {
       this.writeManifest(manifest.shape, [...manifest.rows, row])
