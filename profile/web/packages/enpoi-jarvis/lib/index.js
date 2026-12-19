@@ -3660,7 +3660,9 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
       "write",
       "present",
       "answer_child",
-      "escalate_to_user"
+      "escalate_to_user",
+      "optimize_tools",
+      "run_session_script"
     ]
   },
   {
