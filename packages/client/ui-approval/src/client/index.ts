@@ -51,6 +51,23 @@ async function answerApproval(
   globalAsks: GlobalAskStore,
 ): Promise<ClientApprovalOutcome> {
   const sessionId = ctx.sessions.scopeOf(owner)
+  // A forwarded child ask (including one dispatched while the root sits
+  // between turns) reaches the operator through the desktop notification
+  // center too, when that UI is composed and the preference is on.
+  if (request.origin !== undefined) {
+    const notifier = ctx.get?.('approvalNotifications') as {
+      notifyApproval?: (event: { id: string; sessionId: string; toolName: string; role?: string }) => void
+    } | undefined
+    const rootId = request.origin.rootSessionId ?? sessionId
+    if (typeof rootId === 'string' && rootId !== '') {
+      notifier?.notifyApproval?.({
+        id: `${request.origin.sessionId}:${request.originCallId ?? request.callId ?? request.reason ?? request.toolName}`,
+        sessionId: rootId,
+        toolName: request.toolName,
+        ...(request.origin.label === undefined ? {} : { role: request.origin.label }),
+      })
+    }
+  }
   // Deliver the session card only in the window actually showing that
   // Session. A window with another Session open (or none) gets the frame-wide
   // card instead, so a peer ask is never invisible just because the operator

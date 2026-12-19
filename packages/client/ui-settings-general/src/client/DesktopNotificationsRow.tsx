@@ -16,11 +16,12 @@ export interface DesktopNotificationsRowInjected {
 
 type OptionField = Exclude<keyof NotificationPreferences, 'enabled'>
 
-const OPTIONS: readonly { field: OptionField; title: 'notifications.includeSubagents.title' | 'notifications.whenFocused.title' | 'notifications.onFailures.title' | 'notifications.contextSummaries.title'; description: 'notifications.includeSubagents.description' | 'notifications.whenFocused.description' | 'notifications.onFailures.description' | 'notifications.contextSummaries.description' }[] = [
+const OPTIONS: readonly { field: OptionField; title: 'notifications.includeSubagents.title' | 'notifications.whenFocused.title' | 'notifications.onFailures.title' | 'notifications.contextSummaries.title' | 'notifications.approvals.title'; description: 'notifications.includeSubagents.description' | 'notifications.whenFocused.description' | 'notifications.onFailures.description' | 'notifications.contextSummaries.description' | 'notifications.approvals.description' }[] = [
   { field: 'includeSubagents', title: 'notifications.includeSubagents.title', description: 'notifications.includeSubagents.description' },
   { field: 'notifyWhenFocused', title: 'notifications.whenFocused.title', description: 'notifications.whenFocused.description' },
   { field: 'notifyOnFailures', title: 'notifications.onFailures.title', description: 'notifications.onFailures.description' },
   { field: 'includeContextSummaries', title: 'notifications.contextSummaries.title', description: 'notifications.contextSummaries.description' },
+  { field: 'includeApprovals', title: 'notifications.approvals.title', description: 'notifications.approvals.description' },
 ]
 
 /**

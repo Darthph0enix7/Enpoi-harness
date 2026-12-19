@@ -1217,6 +1217,8 @@ export interface Config {
   snippetChars?: number
   /** Minimum fused score for a hint. */
   hintThreshold?: number
+  /** Clean one-line gist length (characters) in a hint. */
+  hintGistChars?: number
   /** Turns between automatic hint blocks; 1 injects every turn. */
   hintIntervalTurns?: number
   /** Deterministic pre-edit hint. */
