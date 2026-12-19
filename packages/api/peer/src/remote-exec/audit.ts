@@ -24,9 +24,11 @@ export const DEFAULT_EXEC_AUDIT_MAX_BYTES = 2 * 1_048_576
 /** One audited execution or write. Never carries file contents or stdin. */
 export interface ExecAuditEntry {
   readonly at: number
-  readonly kind: 'exec' | 'write' | 'denied'
+  readonly kind: 'exec' | 'write' | 'denied' | 'admin'
   readonly caller: string
   readonly alias: string
+  /** Admin action name (`info`, `update:check`, `restart`) when `kind` is `admin`. */
+  readonly action?: string
   readonly command?: string
   readonly path?: string
   readonly cwd?: string

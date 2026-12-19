@@ -20,7 +20,7 @@
 
 export const HOST_DEFAULTS_DIGEST = '4279da5be15406b3acb244167a5ea62b9abdfee5751333fc2d208351d8c815b3'
 
-export const MIRROR_SOURCE_DIGEST = 'e491c8115f981d74dfc96b87e0e97c4552ba75036b9ec11dea612189fe395fc1'
+export const MIRROR_SOURCE_DIGEST = 'a28a795a68850b49a21d89c4962b0376e8b2e3a942da4c2c07c56e7721aa6100'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
@@ -328,7 +328,7 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
     label: 'Peer admin',
     purpose: 'peer model discovery, remote session settings, providers, and debug',
     mode: 'on-demand',
-    members: Object.freeze(['peer_models', 'peer_switch_model', 'peer_settings_get', 'peer_settings_set', 'peer_providers', 'peer_debug']),
+    members: Object.freeze(['peer_models', 'peer_switch_model', 'peer_settings_get', 'peer_settings_set', 'peer_providers', 'peer_debug', 'peer_device_info', 'peer_update', 'peer_restart']),
     preAttach: Object.freeze([]),
     enabled: true,
   }),
@@ -440,7 +440,7 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
 ])
 
 /** Tools blocked by the read-only session execution veto (`READ_ONLY_VETO_TOOLS`). */
-export const READ_ONLY_VETO_TOOLS: readonly string[] = Object.freeze(['bash', 'edit', 'write', 'str_replace_editor', 'peer_switch_model', 'peer_ask', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_settings_set', 'peer_exec', 'peer_fs_write'])
+export const READ_ONLY_VETO_TOOLS: readonly string[] = Object.freeze(['bash', 'edit', 'write', 'str_replace_editor', 'peer_switch_model', 'peer_ask', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_settings_set', 'peer_exec', 'peer_fs_write', 'peer_update', 'peer_restart'])
 
 /** Tools the shipped seat guard denies per seat (`SHIPPED_SEAT_TOOL_DENY`). */
 export const SHIPPED_SEAT_TOOL_DENY: Readonly<Record<string, readonly string[]>> = Object.freeze({
@@ -457,6 +457,7 @@ export const SHIPPED_SEAT_TOOL_POLICY: Readonly<Record<string, Readonly<Record<s
     'peer_cancel': 'allow',
     'peer_create': 'allow',
     'peer_debug': 'allow',
+    'peer_device_info': 'allow',
     'peer_dispatch': 'allow',
     'peer_exec': 'allow',
     'peer_find': 'allow',
@@ -467,6 +468,7 @@ export const SHIPPED_SEAT_TOOL_POLICY: Readonly<Record<string, Readonly<Record<s
     'peer_fs_write': 'allow',
     'peer_models': 'allow',
     'peer_providers': 'allow',
+    'peer_restart': 'allow',
     'peer_result': 'allow',
     'peer_sessions': 'allow',
     'peer_settings_get': 'allow',
@@ -474,6 +476,7 @@ export const SHIPPED_SEAT_TOOL_POLICY: Readonly<Record<string, Readonly<Record<s
     'peer_status': 'allow',
     'peer_switch_model': 'allow',
     'peer_sysinfo': 'allow',
+    'peer_update': 'allow',
   }),
 })
 

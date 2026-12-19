@@ -116,6 +116,8 @@ import { PeerSessionShareStore } from './share-store.ts'
 import { HARNESS_VERSION } from './version.ts'
 import { PeerAskRegistry, summarizeApprovalArguments } from './registry.ts'
 import { PeerExecService } from './remote-exec/service.ts'
+import { PeerAdminService } from './admin/service.ts'
+import { PeerDashboardService } from './admin/dashboard.ts'
 import { PeerShareService } from './share-service.ts'
 import {
   applyPeerSettings,
@@ -374,6 +376,7 @@ export const PEER_CAPABILITY_LEDGER: Readonly<Record<PeerCapability, 'served' | 
   // The settings surface needs a mounted settings provider and the live LLM
   // registry (for the provider directory); a host without either omits it.
   'settings-control': 'served',
+  'device-admin': 'served',
 }
 
 /**
@@ -827,6 +830,16 @@ export class PeerService extends TypertRemoteService {
       // may pre-provide `peerExecApproval`; this only fills the default.
       installExecApprovalSeam(ctx)
       new PeerExecService(ctx, { pairings: this.pairings })
+    }
+    // Remote device administration (peer.admin.*) shares the same pairing
+    // store and credential context; it is a self-contained module like exec.
+    if ((ctx as unknown as { get?: (key: string) => unknown }).get?.('peerAdminService') === undefined) {
+      new PeerAdminService(ctx, { pairings: this.pairings })
+    }
+    // Owner-facing device dashboard (peerAdmin namespace): Settings → Connections
+    // reads every paired device and drives the admin surface above.
+    if ((ctx as unknown as { get?: (key: string) => unknown }).get?.('peerDashboardService') === undefined) {
+      new PeerDashboardService(ctx, { pairings: this.pairings })
     }
     ctx.effect(() => {
       const onConnectionRequest = (
@@ -4509,6 +4522,7 @@ export class PeerService extends TypertRemoteService {
     const jobBindingsServed = this.jobBindings.isAvailable() && receiptsServed
     const profileIdentityServed = this.ctx.get('peerProfileIdentity') !== undefined
     const exportRootServed = this.isExportRootAvailable() && this.jobBindings.isAvailable()
+    const adminServed = (this.ctx as unknown as { get?: (key: string) => unknown }).get?.('peerAdminService') !== undefined
     return PEER_CAPABILITIES.filter(capability =>
       (routingServed || !ROUTING_CAPABILITIES.includes(capability))
       && (usageServed || !TOKEN_CEILING_CAPABILITIES.includes(capability))
@@ -4517,6 +4531,7 @@ export class PeerService extends TypertRemoteService {
       && (profileIdentityServed || !PROFILE_IDENTITY_CAPABILITIES.includes(capability))
       && (exportRootServed || !EXPORT_ROOT_CAPABILITIES.includes(capability))
       && (this.registry.isAvailable() || !['answer-routing', 'durable-asks', 'ask-idempotent-answer'].includes(capability))
+      && (adminServed || capability !== 'device-admin')
       && (capability !== 'shape-digest' || this.resolved.schemaDigest === PEER_SCHEMA_DIGEST))
   }
 

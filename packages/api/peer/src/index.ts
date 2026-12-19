@@ -222,6 +222,12 @@ export {
 export { HARNESS_VERSION } from './version.ts'
 export type * from './types.ts'
 export { PeerExecService, type PeerExecServiceDeps } from './remote-exec/service.ts'
+export {
+  PeerAdminService, localSleepMode, localUpdateService, readLocalDeviceInfo, writeRestartMarker,
+  type LocalDeviceFacts, type LocalDeviceInfoOptions, type PeerAdminServiceDeps,
+} from './admin/service.ts'
+export { PeerDashboardService, SELF_DEVICE_KEY, adminClientFor, describePeerAdminError, hintFor, isDialablePairing, type PeerDashboardServiceDeps } from './admin/dashboard.ts'
+export type * from './admin/types.ts'
 export type * from './remote-exec/types.ts'
 
 export { PeerService as default } from './host.ts'

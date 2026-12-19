@@ -696,11 +696,25 @@ export class PeerClient {
     return await this.rpc<T>(method, args)
   }
 
-  private async rpc<T>(method: string, args: unknown): Promise<T> {
+  /**
+   * Call one unary method on another Typert namespace over the same carrier
+   * (e.g. `peer.admin` device administration). The bearer, seal, and endpoint
+   * failover are identical to the `peer.*` calls so a pairing authenticates one
+   * way for every device-management namespace.
+   * @param namespace - wire namespace, e.g. `peer.admin`.
+   * @param method - method export name.
+   * @param args - request object (wrapped under `{ request }` on the wire).
+   * @returns the host's value.
+   */
+  async invokeNamespace<T>(namespace: string, method: string, args: unknown): Promise<T> {
+    return await this.rpc<T>(method, args, namespace)
+  }
+
+  private async rpc<T>(method: string, args: unknown, namespace = 'peer'): Promise<T> {
     let last: unknown
     for (const candidate of this.candidates) {
       try {
-        const value = await this.rpcAt<T>(candidate, method, args)
+        const value = await this.rpcAt<T>(candidate, method, args, namespace)
         // Remember the route that answered so a follow stream and later calls
         // keep using a reachable transport instead of the dead first address.
         this.endpoint = candidate
@@ -719,12 +733,12 @@ export class PeerClient {
     return this.endpoint
   }
 
-  private async rpcAt<T>(target: string, method: string, args: unknown): Promise<T> {
-    const endpoint = `${target}/api/peer/${method}`
+  private async rpcAt<T>(target: string, method: string, args: unknown, namespace = 'peer'): Promise<T> {
+    const endpoint = `${target}/api/${namespace}/${method}`
     const envelope = {
       type: 'client-request',
       rpcId: `peer-${randomToken()}`,
-      method: `peer/${method}`,
+      method: `${namespace}/${method}`,
       // SRC-derived descriptors name the business parameter `request`, so the
       // wire args object wraps the payload under that name. A parameterless
       // method (`syncManifest`) takes no wrapper at all.
