@@ -1228,6 +1228,28 @@ describe('mapStopReason / mapUsage', () => {
     }))).toMatchObject({ kind: 'error', failure: { code: 'AUTH' } })
   })
 
+  it('maps live subscription-ended, expired-key, and retired-model wordings to their own classes', () => {
+    const subscription = "permission_error: The OpenCode Go subscription for this API key's workspace has ended."
+    expect(mapStopReason(assistant({ stopReason: 'error', errorMessage: subscription })))
+      .toMatchObject({ kind: 'error', failure: { code: ENTITLEMENT_GATED_CODE } })
+    for (const expired of [
+      'api_key_expired: This API key has expired. Please create a new API key.',
+      'This API key has expired',
+      'invalid_grant: refresh token revoked',
+    ]) {
+      expect(mapStopReason(assistant({ stopReason: 'error', errorMessage: expired })))
+        .toMatchObject({ kind: 'error', failure: { code: 'AUTH' } })
+    }
+    for (const retired of [
+      '410: {"type":"ModelDeprecated","message":"Model muse-ember-1.1-free has been deprecated. Use muse-ember-1.1 instead."}',
+      'This model is not available in your region.',
+      'unknown model definitely-not-real',
+    ]) {
+      expect(mapStopReason(assistant({ stopReason: 'error', errorMessage: retired })))
+        .toMatchObject({ kind: 'error', failure: { code: 'UNKNOWN_MODEL' } })
+    }
+  })
+
   it.each([
     'other side closed',
     'HTTP2 request did not get a response',

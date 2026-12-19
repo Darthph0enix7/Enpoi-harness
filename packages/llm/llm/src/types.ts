@@ -53,6 +53,50 @@ export type {
   UserMessage,
 } from './message.ts'
 
+/** Structured failure category reported by a credential pool attempt executor. */
+export type LlmPoolFailureCategory =
+  | 'auth'
+  | 'subscription'
+  | 'entitlement'
+  | 'quota'
+  | 'rate_limit'
+  | 'model_unavailable'
+  | 'timeout'
+  | 'idle'
+  | 'stream_closed'
+  | 'malformed'
+  | 'provider_5xx'
+  | 'unknown'
+
+/** Scope a pool failure belongs to: one key, the model, or the whole provider. */
+export type LlmPoolFailureScope = 'key' | 'model' | 'provider'
+
+/** One failed identity attempt inside a pooled request. */
+export interface LlmPoolAttemptFailure {
+  /** Pool identity id that was attempted. */
+  readonly identity: string
+  /** Classified category of this attempt's failure. */
+  readonly category: LlmPoolFailureCategory
+  /** Human-readable detail for diagnostics. */
+  readonly detail: string
+}
+
+/**
+ * Structured outcome of a pooled attempt ladder, carried on a terminal pool
+ * failure so the chain runtime, quota parking, and status surfaces can route
+ * by cause instead of collapsing every exhaustion into a rate limit.
+ */
+export interface LlmPoolFailureSummary {
+  /** Dominant failure category across the attempts. */
+  readonly category: LlmPoolFailureCategory
+  /** Scope the dominant category belongs to. */
+  readonly scope: LlmPoolFailureScope
+  /** Epoch milliseconds of the soonest known reset/cooldown expiry, when any. */
+  readonly resetAt?: number
+  /** One record per attempted identity, in attempt order. */
+  readonly attempts: readonly LlmPoolAttemptFailure[]
+}
+
 /** Serializable provider or transport failure facts; policy decides whether they are retryable. */
 export interface LlmFailure {
   /** Human-readable provider or transport failure. */
@@ -82,6 +126,11 @@ export interface LlmFailure {
    * selected occurrences in an `image/offload` event and retries the step.
    */
   readonly offloadImages?: number
+  /**
+   * Structured credential-pool failure, when the attempt ran through a pooled
+   * adapter. Present on exhaustion and on a post-commit pool failure.
+   */
+  readonly pool?: LlmPoolFailureSummary
 }
 
 /** Plain text visible to the end user. */
@@ -686,6 +735,12 @@ export interface LlmPoolIdentityStatus {
     resetTime?: string | number | null
     source?: string
   }
+  /** Pool health state derived from cooldown and long-lived auth/subscription failures. */
+  state?: 'ready' | 'cooling' | 'dead'
+  /** Short cause for a dead identity (e.g. "subscription ended"). */
+  stateDetail?: string
+  /** Epoch milliseconds when the identity was marked dead. */
+  deadSince?: number
 }
 
 /** Provider-owned pool management operations. */
@@ -1122,6 +1177,20 @@ export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {
    * requests leave it unset.
    */
   purpose?: Purpose
+  /**
+   * Per-attempt deadlines a caller may tighten for a pooled route (e.g. the
+   * model-chain link budget). Values larger than the route's configured
+   * deadlines never widen them; omitted fields keep the route defaults.
+   */
+  attemptDeadlines?: AttemptDeadlineOptions
+}
+
+/** Per-attempt deadline inputs settable by callers of pooled adapters. */
+export interface AttemptDeadlineOptions {
+  /** Milliseconds from attempt start until the first provider byte/frame. */
+  readonly firstByteMs?: number
+  /** Milliseconds of provider silence while an attempt stream read is outstanding. */
+  readonly idleMs?: number
 }
 
 export type { MessageId, ToolCallId, ProviderRequestId, LlmAttemptId, ReasoningEffortId } from './brand.ts'

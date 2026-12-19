@@ -122,6 +122,7 @@ function failureSnapshot(value: unknown): LlmFailure | undefined {
     const providerRetryAfterMs = candidate.providerRetryAfterMs
     const requestId = candidate.requestId
     const offloadImages = candidate.offloadImages
+    const pool = poolSnapshot(candidate.pool)
     if (typeof message !== 'string' || message.length === 0
       || typeof code !== 'string' || code.length === 0
       || (status !== undefined && (!Number.isInteger(status) || status < 100 || status > 599))
@@ -136,8 +137,38 @@ function failureSnapshot(value: unknown): LlmFailure | undefined {
       ...providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs },
       ...requestId === undefined ? {} : { requestId },
       ...offloadImages === undefined ? {} : { offloadImages },
+      ...pool === undefined ? {} : { pool },
     })
   } catch (_sdkFailureGetter) {
+    return undefined
+  }
+}
+
+/** Validate and detach one structured pool failure summary. */
+function poolSnapshot(value: unknown): import('./types.ts').LlmPoolFailureSummary | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  try {
+    const candidate = value as Partial<import('./types.ts').LlmPoolFailureSummary>
+    if (typeof candidate.category !== 'string' || candidate.category.length === 0
+      || typeof candidate.scope !== 'string' || candidate.scope.length === 0
+      || !Array.isArray(candidate.attempts)) return undefined
+    const attempts = []
+    for (const raw of candidate.attempts) {
+      if (typeof raw !== 'object' || raw === null) return undefined
+      const attempt = raw as Partial<import('./types.ts').LlmPoolAttemptFailure>
+      if (typeof attempt.identity !== 'string' || typeof attempt.category !== 'string'
+        || typeof attempt.detail !== 'string') return undefined
+      attempts.push(Object.freeze({ identity: attempt.identity, category: attempt.category, detail: attempt.detail }))
+    }
+    return Object.freeze({
+      category: candidate.category,
+      scope: candidate.scope,
+      ...typeof candidate.resetAt === 'number' && Number.isFinite(candidate.resetAt)
+        ? { resetAt: candidate.resetAt }
+        : {},
+      attempts: Object.freeze(attempts),
+    })
+  } catch (_poolSnapshotTrap) {
     return undefined
   }
 }

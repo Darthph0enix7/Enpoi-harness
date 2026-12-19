@@ -458,6 +458,7 @@ export function PoolProviderCardExtras(props: PoolProviderCardExtrasProps): Reac
                 <ul className={styles['poolList']}>
                   {pool.identities.map((identity, index) => {
                     const status = statuses.find(candidate => candidate.id === identity.id)
+                    const dead = status?.state === 'dead'
                     const cooling = status !== undefined && status.cooldownUntil > now
                     const authFailed = status?.lastStatus === 401 || status?.lastStatus === 403
                     const disabled = identity.enabled === false
@@ -468,11 +469,13 @@ export function PoolProviderCardExtras(props: PoolProviderCardExtrasProps): Reac
                     const remaining = status?.quota?.remainingFraction
                     const rowClass = disabled
                       ? `${styles['poolRow']} ${styles['poolRowOff']}`
-                      : cooling
-                        ? `${styles['poolRow']} ${styles['poolRowCooling']}`
-                        : authFailed
-                          ? `${styles['poolRow']} ${styles['poolRowError']}`
-                          : styles['poolRow']
+                      : dead
+                        ? `${styles['poolRow']} ${styles['poolRowError']}`
+                        : cooling
+                          ? `${styles['poolRow']} ${styles['poolRowCooling']}`
+                          : authFailed
+                            ? `${styles['poolRow']} ${styles['poolRowError']}`
+                            : styles['poolRow']
                     return (
                       <li key={identity.id} className={rowClass}>
                         <span className={styles['poolPriority']} title={t('poolPriorityTitle', { n: index + 1 })}>{t('poolPriorityBadge', { n: index + 1 })}</span>
@@ -489,26 +492,36 @@ export function PoolProviderCardExtras(props: PoolProviderCardExtrasProps): Reac
                                   {t('poolOff')}
                                 </span>
                               )
-                              : cooling
+                              : dead && status !== undefined
                                 ? (
-                                  <span className={`${styles['poolPill']} ${styles['poolPillCooling']}`}>
-                                    <span className={`${styles['poolDot']} ${styles['poolDotCooling']}`} />
-                                    {cooldownSeconds > 60 ? t('poolCooldownMinutes', { minutes: Math.ceil(cooldownSeconds / 60) }) : t('poolCooldownSeconds', { seconds: cooldownSeconds })}
+                                  <span className={`${styles['poolPill']} ${styles['poolPillError']}`}>
+                                    <span className={`${styles['poolDot']} ${styles['poolDotError']}`} />
+                                    {t('poolDead', {
+                                      reason: status.stateDetail ?? 'credential rejected',
+                                      since: status.deadSince === undefined ? '' : new Date(status.deadSince).toLocaleString(),
+                                    })}
                                   </span>
                                 )
-                                : authFailed
+                                : cooling
                                   ? (
-                                    <span className={`${styles['poolPill']} ${styles['poolPillError']}`}>
-                                      <span className={`${styles['poolDot']} ${styles['poolDotError']}`} />
-                                      {t('poolAuth')}
+                                    <span className={`${styles['poolPill']} ${styles['poolPillCooling']}`}>
+                                      <span className={`${styles['poolDot']} ${styles['poolDotCooling']}`} />
+                                      {cooldownSeconds > 60 ? t('poolCooldownMinutes', { minutes: Math.ceil(cooldownSeconds / 60) }) : t('poolCooldownSeconds', { seconds: cooldownSeconds })}
                                     </span>
                                   )
-                                  : (
-                                    <span className={`${styles['poolPill']} ${styles['poolPillReady']}`}>
-                                      <span className={`${styles['poolDot']} ${styles['poolDotReady']}`} />
-                                      {t('poolReady')}
-                                    </span>
-                                  )}
+                                  : authFailed
+                                    ? (
+                                      <span className={`${styles['poolPill']} ${styles['poolPillError']}`}>
+                                        <span className={`${styles['poolDot']} ${styles['poolDotError']}`} />
+                                        {t('poolAuth')}
+                                      </span>
+                                    )
+                                    : (
+                                      <span className={`${styles['poolPill']} ${styles['poolPillReady']}`}>
+                                        <span className={`${styles['poolDot']} ${styles['poolDotReady']}`} />
+                                        {t('poolReady')}
+                                      </span>
+                                    )}
                             {remaining !== undefined && remaining !== null
                               ? (
                                 <span className={styles['poolQuota']} title={`${Math.round(remaining * 100)}%`}>
@@ -856,6 +869,7 @@ export function ModelsFooterExtras(props: ModelsFooterExtrasProps): ReactNode {
               <ul className={styles['quotaList']}>
                 {group.identities.map((identity) => {
                   const status = statuses[key]?.find(candidate => candidate.id === identity.id)
+                  const dead = status?.state === 'dead'
                   const cooling = status !== undefined && status.cooldownUntil > now
                   const remaining = status?.quota?.remainingFraction
                   const reset = formatReset(status?.quota?.resetTime)
@@ -878,14 +892,24 @@ export function ModelsFooterExtras(props: ModelsFooterExtrasProps): ReactNode {
                           </span>
                         )
                         : <span className={styles['poolTestMuted']}>{t('quotaNoQuota')}</span>}
-                      {cooling
+                      {dead && status !== undefined
                         ? (
-                          <span className={`${styles['poolPill']} ${styles['poolPillCooling']}`}>
-                            <span className={`${styles['poolDot']} ${styles['poolDotCooling']}`} />
-                            {cooldownSeconds > 60 ? t('poolCooldownMinutes', { minutes: Math.ceil(cooldownSeconds / 60) }) : t('poolCooldownSeconds', { seconds: cooldownSeconds })}
+                          <span className={`${styles['poolPill']} ${styles['poolPillError']}`}>
+                            <span className={`${styles['poolDot']} ${styles['poolDotError']}`} />
+                            {t('poolDead', {
+                              reason: status.stateDetail ?? 'credential rejected',
+                              since: status.deadSince === undefined ? '' : new Date(status.deadSince).toLocaleString(),
+                            })}
                           </span>
                         )
-                        : null}
+                        : cooling
+                          ? (
+                            <span className={`${styles['poolPill']} ${styles['poolPillCooling']}`}>
+                              <span className={`${styles['poolDot']} ${styles['poolDotCooling']}`} />
+                              {cooldownSeconds > 60 ? t('poolCooldownMinutes', { minutes: Math.ceil(cooldownSeconds / 60) }) : t('poolCooldownSeconds', { seconds: cooldownSeconds })}
+                            </span>
+                          )
+                          : null}
                       {reset !== undefined
                         ? <span className={styles['quotaReset']}>{t('quotaResets')} {reset}</span>
                         : null}

@@ -64,6 +64,7 @@ import type {
   LlmResolvedModelInfo,
   LlmErrorOptions,
   LlmFailure,
+  LlmPoolFailureSummary,
   ModelModality,
   PreparedAdapterCall,
   ReasoningEffortId as ReasoningEffortIdType,
@@ -85,13 +86,20 @@ import {
 } from './native-media.ts'
 import {
   CAPACITY_BACKOFF_TIERS_MS,
-  classifyFailure,
+  classifyPoolFailure,
   parseQuotaHeaders,
   PoolEngine,
   ROTATING_CLASSES,
+  summarizePoolFailure,
 } from './pool.ts'
-import type { PoolFailureClass } from './pool.ts'
-import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
+import type {
+  PoolAttemptRecord,
+  PoolClassifierRule,
+  PoolFailureClass,
+  PoolFailureClassification,
+  PoolFailureFacts,
+} from './pool.ts'
+import { idleWatchdog, TimeoutReason, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { PiAiModelCatalogFacts } from './catalog.ts'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { requestImageTarget, toPiContext } from './context.ts'
@@ -136,17 +144,67 @@ function attemptFailureFacts(failure: LlmFailure | undefined): LlmErrorOptions {
     ...failure.provider === undefined ? {} : { provider: failure.provider },
     ...failure.model === undefined ? {} : { model: failure.model },
     ...failure.offloadImages === undefined ? {} : { offloadImages: failure.offloadImages },
+    ...failure.pool === undefined ? {} : { pool: failure.pool },
   }
 }
 
 /** Throw a terminal failure while preserving the collected attempt it replaces. */
-function throwAttemptFailure(message: string, code: string, failure: LlmFailure | undefined): never {
+function throwAttemptFailure(
+  message: string,
+  code: string,
+  failure: LlmFailure | undefined,
+  pool?: LlmPoolFailureSummary,
+): never {
   throw new LlmError(message, code, {
     ...attemptFailureFacts(failure),
+    ...pool === undefined ? {} : { pool },
     ...failure === undefined ? {} : {
       cause: new LlmError(failure.message, failure.code, attemptFailureFacts(failure)),
     },
   })
+}
+
+/** Cancel an attempt's first-byte/idle timers safely. */
+function clearTimer(timer: ReturnType<typeof setTimeout> | undefined): undefined {
+  if (timer !== undefined) clearTimeout(timer)
+  return undefined
+}
+
+/** A caller-provided per-attempt deadline may only tighten the route's configured one. */
+function resolveAttemptDeadline(configured: number, requested: number | undefined): number {
+  if (requested === undefined || !Number.isFinite(requested) || requested <= 0) return configured
+  return Math.min(configured, requested)
+}
+
+/** Derive a stable failure code for a thrown attempt error when it carries none. */
+function failureCodeOf(
+  thrown: unknown,
+  classification: PoolFailureClassification,
+): string {
+  if (thrown instanceof LlmError) return thrown.failure.code
+  if (typeof thrown === 'object' && thrown !== null) {
+    const code = (thrown as { code?: unknown }).code
+    if (typeof code === 'string' && code.length > 0) return code
+  }
+  switch (classification.category) {
+    case 'stream_closed': return 'STREAM_CLOSED'
+    case 'malformed': return 'MALFORMED_RESPONSE'
+    case 'timeout':
+    case 'idle': return 'TIMEOUT'
+    case 'auth':
+    case 'subscription': return 'AUTH'
+    case 'entitlement': return 'ENTITLEMENT_GATED'
+    case 'quota':
+    case 'rate_limit': return 'RATE_LIMIT'
+    case 'model_unavailable': return 'PROVIDER_MODEL_OUTAGE'
+    case 'provider_5xx': return 'SERVER'
+    default: return 'UNKNOWN'
+  }
+}
+
+/** Build a LlmFailure snapshot for a thrown attempt error when one is carried. */
+function thrownFailure(thrown: unknown): LlmFailure | undefined {
+  return thrown instanceof LlmError ? thrown.failure : undefined
 }
 
 /** Whether deployment headers already carry a non-empty value for one header. */
@@ -205,6 +263,14 @@ export interface PiAiAdapterOptions {
    * Tests inject a smaller budget to exercise deadline paths.
    */
   poolDeadlineMs?: number
+  /** Pattern-table override for pool failure classification. */
+  classifierRules?: readonly PoolClassifierRule[]
+  /** Optional global cap on pool identities attempted per request when the profile sets none. */
+  poolMaxAttempts?: number
+  /** Default per-attempt first-byte deadline fallback when a profile omits one. */
+  attemptFirstByteTimeoutMs?: number
+  /** Default per-attempt idle deadline fallback when a profile omits one. */
+  attemptIdleTimeoutMs?: number
   /** Injectable clock for pool deadline and snapshot calculations; defaults to Date.now. */
   now?: () => number
   /**
@@ -810,6 +876,7 @@ export class PiAiAdapter extends LlmAdapter {
         apiKeyOverride: string | undefined,
         signal: AbortSignal,
         identityId?: string,
+        onActivity?: () => void,
       ): AsyncGenerator<StreamChunk> => {
         // One response record per attempt: a rotated-away identity's HTTP facts
         // must never describe the next attempt's failure. Body bytes keep the
@@ -817,7 +884,11 @@ export class PiAiAdapter extends LlmAdapter {
         // attempt signal stops reporting once this attempt is torn down so its
         // late bytes cannot mask the next attempt's silence.
         const capture = captureResponse(model.api, {
-          onStreamActivity: () => { watchdog.pulse(); reportAttemptActivity(options.signal) },
+          onStreamActivity: () => {
+            watchdog.pulse()
+            reportAttemptActivity(options.signal)
+            onActivity?.()
+          },
           activitySignal: signal,
         })
         return toStreamChunks(snapshot.models.streamSimple(model, sentContext, {
@@ -881,17 +952,89 @@ export class PiAiAdapter extends LlmAdapter {
             'MISSING_CREDENTIAL',
           )
         }
-        const maxAttempts = Math.min(resolvableOrder.length, 5)
+        // Default attempt cap covers every resolvable identity; only an
+        // explicit profile/plugin cap may shorten it.
+        const configuredMaxAttempts = profile.pool.maxAttempts ?? this.config.poolMaxAttempts
+        const maxAttempts = configuredMaxAttempts !== undefined
+          && Number.isFinite(configuredMaxAttempts) && configuredMaxAttempts >= 1
+          ? Math.min(resolvableOrder.length, Math.floor(configuredMaxAttempts))
+          : resolvableOrder.length
         const deadlineMs = this.config.poolDeadlineMs ?? 30_000
         const deadline = now() + deadlineMs
+        // Per-attempt deadlines live inside the route's request-wide idle
+        // window, and callers (model chain links) may tighten them further.
+        const routeFirstByteMs = profile.attemptFirstByteTimeoutMs
+          ?? this.config.attemptFirstByteTimeoutMs
+          ?? 45_000
+        const routeIdleMs = profile.attemptIdleTimeoutMs
+          ?? this.config.attemptIdleTimeoutMs
+          ?? 90_000
+        const firstByteTimeoutMs = Math.min(
+          resolveAttemptDeadline(routeFirstByteMs, options.attemptDeadlines?.firstByteMs),
+          profile.streamIdleTimeoutMs,
+        )
+        const idleTimeoutMs = Math.min(
+          resolveAttemptDeadline(routeIdleMs, options.attemptDeadlines?.idleMs),
+          profile.streamIdleTimeoutMs,
+        )
+        const classifierRules = this.config.classifierRules
+        const classify = (message: string, facts?: PoolFailureFacts): PoolFailureClassification =>
+          classifyPoolFailure(message, facts, classifierRules === undefined ? undefined : { rules: classifierRules })
         let attempts = 0
         let lastFailure = 'no identity was attempted'
         let lastFailureFacts: LlmFailure | undefined
         let lastFailedUsage: Extract<StreamChunk, { type: 'usage' }> | undefined
-        /** Failure class of every completed attempt, for the exhaustion summary. */
-        const attemptedFailureClasses: PoolFailureClass[] = []
+        /** Every attempted identity's structured failure record, in attempt order. */
+        const attemptRecords: PoolAttemptRecord[] = []
+        const recordFailureAttempt = (
+          identityId: string,
+          failureClass: PoolFailureClass,
+          classification: PoolFailureClassification,
+          detail: string,
+          status?: number,
+          skipEngine = false,
+        ): PoolAttemptRecord => {
+          let cooldownUntil: number | undefined
+          if (!skipEngine) {
+            cooldownUntil = engine.recordFailure(
+              options.provider,
+              identityId,
+              options.model,
+              failureClass,
+              detail,
+              status,
+              {
+                category: classification.category,
+                ...classification.resetHintMs === undefined ? {} : { resetHintMs: classification.resetHintMs },
+              },
+            ).cooldownUntil
+          }
+          const record: PoolAttemptRecord = {
+            identity: identityId,
+            category: classification.category,
+            scope: classification.scope,
+            failureClass,
+            detail: detail.slice(0, 500),
+            ...status === undefined ? {} : { status },
+            ...cooldownUntil !== undefined && cooldownUntil > now() ? { resetAt: cooldownUntil } : {},
+          }
+          attemptRecords.push(record)
+          return record
+        }
+        const buildSummary = (): LlmPoolFailureSummary => {
+          const summary = summarizePoolFailure(attemptRecords, now())
+          if (summary.resetAt !== undefined) return summary
+          let soonest: number | undefined
+          const attemptedIds = new Set(attemptRecords.map(record => record.identity))
+          for (const id of attemptedIds) {
+            const remaining = engine.cooldownRemaining(options.provider, id, options.model)
+            if (remaining > 0 && (soonest === undefined || remaining < soonest)) soonest = remaining
+          }
+          if (soonest === undefined) return summary
+          return Object.freeze({ ...summary, resetAt: now() + soonest })
+        }
         for (const candidate of resolvableOrder) {
-          if (attempts >= maxAttempts || now() > deadline) break
+          if (attempts >= maxAttempts) break
           if (upstream.aborted) {
             throw new LlmError('pi-ai request aborted by caller', 'ABORTED')
           }
@@ -907,19 +1050,46 @@ export class PiAiAdapter extends LlmAdapter {
           // Per-attempt teardown: a rotated-away request must not keep its
           // upstream connection open alongside the next attempt's.
           const attemptController = new AbortController()
-          const attemptSignal = AbortSignal.any([watchdog.signal, attemptController.signal])
-          const iterator = makeAttempt(keylessAttempt ? undefined : key, attemptSignal, identity.id)
+          const attemptIdle = idleWatchdog(upstream, idleTimeoutMs, 'LLM_ATTEMPT_IDLE_TIMEOUT')
+          const attemptSignal = AbortSignal.any([attemptIdle.signal, attemptController.signal])
+          let firstByteTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
+            attemptController.abort(new TimeoutReason('LLM_ATTEMPT_FIRST_BYTE_TIMEOUT', firstByteTimeoutMs))
+          }, firstByteTimeoutMs)
+          const markActivity = (): void => {
+            if (firstByteTimer !== undefined) {
+              firstByteTimer = clearTimer(firstByteTimer)
+            }
+            attemptIdle.pulse()
+          }
+          let iterator: AsyncGenerator<StreamChunk> | undefined
           let bufferedUsage: typeof lastFailedUsage
           let committed = false
           let abortedFinish: StreamChunk | undefined
           let failure: LlmFailure | undefined
+          let thrown: unknown
+          let abandoned = false
+          let timedOut: TimeoutReason | undefined
           try {
-            while (true) {
-              const result = await watchdog.next(iterator)
-              const timeout = timeoutOf(watchdog.signal, 'LLM_STREAM_IDLE_TIMEOUT')
-              if (timeout !== undefined) throw timeout
+            try {
+              iterator = makeAttempt(keylessAttempt ? undefined : key, attemptSignal, identity.id, markActivity)
+            } catch (error) {
+              thrown = error
+            }
+            while (thrown === undefined && iterator !== undefined) {
+              let result: IteratorResult<StreamChunk>
+              try {
+                result = await attemptIdle.next(iterator, { signal: attemptController.signal })
+              } catch (error) {
+                thrown = error
+                const first = timeoutOf(attemptController.signal, 'LLM_ATTEMPT_FIRST_BYTE_TIMEOUT')
+                const idle = timeoutOf(attemptIdle.signal, 'LLM_ATTEMPT_IDLE_TIMEOUT')
+                if (first !== undefined) { timedOut = first; abandoned = true }
+                else if (idle !== undefined) { timedOut = idle; abandoned = true }
+                break
+              }
               if (result.done) break
               const chunk = result.value
+              markActivity()
               if (!committed) {
                 if (chunk.type === 'usage') {
                   bufferedUsage = chunk
@@ -930,9 +1100,9 @@ export class PiAiAdapter extends LlmAdapter {
                   break
                 }
                 if (chunk.type === 'finish' && chunk.reason.kind === 'aborted') {
-                  // A cancelled or idle-timed-out attempt produced no answer:
-                  // it never commits, never records success, and never emits
-                  // the buffered usage as if the attempt had answered.
+                  // A cancelled or timed-out attempt produced no answer: it
+                  // never commits, never records success, and never emits the
+                  // buffered usage as if the attempt had answered.
                   abortedFinish = chunk
                   break
                 }
@@ -942,108 +1112,261 @@ export class PiAiAdapter extends LlmAdapter {
               }
               if (chunk.type === 'finish') {
                 if (chunk.reason.kind === 'error') {
-                  const midFailureClass = classifyFailure(chunk.reason.failure.message, chunk.reason.failure)
+                  const midFailure = chunk.reason.failure
+                  const midClassification = classify(midFailure.message, midFailure)
                   // A provider policy refusal is the request's own answer, not
                   // a credential event: leave the identity's counters alone.
                   // A keyless attempt's 401/403 is the route's own answer
                   // (e.g. a free tier that now demands a key), not a
                   // credential failure: there is no key to cool down.
-                  if (midFailureClass !== 'REFUSAL' && !(keylessAttempt && midFailureClass === 'AUTH')) {
-                    // Mid-stream failure: too late to rotate transparently,
-                    // but the state update steers the NEXT request away.
-                    engine.recordFailure(
-                      options.provider,
-                      identity.id,
-                      options.model,
-                      midFailureClass,
-                      chunk.reason.failure.message,
-                    )
+                  const skipEngine = midClassification.failureClass === 'REFUSAL'
+                    || (keylessAttempt && midClassification.failureClass === 'AUTH')
+                  recordFailureAttempt(
+                    identity.id,
+                    midClassification.failureClass,
+                    midClassification,
+                    midFailure.message,
+                    midFailure.status,
+                    skipEngine,
+                  )
+                  // Committed output cannot rotate; surface the structured
+                  // pool failure on the terminal chunk so the caller can retry
+                  // the step.
+                  const pool = buildSummary()
+                  yield {
+                    ...chunk,
+                    reason: {
+                      ...chunk.reason,
+                      failure: Object.freeze({ ...midFailure, pool }),
+                    },
                   }
+                  return
                 }
               }
               yield chunk
             }
           } finally {
-            if (!committed) {
-              try {
-                await iterator.return(undefined)
-              } catch (_abortedSdkTeardown) {
-                // Rotation owns teardown via attemptController; return-time abort cannot add an outcome.
+            firstByteTimer = clearTimer(firstByteTimer)
+            attemptIdle[Symbol.dispose]()
+            if (iterator !== undefined) {
+              if (abandoned) {
+                // Never await a demand the deadline already abandoned: an SDK
+                // that ignores abort could pin teardown for its own timeout.
+                void iterator.return(undefined).catch(() => {})
+              } else if (!committed) {
+                try {
+                  await iterator.return(undefined)
+                } catch (_abortedSdkTeardown) {
+                  // Rotation owns teardown via attemptController; return-time abort cannot add an outcome.
+                }
               }
             }
+            attemptController.abort('llm-pi-ai attempt finished')
           }
-          if (abortedFinish !== undefined) {
-            // Preserve the caller's cancellation as the terminal outcome; an
-            // idle deadline still wins as the adapter's own TIMEOUT.
-            const timeout = timeoutOf(watchdog.signal, 'LLM_STREAM_IDLE_TIMEOUT')
-            if (timeout !== undefined) throw timeout
+          const firstByteTimeout = timedOut !== undefined && timedOut.code === 'LLM_ATTEMPT_FIRST_BYTE_TIMEOUT'
+            ? timedOut
+            : timeoutOf(attemptController.signal, 'LLM_ATTEMPT_FIRST_BYTE_TIMEOUT')
+          const idleTimeoutReason = timedOut !== undefined && timedOut.code === 'LLM_ATTEMPT_IDLE_TIMEOUT'
+            ? timedOut
+            : timeoutOf(attemptIdle.signal, 'LLM_ATTEMPT_IDLE_TIMEOUT')
+          const attemptTimeout = firstByteTimeout ?? idleTimeoutReason
+          let failureClass: PoolFailureClass | undefined
+          let classification: PoolFailureClassification | undefined
+          let failureDetail = ''
+          let failureFacts: LlmFailure | undefined
+          let failureCode: string | undefined
+          let failureStatus: number | undefined
+          if (attemptTimeout !== undefined) {
+            const isFirstByte = attemptTimeout.code === 'LLM_ATTEMPT_FIRST_BYTE_TIMEOUT'
+            failureClass = 'UPSTREAM'
+            classification = {
+              failureClass,
+              category: isFirstByte ? 'timeout' : 'idle',
+              scope: 'key',
+            }
+            failureDetail = isFirstByte
+              ? `attempt first-byte timeout after ${firstByteTimeoutMs}ms`
+              : `attempt idle timeout after ${idleTimeoutMs}ms`
+            failureCode = 'TIMEOUT'
+          } else if (abortedFinish !== undefined && thrown === undefined && failure === undefined) {
+            // Preserve the caller's cancellation as the terminal outcome.
             yield abortedFinish
             return
+          } else if (thrown !== undefined) {
+            if (options.signal?.aborted === true || upstream.aborted) {
+              throw new LlmError('pi-ai request aborted by caller', 'ABORTED', { cause: thrown })
+            }
+            const thrownLlm = thrownFailure(thrown)
+            const detail = thrownLlm?.message
+              ?? (thrown instanceof Error ? thrown.message : String(thrown))
+            const thrownFacts: PoolFailureFacts = {
+              ...thrownLlm?.code === undefined ? {} : { code: thrownLlm.code },
+              ...thrownLlm?.status === undefined ? {} : { status: thrownLlm.status },
+              ...thrownLlm?.providerRetryAfterMs === undefined
+                ? {}
+                : { providerRetryAfterMs: thrownLlm.providerRetryAfterMs },
+            }
+            let classified = classify(detail, thrownFacts)
+            if (thrownLlm?.code === 'STREAM_CLOSED' || thrownLlm?.code === 'TRANSPORT') {
+              classified = { ...classified, failureClass: 'UPSTREAM', category: 'stream_closed', scope: 'key' }
+            } else if (thrownLlm?.code === 'MALFORMED_RESPONSE') {
+              classified = { ...classified, failureClass: 'UPSTREAM', category: 'malformed', scope: 'key' }
+            } else if (thrownLlm?.code === 'TIMEOUT') {
+              classified = { ...classified, failureClass: 'UPSTREAM', category: 'timeout', scope: 'key' }
+            }
+            classification = classified
+            failureClass = classified.failureClass
+            failureDetail = detail
+            failureFacts = thrownLlm
+            failureCode = failureCodeOf(thrown, classified)
+          } else if (failure !== undefined) {
+            classification = classify(failure.message, failure)
+            failureClass = classification.failureClass
+            failureDetail = failure.message
+            failureFacts = failure
+            failureCode = failure.code
+            failureStatus = failure.status
+          } else if (!committed) {
+            classification = { failureClass: 'UPSTREAM', category: 'stream_closed', scope: 'key' }
+            failureClass = 'UPSTREAM'
+            failureDetail = 'the attempt ended without a terminal event'
+            failureCode = 'STREAM_CLOSED'
+          } else {
+            return
           }
-          if (committed) return
-          const failureClass = classifyFailure(failure?.message ?? '', failure)
+          if (failureClass === undefined || classification === undefined) return
+          if (committed) {
+            // Output already reached the consumer: never rotate after commit;
+            // record the key failure and surface the structured failure.
+            const skipEngine = failureClass === 'REFUSAL'
+              || failureClass === 'MODEL_UNAVAILABLE'
+              || failureClass === 'GATEWAY_OUTAGE'
+              || (keylessAttempt && failureClass === 'AUTH')
+            recordFailureAttempt(
+              identity.id,
+              failureClass,
+              classification,
+              failureDetail,
+              failureStatus,
+              skipEngine,
+            )
+            const pool = buildSummary()
+            if (thrown instanceof LlmError) {
+              throw new LlmError(thrown.failure.message, thrown.failure.code, {
+                ...attemptFailureFacts(thrown.failure),
+                pool,
+                cause: thrown,
+              })
+            }
+            throw new LlmError(failureDetail, failureCode ?? 'UNKNOWN', {
+              ...attemptFailureFacts(failureFacts),
+              pool,
+              ...thrown === undefined ? {} : { cause: thrown },
+            })
+          }
           // A structured policy refusal is terminal and request-scoped: no
           // rotation, no cooldown, and no identity counters change. Keep the
           // provider's original message, code, status, and request id.
           if (failureClass === 'REFUSAL') {
+            recordFailureAttempt(
+              identity.id,
+              failureClass,
+              classification,
+              failureDetail,
+              failureStatus,
+              true,
+            )
             if (bufferedUsage !== undefined) yield bufferedUsage
             throwAttemptFailure(
-              failure?.message ?? 'provider refused the request under its content or usage policy',
+              failure?.message ?? failureDetail,
               failure?.code ?? POLICY_REFUSAL_CODE,
               failure,
+              buildSummary(),
             )
           }
-          attemptedFailureClasses.push(failureClass)
           // A keyless attempt has no credential to rotate or cool: a 401/403
           // is the route's own answer (e.g. a free tier that now demands a
           // key), so it ends the request terminally instead of burning pool
           // identities.
           if (keylessAttempt && failureClass === 'AUTH') {
+            recordFailureAttempt(
+              identity.id,
+              failureClass,
+              classification,
+              failureDetail,
+              failureStatus,
+              true,
+            )
             if (bufferedUsage !== undefined) yield bufferedUsage
             throwAttemptFailure(
               `llm-pi-ai: keyless provider "${options.provider}" answered an auth failure (AUTH):`
-              + ` ${failure?.message ?? 'unknown failure'}`,
+              + ` ${failureDetail}`,
               'AUTH',
               failure,
+              buildSummary(),
             )
           }
-          if (failure !== undefined) lastFailureFacts = failure
-          engine.recordFailure(options.provider, identity.id, options.model, failureClass, failure?.message ?? 'unknown failure')
-          lastFailure = failure?.message ?? lastFailure
+          if (failureFacts !== undefined) lastFailureFacts = failureFacts
           if (!ROTATING_CLASSES.has(failureClass)) {
-            // GATEWAY_OUTAGE / INVALID_REQUEST / POLICY: rotating cannot help —
-            // every identity hits the same gateway, payload, or route-wide
-            // server policy. POLICY is OpenCode's free-tier client gate, which
-            // is a property of the route itself and keeps its terminal code and
-            // explanation. Entitlement gates are identity-specific and rotate,
-            // so they never reach this branch.
+            // GATEWAY_OUTAGE / MODEL_UNAVAILABLE / INVALID_REQUEST / POLICY:
+            // rotating cannot help — every identity hits the same gateway,
+            // payload, retired/region-blocked model, or route-wide server
+            // policy. Model-scope failures never cool keys. POLICY is
+            // OpenCode's free-tier client gate, which is a property of the
+            // route itself and keeps its terminal code and explanation.
+            const skipEngine = failureClass === 'MODEL_UNAVAILABLE'
+              || failureClass === 'GATEWAY_OUTAGE'
+            recordFailureAttempt(
+              identity.id,
+              failureClass,
+              classification,
+              failureDetail,
+              failureStatus,
+              skipEngine,
+            )
+            lastFailure = failureDetail
             if (bufferedUsage !== undefined) yield bufferedUsage
             throwAttemptFailure(
               `llm-pi-ai: provider "${options.provider}" request failed without failover (${failureClass}): ${lastFailure}`
               + (failureClass === 'POLICY' ? ` — ${FREE_TIER_GATED_EXPLANATION}` : ''),
-              failureClass === 'GATEWAY_OUTAGE' ? 'PROVIDER_MODEL_OUTAGE'
+              failureClass === 'MODEL_UNAVAILABLE' || failureClass === 'GATEWAY_OUTAGE'
+                ? 'PROVIDER_MODEL_OUTAGE'
                 : failureClass === 'POLICY' ? FREE_TIER_GATED_CODE
-                  : 'INVALID_REQUEST',
-              failure,
+                  : failureClass === 'INVALID_REQUEST' ? 'INVALID_REQUEST'
+                    : failure?.code ?? failureClass,
+              failure ?? failureFacts,
+              buildSummary(),
             )
           }
+          recordFailureAttempt(
+            identity.id,
+            failureClass,
+            classification,
+            failureDetail,
+            failureStatus,
+          )
+          lastFailure = failureDetail
+          lastFailureFacts = failureFacts
           lastFailedUsage = bufferedUsage
           // A rotation the pool will actually make: another resolvable identity
           // remains and the attempt budget has not elapsed. The record is
           // durable before the next identity starts, so a caller sees the
           // rotation even when a later attempt answers.
           const nextIdentity = attempts < maxAttempts ? resolvableOrder[attempts] : undefined
-          const rotating = nextIdentity !== undefined && now() <= deadline
+          const rotating = nextIdentity !== undefined
           if (rotating && options.sessionId !== undefined) {
+            const carried = failure ?? failureFacts
             appendAttemptFailedRecord(this.config.attemptRecords?.(), options.sessionId, Object.freeze({
               provider: options.provider,
               model: options.model,
               identity: identity.id,
-              code: failure?.code ?? 'UNKNOWN',
-              message: failure?.message ?? 'the attempt ended without a terminal failure event',
+              code: carried?.code ?? failureCode ?? 'UNKNOWN',
+              message: carried?.message ?? (failureDetail.length > 0 ? failureDetail : 'the attempt ended without a terminal failure event'),
               next: Object.freeze({ identity: nextIdentity.id }),
-              ...failure?.status === undefined ? {} : { status: failure.status },
-              ...failure?.providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs: failure.providerRetryAfterMs },
+              ...carried?.status === undefined ? {} : { status: carried.status },
+              ...carried?.providerRetryAfterMs === undefined
+                ? {}
+                : { providerRetryAfterMs: carried.providerRetryAfterMs },
             }))
           }
           attemptController.abort('llm-pi-ai pool rotated to the next identity')
@@ -1051,7 +1374,7 @@ export class PiAiAdapter extends LlmAdapter {
             `llm-pi-ai: provider "${options.provider}" identity "${identity.id}" failed (${failureClass});`
             + (rotating ? ' rotating' : ' no attempts left'),
           )
-          if (failureClass === 'CAPACITY' && attempts < maxAttempts) {
+          if (failureClass === 'CAPACITY' && rotating) {
             const peekOrder = engine.orderFor(options.provider, profile.pool.identities, options.model, profile.pool.strategy, true)
             const othersHealthy = peekOrder.some(candidate2 => candidate2.id !== identity.id
               && engine.cooldownRemaining(options.provider, candidate2.id, options.model) === 0)
@@ -1120,15 +1443,15 @@ export class PiAiAdapter extends LlmAdapter {
           // Name the entitlement cause honestly: an all-gated pool is not a
           // generic outage, and a mixed pool should still say how many
           // identities the plan gate blocked.
-          const entitlementAttempts = attemptedFailureClasses
-            .filter(failure => failure === 'ENTITLEMENT').length
+          const entitlementAttempts = attemptRecords
+            .filter(record => record.failureClass === 'ENTITLEMENT').length
           if (entitlementAttempts > 0) {
-            enriched += entitlementAttempts === attemptedFailureClasses.length
+            enriched += entitlementAttempts === attemptRecords.length
               ? ` — ${ENTITLEMENT_GATED_EXPLANATION}`
-              : ` — ${entitlementAttempts} of ${attemptedFailureClasses.length} attempts were entitlement-gated`
+              : ` — ${entitlementAttempts} of ${attemptRecords.length} attempts were entitlement-gated`
           }
           if (lastFailedUsage !== undefined) yield lastFailedUsage
-          throwAttemptFailure(enriched, 'PROVIDER_POOL_EXHAUSTED', lastFailureFacts)
+          throwAttemptFailure(enriched, 'PROVIDER_POOL_EXHAUSTED', lastFailureFacts, buildSummary())
         }
       }
 

@@ -142,6 +142,26 @@ describe('RouteHealthLedger', () => {
     ).map(link => link.provider)).toEqual(['q', 'p'])
   })
 
+  it('maps an exhausted pool by its dominant category instead of always rate_limit', () => {
+    const now = () => 0
+    const health = ledger(now)
+    expect(health.recordFailure('auth-route', 'm', 'PROVIDER_POOL_EXHAUSTED', undefined, 'auth')).toBe(true)
+    expect(health.recordFailure('sub-route', 'm', 'PROVIDER_POOL_EXHAUSTED', undefined, 'subscription')).toBe(true)
+    expect(health.recordFailure('quota-route', 'm', 'PROVIDER_POOL_EXHAUSTED', undefined, 'quota')).toBe(true)
+    expect(health.recordFailure('model-route', 'm', 'PROVIDER_POOL_EXHAUSTED', undefined, 'model_unavailable')).toBe(false)
+    expect(health.recordFailure('server-route', 'm', 'PROVIDER_POOL_EXHAUSTED', undefined, 'provider_5xx')).toBe(true)
+    const entries = new Map(health.snapshot().map(entry => [entry.provider, entry]))
+    expect(entries.get('auth-route')).toMatchObject({ class: 'auth', coolingUntil: POLICY.authCooldownMs })
+    expect(entries.get('sub-route')).toMatchObject({ class: 'auth', coolingUntil: POLICY.authCooldownMs })
+    expect(entries.get('quota-route')).toMatchObject({ class: 'rate_limit', coolingUntil: POLICY.rateLimitCooldownMs })
+    expect(entries.get('server-route')).toMatchObject({ class: 'server', coolingUntil: POLICY.serverCooldownMs })
+    expect(entries.has('model-route')).toBe(false)
+    // Without a category the legacy rate_limit mapping still applies.
+    expect(health.recordFailure('legacy-route', 'm', 'PROVIDER_POOL_EXHAUSTED', 9_000)).toBe(true)
+    expect(health.snapshot().find(entry => entry.provider === 'legacy-route'))
+      .toMatchObject({ class: 'rate_limit', coolingUntil: 9_000 })
+  })
+
   it('ignores failure codes that carry no cooldown', () => {
     const health = ledger(() => 0)
     expect(health.recordFailure('p', 'm', 'BAD_REQUEST')).toBe(false)

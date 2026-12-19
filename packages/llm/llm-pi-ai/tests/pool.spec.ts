@@ -5,12 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   CAPACITY_BACKOFF_TIERS_MS,
   classifyFailure,
+  classifyPoolFailure,
   CLASS_COOLDOWN_MS,
   PoolEngine,
   parseQuotaHeaders,
   parseResetMs,
   ROTATING_CLASSES,
 } from '../src/pool.ts'
+import type { PoolClassifierRule } from '../src/pool.ts'
 
 /**
  * Holds renames so one test can keep a write between its temp-file write and
@@ -605,5 +607,175 @@ describe('capacity backoff tiers', () => {
     const pending = e.backoff(60_000, controller.signal)
     controller.abort(new Error('caller went away'))
     await expect(pending).rejects.toThrow('caller went away')
+  })
+})
+
+
+describe('pool classifier live wording and structured scope', () => {
+  const subscriptionEnded = "permission_error: The OpenCode Go subscription for this API key's workspace has ended."
+    + ' An owner or admin can get it back at https://opencode.ai/console/wrk_01'
+
+  it('maps live subscription-ended and expired-key strings to long rotating classes', () => {
+    const subscription = classifyPoolFailure(subscriptionEnded)
+    expect(subscription).toMatchObject({
+      failureClass: 'SUBSCRIPTION',
+      category: 'subscription',
+      scope: 'key',
+    })
+    expect(ROTATING_CLASSES.has(subscription.failureClass)).toBe(true)
+    expect(CLASS_COOLDOWN_MS.SUBSCRIPTION).toBe(6 * 3600_000)
+
+    for (const message of [
+      'api_key_expired: This API key has expired. Please create a new API key.',
+      'This API key has expired',
+      'invalid_grant: refresh token revoked',
+      'permission_error: credential expired',
+    ]) {
+      const result = classifyPoolFailure(message)
+      expect(result).toMatchObject({ failureClass: 'AUTH_DEAD', category: 'auth', scope: 'key' })
+      expect(ROTATING_CLASSES.has(result.failureClass)).toBe(true)
+    }
+    // permission_error with subscription wording is a subscription failure.
+    expect(classifyPoolFailure('permission_error: subscription expired')).toMatchObject({
+      failureClass: 'SUBSCRIPTION',
+      category: 'subscription',
+      scope: 'key',
+    })
+  })
+
+  it('distinguishes quota exhaustion with a reset from a generic 429 rate limit', () => {
+    const quota = classifyPoolFailure('Quota exhausted for this billing period. Resets in 2hr 30min.')
+    expect(quota).toMatchObject({ failureClass: 'QUOTA', category: 'quota', scope: 'key' })
+    expect(quota.resetHintMs).toBe((2 * 3600 + 30 * 60) * 1000)
+
+    const rate = classifyPoolFailure('429 rate limit exceeded. Resets in 46min.')
+    expect(rate).toMatchObject({ failureClass: 'QUOTA', category: 'rate_limit', scope: 'key' })
+
+    // A generic 429 keeps the short default cooldown even if the body mentions a reset.
+    const e = engine({ now: () => 1_000 })
+    const recorded = e.recordFailure(
+      'p', 'k', 'm', 'QUOTA', '429 rate limit exceeded. Resets in 46min.', 429,
+      { category: 'rate_limit', ...rate.resetHintMs === undefined ? {} : { resetHintMs: rate.resetHintMs } },
+    )
+    expect(recorded.cooldownUntil).toBe(1_000 + CLASS_COOLDOWN_MS.QUOTA)
+    expect(e.cooldownRemaining('p', 'k', 'm')).toBe(CLASS_COOLDOWN_MS.QUOTA)
+
+    // Quota with a reset honors the parsed window.
+    const q = classifyPoolFailure('Quota exhausted. Resets in 3h.')
+    const qe = engine({ now: () => 2_000 })
+    const qRecorded = qe.recordFailure(
+      'p', 'k', 'm', 'QUOTA', 'Quota exhausted. Resets in 3h.', 429,
+      { category: 'quota', ...q.resetHintMs === undefined ? {} : { resetHintMs: q.resetHintMs } },
+    )
+    expect(qRecorded.cooldownUntil).toBe(2_000 + 3 * 3600_000)
+  })
+
+  it('maps model-scope errors to a non-rotating model scope', () => {
+    for (const message of [
+      '410: {"type":"ModelDeprecated","message":"Model muse-ember-1.1-free has been deprecated. Use muse-ember-1.1 instead."}',
+      '410 Gone',
+      'This model is not available in your region.',
+      'unknown model definitely-not-real',
+      'The requested model was not found',
+    ]) {
+      const result = classifyPoolFailure(message)
+      expect(result.category).toBe('model_unavailable')
+      expect(result.scope).toBe('model')
+      expect(ROTATING_CLASSES.has(result.failureClass)).toBe(false)
+      expect(CLASS_COOLDOWN_MS[result.failureClass]).toBe(0)
+    }
+    // Existing gateway transient-model wording stays GATEWAY_OUTAGE, also model-scoped.
+    expect(classifyPoolFailure('The supported API model names are: a, b')).toMatchObject({
+      failureClass: 'GATEWAY_OUTAGE',
+      category: 'model_unavailable',
+      scope: 'model',
+    })
+  })
+
+  it('classifies 5xx/gateway failures as short-rotating provider_5xx', () => {
+    expect(classifyPoolFailure('500 Internal Server Error')).toMatchObject({
+      failureClass: 'UPSTREAM',
+      category: 'provider_5xx',
+      scope: 'provider',
+    })
+    expect(classifyPoolFailure('503 Service Unavailable')).toMatchObject({
+      failureClass: 'CAPACITY',
+      category: 'provider_5xx',
+      scope: 'provider',
+    })
+    expect(classifyPoolFailure('timeout waiting for upstream')).toMatchObject({
+      failureClass: 'UPSTREAM',
+      category: 'timeout',
+      scope: 'key',
+    })
+  })
+
+  it('accepts a settings-overridden pattern table', () => {
+    const rules: PoolClassifierRule[] = [{
+      id: 'custom-quota',
+      category: 'quota',
+      scope: 'key',
+      failureClass: 'QUOTA',
+      patterns: ['workspace credit exhausted'],
+    }]
+    expect(classifyFailure('workspace credit exhausted on key', undefined, rules)).toBe('QUOTA')
+    expect(classifyFailure('service overloaded', undefined, rules)).toBe('UPSTREAM')
+  })
+})
+
+describe('dead-key hygiene', () => {
+  const subscriptionEnded = "permission_error: The OpenCode Go subscription for this API key's workspace has ended."
+
+  it('exponentially backs off repeated same-class subscription failures and logs one dead row', () => {
+    let now = 1_000_000
+    const logs: string[] = []
+    const e = engine({
+      now: () => now,
+      log: (message) => { logs.push(message) },
+      cooldownOverrides: { SUBSCRIPTION: 6 * 3600_000 },
+      deadBackoffMaxMs: 24 * 3600_000,
+    })
+    const first = e.recordFailure('p', 'k', 'm', 'SUBSCRIPTION', subscriptionEnded, 403, { category: 'subscription' })
+    expect(first.cooldownUntil).toBe(now + 6 * 3600_000)
+    const status = e.identitiesStatus('p', [{ id: 'k', credentialRef: 'KEY_K' }])
+    expect(status[0]).toMatchObject({
+      state: 'dead',
+      stateDetail: 'subscription ended',
+      deadSince: now,
+    })
+    expect(status[0]?.cooldownUntil).toBe(first.cooldownUntil)
+
+    now += 1_000
+    const second = e.recordFailure('p', 'k', 'm', 'SUBSCRIPTION', subscriptionEnded, 403, { category: 'subscription' })
+    expect(second.cooldownUntil).toBe(now + 12 * 3600_000)
+    now += 1_000
+    const third = e.recordFailure('p', 'k', 'm', 'SUBSCRIPTION', subscriptionEnded, 403, { category: 'subscription' })
+    expect(third.cooldownUntil).toBe(now + 24 * 3600_000)
+    now += 1_000
+    const capped = e.recordFailure('p', 'k', 'm', 'SUBSCRIPTION', subscriptionEnded, 403, { category: 'subscription' })
+    expect(capped.cooldownUntil).toBe(now + 24 * 3600_000)
+    expect(logs.filter(line => line.includes('is dead')).length).toBe(1)
+
+    // A different class resets the same-class streak.
+    e.recordFailure('p', 'other', 'm', 'QUOTA', 'Resets in 1min.')
+    e.recordSuccess('p', 'k', 'm')
+    expect(e.identitiesStatus('p', [{ id: 'k', credentialRef: 'KEY_K' }])[0]).toMatchObject({ state: 'ready' })
+    const afterRecovery = e.recordFailure('p', 'k', 'm', 'SUBSCRIPTION', subscriptionEnded, 403, { category: 'subscription' })
+    expect(afterRecovery.cooldownUntil).toBe(now + 6 * 3600_000)
+  })
+
+  it('never probes a dead identity while a live sibling exists, even when the sibling is cooling', () => {
+    const now = 5_000_000
+    const e = engine({ now: () => now })
+    e.recordFailure('p', 'dead', 'm', 'SUBSCRIPTION', subscriptionEnded, 403, { category: 'subscription' })
+    e.recordFailure('p', 'live', 'm', 'QUOTA', 'Resets in 1min.', 429)
+    const order = e.orderFor('p', [
+      { id: 'dead', priority: 1 },
+      { id: 'live', priority: 2 },
+    ], 'm')
+    expect(order.map(identity => identity.id)).toEqual(['live'])
+    // When every remaining identity is dead the pool still probes them.
+    const allDead = e.orderFor('p', [{ id: 'dead', priority: 1 }], 'm')
+    expect(allDead.map(identity => identity.id)).toEqual(['dead'])
   })
 })

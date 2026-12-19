@@ -366,3 +366,54 @@ describe('manual model record metadata', () => {
     expect(configWith({ releaseDate: 2026 })).toThrow()
   })
 })
+
+
+describe('pool reliability config surface', () => {
+  it('accepts per-attempt deadlines, a pool attempt cap, classifier rules, and cooldowns', () => {
+    const raw = Config({
+      providers: {
+        'acme-gateway': {
+          api: 'openai-completions',
+          baseURL: 'https://acme.test',
+          models: [{ id: 'm' }],
+          attemptFirstByteTimeoutMs: 12_000,
+          attemptIdleTimeoutMs: 30_000,
+          pool: {
+            identities: [{ id: 'a', credentialRef: 'KEY_A' }],
+            maxAttempts: 2,
+          },
+        },
+      },
+      poolClassifierRules: [{
+        id: 'custom',
+        category: 'quota',
+        scope: 'key',
+        failureClass: 'QUOTA',
+        patterns: ['credit balance exhausted'],
+      }],
+      poolCooldowns: { SUBSCRIPTION: 12 * 3600_000 },
+    } as unknown as Options)
+    const provider = raw.providers.get()['acme-gateway']
+    expect(provider).toMatchObject({
+      attemptFirstByteTimeoutMs: 12_000,
+      attemptIdleTimeoutMs: 30_000,
+      pool: { maxAttempts: 2 },
+    })
+    expect(raw.poolClassifierRules).toEqual([expect.objectContaining({ id: 'custom', patterns: ['credit balance exhausted'] })])
+    expect(raw.poolCooldowns).toEqual({ SUBSCRIPTION: 12 * 3600_000 })
+    const resolved = resolveProfiles(raw.providers.get() as Options['providers'])
+    expect(resolved.get('acme-gateway')).toMatchObject({
+      attemptFirstByteTimeoutMs: 12_000,
+      attemptIdleTimeoutMs: 30_000,
+    })
+  })
+
+  it('rejects non-positive attempt deadlines and pool caps', () => {
+    const resolve = (profile: Record<string, unknown>) =>
+      () => resolveProfiles((routeWith(profile)() as { providers: Options['providers'] }).providers)
+    expect(resolve({ attemptFirstByteTimeoutMs: 0 })).toThrow(/attemptFirstByteTimeoutMs/)
+    expect(resolve({ attemptIdleTimeoutMs: -1 })).toThrow(/attemptIdleTimeoutMs/)
+    expect(resolve({ pool: { identities: [{ id: 'a', credentialRef: 'KEY_A' }], maxAttempts: 0 } }))
+      .toThrow(/maxAttempts/)
+  })
+})
