@@ -392,3 +392,51 @@ export function isEntitlementGatedError(detail: string): boolean {
     || /\bplan\s+(?:does\s+not|doesn'?t)\s+include\b/i.test(detail)
     || /\bupgrade\s+(?:your\s+)?plan\b/i.test(detail)
 }
+
+/**
+ * Recognize a subscription that has ended (possibly long ago) as delivered by
+ * live OpenCode Go responses: `permission_error: The OpenCode Go subscription
+ * for this API key's workspace has ended.` and sibling wordings. The identity
+ * is credential-specific, so a pool rotates away from it and parks it long.
+ * @param detail - provider error code/type/message text joined into one string.
+ * @returns true when the detail names an ended/expired subscription.
+ */
+export function isSubscriptionEndedError(detail: string): boolean {
+  return /\bsubscription\b[^\n]{0,120}\b(?:has\s+)?ended\b/i.test(detail)
+    || /\bsubscription\b[^\n]{0,80}\b(?:expired|inactive|cancell?ed|terminated|suspended)\b/i.test(detail)
+    || /\bpermission_error\b[^\n]{0,120}\bsubscription\b/i.test(detail)
+}
+
+/**
+ * Recognize an expired or revoked API credential: `api_key_expired`, `This API
+ * key has expired`, `invalid_grant`, and `permission_error` with expired
+ * wording. There is no transient recovery for the credential itself, so the
+ * pool parks the identity for the long auth window and rotates to a sibling.
+ * @param detail - provider error code/type/message text joined into one string.
+ * @returns true when the detail names an expired/revoked credential.
+ */
+export function isCredentialExpiredError(detail: string): boolean {
+  return /\bapi[_-]?key[_-]?expired\b/i.test(detail)
+    || /\b(?:this\s+)?api\s*key\s+(?:has\s+|is\s+)?expired\b/i.test(detail)
+    || /\b(?:api\s*key|credential|token)\b[^\n]{0,60}\b(?:has\s+|is\s+)?expired\b/i.test(detail)
+    || /\binvalid_grant\b/i.test(detail)
+    || /\bpermission_error\b[^\n]{0,120}\b(?:expired|expire[sd]?|revoked)\b/i.test(detail)
+}
+
+/**
+ * Recognize a model-level unavailability that no credential rotation can fix:
+ * a retired model (`410`, `ModelDeprecated`), a model blocked for the region,
+ * or an unknown model name. Pools fail fast to the model chain on these and
+ * never cool keys for them.
+ * @param detail - provider error code/type/message text joined into one string.
+ * @returns true when the detail names an unavailable model.
+ */
+export function isModelUnavailableError(detail: string): boolean {
+  return /(?:^|[^0-9])410(?:$|[^0-9])/.test(detail)
+    || /\bModelDeprecated\b/i.test(detail)
+    || /\bmodel\b[^\n]{0,80}\b(?:has\s+been\s+|was\s+)?deprecated\b/i.test(detail)
+    || /\b(?:not|un)\s*available\b[^\n]{0,80}\b(?:region|country|location|territory)\b/i.test(detail)
+    || /\bregion\b[^\n]{0,40}\b(?:blocked|unsupported|not\s+allowed|restricted)\b/i.test(detail)
+    || /\bunknown\s+model\b/i.test(detail)
+    || /\bmodel\b[^\n]{0,60}\b(?:does\s+not\s+exist|not\s+found|is\s+unknown|not\s+supported)\b/i.test(detail)
+}

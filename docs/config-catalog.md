@@ -2912,7 +2912,7 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-llm`
 
-- `source`: [`packages/llm/llm/src/index.ts:263`](../packages/llm/llm/src/index.ts)
+- `source`: [`packages/llm/llm/src/index.ts:279`](../packages/llm/llm/src/index.ts)
 
 ```ts config-catalog
 /**
@@ -3003,8 +3003,8 @@ export interface Config extends ProtocolConfig, ModelListingConfig {
 ## `@deepseek-ai/dsh-llm-pi-ai`
 
 - `inject`: `llm`
-- `refs`: `Api` (`@earendil-works/pi-ai`) · `CacheRetention` (`@earendil-works/pi-ai`) · [`LlmNativeFileEncoder`](../packages/llm/llm/src/index.ts) · [`LlmNativeFileMimeType`](../packages/llm/llm/src/index.ts) · [`LlmNativeFileTokenReserve`](../packages/llm/llm/src/index.ts) · `Model` (`@earendil-works/pi-ai`) · [`ModelModality`](../packages/llm/llm/src/index.ts) · `ModelThinkingLevel` (`@earendil-works/pi-ai`) · `OpenAICompletionsCompat` (`@earendil-works/pi-ai`) · [`RetryPolicyConfig`](../packages/llm/llm/src/index.ts) · `ThinkingBudgets` (`@earendil-works/pi-ai`) · `Transport` (`@earendil-works/pi-ai`) · `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/llm/llm-pi-ai/src/config.ts:361`](../packages/llm/llm-pi-ai/src/config.ts)
+- `refs`: `Api` (`@earendil-works/pi-ai`) · `CacheRetention` (`@earendil-works/pi-ai`) · [`LlmNativeFileEncoder`](../packages/llm/llm/src/index.ts) · [`LlmNativeFileMimeType`](../packages/llm/llm/src/index.ts) · [`LlmNativeFileTokenReserve`](../packages/llm/llm/src/index.ts) · [`LlmPoolFailureCategory`](../packages/llm/llm/src/index.ts) · [`LlmPoolFailureScope`](../packages/llm/llm/src/index.ts) · `Model` (`@earendil-works/pi-ai`) · [`ModelModality`](../packages/llm/llm/src/index.ts) · `ModelThinkingLevel` (`@earendil-works/pi-ai`) · `OpenAICompletionsCompat` (`@earendil-works/pi-ai`) · [`RetryPolicyConfig`](../packages/llm/llm/src/index.ts) · `ThinkingBudgets` (`@earendil-works/pi-ai`) · `Transport` (`@earendil-works/pi-ai`) · `Volatile` (`@deepseek-ai/cordis`)
+- `source`: [`packages/llm/llm-pi-ai/src/config.ts:376`](../packages/llm/llm-pi-ai/src/config.ts)
 
 ```ts config-catalog
 /** Plugin configuration: the provider routes this instance owns. */
@@ -3019,6 +3019,10 @@ export interface Config {
   modelDiscoveryTimeoutMs: number
   /** Largest model-listing reply accepted, in bytes (default 4 MiB). */
   modelDiscoveryMaxResponseBytes: number
+  /** Optional override of the pool failure pattern table. */
+  poolClassifierRules?: PoolClassifierRule[]
+  /** Per-class pool cooldown overrides in milliseconds. */
+  poolCooldowns?: Partial<Record<PoolFailureClass, number>>
 }
 
 /** Configuration for one pi-ai provider route; the `providers` dict key IS the route. */
@@ -3147,6 +3151,10 @@ export interface PiAiProviderProfile {
   websocketConnectTimeoutMs?: number
   /** Maximum provider silence while one stream read is outstanding; response-body bytes, including SSE keepalives, reset it. */
   streamIdleTimeoutMs?: number
+  /** Per-attempt deadline until the first provider byte/frame on a pooled route. */
+  attemptFirstByteTimeoutMs?: number
+  /** Per-attempt silence deadline while one attempt's stream read is outstanding. */
+  attemptIdleTimeoutMs?: number
   /**
    * Maximum base64-encoded image payload per request. When a request's
    * accumulated images exceed it, the oldest images are replaced by text
@@ -3182,12 +3190,45 @@ export interface PiAiProviderProfile {
   retryPolicy?: RetryPolicyConfig
 }
 
+/** One ordered row of the data-driven failure pattern table. */
+export interface PoolClassifierRule {
+  /** Stable row id for diagnostics/tests; optional for operator-added rows. */
+  readonly id?: string
+  /** Structured category reported to the chain and status surfaces. */
+  readonly category: LlmPoolFailureCategory
+  /** Scope the failure belongs to (key, model, or whole provider). */
+  readonly scope: LlmPoolFailureScope
+  /** Pool failure class driving rotation/cooldown. */
+  readonly failureClass: PoolFailureClass
+  /** Regular-expression sources (case-insensitive) matched against the failure text. */
+  readonly patterns?: readonly string[]
+  /** Shared vocabulary predicates ORed with {@link patterns}. */
+  readonly predicates?: readonly PoolClassifierPredicate[]
+}
+
+/** Why one attempt failed, and what the pool should do about it. */
+export type PoolFailureClass =
+  | 'AUTH'
+  | 'AUTH_DEAD'
+  | 'SUBSCRIPTION'
+  | 'QUOTA'
+  | 'CAPACITY'
+  | 'ENTITLEMENT'
+  | 'GATEWAY_OUTAGE'
+  | 'MODEL_UNAVAILABLE'
+  | 'INVALID_REQUEST'
+  | 'POLICY'
+  | 'REFUSAL'
+  | 'UPSTREAM'
+
 /** Multi-credential routing for one provider route. */
 export interface PiAiPoolConfig {
   /** Selection strategy; defaults to `priority-sticky`. Failure handling, cooldowns, and recovery are strategy-independent. */
   strategy?: PoolStrategy
   /** The route's credential identities (≥ 1, unique ids). */
   identities: PiAiPoolIdentity[]
+  /** Optional cap on identities attempted per request; defaults to every resolvable identity. */
+  maxAttempts?: number
 }
 
 /** One configured model entry: an id plus the catalog fields it overrides. */
@@ -3396,6 +3437,15 @@ export interface PiAiCompatProfile {
  * silently narrowing what a profile may declare.
  */
 export type PiAiModality = Model<Api>['input'][number] | ModelModality
+
+/** Shared predicate names available to the pattern table. */
+export type PoolClassifierPredicate =
+  | 'contextWindowExceeded'
+  | 'freeTierGated'
+  | 'entitlementGated'
+  | 'subscriptionEnded'
+  | 'credentialExpired'
+  | 'modelUnavailable'
 
 /** How the pool picks among healthy identities. */
 export type PoolStrategy =

@@ -24,7 +24,7 @@
 
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
-import { createMessage, type Message, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { createMessage, type Message, type StreamChunk, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type { CompartmentRecord, KeeperBlockVersion, LedgerEntry } from '@deepseek-ai/dsh-context-store'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session'
@@ -96,8 +96,6 @@ declare module '@deepseek-ai/dsh-llm' {
 
 /** Consecutive member failures that open a Keeper route circuit. */
 const KEEPER_CIRCUIT_FAILURES = 2
-/** How long an open Keeper circuit refuses the route before a probe. */
-const KEEPER_CIRCUIT_COOLDOWN_MS = 60_000
 /**
  * Failure text shapes that mean the seat itself is dead (bad/expired
  * credential, missing permission, ended subscription) rather than a transient
@@ -109,6 +107,43 @@ const KEEPER_DEAD_LINK_RE = new RegExp(
   + String.raw`|subscription|has ended|expired|invalid api key|not authorized|\b401\b|\b403\b)`,
   'iu',
 )
+
+/** Failure classes a Keeper link attempt can end in (telemetry/card reason vocabulary). */
+export type KeeperFailureCategory = 'timeout' | 'idle' | 'auth' | 'rate-limit' | 'invalid' | 'provider'
+
+/** Rate-limit / quota text shapes usable for telemetry classification. */
+const KEEPER_RATE_LIMIT_RE = new RegExp(
+  String.raw`(?:\brate[\s_-]?limit|too many requests|\b429\b|quota)`,
+  'iu',
+)
+
+/**
+ * Classify one Keeper attempt failure for visible telemetry: timeout, idle,
+ * auth, rate-limit, invalid output, or a generic provider error. Explicit
+ * validation errors always classify as `invalid`.
+ */
+export function classifyKeeperFailure(
+  reason: string,
+  errors?: readonly KeeperValidationError[],
+): KeeperFailureCategory {
+  if (errors !== undefined && errors.length > 0) return 'invalid'
+  if (/keeper idle timeout/iu.test(reason)) return 'idle'
+  if (/keeper (?:first-byte|attempt) timeout|stream idle timeout|\btimeout\b|timed out|deadline/iu.test(reason)) return 'timeout'
+  if (KEEPER_DEAD_LINK_RE.test(reason)) return 'auth'
+  if (KEEPER_RATE_LIMIT_RE.test(reason)) return 'rate-limit'
+  return 'provider'
+}
+
+/** Per-attempt deadline expiry that must fail over to the next link (soft failure). */
+class KeeperAttemptTimeout extends Error {
+  readonly category: 'timeout' | 'idle'
+
+  constructor(category: 'timeout' | 'idle', message: string) {
+    super(message)
+    this.name = 'KeeperAttemptTimeout'
+    this.category = category
+  }
+}
 
 /** Result of one background Keeper call for one chunk. */
 export type KeeperChunkResult =
@@ -124,7 +159,44 @@ export type KeeperChunkResult =
     readonly provider?: string
     readonly model?: string
     readonly errors?: readonly KeeperValidationError[]
+    /** Stable class of the failure for telemetry/card display. */
+    readonly category?: KeeperFailureCategory
   }
+
+/** One abandoned promise is ignored after a deadline wins; never surface it. */
+function swallowAbandoned(promise: Promise<unknown> | undefined): void {
+  try { void promise?.catch(() => undefined) } catch { /* teardown is best effort */ }
+}
+
+/**
+ * Bound one metadata promise without relying on its implementation to honor
+ * an abort signal. Returns `undefined` when the deadline or abort wins; the
+ * abandoned promise is swallowed so a late rejection never becomes unhandled.
+ */
+async function withMetadataDeadline<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let onAbort: (() => void) | undefined
+  const guard = Promise.resolve(promise)
+  swallowAbandoned(guard)
+  const deadline = new Promise<undefined>((resolve) => {
+    if (signal?.aborted === true) { resolve(undefined); return }
+    timer = setTimeout(() => { resolve(undefined) }, Math.max(1, timeoutMs))
+    if (signal !== undefined) {
+      onAbort = () => { resolve(undefined) }
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+  })
+  try {
+    return await Promise.race([guard, deadline])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+    if (signal !== undefined && onAbort !== undefined) signal.removeEventListener('abort', onAbort)
+  }
+}
 
 /** One chunk handed to a Keeper runner. */
 export interface KeeperRunInput {
@@ -672,17 +744,53 @@ export function trimAtHardBarriers(session: Session, span: FoldSpan): FoldSpan |
 
 /** Per-link metadata probe bound when validating a configured Keeper route. */
 const KEEPER_ROUTE_PROBE_TIMEOUT_MS = 2_000
+/** Bounded wait for a selector group whose catalogue is still loading. */
+const KEEPER_CHAIN_READY_TIMEOUT_MS = 2_000
 
-/** Resolve a group id (or a plain `provider/model` pair) through the optional registry. */
-function chainLinks(ctx: Context, id: string): { provider: string; model: string }[] {
-  const service = ctx.get('modelChains') as {
-    resolve?: (id: string) => { links?: readonly { provider: string; model: string }[] } | undefined
-  } | undefined
+/** Structural view of the optional `modelChains` service this runner resolves through. */
+interface KeeperModelChainsHandle {
+  resolve?: (id: string) => { links?: readonly { provider: string; model: string }[] } | undefined
+  resolveWhenReady?: (
+    id: string,
+    options?: { timeoutMs?: number; signal?: AbortSignal },
+  ) => Promise<{ links?: readonly { provider: string; model: string }[] } | undefined>
+}
+
+/**
+ * Resolve a group id (or a plain `provider/model` pair) through the optional
+ * registry. A declared selector group is resolved through `resolveWhenReady`
+ * (bounded) so its full live member list is used once the catalogue is ready;
+ * every declared member is kept in order — an unusable member fails over at
+ * attempt time instead of being silently dropped from the route.
+ */
+async function chainLinks(
+  ctx: Context,
+  id: string,
+  signal?: AbortSignal,
+): Promise<{ provider: string; model: string }[]> {
+  const service = ctx.get('modelChains') as KeeperModelChainsHandle | undefined
   let links: readonly { provider: string; model: string }[] = []
   try {
-    links = service?.resolve?.(id)?.links ?? []
+    if (typeof service?.resolveWhenReady === 'function') {
+      const ready = await withMetadataDeadline(
+        service.resolveWhenReady(id, {
+          timeoutMs: KEEPER_CHAIN_READY_TIMEOUT_MS,
+          ...(signal === undefined ? {} : { signal }),
+        }),
+        KEEPER_CHAIN_READY_TIMEOUT_MS + 500,
+        signal,
+      )
+      links = ready?.links ?? []
+    }
+    if (links.length === 0) {
+      links = service?.resolve?.(id)?.links ?? []
+    }
   } catch {
-    links = []
+    try {
+      links = service?.resolve?.(id)?.links ?? []
+    } catch {
+      links = []
+    }
   }
   if (links.length === 0) {
     // A composition without a model-chains service still accepts a plain
@@ -714,43 +822,18 @@ function dedupeLinks(
 }
 
 /**
- * Keep the links this composition can actually route. A missing provider or a
- * model the adapter does not know is dropped, so an unusable configured seat
- * falls through to the summariser or the conversation route instead of failing
- * every Keeper chunk.
- */
-async function usableKeeperLinks(
-  ctx: Context,
-  links: ReadonlyArray<{ provider: string; model: string }>,
-  signal?: AbortSignal,
-): Promise<{ provider: string; model: string }[]> {
-  const out: { provider: string; model: string }[] = []
-  for (const link of dedupeLinks(links)) {
-    try {
-      const probe = AbortSignal.any([
-        ...(signal === undefined ? [] : [signal]),
-        AbortSignal.timeout(KEEPER_ROUTE_PROBE_TIMEOUT_MS),
-      ])
-      await ctx.llm.resolveModelInfo(link.provider, link.model, probe)
-      out.push(link)
-    } catch {
-      // Unknown provider/model or a transient metadata fault: try the next
-      // seat rather than spending a Keeper call on a route that cannot answer.
-    }
-  }
-  return out
-}
-
-/**
  * Resolve the Keeper route with a three-step fallback: the configured
- * `context.keeper.chain`, then the legacy `personas.compaction` summariser
- * seat, then the session's current request route. The returned `source` is
- * recorded in fold telemetry and the compaction card so an operator can see
- * that the configured seat was unusable.
+ * `context.keeper.chain` (all members in declared order), then the legacy
+ * `personas.compaction` summariser seat and its chain, then the session's
+ * current request route and its chain. The returned `source` is recorded in
+ * fold telemetry and the compaction card so an operator can see that the
+ * configured seat was unusable. Every member is kept: a member that cannot
+ * answer fails over at attempt time rather than silently disappearing from the
+ * route.
  * @param ctx - owning context (model chains, LLM, settings).
  * @param settings - effective v2 context settings.
  * @param session - session whose request header supplies the conversation route.
- * @param signal - optional cancellation for the metadata probes.
+ * @param signal - optional cancellation for metadata/readiness waits.
  * @returns the resolved route, or `undefined` when no seat is routable.
  */
 export async function resolveKeeperRoute(
@@ -759,40 +842,42 @@ export async function resolveKeeperRoute(
   session: Session,
   signal?: AbortSignal,
 ): Promise<KeeperRouteResolution | undefined> {
-  const configured = chainLinks(ctx, settings.keeper.chain)
-  let configuredUsable: { provider: string; model: string }[] = []
-  if (configured.length > 0) {
-    configuredUsable = await usableKeeperLinks(ctx, configured, signal)
-    if (configuredUsable.length === 0) {
-      process.stderr.write(
-        `[context v2 keeper] configured Keeper seat "${settings.keeper.chain}" has no usable link; falling back\n`,
-      )
-    }
+  const configured = await chainLinks(ctx, settings.keeper.chain, signal)
+  if (configured.length === 0 && settings.keeper.chain.length > 0) {
+    process.stderr.write(
+      `[context v2 keeper] configured Keeper seat "${settings.keeper.chain}" has no link; falling back\n`,
+    )
   }
   // The summariser seat and the conversation route are always appended as
   // failover members, not only when the configured seat is absent: a seat can
-  // pass metadata resolution yet answer AUTH / permission / subscription-ended
-  // on the actual call, and the Keeper must walk on to the next live link
-  // instead of dropping straight to the deterministic floor (W92).
+  // answer AUTH / permission / subscription-ended on the actual call, and the
+  // Keeper must walk on to the next live link instead of dropping straight to
+  // the deterministic floor (W92).
   const seat = resolveCompactionSeat(ctx)
-  let summarizerUsable: { provider: string; model: string }[] = []
+  let summarizer: { provider: string; model: string }[] = []
   if (seat !== undefined) {
-    const seatChain = seat.chain === undefined ? [] : chainLinks(ctx, seat.chain)
-    const candidate = dedupeLinks([{ provider: seat.provider, model: seat.model }, ...seatChain])
-    summarizerUsable = await usableKeeperLinks(ctx, candidate, signal)
+    const seatChain = seat.chain === undefined ? [] : await chainLinks(ctx, seat.chain, signal)
+    summarizer = dedupeLinks([{ provider: seat.provider, model: seat.model }, ...seatChain])
   }
-  let sessionUsable: { provider: string; model: string }[] = []
-  const route = session.requestHeader()?.config
+  let sessionLinks: { provider: string; model: string }[] = []
+  const route = session.requestHeader()?.config as {
+    provider?: string
+    model?: string
+    chain?: unknown
+  } | undefined
   if (route?.provider !== undefined && route.provider.length > 0
     && route.model !== undefined && route.model.length > 0) {
-    sessionUsable = await usableKeeperLinks(ctx, [{ provider: route.provider, model: route.model }], signal)
+    const routeChain = typeof route.chain === 'string' && route.chain.length > 0
+      ? await chainLinks(ctx, route.chain, signal)
+      : []
+    sessionLinks = dedupeLinks([{ provider: route.provider, model: route.model }, ...routeChain])
   }
-  const links = dedupeLinks([...configuredUsable, ...summarizerUsable, ...sessionUsable])
+  const links = dedupeLinks([...configured, ...summarizer, ...sessionLinks])
   if (links.length === 0) return undefined
-  if (configuredUsable.length > 0) {
+  if (configured.length > 0) {
     return { source: 'configured', links, chain: settings.keeper.chain }
   }
-  if (summarizerUsable.length > 0) {
+  if (summarizer.length > 0) {
     return {
       source: 'summarizer',
       links,
@@ -2511,7 +2596,8 @@ export class ContextV2Fold {
   /**
    * Resolve the smallest declared window among the Keeper chain members, so
    * chunking fits the member that answers. Falls back to 0 when the chain is
-   * not resolvable in this composition.
+   * not resolvable in this composition. Every metadata probe is bounded so a
+   * hung catalogue/provider cannot block fold preparation (and the hold timer).
    */
   private async keeperWindow(
     links: ReadonlyArray<{ readonly provider: string; readonly model: string }>,
@@ -2519,22 +2605,51 @@ export class ContextV2Fold {
   ): Promise<number> {
     // Use the first member that discloses a window: it is the link the Keeper
     // tries first. A smaller member reached on failover re-chunks the chunk.
-    for (const link of links) {
-      try {
-        const info = await this.ctx.llm.resolveModelInfo(link.provider, link.model, signal)
-        const window = info.context?.contextWindow
-        if (typeof window === 'number' && window > 0) return window
-      } catch {
-        // Try the next member's metadata.
-      }
+    // Probe concurrently so a chain of slow metadata calls stays bounded by one
+    // probe timeout instead of N of them.
+    const probes = await Promise.all(links.map(link =>
+      withMetadataDeadline(
+        this.ctx.llm.resolveModelInfo(link.provider, link.model, signal),
+        KEEPER_ROUTE_PROBE_TIMEOUT_MS,
+        signal,
+      ).catch(() => undefined)))
+    for (const info of probes) {
+      const window = info?.context?.contextWindow
+      if (typeof window === 'number' && window > 0) return window
     }
     return 0
   }
 
+  /** Cooling routes from the shared runtime route-health ledger (advisory skip set). */
+  private runtimeCoolingKeys(): Set<string> {
+    const cooling = new Set<string>()
+    try {
+      const llm = this.ctx.llm as unknown as { routeHealth?: () => readonly unknown[] }
+      const rows = typeof llm.routeHealth === 'function' ? llm.routeHealth() : []
+      for (const row of rows) {
+        if (row === null || typeof row !== 'object') continue
+        const entry = row as { provider?: unknown; model?: unknown; cooling?: unknown }
+        if (entry.cooling !== true) continue
+        if (typeof entry.provider === 'string' && typeof entry.model === 'string') {
+          cooling.add(`${entry.provider}/${entry.model}`)
+        }
+      }
+    } catch {
+      // Route health is advisory; an unavailable ledger must not break failover.
+    }
+    return cooling
+  }
+
   /**
-   * Default Keeper runner: try each `context.keeper.chain` member in order
-   * (per-route circuit), size each attempt to the member that actually answers,
-   * and re-split a chunk that no longer fits a smaller failover member.
+   * Default Keeper runner: walk every resolved route link (configured chain
+   * members, then summariser seat, then session route) for up to
+   * `context.keeper.failoverRounds` passes. Each attempt has hard first-byte,
+   * idle, and total deadlines enforced by the stream collector, so a stalled
+   * provider fails over instead of consuming the fold hold. A timeout/idle
+   * expiry is a soft failure with a short cooldown; only an auth/dead-seat
+   * answer opens the long dead-link cooldown. Each chunk attempt sizes to the
+   * answering member and re-splits a chunk that does not fit a smaller failover
+   * member.
    */
   private async runKeeperViaLlm(
     input: KeeperRunInput,
@@ -2544,121 +2659,168 @@ export class ContextV2Fold {
     const links = runtime?.keeperRoute?.links ?? []
     if (links.length === 0) {
       process.stderr.write(`[context v2 keeper] no route is resolvable for chain "${input.settings.keeper.chain}" (no configured, summariser, or session route)\n`)
-      return { ok: false, reason: 'no keeper route is resolvable' }
+      return { ok: false, reason: 'no keeper route is resolvable', category: 'provider' }
     }
     const reasons: string[] = []
-    let firstFailure: { provider: string; model: string; reason: string } | undefined
+    let firstFailure: { provider: string; model: string; reason: string; category: KeeperFailureCategory } | undefined
     const deadCooldownMs = Math.max(0, input.settings.keeper.deadLinkCooldownSec) * 1_000
+    const softCooldownSec = Math.max(0, input.settings.keeper.softFailureCooldownSec)
+    const softCooldownMs = softCooldownSec * 1_000
+    const rounds = Math.max(1, Math.floor(input.settings.keeper.failoverRounds))
+    const startedAt = this.now()
+    // Snapshot pre-existing cooling links before this walk: links that already
+    // opened a circuit (or are cooling in the shared runtime ledger) are
+    // skipped while at least one live member remains. Failures opened during
+    // this walk are not skipped inside the same walk, so the next round can
+    // retry transient/timeout links as configured.
+    const healthCooling = this.runtimeCoolingKeys()
+    const preCooling = new Set<string>()
     for (const link of links) {
-      if (signal.aborted) return { ok: false, reason: 'aborted' }
       const key = `${link.provider}/${link.model}`
       const circuit = runtime?.circuits.get(key)
-      if (circuit !== undefined && circuit.openUntil > this.now()) {
-        reasons.push(`${key}: circuit open`)
-        firstFailure ??= { provider: link.provider, model: link.model, reason: 'circuit open' }
-        continue
+      if ((circuit !== undefined && circuit.openUntil > startedAt) || healthCooling.has(key)) {
+        preCooling.add(key)
       }
-      let window = 0
-      try {
-        const infoSignal = AbortSignal.any([
-          signal,
-          AbortSignal.timeout(Math.max(1, input.settings.keeper.requestTimeoutSec) * 1_000),
-        ])
-        const info = await this.ctx.llm.resolveModelInfo(link.provider, link.model, infoSignal)
-        window = info.context?.contextWindow ?? 0
-      } catch {
-        window = 0
-      }
-      const budget = window > 0
-        ? keeperInputBudget(window, input.settings.keeper.inputBudgetRatio, 1_000)
-        : input.chunk.tokens + 1
-      const subchunks = input.chunk.tokens > budget
-        ? chunkSpan({
-          turns: input.chunk.turns,
-          fromTurn: input.chunk.turns[0]?.turn ?? 0,
-          toTurn: input.chunk.turns.at(-1)?.turn ?? 0,
-          fromSeq: input.chunk.fromSeq,
-          toSeq: input.chunk.toSeq,
-          seqs: input.chunk.seqs,
-          rawTokens: input.chunk.tokens,
-          projectedTokens: input.chunk.tokens,
-        }, budget)
-        : [input.chunk]
-      const outputs: KeeperOutput[] = []
-      let failed: string | undefined
-      for (const sub of subchunks) {
-        const prompt = buildKeeperPrompt({
-          chunk: sub,
-          factsAppendix: input.factsAppendix,
-        })
-        if (runtime !== undefined) {
-          runtime.keeperInFlight = { provider: link.provider, model: link.model }
+    }
+    const skipCooling = preCooling.size > 0 && preCooling.size < links.length
+    if (skipCooling) {
+      for (const key of [...preCooling]) reasons.push(`${key}: cooling (skipped)`)
+    }
+    // A link that already exhausted its repair retry with invalid output, or
+    // answered AUTH/dead-seat, cannot improve in an immediate second pass;
+    // transient timeout/idle/provider failures are retried on later rounds.
+    const permanentFailure = new Set<string>()
+    for (let round = 0; round < rounds; round += 1) {
+      const roundLabel = rounds > 1 ? ` round ${String(round + 1)}` : ''
+      let attempted = 0
+      let retryableAttempted = 0
+      for (const link of links) {
+        if (signal.aborted) return { ok: false, reason: 'aborted' }
+        const key = `${link.provider}/${link.model}`
+        if (skipCooling && preCooling.has(key)) continue
+        if (round > 0 && permanentFailure.has(key)) continue
+        attempted += 1
+        if (runtime !== undefined) runtime.keeperInFlight = { provider: link.provider, model: link.model }
+        let window = 0
+        try {
+          const info = await withMetadataDeadline(
+            this.ctx.llm.resolveModelInfo(link.provider, link.model, signal),
+            KEEPER_ROUTE_PROBE_TIMEOUT_MS,
+            signal,
+          )
+          window = info?.context?.contextWindow ?? 0
+        } catch {
+          window = 0
         }
-        const attempt = await this.keeperAttempt(link, { ...input, chunk: sub, prompt }, signal)
-        if (!attempt.ok) {
-          // An invalid-output failure earns the caller's one stricter repair
-          // retry on this same link; a dead/auth/timeout failure walks the
-          // chain as before. A keypool identity rotation inside the adapter is
-          // internal to this call and never reaches here (W93).
-          if (attempt.errors !== undefined && attempt.errors.length > 0) {
-            return {
-              ok: false,
-              reason: attempt.reason,
-              errors: attempt.errors,
-              provider: link.provider,
-              model: link.model,
+        if (signal.aborted) return { ok: false, reason: 'aborted' }
+        const budget = window > 0
+          ? keeperInputBudget(window, input.settings.keeper.inputBudgetRatio, 1_000)
+          : input.chunk.tokens + 1
+        const subchunks = input.chunk.tokens > budget
+          ? chunkSpan({
+            turns: input.chunk.turns,
+            fromTurn: input.chunk.turns[0]?.turn ?? 0,
+            toTurn: input.chunk.turns.at(-1)?.turn ?? 0,
+            fromSeq: input.chunk.fromSeq,
+            toSeq: input.chunk.toSeq,
+            seqs: input.chunk.seqs,
+            rawTokens: input.chunk.tokens,
+            projectedTokens: input.chunk.tokens,
+          }, budget)
+          : [input.chunk]
+        const outputs: KeeperOutput[] = []
+        let failed: string | undefined
+        let failureCategory: KeeperFailureCategory = 'provider'
+        for (const sub of subchunks) {
+          const prompt = buildKeeperPrompt({
+            chunk: sub,
+            factsAppendix: input.factsAppendix,
+          })
+          const attempt = await this.keeperAttempt(link, { ...input, chunk: sub, prompt }, signal)
+          if (!attempt.ok) {
+            // An invalid-output failure earns the caller's one stricter repair
+            // retry on this same link; once that repair attempt also fails the
+            // invalid reply is a failed link and the walk continues to the next
+            // member. A dead/auth/timeout failure walks the chain immediately.
+            // A keypool identity rotation inside the adapter is internal to
+            // this call and never reaches here (W93).
+            if (attempt.errors !== undefined && attempt.errors.length > 0 && input.attempt === 0) {
+              return {
+                ok: false,
+                reason: attempt.reason,
+                errors: attempt.errors,
+                provider: link.provider,
+                model: link.model,
+                category: attempt.category ?? 'invalid',
+              }
             }
+            failed = attempt.reason
+            failureCategory = attempt.category ?? classifyKeeperFailure(attempt.reason, attempt.errors)
+            break
           }
-          failed = attempt.reason
-          break
+          outputs.push(attempt.output)
         }
-        outputs.push(attempt.output)
-      }
-      if (failed !== undefined) {
-        this.ctx.logger?.info(`context v2 Keeper: ${key} failed: ${failed}`)
-      }
-      if (failed === undefined && outputs.length > 0) {
-        const circuit0 = runtime?.circuits.get(key)
-        if (circuit0 !== undefined) {
-          circuit0.failures = 0
-          circuit0.openUntil = 0
+        if (failed !== undefined) {
+          this.ctx.logger?.info(`context v2 Keeper: ${key} failed (${failureCategory}): ${failed}`)
         }
-        this.ctx.logger?.info(`context v2 Keeper: ${key} answered`)
-        return {
-          ok: true,
-          output: outputs.length === 1 ? (outputs[0] as KeeperOutput) : mergeKeeperOutputs(outputs),
-          provider: link.provider,
-          model: link.model,
+        if (failed === undefined && outputs.length > 0) {
+          const circuit0 = runtime?.circuits.get(key)
+          if (circuit0 !== undefined) {
+            circuit0.failures = 0
+            circuit0.openUntil = 0
+          }
+          this.ctx.logger?.info(`context v2 Keeper: ${key} answered`)
+          return {
+            ok: true,
+            output: outputs.length === 1 ? (outputs[0] as KeeperOutput) : mergeKeeperOutputs(outputs),
+            provider: link.provider,
+            model: link.model,
+          }
         }
-      }
-      const reason = failed ?? 'no output'
-      reasons.push(`${key}: ${reason}`)
-      firstFailure ??= { provider: link.provider, model: link.model, reason }
-      if (runtime !== undefined) {
-        const state = runtime.circuits.get(key) ?? { failures: 0, openUntil: 0 }
-        const dead = KEEPER_DEAD_LINK_RE.test(reason)
-        state.failures += 1
-        if (dead) {
-          // AUTH / permission / subscription-ended: the seat is dead, open the
-          // circuit at once for the longer dead-link cooldown so the next chunk
-          // or fold walks past it to the next chain member.
-          state.openUntil = this.now() + deadCooldownMs
-          state.failures = Math.max(state.failures, KEEPER_CIRCUIT_FAILURES)
-          this.ctx.logger?.info(`context v2 Keeper: ${key} marked dead for ${String(input.settings.keeper.deadLinkCooldownSec)}s (${reason})`)
-        } else if (state.failures >= KEEPER_CIRCUIT_FAILURES) {
-          state.openUntil = this.now() + KEEPER_CIRCUIT_COOLDOWN_MS
+        const reason = failed ?? 'no output'
+        const detail = reason.replace(/\s+/gu, ' ').trim()
+        const shortened = detail.length > 400 ? `${detail.slice(0, 397)}...` : detail
+        reasons.push(`${key}${roundLabel}: ${failureCategory}${shortened === '' ? '' : ` (${shortened})`}`)
+        firstFailure ??= { provider: link.provider, model: link.model, reason, category: failureCategory }
+        if (failureCategory === 'invalid' || failureCategory === 'auth') permanentFailure.add(key)
+        retryableAttempted += failureCategory === 'timeout' || failureCategory === 'idle'
+          || failureCategory === 'rate-limit' || failureCategory === 'provider' ? 1 : 0
+        if (runtime !== undefined) {
+          const state = runtime.circuits.get(key) ?? { failures: 0, openUntil: 0 }
+          const dead = failureCategory === 'auth' || KEEPER_DEAD_LINK_RE.test(reason)
+          state.failures += 1
+          if (dead) {
+            // AUTH / permission / subscription-ended: the seat is dead, open the
+            // circuit at once for the longer dead-link cooldown so the next chunk
+            // or fold walks past it to the next chain member.
+            state.openUntil = this.now() + deadCooldownMs
+            state.failures = Math.max(state.failures, KEEPER_CIRCUIT_FAILURES)
+            this.ctx.logger?.info(`context v2 Keeper: ${key} marked dead for ${String(input.settings.keeper.deadLinkCooldownSec)}s (${reason})`)
+          } else if (failureCategory === 'timeout' || failureCategory === 'idle' || failureCategory === 'rate-limit') {
+            // A stalled/rate-limited link is a soft failure: short cooldown,
+            // never the dead-link penalty, and the next link answers this chunk.
+            state.openUntil = this.now() + softCooldownMs
+            this.ctx.logger?.info(`context v2 Keeper: ${key} soft-failed (${failureCategory}) for ${String(softCooldownSec)}s (${reason})`)
+          } else if (state.failures >= KEEPER_CIRCUIT_FAILURES) {
+            state.openUntil = this.now() + softCooldownMs
+          }
+          runtime.circuits.set(key, state)
         }
-        runtime.circuits.set(key, state)
+        // Invalid output is a model-quality failure, but the next member may
+        // still answer; rate limits/auth failures also continue the chain.
       }
-      // Invalid output is a model-quality failure, but the next member may
-      // still answer; rate limits/auth failures also continue the chain.
+      if (attempted === 0 || retryableAttempted === 0) break
     }
     const reason = reasons.join('; ') || 'all keeper members failed'
     process.stderr.write(`[context v2 keeper] all members failed: ${reason}\n`)
     return {
       ok: false,
       reason,
-      ...(firstFailure === undefined ? {} : { provider: firstFailure.provider, model: firstFailure.model }),
+      ...(firstFailure === undefined ? {} : {
+        provider: firstFailure.provider,
+        model: firstFailure.model,
+        category: firstFailure.category,
+      }),
     }
   }
 
@@ -2678,12 +2840,9 @@ export class ContextV2Fold {
       : `${input.prompt.system}\n\n${input.prompt.user}\n\nYour previous reply was rejected.${repair} Return one corrected JSON object only; no markdown fences, no prose.`
     const messages = [{ role: 'user' as const, content: [{ type: 'text' as const, text }] }]
     try {
-      // `requestTimeoutSec` is the per-attempt deadline: a hung provider must
-      // fail over to the next member instead of holding the fold forever.
-      const attemptSignal = AbortSignal.any([
-        signal,
-        AbortSignal.timeout(Math.max(1, input.settings.keeper.requestTimeoutSec) * 1_000),
-      ])
+      // Per-attempt deadlines: first-byte, idle, and total ceilings abort a
+      // stalled provider and fail over to the next chain member instead of
+      // holding the fold for `holdTimeoutSec`.
       const raw = await collectText(this.ctx, {
         provider: link.provider,
         model: link.model,
@@ -2691,7 +2850,10 @@ export class ContextV2Fold {
         maxTokens: Math.max(1, Math.floor(input.settings.keeper.maxOutputTokens)),
         ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
         purpose: 'compaction',
-        signal: attemptSignal,
+      }, signal, {
+        firstByteTimeoutMs: Math.max(0, input.settings.keeper.firstByteTimeoutSec) * 1_000,
+        idleTimeoutMs: Math.max(0, input.settings.keeper.idleTimeoutSec) * 1_000,
+        totalTimeoutMs: Math.max(1, input.settings.keeper.requestTimeoutSec) * 1_000,
       })
       const validation = validateKeeperOutput(raw, {
         chunk: input.chunk,
@@ -2703,11 +2865,16 @@ export class ContextV2Fold {
           ok: false,
           reason: validation.errors.map(error => `${error.code}: ${error.message}`).join('; '),
           errors: validation.errors,
+          category: 'invalid',
         }
       }
       return { ok: true, output: validation.value as KeeperOutput, provider: link.provider, model: link.model }
     } catch (error: unknown) {
-      return { ok: false, reason: errorMessage(error) }
+      if (error instanceof KeeperAttemptTimeout) {
+        return { ok: false, reason: error.message, category: error.category }
+      }
+      const reason = errorMessage(error)
+      return { ok: false, reason, category: classifyKeeperFailure(reason) }
     }
   }
 
@@ -2814,21 +2981,109 @@ function telemetryTrigger(trigger: ContextFoldTrigger): CompactionTelemetryTrigg
   }
 }
 
+/** Per-attempt dead lines one Keeper stream call enforces. */
+interface KeeperAttemptDeadlines {
+  readonly firstByteTimeoutMs: number
+  readonly idleTimeoutMs: number
+  readonly totalTimeoutMs: number
+}
+
 /**
- * One-shot text collection through the live LLM (Keeper call). A terminal
- * provider failure (the stream's error finish) is rethrown when no text was
- * produced, so the Keeper classifies the real failure (AUTH / dead seat /
- * timeout) instead of mistaking an empty body for invalid JSON (W93).
+ * One-shot text collection through the live LLM (Keeper call) with hard
+ * per-attempt deadlines. Each `iterator.next()` demand is raced against the
+ * first-byte, idle, and total ceilings, so a provider that stalls without
+ * yielding and ignores its abort signal can never consume the fold hold: the
+ * deadline settles the demand, the attempt is aborted, and the runner fails
+ * over to the next chain member. A terminal provider failure (the stream's
+ * error finish) is rethrown when no text was produced, so the Keeper
+ * classifies the real failure (AUTH / dead seat / timeout) instead of
+ * mistaking an empty body for invalid JSON (W93).
  */
 async function collectText(
   ctx: Context,
   options: Parameters<Context['llm']['stream']>[0],
+  signal: AbortSignal,
+  deadlines: KeeperAttemptDeadlines,
 ): Promise<string> {
+  const controller = new AbortController()
+  let rejectAbort: ((reason: unknown) => void) | undefined
+  const abortPromise = new Promise<never>((_, reject) => { rejectAbort = reject })
+  swallowAbandoned(abortPromise)
+  const onAbort = (): void => {
+    controller.abort(signal.reason ?? new Error('keeper attempt aborted'))
+    rejectAbort?.(new Error('keeper attempt aborted'))
+  }
+  if (signal.aborted) onAbort()
+  else signal.addEventListener('abort', onAbort, { once: true })
+  const iterator = ctx.llm.stream({ ...options, signal: controller.signal })[Symbol.asyncIterator]()
   const parts: string[] = []
   let failure: { message?: string; code?: string } | undefined
-  for await (const chunk of ctx.llm.stream(options)) {
-    if (chunk.type === 'block-end' && chunk.block.type === 'text') parts.push(chunk.block.text)
-    if (chunk.type === 'finish' && chunk.reason.kind === 'error') failure = chunk.reason.failure
+  let first = true
+  const startedAt = performance.now()
+  try {
+    for (;;) {
+      const elapsed = performance.now() - startedAt
+      const totalRemaining = deadlines.totalTimeoutMs - elapsed
+      if (totalRemaining <= 0) {
+        throw new KeeperAttemptTimeout(
+          'timeout',
+          `keeper attempt timeout after ${String(Math.max(1, Math.round(deadlines.totalTimeoutMs / 1000)))}s`,
+        )
+      }
+      let limit = first ? deadlines.firstByteTimeoutMs : deadlines.idleTimeoutMs
+      let category: 'timeout' | 'idle' = first ? 'timeout' : 'idle'
+      let label = first ? 'first-byte' : 'idle'
+      if (limit <= 0 || limit > totalRemaining) {
+        limit = totalRemaining
+        category = 'timeout'
+        label = 'attempt'
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let expired = false
+      const next = iterator.next()
+      const guard = next.catch((error: unknown) => {
+        if (expired) return { done: true as const, value: undefined as never }
+        throw error
+      })
+      const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          expired = true
+          reject(new KeeperAttemptTimeout(
+            category,
+            `keeper ${label} timeout after ${String(Math.max(1, Math.round(limit / 1000)))}s`,
+          ))
+        }, Math.max(1, limit))
+      })
+      let result: IteratorResult<StreamChunk>
+      try {
+        result = await Promise.race([guard, deadline, abortPromise])
+      } catch (error: unknown) {
+        if (error instanceof KeeperAttemptTimeout) {
+          controller.abort(error)
+          swallowAbandoned(next)
+          try {
+            swallowAbandoned(iterator.return?.(undefined))
+          } catch {
+            // Teardown is best effort; the deadline already settled this attempt.
+          }
+          throw error
+        }
+        if (signal.aborted) {
+          controller.abort(signal.reason ?? error)
+          swallowAbandoned(next)
+        }
+        throw error
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
+      }
+      if (result.done) break
+      first = false
+      const chunk = result.value
+      if (chunk.type === 'block-end' && chunk.block.type === 'text') parts.push(chunk.block.text)
+      if (chunk.type === 'finish' && chunk.reason.kind === 'error') failure = chunk.reason.failure
+    }
+  } finally {
+    signal.removeEventListener('abort', onAbort)
   }
   if (failure !== undefined && parts.length === 0) {
     throw new Error(failure.message ?? failure.code ?? 'provider returned an error')

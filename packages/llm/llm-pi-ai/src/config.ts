@@ -48,9 +48,14 @@ import type {
 import { buildProvider, supportedProtocols } from './provider.ts'
 import { discoveredModelsFor } from './discovered.ts'
 import { DEFAULT_DISCOVERY_TIMEOUT_MS, DEFAULT_MAX_RESPONSE_BYTES } from './discovery.ts'
+import type { PoolClassifierRule, PoolFailureClass } from './pool.ts'
 
 /** Default maximum provider silence while an adapter stream read is outstanding. */
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000
+/** Default per-attempt deadline until the first provider byte/frame. */
+export const DEFAULT_ATTEMPT_FIRST_BYTE_TIMEOUT_MS = 45_000
+/** Default per-attempt provider-silence deadline while one stream read is outstanding. */
+export const DEFAULT_ATTEMPT_IDLE_TIMEOUT_MS = 90_000
 
 /**
  * Default cap on aggregate base64 image payload, excluding text, tools, and
@@ -247,6 +252,10 @@ export interface PiAiProviderProfile {
   websocketConnectTimeoutMs?: number
   /** Maximum provider silence while one stream read is outstanding; response-body bytes, including SSE keepalives, reset it. */
   streamIdleTimeoutMs?: number
+  /** Per-attempt deadline until the first provider byte/frame on a pooled route. */
+  attemptFirstByteTimeoutMs?: number
+  /** Per-attempt silence deadline while one attempt's stream read is outstanding. */
+  attemptIdleTimeoutMs?: number
   /**
    * Maximum base64-encoded image payload per request. When a request's
    * accumulated images exceed it, the oldest images are replaced by text
@@ -305,6 +314,8 @@ export interface PiAiPoolConfig {
   strategy?: PoolStrategy
   /** The route's credential identities (≥ 1, unique ids). */
   identities: PiAiPoolIdentity[]
+  /** Optional cap on identities attempted per request; defaults to every resolvable identity. */
+  maxAttempts?: number
 }
 
 /** Validated profile with its route stamped and every adapter-owned default resolved. */
@@ -320,6 +331,10 @@ export interface ResolvedPiAiProviderProfile
   keyless: boolean
   /** Positive finite provider-silence interval after defaulting. */
   streamIdleTimeoutMs: number
+  /** Positive finite per-attempt first-byte deadline after defaulting. */
+  attemptFirstByteTimeoutMs: number
+  /** Positive finite per-attempt idle deadline after defaulting. */
+  attemptIdleTimeoutMs: number
   /** Positive request-level base64 image payload bound after defaulting. */
   maxRequestImageBytes: number
   /** Positive request-level retained image count bound after defaulting. */
@@ -369,6 +384,10 @@ export interface Config {
   modelDiscoveryTimeoutMs: number
   /** Largest model-listing reply accepted, in bytes (default 4 MiB). */
   modelDiscoveryMaxResponseBytes: number
+  /** Optional override of the pool failure pattern table. */
+  poolClassifierRules?: PoolClassifierRule[]
+  /** Per-class pool cooldown overrides in milliseconds. */
+  poolCooldowns?: Partial<Record<PoolFailureClass, number>>
 }
 
 /** Plain options accepted by the provider resolver. */
@@ -572,6 +591,25 @@ const poolIdentity = z.object({
 const poolConfig = z.object({
   strategy: z.union(['priority-sticky', 'balanced']),
   identities: z.array(poolIdentity),
+  maxAttempts: z.number().step(1).min(1),
+})
+
+const classifierRuleSchema = z.object({
+  id: z.string(),
+  category: z.union([
+    'auth', 'subscription', 'entitlement', 'quota', 'rate_limit', 'model_unavailable',
+    'timeout', 'idle', 'stream_closed', 'malformed', 'provider_5xx', 'unknown',
+  ]),
+  scope: z.union(['key', 'model', 'provider']),
+  failureClass: z.union([
+    'AUTH', 'AUTH_DEAD', 'SUBSCRIPTION', 'QUOTA', 'CAPACITY', 'ENTITLEMENT',
+    'GATEWAY_OUTAGE', 'MODEL_UNAVAILABLE', 'INVALID_REQUEST', 'POLICY', 'REFUSAL', 'UPSTREAM',
+  ]),
+  patterns: z.array(z.string()),
+  predicates: z.array(z.union([
+    'contextWindowExceeded', 'freeTierGated', 'entitlementGated',
+    'subscriptionEnded', 'credentialExpired', 'modelUnavailable',
+  ])),
 })
 
 const profile = z.object({
@@ -599,6 +637,8 @@ const profile = z.object({
   timeoutMs: z.natural(),
   websocketConnectTimeoutMs: z.natural(),
   streamIdleTimeoutMs: z.number().min(Number.MIN_VALUE).max(MAX_TIMER_DELAY_MS).default(DEFAULT_STREAM_IDLE_TIMEOUT_MS),
+  attemptFirstByteTimeoutMs: z.number().min(Number.MIN_VALUE).max(MAX_TIMER_DELAY_MS).default(DEFAULT_ATTEMPT_FIRST_BYTE_TIMEOUT_MS),
+  attemptIdleTimeoutMs: z.number().min(Number.MIN_VALUE).max(MAX_TIMER_DELAY_MS).default(DEFAULT_ATTEMPT_IDLE_TIMEOUT_MS),
   maxRequestImageBytes: z.number().step(1).min(1).default(DEFAULT_MAX_REQUEST_IMAGE_BYTES),
   maxRequestImages: z.number().step(1).min(1).default(DEFAULT_MAX_REQUEST_IMAGES),
   imageOffloadCountQuantum: z.number().step(1).min(1),
@@ -614,6 +654,10 @@ export const Config = z.object({
   providers: z.dict(profile).default({}).volatile(),
   modelDiscoveryTimeoutMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS).default(DEFAULT_DISCOVERY_TIMEOUT_MS),
   modelDiscoveryMaxResponseBytes: z.number().step(1).min(1).default(DEFAULT_MAX_RESPONSE_BYTES),
+  /** Optional override of the pool failure pattern table (settings-overridable). */
+  poolClassifierRules: z.array(classifierRuleSchema).default([]),
+  /** Per-class cooldown overrides (ms) for the credential pool. */
+  poolCooldowns: z.dict(z.number().min(0)),
 })
 
 /**
@@ -723,6 +767,22 @@ export function resolveProfiles(
         `llm-pi-ai: provider "${provider}" streamIdleTimeoutMs must be a positive finite number no greater than ${MAX_TIMER_DELAY_MS}`,
       )
     }
+    const attemptFirstByteTimeoutMs = source.attemptFirstByteTimeoutMs ?? DEFAULT_ATTEMPT_FIRST_BYTE_TIMEOUT_MS
+    if (!Number.isFinite(attemptFirstByteTimeoutMs)
+      || attemptFirstByteTimeoutMs <= 0
+      || attemptFirstByteTimeoutMs > MAX_TIMER_DELAY_MS) {
+      throw new Error(
+        `llm-pi-ai: provider "${provider}" attemptFirstByteTimeoutMs must be a positive finite number no greater than ${MAX_TIMER_DELAY_MS}`,
+      )
+    }
+    const attemptIdleTimeoutMs = source.attemptIdleTimeoutMs ?? DEFAULT_ATTEMPT_IDLE_TIMEOUT_MS
+    if (!Number.isFinite(attemptIdleTimeoutMs)
+      || attemptIdleTimeoutMs <= 0
+      || attemptIdleTimeoutMs > MAX_TIMER_DELAY_MS) {
+      throw new Error(
+        `llm-pi-ai: provider "${provider}" attemptIdleTimeoutMs must be a positive finite number no greater than ${MAX_TIMER_DELAY_MS}`,
+      )
+    }
     const maxRequestImageBytes = source.maxRequestImageBytes ?? DEFAULT_MAX_REQUEST_IMAGE_BYTES
     if (!Number.isSafeInteger(maxRequestImageBytes) || maxRequestImageBytes <= 0) {
       throw new Error(`llm-pi-ai: provider "${provider}" maxRequestImageBytes must be a positive integer`)
@@ -798,6 +858,10 @@ export function resolveProfiles(
         ids.add(identity.id)
       }
     }
+    if (hasPool && pool.maxAttempts !== undefined
+      && (!Number.isSafeInteger(pool.maxAttempts) || pool.maxAttempts < 1)) {
+      throw new Error(`llm-pi-ai: provider "${provider}" pool maxAttempts must be a positive integer`)
+    }
     let catalog: RouteCatalog | undefined
     let piProvider: Provider | undefined
     let catalogError: string | undefined
@@ -841,6 +905,8 @@ export function resolveProfiles(
       ...apiKeyEnv === undefined ? {} : { apiKeyEnv: credentialRef(apiKeyEnv) },
       ...hasPool ? { pool: { ...pool, identities: pool.identities.map(identity => ({ ...identity })) } } : {},
       streamIdleTimeoutMs,
+      attemptFirstByteTimeoutMs,
+      attemptIdleTimeoutMs,
       maxRequestImageBytes,
       maxRequestImages,
       imageOffloadCountQuantum,

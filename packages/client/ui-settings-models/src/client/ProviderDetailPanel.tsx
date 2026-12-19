@@ -1911,6 +1911,7 @@ export function ProviderDetailPanel(props: ProviderDetailPanelProps): ReactNode 
               {poolConfig.identities.map((identity, idx) => {
                 const status = poolStatusList.find(s => s.id === identity.id)
                 const now = Date.now()
+                const isDead = status?.state === 'dead'
                 const isCooling = Boolean(status?.cooldownUntil && status.cooldownUntil > now)
                 const isError = Boolean(status?.lastStatus && (status.lastStatus === 401 || status.lastStatus === 403))
                 const isDisabled = identity.enabled === false
@@ -1920,7 +1921,7 @@ export function ProviderDetailPanel(props: ProviderDetailPanelProps): ReactNode 
                 return (
                   <div
                     key={identity.id}
-                    className={`${styles['identityRow']} ${isDisabled ? styles['identityRowDisabled'] : ''} ${isCooling ? styles['identityRowCooling'] : ''} ${isError ? styles['identityRowError'] : ''}`}
+                    className={`${styles['identityRow']} ${isDisabled ? styles['identityRowDisabled'] : ''} ${isCooling && !isDead ? styles['identityRowCooling'] : ''} ${isError || isDead ? styles['identityRowError'] : ''}`}
                   >
                     <div className={styles['identityLeft']}>
                       <span className={styles['priorityBadge']} title={t('poolPriorityTitle', { n: idx + 1 })}>
@@ -1938,6 +1939,14 @@ export function ProviderDetailPanel(props: ProviderDetailPanelProps): ReactNode 
                             <span className={`${styles['identityStatusPill']} ${styles['statusDisabled']}`}>
                               <span className={`${styles['statusDot']} ${styles['dotIdle']}`} />
                               {t('poolOff')}
+                            </span>
+                          ) : isDead && status !== undefined ? (
+                            <span className={`${styles['identityStatusPill']} ${styles['statusError']}`} title={t('poolAuthFailed')}>
+                              <span className={`${styles['statusDot']} ${styles['dotError']}`} />
+                              {t('poolDead', {
+                                reason: status.stateDetail ?? 'credential rejected',
+                                since: status.deadSince === undefined ? '' : new Date(status.deadSince).toLocaleString(),
+                              })}
                             </span>
                           ) : isCooling ? (
                             <span className={`${styles['identityStatusPill']} ${styles['statusCooling']}`} title={t('poolCoolingDown')}>

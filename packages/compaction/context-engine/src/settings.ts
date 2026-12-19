@@ -88,7 +88,24 @@ export interface ContextKeeperSettings {
   enabled: boolean
   chain: string
   holdTimeoutSec: number
+  /**
+   * Per-attempt wall-clock ceiling: a link that has not completed its reply
+   * within this many seconds is aborted and the chunk fails over to the next
+   * chain member. Keeps one stalled provider from consuming `holdTimeoutSec`.
+   */
   requestTimeoutSec: number
+  /**
+   * Per-attempt first-byte deadline: a link that yields no stream chunk within
+   * this many seconds is aborted and the chunk moves to the next member. `0`
+   * disables the separate deadline (only the total attempt ceiling applies).
+   */
+  firstByteTimeoutSec: number
+  /**
+   * Per-attempt idle deadline: once a link has started answering, this many
+   * seconds without another chunk aborts the attempt and fails over. `0`
+   * disables the separate deadline.
+   */
+  idleTimeoutSec: number
   /**
    * Cooldown for a Keeper chain link that failed with a dead-seat error
    * (authentication, permission, or an ended subscription). A dead link is
@@ -96,6 +113,18 @@ export interface ContextKeeperSettings {
    * failover continues down the chain instead of falling back to deterministic.
    */
   deadLinkCooldownSec: number
+  /**
+   * Short cooldown for a soft failure (per-attempt timeout/idle expiry or
+   * rate limit): the link is skipped for later chunks/folds while a healthy
+   * member may carry the work, but it is never marked dead.
+   */
+  softFailureCooldownSec: number
+  /**
+   * How many full passes across the resolved Keeper link list (configured
+   * chain members, then summariser seat, then the session route) run before
+   * the chunk is declared failed.
+   */
+  failoverRounds: number
   /**
    * Per-attempt output token cap for one Keeper chunk reply. Reasoning models
    * spend tokens before the JSON, so a small cap yields an empty or truncated
@@ -253,7 +282,11 @@ export const contextSettingsSchema: z<ContextSettings> = z.object({
     chain: z.string().default('free'),
     holdTimeoutSec: z.natural().default(600),
     requestTimeoutSec: z.natural().default(180),
+    firstByteTimeoutSec: z.natural().default(45),
+    idleTimeoutSec: z.natural().default(60),
     deadLinkCooldownSec: z.natural().default(1_800),
+    softFailureCooldownSec: z.natural().default(60),
+    failoverRounds: z.natural().min(1).default(2),
     maxOutputTokens: z.natural().default(16_000),
     retries: z.natural().default(1),
     chunkTokens: z.natural().min(100).default(16_000),

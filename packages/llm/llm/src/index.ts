@@ -23,6 +23,7 @@ import type {
   LlmModelDiscoveryRequest,
   LlmModelInfo,
   LlmNativeFileInputs,
+  LlmPoolFailureSummary,
   LlmPoolIdentityStatus,
   LlmPoolOperations,
   LlmResolvedModelInfo,
@@ -131,6 +132,8 @@ export interface LlmErrorOptions extends ErrorOptions {
   model?: string
   /** Positive count of additional oldest retained image occurrences to offload; only with `IMAGE_OFFLOAD_REQUIRED`. */
   offloadImages?: number
+  /** Structured credential-pool failure summary carried through the error. */
+  pool?: LlmPoolFailureSummary
 }
 
 /** Characters an HTTP header value carries verbatim; every known provider key uses them. */
@@ -225,6 +228,13 @@ export class LlmError extends HarnessError {
       && (typeof options.model !== 'string' || options.model.length === 0)) {
       throw new Error('LlmError model must be a non-empty string')
     }
+    if (options?.pool !== undefined
+      && (typeof options.pool !== 'object' || options.pool === null
+        || typeof options.pool.category !== 'string' || options.pool.category.length === 0
+        || typeof options.pool.scope !== 'string' || options.pool.scope.length === 0
+        || !Array.isArray(options.pool.attempts))) {
+      throw new Error('LlmError pool must be a structured pool failure summary')
+    }
     super(message, code, options)
     this.name = 'LlmError'
     this.failure = Object.freeze({
@@ -236,6 +246,12 @@ export class LlmError extends HarnessError {
       ...options?.provider === undefined ? {} : { provider: options.provider },
       ...options?.model === undefined ? {} : { model: options.model },
       ...options?.offloadImages === undefined ? {} : { offloadImages: options.offloadImages },
+      ...options?.pool === undefined ? {} : {
+        pool: Object.freeze({
+          ...options.pool,
+          attempts: Object.freeze(options.pool.attempts.map(attempt => Object.freeze({ ...attempt }))),
+        }),
+      },
     })
   }
 

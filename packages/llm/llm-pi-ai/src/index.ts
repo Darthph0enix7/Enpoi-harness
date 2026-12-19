@@ -128,8 +128,25 @@ export type {
 } from './listing.ts'
 // The pool surface is published for adapters that speak a bespoke protocol but
 // reuse this engine for multi-credential routing (dsh-enpoi-commandcode-provider).
-export { parseQuotaHeaders, PoolEngine, ROTATING_CLASSES } from './pool.ts'
-export type { PoolEngineOptions, PoolFailureClass } from './pool.ts'
+export {
+  CLASS_COOLDOWN_MS,
+  classifyFailure,
+  classifyPoolFailure,
+  DEFAULT_POOL_CLASSIFIER_RULES,
+  parseQuotaHeaders,
+  PoolEngine,
+  ROTATING_CLASSES,
+  summarizePoolFailure,
+} from './pool.ts'
+export type {
+  PoolAttemptRecord,
+  PoolClassifierRule,
+  PoolEngineOptions,
+  PoolFailureClass,
+  PoolFailureClassification,
+  PoolFailureFacts,
+  PoolFailureRecordOptions,
+} from './pool.ts'
 // The INSTALLED pi-ai catalog reader is published from the package root so a
 // profile plugin (enpoi-provider-sync) reads the SAME pi-ai build this adapter
 // uses instead of bundling its own older copy and answering from a stale
@@ -302,15 +319,22 @@ export function apply(ctx: Context, config: Config): void {
     return hit !== undefined && hit.length > 0 ? hit : undefined
   }
 
+  const poolCooldowns = config.poolCooldowns
   const poolEngine = new PoolEngine({
     stateDir: join(launchEnvironmentOf(ctx).get('DSH_HOME')?.value ?? join(homedir(), '.dsh'), 'pools'),
     log: message => ctx.logger.warn(message),
+    ...poolCooldowns === undefined || Object.keys(poolCooldowns).length === 0
+      ? {}
+      : { cooldownOverrides: poolCooldowns as Partial<Record<import('./pool.ts').PoolFailureClass, number>> },
   })
   const adapter = new PiAiAdapter({
     profiles,
     resolveApiKey,
     pool: poolEngine,
     resolveCredential,
+    ...config.poolClassifierRules === undefined || config.poolClassifierRules.length === 0
+      ? {}
+      : { classifierRules: config.poolClassifierRules as readonly import('./pool.ts').PoolClassifierRule[] },
     log: message => ctx.logger.warn(message),
     // Resolved per rotation: the session store may mount after this plugin,
     // and a composition without one simply leaves rotations unrecorded.

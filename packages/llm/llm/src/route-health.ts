@@ -20,6 +20,7 @@
  */
 
 import { EMPTY_RESPONSE_CODE } from './error.ts'
+import type { LlmPoolFailureCategory } from './types.ts'
 
 /**
  * Failure classes this ledger cools down. `RATE_LIMIT` prefers the provider's
@@ -95,7 +96,10 @@ function routeKey(link: RouteHealthLink): string {
  * @param code - stable provider-neutral failure code.
  * @returns the failure class, or undefined when the code carries no cooldown.
  */
-export function routeHealthClassOf(code: string): RouteHealthClass | undefined {
+export function routeHealthClassOf(
+  code: string,
+  poolCategory?: LlmPoolFailureCategory,
+): RouteHealthClass | undefined {
   switch (code) {
     case EMPTY_RESPONSE_CODE: return 'empty'
     // A provider gate (sign-in, subscription, free-tier) is a property of the
@@ -104,14 +108,33 @@ export function routeHealthClassOf(code: string): RouteHealthClass | undefined {
     case 'AUTH':
     case 'FREE_TIER_GATED':
     case 'ENTITLEMENT_GATED': return 'auth'
-    case 'RATE_LIMIT':
-    // An exhausted credential pool is the route's quota/rate gate: cool it
-    // like a rate limit so the provider reset hint applies and the next request
-    // does not pay the same exhausted pool first.
-    case 'PROVIDER_POOL_EXHAUSTED': return 'rate_limit'
+    case 'RATE_LIMIT': return 'rate_limit'
+    // A credential-pool exhaustion carries the pool's dominant category; map
+    // by cause instead of flattening every exhaustion into a rate limit.
+    case 'PROVIDER_POOL_EXHAUSTED':
+      return poolFailureHealthClass(poolCategory)
     case 'SERVER':
     case 'TIMEOUT': return 'server'
     default: return undefined
+  }
+}
+
+/** Route-health class for the dominant category of an exhausted pool. */
+function poolFailureHealthClass(category: LlmPoolFailureCategory | undefined): RouteHealthClass | undefined {
+  switch (category) {
+    case 'auth':
+    case 'subscription':
+    case 'entitlement': return 'auth'
+    case 'quota':
+    case 'rate_limit':
+    case undefined: return 'rate_limit'
+    case 'model_unavailable': return undefined
+    case 'provider_5xx':
+    case 'timeout':
+    case 'idle':
+    case 'stream_closed':
+    case 'malformed':
+    case 'unknown': return 'server'
   }
 }
 
@@ -167,10 +190,17 @@ export class RouteHealthLedger {
    * @param model - model id the attempt ran on.
    * @param code - stable provider-neutral failure code.
    * @param providerRetryAfterMs - provider reset hint, honored for `RATE_LIMIT`.
+   * @param poolCategory - dominant pool failure category when `code` is `PROVIDER_POOL_EXHAUSTED`.
    * @returns whether the ledger changed.
    */
-  recordFailure(provider: string, model: string, code: string, providerRetryAfterMs?: number): boolean {
-    const failureClass = routeHealthClassOf(code)
+  recordFailure(
+    provider: string,
+    model: string,
+    code: string,
+    providerRetryAfterMs?: number,
+    poolCategory?: LlmPoolFailureCategory,
+  ): boolean {
+    const failureClass = routeHealthClassOf(code, poolCategory)
     if (failureClass === undefined) return false
     const key = `${provider}/${model}`
     const at = this.now()

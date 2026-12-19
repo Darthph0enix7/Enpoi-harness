@@ -21,33 +21,45 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import {
   isContextWindowExceededError,
+  isCredentialExpiredError,
   isEntitlementGatedError,
   isFreeTierGatedError,
+  isModelUnavailableError,
+  isSubscriptionEndedError,
   POLICY_REFUSAL_CODE,
 } from '@deepseek-ai/dsh-llm'
-import type { LlmPoolIdentityStatus } from '@deepseek-ai/dsh-llm'
+import type {
+  LlmPoolAttemptFailure,
+  LlmPoolFailureCategory,
+  LlmPoolFailureScope,
+  LlmPoolFailureSummary,
+  LlmPoolIdentityStatus,
+} from '@deepseek-ai/dsh-llm'
 import type { PiAiPoolIdentity, PoolStrategy } from './config.ts'
 
 /** Why one attempt failed, and what the pool should do about it. */
 export type PoolFailureClass =
   | 'AUTH'
+  | 'AUTH_DEAD'
+  | 'SUBSCRIPTION'
   | 'QUOTA'
   | 'CAPACITY'
   | 'ENTITLEMENT'
   | 'GATEWAY_OUTAGE'
+  | 'MODEL_UNAVAILABLE'
   | 'INVALID_REQUEST'
   | 'POLICY'
   | 'REFUSAL'
   | 'UPSTREAM'
 
 /**
- * Failure classes that justify moving to the next identity. ENTITLEMENT
- * rotates: the gate is identity-specific (sibling identities have served the
- * same model while one account was gated), so the pool must reach an entitled
- * identity rather than failing the whole request.
+ * Failure classes that justify moving to the next identity. ENTITLEMENT /
+ * SUBSCRIPTION / AUTH_DEAD are identity-specific (sibling identities have
+ * served the same model while one account was gated/expired), so the pool must
+ * reach a working identity rather than failing the whole request.
  */
 export const ROTATING_CLASSES: ReadonlySet<PoolFailureClass> = new Set([
-  'AUTH', 'QUOTA', 'CAPACITY', 'ENTITLEMENT', 'UPSTREAM',
+  'AUTH', 'AUTH_DEAD', 'SUBSCRIPTION', 'QUOTA', 'CAPACITY', 'ENTITLEMENT', 'UPSTREAM',
 ])
 
 /** Progressive same-identity retry delays for capacity exhaustion (ms). */
@@ -56,54 +68,262 @@ export const CAPACITY_BACKOFF_TIERS_MS: readonly number[] = [5000, 10_000, 20_00
 /** Cooldown applied per failure class when no reset hint refines it (ms). */
 export const CLASS_COOLDOWN_MS: Readonly<Record<PoolFailureClass, number>> = {
   AUTH: 15 * 60_000,
+  // Expired/revoked credentials and ended subscriptions are account properties
+  // that do not self-heal on a 30 s retry: park the identity for six hours so
+  // siblings serve the route instead of one dead key collecting thousands of
+  // consecutive failures.
+  AUTH_DEAD: 6 * 3600_000,
+  SUBSCRIPTION: 6 * 3600_000,
   QUOTA: 30_000,
   CAPACITY: 60_000,
-  // An entitlement gate is an account/subscription property, not a transient
-  // fault: re-probing it every 30 s produced 233 consecutive failures on one
-  // live identity. Six hours stops the churn while still recovering the same
-  // day after an operator upgrades the plan. The pool's optimistic probe path
-  // re-attempts cooling identities when NONE are healthy, so an early upgrade
-  // is never blocked for the full window when it is the only identity.
   ENTITLEMENT: 6 * 3600_000,
   GATEWAY_OUTAGE: 0,
+  MODEL_UNAVAILABLE: 0,
   INVALID_REQUEST: 0,
-  // A route-wide server policy gate (OpenCode's free-tier client gate) is a
-  // property of the route itself, not of this credential: rotating or cooling
-  // cannot help, so it terminates instead of rotating.
   POLICY: 0,
-  // A structured POLICY_REFUSAL is the terminal provider's own content/safety
-  // answer to the request. Rotation, cooling, and retries cannot change it,
-  // and the identity is healthy, so it never rotates or cools.
   REFUSAL: 0,
   UPSTREAM: 30_000,
 }
 
-/** Gateway-side transient model rejections: never rotate, never cool down. */
-const TRANSIENT_MODEL_RE = /supported api model names|model is unavailable/i
+/** Classes whose repeated same-class failures back off exponentially and mark the identity dead. */
+const DEAD_BACKOFF_CLASSES: ReadonlySet<PoolFailureClass> = new Set([
+  'AUTH_DEAD', 'SUBSCRIPTION', 'ENTITLEMENT',
+])
 
-/** Upstream quota/rate-limit vocabulary (after the transient check). */
-const QUOTA_RE = /\b429\b|quota|rate limit|usage limit|resource_exhausted|too many requests/i
+/** Upper bound for repeated same-class dead-key backoff (7 days). */
+export const DEFAULT_DEAD_BACKOFF_MAX_MS = 7 * 24 * 3600_000
 
-/** Capacity/overload vocabulary (distinct from hard quota exhaustion). */
-const CAPACITY_RE = /\b503\b|\b529\b|overloaded|capacity|server is busy|model_capacity/i
+/** Human-safe short cause shown when an identity is marked dead. */
+function deadReasonOf(failureClass: PoolFailureClass): string {
+  switch (failureClass) {
+    case 'SUBSCRIPTION': return 'subscription ended'
+    case 'AUTH_DEAD': return 'key expired'
+    case 'ENTITLEMENT': return 'entitlement gated'
+    default: return 'credential rejected'
+  }
+}
 
-/** Auth vocabulary. Checked late: status-code words are weaker than bodies. */
-// The provider-code clauses (`auth_required`, `authentication`, `invalid_token`,
-// `invalid…api…key`) match the `CODE: message` detail the stream mapper carries
-// for an AUTH failure, where the original 401/403 status text is no longer part
-// of the message.
-// eslint-disable-next-line @stylistic/max-len -- the AUTH_RE literal must stay one line (auditable pattern).
-const AUTH_RE = /\b401\b|\b402\b|\b403\b|unauthorized|invalid.{0,4}api.{0,4}key|incorrect[_ ]api[_ ]key|permission denied|insufficient (?:credits|balance)|\bauth\b|auth_required|authentication|invalid[_ ]token/i
+/** Shared predicate names available to the pattern table. */
+export type PoolClassifierPredicate =
+  | 'contextWindowExceeded'
+  | 'freeTierGated'
+  | 'entitlementGated'
+  | 'subscriptionEnded'
+  | 'credentialExpired'
+  | 'modelUnavailable'
 
-/** Client-payload vocabulary: the request itself is unserviceable. Deliberately
- *  narrow — several gateways stamp EVERY error envelope (including 401s) with
- *  an `invalid_request_error` code field, so that string alone must never
- *  decide the class. Status-code words are checked in classifyFailure's
- *  ordering instead. */
-const INVALID_REQUEST_RE = /\b400\b|\b413\b|invalid argument|context (?:window|length)|maximum context|token limit exceeded/i
+/** One ordered row of the data-driven failure pattern table. */
+export interface PoolClassifierRule {
+  /** Stable row id for diagnostics/tests; optional for operator-added rows. */
+  readonly id?: string
+  /** Structured category reported to the chain and status surfaces. */
+  readonly category: LlmPoolFailureCategory
+  /** Scope the failure belongs to (key, model, or whole provider). */
+  readonly scope: LlmPoolFailureScope
+  /** Pool failure class driving rotation/cooldown. */
+  readonly failureClass: PoolFailureClass
+  /** Regular-expression sources (case-insensitive) matched against the failure text. */
+  readonly patterns?: readonly string[]
+  /** Shared vocabulary predicates ORed with {@link patterns}. */
+  readonly predicates?: readonly PoolClassifierPredicate[]
+}
 
-/** Transport vocabulary: the connection died before an answer. */
-const TRANSPORT_RE = /terminated|premature close|network|econn|socket|fetch failed|other side closed|http2/i
+/**
+ * Shipped pattern table, ordered from most specific to catch-all. A deployment
+ * may override it with `poolClassifierRules` in plugin configuration; every
+ * row names its class, structured category, and scope so adding a provider's
+ * drifted wording needs no code change.
+ */
+export const DEFAULT_POOL_CLASSIFIER_RULES: readonly PoolClassifierRule[] = Object.freeze([
+  {
+    id: 'gateway-model-rejection',
+    category: 'model_unavailable',
+    scope: 'model',
+    failureClass: 'GATEWAY_OUTAGE',
+    patterns: ['supported api model names', 'model is unavailable'],
+  },
+  {
+    id: 'free-tier-gated',
+    category: 'unknown',
+    scope: 'provider',
+    failureClass: 'POLICY',
+    patterns: ['FreeTierError', 'free tier can only be used'],
+    predicates: ['freeTierGated'],
+  },
+  {
+    id: 'subscription-ended',
+    category: 'subscription',
+    scope: 'key',
+    failureClass: 'SUBSCRIPTION',
+    patterns: [
+      '\\bsubscription\\b[^\\n]{0,120}\\b(?:has\\s+)?ended\\b',
+      '\\bsubscription\\b[^\\n]{0,80}\\b(?:expired|inactive|cancell?ed|terminated|suspended)\\b',
+      '\\bpermission_error\\b[^\\n]{0,120}\\bsubscription\\b',
+    ],
+    predicates: ['subscriptionEnded'],
+  },
+  {
+    id: 'credential-expired',
+    category: 'auth',
+    scope: 'key',
+    failureClass: 'AUTH_DEAD',
+    patterns: [
+      '\\bapi[_-]?key[_-]?expired\\b',
+      '\\b(?:this\\s+)?api\\s*key\\s+(?:has\\s+|is\\s+)?expired\\b',
+      '\\binvalid_grant\\b',
+      '\\bpermission_error\\b[^\\n]{0,120}\\b(?:expired|expire[sd]?|revoked)\\b',
+    ],
+    predicates: ['credentialExpired'],
+  },
+  {
+    id: 'entitlement-gated',
+    category: 'entitlement',
+    scope: 'key',
+    failureClass: 'ENTITLEMENT',
+    patterns: [
+      '\\bsubscription\\s+(?:is\\s+)?required\\b',
+      '\\b(?:need|requires?)\\s+(?:an?\\s+)?active\\s+subscription\\b',
+      '\\bnot\\s+entitled\\b',
+      "\\bplan\\s+(?:does\\s+not|doesn'?t)\\s+include\\b",
+      '\\bupgrade\\s+(?:your\\s+)?plan\\b',
+    ],
+    predicates: ['entitlementGated'],
+  },
+  {
+    id: 'model-unavailable',
+    category: 'model_unavailable',
+    scope: 'model',
+    failureClass: 'MODEL_UNAVAILABLE',
+    patterns: [
+      '(?:^|[^0-9])410(?:$|[^0-9])',
+      '\\bModelDeprecated\\b',
+      '\\bmodel\\b[^\\n]{0,80}\\b(?:has\\s+been\\s+|was\\s+)?deprecated\\b',
+      '\\b(?:not|un)\\s*available\\b[^\\n]{0,80}\\b(?:region|country|location|territory)\\b',
+      '\\bregion\\b[^\\n]{0,40}\\b(?:blocked|unsupported|not\\s+allowed|restricted)\\b',
+      '\\bunknown\\s+model\\b',
+      '\\bmodel\\b[^\\n]{0,60}\\b(?:does\\s+not\\s+exist|not\\s+found|is\\s+unknown|not\\s+supported)\\b',
+    ],
+    predicates: ['modelUnavailable'],
+  },
+  {
+    id: 'capacity-status',
+    category: 'provider_5xx',
+    scope: 'provider',
+    failureClass: 'CAPACITY',
+    patterns: ['\\b503\\b', '\\b529\\b'],
+  },
+  {
+    id: 'quota',
+    category: 'quota',
+    scope: 'key',
+    failureClass: 'QUOTA',
+    patterns: ['\\bquota\\b', 'usage limit', 'resource_exhausted', 'insufficient[ _]quota', 'exceeded[^\\n]{0,40}quota'],
+  },
+  {
+    id: 'rate-limit',
+    category: 'rate_limit',
+    scope: 'key',
+    failureClass: 'QUOTA',
+    patterns: ['\\b429\\b', 'rate[ -]?limit', 'too many requests'],
+  },
+  {
+    id: 'capacity-vocabulary',
+    category: 'provider_5xx',
+    scope: 'provider',
+    failureClass: 'CAPACITY',
+    patterns: ['overloaded', 'capacity', 'server is busy', 'model_capacity'],
+  },
+  {
+    id: 'provider-5xx',
+    category: 'provider_5xx',
+    scope: 'provider',
+    failureClass: 'UPSTREAM',
+    patterns: ['\\b5\\d\\d\\b'],
+  },
+  {
+    id: 'timeout',
+    category: 'timeout',
+    scope: 'key',
+    failureClass: 'UPSTREAM',
+    patterns: ['\\btime(?:d)?\\s*out\\b', 'timeout'],
+  },
+  {
+    id: 'auth',
+    category: 'auth',
+    scope: 'key',
+    failureClass: 'AUTH',
+    // The provider-code clauses (`auth_required`, `authentication`,
+    // `invalid_token`, `invalid…api…key`) match the `CODE: message` detail
+    // the stream mapper carries for an AUTH failure, where the original
+    // 401/403 status text is no longer part of the message.
+    patterns: [
+      '\\b401\\b|\\b402\\b|\\b403\\b|unauthorized|invalid.{0,4}api.{0,4}key|incorrect[_ ]api[_ ]key|permission denied|insufficient (?:credits|balance)|\\bauth\\b|auth_required|authentication|invalid[_ ]token|api_key_expired|invalid_grant',
+    ],
+  },
+  {
+    id: 'invalid-request',
+    category: 'unknown',
+    scope: 'provider',
+    failureClass: 'INVALID_REQUEST',
+    // Deliberately narrow: several gateways stamp every error envelope
+    // (including 401s) with `invalid_request_error`, so that string alone must
+    // never decide the class. Auth is checked before this rule.
+    patterns: ['\\b400\\b|\\b413\\b|invalid argument|context (?:window|length)|maximum context|token limit exceeded'],
+    predicates: ['contextWindowExceeded'],
+  },
+  {
+    id: 'transport',
+    category: 'stream_closed',
+    scope: 'key',
+    failureClass: 'UPSTREAM',
+    patterns: ['terminated', 'premature close', 'network', 'econn', 'socket', 'fetch failed', 'other side closed', 'http2'],
+  },
+])
+
+const PREDICATES: Readonly<Record<PoolClassifierPredicate, (detail: string) => boolean>> = {
+  contextWindowExceeded: isContextWindowExceededError,
+  freeTierGated: isFreeTierGatedError,
+  entitlementGated: isEntitlementGatedError,
+  subscriptionEnded: isSubscriptionEndedError,
+  credentialExpired: isCredentialExpiredError,
+  modelUnavailable: isModelUnavailableError,
+}
+
+interface CompiledRule {
+  readonly rule: PoolClassifierRule
+  readonly patterns: readonly RegExp[]
+}
+
+const compiledRuleCache = new WeakMap<readonly PoolClassifierRule[], readonly CompiledRule[]>()
+
+function compileRules(rules: readonly PoolClassifierRule[]): readonly CompiledRule[] {
+  const cached = compiledRuleCache.get(rules)
+  if (cached !== undefined) return cached
+  const compiled: CompiledRule[] = []
+  for (const rule of rules) {
+    const patterns: RegExp[] = []
+    for (const source of rule.patterns ?? []) {
+      try {
+        patterns.push(new RegExp(source, 'i'))
+      } catch {
+        // A malformed operator override row is skipped rather than breaking
+        // every request's classification.
+      }
+    }
+    compiled.push({ rule, patterns })
+  }
+  compiledRuleCache.set(rules, compiled)
+  return compiled
+}
+
+function ruleMatches(compiled: CompiledRule, message: string): boolean {
+  if (compiled.patterns.some(pattern => pattern.test(message))) return true
+  for (const name of compiled.rule.predicates ?? []) {
+    const predicate = PREDICATES[name]
+    if (predicate !== undefined && predicate(message)) return true
+  }
+  return false
+}
 
 /**
  * Parse an upstream reset hint ("Resets in 46min", "Resets in 4hr 53min",
@@ -156,60 +376,164 @@ export function parseResetMs(message: string): number | undefined {
   return Math.min(Math.max(total, 30_000), 24 * 3600_000)
 }
 
-/**
- * Structured facts accompanying a flattened provider failure. `code` is the
- * provider-neutral machine code from the terminal failure; `status` is the
- * provider HTTP status when the failing callsite has one.
- */
+/** Structured facts accompanying a flattened provider failure. */
 export interface PoolFailureFacts {
+  /** Provider-neutral machine code from the terminal failure. */
   code?: string | undefined
+  /** Provider HTTP status when the failing callsite has one. */
   status?: number | undefined
+  /** Parsed provider reset hint in milliseconds, when available. */
+  providerRetryAfterMs?: number | undefined
+}
+
+/** Classifier options: a custom pattern table and clock for reset timestamps. */
+export interface PoolClassifierOptions {
+  /** Override pattern table; defaults to {@link DEFAULT_POOL_CLASSIFIER_RULES}. */
+  readonly rules?: readonly PoolClassifierRule[] | undefined
+  /** Injectable clock; defaults to Date.now. */
+  readonly now?: (() => number) | undefined
+}
+
+/** Classification outcome for one failure, including structured scope/category. */
+export interface PoolFailureClassification {
+  readonly failureClass: PoolFailureClass
+  readonly category: LlmPoolFailureCategory
+  readonly scope: LlmPoolFailureScope
+  /** Parsed reset hint in milliseconds, when the text/facts carried one. */
+  readonly resetHintMs?: number
+  /** Matching rule id, when a table row matched. */
+  readonly ruleId?: string
 }
 
 /**
- * Classify a flattened upstream failure. A structured
- * {@link POLICY_REFUSAL_CODE} wins over every prose and status signal: the
- * refusal is the provider's answer to the request, so rotating identities or
- * cooling a healthy key cannot change it. Every other failure keeps the text
- * ordering: the transient-model check wins over everything (its messages
- * embed 400s), 503/529 status codes win over quota vocabulary, and bare
- * status-code words are checked before vocabulary. This ensures 429 → QUOTA
- * wins over "capacity" vocabulary and 503/529 → CAPACITY wins over quota.
+ * Classify one failure through the ordered pattern table, keeping the
+ * structured category and scope alongside the rotation class. A structured
+ * {@link POLICY_REFUSAL_CODE} wins over every prose and status signal.
  * @param message - the failure text (pi-ai flattens status + body into it).
- * @param facts - optional structured code/status from the terminal failure.
- *   Only `POLICY_REFUSAL` is authoritative; `status` is carried for callsites
- *   but deliberately not consulted, because numeric status precedence would
- *   override the body-derived request/entitlement classes (both arrive as
- *   403) that the text ordering already resolves.
+ * @param facts - optional structured code/status/reset hint from the failure.
+ * @param options - optional pattern-table override and clock.
+ * @returns class, structured category/scope, and parsed reset hint.
+ */
+export function classifyPoolFailure(
+  message: string,
+  facts?: PoolFailureFacts,
+  options?: PoolClassifierOptions,
+): PoolFailureClassification {
+  if (facts?.code === POLICY_REFUSAL_CODE) {
+    return { failureClass: 'REFUSAL', category: 'unknown', scope: 'provider' }
+  }
+  const rules = options?.rules ?? DEFAULT_POOL_CLASSIFIER_RULES
+  for (const compiled of compileRules(rules)) {
+    if (!ruleMatches(compiled, message)) continue
+    const rule = compiled.rule
+    const hint = facts?.providerRetryAfterMs ?? parseResetMs(message)
+    return {
+      failureClass: rule.failureClass,
+      category: rule.category,
+      scope: rule.scope,
+      ...rule.id === undefined ? {} : { ruleId: rule.id },
+      ...hint === undefined ? {} : { resetHintMs: hint },
+    }
+  }
+  return { failureClass: 'UPSTREAM', category: 'unknown', scope: 'key' }
+}
+
+/**
+ * Classify a flattened upstream failure into its rotation class. Backwards
+ * compatible wrapper over {@link classifyPoolFailure}.
+ * @param message - the failure text (pi-ai flattens status + body into it).
+ * @param facts - optional structured code/status/reset hint from the failure.
+ * @param rules - optional pattern-table override.
  * @returns the failure class driving rotation/cooldown decisions.
  */
-export function classifyFailure(message: string, facts?: PoolFailureFacts): PoolFailureClass {
-  if (facts?.code === POLICY_REFUSAL_CODE) return 'REFUSAL'
-  if (TRANSIENT_MODEL_RE.test(message)) return 'GATEWAY_OUTAGE'
-  // OpenCode's free tier is gated server-side to OpenCode's own clients
-  // ("You cannot use the free tier in other harnesses", anomalyco/opencode#49621).
-  // Checked before the 403→AUTH vocabulary below: rotating keys or cooling an
-  // identity down cannot satisfy a policy gate, and the class deliberately
-  // stays out of ROTATING_CLASSES.
-  if (isFreeTierGatedError(message)) return 'POLICY'
-  // A per-account entitlement gate (OpenCode Go: "An active OpenCode Go
-  // subscription is required to use Go models.") is identity-specific: live
-  // pool state showed sibling identities answering 200 for the same model
-  // while one account was gated. It therefore rotates to the next identity
-  // with a long cooldown instead of failing the whole request.
-  if (isEntitlementGatedError(message)) return 'ENTITLEMENT'
-  if (/\b503\b|\b529\b/i.test(message)) return 'CAPACITY'
-  if (QUOTA_RE.test(message)) return 'QUOTA'
-  if (CAPACITY_RE.test(message)) return 'CAPACITY'
-  // Auth before payload errors: real 401 bodies often embed an
-  // `invalid_request_error` code field (DeepSeek does exactly that).
-  if (AUTH_RE.test(message)) return 'AUTH'
-  // The shared classifier catches context-overflow bodies the narrow regex
-  // misses (e.g. "prompt is too long for this model"), so a request-shaped
-  // 400 never rotates identities or cools a healthy key down.
-  if (INVALID_REQUEST_RE.test(message) || isContextWindowExceededError(message)) return 'INVALID_REQUEST'
-  if (TRANSPORT_RE.test(message)) return 'UPSTREAM'
-  return 'UPSTREAM'
+export function classifyFailure(
+  message: string,
+  facts?: PoolFailureFacts,
+  rules?: readonly PoolClassifierRule[],
+): PoolFailureClass {
+  return classifyPoolFailure(message, facts, rules === undefined ? undefined : { rules }).failureClass
+}
+
+/** One attempted identity's structured failure record. */
+export interface PoolAttemptRecord {
+  /** Identity attempted. */
+  readonly identity: string
+  /** Structured failure category. */
+  readonly category: LlmPoolFailureCategory
+  /** Scope of this failure. */
+  readonly scope: LlmPoolFailureScope
+  /** Pool rotation class. */
+  readonly failureClass: PoolFailureClass
+  /** Human-readable failure detail. */
+  readonly detail: string
+  /** Provider HTTP status when known. */
+  readonly status?: number
+  /** Epoch milliseconds of this attempt's cooldown/reset, when applied. */
+  readonly resetAt?: number
+}
+
+/**
+ * Project per-attempt records onto the structured failure carried by the
+ * terminating pool error: dominant category (most frequent, tie -> latest
+ * attempt), its scope, soonest reset, and the identity list.
+ * @param records - attempts in attempt order.
+ * @param now - epoch milliseconds for filtering expired resets.
+ * @returns structured failure summary.
+ */
+export function summarizePoolFailure(
+  records: readonly PoolAttemptRecord[],
+  now: number = Date.now(),
+): LlmPoolFailureSummary {
+  const counts = new Map<LlmPoolFailureCategory, number>()
+  for (const record of records) counts.set(record.category, (counts.get(record.category) ?? 0) + 1)
+  let max = 0
+  for (const count of counts.values()) max = Math.max(max, count)
+  // Tie: the latest attempt's category wins.
+  let category: LlmPoolFailureCategory = records.at(-1)?.category ?? 'unknown'
+  for (let index = records.length - 1; index >= 0; index -= 1) {
+    const record = records[index]
+    if (record !== undefined && (counts.get(record.category) ?? 0) === max) {
+      category = record.category
+      break
+    }
+  }
+  const last = records.at(-1)
+  const scope: LlmPoolFailureScope = last?.category === category
+    ? last.scope
+    : dominantScope(records, category)
+  let resetAt: number | undefined
+  for (const record of records) {
+    if (record.resetAt === undefined || record.resetAt <= now) continue
+    if (resetAt === undefined || record.resetAt < resetAt) resetAt = record.resetAt
+  }
+  const attempts: LlmPoolAttemptFailure[] = records.map(record => Object.freeze({
+    identity: record.identity,
+    category: record.category,
+    detail: record.detail,
+  }))
+  return Object.freeze({
+    category,
+    scope,
+    ...resetAt === undefined ? {} : { resetAt },
+    attempts: Object.freeze(attempts),
+  })
+}
+
+function dominantScope(records: readonly PoolAttemptRecord[], category: LlmPoolFailureCategory): LlmPoolFailureScope {
+  for (let index = records.length - 1; index >= 0; index -= 1) {
+    const record = records[index]
+    if (record?.category === category) return record.scope
+  }
+  return defaultScopeForCategory(category)
+}
+
+/** Default scope for one structured failure category. */
+export function defaultScopeForCategory(category: LlmPoolFailureCategory): LlmPoolFailureScope {
+  switch (category) {
+    case 'model_unavailable': return 'model'
+    case 'provider_5xx': return 'provider'
+    default: return 'key'
+  }
 }
 
 /** Quota metadata for one identity on one model. */
@@ -277,6 +601,16 @@ export interface IdentityModelState {
   lastStatus?: number | undefined
   lastError?: string | undefined
   quota?: IdentityQuotaState | undefined
+  /** Last failure class recorded for this identity×model. */
+  lastFailureClass?: PoolFailureClass | undefined
+  /** Consecutive failures of {@link lastFailureClass} without an intervening success. */
+  sameClassFailures?: number | undefined
+  /** Present while a long-cooldown auth/subscription failure marks this entry dead. */
+  dead?: {
+    readonly failureClass: PoolFailureClass
+    readonly reason: string
+    readonly since: number
+  } | undefined
 }
 
 interface PersistedProviderState {
@@ -286,6 +620,22 @@ interface PersistedProviderState {
 
 function emptyModelState(): IdentityModelState {
   return { cooldownUntil: 0, consecutiveFailures: 0 }
+}
+
+const VALID_POOL_FAILURE_CLASSES: ReadonlySet<PoolFailureClass> = new Set(Object.keys(CLASS_COOLDOWN_MS) as PoolFailureClass[])
+
+function sanitizeDead(value: unknown): IdentityModelState['dead'] {
+  if (typeof value !== 'object' || value === null) return undefined
+  const candidate = value as { failureClass?: unknown; reason?: unknown; since?: unknown }
+  if (typeof candidate.failureClass !== 'string'
+    || !VALID_POOL_FAILURE_CLASSES.has(candidate.failureClass as PoolFailureClass)
+    || typeof candidate.reason !== 'string'
+    || typeof candidate.since !== 'number' || !Number.isFinite(candidate.since)) return undefined
+  return Object.freeze({
+    failureClass: candidate.failureClass as PoolFailureClass,
+    reason: candidate.reason,
+    since: candidate.since,
+  })
 }
 
 /** Keep only well-typed quota fields from a loaded state file. */
@@ -314,6 +664,18 @@ export interface PoolEngineOptions {
   log?: (message: string) => void
   /** Debounce window for persisted writes (tests shrink it). */
   saveDebounceMs?: number
+  /** Per-class cooldown overrides (e.g. subscription/auth-expired 6 h windows). */
+  cooldownOverrides?: Partial<Record<PoolFailureClass, number>>
+  /** Cap for repeated same-class dead-key exponential backoff; defaults to 7 days. */
+  deadBackoffMaxMs?: number
+}
+
+/** Optional classification hints passed with one failure record. */
+export interface PoolFailureRecordOptions {
+  /** Structured category from {@link classifyPoolFailure}. */
+  category?: LlmPoolFailureCategory
+  /** Parsed reset hint (ms) from the failure or its Retry-After header. */
+  resetHintMs?: number
 }
 
 const DEFAULT_SAVE_DEBOUNCE_MS = 500
@@ -332,6 +694,10 @@ export class PoolEngine {
   readonly #sleep: (ms: number, signal: AbortSignal) => Promise<void>
   readonly #log: (message: string) => void
   readonly #saveDebounceMs: number
+  readonly #cooldownOverrides: Partial<Record<PoolFailureClass, number>>
+  readonly #deadBackoffMaxMs: number
+  /** Providers/identities whose dead-state diagnostic row was already emitted. */
+  readonly #loggedDead = new Set<string>()
   readonly #providers = new Map<string, PersistedProviderState>()
   readonly #loaded = new Set<string>()
   /** In-flight (or finished) hydration per provider; concurrent callers share it. */
@@ -369,6 +735,22 @@ export class PoolEngine {
     }))
     this.#log = options.log ?? (() => {})
     this.#saveDebounceMs = options.saveDebounceMs ?? DEFAULT_SAVE_DEBOUNCE_MS
+    const overrides: Partial<Record<PoolFailureClass, number>> = {}
+    for (const [failureClass, value] of Object.entries(options.cooldownOverrides ?? {})) {
+      if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+        overrides[failureClass as PoolFailureClass] = value
+      }
+    }
+    this.#cooldownOverrides = overrides
+    this.#deadBackoffMaxMs = typeof options.deadBackoffMaxMs === 'number'
+      && Number.isFinite(options.deadBackoffMaxMs) && options.deadBackoffMaxMs > 0
+      ? options.deadBackoffMaxMs
+      : DEFAULT_DEAD_BACKOFF_MAX_MS
+  }
+
+  /** Cooldown base for one class, honoring configured overrides. */
+  #cooldownOf(failureClass: PoolFailureClass): number {
+    return this.#cooldownOverrides[failureClass] ?? CLASS_COOLDOWN_MS[failureClass]
   }
 
   /** Attempt order for one request: enabled identities, healthy ones first —
@@ -390,12 +772,24 @@ export class PoolEngine {
   ): Array<{ id: string; priority?: number }> {
     const effectiveStrategy = strategy ?? 'priority-sticky'
     const effectivePeek = peek ?? false
-    const enabled = identities
+    const allEnabled = identities
       .filter(identity => identity.enabled !== false)
       .map(identity => ({ id: identity.id, ...identity.priority === undefined ? {} : { priority: identity.priority } }))
     const state = this.#providers.get(provider)
     const cooldownOf = (id: string): number =>
       state?.identities[id]?.[modelId]?.cooldownUntil ?? 0
+    const deadOf = (id: string): boolean => {
+      const entry = state?.identities[id]?.[modelId]
+      // Dead only while its long backoff still holds; once the cooldown
+      // expires the identity is probed again (and backed off further if it
+      // fails the same way).
+      return entry?.dead !== undefined && entry.cooldownUntil > this.#now()
+    }
+    // A dead identity (long-cooldown auth/subscription failure) never shadows a
+    // live sibling; when every enabled identity is dead the pool still probes
+    // them optimistically as a last resort.
+    const anyLive = allEnabled.some(identity => !deadOf(identity.id))
+    const enabled = anyLive ? allEnabled.filter(identity => !deadOf(identity.id)) : allEnabled
     const healthy = enabled.filter(identity => cooldownOf(identity.id) <= this.#now())
     if (healthy.length > 0) {
       const byPriority = healthy.sort((a, b) =>
@@ -406,8 +800,12 @@ export class PoolEngine {
       if (!effectivePeek) this.#rotation.set(key, offset + 1)
       return [...byPriority.slice(offset), ...byPriority.slice(0, offset)]
     }
-    // All-cooling: priority first, cooldown as tiebreak. Never advance rotation.
+    // All-cooling: live identities first, priority next, then soonest cooldown.
+    // Never advance rotation on this optimistic probe path.
     return [...enabled].sort((a, b) => {
+      const da = deadOf(a.id) ? 1 : 0
+      const db = deadOf(b.id) ? 1 : 0
+      if (da !== db) return da - db
       const pa = a.priority ?? Number.MAX_SAFE_INTEGER
       const pb = b.priority ?? Number.MAX_SAFE_INTEGER
       if (pa !== pb) return pa - pb
@@ -434,6 +832,10 @@ export class PoolEngine {
     entry.consecutiveFailures = 0
     entry.lastStatus = status
     entry.lastError = undefined
+    entry.lastFailureClass = undefined
+    entry.sameClassFailures = undefined
+    entry.dead = undefined
+    this.#loggedDead.delete(`${provider}\u0000${identityId}`)
     this.#scheduleSave(provider)
   }
 
@@ -458,8 +860,13 @@ export class PoolEngine {
         entry.cooldownUntil = 0
         entry.consecutiveFailures = 0
         entry.lastError = undefined
+        entry.lastFailureClass = undefined
+        entry.sameClassFailures = undefined
+        entry.dead = undefined
       }
     }
+    const clearedIdentities = identityId !== undefined ? [identityId] : Object.keys(providerState.identities)
+    for (const id of clearedIdentities) this.#loggedDead.delete(`${provider}\u0000${id}`)
     this.#scheduleSave(provider)
   }
 
@@ -475,6 +882,7 @@ export class PoolEngine {
       let lastStatus: number | undefined
       let lastError: string | undefined
       let quota: IdentityQuotaState | undefined
+      let dead: { reason: string; since: number } | undefined
 
       for (const entry of entries) {
         if (!entry) continue
@@ -483,17 +891,23 @@ export class PoolEngine {
         if (entry.lastStatus !== undefined) lastStatus = entry.lastStatus
         if (entry.lastError !== undefined) lastError = entry.lastError
         if (entry.quota !== undefined) quota = entry.quota
+        if (entry.dead !== undefined && (dead === undefined || entry.dead.since < dead.since)) {
+          dead = { reason: entry.dead.reason, since: entry.dead.since }
+        }
       }
 
+      const cooling = maxCooldown > now
       return {
         id: config.id,
         credentialRef: config.credentialRef,
         ...config.priority === undefined ? {} : { priority: config.priority },
         ...config.enabled === undefined ? {} : { enabled: config.enabled },
-        cooldownUntil: maxCooldown > now ? maxCooldown : 0,
+        cooldownUntil: cooling ? maxCooldown : 0,
         consecutiveFailures: maxFailures,
         ...lastStatus === undefined ? {} : { lastStatus },
         ...lastError === undefined ? {} : { lastError },
+        state: dead !== undefined ? 'dead' : cooling ? 'cooling' : 'ready',
+        ...dead === undefined ? {} : { stateDetail: dead.reason, deadSince: dead.since },
         ...quota !== undefined ? {
           quota: {
             ...quota.remainingFraction !== undefined ? { remainingFraction: quota.remainingFraction } : {},
@@ -517,25 +931,56 @@ export class PoolEngine {
     failureClass: PoolFailureClass,
     message: string,
     status?: number,
+    options?: PoolFailureRecordOptions,
   ): { failureClass: PoolFailureClass; cooldownUntil: number } {
     const entry = this.#entry(provider, identityId, modelId)
+    const now = this.#now()
     entry.consecutiveFailures += 1
     entry.lastStatus = status
     entry.lastError = message.slice(0, 500)
-    let cooldownMs = CLASS_COOLDOWN_MS[failureClass]
+    const sameClassFailures = entry.lastFailureClass === failureClass
+      ? (entry.sameClassFailures ?? 0) + 1
+      : 1
+    entry.lastFailureClass = failureClass
+    entry.sameClassFailures = sameClassFailures
+    let cooldownMs = this.#cooldownOf(failureClass)
     if (failureClass === 'QUOTA') {
       // A parsed reset hint is authoritative — the gateway told us exactly
       // when its window rolls over, so cooling longer would idle a working
-      // key. Replacement, not Math.max: use parsed when present, otherwise
-      // 30s floor. Clamped to [30s, 24h] against absurd hints.
-      const parsed = parseResetMs(message)
-      if (parsed !== undefined) {
-        cooldownMs = Math.min(Math.max(parsed, 30_000), 24 * 3600_000)
-      } else {
-        cooldownMs = 30_000
+      // key. Generic 429 rate limits (category `rate_limit`) keep the short
+      // default even when text mentions a reset; quota exhaustion honors the
+      // parsed/header window clamped to [30s, 24h].
+      const hint = options?.resetHintMs ?? (options?.category === 'rate_limit' ? undefined : parseResetMs(message))
+      if (options?.category === 'rate_limit') {
+        cooldownMs = this.#cooldownOf('QUOTA')
+      } else if (hint !== undefined) {
+        cooldownMs = Math.min(Math.max(hint, 30_000), 24 * 3600_000)
       }
     }
-    entry.cooldownUntil = cooldownMs > 0 ? this.#now() + cooldownMs : 0
+    if (DEAD_BACKOFF_CLASSES.has(failureClass) && sameClassFailures > 1) {
+      const factor = 2 ** Math.min(sameClassFailures - 1, 20)
+      cooldownMs = Math.min(cooldownMs * factor, this.#deadBackoffMaxMs)
+    }
+    const deadClass = DEAD_BACKOFF_CLASSES.has(failureClass)
+    if (deadClass) {
+      if (entry.dead === undefined || entry.dead.failureClass !== failureClass) {
+        entry.dead = Object.freeze({
+          failureClass,
+          reason: deadReasonOf(failureClass),
+          since: now,
+        })
+      }
+      const deadKey = `${provider}\u0000${identityId}`
+      if (!this.#loggedDead.has(deadKey)) {
+        this.#loggedDead.add(deadKey)
+        this.#log(
+          `credential pool identity "${identityId}" for provider "${provider}" is dead:`
+          + ` ${entry.dead.reason} since ${new Date(entry.dead.since).toISOString()}`
+          + ` (${message.slice(0, 120)})`,
+        )
+      }
+    }
+    entry.cooldownUntil = cooldownMs > 0 ? now + cooldownMs : 0
     this.#scheduleSave(provider)
     return { failureClass, cooldownUntil: entry.cooldownUntil }
   }
@@ -640,6 +1085,11 @@ export class PoolEngine {
           if (typeof entry !== 'object' || entry === null) continue
           const candidate = entry as Partial<IdentityModelState>
           const quota = sanitizeQuota(candidate.quota)
+          const failureClass = typeof candidate.lastFailureClass === 'string'
+            && VALID_POOL_FAILURE_CLASSES.has(candidate.lastFailureClass as PoolFailureClass)
+            ? candidate.lastFailureClass as PoolFailureClass
+            : undefined
+          const dead = sanitizeDead(candidate.dead)
           identities[identityId][modelId] = {
             cooldownUntil: typeof candidate.cooldownUntil === 'number' && Number.isFinite(candidate.cooldownUntil)
               ? candidate.cooldownUntil
@@ -652,6 +1102,12 @@ export class PoolEngine {
             ...typeof candidate.lastStatus === 'number' ? { lastStatus: candidate.lastStatus } : {},
             ...typeof candidate.lastError === 'string' ? { lastError: candidate.lastError } : {},
             ...quota === undefined ? {} : { quota },
+            ...failureClass === undefined ? {} : { lastFailureClass: failureClass },
+            ...typeof candidate.sameClassFailures === 'number'
+              && Number.isInteger(candidate.sameClassFailures) && candidate.sameClassFailures >= 0
+              ? { sameClassFailures: candidate.sameClassFailures }
+              : {},
+            ...dead === undefined ? {} : { dead },
           }
         }
       }

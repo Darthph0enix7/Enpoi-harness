@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { LLM_ATTEMPT_FAILED_EVENT, LlmError, POLICY_REFUSAL_CODE } from '@deepseek-ai/dsh-llm'
 import type { AttemptRecordSink, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
+import { AssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
+import type { Api, AssistantMessage, AssistantMessageEvent, Model, Provider } from '@earendil-works/pi-ai'
 import { resolveProfiles } from '../src/config.ts'
 import { PoolEngine } from '../src/pool.ts'
 import { memoryAuth } from './auth-double.ts'
@@ -495,7 +497,20 @@ describe('PiAiAdapter credential pools', () => {
 
     expect(chunks.map(chunk => chunk.type)).toEqual(['block-start', 'text-delta', 'block-end', 'usage', 'finish'])
     expect(chunks.at(-2)).toMatchObject({ type: 'usage', usage: { inputTokens: 100, outputTokens: 5, totalTokens: 105 } })
-    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error', failure: { code: 'RATE_LIMIT' } } })
+    expect(chunks.at(-1)).toMatchObject({
+      type: 'finish',
+      reason: {
+        kind: 'error',
+        failure: {
+          code: 'RATE_LIMIT',
+          pool: {
+            category: 'rate_limit',
+            scope: 'key',
+            attempts: [{ identity: 'exhausted', category: 'rate_limit' }],
+          },
+        },
+      },
+    })
     expect(server.requests).toHaveLength(1)
   })
 
@@ -534,8 +549,11 @@ describe('PiAiAdapter credential pools', () => {
     expect(engine.snapshot('deepseek')).toEqual({})
   })
 
-  it('does not mark an idle-timed-out pre-commit attempt as successful', async () => {
-    const server = await mockServer([{ events: textEvents, firstEventDelayMs: 200 }])
+  it('rotates past an idle-timed-out pre-commit attempt without marking it successful', async () => {
+    const server = await mockServer([
+      { events: textEvents, firstEventDelayMs: 200 },
+      { events: textEvents },
+    ])
     const engine = await engineOf()
     const adapter = pooledAdapter({
       deepseek: {
@@ -553,14 +571,18 @@ describe('PiAiAdapter credential pools', () => {
       POOL_KEY_B: 'key-b',
     })
 
-    await expect(collect(adapter, server.url)).rejects.toMatchObject({
-      code: 'TIMEOUT',
-    })
+    const { chunks } = await collect(adapter, server.url)
 
-    // The idle deadline terminated the attempt before any answer: no success,
-    // no fake usage, and no rotation to the second identity.
-    expect(server.requests).toHaveLength(1)
-    expect(engine.snapshot('deepseek')).toEqual({})
+    expect(chunks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'finish', reason: { kind: 'stop' } }),
+    ]))
+    // The stalled identity rotated to the healthy sibling and was recorded as
+    // failed, never as a success; the answering identity stayed clean.
+    expect(server.requests).toHaveLength(2)
+    expect(server.headers[0]?.authorization).toBe('Bearer key-a')
+    expect(server.headers[1]?.authorization).toBe('Bearer key-b')
+    expect(engine.cooldownRemaining('deepseek', 'exhausted', 'deepseek-flash')).toBeGreaterThan(0)
+    expect(engine.cooldownRemaining('deepseek', 'healthy', 'deepseek-flash')).toBe(0)
   })
 
   it('hands a pooled Anthropic reset hint to the caller and the attempt record', async () => {
@@ -728,5 +750,351 @@ describe('PiAiAdapter credential pools', () => {
 
     // 20 s fits in the 29 s left: the full tier is awaited.
     expect(sleeps).toEqual([20_000])
+  })
+})
+
+
+/** Minimal assistant message for the in-process fake provider. */
+function assistantMessage(model: Model<Api>, text: string): AssistantMessage {
+  return {
+    role: 'assistant',
+    content: [{ type: 'text', text }],
+    api: model.api,
+    provider: model.provider,
+    model: model.id,
+    usage: {
+      input: 3,
+      output: 1,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 4,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: 'stop',
+    timestamp: Date.now(),
+  }
+}
+
+/** Complete text event sequence for the fake provider. */
+function completeEvents(model: Model<Api>, text: string): AssistantMessageEvent[] {
+  const partial = assistantMessage(model, '')
+  return [
+    { type: 'start', partial },
+    { type: 'text_start', contentIndex: 0, partial },
+    { type: 'text_delta', contentIndex: 0, delta: text, partial },
+    { type: 'text_end', contentIndex: 0, content: text, partial },
+    { type: 'done', reason: 'stop', message: assistantMessage(model, text) },
+  ]
+}
+
+/**
+ * A pooled adapter over an in-process provider whose per-key event scripts can
+ * end early (thrown STREAM_CLOSED) or after partial content (committed).
+ */
+function fakePooledAdapter(
+  engine: PoolEngine,
+  credentials: Record<string, string | undefined>,
+  scripts: Record<string, (model: Model<Api>) => AssistantMessageEvent[]>,
+  calls: string[] = [],
+): PiAiAdapter {
+  const providerDef = {
+    deepseek: {
+      api: 'openai-completions' as const,
+      baseURL: 'http://127.0.0.1:1',
+      models: [{ id: 'deepseek-flash', contextWindow: 128_000, maxTokens: 8192 }],
+      pool: {
+        identities: [
+          { id: 'exhausted', credentialRef: 'POOL_KEY_A', priority: 1 },
+          { id: 'healthy', credentialRef: 'POOL_KEY_B', priority: 2 },
+        ],
+      },
+    },
+  }
+  const resolved = resolveProfiles(providerDef as Parameters<typeof resolveProfiles>[0]).get('deepseek')
+  if (resolved?.piProvider === undefined) throw new Error('fake provider fixture did not resolve')
+  const model = resolved.piProvider.getModels()[0]
+  if (model === undefined) throw new Error('fake provider fixture has no model')
+  const provider: Provider = {
+    ...resolved.piProvider,
+    getModels: () => [model],
+    streamSimple: (_model, _context, options) => {
+      const key = options?.apiKey ?? ''
+      calls.push(key)
+      const stream = new AssistantMessageEventStream()
+      const script = scripts[key]
+      for (const event of script === undefined ? [] : script(model)) stream.push(event)
+      // Resolve the result promise even when no done/error event was pushed so
+      // the SDK's lazy forwarding finishes and toStreamChunks raises STREAM_CLOSED.
+      stream.end(assistantMessage(model, ''))
+      return stream
+    },
+  }
+  const profiles = new Map([['deepseek', { ...resolved, piProvider: provider }]])
+  return new PiAiAdapter({
+    profiles: () => profiles,
+    resolveApiKey: () => Promise.resolve('unused'),
+    pool: engine,
+    resolveCredential: async reference => credentials[reference],
+    log: () => {},
+    auth: memoryAuth(),
+  })
+}
+
+describe('pooled attempt executor reliability', () => {
+  it('rotates past a thrown STREAM_CLOSED on the first identity', async () => {
+    const engine = await engineOf()
+    const calls: string[] = []
+    const adapter = fakePooledAdapter(engine, { POOL_KEY_A: 'key-a', POOL_KEY_B: 'key-b' }, {
+      'key-a': model => [{ type: 'start', partial: assistantMessage(model, '') }],
+      'key-b': model => completeEvents(model, 'hello'),
+    }, calls)
+
+    const { chunks } = await collect(adapter, 'http://unused')
+
+    expect(calls).toEqual(['key-a', 'key-b'])
+    expect(chunks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'text-delta', text: 'hello' }),
+      expect.objectContaining({ type: 'finish', reason: { kind: 'stop' } }),
+    ]))
+    expect(engine.cooldownRemaining('deepseek', 'exhausted', 'deepseek-flash')).toBeGreaterThan(0)
+    expect(engine.cooldownRemaining('deepseek', 'healthy', 'deepseek-flash')).toBe(0)
+  })
+
+  it('surfaces a structured pool failure when output committed before STREAM_CLOSED', async () => {
+    const engine = await engineOf()
+    const calls: string[] = []
+    const adapter = fakePooledAdapter(engine, { POOL_KEY_A: 'key-a', POOL_KEY_B: 'key-b' }, {
+      'key-a': (model) => {
+        const partial = assistantMessage(model, '')
+        return [
+          { type: 'start', partial },
+          { type: 'text_start', contentIndex: 0, partial },
+          { type: 'text_delta', contentIndex: 0, delta: 'partial', partial },
+        ]
+      },
+      'key-b': model => completeEvents(model, 'never'),
+    }, calls)
+
+    const chunks: StreamChunk[] = []
+    const error = await (async (): Promise<unknown> => {
+      try {
+        for await (const chunk of adapter.stream({
+          provider: 'deepseek', model: 'deepseek-flash', messages: [],
+        })) chunks.push(chunk)
+        return undefined
+      } catch (caught) {
+        return caught
+      }
+    })()
+
+    expect(chunks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'text-delta', text: 'partial' }),
+    ]))
+    expect(error).toBeInstanceOf(LlmError)
+    expect((error as LlmError).failure.code).toBe('STREAM_CLOSED')
+    expect((error as LlmError).failure.pool).toMatchObject({
+      category: 'stream_closed',
+      scope: 'key',
+      attempts: [{ identity: 'exhausted', category: 'stream_closed' }],
+    })
+    // Committed output never rotates to the healthy sibling.
+    expect(calls).toEqual(['key-a'])
+    expect(engine.cooldownRemaining('deepseek', 'exhausted', 'deepseek-flash')).toBeGreaterThan(0)
+    expect(engine.cooldownRemaining('deepseek', 'healthy', 'deepseek-flash')).toBe(0)
+  })
+
+  it('does not rotate or cool keys on a model-scope 410 ModelDeprecated', async () => {
+    const server = await mockServer([{
+      status: 410,
+      body: JSON.stringify({
+        error: { type: 'ModelDeprecated', message: 'Model muse-ember-1.1-free has been deprecated. Use muse-ember-1.1 instead.' },
+      }),
+    }])
+    const engine = await engineOf()
+    const adapter = pooledAdapter(POOLED_PROVIDERS(server.url), engine, {
+      POOL_KEY_A: 'key-a', POOL_KEY_B: 'key-b',
+    })
+
+    const error = await collect(adapter, server.url).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(LlmError)
+    expect((error as LlmError).failure.code).toBe('PROVIDER_MODEL_OUTAGE')
+    expect((error as LlmError).failure.pool).toMatchObject({
+      category: 'model_unavailable',
+      scope: 'model',
+      attempts: [{ identity: 'exhausted', category: 'model_unavailable' }],
+    })
+    expect(server.requests).toHaveLength(1)
+    expect(engine.cooldownRemaining('deepseek', 'exhausted', 'deepseek-flash')).toBe(0)
+    expect(engine.cooldownRemaining('deepseek', 'healthy', 'deepseek-flash')).toBe(0)
+    expect(engine.snapshot('deepseek')).toEqual({})
+  })
+
+  it('rotates a stalled key on the caller per-attempt deadline', async () => {
+    const server = await mockServer([
+      { events: textEvents, firstEventDelayMs: 200 },
+      { events: textEvents },
+    ])
+    const engine = await engineOf()
+    const adapter = pooledAdapter({
+      deepseek: {
+        baseURL: server.url,
+        streamIdleTimeoutMs: 5_000,
+        attemptFirstByteTimeoutMs: 500,
+        attemptIdleTimeoutMs: 500,
+        pool: {
+          identities: [
+            { id: 'exhausted', credentialRef: 'POOL_KEY_A', priority: 1 },
+            { id: 'healthy', credentialRef: 'POOL_KEY_B', priority: 2 },
+          ],
+        },
+      },
+    }, engine, { POOL_KEY_A: 'key-a', POOL_KEY_B: 'key-b' })
+
+    const chunks: StreamChunk[] = []
+    for await (const chunk of adapter.stream({
+      provider: 'deepseek',
+      model: 'deepseek-flash',
+      messages: [],
+      attemptDeadlines: { firstByteMs: 25, idleMs: 25 },
+    })) chunks.push(chunk)
+
+    expect(chunks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'text-delta', text: 'hello' }),
+      expect.objectContaining({ type: 'finish', reason: { kind: 'stop' } }),
+    ]))
+    expect(server.requests).toHaveLength(2)
+    expect(server.headers[0]?.authorization).toBe('Bearer key-a')
+    expect(server.headers[1]?.authorization).toBe('Bearer key-b')
+    expect(engine.cooldownRemaining('deepseek', 'exhausted', 'deepseek-flash')).toBeGreaterThan(0)
+    expect(engine.cooldownRemaining('deepseek', 'healthy', 'deepseek-flash')).toBe(0)
+  })
+
+  it('counts keepalive bytes as activity so a live attempt is not rotated', async () => {
+    const server = await mockServer([{
+      events: textEvents,
+      firstEventDelayMs: 250,
+      keepAliveMs: 25,
+    }])
+    const engine = await engineOf()
+    const adapter = pooledAdapter({
+      deepseek: {
+        baseURL: server.url,
+        streamIdleTimeoutMs: 5_000,
+        attemptFirstByteTimeoutMs: 80,
+        attemptIdleTimeoutMs: 80,
+        pool: {
+          identities: [
+            { id: 'first', credentialRef: 'POOL_KEY_A', priority: 1 },
+            { id: 'second', credentialRef: 'POOL_KEY_B', priority: 2 },
+          ],
+        },
+      },
+    }, engine, { POOL_KEY_A: 'key-a', POOL_KEY_B: 'key-b' })
+
+    const { chunks } = await collect(adapter, server.url)
+
+    expect(chunks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'finish', reason: { kind: 'stop' } }),
+    ]))
+    expect(server.requests).toHaveLength(1)
+    expect(server.headers[0]?.authorization).toBe('Bearer key-a')
+    expect(engine.cooldownRemaining('deepseek', 'first', 'deepseek-flash')).toBe(0)
+  })
+
+  it('never reports exhausted after one attempt when a dead identity leaves healthy siblings', async () => {
+    const server = await mockServer([
+      { status: 500, body: JSON.stringify({ error: { message: 'internal server error' } }) },
+      { status: 500, body: JSON.stringify({ error: { message: 'internal server error' } }) },
+    ])
+    const engine = await engineOf()
+    // A subscription-ended identity is dead and must not be probed or shadow siblings.
+    engine.recordFailure(
+      'deepseek', 'dead', 'deepseek-flash', 'SUBSCRIPTION',
+      "permission_error: The OpenCode Go subscription for this API key's workspace has ended.",
+      403,
+      { category: 'subscription' },
+    )
+    const adapter = pooledAdapter({
+      deepseek: {
+        baseURL: server.url,
+        pool: {
+          identities: [
+            { id: 'dead', credentialRef: 'POOL_KEY_A', priority: 1 },
+            { id: 'two', credentialRef: 'POOL_KEY_B', priority: 2 },
+            { id: 'three', credentialRef: 'POOL_KEY_C', priority: 3 },
+          ],
+        },
+      },
+    }, engine, { POOL_KEY_A: 'key-a', POOL_KEY_B: 'key-b', POOL_KEY_C: 'key-c' })
+
+    const error = await collect(adapter, server.url).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(LlmError)
+    expect((error as LlmError).failure.code).toBe('PROVIDER_POOL_EXHAUSTED')
+    expect((error as LlmError).message).toContain('after 2 attempt(s)')
+    expect((error as LlmError).message).not.toContain('after 1 attempt')
+    expect((error as LlmError).failure.pool).toMatchObject({
+      category: 'provider_5xx',
+      scope: 'provider',
+      attempts: [
+        { identity: 'two', category: 'provider_5xx' },
+        { identity: 'three', category: 'provider_5xx' },
+      ],
+    })
+    expect(server.requests).toHaveLength(2)
+    expect(server.headers[0]?.authorization).toBe('Bearer key-b')
+    expect(server.headers[1]?.authorization).toBe('Bearer key-c')
+  })
+
+  it('carries quota resetAt on the structured pool exhaustion', async () => {
+    const quota = JSON.stringify({ error: { message: 'Quota exhausted for this workspace. Resets in 5min.' } })
+    const server = await mockServer([
+      { status: 429, body: quota },
+      { status: 429, body: quota },
+    ])
+    const engine = await engineOf()
+    const adapter = pooledAdapter(POOLED_PROVIDERS(server.url), engine, {
+      POOL_KEY_A: 'key-a', POOL_KEY_B: 'key-b',
+    })
+    const before = Date.now()
+    const error = await collect(adapter, server.url).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(LlmError)
+    expect((error as LlmError).failure.code).toBe('PROVIDER_POOL_EXHAUSTED')
+    const pool = (error as LlmError).failure.pool
+    expect(pool).toMatchObject({
+      category: 'quota',
+      scope: 'key',
+      attempts: [
+        { identity: 'exhausted', category: 'quota' },
+        { identity: 'healthy', category: 'quota' },
+      ],
+    })
+    expect(pool?.resetAt).toBeGreaterThanOrEqual(before + 5 * 60_000 - 1_000)
+    expect(pool?.resetAt).toBeLessThanOrEqual(Date.now() + 5 * 60_000 + 1_000)
+  })
+
+  it('attempts every healthy identity beyond five unless a cap is configured', async () => {
+    const server = await mockServer(Array.from({ length: 6 }, () => ({
+      status: 500,
+      body: JSON.stringify({ error: { message: 'internal server error' } }),
+    })))
+    const engine = await engineOf()
+    const identities = Array.from({ length: 6 }, (_, index) => ({
+      id: `key-${index + 1}`, credentialRef: `POOL_KEY_${index + 1}`, priority: index + 1,
+    }))
+    const credentials = Object.fromEntries(identities.map((identity, index) => [identity.credentialRef, `secret-${index + 1}`]))
+    const adapter = pooledAdapter({
+      deepseek: { baseURL: server.url, pool: { identities } },
+    }, engine, credentials)
+
+    const error = await collect(adapter, server.url).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(LlmError)
+    expect((error as LlmError).failure.code).toBe('PROVIDER_POOL_EXHAUSTED')
+    expect((error as LlmError).message).toContain('after 6 attempt(s)')
+    expect((error as LlmError).failure.pool?.attempts).toHaveLength(6)
+    expect(server.requests).toHaveLength(6)
   })
 })

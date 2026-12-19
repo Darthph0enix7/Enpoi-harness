@@ -79,11 +79,22 @@ export interface IdleWatchdog {
    *   callers must not await it. Disposal clears the timer without settling an
    *   outstanding demand.
    */
-  next<T>(iterator: AsyncIterator<T>): Promise<IteratorResult<T>>
+  next<T>(iterator: AsyncIterator<T>, options?: IdleWatchdogNextOptions): Promise<IteratorResult<T>>
   /** Rearm an outstanding demand after transport activity that yields no iterator value; otherwise a no-op. */
   pulse(): void
   /** Clear an armed timer; safe to call once at the owning stream's exit. */
   [Symbol.dispose](): void
+}
+
+/** Per-demand race inputs accepted by {@link IdleWatchdog.next}. */
+export interface IdleWatchdogNextOptions {
+  /**
+   * Abort signal whose reason settles this outstanding demand immediately
+   * (e.g. a per-attempt deadline). The abandoned iterator demand remains for
+   * the caller to release through that signal; awaiting its `return` could
+   * hang behind a read that never observes the abort.
+   */
+  readonly signal?: AbortSignal
 }
 
 /**
@@ -160,14 +171,24 @@ export function idleWatchdog(
 
   return {
     signal,
-    async next<T>(iterator: AsyncIterator<T>): Promise<IteratorResult<T>> {
+    async next<T>(iterator: AsyncIterator<T>, options?: IdleWatchdogNextOptions): Promise<IteratorResult<T>> {
       if (disposed) throw new Error('idleWatchdog is disposed')
       if (outstanding) throw new Error('idleWatchdog next is already outstanding')
+      const raceSignal = options?.signal
+      if (raceSignal?.aborted === true) {
+        throw raceSignal.reason instanceof Error ? raceSignal.reason : new Error('idleWatchdog demand aborted')
+      }
       outstanding = true
       arm()
       const expired = Promise.withResolvers<never>()
       const onAbort = (): void => { expired.reject(reason) }
+      const onRaceAbort = (): void => {
+        expired.reject(raceSignal?.reason instanceof Error
+          ? raceSignal.reason
+          : new Error('idleWatchdog demand aborted'))
+      }
       timeout.signal.addEventListener('abort', onAbort, { once: true })
+      raceSignal?.addEventListener('abort', onRaceAbort, { once: true })
       try {
         // Both reactions end with this demand: a deadline promise kept for the
         // watchdog's lifetime would retain every value the settled races produced.
@@ -179,6 +200,8 @@ export function idleWatchdog(
         clearTimeout(timer)
         timer = undefined
         outstanding = false
+        timeout.signal.removeEventListener('abort', onAbort)
+        raceSignal?.removeEventListener('abort', onRaceAbort)
       }
     },
     pulse(): void {

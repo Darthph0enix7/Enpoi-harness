@@ -694,6 +694,9 @@ var DEFAULT_TOOL_OPTIMIZATION_SETTINGS = Object.freeze({
   maxMessageChars: 500,
   maxOutputTokens: 800,
   timeoutMs: 2e4,
+  firstByteTimeoutMs: 1e4,
+  idleTimeoutMs: 1e4,
+  failoverRounds: 2,
   languages: Object.freeze(["bash", "node", "python"])
 });
 function intField(record, key, fallback, min, max) {
@@ -727,6 +730,9 @@ function readToolOptimizationSettings(document) {
     maxMessageChars: intField(record, "maxMessageChars", d.maxMessageChars, 40, 1e4),
     maxOutputTokens: intField(record, "maxOutputTokens", d.maxOutputTokens, 100, 8e3),
     timeoutMs: intField(record, "timeoutMs", d.timeoutMs, 1e3, 12e4),
+    firstByteTimeoutMs: intField(record, "firstByteTimeoutMs", d.firstByteTimeoutMs, 0, 12e4),
+    idleTimeoutMs: intField(record, "idleTimeoutMs", d.idleTimeoutMs, 0, 12e4),
+    failoverRounds: intField(record, "failoverRounds", d.failoverRounds, 1, 8),
     languages: languages.length > 0 ? Object.freeze(languages) : d.languages
   };
 }
@@ -1546,44 +1552,154 @@ function resolvePlannerRoute(ctx, agent, settings) {
   }
   return void 0;
 }
+var PlannerAttemptTimeout = class extends Error {
+  category;
+  constructor(category, message) {
+    super(message);
+    this.name = "PlannerAttemptTimeout";
+    this.category = category;
+  }
+};
+function swallowAbandoned(promise) {
+  try {
+    void promise?.catch(() => void 0);
+  } catch {
+  }
+}
+function resolvePlannerLinks(ctx, route) {
+  const primary = {
+    provider: route.provider,
+    model: route.model,
+    ...route.reasoningEffort === void 0 ? {} : { reasoningEffort: route.reasoningEffort }
+  };
+  if (route.chain === void 0) return [primary];
+  const service = ctx.get("modelChains");
+  let groupLinks = [];
+  try {
+    groupLinks = service?.resolve?.(route.chain)?.links ?? [];
+  } catch {
+    groupLinks = [];
+  }
+  const links = [primary];
+  const seen = /* @__PURE__ */ new Set([`${route.provider}/${route.model}`]);
+  for (const link of groupLinks) {
+    if (typeof link?.provider !== "string" || link.provider.length === 0 || typeof link.model !== "string" || link.model.length === 0) continue;
+    const key = `${link.provider}/${link.model}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const effort = typeof link.effort === "string" && link.effort.length > 0 ? link.effort : route.reasoningEffort;
+    links.push({
+      provider: link.provider,
+      model: link.model,
+      ...effort === void 0 ? {} : { reasoningEffort: effort }
+    });
+  }
+  return links;
+}
+async function runPlannerLink(ctx, input, link, settings) {
+  const llm = ctx.get("llm");
+  if (typeof llm?.stream !== "function") throw new Error("llm service is unavailable");
+  const controller = new AbortController();
+  const options = {
+    provider: link.provider,
+    model: link.model,
+    ...link.reasoningEffort === void 0 ? {} : { reasoningEffort: link.reasoningEffort },
+    system: PLANNER_SYSTEM_PROMPT,
+    maxTokens: settings.maxOutputTokens,
+    temperature: 0,
+    signal: controller.signal,
+    messages: [createUserMessage({
+      content: [{ type: "text", text: JSON.stringify(input) }],
+      source: { kind: "user" }
+    })]
+  };
+  const iterator = llm.stream(options)[Symbol.asyncIterator]();
+  const assembler = new BlockAssembler();
+  let first = true;
+  const startedAt = performance.now();
+  try {
+    for (; ; ) {
+      const elapsed = performance.now() - startedAt;
+      const totalRemaining = settings.timeoutMs - elapsed;
+      if (totalRemaining <= 0) {
+        throw new PlannerAttemptTimeout("timeout", `planner attempt timeout after ${String(settings.timeoutMs)}ms`);
+      }
+      let limit = first ? settings.firstByteTimeoutMs : settings.idleTimeoutMs;
+      let label = first ? "first byte" : "idle";
+      let category = first ? "timeout" : "idle";
+      if (limit <= 0 || limit > totalRemaining) {
+        limit = totalRemaining;
+        label = "attempt";
+        category = "timeout";
+      }
+      let timer;
+      let expired = false;
+      const next = iterator.next();
+      const guard = next.catch((error) => {
+        if (expired) return { done: true, value: void 0 };
+        throw error;
+      });
+      const deadline = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          expired = true;
+          reject(new PlannerAttemptTimeout(
+            category,
+            `planner ${label} timeout after ${String(Math.max(1, Math.round(limit)))}ms`
+          ));
+        }, Math.max(1, limit));
+      });
+      let result;
+      try {
+        result = await Promise.race([guard, deadline]);
+      } catch (error) {
+        if (error instanceof PlannerAttemptTimeout) {
+          controller.abort(error);
+          swallowAbandoned(next);
+          try {
+            swallowAbandoned(iterator.return?.(void 0));
+          } catch {
+          }
+        }
+        throw error;
+      } finally {
+        if (timer !== void 0) clearTimeout(timer);
+      }
+      if (result.done) break;
+      first = false;
+      assembler.push(result.value);
+    }
+  } finally {
+    controller.abort("planner attempt finished");
+  }
+  const finish = assembler.finish;
+  if (finish?.kind === "error" || finish?.kind === "aborted") {
+    throw new Error(finish.failure?.message ?? `planner stream ended ${finish.kind}`);
+  }
+  if (finish?.kind === "max-tokens") throw new Error("planner output reached maxTokens");
+  if (finish?.kind === "tool-calls") throw new Error("planner unexpectedly requested a tool");
+  const blocks = assembler.blocks();
+  const text = blocks.filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text).join("").trim();
+  if (text === "") throw new Error("planner returned an empty response");
+  return text;
+}
 function createLlmPlanner(ctx, settings) {
   return async (input, route) => {
     const llm = ctx.get("llm");
     if (typeof llm?.stream !== "function") throw new Error("llm service is unavailable");
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(new Error("tool-optimization planner timed out")), settings.timeoutMs);
-    try {
-      const assembler = new BlockAssembler();
-      const options = {
-        provider: route.provider,
-        model: route.model,
-        ...route.chain === void 0 ? {} : { chain: route.chain },
-        ...route.reasoningEffort === void 0 ? {} : { reasoningEffort: route.reasoningEffort },
-        system: PLANNER_SYSTEM_PROMPT,
-        maxTokens: settings.maxOutputTokens,
-        temperature: 0,
-        signal: controller.signal,
-        messages: [createUserMessage({
-          content: [{ type: "text", text: JSON.stringify(input) }],
-          source: { kind: "user" }
-        })]
-      };
-      for await (const chunk of llm.stream(options)) {
-        assembler.push(chunk);
+    const links = resolvePlannerLinks(ctx, route);
+    const reasons = [];
+    const rounds = Math.max(1, Math.floor(settings.failoverRounds ?? 2));
+    for (let round = 0; round < rounds; round += 1) {
+      for (const link of links) {
+        try {
+          return await runPlannerLink(ctx, input, link, settings);
+        } catch (error) {
+          const detail = (error instanceof Error ? error.message : String(error)).replace(/\s+/gu, " ").trim();
+          reasons.push(`${link.provider}/${link.model}${rounds > 1 ? ` round ${String(round + 1)}` : ""}: ${detail}`);
+        }
       }
-      const finish = assembler.finish;
-      if (finish?.kind === "error" || finish?.kind === "aborted") {
-        throw new Error(finish.failure?.message ?? `planner stream ended ${finish.kind}`);
-      }
-      if (finish?.kind === "max-tokens") throw new Error("planner output reached maxTokens");
-      if (finish?.kind === "tool-calls") throw new Error("planner unexpectedly requested a tool");
-      const blocks = assembler.blocks();
-      const text = blocks.filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text).join("").trim();
-      if (text === "") throw new Error("planner returned an empty response");
-      return text;
-    } finally {
-      clearTimeout(timer);
     }
+    throw new Error(`tool-optimization planner failed on every link: ${reasons.join("; ")}`);
   };
 }
 

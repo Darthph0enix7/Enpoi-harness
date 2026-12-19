@@ -12,8 +12,9 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   STREAM_CLOSED_CODE, CONTEXT_WINDOW_EXCEEDED_CODE, EMPTY_RESPONSE_CODE, ENTITLEMENT_GATED_CODE,
   ENTITLEMENT_GATED_EXPLANATION, FREE_TIER_GATED_CODE, FREE_TIER_GATED_EXPLANATION,
-  isContextWindowExceededError, isEntitlementGatedError, isFreeTierGatedError, isQuotaExceededError,
-  LlmError, parseProviderRetryAfterMs, POLICY_REFUSAL_CODE, QUOTA_EXCEEDED_CODE,
+  isContextWindowExceededError, isCredentialExpiredError, isEntitlementGatedError,
+  isFreeTierGatedError, isModelUnavailableError, isQuotaExceededError,
+  isSubscriptionEndedError, LlmError, parseProviderRetryAfterMs, POLICY_REFUSAL_CODE, QUOTA_EXCEEDED_CODE,
 } from '@deepseek-ai/dsh-llm'
 import type { FinishReason, StreamChunk, TokenUsage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { isContextOverflow } from '@earendil-works/pi-ai/utils/overflow'
@@ -176,10 +177,18 @@ function classifyPiAiError(message: string): string {
   // A per-account entitlement gate (OpenCode Go: "An active OpenCode Go
   // subscription is required to use Go models.") is identity-specific: live
   // pool state showed sibling identities serving the same model while one
-  // account was gated. A route with a credential pool rotates and cools the
-  // gated identity for a long period; this single-credential layer reports the
-  // terminal code so the caller can fail over to another route or provider.
-  if (isEntitlementGatedError(message)) return ENTITLEMENT_GATED_CODE
+  // account was gated. An ended subscription ("The OpenCode Go subscription
+  // ... has ended.") is the same identity property delivered with drifted
+  // wording; both cool long and fail over to a working identity/route.
+  if (isSubscriptionEndedError(message) || isEntitlementGatedError(message)) return ENTITLEMENT_GATED_CODE
+  // An expired/revoked credential (`api_key_expired`, "This API key has
+  // expired", `invalid_grant`, `permission_error` with expired wording) is an
+  // account auth property: no retry budget refreshes it, so it takes the auth
+  // class and long route cooldown.
+  if (isCredentialExpiredError(message)) return 'AUTH'
+  // A retired, region-blocked, or unknown model is model-scope: fail fast to
+  // the model chain instead of rotating identities or cooling the route.
+  if (isModelUnavailableError(message)) return 'UNKNOWN_MODEL'
   // Prose sign-in wording without a machine code gets the same route-level
   // class; a bare `400` must not turn it into a fatal payload rejection.
   if (/\b(?:need|must|have)\s+to\s+sign[\s-]?in\b/i.test(message)
