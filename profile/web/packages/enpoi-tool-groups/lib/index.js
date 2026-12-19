@@ -337,7 +337,8 @@ function resolveToolGroups(document, options = {}) {
       mode,
       preAttach: group.preAttach,
       ...seats2 === void 0 ? {} : { seats: seats2 },
-      enabled: typeof override?.["enabled"] === "boolean" ? override["enabled"] : group.enabled
+      enabled: typeof override?.["enabled"] === "boolean" ? override["enabled"] : group.enabled,
+      ...group.directCall === true ? { directCall: true } : {}
     };
   });
   const shippedIds = new Set(SHIPPED_TOOL_GROUPS.map((group) => group.id));
@@ -851,6 +852,9 @@ var init_catalog = __esm({
         mode: "on-demand",
         preAttach: [],
         enabled: true,
+        // Session control is the hub's direct-call surface (doc 120 C1): listed
+        // in tools.list and callable via tool.call without attaching the group.
+        directCall: true,
         // Every tool enpoi-peer-bridge registers belongs to one of the three peer
         // families; the bridge's registration names are pinned against this catalog
         // by tests/tool-groups.spec.ts (read from its source keylessly).
@@ -858,7 +862,9 @@ var init_catalog = __esm({
           "peer_status",
           "peer_sessions",
           "peer_find",
+          "peer_read",
           "peer_create",
+          "peer_archive",
           "peer_ask",
           "peer_asks",
           "peer_answer",
@@ -1229,12 +1235,31 @@ var init_remote = __esm({
 
 // src/index.ts
 init_catalog();
-init_control_root();
-init_locales();
 import Schema from "@deepseek-ai/schemastery";
 import { createScope, scopeOf } from "@deepseek-ai/dsh-scope";
 import { listRoleRegistry } from "@deepseek-ai/dsh-tool-subagent";
 import { readOrchestrationDocument as readOrchestrationDocument2, readSettingsDocument as readSettingsDocument2 } from "dsh-enpoi-contracts";
+
+// src/direct.ts
+var REGISTRY_KEY = Symbol.for("dsh.enpoi.toolGroupsDirect");
+function directHandlers(root) {
+  const global = globalThis;
+  let registry2 = global[REGISTRY_KEY];
+  if (registry2 === void 0) {
+    registry2 = /* @__PURE__ */ new WeakMap();
+    global[REGISTRY_KEY] = registry2;
+  }
+  let seats = registry2.get(root);
+  if (seats === void 0) {
+    seats = /* @__PURE__ */ new Map();
+    registry2.set(root, seats);
+  }
+  return seats;
+}
+
+// src/index.ts
+init_control_root();
+init_locales();
 
 // ../../node_modules/zod/v4/classic/external.js
 var external_exports = {};
@@ -20948,9 +20973,9 @@ function scopeInstaller(ctx) {
         scope = createScope(ctx, agent);
         scopes.set(agent, scope);
       }
-      const dispose = scope.ctx.tools.restrict({ deny: [...deny] });
+      let currentDispose = scope.ctx.tools.restrict({ deny: [...deny] });
       const key = restrictionKeyOf(agent);
-      if (key === void 0) return dispose;
+      if (key === void 0) return currentDispose;
       const previous = liveAgentRestrictions.get(key);
       let live = true;
       const record2 = {
@@ -20958,7 +20983,15 @@ function scopeInstaller(ctx) {
           if (!live) return;
           live = false;
           if (liveAgentRestrictions.get(key) === record2) liveAgentRestrictions.delete(key);
-          dispose();
+          currentDispose();
+        },
+        // Re-install the same deny filter after a direct call parked it.
+        restore: () => {
+          if (live) return;
+          if (liveAgentRestrictions.get(key) !== void 0) return;
+          live = true;
+          currentDispose = scope.ctx.tools.restrict({ deny: [...deny] });
+          liveAgentRestrictions.set(key, record2);
         }
       };
       liveAgentRestrictions.set(key, record2);
@@ -21258,6 +21291,49 @@ function mount(ctx, config2, seams) {
       return renderMenuText(groups, appliedSet, pending, seatOfAgent2(context.scope));
     }
   });
+  try {
+    directHandlers(toolGroupControlRoot(ctx)).set(seat, {
+      seat,
+      callable: (agent) => {
+        try {
+          if (seatOfAgent2(agent) !== seat) return void 0;
+          const groups = catalog();
+          const roster = knownToolNames();
+          const names = /* @__PURE__ */ new Set();
+          for (const group of groups.groups) {
+            if (!group.enabled || group.mode !== "on-demand" || group.directCall !== true) continue;
+            if (!groupAllowedForSeat(groups, group, seat)) continue;
+            for (const member of group.members) {
+              if (!member.includes("*")) {
+                names.add(member);
+                continue;
+              }
+              for (const name2 of roster ?? []) {
+                if (toolMemberMatches(member, name2)) names.add(name2);
+              }
+            }
+          }
+          return [...names];
+        } catch {
+          return void 0;
+        }
+      },
+      withDirect: async (agent, fn) => {
+        const key = restrictionKeyOf(agent);
+        const record2 = key === void 0 ? void 0 : liveAgentRestrictions.get(key);
+        if (record2 === void 0) return await fn();
+        const restore = record2.restore;
+        record2.dispose();
+        try {
+          return await fn();
+        } finally {
+          restore();
+        }
+      }
+    });
+  } catch (error62) {
+    ctx.logger?.warn(`enpoi-tool-groups: direct-call surface registration failed: ${String(error62)}`);
+  }
   ctx.tools.register({
     name: TOOL_GROUPS_TOOL,
     description: "List, attach, or detach on-demand tool groups. On-demand groups (shipped families and operator-defined custom groups) stay out of the tool list until attached; after `attach` the group's tools become callable only FROM THE NEXT TURN, so end the turn after attaching before calling them. Static groups are always on and cannot be attached or detached.",

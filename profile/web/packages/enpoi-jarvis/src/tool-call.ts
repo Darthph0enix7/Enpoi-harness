@@ -12,6 +12,7 @@
  * image-referenced (never base64), audit-logged and visible as job activity
  * when tied to a job.
  */
+import { Context } from '@deepseek-ai/cordis'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -69,8 +70,13 @@ interface ToolBatchResultLike {
   readonly results: readonly { readonly callId: string; readonly result: ToolExecutionResultLike }[]
 }
 
+interface ToolDefinitionLike extends ToolSchemaLike {
+  readonly annotations?: Readonly<Record<string, unknown>>
+}
+
 interface ToolsLike {
   schemas(scope?: unknown): readonly ToolSchemaLike[]
+  definitions?(scope?: unknown): readonly ToolDefinitionLike[]
   execute(input: {
     readonly calls: readonly { readonly type: 'tool-call'; readonly id: string; readonly name: string; readonly arguments: string }[]
     readonly agent?: unknown
@@ -200,7 +206,30 @@ function isExcluded(name: string, patterns: readonly string[]): boolean {
   return patterns.some(pattern => matchesToolPattern(name, pattern))
 }
 
-/** One tool-call gateway bound to a live plugin context. */
+/**
+ * Direct-call handlers published by the mounted tool-groups presets (doc 120
+ * C1): names the seat's catalog allows for a hub `tool.call` even while the
+ * group is on-demand, plus a scoped presentation-restriction lift.
+ */
+interface ToolGroupsDirectHandler {
+  callable(agent: unknown): readonly string[] | undefined
+  withDirect<T>(agent: unknown, fn: () => Promise<T>): Promise<T>
+}
+
+function directHandlersFor(ctx: unknown): readonly ToolGroupsDirectHandler[] {
+  try {
+    const root = ((ctx as Record<symbol, unknown> | undefined)?.[Context.root] ?? ctx) as object
+    const registry = (globalThis as Record<symbol, unknown>)[Symbol.for('dsh.enpoi.toolGroupsDirect')] as
+      | WeakMap<object, Map<string, ToolGroupsDirectHandler>>
+      | undefined
+    const seats = registry?.get(root)
+    return seats === undefined ? [] : [...seats.values()]
+  } catch {
+    return []
+  }
+}
+
+/** One tool-call gateway bound to a live plugin context. *//** One tool-call gateway bound to a live plugin context. */
 export class ToolCallGateway {
   private readonly now: () => number
   private readonly runners = new Map<string, Runner>()
@@ -286,7 +315,9 @@ export class ToolCallGateway {
       throw new ProtocolError('tool/unavailable', `tool schemas could not be read: ${error instanceof Error ? error.message : String(error)}`)
     }
     const excluded = this.settings().excludedTools
-    const tools: ToolListEntry[] = schemas
+    const seen = new Set(schemas.map(schema => schema.name))
+    const direct = this.directToolSchemas(agent)
+    const tools: ToolListEntry[] = [...schemas, ...direct.filter(schema => !seen.has(schema.name))]
       .filter(schema => !isExcluded(schema.name, excluded))
       .map((schema) => ({
         name: schema.name,
@@ -295,6 +326,34 @@ export class ToolCallGateway {
       }))
       .sort((left, right) => left.name.localeCompare(right.name))
     return { type: 'tools.list.result', requestId: request.requestId, seat: 'jarvis', tools }
+  }
+
+  /** Names the mounted tool-groups presets allow for direct calls on this agent. */
+  private directCallableNames(agent: AgentLike): ReadonlySet<string> {
+    const names = new Set<string>()
+    for (const handler of directHandlersFor(this.options.ctx)) {
+      try {
+        for (const name of handler.callable(agent) ?? []) names.add(name)
+      } catch { /* a failing preset mount contributes nothing */ }
+    }
+    return names
+  }
+
+  /**
+   * Schemas for seat-allowed on-demand tools that the model-facing surface
+   * hides: the hub may list and call them without attaching the group.
+   */
+  private directToolSchemas(agent: AgentLike): readonly ToolSchemaLike[] {
+    const names = this.directCallableNames(agent)
+    if (names.size === 0) return []
+    const tools = this.tools()
+    let all: readonly ToolDefinitionLike[]
+    try {
+      all = tools.definitions !== undefined ? tools.definitions() : tools.schemas()
+    } catch {
+      return []
+    }
+    return all.filter(schema => names.has(schema.name))
   }
 
   /**
@@ -412,14 +471,21 @@ export class ToolCallGateway {
     if (agent === undefined) {
       return this.deny(request, startedAt, base, 'tool/session-unavailable', 'no live agent session is available for this call', settings)
     }
-    // Policy re-check at call time: the tool must be on the effective seat surface.
+    // Policy re-check at call time: the tool must be on the effective seat surface,
+    // or be in an on-demand group the seat's catalog allows for a hub direct call
+    // (no model-session attach required; the group stays hidden from the model).
     let visible: readonly ToolSchemaLike[]
     try {
       visible = this.tools().schemas(agent)
     } catch (error) {
       return this.deny(request, startedAt, base, 'tool/unavailable', error instanceof Error ? error.message : String(error), settings)
     }
-    if (!visible.some(schema => schema.name === request.tool) || isExcluded(request.tool, settings.excludedTools)) {
+    const directNames = isExcluded(request.tool, settings.excludedTools)
+      ? new Set<string>()
+      : this.directCallableNames(agent)
+    const directAllowed = !visible.some(schema => schema.name === request.tool)
+      && directNames.has(request.tool)
+    if ((!visible.some(schema => schema.name === request.tool) && !directAllowed) || isExcluded(request.tool, settings.excludedTools)) {
       return this.deny(request, startedAt, base, 'tool/not-allowed', `tool "${request.tool}" is not available on the Jarvis seat surface`, settings)
     }
     if (request.jobId !== undefined && job !== undefined) {
@@ -448,9 +514,21 @@ export class ToolCallGateway {
       }
       return await run(fault)
     }
+    const invokeDirect = async (): Promise<ToolBatchResultLike> => {
+      if (!directAllowed) return await invoke()
+      for (const handler of directHandlersFor(this.options.ctx)) {
+        let names: readonly string[] | undefined
+        try { names = handler.callable(agent) } catch { names = undefined }
+        if (names?.includes(request.tool) === true) {
+          const inner = invoke
+          return await handler.withDirect(agent, inner)
+        }
+      }
+      return await invoke()
+    }
     const serialized = runner !== undefined
-      ? this.enqueueRunner(runner, invoke)
-      : this.enqueueSession(sessionId === '' ? `job:${request.jobId ?? request.requestId}` : sessionId, invoke)
+      ? this.enqueueRunner(runner, invokeDirect)
+      : this.enqueueSession(sessionId === '' ? `job:${request.jobId ?? request.requestId}` : sessionId, invokeDirect)
     let outcome
     let timedOut = false
     try {

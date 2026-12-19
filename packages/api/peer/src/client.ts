@@ -37,6 +37,10 @@ import type {
   PeerModelsValue,
   PeerPageRequest,
   PeerPageValue,
+  PeerTranscriptRequest,
+  PeerTranscriptValue,
+  PeerArchiveRequest,
+  PeerArchiveValue,
   PeerPromptRequest,
   PeerPromptValue,
   PeerReadyRequest,
@@ -363,6 +367,24 @@ export class PeerClient {
   /** Read one backwards history window for repair. */
   page(request: PeerPageRequest): Promise<PeerPageValue> {
     return this.rpc('page', request)
+  }
+
+  /**
+   * Read a bounded transcript tail plus the normalized session status.
+   * @param request - resolved target and bounded window options.
+   * @returns status, last assistant text, pending question, and the tail.
+   */
+  transcript(request: PeerTranscriptRequest): Promise<PeerTranscriptValue> {
+    return this.rpc('transcript', request)
+  }
+
+  /**
+   * Archive one resolved Session in the target's Workspace registry.
+   * @param request - resolved target, participant, and stop option.
+   * @returns the archived target and whether activity was stopped.
+   */
+  archive(request: PeerArchiveRequest): Promise<PeerArchiveValue> {
+    return this.rpc('archive', request)
   }
 
   /**

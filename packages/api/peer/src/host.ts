@@ -124,6 +124,7 @@ import {
   type PeerSettingsSeam,
 } from './settings-control.ts'
 import { installExecApprovalSeam } from './remote-exec/approval.ts'
+import { isLocalPeerCall, LOCAL_PEER_ALIAS } from './local-peer.ts'
 import type { ConnectionsService } from './connections/service.ts'
 import type { SyncManifest, SyncPullRequest, SyncPullValue, SyncPushRequest, SyncPushValue, SyncResolution, SyncResolveValue } from './connections/sync/types.ts'
 import { BoundedFollow, FollowAdmission, followDefaults, untilAborted } from './follow.ts'
@@ -239,6 +240,12 @@ import type {
   PeerStateValue,
   PeerStopIntent,
   PeerTarget,
+  PeerTranscriptMessage,
+  PeerTranscriptRequest,
+  PeerTranscriptStatus,
+  PeerTranscriptValue,
+  PeerArchiveRequest,
+  PeerArchiveValue,
   PeerWaitQuiescentRequest,
   PeerWaitQuiescentValue,
 } from './types.ts'
@@ -313,6 +320,12 @@ export { PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST }
 
 const FOLLOW_SNAPSHOT_MAX_MESSAGES = 50
 
+/** Default and maximum transcript tail sizes for `peer.transcript`. */
+const TRANSCRIPT_DEFAULT_MESSAGES = 20
+const TRANSCRIPT_MAX_MESSAGES = 100
+const TRANSCRIPT_DEFAULT_MESSAGE_CHARS = 4_000
+const TRANSCRIPT_MAX_MESSAGE_CHARS = 65_536
+
 /**
  * Capability ledger: every `PeerCapability` the contract names, marked with
  * whether this build serves it. The `Record` key set is the union, so a new
@@ -371,6 +384,8 @@ export const PEER_CAPABILITY_LEDGER: Readonly<Record<PeerCapability, 'served' | 
   'session-discovery': 'served',
   'session-attach': 'served',
   'session-share': 'served',
+  'transcript-tail': 'served',
+  'session-archive': 'served',
   // The settings surface needs a mounted settings provider and the live LLM
   // registry (for the provider directory); a host without either omits it.
   'settings-control': 'served',
@@ -1568,6 +1583,10 @@ export class PeerService extends TypertRemoteService {
           checkExpiryWindow: false,
         })
       validateSessionOptions(request)
+      if (request.title !== undefined
+        && (typeof request.title !== 'string' || request.title.trim() === '' || request.title.length > 200)) {
+        throw new RemoteError('gateway/bad-request', 'title must be a non-empty string of at most 200 characters when present', {})
+      }
       if (request.planMode === true && pairing.worker === undefined) {
         throw routingForbidden('plan-mode-worker-only', 'plan mode is a worker-contract seam only')
       }
@@ -1712,6 +1731,7 @@ export class PeerService extends TypertRemoteService {
         }
         sessionId = (await this.ctx.sessionController.create(createRequest)).sessionId
         sessionCreatedNow = true
+        if (request.title !== undefined) await this.applyCreateTitle(sessionId, request.title)
       }
       if (policySelection !== undefined) {
         await this.applySelection(sessionId, policySelection)
@@ -2100,6 +2120,7 @@ export class PeerService extends TypertRemoteService {
           }
           targetSessionId = (await this.ctx.sessionController.create(createRequest)).sessionId
           sessionCreatedNow = true
+          if (request.title !== undefined) await this.applyCreateTitle(targetSessionId, request.title)
         }
         if (policySelection !== undefined) {
           await this.applySelection(targetSessionId, policySelection)
@@ -2213,6 +2234,154 @@ export class PeerService extends TypertRemoteService {
       )
     }
     return verdict.selection
+  }
+
+  /**
+   * Read a bounded transcript tail plus the normalized execution status of one
+   * resolved Session. Unlike the debug read surface this is ordinary control:
+   * it returns user/assistant message text (truncated per the request) and the
+   * last assistant text, enough for a controller to check what a session did
+   * without streaming the whole session.
+   * @param request - resolved target and bounded window options.
+   * @param signal - carrier cancellation for persistence reads.
+   * @returns status, latch, last assistant text, pending question, and tail.
+   */
+  @Remote('transcript')
+  async transcript(request: PeerTranscriptRequest, signal?: AbortSignal): Promise<PeerTranscriptValue> {
+    const rawRequest: unknown = request
+    if (rawRequest === null || typeof rawRequest !== 'object') {
+      this.authenticateAll(this.pairings.load())
+      throw new RemoteError('gateway/bad-request', 'transcript requires a request object', {})
+    }
+    const { resolved, auth } = this.authenticateTarget(request.target)
+    const limit = request.limit === undefined ? TRANSCRIPT_DEFAULT_MESSAGES : request.limit
+    if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit <= 0 || limit > TRANSCRIPT_MAX_MESSAGES) {
+      throw new RemoteError('gateway/bad-request', `transcript limit must be an integer between 1 and ${String(TRANSCRIPT_MAX_MESSAGES)}`, {})
+    }
+    const maxChars = request.maxChars === undefined ? TRANSCRIPT_DEFAULT_MESSAGE_CHARS : request.maxChars
+    if (typeof maxChars !== 'number' || !Number.isSafeInteger(maxChars) || maxChars < 64 || maxChars > TRANSCRIPT_MAX_MESSAGE_CHARS) {
+      throw new RemoteError('gateway/bad-request', `transcript maxChars must be an integer between 64 and ${String(TRANSCRIPT_MAX_MESSAGE_CHARS)}`, {})
+    }
+    return authenticatedContextStorage.run(auth, async () => {
+      const carrier = signal ?? new AbortController().signal
+      const state = await this.stateOf(resolved, carrier)
+      const page = await this.ctx.sessionController.page({
+        address: { kind: 'session', sessionId: resolved.sessionId },
+        maxMessages: Math.min(limit * 4, 400),
+      }, carrier)
+      const messages: PeerTranscriptMessage[] = []
+      for (const record of page.records) {
+        const event = record.event as { readonly type?: unknown; readonly time?: unknown; readonly data?: unknown }
+        const role = event.type === 'user/message' ? 'user' : event.type === 'assistant/message' ? 'assistant' : undefined
+        if (role === undefined) continue
+        const data = recordOf(event.data)
+        const content = role === 'user'
+          ? (Array.isArray(data?.content) ? data.content : undefined)
+          : (Array.isArray(recordOf(data?.message)?.content) ? recordOf(data?.message)?.content as unknown[] : undefined)
+        if (content === undefined) continue
+        const text = content.map((block) => {
+          const value = recordOf(block)
+          return value?.type === 'text' && typeof value.text === 'string' ? value.text : ''
+        }).join('\n')
+        if (text.trim() === '') continue
+        const truncated = text.length > maxChars
+        const turn = typeof data?.turn === 'number' ? data.turn : undefined
+        messages.push({
+          role,
+          text: truncated ? text.slice(0, maxChars) : text,
+          ...(turn === undefined ? {} : { turn }),
+          ...(typeof event.time === 'number' ? { time: event.time } : {}),
+          ...(truncated ? { truncated: true } : {}),
+        })
+      }
+      const tail = messages.slice(-limit)
+      const lastAssistant = [...tail].reverse().find(message => message.role === 'assistant')
+      const pending = state.state.pendingAsks
+      const question = pending.find(ask => ask.kind === 'question')
+      const latch = state.state.latch
+      const reason = state.state.lastTurnEnd?.reason
+      const status: PeerTranscriptStatus = latch === 'running' || latch === 'waiting_subagents'
+        ? 'running'
+        : latch === 'waiting_approval' || question !== undefined
+          ? 'waiting_for_user'
+          : reason === 'error' ? 'failed' : 'idle'
+      return {
+        target: state.target,
+        status,
+        latch,
+        lastAssistantText: lastAssistant?.text ?? '',
+        ...(question === undefined ? {} : {
+          pendingQuestion: {
+            askId: question.askId,
+            questions: (question.questions ?? []).map(item => ({
+              id: item.id,
+              question: item.question,
+              options: (item.options ?? []).map(option => option.label),
+              ...(item.multiSelect === true ? { multiSelect: true } : {}),
+            })),
+          },
+        }),
+        messages: tail,
+        hasMore: page.hasMore || messages.length > tail.length,
+      }
+    })
+  }
+
+  /**
+   * Archive one resolved Session in the target's Workspace registry (the same
+   * archive set the GUI and workspace-controller use). An active Session is
+   * refused unless `stopActivity` is set; the caller may answer a pending ask
+   * and resume instead.
+   * @param request - resolved target, participant, and stop option.
+   * @returns the archived target and whether work was stopped.
+   */
+  @Remote('archive')
+  async archive(request: PeerArchiveRequest): Promise<PeerArchiveValue> {
+    const rawRequest: unknown = request
+    if (rawRequest === null || typeof rawRequest !== 'object') {
+      this.authenticateAll(this.pairings.load())
+      throw new RemoteError('gateway/bad-request', 'archive requires a request object', {})
+    }
+    const { resolved, auth } = this.authenticateTarget(request.target)
+    return authenticatedContextStorage.run(auth, async () => {
+      requireParticipant(request.participant, auth.device)
+      const registry = (this.ctx as unknown as { get?: (key: string) => unknown }).get?.('workspaceRegistry') as
+        | { archiveSession?: (sessionId: SessionId, options?: { readonly stopActivity?: boolean }) => Promise<void> }
+        | undefined
+      if (registry?.archiveSession === undefined) {
+        throw new RemoteError('peer/unavailable', 'this host mounts no Workspace registry, so sessions cannot be archived', {
+          reason: 'archive-unavailable',
+        })
+      }
+      const stop = request.stopActivity === true
+      try {
+        await registry.archiveSession(resolved.sessionId, stop ? { stopActivity: true } : {})
+      } catch (error) {
+        if (error instanceof RemoteError) throw error
+        const name = (error as { readonly name?: unknown } | null)?.name
+        if (name === 'WorkspaceUnknownSessionError') {
+          throw new RemoteError('peer/not-found', `session ${JSON.stringify(resolved.sessionId)} was not found`, { sessionId: resolved.sessionId })
+        }
+        if (name === 'WorkspaceActiveSessionError') {
+          throw new RemoteError('peer/conflict', error instanceof Error ? error.message : String(error), {
+            reason: 'session-active',
+          })
+        }
+        throw new RemoteError('peer/unavailable', `archive failed: ${error instanceof Error ? error.message : String(error)}`, {
+          reason: 'archive-failed',
+        })
+      }
+      return { target: this.pairings.describe(resolved), archived: true, ...(stop ? { stopped: true } : {}) }
+    })
+  }
+
+  /** Rename a freshly created Session from `peer.create.title`; a rename failure never undoes the create. */
+  private async applyCreateTitle(sessionId: SessionId, title: string): Promise<void> {
+    try {
+      await this.ctx.sessionController.rename({ sessionId, title })
+    } catch (error) {
+      this.ctx.logger.warn(`peer-api: created session title could not be applied: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   /**
@@ -4864,6 +5033,8 @@ export class PeerService extends TypertRemoteService {
   private authenticateAll(
     loaded: LoadedPeerPairings,
   ): { readonly pairings: readonly PeerPairing[]; readonly via: 'bearer' | 'insecure' } {
+    // In-process local target: the marker can only be set by this process.
+    if (isLocalPeerCall()) return { pairings: loaded.pairings, via: 'insecure' }
     const rawAuth = readAuthorizationHeader()
     if (rawAuth !== undefined) {
       const bearer = parseBearerAuthorization(rawAuth)
@@ -4895,6 +5066,13 @@ export class PeerService extends TypertRemoteService {
   }
 
   private authenticatePairing(pairing: PeerPairing | undefined): AuthenticatedPeerContext {
+    // In-process local target: only the synthetic `self` pairing authorizes.
+    if (isLocalPeerCall()) {
+      if (pairing !== undefined && pairing.alias === LOCAL_PEER_ALIAS) {
+        return { device: pairing.peer, via: 'insecure', alias: pairing.alias }
+      }
+      throw unauthorizedError()
+    }
     const rawAuth = readAuthorizationHeader()
     if (rawAuth !== undefined) {
       const bearer = parseBearerAuthorization(rawAuth)
@@ -5561,6 +5739,10 @@ function resolveCreateScope(
     ...(cwd === undefined ? {} : { cwd }),
     ...(agentPreset === undefined ? {} : { agentPreset }),
   }
+}
+
+function recordOf(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
 
 function requireParticipant(value: unknown, authenticatedDevice: PeerDeviceName): PeerParticipant {

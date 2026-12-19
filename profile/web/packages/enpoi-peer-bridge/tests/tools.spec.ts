@@ -709,7 +709,8 @@ describe('enpoi-peer-bridge tools', () => {
     expect([...harness.tools.keys()]).toEqual([
       'peer_debug',
       'peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo',
-      'peer_status', 'peer_sessions', 'peer_find', 'peer_create', 'peer_models', 'peer_switch_model',
+      'peer_status', 'peer_sessions', 'peer_find', 'peer_create', 'peer_read', 'peer_archive',
+      'peer_models', 'peer_switch_model',
       'peer_settings_get', 'peer_settings_set', 'peer_providers',
       'peer_ask', 'peer_asks', 'peer_answer', 'peer_dispatch', 'peer_result', 'peer_cancel',
     ])
@@ -803,7 +804,8 @@ describe('enpoi-peer-bridge tools', () => {
     const result = await harness.tools.get('peer_status')!.execute({ alias: 'scratch' }, harness.exec)
     expect(result.ok).toBe(false)
     const error = result.error as Record<string, unknown>
-    expect(error.code).toBe('peer/target-unreachable')
+    expect(error.code).toBe('device_offline')
+    expect(error.reason).toBe('peer/target-unreachable')
     expect(String(error.message)).toContain('https://serverlocal.pike-acrux.ts.net:8443')
     expect(String(error.hint)).toContain('caller owns backoff')
   })
@@ -1003,7 +1005,7 @@ describe('enpoi-peer-bridge tools', () => {
     const result = await failing.tools.get('peer_sessions')!.execute({}, failing.exec)
     expect(result.ok).toBe(true)
     const row = (result.sessions as Record<string, unknown>[])[0]!
-    expect((row.error as Record<string, unknown>).code).toBe('peer/target-unreachable')
+    expect((row.error as Record<string, unknown>).code).toBe('device_offline')
     expect(failing.tools.get('peer_sessions')!.output.render({}, result)[0]!.text).toContain('unreachable')
     const missing = await failing.tools.get('peer_sessions')!.execute({ alias: 'nope' }, failing.exec)
     expect(missing.ok).toBe(false)

@@ -17,7 +17,7 @@ import { executeModelToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { apply } from '../src/index.js'
 
-const PEER = ['peer_status', 'peer_sessions', 'peer_find', 'peer_create', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_result']
+const PEER = ['peer_status', 'peer_sessions', 'peer_find', 'peer_read', 'peer_create', 'peer_archive', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_result']
 const DEBUG = ['diagnostics_report', 'session_debug', 'session_event_trace', 'session_trace']
 const RECALL = ['session_event_read', 'session_event_search', 'session_search']
 

@@ -107,6 +107,7 @@ export {
   writeIdentity,
   type DeviceIdentity,
 } from './connections/identity.ts'
+export { isLocalPeerAlias, isLocalPeerCall, LOCAL_PEER_ALIAS, LOCAL_PEER_ALIASES, withLocalPeer } from './local-peer.ts'
 export {
   DEFAULT_HARNESS_VERSION,
   PEER_METHODS_DIGEST,

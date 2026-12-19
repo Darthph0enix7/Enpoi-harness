@@ -597,6 +597,7 @@ export const PEER_WIRE_DESCRIPTORS: readonly PeerWireMethodDescriptor[] = [
       },
       { name: 'systemAppend', type: 'string', optional: true },
       { name: 'persona', type: 'string', optional: true },
+      { name: 'title', type: 'string', optional: true },
       { name: 'planMode', type: 'boolean', optional: true },
       { name: 'maxTotalTokens', type: 'number', optional: true },
       {
@@ -1142,6 +1143,38 @@ export const PEER_WIRE_DESCRIPTORS: readonly PeerWireMethodDescriptor[] = [
     mode: 'unary',
     request: [TARGET_FIELD],
     response: STATE_RESPONSE,
+  },
+  {
+    method: 'peer.transcript',
+    mode: 'unary',
+    request: [
+      TARGET_FIELD,
+      { name: 'limit', type: 'number', optional: true },
+      { name: 'maxChars', type: 'number', optional: true },
+    ],
+    response: [
+      { name: 'target', type: 'object', fields: RESOLVED_TARGET_FIELDS },
+      { name: 'status', type: '"idle" | "running" | "waiting_for_user" | "failed"' },
+      { name: 'latch', type: 'PeerLatch' },
+      { name: 'lastAssistantText', type: 'string' },
+      { name: 'pendingQuestion', type: 'object', optional: true },
+      { name: 'messages', type: 'PeerTranscriptMessage[]' },
+      { name: 'hasMore', type: 'boolean' },
+    ],
+  },
+  {
+    method: 'peer.archive',
+    mode: 'unary',
+    request: [
+      TARGET_FIELD,
+      PARTICIPANT_FIELD,
+      { name: 'stopActivity', type: 'boolean', optional: true },
+    ],
+    response: [
+      { name: 'target', type: 'object', fields: RESOLVED_TARGET_FIELDS },
+      { name: 'archived', type: 'boolean' },
+      { name: 'stopped', type: 'boolean', optional: true },
+    ],
   },
   {
     method: 'peer.waitQuiescent',

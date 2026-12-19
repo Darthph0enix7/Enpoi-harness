@@ -29,6 +29,7 @@ import { EmbedMonitor } from './embed.ts'
 import { ToolCallGateway } from './tool-call.ts'
 import { JarvisMemory } from './memory.ts'
 import { DEFAULT_JARVIS_PROMPT } from './prompt.ts'
+import { forwardPeerSessionChanged } from './peer-events.ts'
 import { defaultJarvisRoles, normalizeJarvisRoles, registerJarvisRoles, type JarvisOwnedRole } from './roles.ts'
 import { setJarvisSelfAdminService, type JarvisSelfAdminService } from './admin-tools.ts'
 import type { JobChange, JobSuggestion } from './protocol/types.ts'
@@ -82,7 +83,7 @@ export interface Config {
   guard: { shellTimeoutMs: number; maxShellCallsPerJob: number }
   /** Job behaviour across a harness restart (default: end interrupted). */
   resume: { afterRestart: boolean }
-  protocolExtensions: { resultLearning: boolean; resultSuggestionDetail: boolean; resultTrace: boolean; resultUsageDetail: boolean; statusNotes: boolean }
+  protocolExtensions: { resultLearning: boolean; resultSuggestionDetail: boolean; resultTrace: boolean; resultUsageDetail: boolean; statusNotes: boolean; sessionChanged: boolean }
   /** Hub notes injection (doc 113 §3): extractors, budget, timeout. */
   notes: { enabled: boolean; tokenBudget: number; maxNotes: number; timeoutMs: number; extractors: ContextExtractorRule[] }
   /** Bounded job trace (doc 113 §5). */
@@ -196,6 +197,7 @@ export const Config: Schema<Config> = Schema.object({
     resultTrace: Schema.boolean().default(false).description('PROVISIONAL: include trace[] (bounded tool-call trace) in job.result. Off for strict hubs.'),
     resultUsageDetail: Schema.boolean().default(false).description('PROVISIONAL: include input/output/cacheRead/cacheWrite/reasoning/provider/model in job.result.usage. Off for strict hubs.'),
     statusNotes: Schema.boolean().default(false).description('PROVISIONAL: include top-level status.notes (mcp.notes is always additive). Off for strict hubs.'),
+    sessionChanged: Schema.boolean().default(false).description('PROVISIONAL (doc 120 C1): emit session.changed stream events when a peer-created Session finishes, waits for the user, or fails. Off for strict hubs.'),
   }).description('Provisional protocol extensions.')),
   notes: live(Schema.object({
     enabled: Schema.boolean().default(true).description('Call hub notes_for on tool-observable context and inject reference-only notes in Jarvis sessions. Silently disabled when the hub lacks notes_for.'),
@@ -626,6 +628,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
       resultTrace: current.protocolExtensions?.resultTrace === true,
       resultUsageDetail: current.protocolExtensions?.resultUsageDetail === true,
       statusNotes: current.protocolExtensions?.statusNotes === true,
+      sessionChanged: current.protocolExtensions?.sessionChanged === true,
       maxConcurrent: current.jobs?.maxConcurrent ?? 3,
     }
   }
@@ -816,6 +819,18 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     embedStatus: () => embedMonitor.lastStatus(),
   })
   executor.bind(core.hooks)
+  // Peer session completion events (doc 120 C1): the peer bridge announces
+  // finished / waiting-for-user / failed peer Sessions on the cordis event
+  // bus; forward them to the hub stream only behind the protocol extension.
+  const onPeerSessionChanged = ctx.on.bind(ctx) as (event: string, listener: (change: unknown) => void) => (() => void) | undefined
+  const disposePeerSessionChanged = onPeerSessionChanged('peer/session-changed', (raw) => {
+    try {
+      forwardPeerSessionChanged(core, settings().sessionChanged === true, raw)
+    } catch (emitError) {
+      ctx.logger?.warn(`enpoi-jarvis: peer session.changed emit failed: ${emitError instanceof Error ? emitError.message : String(emitError)}`)
+    }
+  })
+  if (disposePeerSessionChanged !== undefined) ctx.effect(() => disposePeerSessionChanged, 'enpoi-jarvis peer session events')
   // Optional per-job output-token cap (doc 115 §5): `limits.maxOutputTokens`
   // on job.submit caps each step's model maxTokens for that job session only.
   const disposeMaxTokens = (ctx.on.bind(ctx) as (event: string, listener: (...args: never[]) => unknown, options?: Record<string, unknown>) => (() => void) | undefined)(

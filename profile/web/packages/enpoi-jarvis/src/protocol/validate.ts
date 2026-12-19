@@ -9,7 +9,7 @@
  */
 import { PROTOCOL_VERSION } from './types.ts'
 import type {
-  Ack, AskClosedEvent, AskOpenEvent, EmbedChangedEvent, EmbedFingerprint, EmbedStatus, HubRequest, JobAcceptedEvent,
+  Ack, AskClosedEvent, AskOpenEvent, EmbedChangedEvent, EmbedFingerprint, EmbedStatus, HubRequest, JobAcceptedEvent, SessionChangedEvent,
   JobActivityEvent, JobInspection, JobProgressEvent, JobResultEvent, PluginEvent, StatusEvent,
   ToolResultReply, ToolsListResult,
 } from './types.ts'
@@ -479,9 +479,38 @@ export function validatePluginEvent(input: unknown): PluginEvent {
       return validateStatus(input)
     case 'embed.changed':
       return validateEmbedChanged(input)
+    case 'session.changed':
+      return validateSessionChanged(input)
     default:
       fail(`unknown event type "${input.type}"`)
   }
+}
+
+/**
+ * Validate one `session.changed` stream event (PROVISIONAL, doc 120 C1).
+ * @param input - decoded event value.
+ * @returns the typed event.
+ * @throws ProtocolError when the event violates the shape.
+ */
+export function validateSessionChanged(input: Record<string, unknown>): SessionChangedEvent {
+  keys(input, ['type', 'seq', 'alias', 'sessionId', 'requestId', 'created', 'status', 'settlement', 'answer', 'error', 'at'],
+    ['type', 'seq', 'alias', 'status', 'settlement', 'at'])
+  integer(input.seq, 'seq', 0)
+  text(input.alias, 'alias', 1, 128)
+  optionalText(input.sessionId, 'sessionId', 128)
+  optionalText(input.requestId, 'requestId', 264)
+  if (input.created !== undefined) bool(input.created, 'created')
+  text(input.status, 'status', 1, 64)
+  text(input.settlement, 'settlement', 1, 64)
+  optionalText(input.answer, 'answer', 4000)
+  if (input.error !== undefined) {
+    if (!isRecord(input.error)) fail('"error" must be an object')
+    keys(input.error, ['code', 'message'], ['code', 'message'])
+    text(input.error.code, 'error.code', 1, 64)
+    text(input.error.message, 'error.message', 1, 1000)
+  }
+  dateTime(input.at, 'at')
+  return input as unknown as SessionChangedEvent
 }
 
 /** Validate one status snapshot (status.get reply and periodic event). */

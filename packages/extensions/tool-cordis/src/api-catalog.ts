@@ -3438,6 +3438,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['{@link RemoteError} `peer/not-paired`; `peer/forbidden` for auth, scope limits (`workspace-not-allowed`, `cwd-not-allowed`, `preset-not-allowed`, `session-adoption`), policy refusal, a missing routing service, a ceiling on a host without the usage seam (reason `budget-unmetered`), or an adopt without `allowModelChange`; `peer/conflict` (`reason: \'request-id-reuse\'`); `peer/unavailable` when receipt persistence fails; `peer/not-found` for a deeper create failure.'],
       },
       {
+        signature: '@Remote(\'transcript\') async transcript(request: PeerTranscriptRequest, signal?: AbortSignal): Promise<PeerTranscriptValue>',
+        description: 'Read a bounded transcript tail plus the normalized execution status of one resolved Session. Unlike the debug read surface this is ordinary control: it returns user/assistant message text (truncated per the request) and the last assistant text, enough for a controller to check what a session did without streaming the whole session.',
+        parameters: [{ name: 'request', description: 'resolved target and bounded window options.' }, { name: 'signal', description: 'carrier cancellation for persistence reads.' }],
+        returns: 'status, latch, last assistant text, pending question, and tail.',
+      },
+      {
+        signature: '@Remote(\'archive\') async archive(request: PeerArchiveRequest): Promise<PeerArchiveValue>',
+        description: 'Archive one resolved Session in the target\'s Workspace registry (the same archive set the GUI and workspace-controller use). An active Session is refused unless `stopActivity` is set; the caller may answer a pending ask and resume instead.',
+        parameters: [{ name: 'request', description: 'resolved target, participant, and stop option.' }],
+        returns: 'the archived target and whether work was stopped.',
+      },
+      {
         signature: '@Remote(\'models\') async models(request: PeerModelsRequest): Promise<PeerModelsValue>',
         description: 'Policy-filtered model and chain discovery for one alias.',
         parameters: [{ name: 'request', description: 'alias, participant, optional filter, cursor, and page limit.' }],
@@ -10572,6 +10584,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type PeerApprovalOutcome = \'allowed-once\' | \'allowed-always-job\' | \'rejected\';',
   },
   {
+    name: 'PeerArchiveRequest',
+    declaration: 'export interface PeerArchiveRequest {\n    readonly target: PeerTarget;\n    readonly participant: PeerParticipant;\n    readonly stopActivity?: boolean;\n}',
+  },
+  {
+    name: 'PeerArchiveValue',
+    declaration: 'export interface PeerArchiveValue {\n    readonly target: PeerTargetResolved;\n    readonly archived: boolean;\n    readonly stopped?: boolean;\n}',
+  },
+  {
     name: 'PeerAskId',
     declaration: 'export type PeerAskId = Branded<\'PeerAskId\'>;',
   },
@@ -10617,7 +10637,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerCapability',
-    declaration: 'export type PeerCapability = \'state-latch\' | \'derived-latch\' | \'assistant-stream\' | \'answer-routing\' | \'runaway-ceiling\' | \'session-create\' | \'model-discovery\' | \'model-routing-at-create\' | \'model-switch\' | \'model-attribution\' | \'token-ceiling\' | \'create-receipts\' | \'prompt-receipts\' | \'input-disposition\' | \'fresh-only-create\' | \'job-binding\' | \'profile-identity\' | \'worker-capacity\' | \'ready\' | \'job-result\' | \'prompt-steer\' | \'interrupt\' | \'progress-projection\' | \'health\' | \'export-root\' | \'shape-digest\' | \'durable-asks\' | \'ask-idempotent-answer\' | \'stop-intent\' | \'cancel-drop-queued\' | \'wait-quiescent\' | \'bounded-follow\' | \'follow-gap-frames\' | \'sealed-follow\' | \'debug-surface\' | \'session-discovery\' | \'session-attach\' | \'session-share\' | \'settings-control\';',
+    declaration: 'export type PeerCapability = \'state-latch\' | \'derived-latch\' | \'assistant-stream\' | \'answer-routing\' | \'runaway-ceiling\' | \'session-create\' | \'model-discovery\' | \'model-routing-at-create\' | \'model-switch\' | \'model-attribution\' | \'token-ceiling\' | \'create-receipts\' | \'prompt-receipts\' | \'input-disposition\' | \'fresh-only-create\' | \'job-binding\' | \'profile-identity\' | \'worker-capacity\' | \'ready\' | \'job-result\' | \'prompt-steer\' | \'interrupt\' | \'progress-projection\' | \'health\' | \'export-root\' | \'shape-digest\' | \'durable-asks\' | \'ask-idempotent-answer\' | \'stop-intent\' | \'cancel-drop-queued\' | \'wait-quiescent\' | \'bounded-follow\' | \'follow-gap-frames\' | \'sealed-follow\' | \'debug-surface\' | \'session-discovery\' | \'session-attach\' | \'session-share\' | \'transcript-tail\' | \'session-archive\' | \'settings-control\';',
   },
   {
     name: 'PeerChainInfo',
@@ -10637,7 +10657,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerCreateRequest',
-    declaration: 'export interface PeerCreateRequest {\n    readonly alias: PeerAlias;\n    readonly participant: PeerParticipant;\n    readonly requestId?: PeerRequestId;\n    readonly sessionId?: SessionId;\n    readonly workspaceId?: string;\n    readonly cwd?: string;\n    readonly agentPreset?: string;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly chain?: string;\n    readonly reasoningEffort?: string;\n    readonly toolGroups?: PeerToolGroupSelection;\n    readonly systemAppend?: string;\n    readonly persona?: string;\n    readonly planMode?: boolean;\n    readonly maxTotalTokens?: number;\n    readonly job?: PeerCreateJobRequest;\n}',
+    declaration: 'export interface PeerCreateRequest {\n    readonly alias: PeerAlias;\n    readonly participant: PeerParticipant;\n    readonly requestId?: PeerRequestId;\n    readonly sessionId?: SessionId;\n    readonly workspaceId?: string;\n    readonly cwd?: string;\n    readonly agentPreset?: string;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly chain?: string;\n    readonly reasoningEffort?: string;\n    readonly toolGroups?: PeerToolGroupSelection;\n    readonly systemAppend?: string;\n    readonly persona?: string;\n    readonly title?: string;\n    readonly planMode?: boolean;\n    readonly maxTotalTokens?: number;\n    readonly job?: PeerCreateJobRequest;\n}',
   },
   {
     name: 'PeerCreateValue',
@@ -11174,6 +11194,26 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'PeerToolGroupSelection',
     declaration: 'export interface PeerToolGroupSelection {\n    readonly attach?: readonly string[];\n    readonly detach?: readonly string[];\n}',
+  },
+  {
+    name: 'PeerTranscriptMessage',
+    declaration: 'export interface PeerTranscriptMessage {\n    readonly role: \'user\' | \'assistant\';\n    readonly text: string;\n    readonly turn?: number;\n    readonly time?: number;\n    readonly truncated?: boolean;\n}',
+  },
+  {
+    name: 'PeerTranscriptQuestion',
+    declaration: 'export interface PeerTranscriptQuestion {\n    readonly askId: string;\n    readonly questions: readonly {\n        readonly id: string;\n        readonly question: string;\n        readonly options: readonly string[];\n        readonly multiSelect?: boolean;\n    }[];\n}',
+  },
+  {
+    name: 'PeerTranscriptRequest',
+    declaration: 'export interface PeerTranscriptRequest {\n    readonly target: PeerTarget;\n    readonly limit?: number;\n    readonly maxChars?: number;\n}',
+  },
+  {
+    name: 'PeerTranscriptStatus',
+    declaration: 'export type PeerTranscriptStatus = \'idle\' | \'running\' | \'waiting_for_user\' | \'failed\';',
+  },
+  {
+    name: 'PeerTranscriptValue',
+    declaration: 'export interface PeerTranscriptValue {\n    readonly target: PeerTargetResolved;\n    readonly status: PeerTranscriptStatus;\n    readonly latch: PeerLatch;\n    readonly lastAssistantText: string;\n    readonly pendingQuestion?: PeerTranscriptQuestion;\n    readonly messages: readonly PeerTranscriptMessage[];\n    readonly hasMore: boolean;\n}',
   },
   {
     name: 'PeerTurnError',

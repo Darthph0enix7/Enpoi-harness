@@ -84,6 +84,7 @@ running job's `sessionId`.
 | `protocolExtensions.resultTrace` | bool | `false` | Include PROVISIONAL bounded `trace[]` (`tool`, `context`, `outcome`, `durationMs`) in `job.result` |
 | `protocolExtensions.resultUsageDetail` | bool | `false` | Include PROVISIONAL `input`/`output`/`cacheRead`/`cacheWrite`/`reasoning`/`provider`/`model` in `job.result.usage` (`tokens` and `cost` are always present) |
 | `protocolExtensions.statusNotes` | bool | `false` | Include PROVISIONAL top-level `status.notes`; `status.mcp.notes` is always sent inside the additive `mcp` block |
+| `protocolExtensions.sessionChanged` | bool | `false` | Emit PROVISIONAL `session.changed` stream events when a peer-created Session finishes, waits for the user, or fails (doc 120 C1) |
 
 Effective per-job budget: the hub request wins when non-zero, otherwise the
 operator default; `limits.max*` clamps both. Tokens are cumulative across a job's session and all its sub-agents and include cache reads/writes.

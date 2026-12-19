@@ -3540,6 +3540,9 @@ The hub owns the operator's canonical memory, schedule, approvals and durable jo
 ## Learning
 When a job teaches you something reusable, record it with \`jarvis_learning_suggest\` before you finish: a site's login sequence or navigation steps, a working procedure, a correction the operator made, or a preference they stated. Pass \`kind\` (\`note\`, \`skill\`, \`tool\`, \`automation\` or \`fact\`), a short \`title\`, the reusable \`body\`, the \`trigger\` it applies to when there is one (URL, domain, command, app), the \`evidence\` you saw, and your \`confidence\` (0\u20131). The hub stores these and re-injects them later. Durable operator facts saved with \`jarvis_memory_save\` are also sent to the hub as \`fact\` learnings; never store secrets or credentials in either. Use \`coding_memory_search\` for read-only lookups in the coding sessions' shared memory; it never writes.
 
+## Working in harness sessions
+To start, continue, or check work in a harness session on this server or on another paired device, use the peer tools: \`peer_create\` (new session), \`peer_ask\` (send a message and follow it), \`peer_read\` (bounded transcript tail, status, last answer, pending question), \`peer_sessions\`/\`peer_find\` (discover), \`peer_status\` (this server or another device), and \`peer_archive\` (archive a finished session). The peer group is on demand: attach it with \`tool_groups\` first. Device \`self\` (alias \`local\`) is THIS server; any other alias names a paired device.
+
 ## Asking
 Ask only what you cannot determine from the hub's context, memory or tools. The fast agent may answer for the operator; otherwise it asks the operator. State the decision you need, the options, and the effect of each. Never ask for a credential. Never claim an approval you did not receive.
 
@@ -3970,6 +3973,9 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
     mode: "on-demand",
     preAttach: [],
     enabled: true,
+    // Session control is the hub's direct-call surface (doc 120 C1): listed
+    // in tools.list and callable via tool.call without attaching the group.
+    directCall: true,
     // Every tool enpoi-peer-bridge registers belongs to one of the three peer
     // families; the bridge's registration names are pinned against this catalog
     // by tests/tool-groups.spec.ts (read from its source keylessly).
@@ -3977,7 +3983,9 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
       "peer_status",
       "peer_sessions",
       "peer_find",
+      "peer_read",
       "peer_create",
+      "peer_archive",
       "peer_ask",
       "peer_asks",
       "peer_answer",
@@ -4312,7 +4320,8 @@ function resolveToolGroups(document, options = {}) {
       mode,
       preAttach: group.preAttach,
       ...seats2 === void 0 ? {} : { seats: seats2 },
-      enabled: typeof override?.["enabled"] === "boolean" ? override["enabled"] : group.enabled
+      enabled: typeof override?.["enabled"] === "boolean" ? override["enabled"] : group.enabled,
+      ...group.directCall === true ? { directCall: true } : {}
     };
   });
   const shippedIds = new Set(SHIPPED_TOOL_GROUPS.map((group) => group.id));
@@ -6097,6 +6106,7 @@ function bounded(reason) {
 }
 
 // src/tool-call.ts
+import { Context } from "@deepseek-ai/cordis";
 import { appendFileSync, existsSync as existsSync5, mkdirSync as mkdirSync5, readFileSync as readFileSync4, renameSync as renameSync4, statSync as statSync3, writeFileSync as writeFileSync4 } from "node:fs";
 import { dirname as dirname3, join as join5 } from "node:path";
 import { randomUUID as randomUUID3 } from "node:crypto";
@@ -6145,6 +6155,16 @@ function summarizeShape(raw, depth = 0) {
 function isExcluded(name2, patterns) {
   if (ALWAYS_EXCLUDED_TOOLS.includes(name2)) return true;
   return patterns.some((pattern) => matchesToolPattern(name2, pattern));
+}
+function directHandlersFor(ctx) {
+  try {
+    const root = ctx?.[Context.root] ?? ctx;
+    const registry = globalThis[Symbol.for("dsh.enpoi.toolGroupsDirect")];
+    const seats = registry?.get(root);
+    return seats === void 0 ? [] : [...seats.values()];
+  } catch {
+    return [];
+  }
 }
 var ToolCallGateway = class {
   constructor(options) {
@@ -6223,12 +6243,41 @@ var ToolCallGateway = class {
       throw new ProtocolError("tool/unavailable", `tool schemas could not be read: ${error instanceof Error ? error.message : String(error)}`);
     }
     const excluded = this.settings().excludedTools;
-    const tools = schemas.filter((schema) => !isExcluded(schema.name, excluded)).map((schema) => ({
+    const seen = new Set(schemas.map((schema) => schema.name));
+    const direct = this.directToolSchemas(agent);
+    const tools = [...schemas, ...direct.filter((schema) => !seen.has(schema.name))].filter((schema) => !isExcluded(schema.name, excluded)).map((schema) => ({
       name: schema.name,
       description: bounded2(schema.description ?? "", MAX_DESCRIPTION),
       inputSchema: isRecord4(schema.parameters) ? schema.parameters : { type: "object" }
     })).sort((left, right) => left.name.localeCompare(right.name));
     return { type: "tools.list.result", requestId: request.requestId, seat: "jarvis", tools };
+  }
+  /** Names the mounted tool-groups presets allow for direct calls on this agent. */
+  directCallableNames(agent) {
+    const names = /* @__PURE__ */ new Set();
+    for (const handler of directHandlersFor(this.options.ctx)) {
+      try {
+        for (const name2 of handler.callable(agent) ?? []) names.add(name2);
+      } catch {
+      }
+    }
+    return names;
+  }
+  /**
+   * Schemas for seat-allowed on-demand tools that the model-facing surface
+   * hides: the hub may list and call them without attaching the group.
+   */
+  directToolSchemas(agent) {
+    const names = this.directCallableNames(agent);
+    if (names.size === 0) return [];
+    const tools = this.tools();
+    let all;
+    try {
+      all = tools.definitions !== void 0 ? tools.definitions() : tools.schemas();
+    } catch {
+      return [];
+    }
+    return all.filter((schema) => names.has(schema.name));
   }
   /**
    * Execute one direct tool call (in-job or jobless runner), idempotent by
@@ -6347,7 +6396,9 @@ var ToolCallGateway = class {
     } catch (error2) {
       return this.deny(request, startedAt, base, "tool/unavailable", error2 instanceof Error ? error2.message : String(error2), settings);
     }
-    if (!visible.some((schema) => schema.name === request.tool) || isExcluded(request.tool, settings.excludedTools)) {
+    const directNames = isExcluded(request.tool, settings.excludedTools) ? /* @__PURE__ */ new Set() : this.directCallableNames(agent);
+    const directAllowed = !visible.some((schema) => schema.name === request.tool) && directNames.has(request.tool);
+    if (!visible.some((schema) => schema.name === request.tool) && !directAllowed || isExcluded(request.tool, settings.excludedTools)) {
       return this.deny(request, startedAt, base, "tool/not-allowed", `tool "${request.tool}" is not available on the Jarvis seat surface`, settings);
     }
     if (request.jobId !== void 0 && job !== void 0) {
@@ -6381,7 +6432,23 @@ var ToolCallGateway = class {
       }
       return await run(fault);
     };
-    const serialized = runner !== void 0 ? this.enqueueRunner(runner, invoke) : this.enqueueSession(sessionId === "" ? `job:${request.jobId ?? request.requestId}` : sessionId, invoke);
+    const invokeDirect = async () => {
+      if (!directAllowed) return await invoke();
+      for (const handler of directHandlersFor(this.options.ctx)) {
+        let names;
+        try {
+          names = handler.callable(agent);
+        } catch {
+          names = void 0;
+        }
+        if (names?.includes(request.tool) === true) {
+          const inner = invoke;
+          return await handler.withDirect(agent, inner);
+        }
+      }
+      return await invoke();
+    };
+    const serialized = runner !== void 0 ? this.enqueueRunner(runner, invokeDirect) : this.enqueueSession(sessionId === "" ? `job:${request.jobId ?? request.requestId}` : sessionId, invokeDirect);
     let outcome;
     let timedOut = false;
     try {
@@ -6755,6 +6822,35 @@ var ToolCallGateway = class {
     await this.saveChain.catch(() => void 0);
   }
 };
+
+// src/peer-events.ts
+function peerSessionChangedEvent(raw) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return void 0;
+  const change = raw;
+  if (typeof change.alias !== "string" || change.alias === "") return void 0;
+  if (typeof change.status !== "string" || change.status === "") return void 0;
+  if (typeof change.settlement !== "string" || change.settlement === "") return void 0;
+  const error = change.error !== null && typeof change.error === "object" && typeof change.error.code === "string" ? { code: change.error.code.slice(0, 64), message: String(change.error.message ?? "").slice(0, 1e3) || "peer session failed" } : void 0;
+  return {
+    type: "session.changed",
+    alias: change.alias.slice(0, 128),
+    ...typeof change.sessionId === "string" && change.sessionId !== "" ? { sessionId: change.sessionId.slice(0, 128) } : {},
+    ...typeof change.requestId === "string" && change.requestId !== "" ? { requestId: change.requestId.slice(0, 264) } : {},
+    ...change.created === true ? { created: true } : {},
+    status: change.status.slice(0, 64),
+    settlement: change.settlement.slice(0, 64),
+    ...typeof change.answer === "string" && change.answer !== "" ? { answer: change.answer.slice(0, 4e3) } : {},
+    ...error === void 0 ? {} : { error },
+    at: typeof change.at === "string" && change.at !== "" ? change.at : (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+function forwardPeerSessionChanged(sink, enabled, raw) {
+  if (enabled !== true || sink === void 0) return false;
+  const event = peerSessionChangedEvent(raw);
+  if (event === void 0) return false;
+  sink.emit(event);
+  return true;
+}
 
 // src/session-executor.ts
 import { randomUUID as randomUUID4 } from "node:crypto";
@@ -8655,7 +8751,8 @@ var Config = Schema.object({
     resultSuggestionDetail: Schema.boolean().default(false).description("PROVISIONAL: emit the extended suggestion item shape (kind fact + title/body/trigger/confidence). Off downgrades fact to memory and folds extras into payload for the strict hub."),
     resultTrace: Schema.boolean().default(false).description("PROVISIONAL: include trace[] (bounded tool-call trace) in job.result. Off for strict hubs."),
     resultUsageDetail: Schema.boolean().default(false).description("PROVISIONAL: include input/output/cacheRead/cacheWrite/reasoning/provider/model in job.result.usage. Off for strict hubs."),
-    statusNotes: Schema.boolean().default(false).description("PROVISIONAL: include top-level status.notes (mcp.notes is always additive). Off for strict hubs.")
+    statusNotes: Schema.boolean().default(false).description("PROVISIONAL: include top-level status.notes (mcp.notes is always additive). Off for strict hubs."),
+    sessionChanged: Schema.boolean().default(false).description("PROVISIONAL (doc 120 C1): emit session.changed stream events when a peer-created Session finishes, waits for the user, or fails. Off for strict hubs.")
   }).description("Provisional protocol extensions.")),
   notes: live(Schema.object({
     enabled: Schema.boolean().default(true).description("Call hub notes_for on tool-observable context and inject reference-only notes in Jarvis sessions. Silently disabled when the hub lacks notes_for."),
@@ -9089,6 +9186,7 @@ async function apply(ctx, loaderConfig) {
       resultTrace: current.protocolExtensions?.resultTrace === true,
       resultUsageDetail: current.protocolExtensions?.resultUsageDetail === true,
       statusNotes: current.protocolExtensions?.statusNotes === true,
+      sessionChanged: current.protocolExtensions?.sessionChanged === true,
       maxConcurrent: current.jobs?.maxConcurrent ?? 3
     };
   };
@@ -9277,6 +9375,15 @@ async function apply(ctx, loaderConfig) {
     embedStatus: () => embedMonitor.lastStatus()
   });
   executor.bind(core.hooks);
+  const onPeerSessionChanged = ctx.on.bind(ctx);
+  const disposePeerSessionChanged = onPeerSessionChanged("peer/session-changed", (raw) => {
+    try {
+      forwardPeerSessionChanged(core, settings().sessionChanged === true, raw);
+    } catch (emitError) {
+      ctx.logger?.warn(`enpoi-jarvis: peer session.changed emit failed: ${emitError instanceof Error ? emitError.message : String(emitError)}`);
+    }
+  });
+  if (disposePeerSessionChanged !== void 0) ctx.effect(() => disposePeerSessionChanged, "enpoi-jarvis peer session events");
   const disposeMaxTokens = ctx.on.bind(ctx)(
     "agent/request",
     async (payload, next) => {

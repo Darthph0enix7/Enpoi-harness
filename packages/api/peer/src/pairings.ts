@@ -19,6 +19,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { SessionId as sessionIdOf } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { isLocalPeerCall, LOCAL_PEER_ALIAS } from './local-peer.ts'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import type {
   PeerAlias,
@@ -199,6 +200,28 @@ export interface PeerPairingsStoreOptions {
   readonly pairsDir?: string
 }
 
+/**
+ * Add the synthetic in-process `self` pairing when handling a local peer call.
+ * It carries full control (debug exposure, `all` session discovery, an
+ * unrestricted create block) with transparency debug surfaces still off, and
+ * it exists only for the duration of a {@link withLocalPeer} call.
+ * @param loaded - the on-disk pairing snapshot.
+ * @returns the snapshot, plus the local pairing inside a local peer call.
+ */
+function withLocalPairing(loaded: LoadedPeerPairings): LoadedPeerPairings {
+  if (!isLocalPeerCall()) return loaded
+  if (loaded.pairings.some(pairing => pairing.alias === LOCAL_PEER_ALIAS)) return loaded
+  const local: PeerPairing = {
+    alias: brandString<PeerAlias>(LOCAL_PEER_ALIAS),
+    peer: loaded.device,
+    exposure: 'debug',
+    debug: false,
+    sessionAccess: 'all',
+    create: {},
+  }
+  return { ...loaded, pairings: [...loaded.pairings, local] }
+}
+
 /** Loaded pairing document plus its created-session bindings. */
 export interface LoadedPeerPairings {
   readonly device: PeerDeviceName
@@ -246,6 +269,10 @@ export class PeerPairingsStore {
 
   /** Load the pairings, re-reading whenever the file's stamp changed. */
   load(): LoadedPeerPairings {
+    return withLocalPairing(this.loadBase())
+  }
+
+  private loadBase(): LoadedPeerPairings {
     const stamp = this.stampOf(this.pairingsPath)
     const pairsStamp = this.stampOfDir(this.pairsDir)
     if (this.snapshot !== undefined
@@ -297,7 +324,7 @@ export class PeerPairingsStore {
    * @returns the current snapshot, loading it when this store has not yet.
    */
   current(): LoadedPeerPairings {
-    return this.snapshot ?? this.reload()
+    return withLocalPairing(this.snapshot ?? this.reload())
   }
 
   /** Reload unconditionally, publishing the new snapshot only when it validates. */
@@ -656,12 +683,18 @@ export class PeerPairingsStore {
         ...(maxTotalTokens === undefined ? {} : { maxTotalTokens }),
       }
       const next: PeerBindingsFile = { version: 1, bindings }
-      await writeFileAtomic(this.bindingsPath, `${JSON.stringify(next, undefined, 2)}\n`, {
-        mode: PRIVATE_MODE,
-        dirMode: 0o700,
-      })
+      // A local `self` binding addresses this process's own harness; it is
+      // kept in memory only and never persists into the pairing state file.
+      if (!(isLocalPeerCall() && alias === LOCAL_PEER_ALIAS)) {
+        await writeFileAtomic(this.bindingsPath, `${JSON.stringify(next, undefined, 2)}\n`, {
+          mode: PRIVATE_MODE,
+          dirMode: 0o700,
+        })
+      }
       if (this.snapshot !== undefined) {
         this.snapshot = { ...this.snapshot, bindings: next.bindings }
+      } else if (isLocalPeerCall() && alias === LOCAL_PEER_ALIAS) {
+        this.snapshot = { ...this.loadBase(), bindings: next.bindings }
       }
     }
     const chained = this.writeChain.then(run, run)
