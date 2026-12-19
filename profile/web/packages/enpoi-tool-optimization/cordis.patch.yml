@@ -1,0 +1,10 @@
+# dsh-enpoi-tool-optimization — bounded session tool-surface optimization.
+#
+# Host-plane bundle (like enpoi-capabilities) so it observes every root
+# session's fold events from the root scope. The model-facing `optimize_tools`
+# and `run_session_script` tools register globally and the plugin installs
+# per-agent presentation restrictions for the seats/children that must not see
+# them; the tool-groups catalogue owns `optimize_tools` in its core group.
+- insert:
+    - id: enpoi-tool-optimization
+      name: 'dsh-enpoi-tool-optimization'

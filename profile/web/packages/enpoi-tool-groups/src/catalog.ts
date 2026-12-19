@@ -129,6 +129,7 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
       'ask_user_question', 'bash', 'edit', 'glob', 'grep', 'list_subagent_models', 'read', 'read_image',
       'skill', 'subagent', 'todo_write', 'web_fetch', 'web_search', 'write', 'present',
       'answer_child', 'escalate_to_user',
+      'optimize_tools', 'run_session_script',
     ],
   },
   {

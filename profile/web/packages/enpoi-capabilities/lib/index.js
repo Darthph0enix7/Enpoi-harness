@@ -1590,6 +1590,12 @@ var init_policy = __esm({
       // Attach/detach only decide which advertised rows this session MAY call —
       // every row keeps its own policy — and both directions are reversible.
       tool_groups: "allow",
+      // Tool-surface optimization (W99): bounded, session-local, reversible; the
+      // plugin itself gates optimize_tools to root orchestrator/sysadmin/creator
+      // seats and refuses built-ins/global skills. Session scripts run through
+      // the normal bash policy pipeline (the inner bash call still asks/denies).
+      optimize_tools: "allow",
+      run_session_script: "allow",
       // Harness introspection is read-only. The creator tool group keeps it off
       // the orchestrator and sysadmin advertised surfaces; this default decides
       // the creator seat (and any future seat that advertises the tool). Upstream
@@ -24537,6 +24543,10 @@ var OrchestrationSettingsSchema = Schema.object({
   // the namespace contract admits the keys; the shipped catalog lives in
   // dsh-enpoi-tool-groups.
   toolGroups: live(Schema.dict(Schema.any()).default({})),
+  // Bounded session tool-surface optimization (W99): `enabled`, `trigger`
+  // (`after-fold` | `next-turn`), `route`, and item/body caps. Declared so
+  // the namespace contract admits the key; the runtime plugin owns the shape.
+  toolOptimization: live(Schema.dict(Schema.any()).default({})),
   // Operator-authored command tools (enpoi-custom-tools): an array of
   // { id, name, description, params, command } records. Declared so the
   // namespace contract admits the key; the runtime plugin owns the vocabulary.

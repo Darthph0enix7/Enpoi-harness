@@ -443,6 +443,9 @@ export const SHARED_CHILD_DENY: readonly string[] = [
   'settings_describe',
   'settings_mutate',
   'review_run',
+  // Tool-surface optimization is a root orchestrator/sysadmin/creator action;
+  // a delegated child never reshapes the parent's or its own tool surface.
+  'optimize_tools',
   // dsh-fast's `fast_report` is a root Session performance card (session load,
   // spill/compaction, context share, cache hit rate). It has no recipient and
   // cannot relay to the parent, but a delegated worker still reports ONCE
@@ -477,6 +480,9 @@ export const SHARED_CHILD_KEEP: readonly string[] = [
   // history (the same project store, because it inherits the parent cwd).
   'ctx_search',
   'ctx_expand',
+  // Session-created scripts are visible to the root session's children and
+  // run through the normal bash permission/sandbox pipeline (no free pass).
+  'run_session_script',
 ]
 
 /**

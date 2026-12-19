@@ -131,6 +131,9 @@ importers:
       dsh-enpoi-tool-groups:
         specifier: workspace:*
         version: link:packages/enpoi-tool-groups
+      dsh-enpoi-tool-optimization:
+        specifier: workspace:*
+        version: link:packages/enpoi-tool-optimization
       dsh-enpoi-ui-state:
         specifier: workspace:*
         version: link:packages/enpoi-ui-state
@@ -314,6 +317,12 @@ importers:
   packages/enpoi-skin-guard: {}
 
   packages/enpoi-tool-groups:
+    dependencies:
+      dsh-enpoi-contracts:
+        specifier: workspace:*
+        version: link:../enpoi-contracts
+
+  packages/enpoi-tool-optimization:
     dependencies:
       dsh-enpoi-contracts:
         specifier: workspace:*

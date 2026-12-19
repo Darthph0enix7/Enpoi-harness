@@ -175,6 +175,9 @@ export interface OrchestrationConfig {
   /** Tool-group overrides (doc 80): per-group `enabled`/`members`/`mode`/`seats`,
    * operator-defined custom groups, and per-seat `preAttach`. */
   toolGroups: Volatile<Record<string, unknown>>
+  /** Bounded session tool-surface optimization (W99): `enabled`, `trigger`,
+   * `route` and the item/body caps. The runtime plugin owns the vocabulary. */
+  toolOptimization: Volatile<Record<string, unknown>>
   /** Operator-authored command tools (enpoi-custom-tools): id → record. */
   customTools: Volatile<Array<Record<string, unknown>>>
   /**
@@ -233,6 +236,10 @@ export const OrchestrationSettingsSchema = Schema.object({
   // the namespace contract admits the keys; the shipped catalog lives in
   // dsh-enpoi-tool-groups.
   toolGroups: live(Schema.dict(Schema.any()).default({})),
+  // Bounded session tool-surface optimization (W99): `enabled`, `trigger`
+  // (`after-fold` | `next-turn`), `route`, and item/body caps. Declared so
+  // the namespace contract admits the key; the runtime plugin owns the shape.
+  toolOptimization: live(Schema.dict(Schema.any()).default({})),
   // Operator-authored command tools (enpoi-custom-tools): an array of
   // { id, name, description, params, command } records. Declared so the
   // namespace contract admits the key; the runtime plugin owns the vocabulary.
