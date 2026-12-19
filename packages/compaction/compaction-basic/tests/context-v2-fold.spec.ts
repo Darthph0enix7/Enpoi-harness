@@ -824,13 +824,11 @@ describe('context v2 keeper failover (W92)', () => {
       expect(telemetry.data.answeredModel).toBe('live-model')
       expect(telemetry.data.keeperFailure).toBeUndefined()
     }
-    // Only the link whose final attempt failed is marked dead; the link that
-    // answered has no open circuit.
-    const runtime = (controller as unknown as {
-      runs: WeakMap<Session, { circuits: Map<string, { failures: number; openUntil: number }> }>
-    }).runs.get(h.agent.session)
-    expect(runtime?.circuits.get('dead/dead-model')?.openUntil ?? 0).toBeGreaterThan(0)
-    expect(runtime?.circuits.get('liveker/live-model')?.openUntil ?? 0).toBe(0)
+    // The shared route-health ledger records the dead link's cooldown; the
+    // link that answered has no ledger entry.
+    const health = h.ctx.llm.routeHealth()
+    expect(health.find(entry => entry.provider === 'dead' && entry.model === 'dead-model')?.cooling).toBe(true)
+    expect(health.find(entry => entry.provider === 'liveker' && entry.model === 'live-model')).toBeUndefined()
   })
 })
 
@@ -1021,11 +1019,9 @@ describe('context v2 keeper timeouts, late upgrade, chunking and pool rotation (
     expect(h.events.some(event => event.type === 'context/compartment'
       && event.data.compartment.tier === 'keeper'
       && event.data.compartment.sourceRoute === 'freekp/free-model')).toBe(true)
-    // No dead-link circuit was opened by the intermediate identity rotation.
-    const runtime = (controller as unknown as {
-      runs: WeakMap<Session, { circuits: Map<string, { failures: number; openUntil: number }> }>
-    }).runs.get(session)
-    expect(runtime?.circuits.get('freekp/free-model')?.openUntil ?? 0).toBe(0)
+    // The intermediate identity rotation is internal to the pool: the shared
+    // route-health ledger holds no cooldown for the answered route.
+    expect(h.ctx.llm.routeHealth().find(entry => entry.provider === 'freekp' && entry.model === 'free-model')).toBeUndefined()
   })
 })
 
@@ -1166,13 +1162,10 @@ describe('context v2 keeper deadlines and failover (W102)', () => {
     expect(h.events.some(event => event.type === 'context/compartment'
       && event.data.compartment.tier === 'keeper'
       && event.data.compartment.sourceRoute === 'live/two')).toBe(true)
-    const runtime = (controller as unknown as {
-      runs: WeakMap<Session, { circuits: Map<string, { failures: number; openUntil: number }> }>
-    }).runs.get(h.agent.session)
-    const circuit = runtime?.circuits.get('stall/one')
-    expect(circuit?.failures).toBe(1)
-    expect((circuit?.openUntil ?? 0) - Date.now()).toBeGreaterThan(0)
-    expect((circuit?.openUntil ?? 0) - Date.now()).toBeLessThanOrEqual(8_000)
+    const entry = h.ctx.llm.routeHealth().find(row => row.provider === 'stall' && row.model === 'one')
+    expect(entry?.cooling).toBe(true)
+    expect(entry?.failures).toBe(1)
+    expect((entry?.coolingUntil ?? 0) - Date.now()).toBeGreaterThan(0)
   })
 
   it('fails over when the first link stalls after its first chunk (idle deadline)', async () => {
@@ -1274,12 +1267,7 @@ describe('context v2 keeper deadlines and failover (W102)', () => {
         ? { links: [{ provider: 'cool', model: 'c' }, { provider: 'live', model: 'l' }] }
         : undefined,
     })
-    const llm = h.ctx.llm as unknown as { routeHealth: () => readonly unknown[] }
-    const originalHealth = llm.routeHealth.bind(llm)
-    llm.routeHealth = () => [
-      ...originalHealth(),
-      { provider: 'cool', model: 'c', class: 'server', failures: 1, code: 'TIMEOUT', coolingUntil: Date.now() + 60_000, cooling: true },
-    ]
+    h.ctx.llm.reportRouteFailure({ provider: 'cool', model: 'c', category: 'timeout', code: 'TIMEOUT', message: 'cooling' })
     const controller = new ContextV2Fold(h.ctx)
     const budget = budgetOf(h)
     const settings = readContextSettings(h.ctx)

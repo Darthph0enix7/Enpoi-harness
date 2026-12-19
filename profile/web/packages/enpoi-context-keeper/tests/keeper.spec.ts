@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from 'node:fs'
+import { attachCallValidated } from './fake-call-validated.ts'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll, beforeAll } from 'vitest'
@@ -71,7 +72,7 @@ function makeCtx(overrides: {
       }
       return undefined
     },
-    llm: { stream: streamSpy },
+    llm: attachCallValidated({ stream: streamSpy }),
     logger: { info: vi.fn(), warn: vi.fn() },
     on: vi.fn(),
     provide: vi.fn(),

@@ -55,14 +55,13 @@
 
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import { SessionLogOffset, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
-import { BlockAssembler, createUserMessage, isContextWindowExceededError, type ContextFormed, type GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, isContextWindowExceededError, type ContextFormed, type GenerateOptions } from '@deepseek-ai/dsh-llm'
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     /** Enpoi context keeper: state-checkpoint surface messages and keeper model requests. */
     'enpoi-keeper': { kind: 'enpoi-keeper' } & ContextFormed
   }
 }
-import { deadline } from '@deepseek-ai/dsh-timeout'
 import { appendFileSync, copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { openMemoryDb } from 'dsh-enpoi-memory'
@@ -3252,63 +3251,14 @@ function validateCheckpointDraftOutput(text: string, finishKind?: string): Keepe
   return { valid: true }
 }
 
-/**
- * Consecutive final failures (any cause: empty landing, timeout, cap, invalid
- * output) before a keeper route link is quarantined. Mirrors the web-search
- * provider's bounded identity quarantine, but keyed on the route the keeper
- * actually selects (`provider/model`): the shared `llm` seam's `poolStatus`
- * reports credential-identity HTTP cooldowns, not per-route semantic health,
- * so the keeper keeps this in process memory (singleton, resets on restart).
- */
-export const KEEPER_ROUTE_FAILURE_THRESHOLD = 2
+/** Kept for tests/back-compat: route health now lives in the shared llm ledger. */
+export function resetKeeperRouteHealth(): void {}
 
-/** In-memory quarantine window after repeated keeper route failures (web-search parity: 5 min). */
-export const KEEPER_ROUTE_QUARANTINE_MS = 5 * 60_000
-
-interface KeeperRouteHealth {
-  failures: number
-  quarantinedUntil: number
+/** Kept for tests/back-compat: the shared ledger owns cooldowns, not this plugin. */
+export function keeperRouteQuarantineRemaining(_provider: string, _model: string, _now = Date.now()): number {
+  return 0
 }
 
-const keeperRouteHealth = new Map<string, KeeperRouteHealth>()
-
-/** Clear all in-memory route health (tests / operator diagnostics). */
-export function resetKeeperRouteHealth(): void {
-  keeperRouteHealth.clear()
-}
-
-/** Remaining quarantine for one route in ms (0 = healthy / not tripped). */
-export function keeperRouteQuarantineRemaining(provider: string, model: string, now = Date.now()): number {
-  const entry = keeperRouteHealth.get(`${provider}/${model}`)
-  return entry !== undefined && entry.quarantinedUntil > now ? entry.quarantinedUntil - now : 0
-}
-
-/**
- * Count one final failure of a route link. The failure streak survives a
- * quarantine expiry (a repeatedly bad route is re-quarantined on its very next
- * failure) and is cleared only by an actual landing success.
- * @returns the updated health row.
- */
-function recordKeeperRouteFailure(provider: string, model: string): KeeperRouteHealth {
-  const key = `${provider}/${model}`
-  const entry = keeperRouteHealth.get(key) ?? { failures: 0, quarantinedUntil: 0 }
-  entry.failures += 1
-  if (entry.failures >= KEEPER_ROUTE_FAILURE_THRESHOLD) {
-    entry.quarantinedUntil = Date.now() + KEEPER_ROUTE_QUARANTINE_MS
-  }
-  keeperRouteHealth.set(key, entry)
-  return entry
-}
-
-/** A landed success clears the route's failure streak and quarantine. */
-function clearKeeperRouteFailure(provider: string, model: string): void {
-  keeperRouteHealth.delete(`${provider}/${model}`)
-}
-
-/**
- * Request-shaped failure codes: the payload, not the route, is the problem, so
- * the same call fails identically on every healthy link.
- */
 const REQUEST_LEVEL_FAILURE_CODES = new Set([
   'CONTEXT_WINDOW_EXCEEDED',
   'INVALID_REQUEST',
@@ -3362,182 +3312,103 @@ export async function summarize(
     content: [{ type: 'text', text: input }],
     source: { kind: KEEPER_MESSAGE_KIND },
   })]
+  const configuredCap = config.maxOutputTokens ?? 2048
+  // One same-link retry at the doc-38 ceiling when a summary is cut by the
+  // configured output cap.
+  const escalatedCap = Math.min(configuredCap * 2, KEEPER_MAX_OUTPUT_TOKENS)
+  const allAttempts = keeperAttempts(route)
+  const chainLinks = allAttempts.map(attempt => ({
+    provider: attempt.provider,
+    model: attempt.model,
+    ...(attempt.reasoningEffort === undefined ? {} : { effort: attempt.reasoningEffort }),
+  }))
+  const llm = ctx.llm as unknown as {
+    callValidated?: (
+      options: GenerateOptions,
+      validate: (text: string, finishKind: string) => { ok: boolean; reason?: string; code?: string },
+      callConfig: {
+        chainLinks?: readonly { provider: string; model: string; effort?: string }[]
+        chain?: string
+        repair?: (options: GenerateOptions, validation: { ok: boolean; reason?: string; code?: string }) => GenerateOptions | undefined
+        maxRepairs?: number
+      },
+    ) => Promise<{
+      ok: boolean
+      text?: string
+      provider?: string
+      model?: string
+      reason?: string
+      category?: string
+    }>
+  }
   const base: GenerateOptions = {
+    provider: allAttempts[0]?.provider ?? route.provider,
+    model: allAttempts[0]?.model ?? route.model,
     messages,
     system: systemPrompt,
-    maxTokens: config.maxOutputTokens,
+    maxTokens: configuredCap,
     sessionId: session.id,
     purpose: 'context-keeper',
     signal,
+    chain: route.chainId ?? 'keeper',
+    chainDeadlines: { firstByteTimeoutMs: 40_000, idleTimeoutMs: 40_000, rounds: 1 },
   }
-
-  async function executeRoute(provider: string, model: string, maxTokens: number, reasoningEffort?: string): Promise<string> {
-    const result = await streamTextWithMeta(ctx, {
-      ...base,
-      maxTokens,
-      provider,
-      model,
-      ...(reasoningEffort !== undefined ? { reasoningEffort: reasoningEffort as GenerateOptions['reasoningEffort'] } : {}),
-    })
-    // validateKeeperOutput stays the cut detector (truncation + unclosed
-    // CLAIMS JSON) — an invalid result throws, so the caller advances. A
-    // checkpoint draft is parsed by its caller: invalid JSON/quotes fall back
-    // to the neutral template WITHOUT a second paid attempt, so only provider
-    // truncation/emptiness advances the route here.
+  if (typeof llm.callValidated !== 'function') {
+    throw new Error('enpoi-context-keeper: the shared chain runtime lacks validation-capable calls')
+  }
+  let acceptedText: string | undefined
+  const validateReply = (text: string, finishKind: string): { ok: boolean; reason?: string; code?: string } => {
+    if (finishKind === 'max-tokens') {
+      return { ok: false, reason: 'enpoi-context-keeper: summary output reached maxOutputTokens', code: MAX_TOKENS_CUT_CODE }
+    }
+    if (finishKind === 'tool-calls') {
+      return { ok: false, reason: 'enpoi-context-keeper: summarizer unexpectedly requested a tool', code: 'INVALID_RESPONSE' }
+    }
     const validation = outputMode === 'checkpoint'
-      ? validateCheckpointDraftOutput(result.text, result.finishKind)
-      : validateKeeperOutput(result.text, result.finishKind, expectClaims)
+      ? validateCheckpointDraftOutput(text, finishKind)
+      : validateKeeperOutput(text, finishKind, expectClaims)
     if (!validation.valid) {
-      const error = new Error(`Output invalid/truncated on ${provider}/${model}: ${validation.reason}`) as Error & { code?: string }
-      // A structurally truncated claims block is cut-shaped: earn the same
-      // one-shot escalated-cap retry as a provider max-tokens finish.
-      if (validation.cutLike === true) error.code = MAX_TOKENS_CUT_CODE
-      throw error
+      return {
+        ok: false,
+        reason: `Output invalid/truncated: ${validation.reason}`,
+        code: validation.cutLike === true ? MAX_TOKENS_CUT_CODE : 'INVALID_RESPONSE',
+      }
     }
-    // An empty landing after prose cleaning is still a dead route (live defect
-    // 2026-09-26: a degraded route emitting only negative-filler sections
-    // landed 0 chars and negative-cached without ever trying the next link).
-    if (outputMode === 'prose' && cleanKeeperProse(result.text).length === 0) {
-      const reason = keeperProseRejection(result.text)
-        ?? keeperBriefShapeRejection(result.text)
+    if (outputMode === 'prose' && cleanKeeperProse(text).length === 0) {
+      const reason = keeperProseRejection(text)
+        ?? keeperBriefShapeRejection(text)
         ?? 'empty output after keeper cleaning'
-      throw new Error(`Output invalid/truncated on ${provider}/${model}: ${reason}`)
+      return { ok: false, reason: `Output invalid/truncated: ${reason}`, code: 'INVALID_RESPONSE' }
     }
-    return result.text
+    acceptedText = text
+    return { ok: true }
   }
-
-  // Frozen attempt list: chain links when the keeper persona assigned a chain,
-  // else primary → fallback. Never re-read between attempts. Links inside
-  // their bounded quarantine window are skipped; fail-open if every link is
-  // quarantined (a transient quarantine must never wedge the keeper).
-  const allAttempts = keeperAttempts(route)
-  const enabledAttempts = allAttempts.filter(
-    attempt => keeperRouteQuarantineRemaining(attempt.provider, attempt.model) === 0,
-  )
-  const attempts = enabledAttempts.length > 0 ? enabledAttempts : allAttempts
-  if (enabledAttempts.length > 0 && attempts.length < allAttempts.length) {
-    const skipped = allAttempts
-      .filter(attempt => keeperRouteQuarantineRemaining(attempt.provider, attempt.model) > 0)
-      .map(attempt => `${attempt.provider}/${attempt.model}`)
-    process.stderr.write(`[model-chain] ${route.chainId ?? 'keeper'}: skipping quarantined link(s): ${skipped.join(', ')}\n`)
-  }
-  const configuredCap = config.maxOutputTokens ?? 2048
-  // One same-link retry at the doc-38 ceiling when a summary is cut by the
-  // configured output cap. A long brief overflowing 2048 output tokens used to
-  // kill every link in turn (both cuts, then `all summary routes failed`), so
-  // the Living Brief went stale on exactly the sessions that needed it most.
-  const escalatedCap = Math.min(configuredCap * 2, KEEPER_MAX_OUTPUT_TOKENS)
-  let lastError: unknown
-  for (let index = 0; index < attempts.length; index += 1) {
-    const attempt = attempts[index]!
-    let failure: unknown
-    try {
-      const text = await executeRoute(attempt.provider, attempt.model, configuredCap, attempt.reasoningEffort)
-      clearKeeperRouteFailure(attempt.provider, attempt.model)
-      if (index > 0) {
-        process.stderr.write(`[model-chain] ${route.chainId ?? 'keeper'}: recovered on link ${index + 1} (${attempt.provider}/${attempt.model})\n`)
-      }
-      return { text, route: `${attempt.provider}/${attempt.model}` }
-    } catch (error) {
-      failure = error
-      if (!signal.aborted && isMaxTokensCut(error) && escalatedCap > configuredCap) {
-        try {
-          const text = await executeRoute(attempt.provider, attempt.model, escalatedCap, attempt.reasoningEffort)
-          clearKeeperRouteFailure(attempt.provider, attempt.model)
-          process.stderr.write(
-            `[model-chain] ${route.chainId ?? 'keeper'}: link ${index + 1} (${attempt.provider}/${attempt.model})`
-            + ` hit maxOutputTokens at ${configuredCap}; retried at ${escalatedCap} and recovered\n`,
-          )
-          return { text, route: `${attempt.provider}/${attempt.model}` }
-        } catch (escalationError) {
-          failure = escalationError
-        }
-      }
+  const result = await llm.callValidated(base, validateReply, {
+    chainLinks,
+    chain: route.chainId ?? 'keeper',
+    maxRepairs: 1,
+    repair: (options, validation) => {
+      if (validation.code !== MAX_TOKENS_CUT_CODE) return undefined
+      if ((options.maxTokens ?? configuredCap) >= escalatedCap) return undefined
+      return { ...options, maxTokens: escalatedCap }
+    },
+  })
+  if (result.ok) {
+    const text = acceptedText ?? result.text ?? ''
+    const answered = `${result.provider ?? route.provider}/${result.model ?? route.model}`
+    const first = chainLinks[0]
+    if (first !== undefined && (result.provider !== first.provider || result.model !== first.model)) {
+      const index = chainLinks.findIndex(link => link.provider === result.provider && link.model === result.model)
+      process.stderr.write(`[model-chain] ${route.chainId ?? 'keeper'}: recovered on link ${String(index + 1)} (${answered})\n`)
     }
-    if (signal.aborted) throw failure
-    // Empty/timeout/cut/invalid landings are route failures: one strike per
-    // summary attempt; a link at the threshold is quarantined for a bounded
-    // window so the next wake goes straight to the next enabled link.
-    // Request-level refusals never strike route health: another link may fit
-    // where this one did not, and the explanation stays the gateway's own.
-    if (keeperRouteRequestLevelFailure(failure)) {
-      const message = failure instanceof Error ? failure.message : String(failure)
-      process.stderr.write(
-        `[model-chain] ${route.chainId ?? 'keeper'}: link ${index + 1} (${attempt.provider}/${attempt.model})`
-        + ` rejected the request (no route strike): ${message}\n`,
-      )
-    } else {
-      const health = recordKeeperRouteFailure(attempt.provider, attempt.model)
-      if (health.quarantinedUntil > Date.now()) {
-        const until = new Date(health.quarantinedUntil).toISOString()
-        process.stderr.write(
-          `[model-chain] ${route.chainId ?? 'keeper'}: route ${attempt.provider}/${attempt.model}`
-          + ` quarantined until ${until} (${health.failures} consecutive failures)\n`,
-        )
-        diag(`route ${attempt.provider}/${attempt.model} quarantined until ${until} (${health.failures} consecutive failures)`)
-      }
-    }
-    lastError = failure
-    const next = attempts[index + 1]
-    if (next === undefined) break
-    const message = failure instanceof Error ? failure.message : String(failure)
-    // One stderr audit line per failover (this harness's logger drops
-    // info/warn, so stderr is the observable channel — doc 60).
-    process.stderr.write(`[model-chain] ${route.chainId ?? 'keeper'}: link ${index + 1} (${attempt.provider}/${attempt.model}) FAILED/CUT → link ${index + 2} (${next.provider}/${next.model}): ${message}\n`)
-    ctx.logger.warn(`enpoi-context-keeper: route ${attempt.provider}/${attempt.model} failed/cut off (${message}), advancing to ${next.provider}/${next.model}`)
-    diag(`route ${attempt.provider}/${attempt.model} failed/cut off (${message}), advancing to ${next.provider}/${next.model}`)
+    return { text, route: answered }
   }
-  throw new Error(`enpoi-context-keeper: all summary routes failed (${attempts.length} attempt(s)). Last: ${String(lastError)}`)
+  const message = result.reason ?? 'all summary routes failed'
+  process.stderr.write(`[model-chain] ${route.chainId ?? 'keeper'}: all summary routes failed: ${message}\n`)
+  ctx.logger.warn(`enpoi-context-keeper: all summary routes failed: ${message}`)
+  diag(`all summary routes failed: ${message}`)
+  throw new Error(`enpoi-context-keeper: all summary routes failed (${String(allAttempts.length)} attempt(s)). Last: ${message}`)
 }
 
 /** Provider finish code marking a summary cut by its output cap (retryable at a higher cap). */
 const MAX_TOKENS_CUT_CODE = 'MAX_TOKENS_CUT'
-
-/** Whether a failed keeper attempt was cut by the output cap rather than by the route. */
-function isMaxTokensCut(error: unknown): boolean {
-  return error instanceof Error && (error as Error & { code?: string }).code === MAX_TOKENS_CUT_CODE
-}
-
-/** Stream one completion into plain text and terminal metadata via BlockAssembler. */
-async function streamTextWithMeta(ctx: Context, options: GenerateOptions): Promise<{ text: string; finishKind: string }> {
-  using callDeadline = deadline(options.signal, 40_000, 'ENPOI_KEEPER_STREAM_TIMEOUT')
-  const assembler = new BlockAssembler()
-  for await (const chunk of ctx.llm.stream({ ...options, signal: callDeadline.signal })) {
-    callDeadline.signal.throwIfAborted()
-    assembler.push(chunk)
-  }
-  callDeadline.signal.throwIfAborted()
-  const terminalError = finishError(assembler.finish)
-  if (terminalError !== undefined) throw terminalError
-  const blocks = assembler.blocks()
-  const text = blocks
-    .filter((block): block is Extract<(typeof blocks)[number], { type: 'text' }> => block.type === 'text')
-    .map((block) => block.text)
-    .join(' ')
-    .trim()
-  return { text, finishKind: assembler.finish.kind }
-}
-
-/** Translate terminal finish reasons into an auxiliary-call failure (ported from session-title-llm). */
-function finishError(finish: { kind: string; failure?: { message: string; code: string } }): Error | undefined {
-  switch (finish.kind) {
-    case 'stop':
-      return undefined
-    case 'error':
-    case 'aborted': {
-      const failure = finish.failure ?? { message: 'unknown failure', code: 'UNKNOWN' }
-      const error = new Error(failure.message) as Error & { code?: string }
-      error.code = failure.code
-      return error
-    }
-    case 'max-tokens': {
-      const error = new Error('enpoi-context-keeper: summary output reached maxOutputTokens') as Error & { code?: string }
-      error.code = MAX_TOKENS_CUT_CODE
-      return error
-    }
-    case 'tool-calls':
-      return new Error('enpoi-context-keeper: summarizer unexpectedly requested a tool')
-    default:
-      return undefined
-  }
-}

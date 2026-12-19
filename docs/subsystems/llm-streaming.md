@@ -1418,6 +1418,21 @@ reportRouteFailure(report: RouteFailureReport): RouteHealthEntry | undefined
 reportRouteSuccess(provider: string, model: string): void
 
 /**
+ * Validation-capable chain call: walk an ordered (possibly synthetic) link
+ * list through the shared runtime `chainLink` attempt executor with the
+ * chain deadlines and the shared route-health ledger, collect each member's
+ * full text, and hand it to the caller's validator. A reply rejected after
+ * commit is recorded as an `invalid` route failure and the runtime moves on
+ * to the next member; the local repair callback may re-ask the same member
+ * (default one repair) before it is marked invalid.
+ * @param options - base request; `chainDeadlines` carries the per-member budget.
+ * @param validate - caller-owned validation over the collected text/finish kind.
+ * @param config - synthetic link list, chain id, and local repair callback.
+ * @returns the accepted reply or a failure listing every tried member.
+ */
+async callValidated( options: GenerateOptions, validate: (text: string, finishKind: string) => LlmCallValidationResult | Promise<LlmCallValidationResult>, config: LlmValidatedCallOptions = {}, ): Promise<LlmValidatedCallResult>
+
+/**
  * Stream one model call as raw chunks (token-level deltas). Replay state is
  * retained only when the same adapter instance owns its historical provider
  * and the target provider. Final adapter selection remains fixed through

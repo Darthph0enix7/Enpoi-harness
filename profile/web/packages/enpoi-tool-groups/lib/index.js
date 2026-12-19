@@ -689,16 +689,18 @@ var init_catalog = __esm({
         // Static for every root seat (and Jarvis): answer_child/escalate_to_user
         // only matter while a child is parked, and the pair is tiny (~1.7k chars),
         // so an on-demand attach would cost a whole turn while a child waits.
-        // list_subagent_models is conditional (registered only where
-        // modelDiscovery is on, e.g. Jarvis) and stays grouped so a group filter
-        // can still hide it.
+        // switch_child_model rides here too: a parent reacting to a quota-park
+        // notice must be able to reroute the parked child without spending a turn
+        // attaching another group. list_subagent_models is conditional (registered
+        // only where modelDiscovery is on, e.g. Jarvis) and stays grouped so a
+        // group filter can still hide it.
         id: "agents",
         label: "Agents",
         purpose: "answer a child question and escalate a blocked child to the user",
         mode: "static",
         preAttach: [],
         enabled: true,
-        members: ["answer_child", "escalate_to_user", "list_subagent_models"]
+        members: ["answer_child", "escalate_to_user", "list_subagent_models", "switch_child_model"]
       },
       {
         id: "fleet",

@@ -369,6 +369,51 @@ describe('context v2 fold apply moments', () => {
     })).toBe(true)
   })
 
+  it('discard clears the applied fold so a late Keeper cannot upgrade it', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const slow: KeeperRunner = async (input) => {
+      await gate
+      return {
+        ok: true,
+        output: {
+          title: 'Late Keeper fold',
+          period: { fromSeq: input.chunk.fromSeq, toSeq: input.chunk.toSeq },
+          summary: ['Late Keeper should not upgrade a discarded fold.'],
+          userDirectives: [],
+          decisions: [],
+          changes: [],
+          fixes: [],
+          openItems: [],
+          vision: [],
+          memoryCandidates: [],
+        },
+        provider: MODEL,
+        model: MODEL,
+      }
+    }
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner: slow })
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budgetOf(h), settings, { force: true })).toBe(true)
+    // Hold timeout applies the deterministic floor while the Keeper is pending.
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: false,
+      workingSetTokens: 1,
+      hard: 1_000_000,
+      now: Date.now() + 601_000,
+    })).toBe(true)
+    const compartmentsBefore = h.events.filter(event => event.type === 'context/compartment').length
+    controller.discard(h.agent.session)
+    release?.()
+    await controller.whenPrepared(h.agent.session)
+    expect(h.events.filter(event => event.type === 'context/compartment')).toHaveLength(compartmentsBefore)
+    const ends = h.events.filter((event): event is SessionEvent<'compaction/telemetry'> =>
+      event.type === 'compaction/telemetry' && event.data.phase === 'end')
+    expect(ends.some(event => event.data.keeperStatus === 'late-upgrade')).toBe(false)
+  })
+
   it('ignores an already-applied prepared fold on resume and never replans below soft', async () => {
     const h = await harness(turnScript(4))
     await drive(h, 4)

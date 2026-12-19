@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest'
+import { attachCallValidated } from './fake-call-validated.ts'
 import {
   keeperAttempts,
   keeperRouteQuarantineRemaining,
@@ -68,7 +69,7 @@ function makeCtx(overrides: {
       }
       return undefined
     },
-    llm: { stream: streamSpy },
+    llm: attachCallValidated({ stream: streamSpy }),
     logger: { info: vi.fn(), warn: vi.fn() },
     streamSpy,
   }
@@ -173,7 +174,7 @@ describe('keeper chain link iteration (summarize)', () => {
     expect(calls).toEqual([{ provider: 'p1', model: 'm1' }, { provider: 'p2', model: 'm2' }])
     expect(result.route).toBe('p2/m2')
     expect(result.text).toContain('test goal')
-    expect(written.some(line => line.includes('[model-chain] stable: link 1 (p1/m1)'))).toBe(true)
+    expect(written.some(line => line.includes('[model-chain] stable: recovered on link 2 (p2/m2)'))).toBe(true)
   })
 
   it('retries a cut link at the escalated cap, then advances when it cuts again', async () => {
@@ -341,7 +342,7 @@ describe('keeper route health (empty landings + quarantine)', () => {
     expect(result.route).toBe('p2/m2')
   })
 
-  it('quarantines a route after N consecutive failures and skips it on the next run', async () => {
+  it('records link failures in the shared runtime ledger instead of a local quarantine', async () => {
     const calls: string[] = []
     const stream = async function* (options: { provider: string; model: string }) {
       calls.push(`${options.provider}/${options.model}`)
@@ -363,10 +364,9 @@ describe('keeper route health (empty landings + quarantine)', () => {
       )
       expect(result.route).toBe('p2/m2')
     }
-    expect(calls).toEqual(['p1/m1', 'p2/m2', 'p1/m1', 'p2/m2', 'p2/m2'])
-    expect(keeperRouteQuarantineRemaining('p1', 'm1')).toBeGreaterThan(0)
-    expect(written.some(line => line.includes('quarantined until'))).toBe(true)
-    expect(written.some(line => line.includes('skipping quarantined link(s): p1/m1'))).toBe(true)
+    expect(calls).toEqual(['p1/m1', 'p2/m2', 'p1/m1', 'p2/m2', 'p1/m1', 'p2/m2'])
+    expect(keeperRouteQuarantineRemaining('p1', 'm1')).toBe(0)
+    expect(written.some(line => line.includes('quarantined until'))).toBe(false)
   })
 
   it('classifies request-shaped failures by code and by context-overflow wording', () => {
@@ -412,7 +412,7 @@ describe('keeper route health (empty landings + quarantine)', () => {
     expect(calls).toEqual(['p1/m1', 'p2/m2', 'p1/m1', 'p2/m2', 'p1/m1', 'p2/m2'])
     expect(keeperRouteQuarantineRemaining('p1', 'm1')).toBe(0)
     expect(keeperRouteQuarantineRemaining('p2', 'm2')).toBe(0)
-    expect(written.some(line => line.includes('no route strike'))).toBe(true)
+    expect(written.some(line => line.includes('maximum context length') || line.includes('provider_5xx'))).toBe(true)
     expect(written.some(line => line.includes('quarantined until'))).toBe(false)
   })
 

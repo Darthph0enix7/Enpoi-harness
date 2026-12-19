@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { attachCallValidated } from './fake-call-validated.ts'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -79,7 +80,7 @@ function makeCtx(streamOverride?: () => AsyncGenerator<unknown>) {
   const handlers = new Map<string, (...args: unknown[]) => unknown>()
   const ctx = {
     get: (ns: string) => (ns === 'settings' ? { get: () => ({ capabilities: { tools: {} }, personas: {} }) } : undefined),
-    llm: { stream: vi.fn(stream) },
+    llm: attachCallValidated({ stream: vi.fn(stream) }),
     logger: { info: vi.fn(), warn: vi.fn() },
     on: vi.fn((name: string, handler: (...args: unknown[]) => unknown) => {
       handlers.set(name, handler)

@@ -3113,6 +3113,78 @@ describe('shared chain deadlines, classification, and ledger (w106)', () => {
     expect(background.calls).toHaveLength(2)
   })
 
+  it('passes the chain per-member deadlines down to the adapter as attemptDeadlines', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const answering = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], answering)
+    provideChains(ctx, id => id === 'deadlines' ? group('deadlines', ['chain-a', 'm-a']) : undefined)
+    captureStderr()
+    await collect(ctx.llm.stream({
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'deadlines',
+      messages: [],
+      chainDeadlines: { firstByteTimeoutMs: 1_234, idleTimeoutMs: 5_678 },
+    }))
+    expect(answering.calls[0]?.attemptDeadlines).toEqual({ firstByteMs: 1_234, idleMs: 5_678 })
+  })
+
+  it('maps a structured pool exhaustion by category and resetAt into the shared ledger', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const resetAt = Date.now() + 90_000
+    const exhausted = new FailingAdapter(new LlmError('pool exhausted', 'PROVIDER_POOL_EXHAUSTED', {
+      pool: {
+        category: 'quota',
+        scope: 'provider',
+        resetAt,
+        attempts: [{ identity: 'k1', category: 'quota', detail: 'quota window' }],
+      },
+    }))
+    const answering = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], exhausted)
+    ctx.llm.registerAdapter(['chain-b'], answering)
+    provideChains(ctx, id => id === 'pooled' ? group('pooled', ['chain-a', 'm-a'], ['chain-b', 'm-b']) : undefined)
+    captureStderr()
+    const events: Array<{ category: string; resetAt?: number }> = []
+    ctx.on('llm/route-failure', (event) => { events.push(event) })
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'chain-a', model: 'm-a', chain: 'pooled', messages: [],
+    }))
+    expect(chunks).toEqual(answeredBy('chain-b', 'm-b'))
+    expect(ctx.llm.routeHealth()).toMatchObject([{
+      provider: 'chain-a', model: 'm-a', class: 'quota', coolingUntil: resetAt,
+    }])
+    expect(events[0]).toMatchObject({ category: 'quota', resetAt })
+  })
+
+  it('validates a synthetic chain call, records invalid output, and keeps walking', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const bad = new ScriptedAdapter([
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'block-end', index: 0, block: { type: 'text', text: 'not json' } },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ])
+    const good = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], bad)
+    ctx.llm.registerAdapter(['chain-b'], good)
+    captureStderr()
+    const result = await ctx.llm.callValidated(
+      { provider: 'chain-a', model: 'm-a', messages: [], chainDeadlines: { firstByteTimeoutMs: 1_000, idleTimeoutMs: 1_000, rounds: 1 } },
+      text => text === 'not json' ? { ok: false, reason: 'invalid json', code: 'INVALID_RESPONSE' } : { ok: true },
+      {
+        chainLinks: [{ provider: 'chain-a', model: 'm-a' }, { provider: 'chain-b', model: 'm-b' }],
+        chain: 'keeper',
+        maxRepairs: 0,
+      },
+    )
+    expect(result).toMatchObject({ ok: true, provider: 'chain-b', model: 'm-b', text: 'answered by the fallback link' })
+    expect(good.calls[0]?.attemptDeadlines).toEqual({ firstByteMs: 1_000, idleMs: 1_000 })
+    expect(ctx.llm.routeHealth()).toMatchObject([{ provider: 'chain-a', model: 'm-a', class: 'invalid' }])
+  })
+
   it('exposes a public ledger write API for Keeper/background writers', async () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })

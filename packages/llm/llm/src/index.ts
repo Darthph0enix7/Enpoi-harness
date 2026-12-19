@@ -23,11 +23,14 @@ import type {
   LlmModelDiscoveryRequest,
   LlmModelInfo,
   LlmNativeFileInputs,
+  LlmCallValidationResult,
   LlmPoolFailureSummary,
   LlmPoolIdentityStatus,
   LlmPoolOperations,
   LlmResolvedModelInfo,
   LlmProviderInfo,
+  LlmValidatedCallOptions,
+  LlmValidatedCallResult,
   ModelChainLink,
   ModelChainResolver,
   ModelModality,
@@ -569,6 +572,8 @@ export interface RouteFailureReport {
   readonly model: string
   /** Failure category; derived from `code` when absent. */
   readonly category?: RouteFailureCategory
+  /** Dominant credential-pool category when the failure came from a pool. */
+  readonly poolCategory?: import('./types.ts').LlmPoolFailureCategory
   /** Stable provider-neutral failure code; defaults to the category name. */
   readonly code?: string
   /** Human-readable failure detail. */
@@ -710,6 +715,34 @@ function writeChainEscalation(
 }
 
 /** Terminal failure chunk after the chain's links are exhausted. */
+/**
+ * Derive a relative reset hint from a structured pool summary when the
+ * provider facts did not already carry one. Only quota/rate-limit pool
+ * failures describe a reset window worth parking on; long auth/key cooldowns
+ * must not become a park target.
+ */
+function retryAfterHintOf(failure: LlmFailure): { delayMs: number; source: string } | undefined {
+  if (failure.providerRetryAfterMs !== undefined
+    && Number.isFinite(failure.providerRetryAfterMs) && failure.providerRetryAfterMs > 0) {
+    return {
+      delayMs: failure.providerRetryAfterMs,
+      source: failure.providerRetryAfterSource ?? 'provider-reset',
+    }
+  }
+  const pool = failure.pool
+  if (pool === undefined || pool.resetAt === undefined) return undefined
+  if (pool.category !== 'quota' && pool.category !== 'rate_limit') return undefined
+  const delayMs = pool.resetAt - Date.now()
+  if (!Number.isFinite(delayMs) || delayMs <= 0) return undefined
+  return { delayMs, source: `pool:${pool.category}` }
+}
+
+/** Spread-ready retry hint fields for an attempt record or chain failure. */
+function retryAfterFields(failure: LlmFailure): { providerRetryAfterMs?: number; providerRetryAfterSource?: string } {
+  const hint = retryAfterHintOf(failure)
+  return hint === undefined ? {} : { providerRetryAfterMs: hint.delayMs, providerRetryAfterSource: hint.source }
+}
+
 function chainFailureChunk(
   chainId: string,
   attempted: readonly { link: ModelChainLink; failure: LlmFailure }[],
@@ -740,6 +773,7 @@ function chainFailureChunk(
     .join('; ')
   const linkCount = `${attempted.length} link${attempted.length === 1 ? '' : 's'}`
   const budgetNote = budgetElapsed ? '; the failover budget elapsed' : ''
+  const lastHint = retryAfterHintOf(last.failure)
   return {
     type: 'finish',
     reason: {
@@ -748,12 +782,9 @@ function chainFailureChunk(
         message: `model chain "${chainId}" failed after ${linkCount}${budgetNote}: ${named}`,
         code: MODEL_CHAIN_EXHAUSTED_CODE,
         ...last.failure.status === undefined ? {} : { status: last.failure.status },
-        ...last.failure.providerRetryAfterMs === undefined
+        ...lastHint === undefined
           ? {}
-          : { providerRetryAfterMs: last.failure.providerRetryAfterMs },
-        ...last.failure.providerRetryAfterSource === undefined
-          ? {}
-          : { providerRetryAfterSource: last.failure.providerRetryAfterSource },
+          : { providerRetryAfterMs: lastHint.delayMs, providerRetryAfterSource: lastHint.source },
         ...last.failure.requestId === undefined ? {} : { requestId: last.failure.requestId },
       }, linkRoute(last.link)),
     },
@@ -2261,7 +2292,7 @@ export class LlmRuntime extends TypertRemoteService {
    */
   reportRouteFailure(report: RouteFailureReport): RouteHealthEntry | undefined {
     const code = report.code ?? report.category?.toUpperCase()
-    const category = report.category ?? (code === undefined ? undefined : routeHealthClassOf(code))
+    const category = report.category ?? (code === undefined ? undefined : routeHealthClassOf(code, report.poolCategory))
     if (category === undefined || code === undefined) return undefined
     this.health.recordCategory(report.provider, report.model, category, {
       code,
@@ -2303,6 +2334,181 @@ export class LlmRuntime extends TypertRemoteService {
   }
 
   /**
+   * Validation-capable chain call: walk an ordered (possibly synthetic) link
+   * list through the shared runtime `chainLink` attempt executor with the
+   * chain deadlines and the shared route-health ledger, collect each member's
+   * full text, and hand it to the caller's validator. A reply rejected after
+   * commit is recorded as an `invalid` route failure and the runtime moves on
+   * to the next member; the local repair callback may re-ask the same member
+   * (default one repair) before it is marked invalid.
+   * @param options - base request; `chainDeadlines` carries the per-member budget.
+   * @param validate - caller-owned validation over the collected text/finish kind.
+   * @param config - synthetic link list, chain id, and local repair callback.
+   * @returns the accepted reply or a failure listing every tried member.
+   */
+  async callValidated(
+    options: GenerateOptions,
+    validate: (text: string, finishKind: string) => LlmCallValidationResult | Promise<LlmCallValidationResult>,
+    config: LlmValidatedCallOptions = {},
+  ): Promise<LlmValidatedCallResult> {
+    let links: ModelChainLink[]
+    if (config.chainLinks !== undefined) {
+      links = config.chainLinks
+        .filter(link => link.provider.length > 0 && link.model.length > 0)
+        .map(link => ({ ...link }))
+    } else if (options.chain !== undefined) {
+      const resolved = await this.resolveChain(options.chain, options.signal)
+      links = resolved === undefined ? [] : resolved.links.map(link => ({ ...link }))
+    } else {
+      links = []
+    }
+    const deduped: ModelChainLink[] = []
+    const seen = new Set<string>()
+    for (const link of links) {
+      const key = `${link.provider}/${link.model}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      deduped.push(link)
+    }
+    const chainId = config.chain ?? options.chain ?? 'validated'
+    if (deduped.length === 0) {
+      return { ok: false, reason: 'no route is resolvable for the validated call', category: 'provider' }
+    }
+    const firstByteMs = options.chainDeadlines?.firstByteTimeoutMs ?? this.firstByteTimeoutMs
+    const idleMs = options.chainDeadlines?.idleTimeoutMs ?? this.idleTimeoutMs
+    const rounds = Math.max(1, Math.floor(options.chainDeadlines?.rounds ?? this.chainRounds))
+    const maxRepairs = Math.max(0, Math.floor(config.maxRepairs ?? 1))
+    const ordered = this.health.order(deduped, link => link)
+    const callerAborted = (): boolean => options.signal?.aborted === true
+    const recordFailure = (link: ModelChainLink, failure: LlmFailure): RouteFailureCategory | undefined => {
+      const override = config.classifyFailure?.(failure)
+      const category = override?.category ?? routeHealthClassOf(failure.code, failure.pool?.category)
+      if (category === undefined) return override?.category
+      const chainArg = config.chain ?? options.chain
+      this.reportRouteFailure({
+        provider: link.provider,
+        model: link.model,
+        category,
+        code: override?.code ?? failure.code,
+        message: failure.message,
+        ...(failure.pool?.category === undefined ? {} : { poolCategory: failure.pool.category }),
+        ...(failure.pool?.resetAt === undefined ? {} : { resetAt: failure.pool.resetAt }),
+        ...(failure.providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs: failure.providerRetryAfterMs }),
+        ...(chainArg === undefined ? {} : { chain: chainArg }),
+      })
+      return category
+    }
+    const reasons: string[] = []
+    const permanent = new Set<string>()
+    let firstFailure: { provider: string; model: string; reason: string; category: RouteFailureCategory | 'provider'; errors?: readonly unknown[] } | undefined
+    for (let round = 0; round < rounds; round += 1) {
+      const roundLabel = rounds > 1 ? ` round ${String(round + 1)}` : ''
+      let attemptedThisRound = 0
+      let retryableThisRound = 0
+      for (const link of ordered) {
+        if (options.signal?.aborted === true) return { ok: false, reason: 'aborted' }
+        const key = `${link.provider}/${link.model}`
+        if (round > 0 && permanent.has(key)) continue
+        attemptedThisRound += 1
+        let request: GenerateOptions = {
+          ...options,
+          provider: link.provider,
+          model: link.model,
+        }
+        let linkFailure: { reason: string; category: RouteFailureCategory | 'provider'; errors?: readonly unknown[] } | undefined
+        for (let repair = 0; repair <= maxRepairs; repair += 1) {
+          const controller = new AbortController()
+          const stream = this.chainLink(request, undefined, link, firstByteMs, idleMs, controller)
+          const blockParts: string[] = []
+          const deltaParts: string[] = []
+          const collect = (chunk: StreamChunk): void => {
+            if (chunk.type === 'block-end' && chunk.block.type === 'text') blockParts.push(chunk.block.text)
+            else if (chunk.type === 'text-delta') deltaParts.push(chunk.text)
+          }
+          let outcome: ChainLinkOutcome | undefined
+          try {
+            let step = await stream.next()
+            while (step.done !== true) {
+              collect(step.value)
+              step = await stream.next()
+            }
+            outcome = step.value
+          } finally {
+            if (outcome === undefined) {
+              controller.abort(new LlmError('validated call closed by the caller', 'ABORTED'))
+              await stream.return(CHAIN_LINK_CLOSED)
+            }
+          }
+          if (outcome.kind === 'answered') {
+            const reason = outcome.finish.reason
+            if (reason.kind !== 'error' && reason.kind !== 'aborted') {
+              const text = blockParts.length > 0 ? blockParts.join('\n') : deltaParts.join('')
+              const validation = await validate(text, reason.kind)
+              if (validation.ok) {
+                this.reportRouteSuccess(link.provider, link.model)
+                return { ok: true, text, finishKind: reason.kind, provider: link.provider, model: link.model }
+              }
+              const message = validation.reason ?? 'reply failed validation'
+              const failure = withRoute({
+                message,
+                code: validation.code ?? 'INVALID_RESPONSE',
+              }, linkRoute(link))
+              this.noteRouteFailure(link, failure, chainId)
+              linkFailure = { reason: message, category: 'invalid', ...(validation.errors === undefined ? {} : { errors: validation.errors }) }
+              if (repair < maxRepairs && config.repair !== undefined && !callerAborted()) {
+                const repaired = config.repair(request, validation)
+                if (repaired !== undefined) {
+                  request = repaired
+                  continue
+                }
+              }
+              break
+            }
+            const failure = withRoute(reason.failure, linkRoute(link))
+            const category = callerAborted() ? undefined : recordFailure(link, failure)
+            linkFailure = { reason: failure.message, category: category ?? 'provider' }
+            break
+          }
+          const failure = withRoute(outcome.failure, linkRoute(link))
+          const category = callerAborted() ? undefined : recordFailure(link, failure)
+          linkFailure = { reason: failure.message, category: category ?? 'provider' }
+          break
+        }
+        const failed = linkFailure ?? { reason: 'no output', category: 'provider' as const }
+        const detail = failed.reason.replace(/\s+/gu, ' ').trim()
+        const shortened = detail.length > 400 ? `${detail.slice(0, 397)}...` : detail
+        reasons.push(`${key}${roundLabel}: ${failed.category}${shortened === '' ? '' : ` (${shortened})`}`)
+        firstFailure ??= {
+          provider: link.provider,
+          model: link.model,
+          reason: failed.reason,
+          category: failed.category,
+          ...(failed.errors === undefined ? {} : { errors: failed.errors }),
+        }
+        if (failed.category === 'invalid' || failed.category === 'auth' || failed.category === 'subscription') {
+          permanent.add(key)
+        }
+        if (failed.category === 'timeout' || failed.category === 'idle'
+          || failed.category === 'rate_limit' || failed.category === 'provider_5xx'
+          || failed.category === 'provider' || failed.category === 'quota') {
+          retryableThisRound += 1
+        }
+      }
+      if (attemptedThisRound === 0 || retryableThisRound === 0) break
+    }
+    return {
+      ok: false,
+      reason: reasons.join('; ') || 'all members failed',
+      ...(firstFailure === undefined ? {} : {
+        provider: firstFailure.provider,
+        model: firstFailure.model,
+        category: firstFailure.category,
+        ...(firstFailure.errors === undefined ? {} : { errors: firstFailure.errors }),
+      }),
+    }
+  }
+
+  /**
    * Feed one failed attempt into the process-local route-health ledger — the
    * same point that appends the durable attempt record when a session log
    * exists, so a sessionless request still demotes a dead route.
@@ -2316,6 +2522,8 @@ export class LlmRuntime extends TypertRemoteService {
       model: link.model,
       code: failure.code,
       message: failure.message,
+      ...(failure.pool?.category === undefined ? {} : { poolCategory: failure.pool.category }),
+      ...(failure.pool?.resetAt === undefined ? {} : { resetAt: failure.pool.resetAt }),
       ...(failure.providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs: failure.providerRetryAfterMs }),
       ...(chain === undefined ? {} : { chain }),
     })
@@ -2876,7 +3084,7 @@ export class LlmRuntime extends TypertRemoteService {
     arm()
     if (caller?.aborted === true) controller.abort(caller.reason)
     else caller?.addEventListener('abort', abortFromCaller, { once: true })
-    const linkRequest = this.linkRequest(options, link, controller.signal)
+    const linkRequest = this.linkRequest(options, link, controller.signal, { firstByteMs, idleMs })
     // A prepared dispatch serves only the exact config it prepared. A link can
     // change effort or sampling, so any mismatch dispatches fresh.
     const usePrepared = prepared !== undefined && callConfigEquals(linkRequest, prepared.config)
@@ -3045,8 +3253,7 @@ export class LlmRuntime extends TypertRemoteService {
       next: Object.freeze(linkRoute(next)),
       ...failure.status === undefined ? {} : { status: failure.status },
       ...failure.requestId === undefined ? {} : { requestId: failure.requestId },
-      ...failure.providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs: failure.providerRetryAfterMs },
-      ...failure.providerRetryAfterSource === undefined ? {} : { providerRetryAfterSource: failure.providerRetryAfterSource },
+      ...retryAfterFields(failure),
     })
     appendAttemptFailedRecord(this.ctx.get('sessions') as AttemptRecordSink | undefined, sessionId, record)
   }
@@ -3056,7 +3263,12 @@ export class LlmRuntime extends TypertRemoteService {
    * request, the link-scoped abort signal, and the loop-request identity kept
    * when the caller's request carried it.
    */
-  private linkRequest(options: GenerateOptions, link: ModelChainLink, signal: AbortSignal): GenerateOptions {
+  private linkRequest(
+    options: GenerateOptions,
+    link: ModelChainLink,
+    signal: AbortSignal,
+    deadlines?: { readonly firstByteMs?: number; readonly idleMs?: number },
+  ): GenerateOptions {
     const onRequestLink = link.provider === options.provider && link.model === options.model
     const effort = link.effort !== undefined
       ? link.effort as ReasoningEffortId
@@ -3066,11 +3278,24 @@ export class LlmRuntime extends TypertRemoteService {
     // rather than inheriting an id its adapter may not advertise.
     const base = { ...options }
     delete base.reasoningEffort
+    // Share the chain runtime's per-member budgets with a pooled adapter so
+    // the pool and the chain run on the same clock instead of fighting with
+    // separate timers.
+    const attemptFirstByteMs = deadlines?.firstByteMs
+    const attemptIdleMs = deadlines?.idleMs
+    const attemptDeadlines = attemptFirstByteMs !== undefined && attemptFirstByteMs > 0
+      || attemptIdleMs !== undefined && attemptIdleMs > 0
+      ? {
+        ...(attemptFirstByteMs !== undefined && attemptFirstByteMs > 0 ? { firstByteMs: attemptFirstByteMs } : {}),
+        ...(attemptIdleMs !== undefined && attemptIdleMs > 0 ? { idleMs: attemptIdleMs } : {}),
+      }
+      : undefined
     const next: GenerateOptions = {
       ...base,
       provider: link.provider,
       model: link.model,
       signal,
+      ...(attemptDeadlines === undefined ? {} : { attemptDeadlines }),
       ...effort === undefined ? {} : { reasoningEffort: effort },
     }
     const frozen = Object.isFrozen(options) ? deepFreeze(next) : next

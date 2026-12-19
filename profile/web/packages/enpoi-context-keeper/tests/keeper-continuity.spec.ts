@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { attachCallValidated } from './fake-call-validated.ts'
 import { Context } from '@deepseek-ai/cordis'
 import {
   apply as applyKeeper,
@@ -100,7 +101,7 @@ function streamOf(text: string): () => AsyncGenerator<unknown> {
 function mockCtx(stream: () => AsyncGenerator<unknown>) {
   const ctx = {
     get: (ns: string) => (ns === 'settings' ? { get: () => ({ capabilities: { tools: {} }, personas: {} }) } : undefined),
-    llm: { stream: vi.fn(stream) },
+    llm: attachCallValidated({ stream: vi.fn(stream) }),
     logger: { info: vi.fn(), warn: vi.fn() },
     on: vi.fn(),
     effect: (factory: () => unknown) => factory(),
@@ -326,7 +327,7 @@ describe('enpoi-context-keeper claims extraction input', () => {
     const handlers = new Map<string, (...args: unknown[]) => unknown>()
     const ctx = {
       get: (ns: string) => (ns === 'settings' ? { get: () => ({ capabilities: { tools: {} }, personas: {} }) } : undefined),
-      llm: { stream: vi.fn(stream) },
+      llm: attachCallValidated({ stream: vi.fn(stream) }),
       logger: { info: vi.fn(), warn: vi.fn() },
       on: vi.fn((name: string, handler: (...args: unknown[]) => unknown) => {
         handlers.set(name, handler)
@@ -362,7 +363,7 @@ describe('enpoi-context-keeper real plugin composition', () => {
   it('mounts through the real Context with exactly one paid pass and a zero-call cache hit', async () => {
     const ctx = new Context()
     let calls = 0
-    ctx.provide('llm', {
+    ctx.provide('llm', attachCallValidated({
       stream: (options: { messages: Array<{ content: Array<{ text?: string }> }> }) => {
         calls += 1
         // The framed input must not carry the assistant reasoning block.
@@ -370,7 +371,7 @@ describe('enpoi-context-keeper real plugin composition', () => {
         expect(text).not.toContain('PRIVATE CHAIN OF THOUGHT')
         return streamOf(VALID_DRAFT)()
       },
-    })
+    }))
     await ctx.plugin({
       name: 'enpoi-context-keeper-composition-test',
       inject: ['llm'],

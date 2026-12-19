@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { attachCallValidated } from './fake-call-validated.ts'
 import {
   apply as applyKeeper,
   createCheckpointService,
@@ -151,7 +152,7 @@ function makeCtx(briefs: string[] = []) {
       if (ns === 'settings') return { get: () => ({ capabilities: { tools: {} }, personas: {} }) }
       return undefined
     },
-    llm: { stream: vi.fn(stream) },
+    llm: attachCallValidated({ stream: vi.fn(stream) }),
     logger: { info: vi.fn(), warn: vi.fn() },
     on: vi.fn((name: string, handler: (...args: unknown[]) => unknown) => {
       handlers.set(name, handler)

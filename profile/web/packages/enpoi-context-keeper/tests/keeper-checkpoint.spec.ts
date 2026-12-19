@@ -1,4 +1,5 @@
 import Schema from '@deepseek-ai/schemastery'
+import { attachCallValidated } from './fake-call-validated.ts'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import {
   buildTemplateCheckpoint,
@@ -121,7 +122,7 @@ function makeCtx(overrides: { stream?: () => AsyncGenerator<unknown>; keeperDisa
       }
       return undefined
     },
-    llm: { stream: vi.fn(stream) },
+    llm: attachCallValidated({ stream: vi.fn(stream) }),
     logger: { info: vi.fn(), warn: vi.fn() },
     on: vi.fn((name: string, handler: (...args: unknown[]) => unknown) => {
       handlers.set(name, handler)

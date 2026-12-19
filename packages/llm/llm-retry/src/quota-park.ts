@@ -190,11 +190,35 @@ function isParkableCode(code: string): boolean {
   return code !== 'POLICY_REFUSAL' && code !== 'ABORTED' && code !== 'CONTEXT_WINDOW_EXCEEDED'
 }
 
+/** Absolute reset lookups learned from `llm/route-failure` events, keyed `provider/model`. */
+type ResetLookup = (provider: string, model: string) => number | undefined
+
 /** Whether one failure itself carries a positive reset hint. */
-function failureHint(failure: LlmFailure): { delayMs: number; source: string } | undefined {
+function failureHint(
+  failure: LlmFailure,
+  now: number,
+  lookup?: ResetLookup,
+): { delayMs: number; source: string } | undefined {
   const delayMs = failure.providerRetryAfterMs
-  if (delayMs === undefined || !Number.isFinite(delayMs) || delayMs <= 0) return undefined
-  return { delayMs, source: failure.providerRetryAfterSource ?? 'provider-reset' }
+  if (delayMs !== undefined && Number.isFinite(delayMs) && delayMs > 0) {
+    return { delayMs, source: failure.providerRetryAfterSource ?? 'provider-reset' }
+  }
+  // Structured credential-pool failure: its summary carries the soonest reset
+  // epoch across identities. Only quota/rate-limit windows describe a reset
+  // worth parking on; auth/subscription cooldowns are dead-key hygiene.
+  const pool = failure.pool
+  if (pool !== undefined && pool.resetAt !== undefined
+    && (pool.category === 'quota' || pool.category === 'rate_limit')
+    && Number.isFinite(pool.resetAt) && pool.resetAt > now) {
+    return { delayMs: pool.resetAt - now, source: `pool:${pool.category}` }
+  }
+  // Classified ledger seam: the runtime already reported the absolute reset
+  // on `llm/route-failure`; use the most recent matching route window.
+  const learned = lookup?.(failure.provider ?? '', failure.model ?? '')
+  if (learned !== undefined && Number.isFinite(learned) && learned > now) {
+    return { delayMs: learned - now, source: 'route-failure-reset' }
+  }
+  return undefined
 }
 
 /** Attempt-failed records appended after the step opened for this failed request. */
@@ -228,18 +252,24 @@ function resolveParkWindow(
   failure: LlmFailure,
   step: number,
   now: number,
+  lookup?: ResetLookup,
 ): { resetAt: number; provider: string; model: string; source: string } | undefined {
   if (!isParkableCode(failure.code)) return undefined
   const attempts = stepAttemptFailures(session, step)
-  const members = attempts.map(record => ({
-    provider: typeof record['provider'] === 'string' ? record['provider'] : failure.provider ?? 'unknown',
-    model: typeof record['model'] === 'string' ? record['model'] : failure.model ?? 'unknown',
-    delayMs: typeof record['providerRetryAfterMs'] === 'number' ? record['providerRetryAfterMs'] : undefined,
-    source: typeof record['providerRetryAfterSource'] === 'string' ? record['providerRetryAfterSource'] : undefined,
-  }))
+  const members = attempts.map((record) => {
+    const provider = typeof record['provider'] === 'string' ? record['provider'] : failure.provider ?? 'unknown'
+    const model = typeof record['model'] === 'string' ? record['model'] : failure.model ?? 'unknown'
+    const recordedDelay = typeof record['providerRetryAfterMs'] === 'number' ? record['providerRetryAfterMs'] : undefined
+    const learned = recordedDelay === undefined ? lookup?.(provider, model) : undefined
+    const delayMs = recordedDelay ?? (learned !== undefined && learned > now ? learned - now : undefined)
+    const source = typeof record['providerRetryAfterSource'] === 'string'
+      ? record['providerRetryAfterSource']
+      : learned !== undefined && learned > now ? 'route-failure-reset' : undefined
+    return { provider, model, delayMs, source }
+  })
   const aggregate = failure.code === 'MODEL_CHAIN_EXHAUSTED' || failure.code === 'PROVIDER_POOL_EXHAUSTED' || attempts.length > 0
   if (!aggregate || (failure.code !== 'MODEL_CHAIN_EXHAUSTED' && failure.code !== 'PROVIDER_POOL_EXHAUSTED' && attempts.length === 0)) {
-    const hint = failureHint(failure)
+    const hint = failureHint(failure, now, lookup)
     if (hint === undefined) return undefined
     return {
       resetAt: now + hint.delayMs,
@@ -249,7 +279,7 @@ function resolveParkWindow(
     }
   }
   // Include the terminal failure itself as the last attempted member.
-  const last = failureHint(failure)
+  const last = failureHint(failure, now, lookup)
   const all = [
     ...members,
     {
@@ -320,6 +350,25 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
   const active = new Map<SessionId, ActivePark>()
   const disposed = new AbortController()
   const pendingRearm = new Set<SessionId>()
+  // Recent classified reset epochs from the shared ledger's `llm/route-failure`
+  // event. Used when an attempt record predates the pool summary or carries no
+  // relative hint. Process-local, matching the runtime ledger.
+  const routeResets = new Map<string, number>()
+  const resetLookup: ResetLookup = (provider, model) => {
+    if (provider === '' || model === '') return undefined
+    const resetAt = routeResets.get(`${provider}/${model}`)
+    if (resetAt === undefined) return undefined
+    if (resetAt <= now()) {
+      routeResets.delete(`${provider}/${model}`)
+      return undefined
+    }
+    return resetAt
+  }
+  const disposeRouteFailure = ctx.on('llm/route-failure', (event) => {
+    if (event.resetAt === undefined || !Number.isFinite(event.resetAt) || event.resetAt <= now()) return
+    if (event.category !== 'quota' && event.category !== 'rate_limit') return
+    routeResets.set(`${event.provider}/${event.model}`, event.resetAt)
+  })
 
   const maxDelayMs = (): number => {
     const hours = Number(field(config.parkMaxHours))
@@ -484,7 +533,7 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     if (disposed.signal.aborted) return next()
     const { agent, turn, step, failure, signal } = payload
     if (signal.aborted) return next()
-    const window = resolveParkWindow(agent.session, failure, step, now())
+    const window = resolveParkWindow(agent.session, failure, step, now(), resetLookup)
     if (window === undefined) return next()
     const resetDelay = window.resetAt - now()
     if (!Number.isFinite(resetDelay) || resetDelay <= 0) return next()
@@ -626,6 +675,7 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     pendingRearm.clear()
   }, 'quota-park: dispose listeners and timers')
   ctx.effect(() => disposeRequestError, 'quota-park: request-error listener')
+  ctx.effect(() => disposeRouteFailure, 'quota-park: route-failure listener')
 }
 
 export default { name, inject, Config, apply }

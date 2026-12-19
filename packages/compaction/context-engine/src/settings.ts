@@ -107,16 +107,13 @@ export interface ContextKeeperSettings {
    */
   idleTimeoutSec: number
   /**
-   * Cooldown for a Keeper chain link that failed with a dead-seat error
-   * (authentication, permission, or an ended subscription). A dead link is
-   * skipped immediately by later folds/chunks until the cooldown expires and
-   * failover continues down the chain instead of falling back to deterministic.
+   * Legacy Keeper-local dead-link cooldown. Kept for settings compatibility;
+   * Keeper route health now uses the shared llm runtime ledger cooldowns.
    */
   deadLinkCooldownSec: number
   /**
-   * Short cooldown for a soft failure (per-attempt timeout/idle expiry or
-   * rate limit): the link is skipped for later chunks/folds while a healthy
-   * member may carry the work, but it is never marked dead.
+   * Legacy Keeper-local soft-failure cooldown. Kept for settings compatibility;
+   * Keeper route health now uses the shared llm runtime ledger cooldowns.
    */
   softFailureCooldownSec: number
   /**

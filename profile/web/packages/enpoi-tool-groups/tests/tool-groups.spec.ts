@@ -278,7 +278,7 @@ describe('tool-group catalog', () => {
     expect(byId.get('automation')?.seats).toEqual(['creator'])
     expect(byId.get('core')?.members.length).toBe(13)
     expect(byId.get('agents')?.mode).toBe('static')
-    expect(byId.get('agents')?.members).toEqual(['answer_child', 'escalate_to_user', 'list_subagent_models'])
+    expect(byId.get('agents')?.members).toEqual(['answer_child', 'escalate_to_user', 'list_subagent_models', 'switch_child_model'])
     expect(byId.get('tuning')?.seats).toEqual(['orchestrator', 'sysadmin', 'creator'])
     expect(byId.get('research')?.seats).toEqual(['librarian', 'explorer'])
     expect(byId.get('research')?.preAttach).toEqual(['librarian', 'explorer'])

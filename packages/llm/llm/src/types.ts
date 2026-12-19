@@ -1243,4 +1243,50 @@ export interface AttemptDeadlineOptions {
   readonly idleMs?: number
 }
 
+/** Outcome of one local validation over a completed chain member reply. */
+export interface LlmCallValidationResult {
+  /** Whether the reply is acceptable. */
+  readonly ok: boolean
+  /** Human-readable rejection reason for the failure record and repair prompt. */
+  readonly reason?: string
+  /** Stable failure code for the rejection (defaults to `INVALID_RESPONSE`). */
+  readonly code?: string
+  /** Structured validation errors kept for the local repair call. */
+  readonly errors?: readonly unknown[]
+}
+
+/** Options for one validation-capable chain call. */
+export interface LlmValidatedCallOptions {
+  /** Synthetic ordered link list; when omitted `options.chain` is resolved. */
+  readonly chainLinks?: readonly ModelChainLink[]
+  /** Chain id recorded on the shared ledger and validation failure events. */
+  readonly chain?: string
+  /** Build a repaired request for the same member after a rejected reply. */
+  readonly repair?: (options: GenerateOptions, validation: LlmCallValidationResult) => GenerateOptions | undefined
+  /** Repaired attempts per member before moving on (default 1). */
+  readonly maxRepairs?: number
+  /** Optional caller classification overlay for provider failures. */
+  readonly classifyFailure?: (failure: LlmFailure) => { readonly category: RouteFailureCategory; readonly code?: string } | undefined
+}
+
+/** Outcome of one validation-capable chain call. */
+export interface LlmValidatedCallResult {
+  /** Whether a member produced an accepted reply. */
+  readonly ok: boolean
+  /** Accepted reply text when `ok`. */
+  readonly text?: string
+  /** Terminal finish kind of the accepted reply. */
+  readonly finishKind?: string
+  /** Member that answered, when `ok`. */
+  readonly provider?: string
+  /** Member model that answered, when `ok`. */
+  readonly model?: string
+  /** Failure reason listing every attempted member, when not `ok`. */
+  readonly reason?: string
+  /** Failure category of the first failed member, when not `ok`. */
+  readonly category?: RouteFailureCategory | 'provider'
+  /** Validation errors of the first rejected member, when any. */
+  readonly errors?: readonly unknown[]
+}
+
 export type { MessageId, ToolCallId, ProviderRequestId, LlmAttemptId, ReasoningEffortId } from './brand.ts'

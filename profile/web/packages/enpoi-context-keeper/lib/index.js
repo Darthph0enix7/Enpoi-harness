@@ -1,58 +1,12 @@
 var __defProp = Object.defineProperty;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
-var __typeError = (msg) => {
-  throw TypeError(msg);
-};
 var __export = (target, all) => {
   for (var name2 in all)
     __defProp(target, name2, { get: all[name2], enumerable: true });
 };
-var __using = (stack, value2, async) => {
-  if (value2 != null) {
-    if (typeof value2 !== "object" && typeof value2 !== "function") __typeError("Object expected");
-    var dispose, inner;
-    if (async) dispose = value2[__knownSymbol("asyncDispose")];
-    if (dispose === void 0) {
-      dispose = value2[__knownSymbol("dispose")];
-      if (async) inner = dispose;
-    }
-    if (typeof dispose !== "function") __typeError("Object not disposable");
-    if (inner) dispose = function() {
-      try {
-        inner.call(this);
-      } catch (e) {
-        return Promise.reject(e);
-      }
-    };
-    stack.push([async, dispose, value2]);
-  } else if (async) {
-    stack.push([async]);
-  }
-  return value2;
-};
-var __callDispose = (stack, error, hasError) => {
-  var E = typeof SuppressedError === "function" ? SuppressedError : function(e, s, m, _) {
-    return _ = Error(m), _.name = "SuppressedError", _.error = e, _.suppressed = s, _;
-  };
-  var fail = (e) => error = hasError ? new E(e, error, "An error was suppressed during disposal") : (hasError = true, e);
-  var next = (it) => {
-    while (it = stack.pop()) {
-      try {
-        var result = it[1] && it[1].call(it[2]);
-        if (it[0]) return Promise.resolve(result).then(next, (e) => (fail(e), next()));
-      } catch (e) {
-        fail(e);
-      }
-    }
-    if (hasError) throw error;
-  };
-  return next();
-};
 
 // src/index.ts
 import { SessionLogOffset as SessionLogOffset2 } from "@deepseek-ai/dsh-session";
-import { BlockAssembler, createUserMessage, isContextWindowExceededError } from "@deepseek-ai/dsh-llm";
-import { deadline } from "@deepseek-ai/dsh-timeout";
+import { createUserMessage, isContextWindowExceededError } from "@deepseek-ai/dsh-llm";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { openMemoryDb } from "dsh-enpoi-memory";
@@ -6789,28 +6743,10 @@ function validateCheckpointDraftOutput(text, finishKind) {
   }
   return { valid: true };
 }
-var KEEPER_ROUTE_FAILURE_THRESHOLD = 2;
-var KEEPER_ROUTE_QUARANTINE_MS = 5 * 6e4;
-var keeperRouteHealth = /* @__PURE__ */ new Map();
 function resetKeeperRouteHealth() {
-  keeperRouteHealth.clear();
 }
-function keeperRouteQuarantineRemaining(provider, model, now = Date.now()) {
-  const entry = keeperRouteHealth.get(`${provider}/${model}`);
-  return entry !== void 0 && entry.quarantinedUntil > now ? entry.quarantinedUntil - now : 0;
-}
-function recordKeeperRouteFailure(provider, model) {
-  const key = `${provider}/${model}`;
-  const entry = keeperRouteHealth.get(key) ?? { failures: 0, quarantinedUntil: 0 };
-  entry.failures += 1;
-  if (entry.failures >= KEEPER_ROUTE_FAILURE_THRESHOLD) {
-    entry.quarantinedUntil = Date.now() + KEEPER_ROUTE_QUARANTINE_MS;
-  }
-  keeperRouteHealth.set(key, entry);
-  return entry;
-}
-function clearKeeperRouteFailure(provider, model) {
-  keeperRouteHealth.delete(`${provider}/${model}`);
+function keeperRouteQuarantineRemaining(_provider, _model, _now = Date.now()) {
+  return 0;
 }
 var REQUEST_LEVEL_FAILURE_CODES = /* @__PURE__ */ new Set([
   "CONTEXT_WINDOW_EXCEEDED",
@@ -6837,150 +6773,82 @@ async function summarize(ctx, config, session, input, signal, route, systemPromp
     content: [{ type: "text", text: input }],
     source: { kind: KEEPER_MESSAGE_KIND }
   })];
-  const base = {
-    messages,
-    system: systemPrompt,
-    maxTokens: config.maxOutputTokens,
-    sessionId: session.id,
-    purpose: "context-keeper",
-    signal
-  };
-  async function executeRoute(provider, model, maxTokens, reasoningEffort) {
-    const result = await streamTextWithMeta(ctx, {
-      ...base,
-      maxTokens,
-      provider,
-      model,
-      ...reasoningEffort !== void 0 ? { reasoningEffort } : {}
-    });
-    const validation = outputMode === "checkpoint" ? validateCheckpointDraftOutput(result.text, result.finishKind) : validateKeeperOutput(result.text, result.finishKind, expectClaims);
-    if (!validation.valid) {
-      const error = new Error(`Output invalid/truncated on ${provider}/${model}: ${validation.reason}`);
-      if (validation.cutLike === true) error.code = MAX_TOKENS_CUT_CODE;
-      throw error;
-    }
-    if (outputMode === "prose" && cleanKeeperProse(result.text).length === 0) {
-      const reason = keeperProseRejection(result.text) ?? keeperBriefShapeRejection(result.text) ?? "empty output after keeper cleaning";
-      throw new Error(`Output invalid/truncated on ${provider}/${model}: ${reason}`);
-    }
-    return result.text;
-  }
-  const allAttempts = keeperAttempts(route);
-  const enabledAttempts = allAttempts.filter(
-    (attempt) => keeperRouteQuarantineRemaining(attempt.provider, attempt.model) === 0
-  );
-  const attempts = enabledAttempts.length > 0 ? enabledAttempts : allAttempts;
-  if (enabledAttempts.length > 0 && attempts.length < allAttempts.length) {
-    const skipped = allAttempts.filter((attempt) => keeperRouteQuarantineRemaining(attempt.provider, attempt.model) > 0).map((attempt) => `${attempt.provider}/${attempt.model}`);
-    process.stderr.write(`[model-chain] ${route.chainId ?? "keeper"}: skipping quarantined link(s): ${skipped.join(", ")}
-`);
-  }
   const configuredCap = config.maxOutputTokens ?? 2048;
   const escalatedCap = Math.min(configuredCap * 2, KEEPER_MAX_OUTPUT_TOKENS);
-  let lastError;
-  for (let index = 0; index < attempts.length; index += 1) {
-    const attempt = attempts[index];
-    let failure;
-    try {
-      const text = await executeRoute(attempt.provider, attempt.model, configuredCap, attempt.reasoningEffort);
-      clearKeeperRouteFailure(attempt.provider, attempt.model);
-      if (index > 0) {
-        process.stderr.write(`[model-chain] ${route.chainId ?? "keeper"}: recovered on link ${index + 1} (${attempt.provider}/${attempt.model})
-`);
-      }
-      return { text, route: `${attempt.provider}/${attempt.model}` };
-    } catch (error) {
-      failure = error;
-      if (!signal.aborted && isMaxTokensCut(error) && escalatedCap > configuredCap) {
-        try {
-          const text = await executeRoute(attempt.provider, attempt.model, escalatedCap, attempt.reasoningEffort);
-          clearKeeperRouteFailure(attempt.provider, attempt.model);
-          process.stderr.write(
-            `[model-chain] ${route.chainId ?? "keeper"}: link ${index + 1} (${attempt.provider}/${attempt.model}) hit maxOutputTokens at ${configuredCap}; retried at ${escalatedCap} and recovered
-`
-          );
-          return { text, route: `${attempt.provider}/${attempt.model}` };
-        } catch (escalationError) {
-          failure = escalationError;
-        }
-      }
-    }
-    if (signal.aborted) throw failure;
-    if (keeperRouteRequestLevelFailure(failure)) {
-      const message2 = failure instanceof Error ? failure.message : String(failure);
-      process.stderr.write(
-        `[model-chain] ${route.chainId ?? "keeper"}: link ${index + 1} (${attempt.provider}/${attempt.model}) rejected the request (no route strike): ${message2}
-`
-      );
-    } else {
-      const health = recordKeeperRouteFailure(attempt.provider, attempt.model);
-      if (health.quarantinedUntil > Date.now()) {
-        const until = new Date(health.quarantinedUntil).toISOString();
-        process.stderr.write(
-          `[model-chain] ${route.chainId ?? "keeper"}: route ${attempt.provider}/${attempt.model} quarantined until ${until} (${health.failures} consecutive failures)
-`
-        );
-        diag(`route ${attempt.provider}/${attempt.model} quarantined until ${until} (${health.failures} consecutive failures)`);
-      }
-    }
-    lastError = failure;
-    const next = attempts[index + 1];
-    if (next === void 0) break;
-    const message = failure instanceof Error ? failure.message : String(failure);
-    process.stderr.write(`[model-chain] ${route.chainId ?? "keeper"}: link ${index + 1} (${attempt.provider}/${attempt.model}) FAILED/CUT \u2192 link ${index + 2} (${next.provider}/${next.model}): ${message}
-`);
-    ctx.logger.warn(`enpoi-context-keeper: route ${attempt.provider}/${attempt.model} failed/cut off (${message}), advancing to ${next.provider}/${next.model}`);
-    diag(`route ${attempt.provider}/${attempt.model} failed/cut off (${message}), advancing to ${next.provider}/${next.model}`);
+  const allAttempts = keeperAttempts(route);
+  const chainLinks = allAttempts.map((attempt) => ({
+    provider: attempt.provider,
+    model: attempt.model,
+    ...attempt.reasoningEffort === void 0 ? {} : { effort: attempt.reasoningEffort }
+  }));
+  const llm = ctx.llm;
+  const base = {
+    provider: allAttempts[0]?.provider ?? route.provider,
+    model: allAttempts[0]?.model ?? route.model,
+    messages,
+    system: systemPrompt,
+    maxTokens: configuredCap,
+    sessionId: session.id,
+    purpose: "context-keeper",
+    signal,
+    chain: route.chainId ?? "keeper",
+    chainDeadlines: { firstByteTimeoutMs: 4e4, idleTimeoutMs: 4e4, rounds: 1 }
+  };
+  if (typeof llm.callValidated !== "function") {
+    throw new Error("enpoi-context-keeper: the shared chain runtime lacks validation-capable calls");
   }
-  throw new Error(`enpoi-context-keeper: all summary routes failed (${attempts.length} attempt(s)). Last: ${String(lastError)}`);
+  let acceptedText;
+  const validateReply = (text, finishKind) => {
+    if (finishKind === "max-tokens") {
+      return { ok: false, reason: "enpoi-context-keeper: summary output reached maxOutputTokens", code: MAX_TOKENS_CUT_CODE };
+    }
+    if (finishKind === "tool-calls") {
+      return { ok: false, reason: "enpoi-context-keeper: summarizer unexpectedly requested a tool", code: "INVALID_RESPONSE" };
+    }
+    const validation = outputMode === "checkpoint" ? validateCheckpointDraftOutput(text, finishKind) : validateKeeperOutput(text, finishKind, expectClaims);
+    if (!validation.valid) {
+      return {
+        ok: false,
+        reason: `Output invalid/truncated: ${validation.reason}`,
+        code: validation.cutLike === true ? MAX_TOKENS_CUT_CODE : "INVALID_RESPONSE"
+      };
+    }
+    if (outputMode === "prose" && cleanKeeperProse(text).length === 0) {
+      const reason = keeperProseRejection(text) ?? keeperBriefShapeRejection(text) ?? "empty output after keeper cleaning";
+      return { ok: false, reason: `Output invalid/truncated: ${reason}`, code: "INVALID_RESPONSE" };
+    }
+    acceptedText = text;
+    return { ok: true };
+  };
+  const result = await llm.callValidated(base, validateReply, {
+    chainLinks,
+    chain: route.chainId ?? "keeper",
+    maxRepairs: 1,
+    repair: (options, validation) => {
+      if (validation.code !== MAX_TOKENS_CUT_CODE) return void 0;
+      if ((options.maxTokens ?? configuredCap) >= escalatedCap) return void 0;
+      return { ...options, maxTokens: escalatedCap };
+    }
+  });
+  if (result.ok) {
+    const text = acceptedText ?? result.text ?? "";
+    const answered = `${result.provider ?? route.provider}/${result.model ?? route.model}`;
+    const first = chainLinks[0];
+    if (first !== void 0 && (result.provider !== first.provider || result.model !== first.model)) {
+      const index = chainLinks.findIndex((link) => link.provider === result.provider && link.model === result.model);
+      process.stderr.write(`[model-chain] ${route.chainId ?? "keeper"}: recovered on link ${String(index + 1)} (${answered})
+`);
+    }
+    return { text, route: answered };
+  }
+  const message = result.reason ?? "all summary routes failed";
+  process.stderr.write(`[model-chain] ${route.chainId ?? "keeper"}: all summary routes failed: ${message}
+`);
+  ctx.logger.warn(`enpoi-context-keeper: all summary routes failed: ${message}`);
+  diag(`all summary routes failed: ${message}`);
+  throw new Error(`enpoi-context-keeper: all summary routes failed (${String(allAttempts.length)} attempt(s)). Last: ${message}`);
 }
 var MAX_TOKENS_CUT_CODE = "MAX_TOKENS_CUT";
-function isMaxTokensCut(error) {
-  return error instanceof Error && error.code === MAX_TOKENS_CUT_CODE;
-}
-async function streamTextWithMeta(ctx, options) {
-  var _stack = [];
-  try {
-    const callDeadline = __using(_stack, deadline(options.signal, 4e4, "ENPOI_KEEPER_STREAM_TIMEOUT"));
-    const assembler = new BlockAssembler();
-    for await (const chunk of ctx.llm.stream({ ...options, signal: callDeadline.signal })) {
-      callDeadline.signal.throwIfAborted();
-      assembler.push(chunk);
-    }
-    callDeadline.signal.throwIfAborted();
-    const terminalError = finishError(assembler.finish);
-    if (terminalError !== void 0) throw terminalError;
-    const blocks = assembler.blocks();
-    const text = blocks.filter((block) => block.type === "text").map((block) => block.text).join(" ").trim();
-    return { text, finishKind: assembler.finish.kind };
-  } catch (_) {
-    var _error = _, _hasError = true;
-  } finally {
-    __callDispose(_stack, _error, _hasError);
-  }
-}
-function finishError(finish) {
-  switch (finish.kind) {
-    case "stop":
-      return void 0;
-    case "error":
-    case "aborted": {
-      const failure = finish.failure ?? { message: "unknown failure", code: "UNKNOWN" };
-      const error = new Error(failure.message);
-      error.code = failure.code;
-      return error;
-    }
-    case "max-tokens": {
-      const error = new Error("enpoi-context-keeper: summary output reached maxOutputTokens");
-      error.code = MAX_TOKENS_CUT_CODE;
-      return error;
-    }
-    case "tool-calls":
-      return new Error("enpoi-context-keeper: summarizer unexpectedly requested a tool");
-    default:
-      return void 0;
-  }
-}
 export {
   BoundedSessionCache,
   BriefService,
@@ -6994,8 +6862,6 @@ export {
   KEEPER_MAX_OUTPUT_TOKENS,
   KEEPER_MESSAGE_KIND,
   KEEPER_MIN_BRIEF_CHARS,
-  KEEPER_ROUTE_FAILURE_THRESHOLD,
-  KEEPER_ROUTE_QUARANTINE_MS,
   PREFETCH_DEBOUNCE_MS,
   apply,
   buildTemplateCheckpoint,

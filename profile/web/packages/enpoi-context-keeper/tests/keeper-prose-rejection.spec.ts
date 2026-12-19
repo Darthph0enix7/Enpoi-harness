@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { attachCallValidated } from './fake-call-validated.ts'
 import {
   cleanKeeperProse,
   keeperBriefShapeRejection,
@@ -106,7 +107,7 @@ function makeCtx(script: (call: number) => string) {
   return {
     ctx: {
       get: (ns: string) => (ns === 'settings' ? { get: () => ({ capabilities: { tools: {} }, personas: {} }) } : undefined),
-      llm: { stream: vi.fn(stream) },
+      llm: attachCallValidated({ stream: vi.fn(stream) }),
       logger: { info: vi.fn(), warn: vi.fn() },
       on: vi.fn(),
     },

@@ -2,19 +2,14 @@ var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
-var __esm = (fn, res, err) => function __init() {
-  if (err) throw err[0];
-  try {
-    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
-  } catch (e) {
-    throw err = [e], e;
-  }
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
 };
 var __export = (target, all) => {
   for (var name2 in all)
@@ -79,7 +74,6 @@ var init_remote = __esm({
         this.admin = admin;
         __runInitializers(_init, 5, this);
       }
-      admin;
       async status() {
         return await this.admin.status();
       }
@@ -600,8 +594,6 @@ var EmbedEndpointError = class extends Error {
     this.code = code;
     this.name = "EmbedEndpointError";
   }
-  httpStatus;
-  code;
 };
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -656,7 +648,6 @@ var EmbedMonitor = class {
   constructor(options) {
     this.options = options;
   }
-  options;
   latest = { state: "unavailable", model: null, reason: "embedder has not been checked yet" };
   lastMeta;
   lastHash;
@@ -880,8 +871,6 @@ var ProtocolError = class extends Error {
     this.details = details;
     this.name = "ProtocolError";
   }
-  code;
-  details;
 };
 var JOB_ID = /^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u;
 var REQUEST_ID2 = /^req_[0-9A-Za-z]{8,64}$/u;
@@ -1250,7 +1239,6 @@ var WorkerCore = class {
       ask: (jobId2, kind, text2, options2, tool, effect) => this.openAskWithId(jobId2, kind, text2, options2, tool, effect)
     };
   }
-  options;
   state;
   memory;
   executor;
@@ -2297,7 +2285,7 @@ function toFact(row) {
 }
 
 // src/admin-tools.ts
-var SELF_ADMIN_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi-jarvis.selfAdminService");
+var SELF_ADMIN_KEY = Symbol.for("dsh.enpoi-jarvis.selfAdminService");
 function setJarvisSelfAdminService(service) {
   const store = globalThis;
   if (service === void 0) delete store[SELF_ADMIN_KEY];
@@ -3820,16 +3808,18 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
     // Static for every root seat (and Jarvis): answer_child/escalate_to_user
     // only matter while a child is parked, and the pair is tiny (~1.7k chars),
     // so an on-demand attach would cost a whole turn while a child waits.
-    // list_subagent_models is conditional (registered only where
-    // modelDiscovery is on, e.g. Jarvis) and stays grouped so a group filter
-    // can still hide it.
+    // switch_child_model rides here too: a parent reacting to a quota-park
+    // notice must be able to reroute the parked child without spending a turn
+    // attaching another group. list_subagent_models is conditional (registered
+    // only where modelDiscovery is on, e.g. Jarvis) and stays grouped so a
+    // group filter can still hide it.
     id: "agents",
     label: "Agents",
     purpose: "answer a child question and escalate a blocked child to the user",
     mode: "static",
     preAttach: [],
     enabled: true,
-    members: ["answer_child", "escalate_to_user", "list_subagent_models"]
+    members: ["answer_child", "escalate_to_user", "list_subagent_models", "switch_child_model"]
   },
   {
     id: "fleet",
@@ -4856,7 +4846,6 @@ var JarvisAdmin = class {
   constructor(deps) {
     this.deps = deps;
   }
-  deps;
   settingsHandle() {
     return this.deps.settings();
   }
@@ -5783,7 +5772,6 @@ var ProtocolEndpoint = class {
   constructor(options) {
     this.options = options;
   }
-  options;
   server;
   wss;
   socket;
@@ -6165,7 +6153,6 @@ var ToolCallGateway = class {
     this.options = options;
     this.now = options.now ?? Date.now;
   }
-  options;
   now;
   runners = /* @__PURE__ */ new Map();
   sessionQueues = /* @__PURE__ */ new Map();
@@ -7181,7 +7168,6 @@ var TraceRecorder = class {
   constructor(maxEntries) {
     this.maxEntries = maxEntries;
   }
-  maxEntries;
   nextSeq = 0;
   rows = /* @__PURE__ */ new Map();
   /**
@@ -7507,8 +7493,6 @@ var SessionExecutor = class {
     this.ctx = ctx;
     this.options = options;
   }
-  ctx;
-  options;
   hooks;
   /** Root job session and tracked sub-agent sessions mapped to their job. */
   jobBySession = /* @__PURE__ */ new Map();
@@ -8523,8 +8507,6 @@ var StateStore = class {
     this.now = now;
     this.state = this.load();
   }
-  file;
-  now;
   state;
   writing = Promise.resolve();
   load() {

@@ -349,6 +349,106 @@ describe('quota-park', () => {
     h.cleanup()
   })
 
+  it('parks on a structured pool failure resetAt for quota/rate-limit categories', async () => {
+    const h = harness()
+    const controller = new AbortController()
+    const session = fakeSession('root')
+    const agent = fakeAgent('root', session, controller)
+    h.agents.set('root', agent)
+    const pending = h.requestError(payload(agent, controller, failure({
+      code: 'PROVIDER_POOL_EXHAUSTED',
+      message: 'pool exhausted',
+      pool: {
+        category: 'quota',
+        scope: 'provider',
+        resetAt: NOW + 90_000,
+        attempts: [{ identity: 'k1', category: 'quota', detail: 'limit' }],
+      },
+    })), async () => undefined)
+    await Promise.resolve()
+    expect(session.events.at(-1)?.type).toBe('quota/parked')
+    expect(session.events.at(-1)?.data).toMatchObject({
+      provider: 'anthropic', model: 'claude-sonnet', resetAt: NOW + 90_000, source: 'pool:quota',
+    })
+    await vi.advanceTimersByTimeAsync(90_000)
+    await expect(pending).resolves.toEqual({ kind: 'retry', sameRoute: true })
+    h.cleanup()
+  })
+
+  it('does not park on a pool auth cooldown reset', async () => {
+    const h = harness()
+    const controller = new AbortController()
+    const session = fakeSession('root')
+    const agent = fakeAgent('root', session, controller)
+    const next = vi.fn(async () => undefined)
+    await h.requestError(payload(agent, controller, failure({
+      code: 'PROVIDER_POOL_EXHAUSTED',
+      message: 'pool exhausted',
+      pool: {
+        category: 'auth',
+        scope: 'provider',
+        resetAt: NOW + 3_600_000,
+        attempts: [{ identity: 'k1', category: 'auth', detail: 'expired key' }],
+      },
+    })), next)
+    expect(next).toHaveBeenCalledTimes(1)
+    expect(session.events).toEqual([])
+    h.cleanup()
+  })
+
+  it('uses the resetAt from a classified llm/route-failure event when no relative hint is present', async () => {
+    const h = harness()
+    h.ctx.emit('llm/route-failure', {
+      provider: 'anthropic', model: 'claude-sonnet', category: 'rate_limit',
+      code: 'RATE_LIMIT', resetAt: NOW + 75_000,
+    })
+    const controller = new AbortController()
+    const session = fakeSession('root')
+    const agent = fakeAgent('root', session, controller)
+    h.agents.set('root', agent)
+    const pending = h.requestError(payload(agent, controller, failure()), async () => undefined)
+    await Promise.resolve()
+    expect(session.events.at(-1)?.data).toMatchObject({
+      resetAt: NOW + 75_000, source: 'route-failure-reset',
+    })
+    await vi.advanceTimersByTimeAsync(75_000)
+    await expect(pending).resolves.toEqual({ kind: 'retry', sameRoute: true })
+    h.cleanup()
+  })
+
+  it('parks an exhausted chain until the earliest reset when every member reset came from route-failure events', async () => {
+    const h = harness()
+    h.ctx.emit('llm/route-failure', {
+      provider: 'openai', model: 'gpt-a', category: 'quota', code: 'RATE_LIMIT', resetAt: NOW + 60_000,
+    })
+    h.ctx.emit('llm/route-failure', {
+      provider: 'anthropic', model: 'claude-sonnet', category: 'rate_limit', code: 'RATE_LIMIT', resetAt: NOW + 120_000,
+    })
+    const controller = new AbortController()
+    const session = fakeSession('root')
+    session.append('step/start', { turn: 2, step: 3 })
+    session.append('llm/attempt-failed', {
+      provider: 'openai', model: 'gpt-a', code: 'RATE_LIMIT', message: 'limited', chain: 'stable', link: 1,
+      next: { provider: 'anthropic', model: 'claude-sonnet' },
+    }, { ignorable: true })
+    const agent = fakeAgent('root', session, controller)
+    h.agents.set('root', agent)
+    const pending = h.requestError(payload(agent, controller, failure({
+      code: 'MODEL_CHAIN_EXHAUSTED',
+      message: 'model chain "stable" failed',
+      provider: 'anthropic',
+      model: 'claude-sonnet',
+    })), async () => undefined)
+    await Promise.resolve()
+    expect(session.events.at(-1)?.type).toBe('quota/parked')
+    expect(session.events.at(-1)?.data).toMatchObject({
+      provider: 'openai', model: 'gpt-a', resetAt: NOW + 60_000, source: 'route-failure-reset',
+    })
+    await vi.advanceTimersByTimeAsync(60_000)
+    await expect(pending).resolves.toEqual({ kind: 'retry', sameRoute: true })
+    h.cleanup()
+  })
+
   it('re-arms a dangling parked record from persisted logs after a restart', async () => {
     const id = 'persisted-session'
     const persistedSession = fakeSession(id)

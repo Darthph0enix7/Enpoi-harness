@@ -1,7 +1,7 @@
 // src/index.ts
 import { Context } from "@deepseek-ai/cordis";
 import Schema from "@deepseek-ai/schemastery";
-import { createUserMessage as createUserMessage2 } from "@deepseek-ai/dsh-llm";
+import { createUserMessage as createUserMessage2, deterministicResetHintOf } from "@deepseek-ai/dsh-llm";
 import { readOrchestrationDocument as readOrchestrationDocument2 } from "dsh-enpoi-contracts";
 import { createScope } from "@deepseek-ai/dsh-scope";
 
@@ -9,40 +9,60 @@ import { createScope } from "@deepseek-ai/dsh-scope";
 var zh = {
   "group.core.label": "\u6838\u5FC3",
   "group.core.purpose": "\u65E5\u5E38\u5B9E\u73B0\u6240\u9700\u7684\u5DE5\u5177\u9762",
+  "group.agents.label": "\u5B50\u4EE3\u7406\u5E94\u7B54",
+  "group.agents.purpose": "\u56DE\u7B54\u5B50\u4EE3\u7406\u63D0\u95EE\u5E76\u5C06\u53D7\u963B\u7684\u5B50\u4EE3\u7406\u5347\u7EA7\u7ED9\u7528\u6237",
+  "group.fleet.label": "\u8230\u961F\u63A7\u5236",
+  "group.fleet.purpose": "\u5411\u5B50\u4EE3\u7406\u53D1\u6D88\u606F\u3001\u5217\u51FA\u3001\u7B49\u5F85\u5E76\u4E2D\u65AD\u5B50\u4EE3\u7406",
+  "group.tuning.label": "\u5DE5\u5177\u8C03\u4F18",
+  "group.tuning.purpose": "\u4F18\u5316\u4F1A\u8BDD\u5DE5\u5177\u9762\u5E76\u8FD0\u884C\u4F1A\u8BDD\u672C\u5730\u811A\u672C",
   "group.goals.label": "\u76EE\u6807",
   "group.goals.purpose": "\u521B\u5EFA\u3001\u8BFB\u53D6\u5E76\u66F4\u65B0\u4F1A\u8BDD\u76EE\u6807",
   "group.plan.label": "\u8BA1\u5212\u6A21\u5F0F",
   "group.plan.purpose": "\u63D0\u4EA4\u5B9E\u73B0\u8BA1\u5212\u4EE5\u4F9B\u5BA1\u6279",
   "group.councils.label": "\u59D4\u5458\u4F1A",
-  "group.councils.purpose": "oracle \u8BC4\u5BA1\u3001\u5706\u684C\u8FA9\u8BBA\u4E0E chorus \u5934\u8111\u98CE\u66B4",
+  "group.councils.purpose": "oracle \u8BC4\u5BA1\u3001\u8BC1\u636E\u8BF7\u6C42\u4E0E\u59D4\u5458\u4F1A\u540D\u518C",
+  "group.council-admin.label": "\u59D4\u5458\u4F1A\u7BA1\u7406",
+  "group.council-admin.purpose": "\u5728\u5171\u4EAB\u6CE8\u518C\u8868\u4E2D\u6CE8\u518C\u65B0\u59D4\u5458\u4F1A",
+  "group.deliberation.label": "\u5546\u8BAE",
+  "group.deliberation.purpose": "\u5706\u684C\u8FA9\u8BBA\u4E0E chorus \u5934\u8111\u98CE\u66B4",
   "group.jobs.label": "\u540E\u53F0\u4EFB\u52A1",
   "group.jobs.purpose": "\u5217\u51FA\u3001\u8BFB\u53D6\u5E76\u505C\u6B62\u540E\u53F0 shell \u4EFB\u52A1",
   "group.ralph.label": "Ralph",
   "group.ralph.purpose": "\u8FD0\u884C\u786E\u5B9A\u6027\u7684 ralph \u5FAA\u73AF",
-  "group.reporting.label": "\u62A5\u544A",
-  "group.reporting.purpose": "\u5FEB\u901F\u7684\u7ED3\u6784\u5316\u8FDB\u5EA6\u62A5\u544A",
-  "group.whiteboard.label": "\u770B\u677F\uFF08\u9879\u76EE\u7B80\u62A5\uFF09",
-  "group.whiteboard.purpose": "\u8BFB\u53D6\u5E76\u7F16\u8F91\u4E0E\u6BCF\u4E2A\u5B50\u4EE3\u7406\u5171\u4EAB\u7684\u9879\u76EE\u7B80\u62A5",
+  "group.board.label": "\u770B\u677F\uFF08\u9879\u76EE\u7B80\u62A5\uFF09",
+  "group.board.purpose": "\u8BFB\u53D6\u5E76\u7F16\u8F91\u4E0E\u6BCF\u4E2A\u5B50\u4EE3\u7406\u5171\u4EAB\u7684\u9879\u76EE\u7B80\u62A5",
   "group.memory.label": "\u8BB0\u5FC6",
   "group.memory.purpose": "\u4FDD\u5B58\u3001\u641C\u7D22\u3001\u786E\u8BA4\u5E76\u64A4\u56DE\u6301\u4E45\u9879\u76EE\u4E8B\u5B9E",
-  "group.context.label": "\u4E0A\u4E0B\u6587",
-  "group.context.purpose": "\u5BF9\u51B3\u7B56\u3001\u53D8\u66F4\u3001\u5206\u6BB5\u4E0E\u65E9\u671F\u6D88\u606F\u8FDB\u884C\u65F6\u95F4\u611F\u77E5\u68C0\u7D22",
   "group.recall.label": "\u56DE\u6EAF",
-  "group.recall.purpose": "\u641C\u7D22\u5E76\u8BFB\u53D6\u672C\u4F1A\u8BDD\u53CA\u5176\u4ED6\u4F1A\u8BDD\u7684\u65E9\u671F\u6D88\u606F",
+  "group.recall.purpose": "\u5BF9\u51B3\u7B56\u3001\u53D8\u66F4\u3001\u5206\u6BB5\u4E0E\u65E9\u671F\u6D88\u606F\u8FDB\u884C\u65F6\u95F4\u611F\u77E5\u68C0\u7D22",
+  "group.research.label": "\u7814\u7A76",
+  "group.research.purpose": "\u5F52\u6863\u516C\u5F00\u6765\u6E90\u5E76\u5BF9\u5176\u58F0\u660E\u8FDB\u884C\u673A\u68B0\u6838\u9A8C",
+  "group.deliverables.label": "\u4EA4\u4ED8\u7269",
+  "group.deliverables.purpose": "\u58F0\u660E\u672C\u4EFB\u52A1\u4EA7\u51FA\u7684\u4EA4\u4ED8\u7269",
   "group.peer.label": "\u5BF9\u7B49\u4E92\u8054",
-  "group.peer.purpose": "\u8DE8\u8BBE\u5907\u5BF9\u7B49\u4F1A\u8BDD\u3001\u6D3E\u53D1\u4E0E\u539F\u751F\u6267\u884C\uFF1A\u72B6\u6001\u3001\u53D1\u73B0\u3001\u63D0\u95EE\u3001\u6587\u4EF6\u3001\u547D\u4EE4",
+  "group.peer.purpose": "\u8DE8\u8BBE\u5907\u5BF9\u7B49\u4F1A\u8BDD\u3001\u63D0\u95EE\u3001\u6D3E\u53D1\u4E0E\u7ED3\u679C",
+  "group.peer-host.label": "\u5BF9\u7B49\u4E3B\u673A\u8BBF\u95EE",
+  "group.peer-host.purpose": "\u5728\u914D\u5BF9\u8BBE\u5907\u4E0A\u6267\u884C\u539F\u751F\u547D\u4EE4\u4E0E\u6587\u4EF6\u8BBF\u95EE",
+  "group.peer-admin.label": "\u5BF9\u7B49\u7BA1\u7406",
+  "group.peer-admin.purpose": "\u5BF9\u7B49\u6A21\u578B\u53D1\u73B0\u3001\u8FDC\u7A0B\u4F1A\u8BDD\u8BBE\u7F6E\u3001\u63D0\u4F9B\u5546\u4E0E\u8C03\u8BD5",
   "group.debug.label": "\u8C03\u8BD5\u4E0E\u53EF\u89C2\u6D4B\u6027",
-  "group.debug.purpose": "\u4F1A\u8BDD\u65E5\u5FD7\u3001\u4E8B\u4EF6\u8F68\u8FF9\u4E0E\u8BCA\u65AD\u68C0\u67E5",
+  "group.debug.purpose": "\u4F1A\u8BDD\u65E5\u5FD7\u3001\u4E8B\u4EF6\u8F68\u8FF9\u3001\u8BCA\u65AD\u4E0E\u5FEB\u901F\u8FDB\u5EA6\u62A5\u544A",
   "group.creator.label": "\u521B\u5EFA\u8005\uFF08harness \u7F16\u5199\uFF09",
   "group.creator.purpose": "\u68C0\u67E5\u5E76\u7BA1\u7406 harness \u63D2\u4EF6\u7EC4\u5408\u4E0E\u5B9E\u65F6\u8BBE\u7F6E",
-  "group.connections.label": "\u8FDE\u63A5\u4E0E\u540C\u6B65",
-  "group.connections.purpose": "\u914D\u5BF9\u8BBE\u5907\u3001\u67E5\u770B\u8FDE\u63A5\u5E76\u9A71\u52A8\u9009\u62E9\u6027\u540C\u6B65",
+  "group.connections.label": "\u8FDE\u63A5\u72B6\u6001",
+  "group.connections.purpose": "\u67E5\u770B\u8FDE\u63A5\u914D\u5BF9\u4E0E\u540C\u6B65\u72B6\u6001",
+  "group.connections-admin.label": "\u8FDE\u63A5\u7BA1\u7406",
+  "group.connections-admin.purpose": "\u914D\u5BF9\u8BBE\u5907\u5E76\u9A71\u52A8\u9009\u62E9\u6027\u540C\u6B65",
   "group.automation.label": "\u81EA\u52A8\u5316\u4EFB\u52A1",
-  "group.automation.purpose": "\u521B\u5EFA\u3001\u5217\u51FA\u3001\u67E5\u770B\u5E76\u7F16\u8F91\u5BBF\u4E3B\u673A\u5B9A\u65F6\u4EFB\u52A1",
+  "group.automation.purpose": "\u5217\u51FA\u5E76\u67E5\u770B\u5BBF\u4E3B\u673A\u5B9A\u65F6\u4EFB\u52A1",
+  "group.automation-write.label": "\u81EA\u52A8\u5316\u5199\u5165",
+  "group.automation-write.purpose": "\u521B\u5EFA\u5E76\u7F16\u8F91\u5BBF\u4E3B\u673A\u5B9A\u65F6\u4EFB\u52A1",
   "group.mcp.label": "MCP \u670D\u52A1\u5668",
   "group.mcp.purpose": "\u5DF2\u6302\u8F7D MCP \u670D\u52A1\u5668\uFF08hub\u3001\u6D4F\u89C8\u5668\u4E0E Jarvis \u81EA\u6709\u670D\u52A1\u5668\uFF09\u63D0\u4F9B\u7684\u5DE5\u5177",
+  "group.mcp-browser.label": "MCP \u6D4F\u89C8\u5668",
+  "group.mcp-browser.purpose": "\u6D4F\u89C8\u5668\u7F51\u5173 MCP \u5DE5\u5177\uFF08\u6309\u9700\uFF1Bhub MCP \u4FDD\u6301\u9759\u6001\uFF09",
   "group.jarvis.label": "Jarvis \u5DE5\u5177",
-  "group.jarvis.purpose": "Jarvis \u6280\u80FD\u7F16\u5199\u4E0E\u52A9\u624B\u81EA\u5EFA\u5DE5\u5177",
+  "group.jarvis.purpose": "Jarvis \u8BB0\u5FC6\u3001\u6280\u80FD\u7F16\u5199\u4E0E\u52A9\u624B\u81EA\u5EFA\u5DE5\u5177",
   "group.jarvis-admin.label": "Jarvis \u7BA1\u7406",
   "group.jarvis-admin.purpose": "\u7BA1\u7406 Jarvis \u81EA\u6709\u8BBE\u7F6E\u3001\u89D2\u8272\u3001\u6280\u80FD\u3001\u5DE5\u5177\u3001MCP \u670D\u52A1\u5668\u4E0E\u5E2D\u4F4D\u5DE5\u5177\u7EC4",
   "group.compressor.label": "\u538B\u7F29\u5668",
@@ -51,40 +71,60 @@ var zh = {
 var en = {
   "group.core.label": "Core",
   "group.core.purpose": "the everyday implementation surface",
+  "group.agents.label": "Agents",
+  "group.agents.purpose": "answer a child question and escalate a blocked child to the user",
+  "group.fleet.label": "Fleet controls",
+  "group.fleet.purpose": "message, list, wait for, and interrupt delegated child agents",
+  "group.tuning.label": "Tool tuning",
+  "group.tuning.purpose": "optimize the session tool surface and run session-local scripts",
   "group.goals.label": "Goals",
   "group.goals.purpose": "create, read, and update the session goal",
   "group.plan.label": "Plan mode",
   "group.plan.purpose": "submit an implementation plan for approval",
   "group.councils.label": "Councils",
-  "group.councils.purpose": "oracle review, roundtable debate, and chorus brainstorming",
+  "group.councils.purpose": "oracle review, evidence requests, and the council roster",
+  "group.council-admin.label": "Council admin",
+  "group.council-admin.purpose": "register a new council in the shared registry",
+  "group.deliberation.label": "Deliberation",
+  "group.deliberation.purpose": "roundtable debate and chorus brainstorming",
   "group.jobs.label": "Jobs",
   "group.jobs.purpose": "list, read, and stop background shell jobs",
   "group.ralph.label": "Ralph",
   "group.ralph.purpose": "run deterministic ralph loops",
-  "group.reporting.label": "Reporting",
-  "group.reporting.purpose": "fast structured progress reports",
-  "group.whiteboard.label": "Board (project briefing)",
-  "group.whiteboard.purpose": "read and edit the project briefing shared with every subagent",
+  "group.board.label": "Board (project briefing)",
+  "group.board.purpose": "read and edit the project briefing shared with every subagent",
   "group.memory.label": "Memory",
   "group.memory.purpose": "save, search, confirm, and rescind durable project facts",
-  "group.context.label": "Context",
-  "group.context.purpose": "time-aware recall of decisions, changes, compartments and earlier messages",
   "group.recall.label": "Recall",
-  "group.recall.purpose": "search and read earlier messages of this and other sessions",
+  "group.recall.purpose": "time-aware recall of decisions, changes, compartments and earlier messages",
+  "group.research.label": "Research",
+  "group.research.purpose": "archive public sources and mechanically verify claims against them",
+  "group.deliverables.label": "Deliverables",
+  "group.deliverables.purpose": "declare deliverables produced by this task",
   "group.peer.label": "Peer interconnect",
-  "group.peer.purpose": "cross-device peer sessions, dispatch, and native execution: status, discovery, asks, files, commands",
+  "group.peer.purpose": "cross-device peer sessions, asks, dispatch, and results",
+  "group.peer-host.label": "Peer host access",
+  "group.peer-host.purpose": "native execution and filesystem access on a paired device",
+  "group.peer-admin.label": "Peer admin",
+  "group.peer-admin.purpose": "peer model discovery, remote session settings, providers, and debug",
   "group.debug.label": "Debug & observability",
-  "group.debug.purpose": "session log, event trace, and diagnostics inspection",
+  "group.debug.purpose": "session log, event trace, diagnostics, and fast progress reports",
   "group.creator.label": "Creator (harness authoring)",
   "group.creator.purpose": "inspect and manage the harness plugin composition and live settings",
-  "group.connections.label": "Connections & sync",
-  "group.connections.purpose": "pair devices, inspect connections, and drive selective sync",
+  "group.connections.label": "Connections status",
+  "group.connections.purpose": "inspect connection pairing and sync status",
+  "group.connections-admin.label": "Connections admin",
+  "group.connections-admin.purpose": "pair devices and drive selective sync",
   "group.automation.label": "Automation tasks",
-  "group.automation.purpose": "create, list, view, and edit Host-wide scheduled tasks",
+  "group.automation.purpose": "list and view Host-wide scheduled tasks",
+  "group.automation-write.label": "Automation write",
+  "group.automation-write.purpose": "create and edit Host-wide scheduled tasks",
   "group.mcp.label": "MCP servers",
   "group.mcp.purpose": "tools from mounted MCP servers (hub, browser, Jarvis-owned servers)",
+  "group.mcp-browser.label": "MCP browser",
+  "group.mcp-browser.purpose": "browser gateway MCP tools (on-demand; hub MCP stays static)",
   "group.jarvis.label": "Jarvis tools",
-  "group.jarvis.purpose": "Jarvis skill authoring and assistant-authored tools",
+  "group.jarvis.purpose": "Jarvis memory, skill authoring, and assistant-authored tools",
   "group.jarvis-admin.label": "Jarvis admin",
   "group.jarvis-admin.purpose": "manage Jarvis-owned settings, roles, skills, tools, MCP servers and seat groups",
   "group.compressor.label": "Compressor",
@@ -99,17 +139,59 @@ function toolGroupText(locale, id, field, fallback) {
 // ../enpoi-tool-groups/src/catalog.ts
 var SHIPPED_SEAT_POLICIES = Object.freeze({
   // The Jarvis seat sees only its own working surface: file/shell/web/ask/
-  // todo/skill/subagent tools, its Jarvis memory store, mounted MCP tools
-  // (hub, browser, Jarvis-owned servers) and Jarvis skill/assistant tools.
-  // Everything else is denied by absence, not by prompt prose.
+  // todo/skill/subagent tools, the delegation-answer pair, its Jarvis memory
+  // store, mounted MCP tools (hub, Jarvis-owned servers), Jarvis
+  // skill/assistant tools and the peer families. The peer families are ON
+  // DEMAND: listed in the menu and attachable through `tool_groups`, never
+  // attached by default, so `tool_groups` stays meaningful on this seat.
+  // Browser MCP is on-demand too (the hub server stays static). Everything
+  // else is denied by absence, not by prompt prose.
   jarvis: Object.freeze({
     unlisted: "deny",
-    groups: Object.freeze({ core: true, memory: true, mcp: true, jarvis: true, "jarvis-admin": true })
+    groups: Object.freeze({
+      core: true,
+      agents: true,
+      memory: true,
+      mcp: true,
+      "mcp-browser": true,
+      jarvis: true,
+      "jarvis-admin": true,
+      peer: true,
+      "peer-host": true,
+      "peer-admin": true
+    })
   })
 });
+var LEGACY_GROUP_ALIASES = Object.freeze({
+  whiteboard: Object.freeze(["board"]),
+  context: Object.freeze(["recall"]),
+  reporting: Object.freeze(["debug"]),
+  peer: Object.freeze(["peer", "peer-host", "peer-admin"]),
+  connections: Object.freeze(["connections", "connections-admin"])
+});
+function migrateAttachedGroupIds(ids) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const id of ids) {
+    const targets = LEGACY_GROUP_ALIASES[id];
+    const mapped = targets ?? [id];
+    for (const target of mapped) {
+      if (seen.has(target)) continue;
+      seen.add(target);
+      out.push(target);
+    }
+  }
+  return out;
+}
+function expandLegacyGroupIds(ids) {
+  return migrateAttachedGroupIds(ids);
+}
 var DEFAULT_AUTO_DETACH_TURNS = 20;
 var SHIPPED_TOOL_GROUPS = Object.freeze([
   {
+    // Everyday implementation surface (doc 117 rec 1): delegation answers,
+    // root-only tuning and deliverables live in their own groups so rare
+    // families no longer ride every request.
     id: "core",
     label: "Core",
     purpose: "the everyday implementation surface",
@@ -122,7 +204,6 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
       "edit",
       "glob",
       "grep",
-      "list_subagent_models",
       "read",
       "read_image",
       "skill",
@@ -130,19 +211,52 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
       "todo_write",
       "web_fetch",
       "web_search",
-      "write",
-      "present",
-      "answer_child",
-      "escalate_to_user",
-      "optimize_tools",
-      "run_session_script"
+      "write"
     ]
+  },
+  {
+    // Static for every root seat (and Jarvis): answer_child/escalate_to_user
+    // only matter while a child is parked, and the pair is tiny (~1.7k chars),
+    // so an on-demand attach would cost a whole turn while a child waits.
+    // switch_child_model rides here too: a parent reacting to a quota-park
+    // notice must be able to reroute the parked child without spending a turn
+    // attaching another group. list_subagent_models is conditional (registered
+    // only where modelDiscovery is on, e.g. Jarvis) and stays grouped so a
+    // group filter can still hide it.
+    id: "agents",
+    label: "Agents",
+    purpose: "answer a child question and escalate a blocked child to the user",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["answer_child", "escalate_to_user", "list_subagent_models", "switch_child_model"]
+  },
+  {
+    id: "fleet",
+    label: "Fleet controls",
+    purpose: "message, list, wait for, and interrupt delegated child agents",
+    mode: "on-demand",
+    preAttach: [],
+    enabled: true,
+    members: ["send_message", "list_agents", "wait_agent", "interrupt_agent"]
+  },
+  {
+    // Root seats only: the optimizer refuses non-root seats and Jarvis has no
+    // session scripts to run, so both tools stay hidden from Jarvis.
+    id: "tuning",
+    label: "Tool tuning",
+    purpose: "optimize the session tool surface and run session-local scripts",
+    mode: "on-demand",
+    preAttach: [],
+    seats: ["orchestrator", "sysadmin", "creator"],
+    enabled: true,
+    members: ["optimize_tools", "run_session_script"]
   },
   {
     id: "goals",
     label: "Goals",
     purpose: "create, read, and update the session goal",
-    mode: "static",
+    mode: "on-demand",
     preAttach: [],
     enabled: true,
     members: ["create_goal", "get_goal", "update_goal"]
@@ -159,11 +273,29 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
   {
     id: "councils",
     label: "Councils",
-    purpose: "oracle review, roundtable debate, and chorus brainstorming",
+    purpose: "oracle review, evidence requests, and the council roster",
     mode: "static",
     preAttach: [],
     enabled: true,
-    members: ["chorus", "council_list", "council_register", "oracle_review", "request_evidence", "roundtable"]
+    members: ["oracle_review", "request_evidence", "council_list"]
+  },
+  {
+    id: "council-admin",
+    label: "Council admin",
+    purpose: "register a new council in the shared registry",
+    mode: "on-demand",
+    preAttach: [],
+    enabled: true,
+    members: ["council_register"]
+  },
+  {
+    id: "deliberation",
+    label: "Deliberation",
+    purpose: "roundtable debate and chorus brainstorming",
+    mode: "on-demand",
+    preAttach: [],
+    enabled: true,
+    members: ["roundtable", "chorus"]
   },
   {
     id: "jobs",
@@ -178,22 +310,15 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
     id: "ralph",
     label: "Ralph",
     purpose: "run deterministic ralph loops",
-    mode: "static",
+    mode: "on-demand",
     preAttach: [],
     enabled: true,
     members: ["ralph"]
   },
   {
-    id: "reporting",
-    label: "Reporting",
-    purpose: "fast structured progress reports",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: ["fast_report"]
-  },
-  {
-    id: "whiteboard",
+    // Renamed from `whiteboard` (doc 117 rec 4). The legacy whiteboard_*
+    // aliases are retired; board_* is the one canonical board surface.
+    id: "board",
     label: "Board (project briefing)",
     purpose: "read and edit the project briefing shared with every subagent",
     mode: "static",
@@ -211,59 +336,76 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
     members: ["memory_confirm", "memory_rescind", "memory_save", "memory_search"]
   },
   {
-    // With the context store mounted, recall is the time-aware hybrid search:
-    // keyword + semantic over the project's own derived index (D3 §7).
-    id: "context",
-    label: "Context",
+    // Merged context + recall (doc 117 rec 8): one time-aware family keeps
+    // post-compaction continuity without advertising two overlapping surfaces.
+    id: "recall",
+    label: "Recall",
     purpose: "time-aware recall of decisions, changes, compartments and earlier messages",
     mode: "static",
     preAttach: [],
     enabled: true,
-    members: ["ctx_search", "ctx_expand"]
+    members: [
+      "ctx_search",
+      "ctx_expand",
+      "session_event_read",
+      "session_event_search",
+      "session_search"
+    ]
   },
   {
-    // Recall stays static and enabled for EVERY seat: the harness promoted
-    // session_event_search/read and session_search into an always-available
-    // family, so a truncated context is never a dead end. The compaction
-    // instruction and the persona both rely on these tools being callable
-    // without an attach step.
-    id: "recall",
-    label: "Recall",
-    purpose: "search and read earlier messages of this and other sessions",
-    mode: "static",
+    // Research workers keep their custom tools without an attach turn: the
+    // generic subagent descriptor label (`Librarian: …` / `Explorer: …`)
+    // resolves to these seats and pre-attaches the group. Main seats only see
+    // the seat-only notice and never pay the schemas.
+    id: "research",
+    label: "Research",
+    purpose: "archive public sources and mechanically verify claims against them",
+    mode: "on-demand",
+    preAttach: ["librarian", "explorer"],
+    seats: ["librarian", "explorer"],
+    enabled: true,
+    members: ["custom_research-fetch", "custom_research-verify"]
+  },
+  {
+    id: "deliverables",
+    label: "Deliverables",
+    purpose: "declare deliverables produced by this task",
+    mode: "on-demand",
     preAttach: [],
     enabled: true,
-    members: ["session_event_read", "session_event_search", "session_search"]
+    members: ["present"]
   },
   {
     id: "peer",
     label: "Peer interconnect",
-    purpose: "cross-device peer sessions, dispatch, and native execution: status, discovery, asks, files, commands",
+    purpose: "cross-device peer sessions, asks, dispatch, and results",
     mode: "on-demand",
     preAttach: [],
     enabled: true,
-    // Every tool enpoi-peer-bridge registers belongs here, INCLUDING the
-    // read-only `peer_sessions` discovery listing: an ungrouped registration
-    // would stay presented after `detach peer`, so the family could never be
-    // hidden as a whole. The bridge's registration names are pinned against
-    // this list by tests/tool-groups.spec.ts (read from its source keylessly).
-    // `peer_debug` is the one bridge tool in the debug family (below).
+    // Every tool enpoi-peer-bridge registers belongs to one of the three peer
+    // families; the bridge's registration names are pinned against this catalog
+    // by tests/tool-groups.spec.ts (read from its source keylessly).
     members: [
       "peer_status",
       "peer_sessions",
       "peer_find",
       "peer_create",
-      "peer_models",
-      "peer_switch_model",
       "peer_ask",
       "peer_asks",
       "peer_answer",
       "peer_cancel",
       "peer_dispatch",
-      "peer_result",
-      "peer_settings_get",
-      "peer_settings_set",
-      "peer_providers",
+      "peer_result"
+    ]
+  },
+  {
+    id: "peer-host",
+    label: "Peer host access",
+    purpose: "native execution and filesystem access on a paired device",
+    mode: "on-demand",
+    preAttach: [],
+    enabled: true,
+    members: [
       "peer_exec",
       "peer_fs_read",
       "peer_fs_write",
@@ -274,9 +416,25 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
     ]
   },
   {
+    id: "peer-admin",
+    label: "Peer admin",
+    purpose: "peer model discovery, remote session settings, providers, and debug",
+    mode: "on-demand",
+    preAttach: [],
+    enabled: true,
+    members: [
+      "peer_models",
+      "peer_switch_model",
+      "peer_settings_get",
+      "peer_settings_set",
+      "peer_providers",
+      "peer_debug"
+    ]
+  },
+  {
     id: "debug",
     label: "Debug & observability",
-    purpose: "session log, event trace, and diagnostics inspection",
+    purpose: "session log, event trace, diagnostics, and fast progress reports",
     mode: "on-demand",
     // Nothing pre-attaches by default: a fresh session starts with every
     // on-demand family detached and the menu names it as attachable. The
@@ -290,7 +448,7 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
       "session_debug",
       "session_event_trace",
       "session_trace",
-      "peer_debug"
+      "fast_report"
     ]
   },
   {
@@ -314,25 +472,31 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
   },
   {
     id: "connections",
-    label: "Connections & sync",
-    purpose: "pair devices, inspect connections, and drive selective sync",
+    label: "Connections status",
+    purpose: "inspect connection pairing and sync status",
     mode: "on-demand",
-    // The creator owns the connections surface by default. `seats` keeps it out
-    // of the other main seats' menus until an operator explicitly assigns it by
-    // clearing `seats` and adding the group to that seat's `preAttach`.
-    preAttach: ["creator"],
+    // Owner decision: connections split read/write and the creator no longer
+    // pre-attaches it (doc 117 rec 7). Both halves are creator-seat-only.
+    preAttach: [],
+    seats: ["creator"],
+    enabled: true,
+    members: ["connections_status", "connections_pending", "connections_sync_status"]
+  },
+  {
+    id: "connections-admin",
+    label: "Connections admin",
+    purpose: "pair devices and drive selective sync",
+    mode: "on-demand",
+    preAttach: [],
     seats: ["creator"],
     enabled: true,
     members: [
-      "connections_status",
       "connections_invite",
       "connections_join",
-      "connections_pending",
       "connections_accept",
       "connections_deny",
       "connections_remove",
       "connections_rename",
-      "connections_sync_status",
       "connections_sync_set",
       "connections_sync_now",
       "connections_sync_resolve",
@@ -342,17 +506,28 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
   {
     id: "automation",
     label: "Automation tasks",
-    purpose: "create, list, view, and edit Host-wide scheduled tasks",
-    // Static so the creator always has the scheduler beside its authoring tools.
-    // The seat restriction keeps the family out of the orchestrator/sysadmin
-    // prompt menu: an automation intent there is handed off to the creator,
-    // which owns task authoring (the Web page opens a creator Session for its
-    // recommendation tiles and "create in a session" entry).
+    purpose: "list and view Host-wide scheduled tasks",
+    // Static so the creator always has the scheduler catalog beside its
+    // authoring tools. The seat restriction keeps the family out of the
+    // orchestrator/sysadmin prompt menu: an automation intent there is handed
+    // off to the creator, which owns task authoring (the Web page opens a
+    // creator Session for its recommendation tiles and "create in a session"
+    // entry).
     mode: "static",
     preAttach: [],
     seats: ["creator"],
     enabled: true,
-    members: ["schedule_create", "schedule_edit", "schedule_list", "schedule_view"]
+    members: ["schedule_list", "schedule_view"]
+  },
+  {
+    id: "automation-write",
+    label: "Automation write",
+    purpose: "create and edit Host-wide scheduled tasks",
+    mode: "on-demand",
+    preAttach: [],
+    seats: ["creator"],
+    enabled: true,
+    members: ["schedule_create", "schedule_edit"]
   },
   {
     id: "mcp",
@@ -366,18 +541,32 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
     members: ["mcp__*"]
   },
   {
+    id: "mcp-browser",
+    label: "MCP browser",
+    purpose: "browser gateway MCP tools (on-demand; hub MCP stays static)",
+    mode: "on-demand",
+    preAttach: [],
+    enabled: true,
+    members: ["mcp__browser__*"]
+  },
+  {
     id: "jarvis",
     label: "Jarvis tools",
-    purpose: "Jarvis skill authoring and assistant-authored tools",
+    purpose: "Jarvis memory, skill authoring, and assistant-authored tools",
     mode: "static",
     preAttach: [],
     enabled: true,
-    members: ["jarvis_skill_write", "jarvis_*"]
+    // Disjoint from jarvis-admin: the dynamic assistant tools use the
+    // `jarvis_user_*` prefix (the old `jarvis_*` wildcard overlapped every
+    // explicit admin name), and Jarvis memory renamed to `jarvis_memory_*`.
+    members: ["coding_memory_search", "jarvis_memory_*", "jarvis_skill_write", "jarvis_user_*"]
   },
   {
     // Model-facing Jarvis self-administration: settings, MCP, skills, script
     // tools, owned roles and the Jarvis seat's tool-group switches. Static and
     // Jarvis-seat-only; every mutation reports itself in job.result changes[].
+    // Explicit names, disjoint from the `jarvis` group (jarvis_skill_write is
+    // owned by `jarvis` now) so each group toggles independently.
     id: "jarvis-admin",
     label: "Jarvis admin",
     purpose: "manage Jarvis-owned settings, roles, skills, tools, MCP servers and seat groups",
@@ -394,7 +583,6 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
       "jarvis_mcp_remove",
       "jarvis_skill_list",
       "jarvis_skill_read",
-      "jarvis_skill_write",
       "jarvis_skill_delete",
       "jarvis_tool_list",
       "jarvis_tool_read",
@@ -499,10 +687,37 @@ function warnMalformed(record, groupId, options) {
     options.warn?.(`tool group "${groupId}": ignoring malformed enabled (must be a boolean)`);
   }
 }
+var LEGACY_RENAMED_ALIASES = Object.freeze({
+  whiteboard: Object.freeze(["board"]),
+  context: Object.freeze(["recall"]),
+  reporting: Object.freeze(["debug"])
+});
+function expandGroupToggleKey(id) {
+  if (SHIPPED_TOOL_GROUPS.some((group) => group.id === id)) return [id];
+  if (id === "automation") return ["automation", "automation-write"];
+  return LEGACY_GROUP_ALIASES[id] ?? [id];
+}
+function normalizeGroupOverrides(raw) {
+  if (raw === void 0) return void 0;
+  const out = {};
+  for (const [id, value] of Object.entries(raw)) {
+    if (Object.hasOwn(LEGACY_RENAMED_ALIASES, id) && !SHIPPED_TOOL_GROUPS.some((group) => group.id === id)) continue;
+    out[id] = value;
+  }
+  for (const [oldId, targets] of Object.entries(LEGACY_RENAMED_ALIASES)) {
+    if (!Object.hasOwn(raw, oldId)) continue;
+    const record = asRecord(raw[oldId]);
+    if (record === void 0) continue;
+    for (const target of targets) {
+      if (!(target in out)) out[target] = record;
+    }
+  }
+  return out;
+}
 function resolveToolGroups(document, options = {}) {
   const doc = asRecord(document);
   const toolGroups = asRecord(doc?.["toolGroups"]);
-  const groupOverrides = asRecord(toolGroups?.["groups"]);
+  const groupOverrides = normalizeGroupOverrides(asRecord(toolGroups?.["groups"]));
   const locale = options.locale ?? "en";
   const groups = SHIPPED_TOOL_GROUPS.map((group) => {
     const override = asRecord(groupOverrides?.[group.id]);
@@ -568,7 +783,7 @@ function resolveToolGroups(document, options = {}) {
         continue;
       }
       const preAttach = asStringList(record["preAttach"]);
-      if (preAttach !== void 0) seats.set(seat, preAttach);
+      if (preAttach !== void 0) seats.set(seat, expandLegacyGroupIds(preAttach));
       const shipped = SHIPPED_SEAT_POLICIES[seat];
       const base = shipped === void 0 ? { unlisted: "keep", groups: {} } : { unlisted: shipped.unlisted, groups: { ...shipped.groups } };
       let unlisted = base.unlisted;
@@ -586,7 +801,13 @@ function resolveToolGroups(document, options = {}) {
           options.warn?.(`toolGroups.seats.${seat}: ignoring malformed groups (must be a record of boolean toggles)`);
         } else {
           touchedPolicy = true;
-          for (const [groupId, enabled] of Object.entries(rawToggles)) {
+          const entries = Object.entries(rawToggles);
+          for (const [groupId, enabled] of entries) {
+            if (expandGroupToggleKey(groupId).length === 1 && !Object.hasOwn(LEGACY_GROUP_ALIASES, groupId) && groupId !== "automation") continue;
+            if (typeof enabled !== "boolean") continue;
+            for (const target of expandGroupToggleKey(groupId)) groupToggles[target] = enabled;
+          }
+          for (const [groupId, enabled] of entries) {
             if (typeof enabled === "boolean") groupToggles[groupId] = enabled;
             else options.warn?.(`toolGroups.seats.${seat}.groups.${groupId}: ignoring malformed toggle (must be a boolean)`);
           }
@@ -606,7 +827,7 @@ function resolveToolGroups(document, options = {}) {
 function preAttachFor(catalog, seat) {
   const override = catalog.seats.get(seat);
   const mandatory = catalog.groups.filter((group) => group.preAttach.includes(seat)).map((group) => group.id);
-  const candidates = override === void 0 ? mandatory : [...override, ...mandatory];
+  const candidates = override === void 0 ? mandatory : [...expandLegacyGroupIds(override), ...mandatory];
   return sortGroupIds(candidates.filter((id) => {
     const group = catalog.byId.get(id);
     return group !== void 0 && group.enabled && groupAllowedForSeat(catalog, group, seat);
@@ -651,7 +872,55 @@ function seatOfDescriptorLabel(label) {
   }
   return void 0;
 }
+function descriptorRoleOf(label) {
+  if (typeof label !== "string") return void 0;
+  const trimmed = label.trim();
+  if (trimmed === "") return void 0;
+  if (/seat:/i.test(trimmed)) return void 0;
+  const match = /^([A-Za-z][A-Za-z0-9-]*):\s+\S/u.exec(trimmed);
+  if (match === null || match[1] === void 0) return void 0;
+  return match[1].toLowerCase();
+}
+function resolveDescriptorSeat(label, mountSeat, catalog) {
+  const direct = seatOfDescriptorLabel(label);
+  if (direct !== void 0) return direct;
+  const role = descriptorRoleOf(label);
+  if (role !== void 0 && catalog.groups.some((group) => group.seats?.includes(role) === true || group.preAttach.includes(role))) {
+    return role;
+  }
+  return mountSeat;
+}
 function planGroupAction(catalog, attached, action, groupId, seat) {
+  const legacyTargets = catalog.byId.get(groupId) === void 0 ? LEGACY_GROUP_ALIASES[groupId] : void 0;
+  if (legacyTargets !== void 0) {
+    if (legacyTargets.length === 1) {
+      groupId = legacyTargets[0];
+    } else if (action === "attach") {
+      let current = new Set(attached);
+      let changed = false;
+      for (const target of legacyTargets) {
+        const plan = planGroupAction(catalog, current, "attach", target, seat);
+        if (plan.ok) {
+          current = new Set(plan.attached);
+          changed = true;
+        } else if (!plan.reason.includes("is already attached")) {
+          return plan;
+        }
+      }
+      return changed ? { ok: true, attached: sortGroupIds(current) } : { ok: false, reason: `tool group "${groupId}" is already attached` };
+    } else {
+      let current = new Set(attached);
+      let changed = false;
+      for (const target of legacyTargets) {
+        if (!current.has(target)) continue;
+        const plan = planGroupAction(catalog, current, "detach", target, seat);
+        if (!plan.ok) return plan;
+        current = new Set(plan.attached);
+        changed = true;
+      }
+      return changed ? { ok: true, attached: sortGroupIds(current) } : { ok: false, reason: `tool group "${groupId}" is not attached` };
+    }
+  }
   const group = catalog.byId.get(groupId);
   if (group === void 0) {
     const known = catalog.groups.map((candidate) => candidate.id).join(", ");
@@ -1144,8 +1413,8 @@ function serializeItems(items) {
   };
 }
 var SessionToolStore = class {
-  constructor(ctx) {
-    this.ctx = ctx;
+  constructor(ctx2) {
+    this.ctx = ctx2;
   }
   sessions = /* @__PURE__ */ new Map();
   cache = /* @__PURE__ */ new WeakMap();
@@ -1357,14 +1626,15 @@ function seatOfAgent(agent) {
       const event = events[index];
       if (event?.type !== "subagent/descriptor") continue;
       const label = asRecord3(event.data)?.["label"];
-      return seatOfDescriptorLabel(typeof label === "string" ? label : void 0) ?? (typeof agent.session.header.agentPreset === "string" ? agent.session.header.agentPreset : "orchestrator");
+      const mountSeat = typeof agent.session.header.agentPreset === "string" ? agent.session.header.agentPreset : "orchestrator";
+      return resolveDescriptorSeat(typeof label === "string" ? label : void 0, mountSeat, resolveToolGroups(readOrchestrationDocument(ctx.get("settings"))));
     }
   } catch {
   }
   return typeof agent.session.header.agentPreset === "string" ? agent.session.header.agentPreset : "orchestrator";
 }
-function readPermissionMode(ctx, session) {
-  const service = ctx.get("permissionPresets");
+function readPermissionMode(ctx2, session) {
+  const service = ctx2.get("permissionPresets");
   let servicePreset = "";
   try {
     const value = service?.current?.(session);
@@ -1376,8 +1646,8 @@ function readPermissionMode(ctx, session) {
   const sandboxEvent = eventData(latestEvent(session, "sandbox/mode"))?.["mode"];
   const approvalEvent = eventData(latestEvent(session, "approval/policy"))?.["policy"];
   const planEvent = eventData(latestEvent(session, "plan/mode"))?.["active"];
-  const shell = ctx.get("shell");
-  const approval = ctx.get("approval");
+  const shell = ctx2.get("shell");
+  const approval = ctx2.get("approval");
   const preset = servicePreset || (typeof presetEvent === "string" ? presetEvent : "");
   const sandbox = typeof sandboxEvent === "string" ? sandboxEvent : typeof shell?.sandboxMode === "string" ? shell.sandboxMode : "";
   const approvalPolicy = typeof approvalEvent === "string" ? approvalEvent : typeof approval?.config?.policy === "string" ? approval.config.policy : "";
@@ -1391,22 +1661,22 @@ function readPermissionMode(ctx, session) {
     restrictive
   };
 }
-function attachedGroupsOf(ctx, agent, catalog) {
+function attachedGroupsOf(ctx2, agent, catalog) {
   const seat = seatOfAgent(agent);
   try {
-    const projections = ctx.get("sessionProjections");
+    const projections = ctx2.get("sessionProjections");
     const state = projections?.stateOf?.(agent.session, "toolGroups");
     if (state?.attached != null) return [...state.attached];
   } catch {
   }
   return preAttachFor(catalog, seat);
 }
-async function buildPlannerInput(ctx, agent, settings, tools, fold) {
+async function buildPlannerInput(ctx2, agent, settings, tools, fold) {
   const session = agent.session;
-  const document = readOrchestrationDocument(ctx.get("settings"));
+  const document = readOrchestrationDocument(ctx2.get("settings"));
   const catalog = resolveToolGroups(document);
   const seat = seatOfAgent(agent);
-  const attached = attachedGroupsOf(ctx, agent, catalog);
+  const attached = attachedGroupsOf(ctx2, agent, catalog);
   const attachedSet = new Set(attached);
   const recentToolCalls = readRecentToolCalls(session, settings.recentTurns);
   const toolGroups = catalog.groups.filter((group) => groupVisibleTo(group, seat) || groupAllowedForSeat(catalog, group, seat)).map((group) => {
@@ -1426,7 +1696,7 @@ async function buildPlannerInput(ctx, agent, settings, tools, fold) {
       memberCount: group.members.length
     };
   });
-  const mcpService = ctx.get("mcpMounts");
+  const mcpService = ctx2.get("mcpMounts");
   let mcpServers;
   if (typeof mcpService?.list === "function") {
     try {
@@ -1446,7 +1716,7 @@ async function buildPlannerInput(ctx, agent, settings, tools, fold) {
   }
   let globalSkills = [];
   try {
-    const skills = ctx.get("skills");
+    const skills = ctx2.get("skills");
     if (typeof skills?.list === "function") {
       const rows = await skills.list({ scope: agent });
       const sessionNames = new Set(tools.skills.map((item) => item.name));
@@ -1472,13 +1742,13 @@ async function buildPlannerInput(ctx, agent, settings, tools, fold) {
   let toolCount = 0;
   let schemaChars = 0;
   try {
-    const toolsService = ctx.get("tools");
+    const toolsService = ctx2.get("tools");
     const schemas = toolsService?.schemas?.(agent) ?? [];
     toolCount = schemas.length;
     schemaChars = JSON.stringify(schemas).length;
   } catch {
   }
-  const permission = readPermissionMode(ctx, session);
+  const permission = readPermissionMode(ctx2, session);
   const foldSummary = clip(readFoldSummary(session), settings.maxSummaryChars);
   const lastUserMessages = readLastUserMessages(session, settings.recentMessages, settings.maxMessageChars);
   return {
@@ -1513,7 +1783,7 @@ function parseRouteString(route) {
   if (provider === "" || model === "") return void 0;
   return { provider, model };
 }
-function resolvePlannerRoute(ctx, agent, settings) {
+function resolvePlannerRoute(ctx2, agent, settings) {
   if (settings.route !== "") return parseRouteString(settings.route);
   try {
     const current = agent.model?.current?.();
@@ -1527,7 +1797,7 @@ function resolvePlannerRoute(ctx, agent, settings) {
   } catch {
   }
   try {
-    const projections = ctx.get("sessionProjections");
+    const projections = ctx2.get("sessionProjections");
     const state = projections?.stateOf?.(agent.session, "modelSelection");
     const chosen = state?.next ?? state?.lastUsed ?? void 0;
     if (chosen !== void 0 && typeof chosen["provider"] === "string" && chosen["provider"] !== "" && typeof chosen["model"] === "string" && chosen["model"] !== "") {
@@ -1565,8 +1835,8 @@ function swallowAbandoned(promise) {
   } catch {
   }
 }
-async function runPlannerCall(ctx, input, route, settings) {
-  const llm = ctx.get("llm");
+async function runPlannerCall(ctx2, input, route, settings) {
+  const llm = ctx2.get("llm");
   if (typeof llm?.stream !== "function") throw new Error("llm service is unavailable");
   const controller = new AbortController();
   let rejectTimeout;
@@ -1637,15 +1907,15 @@ async function runPlannerCall(ctx, input, route, settings) {
   if (text === "") throw new PlannerCallError("planner returned an empty response", true);
   return text;
 }
-function createLlmPlanner(ctx, settings) {
+function createLlmPlanner(ctx2, settings) {
   return async (input, route) => {
-    const llm = ctx.get("llm");
+    const llm = ctx2.get("llm");
     if (typeof llm?.stream !== "function") throw new Error("llm service is unavailable");
     const rounds = Math.max(1, Math.floor(settings.failoverRounds ?? 2));
     const reasons = [];
     for (let round = 0; round < rounds; round += 1) {
       try {
-        return await runPlannerCall(ctx, input, route, settings);
+        return await runPlannerCall(ctx2, input, route, settings);
       } catch (error) {
         const detail = (error instanceof Error ? error.message : String(error)).replace(/\s+/gu, " ").trim();
         reasons.push(`${route.provider}/${route.model}${rounds > 1 ? ` round ${String(round + 1)}` : ""}: ${detail}`);
@@ -1664,17 +1934,17 @@ var OPTIMIZE_TOOLS_TOOL = "optimize_tools";
 var RUN_SESSION_SCRIPT_TOOL = "run_session_script";
 var SESSION_SKILL_PROVIDER = "enpoi-session-skills";
 var ROOT_SEATS = /* @__PURE__ */ new Set(["orchestrator", "sysadmin", "creator"]);
-function toolGroupControlHandler(ctx, agent) {
+function toolGroupControlHandler(ctx2, agent) {
   const registry = globalThis[Symbol.for("dsh.enpoi.toolGroupControl")];
-  const root = ctx[Context.root] ?? ctx;
+  const root = ctx2[Context.root] ?? ctx2;
   const handlers = registry?.get(root);
   if (handlers === void 0) return void 0;
   const preset = typeof agent.session.header.agentPreset === "string" && agent.session.header.agentPreset !== "" ? agent.session.header.agentPreset : seatOfAgent(agent);
   return handlers.get(preset) ?? handlers.get(seatOfAgent(agent));
 }
-function schemaStats(ctx, agent) {
+function schemaStats(ctx2, agent) {
   try {
-    const tools = ctx.get("tools");
+    const tools = ctx2.get("tools");
     const schemas = tools?.schemas?.(agent) ?? [];
     return { count: schemas.length, chars: JSON.stringify(schemas).length };
   } catch {
@@ -1710,8 +1980,8 @@ function resultText(result) {
     return entry?.["type"] === "text" && typeof entry["text"] === "string" ? entry["text"] : "";
   }).filter((text) => text !== "").join("\n");
 }
-function apply(ctx, _config = {}, seams = {}) {
-  const storeCtx = ctx;
+function apply(ctx2, _config = {}, seams = {}) {
+  const storeCtx = ctx2;
   const store = new SessionToolStore(storeCtx);
   const now = seams.now ?? (() => Date.now());
   const schedule = seams.schedule ?? ((task) => {
@@ -1868,7 +2138,7 @@ function apply(ctx, _config = {}, seams = {}) {
   if (skillsNow !== void 0) registerWithSkillsService(skillsNow);
   else {
     try {
-      const inject2 = ctx.inject;
+      const inject2 = ctx2.inject;
       inject2?.(["skills"], (scope) => {
         registerWithSkillsService(scope.get("skills"));
       });
@@ -1905,7 +2175,7 @@ function apply(ctx, _config = {}, seams = {}) {
       if (typeof agentCtx?.tools?.restrict === "function") {
         dispose = agentCtx.tools.restrict({ deny: [OPTIMIZE_TOOLS_TOOL] });
       } else {
-        ownedScope = createScope(ctx, agent);
+        ownedScope = createScope(ctx2, agent);
         const scopedTools = ownedScope.ctx.get("tools") ?? ownedScope.ctx.tools;
         if (typeof scopedTools?.restrict === "function") dispose = scopedTools.restrict({ deny: [OPTIMIZE_TOOLS_TOOL] });
         if (dispose === void 0) void ownedScope.dispose();
@@ -2117,6 +2387,11 @@ function apply(ctx, _config = {}, seams = {}) {
       return await runOptimization(agent, options);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
+      const reset = deterministicResetHintOf(error);
+      if (reset !== void 0) {
+        reportFailure("skipped-quota", `${reset.source}; retry after ${Math.ceil(reset.delayMs / 1e3)}s: ${reason}`, agent.session);
+        return { ok: false, changed: false, summary: "", reason, notice: "" };
+      }
       reportFailure("failed", reason, agent.session);
       return { ok: false, changed: false, summary: "", reason, notice: "" };
     }
@@ -2260,7 +2535,7 @@ function apply(ctx, _config = {}, seams = {}) {
     }
   });
   try {
-    ctx.on("tools/pre-execute", ((exec, next) => {
+    ctx2.on("tools/pre-execute", ((exec, next) => {
       if (exec?.name === OPTIMIZE_TOOLS_TOOL && exec.agent !== void 0 && !optimizeEligible(exec.agent)) {
         return Promise.resolve({
           kind: "deny",
@@ -2289,23 +2564,23 @@ function apply(ctx, _config = {}, seams = {}) {
     for (const agent of liveAgents.values()) syncOptimizeToolVisibility(agent);
   };
   try {
-    ctx.on("agent/created", ((payload) => {
+    ctx2.on("agent/created", ((payload) => {
       const agent = noteAgent(payload?.agent);
       if (agent !== void 0) syncOptimizeToolVisibility(agent);
     }));
-    ctx.on("agent/status", ((payload) => {
+    ctx2.on("agent/status", ((payload) => {
       if (payload?.status !== "running") return;
       const agent = noteAgent(payload?.agent);
       if (agent !== void 0) syncOptimizeToolVisibility(agent);
     }));
-    ctx.on("agent/disposed", ((payload) => {
+    ctx2.on("agent/disposed", ((payload) => {
       const agent = payload?.agent;
       const id = agent?.session?.id ?? agent?.id;
       if (typeof id !== "string") return;
       liveAgents.delete(id);
       releaseOptimizeRestriction(id);
     }));
-    ctx.on("skills/change", (() => {
+    ctx2.on("skills/change", (() => {
     }));
   } catch (error) {
     logLine(`lifecycle hook registration failed: ${String(error)}`);
@@ -2313,7 +2588,7 @@ function apply(ctx, _config = {}, seams = {}) {
   syncAllAgents();
   let pendingRetry = 0;
   try {
-    ctx.on("session/event", ((sessionLike, event) => {
+    ctx2.on("session/event", ((sessionLike, event) => {
       const type = typeof event?.type === "string" ? event.type : "";
       store.noteSession(sessionLike);
       if (type === "agent-preset/selected") {
@@ -2341,7 +2616,7 @@ function apply(ctx, _config = {}, seams = {}) {
         });
       });
     }));
-    ctx.on("agent/pre-step", (async (payload, next) => {
+    ctx2.on("agent/pre-step", (async (payload, next) => {
       const agent = noteAgent(payload?.agent);
       if (agent !== void 0 && pendingNextTurn.has(agent.session.id)) {
         pendingNextTurn.delete(agent.session.id);
@@ -2349,7 +2624,7 @@ function apply(ctx, _config = {}, seams = {}) {
       }
       return next();
     }));
-    ctx.on("session/disposed", ((session) => {
+    ctx2.on("session/disposed", ((session) => {
       if (typeof session?.id === "string") {
         pendingNextTurn.delete(session.id);
         store.forgetSession(session.id);
@@ -2374,7 +2649,7 @@ function apply(ctx, _config = {}, seams = {}) {
     }
   };
   try {
-    ctx.provide("toolOptimization", service);
+    ctx2.provide("toolOptimization", service);
   } catch {
   }
   logLine("mounted");
