@@ -1,0 +1,23 @@
+{
+  "schema": "job-result.schema.json",
+  "valid": false,
+  "data": {
+    "type": "job.result",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FH4",
+    "fence": 1,
+    "seq": 8,
+    "status": "failed",
+    "summary": "Broken suggestion context.",
+    "effects": "none",
+    "suggestions": [
+      {
+        "kind": "note",
+        "summary": "Broken",
+        "evidence": "Observed",
+        "context": [
+          { "kind": "url", "value": "https://portal.example/archive", "extra": true }
+        ]
+      }
+    ]
+  }
+}

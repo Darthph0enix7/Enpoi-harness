@@ -112,6 +112,8 @@ export interface WorkerCoreOptions {
     readonly resultTrace?: boolean
     /** Emit PROVISIONAL extended suggestion item shape (title/body/trigger/confidence, kind fact); off folds into legacy payload. */
     readonly resultSuggestionDetail?: boolean
+    /** Emit PROVISIONAL first-class suggestion context[] mirroring payload.observedContext (off keeps only the payload copy). */
+    readonly resultSuggestionContext?: boolean
     /** Emit PROVISIONAL extended job.result.usage buckets/provider/model (off for strict hubs). */
     readonly resultUsageDetail?: boolean
     /** Emit PROVISIONAL top-level status.notes (off for strict hubs; mcp.notes is always additive). */
@@ -700,7 +702,8 @@ export class WorkerCore {
       if (changes !== undefined && changes.length > 0) extras.changes = changes.slice(0, 64)
       if (suggestions !== undefined && suggestions.length > 0) {
         const extended = settings.resultSuggestionDetail === true
-        extras.suggestions = suggestions.slice(0, 64).map(suggestion => prepareSuggestionForWire(suggestion, extended))
+        const suggestionContext = settings.resultSuggestionContext === true
+        extras.suggestions = suggestions.slice(0, 64).map(suggestion => prepareSuggestionForWire(suggestion, extended, suggestionContext))
       }
     }
     if (settings.resultTrace === true || settings.resultTraceCompleteness === true) {
@@ -737,10 +740,12 @@ export class WorkerCore {
     return undefined
   }
 
-  /** Provisional outcome classification (doc 120 D1/D2). */
+  /** Provisional outcome classification (doc 120 D1/D2; machine-readable route refusal in lane w120). */
   private classificationFor(jobId: string): { readonly outcome: string; readonly reason?: string } | undefined {
     const provider = this.executor.providerFailure?.(jobId)
     if (provider !== undefined) return { outcome: 'provider_unavailable', reason: provider.summary }
+    const refusal = this.executor.routeRefusal?.(jobId)
+    if (refusal !== undefined && refusal !== '') return { outcome: 'refused', reason: 'route_unavailable' }
     return this.outcomeByJob.get(jobId)
   }
 
@@ -1014,9 +1019,19 @@ export class WorkerCore {
  * @param extended - whether the extended wire shape is enabled.
  * @returns wire suggestion.
  */
-export function prepareSuggestionForWire(suggestion: JobSuggestion, extended: boolean): JobSuggestion {
-  if (extended) return suggestion
-  const { title, body, trigger, confidence, ...base } = suggestion
+export function prepareSuggestionForWire(
+  suggestion: JobSuggestion,
+  extended: boolean,
+  suggestionContext = false,
+): JobSuggestion {
+  // First-class observed context mirrors payload.observedContext when the
+  // resultSuggestionContext extension is on; the payload copy is always kept
+  // for compatibility with strict hubs.
+  const mirrored = suggestionContext ? suggestionContextForWire(suggestion) : undefined
+  const withContext = (value: JobSuggestion): JobSuggestion =>
+    mirrored === undefined ? value : { ...value, context: mirrored }
+  if (extended) return withContext(suggestion)
+  const { title, body, trigger, confidence, context: _context, ...base } = suggestion
   const learning: Record<string, unknown> = {
     ...title === undefined ? {} : { title },
     ...body === undefined ? {} : { body },
@@ -1024,11 +1039,30 @@ export function prepareSuggestionForWire(suggestion: JobSuggestion, extended: bo
     ...confidence === undefined ? {} : { confidence },
   }
   const payload = { ...suggestion.payload ?? {}, ...Object.keys(learning).length === 0 ? {} : { learning } }
-  return {
+  return withContext({
     ...base,
     kind: suggestion.kind === 'fact' ? 'memory' : suggestion.kind,
     ...Object.keys(payload).length === 0 ? {} : { payload },
+  })
+}
+
+/** Bounded first-class context derived from payload.observedContext (flag-gated). */
+function suggestionContextForWire(suggestion: JobSuggestion): readonly JobTraceContext[] | undefined {
+  const raw = suggestion.context ?? (suggestion.payload as { observedContext?: unknown } | undefined)?.observedContext
+  if (!Array.isArray(raw)) return undefined
+  const out: { kind: string; value: string; source?: string }[] = []
+  for (const item of raw) {
+    if (out.length >= 24) break
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
+    const row = item as Record<string, unknown>
+    if (typeof row.kind !== 'string' || typeof row.value !== 'string') continue
+    const kind = row.kind.trim().slice(0, 64)
+    const value = row.value.trim().slice(0, 1000)
+    if (kind === '' || value === '') continue
+    const source = typeof row.source === 'string' && row.source.trim() !== '' ? row.source.trim().slice(0, 32) : undefined
+    out.push({ kind, value, ...source === undefined ? {} : { source } })
   }
+  return out.length === 0 ? undefined : out
 }
 
 function askOpenEvent(ask: PendingAsk): PluginEventInput {
@@ -1052,7 +1086,7 @@ function jobSummary(job: StoredJob): { jobId: string; fence: number; goal?: stri
 function protocolExtensionSwitches(settings: ReturnType<WorkerCoreOptions['settings']>): Record<string, boolean> {
   const read = settings as unknown as Record<string, unknown>
   const names = [
-    'resultLearning', 'resultSuggestionDetail', 'resultTrace', 'resultUsageDetail', 'statusNotes',
+    'resultLearning', 'resultSuggestionDetail', 'resultSuggestionContext', 'resultTrace', 'resultUsageDetail', 'statusNotes',
     'quotaActivity', 'resultEffectsDetail', 'resultOutcome', 'sessionChanged',
     'statusCapabilities', 'resultTraceCompleteness',
   ]

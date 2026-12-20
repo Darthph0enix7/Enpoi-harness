@@ -143,9 +143,14 @@ function limits(value: unknown): { tokens?: number; wallMs?: number; toolCalls?:
   }
 }
 
-function context(value: unknown): { conversationTail: string[]; operatorFacts?: string[]; devices?: string[]; rules?: string[]; knowledge?: string; serialKey?: string; targets?: 'harness'[] } {
+function context(value: unknown): {
+  conversationTail: string[]; operatorFacts?: string[]; devices?: string[]; rules?: string[]; knowledge?: string
+  serialKey?: string; targets?: 'harness'[]; urls?: string[]; paths?: string[]; project?: string
+  automation?: string; workspace?: string; routeFallback?: boolean
+} {
   if (!isRecord(value)) fail('"context" must be an object')
-  keys(value, ['conversationTail', 'operatorFacts', 'devices', 'rules', 'knowledge', 'serialKey', 'targets'], ['conversationTail'])
+  keys(value, ['conversationTail', 'operatorFacts', 'devices', 'rules', 'knowledge', 'serialKey', 'targets',
+    'urls', 'paths', 'project', 'automation', 'workspace', 'routeFallback'], ['conversationTail'])
   let serialKey: string | undefined
   if (value.serialKey !== undefined) {
     serialKey = text(value.serialKey, 'context.serialKey', 1, 128)
@@ -163,6 +168,23 @@ function context(value: unknown): { conversationTail: string[]; operatorFacts?: 
     }
     targets = out
   }
+  let urls: string[] | undefined
+  if (value.urls !== undefined) {
+    urls = stringArray(value.urls, 'context.urls', 32, 2000)
+    for (const [index, entry] of urls.entries()) {
+      try {
+        const parsed = new URL(entry)
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('scheme')
+      } catch {
+        fail(`"context.urls[${String(index)}]" must be an http(s) URL`)
+      }
+    }
+  }
+  const paths = value.paths === undefined ? undefined : stringArray(value.paths, 'context.paths', 64, 2000)
+  const project = optionalText(value.project, 'context.project', 500)
+  const automation = optionalText(value.automation, 'context.automation', 500)
+  const workspace = optionalText(value.workspace, 'context.workspace', 2000)
+  const routeFallback = value.routeFallback === undefined ? undefined : bool(value.routeFallback, 'context.routeFallback')
   return {
     conversationTail: stringArray(value.conversationTail, 'context.conversationTail', 24, 2000),
     ...value.operatorFacts === undefined ? {} : { operatorFacts: stringArray(value.operatorFacts, 'context.operatorFacts', 64, 1000) },
@@ -171,6 +193,12 @@ function context(value: unknown): { conversationTail: string[]; operatorFacts?: 
     ...value.knowledge === undefined ? {} : { knowledge: text(value.knowledge, 'context.knowledge', 0, 65536) },
     ...serialKey === undefined ? {} : { serialKey },
     ...targets === undefined ? {} : { targets },
+    ...urls === undefined ? {} : { urls },
+    ...paths === undefined ? {} : { paths },
+    ...project === undefined ? {} : { project },
+    ...automation === undefined ? {} : { automation },
+    ...workspace === undefined ? {} : { workspace },
+    ...routeFallback === undefined ? {} : { routeFallback },
   }
 }
 
@@ -443,7 +471,7 @@ function validateJobResult(value: Record<string, unknown>): JobResultEvent {
     if (!Array.isArray(value.suggestions) || value.suggestions.length > 64) fail('"suggestions" must be an array of at most 64')
     for (const [index, suggestion] of value.suggestions.entries()) {
       if (!isRecord(suggestion)) fail(`"suggestions[${String(index)}]" must be an object`)
-      keys(suggestion, ['kind', 'summary', 'evidence', 'title', 'body', 'trigger', 'confidence', 'payload'], ['kind', 'summary', 'evidence'])
+      keys(suggestion, ['kind', 'summary', 'evidence', 'title', 'body', 'trigger', 'confidence', 'context', 'payload'], ['kind', 'summary', 'evidence'])
       if (!['note', 'skill', 'tool', 'automation', 'memory', 'fact'].includes(String(suggestion.kind))) fail('"suggestions[].kind" is not a known suggestion kind')
       text(suggestion.summary, 'suggestions[].summary', 1, 1000)
       text(suggestion.evidence, 'suggestions[].evidence', 1, 2000)
@@ -454,6 +482,16 @@ function validateJobResult(value: Record<string, unknown>): JobResultEvent {
         fail('"suggestions[].confidence" must be a number between 0 and 1')
       }
       if (suggestion.payload !== undefined && !isRecord(suggestion.payload)) fail('"suggestions[].payload" must be an object')
+      if (suggestion.context !== undefined) {
+        if (!Array.isArray(suggestion.context) || suggestion.context.length > 24) fail('"suggestions[].context" must be an array of at most 24')
+        for (const [ci, row] of suggestion.context.entries()) {
+          if (!isRecord(row)) fail(`"suggestions[${String(index)}].context[${String(ci)}]" must be an object`)
+          keys(row, ['kind', 'value', 'source'], ['kind', 'value'])
+          text(row.kind, 'suggestions[].context[].kind', 1, 64)
+          text(row.value, 'suggestions[].context[].value', 1, 1000)
+          optionalText(row.source, 'suggestions[].context[].source', 32)
+        }
+      }
     }
   }
   if (value.trace !== undefined) {

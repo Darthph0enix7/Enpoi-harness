@@ -399,3 +399,26 @@ it('jarvis_memory_save records a fact learning suggestion for the hub and keeps 
   expect((recorded[0] as { evidence: string }).evidence).toContain('memory_save')
   memory.close()
 })
+
+
+it('mirrors payload.observedContext as first-class suggestion context behind resultSuggestionContext (lane w120)', () => {
+  const observed = [
+    { kind: 'url', value: 'https://portal.example/archive', source: 'session' },
+    { kind: '', value: 'skip' },
+  ]
+  const suggestion = {
+    kind: 'note' as const, summary: 'Portal archive uses filters.', evidence: 'Observed tool result',
+    payload: { observedContext: observed, extra: 1 },
+  }
+  const off = prepareSuggestionForWire(suggestion, true, false)
+  expect(off).toBe(suggestion)
+  expect(off.context).toBeUndefined()
+  const on = prepareSuggestionForWire(suggestion, true, true)
+  expect(on.context).toEqual([{ kind: 'url', value: 'https://portal.example/archive', source: 'session' }])
+  // Compatibility copy stays in payload.
+  expect(on.payload?.observedContext).toEqual(observed)
+  const strict = prepareSuggestionForWire(suggestion, false, true)
+  expect(strict.context).toEqual(on.context)
+  expect(strict.payload).toMatchObject({ extra: 1, observedContext: observed })
+  expect(prepareSuggestionForWire({ kind: 'note', summary: 's', evidence: 'e' }, true, true).context).toBeUndefined()
+})

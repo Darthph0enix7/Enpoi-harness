@@ -46,6 +46,14 @@ export interface JobContext {
   readonly serialKey?: string
   /** PROVISIONAL (doc 114 §7, doc 120 A3): explicit targets such as `harness`. */
   readonly targets?: readonly JobTarget[]
+  /** PROVISIONAL (lane w120, W117 leftovers): bounded structured goal context. */
+  readonly urls?: readonly string[]
+  readonly paths?: readonly string[]
+  readonly project?: string
+  readonly automation?: string
+  readonly workspace?: string
+  /** PROVISIONAL (lane w120, W117 leftovers): explicit authorization to fall back after a refused hub-requested route. */
+  readonly routeFallback?: boolean
 }
 
 export interface JobSubmit {
@@ -675,6 +683,8 @@ export interface JobSuggestion {
   readonly trigger?: string
   /** PROVISIONAL (doc 113): 0..1 confidence from the worker. */
   readonly confidence?: number
+  /** PROVISIONAL (lane w120, W117 leftovers): first-class observed trigger context (flag resultSuggestionContext); mirrors payload.observedContext. */
+  readonly context?: readonly JobTraceContext[]
   readonly payload?: Record<string, unknown>
 }
 
@@ -711,7 +721,7 @@ export interface JobResultEvent extends JobEventBase {
   readonly trace?: readonly JobTraceEntry[]
   /** PROVISIONAL (doc 120 A1): why the effects classifier stayed unknown (switch resultEffectsDetail). */
   readonly effectUnknownReason?: string
-  /** PROVISIONAL (doc 120 D1/D2): classified outcome, e.g. incomplete/provider_unavailable (switch resultOutcome). */
+  /** PROVISIONAL (doc 120 D1/D2): classified outcome, e.g. incomplete/provider_unavailable/refused (switch resultOutcome). */
   readonly outcome?: string
   /** PROVISIONAL (doc 120 D1/D2): outcome reason, e.g. wall_budget or chain/pool summary (switch resultOutcome). */
   readonly reason?: string

@@ -273,6 +273,8 @@ export const SHIPPED_TOOL_DEFAULTS: Record<string, PermissionPolicy> = {
   jarvis_settings_get: 'allow', jarvis_mcp_list: 'allow', jarvis_skill_list: 'allow',
   jarvis_skill_read: 'allow', jarvis_tool_list: 'allow', jarvis_tool_read: 'allow',
   jarvis_role_list: 'allow', jarvis_seat_groups_get: 'allow', jarvis_learning_suggest: 'allow',
+  // Lane w116: read-only effective capability manifest (no side effects).
+  jarvis_capabilities: 'allow',
   jarvis_settings_set: 'allow', jarvis_mcp_save: 'allow', jarvis_mcp_enable: 'allow',
   jarvis_skill_write: 'allow', jarvis_tool_create: 'allow', jarvis_role_save: 'allow',
   jarvis_seat_groups_set: 'allow',

@@ -227,6 +227,36 @@
             "minimum": 0,
             "maximum": 1,
             "description": "PROVISIONAL (doc 113 \u00a74): worker confidence 0..1."
+          },
+          "context": {
+            "type": "array",
+            "maxItems": 24,
+            "description": "PROVISIONAL (lane w120, W117 leftovers): first-class observed trigger context [{kind,value,source?}] mirroring payload.observedContext. Emitted only behind protocolExtensions.resultSuggestionContext; payload keeps the compatibility copy.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "value": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1000
+                },
+                "source": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32
+                }
+              },
+              "required": [
+                "kind",
+                "value"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "required": [
@@ -308,7 +338,7 @@
     "outcome": {
       "type": "string",
       "maxLength": 64,
-      "description": "PROVISIONAL (doc 120 D1/D2): classified outcome such as incomplete or provider_unavailable. Emitted only behind protocolExtensions.resultOutcome."
+      "description": "PROVISIONAL (doc 120 D1/D2; lane w120): classified outcome: incomplete (wall_budget/token_budget/tool_call_budget), provider_unavailable, or refused (reason route_unavailable when a hub-requested route was refused before any prompt). Emitted only behind protocolExtensions.resultOutcome."
     },
     "reason": {
       "type": "string",

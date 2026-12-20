@@ -1,0 +1,21 @@
+{
+  "schema": "job-submit.schema.json",
+  "valid": true,
+  "data": {
+    "type": "job.submit",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FH1",
+    "fence": 1,
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FHB",
+    "goal": "Review the portal archive workspace.",
+    "context": {
+      "conversationTail": [],
+      "urls": ["https://portal.example/archive"],
+      "paths": ["/tmp/portal-demo/file.txt"],
+      "project": "proj-portal",
+      "automation": "automation:daily",
+      "workspace": "/tmp/portal-demo",
+      "routeFallback": false
+    },
+    "route": "free"
+  }
+}

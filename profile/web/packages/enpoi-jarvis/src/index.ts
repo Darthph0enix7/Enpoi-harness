@@ -44,7 +44,7 @@ import type { CapabilityManifest, JobChange, JobSuggestion } from './protocol/ty
 import { SessionExecutor } from './session-executor.ts'
 import { StateStore } from './state.ts'
 import { applyPresetScope, dshHomePath, expandHomePath, readToolManifest, resolveJarvisMemoryPath, seedShippedSkills } from './preset.ts'
-import { DEFAULT_NOTES_EXTRACTORS, normalizeExtractors, type ContextExtractorRule } from './context-extract.ts'
+import { DEFAULT_DOMAIN_TLDS, DEFAULT_NOTES_EXTRACTORS, normalizeExtractors, type ContextExtractorRule } from './context-extract.ts'
 import { resolveNotesSettings } from './notes-injection.ts'
 import { normalizePrices, type ModelPrice } from './usage.ts'
 import { PEER_DESTRUCTIVE_TOOLS, createPeerSessionWorkspaceResolver, decidePeerToolAsync, defaultPeerPairingsPath, resolvePeerPolicy } from './peer-policy.ts'
@@ -97,12 +97,12 @@ export interface Config {
   /** Job behaviour across a harness restart (default: end interrupted). */
   resume: { afterRestart: boolean }
   protocolExtensions: {
-    resultLearning: boolean; resultSuggestionDetail: boolean; resultTrace: boolean; resultUsageDetail: boolean; statusNotes: boolean
+    resultLearning: boolean; resultSuggestionDetail: boolean; resultSuggestionContext: boolean; resultTrace: boolean; resultUsageDetail: boolean; statusNotes: boolean
     quotaActivity: boolean; resultEffectsDetail: boolean; resultOutcome: boolean; sessionChanged: boolean
     statusCapabilities: boolean; resultTraceCompleteness: boolean
   }
   /** Hub notes injection (doc 113 §3): extractors, budget, timeout. */
-  notes: { enabled: boolean; tokenBudget: number; maxNotes: number; timeoutMs: number; extractors: ContextExtractorRule[] }
+  notes: { enabled: boolean; tokenBudget: number; maxNotes: number; timeoutMs: number; extractors: ContextExtractorRule[]; tlds: string[] }
   /** Bounded job trace (doc 113 §5). */
   trace: { maxEntries: number }
   /** Optional per-route prices for `job.result.usage.cost`. */
@@ -218,6 +218,7 @@ export const Config: Schema<Config> = Schema.object({
   protocolExtensions: live(Schema.object({
     resultLearning: Schema.boolean().default(false).description('PROVISIONAL: include changes[]/suggestions[] in job.result. Enable only once the hub decoder accepts them (doc 113); a strict hub rejects unknown fields.'),
     resultSuggestionDetail: Schema.boolean().default(false).description('PROVISIONAL: emit the extended suggestion item shape (kind fact + title/body/trigger/confidence). Off downgrades fact to memory and folds extras into payload for the strict hub.'),
+    resultSuggestionContext: Schema.boolean().default(false).description('PROVISIONAL (lane w120): emit first-class job.result.suggestions[].context[] mirroring payload.observedContext. Off for strict hubs; payload keeps the compatibility copy.'),
     resultTrace: Schema.boolean().default(false).description('PROVISIONAL: include trace[] (bounded tool-call trace) in job.result. Off for strict hubs.'),
     resultUsageDetail: Schema.boolean().default(false).description('PROVISIONAL: include input/output/cacheRead/cacheWrite/reasoning/provider/model in job.result.usage. Off for strict hubs.'),
     statusNotes: Schema.boolean().default(false).description('PROVISIONAL: include top-level status.notes (mcp.notes is always additive). Off for strict hubs.'),
@@ -234,6 +235,7 @@ export const Config: Schema<Config> = Schema.object({
     maxNotes: Schema.natural().min(1).max(32).default(8).description('Maximum notes rendered per injection.'),
     timeoutMs: Schema.natural().min(25).max(300).default(300).description('Hub notes_for timeout in ms (fail open; hard ceiling 300).'),
     extractors: Schema.any().default(normalizeExtractors(DEFAULT_NOTES_EXTRACTORS)).description('Data-driven context extractor table per tool family (family, tools patterns, fields [{kind, from, keys, value, pattern, scan, max}]); shipped defaults cover browser, fs/read/edit/bash and computer-use; unknown tools send tool + mcp_server.'),
+    tlds: Schema.any().default([...DEFAULT_DOMAIN_TLDS]).description('Known-TLD list for the domain scanner (lowercase labels, or ["*"] to accept any). Bare dotted tokens are domains only when their last label is known, so file names like foo.txt never match. Default is the shipped common + reserved TLD list.'),
   }).description('Hub notes injection (doc 113 §3).')),
   trace: live(Schema.object({
     maxEntries: Schema.natural().min(1).max(200).default(200).description('Bounded job.result.trace[] entries (oldest dropped first).'),
@@ -691,6 +693,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
       resumeAfterRestart: current.resume.afterRestart,
       resultLearning: current.protocolExtensions?.resultLearning === true,
       resultSuggestionDetail: current.protocolExtensions?.resultSuggestionDetail === true,
+      resultSuggestionContext: current.protocolExtensions?.resultSuggestionContext === true,
       resultTrace: current.protocolExtensions?.resultTrace === true,
       resultUsageDetail: current.protocolExtensions?.resultUsageDetail === true,
       statusNotes: current.protocolExtensions?.statusNotes === true,
@@ -1030,6 +1033,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     const extensionEnabled: Record<string, boolean> = {
       resultLearning: current.resultLearning === true,
       resultSuggestionDetail: current.resultSuggestionDetail === true,
+      resultSuggestionContext: current.resultSuggestionContext === true,
       resultTrace: current.resultTrace === true,
       resultUsageDetail: current.resultUsageDetail === true,
       statusNotes: current.statusNotes === true,

@@ -160,3 +160,30 @@ advertisement described in doc 123 §1/§3/§5:
 Requests stay strict (`additionalProperties: false`). New status/result fields
 remain default-off until the hub decoder accepts them; `capabilities.get` is a
 new request the hub may call on demand.
+
+## PROVISIONAL additions (enpoi fork, lane w120; W117 leftovers, 2026-12-20)
+
+Additive optional fields requested by W117's leftovers:
+
+- `job-submit.schema.json` `context`: optional `urls[]` (http/https, max 32),
+  `paths[]` (max 64), `project`, `automation`, `workspace` (strings) and the
+  explicit `routeFallback: boolean` authorization flag. All are validated,
+  stored on the job, forwarded into the job brief and read by the known-context
+  preflight (`job-goal`/`job-context` provenance). Only `routeFallback: true`
+  (or a policy `allow`) lets a refused hub-requested route fall back to the
+  configured/default route. Vectors `job-submit-103-valid`,
+  `job-submit-104-invalid`.
+- `job-result.schema.json`: `outcome` may be `refused` with `reason:
+  "route_unavailable"` when a hub-requested route was refused before any
+  prompt/model request (behind `protocolExtensions.resultOutcome`).
+- `job-result.schema.json`: `suggestions[].context[]` (bounded `{kind, value,
+  source?}`) mirrors the compatibility copy in `payload.observedContext`; it is
+  emitted only behind the new `protocolExtensions.resultSuggestionContext`
+  switch. Vectors `job-result-105-valid`, `job-result-106-invalid`.
+
+`notes.tlds` (shipped default common + reserved TLD list) backs the domain
+scanner's known-TLD check so dotted file names (`foo.txt`, `package.json`) are
+never reported as domains.
+
+Requests stay strict (`additionalProperties: false`). Re-vendor from the hub
+contract once it publishes these fields, then remove this section.

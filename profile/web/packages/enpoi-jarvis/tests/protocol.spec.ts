@@ -102,3 +102,30 @@ it('accepts optional context.targets ["harness"] and rejects unknown targets (A3
   expect(() => parseRequest({ ...base, context: { conversationTail: [], targets: ['other'] } })).toThrow(/harness/u)
   expect(() => parseRequest({ ...base, context: { conversationTail: [], targets: 'harness' } })).toThrow(/array/u)
 })
+
+it('accepts and forwards optional structured job context fields and routeFallback (lane w120)', () => {
+  const base = {
+    type: 'job.submit', jobId: 'job_01ARZ3NDEKTSV4RRFFQ69G5FG0', fence: 1, requestId: 'req_01ARZ3NDEKTSV4RRFFQ69G5FGA',
+    goal: 'review portal', route: 'free',
+  }
+  const parsed = parseRequest({
+    ...base,
+    context: {
+      conversationTail: [],
+      urls: ['https://portal.example/archive'],
+      paths: ['/tmp/portal-demo/file.txt'],
+      project: 'proj-portal', automation: 'automation:daily', workspace: '/tmp/portal-demo',
+      routeFallback: true,
+    },
+  })
+  expect(parsed).toMatchObject({
+    type: 'job.submit', route: 'free',
+    context: {
+      urls: ['https://portal.example/archive'], paths: ['/tmp/portal-demo/file.txt'],
+      project: 'proj-portal', automation: 'automation:daily', workspace: '/tmp/portal-demo', routeFallback: true,
+    },
+  })
+  expect(() => parseRequest({ ...base, context: { conversationTail: [], urls: ['ftp://portal.example/x'] } })).toThrow(/http/u)
+  expect(() => parseRequest({ ...base, context: { conversationTail: [], routeFallback: 'yes' } })).toThrow(/boolean/u)
+  expect(() => parseRequest({ ...base, context: { conversationTail: [], paths: 'x' } })).toThrow(/array/u)
+})

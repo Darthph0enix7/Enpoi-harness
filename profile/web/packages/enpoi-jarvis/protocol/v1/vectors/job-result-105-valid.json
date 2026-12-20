@@ -1,0 +1,31 @@
+{
+  "schema": "job-result.schema.json",
+  "valid": true,
+  "data": {
+    "type": "job.result",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FH3",
+    "fence": 1,
+    "seq": 7,
+    "status": "failed",
+    "summary": "Job refused before start: requested route \"free\" refused.\nRoute note: requested route \"free\" refused",
+    "stopReason": "failed; route refused: requested route \"free\" refused",
+    "effects": "none",
+    "outcome": "refused",
+    "reason": "route_unavailable",
+    "suggestions": [
+      {
+        "kind": "note",
+        "summary": "Portal archive uses the filter panel",
+        "evidence": "Observed tool result",
+        "context": [
+          { "kind": "url", "value": "https://portal.example/archive", "source": "session" }
+        ],
+        "payload": {
+          "observedContext": [
+            { "kind": "url", "value": "https://portal.example/archive", "source": "session" }
+          ]
+        }
+      }
+    ]
+  }
+}

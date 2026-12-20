@@ -141,6 +141,49 @@ const URL_RE = /https?:\/\/[^\s"'<>)\]}`]+/giu
 const MAX_TOTAL_CONTEXT = 64
 const MAX_VALUE_LENGTH = 1000
 
+/**
+ * Shipped known-TLD list for the domain scanner (`notes.tlds` default). Bare
+ * dot-containing tokens are only treated as domains when their last label is
+ * known, so file names like `foo.txt` or `package.json` are never reported as
+ * domains. Reserved/example TLDs are included so operator examples work.
+ */
+export const DEFAULT_DOMAIN_TLDS: readonly string[] = Object.freeze([
+  'com', 'org', 'net', 'edu', 'gov', 'mil', 'int', 'info', 'biz', 'name', 'pro', 'xyz', 'app', 'dev', 'ai',
+  'io', 'co', 'me', 'tv', 'cc', 'site', 'online', 'tech', 'cloud', 'page', 'wiki', 'news', 'blog', 'shop',
+  'store', 'link', 'live', 'life', 'world', 'today', 'one', 'run', 'tools', 'works', 'zone', 'network',
+  'systems', 'solutions', 'services', 'digital', 'agency', 'studio', 'design', 'email', 'group', 'team',
+  'love', 'art', 'fun', 'game', 'games', 'money', 'plus', 'top', 'vip', 'mobi', 'asia', 'global', 'host',
+  'us', 'uk', 'de', 'fr', 'es', 'it', 'nl', 'be', 'ch', 'at', 'se', 'no', 'dk', 'fi', 'pl', 'pt', 'ie',
+  'cz', 'sk', 'hu', 'ro', 'bg', 'gr', 'tr', 'ru', 'ua', 'il', 'in', 'pk', 'cn', 'tw', 'hk', 'jp', 'kr',
+  'sg', 'my', 'id', 'th', 'vn', 'ph', 'au', 'nz', 'ca', 'mx', 'br', 'ar', 'cl', 'za', 'ng', 'ke', 'ae',
+  'sa', 'example', 'test', 'invalid', 'localhost', 'local', 'internal',
+])
+
+/** Normalize an untrusted `notes.tlds` setting into a lowercase label set. */
+export function normalizeTlds(input: unknown): string[] {
+  if (!Array.isArray(input)) return [...DEFAULT_DOMAIN_TLDS]
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const entry of input) {
+    if (out.length >= 2048) break
+    if (typeof entry !== 'string') continue
+    const label = entry.trim().toLowerCase().replace(/^\.+/u, '').replace(/\.+$/u, '')
+    if (label === '' || seen.has(label)) continue
+    seen.add(label)
+    out.push(label)
+  }
+  return out.length === 0 ? [...DEFAULT_DOMAIN_TLDS] : out
+}
+
+/** Whether a hostname's last label is in the known-TLD list (no `foo.txt` matches). */
+export function hasKnownTld(host: string, tlds: readonly string[] = DEFAULT_DOMAIN_TLDS): boolean {
+  const normalized = host.trim().toLowerCase().replace(/\.+$/u, '')
+  const dot = normalized.lastIndexOf('.')
+  if (dot <= 0 || dot === normalized.length - 1) return false
+  if (tlds.includes('*')) return true
+  return tlds.includes(normalized.slice(dot + 1))
+}
+
 /** Match a tool name against one exact or `*`-wildcard pattern. */
 export function matchesExtractorPattern(name: string, pattern: string): boolean {
   if (pattern === name) return true
@@ -224,6 +267,8 @@ export interface ExtractContextInput {
   readonly resultText?: string
   /** Extractor table; omitted uses the shipped defaults. */
   readonly extractors?: readonly ContextExtractorRule[]
+  /** Known-TLD list for domain scanning; omitted uses the shipped defaults. */
+  readonly tlds?: readonly string[]
   /** Maximum returned entries overall (default 64). */
   readonly maxEntries?: number
   /** Working directory used to resolve relative paths against? Relative paths stay ignored. */
@@ -241,6 +286,7 @@ export interface ExtractContextInput {
 export function extractContext(input: ExtractContextInput): ContextRef[] {
   const entries: ContextRef[] = []
   const seen = new Set<string>()
+  const tlds = input.tlds ?? DEFAULT_DOMAIN_TLDS
   const limit = Math.max(1, Math.min(MAX_TOTAL_CONTEXT, input.maxEntries ?? MAX_TOTAL_CONTEXT))
   const push = (kind: string, rawValue: string): void => {
     if (entries.length >= limit) return
@@ -270,7 +316,7 @@ export function extractContext(input: ExtractContextInput): ContextRef[] {
       let count = 0
       const emit = (candidate: string): void => {
         if (count >= max) return
-        const value = transformValue(candidate, field)
+        const value = transformValue(candidate, field, tlds)
         if (value === undefined) return
         const before = entries.length
         push(field.kind, value)
@@ -280,28 +326,28 @@ export function extractContext(input: ExtractContextInput): ContextRef[] {
         if (useArgs) {
           for (const value of readArgumentKeys(args, field.keys)) {
             if (count >= max) break
-            for (const candidate of candidatesFor(field, value, false)) emit(candidate)
+            for (const candidate of candidatesFor(field, value, false, tlds)) emit(candidate)
           }
           // A scan field also reads free text arguments (e.g. bash `command`).
           if (field.scan === true) {
             for (const text of collectStrings(args, 200)) {
               if (count >= max) break
-              for (const candidate of scanText(field, text)) emit(candidate)
+              for (const candidate of scanText(field, text, tlds)) emit(candidate)
             }
           }
         }
         if (useResult && field.scan === true) {
-          for (const candidate of scanText(field, resultText)) emit(candidate)
+          for (const candidate of scanText(field, resultText, tlds)) emit(candidate)
         }
       } else if (field.scan === true || field.keys === undefined) {
         if (useArgs) {
           for (const text of collectStrings(args, 200)) {
             if (count >= max) break
-            for (const candidate of scanText(field, text)) emit(candidate)
+            for (const candidate of scanText(field, text, tlds)) emit(candidate)
           }
         }
         if (useResult) {
-          for (const candidate of scanText(field, resultText)) emit(candidate)
+          for (const candidate of scanText(field, resultText, tlds)) emit(candidate)
         }
       }
     }
@@ -309,11 +355,11 @@ export function extractContext(input: ExtractContextInput): ContextRef[] {
   return entries
 }
 
-function candidatesFor(field: ContextExtractorField, value: string, scanned: boolean): string[] {
-  return scanned ? scanText(field, value) : [value]
+function candidatesFor(field: ContextExtractorField, value: string, scanned: boolean, tlds: readonly string[]): string[] {
+  return scanned ? scanText(field, value, tlds) : [value]
 }
 
-function scanText(field: ContextExtractorField, text: string): string[] {
+function scanText(field: ContextExtractorField, text: string, tlds: readonly string[] = DEFAULT_DOMAIN_TLDS): string[] {
   if (text.length === 0) return []
   const mode = field.value ?? 'raw'
   if (field.pattern !== undefined) {
@@ -338,9 +384,13 @@ function scanText(field: ContextExtractorField, text: string): string[] {
       if (out.length >= 32) break
     }
     if (mode === 'domain' && out.length === 0) {
-      // Keys may hold a bare hostname ("example.com").
+      // Keys may hold a bare hostname ("example.com"); require a known TLD so
+      // file names such as "foo.txt" are never mistaken for domains.
       for (const token of text.split(/[\s,;()"']+/u)) {
-        if (/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?$/u.test(token) && token.includes('.') && !token.startsWith('/')) out.push(token)
+        if (/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?$/u.test(token) && token.includes('.') && !token.startsWith('/')) {
+          const host = token.replace(/:\d{1,5}$/u, '')
+          if (hasKnownTld(host, tlds)) out.push(token)
+        }
         if (out.length >= 32) break
       }
     }
@@ -359,7 +409,7 @@ function scanText(field: ContextExtractorField, text: string): string[] {
   return field.scan === true ? [text] : []
 }
 
-function transformValue(candidate: string, field: ContextExtractorField): string | undefined {
+function transformValue(candidate: string, field: ContextExtractorField, tlds: readonly string[] = DEFAULT_DOMAIN_TLDS): string | undefined {
   const raw = candidate.trim().replace(/^["']|["']$/gu, '')
   if (raw === '') return undefined
   const mode = field.value ?? 'raw'
@@ -376,7 +426,7 @@ function transformValue(candidate: string, field: ContextExtractorField): string
       return normalizeUrl(text)
     }
     case 'domain':
-      return normalizeDomain(raw)
+      return normalizeDomain(raw, tlds)
     case 'path': {
       if (!isAbsolutePath(raw)) return undefined
       const normalized = normalize(raw)
@@ -417,13 +467,15 @@ function normalizeUrl(value: string): string | undefined {
   }
 }
 
-function normalizeDomain(value: string): string | undefined {
+function normalizeDomain(value: string, tlds: readonly string[] = DEFAULT_DOMAIN_TLDS): string | undefined {
   const trimmed = value.trim()
   if (trimmed === '') return undefined
   try {
     const url = new URL(trimmed.includes('://') ? trimmed : `http://${trimmed}`)
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined
-    return url.hostname.toLowerCase().replace(/\.$/u, '') || undefined
+    const host = url.hostname.toLowerCase().replace(/\.$/u, '')
+    if (host === '' || !hasKnownTld(host, tlds)) return undefined
+    return host
   } catch {
     return undefined
   }
@@ -530,6 +582,8 @@ export interface KnownContextInput {
   readonly job?: unknown
   /** Extractor table; omitted uses the shipped defaults. */
   readonly extractors?: readonly ContextExtractorRule[]
+  /** Known-TLD list for domain scanning; omitted uses the shipped defaults. */
+  readonly tlds?: readonly string[]
   /** Maximum returned entries overall (default 32). */
   readonly maxEntries?: number
 }
@@ -626,6 +680,7 @@ function pushStructuredKnown(
   raw: string,
   source: ContextSource,
   limit: number,
+  tlds: readonly string[],
 ): void {
   const emit = (kind: string, value: string): void => { pushKnown(entries, seen, kind, value, source, limit) }
   const pushPathAndProject = (rawPath: string): void => {
@@ -641,16 +696,16 @@ function pushStructuredKnown(
       const url = normalizeUrl(raw)
       if (url !== undefined) {
         emit('url', url)
-        const domain = normalizeDomain(url)
+        const domain = normalizeDomain(url, tlds)
         if (domain !== undefined) emit('domain', domain)
         return
       }
-      const domain = normalizeDomain(raw)
+      const domain = normalizeDomain(raw, tlds)
       if (domain !== undefined) emit('domain', domain)
       return
     }
     case 'domain': {
-      const domain = normalizeDomain(raw)
+      const domain = normalizeDomain(raw, tlds)
       if (domain !== undefined) emit('domain', domain)
       return
     }
@@ -697,12 +752,13 @@ function pushStructuredKnown(
 export function extractKnownContext(input: KnownContextInput): SourcedContextRef[] {
   const entries: SourcedContextRef[] = []
   const seen = new Set<string>()
+  const tlds = input.tlds ?? DEFAULT_DOMAIN_TLDS
   const limit = Math.max(1, Math.min(MAX_TOTAL_CONTEXT, Math.floor(input.maxEntries ?? MAX_KNOWN_ENTRIES)))
   const records = [input.context, input.job]
   for (const field of STRUCTURED_KNOWN_FIELDS) {
     for (const raw of readKnownField(records, field.keys)) {
       if (entries.length >= limit) break
-      pushStructuredKnown(entries, seen, field, raw, 'job-context', limit)
+      pushStructuredKnown(entries, seen, field, raw, 'job-context', limit, tlds)
     }
     if (entries.length >= limit) break
   }
@@ -721,9 +777,9 @@ export function extractKnownContext(input: KnownContextInput): SourcedContextRef
       for (const text of texts) {
         if (count >= max || entries.length >= limit) break
         if (text.length === 0) continue
-        for (const candidate of scanText(field, text.slice(0, MAX_KNOWN_TEXT))) {
+        for (const candidate of scanText(field, text.slice(0, MAX_KNOWN_TEXT), tlds)) {
           if (count >= max || entries.length >= limit) break
-          const value = transformValue(candidate, field)
+          const value = transformValue(candidate, field, tlds)
           if (value === undefined) continue
           if (pushKnown(entries, seen, field.kind, value, source, limit)) count += 1
         }

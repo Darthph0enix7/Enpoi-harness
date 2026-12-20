@@ -125,3 +125,13 @@ PROVISIONAL per-job output cap: `job.submit.limits.maxOutputTokens` (doc 115 §5
 Reset: every field is a normal settings value; clearing a route back to
 `default`/`inherit` and restoring the prompt text returns the shipped
 behaviour without reinstalling the plugin.
+
+## Protocol extensions and context settings (lane w120)
+
+`protocolExtensions.resultOutcome` now also classifies a refused hub-requested
+route as `outcome: "refused"`, `reason: "route_unavailable"`.
+`protocolExtensions.resultSuggestionContext` (default false) adds the
+first-class `suggestions[].context[]` mirror of `payload.observedContext`.
+`notes.tlds` (shipped default common + reserved TLD labels) is the known-TLD
+list for domain scanning; dotted file names such as `foo.txt` are never
+reported as domains.

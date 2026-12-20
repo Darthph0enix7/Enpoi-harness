@@ -35,7 +35,7 @@ export const NOTES_INJECTION_VERSION = 2
 
 /** Every protocol extension switch the plugin knows, in stable order. */
 export const PROTOCOL_EXTENSION_NAMES = [
-  'resultLearning', 'resultSuggestionDetail', 'resultTrace', 'resultUsageDetail', 'statusNotes',
+  'resultLearning', 'resultSuggestionDetail', 'resultSuggestionContext', 'resultTrace', 'resultUsageDetail', 'statusNotes',
   'quotaActivity', 'resultEffectsDetail', 'resultOutcome', 'sessionChanged',
   'statusCapabilities', 'resultTraceCompleteness',
 ] as const

@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import {
-  clearGitRootCache, DEFAULT_NOTES_EXTRACTORS, extractContext, extractKnownContext, normalizeContextRefs, normalizeExtractors,
+  clearGitRootCache, DEFAULT_DOMAIN_TLDS, DEFAULT_NOTES_EXTRACTORS, extractContext, extractKnownContext, hasKnownTld,
+  normalizeContextRefs, normalizeExtractors, normalizeTlds,
 } from '../src/context-extract.ts'
 
 const roots: string[] = []
@@ -178,4 +179,26 @@ it('derives bounded known context from goal/context with provenance and optional
     { kind: 'url', value: 'https://x.example', source: 'session' },
     { kind: '', value: 'skip' },
   ])).toEqual([{ kind: 'url', value: 'https://x.example', source: 'tool-result' }])
+})
+
+
+it('requires a known TLD for scanned domains so file names never match (lane w120)', () => {
+  const scanned = extractContext({
+    name: 'browser_click',
+    args: { domain: 'foo.txt' },
+    resultText: 'opened foo.txt and package.json from https://portal.example/archive',
+  })
+  expect(values(scanned, 'domain')).toEqual(['portal.example'])
+  expect(values(scanned, 'url')).toEqual(['https://portal.example/archive'])
+  const known = extractKnownContext({ goal: 'Open foo.txt and package.json on example.com' })
+  expect(values(known, 'domain')).toEqual(['example.com'])
+  // Data-driven: a custom TLD list (or '*') accepts other labels.
+  expect(hasKnownTld('foo.txt')).toBe(false)
+  expect(hasKnownTld('foo.txt', ['txt'])).toBe(true)
+  expect(hasKnownTld('anything.whatever', ['*'])).toBe(true)
+  expect(normalizeTlds(['.TXT', 'md', 'txt', ''])).toEqual(['txt', 'md'])
+  expect(normalizeTlds(undefined)).toEqual([...DEFAULT_DOMAIN_TLDS])
+  expect(values(extractKnownContext({ goal: 'open foo.txt on example.com', tlds: ['txt', 'com'] }), 'domain'))
+    .toEqual(['foo.txt', 'example.com'])
+  expect(values(extractContext({ name: 'browser_click', args: { domain: 'foo.txt' }, tlds: ['txt'] }), 'domain')).toEqual(['foo.txt'])
 })

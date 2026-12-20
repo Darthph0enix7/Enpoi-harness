@@ -174,7 +174,7 @@ function contextKey(entry: { readonly kind: string; readonly value: string }): s
 function runToolContext(name: string, args: unknown, settings: NotesSettings): Set<string> {
   const keys = new Set<string>()
   try {
-    const argumentOnly = extractContext({ name, args, extractors: settings.extractors })
+    const argumentOnly = extractContext({ name, args, extractors: settings.extractors, tlds: settings.tlds })
     for (const entry of argumentOnly) keys.add(contextKey(entry))
   } catch {
     // Provenance tagging is best effort; unknown tags fall back to result.
@@ -455,7 +455,7 @@ export class SessionExecutor implements Executor {
     // bounded by the same timeout/token budget as post-tool injection.
     const notesSettings = resolveNotesSettings(this.options.notes?.())
     if (notesSettings.enabled) {
-      const known = extractKnownContext({ goal: job.goal, context: job.context, job, extractors: notesSettings.extractors })
+      const known = extractKnownContext({ goal: job.goal, context: job.context, job, extractors: notesSettings.extractors, tlds: notesSettings.tlds })
       if (known.length > 0) {
         try {
           await this.preflightNotes(job, sessionId, notesSettings, known)
@@ -1449,6 +1449,11 @@ function contextText(context: JobContext | undefined): string {
   if (context.rules !== undefined && context.rules.length > 0) lines.push(`Rules:\n- ${context.rules.join('\n- ')}`)
   if (context.knowledge !== undefined && context.knowledge.length > 0) lines.push(`Knowledge:\n${context.knowledge}`)
   if (context.targets?.includes('harness') === true) lines.push('Targets: harness (editing harness source is permitted for this job; otherwise treat harness source as read-only and report).')
+  if (context.urls !== undefined && context.urls.length > 0) lines.push(`URLs:\n- ${context.urls.join('\n- ')}`)
+  if (context.paths !== undefined && context.paths.length > 0) lines.push(`Paths:\n- ${context.paths.join('\n- ')}`)
+  if (context.project !== undefined && context.project.trim() !== '') lines.push(`Project: ${context.project}`)
+  if (context.automation !== undefined && context.automation.trim() !== '') lines.push(`Automation: ${context.automation}`)
+  if (context.workspace !== undefined && context.workspace.trim() !== '') lines.push(`Workspace: ${context.workspace}`)
   return lines.join('\n')
 }
 

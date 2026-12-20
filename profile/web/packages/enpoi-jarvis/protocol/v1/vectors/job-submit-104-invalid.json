@@ -1,0 +1,16 @@
+{
+  "schema": "job-submit.schema.json",
+  "valid": false,
+  "data": {
+    "type": "job.submit",
+    "jobId": "job_01ARZ3NDEKTSV4RRFFQ69G5FH2",
+    "fence": 1,
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FHC",
+    "goal": "Broken context fields.",
+    "context": {
+      "conversationTail": [],
+      "urls": ["ftp://portal.example/archive"],
+      "routeFallback": "yes"
+    }
+  }
+}

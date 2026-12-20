@@ -45,7 +45,7 @@ function fakeContext(services: Record<string, unknown>) {
   }
 }
 
-async function harness(route = 'test/provider-model', budgeted = false, allowedRoutes: readonly string[] = [], hubRouteOverride = true, options: { services?: Record<string, unknown>; guard?: { shellTimeoutMs: number; maxShellCallsPerJob: number } } = {}) {
+async function harness(route = 'test/provider-model', budgeted = false, allowedRoutes: readonly string[] = [], hubRouteOverride = true, options: { services?: Record<string, unknown>; guard?: { shellTimeoutMs: number; maxShellCallsPerJob: number }; resultOutcome?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'jarvis-exec-'))
   roots.push(root)
   const calls: { create: unknown[]; prompts: unknown[]; cancels: unknown[]; models: unknown[]; queue: unknown[] } = { create: [], prompts: [], cancels: [], models: [], queue: [] }
@@ -119,6 +119,7 @@ async function harness(route = 'test/provider-model', budgeted = false, allowedR
     settings: () => ({
       defaultTokens: 0, defaultWallMs: 0, defaultToolCalls: 0, maxTokens: 0, maxWallMs: 0, maxToolCalls: 0,
       askTimeoutMs: 1000, debug: true, orchestratorRoute: route, subagentsRoute: 'inherit',
+      resultOutcome: options.resultOutcome === true,
     }),
   })
   executor.bind(core.hooks)
@@ -669,5 +670,40 @@ it('falls through to the session default and reports a diagnostics row when the 
   await core.handle({ type: 'job.submit', requestId: rid('st1'), jobId, fence: 1, goal: 'run', context })
   expect(calls.models).toHaveLength(0)
   expect(reports.some(row => row.kind === 'model-routes/stale-route' && String(row.message).includes('stale/route'))).toBe(true)
+  await core.shutdown()
+})
+
+
+it('reports machine-readable outcome refused/route_unavailable behind resultOutcome (lane w120)', async () => {
+  const { core, events } = await harness('config/model', false, ['only/this'], true, { resultOutcome: true })
+  const jobId = jid('refuseout')
+  await core.handle({ type: 'job.submit', requestId: rid('ro1'), jobId, fence: 1, goal: 'run', context, route: 'unknown/route' })
+  const result = await waitFor(events, event => event.type === 'job.result' && event.jobId === jobId) as Record<string, unknown>
+  expect(result).toMatchObject({ status: 'failed', outcome: 'refused', reason: 'route_unavailable' })
+  await core.shutdown()
+})
+
+it('forwards typed job context fields into the brief and honors context.routeFallback (lane w120)', async () => {
+  const { core, calls, events, fake } = await harness('config/model', false, ['only/this'], true)
+  const jobId = jid('ctxfwd')
+  await core.handle({
+    type: 'job.submit', requestId: rid('cf1'), jobId, fence: 1, goal: 'review portal',
+    context: {
+      conversationTail: [], urls: ['https://portal.example/archive'], paths: ['/tmp/portal-demo/file.txt'],
+      project: 'proj-portal', automation: 'automation:daily', workspace: '/tmp/portal-demo', routeFallback: true,
+    },
+  })
+  expect(calls.models[0]).toMatchObject({ provider: 'config', model: 'model' })
+  const prompt = calls.prompts[0] as { content?: { text?: string }[] } | undefined
+  const text = prompt?.content?.[0]?.text ?? ''
+  expect(text).toContain('https://portal.example/archive')
+  expect(text).toContain('/tmp/portal-demo/file.txt')
+  expect(text).toContain('Project: proj-portal')
+  expect(text).toContain('Automation: automation:daily')
+  expect(text).toContain('Workspace: /tmp/portal-demo')
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'review portal') }] } })
+  await waitFor(events, event => event.type === 'job.accepted' && event.jobId === jobId)
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'turn/end', seq: 2, time: 2, data: { turn: 1, reason: { kind: 'completed' } } })
+  await waitFor(events, event => event.type === 'job.result' && event.jobId === jobId)
   await core.shutdown()
 })

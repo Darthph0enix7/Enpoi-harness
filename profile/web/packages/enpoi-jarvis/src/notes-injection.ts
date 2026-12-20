@@ -19,7 +19,7 @@
  */
 import { createUserMessage, type ContextFormed } from '@deepseek-ai/dsh-llm'
 import {
-  extractContext, normalizeExtractors, type ContextExtractorRule, type ContextRef, type SourcedContextRef,
+  DEFAULT_DOMAIN_TLDS, extractContext, normalizeExtractors, normalizeTlds, type ContextExtractorRule, type ContextRef, type SourcedContextRef,
 } from './context-extract.ts'
 import { redactSecrets } from './trace.ts'
 
@@ -51,6 +51,8 @@ export interface NotesSettings {
   readonly maxNotes: number
   readonly timeoutMs: number
   readonly extractors: readonly ContextExtractorRule[]
+  /** Known-TLD list for the domain scanner (`notes.tlds`; default shipped list). */
+  readonly tlds: readonly string[]
 }
 
 /** Resolve untrusted `notes` settings into a bounded, safe shape. */
@@ -59,7 +61,8 @@ export function resolveNotesSettings(raw: Partial<NotesSettings> | undefined): N
   const budget = typeof raw?.tokenBudget === 'number' && Number.isFinite(raw.tokenBudget) ? Math.max(32, Math.min(8000, Math.trunc(raw.tokenBudget))) : DEFAULT_NOTES_TOKEN_BUDGET
   const maxNotes = typeof raw?.maxNotes === 'number' && Number.isFinite(raw.maxNotes) ? Math.max(1, Math.min(32, Math.trunc(raw.maxNotes))) : DEFAULT_NOTES_MAX_NOTES
   const timeout = typeof raw?.timeoutMs === 'number' && Number.isFinite(raw.timeoutMs) ? Math.max(25, Math.min(NOTES_TIMEOUT_CEILING_MS, Math.trunc(raw.timeoutMs))) : DEFAULT_NOTES_TIMEOUT_MS
-  return { enabled, tokenBudget: budget, maxNotes, timeoutMs: timeout, extractors: normalizeExtractors(raw?.extractors) }
+  const tlds = raw?.tlds === undefined ? [...DEFAULT_DOMAIN_TLDS] : normalizeTlds(raw.tlds)
+  return { enabled, tokenBudget: budget, maxNotes, timeoutMs: timeout, extractors: normalizeExtractors(raw?.extractors), tlds }
 }
 
 /** One parsed hub note (id/version retained for dedupe and delivery receipts). */
@@ -235,6 +238,7 @@ export function callContext(
     args: input.args,
     ...input.resultText === undefined ? {} : { resultText: input.resultText },
     extractors: settings.extractors,
+    tlds: settings.tlds,
   })
 }
 
