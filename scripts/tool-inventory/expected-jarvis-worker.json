@@ -40,7 +40,7 @@
     "profile/web/packages/enpoi-jarvis-worker/lib/index.js": "b48e67561ce5367ccddc17d80cf9ec3223cd6286595db1b1a668cf50b0b2d23e",
     "profile/web/packages/enpoi-worker-credentials/lib/index.js": "2801b489479a24e0e6183347aa0d3e202a1282360f7df4fccb3cef50abad710e",
     "profile/web/packages/enpoi-job-guard/lib/index.js": "55cd39768678b0234295aedd33ad278fee44b512d9413f726c81e72de58789d5",
-    "packages/api/peer/lib/index.js": "39d1a96e42807d17cc698b4bbdc805511901417895538b0e0dbfd748fd3fc5b6",
+    "packages/api/peer/lib/index.js": "79370b9d08139ce22aa56fecfb279ceb6213175886c5587b33f688184ff61561",
     "packages/mcp/mcp-client/lib/index.js": "a9cf94c52e3a2c805f31123d5520dcba573cfff0f202a250d82d8fd37f1f92f6"
   }
 }

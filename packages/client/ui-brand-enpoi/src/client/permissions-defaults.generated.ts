@@ -18,9 +18,9 @@
  * tool-defaults completeness spec verifies it from the other side.
  */
 
-export const HOST_DEFAULTS_DIGEST = '71764391b39baffad225f102f3be6add73117a378d99dfc587b4e4e364fd34bb'
+export const HOST_DEFAULTS_DIGEST = '2907914937abdf12d3d755b2092ef89442e97689a2086ea80494d769e585e85d'
 
-export const MIRROR_SOURCE_DIGEST = '40563fba2508ba5fa85d1e4a51715fd9a547ffb0ff9f2f712c44da79940deafe'
+export const MIRROR_SOURCE_DIGEST = '4b47196ba906d3216cf16d9363b7a408267bbb1410496f0590f954f83a7f823b'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
@@ -63,6 +63,7 @@ export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'd
   'glob': 'allow',
   'grep': 'allow',
   'interrupt_agent': 'allow',
+  'jarvis_capabilities': 'allow',
   'jarvis_learning_suggest': 'allow',
   'jarvis_mcp_enable': 'allow',
   'jarvis_mcp_list': 'allow',
@@ -444,7 +445,7 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
     label: 'Jarvis admin',
     purpose: 'manage Jarvis-owned settings, roles, skills, tools, MCP servers and seat groups',
     mode: 'static',
-    members: Object.freeze(['jarvis_settings_get', 'jarvis_settings_set', 'jarvis_mcp_list', 'jarvis_mcp_save', 'jarvis_mcp_enable', 'jarvis_mcp_remove', 'jarvis_skill_list', 'jarvis_skill_read', 'jarvis_skill_delete', 'jarvis_tool_list', 'jarvis_tool_read', 'jarvis_tool_create', 'jarvis_tool_remove', 'jarvis_role_list', 'jarvis_role_save', 'jarvis_role_remove', 'jarvis_seat_groups_get', 'jarvis_seat_groups_set', 'jarvis_learning_suggest']),
+    members: Object.freeze(['jarvis_settings_get', 'jarvis_settings_set', 'jarvis_mcp_list', 'jarvis_mcp_save', 'jarvis_mcp_enable', 'jarvis_mcp_remove', 'jarvis_skill_list', 'jarvis_skill_read', 'jarvis_skill_delete', 'jarvis_tool_list', 'jarvis_tool_read', 'jarvis_tool_create', 'jarvis_tool_remove', 'jarvis_role_list', 'jarvis_role_save', 'jarvis_role_remove', 'jarvis_seat_groups_get', 'jarvis_seat_groups_set', 'jarvis_learning_suggest', 'jarvis_capabilities']),
     preAttach: Object.freeze([]),
     seats: Object.freeze(['jarvis']),
     enabled: true,

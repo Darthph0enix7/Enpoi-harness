@@ -215,7 +215,6 @@ var PeerClient = class {
     this.maxReconnects = options.maxReconnects;
     this.pageSize = options.pageSize ?? 50;
   }
-  options;
   endpoint;
   endpoints;
   headers;
@@ -2337,8 +2336,6 @@ var LocalPeerClient = class {
     this.device = device;
     this.endpoint = target.endpoint;
   }
-  target;
-  device;
   /** Endpoint identity shown in structured failures. */
   endpoint;
   async invoke(method, args) {
@@ -3387,7 +3384,7 @@ var HOST_PROBE_TIMEOUT_MS = 4e3;
 var MAX_MESSAGE_CHARS = 1e5;
 var MAX_SURFACE_TASKS = 4;
 var LOCAL_ENDPOINT = "local://self";
-var LOCAL_PAIRING = /* @__PURE__ */ Symbol("dsh.enpoi.peerBridge.localTarget");
+var LOCAL_PAIRING = Symbol("dsh.enpoi.peerBridge.localTarget");
 var localTargets = /* @__PURE__ */ new Map();
 var lastSeenByEndpoint = /* @__PURE__ */ new Map();
 function isLocalAlias(alias) {
