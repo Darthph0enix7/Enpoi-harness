@@ -10,6 +10,7 @@ import type { JsonSchemaNode } from '@deepseek-ai/dsh-tools'
 import { validateRegisteredToolOutputs } from '../../../tests/tool-output-schema.js'
 import { JarvisAdmin, type JarvisAdminDeps, type JarvisPathOp } from '../src/admin.ts'
 import { assertJarvisSettingsPath, deletionRefusal, redactJarvisSettings, registerJarvisAdminTools, type JarvisSelfAdminService } from '../src/admin-tools.ts'
+import { clearNotesReceipts, recordNotesReceipt } from '../src/notes-injection.ts'
 import { JarvisMemory } from '../src/memory.ts'
 import type { Config } from '../src/index.ts'
 import type { JobChange, JobSuggestion } from '../src/protocol/types.ts'
@@ -219,6 +220,52 @@ describe('jarvis-admin owned roles and suggestions', () => {
     expect(rec.ok).toBe(true)
     expect(f.suggestions).toEqual([{ kind: 'note', summary: 'Cache the feed filter.', evidence: 'Job saw unrelated courses.' }])
     await expect(suggest.execute({ kind: 'plugin', summary: 'x', evidence: 'y' }, exec)).rejects.toThrow(/kind/u)
+  })
+})
+
+describe('jarvis-admin learning suggestion trigger context', () => {
+  it('keeps the original note kind/trigger and attaches observed context provenance', async () => {
+    const f = fixture()
+    const exec = { agent: { session: { id: 'sess-1' } } }
+    recordNotesReceipt({
+      sessionId: 'sess-1', jobId: 'job_1', tool: 'mcp__browser__navigate',
+      context: [
+        { kind: 'url', value: 'https://portal.example/archive', source: 'tool-arguments' },
+        { kind: 'domain', value: 'portal.example', source: 'tool-arguments' },
+      ],
+      supported: true, matched: 1, matchedIds: ['n1'], delivered: 1, deliveredIds: ['n1'], trimmed: 0,
+    })
+    const suggest = f.tools.get('jarvis_learning_suggest')!
+    const recorded = await suggest.execute({
+      kind: 'note', title: 'Archive before filtering', body: 'Select the archive tab before filtering.',
+      trigger: 'https://portal.example/archive', evidence: 'Observed portal navigation.',
+    }, exec) as { ok: boolean }
+    expect(recorded.ok).toBe(true)
+    expect(f.suggestions.at(-1)).toMatchObject({
+      kind: 'note',
+      trigger: 'https://portal.example/archive',
+      title: 'Archive before filtering',
+      payload: {
+        observedContext: [
+          { kind: 'url', value: 'https://portal.example/archive', source: 'tool-arguments' },
+          { kind: 'domain', value: 'portal.example', source: 'tool-arguments' },
+        ],
+      },
+    })
+    // An omitted trigger is derived from observed context; the note kind stays.
+    await suggest.execute({ kind: 'note', title: 'Portal convention', evidence: 'Observed.' }, exec)
+    expect(f.suggestions.at(-1)).toMatchObject({ kind: 'note', trigger: 'https://portal.example/archive' })
+    // Caller-supplied context is kept and redacted; an explicit trigger wins.
+    await suggest.execute({
+      kind: 'note', title: 'Custom note', trigger: 'domain:custom.example', evidence: 'Observed.',
+      observedContext: [{ kind: 'url', value: 'https://user:pass@custom.example/x?token=SECRET12345', source: 'tool-result' }],
+    }, exec)
+    const last = f.suggestions.at(-1) as { kind?: string; trigger?: string; payload?: { observedContext?: { value: string; source?: string }[] } }
+    expect(last.kind).toBe('note')
+    expect(last.trigger).toBe('domain:custom.example')
+    expect(JSON.stringify(last.payload)).not.toContain('user:pass')
+    expect(JSON.stringify(last.payload)).not.toContain('SECRET12345')
+    expect(last.payload?.observedContext?.some(entry => entry.source === 'tool-result')).toBe(true)
   })
 })
 

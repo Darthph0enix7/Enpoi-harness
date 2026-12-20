@@ -17,6 +17,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { JarvisAdmin } from './admin.ts'
 import type { JarvisOwnedRole } from './roles.ts'
 import type { JobChange, JobSuggestion } from './protocol/types.ts'
+import { normalizeContextRefs, type SourcedContextRef } from './context-extract.ts'
+import { deliveryContextForSession } from './notes-injection.ts'
+import { redactSecrets } from './trace.ts'
 
 /** The self-admin service the root plugin provides to its preset scope. */
 export interface JarvisSelfAdminService {
@@ -161,6 +164,47 @@ function recordMutation(
 ): void {
   service.recordChange(sessionId, { kind, action, target, summary, at: nowIso() })
   service.publishStatus?.()
+}
+
+/** Preferred observed-context kinds for deriving a trigger when the model omitted one. */
+const TRIGGER_KIND_ORDER = ['url', 'domain', 'path', 'app', 'mcp_server', 'automation', 'workflow', 'device', 'project', 'workspace'] as const
+
+/**
+ * Merge model-supplied and session-observed context refs (bounded, redacted,
+ * deduplicated). The original trigger string/kind supplied by the caller is
+ * never overwritten; this only adds typed provenance-bearing context.
+ */
+export function suggestionObservedContext(
+  sessionId: string | undefined,
+  supplied: unknown,
+): SourcedContextRef[] {
+  const out: SourcedContextRef[] = []
+  const seen = new Set<string>()
+  const add = (entry: SourcedContextRef): void => {
+    if (out.length >= 24) return
+    const kind = entry.kind.trim().slice(0, 64)
+    const value = redactSecrets(entry.value).trim().slice(0, 1000)
+    if (kind === '' || value === '') return
+    const key = `${kind}\u0000${value}`
+    if (seen.has(key)) return
+    seen.add(key)
+    out.push({ kind, value, source: entry.source })
+  }
+  for (const entry of normalizeContextRefs(supplied, 'session', 24)) add(entry)
+  if (sessionId !== undefined) {
+    for (const entry of deliveryContextForSession(sessionId, 16)) add(entry)
+  }
+  return out
+}
+
+/** Pick one stable trigger value from observed context refs, if any. */
+export function triggerFromContext(context: readonly SourcedContextRef[]): string | undefined {
+  for (const kind of TRIGGER_KIND_ORDER) {
+    const hit = context.find(entry => entry.kind === kind)
+    if (hit !== undefined) return hit.value.slice(0, 500)
+  }
+  const first = context[0]
+  return first === undefined ? undefined : first.value.slice(0, 500)
 }
 
 /** Register the model-facing Jarvis admin tools in the Jarvis preset scope. */
@@ -654,6 +698,22 @@ export function registerJarvisAdminTools(ctx: Context): void {
         summary: { type: 'string', description: 'One-sentence proposal (defaults to title)' },
         evidence: { type: 'string', description: 'What verified this: job, URL, tool result or observation' },
         confidence: { type: 'number', description: '0..1 confidence' },
+        observedContext: {
+          type: 'array', description: 'Optional typed triggering context refs [{kind, value, source?}] from observed tools (URL/domain/path/app/mcp_server/automation/workflow/device/workspace)',
+          items: {
+            type: 'object', additionalProperties: false,
+            properties: { kind: { type: 'string' }, value: { type: 'string' }, source: { type: 'string' } },
+            required: ['kind', 'value'],
+          },
+        },
+        context: {
+          type: 'array', description: 'Alias for observedContext: typed trigger context refs [{kind, value, source?}]',
+          items: {
+            type: 'object', additionalProperties: false,
+            properties: { kind: { type: 'string' }, value: { type: 'string' }, source: { type: 'string' } },
+            required: ['kind', 'value'],
+          },
+        },
         payload: { type: 'object', description: 'Optional structured draft payload' },
       },
       required: ['kind', 'evidence'],
@@ -670,10 +730,28 @@ export function registerJarvisAdminTools(ctx: Context): void {
       const summary = (String(args.summary ?? '').trim() || rawTitle || rawBody.split(/\r?\n/u)[0]?.slice(0, 200) || '').slice(0, 1000)
       if (summary === '' || evidence === '') throw new Error('a suggestion needs a summary (or title/body) and evidence')
       const title = rawTitle === '' ? undefined : rawTitle.slice(0, 200)
-      const trigger = String(args.trigger ?? '').trim()
+      const sessionId = sessionOf(exec)
+      const basePayload = args.payload !== null && typeof args.payload === 'object' && !Array.isArray(args.payload)
+        ? args.payload as Record<string, unknown>
+        : undefined
+      const observedContext = suggestionObservedContext(
+        sessionId,
+        args.observedContext ?? args.context ?? args.triggerContext ?? basePayload?.observedContext,
+      )
+      // Keep the caller's original trigger and kind; only derive a trigger
+      // from observed context when the caller omitted one, so trigger-bearing
+      // worker note suggestions keep their contextual scope.
+      const explicitTrigger = String(args.trigger ?? '').trim()
+      const trigger = explicitTrigger !== '' ? explicitTrigger : triggerFromContext(observedContext) ?? ''
       const confidence = typeof args.confidence === 'number' && Number.isFinite(args.confidence)
         ? Math.max(0, Math.min(1, args.confidence))
         : undefined
+      const payload = observedContext.length === 0 && basePayload === undefined
+        ? undefined
+        : {
+            ...basePayload ?? {},
+            ...observedContext.length === 0 ? {} : { observedContext },
+          }
       const suggestion: JobSuggestion = {
         kind: kind as JobSuggestion['kind'],
         summary,
@@ -682,11 +760,9 @@ export function registerJarvisAdminTools(ctx: Context): void {
         ...trigger === '' ? {} : { trigger: trigger.slice(0, 500) },
         evidence: evidence.slice(0, 2000),
         ...confidence === undefined ? {} : { confidence },
-        ...args.payload !== null && typeof args.payload === 'object' && !Array.isArray(args.payload)
-          ? { payload: args.payload as Record<string, unknown> }
-          : {},
+        ...payload === undefined ? {} : { payload },
       }
-      service.recordSuggestion(sessionOf(exec), suggestion)
+      service.recordSuggestion(sessionId, suggestion)
       service.publishStatus?.()
       return { ok: true, recorded: true, message: `Suggestion recorded (${kind}).` }
     },

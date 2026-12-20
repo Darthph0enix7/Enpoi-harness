@@ -12,6 +12,7 @@ import { WorkerCore } from '../src/core.ts'
 import { JarvisMemory } from '../src/memory.ts'
 import type { PluginEvent } from '../src/protocol/types.ts'
 import { SessionExecutor } from '../src/session-executor.ts'
+import { clearNotesReceipts, notesReceipts } from '../src/notes-injection.ts'
 import { StateStore } from '../src/state.ts'
 import { jid, rid } from './ids.ts'
 
@@ -48,9 +49,11 @@ async function harness(route = 'test/provider-model', budgeted = false, allowedR
   const root = mkdtempSync(join(tmpdir(), 'jarvis-exec-'))
   roots.push(root)
   const calls: { create: unknown[]; prompts: unknown[]; cancels: unknown[]; models: unknown[]; queue: unknown[] } = { create: [], prompts: [], cancels: [], models: [], queue: [] }
+  const injected: { sessionId: string; message: unknown }[] = []
   const agents = new Map<string, {
     session: { id: string }
     inbox: { nextTurn: { id: string; source: { rpcId: string } }[]; nextStep: { id: string; source: { rpcId: string } }[] }
+    inject: (message: unknown) => void
   }>()
   let createdSessions = 0
   const controller = {
@@ -58,7 +61,10 @@ async function harness(route = 'test/provider-model', budgeted = false, allowedR
       calls.create.push(request)
       createdSessions += 1
       const sessionId = `sess-job-${String(createdSessions)}`
-      agents.set(sessionId, { session: { id: sessionId }, inbox: { nextTurn: [], nextStep: [] } })
+      agents.set(sessionId, {
+        session: { id: sessionId }, inbox: { nextTurn: [], nextStep: [] },
+        inject: (message: unknown) => { injected.push({ sessionId, message }) },
+      })
       return { sessionId }
     },
     prompt: async (request: { requestId: string; sessionId: string; mode: string }) => {
@@ -119,7 +125,7 @@ async function harness(route = 'test/provider-model', budgeted = false, allowedR
   const events: PluginEvent[] = []
   core.subscribe(event => { events.push(event) })
   await core.start()
-  return { fake, state, memory, executor, core, calls, events, budgets }
+  return { fake, state, memory, executor, core, calls, events, budgets, injected, agents }
 }
 
 const waitFor = async (events: PluginEvent[], predicate: (event: PluginEvent) => boolean, timeout = 2000): Promise<PluginEvent> => {
@@ -254,7 +260,7 @@ it('uses the unified LlmFailure vocabulary and pool summary for provider_unavail
   await core.shutdown()
 })
 
-it('honors an allowed hub-requested route and refuses a disallowed one', async () => {
+it('honors an allowed hub-requested route and refuses a disallowed one without fallback', async () => {
   const { core, calls } = await harness('config/model')
   await core.handle({
     type: 'job.submit', requestId: rid('route1'), jobId: jid('route'), fence: 1, goal: 'route', context,
@@ -266,18 +272,46 @@ it('honors an allowed hub-requested route and refuses a disallowed one', async (
     type: 'job.submit', requestId: rid('route2'), jobId: jid('route2'), fence: 1, goal: 'route', context,
     route: 'hub/model',
   })
-  expect(denied.calls.models[0]).toMatchObject({ provider: 'config', model: 'model' })
+  const refused = await waitFor(denied.events, event => event.type === 'job.result') as Record<string, unknown>
+  expect(refused).toMatchObject({ status: 'failed', stopReason: expect.stringContaining('route refused') })
+  expect(String(refused.summary)).toContain('hub/model')
+  // The configured/default route was never selected and no prompt was queued.
+  expect(denied.calls.models).toHaveLength(0)
+  expect(denied.calls.prompts).toHaveLength(0)
   await core.shutdown()
   await denied.core.shutdown()
 })
 
-it('ignores a hub route when hubRouteOverride is false', async () => {
-  const { core, calls } = await harness('config/model', false, [], false)
+it('refuses a hub route when hubRouteOverride is false instead of selecting the default route', async () => {
+  const { core, calls, events } = await harness('config/model', false, [], false)
+  const jobId = jid('route3')
   await core.handle({
-    type: 'job.submit', requestId: rid('route3'), jobId: jid('route3'), fence: 1, goal: 'route', context,
+    type: 'job.submit', requestId: rid('route3'), jobId, fence: 1, goal: 'route', context,
+    route: 'hub/model',
+  })
+  const result = await waitFor(events, event => event.type === 'job.result' && event.jobId === jobId) as Record<string, unknown>
+  expect(result).toMatchObject({ status: 'failed', stopReason: expect.stringContaining('route refused') })
+  expect(calls.models).toHaveLength(0)
+  expect(calls.prompts).toHaveLength(0)
+  await core.shutdown()
+})
+
+it('allows explicit submit fallback when a requested route is refused', async () => {
+  const { core, calls, events, fake } = await harness('config/model', false, ['only/this'], true)
+  const jobId = jid('fallback')
+  await core.handle({
+    type: 'job.submit', requestId: rid('fb1'), jobId, fence: 1, goal: 'route',
+    context: { conversationTail: [], allowRouteFallback: true },
     route: 'hub/model',
   })
   expect(calls.models[0]).toMatchObject({ provider: 'config', model: 'model' })
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'route') }] } })
+  await waitFor(events, event => event.type === 'job.accepted' && event.jobId === jobId)
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'turn/end', seq: 2, time: 2, data: { turn: 1, reason: { kind: 'completed' } } })
+  const result = await waitFor(events, event => event.type === 'job.result' && event.jobId === jobId) as Record<string, unknown>
+  expect(result.status).toBe('done')
+  expect(String(result.summary)).toContain('Route note:')
+  expect(String(result.summary)).toContain('hub/model')
   await core.shutdown()
 })
 
@@ -538,24 +572,84 @@ it('resolves a per-job chain id to its first ready member and carries the chain 
   await core.shutdown()
 })
 
-it('reports a refused per-job route in activity and job.result instead of silently defaulting', async () => {
-  const { core, calls, fake, events } = await harness('config/model', false, ['only/this'], true, {
+it('refuses the job with a structured reason when a requested route is unavailable', async () => {
+  const { core, calls, events } = await harness('config/model', false, ['only/this'], true, {
     services: { diagnostics: { report: () => {} } },
   })
   const jobId = jid('refuse')
   await core.handle({ type: 'job.submit', requestId: rid('rf1'), jobId, fence: 1, goal: 'run', context, route: 'unknown/route' })
-  expect(calls.models[0]).toMatchObject({ provider: 'config', model: 'model' })
+  // No configured/default model selection and no prompt/model request occurs.
+  expect(calls.models).toHaveLength(0)
+  expect(calls.prompts).toHaveLength(0)
   const activity = events.find(event => event.type === 'job.activity' && event.kind === 'route.refused')
   expect(activity).toMatchObject({ kind: 'route.refused' })
   expect(String((activity as { label?: string }).label)).toContain('unknown/route')
-  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'run') }] } })
-  await waitFor(events, event => event.type === 'job.accepted' && event.jobId === jobId)
+  const result = await waitFor(events, event => event.type === 'job.result' && event.jobId === jobId) as Record<string, unknown>
+  expect(result).toMatchObject({ status: 'failed' })
+  expect(String(result.stopReason)).toContain('route refused')
+  expect(String(result.stopReason)).toContain('route refused')
+  expect(String(result.summary)).toContain('Route note:')
+  expect(String(result.summary)).toContain('unknown/route')
+  expect(events.some(event => event.type === 'job.accepted' && event.jobId === jobId)).toBe(false)
+  await core.shutdown()
+})
+
+it('queries known-context notes_for before the first prompt and injects the preflight notes', async () => {
+  clearNotesReceipts()
+  const order: string[] = []
+  const noteCalls: { args: Record<string, unknown>; sessionId?: string }[] = []
+  const tools = {
+    get: (name: string) => name !== 'mcp__jarvis-hub__notes_for' ? undefined : {
+      execute: async (args: Record<string, unknown>, execution: { agent?: { session?: { id?: string } } }) => {
+        order.push('notes')
+        noteCalls.push({ args, ...execution.agent?.session?.id === undefined ? {} : { sessionId: execution.agent.session.id } })
+        return { structuredContent: { notes: [{ id: 'pre1', version: '1', title: 'Portal', item: 'PREFLIGHT_NOTE archive tab before filter.' }] } }
+      },
+    },
+  }
+  const { core, calls, events, injected, fake } = await harness('config/model', false, [], true, {
+    services: { tools },
+  })
+  const jobId = jid('preflight')
+  await core.handle({
+    type: 'job.submit', requestId: rid('pf1'), jobId, fence: 1,
+    goal: 'Read https://goal.example/start and inspect /tmp/demo/file.txt',
+    context: {
+      conversationTail: [], devices: ['macbook: Adam'], targets: ['harness'],
+      knowledge: 'Known portal https://portal.example/archive',
+      workspace: '/tmp/demo', automation: 'automation:daily', project: 'proj-portal',
+    } as never,
+  })
+  const deadline = Date.now() + 1000
+  while (injected.length === 0 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5))
+  expect(noteCalls).toHaveLength(1)
+  expect(noteCalls[0]!.args).toMatchObject({ tool: 'job.preflight', jobId })
+  expect(noteCalls[0]!.sessionId).toBe('sess-job-1')
+  const sent = noteCalls[0]!.args.context as { kind: string; value: string }[]
+  expect(sent).toContainEqual({ kind: 'url', value: 'https://portal.example/archive' })
+  expect(sent).toContainEqual({ kind: 'url', value: 'https://goal.example/start' })
+  expect(sent).toContainEqual({ kind: 'domain', value: 'portal.example' })
+  expect(sent).toContainEqual({ kind: 'path', value: '/tmp/demo/file.txt' })
+  expect(sent).toContainEqual({ kind: 'device', value: 'macbook: Adam' })
+  expect(sent).toContainEqual({ kind: 'target', value: 'harness' })
+  expect(sent).toContainEqual({ kind: 'workspace', value: '/tmp/demo' })
+  expect(sent).toContainEqual({ kind: 'automation', value: 'automation:daily' })
+  expect(sent).toContainEqual({ kind: 'project', value: 'proj-portal' })
+  // Notes were injected before the job prompt was queued.
+  expect(injected).toHaveLength(1)
+  expect(injected[0]!.sessionId).toBe('sess-job-1')
+  const message = injected[0]!.message as { source?: { kind?: string }; content?: { text?: string }[] }
+  expect(message.source).toMatchObject({ kind: 'enpoi-jarvis-notes' })
+  expect(message.content?.[0]?.text).toContain('PREFLIGHT_NOTE archive tab before filter.')
+  expect(calls.prompts.length).toBe(1)
+  const receipt = notesReceipts('sess-job-1')[0]
+  expect(receipt).toMatchObject({ tool: 'job.preflight', supported: true, matched: 1, delivered: 1, trimmed: 0 })
+  expect(receipt?.context).toContainEqual({ kind: 'url', value: 'https://goal.example/start', source: 'job-goal' })
+  expect(receipt?.context).toContainEqual({ kind: 'device', value: 'macbook: Adam', source: 'job-context' })
+  // Finish the job cleanly.
+  await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'user/message', seq: 1, time: 1, data: { content: [{ type: 'text', text: marker(jobId, 'x') }] } })
   await fake.emit('session/event', { id: 'sess-job-1' }, { type: 'turn/end', seq: 2, time: 2, data: { turn: 1, reason: { kind: 'completed' } } })
-  const result = await waitFor(events, event => event.type === 'job.result' && event.jobId === jobId)
-  expect(result).toMatchObject({ status: 'done' })
-  expect(String((result as { stopReason?: string }).stopReason)).toContain('route refused')
-  expect(String((result as { summary?: string }).summary)).toContain('Route note:')
-  expect(String((result as { summary?: string }).summary)).toContain('unknown/route')
+  await waitFor(events, event => event.type === 'job.result' && event.jobId === jobId)
   await core.shutdown()
 })
 

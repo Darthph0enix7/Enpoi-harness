@@ -5,8 +5,8 @@
 import { expect, it } from 'vitest'
 import type { ContextRef } from '../src/context-extract.ts'
 import {
-  callHubNotesFor, HUB_NOTES_TOOL, NotesDedupe, notesToolAvailable, parseNotesResult,
-  renderNotes, resolveNotesSettings, triggerKeys, type NoteItem,
+  callHubNotesFor, clearNotesReceipts, deliveryContextForSession, HUB_NOTES_TOOL, NotesDedupe, notesReceipts,
+  notesToolAvailable, parseNotesResult, recordNotesReceipt, renderNotes, resolveNotesSettings, triggerKeys, type NoteItem,
 } from '../src/notes-injection.ts'
 
 const context: ContextRef[] = [
@@ -120,9 +120,54 @@ it('parses the hub notes_for response shape {notes:[{id,title,item,tokens,matche
     },
   }
   const parsed = parseNotesResult(raw)
-  expect(parsed).toEqual([{ label: 'Login', text: 'Example login uses SSO.' }])
+  expect(parsed).toEqual([{ id: 'n1', label: 'Login', text: 'Example login uses SSO.', matched: ['domain:example.com'] }])
   // An empty notes array must not fall back to the header text.
   expect(parseNotesResult({ structuredContent: { notes: [], text: '', status: 'ok' } })).toEqual([])
   // Plain text fallback stays supported for older hub builds.
   expect(parseNotesResult({ content: [{ type: 'text', text: '- Login: use SSO' }] })).toEqual([{ label: 'Login', text: 'use SSO' }])
+})
+
+it('dedupes by note id+version so a corrected note is delivered while an unchanged one is not', () => {
+  const dedupe = new NotesDedupe()
+  expect(dedupe.unseen('job1', [{ id: 'n1', version: '1', label: 'Login', text: 'Use old SSO.' }])).toHaveLength(1)
+  expect(dedupe.unseen('job1', [{ id: 'n1', version: '1', label: 'Login', text: 'Use old SSO.' }])).toEqual([])
+  expect(dedupe.unseen('job1', [{ id: 'n1', version: '2', label: 'Login', text: 'Use new SSO.' }])).toHaveLength(1)
+  // Legacy notes without ids keep label+text dedupe.
+  expect(dedupe.unseen('job2', [{ label: 'A', text: 'same' }])).toHaveLength(1)
+  expect(dedupe.unseen('job2', [{ label: 'A', text: 'same' }])).toEqual([])
+})
+
+it('records attempted/matched/delivered receipts and gathers session observed context', () => {
+  clearNotesReceipts()
+  const receipt = recordNotesReceipt({
+    jobId: 'job1', sessionId: 'sess-1', tool: 'mcp__browser__navigate',
+    context: [
+      { kind: 'url', value: 'https://user:pass@example.com/login?api_key=SECRET123', source: 'tool-arguments' },
+      { kind: 'domain', value: 'example.com', source: 'tool-arguments' },
+      { kind: 'path', value: '/tmp/work/app.ts', source: 'tool-result' },
+    ],
+    supported: true, matched: 2, matchedIds: ['n1', 'n2'], delivered: 1, deliveredIds: ['n1'], trimmed: 1,
+  })
+  expect(receipt).toMatchObject({ attempted: true, matched: 2, delivered: 1, trimmed: 1, tool: 'mcp__browser__navigate' })
+  expect(JSON.stringify(receipt)).not.toContain('user:pass')
+  expect(JSON.stringify(receipt)).not.toContain('SECRET123')
+  expect(notesReceipts('sess-1')).toHaveLength(1)
+  expect(notesReceipts('other')).toEqual([])
+  expect(deliveryContextForSession('sess-1')).toEqual([
+    { kind: 'url', value: 'https://[redacted]@example.com/login?api_key=[redacted]', source: 'tool-arguments' },
+    { kind: 'domain', value: 'example.com', source: 'tool-arguments' },
+    { kind: 'path', value: '/tmp/work/app.ts', source: 'tool-result' },
+  ])
+  clearNotesReceipts()
+  expect(notesReceipts()).toEqual([])
+})
+
+it('renderNotes reports which notes were actually delivered within the budget', () => {
+  const notes: NoteItem[] = [
+    { id: 'n1', label: 'A', text: 'one' },
+    { id: 'n2', label: 'B', text: 'two' },
+    { id: 'n3', label: 'C', text: 'three' },
+  ]
+  const rendered = renderNotes(notes, { tokenBudget: 600, maxNotes: 2, tool: 'read' })
+  expect(rendered?.notes.map(note => note.id)).toEqual(['n1', 'n2'])
 })

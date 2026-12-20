@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import {
-  clearGitRootCache, DEFAULT_NOTES_EXTRACTORS, extractContext, normalizeExtractors,
+  clearGitRootCache, DEFAULT_NOTES_EXTRACTORS, extractContext, extractKnownContext, normalizeContextRefs, normalizeExtractors,
 } from '../src/context-extract.ts'
 
 const roots: string[] = []
@@ -109,4 +109,73 @@ it('is data-driven: notes.extractors replaces/extends families without code chan
   // Malformed entries are dropped individually; non-array falls back to shipped defaults.
   expect(normalizeExtractors('nope')).toEqual(normalizeExtractors(DEFAULT_NOTES_EXTRACTORS))
   expect(normalizeExtractors([{ family: 'x', tools: [], fields: [] }, { family: 'y', tools: ['t'], fields: [{ kind: '' }] }])).toEqual([])
+})
+
+
+it('ships data-driven defaults for app/path/mcp/automation/workflow/peer context kinds', () => {
+  const mcp = extractContext({
+    name: 'mcp__custom__sync',
+    args: { server: 'custom', path: '/tmp/workspace/data.json', app: 'Notes' },
+  })
+  expect(values(mcp, 'mcp_server')).toContain('custom')
+  expect(values(mcp, 'path')).toContain('/tmp/workspace/data.json')
+  expect(values(mcp, 'app')).toContain('Notes')
+
+  const automation = extractContext({
+    name: 'automation_run',
+    args: { automationId: 'automation:daily-digest', step: 'collect' },
+  })
+  expect(values(automation, 'automation')).toEqual(['automation:daily-digest'])
+  expect(values(automation, 'automation_step')).toEqual(['collect'])
+
+  const workflow = extractContext({ name: 'skill', args: { name: 'portal-login' } })
+  expect(values(workflow, 'workflow')).toEqual(['portal-login'])
+
+  const peer = extractContext({ name: 'peer_create', args: { device: 'macbook: Adam', workspace: '/Users/adam/work' } })
+  expect(values(peer, 'device')).toEqual(['macbook: Adam'])
+  expect(values(peer, 'workspace')).toEqual(['/Users/adam/work'])
+
+  const app = extractContext({ name: 'app_focus', args: { appName: 'Calculator', bundleId: 'com.apple.calculator', path: '/Applications/Calculator.app' } })
+  expect(values(app, 'app')).toContain('Calculator')
+  expect(values(app, 'path')).toContain('/Applications/Calculator.app')
+})
+
+it('derives bounded known context from goal/context with provenance and optional structured fields', () => {
+  const known = extractKnownContext({
+    goal: 'Open https://portal.example/archive and inspect /tmp/demo/file.txt before filtering',
+    context: {
+      conversationTail: ['operator: use the portal note'],
+      knowledge: 'also https://known.example/docs',
+      devices: ['macbook: Adam'],
+      targets: ['harness'],
+      automation: 'automation:daily',
+      workspace: '/tmp/demo',
+      project: 'proj-portal',
+      workflow: 'portal-login',
+      urls: ['https://explicit.example/start'],
+      paths: ['/tmp/demo/file.txt'],
+    },
+  })
+  expect(known).toContainEqual({ kind: 'url', value: 'https://portal.example/archive', source: 'job-goal' })
+  expect(known).toContainEqual({ kind: 'domain', value: 'portal.example', source: 'job-goal' })
+  expect(known).toContainEqual({ kind: 'path', value: '/tmp/demo/file.txt', source: 'job-context' })
+  // A path only present in the goal is tagged job-goal.
+  expect(extractKnownContext({ goal: 'Inspect /tmp/goal-only/file.txt' })).toContainEqual({ kind: 'path', value: '/tmp/goal-only/file.txt', source: 'job-goal' })
+  expect(known).toContainEqual({ kind: 'url', value: 'https://known.example/docs', source: 'job-context' })
+  expect(known).toContainEqual({ kind: 'url', value: 'https://explicit.example/start', source: 'job-context' })
+  expect(known).toContainEqual({ kind: 'device', value: 'macbook: Adam', source: 'job-context' })
+  expect(known).toContainEqual({ kind: 'target', value: 'harness', source: 'job-context' })
+  expect(known).toContainEqual({ kind: 'automation', value: 'automation:daily', source: 'job-context' })
+  expect(known).toContainEqual({ kind: 'workspace', value: '/tmp/demo', source: 'job-context' })
+  expect(known).toContainEqual({ kind: 'project', value: 'proj-portal', source: 'job-context' })
+  expect(known).toContainEqual({ kind: 'workflow', value: 'portal-login', source: 'job-context' })
+  // Dedupe keeps one entry per kind+value and the cap bounds the list.
+  expect(new Set(known.map(entry => `${entry.kind}\u0000${entry.value}`)).size).toBe(known.length)
+  expect(extractKnownContext({ goal: 'https://a.example/x', maxEntries: 2 }).length).toBeLessThanOrEqual(2)
+  // Normalize optional typed context refs safely.
+  expect(normalizeContextRefs([
+    { kind: 'url', value: 'https://x.example', source: 'tool-result' },
+    { kind: 'url', value: 'https://x.example', source: 'session' },
+    { kind: '', value: 'skip' },
+  ])).toEqual([{ kind: 'url', value: 'https://x.example', source: 'tool-result' }])
 })
