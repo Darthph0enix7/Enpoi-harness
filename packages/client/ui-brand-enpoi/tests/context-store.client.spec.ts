@@ -138,8 +138,10 @@ describe('context-store writes', () => {
     store.resetContextGroup('memory')
     await settleFor(() => mutateBodies(fetchMock).length >= 2)
     expect(mutateBodies(fetchMock)[1]!.payload.args.ops).toEqual([
-      { op: 'set', path: ['parameters', 'memory', 'retrieverTopK'], value: 10 },
-      { op: 'set', path: ['parameters', 'memory', 'retrieverCharBudget'], value: 1_200 },
+      { op: 'set', path: ['parameters', 'memory', 'retrieverTopK'], value: 20 },
+      { op: 'set', path: ['parameters', 'memory', 'retrieverCharBudget'], value: 20_000 },
+      { op: 'set', path: ['parameters', 'memory', 'retrieverItemChars'], value: 4_000 },
+      { op: 'set', path: ['parameters', 'memory', 'getMaxIds'], value: 100 },
     ])
   })
 

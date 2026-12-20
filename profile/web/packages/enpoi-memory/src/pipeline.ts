@@ -9,6 +9,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 import { AUTOMATED_ORIGINS, CATEGORIES, KEEPER_ALLOWED, type ClaimRow, type Origin, type State, type Trust } from './db'
 import { containsSecret } from './secret-guard'
+import { MEMORY_CONFIG_DEFAULTS } from './config'
 
 export interface ClaimInput {
   fact: string
@@ -26,7 +27,11 @@ export interface IntakeOptions {
   provenance?: string
 }
 
-const FACT_CAP = 400
+/** Options for one pipeline instance. */
+export interface PipelineOptions {
+  /** Maximum characters accepted for one fact (default 8 000). */
+  factMaxChars?: number
+}
 
 export function claimHash(fact: string, category: string): string {
   return createHash('sha256').update(`${fact}::${category}`).digest('hex').slice(0, 12)
@@ -42,8 +47,12 @@ class Mutex {
   }
 }
 
-export function makePipeline(db: DatabaseSync) {
+export function makePipeline(db: DatabaseSync, options: PipelineOptions = {}) {
   const mutex = new Mutex()
+  const requestedCap = options.factMaxChars
+  const factCap = typeof requestedCap === 'number' && Number.isFinite(requestedCap) && requestedCap >= 100
+    ? Math.floor(requestedCap)
+    : MEMORY_CONFIG_DEFAULTS.factMaxChars
 
   function txn(fn: () => void): void {
     db.exec('BEGIN IMMEDIATE')
@@ -75,7 +84,7 @@ export function makePipeline(db: DatabaseSync) {
       txn(() => {
         for (const c of claims) {
           const fact = String(c.fact ?? '').trim()
-          if (fact.length === 0 || fact.length > FACT_CAP) continue
+          if (fact.length === 0 || fact.length > factCap) continue
           if (containsSecret(fact)) continue
           let category = String(c.category ?? 'PROJECT').toUpperCase()
           if (!(CATEGORIES as readonly string[]).includes(category)) category = 'PROJECT'

@@ -21,13 +21,21 @@ import type { ClaimRow } from './db'
 
 /** Doc 38 memory parameters — resolved fresh per call (hot-swap). */
 export interface MemoryParams {
+  /** Maximum ranked facts returned by one memory_search (default 20). */
   retrieverTopK: number
+  /** Total characters of fact text returned by one memory_search (default 20 000). */
   retrieverCharBudget: number
+  /** Per-fact excerpt cap before truncation with an expansion marker (default 4 000). */
+  retrieverItemChars: number
+  /** Maximum ids accepted by one memory_get batch call (default 100). */
+  getMaxIds: number
 }
 
 export const MEMORY_PARAM_DEFAULTS: MemoryParams = {
-  retrieverTopK: 10,
-  retrieverCharBudget: 1200,
+  retrieverTopK: 20,
+  retrieverCharBudget: 20_000,
+  retrieverItemChars: 4_000,
+  getMaxIds: 100,
 }
 
 /**
@@ -51,8 +59,10 @@ export function getMemoryParams(ctx: unknown): MemoryParams {
     const clamp = (v: unknown, fallback: number, min: number, max: number): number =>
       typeof v === 'number' && !Number.isNaN(v) ? Math.min(max, Math.max(min, v)) : fallback
     return {
-      retrieverTopK: clamp(p.retrieverTopK, d.retrieverTopK, 1, 20),
-      retrieverCharBudget: clamp(p.retrieverCharBudget, d.retrieverCharBudget, 200, 4000),
+      retrieverTopK: clamp(p.retrieverTopK, d.retrieverTopK, 1, 50),
+      retrieverCharBudget: clamp(p.retrieverCharBudget, d.retrieverCharBudget, 200, 200_000),
+      retrieverItemChars: clamp(p.retrieverItemChars, d.retrieverItemChars, 200, 50_000),
+      getMaxIds: clamp(p.getMaxIds, d.getMaxIds, 1, 500),
     }
   } catch {
     return d
@@ -237,14 +247,14 @@ interface ScoredClaim extends RankedClaim {
 }
 
 /** One FTS query against `claims`, scoped by the caller's workspace. */
-function ftsRows(db: DatabaseSync, match: string, scope?: MemoryScope): Array<ClaimRow & { rank: number }> {
+function ftsRows(db: DatabaseSync, match: string, scope: MemoryScope | undefined, candidateLimit: number): Array<ClaimRow & { rank: number }> {
   const filter = compactionScopeClause(scope)
   return db.prepare(`
     SELECT c.*, bm25(claims_fts) AS rank
     FROM claims_fts JOIN claims c ON c.rowid = claims_fts.rowid
     WHERE claims_fts MATCH ? AND c.state IN ('committed','tentative')${filter.sql === '' ? '' : ` AND ${filter.sql}`}
-    ORDER BY rank LIMIT 20
-  `).all(match, ...filter.params) as unknown as Array<ClaimRow & { rank: number }>
+    ORDER BY rank LIMIT ?
+  `).all(match, ...filter.params, candidateLimit) as unknown as Array<ClaimRow & { rank: number }>
 }
 
 /** Bounded weight for a same-project tie-break; relevance still dominates. */
@@ -300,20 +310,27 @@ function recencyFactor(stamp: number, oldest: number, newest: number): number {
  * @param scope - workspace scope for compaction-origin rows.
  * @returns ranked claims, best first.
  */
-export function searchMemory(db: DatabaseSync, query: string, limit = 10, scope?: MemoryScope): RankedClaim[] {
+export function searchMemory(db: DatabaseSync, query: string, limit = 20, scope?: MemoryScope): RankedClaim[] {
   const rankTerms = queryRankTokens(query)
   const terms = dedupeTerms(rankTerms)
   const match = sanitizeFtsQuery(query)
   if (match === '' || terms.length === 0) return []
   if (!Number.isFinite(limit) || limit < 1) return []
   const take = Math.floor(limit)
-  let rows = ftsRows(db, match, scope)
+  const candidateLimit = Math.max(200, take * 5)
+  let rows = ftsRows(db, match, scope, candidateLimit)
   if (rows.length === 0 && terms.length > 1) {
     const fallbackTerms = terms.slice(0, MAX_COVERAGE_FALLBACK_TERMS)
     const orMatch = terms.length === 2
       ? fallbackTerms.map(quotedTerm).join(' OR ')
       : coverageFallbackMatch(fallbackTerms)
-    rows = ftsRows(db, orMatch, scope)
+    rows = ftsRows(db, orMatch, scope, candidateLimit)
+    // Last-resort broad recall: when no row shares two terms, accept any
+    // content term so a sparse store still returns useful candidates instead
+    // of an empty or single-item result; coverage still ranks multi-term rows first.
+    if (rows.length === 0 && terms.length > 2) {
+      rows = ftsRows(db, fallbackTerms.map(quotedTerm).join(' OR '), scope, candidateLimit)
+    }
   }
   if (rows.length === 0) return []
   const phrase = rankTerms.join(' ')
@@ -456,6 +473,68 @@ export function fitToCharBudget<T extends { readonly fact: string }>(
     const cost = hit.fact.length
     if (kept.length > 0 && used + cost > limit) break
     kept.push(hit)
+    used += cost
+  }
+  return { hits: kept, omitted: hits.length - kept.length }
+}
+
+/** Explicit marker appended to one truncated memory excerpt. */
+export function memoryTruncationMarker(id: string): string {
+  return `\n[truncated, expand with memory_get id=${id}]`
+}
+
+/**
+ * Truncate one fact to `maxChars` with an explicit expansion marker naming the
+ * fact id. Facts at or under the cap are returned unchanged.
+ * @param fact - full fact text.
+ * @param id - fact id used in the expansion marker.
+ * @param maxChars - character ceiling including the marker.
+ * @returns the bounded excerpt.
+ */
+export function truncateMemoryExcerpt(fact: string, id: string, maxChars: number): string {
+  if (!Number.isFinite(maxChars) || fact.length <= maxChars) return fact
+  const marker = memoryTruncationMarker(id)
+  const limit = Math.floor(maxChars)
+  if (limit <= marker.length) return marker.trimStart()
+  return `${fact.slice(0, limit - marker.length).trimEnd()}${marker}`
+}
+
+/** Ranked hits fitted to the total character budget with per-item excerpts. */
+export interface ExcerptBudgetFit<T> {
+  /** Hits included in rank order; a long fact carries the expansion marker. */
+  readonly hits: T[]
+  /** Ranked hits left out because the budget was already spent. */
+  readonly omitted: number
+}
+
+/**
+ * Apply the retrieval character budget to ranked hits while keeping each
+ * excerpt within `itemChars`; an over-long fact is truncated with an explicit
+ * `memory_get id=…` marker so the model can expand it. The top-ranked hit is
+ * always included (its excerpt is capped by the total budget when the budget is
+ * smaller than `itemChars`). Whole excerpts are then included in rank order
+ * until the next one would cross the total character budget.
+ * @param hits - ranked hits (each needs an `id` and `fact`).
+ * @param budget - maximum total fact characters to include.
+ * @param itemChars - per-fact excerpt cap before truncation.
+ * @returns the included hits and the number of ranked hits omitted.
+ */
+export function fitHitsToExcerptBudget<T extends { readonly id: string; readonly fact: string }>(
+  hits: readonly T[],
+  budget: number,
+  itemChars: number,
+): ExcerptBudgetFit<T> {
+  if (hits.length === 0) return { hits: [], omitted: 0 }
+  const limit = Number.isFinite(budget) && budget > 0 ? Math.floor(budget) : 0
+  const itemLimit = Number.isFinite(itemChars) && itemChars > 0 ? Math.floor(itemChars) : Number.POSITIVE_INFINITY
+  const kept: T[] = []
+  let used = 0
+  for (const hit of hits) {
+    const cap = kept.length === 0 && limit > 0 ? Math.min(itemLimit, limit) : itemLimit
+    const fact = truncateMemoryExcerpt(hit.fact, hit.id, cap)
+    const cost = fact.length
+    if (kept.length > 0 && used + cost > limit) break
+    kept.push({ ...hit, fact })
     used += cost
   }
   return { hits: kept, omitted: hits.length - kept.length }

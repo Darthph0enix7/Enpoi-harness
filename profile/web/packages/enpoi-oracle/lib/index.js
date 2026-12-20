@@ -17,6 +17,8 @@ var ChildTurnTimeoutError = class extends Error {
     this.messageId = messageId;
     this.name = "ChildTurnTimeoutError";
   }
+  childId;
+  messageId;
 };
 var ChildTurnUnavailableError = class extends Error {
   /**
@@ -31,6 +33,9 @@ var ChildTurnUnavailableError = class extends Error {
     this.reason = reason;
     this.name = "ChildTurnUnavailableError";
   }
+  childId;
+  messageId;
+  reason;
 };
 var DEFAULT_CHILD_ABSENCE_GRACE_MS = 3e4;
 function textOfContent(blocks) {
@@ -740,6 +745,7 @@ var OracleNoticeRail = class {
   constructor(ctx) {
     this.ctx = ctx;
   }
+  ctx;
   pending = /* @__PURE__ */ new Map();
   delivered = /* @__PURE__ */ new Map();
   cancelled = /* @__PURE__ */ new Map();
@@ -1377,6 +1383,7 @@ var EVIDENCE_CHILD_DENY = [
   "ask_user_question",
   "memory_save",
   "memory_search",
+  "memory_get",
   "memory_rescind",
   "memory_confirm",
   "interrupt_agent",

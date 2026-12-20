@@ -606,17 +606,26 @@ export function ContextSettings({
             label={t('memTopKLabel')}
             value={settings.memory.retrieverTopK}
             min={1}
-            max={20}
+            max={50}
             onCommit={(display) => { setContextParam('memory', 'retrieverTopK', display) }}
           />
           <NumberField
             label={t('memCharsLabel')}
             value={settings.memory.retrieverCharBudget}
             min={200}
-            max={4_000}
+            max={200_000}
             step={100}
             unit="ch"
             onCommit={(display) => { setContextParam('memory', 'retrieverCharBudget', display) }}
+          />
+          <NumberField
+            label={t('memItemCharsLabel')}
+            value={settings.memory.retrieverItemChars}
+            min={200}
+            max={50_000}
+            step={100}
+            unit="ch"
+            onCommit={(display) => { setContextParam('memory', 'retrieverItemChars', display) }}
           />
         </div>
       </section>

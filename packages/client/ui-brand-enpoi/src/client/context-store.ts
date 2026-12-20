@@ -58,6 +58,8 @@ export interface LegacyCompactionSettings {
 export interface MemorySettings {
   retrieverTopK: number
   retrieverCharBudget: number
+  retrieverItemChars: number
+  getMaxIds: number
 }
 
 /** v2 compartment/facts budgets (`parameters.context.compartments`). */
@@ -179,7 +181,7 @@ export const CONTEXT_DEFAULTS: ContextSettingsView = {
     pruneHeadChars: 4_096,
     pruneTailChars: 1_024,
   },
-  memory: { retrieverTopK: 10, retrieverCharBudget: 1_200 },
+  memory: { retrieverTopK: 20, retrieverCharBudget: 20_000, retrieverItemChars: 4_000, getMaxIds: 100 },
 }
 
 const ORCHESTRATION_NS = 'enpoi-orchestration'

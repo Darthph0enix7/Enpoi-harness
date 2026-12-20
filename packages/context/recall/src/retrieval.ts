@@ -477,6 +477,10 @@ function renderPointer(hit: RecallHit): string {
   }
   const supersededBy = hit.data?.supersededBy
   if (hit.status === 'superseded' && typeof supersededBy === 'string') parts.push(`→ replaced by ${supersededBy}`)
+  if (hit.source === 'memory' && hit.sourceId !== '') parts.push(`memory_get ids=${JSON.stringify([hit.sourceId])}`)
+  if (hit.source === 'board') parts.push('board_read')
+  if (hit.source === 'keeper') parts.push('ctx_search source=keeper')
+  if (parts.length === 0 && hit.sourceId !== '') parts.push(`source ${hit.source}:${hit.sourceId.slice(0, 32)}`)
   return parts.length > 0 ? `[${parts.join(' · ')}]` : ''
 }
 
@@ -515,7 +519,7 @@ export function renderSearch(
       const sessionLabel = hit.sessionId === '' ? 'session unknown' : `session ${hit.sessionId.slice(0, 8)}`
       const turnLabel = hit.turn === undefined ? '' : ` turn ${hit.turn}`
       lines.push(` ${marker} ${status.padEnd(9)} ${hit.source}  ${absoluteDate(hit.createdAt)} (${formatAge(now, hit.createdAt)}) · ${sessionLabel}${turnLabel} · ${actor}`)
-      const snippetChars = Math.max(80, options?.snippetChars ?? 320)
+      const snippetChars = Math.max(80, options?.snippetChars ?? 1_200)
       const quote = hit.text.split('\n').map(part => part.trim()).find(part => part.length > 0)?.slice(0, snippetChars) ?? ''
       if (quote.length > 0) lines.push(`   ${JSON.stringify(quote)}`)
       const pointer = renderPointer(hit)

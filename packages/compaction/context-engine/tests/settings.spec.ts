@@ -28,8 +28,10 @@ describe('context settings namespace', () => {
     expect(settings.modelSwitch).toMatchObject({ keeperTimeoutMs: 120_000 })
     expect(settings.subagents).toMatchObject({ keeper: 'deterministic' })
     expect(settings.compartments).toMatchObject({ pasteKeepChars: 2_000, detReportChars: 2_000, factsTokens: 4_000, budgetRatio: 0.18 })
-    expect(settings.board).toMatchObject({ ratio: 0.01, min: 600, max: 3_000, subagentsWrite: false })
-    expect(settings.recall).toMatchObject({ hintCount: 4, hintTokens: 800, snippetChars: 320, recencyHalfLifeDays: 30, supersedeSim: 0.86 })
+    expect(settings.board).toMatchObject({ ratio: 0.05, min: 2_000, max: 12_000, subagentsWrite: false })
+    expect(settings.recall).toMatchObject({
+      hintCount: 4, hintTokens: 1_200, snippetChars: 1_200, recencyHalfLifeDays: 30, supersedeSim: 0.86,
+    })
     expect(settings.embeddings).toMatchObject({ model: 'auto', idleUnloadSec: 300, indexDuringTurns: false })
     expect(settings.media).toMatchObject({ index: 'captions', maxMB: 200 })
     expect(settings.storage.maxProjectMB).toBe(512)

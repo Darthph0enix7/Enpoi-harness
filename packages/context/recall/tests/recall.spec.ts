@@ -368,7 +368,7 @@ describe('hints', () => {
     expect(excluded).toBeUndefined()
   })
 
-  it('renders a clean one-line gist, caps at three, and adds a ctx_expand pointer', () => {
+  it('renders a clean one-line gist, caps at five, and adds a ctx_expand pointer', () => {
     const hits = Array.from({ length: 5 }, (_, index) => ({
       key: `user-message:seq:${index}`,
       source: 'user-message' as const,
@@ -383,20 +383,20 @@ describe('hints', () => {
     }))
     const result = { hits, mode: 'keyword' as const, fallback: true, now: new Date(), scope: 'project' as const }
     const block = selectHints(result, '', { hintCount: 5, hintThreshold: 0 })
-    expect(block?.counts).toBe(3)
+    expect(block?.counts).toBe(5)
     expect(block?.text).not.toContain('**')
     expect(block?.text).not.toContain('`')
     expect(block?.text).toContain('ctx_expand')
     expect(block?.text).toContain('seqFrom=10')
     // Gist cut on a word/sentence boundary, never mid-word with an ellipsis.
     for (const line of block?.text.split('\n').slice(1) ?? []) {
-      expect(line.length).toBeLessThan(400)
+      expect(line.length).toBeLessThan(500)
       expect(line).toMatch(/…|\[$/)
     }
   })
 
   it('drops weak hits below the default threshold and skips an item the user literally repeated', () => {
-    const weak = { key: 'ledger:W', source: 'ledger' as const, sourceId: 'W', sessionId: 's', text: 'weak noise', createdAt: '2026-12-01T00:00:00.000Z', status: 'active' as const, score: 0.02, data: { subject: 'weak noise' } }
+    const weak = { key: 'ledger:W', source: 'ledger' as const, sourceId: 'W', sessionId: 's', text: 'weak noise', createdAt: '2026-12-01T00:00:00.000Z', status: 'active' as const, score: 0.01, data: { subject: 'weak noise' } }
     const result = { hits: [weak], mode: 'keyword' as const, fallback: true, now: new Date(), scope: 'project' as const }
     expect(selectHints(result, '', { hintCount: 2 })).toBeUndefined()
     const quoted = {

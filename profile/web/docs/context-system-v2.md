@@ -159,16 +159,16 @@ indexed only when `context.media.index` is on.
 | `modelSwitch.keeperTimeoutMs` | 120000 | synchronous switch fold |
 | `subagents.keeper` | `deterministic` | child fold tier |
 | `subagents.briefing` | true | deliver the project briefing to children |
-| `subagents.briefingTokens` | auto | briefing ceiling (`min(6k, 5% window)`) |
+| `subagents.briefingTokens` | auto | briefing ceiling (`min(12k, 8% window)`) |
 | `subagents.briefingRoles` | all | roles that receive it |
 | `compartments.budgetRatio` | 0.18 | L4 budget |
 | `compartments.factsTokens` | 4000 | deterministic facts appendix |
 | `compartments.detReportChars` | 2000 | R/S cut |
 | `compartments.pasteKeepChars` | 2000 | paste head kept in a digest |
-| `board.ratio` / `min` / `max` | 0.01 / 2000 / 3000 | board budget |
+| `board.ratio` / `min` / `max` | 0.05 / 2000 / 12000 | board budget |
 | `board.subagentsWrite` | false | attributed child writes |
-| `recall.hints` / `hintCount` / `hintTokens` | true / 4 / 800 | user-message hints |
-| `recall.snippetChars` | 320 | quoted context in results |
+| `recall.hints` / `hintCount` / `hintTokens` | true / 4 / 1200 | user-message hints |
+| `recall.snippetChars` | 1200 | quoted context in results |
 | `recall.preEditHints` | true | ledger hint before edit/write |
 | `recall.recencyHalfLifeDays` | 30 | ranking decay |
 | `recall.supersedeSim` | 0.86 | supersession similarity |
@@ -184,8 +184,12 @@ indexed only when `context.media.index` is on.
 | `spill.inlineTokens` | auto | spill threshold |
 | `spill.expireUnreferencedDays` | 30 | spill retention |
 
-Recall also reads `context.recall.enabled`, `ftsTopN` (50) and `vectorWeight`
-(2) from its plugin config. Every value is data with a shipped default; a
+Recall also reads `context.recall.enabled`, `ftsTopN` (50), `vectorWeight`
+(2), `defaultLimit` (20, clamped 1–50), `hintCount` (3, capped 5), `hintTokens` (1200),
+`snippetChars` (1200) and `hintThreshold` (0.02) from its plugin config.
+Memory parameters live under `enpoi-orchestration.parameters.memory`
+(`retrieverTopK` 20, `retrieverCharBudget` 20000, `retrieverItemChars` 4000,
+`getMaxIds` 100). Every value is data with a shipped default; a
 deployment overrides it in the settings document (Settings → Context, or a
 fenced `settings.mutate`).
 

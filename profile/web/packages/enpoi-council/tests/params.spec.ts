@@ -107,7 +107,7 @@ describe('getMemoryParams (doc 38 hot-swap)', () => {
   it('clamps out-of-range values', () => {
     const ctx = settingsCtx({ memory: { retrieverTopK: 99, retrieverCharBudget: 1 } })
     const p = getMemoryParams(ctx as never)
-    expect(p.retrieverTopK).toBe(20)
+    expect(p.retrieverTopK).toBe(50)
     expect(p.retrieverCharBudget).toBe(200)
   })
 })

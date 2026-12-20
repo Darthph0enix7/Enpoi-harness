@@ -556,6 +556,7 @@ export const ROLE_CHILD_ALLOW: Readonly<Record<string, readonly string[]>> = Obj
     'edit',
     'glob',
     'grep',
+    'memory_get',
     'memory_save',
     'memory_search',
     'read',
@@ -587,6 +588,7 @@ export const ROLE_CHILD_ALLOW: Readonly<Record<string, readonly string[]>> = Obj
     'custom_research-verify', // Mechanically verify a claim against its source.
     'glob', // Resolve the files a structural question spans.
     'grep', // Locate definitions, call sites, and usages.
+    'memory_get', // Expand a truncated memory excerpt or batch of facts.
     'memory_save', // Record a durable finding for the orchestrator.
     'memory_search', // Consult prior findings before re-mapping.
     'read', // Read the code being explained.
@@ -611,6 +613,7 @@ export const ROLE_CHILD_ALLOW: Readonly<Record<string, readonly string[]>> = Obj
     'job_kill',
     'job_list',
     'job_output',
+    'memory_get', // Expand a truncated memory excerpt or batch of facts.
     'memory_save', // Record a durable finding the orchestrator should keep.
     'memory_search', // Consult prior findings before re-implementing.
     'read', // Read the code being changed.
@@ -626,6 +629,7 @@ export const ROLE_CHILD_ALLOW: Readonly<Record<string, readonly string[]>> = Obj
     'glob',
     'grep',
     'memory_confirm',
+    'memory_get',
     'memory_rescind',
     'memory_save',
     'memory_search',

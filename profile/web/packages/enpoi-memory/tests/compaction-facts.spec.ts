@@ -577,6 +577,7 @@ describe('memory config', () => {
       compactionFactsMax: 12,
       compactionFactsNearDuplicate: 0.8,
       scopeCompactionFactsToWorkspace: true,
+      factMaxChars: 8_000,
     })
   })
 
@@ -587,6 +588,9 @@ describe('memory config', () => {
     expect(resolveMemoryConfig({ compactionFactsNearDuplicate: 0 }).compactionFactsNearDuplicate).toBe(0.5)
     expect(resolveMemoryConfig({ compactionFactsNearDuplicate: 5 }).compactionFactsNearDuplicate).toBe(1)
     expect(resolveMemoryConfig({ compactionFactsMax: 'x' as unknown as number }).compactionFactsMax).toBe(12)
+    expect(resolveMemoryConfig({ factMaxChars: 1 }).factMaxChars).toBe(100)
+    expect(resolveMemoryConfig({ factMaxChars: 999_999 }).factMaxChars).toBe(50_000)
+    expect(resolveMemoryConfig({ factMaxChars: 1200.9 }).factMaxChars).toBe(1200)
     expect(resolveMemoryConfig({ compactionFacts: 'yes' as unknown as boolean }).compactionFacts).toBe(true)
   })
 })

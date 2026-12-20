@@ -66,7 +66,7 @@ export const ORCHESTRATION_DEFAULTS: Readonly<Record<string, Readonly<Record<str
     pruneHeadChars: 4096,
     pruneTailChars: 1024,
   },
-  memory: { retrieverTopK: 10, retrieverCharBudget: 1200 },
+  memory: { retrieverTopK: 20, retrieverCharBudget: 20_000, retrieverItemChars: 4_000, getMaxIds: 100 },
   oracle: { timeoutMs: 120_000 },
   // Context System v2 engine switch (the rest of `parameters.context` keeps
   // its engine defaults; the Web Settings → Context section edits it fully).
@@ -108,8 +108,10 @@ export const ORCHESTRATION_GROUPS: Readonly<Record<string, readonly Orchestratio
     { group: 'compaction', key: 'pruneTailChars', label: 'Prune tail', hint: 'Characters kept from the end', kind: 'number', min: 0, max: 100_000, step: 128, format: v => `${v.toLocaleString()} ch` },
   ],
   memory: [
-    { group: 'memory', key: 'retrieverTopK', label: 'Retriever top K', hint: 'Memory hits per recall', kind: 'number', min: 1, max: 20 },
-    { group: 'memory', key: 'retrieverCharBudget', label: 'Char budget', hint: 'Characters of memory per recall', kind: 'number', min: 200, max: 4000, step: 100 },
+    { group: 'memory', key: 'retrieverTopK', label: 'Retriever top K', hint: 'Memory hits per recall', kind: 'number', min: 1, max: 50 },
+    { group: 'memory', key: 'retrieverCharBudget', label: 'Char budget', hint: 'Characters of memory per recall', kind: 'number', min: 200, max: 200000, step: 100 },
+    { group: 'memory', key: 'retrieverItemChars', label: 'Excerpt chars', hint: 'Per-fact excerpt before truncation', kind: 'number', min: 200, max: 50000, step: 100 },
+    { group: 'memory', key: 'getMaxIds', label: 'Batch ids', hint: 'Max ids in one memory_get', kind: 'number', min: 1, max: 500 },
   ],
   oracle: [
     { group: 'oracle', key: 'timeoutMs', label: 'Consultation timeout', hint: 'Oracle review deadline', kind: 'number', min: 30_000, max: 300_000, step: 10_000, format: seconds },

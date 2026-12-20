@@ -7,7 +7,8 @@ var MEMORY_CONFIG_DEFAULTS = {
   compactionFactsIncludeChildSessions: false,
   compactionFactsMax: 12,
   compactionFactsNearDuplicate: 0.8,
-  scopeCompactionFactsToWorkspace: true
+  scopeCompactionFactsToWorkspace: true,
+  factMaxChars: 8e3
 };
 function clamp(value, fallback, min, max) {
   return typeof value === "number" && !Number.isNaN(value) ? Math.min(max, Math.max(min, value)) : fallback;
@@ -19,7 +20,8 @@ function resolveMemoryConfig(config) {
     compactionFactsIncludeChildSessions: typeof config?.compactionFactsIncludeChildSessions === "boolean" ? config.compactionFactsIncludeChildSessions : d.compactionFactsIncludeChildSessions,
     compactionFactsMax: Math.trunc(clamp(config?.compactionFactsMax, d.compactionFactsMax, 1, 40)),
     compactionFactsNearDuplicate: clamp(config?.compactionFactsNearDuplicate, d.compactionFactsNearDuplicate, 0.5, 1),
-    scopeCompactionFactsToWorkspace: typeof config?.scopeCompactionFactsToWorkspace === "boolean" ? config.scopeCompactionFactsToWorkspace : d.scopeCompactionFactsToWorkspace
+    scopeCompactionFactsToWorkspace: typeof config?.scopeCompactionFactsToWorkspace === "boolean" ? config.scopeCompactionFactsToWorkspace : d.scopeCompactionFactsToWorkspace,
+    factMaxChars: Math.trunc(clamp(config?.factMaxChars, d.factMaxChars, 100, 5e4))
   };
 }
 
@@ -31,8 +33,10 @@ import {
 // src/retriever.ts
 import { readOrchestrationDocument } from "dsh-enpoi-contracts";
 var MEMORY_PARAM_DEFAULTS = {
-  retrieverTopK: 10,
-  retrieverCharBudget: 1200
+  retrieverTopK: 20,
+  retrieverCharBudget: 2e4,
+  retrieverItemChars: 4e3,
+  getMaxIds: 100
 };
 function getMemoryParams(ctx) {
   const d = MEMORY_PARAM_DEFAULTS;
@@ -43,8 +47,10 @@ function getMemoryParams(ctx) {
     if (p === void 0 || typeof p !== "object") return d;
     const clamp2 = (v, fallback, min, max) => typeof v === "number" && !Number.isNaN(v) ? Math.min(max, Math.max(min, v)) : fallback;
     return {
-      retrieverTopK: clamp2(p.retrieverTopK, d.retrieverTopK, 1, 20),
-      retrieverCharBudget: clamp2(p.retrieverCharBudget, d.retrieverCharBudget, 200, 4e3)
+      retrieverTopK: clamp2(p.retrieverTopK, d.retrieverTopK, 1, 50),
+      retrieverCharBudget: clamp2(p.retrieverCharBudget, d.retrieverCharBudget, 200, 2e5),
+      retrieverItemChars: clamp2(p.retrieverItemChars, d.retrieverItemChars, 200, 5e4),
+      getMaxIds: clamp2(p.getMaxIds, d.getMaxIds, 1, 500)
     };
   } catch {
     return d;
@@ -241,14 +247,14 @@ function jaccard(left, right) {
   const union = a.size + b.size - shared;
   return union === 0 ? 0 : shared / union;
 }
-function ftsRows(db, match, scope) {
+function ftsRows(db, match, scope, candidateLimit) {
   const filter = compactionScopeClause(scope);
   return db.prepare(`
     SELECT c.*, bm25(claims_fts) AS rank
     FROM claims_fts JOIN claims c ON c.rowid = claims_fts.rowid
     WHERE claims_fts MATCH ? AND c.state IN ('committed','tentative')${filter.sql === "" ? "" : ` AND ${filter.sql}`}
-    ORDER BY rank LIMIT 20
-  `).all(match, ...filter.params);
+    ORDER BY rank LIMIT ?
+  `).all(match, ...filter.params, candidateLimit);
 }
 var PROJECT_MATCH_BOOST = 1.1;
 var PROJECT_MISMATCH_FACTOR = 0.95;
@@ -276,18 +282,22 @@ function recencyFactor(stamp, oldest, newest) {
   if (newest <= oldest) return 1;
   return 1 + RECENCY_TIE_BOOST * ((stamp - oldest) / (newest - oldest));
 }
-function searchMemory(db, query, limit = 10, scope) {
+function searchMemory(db, query, limit = 20, scope) {
   const rankTerms = queryRankTokens(query);
   const terms = dedupeTerms(rankTerms);
   const match = sanitizeFtsQuery(query);
   if (match === "" || terms.length === 0) return [];
   if (!Number.isFinite(limit) || limit < 1) return [];
   const take = Math.floor(limit);
-  let rows = ftsRows(db, match, scope);
+  const candidateLimit = Math.max(200, take * 5);
+  let rows = ftsRows(db, match, scope, candidateLimit);
   if (rows.length === 0 && terms.length > 1) {
     const fallbackTerms = terms.slice(0, MAX_COVERAGE_FALLBACK_TERMS);
     const orMatch = terms.length === 2 ? fallbackTerms.map(quotedTerm).join(" OR ") : coverageFallbackMatch(fallbackTerms);
-    rows = ftsRows(db, orMatch, scope);
+    rows = ftsRows(db, orMatch, scope, candidateLimit);
+    if (rows.length === 0 && terms.length > 2) {
+      rows = ftsRows(db, fallbackTerms.map(quotedTerm).join(" OR "), scope, candidateLimit);
+    }
   }
   if (rows.length === 0) return [];
   const phrase = rankTerms.join(" ");
@@ -339,15 +349,29 @@ function closestNearDuplicate(db, fact, scope, threshold, excludeId) {
   }
   return best;
 }
-function fitToCharBudget(hits, budget) {
+function memoryTruncationMarker(id) {
+  return `
+[truncated, expand with memory_get id=${id}]`;
+}
+function truncateMemoryExcerpt(fact, id, maxChars) {
+  if (!Number.isFinite(maxChars) || fact.length <= maxChars) return fact;
+  const marker = memoryTruncationMarker(id);
+  const limit = Math.floor(maxChars);
+  if (limit <= marker.length) return marker.trimStart();
+  return `${fact.slice(0, limit - marker.length).trimEnd()}${marker}`;
+}
+function fitHitsToExcerptBudget(hits, budget, itemChars) {
   if (hits.length === 0) return { hits: [], omitted: 0 };
-  const limit = Number.isFinite(budget) && budget > 0 ? budget : 0;
+  const limit = Number.isFinite(budget) && budget > 0 ? Math.floor(budget) : 0;
+  const itemLimit = Number.isFinite(itemChars) && itemChars > 0 ? Math.floor(itemChars) : Number.POSITIVE_INFINITY;
   const kept = [];
   let used = 0;
   for (const hit of hits) {
-    const cost = hit.fact.length;
+    const cap = kept.length === 0 && limit > 0 ? Math.min(itemLimit, limit) : itemLimit;
+    const fact = truncateMemoryExcerpt(hit.fact, hit.id, cap);
+    const cost = fact.length;
     if (kept.length > 0 && used + cost > limit) break;
-    kept.push(hit);
+    kept.push({ ...hit, fact });
     used += cost;
   }
   return { hits: kept, omitted: hits.length - kept.length };
@@ -599,7 +623,6 @@ function openMemoryDb() {
 
 // src/pipeline.ts
 import { createHash } from "node:crypto";
-var FACT_CAP = 400;
 function claimHash(fact, category) {
   return createHash("sha256").update(`${fact}::${category}`).digest("hex").slice(0, 12);
 }
@@ -611,8 +634,10 @@ var Mutex = class {
     return run;
   }
 };
-function makePipeline(db) {
+function makePipeline(db, options = {}) {
   const mutex = new Mutex();
+  const requestedCap = options.factMaxChars;
+  const factCap = typeof requestedCap === "number" && Number.isFinite(requestedCap) && requestedCap >= 100 ? Math.floor(requestedCap) : MEMORY_CONFIG_DEFAULTS.factMaxChars;
   function txn(fn) {
     db.exec("BEGIN IMMEDIATE");
     try {
@@ -638,7 +663,7 @@ function makePipeline(db) {
       txn(() => {
         for (const c of claims) {
           const fact = String(c.fact ?? "").trim();
-          if (fact.length === 0 || fact.length > FACT_CAP) continue;
+          if (fact.length === 0 || fact.length > factCap) continue;
           if (containsSecret(fact)) continue;
           let category = String(c.category ?? "PROJECT").toUpperCase();
           if (!CATEGORIES.includes(category)) category = "PROJECT";
@@ -872,6 +897,20 @@ function delegatedFacts(hits, limit) {
     fact: hit.text
   }));
 }
+var FACT_ROW_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    id: { type: "string" },
+    category: { type: "string" },
+    origin: { type: "string" },
+    savedAt: { type: "string" },
+    state: { type: "string" },
+    trust: { type: "string" },
+    fact: { type: "string" }
+  },
+  required: ["id", "fact"]
+};
 function registerMemoryTools(ctx, db, pipeline, config = resolveMemoryConfig(void 0)) {
   ctx.tools.register({
     name: "memory_save",
@@ -879,17 +918,20 @@ function registerMemoryTools(ctx, db, pipeline, config = resolveMemoryConfig(voi
       "Save one durable project fact to cross-session memory. A root session saves with operator trust (authoritative);",
       "a subagent child saves as tentative worker:<role> until a root session confirms it.",
       "Call it when the session settles something a FUTURE session must know and would otherwise re-derive:",
-      "a project rule, an architecture decision with its reason, a constraint, a config value, a naming convention,",
-      "or an exact path/command/identifier. Compaction already saves the checkpoint's durable facts automatically;",
-      "save what it cannot see \u2014 a decision you just made, a correction from the operator, a verified command.",
-      "One self-contained sentence, \u2264400 chars, no secrets or personal data.",
+      "a project rule, an architecture decision with its rationale, a constraint, a config value, a naming convention,",
+      "or a verified path/command/identifier. Write rich, self-contained entries: the decision or fact, why it was",
+      "chosen, the context that shaped it, and the concrete evidence (paths, commands, commits, ids) a future session",
+      "needs to act on it \u2014 a few sentences to several paragraphs are welcome. Compaction already saves the checkpoint's",
+      "durable facts automatically; save what it cannot see \u2014 a decision you just made, a correction from the operator,",
+      "a verified command, an investigation result.",
+      `Up to ${config.factMaxChars} characters, multi-paragraph Markdown allowed; no secrets or personal data.`,
       "A fact that looks like a credential or secret is rejected and never stored; the same fact text and category are stored once.",
       "A saved fact whose tokens closely match an existing active fact is still saved, and the result names the closest existing id."
     ].join(" "),
     parameters: {
       type: "object",
       properties: {
-        fact: { type: "string", description: "The durable fact (\u2264400 chars, self-contained, no fluff)" },
+        fact: { type: "string", description: `The durable fact (up to ${config.factMaxChars} chars; self-contained; multi-paragraph Markdown encouraged)` },
         category: { type: "string", enum: [...CATEGORIES], description: "RULES | ARCHITECTURE | CONSTRAINTS | CONFIG_VALUES | NAMING | PROJECT" },
         tags: { type: "string", description: "Optional space-separated keywords" }
       },
@@ -920,7 +962,7 @@ function registerMemoryTools(ctx, db, pipeline, config = resolveMemoryConfig(voi
         [{ fact, category: String(args.category ?? "PROJECT"), tags: String(args.tags ?? "") }],
         { origin: authority.origin, trust: authority.trust, provenance: authority.provenance }
       );
-      if (inserted.length === 0) return { saved: false, note: "Duplicate or invalid fact (already known / empty / >400 chars / rejected)" };
+      if (inserted.length === 0) return { saved: false, note: `Duplicate or invalid fact (already known / empty / >${config.factMaxChars} chars / rejected)` };
       const c = inserted[0];
       const scope = { cwd: exec?.agent?.session?.header?.cwd, scopeCompaction: config.scopeCompactionFactsToWorkspace };
       const near = closestNearDuplicate(db, fact, scope, config.compactionFactsNearDuplicate, c.id);
@@ -937,19 +979,24 @@ function registerMemoryTools(ctx, db, pipeline, config = resolveMemoryConfig(voi
     name: "memory_search",
     description: [
       "Search cross-session memory. Call it when starting a task, returning to a subsystem,",
-      "or before re-deriving a decision: it returns saved facts plus the durable facts each compaction extracted,",
-      "each with id, category, origin (memory_save | compaction | keeper | worker:<role>), save date, state, and trust so you can weigh them.",
+      "or before re-deriving a decision: it returns a large ranked batch of saved facts plus the durable facts each",
+      "compaction extracted, each with id, category, origin (memory_save | compaction | keeper | worker:<role>),",
+      "save date, state, and trust so you can weigh them.",
       "Hits are coverage-ranked: facts matching more query terms come first, exact phrases break ties, and the caller's",
-      "project cwd plus recency provide bounded tie-breaks. Results are capped by the configured top-K and by a",
-      "character budget over the fact text; the render names how many matches the budget left out, so refine the query",
-      "instead of assuming the omitted facts do not exist. Tentative claims are unconfirmed; verify before relying on them.",
-      "Nothing is injected \u2014 this is the only way memory reaches you. Compaction facts are scoped to the caller's workspace."
+      "project cwd plus recency provide bounded tie-breaks. Results return up to the configured top-K (default 20)",
+      "as full or long excerpts within a total character budget (default 20 000 chars, configurable under",
+      "parameters.memory); an excerpt beyond the per-item cap is truncated with an explicit",
+      '"[truncated, expand with memory_get id=\u2026]" marker, and truncated entries plus budget-omitted matches can be',
+      "expanded or fetched in one batch with memory_get(ids[]). The render names how many matches the budget left out,",
+      "so refine the query or raise limit instead of assuming the omitted facts do not exist. Tentative claims are",
+      "unconfirmed; verify before relying on them. Nothing is injected \u2014 this is the only way memory reaches you.",
+      "Compaction facts are scoped to the caller's workspace."
     ].join(" "),
     parameters: {
       type: "object",
       properties: {
         query: { type: "string", description: "What you are looking for \u2014 natural language or keywords" },
-        limit: { type: "integer", description: "Max results (clamped to the configured top-K)" }
+        limit: { type: "integer", description: "Max results (clamped to the configured top-K, default 20)" }
       },
       required: ["query"]
     },
@@ -958,23 +1005,7 @@ function registerMemoryTools(ctx, db, pipeline, config = resolveMemoryConfig(voi
         type: "object",
         additionalProperties: false,
         properties: {
-          facts: {
-            type: "array",
-            items: {
-              type: "object",
-              additionalProperties: false,
-              properties: {
-                id: { type: "string" },
-                category: { type: "string" },
-                origin: { type: "string" },
-                savedAt: { type: "string" },
-                state: { type: "string" },
-                trust: { type: "string" },
-                fact: { type: "string" }
-              },
-              required: ["id", "fact"]
-            }
-          },
+          facts: { type: "array", items: { ...FACT_ROW_SCHEMA } },
           omitted: { type: "integer" },
           note: { type: "string" }
         },
@@ -987,7 +1018,7 @@ function registerMemoryTools(ctx, db, pipeline, config = resolveMemoryConfig(voi
         const text = lines.join("\n") || "No matching memory.";
         const omitted = typeof v.omitted === "number" ? v.omitted : 0;
         return [{ type: "text", text: omitted > 0 ? `${text}
-\u2026 ${omitted} more matches omitted by the character budget; refine the query` : text }];
+\u2026 ${omitted} more matches omitted by the character budget; refine the query or call memory_get with an id to expand` : text }];
       }
     },
     isConcurrencySafe: () => true,
@@ -997,10 +1028,15 @@ function registerMemoryTools(ctx, db, pipeline, config = resolveMemoryConfig(voi
       const recall = recallOf(ctx);
       if (recall?.search !== void 0) {
         try {
-          const delegated = await recall.search(String(args.query ?? ""), exec?.agent?.session?.id, "memory");
+          const delegated = await recall.search(String(args.query ?? ""), exec?.agent?.session?.id, "memory", { limit });
           if ((delegated.hits?.length ?? 0) > 0) {
-            const facts = delegatedFacts(delegated.hits ?? [], limit);
-            return { facts, note: `${facts.length} fact(s) (recall index)` };
+            const rows2 = delegatedFacts(delegated.hits ?? [], limit);
+            const fit2 = fitHitsToExcerptBudget(rows2, params.retrieverCharBudget, params.retrieverItemChars);
+            return {
+              facts: fit2.hits,
+              ...fit2.omitted > 0 ? { omitted: fit2.omitted } : {},
+              note: fit2.omitted > 0 ? `${fit2.hits.length} fact(s) (recall index); ${fit2.omitted} omitted by the character budget` : `${fit2.hits.length} fact(s) (recall index)`
+            };
           }
         } catch {
         }
@@ -1008,19 +1044,106 @@ function registerMemoryTools(ctx, db, pipeline, config = resolveMemoryConfig(voi
       const scope = { cwd: exec?.agent?.session.header.cwd, scopeCompaction: config.scopeCompactionFactsToWorkspace };
       const hits = searchMemory(db, String(args.query ?? ""), limit, scope);
       if (hits.length === 0) return { facts: [], note: "No matching memory." };
-      const fit = fitToCharBudget(hits, params.retrieverCharBudget);
+      const rows = hits.map((h) => ({
+        id: h.id,
+        category: h.category,
+        origin: h.origin,
+        savedAt: savedAt(h),
+        state: h.state,
+        trust: h.source_trust,
+        fact: h.fact
+      }));
+      const fit = fitHitsToExcerptBudget(rows, params.retrieverCharBudget, params.retrieverItemChars);
       return {
-        facts: fit.hits.map((h) => ({
-          id: h.id,
-          category: h.category,
-          origin: h.origin,
-          savedAt: savedAt(h),
-          state: h.state,
-          trust: h.source_trust,
-          fact: h.fact
-        })),
+        facts: fit.hits,
         ...fit.omitted > 0 ? { omitted: fit.omitted } : {},
         note: fit.omitted > 0 ? `${fit.hits.length} fact(s); ${fit.omitted} omitted by the character budget` : `${fit.hits.length} fact(s)`
+      };
+    }
+  });
+  ctx.tools.register({
+    name: "memory_get",
+    description: [
+      "Expand one or more memory facts by id in a single call. Pass the ids returned by memory_search or memory_save",
+      '(including ids named in a "[truncated, expand with memory_get id=\u2026]" marker) to read their full text with',
+      "category, origin, saved date, state and trust. Ids are returned in the order given; ids with no stored fact are",
+      "listed in missing. Use it to expand truncated excerpts or to pull a whole batch of known facts at once."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        ids: {
+          type: "array",
+          items: { type: "string" },
+          minItems: 1,
+          description: "Fact ids from memory_search or memory_save (batch many ids per call)"
+        }
+      },
+      required: ["ids"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          facts: { type: "array", items: { ...FACT_ROW_SCHEMA } },
+          missing: { type: "array", items: { type: "string" } },
+          omitted: { type: "integer" },
+          note: { type: "string" }
+        },
+        required: ["facts"]
+      },
+      render: (_a, raw) => {
+        const v = raw;
+        const facts = Array.isArray(v.facts) ? v.facts : [];
+        const lines = facts.map((f) => `\u2022 ${f.id} ${f.category} [${f.origin} ${f.savedAt}] state=${f.state} trust=${f.trust} \u2014 ${renderFact(f.fact)}`);
+        let text = lines.join("\n") || "No matching memory.";
+        if (facts.length > 0 && v.note !== void 0) text = `${text}
+${v.note}`;
+        if (Array.isArray(v.missing) && v.missing.length > 0) text = `${text}
+Missing: ${v.missing.join(", ")}`;
+        return [{ type: "text", text }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const rawIds = Array.isArray(args.ids) ? args.ids : typeof args.ids === "string" ? [args.ids] : [];
+      const ids = [];
+      const seen = /* @__PURE__ */ new Set();
+      for (const raw of rawIds) {
+        if (typeof raw !== "string") continue;
+        const id = raw.trim();
+        if (id === "" || seen.has(id)) continue;
+        seen.add(id);
+        ids.push(id);
+      }
+      if (ids.length === 0) return { facts: [], note: "Pass one or more fact ids in ids[]." };
+      const params = getMemoryParams(ctx);
+      const omitted = Math.max(0, ids.length - params.getMaxIds);
+      let facts = [];
+      const missing = [];
+      for (const id of ids.slice(0, params.getMaxIds)) {
+        const row = db.prepare("SELECT * FROM claims WHERE id = ?").get(id);
+        if (row === void 0) {
+          missing.push(id);
+          continue;
+        }
+        facts.push({
+          id: row.id,
+          category: row.category,
+          origin: row.origin,
+          savedAt: savedAt(row),
+          state: row.state,
+          trust: row.source_trust,
+          fact: row.fact
+        });
+      }
+      const note = omitted > 0 ? `${facts.length} fact(s); ${omitted} id(s) omitted by getMaxIds (${params.getMaxIds})` : `${facts.length} fact(s)`;
+      return {
+        facts,
+        ...missing.length > 0 ? { missing } : {},
+        ...omitted > 0 ? { omitted } : {},
+        note
       };
     }
   });
@@ -1106,12 +1229,13 @@ var Config = Schema.object({
   compactionFactsIncludeChildSessions: Schema.boolean().default(false),
   compactionFactsMax: Schema.natural().min(1).max(40).default(12),
   compactionFactsNearDuplicate: Schema.number().step(0.01).min(0.5).max(1).default(0.8),
-  scopeCompactionFactsToWorkspace: Schema.boolean().default(true)
+  scopeCompactionFactsToWorkspace: Schema.boolean().default(true),
+  factMaxChars: Schema.natural().min(100).max(5e4).default(8e3)
 });
 function apply(ctx, config = {}) {
   const cfg = resolveMemoryConfig(config);
   const db = openMemoryDb();
-  const pipeline = makePipeline(db);
+  const pipeline = makePipeline(db, { factMaxChars: cfg.factMaxChars });
   void pipeline.reconcileBoot().then((n) => {
     if (n > 0) ctx.logger?.warn(`enpoi-memory: boot reconciled ${n} tentative claim(s) \u2192 orphaned_cancelled`);
   });

@@ -635,10 +635,10 @@ describe('enpoi-memory tools — retrieval character budget', () => {
     expect(String(result.note)).toContain('2 omitted by the character budget')
 
     const text = search.output.render(undefined, result)[0]!.text
-    expect(text).toContain('… 2 more matches omitted by the character budget; refine the query')
+    expect(text).toContain('… 2 more matches omitted by the character budget; refine the query or call memory_get with an id to expand')
   })
 
-  it('always returns the top-ranked fact even when it alone exceeds the budget', async () => {
+  it('truncates a top-ranked excerpt over the budget with an explicit memory_get marker', async () => {
     const pipeline = makePipeline(db)
     const fact = 'oversized budget probe archive bucket '.padEnd(300, 'y')
     await pipeline.intake([{ fact, category: 'PROJECT' }], { origin: 'orchestrator', trust: 'operator' })
@@ -646,9 +646,41 @@ describe('enpoi-memory tools — retrieval character budget', () => {
       .find(tool => tool.name === 'memory_search')!
 
     const result = await search.execute({ query: 'oversized budget probe archive bucket' }, execScope('root-1', '/work/a'))
-    expect((result.facts as Array<{ fact: string }>).map(row => row.fact)).toEqual([fact])
+    const rows = result.facts as Array<{ id: string; fact: string }>
+    expect(rows).toHaveLength(1)
+    expect(rows[0]!.fact.length).toBeLessThanOrEqual(200)
+    expect(rows[0]!.fact).toContain(`[truncated, expand with memory_get id=${rows[0]!.id}]`)
     expect(result.omitted).toBeUndefined()
     expect(search.output.render(undefined, result)[0]!.text).not.toContain('omitted by the character budget')
+  })
+
+  it('stores rich multi-paragraph facts and expands truncated excerpts in one memory_get batch', async () => {
+    const pipeline = makePipeline(db)
+    const rich = [
+      'Decision: Jarvis hub keeps one SQLite store per deployment.',
+      'Rationale: operators can back up and roll back one file, and the worker opens the same WAL database.',
+      'Evidence: /home/adam/Jarvis_V2/hub/store/store.go and docs/architecture.md.',
+    ].join('\n\n')
+    const saved = await pipeline.intake([
+      { fact: `${rich} alpha`, category: 'ARCHITECTURE' },
+      { fact: `${rich} beta`, category: 'ARCHITECTURE' },
+    ], { origin: 'orchestrator', trust: 'operator' })
+    const tools = captureTools({ memory: { retrieverTopK: 5, retrieverCharBudget: 20_000, retrieverItemChars: 160 } })
+    const search = tools.find(tool => tool.name === 'memory_search')!
+    const get = tools.find(tool => tool.name === 'memory_get')
+    expect(get).toBeDefined()
+
+    const result = await search.execute({ query: 'Jarvis hub SQLite deployment' }, execScope('root-1', '/work/a'))
+    const rows = result.facts as Array<{ id: string; fact: string }>
+    expect(rows.length).toBe(2)
+    expect(rows[0]!.fact).toContain(`[truncated, expand with memory_get id=${rows[0]!.id}]`)
+
+    const expanded = await get!.execute({ ids: [rows[0]!.id, rows[1]!.id, 'claim-missing'] }, execScope('root-1', '/work/a'))
+    const facts = expanded.facts as Array<{ id: string; fact: string }>
+    expect(facts.map(row => row.id)).toEqual([rows[0]!.id, rows[1]!.id])
+    expect(facts[0]!.fact).toBe(saved.find(row => row.id === rows[0]!.id)!.fact)
+    expect(expanded.missing).toEqual(['claim-missing'])
+    expect(get!.output.render(undefined, expanded)[0]!.text).toContain('Missing: claim-missing')
   })
 })
 

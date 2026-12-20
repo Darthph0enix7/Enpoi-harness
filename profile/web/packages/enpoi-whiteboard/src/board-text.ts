@@ -38,11 +38,11 @@ export interface BoardStore {
 
 /** Per-session budget knobs (`context.board.*`). */
 export interface BoardBudgetSettings {
-  /** Board tokens as a fraction of the session soft limit (default 0.01). */
+  /** Board tokens as a fraction of the session soft limit (default 0.05). */
   ratio: number
   /** Floor in tokens (default 2000). */
   min: number
-  /** Ceiling in tokens (default 3000). */
+  /** Ceiling in tokens (default 12000). */
   max: number
   /** Soft-limit fraction used when the token meter cannot answer (default 0.6). */
   softRatio: number
@@ -62,11 +62,11 @@ export const BOARD_CONTEXT_NAME = 'board'
 export const BOARD_HEADER = '### Project briefing board'
 
 /** Default board fraction of the session soft limit. */
-export const DEFAULT_BOARD_RATIO = 0.01
+export const DEFAULT_BOARD_RATIO = 0.05
 /** Default board token floor. */
 export const DEFAULT_BOARD_MIN_TOKENS = 2000
 /** Default board token ceiling. */
-export const DEFAULT_BOARD_MAX_TOKENS = 3000
+export const DEFAULT_BOARD_MAX_TOKENS = 12_000
 /** Default soft-limit fraction when only the model window is known. */
 export const DEFAULT_SOFT_RATIO = 0.6
 /** Conservative fallback when no soft limit is known: 100k × 0.6. */

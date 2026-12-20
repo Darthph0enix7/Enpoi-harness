@@ -104,12 +104,17 @@ describe('pipeline — CBDC state machine (I10)', () => {
     expect(again).toHaveLength(0)
   })
 
-  it('>400 char facts rejected; empty rejected', async () => {
+  it('rejects facts over the configurable cap and empty facts; long rich facts up to the default cap are stored', async () => {
     const p = makePipeline(db)
-    const long = await p.intake([{ fact: 'x'.repeat(401), category: 'PROJECT' }], { origin: 'orchestrator', trust: 'operator' })
+    const long = await p.intake([{ fact: 'x'.repeat(8_001), category: 'PROJECT' }], { origin: 'orchestrator', trust: 'operator' })
     expect(long).toHaveLength(0)
+    const rich = await p.intake([{ fact: 'x'.repeat(1_200), category: 'PROJECT' }], { origin: 'orchestrator', trust: 'operator' })
+    expect(rich).toHaveLength(1)
     const empty = await p.intake([{ fact: '   ', category: 'PROJECT' }], { origin: 'orchestrator', trust: 'operator' })
     expect(empty).toHaveLength(0)
+    const custom = makePipeline(db, { factMaxChars: 500 })
+    expect(await custom.intake([{ fact: 'y'.repeat(501), category: 'PROJECT' }], { origin: 'orchestrator', trust: 'operator' })).toHaveLength(0)
+    expect(await custom.intake([{ fact: 'y'.repeat(500), category: 'PROJECT' }], { origin: 'orchestrator', trust: 'operator' })).toHaveLength(1)
   })
 
   it('keeper category boundaries: RULES → PROJECT (A3.4)', async () => {
