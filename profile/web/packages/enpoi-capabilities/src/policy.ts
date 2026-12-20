@@ -259,7 +259,7 @@ export const SHIPPED_TOOL_DEFAULTS: Record<string, PermissionPolicy> = {
   memory_search: 'allow', memory_get: 'allow', memory_save: 'allow', memory_rescind: 'allow', memory_confirm: 'allow',
   // Jarvis-owned memory store (renamed from the colliding memory_* names) and
   // the single read-only coding-memory search tool on the Jarvis seat.
-  jarvis_memory_search: 'allow', jarvis_memory_save: 'allow', jarvis_memory_rescind: 'allow', jarvis_memory_confirm: 'allow',
+  jarvis_memory_search: 'allow', jarvis_memory_get: 'allow', jarvis_memory_save: 'allow', jarvis_memory_rescind: 'allow', jarvis_memory_confirm: 'allow',
   coding_memory_search: 'allow',
   // Conditionally registered subagent model discovery (Jarvis modelDiscovery):
   // read-only discovery, never an execution surface. Closes the unknownTools

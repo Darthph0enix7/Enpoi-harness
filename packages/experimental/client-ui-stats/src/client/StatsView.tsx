@@ -1,18 +1,21 @@
 /** Statistics view entry: scrolling table, paging state, and footer controls. */
 
 import {
-  useEffect, useLayoutEffect, useRef, useState,
+  useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
   type ReactElement, type UIEvent,
 } from 'react'
 import { SegmentedControl, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { LoadOlderResult } from './stats-contract.ts'
 import { aggregateTotals, turnContext } from './stats-aggregate.ts'
 import { isNumber } from './stats-usage.ts'
-import { totalsFromProjections } from './stats-totals.ts'
+import { formatTokens } from './stats-format.ts'
+import { totalsFromProjections, totalsFromUsageBuckets } from './stats-totals.ts'
+import type { BackgroundUsageProjection } from '@deepseek-ai/dsh-token-meter/client'
+import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import css from './stats.module.css'
 import {
-  COLUMNS, EMPTY_STEP_VIEW, LOAD_OLDER_THRESHOLD, TableButton, TotalsRow, createViewState, defaultTurnOpen,
-  isTimeRunning, totalSpan, turnRows,
+  COLUMNS, EMPTY_STEP_VIEW, ExtraTotalsRow, LOAD_OLDER_THRESHOLD, TableButton, TOTAL_COLUMNS, TotalsRow, createViewState,
+  defaultTurnOpen, isTimeRunning, totalSpan, turnRows,
   type StatsViewProps, type StatsViewInjected, type StepViewState, type ViewState,
 } from './StatsTable.tsx'
 
@@ -25,6 +28,24 @@ interface PendingPrepend {
   readonly firstTurn: number | null
 }
 
+
+const EMPTY_SUBSCRIBE = (): (() => void) => () => {}
+const EMPTY_SNAPSHOT = (): undefined => undefined
+
+/** Subscribe to an optional observable source without conditional hook calls. */
+function useOptionalSnapshot<T>(source: ObservableSnapshot<T> | undefined): T | undefined {
+  const subscribe = useMemo(
+    () => source === undefined ? EMPTY_SUBSCRIBE : (listener: () => void) => source.subscribe(listener),
+    [source],
+  )
+  const getSnapshot = useMemo(
+    () => source === undefined ? EMPTY_SNAPSHOT : () => source.getSnapshot(),
+    [source],
+  )
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
+
 /**
  * Render the Statistics table of the current conversation view target. The
  * table owns the viewport scroll: reaching the top asks the injected loader
@@ -33,7 +54,7 @@ interface PendingPrepend {
  * @returns the scrolling table, its empty state, and the expand/collapse footer.
  */
 export function StatsView(props: StatsViewProps): ReactElement {
-  const { useStats, t, loadOlder, loadImage, useProjection, cancel } = props
+  const { useStats, t, loadOlder, loadImage, useProjection, sessionTree, cancel } = props
   const snapshot = useStats(value => value)
   const [view, setView] = useState<ViewState>(createViewState)
   const [now, setNow] = useState(() => Date.now())
@@ -64,6 +85,8 @@ export function StatsView(props: StatsViewProps): ReactElement {
   // Turns compare only with the other turns in the window.
   const projectionStats = useProjection('sessionStats')
   const projectionUsage = useProjection('tokenUsage')
+  const projectionBackground = useProjection('backgroundUsage') as BackgroundUsageProjection | undefined
+  const tree = useOptionalSnapshot(sessionTree)
   const fullTotals = view.showTotals ? totalsFromProjections(projectionStats, projectionUsage) : null
   const totals = fullTotals ?? (view.showTotals && turns.length > 0 ? aggregateTotals(turns) : null)
   const turnDeltas = new Map<number, number>()
@@ -261,11 +284,40 @@ export function StatsView(props: StatsViewProps): ReactElement {
                 onControl: (patch) => { patchStepView(turn.turn, patch) },
               }))}
             </tbody>
-            {totals === null ? null : (
-              <tfoot>
-                <TotalsRow totals={totals} full={fullTotals !== null} t={t} now={now} />
-              </tfoot>
-            )}
+            {totals === null
+              && (tree === undefined || tree.children.length === 0)
+              && (projectionBackground === undefined || projectionBackground.calls === 0) ? null : (
+                <tfoot>
+                  {totals === null ? null : (
+                    <TotalsRow totals={totals} full={fullTotals !== null} t={t} now={now} />
+                  )}
+                  {tree !== undefined && tree.children.length > 0 && tree.total !== undefined && (
+                    <>
+                      <ExtraTotalsRow
+                        title={t('totals.tree')}
+                        meta={t('totals.tree.meta', { count: tree.children.length })}
+                        totals={totalsFromUsageBuckets(tree.total)}
+                        t={t}
+                        now={now}
+                      />
+                      <tr data-stats-tree-children>
+                        <td colSpan={TOTAL_COLUMNS} className={css.totalsMeta}>
+                          {tree.children.map(child => `${'· '.repeat(Math.max(0, child.depth - 1))}${child.label} ${child.usage === undefined ? '—' : formatTokens(child.usage.uncachedInputTokens + child.usage.outputTokens + child.usage.cacheReadTokens + child.usage.cacheWriteTokens)}`).join(' · ')}
+                        </td>
+                      </tr>
+                    </>
+                  )}
+                  {projectionBackground !== undefined && projectionBackground.calls > 0 && (
+                    <ExtraTotalsRow
+                      title={t('totals.background')}
+                      meta={t('totals.background.meta', { count: projectionBackground.calls })}
+                      totals={totalsFromUsageBuckets(projectionBackground)}
+                      t={t}
+                      now={now}
+                    />
+                  )}
+                </tfoot>
+              )}
           </table>
         )}
       </div>

@@ -24,7 +24,7 @@
 
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
-import { createMessage, type GenerateOptions, type Message, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { createMessage, type GenerateOptions, type Message, type TokenUsage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type { CompartmentRecord, KeeperBlockVersion, LedgerEntry } from '@deepseek-ai/dsh-context-store'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Session, SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session'
@@ -162,6 +162,8 @@ export type KeeperChunkResult =
     readonly output: KeeperOutput
     readonly provider?: string
     readonly model?: string
+    /** Cumulative billed usage of the background call(s) for this chunk. */
+    readonly usage?: TokenUsage
   }
   | {
     readonly ok: false
@@ -171,6 +173,8 @@ export type KeeperChunkResult =
     readonly errors?: readonly KeeperValidationError[]
     /** Stable class of the failure for telemetry/card display. */
     readonly category?: KeeperFailureCategory
+    /** Cumulative billed usage of the background call(s) for this chunk. */
+    readonly usage?: TokenUsage
   }
 
 /** One abandoned promise is ignored after a deadline wins; never surface it. */
@@ -1507,7 +1511,7 @@ export class ContextV2Fold {
       runtime.holdTimer.unref?.()
     }
     runtime.preparing = (runtime.keeperPending
-      ? this.runKeeper(runtime, chunks, settings, abort.signal)
+      ? this.runKeeper(session, runtime, chunks, settings, abort.signal)
       : Promise.resolve())
       .catch((error: unknown) => {
         process.stderr.write(`[context v2 keeper] preparation failed: ${error instanceof Error ? error.message : String(error)}\n`)
@@ -1532,6 +1536,7 @@ export class ContextV2Fold {
 
   /** Keep one validated Keeper output per chunk, retrying once on invalid JSON. */
   private async runKeeper(
+    session: Session,
     runtime: FoldRuntime,
     chunks: readonly FoldChunk[],
     settings: ContextSettings,
@@ -1581,13 +1586,29 @@ export class ContextV2Fold {
         appendix: compartment.body.appendix,
         factsAppendix: factsAppendix.lines,
       }
+      const recordUsage = (outcome: KeeperChunkResult): void => {
+        if (outcome.usage === undefined) return
+        const provider = outcome.provider ?? firstLink?.provider
+        const model = outcome.model ?? firstLink?.model
+        try {
+          session.append('llm/background-usage', {
+            source: 'compaction-keeper',
+            ...(provider === undefined ? {} : { provider }),
+            ...(model === undefined ? {} : { model }),
+            usage: outcome.usage,
+            ref: `chunk-${String(chunk.index)}`,
+          }, { ignorable: true })
+        } catch { /* best-effort usage receipt */ }
+      }
       let result = await runner(runInput, signal)
+      recordUsage(result)
       // Injected scripted runners keep their one external repair retry; the
       // shared runtime's validation-capable call already ran the local repair
       // itself, so a failed default run must not repeat it.
       if (injectedRunner !== undefined && !result.ok && result.errors !== undefined
         && result.errors.length > 0 && !signal.aborted) {
         result = await runner({ ...runInput, attempt: 1, repairErrors: result.errors }, signal)
+        recordUsage(result)
       }
       if (result.ok) {
         runtime.keeper.set(chunk.index, {
@@ -2890,6 +2911,7 @@ export class ContextV2Fold {
         reason?: string
         category?: string
         errors?: readonly unknown[]
+        usage?: TokenUsage
       }>
     }
     if (typeof llm.callValidated !== 'function') {
@@ -2974,6 +2996,7 @@ export class ContextV2Fold {
           reason: 'accepted reply did not validate',
           ...(result.provider === undefined ? {} : { provider: result.provider }),
           ...(result.model === undefined ? {} : { model: result.model }),
+          ...(result.usage === undefined ? {} : { usage: result.usage }),
           category: 'invalid',
         }
       }
@@ -2983,6 +3006,7 @@ export class ContextV2Fold {
         output: accepted,
         ...(result.provider === undefined ? {} : { provider: result.provider }),
         ...(result.model === undefined ? {} : { model: result.model }),
+        ...(result.usage === undefined ? {} : { usage: result.usage }),
       }
     }
     const reason = result.reason ?? 'all keeper members failed'
@@ -2995,6 +3019,7 @@ export class ContextV2Fold {
       ...(result.provider === undefined ? {} : { provider: result.provider }),
       ...(result.model === undefined ? {} : { model: result.model }),
       ...(result.errors === undefined ? {} : { errors: result.errors as readonly KeeperValidationError[] }),
+      ...(result.usage === undefined ? {} : { usage: result.usage }),
     }
   }
 

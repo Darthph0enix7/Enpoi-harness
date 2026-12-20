@@ -623,7 +623,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
           : 'no session route is available for the optimizer model call')
       }
       const input: PlannerInput = await buildPlannerInput(storeCtx, agent, effectiveSettings, existing, currentFold)
-      const planner = seams.planner ?? createLlmPlanner(storeCtx, effectiveSettings)
+      const planner = seams.planner ?? createLlmPlanner(storeCtx, effectiveSettings, session)
       rawPlan = await planner(input, routeUsed)
     }
     const parsed = parsePlan(rawPlan)
@@ -821,7 +821,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
       }
     }
     const effectiveSettings = settings()
-    const planner = seams.analysisPlanner ?? createAnalysisPlanner(storeCtx, effectiveSettings)
+    const planner = seams.analysisPlanner ?? createAnalysisPlanner(storeCtx, effectiveSettings, agent.session)
     try {
       return await runAnalysis({
         ctx: storeCtx,

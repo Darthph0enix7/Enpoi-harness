@@ -11,6 +11,7 @@
 
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { TokenUsage } from '@deepseek-ai/dsh-llm'
 import { classifySessionAuthority } from '../../enpoi-capabilities/src/session-authority.ts'
 import {
   EMPTY_SESSION_TOOL_ITEMS,
@@ -393,4 +394,31 @@ export function sessionIdOf(value: string): SessionId {
 /** Structural cast used when a session append is called by a generic helper. */
 export function asSession(session: SessionLike): Session {
   return session as unknown as Session
+}
+
+/**
+ * Record one background model call's normalized usage on the owning session log.
+ * @param session - session-like log to append to, when available.
+ * @param record - caller class, route, usage, and optional correlation label.
+ */
+export function recordBackgroundUsage(
+  session: SessionLike | undefined,
+  record: {
+    readonly source: string
+    readonly provider?: string | undefined
+    readonly model?: string | undefined
+    readonly usage?: TokenUsage | undefined
+    readonly ref?: string | undefined
+  },
+): void {
+  if (session === undefined || record.usage === undefined) return
+  try {
+    session.append('llm/background-usage', {
+      source: record.source,
+      ...(record.provider === undefined ? {} : { provider: record.provider }),
+      ...(record.model === undefined ? {} : { model: record.model }),
+      usage: record.usage,
+      ...(record.ref === undefined ? {} : { ref: record.ref }),
+    }, { ignorable: true })
+  } catch { /* best-effort usage receipt */ }
 }

@@ -2,19 +2,14 @@ var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
-var __esm = (fn, res, err) => function __init() {
-  if (err) throw err[0];
-  try {
-    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
-  } catch (e) {
-    throw err = [e], e;
-  }
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
 };
 var __export = (target, all) => {
   for (var name2 in all)
@@ -79,7 +74,6 @@ var init_remote = __esm({
         this.admin = admin;
         __runInitializers(_init, 5, this);
       }
-      admin;
       async status() {
         return await this.admin.status();
       }
@@ -837,8 +831,6 @@ var EmbedEndpointError = class extends Error {
     this.code = code;
     this.name = "EmbedEndpointError";
   }
-  httpStatus;
-  code;
 };
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -893,7 +885,6 @@ var EmbedMonitor = class {
   constructor(options) {
     this.options = options;
   }
-  options;
   latest = { state: "unavailable", model: null, reason: "embedder has not been checked yet" };
   lastMeta;
   lastHash;
@@ -1121,8 +1112,6 @@ var ProtocolError = class extends Error {
     this.details = details;
     this.name = "ProtocolError";
   }
-  code;
-  details;
 };
 var DEFAULT_GOAL_MAX_CHARS = 32768;
 var JOB_ID = /^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u;
@@ -1498,7 +1487,7 @@ function redactSecrets(text2) {
   for (const pattern of SECRET_PATTERNS) output2 = output2.replace(pattern, REDACTED);
   return output2;
 }
-var COMPLETENESS_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi.jarvis.traceCompleteness");
+var COMPLETENESS_KEY = Symbol.for("dsh.enpoi.jarvis.traceCompleteness");
 var TraceSnapshot = class _TraceSnapshot extends Array {
   static get [Symbol.species]() {
     return _TraceSnapshot;
@@ -1534,7 +1523,6 @@ var TraceRecorder = class {
   constructor(maxEntries) {
     this.maxEntries = maxEntries;
   }
-  maxEntries;
   nextSeq = 0;
   totalSeen = 0;
   dropped = 0;
@@ -1724,7 +1712,6 @@ var WorkerCore = class {
       ask: (jobId2, kind, text2, options2, tool, effect) => this.openAskWithId(jobId2, kind, text2, options2, tool, effect)
     };
   }
-  options;
   state;
   memory;
   executor;
@@ -2612,7 +2599,7 @@ function isExcluded(name2, patterns) {
 function directHandlersFor(ctx) {
   try {
     const root = ctx?.[Context.root] ?? ctx;
-    const registry = globalThis[/* @__PURE__ */ Symbol.for("dsh.enpoi.toolGroupsDirect")];
+    const registry = globalThis[Symbol.for("dsh.enpoi.toolGroupsDirect")];
     const seats = registry?.get(root);
     return seats === void 0 ? [] : [...seats.values()];
   } catch {
@@ -2624,7 +2611,6 @@ var ToolCallGateway = class {
     this.options = options;
     this.now = options.now ?? Date.now;
   }
-  options;
   now;
   runners = /* @__PURE__ */ new Map();
   sessionQueues = /* @__PURE__ */ new Map();
@@ -3851,7 +3837,7 @@ function capabilityToolOutputSchema() {
     required: ["ok", "depth", "revision", "summary", "manifest"]
   };
 }
-var CAPABILITY_SERVICE_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi.jarvis.capabilityService");
+var CAPABILITY_SERVICE_KEY = Symbol.for("dsh.enpoi.jarvis.capabilityService");
 function setJarvisCapabilityService(service) {
   const store = globalThis;
   if (service === void 0) delete store[CAPABILITY_SERVICE_KEY];
@@ -5000,6 +4986,14 @@ var JarvisMemory = class {
   row(id) {
     const row = this.handle.prepare("SELECT * FROM facts WHERE id = ?").get(id);
     return row === void 0 ? void 0 : toFact(row);
+  }
+  /**
+   * Read one stored fact by exact id (any state), for `jarvis_memory_get`.
+   * @param factId - fact identity returned by search/save/confirm.
+   * @returns the stored fact, or undefined when unknown.
+   */
+  get(factId) {
+    return this.row(factId);
   }
   /**
    * Store one hub fact. Identical committed facts are deduplicated.
@@ -6194,7 +6188,7 @@ async function callHubNotesFor(input) {
     if (timer !== void 0) clearTimeout(timer);
   }
 }
-var NOTES_RECEIPTS_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi-jarvis.notesReceipts");
+var NOTES_RECEIPTS_KEY = Symbol.for("dsh.enpoi-jarvis.notesReceipts");
 var MAX_NOTES_RECEIPTS = 500;
 function receiptStore() {
   const store = globalThis;
@@ -6264,7 +6258,7 @@ function notesMessage(text2) {
 }
 
 // src/admin-tools.ts
-var SELF_ADMIN_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi-jarvis.selfAdminService");
+var SELF_ADMIN_KEY = Symbol.for("dsh.enpoi-jarvis.selfAdminService");
 function setJarvisSelfAdminService(service) {
   const store = globalThis;
   if (service === void 0) delete store[SELF_ADMIN_KEY];
@@ -6994,6 +6988,36 @@ function resolveJarvisMemoryPath(configured) {
   return trimmed === "" ? JarvisMemory.defaultPath(dshHomePath()) : expandHomePath(trimmed);
 }
 var CATEGORIES = ["RULES", "ARCHITECTURE", "CONSTRAINTS", "CONFIG_VALUES", "NAMING", "PROJECT"];
+var JARVIS_MEMORY_SEARCH_BUDGET = 2e4;
+var JARVIS_MEMORY_SEARCH_ITEM_CHARS = 4e3;
+var JARVIS_MEMORY_GET_MAX_IDS = 100;
+function jarvisTruncationMarker(id) {
+  return `
+[truncated, expand with jarvis_memory_get id=${id}]`;
+}
+function truncateJarvisExcerpt(fact2, id, maxChars) {
+  if (!Number.isFinite(maxChars) || fact2.length <= maxChars) return fact2;
+  const marker = jarvisTruncationMarker(id);
+  const limit = Math.floor(maxChars);
+  if (limit <= marker.length) return marker.trimStart();
+  return `${fact2.slice(0, limit - marker.length).trimEnd()}${marker}`;
+}
+function fitJarvisHits(hits, budget = JARVIS_MEMORY_SEARCH_BUDGET, itemChars = JARVIS_MEMORY_SEARCH_ITEM_CHARS) {
+  if (hits.length === 0) return { hits: [], omitted: 0 };
+  const limit = Number.isFinite(budget) && budget > 0 ? Math.floor(budget) : 0;
+  const itemLimit = Number.isFinite(itemChars) && itemChars > 0 ? Math.floor(itemChars) : Number.POSITIVE_INFINITY;
+  const kept = [];
+  let used = 0;
+  for (const hit of hits) {
+    const cap = kept.length === 0 && limit > 0 ? Math.min(itemLimit, limit) : itemLimit;
+    const fact2 = truncateJarvisExcerpt(hit.fact, hit.id, cap);
+    const cost = fact2.length;
+    if (kept.length > 0 && used + cost > limit) break;
+    kept.push({ ...hit, fact: fact2 });
+    used += cost;
+  }
+  return { hits: kept, omitted: hits.length - kept.length };
+}
 function registerPresetMemoryTools(ctx, memory, _options = { searchOtherStores: false }) {
   const factsSchema = {
     type: "object",
@@ -7112,8 +7136,95 @@ function registerPresetMemoryTools(ctx, memory, _options = { searchOtherStores: 
         trust: fact2.trust,
         fact: fact2.fact
       }));
-      const facts = rows.slice(0, limit);
-      return { facts, note: `${facts.length} fact(s)`, ...rows.length > limit ? { omitted: rows.length - limit } : {} };
+      const fit = fitJarvisHits(rows);
+      return {
+        facts: fit.hits,
+        ...fit.omitted > 0 ? { omitted: fit.omitted } : {},
+        note: fit.omitted > 0 ? `${fit.hits.length} fact(s); ${fit.omitted} omitted by the character budget` : `${fit.hits.length} fact(s)`
+      };
+    }
+  });
+  ctx.tools.register({
+    name: "jarvis_memory_get",
+    description: [
+      "Expand one or more Jarvis memory facts by id in a single call. Pass the ids returned by jarvis_memory_search or",
+      'jarvis_memory_save (including ids named in a "[truncated, expand with jarvis_memory_get id=\u2026]" marker) to read their',
+      "full text with category, origin, saved date, state and trust. Ids are returned in the order given; ids with no stored",
+      "fact are listed in missing. Use it to expand truncated excerpts or pull a whole batch of known facts at once."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        ids: {
+          type: "array",
+          items: { type: "string" },
+          minItems: 1,
+          description: "Fact ids from jarvis_memory_search or jarvis_memory_save (batch many ids per call)"
+        }
+      },
+      required: ["ids"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          facts: factsSchema.properties.facts,
+          missing: { type: "array", items: { type: "string" } },
+          omitted: { type: "integer" },
+          note: { type: "string" }
+        },
+        required: ["facts"]
+      },
+      render: (_a2, raw) => {
+        const v = raw;
+        const rows = Array.isArray(v.facts) ? v.facts.map((f) => `\u2022 ${f.id} ${f.category} [${f.origin} ${f.savedAt}] state=${f.state} trust=${f.trust} \u2014 ${f.fact}`) : [];
+        let text2 = rows.join("\n") || "No matching memory.";
+        if (v.note !== void 0 && (v.facts?.length ?? 0) > 0) text2 = `${text2}
+${v.note}`;
+        if (Array.isArray(v.missing) && v.missing.length > 0) text2 = `${text2}
+Missing: ${v.missing.join(", ")}`;
+        return [{ type: "text", text: text2 }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const rawIds = Array.isArray(args.ids) ? args.ids : typeof args.ids === "string" ? [args.ids] : [];
+      const ids = [];
+      const seen = /* @__PURE__ */ new Set();
+      for (const raw of rawIds) {
+        if (typeof raw !== "string") continue;
+        const id = raw.trim();
+        if (id === "" || seen.has(id)) continue;
+        seen.add(id);
+        ids.push(id);
+      }
+      if (ids.length === 0) return { facts: [], note: "Pass one or more fact ids in ids[]." };
+      const omitted = Math.max(0, ids.length - JARVIS_MEMORY_GET_MAX_IDS);
+      const facts = [];
+      const missing = [];
+      for (const id of ids.slice(0, JARVIS_MEMORY_GET_MAX_IDS)) {
+        const fact2 = memory.get(id);
+        if (fact2 === void 0) {
+          missing.push(id);
+          continue;
+        }
+        facts.push({
+          id: fact2.id,
+          category: fact2.category,
+          origin: fact2.origin,
+          savedAt: new Date(fact2.createdAt).toISOString(),
+          state: String(fact2.state),
+          trust: fact2.trust,
+          fact: fact2.fact
+        });
+      }
+      return {
+        facts,
+        ...missing.length > 0 ? { missing } : {},
+        ...omitted > 0 ? { omitted } : {},
+        note: omitted > 0 ? `${facts.length} fact(s); ${omitted} id(s) omitted by the get cap (${JARVIS_MEMORY_GET_MAX_IDS})` : `${facts.length} fact(s)`
+      };
     }
   });
   ctx.tools.register({
@@ -7611,6 +7722,7 @@ var JARVIS_ROLES = {
       "grep",
       "jarvis_memory_save",
       "jarvis_memory_search",
+      "jarvis_memory_get",
       "mcp__*",
       "peer_*",
       "read",
@@ -7633,6 +7745,7 @@ var JARVIS_ROLES = {
       "grep",
       "jarvis_memory_save",
       "jarvis_memory_search",
+      "jarvis_memory_get",
       "mcp__*",
       "read",
       "skill",
@@ -8064,7 +8177,6 @@ var JarvisAdmin = class {
   constructor(deps) {
     this.deps = deps;
   }
-  deps;
   settingsHandle() {
     return this.deps.settings();
   }
@@ -8871,7 +8983,7 @@ async function migrateLegacyJarvisMemoryPrompt(settings, namespace, log = () => 
       if (value === null || typeof value !== "object" || Array.isArray(value)) return "unchanged";
       const prompt = value.prompt;
       if (typeof prompt !== "string" || prompt.trim() === "") return "unchanged";
-      const rewritten = prompt.replace(/(?<!jarvis_)\bmemory_(save|search|confirm|rescind)\b/gu, "jarvis_memory_$1");
+      const rewritten = prompt.replace(/(?<!jarvis_)\bmemory_(save|search|get|confirm|rescind)\b/gu, "jarvis_memory_$1");
       if (rewritten === prompt) return "unchanged";
       await settings.mutate(namespace, [{ op: "set", path: ["prompt"], value: rewritten }], descriptor.revision);
       log("info", "enpoi-jarvis: updated legacy memory_* tool names in the operator Jarvis prompt to jarvis_memory_*");
@@ -8992,7 +9104,6 @@ var ProtocolEndpoint = class {
   constructor(options) {
     this.options = options;
   }
-  options;
   server;
   wss;
   socket;
@@ -9437,8 +9548,6 @@ var SessionExecutor = class {
     this.ctx = ctx;
     this.options = options;
   }
-  ctx;
-  options;
   hooks;
   /** Root job session and tracked sub-agent sessions mapped to their job. */
   jobBySession = /* @__PURE__ */ new Map();
@@ -10380,7 +10489,8 @@ ${brief}`],
     let toolCallCount = 0;
     let lastError = null;
     for (const event of events) {
-      lastEventType = event.type;
+      const meta = event.ignorable === true || event.type === "session/title" || event.type === "session/title-llm-request";
+      if (!meta) lastEventType = event.type;
       const data = event.data;
       switch (event.type) {
         case "tool/call": {
@@ -10699,8 +10809,6 @@ var StateStore = class {
     this.now = now;
     this.state = this.load();
   }
-  file;
-  now;
   state;
   writing = Promise.resolve();
   load() {
@@ -11284,7 +11392,6 @@ var PeerClient = class {
     this.maxReconnects = options.maxReconnects;
     this.pageSize = options.pageSize ?? 50;
   }
-  options;
   endpoint;
   endpoints;
   headers;

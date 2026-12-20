@@ -108,6 +108,15 @@ export class JarvisMemory {
   }
 
   /**
+   * Read one stored fact by exact id (any state), for `jarvis_memory_get`.
+   * @param factId - fact identity returned by search/save/confirm.
+   * @returns the stored fact, or undefined when unknown.
+   */
+  get(factId: string): MemoryFact | undefined {
+    return this.row(factId)
+  }
+
+  /**
    * Store one hub fact. Identical committed facts are deduplicated.
    * @param input - fact text, category, tags and reason.
    * @returns the durable fact.

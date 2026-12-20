@@ -333,6 +333,12 @@ export interface PerformanceUsageInjected {
     /** Accepted performance and usage detail preference. */
     performanceUsage: ObservableSnapshot<PerformanceUsageMode>
   }
+  /**
+   * Session-tree usage roll-up (own + subagents) for the composer usage pill's
+   * detail dialog. Optional so existing consumers and fixtures without the
+   * sessions list keep the own-only reading.
+   */
+  sessionTree?: ObservableSnapshot<import('@deepseek-ai/dsh-token-meter/client').SessionTreeUsage>
 }
 
 /** Host receipt of one take-back gesture, resolved after the RPC settles. */

@@ -3339,6 +3339,7 @@ export async function summarize(
       model?: string
       reason?: string
       category?: string
+      usage?: import('@deepseek-ai/dsh-llm').TokenUsage
     }>
   }
   const base: GenerateOptions = {
@@ -3393,6 +3394,19 @@ export async function summarize(
       return { ...options, maxTokens: escalatedCap }
     },
   })
+  if (result.usage !== undefined) {
+    const provider = result.provider ?? allAttempts[0]?.provider ?? route.provider
+    const model = result.model ?? allAttempts[0]?.model ?? route.model
+    try {
+      session.append('llm/background-usage', {
+        source: 'context-keeper',
+        ...(provider === undefined ? {} : { provider }),
+        ...(model === undefined ? {} : { model }),
+        usage: result.usage,
+        ref: outputMode,
+      }, { ignorable: true })
+    } catch { /* best-effort usage receipt */ }
+  }
   if (result.ok) {
     const text = acceptedText ?? result.text ?? ''
     const answered = `${result.provider ?? route.provider}/${result.model ?? route.model}`

@@ -3191,6 +3191,38 @@ describe('shared chain deadlines, classification, and ledger (w106)', () => {
     expect(ctx.llm.routeHealth()).toMatchObject([{ provider: 'chain-a', model: 'm-a', class: 'invalid' }])
   })
 
+  it('returns cumulative billed usage across every validated-chain attempt', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const badScript: StreamChunk[] = [
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'block-end', index: 0, block: { type: 'text', text: 'not json' } },
+      { type: 'usage', usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 1 } },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ]
+    const goodScript: StreamChunk[] = [
+      ...SCRIPT.slice(0, -1),
+      { type: 'usage', usage: { inputTokens: 5, outputTokens: 2, cacheReadTokens: 2 } },
+      SCRIPT[SCRIPT.length - 1]!,
+    ]
+    ctx.llm.registerAdapter(['chain-a'], new ScriptedAdapter(badScript))
+    ctx.llm.registerAdapter(['chain-b'], new ScriptedAdapter(goodScript))
+    captureStderr()
+    const result = await ctx.llm.callValidated(
+      { provider: 'chain-a', model: 'm-a', messages: [], chainDeadlines: { firstByteTimeoutMs: 1_000, idleTimeoutMs: 1_000, rounds: 1 } },
+      text => text === 'not json' ? { ok: false, reason: 'invalid json', code: 'INVALID_RESPONSE' } : { ok: true },
+      { chainLinks: [{ provider: 'chain-a', model: 'm-a' }, { provider: 'chain-b', model: 'm-b' }], chain: 'keeper', maxRepairs: 0 },
+    )
+    expect(result.usage).toEqual({ inputTokens: 15, outputTokens: 7, cacheReadTokens: 3 })
+    const failed = await ctx.llm.callValidated(
+      { provider: 'chain-a', model: 'm-a', messages: [], chainDeadlines: { firstByteTimeoutMs: 1_000, idleTimeoutMs: 1_000, rounds: 1 } },
+      () => ({ ok: false, reason: 'always invalid', code: 'INVALID_RESPONSE' }),
+      { chainLinks: [{ provider: 'chain-a', model: 'm-a' }], chain: 'keeper', maxRepairs: 0 },
+    )
+    expect(failed.ok).toBe(false)
+    expect(failed.usage).toEqual({ inputTokens: 10, outputTokens: 5, cacheReadTokens: 1 })
+  })
+
   it('exposes a public ledger write API for Keeper/background writers', async () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })

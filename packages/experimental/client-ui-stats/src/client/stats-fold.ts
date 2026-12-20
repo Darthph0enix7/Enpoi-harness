@@ -4,11 +4,12 @@ import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import type { SessionEventLike } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { AssistantMessage, ContentBlock, StreamChunk, UserMessage } from '@deepseek-ai/dsh-llm'
-import { assistantStreamFirstTokenTime } from '@deepseek-ai/dsh-llm/assistant-stream'
+import { assistantStreamFirstTokenTime, lastAssistantStreamChunk } from '@deepseek-ai/dsh-llm/assistant-stream'
+import { normalizeTokenUsage } from '@deepseek-ai/dsh-llm/types'
 // Type-only: the PTC event members this fold reads.
 import type {} from '@deepseek-ai/dsh-tool-executor-ptc/types'
 import type {
-  StatsCall, StatsStepMetrics, StatsStepState, StatsToolCount,
+  StatsCall, StatsStepMetrics, StatsStepState, StatsToolCount, StatsUsage,
 } from './stats-contract.ts'
 import {
   cacheHitRate, cacheReadTokens, cacheWriteTokens, contextTokens, isNumber,
@@ -320,6 +321,8 @@ export function newState(
     firstTokenTime: null,
     messageTime: null,
     usage: null,
+    usageFrozen: null,
+    usageSlot: null,
     interrupted: false,
     toolPairs: 0,
     toolMs: 0,
@@ -341,6 +344,52 @@ export function newState(
     answer: null,
     answerBody: null,
     answerTruncated: false,
+  }
+}
+
+
+/** Normalize one step usage sample to the disjoint-bucket contract. */
+function normalizedUsage(usage: StatsUsage): StatsUsage {
+  const normalized = normalizeTokenUsage({
+    inputTokens: usage.inputTokens ?? 0,
+    outputTokens: usage.outputTokens ?? 0,
+    ...usage.totalTokens === undefined ? {} : { totalTokens: usage.totalTokens },
+    ...usage.cacheReadTokens === undefined ? {} : { cacheReadTokens: usage.cacheReadTokens },
+    ...usage.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: usage.cacheWriteTokens },
+  })
+  return {
+    inputTokens: normalized.inputTokens,
+    outputTokens: normalized.outputTokens,
+    ...normalized.totalTokens === undefined ? {} : { totalTokens: normalized.totalTokens },
+    ...normalized.cacheReadTokens === undefined ? {} : { cacheReadTokens: normalized.cacheReadTokens },
+    ...normalized.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: normalized.cacheWriteTokens },
+  }
+}
+
+/** Sum two normalized step usage samples. */
+function sumUsage(left: StatsUsage | null, right: StatsUsage | null): StatsUsage | null {
+  if (left === null) return right
+  if (right === null) return left
+  const add = (a: number | undefined, b: number | undefined): number => (a ?? 0) + (b ?? 0)
+  const total = left.totalTokens === undefined || right.totalTokens === undefined
+    ? undefined
+    : left.totalTokens + right.totalTokens
+  return {
+    inputTokens: add(left.inputTokens, right.inputTokens),
+    outputTokens: add(left.outputTokens, right.outputTokens),
+    ...total === undefined ? {} : { totalTokens: total },
+    cacheReadTokens: add(left.cacheReadTokens, right.cacheReadTokens),
+    cacheWriteTokens: add(left.cacheWriteTokens, right.cacheWriteTokens),
+  }
+}
+
+/** Fold one new usage sample into a step's replaceable slot while keeping frozen attempts. */
+function withUsageSample(state: StatsStepState, sample: StatsUsage): StatsStepState {
+  const usageSlot = normalizedUsage(sample)
+  return {
+    ...state,
+    usageSlot,
+    usage: sumUsage(state.usageFrozen, usageSlot),
   }
 }
 
@@ -413,12 +462,19 @@ export function foldEvent(
       const next = state ?? newState(event.data.turn, event.data.step)
       const chunk = event.data.chunk
       if (chunk.type === 'usage') {
-        return { ...next, usage: chunk.usage }
+        return withUsageSample(next, chunk.usage)
       }
       if (next.firstTokenTime === null && isTokenDelta(chunk)) {
         return { ...next, firstTokenTime: event.time }
       }
       return next
+    }
+
+    case 'llm/retry-started': {
+      if (state === undefined || state.turn !== event.data.turn || state.step !== event.data.step) return state
+      if (state.usageSlot === null) return state
+      const usageFrozen = sumUsage(state.usageFrozen, state.usageSlot)
+      return { ...state, usageFrozen, usageSlot: null, usage: usageFrozen }
     }
 
     case 'assistant/attempt':
@@ -428,12 +484,15 @@ export function foldEvent(
         const fromStream = assistantStreamFirstTokenTime(event.data.stream)
         if (isNumber(fromStream)) next = { ...next, firstTokenTime: fromStream }
       }
-      if (event.type === 'assistant/attempt') return next
+      if (event.type === 'assistant/attempt') {
+        const attemptUsage = lastAssistantStreamChunk(event.data.stream, 'usage')?.usage
+        return attemptUsage === undefined ? next : withUsageSample(next, attemptUsage)
+      }
       const answer = answerOf(event.data.message)
+      const settled = event.data.usage === undefined ? next : withUsageSample(next, event.data.usage)
       return {
-        ...next,
-        messageTime: next.messageTime ?? event.time,
-        usage: event.data.usage ?? next.usage,
+        ...settled,
+        messageTime: settled.messageTime ?? event.time,
         interrupted: event.data.interrupted === true,
         ...answer === null
           ? {}

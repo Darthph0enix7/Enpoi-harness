@@ -1256,12 +1256,17 @@ export class ReactLoopAgent implements Agent {
     this.requestSurfaceGeneration = surfaceGeneration
 
     const contextWindow = preparedCall?.context?.contextWindow
+    const maxInputTokens = preparedCall?.context?.maxInputTokens !== undefined
+      && preparedCall.context.maxInputTokensSource !== 'default'
+      ? preparedCall.context.maxInputTokens
+      : undefined
     const systemPromptUpdate = preparedCall?.systemPromptUpdate
     const nativeFileInputs = preparedCall?.nativeFileInputs
     const requestContext: RequestContext = {
       provider: config.provider,
       model: config.model,
       ...contextWindow === undefined ? {} : { contextWindow },
+      ...maxInputTokens === undefined ? {} : { maxInputTokens },
       ...systemPromptUpdate === undefined ? {} : { systemPromptUpdate },
       ...nativeFileInputs === undefined ? {} : { nativeFileInputs },
     }
@@ -1269,6 +1274,7 @@ export class ReactLoopAgent implements Agent {
     if (previousContext?.provider !== requestContext.provider
       || previousContext.model !== requestContext.model
       || previousContext.contextWindow !== requestContext.contextWindow
+      || previousContext.maxInputTokens !== requestContext.maxInputTokens
       || previousContext.systemPromptUpdate !== requestContext.systemPromptUpdate
       || !llmNativeFileInputsEqual(previousContext.nativeFileInputs, requestContext.nativeFileInputs)) {
       session.append('request/context', requestContext)

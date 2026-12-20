@@ -1225,7 +1225,12 @@ export class SessionExecutor implements Executor {
     let toolCallCount = 0
     let lastError: string | null = null
     for (const event of events) {
-      lastEventType = event.type
+      // Log-only meta events (title updates, background usage receipts) can land
+      // between a tool call and its result; they do not change the job's step.
+      const meta = (event as { ignorable?: unknown }).ignorable === true
+        || event.type === 'session/title'
+        || event.type === 'session/title-llm-request'
+      if (!meta) lastEventType = event.type
       const data = event.data as unknown as Record<string, unknown>
       switch (event.type) {
         case 'tool/call': {

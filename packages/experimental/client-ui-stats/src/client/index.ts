@@ -5,7 +5,8 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
-import type { SessionBinding, SessionFace } from '@deepseek-ai/dsh-api-session-controller/client'
+import { type SessionBinding, type SessionFace } from '@deepseek-ai/dsh-api-session-controller/client'
+import { sessionTreeUsage, type SessionTreeUsage } from '@deepseek-ai/dsh-token-meter/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 // Type-only: pulls the locale plugin's Context merge (ctx.locale).
@@ -63,6 +64,27 @@ const HOOK = 'stats'
 export function apply(ctx: Context): void {
   // Per-plugin-instance source cache; unloading the plugin drops the map with it.
   const sources = new WeakMap<SessionBinding, ObservableSnapshot<StatsSnapshot>>()
+  const treeSources = new Map<SessionId, ObservableSnapshot<SessionTreeUsage>>()
+  const treeSource = (sessionId: SessionId): ObservableSnapshot<SessionTreeUsage> => {
+    let source = treeSources.get(sessionId)
+    if (source === undefined) {
+      let lastList: ReturnType<typeof ctx.sessions.list.getSnapshot> | undefined
+      let lastValue: SessionTreeUsage | undefined
+      source = {
+        getSnapshot: () => {
+          const list = ctx.sessions.list.getSnapshot()
+          if (lastList !== list || lastValue === undefined) {
+            lastList = list
+            lastValue = sessionTreeUsage(list, sessionId)
+          }
+          return lastValue
+        },
+        subscribe: listener => ctx.sessions.list.subscribe(listener),
+      }
+      treeSources.set(sessionId, source)
+    }
+    return source
+  }
   // One page request per Session binding; Chat/Trajectory may still own the
   // Session's in-flight page, which loadOlder observes through loadingOlder.
   const pages = new WeakMap<SessionBinding, Promise<LoadOlderResult>>()
@@ -96,6 +118,7 @@ export function apply(ctx: Context): void {
       }
       return {
         hooks: { [HOOK]: source },
+        sessionTree: treeSource(sessionId),
         cancel: () => { lifecycle.abort() },
         loadOlder: (): Promise<LoadOlderResult> => {
           const pending = pages.get(binding)

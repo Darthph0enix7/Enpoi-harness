@@ -4,14 +4,15 @@
 // token totals, and click-open dialogs. Settled-node identity prevents
 // stream-delta updates from rerendering the pills.
 
-import { memo, useMemo, type ReactNode } from 'react'
+import { memo, useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { IconDatabaseOutlineRegular, IconGaugeOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { UseProjection } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { InjectFace, SnapshotSelectorHook } from '@deepseek-ai/dsh-client-ui-slots'
 // Type-only: merges the sessionStats key into SessionProjectionMap for useProjection.
 import type {} from '@deepseek-ai/dsh-session-stats/client'
-import type { TokenUsageProjection } from '@deepseek-ai/dsh-token-meter/client'
+import type { BackgroundUsageProjection, SessionTreeUsage, SessionUsageBuckets, TokenUsageProjection } from '@deepseek-ai/dsh-token-meter/client'
+import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { ChatViewSlotProps, PerformanceUsageInjected } from '../contract/slots.ts'
 import type { ChatSnapshot } from '../contract/snapshot.ts'
 import { formatTokensPerSecond } from './message-chrome.ts'
@@ -125,8 +126,31 @@ type Translate = ChatViewSlotProps['t']
 export interface StatPillProps extends InjectFace<PerformanceUsageInjected> {
   useChat: SnapshotSelectorHook<ChatSnapshot>
   useProjection: UseProjection
+  /** Optional session-tree usage source (own + subagents); absent keeps own-only display. */
+  sessionTree?: ObservableSnapshot<SessionTreeUsage>
   /** The owning dock's locale seat. */
   t: Translate
+}
+
+const EMPTY_SUBSCRIBE = (): (() => void) => () => {}
+const EMPTY_SNAPSHOT = (): undefined => undefined
+
+/** Subscribe to an optional observable source without conditional hook calls. */
+function useOptionalSnapshot<T>(source: ObservableSnapshot<T> | undefined): T | undefined {
+  const subscribe = useMemo(
+    () => source === undefined ? EMPTY_SUBSCRIBE : (listener: () => void) => source.subscribe(listener),
+    [source],
+  )
+  const getSnapshot = useMemo(
+    () => source === undefined ? EMPTY_SNAPSHOT : () => source.getSnapshot(),
+    [source],
+  )
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+}
+
+/** Sum the four disjoint buckets of one usage value. */
+function bucketTotal(usage: SessionUsageBuckets): number {
+  return usage.uncachedInputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheWriteTokens
 }
 
 /** Dock entry id carried as `data-composer-stat` on each pill. */
@@ -294,9 +318,11 @@ export const ActivityPill = memo(function ActivityPill({ useChat, useProjection,
 })
 
 /** Whole-log token total and cache hit; Compact keeps only the cache hit. */
-export const UsagePill = memo(function UsagePill({ useProjection, usePerformanceUsage, t }: StatPillProps) {
+export const UsagePill = memo(function UsagePill({ useProjection, usePerformanceUsage, sessionTree, t }: StatPillProps) {
   const mode = usePerformanceUsage(value => value)
   const usage = useProjection('tokenUsage')
+  const background = useProjection('backgroundUsage') as BackgroundUsageProjection | undefined
+  const tree = useOptionalSnapshot(sessionTree)
   // Gated on actual token activity: a session whose steps all settled without
   // billing (e.g. every request failed) shows no usage pill.
   if (usage === undefined || (billedInputTokens(usage) === 0 && usage.outputTokens === 0)) return null
@@ -343,6 +369,28 @@ export const UsagePill = memo(function UsagePill({ useProjection, usePerformance
         <dd>{exactCount(usage.outputTokens, t)}</dd>
       </dl>
       {/* jscpd:ignore-end */}
+      {background !== undefined && background.calls > 0 && (
+        <dl className={dialogCss.details} data-session-stats-background>
+          <dt>{t('message.turnUsage.background')}</dt>
+          <dd data-session-stats-background-value>
+            {t('message.turnUsage.count', { count: formatTokens(bucketTotal(background), t) })}
+            {' · '}
+            {t('message.turnUsage.backgroundCalls', { count: background.calls })}
+          </dd>
+        </dl>
+      )}
+      {tree !== undefined && tree.children.length > 0 && tree.total !== undefined && (
+        <dl className={dialogCss.details} data-session-stats-tree>
+          <dt>{t('message.turnUsage.tree')}</dt>
+          <dd data-session-stats-tree-total>{t('message.turnUsage.count', { count: formatTokens(bucketTotal(tree.total), t) })}</dd>
+          {tree.children.map(child => (
+            [<dt key={`${child.sessionId}:label`}>{`${'· '.repeat(Math.max(0, child.depth - 1))}${child.label}`}</dt>,
+              <dd key={`${child.sessionId}:value`}>
+                {child.usage === undefined ? '—' : t('message.turnUsage.count', { count: formatTokens(bucketTotal(child.usage), t) })}
+              </dd>]
+          ))}
+        </dl>
+      )}
     </DialogPill>
   )
 })

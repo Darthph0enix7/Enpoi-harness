@@ -1650,6 +1650,19 @@ var SessionToolStore = class {
 function asSession(session) {
   return session;
 }
+function recordBackgroundUsage(session, record) {
+  if (session === void 0 || record.usage === void 0) return;
+  try {
+    session.append("llm/background-usage", {
+      source: record.source,
+      ...record.provider === void 0 ? {} : { provider: record.provider },
+      ...record.model === void 0 ? {} : { model: record.model },
+      usage: record.usage,
+      ...record.ref === void 0 ? {} : { ref: record.ref }
+    }, { ignorable: true });
+  } catch {
+  }
+}
 
 // src/prompt.ts
 var PLANNER_SYSTEM_PROMPT = [
@@ -1949,7 +1962,7 @@ function swallowAbandoned(promise) {
   } catch {
   }
 }
-async function runPlannerCall(ctx2, input, route, settings) {
+async function runPlannerCall(ctx2, input, route, settings, session) {
   const llm = ctx2.get("llm");
   if (typeof llm?.stream !== "function") throw new Error("llm service is unavailable");
   const controller = new AbortController();
@@ -1984,6 +1997,15 @@ async function runPlannerCall(ctx2, input, route, settings) {
   };
   const assembler = new BlockAssembler();
   const iterator = llm.stream(options)[Symbol.asyncIterator]();
+  const recordUsage = () => {
+    recordBackgroundUsage(session, {
+      source: "tool-optimization",
+      ...route.provider === void 0 ? {} : { provider: route.provider },
+      ...route.model === void 0 ? {} : { model: route.model },
+      ...assembler.usage === void 0 ? {} : { usage: assembler.usage },
+      ...route.chain === void 0 ? {} : { ref: route.chain }
+    });
+  };
   try {
     for (; ; ) {
       const next = iterator.next();
@@ -2001,10 +2023,14 @@ async function runPlannerCall(ctx2, input, route, settings) {
       if (result.done) break;
       assembler.push(result.value);
     }
+  } catch (error) {
+    recordUsage();
+    throw error;
   } finally {
     clearTimeout(timer);
     controller.abort("planner attempt finished");
   }
+  recordUsage();
   const finish = assembler.finish;
   if (finish?.kind === "error" || finish?.kind === "aborted") {
     const message = finish.failure?.message ?? `planner stream ended ${finish.kind}`;
@@ -2021,7 +2047,7 @@ async function runPlannerCall(ctx2, input, route, settings) {
   if (text === "") throw new PlannerCallError("planner returned an empty response", true);
   return text;
 }
-function createLlmPlanner(ctx2, settings) {
+function createLlmPlanner(ctx2, settings, session) {
   return async (input, route) => {
     const llm = ctx2.get("llm");
     if (typeof llm?.stream !== "function") throw new Error("llm service is unavailable");
@@ -2029,7 +2055,7 @@ function createLlmPlanner(ctx2, settings) {
     const reasons = [];
     for (let round = 0; round < rounds; round += 1) {
       try {
-        return await runPlannerCall(ctx2, input, route, settings);
+        return await runPlannerCall(ctx2, input, route, settings, session);
       } catch (error) {
         const detail = (error instanceof Error ? error.message : String(error)).replace(/\s+/gu, " ").trim();
         reasons.push(`${route.provider}/${route.model}${rounds > 1 ? ` round ${String(round + 1)}` : ""}: ${detail}`);
@@ -2295,7 +2321,7 @@ function resolveAnalysisRoute(ctx2, agent, settings) {
     }
   };
 }
-function createAnalysisPlanner(ctx2, settings) {
+function createAnalysisPlanner(ctx2, settings, session) {
   return async (input, route, options) => {
     const llm = ctx2.get("llm");
     if (typeof llm?.stream !== "function") throw new Error("llm service is unavailable");
@@ -2323,18 +2349,31 @@ ${EVIDENCE_DATA_CLOSE}` }],
     };
     const assembler = new BlockAssembler2();
     const iterator = llm.stream(generateOptions)[Symbol.asyncIterator]();
+    const recordUsage = () => {
+      recordBackgroundUsage(session, {
+        source: "tool-optimization-analysis",
+        ...route.provider === void 0 ? {} : { provider: route.provider },
+        ...route.model === void 0 ? {} : { model: route.model },
+        ...assembler.usage === void 0 ? {} : { usage: assembler.usage },
+        ...route.chain === void 0 ? {} : { ref: route.chain }
+      });
+    };
     try {
       for (; ; ) {
         const result = await iterator.next();
         if (result.done) break;
         assembler.push(result.value);
       }
+    } catch (error) {
+      recordUsage();
+      throw error;
     } finally {
       try {
         void iterator.return?.(void 0)?.catch?.(() => void 0);
       } catch {
       }
     }
+    recordUsage();
     const finish = assembler.finish;
     if (finish?.kind === "error" || finish?.kind === "aborted") {
       const message = finish.failure?.message ?? `analyzer stream ended ${finish.kind}`;
@@ -3128,7 +3167,7 @@ function apply(ctx2, _config = {}, seams = {}) {
         throw new PlanRefusal(effectiveSettings.route !== "" ? `toolOptimization.route "${effectiveSettings.route}" is not a provider/model route` : "no session route is available for the optimizer model call");
       }
       const input = await buildPlannerInput(storeCtx, agent, effectiveSettings, existing, currentFold);
-      const planner = seams.planner ?? createLlmPlanner(storeCtx, effectiveSettings);
+      const planner = seams.planner ?? createLlmPlanner(storeCtx, effectiveSettings, session);
       rawPlan = await planner(input, routeUsed);
     }
     const parsed = parsePlan(rawPlan);
@@ -3314,7 +3353,7 @@ function apply(ctx2, _config = {}, seams = {}) {
       };
     }
     const effectiveSettings = settings();
-    const planner = seams.analysisPlanner ?? createAnalysisPlanner(storeCtx, effectiveSettings);
+    const planner = seams.analysisPlanner ?? createAnalysisPlanner(storeCtx, effectiveSettings, agent.session);
     try {
       return await runAnalysis({
         ctx: storeCtx,

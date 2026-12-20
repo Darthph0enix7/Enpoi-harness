@@ -1321,6 +1321,8 @@ export interface LlmValidatedCallResult {
   readonly category?: RouteFailureCategory | 'provider'
   /** Validation errors of the first rejected member, when any. */
   readonly errors?: readonly unknown[]
+  /** Cumulative billed usage of every attempt this call made (success or failure). */
+  readonly usage?: TokenUsage
 }
 
 export type { MessageId, ToolCallId, ProviderRequestId, LlmAttemptId, ReasoningEffortId } from './brand.ts'

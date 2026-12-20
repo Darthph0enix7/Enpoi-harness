@@ -287,6 +287,30 @@ describe('context v2 fold controller', () => {
       && event.data.source.kind === 'context-compartment')).toBe(true)
   })
 
+  it('records Keeper background usage durably on the session log', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    const runner: KeeperRunner = async (input): Promise<KeeperChunkResult> => ({
+      ok: true,
+      output: keeperOutput(input.chunk),
+      provider: MODEL,
+      model: MODEL,
+      usage: { inputTokens: 12, outputTokens: 3, cacheReadTokens: 4 },
+    })
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner: runner })
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budget, settings, { force: true, awaitKeeper: true })).toBe(true)
+    const records = h.agent.session.snapshotEvents().filter(event => event.type === 'llm/background-usage')
+    expect(records.length).toBeGreaterThan(0)
+    expect(records[0]?.type === 'llm/background-usage' && records[0].data).toMatchObject({
+      source: 'compaction-keeper',
+      provider: MODEL,
+      model: MODEL,
+      usage: { inputTokens: 12, outputTokens: 3, cacheReadTokens: 4 },
+    })
+  })
+
   it('skips a fixed-dominated soft fold, reports it, and still honors force (W59)', async () => {
     const h = await harness(turnScript(3), 500, false, false, 0)
     // One large injected context block (a runtime-context X node) survives every

@@ -295,6 +295,8 @@ export interface RequestContext {
   model: string
   /** Maximum combined request and response context in tokens, when advertised. */
   contextWindow?: number
+  /** Maximum prompt-side input tokens when the route disclosed a separate input cap. */
+  maxInputTokens?: number
   /** `'in-history'` when the route reads the latest `system` message at any position as the effective system prompt. */
   systemPromptUpdate?: SystemPromptUpdate
   /**
@@ -304,6 +306,23 @@ export interface RequestContext {
    * was projected to handle text.
    */
   nativeFileInputs?: LlmNativeFileInputs
+}
+
+/** Durable usage record for one non-conversation model call. */
+export interface LlmBackgroundUsageEventData {
+  /**
+   * Stable caller class (compaction-keeper, compaction-summary, context-keeper,
+   * session-title, tool-optimization, tool-optimization-analysis).
+   */
+  readonly source: string
+  /** Provider route that answered, when known. */
+  readonly provider?: string
+  /** Model id that answered, when known. */
+  readonly model?: string
+  /** Disjoint provider-reported usage for the call (normalized on read). */
+  readonly usage: TokenUsage
+  /** Optional caller-supplied correlation label (mode, chunk index, etc.). */
+  readonly ref?: string
 }
 
 /**
@@ -644,6 +663,15 @@ export interface SessionEventMap {
       identity: string
       next: { identity: string }
     }
+  /**
+   * One background model call's provider-reported usage, kept separate from
+   * the conversation assistant turns. Appended ignorable by background callers
+   * (compaction Keeper/summary, context keeper, session title, tool
+   * optimization) so session statistics can report background spend without
+   * folding it into the conversation context meter. Log-only, never
+   * surface-eligible.
+   */
+  'llm/background-usage': LlmBackgroundUsageEventData
   /**
    * One turn that ended `completed` while its last verification-ish tool
    * result reported a failure. Owner-emitted by the `enpoi-verify-gate`

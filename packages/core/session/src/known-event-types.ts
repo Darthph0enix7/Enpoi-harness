@@ -65,6 +65,7 @@ export const KNOWN_SESSION_EVENT_TYPES: ReadonlySet<string> = new Set([
   'job/registered',
   'job/settled',
   'llm/attempt-failed',
+  'llm/background-usage',
   'llm/chain-switched',
   'llm/retry',
   'llm/retry-started',

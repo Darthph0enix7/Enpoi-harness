@@ -158,15 +158,22 @@ describe.skipIf(!builtArtifactsExist)('child approval while the root is idle (re
           res.end(textSse('Child approval e2e'))
           return
         }
-        const flowId = /ROOT_TASK:([a-z0-9-]+)/.exec(messages)?.[1]
-          ?? /CHILD_RUN:([a-z0-9-]+)/.exec(messages)?.[1]
+        // The task marker appears first in the caller's own user text; recall
+        // hints and system reminders may quote the parent's marker later.
+        const rawMessages = Array.isArray(parsed.messages) ? parsed.messages as Array<{ role?: string; content?: unknown }> : []
+        const firstUser = rawMessages.find(message => message.role === 'user')
+        const taskText = JSON.stringify(firstUser?.content ?? [])
+        const rootMatch = /ROOT_TASK:([a-z0-9-]+)/.exec(taskText)
+        const childMatch = /CHILD_RUN:([a-z0-9-]+)/.exec(taskText)
+        const isChildTask = childMatch !== null && (rootMatch === null || childMatch.index < rootMatch.index)
+        const flowId = isChildTask ? childMatch[1] : rootMatch?.[1]
         const flow = flowId === undefined ? undefined : flows.get(flowId)
         if (flow === undefined) {
           res.end(textSse('OK'))
           return
         }
         const hasToolResult = messages.includes('"type":"tool_result"')
-        if (messages.includes(`ROOT_TASK:${flowId}`)) {
+        if (!isChildTask) {
           if (hasToolResult) {
             res.end(textSse('ROOT_DONE'))
             return

@@ -630,6 +630,51 @@ describe('assistant timeline and usage', () => {
     expect(replaced.usage).toEqual({ inputTokens: 5, outputTokens: 6 })
   })
 
+  it('includes failed-attempt usage in the step row consistently with session totals', () => {
+    const start = defined(foldEvent(undefined, stepStart(2, 1, 1_000)))
+    const attempt = defined(foldEvent(start, event('assistant/attempt', {
+      turn: 2,
+      step: 1,
+      stream: [{ type: 'chunk', time: 1_100, chunk: {
+        type: 'usage',
+        usage: { inputTokens: 10, outputTokens: 2, cacheReadTokens: 20 },
+      } }],
+    }, 1_500)))
+    expect(attempt.usage).toEqual({ inputTokens: 10, outputTokens: 2, cacheReadTokens: 20 })
+    const retried = defined(foldEvent(attempt, event('llm/retry-started', {
+      retryId: brandString<RetryId>('retry-1'), turn: 2, step: 1, retry: 1,
+    }, 1_600)))
+    const settled = defined(foldEvent(retried, event('assistant/message', {
+      turn: 2,
+      step: 1,
+      message: assistantMessage([textBlock('done')]),
+      stream: [],
+      usage: { inputTokens: 5, outputTokens: 6, cacheReadTokens: 7 },
+    }, 1_900)))
+    expect(settled.usage).toEqual({ inputTokens: 15, outputTokens: 8, cacheReadTokens: 27, cacheWriteTokens: 0 })
+    const metrics = stepMetrics(settled)
+    expect(metrics.context).toBe(42)
+    expect(metrics.output).toBe(8)
+    expect(metrics.cacheRead).toBe(27)
+  })
+
+  it('replaces an un-retried attempt sample with the settled message usage like session totals', () => {
+    const start = defined(foldEvent(undefined, stepStart(2, 1, 1_000)))
+    const attempt = defined(foldEvent(start, event('assistant/attempt', {
+      turn: 2,
+      step: 1,
+      stream: [{ type: 'chunk', time: 1_100, chunk: { type: 'usage', usage: { inputTokens: 10, outputTokens: 2 } } }],
+    }, 1_500)))
+    const settled = defined(foldEvent(attempt, event('assistant/message', {
+      turn: 2,
+      step: 1,
+      message: assistantMessage([textBlock('done')]),
+      stream: [],
+      usage: { inputTokens: 5, outputTokens: 6 },
+    }, 1_900)))
+    expect(settled.usage).toEqual({ inputTokens: 5, outputTokens: 6 })
+  })
+
   it('starts a live window without a step boundary', () => {
     const state = defined(foldEvent(undefined, liveChunk(4, 2, { type: 'text-delta', index: 0, text: 'x' }, 2_000)))
     expect(state.turn).toBe(4)

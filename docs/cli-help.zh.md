@@ -48,6 +48,7 @@ Open the terminal UI when run with no command. Commands:
                         serve [--port N], stop, restart, repair, url
   connections <command> pair devices: status, invite, join <code>, pending,
                         accept <id>, deny <id>, list, remove <device>, rename <device> <name>, rekey <device>
+  context models <cmd>  inspect/fetch/remove local embedding models: status, fetch, remove
   plugin --profile <name> <pnpm args...>
                         manage a profile's plugin dependencies
   -V, --version         print the version

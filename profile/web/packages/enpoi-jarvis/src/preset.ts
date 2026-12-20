@@ -78,6 +78,47 @@ export function resolveJarvisMemoryPath(configured: string): string {
 
 const CATEGORIES = ['RULES', 'ARCHITECTURE', 'CONSTRAINTS', 'CONFIG_VALUES', 'NAMING', 'PROJECT'] as const
 
+/** Search excerpt budget aligned with the coding memory store (W124): 20 000 chars total. */
+export const JARVIS_MEMORY_SEARCH_BUDGET = 20_000
+/** Per-fact excerpt cap before truncation with a jarvis_memory_get marker. */
+export const JARVIS_MEMORY_SEARCH_ITEM_CHARS = 4_000
+/** Maximum ids accepted by one jarvis_memory_get batch call. */
+export const JARVIS_MEMORY_GET_MAX_IDS = 100
+
+function jarvisTruncationMarker(id: string): string {
+  return `\n[truncated, expand with jarvis_memory_get id=${id}]`
+}
+
+function truncateJarvisExcerpt(fact: string, id: string, maxChars: number): string {
+  if (!Number.isFinite(maxChars) || fact.length <= maxChars) return fact
+  const marker = jarvisTruncationMarker(id)
+  const limit = Math.floor(maxChars)
+  if (limit <= marker.length) return marker.trimStart()
+  return `${fact.slice(0, limit - marker.length).trimEnd()}${marker}`
+}
+
+/** Fit ranked Jarvis hits to the shared excerpt budget, marking truncated facts for expansion. */
+function fitJarvisHits<T extends { readonly id: string; readonly fact: string }>(
+  hits: readonly T[],
+  budget = JARVIS_MEMORY_SEARCH_BUDGET,
+  itemChars = JARVIS_MEMORY_SEARCH_ITEM_CHARS,
+): { hits: T[]; omitted: number } {
+  if (hits.length === 0) return { hits: [], omitted: 0 }
+  const limit = Number.isFinite(budget) && budget > 0 ? Math.floor(budget) : 0
+  const itemLimit = Number.isFinite(itemChars) && itemChars > 0 ? Math.floor(itemChars) : Number.POSITIVE_INFINITY
+  const kept: T[] = []
+  let used = 0
+  for (const hit of hits) {
+    const cap = kept.length === 0 && limit > 0 ? Math.min(itemLimit, limit) : itemLimit
+    const fact = truncateJarvisExcerpt(hit.fact, hit.id, cap)
+    const cost = fact.length
+    if (kept.length > 0 && used + cost > limit) break
+    kept.push({ ...hit, fact })
+    used += cost
+  }
+  return { hits: kept, omitted: hits.length - kept.length }
+}
+
 /** Register the Jarvis-scoped memory tools over the Jarvis store. */
 export function registerPresetMemoryTools(ctx: Context, memory: JarvisMemory, _options: { searchOtherStores: boolean } = { searchOtherStores: false }): void {
   const factsSchema = {
@@ -189,8 +230,92 @@ export function registerPresetMemoryTools(ctx: Context, memory: JarvisMemory, _o
         id: fact.id, category: fact.category, origin: fact.origin,
         savedAt: new Date(fact.createdAt).toISOString(), state: String(fact.state), trust: fact.trust, fact: fact.fact,
       }))
-      const facts = rows.slice(0, limit)
-      return { facts, note: `${facts.length} fact(s)`, ...rows.length > limit ? { omitted: rows.length - limit } : {} }
+      const fit = fitJarvisHits(rows)
+      return {
+        facts: fit.hits,
+        ...fit.omitted > 0 ? { omitted: fit.omitted } : {},
+        note: fit.omitted > 0
+          ? `${fit.hits.length} fact(s); ${fit.omitted} omitted by the character budget`
+          : `${fit.hits.length} fact(s)`,
+      }
+    },
+  } as never)
+
+  ctx.tools.register({
+    name: 'jarvis_memory_get',
+    description: [
+      'Expand one or more Jarvis memory facts by id in a single call. Pass the ids returned by jarvis_memory_search or',
+      'jarvis_memory_save (including ids named in a "[truncated, expand with jarvis_memory_get id=…]" marker) to read their',
+      'full text with category, origin, saved date, state and trust. Ids are returned in the order given; ids with no stored',
+      'fact are listed in missing. Use it to expand truncated excerpts or pull a whole batch of known facts at once.',
+    ].join(' '),
+    parameters: {
+      type: 'object',
+      properties: {
+        ids: {
+          type: 'array',
+          items: { type: 'string' },
+          minItems: 1,
+          description: 'Fact ids from jarvis_memory_search or jarvis_memory_save (batch many ids per call)',
+        },
+      },
+      required: ['ids'],
+    },
+    output: {
+      schema: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          facts: factsSchema.properties.facts,
+          missing: { type: 'array', items: { type: 'string' } },
+          omitted: { type: 'integer' },
+          note: { type: 'string' },
+        },
+        required: ['facts'],
+      },
+      render: (_a: unknown, raw: unknown) => {
+        const v = raw as { facts?: { id: string; category: string; origin: string; savedAt: string; state: string; trust: string; fact: string }[]; missing?: string[]; note?: string }
+        const rows = Array.isArray(v.facts) ? v.facts.map(f => `• ${f.id} ${f.category} [${f.origin} ${f.savedAt}] state=${f.state} trust=${f.trust} — ${f.fact}`) : []
+        let text = rows.join('\n') || 'No matching memory.'
+        if (v.note !== undefined && (v.facts?.length ?? 0) > 0) text = `${text}\n${v.note}`
+        if (Array.isArray(v.missing) && v.missing.length > 0) text = `${text}\nMissing: ${v.missing.join(', ')}`
+        return [{ type: 'text', text }]
+      },
+    },
+    isConcurrencySafe: () => true,
+    async execute(args: Record<string, unknown>) {
+      const rawIds = Array.isArray(args.ids) ? args.ids : typeof args.ids === 'string' ? [args.ids] : []
+      const ids: string[] = []
+      const seen = new Set<string>()
+      for (const raw of rawIds) {
+        if (typeof raw !== 'string') continue
+        const id = raw.trim()
+        if (id === '' || seen.has(id)) continue
+        seen.add(id)
+        ids.push(id)
+      }
+      if (ids.length === 0) return { facts: [], note: 'Pass one or more fact ids in ids[].' }
+      const omitted = Math.max(0, ids.length - JARVIS_MEMORY_GET_MAX_IDS)
+      const facts: { id: string; category: string; origin: string; savedAt: string; state: string; trust: string; fact: string }[] = []
+      const missing: string[] = []
+      for (const id of ids.slice(0, JARVIS_MEMORY_GET_MAX_IDS)) {
+        const fact = memory.get(id)
+        if (fact === undefined) {
+          missing.push(id)
+          continue
+        }
+        facts.push({
+          id: fact.id, category: fact.category, origin: fact.origin,
+          savedAt: new Date(fact.createdAt).toISOString(), state: String(fact.state), trust: fact.trust, fact: fact.fact,
+        })
+      }
+      return {
+        facts,
+        ...missing.length > 0 ? { missing } : {},
+        ...omitted > 0 ? { omitted } : {},
+        note: omitted > 0
+          ? `${facts.length} fact(s); ${omitted} id(s) omitted by the get cap (${JARVIS_MEMORY_GET_MAX_IDS})`
+          : `${facts.length} fact(s)`,
+      }
     },
   } as never)
 

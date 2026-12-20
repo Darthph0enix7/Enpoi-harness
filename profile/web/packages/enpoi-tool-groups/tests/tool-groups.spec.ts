@@ -1364,7 +1364,7 @@ const JARVIS_ALLOWED = [
   'ask_user_question', 'bash', 'edit', 'glob', 'grep', 'read', 'read_image', 'skill', 'subagent',
   'todo_write', 'web_fetch', 'web_search', 'write', 'mcp', 'run_session_script',
   'answer_child', 'escalate_to_user', 'list_subagent_models',
-  'coding_memory_search', 'jarvis_memory_confirm', 'jarvis_memory_rescind', 'jarvis_memory_save', 'jarvis_memory_search',
+  'coding_memory_search', 'jarvis_memory_confirm', 'jarvis_memory_get', 'jarvis_memory_rescind', 'jarvis_memory_save', 'jarvis_memory_search',
   'jarvis_skill_write', 'jarvis_user_echo', 'jarvis_settings_get', 'jarvis_role_list',
   'mcp__jarvis-hub__knowledge_search', 'mcp__testmcp__echo_test',
   'tool_groups', 'peer_status',

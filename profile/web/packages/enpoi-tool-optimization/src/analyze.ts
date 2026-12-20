@@ -51,6 +51,7 @@ import {
   MAINTENANCE_EVIDENCE_MARKER,
   markMaintenanceRun,
   readSessionUsage,
+  recordBackgroundUsage,
   type AgentLike,
   type SessionLike,
   type SessionToolStore,
@@ -564,7 +565,11 @@ export function resolveAnalysisRoute(
 }
 
 /** One isolated analyzer model call using the analysis budget and injection-guarded prompt. */
-export function createAnalysisPlanner(ctx: StoreContext, settings: ToolOptimizationSettings): AnalysisPlannerCall {
+export function createAnalysisPlanner(
+  ctx: StoreContext,
+  settings: ToolOptimizationSettings,
+  session?: SessionLike,
+): AnalysisPlannerCall {
   return async (input, route, options) => {
     const llm = ctx.get('llm') as { stream?: (options: GenerateOptions) => AsyncIterable<unknown> } | undefined
     if (typeof llm?.stream !== 'function') throw new Error('llm service is unavailable')
@@ -590,15 +595,28 @@ export function createAnalysisPlanner(ctx: StoreContext, settings: ToolOptimizat
     }
     const assembler = new BlockAssembler()
     const iterator = llm.stream(generateOptions)[Symbol.asyncIterator]()
+    const recordUsage = (): void => {
+      recordBackgroundUsage(session, {
+        source: 'tool-optimization-analysis',
+        ...(route.provider === undefined ? {} : { provider: route.provider }),
+        ...(route.model === undefined ? {} : { model: route.model }),
+        ...(assembler.usage === undefined ? {} : { usage: assembler.usage }),
+        ...(route.chain === undefined ? {} : { ref: route.chain }),
+      })
+    }
     try {
       for (;;) {
         const result = await iterator.next()
         if (result.done) break
         assembler.push(result.value as never)
       }
+    } catch (error: unknown) {
+      recordUsage()
+      throw error
     } finally {
       try { void iterator.return?.(undefined)?.catch?.(() => undefined) } catch { /* teardown is best effort */ }
     }
+    recordUsage()
     const finish = assembler.finish as { kind?: string; failure?: { message?: string; code?: string } } | undefined
     if (finish?.kind === 'error' || finish?.kind === 'aborted') {
       const message = finish.failure?.message ?? `analyzer stream ended ${finish.kind}`

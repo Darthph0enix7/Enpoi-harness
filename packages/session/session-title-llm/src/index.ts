@@ -190,6 +190,8 @@ export interface SessionTitleLlmResponse {
   readonly finish: SessionTitleLlmFinish
   /** Exact auxiliary model route that produced the response. */
   readonly model: SessionTitleModelIdentity
+  /** Provider-reported usage of the auxiliary call, when reported. */
+  readonly usage?: import('@deepseek-ai/dsh-llm').TokenUsage
 }
 
 /** Resolve the explicit pair or the exact route captured from `request/header`. */
@@ -335,6 +337,20 @@ export async function executeSessionTitleLlm(
   if (callDeadline.signal.aborted) onAbort()
   else callDeadline.signal.addEventListener('abort', onAbort, { once: true })
   const iterator = call.stream(options)[Symbol.asyncIterator]()
+  let usageRecorded = false
+  const recordUsage = (): void => {
+    if (usageRecorded || assembler.usage === undefined) return
+    usageRecorded = true
+    try {
+      request.session.append('llm/background-usage', {
+        source: 'session-title',
+        provider: route.provider,
+        model: route.model,
+        usage: assembler.usage,
+        ref: String(titleProvider),
+      }, { ignorable: true })
+    } catch { /* best-effort usage receipt */ }
+  }
   try {
     for (;;) {
       let result: IteratorResult<StreamChunk>
@@ -354,10 +370,19 @@ export async function executeSessionTitleLlm(
       callDeadline.signal.throwIfAborted()
       assembler.push(result.value)
     }
+  } catch (error: unknown) {
+    recordUsage()
+    throw error
   } finally {
     callDeadline.signal.removeEventListener('abort', onAbort)
   }
+  recordUsage()
   callDeadline.signal.throwIfAborted()
   const finish = terminalFinish(assembler.finish)
-  return { blocks: assembler.blocks(), finish, model: route }
+  return {
+    blocks: assembler.blocks(),
+    finish,
+    model: route,
+    ...(assembler.usage === undefined ? {} : { usage: assembler.usage }),
+  }
 }

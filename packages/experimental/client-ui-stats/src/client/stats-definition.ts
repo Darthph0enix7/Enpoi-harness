@@ -89,6 +89,7 @@ const stepDefinition: ConversationNodeDefinition<StatsStepState> = {
       case 'assistant/attempt':
       case 'assistant/message':
       case 'llm/retry':
+      case 'llm/retry-started':
       case 'tool/call':
       case 'tool/result':
         return { id: `${event.data.turn}:${event.data.step}`, role: 'update' }
@@ -107,7 +108,9 @@ const stepDefinition: ConversationNodeDefinition<StatsStepState> = {
   publication: (match) => {
     if (match.event.type === 'step/start') return 'none'
     // Stream deltas drive no column of this table; the settled message does.
-    if (match.event.type === 'assistant/live-chunk' || match.event.type === 'assistant/attempt') return 'none'
+    if (match.event.type === 'assistant/live-chunk'
+      || match.event.type === 'assistant/attempt'
+      || match.event.type === 'llm/retry-started') return 'none'
     return 'immediate'
   },
   buildViewNode: (context) => {

@@ -2404,13 +2404,20 @@ export class LlmRuntime extends TypertRemoteService {
     }
     const reasons: string[] = []
     const permanent = new Set<string>()
+    let cumulativeUsage: TokenUsage | undefined
     let firstFailure: { provider: string; model: string; reason: string; category: RouteFailureCategory | 'provider'; errors?: readonly unknown[] } | undefined
     for (let round = 0; round < rounds; round += 1) {
       const roundLabel = rounds > 1 ? ` round ${String(round + 1)}` : ''
       let attemptedThisRound = 0
       let retryableThisRound = 0
       for (const link of ordered) {
-        if (options.signal?.aborted === true) return { ok: false, reason: 'aborted' }
+        if (options.signal?.aborted === true) {
+          return {
+            ok: false,
+            reason: 'aborted',
+            ...(cumulativeUsage === undefined ? {} : { usage: cumulativeUsage }),
+          }
+        }
         const key = `${link.provider}/${link.model}`
         if (round > 0 && permanent.has(key)) continue
         attemptedThisRound += 1
@@ -2443,6 +2450,7 @@ export class LlmRuntime extends TypertRemoteService {
               await stream.return(CHAIN_LINK_CLOSED)
             }
           }
+          cumulativeUsage = addReportedUsage(cumulativeUsage, outcome.usage)
           if (outcome.kind === 'answered') {
             const reason = outcome.finish.reason
             if (reason.kind !== 'error' && reason.kind !== 'aborted') {
@@ -2450,7 +2458,14 @@ export class LlmRuntime extends TypertRemoteService {
               const validation = await validate(text, reason.kind)
               if (validation.ok) {
                 this.reportRouteSuccess(link.provider, link.model)
-                return { ok: true, text, finishKind: reason.kind, provider: link.provider, model: link.model }
+                return {
+                  ok: true,
+                  text,
+                  finishKind: reason.kind,
+                  provider: link.provider,
+                  model: link.model,
+                  ...(cumulativeUsage === undefined ? {} : { usage: cumulativeUsage }),
+                }
               }
               const message = validation.reason ?? 'reply failed validation'
               const failure = withRoute({
@@ -2503,6 +2518,7 @@ export class LlmRuntime extends TypertRemoteService {
     return {
       ok: false,
       reason: reasons.join('; ') || 'all members failed',
+      ...(cumulativeUsage === undefined ? {} : { usage: cumulativeUsage }),
       ...(firstFailure === undefined ? {} : {
         provider: firstFailure.provider,
         model: firstFailure.model,

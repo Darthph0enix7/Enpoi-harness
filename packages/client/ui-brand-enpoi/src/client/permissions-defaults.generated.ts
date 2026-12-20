@@ -18,9 +18,9 @@
  * tool-defaults completeness spec verifies it from the other side.
  */
 
-export const HOST_DEFAULTS_DIGEST = 'a80a1563f56d8419ff3a218d184233b9734d4024a7bf4e3886ac9a96c31312f8'
+export const HOST_DEFAULTS_DIGEST = '3977ffb880cce4cbd4c0492f7e9282daa7a55d15038b192346e64ef69b29728a'
 
-export const MIRROR_SOURCE_DIGEST = '1717bd807d35f24d1d5e6462cc9055e8ac910fa18903b822f16a66cbb1dcc0ae'
+export const MIRROR_SOURCE_DIGEST = '926c8f26993c294002c12fa79ea900288361d68866adc037cbd0a019e62c6bb7'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
@@ -70,6 +70,7 @@ export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'd
   'jarvis_mcp_remove': 'allow',
   'jarvis_mcp_save': 'allow',
   'jarvis_memory_confirm': 'allow',
+  'jarvis_memory_get': 'allow',
   'jarvis_memory_rescind': 'allow',
   'jarvis_memory_save': 'allow',
   'jarvis_memory_search': 'allow',

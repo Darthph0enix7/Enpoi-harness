@@ -9,7 +9,12 @@ import type {} from '@deepseek-ai/dsh-llm-retry/types'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
-import type { ContextPressureProjection, TokenUsageProjection } from './projection.ts'
+import type {
+  BackgroundUsageProjection,
+  BackgroundUsageSource,
+  ContextPressureProjection,
+  TokenUsageProjection,
+} from './projection.ts'
 import { foldSurfaceTokenNodes } from './surface-projection.ts'
 
 const zeroBuckets = (): TokenUsageProjection => ({
@@ -175,13 +180,17 @@ export const tokenUsageProjectionDefinition = {
  */
 export const contextPressureProjectionDefinition = {
   key: 'contextPressure',
-  stateVersion: 7,
+  stateVersion: 8,
   stateSchema: contextPressureStateSchema,
   init: () => ({ surfaceTokens: 0, nodes: [] }),
   apply: (state, event) => {
     let next = state
     if (event.type === 'request/context') {
-      const contextWindow = event.data.contextWindow
+      const advertised = event.data.contextWindow
+      const maxInput = event.data.maxInputTokens
+      const contextWindow = advertised === undefined
+        ? undefined
+        : maxInput !== undefined && maxInput > 0 ? Math.min(advertised, maxInput) : advertised
       if (contextWindow !== state.contextWindow) {
         if (contextWindow !== undefined) {
           next = { ...next, contextWindow }
@@ -216,3 +225,88 @@ export const contextPressureProjectionDefinition = {
     summary: false,
   },
 } satisfies ProjectionDefinition<'contextPressure', ContextPressureState>
+
+const backgroundBucketsSchema = projectionSchema.extend({
+  calls: z.number().int().nonnegative(),
+}).strict()
+
+const backgroundUsageStateSchema = backgroundBucketsSchema.extend({
+  sources: z.record(z.string(), backgroundBucketsSchema),
+}).strict()
+
+type BackgroundUsageState = z.infer<typeof backgroundUsageStateSchema>
+
+const zeroBackground = (): BackgroundUsageSource => ({
+  uncachedInputTokens: 0,
+  outputTokens: 0,
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  calls: 0,
+})
+
+const addBackground = (
+  state: BackgroundUsageState,
+  source: string,
+  usage: TokenUsage,
+): BackgroundUsageState => {
+  const buckets = bucketsFrom(usage)
+  const merge = (previous: BackgroundUsageSource): BackgroundUsageSource => ({
+    uncachedInputTokens: previous.uncachedInputTokens + buckets.uncachedInputTokens,
+    outputTokens: previous.outputTokens + buckets.outputTokens,
+    cacheReadTokens: previous.cacheReadTokens + buckets.cacheReadTokens,
+    cacheWriteTokens: previous.cacheWriteTokens + buckets.cacheWriteTokens,
+    calls: previous.calls + 1,
+  })
+  const key = source.trim() === '' ? 'background' : source
+  const previousSource = Object.hasOwn(state.sources, key) ? state.sources[key] ?? zeroBackground() : zeroBackground()
+  const totals = merge(state)
+  const nextSource = merge(previousSource)
+  return {
+    ...totals,
+    sources: { ...state.sources, [key]: nextSource },
+  }
+}
+
+/** The usage one durable background record reports, if well-formed. */
+function backgroundUsageOf(event: { type: string; data?: unknown }): { source: string; usage: TokenUsage } | undefined {
+  if (event.type === 'llm/background-usage') {
+    const data = event.data as { source?: unknown; usage?: unknown } | undefined
+    if (data?.usage === null || typeof data?.usage !== 'object') return undefined
+    const usage = data.usage as TokenUsage
+    if (typeof usage.inputTokens !== 'number' || typeof usage.outputTokens !== 'number') return undefined
+    return { source: typeof data.source === 'string' ? data.source : 'background', usage }
+  }
+  if (event.type === 'compaction/summary') {
+    const data = event.data as { usage?: unknown } | undefined
+    if (data?.usage === null || typeof data?.usage !== 'object') return undefined
+    const usage = data.usage as TokenUsage
+    if (typeof usage.inputTokens !== 'number' || typeof usage.outputTokens !== 'number') return undefined
+    return { source: 'compaction-summary', usage }
+  }
+  return undefined
+}
+
+/**
+ * Token-meter's background-usage projection unit: durable usage of model calls
+ * made outside the conversation assistant loop, kept separate from the
+ * conversation `tokenUsage` total and the context pressure meter. Legacy
+ * `compaction/summary.usage` records and the explicit `llm/background-usage`
+ * records from compaction Keeper, context keeper, session title and tool
+ * optimization all fold here exactly once.
+ */
+export const backgroundUsageProjectionDefinition = {
+  key: 'backgroundUsage',
+  stateVersion: 1,
+  stateSchema: backgroundUsageStateSchema,
+  init: (): BackgroundUsageState => ({ ...zeroBackground(), sources: {} }),
+  apply: (state, event) => {
+    const record = backgroundUsageOf(event)
+    if (record === undefined) return state
+    return addBackground(state, record.source, record.usage)
+  },
+  wire: {
+    viewSchema: backgroundUsageStateSchema,
+    view: (state: BackgroundUsageState): BackgroundUsageProjection => state,
+    summary: false,
+  },
+} satisfies ProjectionDefinition<'backgroundUsage', BackgroundUsageState>

@@ -28,7 +28,7 @@ import {
   type SessionToolItems,
   type ToolOptimizationSettings,
 } from './plan.js'
-import { eventData, latestEvent, type AgentLike, type SessionLike, type StoreContext } from './state.js'
+import { eventData, latestEvent, recordBackgroundUsage, type AgentLike, type SessionLike, type StoreContext } from './state.js'
 
 /** One recent user message shown to the planner. */
 export interface PlannerUserMessage {
@@ -496,6 +496,7 @@ async function runPlannerCall(
   input: PlannerInput,
   route: PlannerRoute,
   settings: ToolOptimizationSettings,
+  session?: SessionLike,
 ): Promise<string> {
   const llm = ctx.get('llm') as { stream?: (options: GenerateOptions) => AsyncIterable<unknown> } | undefined
   if (typeof llm?.stream !== 'function') throw new Error('llm service is unavailable')
@@ -529,6 +530,15 @@ async function runPlannerCall(
   }
   const assembler = new BlockAssembler()
   const iterator = llm.stream(options)[Symbol.asyncIterator]()
+  const recordUsage = (): void => {
+    recordBackgroundUsage(session, {
+      source: 'tool-optimization',
+      ...(route.provider === undefined ? {} : { provider: route.provider }),
+      ...(route.model === undefined ? {} : { model: route.model }),
+      ...(assembler.usage === undefined ? {} : { usage: assembler.usage }),
+      ...(route.chain === undefined ? {} : { ref: route.chain }),
+    })
+  }
   try {
     for (;;) {
       const next = iterator.next()
@@ -543,10 +553,14 @@ async function runPlannerCall(
       if (result.done) break
       assembler.push(result.value as never)
     }
+  } catch (error: unknown) {
+    recordUsage()
+    throw error
   } finally {
     clearTimeout(timer)
     controller.abort('planner attempt finished')
   }
+  recordUsage()
   const finish = assembler.finish as { kind?: string; failure?: { message?: string; code?: string } } | undefined
   if (finish?.kind === 'error' || finish?.kind === 'aborted') {
     const message = finish.failure?.message ?? `planner stream ended ${finish.kind}`
@@ -575,7 +589,11 @@ async function runPlannerCall(
  * runtime cannot retract is retried here; the ledger demotes the stalled
  * member so the retry starts on the next ready one.
  */
-export function createLlmPlanner(ctx: StoreContext, settings: ToolOptimizationSettings): PlannerCall {
+export function createLlmPlanner(
+  ctx: StoreContext,
+  settings: ToolOptimizationSettings,
+  session?: SessionLike,
+): PlannerCall {
   return async (input, route) => {
     const llm = ctx.get('llm') as { stream?: (options: GenerateOptions) => AsyncIterable<unknown> } | undefined
     if (typeof llm?.stream !== 'function') throw new Error('llm service is unavailable')
@@ -583,7 +601,7 @@ export function createLlmPlanner(ctx: StoreContext, settings: ToolOptimizationSe
     const reasons: string[] = []
     for (let round = 0; round < rounds; round += 1) {
       try {
-        return await runPlannerCall(ctx, input, route, settings)
+        return await runPlannerCall(ctx, input, route, settings, session)
       } catch (error: unknown) {
         const detail = (error instanceof Error ? error.message : String(error)).replace(/\s+/gu, ' ').trim()
         reasons.push(`${route.provider}/${route.model}${rounds > 1 ? ` round ${String(round + 1)}` : ''}: ${detail}`)

@@ -52,7 +52,7 @@ export const JARVIS_ROLES = {
     persona: `You are Jarvis's errand runner. Perform browser and device actions the orchestrator assigns: open pages, fill forms, operate paired devices through the available peers, and bring back evidence (URLs, screenshots, exact values). The peer tools are on demand: when a paired device is needed, attach the peer tool group first with \`tool_groups\` (\`peer\`, \`peer-host\`, or \`peer-admin\`), end the turn, then use the peer tools. Work only within the assigned errand; do not widen scope, make purchases, send messages or change account settings without an explicit instruction. Report what you did and what you observed, and say plainly when an action failed or was refused.`,
     tools: [
       'ask_user_question', 'bash', 'coding_memory_search', 'edit', 'glob', 'grep',
-      'jarvis_memory_save', 'jarvis_memory_search', 'mcp__*', 'peer_*', 'read',
+      'jarvis_memory_save', 'jarvis_memory_search', 'jarvis_memory_get', 'mcp__*', 'peer_*', 'read',
       'read_image', 'skill', 'todo_write', 'tool_groups', 'web_fetch', 'write',
     ],
   },
@@ -62,7 +62,7 @@ export const JARVIS_ROLES = {
     persona: `You are Jarvis's organizer. Work on the operator's calendar, Tasks, rules, automations and the university feed. Read before writing; plan the exact set of changes; then apply only the events, tasks or rules the job names. Never invent courses, deadlines or meetings. When an automation is requested, save it so it can run again, and state its trigger and effect. Verify every write and report the exact objects created, changed or left untouched.`,
     tools: [
       'coding_memory_search', 'edit', 'glob', 'grep', 'jarvis_memory_save',
-      'jarvis_memory_search', 'mcp__*', 'read', 'skill', 'todo_write', 'web_fetch', 'write',
+      'jarvis_memory_search', 'jarvis_memory_get', 'mcp__*', 'read', 'skill', 'todo_write', 'web_fetch', 'write',
     ],
   },
 } as const

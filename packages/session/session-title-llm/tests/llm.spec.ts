@@ -236,6 +236,31 @@ describe('executeSessionTitleLlm', () => {
       })
   })
 
+  it('records background usage durably and returns it on the response', async () => {
+    const { ctx } = await withScript([
+      ...SCRIPT.slice(0, -1),
+      { type: 'usage', usage: { inputTokens: 9, outputTokens: 2, cacheReadTokens: 11 } },
+      SCRIPT[SCRIPT.length - 1]!,
+    ])
+    const providerRequest = request(ctx)
+    const result = await executeSessionTitleLlm(
+      ctx,
+      resolveSessionTitleLlmConfig(CONFIG),
+      providerRequest,
+      TITLE_PROVIDER,
+      prepared(providerRequest),
+    )
+    expect(result.usage).toEqual({ inputTokens: 9, outputTokens: 2, cacheReadTokens: 11 })
+    const records = providerRequest.session.snapshotEvents().filter(event => event.type === 'llm/background-usage')
+    expect(records).toHaveLength(1)
+    expect(records[0]?.type === 'llm/background-usage' && records[0].data).toMatchObject({
+      source: 'session-title',
+      provider: 'current-route',
+      model: 'current-model',
+      usage: { inputTokens: 9, outputTokens: 2, cacheReadTokens: 11 },
+    })
+  })
+
   it('forwards a different valid reasoning selector instead of choosing one itself', async () => {
     const { ctx, adapter } = await withScript(SCRIPT, ['off', 'low', 'high', 'max'])
     const providerRequest = request(ctx)

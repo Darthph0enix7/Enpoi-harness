@@ -60,7 +60,12 @@ export interface StatsStepState {
   readonly ended: boolean
   readonly firstTokenTime: number | null
   readonly messageTime: number | null
+  /** Combined durable usage of this step (frozen attempts plus the current sample). */
   readonly usage: StatsUsage | null
+  /** Usage of earlier failed attempts settled by an `llm/retry-started`. */
+  readonly usageFrozen: StatsUsage | null
+  /** Usage of the latest attempt/message sample that can replace its predecessor. */
+  readonly usageSlot: StatsUsage | null
   readonly interrupted: boolean
   readonly toolPairs: number
   readonly toolMs: number

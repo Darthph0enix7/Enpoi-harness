@@ -5,7 +5,8 @@ import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
-import type { SessionBinding, SessionRevertValue } from '@deepseek-ai/dsh-api-session-controller/client'
+import { type SessionBinding, type SessionRevertValue } from '@deepseek-ai/dsh-api-session-controller/client'
+import { sessionTreeUsage, type SessionTreeUsage } from '@deepseek-ai/dsh-token-meter/client'
 import type { GroupKey, RestoredDraftAttachment } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { sessionDirectory } from '@deepseek-ai/dsh-api-session-controller/client/directories'
 import { createSnapshotStore, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
@@ -417,7 +418,31 @@ export function apply(ctx: Context): void {
   }, QuotaNoticeHost))
 
   // One dock entry per pill, so a plugin replaces or adds a single pill by id.
-  const statPillInject = () => ({ hooks: { performanceUsage } })
+  const sessionTreeSources = new Map<SessionId, ObservableSnapshot<SessionTreeUsage>>()
+  const sessionTreeSource = (sessionId: SessionId): ObservableSnapshot<SessionTreeUsage> => {
+    let source = sessionTreeSources.get(sessionId)
+    if (source === undefined) {
+      let lastList: ReturnType<typeof ctx.sessions.list.getSnapshot> | undefined
+      let lastValue: SessionTreeUsage | undefined
+      source = {
+        getSnapshot: () => {
+          const list = ctx.sessions.list.getSnapshot()
+          if (lastList !== list || lastValue === undefined) {
+            lastList = list
+            lastValue = sessionTreeUsage(list, sessionId)
+          }
+          return lastValue
+        },
+        subscribe: listener => ctx.sessions.list.subscribe(listener),
+      }
+      sessionTreeSources.set(sessionId, source)
+    }
+    return source
+  }
+  const statPillInject = (sessionId: SessionId) => ({
+    hooks: { performanceUsage },
+    sessionTree: sessionTreeSource(sessionId),
+  })
   ctx.slots.inject('conversation.composer.dock', function* () {
     yield ctx.slots.register({
       name: 'conversation.composer.dock', id: 'activity', order: 0, locale: NS, inject: statPillInject,

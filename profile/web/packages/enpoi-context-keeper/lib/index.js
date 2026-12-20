@@ -6830,6 +6830,20 @@ async function summarize(ctx, config, session, input, signal, route, systemPromp
       return { ...options, maxTokens: escalatedCap };
     }
   });
+  if (result.usage !== void 0) {
+    const provider = result.provider ?? allAttempts[0]?.provider ?? route.provider;
+    const model = result.model ?? allAttempts[0]?.model ?? route.model;
+    try {
+      session.append("llm/background-usage", {
+        source: "context-keeper",
+        ...provider === void 0 ? {} : { provider },
+        ...model === void 0 ? {} : { model },
+        usage: result.usage,
+        ref: outputMode
+      }, { ignorable: true });
+    } catch {
+    }
+  }
   if (result.ok) {
     const text = acceptedText ?? result.text ?? "";
     const answered = `${result.provider ?? route.provider}/${result.model ?? route.model}`;

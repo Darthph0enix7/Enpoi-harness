@@ -19,6 +19,22 @@ export interface TokenUsageProjection {
   cacheWriteTokens: number
 }
 
+/** Background (non-conversation) model-call usage accumulated for one source. */
+export interface BackgroundUsageSource extends TokenUsageProjection {
+  /** Number of recorded background calls from this source. */
+  calls: number
+}
+
+/**
+ * Durable provider usage of background model calls (compaction Keeper/summary,
+ * context keeper, session title, tool optimization), kept separate from the
+ * conversation `tokenUsage` total and the context pressure meter.
+ */
+export interface BackgroundUsageProjection extends BackgroundUsageSource {
+  /** Per-source breakdown keyed by the caller's stable source class. */
+  sources: Readonly<Record<string, BackgroundUsageSource>>
+}
+
 /**
  * Approximate context occupancy for a status display.
  *
@@ -105,6 +121,8 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
   interface SessionProjectionMap {
     /** Provider-reported usage accumulated across the complete durable log. */
     tokenUsage: TokenUsageProjection
+    /** Provider-reported usage of background model calls, kept separate from conversation turns. */
+    backgroundUsage: BackgroundUsageProjection
     /** Newest request pressure paired with the newest known route capacity. */
     contextPressure: SessionProjectionSummaryExcluded<ContextPressureProjection>
     /** Heuristic system/tools/message composition of the next request. */

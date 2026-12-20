@@ -329,17 +329,79 @@ describe('tokenUsage session projection', () => {
   })
 })
 
+const background = (ctx: Context, session: Session) => {
+  const value = ctx.sessionProjections.snapshot(session).values.backgroundUsage
+  if (value === undefined) throw new Error('backgroundUsage projection is not registered')
+  return value
+}
+
+describe('backgroundUsage session projection', () => {
+  it('accumulates background model usage separately from conversation totals and pressure', async () => {
+    const { ctx, session } = await harness()
+    session.append('llm/background-usage', {
+      source: 'compaction-keeper',
+      provider: 'mock',
+      model: 'mock',
+      usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 300, cacheWriteTokens: 5 },
+      ref: 'chunk-0',
+    }, { ignorable: true })
+    session.append('llm/background-usage', {
+      source: 'session-title',
+      usage: { inputTokens: 10, outputTokens: 5 },
+    }, { ignorable: true })
+    expect(background(ctx, session)).toEqual({
+      uncachedInputTokens: 110,
+      outputTokens: 25,
+      cacheReadTokens: 300,
+      cacheWriteTokens: 5,
+      calls: 2,
+      sources: {
+        'compaction-keeper': {
+          uncachedInputTokens: 100, outputTokens: 20, cacheReadTokens: 300, cacheWriteTokens: 5, calls: 1,
+        },
+        'session-title': {
+          uncachedInputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, calls: 1,
+        },
+      },
+    })
+    // Background spend stays out of conversation totals and the context meter.
+    expect(projected(ctx, session)).toEqual(ZERO)
+    expect(ctx.tokenMeter.contextPressure(session)).toEqual({})
+  })
+
+  it('also folds a legacy compaction/summary usage record exactly once', async () => {
+    const { ctx, session } = await harness()
+    startStep(session, 1, 1)
+    const question = appendUser(session, 'a question to compact')
+    session.append('compaction/summary', {
+      compactionId: brandString<CompactionId>('background-summary'),
+      summary: [{ type: 'text', text: 'summary' }],
+      shadowedRange: { start: question, end: question },
+      shadowedSeqs: [question],
+      shadowedTokenCount: 10,
+      provider: 'mock',
+      model: 'mock',
+      usage: { inputTokens: 40, outputTokens: 10, cacheReadTokens: 60, cacheWriteTokens: 2 },
+    })
+    expect(background(ctx, session)).toMatchObject({
+      uncachedInputTokens: 40, outputTokens: 10, cacheReadTokens: 60, cacheWriteTokens: 2, calls: 1,
+      sources: { 'compaction-summary': { calls: 1, outputTokens: 10 } },
+    })
+  })
+})
+
 const pressure = (ctx: Context, session: Session): ContextPressureProjection => {
   const value = ctx.sessionProjections.snapshot(session).values.contextPressure
   if (value === undefined) throw new Error('contextPressure projection is not registered')
   return value
 }
 
-function recordContext(session: Session, model: string, contextWindow?: number): void {
+function recordContext(session: Session, model: string, contextWindow?: number, maxInputTokens?: number): void {
   session.append('request/context', {
     provider: 'mock',
     model,
     ...contextWindow === undefined ? {} : { contextWindow },
+    ...maxInputTokens === undefined ? {} : { maxInputTokens },
   })
 }
 
@@ -424,6 +486,16 @@ describe('contextPressure session projection', () => {
     })
   })
 
+  it('uses the effective prompt window min(contextWindow, maxInputTokens)', async () => {
+    const { ctx, session } = await harness()
+    startStep(session, 1, 1)
+    recordContext(session, 'capped', 1_000_000, 200_000)
+    expect(pressure(ctx, session).contextWindow).toBe(200_000)
+    // A later route with no separate input cap keeps its combined window.
+    recordContext(session, 'wide', 256_000)
+    expect(pressure(ctx, session).contextWindow).toBe(256_000)
+  })
+
   it('removes an older capacity when the newest route advertises none', async () => {
     const { ctx, session } = await harness()
     startStep(session, 1, 1)
@@ -461,7 +533,7 @@ describe('contextPressure session projection', () => {
     const checkpoint = JSON.parse(JSON.stringify(
       ctx.sessionProjections.checkpoint(session),
     )) as ReturnType<typeof ctx.sessionProjections.checkpoint>
-    expect(checkpoint.contextPressure?.ver).toBe(7)
+    expect(checkpoint.contextPressure?.ver).toBe(8)
 
     await meterFiber.dispose()
     expect(ctx.sessionProjections.snapshot(session).values).not.toHaveProperty('contextPressure')

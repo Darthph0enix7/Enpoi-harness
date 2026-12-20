@@ -10071,7 +10071,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmValidatedCallResult',
-    declaration: 'export interface LlmValidatedCallResult {\n    readonly ok: boolean;\n    readonly text?: string;\n    readonly finishKind?: string;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly reason?: string;\n    readonly category?: RouteFailureCategory | \'provider\';\n    readonly errors?: readonly unknown[];\n}',
+    declaration: 'export interface LlmValidatedCallResult {\n    readonly ok: boolean;\n    readonly text?: string;\n    readonly finishKind?: string;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly reason?: string;\n    readonly category?: RouteFailureCategory | \'provider\';\n    readonly errors?: readonly unknown[];\n    readonly usage?: TokenUsage;\n}',
   },
   {
     name: 'LoadedPeerPairings',
@@ -11903,7 +11903,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'RequestContext',
-    declaration: 'export interface RequestContext {\n    provider: string;\n    model: string;\n    contextWindow?: number;\n    systemPromptUpdate?: SystemPromptUpdate;\n    nativeFileInputs?: LlmNativeFileInputs;\n}',
+    declaration: 'export interface RequestContext {\n    provider: string;\n    model: string;\n    contextWindow?: number;\n    maxInputTokens?: number;\n    systemPromptUpdate?: SystemPromptUpdate;\n    nativeFileInputs?: LlmNativeFileInputs;\n}',
   },
   {
     name: 'RequestErrorAction',

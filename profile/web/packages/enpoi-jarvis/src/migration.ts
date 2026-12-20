@@ -84,7 +84,7 @@ export async function migrateLegacyJarvisMemoryPrompt(
       if (value === null || typeof value !== 'object' || Array.isArray(value)) return 'unchanged'
       const prompt = (value as { prompt?: unknown }).prompt
       if (typeof prompt !== 'string' || prompt.trim() === '') return 'unchanged'
-      const rewritten = prompt.replace(/(?<!jarvis_)\bmemory_(save|search|confirm|rescind)\b/gu, 'jarvis_memory_$1')
+      const rewritten = prompt.replace(/(?<!jarvis_)\bmemory_(save|search|get|confirm|rescind)\b/gu, 'jarvis_memory_$1')
       if (rewritten === prompt) return 'unchanged'
       await settings.mutate(namespace, [{ op: 'set', path: ['prompt'], value: rewritten }], descriptor.revision)
       log('info', 'enpoi-jarvis: updated legacy memory_* tool names in the operator Jarvis prompt to jarvis_memory_*')

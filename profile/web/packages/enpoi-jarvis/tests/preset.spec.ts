@@ -84,7 +84,7 @@ describe('Jarvis preset memory tools', () => {
     const previous = process.env.DSH_MEMORY_DB
     process.env.DSH_MEMORY_DB = codingFile
     try {
-      expect([...tools.keys()]).toEqual(['jarvis_memory_save', 'jarvis_memory_search', 'jarvis_memory_confirm', 'jarvis_memory_rescind', 'coding_memory_search'])
+      expect([...tools.keys()]).toEqual(['jarvis_memory_save', 'jarvis_memory_search', 'jarvis_memory_get', 'jarvis_memory_confirm', 'jarvis_memory_rescind', 'coding_memory_search'])
       const saved = await tools.get('jarvis_memory_save')!.execute({ fact: 'jarvis fact about the calendar feed', category: 'PROJECT' }) as { saved: boolean; id: string }
       expect(saved.saved).toBe(true)
       const local = await tools.get('jarvis_memory_search')!.execute({ query: 'calendar' }) as { facts: { fact: string }[] }
@@ -99,6 +99,11 @@ describe('Jarvis preset memory tools', () => {
       // Coding store never sees the Jarvis fact.
       expect(searchOtherMemoryStore(codingFile, 'calendar')).toEqual([])
       // Rescind hides the Jarvis fact.
+      // Batch get expands saved facts and reports unknown ids.
+      const full = await tools.get('jarvis_memory_get')!.execute({ ids: [saved.id, 'missing-id'] }) as { facts: { id: string; fact: string }[]; missing?: string[] }
+      expect(full.facts.map(row => row.id)).toEqual([saved.id])
+      expect(full.facts[0]?.fact).toContain('calendar feed')
+      expect(full.missing).toEqual(['missing-id'])
       await tools.get('jarvis_memory_rescind')!.execute({ id: saved.id })
       expect((await tools.get('jarvis_memory_search')!.execute({ query: 'calendar' }) as { facts: unknown[] }).facts).toEqual([])
       // The Jarvis file is its own database, not the coding file.

@@ -52,7 +52,7 @@ export const COLUMNS = ['context', 'output', 'cache', 'ttft', 'model', 'tps', 't
 type NumericColumn = typeof COLUMNS[number]
 
 /** Column count of the scope, prompt, did, numeric, and time columns. */
-const TOTAL_COLUMNS = COLUMNS.length + 4
+export const TOTAL_COLUMNS = COLUMNS.length + 4
 
 /** Fixed palette indexes for tools that keep one tone across sessions. */
 const TOOL_TONES: Readonly<Record<string, number>> = {
@@ -110,6 +110,13 @@ export interface StatsViewInjected {
    * @returns browser URL owned by the cache for the Session binding's lifetime.
    */
   loadImage: (attachment: ImageAttachmentRef) => Promise<string>
+  /**
+   * Session-tree usage roll-up (own + subagents); optional so assemblies
+   * without the Client Session list keep the own-only totals row.
+   */
+  sessionTree?: import('@deepseek-ai/dsh-client-store').ObservableSnapshot<
+    import('@deepseek-ai/dsh-token-meter/client').SessionTreeUsage
+  >
 }
 
 /** Full props of the performance conversation View. */
@@ -953,6 +960,49 @@ function TimeCell({ value, scale, gap, className, trackClass, now, t }: TimeCell
         </span>
       </div>
     </td>
+  )
+}
+
+/** Props of one extra footer row (tree total or background calls). */
+export interface ExtraTotalsRowProps {
+  readonly title: string
+  readonly meta: string
+  readonly totals: StatsTotals
+  readonly t: StatsTranslate
+  readonly now: number
+}
+
+/** Footer row for a non-turn roll-up (own + subagents, background calls). */
+export function ExtraTotalsRow({ title, meta, totals, t, now }: ExtraTotalsRowProps): ReactElement {
+  const cells = metricsCells(totals, t)
+  const value: TimeState = {
+    running: false,
+    startTime: null,
+    wall: totals.wall,
+    ttft: totals.ttft,
+    model: totals.model,
+    tool: totals.tool,
+    toolWall: totals.toolWall,
+  }
+  return (
+    <tr className={css.totalsRow} data-stats-extra-row={title}>
+      <td colSpan={2} className={css.totalsLabel}>
+        <span className={css.totalsTitle}>{title}</span>
+        <span className={css.totalsMeta}>{` · ${meta}`}</span>
+      </td>
+      <td className={css.turnMetric} />
+      <ContextCell value={totals.context} className={css.turnMetric} />
+      <MetricCells cells={cells} className={css.turnMetric} />
+      <TimeCell
+        value={value}
+        scale={totals.wall ?? 0}
+        gap={undefined}
+        className={css.turnMetric}
+        trackClass={css.barTurn}
+        now={now}
+        t={t}
+      />
+    </tr>
   )
 }
 
