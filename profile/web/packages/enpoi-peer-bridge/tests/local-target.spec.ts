@@ -88,7 +88,10 @@ function makeFakeService(options: FakeServiceOptions = {}) {
         session: { sessionId: currentSession, running: false, lastActivity: 1 },
       }
     },
-    prompt: (request: { requestId?: string }) => {
+    prompt: (request: { requestId?: string }, signal: AbortSignal) => {
+      // The real host dereferences the signal unconditionally (2.60 live P0:
+      // "Cannot read properties of undefined (reading 'throwIfAborted')").
+      signal.throwIfAborted()
       calls.push({ method: 'prompt', args: [request] })
       promptRequestId = typeof request.requestId === 'string' ? request.requestId : ''
       return { accepted: true, queued: true, mode: 'queue', hopCount: 1, replayed: false, payloadHash: 'p', instanceId: 'boot-local', disposition: 'queued' }

@@ -69,7 +69,11 @@ export class LocalPeerClient {
     this.endpoint = target.endpoint
   }
 
-  private async invoke<T>(method: string, args: readonly unknown[]): Promise<T> {
+  private async invoke<T>(method: string, args: readonly unknown[], signal?: AbortSignal): Promise<T> {
+    // Host handlers are `(request, signal)` and several (prompt, waitQuiescent,
+    // result, page) dereference the signal unconditionally — the HTTP carrier
+    // always supplies one. In-process calls must do the same.
+    if (args.length === 1) args = [args[0], signal ?? new AbortController().signal]
     const service = serviceOf(this.target)
     const fn = service[method]
     if (typeof fn !== 'function') {
@@ -96,12 +100,12 @@ export class LocalPeerClient {
     return this.invoke('state', [{ target }])
   }
 
-  list(request: unknown = {}): Promise<unknown> {
-    return this.invoke('list', [request])
+  list(request: unknown = {}, signal?: AbortSignal): Promise<unknown> {
+    return this.invoke('list', [request], signal)
   }
 
-  sessions(request: unknown): Promise<unknown> {
-    return this.invoke('sessions', [request])
+  sessions(request: unknown, signal?: AbortSignal): Promise<unknown> {
+    return this.invoke('sessions', [request], signal)
   }
 
   attach(request: unknown): Promise<unknown> {
@@ -120,29 +124,28 @@ export class LocalPeerClient {
     return this.invoke('create', [request])
   }
 
-  prompt(request: unknown): Promise<unknown> {
-    return this.invoke('prompt', [request])
+  prompt(request: unknown, signal?: AbortSignal): Promise<unknown> {
+    return this.invoke('prompt', [request], signal)
   }
 
   receipt(request: { readonly alias: string; readonly requestId: string; readonly kind?: PeerInputReceiptKind }, signal?: AbortSignal): Promise<unknown> {
-    void signal
-    return this.invoke('receipt', [request])
+    return this.invoke('receipt', [request], signal)
   }
 
-  cancel(request: unknown): Promise<{ readonly accepted: boolean; readonly cancelled: boolean; readonly stopIntent?: PeerStopIntent }> {
-    return this.invoke('cancel', [request])
+  cancel(request: unknown, signal?: AbortSignal): Promise<{ readonly accepted: boolean; readonly cancelled: boolean; readonly stopIntent?: PeerStopIntent }> {
+    return this.invoke('cancel', [request], signal)
   }
 
-  asks(request: unknown): Promise<{ readonly instanceId: string; readonly asks: readonly unknown[] }> {
-    return this.invoke('asks', [request])
+  asks(request: unknown, signal?: AbortSignal): Promise<{ readonly instanceId: string; readonly asks: readonly unknown[] }> {
+    return this.invoke('asks', [request], signal)
   }
 
-  waitQuiescent(request: unknown): Promise<unknown> {
-    return this.invoke('waitQuiescent', [request])
+  waitQuiescent(request: unknown, signal?: AbortSignal): Promise<unknown> {
+    return this.invoke('waitQuiescent', [request], signal)
   }
 
-  answer(request: unknown): Promise<unknown> {
-    return this.invoke('answer', [request])
+  answer(request: unknown, signal?: AbortSignal): Promise<unknown> {
+    return this.invoke('answer', [request], signal)
   }
 
   selectModel(request: unknown): Promise<unknown> {
@@ -157,16 +160,16 @@ export class LocalPeerClient {
     return this.invoke('settingsSet', [request])
   }
 
-  page(request: unknown): Promise<unknown> {
-    return this.invoke('page', [request, new AbortController().signal])
+  page(request: unknown, signal?: AbortSignal): Promise<unknown> {
+    return this.invoke('page', [request], signal)
   }
 
-  transcript(request: unknown): Promise<unknown> {
-    return this.invoke('transcript', [request])
+  transcript(request: unknown, signal?: AbortSignal): Promise<unknown> {
+    return this.invoke('transcript', [request], signal)
   }
 
-  archive(request: unknown): Promise<unknown> {
-    return this.invoke('archive', [request])
+  archive(request: unknown, signal?: AbortSignal): Promise<unknown> {
+    return this.invoke('archive', [request], signal)
   }
 
   /**

@@ -2338,7 +2338,8 @@ var LocalPeerClient = class {
   }
   /** Endpoint identity shown in structured failures. */
   endpoint;
-  async invoke(method, args) {
+  async invoke(method, args, signal) {
+    if (args.length === 1) args = [args[0], signal ?? new AbortController().signal];
     const service = serviceOf(this.target);
     const fn = service[method];
     if (typeof fn !== "function") {
@@ -2362,11 +2363,11 @@ var LocalPeerClient = class {
   state(target) {
     return this.invoke("state", [{ target }]);
   }
-  list(request = {}) {
-    return this.invoke("list", [request]);
+  list(request = {}, signal) {
+    return this.invoke("list", [request], signal);
   }
-  sessions(request) {
-    return this.invoke("sessions", [request]);
+  sessions(request, signal) {
+    return this.invoke("sessions", [request], signal);
   }
   attach(request) {
     return this.invoke("attach", [request]);
@@ -2380,24 +2381,23 @@ var LocalPeerClient = class {
   create(request) {
     return this.invoke("create", [request]);
   }
-  prompt(request) {
-    return this.invoke("prompt", [request]);
+  prompt(request, signal) {
+    return this.invoke("prompt", [request], signal);
   }
   receipt(request, signal) {
-    void signal;
-    return this.invoke("receipt", [request]);
+    return this.invoke("receipt", [request], signal);
   }
-  cancel(request) {
-    return this.invoke("cancel", [request]);
+  cancel(request, signal) {
+    return this.invoke("cancel", [request], signal);
   }
-  asks(request) {
-    return this.invoke("asks", [request]);
+  asks(request, signal) {
+    return this.invoke("asks", [request], signal);
   }
-  waitQuiescent(request) {
-    return this.invoke("waitQuiescent", [request]);
+  waitQuiescent(request, signal) {
+    return this.invoke("waitQuiescent", [request], signal);
   }
-  answer(request) {
-    return this.invoke("answer", [request]);
+  answer(request, signal) {
+    return this.invoke("answer", [request], signal);
   }
   selectModel(request) {
     return this.invoke("selectModel", [request]);
@@ -2408,14 +2408,14 @@ var LocalPeerClient = class {
   settingsSet(request) {
     return this.invoke("settingsSet", [request]);
   }
-  page(request) {
-    return this.invoke("page", [request, new AbortController().signal]);
+  page(request, signal) {
+    return this.invoke("page", [request], signal);
   }
-  transcript(request) {
-    return this.invoke("transcript", [request]);
+  transcript(request, signal) {
+    return this.invoke("transcript", [request], signal);
   }
-  archive(request) {
-    return this.invoke("archive", [request]);
+  archive(request, signal) {
+    return this.invoke("archive", [request], signal);
   }
   /**
    * Cheap reachability probe: the local host always answers unless it lacks
