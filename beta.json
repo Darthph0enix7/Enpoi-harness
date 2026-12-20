@@ -1,8 +1,16 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-20T04:45:38.769Z",
+  "generatedAt": "2026-12-20T09:23:32.600Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.62",
+      "commit": "e43922f",
+      "releasedAt": "2026-12-20T09:02:44.000Z",
+      "notes": [
+        "fix(peer): pass an AbortSignal on every in-process self call (peer_ask throwIfAborted P0)"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.61",
       "commit": "746ac5d",
@@ -594,15 +602,6 @@
       "releasedAt": "2026-12-06T19:58:02.000Z",
       "notes": [
         "fix(update): a pre-start check can never brick the Web; name the real start failure"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.16",
-      "commit": "b37870e",
-      "releasedAt": "2026-12-06T18:43:39.000Z",
-      "notes": [
-        "fix(sync): wire-compat check on incoming resolutions",
-        "fix(connections): share conflict decisions and make re-key two-phase"
       ]
     }
   ]
