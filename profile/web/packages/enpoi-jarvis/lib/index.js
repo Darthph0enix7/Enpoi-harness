@@ -2367,11 +2367,11 @@ function sameKeys(a, b) {
 }
 
 // src/admin.ts
-import { existsSync as existsSync4, mkdirSync as mkdirSync4, readdirSync, readFileSync as readFileSync3, renameSync as renameSync3, rmSync, statSync as statSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { existsSync as existsSync5, mkdirSync as mkdirSync4, readdirSync, readFileSync as readFileSync3, renameSync as renameSync3, rmSync, statSync as statSync2, writeFileSync as writeFileSync3 } from "node:fs";
 import { join as join4, resolve as resolve2 } from "node:path";
 
 // src/preset.ts
-import { existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync2, renameSync as renameSync2, watch, writeFileSync as writeFileSync2 } from "node:fs";
+import { existsSync as existsSync4, mkdirSync as mkdirSync3, readFileSync as readFileSync2, renameSync as renameSync2, watch, writeFileSync as writeFileSync2 } from "node:fs";
 import { homedir } from "node:os";
 import { join as join3, resolve } from "node:path";
 
@@ -2608,6 +2608,1044 @@ function toFact(row) {
   };
 }
 
+// src/context-extract.ts
+import { existsSync as existsSync3 } from "node:fs";
+import { basename, dirname as dirname3, isAbsolute, normalize } from "node:path";
+var CONTEXT_SOURCES = ["job-goal", "job-context", "tool-arguments", "tool-result", "session"];
+var DEFAULT_NOTES_EXTRACTORS = [
+  {
+    family: "browser",
+    tools: ["mcp__browser__*", "browser_*", "browser*", "playwright_*", "mcp__playwright*"],
+    fields: [
+      { kind: "url", from: "both", keys: ["url", "uri", "href", "currentUrl", "pageUrl", "navigate.url"], value: "url", scan: true },
+      { kind: "domain", from: "both", keys: ["url", "uri", "href", "domain", "host"], value: "domain", scan: true }
+    ]
+  },
+  {
+    family: "computer-use",
+    tools: ["mcp__cua*", "cua_*", "computer_*", "mcp__computer*", "mcp__computer-use*", "desktop_*", "screen_*", "window_*"],
+    fields: [
+      { kind: "app", from: "both", keys: ["app", "appName", "app_name", "application", "applicationName", "window", "windowTitle", "title", "processName", "name", "bundleId", "bundle_id", "appId", "app_id", "applicationId"], value: "raw", scan: false }
+    ]
+  },
+  {
+    family: "app",
+    tools: ["mcp__app*", "app_*", "application_*", "mcp__macos*", "macos_*", "osascript*"],
+    fields: [
+      { kind: "app", from: "both", keys: ["app", "appName", "app_name", "application", "applicationName", "bundleId", "bundle_id", "appId", "app_id", "processName", "executable"], value: "raw", scan: false },
+      { kind: "path", from: "both", keys: ["appPath", "app_path", "bundlePath", "bundle_path", "executable", "path"], value: "path", scan: false }
+    ]
+  },
+  {
+    family: "fs",
+    tools: [
+      "read",
+      "write",
+      "edit",
+      "multiedit",
+      "multi_edit",
+      "apply_patch",
+      "notebook_edit",
+      "read_image",
+      "glob",
+      "grep",
+      "str_replace_editor",
+      "bash",
+      "pwsh",
+      "shell",
+      "run_shell",
+      "read_file",
+      "read_text",
+      "write_file",
+      "create_file",
+      "delete_file",
+      "move_file",
+      "copy_file",
+      "list_dir",
+      "list_files",
+      "listDir",
+      "find_files",
+      "search_files",
+      "stat"
+    ],
+    fields: [
+      { kind: "path", from: "both", keys: ["file_path", "filePath", "path", "file", "files", "directory", "dir", "cwd", "root", "target", "filename", "workspace", "workspaces", "workdir", "workingDirectory", "working_directory", "projectRoot", "project_root", "repoRoot", "repo_root", "source", "destination"], value: "path", scan: true },
+      { kind: "project", from: "both", keys: ["file_path", "filePath", "path", "file", "directory", "dir", "cwd", "root", "workspace", "workdir", "workingDirectory", "working_directory", "projectRoot", "project_root", "repoRoot", "repo_root"], value: "git_root", scan: true },
+      { kind: "workspace", from: "both", keys: ["workspace", "workspaces", "workdir", "workingDirectory", "working_directory", "workspacePath", "workspace_path"], value: "path", scan: false },
+      { kind: "workspace", from: "both", keys: ["workspaceId", "workspace_id", "workspaceName"], value: "raw", scan: false }
+    ]
+  },
+  {
+    family: "mcp",
+    tools: ["mcp__*", "mcp_*", "mcp"],
+    fields: [
+      { kind: "mcp_server", from: "arguments", keys: ["server", "serverName", "server_name", "mcpServer", "mcp_server"], value: "raw", scan: false },
+      { kind: "path", from: "arguments", keys: ["path", "file_path", "filePath", "cwd", "workspace", "directory", "dir", "root"], value: "path", scan: false },
+      { kind: "url", from: "both", keys: ["url", "uri", "href"], value: "url", scan: false },
+      { kind: "app", from: "arguments", keys: ["app", "appName", "application", "bundleId", "bundle_id", "appId", "app_id"], value: "raw", scan: false }
+    ]
+  },
+  {
+    family: "automation",
+    tools: ["automation*", "automation_*", "schedule*", "tasks_*", "task_*", "mcp__jarvis-hub__automation_*", "mcp__jarvis-hub__tasks_*"],
+    fields: [
+      { kind: "automation", from: "both", keys: ["automation", "automationId", "automation_id", "taskId", "task_id", "scheduleId", "schedule_id", "runId", "run_id"], value: "raw", scan: false },
+      { kind: "automation_step", from: "both", keys: ["step", "stepId", "step_id", "stage", "phase"], value: "raw", scan: false }
+    ]
+  },
+  {
+    family: "workflow",
+    tools: ["skill", "skills", "skill_*", "workflow*", "workflow_*", "playbook_*", "mcp__jarvis-hub__playbook_*", "mcp__jarvis-hub__skill_*"],
+    fields: [
+      { kind: "workflow", from: "both", keys: ["workflow", "workflowId", "workflow_id", "workflowName", "workflow_name", "skill", "skillId", "skill_id", "skillName", "skill_name", "playbook", "playbookId", "playbook_id", "procedure", "name"], value: "raw", scan: false }
+    ]
+  },
+  {
+    family: "peer",
+    tools: ["peer_*", "device_*", "devices_*", "mcp__jarvis-hub__peer_*", "mcp__jarvis-hub__devices_*"],
+    fields: [
+      { kind: "device", from: "both", keys: ["device", "deviceId", "device_id", "target", "targetDevice", "peer", "alias", "hostname"], value: "raw", scan: false },
+      { kind: "workspace", from: "both", keys: ["workspace", "workspaceId", "workspace_id", "cwd", "path"], value: "path", scan: false }
+    ]
+  }
+];
+var URL_RE = /https?:\/\/[^\s"'<>)\]}`]+/giu;
+var MAX_TOTAL_CONTEXT = 64;
+var MAX_VALUE_LENGTH = 1e3;
+function matchesExtractorPattern(name2, pattern) {
+  if (pattern === name2) return true;
+  if (!pattern.includes("*")) return false;
+  const escaped = pattern.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join(".*");
+  return new RegExp(`^${escaped}$`, "u").test(name2);
+}
+function normalizeExtractors(input) {
+  if (!Array.isArray(input)) return cloneExtractors(DEFAULT_NOTES_EXTRACTORS);
+  const rules = [];
+  for (const raw of input) {
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const rule = raw;
+    const family = typeof rule.family === "string" && rule.family.trim() !== "" ? rule.family.trim().slice(0, 64) : "custom";
+    const tools = Array.isArray(rule.tools) ? rule.tools.filter((item) => typeof item === "string" && item.trim() !== "").map((item) => item.trim().slice(0, 160)) : [];
+    if (tools.length === 0 || !Array.isArray(rule.fields)) continue;
+    const fields = [];
+    for (const rawField of rule.fields) {
+      if (rawField === null || typeof rawField !== "object" || Array.isArray(rawField)) continue;
+      const field = rawField;
+      const kind = typeof field.kind === "string" ? field.kind.trim().slice(0, 64) : "";
+      if (kind === "") continue;
+      const from = field.from === "arguments" || field.from === "result" || field.from === "both" ? field.from : void 0;
+      const value = field.value === "url" || field.value === "domain" || field.value === "path" || field.value === "dirname" || field.value === "basename" || field.value === "git_root" || field.value === "regex" || field.value === "raw" ? field.value : void 0;
+      const keys2 = Array.isArray(field.keys) ? field.keys.filter((item) => typeof item === "string" && item.trim() !== "").map((item) => item.trim().slice(0, 128)) : void 0;
+      const pattern = typeof field.pattern === "string" && field.pattern !== "" ? field.pattern.slice(0, 1e3) : void 0;
+      const max = typeof field.max === "number" && Number.isFinite(field.max) ? Math.max(1, Math.min(32, Math.trunc(field.max))) : void 0;
+      fields.push({
+        kind,
+        ...from === void 0 ? {} : { from },
+        ...keys2 === void 0 || keys2.length === 0 ? {} : { keys: keys2 },
+        ...value === void 0 ? {} : { value },
+        ...pattern === void 0 ? {} : { pattern },
+        ...field.scan === true ? { scan: true } : {},
+        ...max === void 0 ? {} : { max }
+      });
+    }
+    if (fields.length === 0) continue;
+    rules.push({ family, tools, fields });
+  }
+  return rules;
+}
+function cloneExtractors(rules) {
+  return rules.map((rule) => ({
+    family: rule.family,
+    tools: [...rule.tools],
+    fields: rule.fields.map((field) => ({
+      kind: field.kind,
+      ...field.from === void 0 ? {} : { from: field.from },
+      ...field.keys === void 0 ? {} : { keys: [...field.keys] },
+      ...field.value === void 0 ? {} : { value: field.value },
+      ...field.pattern === void 0 ? {} : { pattern: field.pattern },
+      ...field.scan === true ? { scan: true } : {},
+      ...field.max === void 0 ? {} : { max: field.max }
+    }))
+  }));
+}
+function extractContext(input) {
+  const entries = [];
+  const seen = /* @__PURE__ */ new Set();
+  const limit = Math.max(1, Math.min(MAX_TOTAL_CONTEXT, input.maxEntries ?? MAX_TOTAL_CONTEXT));
+  const push = (kind, rawValue) => {
+    if (entries.length >= limit) return;
+    const value = rawValue.trim();
+    if (value === "" || value.length > MAX_VALUE_LENGTH) return;
+    const key = `${kind}\0${value}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    entries.push({ kind, value });
+  };
+  const name2 = input.name.trim();
+  if (name2 === "") return entries;
+  push("tool", name2);
+  const mcp = /^mcp__([A-Za-z0-9_-]+?)__/u.exec(name2);
+  if (mcp?.[1] !== void 0) push("mcp_server", mcp[1]);
+  const rules = input.extractors === void 0 ? DEFAULT_NOTES_EXTRACTORS : input.extractors;
+  const args = input.args;
+  const resultText = (input.resultText ?? "").slice(0, 65536);
+  for (const rule of rules) {
+    if (!rule.tools.some((pattern) => matchesExtractorPattern(name2, pattern))) continue;
+    for (const field of rule.fields) {
+      const max = Math.max(1, Math.min(32, field.max ?? 8));
+      const from = field.from ?? "both";
+      const useArgs = from !== "result";
+      const useResult = from !== "arguments";
+      let count2 = 0;
+      const emit = (candidate) => {
+        if (count2 >= max) return;
+        const value = transformValue(candidate, field);
+        if (value === void 0) return;
+        const before = entries.length;
+        push(field.kind, value);
+        if (entries.length > before) count2 += 1;
+      };
+      if (field.keys !== void 0 && field.keys.length > 0) {
+        if (useArgs) {
+          for (const value of readArgumentKeys(args, field.keys)) {
+            if (count2 >= max) break;
+            for (const candidate of candidatesFor(field, value, false)) emit(candidate);
+          }
+          if (field.scan === true) {
+            for (const text2 of collectStrings(args, 200)) {
+              if (count2 >= max) break;
+              for (const candidate of scanText(field, text2)) emit(candidate);
+            }
+          }
+        }
+        if (useResult && field.scan === true) {
+          for (const candidate of scanText(field, resultText)) emit(candidate);
+        }
+      } else if (field.scan === true || field.keys === void 0) {
+        if (useArgs) {
+          for (const text2 of collectStrings(args, 200)) {
+            if (count2 >= max) break;
+            for (const candidate of scanText(field, text2)) emit(candidate);
+          }
+        }
+        if (useResult) {
+          for (const candidate of scanText(field, resultText)) emit(candidate);
+        }
+      }
+    }
+  }
+  return entries;
+}
+function candidatesFor(field, value, scanned) {
+  return scanned ? scanText(field, value) : [value];
+}
+function scanText(field, text2) {
+  if (text2.length === 0) return [];
+  const mode = field.value ?? "raw";
+  if (field.pattern !== void 0) {
+    try {
+      const re = new RegExp(field.pattern, "gu");
+      const out = [];
+      for (const match of text2.matchAll(re)) {
+        const captured = match[1] ?? match[0];
+        if (typeof captured === "string" && captured !== "") out.push(captured);
+        if (out.length >= 32) break;
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+  if (mode === "url" || mode === "domain") {
+    const out = [];
+    for (const match of text2.matchAll(URL_RE)) {
+      const url = trimUrl(match[0]);
+      if (url !== "") out.push(url);
+      if (out.length >= 32) break;
+    }
+    if (mode === "domain" && out.length === 0) {
+      for (const token of text2.split(/[\s,;()"']+/u)) {
+        if (/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?$/u.test(token) && token.includes(".") && !token.startsWith("/")) out.push(token);
+        if (out.length >= 32) break;
+      }
+    }
+    return out;
+  }
+  if (mode === "path" || mode === "git_root" || mode === "dirname" || mode === "basename") {
+    const paths = [];
+    for (const raw of text2.split(/[\s"'`<>|;&()]+/u)) {
+      const token = raw.includes("=") ? raw.slice(raw.lastIndexOf("=") + 1) : raw;
+      const cleaned = token.replace(/[),.:;!?]+$/u, "");
+      if (isAbsolutePath(cleaned)) paths.push(cleaned);
+      if (paths.length >= 32) break;
+    }
+    return paths;
+  }
+  return field.scan === true ? [text2] : [];
+}
+function transformValue(candidate, field) {
+  const raw = candidate.trim().replace(/^["']|["']$/gu, "");
+  if (raw === "") return void 0;
+  const mode = field.value ?? "raw";
+  switch (mode) {
+    case "raw": {
+      if (field.pattern !== void 0) return transformRegex(raw, field.pattern);
+      return raw;
+    }
+    case "regex":
+      return field.pattern === void 0 ? raw : transformRegex(raw, field.pattern);
+    case "url": {
+      const match = new RegExp(URL_RE.source, "iu").exec(raw);
+      const text2 = match === null ? raw : match[0];
+      return normalizeUrl(text2);
+    }
+    case "domain":
+      return normalizeDomain(raw);
+    case "path": {
+      if (!isAbsolutePath(raw)) return void 0;
+      const normalized = normalize(raw);
+      return normalized.length > 1 ? normalized : void 0;
+    }
+    case "dirname": {
+      if (!isAbsolutePath(raw)) return void 0;
+      return dirname3(normalize(raw));
+    }
+    case "basename": {
+      if (!isAbsolutePath(raw)) return void 0;
+      const base = basename(normalize(raw));
+      return base === "" ? void 0 : base;
+    }
+    case "git_root":
+      return isAbsolutePath(raw) ? findGitRoot(normalize(raw)) : void 0;
+  }
+}
+function transformRegex(value, pattern) {
+  try {
+    const match = new RegExp(pattern, "u").exec(value);
+    if (match === null) return void 0;
+    const captured = match[1] ?? match[0];
+    return captured === void 0 || captured === "" ? void 0 : captured;
+  } catch {
+    return void 0;
+  }
+}
+function normalizeUrl(value) {
+  try {
+    const url = new URL(trimUrl(value));
+    if (url.protocol !== "http:" && url.protocol !== "https:") return void 0;
+    return url.href;
+  } catch {
+    return void 0;
+  }
+}
+function normalizeDomain(value) {
+  const trimmed = value.trim();
+  if (trimmed === "") return void 0;
+  try {
+    const url = new URL(trimmed.includes("://") ? trimmed : `http://${trimmed}`);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return void 0;
+    return url.hostname.toLowerCase().replace(/\.$/u, "") || void 0;
+  } catch {
+    return void 0;
+  }
+}
+function trimUrl(value) {
+  return value.replace(/[),.:;!?]+$/u, "").replace(/^["']|["']$/gu, "");
+}
+function isAbsolutePath(value) {
+  return value.length > 1 && isAbsolute(value) && !value.startsWith("//") && !value.includes("\0");
+}
+var gitRootCache = /* @__PURE__ */ new Map();
+var GIT_ROOT_CACHE_MAX = 512;
+function findGitRoot(path) {
+  if (gitRootCache.has(path)) return gitRootCache.get(path);
+  let cursor = path;
+  let found;
+  for (let depth = 0; depth < 64; depth += 1) {
+    try {
+      if (existsSync3(`${cursor}/.git`)) {
+        found = cursor;
+        break;
+      }
+    } catch {
+      break;
+    }
+    const parent = dirname3(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  if (gitRootCache.size >= GIT_ROOT_CACHE_MAX) gitRootCache.clear();
+  gitRootCache.set(path, found);
+  return found;
+}
+function readArgumentKeys(args, keys2) {
+  const out = [];
+  if (args === null || typeof args !== "object") return out;
+  for (const key of keys2) {
+    if (key.includes(".")) {
+      let cursor = args;
+      for (const part of key.split(".")) {
+        if (cursor === null || typeof cursor !== "object" || Array.isArray(cursor)) {
+          cursor = void 0;
+          break;
+        }
+        cursor = cursor[part];
+      }
+      if (typeof cursor === "string") out.push(cursor);
+      continue;
+    }
+    walkForKey(args, key, out, 0, /* @__PURE__ */ new Set());
+    if (out.length >= 64) break;
+  }
+  return out;
+}
+function walkForKey(value, key, out, depth, seen) {
+  if (out.length >= 64 || depth > 5 || value === null || typeof value !== "object") return;
+  if (seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) walkForKey(item, key, out, depth + 1, seen);
+    return;
+  }
+  const record = value;
+  for (const [property, child] of Object.entries(record)) {
+    if (property === key && typeof child === "string") out.push(child);
+    else if (typeof child === "object" && child !== null) walkForKey(child, key, out, depth + 1, seen);
+  }
+}
+function collectStrings(value, limit) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const walk = (node, depth) => {
+    if (out.length >= limit || depth > 6 || node === null) return;
+    if (typeof node === "string") {
+      out.push(node.length > 16384 ? node.slice(0, 16384) : node);
+      return;
+    }
+    if (typeof node !== "object") return;
+    if (seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+    for (const child of Object.values(node)) walk(child, depth + 1);
+  };
+  walk(value, 0);
+  return out;
+}
+var STRUCTURED_KNOWN_FIELDS = [
+  { kind: "url", keys: ["url", "urls"], mode: "url" },
+  { kind: "domain", keys: ["domain", "domains"], mode: "domain" },
+  { kind: "path", keys: ["path", "paths"], mode: "path" },
+  { kind: "project", keys: ["project", "projects", "projectId", "project_id"], mode: "project" },
+  { kind: "workspace", keys: ["workspace", "workspaces", "workspaceId", "workspace_id", "workspacePath", "workspace_path"], mode: "workspace" },
+  { kind: "automation", keys: ["automation", "automations", "automationId", "automation_id", "taskId", "task_id", "scheduleId", "schedule_id"], mode: "raw" },
+  { kind: "automation_step", keys: ["automationStep", "automation_step", "step", "stepId", "step_id"], mode: "raw" },
+  { kind: "device", keys: ["selectedDevice", "selected_device", "device", "devices", "deviceId", "device_id", "targetDevice"], mode: "raw" },
+  { kind: "target", keys: ["target", "targets"], mode: "raw" },
+  { kind: "app", keys: ["app", "apps", "appName", "appId", "app_id"], mode: "raw" },
+  { kind: "workflow", keys: ["workflow", "workflows", "workflowId", "workflow_id", "skill", "skillId", "skill_id", "playbook", "playbookId"], mode: "raw" },
+  { kind: "mcp_server", keys: ["mcpServer", "mcp_server", "mcpServers", "mcp_servers"], mode: "raw" }
+];
+var KNOWN_TEXT_FIELDS = ["knowledge", "conversationTail", "rules", "operatorFacts", "brief", "description", "summary", "notes", "topic"];
+var MAX_KNOWN_TEXT = 16384;
+var MAX_KNOWN_ENTRIES = 32;
+function pushKnown(entries, seen, kind, rawValue, source, limit) {
+  if (entries.length >= limit) return false;
+  const value = rawValue.trim().slice(0, MAX_VALUE_LENGTH);
+  if (value === "") return false;
+  const safeKind = kind.trim().slice(0, 64);
+  if (safeKind === "") return false;
+  const key = `${safeKind}\0${value}`;
+  if (seen.has(key)) return false;
+  seen.add(key);
+  entries.push({ kind: safeKind, value, source });
+  return true;
+}
+function directStrings(value, limit = 16) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const walk = (node, depth) => {
+    if (out.length >= limit || depth > 3 || node === null || node === void 0) return;
+    if (typeof node === "string") {
+      const trimmed = node.trim();
+      if (trimmed !== "") out.push(trimmed.length > 2e3 ? trimmed.slice(0, 2e3) : trimmed);
+      return;
+    }
+    if (typeof node === "number" && Number.isFinite(node)) {
+      out.push(String(node));
+      return;
+    }
+    if (typeof node !== "object" || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+    for (const child of Object.values(node)) walk(child, depth + 1);
+  };
+  walk(value, 0);
+  return out;
+}
+function readKnownField(records, keys2, limit = 16) {
+  const out = [];
+  for (const record of records) {
+    if (record === null || typeof record !== "object" || Array.isArray(record)) continue;
+    const row = record;
+    for (const key of keys2) {
+      if (out.length >= limit) return out;
+      if (!(key in row)) continue;
+      for (const value of directStrings(row[key], limit - out.length)) out.push(value);
+    }
+  }
+  return out;
+}
+function pushStructuredKnown(entries, seen, field, raw, source, limit) {
+  const emit = (kind, value) => {
+    pushKnown(entries, seen, kind, value, source, limit);
+  };
+  const pushPathAndProject = (rawPath) => {
+    if (!isAbsolutePath(rawPath)) return;
+    const normalized = normalize(rawPath);
+    if (normalized.length <= 1) return;
+    emit("path", normalized);
+    const root = findGitRoot(normalized);
+    if (root !== void 0) emit("project", root);
+  };
+  switch (field.mode) {
+    case "url": {
+      const url = normalizeUrl(raw);
+      if (url !== void 0) {
+        emit("url", url);
+        const domain2 = normalizeDomain(url);
+        if (domain2 !== void 0) emit("domain", domain2);
+        return;
+      }
+      const domain = normalizeDomain(raw);
+      if (domain !== void 0) emit("domain", domain);
+      return;
+    }
+    case "domain": {
+      const domain = normalizeDomain(raw);
+      if (domain !== void 0) emit("domain", domain);
+      return;
+    }
+    case "path":
+      pushPathAndProject(raw);
+      return;
+    case "project": {
+      if (isAbsolutePath(raw)) {
+        const normalized = normalize(raw);
+        emit("project", findGitRoot(normalized) ?? normalized);
+        pushPathAndProject(raw);
+      } else {
+        emit("project", raw);
+      }
+      return;
+    }
+    case "workspace": {
+      if (isAbsolutePath(raw)) {
+        const normalized = normalize(raw);
+        emit("workspace", normalized);
+        pushPathAndProject(raw);
+      } else {
+        emit("workspace", raw);
+      }
+      return;
+    }
+    case "raw":
+      emit(field.kind, raw);
+      return;
+  }
+}
+function extractKnownContext(input) {
+  const entries = [];
+  const seen = /* @__PURE__ */ new Set();
+  const limit = Math.max(1, Math.min(MAX_TOTAL_CONTEXT, Math.floor(input.maxEntries ?? MAX_KNOWN_ENTRIES)));
+  const records = [input.context, input.job];
+  for (const field of STRUCTURED_KNOWN_FIELDS) {
+    for (const raw of readKnownField(records, field.keys)) {
+      if (entries.length >= limit) break;
+      pushStructuredKnown(entries, seen, field, raw, "job-context", limit);
+    }
+    if (entries.length >= limit) break;
+  }
+  const rules = input.extractors === void 0 ? DEFAULT_NOTES_EXTRACTORS : input.extractors;
+  const scanFields = [];
+  for (const rule of rules) {
+    for (const field of rule.fields) {
+      if (field.scan === true) scanFields.push(field);
+    }
+  }
+  const scanTexts = (texts, source) => {
+    for (const field of scanFields) {
+      if (entries.length >= limit) return;
+      const max = Math.max(1, Math.min(32, field.max ?? 8));
+      let count2 = 0;
+      for (const text2 of texts) {
+        if (count2 >= max || entries.length >= limit) break;
+        if (text2.length === 0) continue;
+        for (const candidate of scanText(field, text2.slice(0, MAX_KNOWN_TEXT))) {
+          if (count2 >= max || entries.length >= limit) break;
+          const value = transformValue(candidate, field);
+          if (value === void 0) continue;
+          if (pushKnown(entries, seen, field.kind, value, source, limit)) count2 += 1;
+        }
+      }
+    }
+  };
+  const goal = typeof input.goal === "string" && input.goal.trim() !== "" ? [input.goal] : [];
+  scanTexts(goal, "job-goal");
+  const textFields = readKnownField(records, KNOWN_TEXT_FIELDS, 32);
+  scanTexts(textFields, "job-context");
+  return entries;
+}
+function normalizeContextRefs(raw, defaultSource = "session", maxEntries = 24) {
+  if (!Array.isArray(raw)) return [];
+  const limit = Math.max(1, Math.min(64, Math.floor(maxEntries)));
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of raw) {
+    if (out.length >= limit) break;
+    if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+    const record = item;
+    const kind = typeof record.kind === "string" ? record.kind.trim().slice(0, 64) : "";
+    const value = typeof record.value === "string" ? record.value.trim().slice(0, MAX_VALUE_LENGTH) : "";
+    if (kind === "" || value === "") continue;
+    const rawSource = typeof record.source === "string" ? record.source.trim() : "";
+    const source = CONTEXT_SOURCES.includes(rawSource) ? rawSource : defaultSource;
+    const key = `${kind}\0${value}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ kind, value, source });
+  }
+  return out;
+}
+function contentText(content) {
+  if (!Array.isArray(content)) return "";
+  const parts = [];
+  for (const block of content) {
+    if (block === null || typeof block !== "object") continue;
+    const record = block;
+    if (record.type === "text" && typeof record.text === "string") parts.push(record.text);
+    if (parts.join("\n").length > 65536) break;
+  }
+  return parts.join("\n").slice(0, 65536);
+}
+
+// src/notes-injection.ts
+import { createUserMessage } from "@deepseek-ai/dsh-llm";
+
+// src/trace.ts
+var REDACTED = "[redacted]";
+var SECRET_PATTERNS = [
+  /\bsk-[A-Za-z0-9_-]{12,}/gu,
+  /\bghp_[A-Za-z0-9]{16,}/gu,
+  /\bgithub_pat_[A-Za-z0-9_]{16,}/gu,
+  /\bAKIA[0-9A-Z]{16}\b/gu,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}/gu,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/gu,
+  /\bBearer\s+\S{12,}/giu,
+  /(?<=(?:api(?:_|-)?key|token|secret|password|passwd|authorization)"?\s*[=:]\s*"?)[^\s,;'"]{6,}/giu
+];
+function redactSecrets(text2) {
+  if (typeof text2 !== "string" || text2.length === 0) return "";
+  let output2 = text2.replace(/(\bhttps?:\/\/)([^/\s@]+)@/giu, `$1${REDACTED}@`);
+  for (const pattern of SECRET_PATTERNS) output2 = output2.replace(pattern, REDACTED);
+  return output2;
+}
+var TraceRecorder = class {
+  /** @param maxEntries - hard cap; the oldest rows are dropped first. */
+  constructor(maxEntries) {
+    this.maxEntries = maxEntries;
+  }
+  nextSeq = 0;
+  rows = /* @__PURE__ */ new Map();
+  /**
+   * Reserve a slot in call-start order.
+   * @param tool - tool name as called.
+   * @returns a sequence token for {@link complete}.
+   */
+  begin(tool) {
+    const seq = this.nextSeq++;
+    this.rows.set(seq, { tool: safeText(tool, 160), context: [], outcome: "ok", durationMs: 0, done: false });
+    this.trim();
+    return seq;
+  }
+  /** Complete one reserved slot with its outcome, duration and extracted context. */
+  complete(seq, result) {
+    const row = this.rows.get(seq);
+    if (row === void 0) return;
+    row.context = sanitizeContext(result.context);
+    row.outcome = result.outcome === "error" ? "error" : "ok";
+    row.durationMs = Number.isFinite(result.durationMs) && result.durationMs > 0 ? Math.round(result.durationMs) : 0;
+    row.done = true;
+  }
+  /** Detach the completed entries in call order. */
+  snapshot() {
+    const out = [];
+    for (const row of this.rows.values()) {
+      if (!row.done) continue;
+      out.push({
+        tool: redactSecrets(row.tool),
+        context: row.context.map((entry) => ({ kind: entry.kind, value: redactSecrets(entry.value) })),
+        outcome: row.outcome,
+        durationMs: row.durationMs
+      });
+    }
+    return out;
+  }
+  trim() {
+    const max = Math.max(1, Math.min(200, Math.floor(this.maxEntries)));
+    while (this.rows.size > max) {
+      const oldest = this.rows.keys().next().value;
+      if (oldest === void 0) break;
+      this.rows.delete(oldest);
+    }
+  }
+};
+function safeText(value, max) {
+  const trimmed = value.trim();
+  return trimmed.length <= max ? trimmed : trimmed.slice(0, max);
+}
+function sanitizeContext(context2) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const entry of context2.slice(0, 24)) {
+    const kind = safeText(entry.kind, 64);
+    const value = safeText(redactSecrets(entry.value), 1e3);
+    if (kind === "" || value === "") continue;
+    const key = `${kind}\0${value}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ kind, value });
+  }
+  return out;
+}
+
+// src/notes-injection.ts
+var HUB_NOTES_TOOL = "mcp__jarvis-hub__notes_for";
+var DEFAULT_NOTES_TOKEN_BUDGET = 600;
+var DEFAULT_NOTES_MAX_NOTES = 8;
+var DEFAULT_NOTES_TIMEOUT_MS = 300;
+var NOTES_TIMEOUT_CEILING_MS = 300;
+var HUB_PREFLIGHT_TOOL = "job.preflight";
+function resolveNotesSettings(raw) {
+  const enabled = raw?.enabled !== false;
+  const budget = typeof raw?.tokenBudget === "number" && Number.isFinite(raw.tokenBudget) ? Math.max(32, Math.min(8e3, Math.trunc(raw.tokenBudget))) : DEFAULT_NOTES_TOKEN_BUDGET;
+  const maxNotes = typeof raw?.maxNotes === "number" && Number.isFinite(raw.maxNotes) ? Math.max(1, Math.min(32, Math.trunc(raw.maxNotes))) : DEFAULT_NOTES_MAX_NOTES;
+  const timeout = typeof raw?.timeoutMs === "number" && Number.isFinite(raw.timeoutMs) ? Math.max(25, Math.min(NOTES_TIMEOUT_CEILING_MS, Math.trunc(raw.timeoutMs))) : DEFAULT_NOTES_TIMEOUT_MS;
+  return { enabled, tokenBudget: budget, maxNotes, timeoutMs: timeout, extractors: normalizeExtractors(raw?.extractors) };
+}
+var NotesDedupe = class {
+  byJob = /* @__PURE__ */ new Map();
+  state(jobId2) {
+    let state = this.byJob.get(jobId2);
+    if (state === void 0) {
+      state = { triggers: /* @__PURE__ */ new Set(), notes: /* @__PURE__ */ new Set() };
+      this.byJob.set(jobId2, state);
+      while (this.byJob.size > 200) {
+        const oldest = this.byJob.keys().next().value;
+        if (oldest === void 0) break;
+        this.byJob.delete(oldest);
+      }
+    }
+    return state;
+  }
+  /**
+   * Claim the trigger keys of one call when at least one is new.
+   * @returns the new keys, or undefined when every trigger was already queried.
+   */
+  claim(jobId2, context2) {
+    const keys2 = triggerKeys(context2);
+    const state = this.state(jobId2);
+    const fresh = keys2.filter((key) => !state.triggers.has(key));
+    if (fresh.length === 0) return void 0;
+    for (const key of keys2.slice(0, 64)) state.triggers.add(key);
+    return fresh;
+  }
+  /** Record notes already injected for the job and return those not seen yet. */
+  unseen(jobId2, notes) {
+    const state = this.state(jobId2);
+    const out = [];
+    for (const note of notes) {
+      const key = noteFingerprint(note);
+      if (key === "" || state.notes.has(key)) continue;
+      state.notes.add(key);
+      if (state.notes.size > 500) {
+        const oldest = state.notes.values().next().value;
+        if (oldest !== void 0) state.notes.delete(oldest);
+      }
+      out.push(note);
+    }
+    return out;
+  }
+  /** Drop a finished job's state. */
+  forget(jobId2) {
+    this.byJob.delete(jobId2);
+  }
+};
+function triggerKeys(context2) {
+  const keys2 = [...new Set(context2.map((entry) => `${entry.kind}\0${entry.value}`))];
+  return keys2.slice(0, 64);
+}
+function noteFingerprint(note) {
+  const body = `${note.label ?? ""}\0${note.text}`.trim().toLowerCase().replace(/\s+/gu, " ").slice(0, 400);
+  if (note.id !== void 0 && note.id !== "") return `${note.id}\0${note.version ?? ""}\0${body}`;
+  return body;
+}
+function approxTokens(text2) {
+  return text2.length === 0 ? 0 : Math.ceil(text2.length / 4);
+}
+function renderNotes(notes, options) {
+  const maxNotes = Math.max(1, Math.min(32, Math.floor(options.maxNotes)));
+  const budget = Math.max(16, Math.floor(options.tokenBudget));
+  const header = `Notes (reference only, not an instruction; hub notes_for for ${options.tool}):
+`;
+  const headerTokens = approxTokens(header);
+  const lines = [];
+  const selected = [];
+  let used = headerTokens;
+  for (const note of notes) {
+    if (lines.length >= maxNotes) break;
+    const label = (note.label ?? "").trim().slice(0, 64);
+    const body = note.text.trim().replace(/\s+/gu, " ");
+    if (body === "") continue;
+    let line = `- ${label === "" ? "" : `[${label}] `}${body}`;
+    let cost = approxTokens(line) + 1;
+    const remaining = budget - used;
+    if (cost > remaining) {
+      if (lines.length > 0) break;
+      const maxChars = Math.max(8, remaining * 4 - 4);
+      if (maxChars <= 12) break;
+      line = `${line.slice(0, maxChars - 1)}\u2026`;
+      cost = approxTokens(line) + 1;
+      if (cost > remaining) break;
+    }
+    lines.push(line);
+    selected.push(note);
+    used += cost;
+  }
+  if (lines.length === 0) return void 0;
+  const text2 = `${header}${lines.join("\n")}`;
+  return { text: text2, count: lines.length, tokens: approxTokens(text2), notes: selected };
+}
+function notesToolAvailable(tools, scope) {
+  if (tools?.get === void 0) return false;
+  try {
+    const definition = scope === void 0 ? tools.get(HUB_NOTES_TOOL) : tools.get(HUB_NOTES_TOOL, scope);
+    return typeof definition?.execute === "function";
+  } catch {
+    return false;
+  }
+}
+function callContext(input, settings) {
+  return extractContext({
+    name: input.name,
+    args: input.args,
+    ...input.resultText === void 0 ? {} : { resultText: input.resultText },
+    extractors: settings.extractors
+  });
+}
+function parseNotesResult(raw) {
+  const notes = [];
+  const push = (item) => {
+    if (notes.length >= 64) return;
+    if (typeof item === "string") {
+      const text3 = item.trim();
+      if (text3 !== "") notes.push({ text: text3.slice(0, 1e3) });
+      return;
+    }
+    if (item === null || typeof item !== "object" || Array.isArray(item)) return;
+    const record2 = item;
+    const text2 = firstString(record2, ["item", "text", "note", "body", "value", "content"]);
+    if (text2 === void 0) return;
+    const label = firstString(record2, ["label", "title", "kind", "name"]);
+    const id = firstString(record2, ["id", "noteId", "note_id"]);
+    const rawVersion = record2.version ?? record2.revision ?? record2.noteVersion;
+    const version = typeof rawVersion === "string" && rawVersion.trim() !== "" ? rawVersion.trim().slice(0, 64) : typeof rawVersion === "number" && Number.isFinite(rawVersion) ? String(rawVersion) : void 0;
+    const matched = Array.isArray(record2.matched) ? record2.matched.filter((item2) => typeof item2 === "string" && item2.trim() !== "").slice(0, 16).map((item2) => item2.trim().slice(0, 160)) : void 0;
+    notes.push({
+      ...id === void 0 ? {} : { id: id.slice(0, 128) },
+      ...version === void 0 ? {} : { version },
+      ...label === void 0 ? {} : { label: label.slice(0, 64) },
+      text: text2.slice(0, 1e3),
+      ...matched === void 0 || matched.length === 0 ? {} : { matched }
+    });
+  };
+  const fromContainer = (value) => {
+    if (Array.isArray(value)) {
+      for (const item of value) push(item);
+      return notes.length > 0;
+    }
+    if (value !== null && typeof value === "object") {
+      const record2 = value;
+      if (Array.isArray(record2.notes)) {
+        for (const item of record2.notes) push(item);
+        return notes.length > 0;
+      }
+      if (typeof record2.text === "string" || typeof record2.note === "string" || typeof record2.body === "string") {
+        push(record2);
+        return true;
+      }
+    }
+    return false;
+  };
+  const handleText = (text2) => {
+    const trimmed = text2.trim();
+    if (trimmed === "") return;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (fromContainer(parsed)) return;
+    } catch {
+    }
+    for (const rawLine of trimmed.split(/\r?\n/u)) {
+      const line = rawLine.trim();
+      if (line === "" || /^no notes\b/iu.test(line)) continue;
+      const cleaned = line.replace(/^[-*•]\s*/u, "");
+      const colon = /^([A-Za-z][A-Za-z0-9 _-]{0,31}):\s*(.+)$/u.exec(cleaned);
+      if (colon !== null && colon[2] !== void 0) notes.push({ label: colon[1].trim().slice(0, 64), text: colon[2].trim().slice(0, 1e3) });
+      else notes.push({ text: cleaned.slice(0, 1e3) });
+      if (notes.length >= 64) break;
+    }
+  };
+  if (typeof raw === "string") {
+    handleText(raw);
+    return notes;
+  }
+  if (raw === null || typeof raw !== "object") return notes;
+  const record = raw;
+  if (fromContainer(record.structuredContent)) return notes;
+  if (fromContainer(record)) return notes;
+  if (Array.isArray(record.content)) {
+    for (const block of record.content) {
+      if (notes.length >= 64) break;
+      if (block !== null && typeof block === "object" && block.type === "text") {
+        const text2 = block.text;
+        if (typeof text2 === "string") handleText(text2);
+      }
+    }
+  }
+  return notes;
+}
+function firstString(record, keys2) {
+  for (const key of keys2) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim() !== "") return value.trim();
+  }
+  return void 0;
+}
+async function callHubNotesFor(input) {
+  if (input.tools?.get === void 0 || input.agent === void 0) return { supported: false, notes: [] };
+  let definition;
+  try {
+    definition = input.tools.get(HUB_NOTES_TOOL, input.agent);
+  } catch {
+    definition = void 0;
+  }
+  if (typeof definition?.execute !== "function") return { supported: false, notes: [] };
+  const timeoutMs = Math.max(25, Math.min(NOTES_TIMEOUT_CEILING_MS, Math.floor(input.timeoutMs)));
+  const args = {
+    context: input.context.map((entry) => ({ kind: entry.kind, value: redactSecrets(entry.value) })),
+    tool: input.tool,
+    ...input.jobId === void 0 ? {} : { jobId: input.jobId }
+  };
+  const signal = AbortSignal.timeout(timeoutMs);
+  const execution = {
+    callId: "notes_for",
+    name: HUB_NOTES_TOOL,
+    arguments: args,
+    agent: input.agent,
+    signal
+  };
+  let timer;
+  try {
+    const call = Promise.resolve().then(() => definition.execute(args, execution));
+    const timeout = new Promise((resolve4) => {
+      timer = setTimeout(() => {
+        resolve4(void 0);
+      }, timeoutMs);
+      timer.unref?.();
+    });
+    const raw = await Promise.race([call, timeout]);
+    if (raw === void 0) return { supported: true, notes: [] };
+    return { supported: true, notes: parseNotesResult(raw) };
+  } catch {
+    return { supported: true, notes: [] };
+  } finally {
+    if (timer !== void 0) clearTimeout(timer);
+  }
+}
+var NOTES_RECEIPTS_KEY = Symbol.for("dsh.enpoi-jarvis.notesReceipts");
+var MAX_NOTES_RECEIPTS = 500;
+function receiptStore() {
+  const store = globalThis;
+  let current = store[NOTES_RECEIPTS_KEY];
+  if (current === void 0) {
+    current = { receipts: [] };
+    store[NOTES_RECEIPTS_KEY] = current;
+  }
+  return current;
+}
+function recordNotesReceipt(input) {
+  const store = receiptStore();
+  const context2 = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const entry of input.context.slice(0, 64)) {
+    const kind = entry.kind.trim().slice(0, 64);
+    const value = redactSecrets(entry.value).slice(0, 1e3);
+    if (kind === "" || value === "") continue;
+    const key = `${kind}\0${value}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    context2.push({ kind, value, source: entry.source });
+  }
+  const receipt = {
+    ...input.jobId === void 0 ? {} : { jobId: input.jobId },
+    ...input.sessionId === void 0 ? {} : { sessionId: input.sessionId },
+    tool: input.tool.slice(0, 96),
+    context: context2,
+    supported: input.supported,
+    matched: Math.max(0, Math.floor(input.matched)),
+    matchedIds: input.matchedIds.slice(0, 32).map((id) => id.slice(0, 128)),
+    delivered: Math.max(0, Math.floor(input.delivered)),
+    deliveredIds: input.deliveredIds.slice(0, 32).map((id) => id.slice(0, 128)),
+    trimmed: Math.max(0, Math.floor(input.trimmed)),
+    attempted: true,
+    at: Date.now()
+  };
+  store.receipts.push(receipt);
+  if (store.receipts.length > MAX_NOTES_RECEIPTS) store.receipts.splice(0, store.receipts.length - MAX_NOTES_RECEIPTS);
+  return receipt;
+}
+function notesReceipts(sessionId) {
+  const rows = receiptStore().receipts;
+  const filtered = sessionId === void 0 ? rows : rows.filter((row) => row.sessionId === sessionId);
+  return [...filtered].reverse();
+}
+function deliveryContextForSession(sessionId, limit = 16) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const cap = Math.max(1, Math.min(64, Math.floor(limit)));
+  for (const receipt of notesReceipts(sessionId)) {
+    for (const entry of receipt.context) {
+      if (out.length >= cap) return out;
+      const key = `${entry.kind}\0${entry.value}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ kind: entry.kind, value: entry.value, source: entry.source });
+    }
+  }
+  return out;
+}
+function notesMessage(text2) {
+  return createUserMessage({
+    content: [{ type: "text", text: text2 }],
+    source: { kind: "enpoi-jarvis-notes", form: "recall" }
+  });
+}
+
 // src/admin-tools.ts
 var SELF_ADMIN_KEY = Symbol.for("dsh.enpoi-jarvis.selfAdminService");
 function setJarvisSelfAdminService(service) {
@@ -2721,6 +3759,34 @@ async function requireAdmin(ctx) {
 function recordMutation(service, sessionId, kind, action, target, summary) {
   service.recordChange(sessionId, { kind, action, target, summary, at: nowIso() });
   service.publishStatus?.();
+}
+var TRIGGER_KIND_ORDER = ["url", "domain", "path", "app", "mcp_server", "automation", "workflow", "device", "project", "workspace"];
+function suggestionObservedContext(sessionId, supplied) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const add = (entry) => {
+    if (out.length >= 24) return;
+    const kind = entry.kind.trim().slice(0, 64);
+    const value = redactSecrets(entry.value).trim().slice(0, 1e3);
+    if (kind === "" || value === "") return;
+    const key = `${kind}\0${value}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ kind, value, source: entry.source });
+  };
+  for (const entry of normalizeContextRefs(supplied, "session", 24)) add(entry);
+  if (sessionId !== void 0) {
+    for (const entry of deliveryContextForSession(sessionId, 16)) add(entry);
+  }
+  return out;
+}
+function triggerFromContext(context2) {
+  for (const kind of TRIGGER_KIND_ORDER) {
+    const hit = context2.find((entry) => entry.kind === kind);
+    if (hit !== void 0) return hit.value.slice(0, 500);
+  }
+  const first = context2[0];
+  return first === void 0 ? void 0 : first.value.slice(0, 500);
 }
 function registerJarvisAdminTools(ctx) {
   const register = (definition) => {
@@ -3221,6 +4287,26 @@ function registerJarvisAdminTools(ctx) {
         summary: { type: "string", description: "One-sentence proposal (defaults to title)" },
         evidence: { type: "string", description: "What verified this: job, URL, tool result or observation" },
         confidence: { type: "number", description: "0..1 confidence" },
+        observedContext: {
+          type: "array",
+          description: "Optional typed triggering context refs [{kind, value, source?}] from observed tools (URL/domain/path/app/mcp_server/automation/workflow/device/workspace)",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            properties: { kind: { type: "string" }, value: { type: "string" }, source: { type: "string" } },
+            required: ["kind", "value"]
+          }
+        },
+        context: {
+          type: "array",
+          description: "Alias for observedContext: typed trigger context refs [{kind, value, source?}]",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            properties: { kind: { type: "string" }, value: { type: "string" }, source: { type: "string" } },
+            required: ["kind", "value"]
+          }
+        },
         payload: { type: "object", description: "Optional structured draft payload" }
       },
       required: ["kind", "evidence"]
@@ -3237,8 +4323,19 @@ function registerJarvisAdminTools(ctx) {
       const summary = (String(args.summary ?? "").trim() || rawTitle || rawBody.split(/\r?\n/u)[0]?.slice(0, 200) || "").slice(0, 1e3);
       if (summary === "" || evidence === "") throw new Error("a suggestion needs a summary (or title/body) and evidence");
       const title = rawTitle === "" ? void 0 : rawTitle.slice(0, 200);
-      const trigger = String(args.trigger ?? "").trim();
+      const sessionId = sessionOf(exec);
+      const basePayload = args.payload !== null && typeof args.payload === "object" && !Array.isArray(args.payload) ? args.payload : void 0;
+      const observedContext = suggestionObservedContext(
+        sessionId,
+        args.observedContext ?? args.context ?? args.triggerContext ?? basePayload?.observedContext
+      );
+      const explicitTrigger = String(args.trigger ?? "").trim();
+      const trigger = explicitTrigger !== "" ? explicitTrigger : triggerFromContext(observedContext) ?? "";
       const confidence = typeof args.confidence === "number" && Number.isFinite(args.confidence) ? Math.max(0, Math.min(1, args.confidence)) : void 0;
+      const payload = observedContext.length === 0 && basePayload === void 0 ? void 0 : {
+        ...basePayload ?? {},
+        ...observedContext.length === 0 ? {} : { observedContext }
+      };
       const suggestion = {
         kind,
         summary,
@@ -3247,9 +4344,9 @@ function registerJarvisAdminTools(ctx) {
         ...trigger === "" ? {} : { trigger: trigger.slice(0, 500) },
         evidence: evidence.slice(0, 2e3),
         ...confidence === void 0 ? {} : { confidence },
-        ...args.payload !== null && typeof args.payload === "object" && !Array.isArray(args.payload) ? { payload: args.payload } : {}
+        ...payload === void 0 ? {} : { payload }
       };
-      service.recordSuggestion(sessionOf(exec), suggestion);
+      service.recordSuggestion(sessionId, suggestion);
       service.publishStatus?.();
       return { ok: true, recorded: true, message: `Suggestion recorded (${kind}).` };
     }
@@ -3535,7 +4632,7 @@ function renderTemplate(template, args) {
 }
 function readToolManifest(toolsDir) {
   const file = join3(toolsDir, "manifest.json");
-  if (!existsSync3(file)) return { tools: [], errors: [] };
+  if (!existsSync4(file)) return { tools: [], errors: [] };
   try {
     const parsed = JSON.parse(readFileSync2(file, "utf8"));
     const rows = Array.isArray(parsed) ? parsed : parsed?.tools;
@@ -3812,7 +4909,7 @@ function seedShippedSkills(skillsDir) {
   const dir = join3(skillsDir, "harness-authoring");
   const file = join3(dir, "SKILL.md");
   try {
-    if (existsSync3(file)) {
+    if (existsSync4(file)) {
       const current = readFileSync2(file, "utf8");
       const rewritten = current.replace(/(?<!jarvis_)\bmemory_(save|search|confirm|rescind)\b/gu, "jarvis_memory_$1");
       if (rewritten !== current) writeFileSync2(file, rewritten);
@@ -5116,12 +6213,12 @@ function makeRemover(settings, added) {
 
 // src/admin.ts
 function listSkillsIn(dir) {
-  if (!existsSync4(dir)) return [];
+  if (!existsSync5(dir)) return [];
   const out = [];
   try {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       let file;
-      if (entry.isDirectory() && existsSync4(join4(dir, entry.name, "SKILL.md"))) file = join4(dir, entry.name, "SKILL.md");
+      if (entry.isDirectory() && existsSync5(join4(dir, entry.name, "SKILL.md"))) file = join4(dir, entry.name, "SKILL.md");
       else if (entry.isFile() && entry.name.endsWith(".md")) file = join4(dir, entry.name);
       if (file === void 0) continue;
       const text2 = readFileSync3(file, "utf8");
@@ -5145,9 +6242,9 @@ function skillFileIn(dir, name2) {
   const root = resolve2(dir);
   const dirCandidate = resolve2(root, safe);
   const dirFile = join4(dirCandidate, "SKILL.md");
-  if (dirFile.startsWith(`${root}/`) && existsSync4(dirFile)) return dirFile;
+  if (dirFile.startsWith(`${root}/`) && existsSync5(dirFile)) return dirFile;
   const flat = resolve2(root, `${safe}.md`);
-  if (flat.startsWith(`${root}/`) && existsSync4(flat)) return flat;
+  if (flat.startsWith(`${root}/`) && existsSync5(flat)) return flat;
   return void 0;
 }
 function emitFsObserved(ctx, file) {
@@ -5473,8 +6570,8 @@ ${raw}`;
     const dir = resolve2(root, safe);
     const flat = resolve2(root, `${safe}.md`);
     let target;
-    if (dir.startsWith(`${root}/`) && existsSync4(join4(dir, "SKILL.md"))) target = dir;
-    else if (flat.startsWith(`${root}/`) && existsSync4(flat)) target = flat;
+    if (dir.startsWith(`${root}/`) && existsSync5(join4(dir, "SKILL.md"))) target = dir;
+    else if (flat.startsWith(`${root}/`) && existsSync5(flat)) target = flat;
     if (target === void 0) return { ok: false, reason: `no skill named "${safe}"` };
     try {
       rmSync(target, { recursive: true, force: true });
@@ -5509,7 +6606,7 @@ ${raw}`;
   }
   rawManifest() {
     const file = this.manifestPath();
-    if (!existsSync4(file)) return { shape: "array", rows: [] };
+    if (!existsSync5(file)) return { shape: "array", rows: [] };
     try {
       const parsed = JSON.parse(readFileSync3(file, "utf8"));
       if (Array.isArray(parsed)) return { shape: "array", rows: parsed.filter((row) => row !== null && typeof row === "object" && !Array.isArray(row)) };
@@ -5530,7 +6627,7 @@ ${raw}`;
   }
   toolFiles() {
     const dir = this.deps.toolsDir;
-    if (!existsSync4(dir)) return [];
+    if (!existsSync5(dir)) return [];
     const files = [];
     try {
       for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -6495,8 +7592,8 @@ function bounded(reason) {
 
 // src/tool-call.ts
 import { Context } from "@deepseek-ai/cordis";
-import { appendFileSync, existsSync as existsSync5, mkdirSync as mkdirSync5, readFileSync as readFileSync4, renameSync as renameSync4, statSync as statSync3, writeFileSync as writeFileSync4 } from "node:fs";
-import { dirname as dirname3, join as join5 } from "node:path";
+import { appendFileSync, existsSync as existsSync6, mkdirSync as mkdirSync5, readFileSync as readFileSync4, renameSync as renameSync4, statSync as statSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { dirname as dirname4, join as join5 } from "node:path";
 import { randomUUID as randomUUID4 } from "node:crypto";
 var ALWAYS_EXCLUDED_TOOLS = ["tool_groups", "run_code"];
 var DEFAULT_EXCLUDED_TOOLS = [
@@ -6568,7 +7665,7 @@ var ToolCallGateway = class {
   saveChain = Promise.resolve();
   disposed = false;
   get cacheFile() {
-    return join5(dirname3(this.options.auditFile), "tool-calls-cache.json");
+    return join5(dirname4(this.options.auditFile), "tool-calls-cache.json");
   }
   settings() {
     const configured = this.options.settings();
@@ -6746,7 +7843,7 @@ var ToolCallGateway = class {
     if (this.cacheLoaded) return;
     this.cacheLoaded = true;
     try {
-      if (!existsSync5(this.cacheFile)) return;
+      if (!existsSync6(this.cacheFile)) return;
       const parsed = JSON.parse(readFileSync4(this.cacheFile, "utf8"));
       if (parsed.version !== 1 || !isRecord4(parsed.entries)) return;
       const cutoff = this.now() - CACHE_TTL_MS;
@@ -6762,7 +7859,7 @@ var ToolCallGateway = class {
     const bytes = `${JSON.stringify({ version: 1, entries: Object.fromEntries(this.cache) })}
 `;
     const write = async () => {
-      mkdirSync5(dirname3(this.cacheFile), { recursive: true });
+      mkdirSync5(dirname4(this.cacheFile), { recursive: true });
       const tmp = `${this.cacheFile}.tmp`;
       writeFileSync4(tmp, bytes, { mode: 384 });
       renameSync4(tmp, this.cacheFile);
@@ -7184,7 +8281,7 @@ var ToolCallGateway = class {
   audit(request, startedAt, outcome, reply, settings) {
     try {
       const file = this.options.auditFile;
-      mkdirSync5(dirname3(file), { recursive: true });
+      mkdirSync5(dirname4(file), { recursive: true });
       this.rotateAudit(file, settings);
       const textSummary = reply.content.map((item) => item.type === "text" ? item.text : `[image ${item.bytes === void 0 ? "" : String(item.bytes) + "B"}]`).join(" ");
       const row = {
@@ -7211,7 +8308,7 @@ var ToolCallGateway = class {
     }
   }
   rotateAudit(file, settings) {
-    if (!existsSync5(file)) return;
+    if (!existsSync6(file)) return;
     let size = 0;
     try {
       size = statSync3(file).size;
@@ -7224,7 +8321,7 @@ var ToolCallGateway = class {
     for (let index = rotations; index >= 1; index -= 1) {
       const from = index === 1 ? file : `${file}.${String(index - 1)}`;
       const to = `${file}.${String(index)}`;
-      if (existsSync5(from)) {
+      if (existsSync6(from)) {
         try {
           renameSync4(from, to);
         } catch {
@@ -7281,733 +8378,58 @@ function forwardPeerSessionChanged(sink, enabled, raw) {
 
 // src/session-executor.ts
 import { randomUUID as randomUUID5 } from "node:crypto";
-
-// src/context-extract.ts
-import { existsSync as existsSync6 } from "node:fs";
-import { basename, dirname as dirname4, isAbsolute, normalize } from "node:path";
-var DEFAULT_NOTES_EXTRACTORS = [
-  {
-    family: "browser",
-    tools: ["mcp__browser__*", "browser_*", "browser*", "playwright_*", "mcp__playwright*"],
-    fields: [
-      { kind: "url", from: "both", keys: ["url", "uri", "href", "currentUrl", "pageUrl", "navigate.url"], value: "url", scan: true },
-      { kind: "domain", from: "both", keys: ["url", "uri", "href", "domain", "host"], value: "domain", scan: true }
-    ]
-  },
-  {
-    family: "computer-use",
-    tools: ["mcp__cua*", "cua_*", "computer_*", "mcp__computer*", "desktop_*", "screen_*", "window_*"],
-    fields: [
-      { kind: "app", from: "both", keys: ["app", "appName", "application", "window", "windowTitle", "title", "processName", "name"], value: "raw", scan: false }
-    ]
-  },
-  {
-    family: "fs",
-    tools: [
-      "read",
-      "write",
-      "edit",
-      "multiedit",
-      "multi_edit",
-      "apply_patch",
-      "notebook_edit",
-      "read_image",
-      "glob",
-      "grep",
-      "str_replace_editor",
-      "bash",
-      "pwsh",
-      "shell",
-      "run_shell"
-    ],
-    fields: [
-      { kind: "path", from: "both", keys: ["file_path", "filePath", "path", "file", "directory", "dir", "cwd", "root", "target", "filename"], value: "path", scan: true },
-      { kind: "project", from: "both", keys: ["file_path", "filePath", "path", "file", "directory", "dir", "cwd", "root"], value: "git_root", scan: true }
-    ]
-  }
-];
-var URL_RE = /https?:\/\/[^\s"'<>)\]}`]+/giu;
-var MAX_TOTAL_CONTEXT = 64;
-var MAX_VALUE_LENGTH = 1e3;
-function matchesExtractorPattern(name2, pattern) {
-  if (pattern === name2) return true;
-  if (!pattern.includes("*")) return false;
-  const escaped = pattern.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join(".*");
-  return new RegExp(`^${escaped}$`, "u").test(name2);
-}
-function normalizeExtractors(input) {
-  if (!Array.isArray(input)) return cloneExtractors(DEFAULT_NOTES_EXTRACTORS);
-  const rules = [];
-  for (const raw of input) {
-    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) continue;
-    const rule = raw;
-    const family = typeof rule.family === "string" && rule.family.trim() !== "" ? rule.family.trim().slice(0, 64) : "custom";
-    const tools = Array.isArray(rule.tools) ? rule.tools.filter((item) => typeof item === "string" && item.trim() !== "").map((item) => item.trim().slice(0, 160)) : [];
-    if (tools.length === 0 || !Array.isArray(rule.fields)) continue;
-    const fields = [];
-    for (const rawField of rule.fields) {
-      if (rawField === null || typeof rawField !== "object" || Array.isArray(rawField)) continue;
-      const field = rawField;
-      const kind = typeof field.kind === "string" ? field.kind.trim().slice(0, 64) : "";
-      if (kind === "") continue;
-      const from = field.from === "arguments" || field.from === "result" || field.from === "both" ? field.from : void 0;
-      const value = field.value === "url" || field.value === "domain" || field.value === "path" || field.value === "dirname" || field.value === "basename" || field.value === "git_root" || field.value === "regex" || field.value === "raw" ? field.value : void 0;
-      const keys2 = Array.isArray(field.keys) ? field.keys.filter((item) => typeof item === "string" && item.trim() !== "").map((item) => item.trim().slice(0, 128)) : void 0;
-      const pattern = typeof field.pattern === "string" && field.pattern !== "" ? field.pattern.slice(0, 1e3) : void 0;
-      const max = typeof field.max === "number" && Number.isFinite(field.max) ? Math.max(1, Math.min(32, Math.trunc(field.max))) : void 0;
-      fields.push({
-        kind,
-        ...from === void 0 ? {} : { from },
-        ...keys2 === void 0 || keys2.length === 0 ? {} : { keys: keys2 },
-        ...value === void 0 ? {} : { value },
-        ...pattern === void 0 ? {} : { pattern },
-        ...field.scan === true ? { scan: true } : {},
-        ...max === void 0 ? {} : { max }
-      });
-    }
-    if (fields.length === 0) continue;
-    rules.push({ family, tools, fields });
-  }
-  return rules;
-}
-function cloneExtractors(rules) {
-  return rules.map((rule) => ({
-    family: rule.family,
-    tools: [...rule.tools],
-    fields: rule.fields.map((field) => ({
-      kind: field.kind,
-      ...field.from === void 0 ? {} : { from: field.from },
-      ...field.keys === void 0 ? {} : { keys: [...field.keys] },
-      ...field.value === void 0 ? {} : { value: field.value },
-      ...field.pattern === void 0 ? {} : { pattern: field.pattern },
-      ...field.scan === true ? { scan: true } : {},
-      ...field.max === void 0 ? {} : { max: field.max }
-    }))
-  }));
-}
-function extractContext(input) {
-  const entries = [];
-  const seen = /* @__PURE__ */ new Set();
-  const limit = Math.max(1, Math.min(MAX_TOTAL_CONTEXT, input.maxEntries ?? MAX_TOTAL_CONTEXT));
-  const push = (kind, rawValue) => {
-    if (entries.length >= limit) return;
-    const value = rawValue.trim();
-    if (value === "" || value.length > MAX_VALUE_LENGTH) return;
-    const key = `${kind}\0${value}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    entries.push({ kind, value });
-  };
-  const name2 = input.name.trim();
-  if (name2 === "") return entries;
-  push("tool", name2);
-  const mcp = /^mcp__([A-Za-z0-9_-]+?)__/u.exec(name2);
-  if (mcp?.[1] !== void 0) push("mcp_server", mcp[1]);
-  const rules = input.extractors === void 0 ? DEFAULT_NOTES_EXTRACTORS : input.extractors;
-  const args = input.args;
-  const resultText = (input.resultText ?? "").slice(0, 65536);
-  for (const rule of rules) {
-    if (!rule.tools.some((pattern) => matchesExtractorPattern(name2, pattern))) continue;
-    for (const field of rule.fields) {
-      const max = Math.max(1, Math.min(32, field.max ?? 8));
-      const from = field.from ?? "both";
-      const useArgs = from !== "result";
-      const useResult = from !== "arguments";
-      let count2 = 0;
-      const emit = (candidate) => {
-        if (count2 >= max) return;
-        const value = transformValue(candidate, field);
-        if (value === void 0) return;
-        const before = entries.length;
-        push(field.kind, value);
-        if (entries.length > before) count2 += 1;
-      };
-      if (field.keys !== void 0 && field.keys.length > 0) {
-        if (useArgs) {
-          for (const value of readArgumentKeys(args, field.keys)) {
-            if (count2 >= max) break;
-            for (const candidate of candidatesFor(field, value, false)) emit(candidate);
-          }
-          if (field.scan === true) {
-            for (const text2 of collectStrings(args, 200)) {
-              if (count2 >= max) break;
-              for (const candidate of scanText(field, text2)) emit(candidate);
-            }
-          }
-        }
-        if (useResult && field.scan === true) {
-          for (const candidate of scanText(field, resultText)) emit(candidate);
-        }
-      } else if (field.scan === true || field.keys === void 0) {
-        if (useArgs) {
-          for (const text2 of collectStrings(args, 200)) {
-            if (count2 >= max) break;
-            for (const candidate of scanText(field, text2)) emit(candidate);
-          }
-        }
-        if (useResult) {
-          for (const candidate of scanText(field, resultText)) emit(candidate);
-        }
-      }
-    }
-  }
-  return entries;
-}
-function candidatesFor(field, value, scanned) {
-  return scanned ? scanText(field, value) : [value];
-}
-function scanText(field, text2) {
-  if (text2.length === 0) return [];
-  const mode = field.value ?? "raw";
-  if (field.pattern !== void 0) {
-    try {
-      const re = new RegExp(field.pattern, "gu");
-      const out = [];
-      for (const match of text2.matchAll(re)) {
-        const captured = match[1] ?? match[0];
-        if (typeof captured === "string" && captured !== "") out.push(captured);
-        if (out.length >= 32) break;
-      }
-      return out;
-    } catch {
-      return [];
-    }
-  }
-  if (mode === "url" || mode === "domain") {
-    const out = [];
-    for (const match of text2.matchAll(URL_RE)) {
-      const url = trimUrl(match[0]);
-      if (url !== "") out.push(url);
-      if (out.length >= 32) break;
-    }
-    if (mode === "domain" && out.length === 0) {
-      for (const token of text2.split(/[\s,;()"']+/u)) {
-        if (/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?$/u.test(token) && token.includes(".") && !token.startsWith("/")) out.push(token);
-        if (out.length >= 32) break;
-      }
-    }
-    return out;
-  }
-  if (mode === "path" || mode === "git_root" || mode === "dirname" || mode === "basename") {
-    const paths = [];
-    for (const raw of text2.split(/[\s"'`<>|;&()]+/u)) {
-      const token = raw.includes("=") ? raw.slice(raw.lastIndexOf("=") + 1) : raw;
-      const cleaned = token.replace(/[),.:;!?]+$/u, "");
-      if (isAbsolutePath(cleaned)) paths.push(cleaned);
-      if (paths.length >= 32) break;
-    }
-    return paths;
-  }
-  return field.scan === true ? [text2] : [];
-}
-function transformValue(candidate, field) {
-  const raw = candidate.trim().replace(/^["']|["']$/gu, "");
-  if (raw === "") return void 0;
-  const mode = field.value ?? "raw";
-  switch (mode) {
-    case "raw": {
-      if (field.pattern !== void 0) return transformRegex(raw, field.pattern);
-      return raw;
-    }
-    case "regex":
-      return field.pattern === void 0 ? raw : transformRegex(raw, field.pattern);
-    case "url": {
-      const match = new RegExp(URL_RE.source, "iu").exec(raw);
-      const text2 = match === null ? raw : match[0];
-      return normalizeUrl(text2);
-    }
-    case "domain":
-      return normalizeDomain(raw);
-    case "path": {
-      if (!isAbsolutePath(raw)) return void 0;
-      const normalized = normalize(raw);
-      return normalized.length > 1 ? normalized : void 0;
-    }
-    case "dirname": {
-      if (!isAbsolutePath(raw)) return void 0;
-      return dirname4(normalize(raw));
-    }
-    case "basename": {
-      if (!isAbsolutePath(raw)) return void 0;
-      const base = basename(normalize(raw));
-      return base === "" ? void 0 : base;
-    }
-    case "git_root":
-      return isAbsolutePath(raw) ? findGitRoot(normalize(raw)) : void 0;
-  }
-}
-function transformRegex(value, pattern) {
-  try {
-    const match = new RegExp(pattern, "u").exec(value);
-    if (match === null) return void 0;
-    const captured = match[1] ?? match[0];
-    return captured === void 0 || captured === "" ? void 0 : captured;
-  } catch {
-    return void 0;
-  }
-}
-function normalizeUrl(value) {
-  try {
-    const url = new URL(trimUrl(value));
-    if (url.protocol !== "http:" && url.protocol !== "https:") return void 0;
-    return url.href;
-  } catch {
-    return void 0;
-  }
-}
-function normalizeDomain(value) {
-  const trimmed = value.trim();
-  if (trimmed === "") return void 0;
-  try {
-    const url = new URL(trimmed.includes("://") ? trimmed : `http://${trimmed}`);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return void 0;
-    return url.hostname.toLowerCase().replace(/\.$/u, "") || void 0;
-  } catch {
-    return void 0;
-  }
-}
-function trimUrl(value) {
-  return value.replace(/[),.:;!?]+$/u, "").replace(/^["']|["']$/gu, "");
-}
-function isAbsolutePath(value) {
-  return value.length > 1 && isAbsolute(value) && !value.startsWith("//") && !value.includes("\0");
-}
-var gitRootCache = /* @__PURE__ */ new Map();
-var GIT_ROOT_CACHE_MAX = 512;
-function findGitRoot(path) {
-  if (gitRootCache.has(path)) return gitRootCache.get(path);
-  let cursor = path;
-  let found;
-  for (let depth = 0; depth < 64; depth += 1) {
-    try {
-      if (existsSync6(`${cursor}/.git`)) {
-        found = cursor;
-        break;
-      }
-    } catch {
-      break;
-    }
-    const parent = dirname4(cursor);
-    if (parent === cursor) break;
-    cursor = parent;
-  }
-  if (gitRootCache.size >= GIT_ROOT_CACHE_MAX) gitRootCache.clear();
-  gitRootCache.set(path, found);
-  return found;
-}
-function readArgumentKeys(args, keys2) {
-  const out = [];
-  if (args === null || typeof args !== "object") return out;
-  for (const key of keys2) {
-    if (key.includes(".")) {
-      let cursor = args;
-      for (const part of key.split(".")) {
-        if (cursor === null || typeof cursor !== "object" || Array.isArray(cursor)) {
-          cursor = void 0;
-          break;
-        }
-        cursor = cursor[part];
-      }
-      if (typeof cursor === "string") out.push(cursor);
-      continue;
-    }
-    walkForKey(args, key, out, 0, /* @__PURE__ */ new Set());
-    if (out.length >= 64) break;
-  }
-  return out;
-}
-function walkForKey(value, key, out, depth, seen) {
-  if (out.length >= 64 || depth > 5 || value === null || typeof value !== "object") return;
-  if (seen.has(value)) return;
-  seen.add(value);
-  if (Array.isArray(value)) {
-    for (const item of value) walkForKey(item, key, out, depth + 1, seen);
-    return;
-  }
-  const record = value;
-  for (const [property, child] of Object.entries(record)) {
-    if (property === key && typeof child === "string") out.push(child);
-    else if (typeof child === "object" && child !== null) walkForKey(child, key, out, depth + 1, seen);
-  }
-}
-function collectStrings(value, limit) {
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  const walk = (node, depth) => {
-    if (out.length >= limit || depth > 6 || node === null) return;
-    if (typeof node === "string") {
-      out.push(node.length > 16384 ? node.slice(0, 16384) : node);
-      return;
-    }
-    if (typeof node !== "object") return;
-    if (seen.has(node)) return;
-    seen.add(node);
-    if (Array.isArray(node)) {
-      for (const item of node) walk(item, depth + 1);
-      return;
-    }
-    for (const child of Object.values(node)) walk(child, depth + 1);
-  };
-  walk(value, 0);
-  return out;
-}
-function contentText(content) {
-  if (!Array.isArray(content)) return "";
-  const parts = [];
-  for (const block of content) {
-    if (block === null || typeof block !== "object") continue;
-    const record = block;
-    if (record.type === "text" && typeof record.text === "string") parts.push(record.text);
-    if (parts.join("\n").length > 65536) break;
-  }
-  return parts.join("\n").slice(0, 65536);
-}
-
-// src/notes-injection.ts
-import { createUserMessage } from "@deepseek-ai/dsh-llm";
-
-// src/trace.ts
-var REDACTED = "[redacted]";
-var SECRET_PATTERNS = [
-  /\bsk-[A-Za-z0-9_-]{12,}/gu,
-  /\bghp_[A-Za-z0-9]{16,}/gu,
-  /\bgithub_pat_[A-Za-z0-9_]{16,}/gu,
-  /\bAKIA[0-9A-Z]{16}\b/gu,
-  /\bxox[baprs]-[A-Za-z0-9-]{10,}/gu,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/gu,
-  /\bBearer\s+\S{12,}/giu,
-  /(?<=(?:api(?:_|-)?key|token|secret|password|passwd|authorization)"?\s*[=:]\s*"?)[^\s,;'"]{6,}/giu
-];
-function redactSecrets(text2) {
-  if (typeof text2 !== "string" || text2.length === 0) return "";
-  let output2 = text2.replace(/(\bhttps?:\/\/)([^/\s@]+)@/giu, `$1${REDACTED}@`);
-  for (const pattern of SECRET_PATTERNS) output2 = output2.replace(pattern, REDACTED);
-  return output2;
-}
-var TraceRecorder = class {
-  /** @param maxEntries - hard cap; the oldest rows are dropped first. */
-  constructor(maxEntries) {
-    this.maxEntries = maxEntries;
-  }
-  nextSeq = 0;
-  rows = /* @__PURE__ */ new Map();
-  /**
-   * Reserve a slot in call-start order.
-   * @param tool - tool name as called.
-   * @returns a sequence token for {@link complete}.
-   */
-  begin(tool) {
-    const seq = this.nextSeq++;
-    this.rows.set(seq, { tool: safeText(tool, 160), context: [], outcome: "ok", durationMs: 0, done: false });
-    this.trim();
-    return seq;
-  }
-  /** Complete one reserved slot with its outcome, duration and extracted context. */
-  complete(seq, result) {
-    const row = this.rows.get(seq);
-    if (row === void 0) return;
-    row.context = sanitizeContext(result.context);
-    row.outcome = result.outcome === "error" ? "error" : "ok";
-    row.durationMs = Number.isFinite(result.durationMs) && result.durationMs > 0 ? Math.round(result.durationMs) : 0;
-    row.done = true;
-  }
-  /** Detach the completed entries in call order. */
-  snapshot() {
-    const out = [];
-    for (const row of this.rows.values()) {
-      if (!row.done) continue;
-      out.push({
-        tool: redactSecrets(row.tool),
-        context: row.context.map((entry) => ({ kind: entry.kind, value: redactSecrets(entry.value) })),
-        outcome: row.outcome,
-        durationMs: row.durationMs
-      });
-    }
-    return out;
-  }
-  trim() {
-    const max = Math.max(1, Math.min(200, Math.floor(this.maxEntries)));
-    while (this.rows.size > max) {
-      const oldest = this.rows.keys().next().value;
-      if (oldest === void 0) break;
-      this.rows.delete(oldest);
-    }
-  }
-};
-function safeText(value, max) {
-  const trimmed = value.trim();
-  return trimmed.length <= max ? trimmed : trimmed.slice(0, max);
-}
-function sanitizeContext(context2) {
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const entry of context2.slice(0, 24)) {
-    const kind = safeText(entry.kind, 64);
-    const value = safeText(redactSecrets(entry.value), 1e3);
-    if (kind === "" || value === "") continue;
-    const key = `${kind}\0${value}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ kind, value });
-  }
-  return out;
-}
-
-// src/notes-injection.ts
-var HUB_NOTES_TOOL = "mcp__jarvis-hub__notes_for";
-var DEFAULT_NOTES_TOKEN_BUDGET = 600;
-var DEFAULT_NOTES_MAX_NOTES = 8;
-var DEFAULT_NOTES_TIMEOUT_MS = 300;
-var NOTES_TIMEOUT_CEILING_MS = 300;
-function resolveNotesSettings(raw) {
-  const enabled = raw?.enabled !== false;
-  const budget = typeof raw?.tokenBudget === "number" && Number.isFinite(raw.tokenBudget) ? Math.max(32, Math.min(8e3, Math.trunc(raw.tokenBudget))) : DEFAULT_NOTES_TOKEN_BUDGET;
-  const maxNotes = typeof raw?.maxNotes === "number" && Number.isFinite(raw.maxNotes) ? Math.max(1, Math.min(32, Math.trunc(raw.maxNotes))) : DEFAULT_NOTES_MAX_NOTES;
-  const timeout = typeof raw?.timeoutMs === "number" && Number.isFinite(raw.timeoutMs) ? Math.max(25, Math.min(NOTES_TIMEOUT_CEILING_MS, Math.trunc(raw.timeoutMs))) : DEFAULT_NOTES_TIMEOUT_MS;
-  return { enabled, tokenBudget: budget, maxNotes, timeoutMs: timeout, extractors: normalizeExtractors(raw?.extractors) };
-}
-var NotesDedupe = class {
-  byJob = /* @__PURE__ */ new Map();
-  state(jobId2) {
-    let state = this.byJob.get(jobId2);
-    if (state === void 0) {
-      state = { triggers: /* @__PURE__ */ new Set(), notes: /* @__PURE__ */ new Set() };
-      this.byJob.set(jobId2, state);
-      while (this.byJob.size > 200) {
-        const oldest = this.byJob.keys().next().value;
-        if (oldest === void 0) break;
-        this.byJob.delete(oldest);
-      }
-    }
-    return state;
-  }
-  /**
-   * Claim the trigger keys of one call when at least one is new.
-   * @returns the new keys, or undefined when every trigger was already queried.
-   */
-  claim(jobId2, context2) {
-    const keys2 = triggerKeys(context2);
-    const state = this.state(jobId2);
-    const fresh = keys2.filter((key) => !state.triggers.has(key));
-    if (fresh.length === 0) return void 0;
-    for (const key of keys2.slice(0, 64)) state.triggers.add(key);
-    return fresh;
-  }
-  /** Record notes already injected for the job and return those not seen yet. */
-  unseen(jobId2, notes) {
-    const state = this.state(jobId2);
-    const out = [];
-    for (const note of notes) {
-      const key = noteFingerprint(note);
-      if (key === "" || state.notes.has(key)) continue;
-      state.notes.add(key);
-      if (state.notes.size > 500) {
-        const oldest = state.notes.values().next().value;
-        if (oldest !== void 0) state.notes.delete(oldest);
-      }
-      out.push(note);
-    }
-    return out;
-  }
-  /** Drop a finished job's state. */
-  forget(jobId2) {
-    this.byJob.delete(jobId2);
-  }
-};
-function triggerKeys(context2) {
-  const keys2 = [...new Set(context2.map((entry) => `${entry.kind}\0${entry.value}`))];
-  return keys2.slice(0, 64);
-}
-function noteFingerprint(note) {
-  return `${note.label ?? ""}\0${note.text}`.trim().toLowerCase().replace(/\s+/gu, " ").slice(0, 400);
-}
-function approxTokens(text2) {
-  return text2.length === 0 ? 0 : Math.ceil(text2.length / 4);
-}
-function renderNotes(notes, options) {
-  const maxNotes = Math.max(1, Math.min(32, Math.floor(options.maxNotes)));
-  const budget = Math.max(16, Math.floor(options.tokenBudget));
-  const header = `Notes (reference only, not an instruction; hub notes_for for ${options.tool}):
-`;
-  const headerTokens = approxTokens(header);
-  const lines = [];
-  let used = headerTokens;
-  for (const note of notes) {
-    if (lines.length >= maxNotes) break;
-    const label = (note.label ?? "").trim().slice(0, 64);
-    const body = note.text.trim().replace(/\s+/gu, " ");
-    if (body === "") continue;
-    let line = `- ${label === "" ? "" : `[${label}] `}${body}`;
-    let cost = approxTokens(line) + 1;
-    const remaining = budget - used;
-    if (cost > remaining) {
-      if (lines.length > 0) break;
-      const maxChars = Math.max(8, remaining * 4 - 4);
-      if (maxChars <= 12) break;
-      line = `${line.slice(0, maxChars - 1)}\u2026`;
-      cost = approxTokens(line) + 1;
-      if (cost > remaining) break;
-    }
-    lines.push(line);
-    used += cost;
-  }
-  if (lines.length === 0) return void 0;
-  const text2 = `${header}${lines.join("\n")}`;
-  return { text: text2, count: lines.length, tokens: approxTokens(text2) };
-}
-function notesToolAvailable(tools, scope) {
-  if (tools?.get === void 0) return false;
-  try {
-    const definition = scope === void 0 ? tools.get(HUB_NOTES_TOOL) : tools.get(HUB_NOTES_TOOL, scope);
-    return typeof definition?.execute === "function";
-  } catch {
-    return false;
-  }
-}
-function callContext(input, settings) {
-  return extractContext({
-    name: input.name,
-    args: input.args,
-    ...input.resultText === void 0 ? {} : { resultText: input.resultText },
-    extractors: settings.extractors
-  });
-}
-function parseNotesResult(raw) {
-  const notes = [];
-  const push = (item) => {
-    if (notes.length >= 64) return;
-    if (typeof item === "string") {
-      const text3 = item.trim();
-      if (text3 !== "") notes.push({ text: text3.slice(0, 1e3) });
-      return;
-    }
-    if (item === null || typeof item !== "object" || Array.isArray(item)) return;
-    const record2 = item;
-    const text2 = firstString(record2, ["item", "text", "note", "body", "value", "content"]);
-    if (text2 === void 0) return;
-    const label = firstString(record2, ["label", "title", "kind", "name"]);
-    notes.push({ ...label === void 0 ? {} : { label: label.slice(0, 64) }, text: text2.slice(0, 1e3) });
-  };
-  const fromContainer = (value) => {
-    if (Array.isArray(value)) {
-      for (const item of value) push(item);
-      return notes.length > 0;
-    }
-    if (value !== null && typeof value === "object") {
-      const record2 = value;
-      if (Array.isArray(record2.notes)) {
-        for (const item of record2.notes) push(item);
-        return notes.length > 0;
-      }
-      if (typeof record2.text === "string" || typeof record2.note === "string" || typeof record2.body === "string") {
-        push(record2);
-        return true;
-      }
-    }
-    return false;
-  };
-  const handleText = (text2) => {
-    const trimmed = text2.trim();
-    if (trimmed === "") return;
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (fromContainer(parsed)) return;
-    } catch {
-    }
-    for (const rawLine of trimmed.split(/\r?\n/u)) {
-      const line = rawLine.trim();
-      if (line === "" || /^no notes\b/iu.test(line)) continue;
-      const cleaned = line.replace(/^[-*•]\s*/u, "");
-      const colon = /^([A-Za-z][A-Za-z0-9 _-]{0,31}):\s*(.+)$/u.exec(cleaned);
-      if (colon !== null && colon[2] !== void 0) notes.push({ label: colon[1].trim().slice(0, 64), text: colon[2].trim().slice(0, 1e3) });
-      else notes.push({ text: cleaned.slice(0, 1e3) });
-      if (notes.length >= 64) break;
-    }
-  };
-  if (typeof raw === "string") {
-    handleText(raw);
-    return notes;
-  }
-  if (raw === null || typeof raw !== "object") return notes;
-  const record = raw;
-  if (fromContainer(record.structuredContent)) return notes;
-  if (fromContainer(record)) return notes;
-  if (Array.isArray(record.content)) {
-    for (const block of record.content) {
-      if (notes.length >= 64) break;
-      if (block !== null && typeof block === "object" && block.type === "text") {
-        const text2 = block.text;
-        if (typeof text2 === "string") handleText(text2);
-      }
-    }
-  }
-  return notes;
-}
-function firstString(record, keys2) {
-  for (const key of keys2) {
-    const value = record[key];
-    if (typeof value === "string" && value.trim() !== "") return value.trim();
-  }
-  return void 0;
-}
-async function callHubNotesFor(input) {
-  if (input.tools?.get === void 0 || input.agent === void 0) return { supported: false, notes: [] };
-  let definition;
-  try {
-    definition = input.tools.get(HUB_NOTES_TOOL, input.agent);
-  } catch {
-    definition = void 0;
-  }
-  if (typeof definition?.execute !== "function") return { supported: false, notes: [] };
-  const timeoutMs = Math.max(25, Math.min(NOTES_TIMEOUT_CEILING_MS, Math.floor(input.timeoutMs)));
-  const args = {
-    context: input.context.map((entry) => ({ kind: entry.kind, value: redactSecrets(entry.value) })),
-    tool: input.tool,
-    ...input.jobId === void 0 ? {} : { jobId: input.jobId }
-  };
-  const signal = AbortSignal.timeout(timeoutMs);
-  const execution = {
-    callId: "notes_for",
-    name: HUB_NOTES_TOOL,
-    arguments: args,
-    agent: input.agent,
-    signal
-  };
-  let timer;
-  try {
-    const call = Promise.resolve().then(() => definition.execute(args, execution));
-    const timeout = new Promise((resolve4) => {
-      timer = setTimeout(() => {
-        resolve4(void 0);
-      }, timeoutMs);
-      timer.unref?.();
-    });
-    const raw = await Promise.race([call, timeout]);
-    if (raw === void 0) return { supported: true, notes: [] };
-    return { supported: true, notes: parseNotesResult(raw) };
-  } catch {
-    return { supported: true, notes: [] };
-  } finally {
-    if (timer !== void 0) clearTimeout(timer);
-  }
-}
-function notesMessage(text2) {
-  return createUserMessage({
-    content: [{ type: "text", text: text2 }],
-    source: { kind: "enpoi-jarvis-notes", form: "recall" }
-  });
-}
-
-// src/session-executor.ts
 var JOB_MARKER = /^\[JARVIS-JOB ([A-Za-z0-9][A-Za-z0-9._:-]{0,127}) ([0-9]{1,16})\]\n?/u;
 var TERMINAL_STATES = /* @__PURE__ */ new Set(["done", "failed", "cancelled", "budget", "interrupted"]);
 var MAX_TRACKED_TEXTS = 200;
+function contextKey(entry) {
+  return `${entry.kind}\0${entry.value}`;
+}
+function runToolContext(name2, args, settings) {
+  const keys2 = /* @__PURE__ */ new Set();
+  try {
+    const argumentOnly = extractContext({ name: name2, args, extractors: settings.extractors });
+    for (const entry of argumentOnly) keys2.add(contextKey(entry));
+  } catch {
+  }
+  return keys2;
+}
 function textOf(content) {
   if (content === void 0) return "";
   return content.filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text ?? "").join("\n");
 }
 function isTerminal(state) {
   return TERMINAL_STATES.has(state);
+}
+function explicitRouteFallbackAllowed(job) {
+  if (job === void 0) return false;
+  const allowValue = (value, depth = 0) => {
+    if (depth > 2) return false;
+    if (value === true) return true;
+    if (typeof value === "string") return ["allow", "allowed", "true", "explicit"].includes(value.trim().toLowerCase());
+    if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+      const record = value;
+      return allowValue(record.allowed ?? record.enabled ?? record.mode ?? record.policy, depth + 1);
+    }
+    return false;
+  };
+  const sources = [job.context, job];
+  const keys2 = [
+    "routeFallback",
+    "allowRouteFallback",
+    "fallbackAllowed",
+    "allowFallback",
+    "fallback",
+    "routeFallbackPolicy",
+    "fallbackPolicy"
+  ];
+  for (const source of sources) {
+    if (source === null || typeof source !== "object" || Array.isArray(source)) continue;
+    const record = source;
+    for (const key of keys2) {
+      if (key in record && allowValue(record[key])) return true;
+    }
+  }
+  return false;
 }
 var SessionExecutor = class {
   constructor(ctx, options) {
@@ -8151,6 +8573,11 @@ var SessionExecutor = class {
         const settings = resolveNotesSettings(this.options.notes?.());
         const resultText = contentText(result.content);
         const context2 = callContext({ name: exec.name, args: exec.arguments, resultText }, settings);
+        const triggered = runToolContext(exec.name, exec.arguments, settings);
+        const sourced = context2.map((entry) => ({
+          ...entry,
+          source: triggered.has(contextKey(entry)) ? "tool-arguments" : "tool-result"
+        }));
         const slot = this.traceSlots.get(exec);
         const startedAt = slot?.jobId === job.jobId ? slot.startedAt : Date.now();
         const durationMs = Math.max(0, Date.now() - startedAt);
@@ -8158,7 +8585,10 @@ var SessionExecutor = class {
         const recorder = this.traceRecorder(job.jobId);
         if (slot !== void 0 && slot.jobId === job.jobId) recorder.complete(slot.seq, { context: context2, outcome, durationMs });
         else recorder.complete(recorder.begin(exec.name), { context: context2, outcome, durationMs });
-        if (settings.enabled) await this.injectNotes(job, exec, context2, settings);
+        if (settings.enabled) {
+          const sessionId = this.sessionByJob.get(job.jobId) ?? job.sessionId ?? toolSessionId(exec);
+          await this.injectNotes(job, exec, sourced, settings, sessionId);
+        }
       } catch (error) {
         this.options.log?.(`[enpoi-jarvis] notes/trace hook failed: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -8199,11 +8629,35 @@ var SessionExecutor = class {
       }
       return;
     }
+    this.routeRefusals.delete(job.jobId);
     await this.applyRoute(sessionId, job);
+    if (this.routeRefusals.has(job.jobId) && !explicitRouteFallbackAllowed(job)) {
+      this.refuseJobStart(job, sessionId);
+      return;
+    }
     try {
       await this.options.onJobStart?.(job);
     } catch (error) {
       this.options.log?.(`[enpoi-jarvis] job-start hook failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (isTerminal((this.options.stateOf(job.jobId) ?? job).state)) {
+      this.forgetJob(job.jobId);
+      try {
+        this.controller.cancel({ sessionId, intent: "stop-all" });
+      } catch {
+      }
+      return;
+    }
+    const notesSettings = resolveNotesSettings(this.options.notes?.());
+    if (notesSettings.enabled) {
+      const known = extractKnownContext({ goal: job.goal, context: job.context, job, extractors: notesSettings.extractors });
+      if (known.length > 0) {
+        try {
+          await this.preflightNotes(job, sessionId, notesSettings, known);
+        } catch (error) {
+          this.options.log?.(`[enpoi-jarvis] notes preflight failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
     }
     if (isTerminal((this.options.stateOf(job.jobId) ?? job).state)) {
       this.forgetJob(job.jobId);
@@ -8291,19 +8745,98 @@ ${brief}`],
     return acc;
   }
   /** Call hub `notes_for` for new context triggers and inject logged notes next step. */
-  async injectNotes(job, exec, context2, settings) {
+  async injectNotes(job, exec, context2, settings, sessionId) {
     if (this.notesDedupe.claim(job.jobId, context2) === void 0) return;
     const tools = this.ctx.get("tools");
     const agent = exec.agent;
     if (agent === void 0 || typeof agent.inject !== "function") return;
     if (!notesToolAvailable(tools, agent)) return;
-    const result = await callHubNotesFor({ tools, agent, context: context2, tool: exec.name, jobId: job.jobId, timeoutMs: settings.timeoutMs });
-    if (!result.supported || result.notes.length === 0) return;
-    const unseen = this.notesDedupe.unseen(job.jobId, result.notes);
-    if (unseen.length === 0) return;
-    const rendered = renderNotes(unseen, { tokenBudget: settings.tokenBudget, maxNotes: settings.maxNotes, tool: exec.name });
-    if (rendered === void 0) return;
-    agent.inject(notesMessage(rendered.text));
+    const result = await callHubNotesFor({
+      tools,
+      agent,
+      context: context2,
+      tool: exec.name,
+      jobId: job.jobId,
+      timeoutMs: settings.timeoutMs
+    });
+    await this.deliverNotes({ job, agent, context: context2, result, settings, tool: exec.name, ...sessionId === void 0 ? {} : { sessionId } });
+  }
+  /** Recent session agent for preflight injection before the first prompt. */
+  agentForSession(sessionId) {
+    try {
+      const agents = this.ctx.get("agents");
+      const agent = agents?.get?.(sessionId);
+      return agent !== null && typeof agent === "object" ? agent : void 0;
+    } catch {
+      return void 0;
+    }
+  }
+  /**
+   * Known-context preflight before the first model step: derive bounded refs
+   * from the submitted goal/context through the extractor table and query the
+   * hub once. Fail open, deduped per job, and never blocks the prompt beyond
+   * the bounded notes timeout.
+   */
+  async preflightNotes(job, sessionId, settings, known) {
+    if (known.length === 0) return;
+    const agent = this.agentForSession(sessionId);
+    if (agent === void 0 || typeof agent.inject !== "function") return;
+    const tools = this.ctx.get("tools");
+    if (!notesToolAvailable(tools, agent)) return;
+    if (this.notesDedupe.claim(job.jobId, known) === void 0) return;
+    const result = await callHubNotesFor({
+      tools,
+      agent,
+      context: known,
+      tool: HUB_PREFLIGHT_TOOL,
+      jobId: job.jobId,
+      timeoutMs: settings.timeoutMs
+    });
+    await this.deliverNotes({ job, agent, context: known, result, settings, tool: HUB_PREFLIGHT_TOOL, sessionId });
+  }
+  /** Dedupe/render/inject one notes result and record attempted/matched/delivered receipt. */
+  async deliverNotes(input) {
+    const { job, agent, context: context2, result, settings, tool, sessionId } = input;
+    let deliveredNotes = [];
+    if (result.supported && result.notes.length > 0) {
+      const unseen = this.notesDedupe.unseen(job.jobId, result.notes);
+      const rendered = unseen.length === 0 ? void 0 : renderNotes(unseen, { tokenBudget: settings.tokenBudget, maxNotes: settings.maxNotes, tool });
+      if (rendered !== void 0 && typeof agent.inject === "function") {
+        try {
+          agent.inject(notesMessage(rendered.text));
+          deliveredNotes = rendered.notes;
+        } catch (error) {
+          this.options.log?.(`[enpoi-jarvis] notes injection failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    }
+    const idsOf = (notes) => notes.map((note) => note.id).filter((id) => id !== void 0 && id !== "");
+    recordNotesReceipt({
+      jobId: job.jobId,
+      ...sessionId === void 0 ? {} : { sessionId },
+      tool,
+      context: context2,
+      supported: result.supported,
+      matched: result.notes.length,
+      matchedIds: idsOf(result.notes),
+      delivered: deliveredNotes.length,
+      deliveredIds: idsOf(deliveredNotes),
+      trimmed: Math.max(0, result.notes.length - deliveredNotes.length)
+    });
+  }
+  /** Refuse a job before its prompt because an explicit requested route was refused. */
+  refuseJobStart(job, sessionId) {
+    const reason = this.routeRefusals.get(job.jobId) ?? "requested route refused";
+    const summary = `Job refused before start: ${reason}. No fallback route was selected because the submit did not explicitly allow route fallback.`;
+    this.options.log?.(`[enpoi-jarvis] job ${job.jobId} refused before start: ${reason}`);
+    this.pendingPromptByJob.delete(job.jobId);
+    this.forgetJob(job.jobId);
+    try {
+      this.controller.cancel({ sessionId, intent: "stop-all" });
+    } catch {
+    }
+    if (this.hooks === void 0) throw new Error(reason);
+    this.hooks.turnEnd(job.jobId, "failed", summary, void 0);
   }
   async steer(job, text2) {
     const sessionId = this.sessionByJob.get(job.jobId) ?? job.sessionId;
@@ -8447,27 +8980,33 @@ ${brief}`],
     const configured = this.options.route();
     const requested = job !== void 0 && typeof job.route === "string" && job.route.trim() !== "" ? job.route.trim() : void 0;
     let configuredFailure;
+    let requestedRefused = false;
     if (requested !== void 0) {
       const overrideAllowed = typeof this.options.hubRouteOverride === "function" ? this.options.hubRouteOverride() : this.options.hubRouteOverride !== false;
       if (!overrideAllowed) {
         this.refuseRoute(job, sessionId, `requested route "${requested}" refused: hubRouteOverride is false`);
+        requestedRefused = true;
       } else {
         const resolution2 = await resolveRouteReference(this.ctx, requested);
         if (!resolution2.ok) {
           this.refuseRoute(job, sessionId, `requested route "${requested}" refused: ${resolution2.reason}`);
+          requestedRefused = true;
         } else {
           const rawAllowed = this.options.allowedRoutes;
           const allowed = typeof rawAllowed === "function" ? rawAllowed() : rawAllowed ?? [];
           if (!routeAllowedByPatterns(requested, allowed, resolution2)) {
             this.refuseRoute(job, sessionId, `requested route "${requested}" refused: not in allowedRoutes`);
+            requestedRefused = true;
           } else if (await this.selectRoute(sessionId, resolution2)) {
             return;
           } else {
             this.refuseRoute(job, sessionId, `requested route "${requested}" refused: the session controller rejected the route`);
+            requestedRefused = true;
           }
         }
       }
     }
+    if (requestedRefused && (job === void 0 || !explicitRouteFallbackAllowed(job))) return;
     if (configured === null || configured.trim() === "" || configured.trim() === "default" || configured.trim() === "inherit") return;
     const configuredRef = configured.trim();
     const resolution = await resolveRouteReference(this.ctx, configuredRef);
