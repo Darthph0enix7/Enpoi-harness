@@ -622,7 +622,8 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
       "jarvis_role_remove",
       "jarvis_seat_groups_get",
       "jarvis_seat_groups_set",
-      "jarvis_learning_suggest"
+      "jarvis_learning_suggest",
+      "jarvis_capabilities"
     ]
   },
   {

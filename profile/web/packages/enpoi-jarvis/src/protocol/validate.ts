@@ -9,7 +9,8 @@
  */
 import { PROTOCOL_VERSION } from './types.ts'
 import type {
-  Ack, AskClosedEvent, AskOpenEvent, EmbedChangedEvent, EmbedFingerprint, EmbedStatus, HubRequest, JobAcceptedEvent, SessionChangedEvent,
+  Ack, AskClosedEvent, AskOpenEvent, CapabilitiesResult, CapabilityManifest, EmbedChangedEvent, EmbedFingerprint, EmbedStatus,
+  HubRequest, JobAcceptedEvent, SessionChangedEvent,
   JobActivityEvent, JobInspection, JobProgressEvent, JobResultEvent, PluginEvent, StatusEvent,
   ToolResultReply, ToolsListResult,
 } from './types.ts'
@@ -313,6 +314,13 @@ export function parseRequest(input: unknown, options: ParseRequestOptions = {}):
       keys(input, ['type', 'requestId'], ['type', 'requestId'])
       return { type: 'tools.list', requestId: requestId(input.requestId) }
     }
+    case 'capabilities.get': {
+      keys(input, ['type', 'requestId', 'depth'], ['type', 'requestId'])
+      return {
+        type: 'capabilities.get', requestId: requestId(input.requestId),
+        ...input.depth === undefined ? {} : { depth: integer(input.depth, 'depth', 1, 5) },
+      }
+    }
     case 'tool.call': {
       keys(input, ['type', 'requestId', 'tool', 'arguments', 'timeoutMs', 'jobId', 'fence', 'automationId', 'runId'],
         ['type', 'requestId', 'tool', 'arguments'])
@@ -392,7 +400,7 @@ function validateAskClosed(value: Record<string, unknown>): AskClosedEvent {
 }
 
 function validateJobResult(value: Record<string, unknown>): JobResultEvent {
-  validateJobEventBase(value, ['status', 'summary', 'details', 'artifacts', 'usage', 'stopReason', 'effects', 'changes', 'suggestions', 'trace', 'effectUnknownReason', 'outcome', 'reason'],
+  validateJobEventBase(value, ['status', 'summary', 'details', 'artifacts', 'usage', 'stopReason', 'effects', 'changes', 'suggestions', 'trace', 'effectUnknownReason', 'outcome', 'reason', 'traceCompleteness'],
     ['status', 'summary'])
   if (!['done', 'failed', 'cancelled', 'budget', 'interrupted'].includes(String(value.status))) fail('invalid result status')
   text(value.summary, 'summary', 1, 4096)
@@ -457,9 +465,10 @@ function validateJobResult(value: Record<string, unknown>): JobResultEvent {
       if (!Array.isArray(entry.context) || entry.context.length > 24) fail('"trace[].context" must be an array of at most 24')
       for (const [ci, row] of entry.context.entries()) {
         if (!isRecord(row)) fail(`"trace[${String(index)}].context[${String(ci)}]" must be an object`)
-        keys(row, ['kind', 'value'], ['kind', 'value'])
+        keys(row, ['kind', 'value', 'source'], ['kind', 'value'])
         text(row.kind, 'trace[].context[].kind', 1, 64)
         text(row.value, 'trace[].context[].value', 1, 1000)
+        optionalText(row.source, 'trace[].context[].source', 32)
       }
       if (entry.outcome !== 'ok' && entry.outcome !== 'error') fail('"trace[].outcome" must be ok or error')
       integer(entry.durationMs, 'trace[].durationMs', 0)
@@ -468,6 +477,7 @@ function validateJobResult(value: Record<string, unknown>): JobResultEvent {
   optionalText(value.effectUnknownReason, 'effectUnknownReason', 1000)
   optionalText(value.outcome, 'outcome', 64)
   optionalText(value.reason, 'reason', 1000)
+  if (value.traceCompleteness !== undefined) validateTraceCompleteness(value.traceCompleteness)
   if (value.effects === undefined) {
     if (value.status === 'done') fail('a done result must state its effects')
   } else if (!['none', 'applied', 'unknown'].includes(String(value.effects))) {
@@ -554,7 +564,7 @@ export function validateSessionChanged(input: Record<string, unknown>): SessionC
 /** Validate one status snapshot (status.get reply and periodic event). */
 export function validateStatus(input: unknown): StatusEvent {
   if (!isRecord(input)) fail('status must be a JSON object')
-  keys(input, ['type', 'pluginVersion', 'protocolVersion', 'orchestrator', 'queued', 'running', 'openAsks', 'subagents', 'routes', 'usage', 'lastError', 'mcp', 'notes', 'embed'],
+  keys(input, ['type', 'pluginVersion', 'protocolVersion', 'orchestrator', 'queued', 'running', 'openAsks', 'subagents', 'routes', 'usage', 'lastError', 'mcp', 'notes', 'embed', 'capabilities', 'limits', 'protocolExtensions'],
     ['type', 'pluginVersion', 'protocolVersion', 'orchestrator', 'queued', 'running', 'openAsks', 'subagents', 'routes', 'usage'])
   if (input.type !== 'status') fail('"type" must be "status"')
   text(input.pluginVersion, 'pluginVersion', 1, 64)
@@ -612,7 +622,210 @@ export function validateStatus(input: unknown): StatusEvent {
   if (input.notes !== undefined && !['available', 'unavailable', 'disabled'].includes(String(input.notes))) fail('"notes" must be available, unavailable, or disabled')
   if (input.mcp !== undefined) validateMcpStatus(input.mcp)
   if (input.embed !== undefined) validateEmbedStatus(input.embed)
+  if (input.capabilities !== undefined) validateCapabilityManifest(input.capabilities)
+  if (input.limits !== undefined) {
+    if (!isRecord(input.limits)) fail('"limits" must be an object')
+    keys(input.limits, ['goalMaxChars', 'unit'], ['goalMaxChars', 'unit'])
+    integer(input.limits.goalMaxChars, 'limits.goalMaxChars', 1, 1_000_000)
+    if (input.limits.unit !== 'characters') fail('"limits.unit" must be "characters"')
+  }
+  if (input.protocolExtensions !== undefined) {
+    if (!isRecord(input.protocolExtensions)) fail('"protocolExtensions" must be an object')
+    const entries = Object.entries(input.protocolExtensions)
+    if (entries.length > 64) fail('"protocolExtensions" has too many keys')
+    for (const [name, enabled] of entries) {
+      if (!/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/u.test(name)) fail('"protocolExtensions" has an invalid key')
+      bool(enabled, `protocolExtensions.${name}`)
+    }
+  }
   return input as unknown as StatusEvent
+}
+
+/** Validate trace completeness metadata carried on job.result. */
+export function validateTraceCompleteness(input: unknown): void {
+  if (!isRecord(input)) fail('"traceCompleteness" must be an object')
+  keys(input, ['totalSeen', 'dropped', 'pending', 'returned', 'complete', 'coverage'],
+    ['totalSeen', 'dropped', 'pending', 'returned', 'complete', 'coverage'])
+  integer(input.totalSeen, 'traceCompleteness.totalSeen', 0)
+  integer(input.dropped, 'traceCompleteness.dropped', 0)
+  integer(input.pending, 'traceCompleteness.pending', 0)
+  integer(input.returned, 'traceCompleteness.returned', 0)
+  bool(input.complete, 'traceCompleteness.complete')
+  if (typeof input.coverage !== 'number' || !Number.isFinite(input.coverage) || input.coverage < 0 || input.coverage > 1) {
+    fail('"traceCompleteness.coverage" must be a number between 0 and 1')
+  }
+}
+
+function validateStringList(value: unknown, name: string, maxItems: number, maxLength: number): void {
+  stringArray(value, name, maxItems, maxLength)
+}
+
+/**
+ * Validate one effective capability manifest (PROVISIONAL, lane w116) — the
+ * `capabilities.get` reply and the optional `status.capabilities` extension.
+ * @param input - decoded manifest value.
+ * @returns the typed manifest.
+ */
+export function validateCapabilityManifest(input: unknown): CapabilityManifest {
+  if (!isRecord(input)) fail('"capabilities" must be an object')
+  keys(input, ['schemaVersion', 'revision', 'generatedAt', 'seat', 'preset', 'role', 'host', 'model', 'workspace', 'permissions', 'budgets', 'groups', 'mcp', 'skills', 'skillDetails', 'tools', 'protocol'],
+    ['schemaVersion', 'revision', 'generatedAt', 'seat', 'preset', 'role', 'host', 'model', 'workspace', 'permissions', 'budgets', 'groups', 'mcp', 'skills', 'tools', 'protocol'])
+  if (input.schemaVersion !== 1) fail('"capabilities.schemaVersion" must be 1')
+  if (!SHA256.test(String(input.revision))) fail('"capabilities.revision" must be a sha256 hex digest')
+  dateTime(input.generatedAt, 'capabilities.generatedAt')
+  text(input.seat, 'capabilities.seat', 1, 128)
+  text(input.preset, 'capabilities.preset', 1, 128)
+  text(input.role, 'capabilities.role', 1, 128)
+  if (!isRecord(input.host)) fail('"capabilities.host" must be an object')
+  keys(input.host, ['hostname', 'role', 'platform', 'arch', 'runtime', 'source'], ['hostname', 'role', 'platform', 'arch', 'runtime', 'source'])
+  if (input.host.hostname !== null) text(input.host.hostname, 'capabilities.host.hostname', 1, 253)
+  if (input.host.role !== 'worker-host') fail('"capabilities.host.role" must be "worker-host"')
+  text(input.host.platform, 'capabilities.host.platform', 1, 64)
+  text(input.host.arch, 'capabilities.host.arch', 1, 64)
+  text(input.host.runtime, 'capabilities.host.runtime', 0, 64)
+  if (input.host.source !== 'process') fail('"capabilities.host.source" must be "process"')
+  if (!isRecord(input.model)) fail('"capabilities.model" must be an object')
+  keys(input.model, ['route', 'group', 'subagents', 'allowedRoutes', 'hubRouteOverride'], ['route', 'group', 'subagents', 'allowedRoutes', 'hubRouteOverride'])
+  text(input.model.route, 'capabilities.model.route', 0, 256)
+  if (input.model.group !== null) text(input.model.group, 'capabilities.model.group', 1, 128)
+  text(input.model.subagents, 'capabilities.model.subagents', 0, 128)
+  validateStringList(input.model.allowedRoutes, 'capabilities.model.allowedRoutes', 64, 256)
+  bool(input.model.hubRouteOverride, 'capabilities.model.hubRouteOverride')
+  if (!isRecord(input.workspace)) fail('"capabilities.workspace" must be an object')
+  keys(input.workspace, ['cwd', 'allowedRoots'], ['cwd', 'allowedRoots'])
+  text(input.workspace.cwd, 'capabilities.workspace.cwd', 0, 4096)
+  validateStringList(input.workspace.allowedRoots, 'capabilities.workspace.allowedRoots', 32, 4096)
+  if (!isRecord(input.permissions)) fail('"capabilities.permissions" must be an object')
+  keys(input.permissions, ['mode', 'writableWorkspaces', 'restrictedActions', 'peer'], ['mode', 'writableWorkspaces', 'restrictedActions', 'peer'])
+  if (input.permissions.mode !== 'full-access' && input.permissions.mode !== 'approval') fail('"capabilities.permissions.mode" is not known')
+  validateStringList(input.permissions.writableWorkspaces, 'capabilities.permissions.writableWorkspaces', 32, 4096)
+  validateStringList(input.permissions.restrictedActions, 'capabilities.permissions.restrictedActions', 64, 256)
+  if (!isRecord(input.permissions.peer)) fail('"capabilities.permissions.peer" must be an object')
+  keys(input.permissions.peer, ['allowedDevices', 'allowedWorkspaces', 'allowDestructive'], ['allowedDevices', 'allowedWorkspaces', 'allowDestructive'])
+  validateStringList(input.permissions.peer.allowedDevices, 'capabilities.permissions.peer.allowedDevices', 64, 128)
+  validateStringList(input.permissions.peer.allowedWorkspaces, 'capabilities.permissions.peer.allowedWorkspaces', 32, 4096)
+  bool(input.permissions.peer.allowDestructive, 'capabilities.permissions.peer.allowDestructive')
+  if (!isRecord(input.budgets)) fail('"capabilities.budgets" must be an object')
+  keys(input.budgets, ['goalMaxChars', 'goalMaxUnits', 'limits'], ['goalMaxChars', 'goalMaxUnits', 'limits'])
+  integer(input.budgets.goalMaxChars, 'capabilities.budgets.goalMaxChars', 1, 1_000_000)
+  if (input.budgets.goalMaxUnits !== 'characters') fail('"capabilities.budgets.goalMaxUnits" must be "characters"')
+  if (!isRecord(input.budgets.limits)) fail('"capabilities.budgets.limits" must be an object')
+  keys(input.budgets.limits, ['defaultTokens', 'defaultWallMs', 'defaultToolCalls', 'maxTokens', 'maxWallMs', 'maxToolCalls'],
+    ['defaultTokens', 'defaultWallMs', 'defaultToolCalls', 'maxTokens', 'maxWallMs', 'maxToolCalls'])
+  for (const key of ['defaultTokens', 'defaultWallMs', 'defaultToolCalls', 'maxTokens', 'maxWallMs', 'maxToolCalls'] as const) {
+    integer(input.budgets.limits[key], `capabilities.budgets.limits.${key}`, 0, 1_000_000_000)
+  }
+  if (!isRecord(input.groups)) fail('"capabilities.groups" must be an object')
+  keys(input.groups, ['seat', 'attached', 'active', 'available', 'rows'], ['seat', 'attached', 'active', 'available'])
+  text(input.groups.seat, 'capabilities.groups.seat', 1, 64)
+  validateStringList(input.groups.attached, 'capabilities.groups.attached', 64, 128)
+  validateStringList(input.groups.active, 'capabilities.groups.active', 64, 128)
+  validateStringList(input.groups.available, 'capabilities.groups.available', 64, 128)
+  if (input.groups.rows !== undefined) {
+    if (!Array.isArray(input.groups.rows) || input.groups.rows.length > 256) fail('"capabilities.groups.rows" must be an array of at most 256')
+    for (const row of input.groups.rows) {
+      if (!isRecord(row)) fail('"capabilities.groups.rows[]" must be an object')
+      keys(row, ['id', 'label', 'purpose', 'mode', 'enabled', 'attached', 'members'], ['id', 'label', 'purpose', 'mode', 'enabled', 'attached', 'members'])
+      text(row.id, 'capabilities.groups.rows[].id', 1, 64)
+      text(row.label, 'capabilities.groups.rows[].label', 0, 120)
+      text(row.purpose, 'capabilities.groups.rows[].purpose', 0, 240)
+      text(row.mode, 'capabilities.groups.rows[].mode', 1, 32)
+      bool(row.enabled, 'capabilities.groups.rows[].enabled')
+      bool(row.attached, 'capabilities.groups.rows[].attached')
+      validateStringList(row.members, 'capabilities.groups.rows[].members', 512, 160)
+    }
+  }
+  if (!isRecord(input.mcp)) fail('"capabilities.mcp" must be an object')
+  keys(input.mcp, ['mounted', 'available', 'servers', 'notes', 'sessionTools'], ['mounted', 'available', 'servers', 'notes'])
+  validateStringList(input.mcp.mounted, 'capabilities.mcp.mounted', 64, 128)
+  validateStringList(input.mcp.available, 'capabilities.mcp.available', 64, 128)
+  if (!Array.isArray(input.mcp.servers) || input.mcp.servers.length > 64) fail('"capabilities.mcp.servers" must be an array of at most 64')
+  for (const server of input.mcp.servers) {
+    if (!isRecord(server)) fail('"capabilities.mcp.servers[]" must be an object')
+    keys(server, ['name', 'enabled', 'state', 'toolCount'], ['name', 'enabled', 'state'])
+    text(server.name, 'capabilities.mcp.servers[].name', 1, 64)
+    bool(server.enabled, 'capabilities.mcp.servers[].enabled')
+    text(server.state, 'capabilities.mcp.servers[].state', 1, 64)
+    if (server.toolCount !== undefined) integer(server.toolCount, 'capabilities.mcp.servers[].toolCount', 0)
+  }
+  if (!['available', 'unavailable', 'disabled'].includes(String(input.mcp.notes))) fail('"capabilities.mcp.notes" must be available, unavailable, or disabled')
+  if (input.mcp.sessionTools !== undefined) validateStringList(input.mcp.sessionTools, 'capabilities.mcp.sessionTools', 512, 256)
+  validateStringList(input.skills, 'capabilities.skills', 256, 128)
+  if (input.skillDetails !== undefined) {
+    if (!Array.isArray(input.skillDetails) || input.skillDetails.length > 256) fail('"capabilities.skillDetails" must be an array of at most 256')
+    for (const skill of input.skillDetails) {
+      if (!isRecord(skill)) fail('"capabilities.skillDetails[]" must be an object')
+      keys(skill, ['name', 'description', 'path'], ['name', 'description', 'path'])
+      text(skill.name, 'capabilities.skillDetails[].name', 1, 128)
+      text(skill.description, 'capabilities.skillDetails[].description', 0, 1000)
+      text(skill.path, 'capabilities.skillDetails[].path', 0, 2000)
+    }
+  }
+  if (!isRecord(input.tools)) fail('"capabilities.tools" must be an object')
+  keys(input.tools, ['persistent', 'persistentReadOnly', 'session', 'sessionReadOnly', 'total', 'sessionAvailable', 'entries'],
+    ['persistent', 'persistentReadOnly', 'session', 'sessionReadOnly', 'total', 'sessionAvailable'])
+  validateStringList(input.tools.persistent, 'capabilities.tools.persistent', 512, 160)
+  validateStringList(input.tools.persistentReadOnly, 'capabilities.tools.persistentReadOnly', 512, 160)
+  validateStringList(input.tools.session, 'capabilities.tools.session', 512, 160)
+  validateStringList(input.tools.sessionReadOnly, 'capabilities.tools.sessionReadOnly', 512, 160)
+  integer(input.tools.total, 'capabilities.tools.total', 0)
+  bool(input.tools.sessionAvailable, 'capabilities.tools.sessionAvailable')
+  if (input.tools.entries !== undefined) {
+    if (!Array.isArray(input.tools.entries) || input.tools.entries.length > 1024) fail('"capabilities.tools.entries" must be an array of at most 1024')
+    for (const entry of input.tools.entries) {
+      if (!isRecord(entry)) fail('"capabilities.tools.entries[]" must be an object')
+      keys(entry, ['name', 'readOnly', 'lifetime', 'source', 'ref'], ['name', 'readOnly', 'lifetime', 'source', 'ref'])
+      text(entry.name, 'capabilities.tools.entries[].name', 1, 160)
+      bool(entry.readOnly, 'capabilities.tools.entries[].readOnly')
+      if (entry.lifetime !== 'persistent' && entry.lifetime !== 'session') fail('"capabilities.tools.entries[].lifetime" must be persistent or session')
+      text(entry.source, 'capabilities.tools.entries[].source', 1, 64)
+      text(entry.ref, 'capabilities.tools.entries[].ref', 1, 64)
+    }
+  }
+  if (!isRecord(input.protocol)) fail('"capabilities.protocol" must be an object')
+  keys(input.protocol, ['version', 'targets', 'extensions', 'notesInjection', 'readMetadata', 'traceCompleteness', 'peer'],
+    ['version', 'targets', 'extensions', 'notesInjection', 'readMetadata', 'traceCompleteness', 'peer'])
+  if (input.protocol.version !== '1') fail('"capabilities.protocol.version" must be "1"')
+  if (!Array.isArray(input.protocol.targets) || input.protocol.targets.length > 8) fail('"capabilities.protocol.targets" must be an array of at most 8')
+  for (const target of input.protocol.targets) if (target !== 'harness') fail('"capabilities.protocol.targets[]" must be "harness"')
+  if (!isRecord(input.protocol.extensions)) fail('"capabilities.protocol.extensions" must be an object')
+  const extensionKeys = Object.entries(input.protocol.extensions)
+  if (extensionKeys.length > 64) fail('"capabilities.protocol.extensions" has too many keys')
+  for (const [name, state] of extensionKeys) {
+    if (!/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/u.test(name)) fail('"capabilities.protocol.extensions" has an invalid key')
+    if (!isRecord(state)) fail(`"capabilities.protocol.extensions.${name}" must be an object`)
+    keys(state, ['supported', 'enabled'], ['supported', 'enabled'])
+    bool(state.supported, `capabilities.protocol.extensions.${name}.supported`)
+    bool(state.enabled, `capabilities.protocol.extensions.${name}.enabled`)
+  }
+  if (!isRecord(input.protocol.notesInjection)) fail('"capabilities.protocol.notesInjection" must be an object')
+  keys(input.protocol.notesInjection, ['version', 'enabled', 'availability'], ['version', 'enabled', 'availability'])
+  integer(input.protocol.notesInjection.version, 'capabilities.protocol.notesInjection.version', 1)
+  bool(input.protocol.notesInjection.enabled, 'capabilities.protocol.notesInjection.enabled')
+  if (!['available', 'unavailable', 'disabled'].includes(String(input.protocol.notesInjection.availability))) fail('"capabilities.protocol.notesInjection.availability" is not known')
+  bool(input.protocol.readMetadata, 'capabilities.protocol.readMetadata')
+  bool(input.protocol.traceCompleteness, 'capabilities.protocol.traceCompleteness')
+  if (!isRecord(input.protocol.peer)) fail('"capabilities.protocol.peer" must be an object')
+  keys(input.protocol.peer, ['supported', 'attached', 'tools'], ['supported', 'attached', 'tools'])
+  bool(input.protocol.peer.supported, 'capabilities.protocol.peer.supported')
+  bool(input.protocol.peer.attached, 'capabilities.protocol.peer.attached')
+  validateStringList(input.protocol.peer.tools, 'capabilities.protocol.peer.tools', 512, 160)
+  return input as unknown as CapabilityManifest
+}
+
+/**
+ * Validate one `capabilities.result` reply (PROVISIONAL, lane w116).
+ * @param input - decoded reply value.
+ * @returns the typed reply.
+ */
+export function validateCapabilitiesResult(input: unknown): CapabilitiesResult {
+  if (!isRecord(input)) fail('capabilities.result must be a JSON object')
+  keys(input, ['type', 'requestId', 'depth', 'capabilities'], ['type', 'requestId', 'depth', 'capabilities'])
+  if (input.type !== 'capabilities.result') fail('"type" must be "capabilities.result"')
+  requestId(input.requestId)
+  integer(input.depth, 'depth', 1, 5)
+  validateCapabilityManifest(input.capabilities)
+  return input as unknown as CapabilitiesResult
 }
 
 /**
@@ -912,7 +1125,8 @@ export function validateVector(schema: string, data: unknown): unknown {
     case 'job-inspect.schema.json':
     case 'job-question.schema.json':
     case 'tools-list.schema.json':
-    case 'tool-call.schema.json': {
+    case 'tool-call.schema.json':
+    case 'capabilities-get.schema.json': {
       const request = parseRequest(data)
       if (request.type === 'stream.ack') return request
       return request
@@ -931,6 +1145,8 @@ export function validateVector(schema: string, data: unknown): unknown {
       return validateEmbedStatus(data)
     case 'tools-list-result.schema.json':
       return validateToolsListResult(data)
+    case 'capabilities-result.schema.json':
+      return validateCapabilitiesResult(data)
     case 'tool-result.schema.json':
       return validateToolResult(data)
     case 'embed-changed.schema.json':

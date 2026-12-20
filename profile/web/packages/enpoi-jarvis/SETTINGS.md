@@ -92,6 +92,8 @@ running job's `sessionId`.
 | `protocolExtensions.resultEffectsDetail` | bool | `false` | Include PROVISIONAL `job.result.effectUnknownReason` naming the command/tool that kept effects unknown (doc 120 A1) |
 | `protocolExtensions.resultOutcome` | bool | `false` | Include PROVISIONAL `job.result.outcome`/`reason` (`incomplete`/`wall_budget`, `provider_unavailable` + chain/pool failure summary; doc 120 D1/D2). `stopReason` carries `wall_budget` / `provider_unavailable` even when off |
 | `protocolExtensions.sessionChanged` | bool | `false` | Emit PROVISIONAL `session.changed` stream events when a peer-created Session finishes, waits for the user, or fails (doc 120 C1) |
+| `protocolExtensions.statusCapabilities` | bool | `false` | Include PROVISIONAL `status.capabilities` (depth 1 effective manifest), `status.limits` (`{goalMaxChars, unit:"characters"}`) and flat `status.protocolExtensions` in status snapshots (lane w116). Off for strict hubs; `capabilities.get` (`{type,requestId,depth?}`) always answers the same manifest on demand |
+| `protocolExtensions.resultTraceCompleteness` | bool | `false` | Include PROVISIONAL `job.result.traceCompleteness` (`totalSeen`, `dropped`, `pending`, `returned`, `complete`, `coverage`; a trace with dropped or pending calls is not complete; lane w116). Off for strict hubs |
 
 Effective per-job budget: the hub request wins when non-zero, otherwise the
 operator default; `limits.max*` clamps both. Tokens are cumulative across a job's session and all its sub-agents and include cache reads/writes.

@@ -1,0 +1,9 @@
+{
+  "schema": "capabilities-get.schema.json",
+  "valid": false,
+  "data": {
+    "type": "capabilities.get",
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "depth": 9
+  }
+}

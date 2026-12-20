@@ -8,14 +8,16 @@
  */
 import { randomUUID } from 'node:crypto'
 import type {
-  Ack, AskAnswerRequest, AskAnswerValue, AskKind, AskOption, Effect, EmbedStatus, JobCancel, JobContext,
+  Ack, AskAnswerRequest, AskAnswerValue, AskKind, AskOption, CapabilitiesGetRequest, CapabilitiesResult, CapabilityManifest,
+  Effect, EmbedStatus, JobCancel, JobContext,
   JobInspectRequest, JobInspection, JobInspectionSubagent, JobInspectionTool, JobQuestionRequest,
   JobChange, JobState, JobSteer, JobSubmit, JobSuggestion, JobTraceEntry, MemoryAddRequest, MemoryConfirmRequest, MemoryRescindRequest,
-  PluginEvent, PluginEventInput, ResultStatus, StatusEvent, ToolCallRequest, ToolResultReply, ToolsListResult, Usage,
+  PluginEvent, PluginEventInput, ResultStatus, StatusEvent, ToolCallRequest, ToolResultReply, ToolsListResult, TraceCompleteness, Usage,
 } from './protocol/types.ts'
 import { buildResultUsage, type UsageDetail } from './usage.ts'
 import { classifyToolCall, type EffectToolCall } from './effects.ts'
-import { ProtocolError } from './protocol/validate.ts'
+import { DEFAULT_GOAL_MAX_CHARS, ProtocolError } from './protocol/validate.ts'
+import { traceCompletenessOf, type JobTraceEntry as RecorderTraceEntry } from './trace.ts'
 import type { JarvisMemory } from './memory.ts'
 import type { StateStore, StoredJob } from './state.ts'
 
@@ -118,6 +120,12 @@ export interface WorkerCoreOptions {
     readonly resultEffectsDetail?: boolean
     /** Emit PROVISIONAL job.result.outcome/reason classification (doc 120 D1/D2). */
     readonly resultOutcome?: boolean
+    /** Emit PROVISIONAL job.result.traceCompleteness (lane w116; off for strict hubs). */
+    readonly resultTraceCompleteness?: boolean
+    /** Emit PROVISIONAL status.capabilities/limits/protocolExtensions (lane w116; off for strict hubs). */
+    readonly statusCapabilities?: boolean
+    /** Configured job.submit.goal character ceiling (settings limits.goalMaxChars). */
+    readonly goalMaxChars?: number
     /** Maximum jobs running (or started) at once; default 3. 1 = old serial behaviour. */
     readonly maxConcurrent?: number
   }
@@ -138,6 +146,8 @@ export interface WorkerCoreOptions {
   }
   /** PROVISIONAL (doc 113): active embedding endpoint state/fingerprint for `status.embed`. */
   readonly embedStatus?: () => EmbedStatus | undefined
+  /** PROVISIONAL (lane w116): live effective capability manifest for `capabilities.get`/`status.capabilities`. */
+  readonly capabilities?: (depth?: number) => CapabilityManifest | undefined
   readonly now?: () => number
 }
 
@@ -336,9 +346,16 @@ export class WorkerCore {
    * Handle one validated request and return its JSON response: an `ack` for
    * mutations, the status snapshot for `status.get`.
    */
-  async handle(request: JobSubmit | JobSteer | JobCancel | AskAnswerRequest | MemoryAddRequest | MemoryConfirmRequest | MemoryRescindRequest | JobInspectRequest | JobQuestionRequest | ToolCallRequest | { type: 'tools.list'; requestId: string } | { type: 'tools.refresh'; requestId: string } | { type: 'status.get'; requestId: string } | { type: 'stream.ack'; seq: number }): Promise<Ack | StatusEvent | JobInspection | ToolsListResult | ToolResultReply | Record<string, unknown>> {
+  async handle(request: JobSubmit | JobSteer | JobCancel | AskAnswerRequest | MemoryAddRequest | MemoryConfirmRequest | MemoryRescindRequest | JobInspectRequest | JobQuestionRequest | ToolCallRequest | CapabilitiesGetRequest | { type: 'tools.list'; requestId: string } | { type: 'tools.refresh'; requestId: string } | { type: 'status.get'; requestId: string } | { type: 'stream.ack'; seq: number }): Promise<Ack | StatusEvent | JobInspection | ToolsListResult | ToolResultReply | CapabilitiesResult | Record<string, unknown>> {
     // A status read is never cached: the hub reuses one requestId for every poll.
     if (request.type === 'status.get') return this.status()
+    // Capability reads are live, read-only and never cached (the manifest revision changes live).
+    if (request.type === 'capabilities.get') {
+      const depth = Math.max(1, Math.min(5, Math.floor(request.depth ?? 1)))
+      const manifest = this.options.capabilities?.(depth)
+      if (manifest === undefined) throw new ProtocolError('capability/unavailable', 'this plugin build has no capability manifest provider')
+      return { type: 'capabilities.result', requestId: request.requestId, depth, capabilities: manifest }
+    }
     // Direct tool calls carry their own durable idempotency cache and bounded results; never cache them in state.json.
     if (request.type === 'tools.list' || request.type === 'tool.call') {
       const gateway = this.options.toolGateway
@@ -534,6 +551,19 @@ export class WorkerCore {
         const embed = this.options.embedStatus?.()
         return embed === undefined ? {} : { embed }
       })(),
+      ...(() => {
+        // Lane w116: status capability advertisement stays behind a default-off switch.
+        if (settings.statusCapabilities !== true) return {}
+        const capabilities = this.options.capabilities?.(1)
+        return {
+          ...capabilities === undefined ? {} : { capabilities },
+          limits: {
+            goalMaxChars: settings.goalMaxChars ?? DEFAULT_GOAL_MAX_CHARS,
+            unit: 'characters' as const,
+          },
+          protocolExtensions: protocolExtensionSwitches(settings),
+        }
+      })(),
     } as StatusEvent
   }
 
@@ -648,6 +678,7 @@ export class WorkerCore {
     changes?: readonly JobChange[]
     suggestions?: readonly JobSuggestion[]
     trace?: readonly JobTraceEntry[]
+    traceCompleteness?: TraceCompleteness
     effectUnknownReason?: string
     outcome?: string
     reason?: string
@@ -657,6 +688,7 @@ export class WorkerCore {
       changes?: readonly JobChange[]
       suggestions?: readonly JobSuggestion[]
       trace?: readonly JobTraceEntry[]
+      traceCompleteness?: TraceCompleteness
       effectUnknownReason?: string
       outcome?: string
       reason?: string
@@ -671,9 +703,14 @@ export class WorkerCore {
         extras.suggestions = suggestions.slice(0, 64).map(suggestion => prepareSuggestionForWire(suggestion, extended))
       }
     }
-    if (settings.resultTrace === true) {
+    if (settings.resultTrace === true || settings.resultTraceCompleteness === true) {
       const trace = this.executor.traceFor?.(jobId)
-      if (trace !== undefined && trace.length > 0) extras.trace = trace.slice(-200)
+      if (trace !== undefined) {
+        if (settings.resultTrace === true && trace.length > 0) extras.trace = trace.slice(-200)
+        if (settings.resultTraceCompleteness === true) {
+          extras.traceCompleteness = traceCompletenessOf(trace) ?? fallbackTraceCompleteness(trace, this.toolCalls.get(jobId) ?? 0)
+        }
+      }
     }
     if (settings.resultEffectsDetail === true) {
       const reason = this.effectUnknownReasonFor(jobId)
@@ -1009,6 +1046,30 @@ function jobSummary(job: StoredJob): { jobId: string; fence: number; goal?: stri
     jobId: job.jobId, fence: job.fence,
     ...job.goal.length > 0 ? { goal: job.goal.length > 200 ? `${job.goal.slice(0, 200)}` : job.goal } : {},
   }
+}
+
+/** Flat effective protocol-extension switch map advertised with status (lane w116). */
+function protocolExtensionSwitches(settings: ReturnType<WorkerCoreOptions['settings']>): Record<string, boolean> {
+  const read = settings as unknown as Record<string, unknown>
+  const names = [
+    'resultLearning', 'resultSuggestionDetail', 'resultTrace', 'resultUsageDetail', 'statusNotes',
+    'quotaActivity', 'resultEffectsDetail', 'resultOutcome', 'sessionChanged',
+    'statusCapabilities', 'resultTraceCompleteness',
+  ]
+  return Object.fromEntries(names.map(name => [name, read[name] === true]))
+}
+
+/**
+ * Completeness for a plain trace array that carries no recorder metadata
+ * (scripted executors). Missing calls are reported as pending, never as a
+ * complete trace.
+ */
+function fallbackTraceCompleteness(trace: readonly RecorderTraceEntry[], callCount: number): TraceCompleteness {
+  const returned = trace.length
+  const totalSeen = Math.max(returned, Number.isFinite(callCount) && callCount > 0 ? Math.floor(callCount) : 0)
+  const pending = Math.max(0, totalSeen - returned)
+  const coverage = totalSeen === 0 ? 1 : Math.round((returned / totalSeen) * 10_000) / 10_000
+  return { totalSeen, dropped: 0, pending, returned, complete: pending === 0, coverage }
 }
 
 /** Stable body hash for request-id replay (key order independent). */

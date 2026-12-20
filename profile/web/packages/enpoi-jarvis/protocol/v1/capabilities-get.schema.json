@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jarvis.local/contracts/jarvis-worker-protocol/v1/capabilities-get.schema.json",
+  "title": "capabilities.get v1",
+  "description": "PROVISIONAL (doc 123 \u00a71/\u00a73, lane w116): read the effective Jarvis capability manifest. The reply is capabilities.result.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "capabilities.get"
+    },
+    "requestId": {
+      "type": "string",
+      "pattern": "^req_[0-9A-Za-z]{8,64}$",
+      "description": "Hub request id."
+    },
+    "depth": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5,
+      "description": "1 = compact summary (default); 2..5 = details."
+    }
+  },
+  "required": [
+    "type",
+    "requestId"
+  ],
+  "additionalProperties": false
+}

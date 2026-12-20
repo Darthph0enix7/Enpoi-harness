@@ -1,0 +1,187 @@
+{
+  "schema": "status.schema.json",
+  "valid": true,
+  "data": {
+    "type": "status",
+    "pluginVersion": "0.1.0",
+    "protocolVersion": "1",
+    "orchestrator": {
+      "sessionId": "sess",
+      "state": "idle"
+    },
+    "queued": [],
+    "running": [],
+    "openAsks": [],
+    "subagents": [],
+    "routes": {
+      "orchestrator": "default",
+      "subagents": "inherit"
+    },
+    "usage": [],
+    "capabilities": {
+      "schemaVersion": 1,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "generatedAt": "2026-12-20T00:00:00Z",
+      "seat": "jarvis",
+      "preset": "jarvis",
+      "role": "orchestrator",
+      "host": {
+        "hostname": "worker-alt",
+        "role": "worker-host",
+        "platform": "linux",
+        "arch": "x64",
+        "runtime": "v24.22.3",
+        "source": "process"
+      },
+      "model": {
+        "route": "opencode-go/deepseek-v4.1-flash",
+        "group": null,
+        "subagents": "inherit",
+        "allowedRoutes": [],
+        "hubRouteOverride": true
+      },
+      "workspace": {
+        "cwd": "/work/jarvis",
+        "allowedRoots": [
+          "/work/jarvis"
+        ]
+      },
+      "permissions": {
+        "mode": "full-access",
+        "writableWorkspaces": [
+          "/work/jarvis"
+        ],
+        "restrictedActions": [
+          "excluded-tool:tool_groups",
+          "ask-before:peer_exec"
+        ],
+        "peer": {
+          "allowedDevices": [
+            "self"
+          ],
+          "allowedWorkspaces": [
+            "/home/operator"
+          ],
+          "allowDestructive": false
+        }
+      },
+      "budgets": {
+        "goalMaxChars": 32768,
+        "goalMaxUnits": "characters",
+        "limits": {
+          "defaultTokens": 0,
+          "defaultWallMs": 0,
+          "defaultToolCalls": 0,
+          "maxTokens": 0,
+          "maxWallMs": 0,
+          "maxToolCalls": 0
+        }
+      },
+      "groups": {
+        "seat": "jarvis",
+        "attached": [
+          "peer"
+        ],
+        "active": [
+          "core",
+          "agents",
+          "memory",
+          "mcp",
+          "jarvis",
+          "jarvis-admin",
+          "scripts",
+          "peer"
+        ],
+        "available": [
+          "core",
+          "agents",
+          "memory",
+          "mcp",
+          "mcp-browser",
+          "jarvis",
+          "jarvis-admin",
+          "scripts",
+          "peer",
+          "peer-host",
+          "peer-admin"
+        ]
+      },
+      "mcp": {
+        "mounted": [
+          "jarvis-hub"
+        ],
+        "available": [
+          "jarvis-hub"
+        ],
+        "servers": [
+          {
+            "name": "jarvis-hub",
+            "enabled": true,
+            "state": "connected",
+            "toolCount": 25
+          }
+        ],
+        "notes": "available"
+      },
+      "skills": [
+        "harness-authoring"
+      ],
+      "tools": {
+        "persistent": [
+          "jarvis_user_echo"
+        ],
+        "persistentReadOnly": [],
+        "session": [
+          "read",
+          "jarvis_user_echo",
+          "jarvis_capabilities"
+        ],
+        "sessionReadOnly": [
+          "read",
+          "jarvis_capabilities"
+        ],
+        "total": 4,
+        "sessionAvailable": true
+      },
+      "protocol": {
+        "version": "1",
+        "targets": [
+          "harness"
+        ],
+        "extensions": {
+          "resultLearning": {
+            "supported": true,
+            "enabled": false
+          },
+          "statusCapabilities": {
+            "supported": true,
+            "enabled": false
+          }
+        },
+        "notesInjection": {
+          "version": 2,
+          "enabled": true,
+          "availability": "available"
+        },
+        "readMetadata": true,
+        "traceCompleteness": true,
+        "peer": {
+          "supported": true,
+          "attached": true,
+          "tools": [
+            "peer_status",
+            "peer_sessions"
+          ]
+        }
+      }
+    },
+    "limits": {
+      "goalMaxChars": 32768,
+      "unit": "characters"
+    },
+    "protocolExtensions": {
+      "resultTrace": false,
+      "statusCapabilities": true
+    }
+  }
+}

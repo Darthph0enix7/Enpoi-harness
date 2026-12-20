@@ -166,7 +166,15 @@ export interface JobQuestionRequest {
   readonly question: string
 }
 
-/** PROVISIONAL (doc 113): list the effective Jarvis seat tool surface with schemas. */
+/** PROVISIONAL (lane w116): read the effective Jarvis capability manifest (read-only, never cached). */
+export interface CapabilitiesGetRequest {
+  readonly type: 'capabilities.get'
+  readonly requestId: string
+  /** 1 = compact summary (default); 2..5 = details (group rows, skill details, tool refs, MCP session tools). */
+  readonly depth?: number
+}
+
+/** PROVISIONAL (doc 123 §1/§3): list the effective Jarvis seat tool surface with schemas. */
 export interface ToolsListRequest {
   readonly type: 'tools.list'
   readonly requestId: string
@@ -182,6 +190,183 @@ export interface ToolListEntry {
   readonly readOnly: boolean
   /** MCP annotation / script declaration hint, when the tool declares one. */
   readonly readOnlyHint?: boolean
+}
+
+/** PROVISIONAL (doc 123 §3, lane w116): one effective protocol extension's support and live state. */
+export interface CapabilityExtensionState {
+  readonly supported: boolean
+  readonly enabled: boolean
+}
+
+/** Effective per-job default/max budgets advertised by the manifest (0 = unbounded). */
+export interface CapabilityLimits {
+  readonly defaultTokens: number
+  readonly defaultWallMs: number
+  readonly defaultToolCalls: number
+  readonly maxTokens: number
+  readonly maxWallMs: number
+  readonly maxToolCalls: number
+}
+
+/** One Jarvis-seat tool-group row (details depth only). */
+export interface CapabilityGroupRow {
+  readonly id: string
+  readonly label: string
+  readonly purpose: string
+  readonly mode: string
+  readonly enabled: boolean
+  readonly attached: boolean
+  readonly members: readonly string[]
+}
+
+/** One configured/mounted MCP server in the manifest. */
+export interface CapabilityMcpServer {
+  readonly name: string
+  readonly enabled: boolean
+  readonly state: string
+  readonly toolCount?: number
+}
+
+/** One Jarvis skill detail (details depth only). */
+export interface CapabilitySkillDetail {
+  readonly name: string
+  readonly description: string
+  readonly path: string
+}
+
+/** One persistent/session tool entry with its declared read-only classification and stable ref. */
+export interface CapabilityToolEntry {
+  readonly name: string
+  readonly readOnly: boolean
+  readonly lifetime: 'persistent' | 'session'
+  readonly source: string
+  readonly ref: string
+}
+
+/** Peer capability summary derived from the effective Jarvis seat catalog. */
+export interface CapabilityPeerSummary {
+  readonly supported: boolean
+  readonly attached: boolean
+  readonly tools: readonly string[]
+}
+
+/**
+ * PROVISIONAL (doc 123 §3, lane w116): compact, read-only, revisioned effective
+ * worker capability manifest. Derived at read time from the live registries,
+ * settings and session state — never a hardcoded catalog. `revision` is the
+ * SHA-256 of the canonical effective snapshot (excluding `generatedAt` and
+ * depth-only detail fields), so mount/unmount, policy, account or tool-version
+ * changes invalidate it.
+ */
+export interface CapabilityManifest {
+  readonly schemaVersion: 1
+  readonly revision: string
+  readonly generatedAt: string
+  readonly seat: string
+  readonly preset: string
+  readonly role: string
+  readonly host: {
+    readonly hostname: string | null
+    readonly role: 'worker-host'
+    readonly platform: string
+    readonly arch: string
+    readonly runtime: string
+    readonly source: 'process'
+  }
+  readonly model: {
+    readonly route: string
+    /** Chain/group id when `route` names a model group, else null. */
+    readonly group: string | null
+    readonly subagents: string
+    readonly allowedRoutes: readonly string[]
+    readonly hubRouteOverride: boolean
+  }
+  readonly workspace: {
+    readonly cwd: string
+    readonly allowedRoots: readonly string[]
+  }
+  readonly permissions: {
+    readonly mode: 'full-access' | 'approval'
+    readonly writableWorkspaces: readonly string[]
+    readonly restrictedActions: readonly string[]
+    readonly peer: {
+      readonly allowedDevices: readonly string[]
+      readonly allowedWorkspaces: readonly string[]
+      readonly allowDestructive: boolean
+    }
+  }
+  readonly budgets: {
+    readonly goalMaxChars: number
+    readonly goalMaxUnits: 'characters'
+    readonly limits: CapabilityLimits
+  }
+  readonly groups: {
+    readonly seat: string
+    readonly attached: readonly string[]
+    readonly active: readonly string[]
+    readonly available: readonly string[]
+    /** Present at depth >= 2. */
+    readonly rows?: readonly CapabilityGroupRow[]
+  }
+  readonly mcp: {
+    readonly mounted: readonly string[]
+    readonly available: readonly string[]
+    readonly servers: readonly CapabilityMcpServer[]
+    readonly notes: 'available' | 'unavailable' | 'disabled'
+    /** Present at depth >= 2. */
+    readonly sessionTools?: readonly string[]
+  }
+  readonly skills: readonly string[]
+  /** Present at depth >= 2. */
+  readonly skillDetails?: readonly CapabilitySkillDetail[]
+  readonly tools: {
+    readonly persistent: readonly string[]
+    readonly persistentReadOnly: readonly string[]
+    readonly session: readonly string[]
+    readonly sessionReadOnly: readonly string[]
+    readonly total: number
+    /** False when no live Jarvis session existed to read the effective tool surface. */
+    readonly sessionAvailable: boolean
+    /** Present at depth >= 2. */
+    readonly entries?: readonly CapabilityToolEntry[]
+  }
+  readonly protocol: {
+    readonly version: '1'
+    readonly targets: readonly JobTarget[]
+    readonly extensions: Readonly<Record<string, CapabilityExtensionState>>
+    readonly notesInjection: {
+      readonly version: number
+      readonly enabled: boolean
+      readonly availability: 'available' | 'unavailable' | 'disabled'
+    }
+    readonly readMetadata: boolean
+    readonly traceCompleteness: boolean
+    readonly peer: CapabilityPeerSummary
+  }
+}
+
+/** Reply to `capabilities.get` (PROVISIONAL, lane w116). */
+export interface CapabilitiesResult {
+  readonly type: 'capabilities.result'
+  readonly requestId: string
+  readonly depth: number
+  readonly capabilities: CapabilityManifest
+}
+
+/** Trace completeness metadata (PROVISIONAL, lane w116; behind resultTraceCompleteness). */
+export interface TraceCompleteness {
+  /** Tool calls reserved in call-start order (TraceRecorder.begin calls). */
+  readonly totalSeen: number
+  /** Oldest rows evicted to stay inside the bounded trace cap. */
+  readonly dropped: number
+  /** Reserved rows not completed when the snapshot was taken. */
+  readonly pending: number
+  /** Completed rows returned in `trace[]`. */
+  readonly returned: number
+  /** True only when nothing was dropped and nothing is pending. */
+  readonly complete: boolean
+  /** returned / totalSeen (1 when totalSeen is 0), rounded to 4 decimals. */
+  readonly coverage: number
 }
 
 /** Reply to `tools.list` (provisional v1 extension, doc 113). */
@@ -324,7 +509,7 @@ export type HubRequest =
   | MemoryAddRequest | MemoryConfirmRequest | MemoryRescindRequest
   | StatusGetRequest | ToolsRefreshRequest | StreamAckRequest
   | JobInspectRequest | JobQuestionRequest
-  | ToolsListRequest | ToolCallRequest
+  | ToolsListRequest | ToolCallRequest | CapabilitiesGetRequest
 
 /** Response to one hub request. `status` is rejected when the plugin refused. */
 export interface Ack {
@@ -497,6 +682,8 @@ export interface JobSuggestion {
 export interface JobTraceContext {
   readonly kind: string
   readonly value: string
+  /** PROVISIONAL (lane w116): provenance label (tool-arguments, tool-result, job-goal, job-context, session). */
+  readonly source?: string
 }
 
 /** One ordered tool call in the bounded job trace (PROVISIONAL, doc 113 §5). */
@@ -528,6 +715,8 @@ export interface JobResultEvent extends JobEventBase {
   readonly outcome?: string
   /** PROVISIONAL (doc 120 D1/D2): outcome reason, e.g. wall_budget or chain/pool summary (switch resultOutcome). */
   readonly reason?: string
+  /** PROVISIONAL (lane w116): trace completeness metadata (switch resultTraceCompleteness). */
+  readonly traceCompleteness?: TraceCompleteness
 }
 
 export interface StatusEvent {
@@ -564,6 +753,19 @@ export interface StatusEvent {
   }
   /** PROVISIONAL (doc 113): active embedding endpoint state and fingerprint. */
   readonly embed?: EmbedStatus
+  /**
+   * PROVISIONAL (doc 123 §1/§3, lane w116): effective capability manifest
+   * (depth 1 summary) emitted only when protocolExtensions.statusCapabilities
+   * is enabled; `capabilities.get` always answers the same manifest on demand.
+   */
+  readonly capabilities?: CapabilityManifest
+  /** PROVISIONAL (doc 123 §1): effective goal ceiling with its unit (switch statusCapabilities). */
+  readonly limits?: {
+    readonly goalMaxChars: number
+    readonly unit: 'characters'
+  }
+  /** PROVISIONAL (doc 122 §A/E): flat effective protocol-extension switch map (switch statusCapabilities). */
+  readonly protocolExtensions?: Readonly<Record<string, boolean>>
 }
 
 export type PluginEvent =

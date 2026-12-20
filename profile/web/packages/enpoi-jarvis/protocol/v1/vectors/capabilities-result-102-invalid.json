@@ -1,0 +1,199 @@
+{
+  "schema": "capabilities-result.schema.json",
+  "valid": false,
+  "data": {
+    "type": "capabilities.result",
+    "requestId": "req_01ARZ3NDEKTSV4RRFFQ69G5FGA",
+    "depth": 2,
+    "capabilities": {
+      "schemaVersion": 2,
+      "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "generatedAt": "2026-12-20T00:00:00Z",
+      "seat": "jarvis",
+      "preset": "jarvis",
+      "role": "orchestrator",
+      "host": {
+        "hostname": "worker-alt",
+        "role": "worker-host",
+        "platform": "linux",
+        "arch": "x64",
+        "runtime": "v24.22.3",
+        "source": "process"
+      },
+      "model": {
+        "route": "opencode-go/deepseek-v4.1-flash",
+        "group": null,
+        "subagents": "inherit",
+        "allowedRoutes": [],
+        "hubRouteOverride": true
+      },
+      "workspace": {
+        "cwd": "/work/jarvis",
+        "allowedRoots": [
+          "/work/jarvis"
+        ]
+      },
+      "permissions": {
+        "mode": "full-access",
+        "writableWorkspaces": [
+          "/work/jarvis"
+        ],
+        "restrictedActions": [
+          "excluded-tool:tool_groups",
+          "ask-before:peer_exec"
+        ],
+        "peer": {
+          "allowedDevices": [
+            "self"
+          ],
+          "allowedWorkspaces": [
+            "/home/operator"
+          ],
+          "allowDestructive": false
+        }
+      },
+      "budgets": {
+        "goalMaxChars": 32768,
+        "goalMaxUnits": "characters",
+        "limits": {
+          "defaultTokens": 0,
+          "defaultWallMs": 0,
+          "defaultToolCalls": 0,
+          "maxTokens": 0,
+          "maxWallMs": 0,
+          "maxToolCalls": 0
+        }
+      },
+      "groups": {
+        "seat": "jarvis",
+        "attached": [
+          "peer"
+        ],
+        "active": [
+          "core",
+          "agents",
+          "memory",
+          "mcp",
+          "jarvis",
+          "jarvis-admin",
+          "scripts",
+          "peer"
+        ],
+        "available": [
+          "core",
+          "agents",
+          "memory",
+          "mcp",
+          "mcp-browser",
+          "jarvis",
+          "jarvis-admin",
+          "scripts",
+          "peer",
+          "peer-host",
+          "peer-admin"
+        ],
+        "rows": [
+          {
+            "id": "peer",
+            "label": "Peer interconnect",
+            "purpose": "cross-device peer sessions",
+            "mode": "on-demand",
+            "enabled": true,
+            "attached": true,
+            "members": [
+              "peer_status",
+              "peer_sessions"
+            ]
+          }
+        ]
+      },
+      "mcp": {
+        "mounted": [
+          "jarvis-hub"
+        ],
+        "available": [
+          "jarvis-hub"
+        ],
+        "servers": [
+          {
+            "name": "jarvis-hub",
+            "enabled": true,
+            "state": "connected",
+            "toolCount": 25
+          }
+        ],
+        "notes": "available",
+        "sessionTools": [
+          "mcp__jarvis-hub__tasks_list"
+        ]
+      },
+      "skills": [
+        "harness-authoring"
+      ],
+      "skillDetails": [
+        {
+          "name": "harness-authoring",
+          "description": "Author Jarvis scope",
+          "path": "/work/jarvis/.jarvis/skills/harness-authoring/SKILL.md"
+        }
+      ],
+      "tools": {
+        "persistent": [
+          "jarvis_user_echo"
+        ],
+        "persistentReadOnly": [],
+        "session": [
+          "read",
+          "jarvis_user_echo",
+          "jarvis_capabilities"
+        ],
+        "sessionReadOnly": [
+          "read",
+          "jarvis_capabilities"
+        ],
+        "total": 4,
+        "sessionAvailable": true,
+        "entries": [
+          {
+            "name": "jarvis_user_echo",
+            "readOnly": false,
+            "lifetime": "persistent",
+            "source": "jarvis-manifest",
+            "ref": "0123456789abcdef"
+          }
+        ]
+      },
+      "protocol": {
+        "version": "1",
+        "targets": [
+          "harness"
+        ],
+        "extensions": {
+          "resultLearning": {
+            "supported": true,
+            "enabled": false
+          },
+          "statusCapabilities": {
+            "supported": true,
+            "enabled": false
+          }
+        },
+        "notesInjection": {
+          "version": 2,
+          "enabled": true,
+          "availability": "available"
+        },
+        "readMetadata": true,
+        "traceCompleteness": true,
+        "peer": {
+          "supported": true,
+          "attached": true,
+          "tools": [
+            "peer_status",
+            "peer_sessions"
+          ]
+        }
+      }
+    }
+  }
+}

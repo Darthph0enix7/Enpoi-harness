@@ -132,3 +132,31 @@ Pending hub adoption of the fields requested in doc 120:
   declaration exists, `readOnlyHint`.
 
 Requests stay strict (`additionalProperties: false`).
+
+## PROVISIONAL additions (enpoi fork, lane w116, 2026-12-20; doc 122/123)
+
+Pending hub adoption of the capability manifest, trace completeness and status
+advertisement described in doc 123 §1/§3/§5:
+
+- NEW `capabilities.get` (`{type, requestId, depth? 1..5}`; default depth 1)
+  and `capabilities.result` (`{type, requestId, depth, capabilities}`), where
+  `capabilities` is the revisioned effective manifest (groups, MCP, skills,
+  persistent/session tools with readOnly, permissions, host, model route/group,
+  protocol switches). Vectors `capabilities-get-99-valid`,
+  `capabilities-get-100-invalid`, `capabilities-result-101-valid`,
+  `capabilities-result-102-invalid`. The request is read-only and never cached.
+- `job-result.schema.json`: optional `traceCompleteness`
+  (`totalSeen/dropped/pending/returned/complete/coverage`; emitted only behind
+  `protocolExtensions.resultTraceCompleteness`) and optional
+  `trace[].context[].source` provenance label. Vectors `job-result-97-valid`,
+  `job-result-98-invalid`.
+- `status.schema.json`: optional `capabilities` (depth 1 manifest), `limits`
+  (`{goalMaxChars, unit:"characters"}`) and flat `protocolExtensions` switch
+  map, all emitted only behind `protocolExtensions.statusCapabilities`; vectors
+  `status-95-valid`, `status-96-invalid`. The worker-facing `jarvis_capabilities`
+  tool exposes the same manifest with `depth` (1 summary <= ~800 tokens,
+  2..5 details) and passes `tests/tool-output-schema.ts`.
+
+Requests stay strict (`additionalProperties: false`). New status/result fields
+remain default-off until the hub decoder accepts them; `capabilities.get` is a
+new request the hub may call on demand.
