@@ -43,7 +43,15 @@ import { writeRestartMarker } from './service.ts'
 export const SELF_DEVICE_KEY = 'self'
 
 /** Default per-device info deadline in the dashboard scan. */
-const DASHBOARD_PROBE_TIMEOUT_MS = 4_000
+const DASHBOARD_PROBE_TIMEOUT_MS = 3_000
+/** Default how long an offline dashboard row is cached. */
+const DASHBOARD_OFFLINE_CACHE_MS = 30_000
+
+/** One cached offline dashboard row. */
+interface CachedOfflineRow {
+  readonly until: number
+  readonly row: PeerAdminDeviceRow
+}
 
 /** Seams for tests and embeddings. */
 export interface PeerDashboardServiceDeps {
@@ -58,6 +66,7 @@ export interface PeerDashboardServiceDeps {
   }
   readonly now?: () => number
   readonly probeTimeoutMs?: number
+  readonly offlineCacheMs?: number
 }
 
 /** Structured failure shape shared by dashboard rows and action replies. */
@@ -170,17 +179,24 @@ function failureReply(device: string, self: boolean, failure: PeerDeviceFailure)
 /** Build one PeerClient for a dialable pairing entry. */
 export function adminClientFor(
   pairing: PeerPairing,
-  deps: { readonly fetch?: typeof fetch; readonly timeoutMs?: number; readonly device: string },
+  deps: { readonly fetch?: typeof fetch; readonly timeoutMs?: number; readonly device: string; readonly signal?: AbortSignal },
 ): PeerClient {
   const endpoint = pairing.endpoint ?? pairing.endpoints?.[0] ?? ''
   const timeoutMs = deps.timeoutMs ?? DASHBOARD_PROBE_TIMEOUT_MS
   const baseFetch = deps.fetch ?? globalThis.fetch
-  const fetchImpl: typeof fetch = (input, init) => baseFetch(input, {
-    ...init,
-    signal: init?.signal === undefined || init.signal === null
-      ? AbortSignal.timeout(timeoutMs)
-      : AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)]),
-  }) as Promise<Response>
+  const fetchImpl: typeof fetch = (input, init) => {
+    const signals: AbortSignal[] = []
+    if (init?.signal !== undefined && init.signal !== null) signals.push(init.signal)
+    if (deps.signal !== undefined) signals.push(deps.signal)
+    if (timeoutMs > 0) signals.push(AbortSignal.timeout(timeoutMs))
+    const signal = signals.length === 0
+      ? undefined
+      : signals.length === 1 ? signals[0] : AbortSignal.any(signals)
+    return baseFetch(input, {
+      ...init,
+      ...(signal === undefined ? {} : { signal }),
+    }) as Promise<Response>
+  }
   const seal = /^http:/u.test(endpoint) && pairing.localPairId !== undefined && pairing.sealKey !== undefined
     ? { pairId: pairing.localPairId, sealKey: pairing.sealKey }
     : undefined
@@ -201,6 +217,7 @@ export function adminClientFor(
 export class PeerDashboardService extends TypertRemoteService {
   private readonly deps: PeerDashboardServiceDeps
   private readonly now: () => number
+  private readonly offlineCache = new Map<string, CachedOfflineRow>()
 
   /**
    * @param ctx - owning context.
@@ -298,8 +315,17 @@ export class PeerDashboardService extends TypertRemoteService {
       ?? entries.find(pairing => pairing.peer === needle)
   }
 
-  private async probePairing(pairing: PeerPairing, localDevice: string): Promise<PeerAdminDeviceRow> {
+  private async probePairing(pairing: PeerPairing, localDevice: string, useCache = false): Promise<PeerAdminDeviceRow> {
     const endpoint = pairing.endpoint ?? pairing.endpoints?.[0]
+    const cacheKey = `${pairing.alias}\u0000${pairing.endpoint ?? pairing.endpoints?.[0] ?? ''}`
+    const cacheMs = this.deps.offlineCacheMs ?? DASHBOARD_OFFLINE_CACHE_MS
+    if (useCache && cacheMs > 0) {
+      const cached = this.offlineCache.get(cacheKey)
+      if (cached !== undefined) {
+        if (cached.until > this.now()) return { ...cached.row }
+        this.offlineCache.delete(cacheKey)
+      }
+    }
     const base = {
       key: pairing.alias,
       alias: pairing.alias,
@@ -307,17 +333,44 @@ export class PeerDashboardService extends TypertRemoteService {
       self: false,
       ...(endpoint === undefined ? {} : { endpoint }),
     }
+    const timeoutMs = this.deps.probeTimeoutMs ?? DASHBOARD_PROBE_TIMEOUT_MS
+    const controller = new AbortController()
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadline = timeoutMs > 0
+      ? new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          if (settled) return
+          const error = Object.assign(new Error(`peer admin status probe timed out after ${String(timeoutMs)}ms`), {
+            code: 'peer/target-unreachable',
+            details: { endpoint: pairing.endpoint ?? endpoint ?? '', reason: 'status-probe-timeout' },
+          })
+          controller.abort(error)
+          reject(error)
+        }, timeoutMs)
+        timer.unref?.()
+      })
+      : undefined
+    const caller = callerAliasOf(pairing, localDevice)
     try {
       const client = adminClientFor(pairing, {
-        device: callerAliasOf(pairing, localDevice),
+        device: caller,
         ...(this.deps.fetch === undefined ? {} : { fetch: this.deps.fetch }),
         ...(this.deps.probeTimeoutMs === undefined ? {} : { timeoutMs: this.deps.probeTimeoutMs }),
+        signal: controller.signal,
       })
-      const info = await client.invokeNamespace<PeerAdminInfoValue>('peer.admin', 'info', { alias: callerAliasOf(pairing, localDevice) })
+      const call = client.invokeNamespace<PeerAdminInfoValue>('peer.admin', 'info', { alias: caller }, controller.signal)
+      const info = deadline === undefined ? await call : await Promise.race([call, deadline])
+      if (useCache) this.offlineCache.delete(cacheKey)
       return { ...base, online: true, info }
     } catch (error) {
       const failure = describePeerAdminError(error)
-      return { ...base, online: false, lastError: failure.message, error: failure }
+      const row: PeerAdminDeviceRow = { ...base, online: false, lastError: failure.message, error: failure }
+      if (useCache && cacheMs > 0) this.offlineCache.set(cacheKey, { until: this.now() + cacheMs, row })
+      return row
+    } finally {
+      settled = true
+      if (timer !== undefined) clearTimeout(timer)
     }
   }
 
@@ -332,7 +385,7 @@ export class PeerDashboardService extends TypertRemoteService {
     let localDevice = 'this-device'
     try { localDevice = this.deps.pairings.load().device } catch { /* empty table */ }
     const entries = this.dialablePairings()
-    const devices = await Promise.all(entries.map(async pairing => await this.probePairing(pairing, localDevice)))
+    const devices = await Promise.all(entries.map(async pairing => await this.probePairing(pairing, localDevice, true)))
     return { self, devices, checkedAt: this.now() }
   }
 

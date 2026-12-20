@@ -11275,14 +11275,14 @@ var PeerClient = class {
   /** Whether the negotiated host advertised sealed follow (undefined = not asked). */
   sealedFollow;
   /** Negotiate against the target; a protocol mismatch surfaces `peer/version-skew`. */
-  async handshake() {
+  async handshake(signal) {
     const schemaDigest = this.options.schemaDigest ?? SCHEMA_DIGEST;
     const value = await this.rpc("handshake", {
       protocolVersion: PROTOCOL_VERSION2,
       harnessVersion: this.options.harnessVersion ?? resolveCallerHarnessVersion(),
       schemaDigest,
       device: this.options.device
-    });
+    }, signal);
     this.boundedFollow = value.capabilities.includes("bounded-follow");
     if (value.capabilities.includes("shape-digest") && value.schemaDigest !== schemaDigest) {
       this.options.onCompatibilityWarning?.("peer handshake schemaDigest differs from this caller");
@@ -11294,16 +11294,16 @@ var PeerClient = class {
     return value;
   }
   /** Read the latch for one target. */
-  state(target) {
-    return this.rpc("state", { target });
+  state(target, signal) {
+    return this.rpc("state", { target }, signal);
   }
   /** List the pairings the host exposes, optionally narrowed to one resolved target. */
   list(request = {}) {
     return this.rpc("list", request);
   }
   /** List the host's Sessions this pairing may discover, newest first. */
-  sessions(request) {
-    return this.rpc("sessions", request);
+  sessions(request, signal) {
+    return this.rpc("sessions", request, signal);
   }
   /** Bind an existing Session to the pairing so later calls resolve to it. */
   attach(request) {

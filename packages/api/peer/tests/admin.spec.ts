@@ -3,7 +3,8 @@
  * owner-facing `peerAdmin` dashboard namespace: exposure gate, audited calls,
  * update delegation, restart marker, offline rows, and the self row.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type AddressInfo, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -198,15 +199,25 @@ describe('peerAdmin dashboard service', () => {
     fetch: typeof fetch
     update?: PeerAdminUpdateService | undefined
     dialable?: boolean
+    pairingYaml?: string
+    probeTimeoutMs?: number
+    offlineCacheMs?: number
   }): PeerDashboardService {
-    const pairings = writePairing(root, 'debug', options.dialable === false ? [] : [
-      '  - alias: peerb',
-      '    peer: host-c',
-      '    exposure: debug',
-      '    endpoint: https://host-c.example:8443',
-      '    create:',
-      '      freshOnly: true',
-    ])
+    const pairings = options.pairingYaml === undefined
+      ? writePairing(root, 'debug', options.dialable === false ? [] : [
+        '  - alias: peerb',
+        '    peer: host-c',
+        '    exposure: debug',
+        '    endpoint: https://host-c.example:8443',
+        '    create:',
+        '      freshOnly: true',
+      ])
+      : (() => {
+        const pairingsPath = join(root, 'pairings.yaml')
+        writeFileSync(pairingsPath, options.pairingYaml)
+        return new PeerPairingsStore(pairingsPath, join(root, 'peer-state.json'), { pairsDir: join(root, 'pairs') })
+      })()
+    mkdirSync(join(root, 'harness'), { recursive: true })
     writeFileSync(join(root, 'harness', 'install-state.json'), JSON.stringify({ version: '0.2.3-enpoi.2.59', channel: 'stable', commit: 'abc' }), { flag: 'w' })
     const ctx = new Context()
     contexts.push(ctx)
@@ -215,6 +226,8 @@ describe('peerAdmin dashboard service', () => {
       home: root,
       fetch: options.fetch,
       now: () => 42,
+      ...(options.probeTimeoutMs === undefined ? {} : { probeTimeoutMs: options.probeTimeoutMs }),
+      ...(options.offlineCacheMs === undefined ? {} : { offlineCacheMs: options.offlineCacheMs }),
       ...(options.update === undefined ? { update: () => undefined } : { update: () => options.update }),
     })
   }
@@ -286,5 +299,119 @@ describe('peerAdmin dashboard service', () => {
     expect(restart.scheduled).toBe(true)
     expect(existsSync(join(root, 'state', 'restart-after-turn.json'))).toBe(true)
     await expect(dashboard.info({ device: 'missing' })).rejects.toMatchObject({ code: 'peer/not-found' })
+  })
+
+  it('bounds peerAdmin.status latency with blackhole and non-routable endpoints, aborts sockets, and caches offline rows', async () => {
+    const blackholes = await Promise.all([0, 1].map(async () => {
+      const sockets = new Set<Socket>()
+      let connections = 0
+      const server: Server = createServer((socket) => {
+        connections += 1
+        sockets.add(socket)
+        socket.on('data', () => {})
+        socket.on('close', () => { sockets.delete(socket) })
+        socket.on('error', () => {})
+      })
+      await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+      const address = server.address() as AddressInfo
+      return {
+        endpoint: `http://127.0.0.1:${String(address.port)}`,
+        sockets,
+        connections: () => connections,
+        close: async () => {
+          for (const socket of sockets) socket.destroy()
+          await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+        },
+      }
+    }))
+    try {
+      const root = tempRoot()
+      const pairingYaml = [
+        'version: 1',
+        'device: host-b',
+        'pairings:',
+        '  - alias: pc',
+        '    peer: pc',
+        '    exposure: debug',
+        '    insecure: true',
+        `    endpoint: ${blackholes[0]!.endpoint}`,
+        '    create:',
+        '      freshOnly: true',
+        '  - alias: macbook',
+        '    peer: macbook',
+        '    exposure: debug',
+        '    insecure: true',
+        `    endpoint: ${blackholes[1]!.endpoint}`,
+        '    create:',
+        '      freshOnly: true',
+        '  - alias: nowhere',
+        '    peer: nowhere',
+        '    exposure: debug',
+        '    insecure: true',
+        '    endpoint: http://192.0.2.1:9',
+        '    create:',
+        '      freshOnly: true',
+        '',
+      ].join('\n')
+      const dashboard = mountDashboard(root, {
+        fetch: globalThis.fetch,
+        pairingYaml,
+        probeTimeoutMs: 300,
+        offlineCacheMs: 30_000,
+      })
+      const started = Date.now()
+      const value = await dashboard.status()
+      const elapsed = Date.now() - started
+      expect(elapsed).toBeLessThan(1_500)
+      expect(value.devices).toHaveLength(3)
+      for (const row of value.devices) {
+        expect(row.online).toBe(false)
+        expect(row.error?.code).toBe('peer/target-unreachable')
+      }
+      await expect.poll(() => blackholes[0]!.sockets.size + blackholes[1]!.sockets.size, { timeout: 2_000 }).toBe(0)
+      const connectionsAfterFirst = blackholes[0]!.connections() + blackholes[1]!.connections()
+      expect(connectionsAfterFirst).toBeGreaterThan(0)
+
+      const secondStarted = Date.now()
+      const repeat = await dashboard.status()
+      expect(Date.now() - secondStarted).toBeLessThan(250)
+      expect(repeat.devices.every(row => !row.online)).toBe(true)
+      expect(blackholes[0]!.connections() + blackholes[1]!.connections()).toBe(connectionsAfterFirst)
+    } finally {
+      await Promise.all(blackholes.map(async blackhole => await blackhole.close()))
+    }
+  })
+
+  it('aborts a hung dashboard status fetch on timeout and reuses the cached offline row', async () => {
+    const root = tempRoot()
+    const signals: AbortSignal[] = []
+    let calls = 0
+    const fetchMock = ((_input: unknown, init?: RequestInit) => {
+      calls += 1
+      const signal = init?.signal ?? undefined
+      if (signal !== undefined && signal !== null) signals.push(signal)
+      return new Promise<Response>((_resolve, reject) => {
+        if (signal !== undefined && signal !== null) {
+          signal.addEventListener('abort', () => { reject(signal.reason ?? new Error('aborted')) }, { once: true })
+        }
+      })
+    }) as typeof fetch
+    const dashboard = mountDashboard(root, {
+      fetch: fetchMock,
+      probeTimeoutMs: 120,
+      offlineCacheMs: 30_000,
+    })
+    const started = Date.now()
+    const value = await dashboard.status()
+    expect(Date.now() - started).toBeLessThan(600)
+    expect(value.devices[0]).toMatchObject({ online: false })
+    expect(calls).toBe(1)
+    expect(signals[0]?.aborted).toBe(true)
+
+    const secondStarted = Date.now()
+    const repeat = await dashboard.status()
+    expect(Date.now() - secondStarted).toBeLessThan(100)
+    expect(repeat.devices[0]).toMatchObject({ online: false })
+    expect(calls).toBe(1)
   })
 })

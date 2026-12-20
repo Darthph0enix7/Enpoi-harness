@@ -67,9 +67,12 @@ so no deployment default changes) and must appear together — a lone half fails
 document parsing — while `create.chain` / `create.reasoningEffort` are
 forwarded only with the pair. The plugin's Config
 fields (`pairingsPath`, `noticesPath`, `device`, `participantName`, `waitMs`,
-`settleMs`, `maxReconnects`, `probeIntervalMs`) are declared `.volatile()`, so
-the merged settings service exposes them as a live form persisted in the
-profile patch.
+`settleMs`, `maxReconnects`, `probeIntervalMs`, `statusProbeTimeoutMs`,
+`statusOfflineCacheMs`) are declared `.volatile()`, so the merged settings
+service exposes them as a live form persisted in the profile patch.
+`statusProbeTimeoutMs` (default 3000 ms) bounds each device's connect/handshake
+in the no-alias `peer_status` device list, and `statusOfflineCacheMs` (default
+30000 ms) caches recent offline results so repeated calls stay fast.
 `pairingsPath` in the plugin config (and `--pairings` on the CLI) points at
 another document so a test never touches the operator's real file.
 

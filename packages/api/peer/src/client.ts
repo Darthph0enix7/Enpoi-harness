@@ -728,15 +728,16 @@ export class PeerClient {
    * @param args - request object (wrapped under `{ request }` on the wire).
    * @returns the host's value.
    */
-  async invokeNamespace<T>(namespace: string, method: string, args: unknown): Promise<T> {
-    return await this.rpc<T>(method, args, namespace)
+  async invokeNamespace<T>(namespace: string, method: string, args: unknown, signal?: AbortSignal): Promise<T> {
+    return await this.rpc<T>(method, args, namespace, signal)
   }
 
-  private async rpc<T>(method: string, args: unknown, namespace = 'peer'): Promise<T> {
+  private async rpc<T>(method: string, args: unknown, namespace = 'peer', signal?: AbortSignal): Promise<T> {
     let last: unknown
     for (const candidate of this.candidates) {
+      if (signal !== undefined && isAborted(signal)) break
       try {
-        const value = await this.rpcAt<T>(candidate, method, args, namespace)
+        const value = await this.rpcAt<T>(candidate, method, args, namespace, signal)
         // Remember the route that answered so a follow stream and later calls
         // keep using a reachable transport instead of the dead first address.
         this.endpoint = candidate
@@ -744,7 +745,7 @@ export class PeerClient {
         return value
       } catch (error) {
         last = error
-        if (!isTransportFailure(error)) throw error
+        if ((signal !== undefined && isAborted(signal)) || !isTransportFailure(error)) throw error
       }
     }
     throw last instanceof Error ? last : unreachable(this.endpoint)
@@ -755,7 +756,7 @@ export class PeerClient {
     return this.endpoint
   }
 
-  private async rpcAt<T>(target: string, method: string, args: unknown, namespace = 'peer'): Promise<T> {
+  private async rpcAt<T>(target: string, method: string, args: unknown, namespace = 'peer', signal?: AbortSignal): Promise<T> {
     const endpoint = `${target}/api/${namespace}/${method}`
     const envelope = {
       type: 'client-request',
@@ -788,12 +789,14 @@ export class PeerClient {
           method: 'POST',
           headers: { ...headers, ...sealed.headers },
           body: sealed.body,
+          ...(signal === undefined ? {} : { signal }),
         })
       } else {
         response = await this.fetchImpl(endpoint, {
           method: 'POST',
           headers: { 'content-type': 'application/json', ...this.headers },
           body: JSON.stringify(envelope),
+          ...(signal === undefined ? {} : { signal }),
         })
       }
     } catch (error) {

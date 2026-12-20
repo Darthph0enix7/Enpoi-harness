@@ -562,6 +562,10 @@ export interface Config {
   readonly resultMaxBundles?: number
   /** Maximum total bytes in one result bundle (default 64 MiB). */
   readonly resultMaxBundleBytes?: number
+  /** Per-device probe deadline in the peerAdmin.status device dashboard (default 3000 ms). */
+  readonly statusProbeTimeoutMs?: number
+  /** How long an offline peerAdmin.status device row is cached (default 30000 ms; 0 disables). */
+  readonly statusOfflineCacheMs?: number
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -603,6 +607,7 @@ const askDefaults = {
   userPriorityMs: 2_000,
 }
 const waitDefaults = { waitQuiescentMaxMs: 10_000, waitQuiescentPollMs: 100 }
+const statusDefaults = { statusProbeTimeoutMs: 3_000, statusOfflineCacheMs: 30_000 }
 const maxTimerDelayMs = 2_147_483_647
 
 /**
@@ -684,6 +689,8 @@ export class PeerService extends TypertRemoteService {
     resultMaxArtifacts: z.number().step(1).min(1).default(64),
     resultMaxBundles: z.number().step(1).min(1).default(128),
     resultMaxBundleBytes: z.number().step(1).min(1).default(67_108_864),
+    statusProbeTimeoutMs: z.number().step(1).min(0).max(maxTimerDelayMs).default(statusDefaults.statusProbeTimeoutMs),
+    statusOfflineCacheMs: z.number().step(1).min(0).max(maxTimerDelayMs).default(statusDefaults.statusOfflineCacheMs),
   })
 
   /** Fresh host boot identity generated per `PeerService` instance. */
@@ -803,6 +810,8 @@ export class PeerService extends TypertRemoteService {
       resultMaxArtifacts: config.resultMaxArtifacts ?? 64,
       resultMaxBundles: config.resultMaxBundles ?? 128,
       resultMaxBundleBytes: config.resultMaxBundleBytes ?? 67_108_864,
+      statusProbeTimeoutMs: config.statusProbeTimeoutMs ?? statusDefaults.statusProbeTimeoutMs,
+      statusOfflineCacheMs: config.statusOfflineCacheMs ?? statusDefaults.statusOfflineCacheMs,
     }
     this.pairings = new PeerPairingsStore(this.resolved.pairingsPath, this.resolved.bindingsPath, {
       // A rejected reload keeps the previous valid snapshot; without this sink
@@ -884,7 +893,11 @@ export class PeerService extends TypertRemoteService {
     // Owner-facing device dashboard (peerAdmin namespace): Settings → Connections
     // reads every paired device and drives the admin surface above.
     if ((ctx as unknown as { get?: (key: string) => unknown }).get?.('peerDashboardService') === undefined) {
-      new PeerDashboardService(ctx, { pairings: this.pairings })
+      new PeerDashboardService(ctx, {
+        pairings: this.pairings,
+        probeTimeoutMs: this.resolved.statusProbeTimeoutMs,
+        offlineCacheMs: this.resolved.statusOfflineCacheMs,
+      })
     }
     ctx.effect(() => {
       const onConnectionRequest = (

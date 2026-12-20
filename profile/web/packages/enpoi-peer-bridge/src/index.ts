@@ -134,6 +134,10 @@ export interface Config {
   maxReconnects?: Volatile<number>
   /** Idle interval before `peer_ask` probes a silent host for reachability (default 30000; 0 disables). */
   probeIntervalMs?: Volatile<number>
+  /** Per-device connect/handshake budget for the `peer_status` device list (default 3000; 0 disables the bound). */
+  statusProbeTimeoutMs?: Volatile<number>
+  /** How long an offline device-list probe result is cached (default 30000; 0 disables caching). */
+  statusOfflineCacheMs?: Volatile<number>
   /** Surface/answer remote peer asks. Worker mode sets false until asks have end-to-end job/fence binding. */
   remoteApprovals?: Volatile<boolean>
 }
@@ -150,6 +154,8 @@ export const Config = Schema.object({
   settleMs: live(Schema.number()),
   maxReconnects: live(Schema.number()),
   probeIntervalMs: live(Schema.number()),
+  statusProbeTimeoutMs: live(Schema.number()),
+  statusOfflineCacheMs: live(Schema.number()),
   remoteApprovals: live(Schema.boolean()),
 })
 
@@ -167,6 +173,8 @@ export interface ResolvedConfig {
   settleMs?: number
   maxReconnects?: number
   probeIntervalMs?: number
+  statusProbeTimeoutMs?: number
+  statusOfflineCacheMs?: number
   remoteApprovals?: boolean
 }
 
@@ -189,6 +197,10 @@ const DEFAULT_WAIT_MS = 300_000
 const DEFAULT_PROBE_INTERVAL_MS = 30_000
 /** Deadline for one reachability probe; a host that cannot answer this stays "unreachable". */
 const HOST_PROBE_TIMEOUT_MS = 4_000
+/** Per-device connect/handshake budget for the peer_status device list. */
+const DEFAULT_STATUS_PROBE_TIMEOUT_MS = 3_000
+/** How long a peer_status offline probe result stays cached. */
+const DEFAULT_STATUS_OFFLINE_CACHE_MS = 30_000
 const MAX_MESSAGE_CHARS = 100_000
 /** Cap on concurrent ask-surfacing tasks per follow; a frame waits at the cap. */
 const MAX_SURFACE_TASKS = 4
@@ -304,6 +316,9 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
   const waitMs = config.waitMs ?? DEFAULT_WAIT_MS
   const settleMs = config.settleMs ?? DEFAULT_SETTLE_QUIET_MS
   const probeIntervalMs = config.probeIntervalMs ?? DEFAULT_PROBE_INTERVAL_MS
+  const statusProbeTimeoutMs = config.statusProbeTimeoutMs ?? DEFAULT_STATUS_PROBE_TIMEOUT_MS
+  const statusOfflineCacheMs = config.statusOfflineCacheMs ?? DEFAULT_STATUS_OFFLINE_CACHE_MS
+  const statusOfflineCache = new Map<string, { readonly until: number; readonly entry: Record<string, unknown> }>()
   const remoteApprovals = config.remoteApprovals ?? true
   // Background dispatches are durable: a bridge reload or Host restart must
   // keep peer_result serving and still deliver the settlement notice, so the
@@ -491,7 +506,13 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       const targetRaw = typeof request.alias === 'string' && request.alias !== ''
         ? request.alias
         : typeof request.device === 'string' && request.device !== '' ? request.device : undefined
-      if (targetRaw === undefined) return await listDevicesStatus(pairingsPath, config, effectiveDeps)
+      if (targetRaw === undefined) {
+        return await listDevicesStatus(pairingsPath, config, effectiveDeps, {
+          probeTimeoutMs: statusProbeTimeoutMs,
+          offlineCacheMs: statusOfflineCacheMs,
+          offlineCache: statusOfflineCache,
+        })
+      }
       const alias = requireAlias(targetRaw)
       const { pairing, document } = resolveEntry(pairingsPath, alias)
       const client = makeClient(pairing, config, document.device, effectiveDeps)
@@ -3689,12 +3710,111 @@ function workspacesOf(page: unknown): string[] {
   return [...names]
 }
 
-/** `peer_status` with no target: known devices with online state, workspaces, and lastSeen. */
-async function listDevicesStatus(pairingsPath: string, config: ResolvedConfig, deps: BridgeDeps): Promise<Record<string, unknown>> {
+/** Per-device probe policy and short-lived offline cache for the device list. */
+interface DeviceStatusProbeOptions {
+  readonly probeTimeoutMs: number
+  readonly offlineCacheMs: number
+  readonly offlineCache: Map<string, { readonly until: number; readonly entry: Record<string, unknown> }>
+}
+
+/**
+ * Probe one paired device for the device list with a hard deadline. The
+ * underlying fetch is aborted through `signal`; a result that does not settle
+ * in time is reported offline rather than blocking the whole list.
+ */
+async function probeDeviceStatus(
+  pairing: DialablePairing,
+  localDevice: string | undefined,
+  config: ResolvedConfig,
+  deps: BridgeDeps,
+  options: DeviceStatusProbeOptions,
+): Promise<Record<string, unknown>> {
+  const key = `${pairing.alias}\u0000${pairing.endpoint}`
+  const cached = options.offlineCache.get(key)
+  const nowMs = Date.now()
+  if (cached !== undefined) {
+    if (cached.until > nowMs) return { ...cached.entry, workspaces: [...(cached.entry.workspaces as unknown[])] }
+    options.offlineCache.delete(key)
+  }
+  const entry: Record<string, unknown> = {
+    id: pairing.alias, name: pairing.peer, alias: pairing.alias, online: false, workspaces: [],
+  }
+  const controller = new AbortController()
+  let settled = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = options.probeTimeoutMs > 0
+    ? new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        if (settled) return
+        const error = new PeerBridgeError(
+          'peer/target-unreachable',
+          `peer status probe timed out after ${String(options.probeTimeoutMs)}ms`,
+          pairing.endpoint,
+          { endpoint: pairing.endpoint, reason: 'status-probe-timeout' },
+        )
+        controller.abort(error)
+        reject(error)
+      }, options.probeTimeoutMs)
+      timer.unref?.()
+    })
+    : undefined
+  try {
+    const probe = (async () => {
+      const client = makeClient(pairing, config, localDevice, deps)
+      const handshake = await client.handshake(controller.signal)
+      entry.online = true
+      if (handshake.capabilities.includes('session-discovery')) {
+        try {
+          entry.workspaces = workspacesOf(await client.sessions({ alias: dialAlias(pairing), limit: 100 }, controller.signal))
+        } catch {
+          // Workspace listing is best-effort on an online device.
+        }
+      }
+    })()
+    if (deadline !== undefined) {
+      await Promise.race([probe, deadline])
+    } else {
+      await probe
+    }
+    options.offlineCache.delete(key)
+  } catch (error) {
+    entry.online = false
+    entry.error = failureFrom(error, pairing.endpoint).error
+    const lastSeen = lastSeenByEndpoint.get(pairing.endpoint)
+    if (lastSeen !== undefined) entry.lastSeen = lastSeen
+    if (options.offlineCacheMs > 0) {
+      options.offlineCache.set(key, { until: Date.now() + options.offlineCacheMs, entry })
+    }
+  } finally {
+    settled = true
+    if (timer !== undefined) clearTimeout(timer)
+  }
+  return entry
+}
+
+/**
+ * `peer_status` with no target: known devices with online state, workspaces,
+ * and lastSeen. Every paired device is probed in parallel under one short
+ * per-device budget, and recent offline results are cached so a repeated call
+ * with unreachable devices still answers promptly.
+ */
+async function listDevicesStatus(
+  pairingsPath: string,
+  config: ResolvedConfig,
+  deps: BridgeDeps,
+  options: DeviceStatusProbeOptions,
+): Promise<Record<string, unknown>> {
   const localTarget = localTargets.get(pairingsPath)
   const deviceName = localTarget?.device() ?? config.device ?? 'local'
-  const devices: Record<string, unknown>[] = []
-  if (localTarget !== undefined) {
+  let document: PairingDocument | undefined
+  try {
+    document = readPairingDocument(pairingsPath)
+  } catch {
+    document = undefined
+  }
+  const localDevice = document?.device ?? deviceName
+  const selfProbe = (async (): Promise<Record<string, unknown> | undefined> => {
+    if (localTarget === undefined) return undefined
     const pairing = localPairingOf(localTarget)
     const online = localTarget.service() !== undefined
     const entry: Record<string, unknown> = {
@@ -3708,36 +3828,15 @@ async function listDevicesStatus(pairingsPath: string, config: ResolvedConfig, d
         // Workspace listing is best-effort; online stays true from the service probe.
       }
     }
-    devices.push(entry)
-  }
-  let document: PairingDocument | undefined
-  try {
-    document = readPairingDocument(pairingsPath)
-  } catch {
-    document = undefined
-  }
-  for (const pairing of document === undefined ? [] : callerPairings(document)) {
-    const entry: Record<string, unknown> = {
-      id: pairing.alias, name: pairing.peer, alias: pairing.alias, online: false, workspaces: [],
-    }
-    try {
-      const client = makeClient(pairing, config, document?.device, deps)
-      const handshake = await client.handshake()
-      entry.online = true
-      if (handshake.capabilities.includes('session-discovery')) {
-        try {
-          entry.workspaces = workspacesOf(await client.sessions({ alias: dialAlias(pairing), limit: 100 }))
-        } catch {
-          // Workspace listing is best-effort on an online device.
-        }
-      }
-    } catch (error) {
-      entry.error = failureFrom(error, pairing.endpoint).error
-      const lastSeen = lastSeenByEndpoint.get(pairing.endpoint)
-      if (lastSeen !== undefined) entry.lastSeen = lastSeen
-    }
-    devices.push(entry)
-  }
+    return entry
+  })()
+  const remoteProbes = (document === undefined ? [] : callerPairings(document))
+    .map(async pairing => await probeDeviceStatus(pairing, localDevice, config, deps, options))
+  const [selfEntry, remoteEntries] = await Promise.all([selfProbe, Promise.all(remoteProbes)])
+  const devices: Record<string, unknown>[] = [
+    ...(selfEntry === undefined ? [] : [selfEntry]),
+    ...remoteEntries,
+  ]
   return { ok: true, device: deviceName, devices }
 }
 

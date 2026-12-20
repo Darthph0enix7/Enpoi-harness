@@ -640,14 +640,14 @@ export class PeerClient {
   }
 
   /** Negotiate against the target; a protocol mismatch surfaces `peer/version-skew`. */
-  async handshake(): Promise<PeerHandshakeValue> {
+  async handshake(signal?: AbortSignal): Promise<PeerHandshakeValue> {
     const schemaDigest = this.options.schemaDigest ?? SCHEMA_DIGEST
     const value = await this.rpc<PeerHandshakeValue>('handshake', {
       protocolVersion: PROTOCOL_VERSION,
       harnessVersion: this.options.harnessVersion ?? resolveCallerHarnessVersion(),
       schemaDigest,
       device: this.options.device,
-    })
+    }, signal)
     this.boundedFollow = value.capabilities.includes('bounded-follow')
     if (value.capabilities.includes('shape-digest') && value.schemaDigest !== schemaDigest) {
       this.options.onCompatibilityWarning?.('peer handshake schemaDigest differs from this caller')
@@ -660,8 +660,8 @@ export class PeerClient {
   }
 
   /** Read the latch for one target. */
-  state(target: PeerTarget): Promise<PeerStateValue> {
-    return this.rpc('state', { target })
+  state(target: PeerTarget, signal?: AbortSignal): Promise<PeerStateValue> {
+    return this.rpc('state', { target }, signal)
   }
 
   /** List the pairings the host exposes, optionally narrowed to one resolved target. */
@@ -675,8 +675,8 @@ export class PeerClient {
     readonly query?: string
     readonly cursor?: string
     readonly limit?: number
-  }): Promise<PeerSessionsValue> {
-    return this.rpc('sessions', request)
+  }, signal?: AbortSignal): Promise<PeerSessionsValue> {
+    return this.rpc('sessions', request, signal)
   }
 
   /** Bind an existing Session to the pairing so later calls resolve to it. */

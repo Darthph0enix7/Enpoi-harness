@@ -227,14 +227,14 @@ var PeerClient = class {
   /** Whether the negotiated host advertised sealed follow (undefined = not asked). */
   sealedFollow;
   /** Negotiate against the target; a protocol mismatch surfaces `peer/version-skew`. */
-  async handshake() {
+  async handshake(signal) {
     const schemaDigest = this.options.schemaDigest ?? SCHEMA_DIGEST;
     const value = await this.rpc("handshake", {
       protocolVersion: PROTOCOL_VERSION,
       harnessVersion: this.options.harnessVersion ?? resolveCallerHarnessVersion(),
       schemaDigest,
       device: this.options.device
-    });
+    }, signal);
     this.boundedFollow = value.capabilities.includes("bounded-follow");
     if (value.capabilities.includes("shape-digest") && value.schemaDigest !== schemaDigest) {
       this.options.onCompatibilityWarning?.("peer handshake schemaDigest differs from this caller");
@@ -246,16 +246,16 @@ var PeerClient = class {
     return value;
   }
   /** Read the latch for one target. */
-  state(target) {
-    return this.rpc("state", { target });
+  state(target, signal) {
+    return this.rpc("state", { target }, signal);
   }
   /** List the pairings the host exposes, optionally narrowed to one resolved target. */
   list(request = {}) {
     return this.rpc("list", request);
   }
   /** List the host's Sessions this pairing may discover, newest first. */
-  sessions(request) {
-    return this.rpc("sessions", request);
+  sessions(request, signal) {
+    return this.rpc("sessions", request, signal);
   }
   /** Bind an existing Session to the pairing so later calls resolve to it. */
   attach(request) {
@@ -3376,11 +3376,15 @@ var Config = Schema.object({
   settleMs: live(Schema.number()),
   maxReconnects: live(Schema.number()),
   probeIntervalMs: live(Schema.number()),
+  statusProbeTimeoutMs: live(Schema.number()),
+  statusOfflineCacheMs: live(Schema.number()),
   remoteApprovals: live(Schema.boolean())
 });
 var DEFAULT_WAIT_MS = 3e5;
 var DEFAULT_PROBE_INTERVAL_MS = 3e4;
 var HOST_PROBE_TIMEOUT_MS = 4e3;
+var DEFAULT_STATUS_PROBE_TIMEOUT_MS = 3e3;
+var DEFAULT_STATUS_OFFLINE_CACHE_MS = 3e4;
 var MAX_MESSAGE_CHARS = 1e5;
 var MAX_SURFACE_TASKS = 4;
 var LOCAL_ENDPOINT = "local://self";
@@ -3438,6 +3442,9 @@ function registerTools(ctx, config, deps = {}) {
   const waitMs = config.waitMs ?? DEFAULT_WAIT_MS;
   const settleMs = config.settleMs ?? DEFAULT_SETTLE_QUIET_MS;
   const probeIntervalMs = config.probeIntervalMs ?? DEFAULT_PROBE_INTERVAL_MS;
+  const statusProbeTimeoutMs = config.statusProbeTimeoutMs ?? DEFAULT_STATUS_PROBE_TIMEOUT_MS;
+  const statusOfflineCacheMs = config.statusOfflineCacheMs ?? DEFAULT_STATUS_OFFLINE_CACHE_MS;
+  const statusOfflineCache = /* @__PURE__ */ new Map();
   const remoteApprovals = config.remoteApprovals ?? true;
   const dispatchPath = config.dispatchPath ?? defaultDispatchPath(dirname5(pairingsPath));
   const dispatches = loadDispatches(dispatchPath);
@@ -3614,7 +3621,13 @@ function registerTools(ctx, config, deps = {}) {
     async execute(args) {
       const request = narrow4(args);
       const targetRaw = typeof request.alias === "string" && request.alias !== "" ? request.alias : typeof request.device === "string" && request.device !== "" ? request.device : void 0;
-      if (targetRaw === void 0) return await listDevicesStatus(pairingsPath, config, effectiveDeps);
+      if (targetRaw === void 0) {
+        return await listDevicesStatus(pairingsPath, config, effectiveDeps, {
+          probeTimeoutMs: statusProbeTimeoutMs,
+          offlineCacheMs: statusOfflineCacheMs,
+          offlineCache: statusOfflineCache
+        });
+      }
       const alias = requireAlias2(targetRaw);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
@@ -6506,11 +6519,82 @@ function workspacesOf(page) {
   }
   return [...names];
 }
-async function listDevicesStatus(pairingsPath, config, deps) {
+async function probeDeviceStatus(pairing, localDevice, config, deps, options) {
+  const key = `${pairing.alias}\0${pairing.endpoint}`;
+  const cached = options.offlineCache.get(key);
+  const nowMs = Date.now();
+  if (cached !== void 0) {
+    if (cached.until > nowMs) return { ...cached.entry, workspaces: [...cached.entry.workspaces] };
+    options.offlineCache.delete(key);
+  }
+  const entry = {
+    id: pairing.alias,
+    name: pairing.peer,
+    alias: pairing.alias,
+    online: false,
+    workspaces: []
+  };
+  const controller = new AbortController();
+  let settled = false;
+  let timer;
+  const deadline = options.probeTimeoutMs > 0 ? new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      if (settled) return;
+      const error = new PeerBridgeError(
+        "peer/target-unreachable",
+        `peer status probe timed out after ${String(options.probeTimeoutMs)}ms`,
+        pairing.endpoint,
+        { endpoint: pairing.endpoint, reason: "status-probe-timeout" }
+      );
+      controller.abort(error);
+      reject(error);
+    }, options.probeTimeoutMs);
+    timer.unref?.();
+  }) : void 0;
+  try {
+    const probe = (async () => {
+      const client = makeClient4(pairing, config, localDevice, deps);
+      const handshake = await client.handshake(controller.signal);
+      entry.online = true;
+      if (handshake.capabilities.includes("session-discovery")) {
+        try {
+          entry.workspaces = workspacesOf(await client.sessions({ alias: dialAlias(pairing), limit: 100 }, controller.signal));
+        } catch {
+        }
+      }
+    })();
+    if (deadline !== void 0) {
+      await Promise.race([probe, deadline]);
+    } else {
+      await probe;
+    }
+    options.offlineCache.delete(key);
+  } catch (error) {
+    entry.online = false;
+    entry.error = failureFrom3(error, pairing.endpoint).error;
+    const lastSeen = lastSeenByEndpoint.get(pairing.endpoint);
+    if (lastSeen !== void 0) entry.lastSeen = lastSeen;
+    if (options.offlineCacheMs > 0) {
+      options.offlineCache.set(key, { until: Date.now() + options.offlineCacheMs, entry });
+    }
+  } finally {
+    settled = true;
+    if (timer !== void 0) clearTimeout(timer);
+  }
+  return entry;
+}
+async function listDevicesStatus(pairingsPath, config, deps, options) {
   const localTarget = localTargets.get(pairingsPath);
   const deviceName = localTarget?.device() ?? config.device ?? "local";
-  const devices = [];
-  if (localTarget !== void 0) {
+  let document;
+  try {
+    document = readPairingDocument(pairingsPath);
+  } catch {
+    document = void 0;
+  }
+  const localDevice = document?.device ?? deviceName;
+  const selfProbe = (async () => {
+    if (localTarget === void 0) return void 0;
     const pairing = localPairingOf(localTarget);
     const online = localTarget.service() !== void 0;
     const entry = {
@@ -6528,39 +6612,14 @@ async function listDevicesStatus(pairingsPath, config, deps) {
       } catch {
       }
     }
-    devices.push(entry);
-  }
-  let document;
-  try {
-    document = readPairingDocument(pairingsPath);
-  } catch {
-    document = void 0;
-  }
-  for (const pairing of document === void 0 ? [] : callerPairings(document)) {
-    const entry = {
-      id: pairing.alias,
-      name: pairing.peer,
-      alias: pairing.alias,
-      online: false,
-      workspaces: []
-    };
-    try {
-      const client = makeClient4(pairing, config, document?.device, deps);
-      const handshake = await client.handshake();
-      entry.online = true;
-      if (handshake.capabilities.includes("session-discovery")) {
-        try {
-          entry.workspaces = workspacesOf(await client.sessions({ alias: dialAlias(pairing), limit: 100 }));
-        } catch {
-        }
-      }
-    } catch (error) {
-      entry.error = failureFrom3(error, pairing.endpoint).error;
-      const lastSeen = lastSeenByEndpoint.get(pairing.endpoint);
-      if (lastSeen !== void 0) entry.lastSeen = lastSeen;
-    }
-    devices.push(entry);
-  }
+    return entry;
+  })();
+  const remoteProbes = (document === void 0 ? [] : callerPairings(document)).map(async (pairing) => await probeDeviceStatus(pairing, localDevice, config, deps, options));
+  const [selfEntry, remoteEntries] = await Promise.all([selfProbe, Promise.all(remoteProbes)]);
+  const devices = [
+    ...selfEntry === void 0 ? [] : [selfEntry],
+    ...remoteEntries
+  ];
   return { ok: true, device: deviceName, devices };
 }
 function resolveEntry(pairingsPath, alias) {
