@@ -11727,7 +11727,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'QuotaParkRecord',
-    declaration: 'export interface QuotaParkRecord {\n    readonly sessionId: SessionId;\n    readonly provider: string;\n    readonly model: string;\n    readonly resetAt: number;\n    readonly source: string;\n    readonly turn: number;\n    readonly step: number;\n}',
+    declaration: 'export interface QuotaParkRecord {\n    readonly sessionId: SessionId;\n    readonly provider: string;\n    readonly model: string;\n    readonly resetAt: number;\n    readonly source: string;\n    readonly windowMinutes?: number;\n    readonly turn: number;\n    readonly step: number;\n}',
   },
   {
     name: 'QuotaParkSignal',
@@ -12807,7 +12807,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionQuotaParkSignal',
-    declaration: 'export interface SessionQuotaParkSignal {\n    phase: \'parked\' | \'resumed\';\n    provider: string;\n    model: string;\n    resetAt: number;\n    source: string;\n    turn: number;\n    step: number;\n    outcome?: \'reset\' | \'cancelled\';\n}',
+    declaration: 'export interface SessionQuotaParkSignal {\n    phase: \'parked\' | \'resumed\';\n    provider: string;\n    model: string;\n    resetAt: number;\n    source: string;\n    windowMinutes?: number;\n    turn: number;\n    step: number;\n    outcome?: \'reset\' | \'cancelled\';\n    resumedAt?: number;\n}',
   },
   {
     name: 'SessionReadAction',

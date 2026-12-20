@@ -182,6 +182,107 @@ describe('quota-park', () => {
     h.cleanup()
   })
 
+  it('records the real provider/model and window from the live single-model quota payload', async () => {
+    const h = harness()
+    const controller = new AbortController()
+    const session = fakeSession('root')
+    const agent = fakeAgent('root', session, controller)
+    h.agents.set('root', agent)
+    const next = vi.fn(async () => undefined)
+    // Live 2.62 payload: the failure snapshot carries no provider/model; only
+    // the request route on agent/request-error names the failed model.
+    const liveFailure = {
+      code: 'QUOTA',
+      status: 429,
+      message: '429: {"type":"usage_limit_reached","resets_at":1797794081,"limit_window_minutes":300,"resets_in_seconds":8003}',
+      providerRetryAfterMs: 8_003_000,
+      providerRetryAfterSource: 'body:resets_in_seconds',
+    } as LlmFailure
+    const pending = h.requestError(
+      payload(agent, controller, liveFailure, { provider: 'cliproxyapi', model: 'gpt-6.3-astra' }),
+      next,
+    )
+    await Promise.resolve()
+    expect(next).not.toHaveBeenCalled()
+    expect(session.events.at(-1)?.type).toBe('quota/parked')
+    expect(session.events.at(-1)?.data).toEqual({
+      provider: 'cliproxyapi',
+      model: 'gpt-6.3-astra',
+      resetAt: NOW + 8_003_000,
+      source: 'body:resets_in_seconds',
+      windowMinutes: 300,
+      turn: 2,
+      step: 3,
+    })
+    expect(h.emitted.find(entry => entry.event === 'quota/parked')?.payload).toMatchObject({
+      provider: 'cliproxyapi', model: 'gpt-6.3-astra', windowMinutes: 300,
+    })
+    await vi.advanceTimersByTimeAsync(8_003_000)
+    await expect(pending).resolves.toEqual({ kind: 'retry', sameRoute: true })
+    h.cleanup()
+  })
+
+  it('uses the request route for an exhausted chain whose terminal failure carries no provider/model', async () => {
+    const h = harness()
+    const controller = new AbortController()
+    const session = fakeSession('root')
+    session.append('step/start', { turn: 2, step: 3 })
+    session.append('llm/attempt-failed', {
+      provider: 'openai', model: 'gpt-a', code: 'RATE_LIMIT', message: 'limited', chain: 'stable', link: 1,
+      next: { provider: 'cliproxyapi', model: 'gpt-6.3-astra' },
+      providerRetryAfterMs: 60_000, providerRetryAfterSource: 'retry-after',
+    }, { ignorable: true })
+    const agent = fakeAgent('root', session, controller)
+    h.agents.set('root', agent)
+    const pending = h.requestError(
+      payload(agent, controller, {
+        code: 'MODEL_CHAIN_EXHAUSTED',
+        message: 'model chain "stable" failed',
+        providerRetryAfterMs: 120_000,
+        providerRetryAfterSource: 'retry-after',
+      } as LlmFailure, { provider: 'cliproxyapi', model: 'gpt-6.3-astra' }),
+      async () => undefined,
+    )
+    await Promise.resolve()
+    expect(session.events.at(-1)?.type).toBe('quota/parked')
+    expect(session.events.at(-1)?.data).toMatchObject({
+      provider: 'openai', model: 'gpt-a', resetAt: NOW + 60_000, source: 'retry-after',
+    })
+    await vi.advanceTimersByTimeAsync(60_000)
+    await expect(pending).resolves.toEqual({ kind: 'retry', sameRoute: true })
+    h.cleanup()
+  })
+
+  it('injects the real route into the parent notice when a subagent parks on a route-only failure', async () => {
+    const h = harness()
+    const controller = new AbortController()
+    const childSession = fakeSession('child', { origin: 'subagent', parentSession: 'parent' })
+    childSession.append('subagent/descriptor', {
+      version: 3, mode: 'continuable', provider: 'spawn', label: 'Fixer: patch the parser',
+    }, { ignorable: true })
+    const child = fakeAgent('child', childSession, controller)
+    const parentSession = fakeSession('parent')
+    const parent = fakeAgent('parent', parentSession, new AbortController())
+    h.agents.set('parent', parent)
+    h.agents.set('child', child)
+    const pending = h.requestError(payload(child, controller, {
+      code: 'QUOTA',
+      status: 429,
+      message: '429: {"type":"usage_limit_reached","limit_window_minutes":300,"resets_in_seconds":60}',
+      providerRetryAfterMs: 60_000,
+      providerRetryAfterSource: 'body:resets_in_seconds',
+    } as LlmFailure, { provider: 'cliproxyapi', model: 'gpt-6.3-astra' }), async () => undefined)
+    await Promise.resolve()
+    const notice = parent.messages[0] as { content: { text?: string }[] }
+    const text = notice.content[0]?.text ?? ''
+    expect(text).toContain('cliproxyapi/gpt-6.3-astra')
+    expect(text).toContain(`until ${clockHHMM(NOW + 60_000)}`)
+    expect(text).not.toContain('unknown')
+    await vi.advanceTimersByTimeAsync(60_000)
+    await expect(pending).resolves.toEqual({ kind: 'retry', sameRoute: true })
+    h.cleanup()
+  })
+
   it('leaves the normal error path unchanged when the failure carries no reset time', async () => {
     const h = harness()
     const controller = new AbortController()

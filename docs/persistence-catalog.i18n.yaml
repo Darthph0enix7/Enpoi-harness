@@ -9,8 +9,8 @@
   en: 1387c4505dde2faf
   zh: 48570fa1c13d6910
 /session-persistence-event-catalog/persistence-type-fingerprints:
-  en: db8f18aa5d334fcc
-  zh: 78108913c48423c4
+  en: ed725ff65857ceae
+  zh: b1229a77b9047856
 /session-persistence-event-catalog/event-envelope:
   en: 01a4b02ff7d15377
   zh: 115251fa3b9583cb
@@ -195,11 +195,11 @@
   en: 90a9062f8810536d
   zh: 90a9062f8810536d
 /session-persistence-event-catalog/events/quota/quota-parked-log-only:
-  en: 949a31864fcd2455
-  zh: 6d23858c42147913
+  en: 39d0cd3c3672c4aa
+  zh: afdf9a24e380cc13
 /session-persistence-event-catalog/events/quota/quota-resumed-log-only:
-  en: 338d6fbde56b0c9d
-  zh: 86b1a09d6f42b8df
+  en: 677ed697bbd2f78b
+  zh: b80213e3c49dcddd
 /session-persistence-event-catalog/events/request:
   en: a8df82440ebdf5f8
   zh: a8df82440ebdf5f8
@@ -1668,14 +1668,14 @@
   en: c0f7b22b41cb0608
   zh: de14a1b5cac17665
 /session-persistence-event-catalog/resolved-persistence-types/ptcdispatchstarteventdata:
-  en: 5d6632ca575d43ea
-  zh: 8baa831657b19443
+  en: f188461007cb2086
+  zh: 90952b14f2c94ed9
 /session-persistence-event-catalog/resolved-persistence-types/quotaparkedeventdata:
-  en: c5c0969686f573b3
-  zh: 994f0e5b864ff4a0
+  en: c6d622983de8da67
+  zh: a721981aa986c48f
 /session-persistence-event-catalog/resolved-persistence-types/quotaresumedeventdata:
-  en: 199f1f93362f5b1a
-  zh: c34a927d65a7dc84
+  en: 29489abc3e2601ed
+  zh: b844322e06dc3695
 /session-persistence-event-catalog/resolved-persistence-types/reasoningblock:
   en: ab2f3cb510a3f48d
   zh: a29857dd9626be55
@@ -2724,11 +2724,11 @@
   en: 965e836b012404b3
   zh: 0ab923cc8a41e7f2
 /session-persistence-event-catalog/resolved-persistence-types/type-plan-mode:
-  en: a5c076c403ca8430
-  zh: 3567bc229869fe7d
+  en: 1bc84f5a9faa6c45
+  zh: 47f1bafd7a6287b2
 /session-persistence-event-catalog/resolved-persistence-types/type-quota-parked:
-  en: 4edebb32416ecdde
-  zh: 804fc30195cc96d6
+  en: 316acb90bdf26e01
+  zh: a132e497c37633fd
 /session-persistence-event-catalog/resolved-persistence-types/type-quota-resumed:
   en: 37741472113e4eb9
   zh: d317c0fdc1508e02
