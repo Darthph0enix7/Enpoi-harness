@@ -2,14 +2,19 @@ var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
-var __esm = (fn, res) => function __init() {
-  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+var __esm = (fn, res, err) => function __init() {
+  if (err) throw err[0];
+  try {
+    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+  } catch (e) {
+    throw err = [e], e;
+  }
 };
 var __export = (target, all) => {
   for (var name2 in all)
@@ -74,6 +79,7 @@ var init_remote = __esm({
         this.admin = admin;
         __runInitializers(_init, 5, this);
       }
+      admin;
       async status() {
         return await this.admin.status();
       }
@@ -831,6 +837,8 @@ var EmbedEndpointError = class extends Error {
     this.code = code;
     this.name = "EmbedEndpointError";
   }
+  httpStatus;
+  code;
 };
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -885,6 +893,7 @@ var EmbedMonitor = class {
   constructor(options) {
     this.options = options;
   }
+  options;
   latest = { state: "unavailable", model: null, reason: "embedder has not been checked yet" };
   lastMeta;
   lastHash;
@@ -1112,6 +1121,8 @@ var ProtocolError = class extends Error {
     this.details = details;
     this.name = "ProtocolError";
   }
+  code;
+  details;
 };
 var DEFAULT_GOAL_MAX_CHARS = 32768;
 var JOB_ID = /^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u;
@@ -1487,7 +1498,7 @@ function redactSecrets(text2) {
   for (const pattern of SECRET_PATTERNS) output2 = output2.replace(pattern, REDACTED);
   return output2;
 }
-var COMPLETENESS_KEY = Symbol.for("dsh.enpoi.jarvis.traceCompleteness");
+var COMPLETENESS_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi.jarvis.traceCompleteness");
 var TraceSnapshot = class _TraceSnapshot extends Array {
   static get [Symbol.species]() {
     return _TraceSnapshot;
@@ -1523,6 +1534,7 @@ var TraceRecorder = class {
   constructor(maxEntries) {
     this.maxEntries = maxEntries;
   }
+  maxEntries;
   nextSeq = 0;
   totalSeen = 0;
   dropped = 0;
@@ -1712,6 +1724,7 @@ var WorkerCore = class {
       ask: (jobId2, kind, text2, options2, tool, effect) => this.openAskWithId(jobId2, kind, text2, options2, tool, effect)
     };
   }
+  options;
   state;
   memory;
   executor;
@@ -2599,7 +2612,7 @@ function isExcluded(name2, patterns) {
 function directHandlersFor(ctx) {
   try {
     const root = ctx?.[Context.root] ?? ctx;
-    const registry = globalThis[Symbol.for("dsh.enpoi.toolGroupsDirect")];
+    const registry = globalThis[/* @__PURE__ */ Symbol.for("dsh.enpoi.toolGroupsDirect")];
     const seats = registry?.get(root);
     return seats === void 0 ? [] : [...seats.values()];
   } catch {
@@ -2611,6 +2624,7 @@ var ToolCallGateway = class {
     this.options = options;
     this.now = options.now ?? Date.now;
   }
+  options;
   now;
   runners = /* @__PURE__ */ new Map();
   sessionQueues = /* @__PURE__ */ new Map();
@@ -3837,7 +3851,7 @@ function capabilityToolOutputSchema() {
     required: ["ok", "depth", "revision", "summary", "manifest"]
   };
 }
-var CAPABILITY_SERVICE_KEY = Symbol.for("dsh.enpoi.jarvis.capabilityService");
+var CAPABILITY_SERVICE_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi.jarvis.capabilityService");
 function setJarvisCapabilityService(service) {
   const store = globalThis;
   if (service === void 0) delete store[CAPABILITY_SERVICE_KEY];
@@ -3943,7 +3957,7 @@ var zh = {
   "group.board.label": "\u770B\u677F\uFF08\u9879\u76EE\u7B80\u62A5\uFF09",
   "group.board.purpose": "\u8BFB\u53D6\u5E76\u7F16\u8F91\u4E0E\u6BCF\u4E2A\u5B50\u4EE3\u7406\u5171\u4EAB\u7684\u9879\u76EE\u7B80\u62A5",
   "group.memory.label": "\u8BB0\u5FC6",
-  "group.memory.purpose": "\u4FDD\u5B58\u3001\u641C\u7D22\u3001\u786E\u8BA4\u5E76\u64A4\u56DE\u6301\u4E45\u9879\u76EE\u4E8B\u5B9E",
+  "group.memory.purpose": "\u4FDD\u5B58\u3001\u641C\u7D22\u3001\u5C55\u5F00\u3001\u786E\u8BA4\u5E76\u64A4\u56DE\u6301\u4E45\u9879\u76EE\u4E8B\u5B9E",
   "group.recall.label": "\u56DE\u6EAF",
   "group.recall.purpose": "\u5BF9\u51B3\u7B56\u3001\u53D8\u66F4\u3001\u5206\u6BB5\u4E0E\u65E9\u671F\u6D88\u606F\u8FDB\u884C\u65F6\u95F4\u611F\u77E5\u68C0\u7D22",
   "group.research.label": "\u7814\u7A76",
@@ -4007,7 +4021,7 @@ var en = {
   "group.board.label": "Board (project briefing)",
   "group.board.purpose": "read and edit the project briefing shared with every subagent",
   "group.memory.label": "Memory",
-  "group.memory.purpose": "save, search, confirm, and rescind durable project facts",
+  "group.memory.purpose": "save, search, expand, confirm, and rescind durable project facts",
   "group.recall.label": "Recall",
   "group.recall.purpose": "time-aware recall of decisions, changes, compartments and earlier messages",
   "group.research.label": "Research",
@@ -4275,11 +4289,11 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
   {
     id: "memory",
     label: "Memory",
-    purpose: "save, search, confirm, and rescind durable project facts",
+    purpose: "save, search, expand, confirm, and rescind durable project facts",
     mode: "static",
     preAttach: [],
     enabled: true,
-    members: ["memory_confirm", "memory_rescind", "memory_save", "memory_search"]
+    members: ["memory_confirm", "memory_get", "memory_rescind", "memory_save", "memory_search"]
   },
   {
     // Merged context + recall (doc 117 rec 8): one time-aware family keeps
@@ -4918,6 +4932,7 @@ import { existsSync as existsSync3, mkdirSync as mkdirSync3, statSync as statSyn
 import { dirname as dirname3, join as join3 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 var HUB_TRUST = "jarvis-hub";
+var JARVIS_MEMORY_FACT_MAX_CHARS = 8e3;
 function factContentHash(fact2, category) {
   return createHash3("sha256").update(`${fact2}::${normalizeCategory(category)}`).digest("hex");
 }
@@ -4993,7 +5008,7 @@ var JarvisMemory = class {
    */
   add(input) {
     const fact2 = input.fact.trim();
-    if (fact2.length === 0 || fact2.length > 2e3) throw new Error("fact must be 1\u20132000 characters");
+    if (fact2.length === 0 || fact2.length > JARVIS_MEMORY_FACT_MAX_CHARS) throw new Error(`fact must be 1\u2013${JARVIS_MEMORY_FACT_MAX_CHARS} characters`);
     const tags = [input.tags ?? "", ...input.subject === void 0 ? [] : [`subject=${input.subject}`], ...input.source === void 0 ? [] : [`source=${input.source}`]].filter((tag) => tag.length > 0).join(",").slice(0, 256);
     const category = normalizeCategory(input.category);
     const trust = input.trust ?? HUB_TRUST;
@@ -5056,7 +5071,7 @@ var JarvisMemory = class {
    * @param limit - maximum facts returned.
    * @returns committed/tentative facts only.
    */
-  search(query, limit = 10) {
+  search(query, limit = 20) {
     const term = query.trim();
     if (term.length === 0) return [];
     const rows = this.handle.prepare(
@@ -5101,7 +5116,7 @@ var JarvisMemory = class {
     if (this.ownsDb) this.db?.close();
   }
 };
-function searchOtherMemoryStore(file, query, limit = 10) {
+function searchOtherMemoryStore(file, query, limit = 20) {
   const term = query.trim();
   if (file === "" || term.length === 0 || !existsSync3(file)) return [];
   let db;
@@ -6179,7 +6194,7 @@ async function callHubNotesFor(input) {
     if (timer !== void 0) clearTimeout(timer);
   }
 }
-var NOTES_RECEIPTS_KEY = Symbol.for("dsh.enpoi-jarvis.notesReceipts");
+var NOTES_RECEIPTS_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi-jarvis.notesReceipts");
 var MAX_NOTES_RECEIPTS = 500;
 function receiptStore() {
   const store = globalThis;
@@ -6249,7 +6264,7 @@ function notesMessage(text2) {
 }
 
 // src/admin-tools.ts
-var SELF_ADMIN_KEY = Symbol.for("dsh.enpoi-jarvis.selfAdminService");
+var SELF_ADMIN_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi-jarvis.selfAdminService");
 function setJarvisSelfAdminService(service) {
   const store = globalThis;
   if (service === void 0) delete store[SELF_ADMIN_KEY];
@@ -7008,11 +7023,11 @@ function registerPresetMemoryTools(ctx, memory, _options = { searchOtherStores: 
   };
   ctx.tools.register({
     name: "jarvis_memory_save",
-    description: "Save one durable fact to the Jarvis memory store (separate from coding memory). One self-contained sentence, <=400 chars, no secrets.",
+    description: `Save one durable fact or decision to the Jarvis memory store (separate from coding memory). Write rich, self-contained entries \u2014 the decision or fact, its rationale, the context that shaped it, and concrete evidence (paths, ids, commands); up to ${JARVIS_MEMORY_FACT_MAX_CHARS} chars, multi-paragraph allowed, no secrets.`,
     parameters: {
       type: "object",
       properties: {
-        fact: { type: "string", description: "The durable fact (<=400 chars, self-contained)" },
+        fact: { type: "string", description: `The durable fact (up to ${JARVIS_MEMORY_FACT_MAX_CHARS} chars; self-contained; multi-paragraph Markdown encouraged)` },
         category: { type: "string", enum: [...CATEGORIES], description: "RULES | ARCHITECTURE | CONSTRAINTS | CONFIG_VALUES | NAMING | PROJECT" },
         tags: { type: "string", description: "Optional space-separated keywords" }
       },
@@ -7032,7 +7047,7 @@ function registerPresetMemoryTools(ctx, memory, _options = { searchOtherStores: 
     },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      const fact2 = String(args.fact ?? "").trim().slice(0, 400);
+      const fact2 = String(args.fact ?? "").trim().slice(0, JARVIS_MEMORY_FACT_MAX_CHARS);
       if (fact2.length === 0) return { saved: false, note: "empty fact" };
       const category = String(args.category ?? "PROJECT");
       const tags = String(args.tags ?? "");
@@ -7066,7 +7081,7 @@ function registerPresetMemoryTools(ctx, memory, _options = { searchOtherStores: 
   });
   ctx.tools.register({
     name: "jarvis_memory_search",
-    description: "Search the Jarvis memory store (separate from coding memory). Returns saved facts with id, category, origin, date, state and trust. Use coding_memory_search for the coding sessions' shared memory store.",
+    description: "Search the Jarvis memory store (separate from coding memory). Returns a large ranked batch (default 20 hits, up to 50) of saved facts with id, category, origin, date, state and trust. Use coding_memory_search for the coding sessions' shared memory store.",
     parameters: {
       type: "object",
       properties: {
@@ -7086,7 +7101,7 @@ function registerPresetMemoryTools(ctx, memory, _options = { searchOtherStores: 
     isConcurrencySafe: () => true,
     async execute(args) {
       const query = String(args.query ?? "");
-      const rawLimit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.trunc(args.limit) : 10;
+      const rawLimit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.trunc(args.limit) : 20;
       const limit = Math.max(1, Math.min(50, rawLimit));
       const rows = memory.search(query, limit).map((fact2) => ({
         id: fact2.id,
@@ -7158,7 +7173,7 @@ function registerPresetMemoryTools(ctx, memory, _options = { searchOtherStores: 
     isConcurrencySafe: () => true,
     async execute(args) {
       const query = String(args.query ?? "");
-      const rawLimit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.trunc(args.limit) : 10;
+      const rawLimit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.trunc(args.limit) : 20;
       const limit = Math.max(1, Math.min(50, rawLimit));
       const facts = searchOtherMemoryStore(codingMemoryPath(), query, limit).map((fact2) => ({
         id: fact2.id,
@@ -8049,6 +8064,7 @@ var JarvisAdmin = class {
   constructor(deps) {
     this.deps = deps;
   }
+  deps;
   settingsHandle() {
     return this.deps.settings();
   }
@@ -8976,6 +8992,7 @@ var ProtocolEndpoint = class {
   constructor(options) {
     this.options = options;
   }
+  options;
   server;
   wss;
   socket;
@@ -9420,6 +9437,8 @@ var SessionExecutor = class {
     this.ctx = ctx;
     this.options = options;
   }
+  ctx;
+  options;
   hooks;
   /** Root job session and tracked sub-agent sessions mapped to their job. */
   jobBySession = /* @__PURE__ */ new Map();
@@ -10680,6 +10699,8 @@ var StateStore = class {
     this.now = now;
     this.state = this.load();
   }
+  file;
+  now;
   state;
   writing = Promise.resolve();
   load() {
@@ -11263,6 +11284,7 @@ var PeerClient = class {
     this.maxReconnects = options.maxReconnects;
     this.pageSize = options.pageSize ?? 50;
   }
+  options;
   endpoint;
   endpoints;
   headers;

@@ -14,6 +14,9 @@ import { DatabaseSync } from 'node:sqlite'
 export type MemoryState = 'tentative' | 'committed' | 'rescinded'
 export const HUB_TRUST = 'jarvis-hub'
 
+/** Maximum characters stored in one Jarvis memory fact (rich entries supported). */
+export const JARVIS_MEMORY_FACT_MAX_CHARS = 8_000
+
 export interface MemoryFact {
   readonly id: string
   readonly fact: string
@@ -111,7 +114,7 @@ export class JarvisMemory {
    */
   add(input: { fact: string; category?: string; tags?: string; reason?: string; subject?: string; source?: string; trust?: string; origin?: string }): { factId: string; duplicate: boolean } {
     const fact = input.fact.trim()
-    if (fact.length === 0 || fact.length > 2000) throw new Error('fact must be 1–2000 characters')
+    if (fact.length === 0 || fact.length > JARVIS_MEMORY_FACT_MAX_CHARS) throw new Error(`fact must be 1–${JARVIS_MEMORY_FACT_MAX_CHARS} characters`)
     const tags = [input.tags ?? '', ...input.subject === undefined ? [] : [`subject=${input.subject}`], ...input.source === undefined ? [] : [`source=${input.source}`]].filter(tag => tag.length > 0).join(',').slice(0, 256)
     const category = normalizeCategory(input.category)
     const trust = input.trust ?? HUB_TRUST
@@ -181,7 +184,7 @@ export class JarvisMemory {
    * @param limit - maximum facts returned.
    * @returns committed/tentative facts only.
    */
-  search(query: string, limit = 10): MemoryFact[] {
+  search(query: string, limit = 20): MemoryFact[] {
     const term = query.trim()
     if (term.length === 0) return []
     const rows = this.handle.prepare(
@@ -244,7 +247,7 @@ export interface OtherStoreFact {
  * @param limit - maximum rows.
  * @returns matching non-rescinded facts.
  */
-export function searchOtherMemoryStore(file: string, query: string, limit = 10): OtherStoreFact[] {
+export function searchOtherMemoryStore(file: string, query: string, limit = 20): OtherStoreFact[] {
   const term = query.trim()
   if (file === '' || term.length === 0 || !existsSync(file)) return []
   let db: DatabaseSync | undefined

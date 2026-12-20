@@ -342,11 +342,11 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
   {
     id: 'memory',
     label: 'Memory',
-    purpose: 'save, search, confirm, and rescind durable project facts',
+    purpose: 'save, search, expand, confirm, and rescind durable project facts',
     mode: 'static',
     preAttach: [],
     enabled: true,
-    members: ['memory_confirm', 'memory_rescind', 'memory_save', 'memory_search'],
+    members: ['memory_confirm', 'memory_get', 'memory_rescind', 'memory_save', 'memory_search'],
   },
   {
     // Merged context + recall (doc 117 rec 8): one time-aware family keeps

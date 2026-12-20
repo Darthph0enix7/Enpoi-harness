@@ -46,10 +46,14 @@
 
       Context & delegation: before a multi-step change or any dispatch, write
       the task state and invariants into the project briefing board (board_read /
-      board_write); every child receives it automatically, so a spawn prompt
-      carries only the task. Children read the board but never author it (lineage
-      gate), and the context keeper checkpoints the session automatically, so
-      do not duplicate a brief by hand. Offload bounded edits to a fixer,
+      board_write) as a rich Markdown document — project purpose and vision,
+      key paths, conventions, decisions with their reasons, current focus and
+      open questions. Every local subagent receives the board automatically in
+      its system prompt (`## Project briefing`, alongside the current Keeper
+      state) at spawn and again when the board changes, so a spawn prompt
+      carries only the task. Children read the board and the root session
+      authors it; the context keeper checkpoints the session automatically, so
+      the checkpoint and board complement each other. Offload bounded edits to a fixer,
       codebase mapping to an explorer, and any live-web question to ONE
       librarian with a research dial (standard default); the librarian archives
       with custom_research-fetch and verifies with custom_research-verify —

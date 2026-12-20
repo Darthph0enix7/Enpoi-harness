@@ -16,7 +16,7 @@ import type { SearchResult } from './retrieval.ts'
 /** Runtime the tools call; the plugin builds it over one project store. */
 export interface RecallToolRuntime {
   /** Hybrid search scoped to the caller. */
-  search(query: string, callerSessionId: string | undefined, source?: RecallSource): Promise<SearchResult>
+  search(query: string, callerSessionId: string | undefined, source?: RecallSource, options?: { limit?: number }): Promise<SearchResult>
   /** Exact-event expansion; `callerSessionId` scopes a bare seq range. */
   expand(request: ExpandRequest, callerSessionId?: string): Promise<ExpandResult>
 }
@@ -27,6 +27,8 @@ export interface RegisterToolOptions {
   readonly memoryAlias?: boolean
   /** Quoted snippet length (characters) in rendered results. */
   readonly snippetChars?: number
+  /** Default hit count when the caller omits `limit` (default 20). */
+  readonly defaultLimit?: number
 }
 
 const SOURCES: readonly RecallSource[] = ['ledger', 'compartment', 'board', 'keeper', 'user-message', 'report', 'trace', 'memory']
@@ -38,17 +40,19 @@ const SOURCES: readonly RecallSource[] = ['ledger', 'compartment', 'board', 'kee
  * @param options - alias registration.
  */
 export function registerRecallTools(ctx: Context, runtime: RecallToolRuntime, options: RegisterToolOptions = {}): void {
+  const defaultLimit = Math.max(1, Math.min(50, Math.floor(options.defaultLimit ?? 20)))
   ctx.tools.register(defineTool({
     name: 'ctx_search',
     description: [
       'Search earlier project context before re-deciding or re-implementing: user messages, reports, decisions, changes, compartments, keeper state, board, and durable memory, with keyword + semantic retrieval.',
       'Results are time-aware — absolute date and age, session/turn, actor, CURRENT vs superseded, whether you authored a hit, and git state for change hits.',
+      `Returns a full ranked batch (default ${defaultLimit} hits, up to 50) with long excerpts; every hit carries an expansion pointer — ctx_expand (seq/ledger/compartment), memory_get for durable memory, board_read for the board.`,
       'Query with concrete identifiers (a path, commit SHA, error string, or "why did we choose X"); narrow with `source` only when you know the family. Read-only; use ctx_expand for exact events, and read/grep for current file contents.',
     ].join(' '),
     parameters: {
       query: { type: 'string', description: 'Natural-language or identifier query.' },
       scope: { type: 'string', enum: ['session', 'project'], description: 'Search the current session first or the whole project. Defaults to the project (session hits are boosted).' },
-      limit: { type: 'integer', description: 'Maximum hits, 1–30. Defaults to 10.' },
+      limit: { type: 'integer', description: `Maximum hits, 1–50. Defaults to ${defaultLimit}.` },
       source: { type: 'string', enum: [...SOURCES], description: 'Optional source-family filter.' },
     },
     output: {
@@ -58,13 +62,11 @@ export function registerRecallTools(ctx: Context, runtime: RecallToolRuntime, op
     isConcurrencySafe: () => true,
     execute: async (args, exec) => {
       const input = args as { query: string; scope?: string; limit?: number; source?: RecallSource }
-      const result = await runtime.search(input.query, exec.agent?.session?.id, input.source)
+      const limit = input.limit === undefined ? defaultLimit : Math.max(1, Math.min(50, Math.floor(input.limit)))
+      const result = await runtime.search(input.query, exec.agent?.session?.id, input.source, { limit })
       const { renderSearch } = await import('./retrieval.ts')
-      const limited: SearchResult = input.limit === undefined
-        ? result
-        : { ...result, hits: result.hits.slice(0, Math.max(1, Math.min(30, input.limit))) }
       const renderOptions = options.snippetChars === undefined ? undefined : { snippetChars: options.snippetChars }
-      return renderSearch(limited, exec.agent?.session?.id, renderOptions)
+      return renderSearch({ ...result, hits: result.hits.slice(0, limit) }, exec.agent?.session?.id, renderOptions)
     },
     presentCall: args => ({ card: 'generic', title: 'Recall context', kind: 'read', rawInput: args }),
   }))
@@ -99,10 +101,10 @@ export function registerRecallTools(ctx: Context, runtime: RecallToolRuntime, op
   if (options.memoryAlias === true) {
     ctx.tools.register(defineTool({
       name: 'memory_search',
-      description: 'Alias for ctx_search scoped to durable memory facts. Use it for a saved rule, architecture fact, constraint, or config value; use ctx_search for conversation and project history.',
+      description: `Alias for ctx_search scoped to durable memory facts. Returns a large ranked batch (default ${defaultLimit} hits, up to 50) of full or long excerpts with expansion pointers (memory_get for a fact id). Use it for a saved rule, architecture fact, constraint, or config value; use ctx_search for conversation and project history.`,
       parameters: {
         query: { type: 'string', description: 'What to recall from durable memory.' },
-        limit: { type: 'integer', description: 'Maximum hits, 1–20. Defaults to 5.' },
+        limit: { type: 'integer', description: `Maximum hits, 1–50. Defaults to ${defaultLimit}.` },
       },
       output: {
         schema: { type: 'string' },
@@ -111,14 +113,11 @@ export function registerRecallTools(ctx: Context, runtime: RecallToolRuntime, op
       isConcurrencySafe: () => true,
       execute: async (args, exec) => {
         const input = args as { query: string; limit?: number }
-        const result = await runtime.search(input.query, exec.agent?.session?.id, 'memory')
+        const limit = input.limit === undefined ? defaultLimit : Math.max(1, Math.min(50, Math.floor(input.limit)))
+        const result = await runtime.search(input.query, exec.agent?.session?.id, 'memory', { limit })
         const { renderSearch } = await import('./retrieval.ts')
         const renderOptions = options.snippetChars === undefined ? undefined : { snippetChars: options.snippetChars }
-        return renderSearch(
-          { ...result, hits: result.hits.slice(0, input.limit ?? 5) },
-          exec.agent?.session?.id,
-          renderOptions,
-        )
+        return renderSearch({ ...result, hits: result.hits.slice(0, limit) }, exec.agent?.session?.id, renderOptions)
       },
       presentCall: args => ({ card: 'generic', title: 'Search memory', kind: 'read', rawInput: args }),
     }))

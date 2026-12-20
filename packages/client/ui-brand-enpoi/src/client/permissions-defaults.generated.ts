@@ -18,9 +18,9 @@
  * tool-defaults completeness spec verifies it from the other side.
  */
 
-export const HOST_DEFAULTS_DIGEST = '2907914937abdf12d3d755b2092ef89442e97689a2086ea80494d769e585e85d'
+export const HOST_DEFAULTS_DIGEST = 'a80a1563f56d8419ff3a218d184233b9734d4024a7bf4e3886ac9a96c31312f8'
 
-export const MIRROR_SOURCE_DIGEST = '4b47196ba906d3216cf16d9363b7a408267bbb1410496f0590f954f83a7f823b'
+export const MIRROR_SOURCE_DIGEST = '1717bd807d35f24d1d5e6462cc9055e8ac910fa18903b822f16a66cbb1dcc0ae'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
@@ -95,6 +95,7 @@ export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'd
   'list_subagent_models': 'allow',
   'mcp': 'allow',
   'memory_confirm': 'allow',
+  'memory_get': 'allow',
   'memory_rescind': 'allow',
   'memory_save': 'allow',
   'memory_search': 'allow',
@@ -293,9 +294,9 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
   Object.freeze({
     id: 'memory',
     label: 'Memory',
-    purpose: 'save, search, confirm, and rescind durable project facts',
+    purpose: 'save, search, expand, confirm, and rescind durable project facts',
     mode: 'static',
-    members: Object.freeze(['memory_confirm', 'memory_rescind', 'memory_save', 'memory_search']),
+    members: Object.freeze(['memory_confirm', 'memory_get', 'memory_rescind', 'memory_save', 'memory_search']),
     preAttach: Object.freeze([]),
     enabled: true,
   }),
@@ -516,4 +517,4 @@ export const ROLE_CHILD_DENY: Readonly<Record<string, readonly string[]>> = Obje
 })
 
 /** The main-agent advertised surface (shipped preset inventory). */
-export const OPERATOR_SURFACE: readonly string[] = Object.freeze(['answer_child', 'ask_user_question', 'bash', 'board_read', 'board_write', 'compressor_retrieve', 'council_list', 'ctx_expand', 'ctx_search', 'edit', 'escalate_to_user', 'glob', 'grep', 'job_kill', 'job_list', 'job_output', 'mcp', 'memory_confirm', 'memory_rescind', 'memory_save', 'memory_search', 'oracle_review', 'read', 'read_image', 'request_evidence', 'run_code', 'run_session_script', 'session_event_read', 'session_event_search', 'session_search', 'skill', 'subagent', 'switch_child_model', 'todo_write', 'tool_groups', 'web_fetch', 'write'])
+export const OPERATOR_SURFACE: readonly string[] = Object.freeze(['answer_child', 'ask_user_question', 'bash', 'board_read', 'board_write', 'compressor_retrieve', 'council_list', 'ctx_expand', 'ctx_search', 'edit', 'escalate_to_user', 'glob', 'grep', 'job_kill', 'job_list', 'job_output', 'mcp', 'memory_confirm', 'memory_get', 'memory_rescind', 'memory_save', 'memory_search', 'oracle_review', 'read', 'read_image', 'request_evidence', 'run_code', 'run_session_script', 'session_event_read', 'session_event_search', 'session_search', 'skill', 'subagent', 'switch_child_model', 'todo_write', 'tool_groups', 'web_fetch', 'write'])

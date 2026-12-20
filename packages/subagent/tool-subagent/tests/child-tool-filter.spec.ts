@@ -182,17 +182,17 @@ describe('dsh-tool-subagent per-child tool filter', () => {
   it('pins the built-in allowlists to the server surfaces they encode', () => {
     expect(ROLE_CHILD_ALLOW.librarian).toEqual([
       'bash', 'custom_research-fetch', 'custom_research-verify', 'edit', 'glob', 'grep',
-      'memory_save', 'memory_search', 'read', 'read_image', 'skill', 'subagent',
+      'memory_get', 'memory_save', 'memory_search', 'read', 'read_image', 'skill', 'subagent',
       'todo_write', 'web_fetch', 'web_search', 'write',
     ])
     expect(ROLE_CHILD_ALLOW.oracle).toEqual([
-      'bash', 'edit', 'glob', 'grep', 'memory_confirm', 'memory_rescind', 'memory_save',
+      'bash', 'edit', 'glob', 'grep', 'memory_confirm', 'memory_get', 'memory_rescind', 'memory_save',
       'memory_search', 'read', 'read_image', 'request_evidence', 'skill', 'subagent',
       'todo_write', 'web_search', 'write',
     ])
     expect(ROLE_CHILD_ALLOW.explorer).toEqual([
       'bash', 'custom_research-fetch', 'custom_research-verify', 'glob', 'grep',
-      'memory_save', 'memory_search', 'read', 'read_image', 'session_event_read',
+      'memory_get', 'memory_save', 'memory_search', 'read', 'read_image', 'session_event_read',
       'session_event_search', 'session_search', 'skill', 'todo_write', 'web_fetch',
       'web_search',
     ])

@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, watch, writeFileSync }
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import { JarvisMemory, searchOtherMemoryStore } from './memory.ts'
+import { JarvisMemory, searchOtherMemoryStore, JARVIS_MEMORY_FACT_MAX_CHARS } from './memory.ts'
 import { getJarvisSelfAdminService, registerJarvisAdminTools } from './admin-tools.ts'
 
 interface ToolExecLike {
@@ -102,11 +102,11 @@ export function registerPresetMemoryTools(ctx: Context, memory: JarvisMemory, _o
 
   ctx.tools.register({
     name: 'jarvis_memory_save',
-    description: 'Save one durable fact to the Jarvis memory store (separate from coding memory). One self-contained sentence, <=400 chars, no secrets.',
+    description: `Save one durable fact or decision to the Jarvis memory store (separate from coding memory). Write rich, self-contained entries — the decision or fact, its rationale, the context that shaped it, and concrete evidence (paths, ids, commands); up to ${JARVIS_MEMORY_FACT_MAX_CHARS} chars, multi-paragraph allowed, no secrets.`,
     parameters: {
       type: 'object',
       properties: {
-        fact: { type: 'string', description: 'The durable fact (<=400 chars, self-contained)' },
+        fact: { type: 'string', description: `The durable fact (up to ${JARVIS_MEMORY_FACT_MAX_CHARS} chars; self-contained; multi-paragraph Markdown encouraged)` },
         category: { type: 'string', enum: [...CATEGORIES], description: 'RULES | ARCHITECTURE | CONSTRAINTS | CONFIG_VALUES | NAMING | PROJECT' },
         tags: { type: 'string', description: 'Optional space-separated keywords' },
       },
@@ -125,7 +125,7 @@ export function registerPresetMemoryTools(ctx: Context, memory: JarvisMemory, _o
     },
     isConcurrencySafe: () => true,
     async execute(args: Record<string, unknown>, exec?: ToolExecLike) {
-      const fact = String(args.fact ?? '').trim().slice(0, 400)
+      const fact = String(args.fact ?? '').trim().slice(0, JARVIS_MEMORY_FACT_MAX_CHARS)
       if (fact.length === 0) return { saved: false, note: 'empty fact' }
       const category = String(args.category ?? 'PROJECT')
       const tags = String(args.tags ?? '')
@@ -163,7 +163,7 @@ export function registerPresetMemoryTools(ctx: Context, memory: JarvisMemory, _o
 
   ctx.tools.register({
     name: 'jarvis_memory_search',
-    description: 'Search the Jarvis memory store (separate from coding memory). Returns saved facts with id, category, origin, date, state and trust. Use coding_memory_search for the coding sessions\' shared memory store.',
+    description: 'Search the Jarvis memory store (separate from coding memory). Returns a large ranked batch (default 20 hits, up to 50) of saved facts with id, category, origin, date, state and trust. Use coding_memory_search for the coding sessions\' shared memory store.',
     parameters: {
       type: 'object',
       properties: {
@@ -183,7 +183,7 @@ export function registerPresetMemoryTools(ctx: Context, memory: JarvisMemory, _o
     isConcurrencySafe: () => true,
     async execute(args: Record<string, unknown>) {
       const query = String(args.query ?? '')
-      const rawLimit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.trunc(args.limit) : 10
+      const rawLimit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.trunc(args.limit) : 20
       const limit = Math.max(1, Math.min(50, rawLimit))
       const rows: { id: string; category: string; origin: string; savedAt: string; state: string; trust: string; fact: string }[] = memory.search(query, limit).map(fact => ({
         id: fact.id, category: fact.category, origin: fact.origin,
@@ -256,7 +256,7 @@ export function registerPresetMemoryTools(ctx: Context, memory: JarvisMemory, _o
     isConcurrencySafe: () => true,
     async execute(args: Record<string, unknown>) {
       const query = String(args.query ?? '')
-      const rawLimit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.trunc(args.limit) : 10
+      const rawLimit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.trunc(args.limit) : 20
       const limit = Math.max(1, Math.min(50, rawLimit))
       const facts = searchOtherMemoryStore(codingMemoryPath(), query, limit).map(fact => ({
         id: fact.id, category: fact.category, origin: `coding:${fact.origin}`,

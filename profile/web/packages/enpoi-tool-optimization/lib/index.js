@@ -32,7 +32,7 @@ var zh = {
   "group.board.label": "\u770B\u677F\uFF08\u9879\u76EE\u7B80\u62A5\uFF09",
   "group.board.purpose": "\u8BFB\u53D6\u5E76\u7F16\u8F91\u4E0E\u6BCF\u4E2A\u5B50\u4EE3\u7406\u5171\u4EAB\u7684\u9879\u76EE\u7B80\u62A5",
   "group.memory.label": "\u8BB0\u5FC6",
-  "group.memory.purpose": "\u4FDD\u5B58\u3001\u641C\u7D22\u3001\u786E\u8BA4\u5E76\u64A4\u56DE\u6301\u4E45\u9879\u76EE\u4E8B\u5B9E",
+  "group.memory.purpose": "\u4FDD\u5B58\u3001\u641C\u7D22\u3001\u5C55\u5F00\u3001\u786E\u8BA4\u5E76\u64A4\u56DE\u6301\u4E45\u9879\u76EE\u4E8B\u5B9E",
   "group.recall.label": "\u56DE\u6EAF",
   "group.recall.purpose": "\u5BF9\u51B3\u7B56\u3001\u53D8\u66F4\u3001\u5206\u6BB5\u4E0E\u65E9\u671F\u6D88\u606F\u8FDB\u884C\u65F6\u95F4\u611F\u77E5\u68C0\u7D22",
   "group.research.label": "\u7814\u7A76",
@@ -96,7 +96,7 @@ var en = {
   "group.board.label": "Board (project briefing)",
   "group.board.purpose": "read and edit the project briefing shared with every subagent",
   "group.memory.label": "Memory",
-  "group.memory.purpose": "save, search, confirm, and rescind durable project facts",
+  "group.memory.purpose": "save, search, expand, confirm, and rescind durable project facts",
   "group.recall.label": "Recall",
   "group.recall.purpose": "time-aware recall of decisions, changes, compartments and earlier messages",
   "group.research.label": "Research",
@@ -364,11 +364,11 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
   {
     id: "memory",
     label: "Memory",
-    purpose: "save, search, confirm, and rescind durable project facts",
+    purpose: "save, search, expand, confirm, and rescind durable project facts",
     mode: "static",
     preAttach: [],
     enabled: true,
-    members: ["memory_confirm", "memory_rescind", "memory_save", "memory_search"]
+    members: ["memory_confirm", "memory_get", "memory_rescind", "memory_save", "memory_search"]
   },
   {
     // Merged context + recall (doc 117 rec 8): one time-aware family keeps

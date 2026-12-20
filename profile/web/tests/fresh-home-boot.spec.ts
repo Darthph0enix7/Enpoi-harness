@@ -263,11 +263,11 @@ describe('fresh-home boot composition', () => {
   it('pins the child catalogs to the narrower server surfaces', () => {
     expect(ROLE_CHILD_ALLOW.librarian).toEqual([
       'bash', 'custom_research-fetch', 'custom_research-verify', 'edit', 'glob', 'grep',
-      'memory_save', 'memory_search', 'read', 'read_image', 'skill', 'subagent',
+      'memory_get', 'memory_save', 'memory_search', 'read', 'read_image', 'skill', 'subagent',
       'todo_write', 'web_fetch', 'web_search', 'write',
     ])
     expect(ROLE_CHILD_ALLOW.oracle).toEqual([
-      'bash', 'edit', 'glob', 'grep', 'memory_confirm', 'memory_rescind', 'memory_save',
+      'bash', 'edit', 'glob', 'grep', 'memory_confirm', 'memory_get', 'memory_rescind', 'memory_save',
       'memory_search', 'read', 'read_image', 'request_evidence', 'skill', 'subagent',
       'todo_write', 'web_search', 'write',
     ])
@@ -279,7 +279,7 @@ describe('fresh-home boot composition', () => {
     ])
     expect(ROLE_CHILD_ALLOW.fixer).toEqual([
       'bash', 'edit', 'glob', 'grep', 'job_kill', 'job_list', 'job_output',
-      'memory_save', 'memory_search', 'read', 'skill', 'todo_write',
+      'memory_get', 'memory_save', 'memory_search', 'read', 'skill', 'todo_write',
       'web_fetch', 'web_search', 'write',
     ])
     // The delegation exception is the only built-in allow name the shared

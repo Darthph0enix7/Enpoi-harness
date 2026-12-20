@@ -1209,6 +1209,8 @@ export interface Config {
   sameSessionBoost?: number
   /** Include the caller's own tool-trace rows in results; default false (report noise). */
   includeOwnTraces?: boolean
+  /** Default hit count when a caller omits `limit` (1–50, default 20). */
+  defaultLimit?: number
   /** Number of automatic hints on a user message; 0 disables them. */
   hintCount?: number
   /** Hint token budget. */

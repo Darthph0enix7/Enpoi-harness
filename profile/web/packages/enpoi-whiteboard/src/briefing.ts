@@ -15,10 +15,10 @@
 export const BRIEFING_HEADER = '## Project briefing'
 
 /** Default ceiling for the briefing block, independent of the model window. */
-export const DEFAULT_BRIEFING_MAX_TOKENS = 6_000
+export const DEFAULT_BRIEFING_MAX_TOKENS = 12_000
 
 /** Fraction of the child model window the briefing may use. */
-export const DEFAULT_BRIEFING_WINDOW_RATIO = 0.05
+export const DEFAULT_BRIEFING_WINDOW_RATIO = 0.08
 
 /** Floor so a tiny model still receives a usable briefing. */
 export const DEFAULT_BRIEFING_MIN_TOKENS = 600
@@ -59,7 +59,7 @@ export function estimateBriefingTokens(text: string): number {
 
 /**
  * Resolve the briefing token ceiling. An explicit setting always wins; else
- * `min(6k, 5% window)`, floored so small models still get the briefing.
+ * `min(12k, 8% window)`, floored so small models still get the briefing.
  * @param window - child model input window in tokens, when known.
  * @param override - explicit `context.subagents.briefingTokens`.
  * @returns a positive integer token ceiling.

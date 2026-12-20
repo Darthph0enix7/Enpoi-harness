@@ -1672,7 +1672,7 @@ export const EVIDENCE_CHILD_DENY = [
   'bash', 'edit', 'write', 'str_replace_editor', 'todo_write', 'plan_mode', 'goal',
   'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'ralph',
   'job_output', 'job_list', 'job_kill', 'skill', 'ask_user_question', 'memory_save',
-  'memory_search', 'memory_rescind', 'memory_confirm', 'interrupt_agent', 'list_agents', 'wait_agent',
+  'memory_search', 'memory_get', 'memory_rescind', 'memory_confirm', 'interrupt_agent', 'list_agents', 'wait_agent',
   // Harness authoring (seat guard) and reviewer-exec (the research child is not
   // a reviewer seat): refused at execution, so absent from the catalog.
   'plugin_manager', 'cordis_inspect', 'settings_describe', 'settings_mutate', 'review_run',

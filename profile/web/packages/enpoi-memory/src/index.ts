@@ -32,12 +32,13 @@ export const Config: Schema<Config> = Schema.object({
   compactionFactsMax: Schema.natural().min(1).max(40).default(12),
   compactionFactsNearDuplicate: Schema.number().step(0.01).min(0.5).max(1).default(0.8),
   scopeCompactionFactsToWorkspace: Schema.boolean().default(true),
+  factMaxChars: Schema.natural().min(100).max(50_000).default(8_000),
 })
 
 export function apply(ctx: Context, config: Partial<MemoryConfig> = {}): void {
   const cfg = resolveMemoryConfig(config)
   const db = openMemoryDb()
-  const pipeline = makePipeline(db)
+  const pipeline = makePipeline(db, { factMaxChars: cfg.factMaxChars })
 
   // Boot reconciliation (I10, doc 35 4.1): any crash-leftover tentative → orphaned.
   void pipeline.reconcileBoot().then(n => {

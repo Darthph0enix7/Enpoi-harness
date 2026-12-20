@@ -19,6 +19,8 @@ export interface MemoryConfig {
   compactionFactsNearDuplicate: number
   /** Restrict `origin = 'compaction'` rows in `memory_search` to the caller's workspace cwd. */
   scopeCompactionFactsToWorkspace: boolean
+  /** Maximum characters stored in one memory fact (clamped 100–50 000; default 8 000). */
+  factMaxChars: number
 }
 
 /** Documented defaults. */
@@ -28,6 +30,7 @@ export const MEMORY_CONFIG_DEFAULTS: MemoryConfig = {
   compactionFactsMax: 12,
   compactionFactsNearDuplicate: 0.8,
   scopeCompactionFactsToWorkspace: true,
+  factMaxChars: 8_000,
 }
 
 /** Clamp one number into an inclusive range, falling back on non-numbers. */
@@ -55,5 +58,6 @@ export function resolveMemoryConfig(config: Partial<MemoryConfig> | undefined): 
     scopeCompactionFactsToWorkspace: typeof config?.scopeCompactionFactsToWorkspace === 'boolean'
       ? config.scopeCompactionFactsToWorkspace
       : d.scopeCompactionFactsToWorkspace,
+    factMaxChars: Math.trunc(clamp(config?.factMaxChars, d.factMaxChars, 100, 50_000)),
   }
 }

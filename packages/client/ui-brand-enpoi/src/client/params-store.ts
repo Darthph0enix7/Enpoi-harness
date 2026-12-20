@@ -47,6 +47,8 @@ export interface OrchestrationParams {
   memory: {
     retrieverTopK: number
     retrieverCharBudget: number
+    retrieverItemChars: number
+    getMaxIds: number
   }
   oracle: {
     timeoutMs: number
@@ -99,8 +101,10 @@ export const PARAM_DEFAULTS: OrchestrationParams = {
     pruneTailChars: 1024,
   },
   memory: {
-    retrieverTopK: 10,
-    retrieverCharBudget: 1200,
+    retrieverTopK: 20,
+    retrieverCharBudget: 20_000,
+    retrieverItemChars: 4_000,
+    getMaxIds: 100,
   },
   oracle: {
     timeoutMs: 120_000,

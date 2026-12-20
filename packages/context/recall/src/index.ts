@@ -75,6 +75,8 @@ export interface Config {
   sameSessionBoost?: number
   /** Include the caller's own tool-trace rows in results; default false (report noise). */
   includeOwnTraces?: boolean
+  /** Default hit count when a caller omits `limit` (1–50, default 20). */
+  defaultLimit?: number
   /** Number of automatic hints on a user message; 0 disables them. */
   hintCount?: number
   /** Hint token budget. */
@@ -117,11 +119,12 @@ export const Config: z<Config> = z.object({
   supersededBoost: z.number().min(0).max(1).default(0.6),
   sameSessionBoost: z.number().min(1).default(1.1),
   includeOwnTraces: z.boolean().default(false),
-  hintCount: z.number().step(1).min(0).default(1),
-  hintTokens: z.number().step(1).min(0).default(400),
-  snippetChars: z.number().step(1).min(80).max(2_000).default(320),
-  hintThreshold: z.number().min(0).default(0.04),
-  hintGistChars: z.number().step(1).min(60).max(400).default(200),
+  defaultLimit: z.number().step(1).min(1).max(50).default(20),
+  hintCount: z.number().step(1).min(0).max(5).default(3),
+  hintTokens: z.number().step(1).min(0).default(1_200),
+  snippetChars: z.number().step(1).min(80).max(4_000).default(1_200),
+  hintThreshold: z.number().min(0).default(0.02),
+  hintGistChars: z.number().step(1).min(60).max(600).default(300),
   hintIntervalTurns: z.number().step(1).min(1).default(3),
   preEditHints: z.boolean().default(true),
   scope: z.union([z.const('session'), z.const('project')]).default('project'),
@@ -165,8 +168,8 @@ export class ContextRecallService extends Service {
   }
 
   /** Search recall, optionally scoped to one source family. */
-  async search(query: string, callerSessionId: string | undefined, source?: RecallSource) {
-    return await this.runtime.search(query, callerSessionId, source)
+  async search(query: string, callerSessionId: string | undefined, source?: RecallSource, options?: { limit?: number }) {
+    return await this.runtime.search(query, callerSessionId, source, options)
   }
 
   /** Index one durable memory fact into the caller's project index. */
@@ -477,7 +480,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   }
 
   const runtime: RecallToolRuntime = {
-    search: async (query, callerSessionId, source) => {
+    search: async (query, callerSessionId, source, options) => {
       const projectId = await projectIdForSessionId(callerSessionId)
       const index = await indexFor(projectId)
       // A search is the first live signal that this project needs vectors; kick
@@ -492,6 +495,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       }
       const result = searchRecall(index.store, query, queryVector, namespace, {
         ...cfg,
+        limit: options?.limit ?? cfg.defaultLimit,
         source,
         callerSessionId,
         now: new Date(),
@@ -537,7 +541,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     return backfillStatus(await storeFor(projectId), projectId)
   })
 
-  registerRecallTools(ctx, runtime, { memoryAlias: cfg.memoryAlias, snippetChars: cfg.snippetChars })
+  registerRecallTools(ctx, runtime, { memoryAlias: cfg.memoryAlias, snippetChars: cfg.snippetChars, defaultLimit: cfg.defaultLimit })
 
   ctx.on('session/event', (session, event) => { void observe(session, event) })
 
@@ -646,11 +650,12 @@ export function resolveConfig(config: Config = {}): RecallSettings {
     supersededBoost: config.supersededBoost ?? 0.6,
     sameSessionBoost: config.sameSessionBoost ?? 1.1,
     includeOwnTraces: config.includeOwnTraces ?? false,
-    hintCount: config.hintCount ?? 1,
-    hintTokens: config.hintTokens ?? 400,
-    snippetChars: config.snippetChars ?? 320,
-    hintThreshold: config.hintThreshold ?? 0.04,
-    hintGistChars: config.hintGistChars ?? 200,
+    defaultLimit: config.defaultLimit ?? 20,
+    hintCount: config.hintCount ?? 3,
+    hintTokens: config.hintTokens ?? 1_200,
+    snippetChars: config.snippetChars ?? 1_200,
+    hintThreshold: config.hintThreshold ?? 0.02,
+    hintGistChars: config.hintGistChars ?? 300,
     hintIntervalTurns: config.hintIntervalTurns ?? 3,
     preEditHints: config.preEditHints ?? true,
     scope: config.scope ?? 'project',

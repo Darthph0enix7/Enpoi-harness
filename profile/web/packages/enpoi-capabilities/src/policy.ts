@@ -256,7 +256,7 @@ export const SHIPPED_TOOL_DEFAULTS: Record<string, PermissionPolicy> = {
   'custom_research-fetch': 'allow', 'custom_research-verify': 'allow',
   todo_write: 'allow',
   run_code: 'allow',
-  memory_search: 'allow', memory_save: 'allow', memory_rescind: 'allow', memory_confirm: 'allow',
+  memory_search: 'allow', memory_get: 'allow', memory_save: 'allow', memory_rescind: 'allow', memory_confirm: 'allow',
   // Jarvis-owned memory store (renamed from the colliding memory_* names) and
   // the single read-only coding-memory search tool on the Jarvis seat.
   jarvis_memory_search: 'allow', jarvis_memory_save: 'allow', jarvis_memory_rescind: 'allow', jarvis_memory_confirm: 'allow',

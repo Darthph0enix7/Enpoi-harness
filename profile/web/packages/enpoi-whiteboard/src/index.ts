@@ -910,8 +910,10 @@ function registerTools(ctx: Context, config: ResolvedConfig): void {
   tools.register({
     name: 'board_read',
     description: [
-      'Read the project briefing board for this session tree: one free-form Markdown text shared by the root session and its subagents, plus its current version.',
-      'It is the durable project briefing — what the project is, its vision, where the code and docs live, conventions, and the current focus — kept short. Every write must carry the version returned here as baseVersion. Children read the root\'s board; use ctx_search for history, not the board.',
+      'Read the project briefing board for this session tree: one free-form Markdown document shared by the root session and its subagents, plus its current version.',
+      'The board is the durable project briefing and working memory: what the project is and its vision, where the code, docs and data live, conventions and constraints, settled decisions with their reasons, current focus, and open questions.',
+      'The board is injected into every subagent\'s system prompt automatically at spawn as `## Project briefing` (with the current Keeper state) and refreshed on that child\'s next step whenever the board changes; the root session sees it as `### Project briefing board` in its runtime context. Children therefore rely on it instead of rediscovering the project.',
+      'Use board_read for the exact current text and version before writing; every write carries that version as baseVersion. Use ctx_search for conversation history and memory_search for durable facts.',
     ].join(' '),
     parameters: { type: 'object', properties: {}, required: [] },
     output: {
@@ -937,7 +939,9 @@ function registerTools(ctx: Context, config: ResolvedConfig): void {
     name: 'board_write',
     description: [
       'Write the project briefing board for this session tree. Full replace: pass { text, baseVersion }. Literal edit: pass { old, new, baseVersion }; old must occur exactly once (same semantics as the file edit tool).',
-      'Keep it durable and short — what the fleet must not have to repeat, not a transcript; update it when the project changes, not every turn. A stale baseVersion returns a conflict with the current version — re-read and retry. A write over the board budget is refused with the current size, so shorten the text. Identical content is a no-op.',
+      'Make the board substantive and rich: project purpose and vision, key paths (code, docs, data, tools), conventions and constraints, decisions with their rationale, current focus, and open questions — multi-paragraph Markdown sections work well, while a small one-line board starves every child that depends on it.',
+      'Every local subagent receives the board automatically in its system prompt (`## Project briefing`, alongside the current Keeper state) at spawn and again on its next step when the board changes; the root session sees `### Project briefing board` in its runtime context. Update the board when something durable changes (a decision, path, constraint, or direction), not every turn; leave turn-by-turn history to ctx_search.',
+      'A stale baseVersion returns a conflict with the current version — re-read and retry. A write over the configured board budget is refused with the current size, so condense or move older detail into memory. Identical content is a no-op.',
     ].join(' '),
     parameters: {
       type: 'object',

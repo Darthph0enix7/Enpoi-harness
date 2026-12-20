@@ -207,12 +207,12 @@ export function resolveBudget(input: ResolveBudgetInput): ResolvedBudget {
   const targetRatio = budget.targetRatio ?? budget.postFoldRatio
   const target = Math.max(0, Math.round(override.target ?? soft * targetRatio))
   const tail = Math.max(0, Math.round(override.tail ?? soft * budget.tailRatio))
-  const boardMin = blockRatio(settings, 'board', 'min', 600)
-  const boardMax = blockRatio(settings, 'board', 'max', 3_000)
+  const boardMin = blockRatio(settings, 'board', 'min', 2_000)
+  const boardMax = blockRatio(settings, 'board', 'max', 12_000)
   const keeperMin = blockRatio(settings, 'keeper', 'blockMin', 2_000)
   const keeperMax = blockRatio(settings, 'keeper', 'blockMax', 16_000)
   const boardValue = Math.round(override.board
-    ?? clamp(soft * blockRatio(settings, 'board', 'ratio', 0.01), boardMin, boardMax))
+    ?? clamp(soft * blockRatio(settings, 'board', 'ratio', 0.05), boardMin, boardMax))
   const keeperValue = Math.round(override.keeper
     ?? clamp(soft * blockRatio(settings, 'keeper', 'blockRatio', 0.04), keeperMin, keeperMax))
   const digestBatch = Math.max(0, Math.round(

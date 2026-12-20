@@ -12,13 +12,13 @@ import {
 const settings: BriefingSettings = { enabled: true, defaultForRoles: true }
 
 describe('project briefing', () => {
-  it('scales the budget to the child window with a 6k ceiling and 600 floor', () => {
-    expect(resolveBriefingTokens(1_000_000)).toBe(6_000)
-    expect(resolveBriefingTokens(64_000)).toBe(3_200)
+  it('scales the budget to the child window with a 12k ceiling and 600 floor', () => {
+    expect(resolveBriefingTokens(1_000_000)).toBe(12_000)
+    expect(resolveBriefingTokens(64_000)).toBe(5_120)
     expect(resolveBriefingTokens(2_000)).toBe(600)
-    expect(resolveBriefingTokens(undefined)).toBe(6_000)
+    expect(resolveBriefingTokens(undefined)).toBe(12_000)
     expect(resolveBriefingTokens(64_000, 1_500)).toBe(1_500)
-    expect(resolveBriefingTokens(64_000, 0)).toBe(3_200)
+    expect(resolveBriefingTokens(64_000, 0)).toBe(5_120)
   })
 
   it('assembles board + keeper + pointers and omits empty parts', () => {

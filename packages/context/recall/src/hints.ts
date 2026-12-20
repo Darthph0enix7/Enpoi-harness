@@ -157,7 +157,7 @@ function hintPointer(hit: RecallHit): string {
     return `seq ${range} · ctx_expand${session} seqFrom=${hit.seqFrom}${to}`
   }
   if (typeof pointer.memoryId === 'string' && pointer.memoryId !== '') {
-    return `memory ${pointer.memoryId} · ctx_search source=memory`
+    return `memory ${pointer.memoryId} · memory_get ids=${JSON.stringify([pointer.memoryId])}`
   }
   return ''
 }
@@ -170,13 +170,13 @@ function hintPointer(hit: RecallHit): string {
  * @returns the rendered hint block, or undefined when nothing qualifies.
  */
 export function selectHints(result: SearchResult, visible: string, settings: HintSettings = {}): HintBlock | undefined {
-  // Cap automatic hints at 3: more than three weak references cost more tokens
-  // than they save the turn.
-  const count = Math.min(3, Math.max(0, settings.hintCount ?? 1))
+  // Cap automatic hints at 5: a larger batch still fits the hint token budget
+  // and gives the turn more expansion pointers without a model call.
+  const count = Math.min(5, Math.max(0, settings.hintCount ?? 3))
   if (count === 0) return undefined
-  const budget = Math.max(16, settings.hintTokens ?? 400)
-  const threshold = settings.hintThreshold ?? 0.04
-  const gistChars = Math.max(60, settings.hintGistChars ?? 200)
+  const budget = Math.max(16, settings.hintTokens ?? 1_200)
+  const threshold = settings.hintThreshold ?? 0.02
+  const gistChars = Math.max(60, settings.hintGistChars ?? 300)
   const query = normalizeForCompare(settings.query ?? '')
   const queryTokens = contentTokens(settings.query ?? '')
   const visibleNorm = normalizeForCompare(visible)
