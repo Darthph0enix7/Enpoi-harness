@@ -1,8 +1,18 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-20T02:58:02.170Z",
+  "generatedAt": "2026-12-20T04:45:38.728Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.61",
+      "commit": "746ac5d",
+      "releasedAt": "2026-12-20T04:19:35.000Z",
+      "notes": [
+        "fix(peer): bound no-target peer_sessions and peer_find fan-out with shared offline cache",
+        "fix(peer): keep 4s transport timeout for dashboard update/restart actions",
+        "fix(peer): bound peer_status device-list and peerAdmin.status probes; cache offline rows"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.60",
       "commit": "65d8b00",
@@ -593,16 +603,6 @@
       "notes": [
         "fix(sync): wire-compat check on incoming resolutions",
         "fix(connections): share conflict decisions and make re-key two-phase"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.15",
-      "commit": "27c067c",
-      "releasedAt": "2026-12-06T18:10:09.000Z",
-      "notes": [
-        "test(sync): order key enablement so the push assertion is deterministic",
-        "feat(connections): negotiate peer and sync format versions",
-        "fix(connections): removing a pair clears its sync state"
       ]
     }
   ]
