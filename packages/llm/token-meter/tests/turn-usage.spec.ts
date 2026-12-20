@@ -182,6 +182,39 @@ describe('deriveTurnTokenUsage', () => {
     expect(deriveTurnTokenUsage(completeAttempt(message(3, invalidUsage)))).toBeUndefined()
   })
 
+  it('normalizes an inclusive-input provider attempt to disjoint buckets', () => {
+    const inclusive = usage({
+      inputTokens: 1002,
+      outputTokens: 10,
+      totalTokens: 1012,
+      cacheReadTokens: 900,
+      cacheWriteTokens: 50,
+    })
+    expect(deriveTurnTokenUsage(completeAttempt(message(3, inclusive)))).toEqual({
+      uncachedInputTokens: 52,
+      outputTokens: 10,
+      totalTokens: 1012,
+      cacheReadTokens: 900,
+      cacheWriteTokens: 50,
+      routes: [{ provider: 'deepseek', model: 'deepseek-chat' }],
+    })
+    const disjoint = usage({
+      inputTokens: 2,
+      outputTokens: 803,
+      totalTokens: 252407,
+      cacheReadTokens: 250762,
+      cacheWriteTokens: 840,
+    })
+    expect(deriveTurnTokenUsage(completeAttempt(message(3, disjoint)))).toEqual({
+      uncachedInputTokens: 2,
+      outputTokens: 803,
+      totalTokens: 252407,
+      cacheReadTokens: 250762,
+      cacheWriteTokens: 840,
+      routes: [{ provider: 'deepseek', model: 'deepseek-chat' }],
+    })
+  })
+
   it('omits optional aggregates and routes unless every attempt reports them', () => {
     const events = [
       event(1, 'turn/start', { turn: 1 }),

@@ -440,10 +440,10 @@ describe('PiAiAdapter credential pools', () => {
   })
 
   it.each([
-    { name: 'a non-rotating rejection', failures: [100], message: 'invalid argument: bad schema', code: 'INVALID_REQUEST' },
-    { name: 'a keyless auth failure', failures: [100], message: '401 authentication failed', code: 'AUTH', keyless: true },
-    { name: 'pool exhaustion', failures: [200, 100], message: 'rate limit exceeded, retry later', code: 'PROVIDER_POOL_EXHAUSTED' },
-  ])('reports usage only from the terminal identity on $name', async ({ failures, message, code, keyless = false }) => {
+    { name: 'a non-rotating rejection', failures: [100], message: 'invalid argument: bad schema', code: 'INVALID_REQUEST', input: 100, output: 5, total: 105 },
+    { name: 'a keyless auth failure', failures: [100], message: '401 authentication failed', code: 'AUTH', keyless: true, input: 100, output: 5, total: 105 },
+    { name: 'pool exhaustion', failures: [200, 100], message: 'rate limit exceeded, retry later', code: 'PROVIDER_POOL_EXHAUSTED', input: 300, output: 10, total: 310 },
+  ])('accumulates usage from every billed identity on $name', async ({ failures, message, code, keyless = false, input, output, total }) => {
     const server = await mockServer(failures.map(input => ({
       rawEvents: [anthropicStart(input, 5), ...anthropicError(message, 2_500)],
     })))
@@ -459,11 +459,11 @@ describe('PiAiAdapter credential pools', () => {
         provider: 'deepseek', model: 'deepseek-flash', messages: [],
       })) chunks.push(chunk)
     })()).rejects.toMatchObject({ code, failure: { providerRetryAfterMs: 2_500 } })
-    expect(chunks).toEqual([{ type: 'usage', usage: expect.objectContaining({ inputTokens: 100, outputTokens: 5, totalTokens: 105 }) }])
+    expect(chunks).toEqual([{ type: 'usage', usage: expect.objectContaining({ inputTokens: input, outputTokens: output, totalTokens: total }) }])
     expect(server.requests).toHaveLength(failures.length)
   })
 
-  it('reports usage only from the answering identity after a billed identity failure rotates', async () => {
+  it('accumulates a billed identity failure with the answering identity after rotation', async () => {
     const server = await mockServer([
       { rawEvents: [anthropicStart(100, 5), ...anthropicError('rate limit exceeded, retry later', 2_500)] },
       { rawEvents: [
@@ -480,7 +480,7 @@ describe('PiAiAdapter credential pools', () => {
     const { chunks } = await collect(adapter, server.url)
 
     expect(chunks.filter(chunk => chunk.type === 'usage')).toEqual([
-      { type: 'usage', usage: expect.objectContaining({ inputTokens: 3, outputTokens: 1, totalTokens: 4 }) },
+      { type: 'usage', usage: expect.objectContaining({ inputTokens: 103, outputTokens: 6, totalTokens: 109 }) },
     ])
     expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
     expect(server.headers.map(headers => headers['x-api-key'])).toEqual(['key-a', 'key-b'])

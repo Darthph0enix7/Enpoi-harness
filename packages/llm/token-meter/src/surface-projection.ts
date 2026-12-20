@@ -1,96 +1,100 @@
 /**
- * The context-pressure projection's O(1) surface-token fold.
+ * Exact scalar surface-token fold shared by the context-pressure and
+ * context-breakdown projections.
  *
- * Its checkpoint keeps scalar totals rather than the retained surface used
- * by measurement. Replacements ride the compact
- * seam's shadow-price protocol: the metering event immediately before a
- * surface `replace` (`compaction/summary` or `compaction/prune`) states the
- * heuristic price of the exact replaced range, so the fold keeps a running
- * total plus at most one pending claim and never retains per-node prices.
- * The counts are exact by construction: producers derive them from the same
- * fixed estimator this module prices appends with. A replacement without an
- * armed claim folds with zero delta because bounded state cannot reconstruct
- * the replaced range; this preserves replay at the cost of possible drift.
+ * Both projections keep the ordered list of surviving surface nodes with their
+ * fixed-heuristic price. That is O(current surface), not O(log), and lets a
+ * replacement compute its exact signed delta from the nodes it actually
+ * shadows — regardless of which producer wrote the replacement. Producer
+ * shadow-price events (`compaction/summary` / `compaction/prune`) remain
+ * log-only telemetry and are intentionally not required for correctness.
  *
  * @module @deepseek-ai/dsh-token-meter/surface-projection
  */
 
 import { deriveEventMessage, isSurfaceEvent, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
-// Type-only: the `compaction/*` SessionEventMap merges (shadow-price events).
-import type {} from '@deepseek-ai/dsh-compaction'
 import { estimateMessage } from './estimate.ts'
 
-/**
- * One armed shadow price: the heuristic tokens of the surface range the
- * IMMEDIATELY following event replaces. Plain JSON — it is part of the
- * persisted unit state while armed.
- */
-export interface ShadowPriceClaim {
-  /** Declared inclusive first surface-node seq of the priced range. */
-  start: SessionSeq
-  /** Declared inclusive last surface-node seq of the priced range. */
-  end: SessionSeq
-  /** Heuristic tokens of the priced range under the fixed estimator. */
-  tokens: number
+/** One surviving surface node's durable identity and heuristic price. */
+export interface PricedSurfaceNode {
+  readonly seq: SessionSeq
+  readonly tokens: number
 }
 
-/** One event's effect on a running surface-token total. */
-export interface SurfaceTokensFold {
-  /** Signed change in the surface total; 0 for events off the surface. */
+/** Result of folding one committed event onto the priced surface. */
+export interface PricedSurfaceFold<N extends PricedSurfaceNode> {
+  /** Surface nodes after the event (same reference when unchanged). */
+  readonly nodes: N[]
+  /** Signed change in the surface token total. */
   readonly deltaTokens: number
-  /** Claim to carry into the next event; undefined when none survives. */
-  readonly claim: ShadowPriceClaim | undefined
+  /** Whether the event appended or replaced a surface node. */
+  readonly changed: boolean
+  /** Price of the inserted node, 0 when the event is not a surface change. */
+  readonly insertedTokens: number
+  /** Nodes removed by a replacement, in current surface order. */
+  readonly removed: N[]
 }
 
 /**
- * Fold one committed event onto a running surface-token total.
- *
- * A shadow-price event arms a claim; any other event expires it, and a
- * surface `replace` consumes the claim naming its exact range — the
- * producers append the metering event and the replacement synchronously
- * adjacent, so a surviving claim always prices the very next event.
- * A replace with no claim folds with zero delta because the bounded state
- * cannot reconstruct the replaced range. An armed claim for another range
- * still fails because the adjacent events contradict each other.
- * @param claim - the claim armed by the immediately preceding event, if any.
- * @param event - the next committed session event.
- * @returns the signed token delta and the claim state after this event.
- * @throws when a replacement arrives with an armed claim for a different
- *   range — the metering event was adjacent, so this is a live producer's
- *   shadow-price contract violation, not historical data, and must fail
- *   loud rather than let the total drift.
+ * Price one surface event with the fixed heuristic.
+ * @param event - committed surface event.
+ * @returns heuristic token count of the message the event contributes.
  */
-export function foldSurfaceProjection(
-  claim: ShadowPriceClaim | undefined,
+export function estimateSurfaceEventTokens(event: SessionEvent): number {
+  const message = deriveEventMessage(event)
+  return message === null ? 0 : estimateMessage(message)
+}
+
+/**
+ * Fold one event onto the ordered priced surface.
+ *
+ * Appends add the event's heuristic price. Replacements locate the exact
+ * current surface range, subtract the surviving nodes it shadows, insert the
+ * new node in place, and return the signed delta. Non-surface events leave the
+ * surface unchanged.
+ * @param nodes - current ordered surface node prices.
+ * @param event - next committed event.
+ * @param makeNode - build the consumer's node value for the new surface event.
+ * @returns the updated nodes and exact signed token movement.
+ * @throws when a replacement names a range absent from the current surface.
+ */
+export function foldSurfaceTokenNodes<N extends PricedSurfaceNode>(
+  nodes: readonly N[],
   event: SessionEvent,
-): SurfaceTokensFold {
-  if (event.type === 'compaction/summary' || event.type === 'compaction/prune') {
-    const { shadowedRange, shadowedTokenCount } = event.data
+  makeNode: (tokens: number, seq: SessionSeq, event: SessionEvent) => N,
+): PricedSurfaceFold<N> {
+  if (!isSurfaceEvent(event)) {
+    return { nodes: nodes as N[], deltaTokens: 0, changed: false, insertedTokens: 0, removed: [] }
+  }
+  const tokens = estimateSurfaceEventTokens(event)
+  const node = makeNode(tokens, event.seq, event)
+  const op = event.surfaceOp
+  if (op === 'append') {
     return {
-      deltaTokens: 0,
-      claim: {
-        start: SessionSeq(shadowedRange.start),
-        end: SessionSeq(shadowedRange.end),
-        tokens: shadowedTokenCount,
-      },
+      nodes: [...nodes, node],
+      deltaTokens: tokens,
+      changed: true,
+      insertedTokens: tokens,
+      removed: [],
     }
   }
-  if (!isSurfaceEvent(event)) return { deltaTokens: 0, claim: undefined }
-  const message = deriveEventMessage(event)
-  const tokens = message === null ? 0 : estimateMessage(message)
-  const op = event.surfaceOp
-  if (op === 'append') return { deltaTokens: tokens, claim: undefined }
-  // Sessions recorded before the shadow-price protocol log replacements with
-  // no adjacent metering event; the bounded state cannot reconstruct the
-  // replaced range's price, so fold those neutrally — historical replay
-  // degrades to drift instead of failing.
-  if (claim === undefined) return { deltaTokens: 0, claim: undefined }
-  if (claim.start !== op.startSeq || claim.end !== op.endSeq) {
+  const startIdx = nodes.findIndex(candidate => candidate.seq === op.startSeq)
+  const endIdx = nodes.findIndex(candidate => candidate.seq === op.endSeq)
+  if (startIdx === -1 || endIdx === -1 || startIdx > endIdx) {
     throw new Error(
-      `token surface: replace at seq ${event.seq} over range ${op.startSeq}-${op.endSeq} has no adjacent shadow price`
-      + ` (armed claim covers ${claim.start}-${claim.end})`,
+      `token surface: replace at seq ${String(event.seq)} has invalid current range ${String(op.startSeq)}-${String(op.endSeq)}`,
     )
   }
-  return { deltaTokens: tokens - claim.tokens, claim: undefined }
+  const removed = nodes.slice(startIdx, endIdx + 1)
+  const removedTokens = removed.reduce((total, candidate) => total + candidate.tokens, 0)
+  const next = [...nodes]
+  next.splice(startIdx, endIdx - startIdx + 1, node)
+  return {
+    nodes: next,
+    deltaTokens: tokens - removedTokens,
+    changed: true,
+    insertedTokens: tokens,
+    removed,
+  }
 }

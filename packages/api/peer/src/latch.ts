@@ -11,6 +11,7 @@
  */
 
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { normalizeTokenUsage } from '@deepseek-ai/dsh-token-meter/client'
 import type {
   PeerActor,
   PeerExecutionState,
@@ -532,7 +533,20 @@ function parseTokenUsage(value: Record<string, unknown>): PeerTokenUsage | undef
   const cacheRead = value.cacheReadTokens === undefined ? 0 : tokenCount(value.cacheReadTokens)
   const cacheWrite = value.cacheWriteTokens === undefined ? 0 : tokenCount(value.cacheWriteTokens)
   if (cacheRead === undefined || cacheWrite === undefined) return undefined
-  return { inputTokens: input, outputTokens: output, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite }
+  const total = tokenCount(value.totalTokens)
+  const normalized = normalizeTokenUsage({
+    inputTokens: input,
+    outputTokens: output,
+    ...total === undefined ? {} : { totalTokens: total },
+    cacheReadTokens: cacheRead,
+    cacheWriteTokens: cacheWrite,
+  })
+  return {
+    inputTokens: normalized.inputTokens,
+    outputTokens: normalized.outputTokens,
+    cacheReadTokens: cacheRead,
+    cacheWriteTokens: cacheWrite,
+  }
 }
 
 /** Accept one non-negative finite token count. */

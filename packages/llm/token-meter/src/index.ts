@@ -7,6 +7,7 @@
 import { Context, Service } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-compaction-image-offload/projection'
 import z from '@deepseek-ai/schemastery'
+import { normalizeTokenUsage } from '@deepseek-ai/dsh-llm/types'
 import type { LlmImageRequestPricing, LlmNativeFileInputs, LlmRuntime, Message, TokenUsage } from '@deepseek-ai/dsh-llm'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {
@@ -63,7 +64,8 @@ interface ReplayState {
 }
 
 /** Sum disjoint provider usage buckets without double-counting reasoning output. */
-function usageTokens(usage: TokenUsage): number {
+function usageTokens(reported: TokenUsage): number {
+  const usage = normalizeTokenUsage(reported)
   return usage.inputTokens
     + (usage.cacheReadTokens ?? 0)
     + (usage.cacheWriteTokens ?? 0)

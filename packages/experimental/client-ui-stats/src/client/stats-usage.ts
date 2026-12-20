@@ -1,5 +1,6 @@
 /** Token accounting helpers shared by the Statistics table's step and turn levels. */
 
+import { normalizeTokenUsage } from '@deepseek-ai/dsh-llm/types'
 import type { StatsUsage } from './stats-contract.ts'
 
 /**
@@ -9,6 +10,18 @@ import type { StatsUsage } from './stats-contract.ts'
  */
 export function isNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value)
+}
+
+/** Normalize a stored sample so inclusive-input providers count once. */
+function normalized(usage: StatsUsage | null): StatsUsage | null {
+  if (usage === null) return null
+  return normalizeTokenUsage({
+    inputTokens: usage.inputTokens ?? 0,
+    outputTokens: usage.outputTokens ?? 0,
+    ...usage.totalTokens === undefined ? {} : { totalTokens: usage.totalTokens },
+    ...usage.cacheReadTokens === undefined ? {} : { cacheReadTokens: usage.cacheReadTokens },
+    ...usage.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: usage.cacheWriteTokens },
+  })
 }
 
 /** Whether one usage object reported any token bucket. */
@@ -23,9 +36,10 @@ function reported(usage: StatsUsage | null): usage is StatsUsage {
  * @param usage - usage reported by one assistant message.
  * @returns prompt token count, or null when nothing was reported.
  */
-export function contextTokens(usage: StatsUsage | null): number | null {
-  if (!reported(usage)) return null
-  return (usage.inputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
+export function contextTokens(reportedUsage: StatsUsage | null): number | null {
+  if (!reported(reportedUsage)) return null
+  const usage = normalized(reportedUsage)
+  return ((usage?.inputTokens ?? 0) + (usage?.cacheReadTokens ?? 0) + (usage?.cacheWriteTokens ?? 0))
 }
 
 /**

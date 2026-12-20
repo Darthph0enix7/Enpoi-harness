@@ -1,5 +1,5 @@
 import { lastAssistantStreamChunk } from '@deepseek-ai/dsh-llm/assistant-stream'
-import type { AssistantMessage, TokenUsage } from '@deepseek-ai/dsh-llm/types'
+import { normalizeTokenUsage, type AssistantMessage, type TokenUsage } from '@deepseek-ai/dsh-llm/types'
 import type {} from '@deepseek-ai/dsh-llm-retry/types'
 import type { SessionEvent } from '@deepseek-ai/dsh-session/types'
 
@@ -78,10 +78,10 @@ function streamUsage(stream: SessionEvent<'assistant/message'>['data']['stream']
   return lastAssistantStreamChunk(stream, 'usage')?.usage
 }
 
-function normalizeUsage(usage: TokenUsage, route?: TurnTokenUsageRoute): NormalizedAttempt | undefined {
+function normalizeUsage(reported: TokenUsage, route?: TurnTokenUsageRoute): NormalizedAttempt | undefined {
   const {
     inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens, totalTokens,
-  } = usage
+  } = normalizeTokenUsage(reported)
   if (!isCount(inputTokens) || !isCount(outputTokens)) return undefined
   if (cacheReadTokens !== undefined && !isCount(cacheReadTokens)) return undefined
   if (cacheWriteTokens !== undefined && !isCount(cacheWriteTokens)) return undefined

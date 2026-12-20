@@ -4539,7 +4539,7 @@ export interface RuntimeProcessEvents {
 
 ## `@deepseek-ai/dsh-session-budget`
 
-- `source`: [`packages/guard/session-budget/src/index.ts:102`](../packages/guard/session-budget/src/index.ts)
+- `source`: [`packages/guard/session-budget/src/index.ts:103`](../packages/guard/session-budget/src/index.ts)
 
 ```ts config-catalog
 /** Plugin configuration. */

@@ -1216,7 +1216,7 @@ export class ContextV2Fold {
     runtime.lastPayload = prepared
     runtime.preparedAt = prepared.preparedAt
     runtime.budget = {
-      ...(prepared.window === undefined ? {} : { window: prepared.window }),
+      ...(prepared.window > 0 ? { window: prepared.window } : {}),
       soft: prepared.soft,
       hard: prepared.hard,
       target: prepared.target,
@@ -2500,7 +2500,7 @@ export class ContextV2Fold {
         trigger: 'pressure',
         retainTokens: applied.payload.target,
         thresholdTokens: applied.payload.soft,
-        contextWindow: applied.payload.window,
+        contextWindow: runtime.budget?.window ?? applied.payload.window,
         foldTier: 'Keeper',
         keeperStatus: 'late-upgrade',
         ...firstKeeper === undefined ? {} : {
