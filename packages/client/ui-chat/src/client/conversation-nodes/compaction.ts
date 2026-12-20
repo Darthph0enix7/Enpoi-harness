@@ -92,6 +92,7 @@ function buildNode(context: ConversationNodeContext<CompactionState>): Compactio
     ...(telemetryData?.fixedTokens === undefined ? {} : { fixedTokens: telemetryData.fixedTokens }),
     ...(telemetryData?.configuredTargetTokens === undefined ? {} : { configuredTargetTokens: telemetryData.configuredTargetTokens }),
     ...(telemetryData?.targetReached === undefined ? {} : { targetReached: telemetryData.targetReached }),
+    ...(telemetryData?.targetUnreachableReason === undefined ? {} : { targetUnreachableReason: telemetryData.targetUnreachableReason }),
     ...(telemetryData?.eligibleTurns === undefined ? {} : { eligibleTurns: telemetryData.eligibleTurns }),
     ...(telemetryData?.reclaimTokens === undefined ? {} : { reclaimTokens: telemetryData.reclaimTokens }),
     ...(telemetryData?.keeperRoute === undefined ? {} : { keeperRoute: telemetryData.keeperRoute }),

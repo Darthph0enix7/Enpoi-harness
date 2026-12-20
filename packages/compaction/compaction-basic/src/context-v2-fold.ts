@@ -31,7 +31,12 @@ import type { Session, SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session
 import { deriveEventMessage } from '@deepseek-ai/dsh-session/surface'
 import { estimateToolsTokens } from '@deepseek-ai/dsh-token-meter/estimate'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { CompactionFixedFloor, CompactionTelemetryData, CompactionTelemetryTrigger } from '@deepseek-ai/dsh-compaction'
+import type {
+  CompactionFixedFloor,
+  CompactionTargetUnreachableReason,
+  CompactionTelemetryData,
+  CompactionTelemetryTrigger,
+} from '@deepseek-ai/dsh-compaction'
 import type {
   CompactionId,
 } from '@deepseek-ai/dsh-compaction'
@@ -244,6 +249,8 @@ interface FoldPlanMeta {
   fixedTokens: number
   configuredTarget: number
   targetReached: boolean
+  /** Why the target stayed unreachable, when `targetReached` is false. */
+  targetUnreachableReason?: CompactionTargetUnreachableReason
   eligibleTurns: number
   reclaimTokens: number
   fixedFloor?: CompactionFixedFloor
@@ -390,6 +397,33 @@ function newestSupersededSeqs(session: Session): Map<string, number> {
   return newest
 }
 
+/**
+ * Known context-bearing source kinds that may legally carry `form: 'notice'`
+ * (a runtime snapshot in older logs, subagent settlements) and are therefore
+ * not one-off optimizer/job notices.
+ */
+const CONTEXT_BEARING_NOTICE_KINDS = new Set([
+  'subagent-settled',
+  'skill-invocation',
+  'time-context',
+  'schedule',
+  'approval',
+  'session-reference',
+  'subagent-request',
+  'goal',
+  ...SUPERSEDED_CONTEXT_KINDS,
+])
+
+/** Whether a surface user message is a one-off injected notice (foldable noise). */
+function isIgnorableNoticeEvent(event: SessionEvent): boolean {
+  if (event.type !== 'user/message') return false
+  const source = event.data.source as { kind?: string; form?: string }
+  if (source.form !== 'notice') return false
+  const kind = source.kind
+  if (kind === undefined || kind === 'user' || CONTEXT_BEARING_NOTICE_KINDS.has(kind)) return false
+  return true
+}
+
 /** Build the surface view (`FoldTurn[]`) from the live session surface. */
 export function collectFoldTurns(
   session: Session,
@@ -405,12 +439,44 @@ export function collectFoldTurns(
   const endAt = new Map<number, number>()
   let current: number | undefined
   let lastTurn: number | undefined
+  /** Turn that owned each seq when it was appended (for positional replacements). */
+  const seqTurn = new Map<number, number>()
 
   const ensure = (turn: number): void => {
     if (turnEvents.has(turn)) return
     turnOrder.push(turn)
     turnEvents.set(turn, [])
     turnNodes.set(turn, [])
+  }
+
+  /**
+   * Surface replacements (turn digests, compartments, stubs, replayed lineage)
+   * keep their old surface position but get a newer seq, often inside a later
+   * turn. Attach them to the turn whose seqs they replaced so a fold includes
+   * them in the span it already shadows positionally instead of re-appending
+   * them forever after every fold (W122).
+   */
+  const ownerTurnOf = (event: SessionEvent): number | undefined => {
+    const candidates: number[] = []
+    const sourceSeqs = (event as { sourceEventSeqs?: readonly number[] }).sourceEventSeqs
+    if (Array.isArray(sourceSeqs)) candidates.push(...sourceSeqs.map(Number))
+    const op = (event as { surfaceOp?: unknown }).surfaceOp
+    if (op !== undefined && typeof op === 'object' && op !== null) {
+      const record = op as { op?: unknown; startSeq?: unknown; endSeq?: unknown }
+      if (record.op === 'replace') {
+        if (typeof record.startSeq === 'number') candidates.push(record.startSeq)
+        if (typeof record.endSeq === 'number') candidates.push(record.endSeq)
+      }
+    }
+    if (event.type === 'user/message') {
+      const of = (event.data.source as { of?: unknown }).of
+      if (Array.isArray(of)) candidates.push(...of.map(Number))
+    }
+    for (const candidate of candidates) {
+      const turn = seqTurn.get(candidate)
+      if (turn !== undefined) return turn
+    }
+    return undefined
   }
 
   // Foldable surface nodes that appear between turns (a fold compartment, a
@@ -423,16 +489,18 @@ export function collectFoldTurns(
     const retention: RetentionClass = classifyEvent(event) ?? 'X'
     const sourceKind = event.type === 'user/message' ? event.data.source.kind : undefined
     const derived = sourceKind !== undefined && DERIVED_HISTORY_KINDS.has(sourceKind)
+    const notice = isIgnorableNoticeEvent(event)
     const superseded = sourceKind !== undefined && (
-      derived
+      derived || notice
       || (SUPERSEDED_CONTEXT_KINDS.has(sourceKind)
         && Number(event.seq) < (newestSuperseded.get(sourceKind) ?? Number(event.seq))))
     if ((retention === 'K' || retention === 'X') && !superseded) return
     if (event.type === 'system/message' || event.type === 'developer/message') return
     // A prior compartment/digest is a summary, not opaque runtime context:
     // keep its text as an S report so a deterministic or Keeper re-summary
-    // carries the compacted knowledge forward.
-    const kind: RetentionClass = derived ? 'S' : retention
+    // carries the compacted knowledge forward. One-off notices are foldable
+    // noise: shadow them without carrying their text into the compartment.
+    const kind: RetentionClass = derived ? 'S' : notice ? 'N' : retention
     const text = messageText(message)
     turnNodes.get(turn)?.push({
       seq: event.seq,
@@ -446,6 +514,7 @@ export function collectFoldTurns(
   for (let seq = 0; seq < session.seq; seq += 1) {
     const event = session.eventAt(seq as SessionSeq)
     if (event === undefined) continue
+    if (current !== undefined) seqTurn.set(seq, current)
     if (event.type === 'turn/start') {
       current = event.data.turn
       lastTurn = current
@@ -466,7 +535,12 @@ export function collectFoldTurns(
     if (current !== undefined) {
       ensure(current)
       turnEvents.get(current)?.push(event)
-      if (surface.has(event.seq)) attachNode(current, event)
+      if (surface.has(event.seq)) {
+        const owner = ownerTurnOf(event)
+        const target = owner ?? current
+        if (target !== current) ensure(target)
+        attachNode(target, event)
+      }
       continue
     }
     if (!surface.has(event.seq) || lastTurn === undefined) continue
@@ -477,11 +551,13 @@ export function collectFoldTurns(
     // pre-existing surface behavior when it was appended between turns.
     if (sourceKind === 'compact-checkpoint') continue
     const derived = DERIVED_HISTORY_KINDS.has(sourceKind)
+    const notice = isIgnorableNoticeEvent(event)
     const oldSnapshot = SUPERSEDED_CONTEXT_KINDS.has(sourceKind)
       && Number(event.seq) < (newestSuperseded.get(sourceKind) ?? Number(event.seq))
-    if (!derived && !oldSnapshot) continue
-    ensure(lastTurn)
-    attachNode(lastTurn, event)
+    if (!derived && !oldSnapshot && !notice) continue
+    const owner = ownerTurnOf(event) ?? lastTurn
+    ensure(owner)
+    attachNode(owner, event)
   }
 
   const turns: FoldTurn[] = []
@@ -675,6 +751,43 @@ export function trimAtHardBarriers(session: Session, span: FoldSpan): FoldSpan |
   for (const turn of span.turns) {
     for (const node of turn.nodes) nodeTokens.set(Number(node.seq), node.tokens)
   }
+  /**
+   * Section names each live (non-empty) system-message node updates, and
+   * whether it is a full prompt reset. A later system message touching the
+   * same section supersedes the earlier delta: the step-owned append cannot be
+   * re-emitted at a fold boundary, but an obsolete delta can be shadowed with
+   * zero information loss (W122).
+   */
+  const systemSectionsAt = (index: number): { names: readonly string[]; reset: boolean } | undefined => {
+    const seq = surface[index]
+    if (seq === undefined) return undefined
+    const event = session.eventAt(seq as SessionSeq)
+    if (event?.type !== 'system/message') return undefined
+    const message = (event.data as { message?: unknown } | undefined)?.message as {
+      content?: readonly unknown[]
+      source?: { kind?: string; reset?: boolean; complete?: boolean; sections?: readonly { name?: unknown }[] }
+    } | undefined
+    if (message === undefined || !Array.isArray(message.content) || message.content.length === 0) return undefined
+    const source = message.source
+    if (source?.kind !== 'system-prompt' || !Array.isArray(source.sections)) return undefined
+    const names = source.sections
+      .map(section => section?.name)
+      .filter((name): name is string => typeof name === 'string' && name.length > 0)
+    return { names, reset: source.reset === true || source.complete === true }
+  }
+  /** Whether every section an earlier system message updates is replaced later. */
+  const supersededSystemMessage = (index: number): boolean => {
+    const info = systemSectionsAt(index)
+    if (info === undefined || info.names.length === 0) return false
+    const later = new Set<string>()
+    for (let laterIndex = index + 1; laterIndex < surface.length; laterIndex += 1) {
+      const laterInfo = systemSectionsAt(laterIndex)
+      if (laterInfo === undefined) continue
+      if (laterInfo.reset) return true
+      for (const name of laterInfo.names) later.add(name)
+    }
+    return info.names.every(name => later.has(name))
+  }
   const blocks = (seq: number): boolean => {
     if (inSpan.has(seq)) return false
     const event = session.eventAt(seq as SessionSeq)
@@ -686,6 +799,8 @@ export function trimAtHardBarriers(session: Session, span: FoldSpan): FoldSpan |
       const data = (event as { data?: { message?: { content?: readonly unknown[] } } }).data
       const content = data?.message?.content
       if (Array.isArray(content) && content.length === 0) return false
+      const index = surface.indexOf(Number(seq))
+      if (index >= 0 && supersededSystemMessage(index)) return false
     }
     return true
   }
@@ -1101,6 +1216,7 @@ export class ContextV2Fold {
     runtime.lastPayload = prepared
     runtime.preparedAt = prepared.preparedAt
     runtime.budget = {
+      ...(prepared.window === undefined ? {} : { window: prepared.window }),
       soft: prepared.soft,
       hard: prepared.hard,
       target: prepared.target,
@@ -1243,6 +1359,8 @@ export class ContextV2Fold {
         span,
         turns.filter(turn => turn.finished).length,
         settings,
+        plan.span?.rawTokens,
+        plan.projectedWorkingSet <= effective.budget.target,
       ),
       fixedFloor: this.floorBreakdown(session, measurement, turns),
     }
@@ -1326,9 +1444,17 @@ export class ContextV2Fold {
       })
     }
     runtime.deterministic = deterministic
+    const payloadMeta: Omit<FoldPlanMeta, 'targetUnreachableReason'> = {
+      fixedTokens: planMeta.fixedTokens,
+      configuredTarget: planMeta.configuredTarget,
+      targetReached: planMeta.targetReached,
+      eligibleTurns: planMeta.eligibleTurns,
+      reclaimTokens: planMeta.reclaimTokens,
+      ...(planMeta.fixedFloor === undefined ? {} : { fixedFloor: planMeta.fixedFloor }),
+    }
     const payload: ContextFoldPreparedEventData = {
       trigger: options.trigger ?? 'soft',
-      window: effective.budget.hard,
+      window: effective.budget.window ?? effective.budget.hard,
       soft: effective.budget.soft,
       hard: effective.budget.hard,
       target: effective.budget.target,
@@ -1349,7 +1475,7 @@ export class ContextV2Fold {
       deterministic: true,
       attempt: runtime.machine.attempts,
       preparedAt: runtime.preparedAt,
-      ...planMeta,
+      ...payloadMeta,
     }
     session.append('context/fold-prepared', { prepared: payload }, { ignorable: true })
     runtime.lastPayload = payload
@@ -1581,6 +1707,8 @@ export class ContextV2Fold {
           span,
           turns.filter(turn => turn.finished).length,
           settings,
+          plan.span?.rawTokens,
+          plan.projectedWorkingSet <= effective.budget.target,
         ),
         fixedFloor: this.floorBreakdown(session, measurement, turns),
       }
@@ -1751,13 +1879,22 @@ export class ContextV2Fold {
       const kind = event.data.source.kind as string | undefined
       const derived = kind !== undefined && DERIVED_HISTORY_KINDS.has(kind)
       const superseded = kind !== undefined && SUPERSEDED_CONTEXT_KINDS.has(kind)
-      if (derived) {
+      // One-off notices are history, not live context: re-appending them on
+      // every fold replays days-old notices into the surface (W122).
+      if (isIgnorableNoticeEvent(event)) continue
+      // The legacy checkpoint keeps its verbatim re-append path when it was
+      // appended between turns (never attached to a turn).
+      if (kind === 'compact-checkpoint') {
         const key = surfaceNodeKey(event)
         if (presentKeys.has(key)) continue
         presentKeys.add(key)
         keep.set(value, event)
         continue
       }
+      // Derived history (digests, compartments) is foldable context that the
+      // new compartment already replaces; re-appending old digests made them
+      // multiply on every fold (W122).
+      if (derived) continue
       if (superseded) {
         if (kind === 'agent-instructions') {
           const scopes = scopeKeyOf(event)
@@ -1928,6 +2065,9 @@ export class ContextV2Fold {
           fixedTokens: runtime.planMeta.fixedTokens,
           configuredTargetTokens: runtime.planMeta.configuredTarget,
           targetReached: projectedTokensAfter <= budget.target,
+          ...(projectedTokensAfter <= budget.target ? {} : {
+            targetUnreachableReason: runtime.planMeta.targetUnreachableReason ?? 'history',
+          }),
           eligibleTurns: runtime.planMeta.eligibleTurns,
           reclaimTokens: Math.max(0, measuredBefore - after),
           ...runtime.planMeta.fixedFloor === undefined ? {} : { fixedFloor: runtime.planMeta.fixedFloor },
@@ -2497,6 +2637,8 @@ export class ContextV2Fold {
         span,
         turns.filter(turn => turn.finished).length,
         settings,
+        plan.span?.rawTokens,
+        plan.projectedWorkingSet <= effective.budget.target,
       ),
       fixedFloor: this.floorBreakdown(session, measurement, turns),
     }
@@ -2585,16 +2727,36 @@ export class ContextV2Fold {
     span: FoldSpan,
     eligibleTurns: number,
     settings: ContextSettings,
+    trimmedFromRawTokens?: number,
+    plannedReachedTarget?: boolean,
   ): FoldPlanMeta {
     const options = {
       detReportChars: settings.compartments.detReportChars,
       pasteKeepChars: settings.compartments.pasteKeepChars,
     }
     const projected = estimateCompartmentTokens(span.turns, options)
+    const targetReached = totalTokens - span.rawTokens + projected <= target
+    let targetUnreachableReason: CompactionTargetUnreachableReason | undefined
+    if (!targetReached) {
+      const unfolded = Math.max(0, totalTokens - fixedTokens - span.rawTokens)
+      const trimmed = trimmedFromRawTokens !== undefined && trimmedFromRawTokens > span.rawTokens
+      if (fixedTokens >= target) {
+        targetUnreachableReason = 'fixed-layers'
+      } else if (trimmed && plannedReachedTarget === true) {
+        targetUnreachableReason = 'barrier'
+      } else if (fixedTokens + unfolded >= target) {
+        targetUnreachableReason = 'protected-tail'
+      } else if (trimmed) {
+        targetUnreachableReason = 'barrier'
+      } else {
+        targetUnreachableReason = 'history'
+      }
+    }
     return {
       fixedTokens,
       configuredTarget,
-      targetReached: totalTokens - span.rawTokens + projected <= target,
+      targetReached,
+      ...(targetUnreachableReason === undefined ? {} : { targetUnreachableReason }),
       eligibleTurns,
       reclaimTokens: Math.max(0, span.rawTokens - projected),
     }
@@ -2860,9 +3022,18 @@ export class ContextV2Fold {
       tokens: compartment.tokens,
       deterministic: { id: compartment.id, title: compartment.title, tokens: compartment.tokens },
     }))
+    const sourceMeta = runtime.planMeta
+    const storedMeta: Partial<Omit<FoldPlanMeta, 'targetUnreachableReason'>> = sourceMeta === undefined ? {} : {
+      fixedTokens: sourceMeta.fixedTokens,
+      configuredTarget: sourceMeta.configuredTarget,
+      targetReached: sourceMeta.targetReached,
+      eligibleTurns: sourceMeta.eligibleTurns,
+      reclaimTokens: sourceMeta.reclaimTokens,
+      ...(sourceMeta.fixedFloor === undefined ? {} : { fixedFloor: sourceMeta.fixedFloor }),
+    }
     const payload: ContextFoldPreparedEventData = {
       trigger,
-      window: budget?.hard ?? 0,
+      window: budget?.window ?? budget?.hard ?? 0,
       soft: budget?.soft ?? 0,
       hard: budget?.hard ?? 0,
       target: budget?.target ?? 0,
@@ -2879,7 +3050,7 @@ export class ContextV2Fold {
       deterministic: true,
       attempt: runtime.machine.attempts,
       preparedAt: this.now(),
-      ...runtime.planMeta === undefined ? {} : runtime.planMeta,
+      ...storedMeta,
     }
     runtime.lastPayload = payload
     runtime.machine = {

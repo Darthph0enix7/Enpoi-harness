@@ -17,6 +17,9 @@ export type { CompactionId }
 /** Why one compaction transaction ran. */
 export type CompactionTelemetryTrigger = 'pressure' | 'soft' | 'hard' | 'overflow' | 'modelSwitch' | 'manual'
 
+/** Why a fold could not lower the working set to the effective target. */
+export type CompactionTargetUnreachableReason = 'fixed-layers' | 'protected-tail' | 'barrier' | 'history'
+
 /**
  * Bounded, independently readable compaction telemetry. This event is log-only
  * and always written with the `ignorable` envelope marker, so a reader that
@@ -82,6 +85,14 @@ export interface CompactionTelemetryData {
   configuredTargetTokens?: number
   /** Whether the applied span can reach the effective target. */
   targetReached?: boolean
+  /**
+   * Why the post-fold working set stayed above the effective target:
+   * `fixed-layers` (fixed layers alone exceed it), `protected-tail` (fixed
+   * layers plus the protected recent turns exceed it), `barrier` (a live
+   * instruction/step boundary split the planned span), or `history` (not
+   * enough foldable history remained).
+   */
+  targetUnreachableReason?: CompactionTargetUnreachableReason
   /** Finished L4 turns available to the plan. */
   eligibleTurns?: number
   /** Surface tokens the applied span reclaimed (raw minus compartment). */

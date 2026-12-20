@@ -137,10 +137,21 @@ export const CompactionItem = memo(function CompactionItem({
     ? `${(details.durationMs / 1000).toFixed(1)}s`
     : node.fold === undefined ? undefined : `${node.fold.seconds.toFixed(1)}s`
   const unreachable = details?.targetReached === false && details.configuredTargetTokens !== undefined
-    ? t('message.card.targetUnreachable', {
-      target: tokens(details.configuredTargetTokens),
-      fixed: tokens(details.fixedTokens ?? 0),
-    })
+    ? details.targetUnreachableReason === 'fixed-layers'
+      ? t('message.card.targetUnreachable', {
+        target: tokens(details.configuredTargetTokens),
+        fixed: tokens(details.fixedTokens ?? 0),
+      })
+      : details.targetUnreachableReason === 'protected-tail'
+        ? t('message.card.targetUnreachableProtected', { target: tokens(details.configuredTargetTokens) })
+        : details.targetUnreachableReason === 'barrier'
+          ? t('message.card.targetUnreachableBarrier', { target: tokens(details.configuredTargetTokens) })
+          : details.targetUnreachableReason === 'history'
+            ? t('message.card.targetUnreachableHistory', { target: tokens(details.configuredTargetTokens) })
+            : t('message.card.targetUnreachable', {
+              target: tokens(details.configuredTargetTokens),
+              fixed: tokens(details.fixedTokens ?? 0),
+            })
     : undefined
   const keeperFallback = details?.keeperRoute?.source === 'summarizer'
     ? t('message.card.keeperFallbackSummarizer')
