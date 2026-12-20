@@ -178,7 +178,7 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 }[T]
 ```
 
-Sources: [`packages/core/session/src/types.ts:691`](../packages/core/session/src/types.ts) · [`packages/core/session/src/types.ts:699`](../packages/core/session/src/types.ts) · [`packages/core/session/src/types.ts:722`](../packages/core/session/src/types.ts) · [`packages/core/session/src/types.ts:758`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:694`](../packages/core/session/src/types.ts) · [`packages/core/session/src/types.ts:702`](../packages/core/session/src/types.ts) · [`packages/core/session/src/types.ts:725`](../packages/core/session/src/types.ts) · [`packages/core/session/src/types.ts:761`](../packages/core/session/src/types.ts)
 
 ## Events
 
@@ -320,7 +320,7 @@ Source: [`packages/interaction/user-approval/src/index.ts:44`](../packages/inter
 'assistant/attempt': { turn: number; step: number; stream: AssistantStreamRecord[] }
 ```
 
-Source: [`packages/core/session/src/types.ts:414`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:417`](../packages/core/session/src/types.ts)
 
 <a id="assistantmessage--surface"></a>
 
@@ -350,7 +350,7 @@ Source: [`packages/core/session/src/types.ts:414`](../packages/core/session/src/
 
 Types: [TokenUsage](subsystems/llm-streaming.md)
 
-Source: [`packages/core/session/src/types.ts:400`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:403`](../packages/core/session/src/types.ts)
 
 ### `command/*`
 
@@ -667,7 +667,7 @@ Source: [`packages/deliverables/tool-present/src/types.ts:15`](../packages/deliv
 }
 ```
 
-Source: [`packages/core/session/src/types.ts:371`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:374`](../packages/core/session/src/types.ts)
 
 ### `feedback/*`
 
@@ -868,7 +868,7 @@ Source: [`packages/jobs/jobs/src/types.ts:64`](../packages/jobs/jobs/src/types.t
   }
 ```
 
-Source: [`packages/core/session/src/types.ts:633`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:636`](../packages/core/session/src/types.ts)
 
 <a id="llmbackground-usage--log-only"></a>
 
@@ -886,7 +886,7 @@ Source: [`packages/core/session/src/types.ts:633`](../packages/core/session/src/
 'llm/background-usage': LlmBackgroundUsageEventData
 ```
 
-Source: [`packages/core/session/src/types.ts:671`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:674`](../packages/core/session/src/types.ts)
 
 <a id="llmchain-switched--log-only"></a>
 
@@ -1015,7 +1015,7 @@ Source: [`packages/llm/llm-retry/src/quota-park.ts:104`](../packages/llm/llm-ret
 'request/context': RequestContext
 ```
 
-Source: [`packages/core/session/src/types.ts:464`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:467`](../packages/core/session/src/types.ts)
 
 <a id="requestheader--log-only"></a>
 
@@ -1034,7 +1034,7 @@ Source: [`packages/core/session/src/types.ts:464`](../packages/core/session/src/
 }
 ```
 
-Source: [`packages/core/session/src/types.ts:449`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:452`](../packages/core/session/src/types.ts)
 
 ### `revert/*`
 
@@ -1080,7 +1080,7 @@ Source: [`packages/core/session/src/types.ts:449`](../packages/core/session/src/
 }
 ```
 
-Source: [`packages/core/session/src/types.ts:557`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:560`](../packages/core/session/src/types.ts)
 
 <a id="revertfile-conflict--log-only"></a>
 
@@ -1112,7 +1112,7 @@ Source: [`packages/core/session/src/types.ts:557`](../packages/core/session/src/
 }
 ```
 
-Source: [`packages/core/session/src/types.ts:608`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:611`](../packages/core/session/src/types.ts)
 
 <a id="revertfile-intent--log-only"></a>
 
@@ -1135,7 +1135,7 @@ Source: [`packages/core/session/src/types.ts:608`](../packages/core/session/src/
 }
 ```
 
-Source: [`packages/core/session/src/types.ts:579`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:582`](../packages/core/session/src/types.ts)
 
 <a id="revertfile-result--log-only"></a>
 
@@ -1159,7 +1159,7 @@ Source: [`packages/core/session/src/types.ts:579`](../packages/core/session/src/
 }
 ```
 
-Source: [`packages/core/session/src/types.ts:592`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:595`](../packages/core/session/src/types.ts)
 
 <a id="revertiteration--log-only"></a>
 
@@ -1202,7 +1202,7 @@ Source: [`packages/core/session/src/types.ts:592`](../packages/core/session/src/
 }
 ```
 
-Source: [`packages/core/session/src/types.ts:522`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:525`](../packages/core/session/src/types.ts)
 
 <a id="revertstate--log-only"></a>
 
@@ -1225,7 +1225,7 @@ Source: [`packages/core/session/src/types.ts:522`](../packages/core/session/src/
 }
 ```
 
-Source: [`packages/core/session/src/types.ts:500`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:503`](../packages/core/session/src/types.ts)
 
 ### `sandbox/*`
 
@@ -1302,7 +1302,7 @@ Source: [`packages/schedule/schedule/src/types.ts:625`](../packages/schedule/sch
 'session/end-seed': { inherited?: true }
 ```
 
-Source: [`packages/core/session/src/types.ts:489`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:492`](../packages/core/session/src/types.ts)
 
 <a id="sessiontitle--log-only"></a>
 
@@ -1364,7 +1364,7 @@ Source: [`packages/session/session-log-deepseek/src/types.ts:96`](../packages/se
 'step/end': { turn: number; step: number }
 ```
 
-Source: [`packages/core/session/src/types.ts:361`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:364`](../packages/core/session/src/types.ts)
 
 <a id="stepstart--log-only"></a>
 
@@ -1375,7 +1375,7 @@ Source: [`packages/core/session/src/types.ts:361`](../packages/core/session/src/
 'step/start': { turn: number; step: number }
 ```
 
-Source: [`packages/core/session/src/types.ts:359`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:362`](../packages/core/session/src/types.ts)
 
 ### `subagent/*`
 
@@ -1449,7 +1449,7 @@ Source: [`packages/subagent/tool-subagent/src/model-selection-state.ts:12`](../p
 'system/message': { turn: number; step: number; message: SystemMessage }
 ```
 
-Source: [`packages/core/session/src/types.ts:389`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:392`](../packages/core/session/src/types.ts)
 
 ### `team/*`
 
@@ -1553,7 +1553,7 @@ Source: [`packages/todo/tool-todo/src/types.ts:33`](../packages/todo/tool-todo/s
 
 Types: [ToolCallId](subsystems/core.md)
 
-Source: [`packages/core/session/src/types.ts:420`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:423`](../packages/core/session/src/types.ts)
 
 <a id="toolptc-dispatch--log-only"></a>
 
@@ -1634,7 +1634,7 @@ Source: [`packages/core/tool-executor-ptc/src/types.ts:45`](../packages/core/too
 }
 ```
 
-Source: [`packages/core/session/src/types.ts:434`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:437`](../packages/core/session/src/types.ts)
 
 ### `turn/*`
 
@@ -1656,7 +1656,7 @@ Source: [`packages/core/session/src/types.ts:434`](../packages/core/session/src/
 
 Types: [TurnEndReason](subsystems/session.md)
 
-Source: [`packages/core/session/src/types.ts:357`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:360`](../packages/core/session/src/types.ts)
 
 <a id="turnstart--log-only"></a>
 
@@ -1672,7 +1672,7 @@ Source: [`packages/core/session/src/types.ts:357`](../packages/core/session/src/
 'turn/start': { turn: number }
 ```
 
-Source: [`packages/core/session/src/types.ts:348`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:351`](../packages/core/session/src/types.ts)
 
 ### `user/*`
 
@@ -1691,7 +1691,7 @@ Source: [`packages/core/session/src/types.ts:348`](../packages/core/session/src/
 'user/message': UserMessage
 ```
 
-Source: [`packages/core/session/src/types.ts:369`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:372`](../packages/core/session/src/types.ts)
 
 ### `verify/*`
 
@@ -1718,7 +1718,7 @@ Source: [`packages/core/session/src/types.ts:369`](../packages/core/session/src/
 }
 ```
 
-Source: [`packages/core/session/src/types.ts:680`](../packages/core/session/src/types.ts)
+Source: [`packages/core/session/src/types.ts:683`](../packages/core/session/src/types.ts)
 
 ### `web/*`
 
@@ -4420,7 +4420,7 @@ Sources: [`packages/subagent/subagent/src/continuation-messages.ts:24`](../packa
 
 SHA-256: `07e1a58c58b593f507b8e7f25723bb0aa42baae6e00f5ecfddf28cb1e64d3235`
 
-Sources: [`packages/compaction/compaction/src/types.ts:162`](../packages/compaction/compaction/src/types.ts) · [`packages/core/session/src/types.ts:647`](../packages/core/session/src/types.ts) · [`packages/llm/llm/src/index.ts:497`](../packages/llm/llm/src/index.ts) · [`packages/llm/llm/src/index.ts:499`](../packages/llm/llm/src/index.ts) · [`packages/llm/llm/src/types.ts:1095`](../packages/llm/llm/src/types.ts) · [`packages/session/session-title/src/types.ts:20`](../packages/session/session-title/src/types.ts) · [`packages/subagent/tool-subagent/src/model-selection.ts:12`](../packages/subagent/tool-subagent/src/model-selection.ts)
+Sources: [`packages/compaction/compaction/src/types.ts:162`](../packages/compaction/compaction/src/types.ts) · [`packages/core/session/src/types.ts:650`](../packages/core/session/src/types.ts) · [`packages/llm/llm/src/index.ts:497`](../packages/llm/llm/src/index.ts) · [`packages/llm/llm/src/index.ts:499`](../packages/llm/llm/src/index.ts) · [`packages/llm/llm/src/types.ts:1095`](../packages/llm/llm/src/types.ts) · [`packages/session/session-title/src/types.ts:20`](../packages/session/session-title/src/types.ts) · [`packages/subagent/tool-subagent/src/model-selection.ts:12`](../packages/subagent/tool-subagent/src/model-selection.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -6815,7 +6815,7 @@ Sources: [`packages/core/session/src/types.ts:291`](../packages/core/session/src
 
 SHA-256: `530da6c0267813bb4511af72883cc518834e624e3b3220a7062955fd57a788a6`
 
-Sources: [`packages/core/session/src/types.ts:333`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:336`](../packages/core/session/src/types.ts)
 
 One of:
 
@@ -7167,7 +7167,7 @@ Sources: [`packages/subagent/subagent/src/continuation-messages.ts:39`](../packa
 
 SHA-256: `335e242de1fcc17b6ca920fc420d71bec2d76e53e37955c00948b65ab77f05c5`
 
-Sources: [`packages/core/session/src/types.ts:722`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:725`](../packages/core/session/src/types.ts)
 
 One of:
 
@@ -8208,7 +8208,7 @@ Array of `unknown` (opaque).
 
 SHA-256: `51cfc1eb3e9c6319b847f2ee3c13bc8070abd9479ee08fd2200e0d7f4022dd9e`
 
-Sources: [`packages/core/session/src/types.ts:581`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:584`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -8289,7 +8289,7 @@ Sources: [`packages/interaction/commands/src/types.ts:105`](../packages/interact
 
 SHA-256: `e4c18e294232c3ba6c9f1999f168263cc55956147cfe4121720899be8e52edd1`
 
-Sources: [`packages/core/session/src/types.ts:420`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:423`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -8336,7 +8336,7 @@ Sources: [`packages/llm/llm/src/message.ts:159`](../packages/llm/llm/src/message
 
 SHA-256: `b8951c9a913145801d6682f174495ff9f20a942e014d69b1359061371e8e1b92`
 
-Sources: [`packages/core/session/src/types.ts:608`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:611`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -8376,7 +8376,7 @@ Sources: [`packages/deliverables/tool-present/src/types.ts:15`](../packages/deli
 
 SHA-256: `6e2bdce79741a98a13c0c384e654ead6321ba7b247dada921e20f7d38d2b525f`
 
-Sources: [`packages/core/session/src/types.ts:680`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:683`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -8438,7 +8438,7 @@ Array of [`{ capturedFormatVersion?, capturedThroughSeq, compacted, inputIndex, 
 
 SHA-256: `6376e7f7aa8cc0813e1ef8b7c2a7bb87a93c2cd04388c8a7b2532bf6010222eb`
 
-Sources: [`packages/core/session/src/types.ts:522`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:525`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -8456,7 +8456,7 @@ Sources: [`packages/core/session/src/types.ts:522`](../packages/core/session/src
 
 SHA-256: `c100ec2dc67cf2b28def6cc386af2732c192b180d94a13342746b41e3ed0c014`
 
-Sources: [`packages/core/session/src/types.ts:500`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:503`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -8469,7 +8469,7 @@ Sources: [`packages/core/session/src/types.ts:500`](../packages/core/session/src
 
 SHA-256: `594fec6d7e7e2a2cb9b1335b0370b0017b8fad2cbbc8eb3d53a2f41d92e114a1`
 
-Sources: [`packages/core/session/src/types.ts:634`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:637`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -8633,7 +8633,7 @@ Sources: [`packages/sdk/server/src/server.ts:63`](../packages/sdk/server/src/ser
 
 SHA-256: `3dfc785347fba5e3cc472fffa35c568e81ffca1f7cb4f6a312ddc67907d03e7b`
 
-Sources: [`packages/core/session/src/types.ts:649`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:652`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -8654,7 +8654,7 @@ Sources: [`packages/core/session/src/types.ts:649`](../packages/core/session/src
 
 SHA-256: `a81059ca06999da1e712414520c2c65e491d052fcf9640fae20aa38f0a5dc735`
 
-Sources: [`packages/core/session/src/types.ts:442`](../packages/core/session/src/types.ts) · [`packages/core/tool-executor-ptc/src/types.ts:27`](../packages/core/tool-executor-ptc/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:445`](../packages/core/session/src/types.ts) · [`packages/core/tool-executor-ptc/src/types.ts:27`](../packages/core/tool-executor-ptc/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -8862,7 +8862,7 @@ Array of [`{ description, name }`](#persistence-type-sha256-83079c8a3f733ac3fa60
 
 SHA-256: `8127343e3c88578a463c4ded73cc53ac3ee8e9b6c6ef278858d372cd23a92f4c`
 
-Sources: [`packages/core/session/src/types.ts:594`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:597`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -8934,7 +8934,7 @@ Sources: [`packages/compaction/compaction/src/types.ts:177`](../packages/compact
 
 SHA-256: `d773c079e6d9e3252dfd134e3220d421f1d75db9de0a6b0bf6720e2fafc62885`
 
-Sources: [`packages/core/session/src/types.ts:557`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:560`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -8952,7 +8952,7 @@ Sources: [`packages/core/session/src/types.ts:557`](../packages/core/session/src
 
 SHA-256: `bcf0caf62d964b2fcf5404bd5c909cfa9a21c3f3c96e6b7e36d9e33565223825`
 
-Sources: [`packages/core/session/src/types.ts:724`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:727`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -8993,7 +8993,7 @@ Sources: [`packages/core/session/src/types.ts:240`](../packages/core/session/src
 
 SHA-256: `5302e763151277614b97e77f00e3b326694c6c1247b916a20503c344dc970777`
 
-Sources: [`packages/core/session/src/types.ts:434`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:437`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -9048,7 +9048,7 @@ Sources: [`packages/compaction/context-engine/src/keeper-schema.ts:65`](../packa
 
 SHA-256: `ad0c38a0adb82a94c925456df41586d9b5f9202fca18593eae2213d4445b4585`
 
-Sources: [`packages/core/session/src/types.ts:449`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:452`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -9062,7 +9062,7 @@ Sources: [`packages/core/session/src/types.ts:449`](../packages/core/session/src
 
 SHA-256: `342907ce508a532ac6fa21cdaedb8fb636e2be2a914f858fcc86088dddb0d593`
 
-Sources: [`packages/core/session/src/types.ts:371`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:374`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -9117,7 +9117,7 @@ Sources: [`packages/compaction/context-engine/src/events.ts:51`](../packages/com
 
 SHA-256: `0b52320a463f07ca06dba6e2018902a09d76e683a64878305aefda0d0abb70aa`
 
-Sources: [`packages/core/session/src/types.ts:661`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:664`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -9171,7 +9171,7 @@ SHA-256: `e3e77b26f0148755a505f5b8ea843a3be117827d4703bb5754d9dc8ddbef521f`
 
 SHA-256: `17d1afb770d9941936130996da00dc86782cfef731d8d6526162c301256a4ac3`
 
-Sources: [`packages/core/session/src/types.ts:489`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:492`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -9214,7 +9214,7 @@ Sources: [`packages/core/session/src/types.ts:214`](../packages/core/session/src
 
 SHA-256: `4b6db96de3d0051419635b2b381ce7819c411cce223182b0d548c25e3803c3c1`
 
-Sources: [`packages/core/session/src/types.ts:400`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:403`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -10718,7 +10718,7 @@ Sources: [`packages/team/agent-team/src/types.ts:179`](../packages/team/agent-te
 
 SHA-256: `c460ea99c4124f01e9893c8febbcbd783cadb2d5b11f073ddcd8a9d7e5bf545d`
 
-Sources: [`packages/core/session/src/types.ts:389`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:392`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -10786,7 +10786,7 @@ SHA-256: `a408aa610f991ff3c5a60164145c756e551c38ef5c8faf136920738077fea7a7`
 
 SHA-256: `f2b139ca560f1a7bb44770fe76a56e4d51a56a6ffefd410a0edf6e4b567855bf`
 
-Sources: [`packages/core/session/src/types.ts:592`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:595`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -10799,7 +10799,7 @@ Sources: [`packages/core/session/src/types.ts:592`](../packages/core/session/src
 
 SHA-256: `ce1dc3fd5de67ced3b475abc3e2cfa5b51459f4b0223a108ce5f7dc78e193467`
 
-Sources: [`packages/core/session/src/types.ts:579`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:582`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -10849,7 +10849,7 @@ Sources: [`packages/interaction/permission-presets/src/index.ts:61`](../packages
 
 SHA-256: `bb8257cad8915850a7ebcb83479b9faf0c06aed6990dcacaa2aa3aa96ef82e48`
 
-Sources: [`packages/core/session/src/types.ts:357`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:360`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -10903,7 +10903,7 @@ Sources: [`packages/compaction/compaction/src/types.ts:244`](../packages/compact
 
 SHA-256: `b71c11dcc1e47b1fdd6b813beb45243757635a322dad21a93bd58cea1555a8f5`
 
-Sources: [`packages/core/session/src/types.ts:414`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:417`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -10917,7 +10917,7 @@ Sources: [`packages/core/session/src/types.ts:414`](../packages/core/session/src
 
 SHA-256: `ef11a3b7fa2033ae4279545ff8a8a2ee4e301b9b73e5b91654c48e6d08283545`
 
-Sources: [`packages/core/session/src/types.ts:359`](../packages/core/session/src/types.ts) · [`packages/core/session/src/types.ts:361`](../packages/core/session/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:362`](../packages/core/session/src/types.ts) · [`packages/core/session/src/types.ts:364`](../packages/core/session/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -10968,7 +10968,7 @@ Sources: [`packages/todo/tool-todo/src/types.ts:33`](../packages/todo/tool-todo/
 
 SHA-256: `f90eb4ab2d3897bc20c521a038e3119d581f791ec974b1a0004f63a8ab9e232d`
 
-Sources: [`packages/core/session/src/types.ts:348`](../packages/core/session/src/types.ts) · [`packages/deliverables/workspace-changes/src/types.ts:106`](../packages/deliverables/workspace-changes/src/types.ts)
+Sources: [`packages/core/session/src/types.ts:351`](../packages/core/session/src/types.ts) · [`packages/deliverables/workspace-changes/src/types.ts:106`](../packages/deliverables/workspace-changes/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
