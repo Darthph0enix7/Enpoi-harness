@@ -1367,6 +1367,14 @@ function parseRequest(input, options = {}) {
       keys(input, ["type", "requestId"], ["type", "requestId"]);
       return { type: "tools.list", requestId: requestId(input.requestId) };
     }
+    case "capabilities.get": {
+      keys(input, ["type", "requestId", "depth"], ["type", "requestId"]);
+      return {
+        type: "capabilities.get",
+        requestId: requestId(input.requestId),
+        ...input.depth === void 0 ? {} : { depth: integer(input.depth, "depth", 1, 5) }
+      };
+    }
     case "tool.call": {
       keys(
         input,
@@ -1418,6 +1426,146 @@ function parseClientFrame(input) {
     return { type: "stream.hello", ...input.cursor === void 0 ? {} : { cursor: integer(input.cursor, "cursor", 0) } };
   }
   fail(`unknown frame type "${String(input.type)}"`);
+}
+
+// src/trace.ts
+var REDACTED = "[redacted]";
+var SECRET_PATTERNS = [
+  /\bsk-[A-Za-z0-9_-]{12,}/gu,
+  /\bghp_[A-Za-z0-9]{16,}/gu,
+  /\bgithub_pat_[A-Za-z0-9_]{16,}/gu,
+  /\bAKIA[0-9A-Z]{16}\b/gu,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}/gu,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/gu,
+  /\bBearer\s+\S{12,}/giu,
+  /(?<=(?:api(?:_|-)?key|token|secret|password|passwd|authorization)"?\s*[=:]\s*"?)[^\s,;'"]{6,}/giu
+];
+function redactSecrets(text2) {
+  if (typeof text2 !== "string" || text2.length === 0) return "";
+  let output2 = text2.replace(/(\bhttps?:\/\/)([^/\s@]+)@/giu, `$1${REDACTED}@`);
+  for (const pattern of SECRET_PATTERNS) output2 = output2.replace(pattern, REDACTED);
+  return output2;
+}
+var COMPLETENESS_KEY = Symbol.for("dsh.enpoi.jarvis.traceCompleteness");
+var TraceSnapshot = class _TraceSnapshot extends Array {
+  static get [Symbol.species]() {
+    return _TraceSnapshot;
+  }
+  slice(start, end) {
+    const copy = super.slice(start, end);
+    const meta = completenessOf(this);
+    if (meta !== void 0) defineCompleteness(copy, meta);
+    return copy;
+  }
+};
+function defineCompleteness(target, meta) {
+  Object.defineProperty(target, COMPLETENESS_KEY, {
+    value: meta,
+    enumerable: false,
+    configurable: true,
+    writable: false
+  });
+}
+function completenessOf(target) {
+  if (target === null || typeof target !== "object") return void 0;
+  const value = target[COMPLETENESS_KEY];
+  if (value === null || typeof value !== "object") return void 0;
+  const row = value;
+  if (typeof row.totalSeen !== "number" || typeof row.dropped !== "number" || typeof row.pending !== "number" || typeof row.returned !== "number" || typeof row.complete !== "boolean" || typeof row.coverage !== "number") return void 0;
+  return row;
+}
+function traceCompletenessOf(trace) {
+  return completenessOf(trace);
+}
+var TraceRecorder = class {
+  /** @param maxEntries - hard cap; the oldest rows are dropped first. */
+  constructor(maxEntries) {
+    this.maxEntries = maxEntries;
+  }
+  nextSeq = 0;
+  totalSeen = 0;
+  dropped = 0;
+  rows = /* @__PURE__ */ new Map();
+  /**
+   * Reserve a slot in call-start order.
+   * @param tool - tool name as called.
+   * @returns a sequence token for {@link complete}.
+   */
+  begin(tool) {
+    this.totalSeen += 1;
+    const seq = this.nextSeq++;
+    this.rows.set(seq, { tool: safeText(tool, 160), context: [], outcome: "ok", durationMs: 0, done: false });
+    this.trim();
+    return seq;
+  }
+  /** Complete one reserved slot with its outcome, duration and extracted context. */
+  complete(seq, result) {
+    const row = this.rows.get(seq);
+    if (row === void 0) return;
+    row.context = sanitizeContext(result.context);
+    row.outcome = result.outcome === "error" ? "error" : "ok";
+    row.durationMs = Number.isFinite(result.durationMs) && result.durationMs > 0 ? Math.round(result.durationMs) : 0;
+    row.done = true;
+  }
+  /** Current completeness metadata (dropped/pending/coverage over the live rows). */
+  completeness() {
+    let returned = 0;
+    let pending = 0;
+    for (const row of this.rows.values()) {
+      if (row.done) returned += 1;
+      else pending += 1;
+    }
+    const complete = this.dropped === 0 && pending === 0;
+    const coverage = this.totalSeen === 0 ? 1 : Math.max(0, Math.min(1, Math.round(returned / this.totalSeen * 1e4) / 1e4));
+    return { totalSeen: this.totalSeen, dropped: this.dropped, pending, returned, complete, coverage };
+  }
+  /** Detach the completed entries in call order with completeness metadata attached. */
+  snapshot() {
+    const out = new TraceSnapshot();
+    for (const row of this.rows.values()) {
+      if (!row.done) continue;
+      out.push({
+        tool: redactSecrets(row.tool),
+        context: row.context.map((entry) => ({
+          kind: entry.kind,
+          value: redactSecrets(entry.value),
+          ...entry.source === void 0 ? {} : { source: entry.source }
+        })),
+        outcome: row.outcome,
+        durationMs: row.durationMs
+      });
+    }
+    defineCompleteness(out, this.completeness());
+    return out;
+  }
+  trim() {
+    const max = Math.max(1, Math.min(200, Math.floor(this.maxEntries)));
+    while (this.rows.size > max) {
+      const oldest = this.rows.keys().next().value;
+      if (oldest === void 0) break;
+      this.rows.delete(oldest);
+      this.dropped += 1;
+    }
+  }
+};
+function safeText(value, max) {
+  const trimmed = value.trim();
+  return trimmed.length <= max ? trimmed : trimmed.slice(0, max);
+}
+function sanitizeContext(context2) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const entry of context2.slice(0, 24)) {
+    const kind = safeText(entry.kind, 64);
+    const value = safeText(redactSecrets(entry.value), 1e3);
+    if (kind === "" || value === "") continue;
+    const source = typeof entry.source === "string" && entry.source.trim() !== "" ? safeText(redactSecrets(entry.source), 32) : void 0;
+    const key = `${kind}\0${value}\0${source ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ kind, value, ...source === void 0 ? {} : { source } });
+  }
+  return out;
 }
 
 // src/core.ts
@@ -1638,6 +1786,12 @@ var WorkerCore = class {
    */
   async handle(request) {
     if (request.type === "status.get") return this.status();
+    if (request.type === "capabilities.get") {
+      const depth = Math.max(1, Math.min(5, Math.floor(request.depth ?? 1)));
+      const manifest = this.options.capabilities?.(depth);
+      if (manifest === void 0) throw new ProtocolError("capability/unavailable", "this plugin build has no capability manifest provider");
+      return { type: "capabilities.result", requestId: request.requestId, depth, capabilities: manifest };
+    }
     if (request.type === "tools.list" || request.type === "tool.call") {
       const gateway = this.options.toolGateway;
       if (gateway === void 0) throw new ProtocolError("tool/unavailable", "this plugin build has no direct tool gateway");
@@ -1831,6 +1985,18 @@ var WorkerCore = class {
       ...(() => {
         const embed = this.options.embedStatus?.();
         return embed === void 0 ? {} : { embed };
+      })(),
+      ...(() => {
+        if (settings.statusCapabilities !== true) return {};
+        const capabilities = this.options.capabilities?.(1);
+        return {
+          ...capabilities === void 0 ? {} : { capabilities },
+          limits: {
+            goalMaxChars: settings.goalMaxChars ?? DEFAULT_GOAL_MAX_CHARS,
+            unit: "characters"
+          },
+          protocolExtensions: protocolExtensionSwitches(settings)
+        };
       })()
     };
   }
@@ -1943,9 +2109,14 @@ var WorkerCore = class {
         extras.suggestions = suggestions.slice(0, 64).map((suggestion) => prepareSuggestionForWire(suggestion, extended));
       }
     }
-    if (settings.resultTrace === true) {
+    if (settings.resultTrace === true || settings.resultTraceCompleteness === true) {
       const trace = this.executor.traceFor?.(jobId2);
-      if (trace !== void 0 && trace.length > 0) extras.trace = trace.slice(-200);
+      if (trace !== void 0) {
+        if (settings.resultTrace === true && trace.length > 0) extras.trace = trace.slice(-200);
+        if (settings.resultTraceCompleteness === true) {
+          extras.traceCompleteness = traceCompletenessOf(trace) ?? fallbackTraceCompleteness(trace, this.toolCalls.get(jobId2) ?? 0);
+        }
+      }
     }
     if (settings.resultEffectsDetail === true) {
       const reason = this.effectUnknownReasonFor(jobId2);
@@ -2273,6 +2444,30 @@ function jobSummary(job) {
     ...job.goal.length > 0 ? { goal: job.goal.length > 200 ? `${job.goal.slice(0, 200)}` : job.goal } : {}
   };
 }
+function protocolExtensionSwitches(settings) {
+  const read = settings;
+  const names = [
+    "resultLearning",
+    "resultSuggestionDetail",
+    "resultTrace",
+    "resultUsageDetail",
+    "statusNotes",
+    "quotaActivity",
+    "resultEffectsDetail",
+    "resultOutcome",
+    "sessionChanged",
+    "statusCapabilities",
+    "resultTraceCompleteness"
+  ];
+  return Object.fromEntries(names.map((name2) => [name2, read[name2] === true]));
+}
+function fallbackTraceCompleteness(trace, callCount) {
+  const returned = trace.length;
+  const totalSeen = Math.max(returned, Number.isFinite(callCount) && callCount > 0 ? Math.floor(callCount) : 0);
+  const pending = Math.max(0, totalSeen - returned);
+  const coverage = totalSeen === 0 ? 1 : Math.round(returned / totalSeen * 1e4) / 1e4;
+  return { totalSeen, dropped: 0, pending, returned, complete: pending === 0, coverage };
+}
 function requestHash(value) {
   const seen = /* @__PURE__ */ new WeakSet();
   const canonical2 = (input) => {
@@ -2286,17 +2481,2280 @@ function requestHash(value) {
   return canonical2(value);
 }
 
-// src/capabilities.ts
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+// src/tool-call.ts
+import { Context } from "@deepseek-ai/cordis";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { randomUUID as randomUUID2 } from "node:crypto";
+var ALWAYS_EXCLUDED_TOOLS = ["tool_groups", "run_code"];
+var DEFAULT_EXCLUDED_TOOLS = [
+  ...ALWAYS_EXCLUDED_TOOLS,
+  "cordis_inspect",
+  "plugin_manager",
+  "settings_describe",
+  "settings_mutate"
+];
+var DEFAULT_TOOL_CALL_SETTINGS = {
+  defaultTimeoutMs: 3e4,
+  maxTimeoutMs: 6e5,
+  maxContentBytes: 262144,
+  runnerIdleMs: 3e5,
+  excludedTools: DEFAULT_EXCLUDED_TOOLS,
+  auditMaxBytes: 5 * 1024 * 1024,
+  auditRotations: 3
+};
+var MAX_CACHE_ENTRIES = 500;
+var CACHE_TTL_MS = 24 * 60 * 60 * 1e3;
+var MAX_DESCRIPTION = 4096;
+function isRecord3(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function bounded(value, max) {
+  return value.length <= max ? value : `${value.slice(0, max - 1)}\u2026`;
+}
+function redactAuditText(input) {
+  return input.replace(/\b(Bearer)\s+[A-Za-z0-9._~+/=-]{8,}/gu, "$1 [redacted]").replace(/((?:authorization|api[_-]?key|token|secret|password|passwd|cookie)["']?\s*[:=]\s*)["']?[^\s"',}]{4,}/giu, "$1[redacted]").replace(/\b[A-Za-z0-9_-]{32,}\b/gu, "[redacted]");
+}
+function summarizeShape(raw, depth = 0) {
+  if (raw === null || raw === void 0) return "null";
+  if (Array.isArray(raw)) return `[${String(raw.length)} items]`;
+  if (typeof raw === "object") {
+    if (depth >= 2) return "{\u2026}";
+    const keys2 = Object.keys(raw);
+    if (keys2.length === 0) return "{}";
+    const parts = keys2.slice(0, 12).map((key) => `${key}:${typeof raw[key]}`);
+    return `{${parts.join(", ")}${keys2.length > 12 ? ", \u2026" : ""}}`;
+  }
+  if (typeof raw === "string") return `string(${String(raw.length)})`;
+  return typeof raw;
+}
+function isExcluded(name2, patterns) {
+  if (ALWAYS_EXCLUDED_TOOLS.includes(name2)) return true;
+  return patterns.some((pattern) => matchesToolPattern(name2, pattern));
+}
+function directHandlersFor(ctx) {
+  try {
+    const root = ctx?.[Context.root] ?? ctx;
+    const registry = globalThis[Symbol.for("dsh.enpoi.toolGroupsDirect")];
+    const seats = registry?.get(root);
+    return seats === void 0 ? [] : [...seats.values()];
+  } catch {
+    return [];
+  }
+}
+var ToolCallGateway = class {
+  constructor(options) {
+    this.options = options;
+    this.now = options.now ?? Date.now;
+  }
+  now;
+  runners = /* @__PURE__ */ new Map();
+  sessionQueues = /* @__PURE__ */ new Map();
+  inflight = /* @__PURE__ */ new Map();
+  cache = /* @__PURE__ */ new Map();
+  cacheLoaded = false;
+  saveChain = Promise.resolve();
+  disposed = false;
+  get cacheFile() {
+    return join(dirname(this.options.auditFile), "tool-calls-cache.json");
+  }
+  settings() {
+    const configured = this.options.settings();
+    return {
+      defaultTimeoutMs: Math.max(1, Math.min(configured.maxTimeoutMs, configured.defaultTimeoutMs)),
+      maxTimeoutMs: Math.max(1, configured.maxTimeoutMs),
+      maxContentBytes: Math.max(256, configured.maxContentBytes),
+      runnerIdleMs: Math.max(0, configured.runnerIdleMs),
+      excludedTools: configured.excludedTools,
+      auditMaxBytes: Math.max(1024, configured.auditMaxBytes),
+      auditRotations: Math.max(0, Math.floor(configured.auditRotations))
+    };
+  }
+  tools() {
+    const tools = this.options.ctx.get("tools");
+    if (tools === void 0) throw new Error("the tool registry is unavailable");
+    return tools;
+  }
+  agents() {
+    const agents = this.options.ctx.get("agents");
+    if (agents === void 0) throw new Error("the agent registry is unavailable");
+    return agents;
+  }
+  controller() {
+    const controller = this.options.ctx.get("sessionController");
+    if (controller === void 0) throw new Error("the session controller is unavailable");
+    return controller;
+  }
+  /** Current automation run id for one runner session, for the hub MCP header. */
+  automationRunForSession(sessionId) {
+    if (sessionId === void 0) return void 0;
+    for (const runner of this.runners.values()) {
+      if (runner.sessionId === sessionId) return runner.runId;
+    }
+    return void 0;
+  }
+  /** Whether a session id is a tracked automation runner. */
+  isRunnerSession(sessionId) {
+    if (sessionId === void 0) return false;
+    for (const runner of this.runners.values()) if (runner.sessionId === sessionId) return true;
+    return false;
+  }
+  /**
+   * List the effective Jarvis seat tool surface with JSON schemas.
+   * @param request - validated `tools.list` request.
+   * @returns the `tools.list.result` reply.
+   */
+  async list(request) {
+    const timeout = 3e4;
+    let agents = [];
+    try {
+      agents = await this.surfaceAgents(AbortSignal.timeout(timeout));
+    } catch (error) {
+      throw new ProtocolError("tool/unavailable", `Jarvis tool surface is unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    const registry = this.tools();
+    const excluded = this.settings().excludedTools;
+    const merged = /* @__PURE__ */ new Map();
+    for (const agent of agents) {
+      let schemas;
+      try {
+        schemas = registry.schemas(agent);
+      } catch {
+        if (merged.size === 0 && agents.length === 1) {
+          throw new ProtocolError("tool/unavailable", "tool schemas could not be read");
+        }
+        continue;
+      }
+      for (const schema of schemas) {
+        if (isExcluded(schema.name, excluded)) continue;
+        if (!merged.has(schema.name)) merged.set(schema.name, { schema, agent });
+      }
+      for (const schema of this.directToolSchemas(agent)) {
+        if (isExcluded(schema.name, excluded)) continue;
+        if (!merged.has(schema.name)) merged.set(schema.name, { schema, agent });
+      }
+    }
+    if (merged.size === 0 && agents.length === 1) {
+      throw new ProtocolError("tool/unavailable", "tool schemas could not be read");
+    }
+    const tools = [...merged.values()].map(({ schema, agent }) => {
+      let definition;
+      try {
+        definition = registry.get?.(schema.name, agent);
+      } catch {
+        definition = void 0;
+      }
+      const metadata = toolReadOnlyMetadata(schema.name, definition, DEFAULT_READ_ONLY_TOOLS, this.options.hubReadOnlyTools?.() ?? DEFAULT_HUB_READ_ONLY_TOOLS);
+      return {
+        name: schema.name,
+        description: bounded(schema.description ?? "", MAX_DESCRIPTION),
+        inputSchema: isRecord3(schema.parameters) ? schema.parameters : { type: "object" },
+        readOnly: metadata.readOnly,
+        ...metadata.readOnlyHint === void 0 ? {} : { readOnlyHint: metadata.readOnlyHint }
+      };
+    }).sort((left, right) => left.name.localeCompare(right.name));
+    return { type: "tools.list.result", requestId: request.requestId, seat: "jarvis", tools };
+  }
+  /** Names the mounted tool-groups presets allow for direct calls on this agent. */
+  directCallableNames(agent) {
+    const names = /* @__PURE__ */ new Set();
+    for (const handler of directHandlersFor(this.options.ctx)) {
+      try {
+        for (const name2 of handler.callable(agent) ?? []) names.add(name2);
+      } catch {
+      }
+    }
+    return names;
+  }
+  /**
+   * Schemas for seat-allowed on-demand tools that the model-facing surface
+   * hides: the hub may list and call them without attaching the group.
+   */
+  directToolSchemas(agent) {
+    const names = this.directCallableNames(agent);
+    if (names.size === 0) return [];
+    const tools = this.tools();
+    let all;
+    try {
+      all = tools.definitions !== void 0 ? tools.definitions() : tools.schemas();
+    } catch {
+      return [];
+    }
+    return all.filter((schema) => names.has(schema.name));
+  }
+  /**
+   * Execute one direct tool call (in-job or jobless runner), idempotent by
+   * requestId.
+   * @param request - validated `tool.call` request.
+   * @returns the `tool.result` reply.
+   */
+  async call(request) {
+    const hash = requestHash(request);
+    this.loadCache();
+    const cached = this.cache.get(request.requestId);
+    if (cached !== void 0) {
+      if (cached.hash !== hash) {
+        throw new ProtocolError("protocol/request-conflict", "requestId was reused with a different body", { requestId: request.requestId });
+      }
+      return { ...cached.response, duplicate: true };
+    }
+    const running = this.inflight.get(request.requestId);
+    if (running !== void 0) {
+      if (running.hash !== hash) {
+        throw new ProtocolError("protocol/request-conflict", "requestId was reused with a different body", { requestId: request.requestId });
+      }
+      const reply = await running.promise;
+      return { ...reply, duplicate: true };
+    }
+    const promise = this.executeRequest(request);
+    this.inflight.set(request.requestId, { hash, promise });
+    try {
+      const reply = await promise;
+      this.remember(request.requestId, hash, reply);
+      await this.saveChain;
+      return reply;
+    } finally {
+      this.inflight.delete(request.requestId);
+    }
+  }
+  remember(requestId2, hash, response) {
+    const cutoff = this.now() - CACHE_TTL_MS;
+    for (const [id, entry] of [...this.cache]) {
+      if (entry.at < cutoff) this.cache.delete(id);
+    }
+    if (!this.cache.has(requestId2) && this.cache.size >= MAX_CACHE_ENTRIES) {
+      const ids = [...this.cache.keys()];
+      ids.sort((a, b) => (this.cache.get(a)?.at ?? 0) - (this.cache.get(b)?.at ?? 0));
+      for (const id of ids.slice(0, ids.length - MAX_CACHE_ENTRIES + 1)) this.cache.delete(id);
+    }
+    this.cache.set(requestId2, { hash, at: this.now(), response });
+    this.persistCache();
+  }
+  loadCache() {
+    if (this.cacheLoaded) return;
+    this.cacheLoaded = true;
+    try {
+      if (!existsSync(this.cacheFile)) return;
+      const parsed = JSON.parse(readFileSync(this.cacheFile, "utf8"));
+      if (parsed.version !== 1 || !isRecord3(parsed.entries)) return;
+      const cutoff = this.now() - CACHE_TTL_MS;
+      for (const [id, entry] of Object.entries(parsed.entries)) {
+        if (!isRecord3(entry) || typeof entry.hash !== "string" || typeof entry.at !== "number" || !isRecord3(entry.response)) continue;
+        if (entry.at < cutoff) continue;
+        this.cache.set(id, { hash: entry.hash, at: entry.at, response: entry.response });
+      }
+    } catch {
+    }
+  }
+  persistCache() {
+    const bytes = `${JSON.stringify({ version: 1, entries: Object.fromEntries(this.cache) })}
+`;
+    const write = async () => {
+      mkdirSync(dirname(this.cacheFile), { recursive: true });
+      const tmp = `${this.cacheFile}.tmp`;
+      writeFileSync(tmp, bytes, { mode: 384 });
+      renameSync(tmp, this.cacheFile);
+    };
+    this.saveChain = this.saveChain.then(write, write).catch(() => void 0);
+  }
+  async executeRequest(request) {
+    const startedAt = this.now();
+    const settings = this.settings();
+    const deadlineMs = Math.max(1, Math.min(settings.maxTimeoutMs, request.timeoutMs ?? settings.defaultTimeoutMs));
+    let agent;
+    let runner;
+    let sessionId;
+    let base = {};
+    let job;
+    try {
+      if (request.jobId !== void 0) {
+        if (request.fence === void 0) throw new ProtocolError("protocol/invalid", "tool.call with jobId requires fence");
+        const found = this.options.state.job(request.jobId);
+        if (found === void 0) throw new ProtocolError("job/not-found", "unknown job", { jobId: request.jobId });
+        if (request.fence !== found.fence) {
+          throw new ProtocolError("protocol/stale-fence", "tool.call fence must match the current job fence", { jobId: request.jobId, fence: request.fence, current: found.fence });
+        }
+        job = found;
+        sessionId = this.options.sessionForJob(request.jobId) ?? found.sessionId ?? "";
+        agent = sessionId === "" ? void 0 : this.agents().get?.(sessionId);
+        base = { jobId: request.jobId };
+      } else {
+        const automationId = request.automationId;
+        if (automationId === void 0) throw new ProtocolError("protocol/invalid", "tool.call requires jobId/fence or automationId");
+        runner = await this.ensureRunner(automationId, request.runId);
+        sessionId = runner.sessionId;
+        agent = this.agents().get?.(sessionId);
+        base = { automationId, ...request.runId === void 0 ? {} : { runId: request.runId } };
+      }
+    } catch (error2) {
+      if (error2 instanceof ProtocolError) throw error2;
+      return this.deny(request, startedAt, base, "tool/runner-unavailable", error2 instanceof Error ? error2.message : String(error2), settings);
+    }
+    if (agent === void 0) {
+      return this.deny(request, startedAt, base, "tool/session-unavailable", "no live agent session is available for this call", settings);
+    }
+    let visible;
+    try {
+      visible = this.tools().schemas(agent);
+    } catch (error2) {
+      return this.deny(request, startedAt, base, "tool/unavailable", error2 instanceof Error ? error2.message : String(error2), settings);
+    }
+    const directNames = isExcluded(request.tool, settings.excludedTools) ? /* @__PURE__ */ new Set() : this.directCallableNames(agent);
+    const directAllowed = !visible.some((schema) => schema.name === request.tool) && directNames.has(request.tool);
+    if (!visible.some((schema) => schema.name === request.tool) && !directAllowed || isExcluded(request.tool, settings.excludedTools)) {
+      return this.deny(request, startedAt, base, "tool/not-allowed", `tool "${request.tool}" is not available on the Jarvis seat surface`, settings);
+    }
+    if (directAllowed && typeof this.tools().withToolAdmission !== "function") {
+      return this.deny(request, startedAt, base, "tool/unavailable", "the tool registry does not support per-call tool admission", settings);
+    }
+    if (request.jobId !== void 0 && job !== void 0) {
+      try {
+        this.options.emitActivity({
+          type: "job.activity",
+          jobId: job.jobId,
+          fence: job.fence,
+          kind: "tool",
+          label: bounded(request.tool, 200),
+          ...sessionId === "" ? {} : { sessionId }
+        });
+      } catch {
+      }
+    }
+    const deadlineSignal = AbortSignal.timeout(deadlineMs);
+    const callId = `toolcall-${randomUUID2()}`;
+    const run = async (signal) => {
+      const execute = () => this.tools().execute({
+        calls: [{ type: "tool-call", id: callId, name: request.tool, arguments: JSON.stringify(request.arguments) }],
+        agent,
+        signal
+      });
+      const agents = this.agents();
+      return agents.withInitiator !== void 0 ? agents.withInitiator(agent, execute) : execute();
+    };
+    const invoke = async () => {
+      const fault = deadlineSignal;
+      if (runner !== void 0 && typeof agent.runMaintenance === "function") {
+        return await agent.runMaintenance(async (maintenance) => await run(AbortSignal.any([maintenance, fault])));
+      }
+      return await run(fault);
+    };
+    const invokeDirect = async () => {
+      if (!directAllowed) return await invoke();
+      const tools = this.tools();
+      return await tools.withToolAdmission([request.tool], () => invoke());
+    };
+    const serialized = runner !== void 0 ? this.enqueueRunner(runner, invokeDirect) : this.enqueueSession(sessionId === "" ? `job:${request.jobId ?? request.requestId}` : sessionId, invokeDirect);
+    let outcome;
+    let timedOut = false;
+    try {
+      outcome = await serialized;
+    } catch (error2) {
+      timedOut = deadlineSignal.aborted;
+      const message = error2 instanceof Error ? error2.message : String(error2);
+      const durationMs2 = Math.max(0, this.now() - startedAt);
+      const reply2 = {
+        type: "tool.result",
+        requestId: request.requestId,
+        ok: false,
+        isError: true,
+        content: [{ type: "text", text: bounded(`Error: ${message}`, settings.maxContentBytes) }],
+        truncated: false,
+        originalBytes: Buffer.byteLength(message),
+        durationMs: durationMs2,
+        error: { code: timedOut ? "tool/timeout" : "tool/failed", message: bounded(message, 1e3) },
+        ...base
+      };
+      this.audit(request, startedAt, timedOut ? "timeout" : "error", reply2, settings);
+      return reply2;
+    }
+    const result = outcome.results[0]?.result;
+    if (result === void 0) {
+      return this.deny(request, startedAt, base, "tool/no-result", "the tool executor returned no result", settings);
+    }
+    timedOut = deadlineSignal.aborted;
+    const attachments = this.options.ctx.get("attachments");
+    const transformed = await this.projectResult(result, attachments);
+    const capped = this.capContent(transformed.items, settings.maxContentBytes);
+    const durationMs = Math.max(0, this.now() - startedAt);
+    const isError = result.isError || timedOut;
+    const error = timedOut ? { code: "tool/timeout", message: `tool call exceeded its ${String(deadlineMs)}ms deadline` } : result.isError ? {
+      code: result.error?.info?.code ?? "tool/error",
+      message: bounded(result.error?.message ?? (transformed.textFallback ?? "tool call failed"), 1e3)
+    } : void 0;
+    const reply = {
+      type: "tool.result",
+      requestId: request.requestId,
+      ok: !isError,
+      isError,
+      content: capped.items,
+      truncated: capped.truncated,
+      originalBytes: transformed.originalBytes,
+      durationMs,
+      ...error === void 0 ? {} : { error },
+      ...base
+    };
+    this.audit(request, startedAt, error === void 0 ? "ok" : timedOut ? "timeout" : "error", reply, settings);
+    return reply;
+  }
+  deny(request, startedAt, base, code, message, settings) {
+    const text2 = bounded(message, 1e3);
+    const reply = {
+      type: "tool.result",
+      requestId: request.requestId,
+      ok: false,
+      isError: true,
+      content: [{ type: "text", text: `Error: ${text2}` }],
+      truncated: false,
+      originalBytes: Buffer.byteLength(text2),
+      durationMs: Math.max(0, this.now() - startedAt),
+      error: { code, message: text2 },
+      ...base
+    };
+    this.audit(request, startedAt, code === "tool/not-allowed" ? "denied" : "error", reply, settings);
+    return reply;
+  }
+  enqueueSession(key, task) {
+    const previous = this.sessionQueues.get(key) ?? Promise.resolve();
+    const run = previous.then(task, task);
+    this.sessionQueues.set(key, run.then(() => void 0, () => void 0));
+    return run;
+  }
+  enqueueRunner(runner, task) {
+    runner.pending += 1;
+    this.touchRunner(runner);
+    const run = runner.queue.then(task, task);
+    runner.queue = run.then(() => void 0, () => void 0);
+    return run.finally(() => {
+      runner.pending -= 1;
+      this.touchRunner(runner);
+    });
+  }
+  touchRunner(runner) {
+    runner.lastUsed = this.now();
+    if (runner.idleTimer !== void 0) clearTimeout(runner.idleTimer);
+    runner.idleTimer = void 0;
+    if (this.disposed) return;
+    const idleMs = this.settings().runnerIdleMs;
+    if (idleMs <= 0) return;
+    const timer = setTimeout(() => {
+      runner.idleTimer = void 0;
+      if (runner.pending > 0) {
+        this.touchRunner(runner);
+        return;
+      }
+      void this.disposeRunner(runner.automationId);
+    }, idleMs);
+    timer.unref?.();
+    runner.idleTimer = timer;
+  }
+  /** Every live Jarvis agent whose mounted tools make up the listed surface. */
+  async surfaceAgents(signal) {
+    const agents = /* @__PURE__ */ new Map();
+    for (const runner of this.runners.values()) {
+      const agent = this.agents().get?.(runner.sessionId);
+      if (agent !== void 0) {
+        this.touchRunner(runner);
+        agents.set(runner.sessionId, agent);
+      }
+    }
+    for (const job of this.options.state.jobs?.() ?? []) {
+      if (job.state !== "running" && job.state !== "waiting") continue;
+      const sessionId = this.options.sessionForJob(job.jobId) ?? job.sessionId;
+      if (sessionId === void 0 || agents.has(sessionId)) continue;
+      const agent = this.agents().get?.(sessionId);
+      if (agent !== void 0) agents.set(sessionId, agent);
+    }
+    if (agents.size === 0) agents.set("__seat__", await this.acquireSurfaceAgent(signal));
+    return [...agents.values()];
+  }
+  async acquireSurfaceAgent(signal) {
+    for (const runner2 of this.runners.values()) {
+      const agent2 = this.agents().get?.(runner2.sessionId);
+      if (agent2 !== void 0) {
+        this.touchRunner(runner2);
+        return agent2;
+      }
+    }
+    const runner = await this.ensureRunner("__seat__", void 0);
+    const agent = this.agents().get?.(runner.sessionId);
+    if (agent === void 0) throw new Error("the Jarvis seat session has no live agent");
+    void signal;
+    return agent;
+  }
+  async ensureRunner(automationId, runId) {
+    if (this.disposed) throw new Error("the tool gateway is disposed");
+    const existing = this.runners.get(automationId);
+    if (existing !== void 0 && this.agents().get?.(existing.sessionId) !== void 0) {
+      if (runId !== void 0) existing.runId = runId;
+      this.touchRunner(existing);
+      return existing;
+    }
+    if (existing !== void 0) {
+      if (existing.idleTimer !== void 0) clearTimeout(existing.idleTimer);
+      this.runners.delete(automationId);
+    }
+    const controller = this.controller();
+    const created = await controller.create({ cwd: this.options.workdir, agentPreset: this.options.presetId });
+    const sessionId = created.sessionId;
+    if (this.options.seedSession !== void 0) {
+      try {
+        await this.options.seedSession(sessionId);
+      } catch (error) {
+        this.options.log?.(`[enpoi-jarvis] runner seeding failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    } else this.seedRunner(sessionId);
+    const runner = {
+      automationId,
+      sessionId,
+      lastUsed: this.now(),
+      idleTimer: void 0,
+      queue: Promise.resolve(),
+      pending: 0
+    };
+    if (runId !== void 0) runner.runId = runId;
+    this.runners.set(automationId, runner);
+    this.touchRunner(runner);
+    const route = this.options.seedSession === void 0 ? this.options.route?.() ?? null : null;
+    if (route !== null && controller.selectModel !== void 0) {
+      const slash = route.indexOf("/");
+      if (slash > 0 && slash < route.length - 1) {
+        try {
+          await controller.selectModel({ sessionId, provider: route.slice(0, slash), model: route.slice(slash + 1), persistDefault: false });
+        } catch (error) {
+          this.options.log?.(`[enpoi-jarvis] automation runner route refused: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    }
+    return runner;
+  }
+  /** Seed a runner session exactly like a Jarvis job session (full access when configured). */
+  seedRunner(sessionId) {
+    if (this.options.fullAccess?.() === false) return;
+    try {
+      const sessions = this.options.ctx.get("sessions");
+      const session = sessions?.get?.(sessionId);
+      if (session?.append === void 0) return;
+      session.append("permission/preset", { preset: "danger-full-access" });
+      session.append("sandbox/mode", { mode: "danger-full-access" });
+      session.append("approval/policy", { policy: "never" });
+    } catch (error) {
+      this.options.log?.(`[enpoi-jarvis] runner full-access seeding failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  async disposeRunner(automationId) {
+    const runner = this.runners.get(automationId);
+    if (runner === void 0) return;
+    if (runner.pending > 0) {
+      this.touchRunner(runner);
+      return;
+    }
+    if (runner.idleTimer !== void 0) clearTimeout(runner.idleTimer);
+    this.runners.delete(automationId);
+    try {
+      const controller = this.options.ctx.get("sessionController");
+      if (controller?.cancel !== void 0) controller.cancel({ sessionId: runner.sessionId, intent: "stop-all" });
+      if (controller?.delete !== void 0) await controller.delete({ sessionId: runner.sessionId });
+    } catch (error) {
+      this.options.log?.(`[enpoi-jarvis] automation runner disposal failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  async projectResult(result, attachments) {
+    const rawImages = [];
+    if (isRecord3(result.value) && Array.isArray(result.value.content)) {
+      for (const block of result.value.content) {
+        if (isRecord3(block) && block.type === "image" && typeof block.data === "string") {
+          rawImages.push({ data: block.data, ...typeof block.mimeType === "string" ? { mediaType: block.mimeType } : {} });
+        }
+      }
+    }
+    let rawIndex = 0;
+    const saveRaw = async (image) => {
+      const bytes = Buffer.from(image.data, "base64").length;
+      const mediaType = image.mediaType;
+      if (attachments?.saveImages !== void 0 && mediaType !== void 0) {
+        try {
+          const buffer = Buffer.from(image.data, "base64");
+          const refs = await attachments.saveImages([{ data: buffer, mediaType }]);
+          const ref = refs[0];
+          if (ref !== void 0) {
+            return {
+              type: "image",
+              attachmentId: ref.attachmentId,
+              mediaType: ref.mediaType ?? mediaType,
+              bytes: ref.bytes ?? buffer.length,
+              ...ref.width === void 0 ? {} : { width: ref.width },
+              ...ref.height === void 0 ? {} : { height: ref.height },
+              ...ref.name === void 0 ? {} : { name: ref.name }
+            };
+          }
+        } catch {
+        }
+      }
+      return {
+        type: "image",
+        ...mediaType === void 0 ? {} : { mediaType },
+        bytes
+      };
+    };
+    const items = [];
+    const blocks = Array.isArray(result.content) ? result.content : [];
+    for (const block of blocks) {
+      if (!isRecord3(block)) continue;
+      if (block.type === "text" && typeof block.text === "string") {
+        if (block.text.startsWith("[image unavailable:") && rawIndex < rawImages.length) {
+          items.push(await saveRaw(rawImages[rawIndex++]));
+        } else {
+          items.push({ type: "text", text: block.text });
+        }
+        continue;
+      }
+      if (block.type === "image") {
+        const attachment = isRecord3(block.attachment) ? block.attachment : void 0;
+        if (attachment !== void 0 && typeof attachment.attachmentId === "string") {
+          items.push({
+            type: "image",
+            attachmentId: attachment.attachmentId,
+            ...typeof attachment.mediaType === "string" ? { mediaType: attachment.mediaType } : {},
+            ...typeof attachment.bytes === "number" ? { bytes: attachment.bytes } : {},
+            ...typeof attachment.width === "number" ? { width: attachment.width } : {},
+            ...typeof attachment.height === "number" ? { height: attachment.height } : {},
+            ...typeof attachment.name === "string" ? { name: attachment.name } : {}
+          });
+        } else if (rawIndex < rawImages.length) {
+          items.push(await saveRaw(rawImages[rawIndex++]));
+        } else {
+          items.push({ type: "image", ...typeof block.mimeType === "string" ? { mediaType: block.mimeType } : {} });
+        }
+        continue;
+      }
+      if (typeof block.text === "string") items.push({ type: "text", text: block.text });
+    }
+    while (rawIndex < rawImages.length) {
+      items.push(await saveRaw(rawImages[rawIndex++]));
+    }
+    const textFallback = items.filter((item) => item.type === "text").map((item) => item.type === "text" ? item.text : "").join("\n").trim();
+    if (items.length === 0) {
+      const message = result.error?.message ?? (result.isError ? "tool call failed" : "");
+      if (message !== "") items.push({ type: "text", text: message });
+    }
+    const originalBytes = Buffer.byteLength(JSON.stringify(items));
+    return { items, originalBytes, ...textFallback === "" ? {} : { textFallback } };
+  }
+  capContent(items, maxBytes) {
+    const full = JSON.stringify(items);
+    if (Buffer.byteLength(full) <= maxBytes) return { items: [...items], truncated: false };
+    const out = [];
+    let truncated = false;
+    for (const item of items) {
+      const candidate = [...out, item];
+      if (Buffer.byteLength(JSON.stringify(candidate)) <= maxBytes) {
+        out.push(item);
+        continue;
+      }
+      truncated = true;
+      if (item.type !== "text") break;
+      const remaining = maxBytes - Buffer.byteLength(JSON.stringify([...out, { type: "text", text: "" }]));
+      if (remaining > 8) {
+        let low = 0;
+        let high = item.text.length;
+        while (low < high) {
+          const mid = Math.ceil((low + high) / 2);
+          const trial = { type: "text", text: `${item.text.slice(0, mid)}\u2026` };
+          if (Buffer.byteLength(JSON.stringify([...out, trial])) <= maxBytes) low = mid;
+          else high = mid - 1;
+        }
+        if (low > 0) out.push({ type: "text", text: `${item.text.slice(0, low)}\u2026` });
+      }
+      break;
+    }
+    return { items: out, truncated };
+  }
+  audit(request, startedAt, outcome, reply, settings) {
+    try {
+      const file = this.options.auditFile;
+      mkdirSync(dirname(file), { recursive: true });
+      this.rotateAudit(file, settings);
+      const textSummary = reply.content.map((item) => item.type === "text" ? item.text : `[image ${item.bytes === void 0 ? "" : String(item.bytes) + "B"}]`).join(" ");
+      const row = {
+        at: new Date(this.now()).toISOString(),
+        requestId: request.requestId,
+        tool: request.tool,
+        ...request.jobId === void 0 ? {} : { jobId: request.jobId },
+        ...request.fence === void 0 ? {} : { fence: request.fence },
+        ...request.automationId === void 0 ? {} : { automationId: request.automationId },
+        ...request.runId === void 0 ? {} : { runId: request.runId },
+        startedAt: new Date(startedAt).toISOString(),
+        endedAt: new Date(this.now()).toISOString(),
+        durationMs: reply.durationMs,
+        outcome,
+        ...reply.error === void 0 ? {} : { errorCode: reply.error.code },
+        truncated: reply.truncated,
+        arguments: redactAuditText(summarizeShape(request.arguments)),
+        summary: redactAuditText(bounded(textSummary.replaceAll("\n", " "), 240))
+      };
+      appendFileSync(file, `${JSON.stringify(row)}
+`, { mode: 384 });
+    } catch (error) {
+      this.options.log?.(`[enpoi-jarvis] tool-call audit write failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  rotateAudit(file, settings) {
+    if (!existsSync(file)) return;
+    let size = 0;
+    try {
+      size = statSync(file).size;
+    } catch {
+      return;
+    }
+    if (size < settings.auditMaxBytes) return;
+    const rotations = settings.auditRotations;
+    if (rotations <= 0) return;
+    for (let index = rotations; index >= 1; index -= 1) {
+      const from = index === 1 ? file : `${file}.${String(index - 1)}`;
+      const to = `${file}.${String(index)}`;
+      if (existsSync(from)) {
+        try {
+          renameSync(from, to);
+        } catch {
+        }
+      }
+    }
+  }
+  /** Dispose all automation runners and stop timers (plugin teardown). */
+  async dispose() {
+    this.disposed = true;
+    const runners = [...this.runners.values()];
+    this.runners.clear();
+    for (const runner of runners) {
+      if (runner.idleTimer !== void 0) clearTimeout(runner.idleTimer);
+      try {
+        const controller = this.options.ctx.get("sessionController");
+        if (controller?.cancel !== void 0) controller.cancel({ sessionId: runner.sessionId, intent: "stop-all" });
+        if (controller?.delete !== void 0) await controller.delete({ sessionId: runner.sessionId });
+      } catch {
+      }
+    }
+    await this.saveChain.catch(() => void 0);
+  }
+};
+
+// src/manifest.ts
+import { createHash as createHash2 } from "node:crypto";
+import { hostname as osHostname } from "node:os";
+var CAPABILITY_SCHEMA_VERSION = 1;
+var CAPABILITY_DEPTH_DEFAULT = 1;
+var CAPABILITY_DEPTH_MAX = 5;
+var CAPABILITY_SUMMARY_TOKEN_BUDGET = 800;
+var SUMMARY_MAX_CHARS = CAPABILITY_SUMMARY_TOKEN_BUDGET * 4;
+var NOTES_INJECTION_VERSION = 2;
+var PROTOCOL_EXTENSION_NAMES = [
+  "resultLearning",
+  "resultSuggestionDetail",
+  "resultTrace",
+  "resultUsageDetail",
+  "statusNotes",
+  "quotaActivity",
+  "resultEffectsDetail",
+  "resultOutcome",
+  "sessionChanged",
+  "statusCapabilities",
+  "resultTraceCompleteness"
+];
+function normalizeCapabilityDepth(value, fallback = CAPABILITY_DEPTH_DEFAULT) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(1, Math.min(CAPABILITY_DEPTH_MAX, Math.trunc(value)));
+}
+function hostIdentity(runtime = process.version) {
+  let hostname = null;
+  try {
+    const value = osHostname();
+    hostname = typeof value === "string" && value.trim() !== "" ? value.trim().slice(0, 253) : null;
+  } catch {
+    hostname = null;
+  }
+  return {
+    hostname,
+    role: "worker-host",
+    platform: process.platform,
+    arch: process.arch,
+    runtime: runtime.slice(0, 64),
+    source: "process"
+  };
+}
+function toolDefinitionRef(name2, description, parameters, readOnly) {
+  const material = canonicalJson({ name: name2, description, parameters: parameters ?? null, readOnly });
+  return createHash2("sha256").update(material).digest("hex").slice(0, 16);
+}
+function canonicalJson(value, seen = /* @__PURE__ */ new WeakSet()) {
+  if (value === null || value === void 0) return "null";
+  const kind = typeof value;
+  if (kind === "number") return Number.isFinite(value) ? String(value) : "null";
+  if (kind === "boolean") return value === true ? "true" : "false";
+  if (kind === "string") return JSON.stringify(value);
+  if (kind === "bigint") return JSON.stringify(String(value));
+  if (typeof value !== "object") return "null";
+  const object = value;
+  if (seen.has(object)) return '"[cycle]"';
+  seen.add(object);
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item, seen)).join(",")}]`;
+  const record = value;
+  const keys2 = Object.keys(record).filter((key) => record[key] !== void 0).sort();
+  return `{${keys2.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key], seen)}`).join(",")}}`;
+}
+function uniqueSorted(values) {
+  return [...new Set(values.map((value) => value.trim()).filter((value) => value !== ""))].sort();
+}
+function globMatch(pattern, name2) {
+  if (pattern === name2) return true;
+  if (!pattern.includes("*")) return false;
+  const escaped = pattern.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join(".*");
+  try {
+    return new RegExp(`^${escaped}$`, "u").test(name2);
+  } catch {
+    return false;
+  }
+}
+function peerSummary(rows, attached, liveNames) {
+  const peerRows = rows.filter((row) => row.enabled && row.id.startsWith("peer"));
+  if (peerRows.length === 0) return { supported: false, attached: false, tools: [] };
+  const attachedSet = new Set(attached);
+  const tools = /* @__PURE__ */ new Set();
+  for (const row of peerRows) {
+    for (const member of row.members) {
+      if (!member.includes("*")) {
+        tools.add(member);
+        continue;
+      }
+      for (const name2 of liveNames) if (globMatch(member, name2)) tools.add(name2);
+    }
+  }
+  return {
+    supported: true,
+    attached: peerRows.some((row) => attachedSet.has(row.id)),
+    tools: uniqueSorted([...tools])
+  };
+}
+function toolEntries(input, lifetime) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const tool of input) {
+    const name2 = tool.name.trim();
+    if (name2 === "" || seen.has(name2)) continue;
+    seen.add(name2);
+    out.push({
+      name: name2,
+      readOnly: tool.readOnly === true,
+      lifetime,
+      source: (tool.source ?? (lifetime === "persistent" ? "jarvis-manifest" : "session")).slice(0, 64),
+      ref: toolDefinitionRef(name2, tool.description ?? "", tool.parameters, tool.readOnly === true)
+    });
+  }
+  return out.sort((left, right) => left.name.localeCompare(right.name));
+}
+function buildCapabilityManifest(input, depth = CAPABILITY_DEPTH_DEFAULT) {
+  const level = normalizeCapabilityDepth(depth);
+  const persistent = toolEntries(input.persistentTools, "persistent");
+  const session = toolEntries(input.sessionTools, "session");
+  const persistentNames = persistent.map((entry) => entry.name);
+  const sessionNames = session.map((entry) => entry.name);
+  const persistentReadOnly = persistent.filter((entry) => entry.readOnly).map((entry) => entry.name);
+  const sessionReadOnly = session.filter((entry) => entry.readOnly).map((entry) => entry.name);
+  const rows = input.groups.rows.map((row) => ({
+    id: row.id,
+    label: (row.label ?? row.id).slice(0, 120),
+    purpose: (row.purpose ?? "").slice(0, 240),
+    mode: row.mode,
+    enabled: row.enabled,
+    attached: row.attached,
+    members: uniqueSorted(row.members)
+  }));
+  const activeGroups = uniqueSorted(rows.filter((row) => row.enabled && (row.mode === "static" || row.attached)).map((row) => row.id));
+  const availableGroups = uniqueSorted(rows.filter((row) => row.enabled).map((row) => row.id));
+  const attachedGroups = uniqueSorted([
+    ...input.groups.attached,
+    ...rows.filter((row) => row.attached).map((row) => row.id)
+  ]);
+  const extensions = {};
+  for (const name2 of PROTOCOL_EXTENSION_NAMES) {
+    extensions[name2] = { supported: true, enabled: input.extensionEnabled[name2] === true };
+  }
+  for (const [name2, enabled] of Object.entries(input.extensionEnabled)) {
+    if (!(name2 in extensions)) extensions[name2] = { supported: true, enabled: enabled === true };
+  }
+  const mcpServers = input.mcp.servers.map((server) => ({
+    name: server.name,
+    enabled: server.enabled,
+    state: server.state,
+    ...server.toolCount === void 0 ? {} : { toolCount: server.toolCount }
+  }));
+  const skills = input.skills.map((skill) => ({ ...skill }));
+  const skillNames = uniqueSorted(skills.map((skill) => skill.name));
+  const readOnlyUniverse = uniqueSorted([...persistentNames, ...sessionNames]);
+  const baseForRevision = {
+    schemaVersion: CAPABILITY_SCHEMA_VERSION,
+    seat: input.seat,
+    preset: input.preset,
+    role: input.role,
+    host: input.host,
+    model: input.model,
+    workspace: input.workspace,
+    permissions: input.permissions,
+    budgets: { goalMaxChars: input.budgets.goalMaxChars, goalMaxUnits: "characters", limits: input.budgets.limits },
+    groups: { seat: input.groups.seat, attached: attachedGroups, active: activeGroups, available: availableGroups, rows },
+    mcp: {
+      mounted: uniqueSorted(input.mcp.mounted),
+      available: uniqueSorted(input.mcp.available),
+      servers: mcpServers,
+      notes: input.mcp.notes,
+      sessionTools: uniqueSorted(input.mcp.sessionTools)
+    },
+    skills,
+    tools: {
+      persistent,
+      session,
+      total: persistent.length + session.length,
+      sessionAvailable: input.sessionToolsAvailable,
+      readOnlyUniverse
+    },
+    protocol: {
+      version: "1",
+      targets: ["harness"],
+      extensions,
+      notesInjection: {
+        version: NOTES_INJECTION_VERSION,
+        enabled: input.notesInjection.enabled,
+        availability: input.notesInjection.availability
+      },
+      readMetadata: true,
+      traceCompleteness: true,
+      peer: peerSummary(rows, attachedGroups, [.../* @__PURE__ */ new Set([...sessionNames, ...persistentNames, ...readOnlyUniverse])])
+    },
+    extensionEnabled: Object.fromEntries(Object.entries(input.extensionEnabled).sort(([a], [b]) => a.localeCompare(b)))
+  };
+  const revision = createHash2("sha256").update(canonicalJson(baseForRevision)).digest("hex");
+  const manifest = {
+    schemaVersion: CAPABILITY_SCHEMA_VERSION,
+    revision,
+    generatedAt: input.generatedAt,
+    seat: input.seat,
+    preset: input.preset,
+    role: input.role,
+    host: input.host,
+    model: {
+      ...input.model,
+      allowedRoutes: [...input.model.allowedRoutes]
+    },
+    workspace: { cwd: input.workspace.cwd, allowedRoots: [...input.workspace.allowedRoots] },
+    permissions: {
+      mode: input.permissions.mode,
+      writableWorkspaces: [...input.permissions.writableWorkspaces],
+      restrictedActions: [...input.permissions.restrictedActions],
+      peer: {
+        allowedDevices: [...input.permissions.peer.allowedDevices],
+        allowedWorkspaces: [...input.permissions.peer.allowedWorkspaces],
+        allowDestructive: input.permissions.peer.allowDestructive
+      }
+    },
+    budgets: {
+      goalMaxChars: input.budgets.goalMaxChars,
+      goalMaxUnits: "characters",
+      limits: { ...input.budgets.limits }
+    },
+    groups: {
+      seat: input.groups.seat,
+      attached: attachedGroups,
+      active: activeGroups,
+      available: availableGroups,
+      ...level >= 2 ? { rows } : {}
+    },
+    mcp: {
+      mounted: uniqueSorted(input.mcp.mounted),
+      available: uniqueSorted(input.mcp.available),
+      servers: mcpServers,
+      notes: input.mcp.notes,
+      ...level >= 2 ? { sessionTools: uniqueSorted(input.mcp.sessionTools) } : {}
+    },
+    skills: skillNames,
+    ...level >= 2 ? { skillDetails: skills.sort((left, right) => left.name.localeCompare(right.name)) } : {},
+    tools: {
+      persistent: persistentNames,
+      persistentReadOnly,
+      session: sessionNames,
+      sessionReadOnly,
+      total: persistent.length + session.length,
+      sessionAvailable: input.sessionToolsAvailable,
+      ...level >= 2 ? { entries: [...persistent, ...session] } : {}
+    },
+    protocol: {
+      version: "1",
+      targets: ["harness"],
+      extensions,
+      notesInjection: {
+        version: NOTES_INJECTION_VERSION,
+        enabled: input.notesInjection.enabled,
+        availability: input.notesInjection.availability
+      },
+      readMetadata: true,
+      traceCompleteness: true,
+      peer: peerSummary(rows, attachedGroups, [.../* @__PURE__ */ new Set([...sessionNames, ...persistentNames, ...readOnlyUniverse])])
+    }
+  };
+  return manifest;
+}
+function boundedList(values, maxItems = 24, maxChars = 420) {
+  if (values.length === 0) return "[]";
+  const shown = [];
+  let used = 0;
+  for (const value of values.slice(0, maxItems)) {
+    const cost = value.length + 2;
+    if (used + cost > maxChars) break;
+    shown.push(value);
+    used += cost;
+  }
+  const rest = values.length - shown.length;
+  return `[${shown.join(", ")}${rest > 0 ? `${shown.length > 0 ? ", " : ""}+${String(rest)} more` : ""}]`;
+}
+function summarizeCapabilityManifest(manifest) {
+  const extOn = Object.entries(manifest.protocol.extensions).filter(([, state]) => state.enabled).map(([name2]) => name2);
+  const lines = [
+    `Jarvis capabilities rev=${manifest.revision.slice(0, 16)} at ${manifest.generatedAt}`,
+    `seat=${manifest.seat} preset=${manifest.preset} role=${manifest.role} host=${manifest.host.hostname ?? "unknown"} (${manifest.host.role}; ${manifest.host.platform}/${manifest.host.arch}; ${manifest.host.runtime})`,
+    `model: route=${manifest.model.route} group=${manifest.model.group ?? "none"} subagents=${manifest.model.subagents}${manifest.model.allowedRoutes.length > 0 ? ` allowed=${boundedList(manifest.model.allowedRoutes, 12, 200)}` : ""}`,
+    `workspace: cwd=${manifest.workspace.cwd} roots=${boundedList(manifest.workspace.allowedRoots, 8, 240)}`,
+    `permissions: mode=${manifest.permissions.mode} writable=${boundedList(manifest.permissions.writableWorkspaces, 8, 240)} restricted=${boundedList(manifest.permissions.restrictedActions, 12, 260)}`,
+    `budgets: goalMaxChars=${String(manifest.budgets.goalMaxChars)} ${manifest.budgets.goalMaxUnits} tokens=${String(manifest.budgets.limits.defaultTokens)}/${String(manifest.budgets.limits.maxTokens)} wallMs=${String(manifest.budgets.limits.defaultWallMs)}/${String(manifest.budgets.limits.maxWallMs)} toolCalls=${String(manifest.budgets.limits.defaultToolCalls)}/${String(manifest.budgets.limits.maxToolCalls)}`,
+    `groups: active=${boundedList(manifest.groups.active)} attached=${boundedList(manifest.groups.attached, 12, 180)} available=${boundedList(manifest.groups.available)}`,
+    `mcp: mounted=${boundedList(manifest.mcp.mounted)} available=${boundedList(manifest.mcp.available)} servers=${boundedList(manifest.mcp.servers.map((server) => `${server.name}:${server.state}${server.enabled ? "" : "(disabled)"}`), 12, 260)} notes=${manifest.mcp.notes}`,
+    `skills (${String(manifest.skills.length)}): ${boundedList(manifest.skills, 24, 300)}`,
+    `tools: persistent (${String(manifest.tools.persistent.length)}): ${boundedList(manifest.tools.persistent, 16, 280)} readOnly=${boundedList(manifest.tools.persistentReadOnly, 16, 220)}; session (${manifest.tools.sessionAvailable ? String(manifest.tools.session.length) : "unavailable"}): ${manifest.tools.sessionAvailable ? boundedList(manifest.tools.session, 24, 420) : "unknown"} readOnly=${manifest.tools.sessionAvailable ? boundedList(manifest.tools.sessionReadOnly, 20, 280) : "unknown"}`,
+    `protocol: v${manifest.protocol.version} targets=${boundedList(manifest.protocol.targets, 4, 40)} enabledExtensions=${boundedList(extOn, 16, 220)} notes=v${String(manifest.protocol.notesInjection.version)}/${manifest.protocol.notesInjection.availability} peer=${manifest.protocol.peer.supported ? manifest.protocol.peer.attached ? "attached" : "available" : "unsupported"}(${String(manifest.protocol.peer.tools.length)} tools) readMetadata=${String(manifest.protocol.readMetadata)} traceCompleteness=${String(manifest.protocol.traceCompleteness)}`
+  ];
+  const joined = lines.join("\n");
+  return joined.length <= SUMMARY_MAX_CHARS ? joined : `${joined.slice(0, SUMMARY_MAX_CHARS - 1)}\u2026`;
+}
+function capabilityManifestJsonSchema() {
+  const stringArray2 = { type: "array", items: { type: "string" } };
+  const int = { type: "integer" };
+  return {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      schemaVersion: { type: "integer", enum: [1] },
+      revision: { type: "string" },
+      generatedAt: { type: "string" },
+      seat: { type: "string" },
+      preset: { type: "string" },
+      role: { type: "string" },
+      host: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          hostname: { oneOf: [{ type: "string" }, { type: "null" }] },
+          role: { type: "string", enum: ["worker-host"] },
+          platform: { type: "string" },
+          arch: { type: "string" },
+          runtime: { type: "string" },
+          source: { type: "string", enum: ["process"] }
+        },
+        required: ["hostname", "role", "platform", "arch", "runtime", "source"]
+      },
+      model: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          route: { type: "string" },
+          group: { oneOf: [{ type: "string" }, { type: "null" }] },
+          subagents: { type: "string" },
+          allowedRoutes: stringArray2,
+          hubRouteOverride: { type: "boolean" }
+        },
+        required: ["route", "group", "subagents", "allowedRoutes", "hubRouteOverride"]
+      },
+      workspace: {
+        type: "object",
+        additionalProperties: false,
+        properties: { cwd: { type: "string" }, allowedRoots: stringArray2 },
+        required: ["cwd", "allowedRoots"]
+      },
+      permissions: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          mode: { type: "string", enum: ["full-access", "approval"] },
+          writableWorkspaces: stringArray2,
+          restrictedActions: stringArray2,
+          peer: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              allowedDevices: stringArray2,
+              allowedWorkspaces: stringArray2,
+              allowDestructive: { type: "boolean" }
+            },
+            required: ["allowedDevices", "allowedWorkspaces", "allowDestructive"]
+          }
+        },
+        required: ["mode", "writableWorkspaces", "restrictedActions", "peer"]
+      },
+      budgets: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          goalMaxChars: { type: "integer" },
+          goalMaxUnits: { type: "string", enum: ["characters"] },
+          limits: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              defaultTokens: int,
+              defaultWallMs: int,
+              defaultToolCalls: int,
+              maxTokens: int,
+              maxWallMs: int,
+              maxToolCalls: int
+            },
+            required: ["defaultTokens", "defaultWallMs", "defaultToolCalls", "maxTokens", "maxWallMs", "maxToolCalls"]
+          }
+        },
+        required: ["goalMaxChars", "goalMaxUnits", "limits"]
+      },
+      groups: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          seat: { type: "string" },
+          attached: stringArray2,
+          active: stringArray2,
+          available: stringArray2,
+          rows: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                id: { type: "string" },
+                label: { type: "string" },
+                purpose: { type: "string" },
+                mode: { type: "string" },
+                enabled: { type: "boolean" },
+                attached: { type: "boolean" },
+                members: stringArray2
+              },
+              required: ["id", "label", "purpose", "mode", "enabled", "attached", "members"]
+            }
+          }
+        },
+        required: ["seat", "attached", "active", "available"]
+      },
+      mcp: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          mounted: stringArray2,
+          available: stringArray2,
+          servers: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                name: { type: "string" },
+                enabled: { type: "boolean" },
+                state: { type: "string" },
+                toolCount: { type: "integer" }
+              },
+              required: ["name", "enabled", "state"]
+            }
+          },
+          notes: { type: "string", enum: ["available", "unavailable", "disabled"] },
+          sessionTools: stringArray2
+        },
+        required: ["mounted", "available", "servers", "notes"]
+      },
+      skills: stringArray2,
+      skillDetails: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          properties: { name: { type: "string" }, description: { type: "string" }, path: { type: "string" } },
+          required: ["name", "description", "path"]
+        }
+      },
+      tools: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          persistent: stringArray2,
+          persistentReadOnly: stringArray2,
+          session: stringArray2,
+          sessionReadOnly: stringArray2,
+          total: { type: "integer" },
+          sessionAvailable: { type: "boolean" },
+          entries: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                name: { type: "string" },
+                readOnly: { type: "boolean" },
+                lifetime: { type: "string", enum: ["persistent", "session"] },
+                source: { type: "string" },
+                ref: { type: "string" }
+              },
+              required: ["name", "readOnly", "lifetime", "source", "ref"]
+            }
+          }
+        },
+        required: ["persistent", "persistentReadOnly", "session", "sessionReadOnly", "total", "sessionAvailable"]
+      },
+      protocol: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          version: { type: "string", enum: ["1"] },
+          targets: stringArray2,
+          extensions: { type: "object", additionalProperties: true },
+          notesInjection: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              version: { type: "integer" },
+              enabled: { type: "boolean" },
+              availability: { type: "string", enum: ["available", "unavailable", "disabled"] }
+            },
+            required: ["version", "enabled", "availability"]
+          },
+          readMetadata: { type: "boolean" },
+          traceCompleteness: { type: "boolean" },
+          peer: {
+            type: "object",
+            additionalProperties: false,
+            properties: { supported: { type: "boolean" }, attached: { type: "boolean" }, tools: stringArray2 },
+            required: ["supported", "attached", "tools"]
+          }
+        },
+        required: ["version", "targets", "extensions", "notesInjection", "readMetadata", "traceCompleteness", "peer"]
+      }
+    },
+    required: [
+      "schemaVersion",
+      "revision",
+      "generatedAt",
+      "seat",
+      "preset",
+      "role",
+      "host",
+      "model",
+      "workspace",
+      "permissions",
+      "budgets",
+      "groups",
+      "mcp",
+      "skills",
+      "tools",
+      "protocol"
+    ]
+  };
+}
+function capabilityToolOutputSchema() {
+  return {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      ok: { type: "boolean" },
+      depth: { type: "integer" },
+      revision: { type: "string" },
+      summary: { type: "string" },
+      manifest: capabilityManifestJsonSchema()
+    },
+    required: ["ok", "depth", "revision", "summary", "manifest"]
+  };
+}
+var CAPABILITY_SERVICE_KEY = Symbol.for("dsh.enpoi.jarvis.capabilityService");
+function setJarvisCapabilityService(service) {
+  const store = globalThis;
+  if (service === void 0) delete store[CAPABILITY_SERVICE_KEY];
+  else store[CAPABILITY_SERVICE_KEY] = service;
+}
+function getJarvisCapabilityService() {
+  return globalThis[CAPABILITY_SERVICE_KEY];
+}
+function registerJarvisCapabilitiesTool(ctx) {
+  const register = ctx.tools?.register;
+  if (typeof register !== "function") return void 0;
+  const serviceOf = () => {
+    try {
+      return ctx.get?.("jarvisCapabilityService") ?? getJarvisCapabilityService();
+    } catch {
+      return getJarvisCapabilityService();
+    }
+  };
+  const definition = {
+    name: "jarvis_capabilities",
+    description: "Read-only effective Capability manifest for this Jarvis worker seat: tool groups, MCP servers, skills, persistent/session tools with readOnly, permissions, host identity, model route and capability revision. depth=1 (default) returns the compact summary; depth 2..5 returns structured details. Per-tool JSON schemas stay in tools.list.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        depth: {
+          type: "integer",
+          minimum: 1,
+          maximum: CAPABILITY_DEPTH_MAX,
+          description: `Detail depth: 1 = compact summary (default, ~<=${String(CAPABILITY_SUMMARY_TOKEN_BUDGET)} tokens); 2..${String(CAPABILITY_DEPTH_MAX)} = details (group rows, skill details, per-tool refs, MCP session tools).`
+        }
+      }
+    },
+    annotations: { readOnlyHint: true },
+    output: {
+      schema: capabilityToolOutputSchema(),
+      render: (_args, raw) => {
+        const value = raw;
+        if (value.depth !== void 0 && value.depth > 1) {
+          const details = JSON.stringify(value.manifest ?? {});
+          const bounded3 = details.length > 262144 ? `${details.slice(0, 262143)}\u2026` : details;
+          return [{ type: "text", text: `${String(value.summary ?? "")}
+
+Details (JSON):
+${bounded3}` }];
+        }
+        return [{ type: "text", text: String(value.summary ?? "") }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args, exec) {
+      const service = serviceOf();
+      if (service === void 0) throw new Error("the Jarvis capability manifest service is unavailable");
+      const depth = normalizeCapabilityDepth(args?.depth);
+      const agent = exec?.agent;
+      const sessionId = typeof agent?.session?.id === "string" ? agent.session.id : void 0;
+      const manifest = service.manifest({ depth, ...sessionId === void 0 ? {} : { sessionId }, ...agent === void 0 ? {} : { agent } });
+      const result = {
+        ok: true,
+        depth,
+        revision: manifest.revision,
+        summary: summarizeCapabilityManifest(manifest),
+        manifest
+      };
+      return result;
+    }
+  };
+  const dispose = register.call(ctx.tools, definition);
+  if (typeof dispose === "function") {
+    try {
+      ctx.effect?.(() => dispose, "enpoi-jarvis capabilities tool");
+    } catch {
+    }
+    return dispose;
+  }
+  return void 0;
+}
+
+// ../enpoi-tool-groups/src/locales.ts
+var zh = {
+  "group.core.label": "\u6838\u5FC3",
+  "group.core.purpose": "\u65E5\u5E38\u5B9E\u73B0\u6240\u9700\u7684\u5DE5\u5177\u9762",
+  "group.agents.label": "\u5B50\u4EE3\u7406\u5E94\u7B54",
+  "group.agents.purpose": "\u56DE\u7B54\u5B50\u4EE3\u7406\u63D0\u95EE\u5E76\u5C06\u53D7\u963B\u7684\u5B50\u4EE3\u7406\u5347\u7EA7\u7ED9\u7528\u6237",
+  "group.fleet.label": "\u8230\u961F\u63A7\u5236",
+  "group.fleet.purpose": "\u5411\u5B50\u4EE3\u7406\u53D1\u6D88\u606F\u3001\u5217\u51FA\u3001\u7B49\u5F85\u5E76\u4E2D\u65AD\u5B50\u4EE3\u7406",
+  "group.tuning.label": "\u5DE5\u5177\u8C03\u4F18",
+  "group.tuning.purpose": "\u4F18\u5316\u4F1A\u8BDD\u5DE5\u5177\u9762",
+  "group.goals.label": "\u76EE\u6807",
+  "group.goals.purpose": "\u521B\u5EFA\u3001\u8BFB\u53D6\u5E76\u66F4\u65B0\u4F1A\u8BDD\u76EE\u6807",
+  "group.plan.label": "\u8BA1\u5212\u6A21\u5F0F",
+  "group.plan.purpose": "\u63D0\u4EA4\u5B9E\u73B0\u8BA1\u5212\u4EE5\u4F9B\u5BA1\u6279",
+  "group.councils.label": "\u59D4\u5458\u4F1A",
+  "group.councils.purpose": "oracle \u8BC4\u5BA1\u3001\u8BC1\u636E\u8BF7\u6C42\u4E0E\u59D4\u5458\u4F1A\u540D\u518C",
+  "group.council-admin.label": "\u59D4\u5458\u4F1A\u7BA1\u7406",
+  "group.council-admin.purpose": "\u5728\u5171\u4EAB\u6CE8\u518C\u8868\u4E2D\u6CE8\u518C\u65B0\u59D4\u5458\u4F1A",
+  "group.deliberation.label": "\u5546\u8BAE",
+  "group.deliberation.purpose": "\u5706\u684C\u8FA9\u8BBA\u4E0E chorus \u5934\u8111\u98CE\u66B4",
+  "group.jobs.label": "\u540E\u53F0\u4EFB\u52A1",
+  "group.jobs.purpose": "\u5217\u51FA\u3001\u8BFB\u53D6\u5E76\u505C\u6B62\u540E\u53F0 shell \u4EFB\u52A1",
+  "group.ralph.label": "Ralph",
+  "group.ralph.purpose": "\u8FD0\u884C\u786E\u5B9A\u6027\u7684 ralph \u5FAA\u73AF",
+  "group.board.label": "\u770B\u677F\uFF08\u9879\u76EE\u7B80\u62A5\uFF09",
+  "group.board.purpose": "\u8BFB\u53D6\u5E76\u7F16\u8F91\u4E0E\u6BCF\u4E2A\u5B50\u4EE3\u7406\u5171\u4EAB\u7684\u9879\u76EE\u7B80\u62A5",
+  "group.memory.label": "\u8BB0\u5FC6",
+  "group.memory.purpose": "\u4FDD\u5B58\u3001\u641C\u7D22\u3001\u786E\u8BA4\u5E76\u64A4\u56DE\u6301\u4E45\u9879\u76EE\u4E8B\u5B9E",
+  "group.recall.label": "\u56DE\u6EAF",
+  "group.recall.purpose": "\u5BF9\u51B3\u7B56\u3001\u53D8\u66F4\u3001\u5206\u6BB5\u4E0E\u65E9\u671F\u6D88\u606F\u8FDB\u884C\u65F6\u95F4\u611F\u77E5\u68C0\u7D22",
+  "group.research.label": "\u7814\u7A76",
+  "group.research.purpose": "\u5F52\u6863\u516C\u5F00\u6765\u6E90\u5E76\u5BF9\u5176\u58F0\u660E\u8FDB\u884C\u673A\u68B0\u6838\u9A8C",
+  "group.deliverables.label": "\u4EA4\u4ED8\u7269",
+  "group.deliverables.purpose": "\u58F0\u660E\u672C\u4EFB\u52A1\u4EA7\u51FA\u7684\u4EA4\u4ED8\u7269",
+  "group.peer.label": "\u5BF9\u7B49\u4E92\u8054",
+  "group.peer.purpose": "\u8DE8\u8BBE\u5907\u5BF9\u7B49\u4F1A\u8BDD\u3001\u63D0\u95EE\u3001\u6D3E\u53D1\u4E0E\u7ED3\u679C",
+  "group.peer-host.label": "\u5BF9\u7B49\u4E3B\u673A\u8BBF\u95EE",
+  "group.peer-host.purpose": "\u5728\u914D\u5BF9\u8BBE\u5907\u4E0A\u6267\u884C\u539F\u751F\u547D\u4EE4\u4E0E\u6587\u4EF6\u8BBF\u95EE",
+  "group.peer-admin.label": "\u5BF9\u7B49\u7BA1\u7406",
+  "group.peer-admin.purpose": "\u5BF9\u7B49\u6A21\u578B\u53D1\u73B0\u3001\u8FDC\u7A0B\u4F1A\u8BDD\u8BBE\u7F6E\u3001\u63D0\u4F9B\u5546\u4E0E\u8C03\u8BD5",
+  "group.debug.label": "\u8C03\u8BD5\u4E0E\u53EF\u89C2\u6D4B\u6027",
+  "group.debug.purpose": "\u4F1A\u8BDD\u65E5\u5FD7\u3001\u4E8B\u4EF6\u8F68\u8FF9\u3001\u8BCA\u65AD\u4E0E\u5FEB\u901F\u8FDB\u5EA6\u62A5\u544A",
+  "group.creator.label": "\u521B\u5EFA\u8005\uFF08harness \u7F16\u5199\uFF09",
+  "group.creator.purpose": "\u68C0\u67E5\u5E76\u7BA1\u7406 harness \u63D2\u4EF6\u7EC4\u5408\u4E0E\u5B9E\u65F6\u8BBE\u7F6E",
+  "group.connections.label": "\u8FDE\u63A5\u72B6\u6001",
+  "group.connections.purpose": "\u67E5\u770B\u8FDE\u63A5\u914D\u5BF9\u4E0E\u540C\u6B65\u72B6\u6001",
+  "group.connections-admin.label": "\u8FDE\u63A5\u7BA1\u7406",
+  "group.connections-admin.purpose": "\u914D\u5BF9\u8BBE\u5907\u5E76\u9A71\u52A8\u9009\u62E9\u6027\u540C\u6B65",
+  "group.automation.label": "\u81EA\u52A8\u5316\u4EFB\u52A1",
+  "group.automation.purpose": "\u5217\u51FA\u5E76\u67E5\u770B\u5BBF\u4E3B\u673A\u5B9A\u65F6\u4EFB\u52A1",
+  "group.automation-write.label": "\u81EA\u52A8\u5316\u5199\u5165",
+  "group.automation-write.purpose": "\u521B\u5EFA\u5E76\u7F16\u8F91\u5BBF\u4E3B\u673A\u5B9A\u65F6\u4EFB\u52A1",
+  "group.scripts.label": "\u4F1A\u8BDD\u811A\u672C",
+  "group.scripts.purpose": "\u8FD0\u884C\u4F1A\u8BDD\u521B\u5EFA\u7684\u811A\u672C\uFF08\u5B50\u4EE3\u7406\u540C\u6837\u53EF\u7528\uFF09",
+  "group.mcp.label": "MCP \u670D\u52A1\u5668",
+  "group.mcp.purpose": "\u5DF2\u6302\u8F7D MCP \u670D\u52A1\u5668\uFF08hub\u3001\u6D4F\u89C8\u5668\u4E0E Jarvis \u81EA\u6709\u670D\u52A1\u5668\uFF09\u63D0\u4F9B\u7684\u5DE5\u5177",
+  "group.mcp-browser.label": "MCP \u6D4F\u89C8\u5668",
+  "group.mcp-browser.purpose": "\u6D4F\u89C8\u5668\u7F51\u5173 MCP \u5DE5\u5177\uFF08\u6309\u9700\uFF1Bhub MCP \u4FDD\u6301\u9759\u6001\uFF09",
+  "group.jarvis.label": "Jarvis \u5DE5\u5177",
+  "group.jarvis.purpose": "Jarvis \u8BB0\u5FC6\u3001\u6280\u80FD\u7F16\u5199\u4E0E\u52A9\u624B\u81EA\u5EFA\u5DE5\u5177",
+  "group.jarvis-admin.label": "Jarvis \u7BA1\u7406",
+  "group.jarvis-admin.purpose": "\u7BA1\u7406 Jarvis \u81EA\u6709\u8BBE\u7F6E\u3001\u89D2\u8272\u3001\u6280\u80FD\u3001\u5DE5\u5177\u3001MCP \u670D\u52A1\u5668\u4E0E\u5E2D\u4F4D\u5DE5\u5177\u7EC4",
+  "group.compressor.label": "\u538B\u7F29\u5668",
+  "group.compressor.purpose": "\u901A\u8FC7\u538B\u7F29\u5668\u5B9A\u4F4D\u7B26\u8FD8\u539F\u88AB\u538B\u7F29\u7684\u5DE5\u5177\u8F93\u51FA"
+};
+var en = {
+  "group.core.label": "Core",
+  "group.core.purpose": "the everyday implementation surface",
+  "group.agents.label": "Agents",
+  "group.agents.purpose": "answer a child question and escalate a blocked child to the user",
+  "group.fleet.label": "Fleet controls",
+  "group.fleet.purpose": "message, list, wait for, and interrupt delegated child agents",
+  "group.tuning.label": "Tool tuning",
+  "group.tuning.purpose": "optimize the session tool surface",
+  "group.goals.label": "Goals",
+  "group.goals.purpose": "create, read, and update the session goal",
+  "group.plan.label": "Plan mode",
+  "group.plan.purpose": "submit an implementation plan for approval",
+  "group.councils.label": "Councils",
+  "group.councils.purpose": "oracle review, evidence requests, and the council roster",
+  "group.council-admin.label": "Council admin",
+  "group.council-admin.purpose": "register a new council in the shared registry",
+  "group.deliberation.label": "Deliberation",
+  "group.deliberation.purpose": "roundtable debate and chorus brainstorming",
+  "group.jobs.label": "Jobs",
+  "group.jobs.purpose": "list, read, and stop background shell jobs",
+  "group.ralph.label": "Ralph",
+  "group.ralph.purpose": "run deterministic ralph loops",
+  "group.board.label": "Board (project briefing)",
+  "group.board.purpose": "read and edit the project briefing shared with every subagent",
+  "group.memory.label": "Memory",
+  "group.memory.purpose": "save, search, confirm, and rescind durable project facts",
+  "group.recall.label": "Recall",
+  "group.recall.purpose": "time-aware recall of decisions, changes, compartments and earlier messages",
+  "group.research.label": "Research",
+  "group.research.purpose": "archive public sources and mechanically verify claims against them",
+  "group.deliverables.label": "Deliverables",
+  "group.deliverables.purpose": "declare deliverables produced by this task",
+  "group.peer.label": "Peer interconnect",
+  "group.peer.purpose": "cross-device peer sessions, asks, dispatch, and results",
+  "group.peer-host.label": "Peer host access",
+  "group.peer-host.purpose": "native execution and filesystem access on a paired device",
+  "group.peer-admin.label": "Peer admin",
+  "group.peer-admin.purpose": "peer model discovery, remote session settings, providers, and debug",
+  "group.debug.label": "Debug & observability",
+  "group.debug.purpose": "session log, event trace, diagnostics, and fast progress reports",
+  "group.creator.label": "Creator (harness authoring)",
+  "group.creator.purpose": "inspect and manage the harness plugin composition and live settings",
+  "group.connections.label": "Connections status",
+  "group.connections.purpose": "inspect connection pairing and sync status",
+  "group.connections-admin.label": "Connections admin",
+  "group.connections-admin.purpose": "pair devices and drive selective sync",
+  "group.automation.label": "Automation tasks",
+  "group.automation.purpose": "list and view Host-wide scheduled tasks",
+  "group.automation-write.label": "Automation write",
+  "group.automation-write.purpose": "create and edit Host-wide scheduled tasks",
+  "group.scripts.label": "Session scripts",
+  "group.scripts.purpose": "run session-created scripts (available to subagent children too)",
+  "group.mcp.label": "MCP servers",
+  "group.mcp.purpose": "tools from mounted MCP servers (hub, browser, Jarvis-owned servers)",
+  "group.mcp-browser.label": "MCP browser",
+  "group.mcp-browser.purpose": "browser gateway MCP tools (on-demand; hub MCP stays static)",
+  "group.jarvis.label": "Jarvis tools",
+  "group.jarvis.purpose": "Jarvis memory, skill authoring, and assistant-authored tools",
+  "group.jarvis-admin.label": "Jarvis admin",
+  "group.jarvis-admin.purpose": "manage Jarvis-owned settings, roles, skills, tools, MCP servers and seat groups",
+  "group.compressor.label": "Compressor",
+  "group.compressor.purpose": "restore crushed tool output from a compressor locator"
+};
+function toolGroupText(locale, id, field, fallback) {
+  const key = `group.${id}.${field}`;
+  const value = (locale === "zh" ? zh : en)[key];
+  return value ?? fallback;
+}
+
+// ../enpoi-tool-groups/src/catalog.ts
+var SHIPPED_SEAT_POLICIES = Object.freeze({
+  // The Jarvis seat sees only its own working surface: file/shell/web/ask/
+  // todo/skill/subagent tools, the delegation-answer pair, its Jarvis memory
+  // store, mounted MCP tools (hub, Jarvis-owned servers), Jarvis
+  // skill/assistant tools and the peer families. The peer families are ON
+  // DEMAND: listed in the menu and attachable through `tool_groups`, never
+  // attached by default, so `tool_groups` stays meaningful on this seat.
+  // Browser MCP is on-demand too (the hub server stays static). Everything
+  // else is denied by absence, not by prompt prose.
+  jarvis: Object.freeze({
+    unlisted: "deny",
+    groups: Object.freeze({
+      core: true,
+      agents: true,
+      memory: true,
+      mcp: true,
+      "mcp-browser": true,
+      jarvis: true,
+      "jarvis-admin": true,
+      scripts: true,
+      peer: true,
+      "peer-host": true,
+      "peer-admin": true
+    })
+  })
+});
+var SHIPPED_SEAT_PREATTACH = Object.freeze({
+  jarvis: Object.freeze(["peer"])
+});
+var LEGACY_GROUP_ALIASES = Object.freeze({
+  whiteboard: Object.freeze(["board"]),
+  context: Object.freeze(["recall"]),
+  reporting: Object.freeze(["debug"]),
+  peer: Object.freeze(["peer", "peer-host", "peer-admin"]),
+  connections: Object.freeze(["connections", "connections-admin"])
+});
+function migrateAttachedGroupIds(ids) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const id of ids) {
+    const targets = LEGACY_GROUP_ALIASES[id];
+    const mapped = targets ?? [id];
+    for (const target of mapped) {
+      if (seen.has(target)) continue;
+      seen.add(target);
+      out.push(target);
+    }
+  }
+  return out;
+}
+function expandLegacyGroupIds(ids) {
+  return migrateAttachedGroupIds(ids);
+}
+var DEFAULT_AUTO_DETACH_TURNS = 20;
+var SHIPPED_TOOL_GROUPS = Object.freeze([
+  {
+    // Everyday implementation surface (doc 117 rec 1): delegation answers,
+    // root-only tuning and deliverables live in their own groups so rare
+    // families no longer ride every request.
+    id: "core",
+    label: "Core",
+    purpose: "the everyday implementation surface",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: [
+      "ask_user_question",
+      "bash",
+      "edit",
+      "glob",
+      "grep",
+      "read",
+      "read_image",
+      "skill",
+      "subagent",
+      "todo_write",
+      "web_fetch",
+      "web_search",
+      "write"
+    ]
+  },
+  {
+    // Static for every root seat (and Jarvis): answer_child/escalate_to_user
+    // only matter while a child is parked, and the pair is tiny (~1.7k chars),
+    // so an on-demand attach would cost a whole turn while a child waits.
+    // switch_child_model rides here too: a parent reacting to a quota-park
+    // notice must be able to reroute the parked child without spending a turn
+    // attaching another group. list_subagent_models is conditional (registered
+    // only where modelDiscovery is on, e.g. Jarvis) and stays grouped so a
+    // group filter can still hide it.
+    id: "agents",
+    label: "Agents",
+    purpose: "answer a child question and escalate a blocked child to the user",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["answer_child", "escalate_to_user", "list_subagent_models", "switch_child_model"]
+  },
+  {
+    id: "fleet",
+    label: "Fleet controls",
+    purpose: "message, list, wait for, and interrupt delegated child agents",
+    mode: "on-demand",
+    preAttach: [],
+    enabled: true,
+    members: ["send_message", "list_agents", "wait_agent", "interrupt_agent"]
+  },
+  {
+    // Root seats only: the optimizer refuses non-root seats, so optimize_tools
+    // stays a root-only on-demand family.
+    id: "tuning",
+    label: "Tool tuning",
+    purpose: "optimize the session tool surface",
+    mode: "on-demand",
+    preAttach: [],
+    seats: ["orchestrator", "sysadmin", "creator"],
+    enabled: true,
+    members: ["optimize_tools"]
+  },
+  {
+    // Session scripts created by tool optimization run through normal bash
+    // policy and must stay visible to subagent children (owner decision
+    // 2026-12-19); static and group-list visible on every seat, including
+    // Jarvis (turned on in the Jarvis seat policy above).
+    id: "scripts",
+    label: "Session scripts",
+    purpose: "run session-created scripts (available to subagent children too)",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["run_session_script"]
+  },
+  {
+    id: "goals",
+    label: "Goals",
+    purpose: "create, read, and update the session goal",
+    mode: "on-demand",
+    preAttach: [],
+    enabled: true,
+    members: ["create_goal", "get_goal", "update_goal"]
+  },
+  {
+    id: "plan",
+    label: "Plan mode",
+    purpose: "submit an implementation plan for approval",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["exit_plan_mode"]
+  },
+  {
+    id: "councils",
+    label: "Councils",
+    purpose: "oracle review, evidence requests, and the council roster",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["oracle_review", "request_evidence", "council_list"]
+  },
+  {
+    id: "council-admin",
+    label: "Council admin",
+    purpose: "register a new council in the shared registry",
+    mode: "on-demand",
+    preAttach: [],
+    enabled: true,
+    members: ["council_register"]
+  },
+  {
+    id: "deliberation",
+    label: "Deliberation",
+    purpose: "roundtable debate and chorus brainstorming",
+    mode: "on-demand",
+    preAttach: [],
+    enabled: true,
+    members: ["roundtable", "chorus"]
+  },
+  {
+    id: "jobs",
+    label: "Jobs",
+    purpose: "list, read, and stop background shell jobs",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["job_kill", "job_list", "job_output"]
+  },
+  {
+    id: "ralph",
+    label: "Ralph",
+    purpose: "run deterministic ralph loops",
+    mode: "on-demand",
+    preAttach: [],
+    enabled: true,
+    members: ["ralph"]
+  },
+  {
+    // Renamed from `whiteboard` (doc 117 rec 4). The legacy whiteboard_*
+    // aliases are retired; board_* is the one canonical board surface.
+    id: "board",
+    label: "Board (project briefing)",
+    purpose: "read and edit the project briefing shared with every subagent",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["board_read", "board_write"]
+  },
+  {
+    id: "memory",
+    label: "Memory",
+    purpose: "save, search, confirm, and rescind durable project facts",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["memory_confirm", "memory_rescind", "memory_save", "memory_search"]
+  },
+  {
+    // Merged context + recall (doc 117 rec 8): one time-aware family keeps
+    // post-compaction continuity without advertising two overlapping surfaces.
+    id: "recall",
+    label: "Recall",
+    purpose: "time-aware recall of decisions, changes, compartments and earlier messages",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: [
+      "ctx_search",
+      "ctx_expand",
+      "session_event_read",
+      "session_event_search",
+      "session_search"
+    ]
+  },
+  {
+    // Research workers keep their custom tools without an attach turn: the
+    // generic subagent descriptor label (`Librarian: …` / `Explorer: …`)
+    // resolves to these seats and pre-attaches the group. Main seats only see
+    // the seat-only notice and never pay the schemas.
+    id: "research",
+    label: "Research",
+    purpose: "archive public sources and mechanically verify claims against them",
+    mode: "on-demand",
+    preAttach: ["librarian", "explorer"],
+    seats: ["librarian", "explorer"],
+    enabled: true,
+    members: ["custom_research-fetch", "custom_research-verify"]
+  },
+  {
+    id: "deliverables",
+    label: "Deliverables",
+    purpose: "declare deliverables produced by this task",
+    mode: "on-demand",
+    preAttach: [],
+    enabled: true,
+    members: ["present"]
+  },
+  {
+    id: "peer",
+    label: "Peer interconnect",
+    purpose: "cross-device peer sessions, asks, dispatch, and results",
+    mode: "on-demand",
+    preAttach: [],
+    enabled: true,
+    // Session control is the hub's direct-call surface (doc 120 C1): listed
+    // in tools.list and callable via tool.call without attaching the group.
+    directCall: true,
+    // Every tool enpoi-peer-bridge registers belongs to one of the three peer
+    // families; the bridge's registration names are pinned against this catalog
+    // by tests/tool-groups.spec.ts (read from its source keylessly).
+    members: [
+      "peer_status",
+      "peer_sessions",
+      "peer_find",
+      "peer_read",
+      "peer_create",
+      "peer_archive",
+      "peer_ask",
+      "peer_asks",
+      "peer_answer",
+      "peer_cancel",
+      "peer_dispatch",
+      "peer_result"
+    ]
+  },
+  {
+    id: "peer-host",
+    label: "Peer host access",
+    purpose: "native execution and filesystem access on a paired device",
+    mode: "on-demand",
+    preAttach: [],
+    enabled: true,
+    members: [
+      "peer_exec",
+      "peer_fs_read",
+      "peer_fs_write",
+      "peer_fs_list",
+      "peer_fs_stat",
+      "peer_fs_grep",
+      "peer_sysinfo"
+    ]
+  },
+  {
+    id: "peer-admin",
+    label: "Peer admin",
+    purpose: "peer model discovery, remote session settings, providers, and debug",
+    mode: "on-demand",
+    preAttach: [],
+    enabled: true,
+    members: [
+      "peer_models",
+      "peer_switch_model",
+      "peer_settings_get",
+      "peer_settings_set",
+      "peer_providers",
+      "peer_debug",
+      "peer_device_info",
+      "peer_update",
+      "peer_restart"
+    ]
+  },
+  {
+    id: "debug",
+    label: "Debug & observability",
+    purpose: "session log, event trace, diagnostics, and fast progress reports",
+    mode: "on-demand",
+    // Nothing pre-attaches by default: a fresh session starts with every
+    // on-demand family detached and the menu names it as attachable. The
+    // personas advertise self-diagnosis, so a seat attaches the group through
+    // the `tool_groups` meta-tool when it needs the diagnostics surface. An
+    // operator seat override in the document still wins.
+    preAttach: [],
+    enabled: true,
+    members: [
+      "diagnostics_report",
+      "session_debug",
+      "session_event_trace",
+      "session_trace",
+      "fast_report"
+    ]
+  },
+  {
+    id: "creator",
+    label: "Creator (harness authoring)",
+    purpose: "inspect and manage the harness plugin composition and live settings",
+    mode: "on-demand",
+    // The Creator seat starts with its authoring family attached; every other
+    // seat would not even see the group (`seats`). Harness authoring is the
+    // creator's specialty, so orchestrator and sysadmin never SEE the tools —
+    // the group's deny filter removes them from the advertised surface and
+    // their menu carries a seat-only notice instead of an attach state (the
+    // meta-tool listing omits it; the seat guard in `enpoi-capabilities` stays
+    // as the execution backstop). The per-seat menu line is a deliberate
+    // prompt-prefix difference: a cross-agent switch rebuilds the provider's
+    // prefix once; turns within one seat keep the prefix.
+    preAttach: ["creator"],
+    seats: ["creator"],
+    enabled: true,
+    members: ["cordis_inspect", "plugin_manager", "settings_describe", "settings_mutate"]
+  },
+  {
+    id: "connections",
+    label: "Connections status",
+    purpose: "inspect connection pairing and sync status",
+    mode: "on-demand",
+    // Owner decision: connections split read/write and the creator no longer
+    // pre-attaches it (doc 117 rec 7). Both halves are creator-seat-only.
+    preAttach: [],
+    seats: ["creator"],
+    enabled: true,
+    members: ["connections_status", "connections_pending", "connections_sync_status"]
+  },
+  {
+    id: "connections-admin",
+    label: "Connections admin",
+    purpose: "pair devices and drive selective sync",
+    mode: "on-demand",
+    preAttach: [],
+    seats: ["creator"],
+    enabled: true,
+    members: [
+      "connections_invite",
+      "connections_join",
+      "connections_accept",
+      "connections_deny",
+      "connections_remove",
+      "connections_rename",
+      "connections_sync_set",
+      "connections_sync_now",
+      "connections_sync_resolve",
+      "connections_remote_set"
+    ]
+  },
+  {
+    id: "automation",
+    label: "Automation tasks",
+    purpose: "list and view Host-wide scheduled tasks",
+    // Static so the creator always has the scheduler catalog beside its
+    // authoring tools. The seat restriction keeps the family out of the
+    // orchestrator/sysadmin prompt menu: an automation intent there is handed
+    // off to the creator, which owns task authoring (the Web page opens a
+    // creator Session for its recommendation tiles and "create in a session"
+    // entry).
+    mode: "static",
+    preAttach: [],
+    seats: ["creator"],
+    enabled: true,
+    members: ["schedule_list", "schedule_view"]
+  },
+  {
+    id: "automation-write",
+    label: "Automation write",
+    purpose: "create and edit Host-wide scheduled tasks",
+    mode: "on-demand",
+    preAttach: [],
+    seats: ["creator"],
+    enabled: true,
+    members: ["schedule_create", "schedule_edit"]
+  },
+  {
+    id: "mcp",
+    label: "MCP servers",
+    purpose: "tools from mounted MCP servers (hub, browser, Jarvis-owned servers)",
+    // MCP tool names are dynamic (`mcp__<server>__<tool>`), so the shipped
+    // membership is a pattern expanded against the live registry roster.
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["mcp", "mcp__*"]
+  },
+  {
+    id: "mcp-browser",
+    label: "MCP browser",
+    purpose: "browser gateway MCP tools (on-demand; hub MCP stays static)",
+    mode: "on-demand",
+    preAttach: [],
+    enabled: true,
+    members: ["mcp__browser__*"]
+  },
+  {
+    id: "jarvis",
+    label: "Jarvis tools",
+    purpose: "Jarvis memory, skill authoring, and assistant-authored tools",
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    // Disjoint from jarvis-admin: the dynamic assistant tools use the
+    // `jarvis_user_*` prefix (the old `jarvis_*` wildcard overlapped every
+    // explicit admin name), and Jarvis memory renamed to `jarvis_memory_*`.
+    members: ["coding_memory_search", "jarvis_memory_*", "jarvis_skill_write", "jarvis_user_*"]
+  },
+  {
+    // Model-facing Jarvis self-administration: settings, MCP, skills, script
+    // tools, owned roles and the Jarvis seat's tool-group switches. Static and
+    // Jarvis-seat-only; every mutation reports itself in job.result changes[].
+    // Explicit names, disjoint from the `jarvis` group (jarvis_skill_write is
+    // owned by `jarvis` now) so each group toggles independently.
+    id: "jarvis-admin",
+    label: "Jarvis admin",
+    purpose: "manage Jarvis-owned settings, roles, skills, tools, MCP servers and seat groups",
+    mode: "static",
+    preAttach: [],
+    seats: ["jarvis"],
+    enabled: true,
+    members: [
+      "jarvis_settings_get",
+      "jarvis_settings_set",
+      "jarvis_mcp_list",
+      "jarvis_mcp_save",
+      "jarvis_mcp_enable",
+      "jarvis_mcp_remove",
+      "jarvis_skill_list",
+      "jarvis_skill_read",
+      "jarvis_skill_delete",
+      "jarvis_tool_list",
+      "jarvis_tool_read",
+      "jarvis_tool_create",
+      "jarvis_tool_remove",
+      "jarvis_role_list",
+      "jarvis_role_save",
+      "jarvis_role_remove",
+      "jarvis_seat_groups_get",
+      "jarvis_seat_groups_set",
+      "jarvis_learning_suggest",
+      "jarvis_capabilities"
+    ]
+  },
+  {
+    id: "compressor",
+    label: "Compressor",
+    purpose: "restore crushed tool output from a compressor locator",
+    // dsh-compressor registers `compressor_retrieve` only where crushing is
+    // mounted; grouping it keeps it off seats that do not allow this group.
+    mode: "static",
+    preAttach: [],
+    enabled: true,
+    members: ["compressor_retrieve"]
+  }
+]);
+var GROUP_ORDER = SHIPPED_TOOL_GROUPS.map((group) => group.id);
+function asRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : void 0;
+}
+function asStringList(value) {
+  if (!Array.isArray(value)) return void 0;
+  const seen = /* @__PURE__ */ new Set();
+  for (const entry of value) {
+    if (typeof entry === "string" && entry.length > 0) seen.add(entry);
+  }
+  return [...seen];
+}
+function asMode(value) {
+  return value === "static" || value === "on-demand" ? value : void 0;
+}
+var RETIRED_MEMBER_ALIASES = Object.freeze({
+  cordis_inspect_list: "cordis_inspect",
+  cordis_inspect_query: "cordis_inspect"
+});
+var migratedMemberWarnings = /* @__PURE__ */ new Set();
+function migrateOperatorMembers(groupId, members, options) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const member of members) {
+    const mapped = RETIRED_MEMBER_ALIASES[member] ?? member;
+    if (mapped !== member) {
+      const key = `${groupId}\0${member}`;
+      if (!migratedMemberWarnings.has(key)) {
+        migratedMemberWarnings.add(key);
+        options.warn?.(`tool group "${groupId}": migrated retired tool "${member}" to "${mapped}" (the merged tool surface registers one cordis_inspect)`);
+      }
+    }
+    if (!seen.has(mapped)) {
+      seen.add(mapped);
+      out.push(mapped);
+    }
+  }
+  return out;
+}
+function validateMembers(groupId, members, options) {
+  const roster = options.roster;
+  if (roster === void 0 || roster.size === 0) return [...members];
+  const kept = [];
+  for (const member of members) {
+    if (member.includes("*") || roster.has(member)) kept.push(member);
+    else options.warn?.(`tool group "${groupId}": dropping unknown tool "${member}" (not in the live tool registry roster)`);
+  }
+  return kept;
+}
+function resolveSeats(record, fallback) {
+  if (record === void 0 || !("seats" in record)) return fallback;
+  const seats = asStringList(record["seats"]);
+  if (seats === void 0) return fallback;
+  return seats.length === 0 ? void 0 : seats;
+}
+function warnMalformed(record, groupId, options) {
+  if ("members" in record && asStringList(record["members"]) === void 0) {
+    options.warn?.(`tool group "${groupId}": ignoring malformed members (must be a string list)`);
+  }
+  if ("mode" in record && asMode(record["mode"]) === void 0) {
+    options.warn?.(`tool group "${groupId}": ignoring malformed mode (must be "static" or "on-demand")`);
+  }
+  if ("seats" in record && asStringList(record["seats"]) === void 0) {
+    options.warn?.(`tool group "${groupId}": ignoring malformed seats (must be a string list)`);
+  }
+  if ("enabled" in record && typeof record["enabled"] !== "boolean") {
+    options.warn?.(`tool group "${groupId}": ignoring malformed enabled (must be a boolean)`);
+  }
+}
+var LEGACY_RENAMED_ALIASES = Object.freeze({
+  whiteboard: Object.freeze(["board"]),
+  context: Object.freeze(["recall"]),
+  reporting: Object.freeze(["debug"])
+});
+function expandGroupToggleKey(id) {
+  if (SHIPPED_TOOL_GROUPS.some((group) => group.id === id)) return [id];
+  if (id === "automation") return ["automation", "automation-write"];
+  return LEGACY_GROUP_ALIASES[id] ?? [id];
+}
+function normalizeGroupOverrides(raw) {
+  if (raw === void 0) return void 0;
+  const out = {};
+  for (const [id, value] of Object.entries(raw)) {
+    if (Object.hasOwn(LEGACY_RENAMED_ALIASES, id) && !SHIPPED_TOOL_GROUPS.some((group) => group.id === id)) continue;
+    out[id] = value;
+  }
+  for (const [oldId, targets] of Object.entries(LEGACY_RENAMED_ALIASES)) {
+    if (!Object.hasOwn(raw, oldId)) continue;
+    const record = asRecord(raw[oldId]);
+    if (record === void 0) continue;
+    for (const target of targets) {
+      if (!(target in out)) out[target] = record;
+    }
+  }
+  return out;
+}
+function resolveToolGroups(document, options = {}) {
+  const doc = asRecord(document);
+  const toolGroups = asRecord(doc?.["toolGroups"]);
+  const groupOverrides = normalizeGroupOverrides(asRecord(toolGroups?.["groups"]));
+  const locale = options.locale ?? "en";
+  const groups = SHIPPED_TOOL_GROUPS.map((group) => {
+    const override = asRecord(groupOverrides?.[group.id]);
+    if (override !== void 0) warnMalformed(override, group.id, options);
+    const declaredMembers = asStringList(override?.["members"]);
+    const members = declaredMembers === void 0 ? void 0 : migrateOperatorMembers(group.id, declaredMembers, options);
+    const mode = asMode(override?.["mode"]) ?? group.mode;
+    const seats2 = resolveSeats(override, group.seats);
+    return {
+      id: group.id,
+      label: toolGroupText(locale, group.id, "label", group.label),
+      purpose: toolGroupText(locale, group.id, "purpose", group.purpose),
+      members: members === void 0 ? group.members : validateMembers(group.id, members, options),
+      mode,
+      preAttach: group.preAttach,
+      ...seats2 === void 0 ? {} : { seats: seats2 },
+      enabled: typeof override?.["enabled"] === "boolean" ? override["enabled"] : group.enabled,
+      ...group.directCall === true ? { directCall: true } : {}
+    };
+  });
+  const shippedIds = new Set(SHIPPED_TOOL_GROUPS.map((group) => group.id));
+  const customIds = Object.keys(groupOverrides ?? {}).filter((id) => id.length > 0 && !shippedIds.has(id)).sort((left, right) => left.localeCompare(right));
+  for (const id of customIds) {
+    const record = asRecord(groupOverrides?.[id]);
+    if (record === void 0) {
+      options.warn?.(`tool group "${id}": ignored (its definition must be a record)`);
+      continue;
+    }
+    const declared = asStringList(record["members"]);
+    if (declared === void 0 || declared.length === 0) {
+      options.warn?.(`tool group "${id}": ignored (members must be a non-empty string list)`);
+      continue;
+    }
+    const members = validateMembers(id, migrateOperatorMembers(id, declared, options), options);
+    if (members.length === 0) {
+      options.warn?.(`tool group "${id}": ignored (no declared member is in the live tool registry roster)`);
+      continue;
+    }
+    warnMalformed(record, id, options);
+    const seats2 = resolveSeats(record, void 0);
+    groups.push({
+      id,
+      label: typeof record["label"] === "string" && record["label"].length > 0 ? record["label"] : id,
+      purpose: typeof record["purpose"] === "string" && record["purpose"].length > 0 ? record["purpose"] : "operator-defined group",
+      members,
+      mode: asMode(record["mode"]) ?? "on-demand",
+      preAttach: [],
+      ...seats2 === void 0 ? {} : { seats: seats2 },
+      enabled: typeof record["enabled"] === "boolean" ? record["enabled"] : true
+    });
+  }
+  const byId = new Map(groups.map((group) => [group.id, group]));
+  const seats = /* @__PURE__ */ new Map();
+  const seatPolicies = /* @__PURE__ */ new Map();
+  for (const [seat, policy] of Object.entries(SHIPPED_SEAT_POLICIES)) {
+    seatPolicies.set(seat, { unlisted: policy.unlisted, groups: { ...policy.groups } });
+  }
+  const seatOverrides = asRecord(toolGroups?.["seats"]);
+  if (seatOverrides !== void 0) {
+    for (const [seat, value] of Object.entries(seatOverrides)) {
+      const record = asRecord(value);
+      if (record === void 0) {
+        if (value !== void 0) options.warn?.(`toolGroups.seats.${seat}: ignoring malformed seat config (must be a record)`);
+        continue;
+      }
+      const preAttach = asStringList(record["preAttach"]);
+      if (preAttach !== void 0) seats.set(seat, expandLegacyGroupIds(preAttach));
+      const shipped = SHIPPED_SEAT_POLICIES[seat];
+      const base = shipped === void 0 ? { unlisted: "keep", groups: {} } : { unlisted: shipped.unlisted, groups: { ...shipped.groups } };
+      let unlisted = base.unlisted;
+      let touchedPolicy = shipped !== void 0;
+      if ("unlisted" in record) {
+        if (record["unlisted"] === "deny" || record["unlisted"] === "keep") {
+          unlisted = record["unlisted"];
+          touchedPolicy = true;
+        } else options.warn?.(`toolGroups.seats.${seat}: ignoring malformed unlisted (must be "deny" or "keep")`);
+      }
+      const groupToggles = { ...base.groups };
+      if ("groups" in record) {
+        const rawToggles = asRecord(record["groups"]);
+        if (rawToggles === void 0) {
+          options.warn?.(`toolGroups.seats.${seat}: ignoring malformed groups (must be a record of boolean toggles)`);
+        } else {
+          touchedPolicy = true;
+          const entries = Object.entries(rawToggles);
+          for (const [groupId, enabled] of entries) {
+            if (expandGroupToggleKey(groupId).length === 1 && !Object.hasOwn(LEGACY_GROUP_ALIASES, groupId) && groupId !== "automation") continue;
+            if (typeof enabled !== "boolean") continue;
+            for (const target of expandGroupToggleKey(groupId)) groupToggles[target] = enabled;
+          }
+          for (const [groupId, enabled] of entries) {
+            if (typeof enabled === "boolean") groupToggles[groupId] = enabled;
+            else options.warn?.(`toolGroups.seats.${seat}.groups.${groupId}: ignoring malformed toggle (must be a boolean)`);
+          }
+        }
+      }
+      if (touchedPolicy) seatPolicies.set(seat, { unlisted, groups: groupToggles });
+    }
+  }
+  let autoDetachTurns = DEFAULT_AUTO_DETACH_TURNS;
+  if ("autoDetachTurns" in (toolGroups ?? {})) {
+    const raw = toolGroups?.["autoDetachTurns"];
+    if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0 && Number.isInteger(raw)) autoDetachTurns = raw;
+    else options.warn?.("toolGroups.autoDetachTurns: ignoring malformed value (must be a non-negative integer; 0 = never)");
+  }
+  return { groups, byId, seats, seatPolicies, autoDetachTurns };
+}
+function preAttachFor(catalog, seat) {
+  const override = catalog.seats.get(seat);
+  const mandatory = catalog.groups.filter((group) => group.preAttach.includes(seat)).map((group) => group.id);
+  const shippedSeat = SHIPPED_SEAT_PREATTACH[seat] ?? [];
+  const candidates = override === void 0 ? [...shippedSeat, ...mandatory] : [...expandLegacyGroupIds(override), ...mandatory];
+  return sortGroupIds(candidates.filter((id) => {
+    const group = catalog.byId.get(id);
+    return group !== void 0 && group.enabled && groupAllowedForSeat(catalog, group, seat);
+  }));
+}
+function groupVisibleTo(group, seat) {
+  if (group.seats === void 0) return true;
+  return seat !== void 0 && group.seats.includes(seat);
+}
+function seatPolicyFor(catalog, seat) {
+  return catalog.seatPolicies.get(seat);
+}
+function groupAllowedForSeat(catalog, group, seat) {
+  if (!groupVisibleTo(group, seat)) return false;
+  if (seat === void 0) return true;
+  const policy = catalog.seatPolicies.get(seat);
+  if (policy === void 0) return true;
+  if (policy.groups[group.id] === false) return false;
+  if (policy.unlisted === "deny" && policy.groups[group.id] !== true) return false;
+  return true;
+}
+function toolGroupCatalogRows(catalog, attached, seat) {
+  return catalog.groups.filter((group) => groupVisibleTo(group, seat) && groupAllowedForSeat(catalog, group, seat)).map((group) => ({
+    id: group.id,
+    label: group.label,
+    purpose: group.purpose,
+    mode: group.mode,
+    enabled: group.enabled,
+    attached: group.mode === "on-demand" && attached.includes(group.id),
+    members: [...group.members]
+  }));
+}
+function sortGroupIds(ids) {
+  return [...new Set(ids)].sort((left, right) => {
+    const leftIndex = GROUP_ORDER.indexOf(left);
+    const rightIndex = GROUP_ORDER.indexOf(right);
+    if (leftIndex !== -1 && rightIndex !== -1) return leftIndex - rightIndex;
+    if (leftIndex !== -1) return -1;
+    if (rightIndex !== -1) return 1;
+    return left.localeCompare(right);
+  });
+}
+var COUNCIL_LABEL_SEATS = Object.freeze([
+  [/^council chair:/i, "chair"],
+  [/^council referee:/i, "referee"],
+  [/^council broker:/i, "broker"]
+]);
+
+// src/capabilities.ts
+import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync as renameSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { dirname as dirname2, join as join2 } from "node:path";
 var ORCHESTRATION_NAMESPACE = "enpoi-orchestration";
 function capabilityOwnershipFile(dshHome2) {
-  return join(dshHome2, "jarvis", "capability-keys.json");
+  return join2(dshHome2, "jarvis", "capability-keys.json");
 }
 function readOwnedCapabilityKeys(file) {
-  if (!existsSync(file)) return [];
+  if (!existsSync2(file)) return [];
   try {
-    const parsed = JSON.parse(readFileSync(file, "utf8"));
+    const parsed = JSON.parse(readFileSync2(file, "utf8"));
     if (!Array.isArray(parsed)) return [];
     return [...new Set(parsed.filter((key) => typeof key === "string" && key.trim() !== ""))];
   } catch {
@@ -2305,10 +4763,10 @@ function readOwnedCapabilityKeys(file) {
 }
 function writeOwnedCapabilityKeys(file, keys2) {
   const sorted = [...new Set(keys2)].sort();
-  mkdirSync(dirname(file), { recursive: true });
+  mkdirSync2(dirname2(file), { recursive: true });
   const temp = `${file}.tmp-${String(process.pid)}`;
-  writeFileSync(temp, JSON.stringify(sorted));
-  renameSync(temp, file);
+  writeFileSync2(temp, JSON.stringify(sorted));
+  renameSync2(temp, file);
 }
 function capabilityKeysFor(serverName) {
   const name2 = serverName.trim();
@@ -2367,22 +4825,22 @@ function sameKeys(a, b) {
 }
 
 // src/admin.ts
-import { existsSync as existsSync4, mkdirSync as mkdirSync4, readdirSync, readFileSync as readFileSync3, renameSync as renameSync3, rmSync, statSync as statSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import { join as join4, resolve as resolve2 } from "node:path";
+import { existsSync as existsSync5, mkdirSync as mkdirSync5, readdirSync, readFileSync as readFileSync4, renameSync as renameSync4, rmSync, statSync as statSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { join as join5, resolve as resolve2 } from "node:path";
 
 // src/preset.ts
-import { existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync2, renameSync as renameSync2, watch, writeFileSync as writeFileSync2 } from "node:fs";
+import { existsSync as existsSync4, mkdirSync as mkdirSync4, readFileSync as readFileSync3, renameSync as renameSync3, watch, writeFileSync as writeFileSync3 } from "node:fs";
 import { homedir } from "node:os";
-import { join as join3, resolve } from "node:path";
+import { join as join4, resolve } from "node:path";
 
 // src/memory.ts
-import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
-import { existsSync as existsSync2, mkdirSync as mkdirSync2, statSync } from "node:fs";
-import { dirname as dirname2, join as join2 } from "node:path";
+import { createHash as createHash3, randomUUID as randomUUID3 } from "node:crypto";
+import { existsSync as existsSync3, mkdirSync as mkdirSync3, statSync as statSync2 } from "node:fs";
+import { dirname as dirname3, join as join3 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 var HUB_TRUST = "jarvis-hub";
 function factContentHash(fact2, category) {
-  return createHash2("sha256").update(`${fact2}::${normalizeCategory(category)}`).digest("hex");
+  return createHash3("sha256").update(`${fact2}::${normalizeCategory(category)}`).digest("hex");
 }
 var SCHEMA = `
 CREATE TABLE IF NOT EXISTS facts (
@@ -2426,7 +4884,7 @@ var JarvisMemory = class {
   constructor(file, db) {
     this.filePath = db === void 0 ? file : "";
     if (db === void 0) {
-      mkdirSync2(dirname2(file), { recursive: true });
+      mkdirSync3(dirname3(file), { recursive: true });
       this.db = new DatabaseSync(file);
       this.ownsDb = true;
       this.db.exec("PRAGMA journal_mode=WAL;");
@@ -2439,7 +4897,7 @@ var JarvisMemory = class {
   }
   /** Default path beside the active harness home, separate from coding memory. */
   static defaultPath(home) {
-    return process.env.DSH_JARVIS_MEMORY_DB ?? join2(home, "jarvis", "memory.db");
+    return process.env.DSH_JARVIS_MEMORY_DB ?? join3(home, "jarvis", "memory.db");
   }
   get handle() {
     if (this.db === void 0) throw new Error("memory database is closed");
@@ -2466,7 +4924,7 @@ var JarvisMemory = class {
     ).get(fact2, category);
     if (existing !== void 0) return { factId: existing.id, duplicate: true };
     const base = `fact-${factContentHash(fact2, category).slice(0, 12)}`;
-    const id = this.row(base) === void 0 ? base : `${base}-${randomUUID2().slice(0, 8)}`;
+    const id = this.row(base) === void 0 ? base : `${base}-${randomUUID3().slice(0, 8)}`;
     const now = Date.now();
     this.handle.prepare(
       `INSERT INTO facts (id, fact, category, tags, state, trust, origin, created_at, committed_at)
@@ -2542,7 +5000,7 @@ var JarvisMemory = class {
     if (this.filePath !== "") {
       for (const file of [this.filePath, `${this.filePath}-wal`, `${this.filePath}-shm`]) {
         try {
-          if (existsSync2(file)) sizeBytes += statSync(file).size;
+          if (existsSync3(file)) sizeBytes += statSync2(file).size;
         } catch {
         }
       }
@@ -2566,7 +5024,7 @@ var JarvisMemory = class {
 };
 function searchOtherMemoryStore(file, query, limit = 10) {
   const term = query.trim();
-  if (file === "" || term.length === 0 || !existsSync2(file)) return [];
+  if (file === "" || term.length === 0 || !existsSync3(file)) return [];
   let db;
   try {
     db = new DatabaseSync(file, { readOnly: true });
@@ -3266,14 +5724,14 @@ function rawResult(raw) {
 // src/preset.ts
 function expandHomePath(path) {
   if (path === "~") return homedir();
-  if (path.startsWith("~/")) return join3(homedir(), path.slice(2));
+  if (path.startsWith("~/")) return join4(homedir(), path.slice(2));
   return path;
 }
 function dshHomePath() {
-  return process.env.DSH_HOME ?? join3(homedir(), ".dsh");
+  return process.env.DSH_HOME ?? join4(homedir(), ".dsh");
 }
 function codingMemoryPath() {
-  return process.env.DSH_MEMORY_DB ?? join3(dshHomePath(), "memory.db");
+  return process.env.DSH_MEMORY_DB ?? join4(dshHomePath(), "memory.db");
 }
 function resolveJarvisMemoryPath(configured) {
   const trimmed = configured.trim();
@@ -3475,7 +5933,7 @@ function registerPresetMemoryTools(ctx, memory, _options = { searchOtherStores: 
   });
 }
 function registerPresetSkillTool(ctx, skillsDir) {
-  mkdirSync3(skillsDir, { recursive: true });
+  mkdirSync4(skillsDir, { recursive: true });
   ctx.tools.register({
     name: "jarvis_skill_write",
     description: "Write (or replace) a Jarvis skill directory under the Jarvis skills root as <name>/SKILL.md. Available in the next job/step without a restart.",
@@ -3504,17 +5962,17 @@ function registerPresetSkillTool(ctx, skillsDir) {
       const raw = String(args.content ?? "");
       const dir = resolve(skillsDir, name2);
       if (!dir.startsWith(`${resolve(skillsDir)}/`) && dir !== resolve(skillsDir)) throw new Error("skill path escapes the skills directory");
-      mkdirSync3(dir, { recursive: true });
+      mkdirSync4(dir, { recursive: true });
       const body = raw.trimStart().startsWith("---\n") ? raw : `---
 name: ${name2}
 description: ${JSON.stringify(description)}
 ---
 
 ${raw}`;
-      const file = join3(dir, "SKILL.md");
+      const file = join4(dir, "SKILL.md");
       const temp = `${file}.tmp-${String(process.pid)}`;
-      writeFileSync2(temp, body);
-      renameSync2(temp, file);
+      writeFileSync3(temp, body);
+      renameSync3(temp, file);
       try {
         const emit = ctx.emit.bind(ctx);
         emit("fs/observed", { displayPath: file, path: file }, { kind: "present" }, { name: "write" });
@@ -3534,10 +5992,10 @@ function renderTemplate(template, args) {
   });
 }
 function readToolManifest(toolsDir) {
-  const file = join3(toolsDir, "manifest.json");
-  if (!existsSync3(file)) return { tools: [], errors: [] };
+  const file = join4(toolsDir, "manifest.json");
+  if (!existsSync4(file)) return { tools: [], errors: [] };
   try {
-    const parsed = JSON.parse(readFileSync2(file, "utf8"));
+    const parsed = JSON.parse(readFileSync3(file, "utf8"));
     const rows = Array.isArray(parsed) ? parsed : parsed?.tools;
     if (!Array.isArray(rows)) return { tools: [], errors: ["manifest.json must be an array or { tools: [...] }"] };
     const tools = [];
@@ -3602,7 +6060,7 @@ function canonicalJarvisToolName(id, explicitName) {
   return `jarvis_user_${explicit}`;
 }
 function registerPresetToolsDir(ctx, toolsDir, log) {
-  mkdirSync3(toolsDir, { recursive: true });
+  mkdirSync4(toolsDir, { recursive: true });
   const registered = /* @__PURE__ */ new Map();
   let current = [];
   const shell = () => ctx.get("shell");
@@ -3809,17 +6267,17 @@ with the optional \`tools\`, \`skills\` and \`mcp\` arguments \u2014 narrowing n
 widens the role's surface.
 `;
 function seedShippedSkills(skillsDir) {
-  const dir = join3(skillsDir, "harness-authoring");
-  const file = join3(dir, "SKILL.md");
+  const dir = join4(skillsDir, "harness-authoring");
+  const file = join4(dir, "SKILL.md");
   try {
-    if (existsSync3(file)) {
-      const current = readFileSync2(file, "utf8");
+    if (existsSync4(file)) {
+      const current = readFileSync3(file, "utf8");
       const rewritten = current.replace(/(?<!jarvis_)\bmemory_(save|search|confirm|rescind)\b/gu, "jarvis_memory_$1");
-      if (rewritten !== current) writeFileSync2(file, rewritten);
+      if (rewritten !== current) writeFileSync3(file, rewritten);
       return;
     }
-    mkdirSync3(dir, { recursive: true });
-    writeFileSync2(file, HARNESS_AUTHORING_SKILL);
+    mkdirSync4(dir, { recursive: true });
+    writeFileSync3(file, HARNESS_AUTHORING_SKILL);
   } catch {
   }
 }
@@ -3929,867 +6387,6 @@ var JARVIS_ROLES = {
   }
 };
 var JARVIS_ROLE_IDS = Object.keys(JARVIS_ROLES);
-
-// ../enpoi-tool-groups/src/locales.ts
-var zh = {
-  "group.core.label": "\u6838\u5FC3",
-  "group.core.purpose": "\u65E5\u5E38\u5B9E\u73B0\u6240\u9700\u7684\u5DE5\u5177\u9762",
-  "group.agents.label": "\u5B50\u4EE3\u7406\u5E94\u7B54",
-  "group.agents.purpose": "\u56DE\u7B54\u5B50\u4EE3\u7406\u63D0\u95EE\u5E76\u5C06\u53D7\u963B\u7684\u5B50\u4EE3\u7406\u5347\u7EA7\u7ED9\u7528\u6237",
-  "group.fleet.label": "\u8230\u961F\u63A7\u5236",
-  "group.fleet.purpose": "\u5411\u5B50\u4EE3\u7406\u53D1\u6D88\u606F\u3001\u5217\u51FA\u3001\u7B49\u5F85\u5E76\u4E2D\u65AD\u5B50\u4EE3\u7406",
-  "group.tuning.label": "\u5DE5\u5177\u8C03\u4F18",
-  "group.tuning.purpose": "\u4F18\u5316\u4F1A\u8BDD\u5DE5\u5177\u9762",
-  "group.goals.label": "\u76EE\u6807",
-  "group.goals.purpose": "\u521B\u5EFA\u3001\u8BFB\u53D6\u5E76\u66F4\u65B0\u4F1A\u8BDD\u76EE\u6807",
-  "group.plan.label": "\u8BA1\u5212\u6A21\u5F0F",
-  "group.plan.purpose": "\u63D0\u4EA4\u5B9E\u73B0\u8BA1\u5212\u4EE5\u4F9B\u5BA1\u6279",
-  "group.councils.label": "\u59D4\u5458\u4F1A",
-  "group.councils.purpose": "oracle \u8BC4\u5BA1\u3001\u8BC1\u636E\u8BF7\u6C42\u4E0E\u59D4\u5458\u4F1A\u540D\u518C",
-  "group.council-admin.label": "\u59D4\u5458\u4F1A\u7BA1\u7406",
-  "group.council-admin.purpose": "\u5728\u5171\u4EAB\u6CE8\u518C\u8868\u4E2D\u6CE8\u518C\u65B0\u59D4\u5458\u4F1A",
-  "group.deliberation.label": "\u5546\u8BAE",
-  "group.deliberation.purpose": "\u5706\u684C\u8FA9\u8BBA\u4E0E chorus \u5934\u8111\u98CE\u66B4",
-  "group.jobs.label": "\u540E\u53F0\u4EFB\u52A1",
-  "group.jobs.purpose": "\u5217\u51FA\u3001\u8BFB\u53D6\u5E76\u505C\u6B62\u540E\u53F0 shell \u4EFB\u52A1",
-  "group.ralph.label": "Ralph",
-  "group.ralph.purpose": "\u8FD0\u884C\u786E\u5B9A\u6027\u7684 ralph \u5FAA\u73AF",
-  "group.board.label": "\u770B\u677F\uFF08\u9879\u76EE\u7B80\u62A5\uFF09",
-  "group.board.purpose": "\u8BFB\u53D6\u5E76\u7F16\u8F91\u4E0E\u6BCF\u4E2A\u5B50\u4EE3\u7406\u5171\u4EAB\u7684\u9879\u76EE\u7B80\u62A5",
-  "group.memory.label": "\u8BB0\u5FC6",
-  "group.memory.purpose": "\u4FDD\u5B58\u3001\u641C\u7D22\u3001\u786E\u8BA4\u5E76\u64A4\u56DE\u6301\u4E45\u9879\u76EE\u4E8B\u5B9E",
-  "group.recall.label": "\u56DE\u6EAF",
-  "group.recall.purpose": "\u5BF9\u51B3\u7B56\u3001\u53D8\u66F4\u3001\u5206\u6BB5\u4E0E\u65E9\u671F\u6D88\u606F\u8FDB\u884C\u65F6\u95F4\u611F\u77E5\u68C0\u7D22",
-  "group.research.label": "\u7814\u7A76",
-  "group.research.purpose": "\u5F52\u6863\u516C\u5F00\u6765\u6E90\u5E76\u5BF9\u5176\u58F0\u660E\u8FDB\u884C\u673A\u68B0\u6838\u9A8C",
-  "group.deliverables.label": "\u4EA4\u4ED8\u7269",
-  "group.deliverables.purpose": "\u58F0\u660E\u672C\u4EFB\u52A1\u4EA7\u51FA\u7684\u4EA4\u4ED8\u7269",
-  "group.peer.label": "\u5BF9\u7B49\u4E92\u8054",
-  "group.peer.purpose": "\u8DE8\u8BBE\u5907\u5BF9\u7B49\u4F1A\u8BDD\u3001\u63D0\u95EE\u3001\u6D3E\u53D1\u4E0E\u7ED3\u679C",
-  "group.peer-host.label": "\u5BF9\u7B49\u4E3B\u673A\u8BBF\u95EE",
-  "group.peer-host.purpose": "\u5728\u914D\u5BF9\u8BBE\u5907\u4E0A\u6267\u884C\u539F\u751F\u547D\u4EE4\u4E0E\u6587\u4EF6\u8BBF\u95EE",
-  "group.peer-admin.label": "\u5BF9\u7B49\u7BA1\u7406",
-  "group.peer-admin.purpose": "\u5BF9\u7B49\u6A21\u578B\u53D1\u73B0\u3001\u8FDC\u7A0B\u4F1A\u8BDD\u8BBE\u7F6E\u3001\u63D0\u4F9B\u5546\u4E0E\u8C03\u8BD5",
-  "group.debug.label": "\u8C03\u8BD5\u4E0E\u53EF\u89C2\u6D4B\u6027",
-  "group.debug.purpose": "\u4F1A\u8BDD\u65E5\u5FD7\u3001\u4E8B\u4EF6\u8F68\u8FF9\u3001\u8BCA\u65AD\u4E0E\u5FEB\u901F\u8FDB\u5EA6\u62A5\u544A",
-  "group.creator.label": "\u521B\u5EFA\u8005\uFF08harness \u7F16\u5199\uFF09",
-  "group.creator.purpose": "\u68C0\u67E5\u5E76\u7BA1\u7406 harness \u63D2\u4EF6\u7EC4\u5408\u4E0E\u5B9E\u65F6\u8BBE\u7F6E",
-  "group.connections.label": "\u8FDE\u63A5\u72B6\u6001",
-  "group.connections.purpose": "\u67E5\u770B\u8FDE\u63A5\u914D\u5BF9\u4E0E\u540C\u6B65\u72B6\u6001",
-  "group.connections-admin.label": "\u8FDE\u63A5\u7BA1\u7406",
-  "group.connections-admin.purpose": "\u914D\u5BF9\u8BBE\u5907\u5E76\u9A71\u52A8\u9009\u62E9\u6027\u540C\u6B65",
-  "group.automation.label": "\u81EA\u52A8\u5316\u4EFB\u52A1",
-  "group.automation.purpose": "\u5217\u51FA\u5E76\u67E5\u770B\u5BBF\u4E3B\u673A\u5B9A\u65F6\u4EFB\u52A1",
-  "group.automation-write.label": "\u81EA\u52A8\u5316\u5199\u5165",
-  "group.automation-write.purpose": "\u521B\u5EFA\u5E76\u7F16\u8F91\u5BBF\u4E3B\u673A\u5B9A\u65F6\u4EFB\u52A1",
-  "group.scripts.label": "\u4F1A\u8BDD\u811A\u672C",
-  "group.scripts.purpose": "\u8FD0\u884C\u4F1A\u8BDD\u521B\u5EFA\u7684\u811A\u672C\uFF08\u5B50\u4EE3\u7406\u540C\u6837\u53EF\u7528\uFF09",
-  "group.mcp.label": "MCP \u670D\u52A1\u5668",
-  "group.mcp.purpose": "\u5DF2\u6302\u8F7D MCP \u670D\u52A1\u5668\uFF08hub\u3001\u6D4F\u89C8\u5668\u4E0E Jarvis \u81EA\u6709\u670D\u52A1\u5668\uFF09\u63D0\u4F9B\u7684\u5DE5\u5177",
-  "group.mcp-browser.label": "MCP \u6D4F\u89C8\u5668",
-  "group.mcp-browser.purpose": "\u6D4F\u89C8\u5668\u7F51\u5173 MCP \u5DE5\u5177\uFF08\u6309\u9700\uFF1Bhub MCP \u4FDD\u6301\u9759\u6001\uFF09",
-  "group.jarvis.label": "Jarvis \u5DE5\u5177",
-  "group.jarvis.purpose": "Jarvis \u8BB0\u5FC6\u3001\u6280\u80FD\u7F16\u5199\u4E0E\u52A9\u624B\u81EA\u5EFA\u5DE5\u5177",
-  "group.jarvis-admin.label": "Jarvis \u7BA1\u7406",
-  "group.jarvis-admin.purpose": "\u7BA1\u7406 Jarvis \u81EA\u6709\u8BBE\u7F6E\u3001\u89D2\u8272\u3001\u6280\u80FD\u3001\u5DE5\u5177\u3001MCP \u670D\u52A1\u5668\u4E0E\u5E2D\u4F4D\u5DE5\u5177\u7EC4",
-  "group.compressor.label": "\u538B\u7F29\u5668",
-  "group.compressor.purpose": "\u901A\u8FC7\u538B\u7F29\u5668\u5B9A\u4F4D\u7B26\u8FD8\u539F\u88AB\u538B\u7F29\u7684\u5DE5\u5177\u8F93\u51FA"
-};
-var en = {
-  "group.core.label": "Core",
-  "group.core.purpose": "the everyday implementation surface",
-  "group.agents.label": "Agents",
-  "group.agents.purpose": "answer a child question and escalate a blocked child to the user",
-  "group.fleet.label": "Fleet controls",
-  "group.fleet.purpose": "message, list, wait for, and interrupt delegated child agents",
-  "group.tuning.label": "Tool tuning",
-  "group.tuning.purpose": "optimize the session tool surface",
-  "group.goals.label": "Goals",
-  "group.goals.purpose": "create, read, and update the session goal",
-  "group.plan.label": "Plan mode",
-  "group.plan.purpose": "submit an implementation plan for approval",
-  "group.councils.label": "Councils",
-  "group.councils.purpose": "oracle review, evidence requests, and the council roster",
-  "group.council-admin.label": "Council admin",
-  "group.council-admin.purpose": "register a new council in the shared registry",
-  "group.deliberation.label": "Deliberation",
-  "group.deliberation.purpose": "roundtable debate and chorus brainstorming",
-  "group.jobs.label": "Jobs",
-  "group.jobs.purpose": "list, read, and stop background shell jobs",
-  "group.ralph.label": "Ralph",
-  "group.ralph.purpose": "run deterministic ralph loops",
-  "group.board.label": "Board (project briefing)",
-  "group.board.purpose": "read and edit the project briefing shared with every subagent",
-  "group.memory.label": "Memory",
-  "group.memory.purpose": "save, search, confirm, and rescind durable project facts",
-  "group.recall.label": "Recall",
-  "group.recall.purpose": "time-aware recall of decisions, changes, compartments and earlier messages",
-  "group.research.label": "Research",
-  "group.research.purpose": "archive public sources and mechanically verify claims against them",
-  "group.deliverables.label": "Deliverables",
-  "group.deliverables.purpose": "declare deliverables produced by this task",
-  "group.peer.label": "Peer interconnect",
-  "group.peer.purpose": "cross-device peer sessions, asks, dispatch, and results",
-  "group.peer-host.label": "Peer host access",
-  "group.peer-host.purpose": "native execution and filesystem access on a paired device",
-  "group.peer-admin.label": "Peer admin",
-  "group.peer-admin.purpose": "peer model discovery, remote session settings, providers, and debug",
-  "group.debug.label": "Debug & observability",
-  "group.debug.purpose": "session log, event trace, diagnostics, and fast progress reports",
-  "group.creator.label": "Creator (harness authoring)",
-  "group.creator.purpose": "inspect and manage the harness plugin composition and live settings",
-  "group.connections.label": "Connections status",
-  "group.connections.purpose": "inspect connection pairing and sync status",
-  "group.connections-admin.label": "Connections admin",
-  "group.connections-admin.purpose": "pair devices and drive selective sync",
-  "group.automation.label": "Automation tasks",
-  "group.automation.purpose": "list and view Host-wide scheduled tasks",
-  "group.automation-write.label": "Automation write",
-  "group.automation-write.purpose": "create and edit Host-wide scheduled tasks",
-  "group.scripts.label": "Session scripts",
-  "group.scripts.purpose": "run session-created scripts (available to subagent children too)",
-  "group.mcp.label": "MCP servers",
-  "group.mcp.purpose": "tools from mounted MCP servers (hub, browser, Jarvis-owned servers)",
-  "group.mcp-browser.label": "MCP browser",
-  "group.mcp-browser.purpose": "browser gateway MCP tools (on-demand; hub MCP stays static)",
-  "group.jarvis.label": "Jarvis tools",
-  "group.jarvis.purpose": "Jarvis memory, skill authoring, and assistant-authored tools",
-  "group.jarvis-admin.label": "Jarvis admin",
-  "group.jarvis-admin.purpose": "manage Jarvis-owned settings, roles, skills, tools, MCP servers and seat groups",
-  "group.compressor.label": "Compressor",
-  "group.compressor.purpose": "restore crushed tool output from a compressor locator"
-};
-function toolGroupText(locale, id, field, fallback) {
-  const key = `group.${id}.${field}`;
-  const value = (locale === "zh" ? zh : en)[key];
-  return value ?? fallback;
-}
-
-// ../enpoi-tool-groups/src/catalog.ts
-var SHIPPED_SEAT_POLICIES = Object.freeze({
-  // The Jarvis seat sees only its own working surface: file/shell/web/ask/
-  // todo/skill/subagent tools, the delegation-answer pair, its Jarvis memory
-  // store, mounted MCP tools (hub, Jarvis-owned servers), Jarvis
-  // skill/assistant tools and the peer families. The peer families are ON
-  // DEMAND: listed in the menu and attachable through `tool_groups`, never
-  // attached by default, so `tool_groups` stays meaningful on this seat.
-  // Browser MCP is on-demand too (the hub server stays static). Everything
-  // else is denied by absence, not by prompt prose.
-  jarvis: Object.freeze({
-    unlisted: "deny",
-    groups: Object.freeze({
-      core: true,
-      agents: true,
-      memory: true,
-      mcp: true,
-      "mcp-browser": true,
-      jarvis: true,
-      "jarvis-admin": true,
-      scripts: true,
-      peer: true,
-      "peer-host": true,
-      "peer-admin": true
-    })
-  })
-});
-var SHIPPED_SEAT_PREATTACH = Object.freeze({
-  jarvis: Object.freeze(["peer"])
-});
-var LEGACY_GROUP_ALIASES = Object.freeze({
-  whiteboard: Object.freeze(["board"]),
-  context: Object.freeze(["recall"]),
-  reporting: Object.freeze(["debug"]),
-  peer: Object.freeze(["peer", "peer-host", "peer-admin"]),
-  connections: Object.freeze(["connections", "connections-admin"])
-});
-function migrateAttachedGroupIds(ids) {
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const id of ids) {
-    const targets = LEGACY_GROUP_ALIASES[id];
-    const mapped = targets ?? [id];
-    for (const target of mapped) {
-      if (seen.has(target)) continue;
-      seen.add(target);
-      out.push(target);
-    }
-  }
-  return out;
-}
-function expandLegacyGroupIds(ids) {
-  return migrateAttachedGroupIds(ids);
-}
-var DEFAULT_AUTO_DETACH_TURNS = 20;
-var SHIPPED_TOOL_GROUPS = Object.freeze([
-  {
-    // Everyday implementation surface (doc 117 rec 1): delegation answers,
-    // root-only tuning and deliverables live in their own groups so rare
-    // families no longer ride every request.
-    id: "core",
-    label: "Core",
-    purpose: "the everyday implementation surface",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: [
-      "ask_user_question",
-      "bash",
-      "edit",
-      "glob",
-      "grep",
-      "read",
-      "read_image",
-      "skill",
-      "subagent",
-      "todo_write",
-      "web_fetch",
-      "web_search",
-      "write"
-    ]
-  },
-  {
-    // Static for every root seat (and Jarvis): answer_child/escalate_to_user
-    // only matter while a child is parked, and the pair is tiny (~1.7k chars),
-    // so an on-demand attach would cost a whole turn while a child waits.
-    // switch_child_model rides here too: a parent reacting to a quota-park
-    // notice must be able to reroute the parked child without spending a turn
-    // attaching another group. list_subagent_models is conditional (registered
-    // only where modelDiscovery is on, e.g. Jarvis) and stays grouped so a
-    // group filter can still hide it.
-    id: "agents",
-    label: "Agents",
-    purpose: "answer a child question and escalate a blocked child to the user",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: ["answer_child", "escalate_to_user", "list_subagent_models", "switch_child_model"]
-  },
-  {
-    id: "fleet",
-    label: "Fleet controls",
-    purpose: "message, list, wait for, and interrupt delegated child agents",
-    mode: "on-demand",
-    preAttach: [],
-    enabled: true,
-    members: ["send_message", "list_agents", "wait_agent", "interrupt_agent"]
-  },
-  {
-    // Root seats only: the optimizer refuses non-root seats, so optimize_tools
-    // stays a root-only on-demand family.
-    id: "tuning",
-    label: "Tool tuning",
-    purpose: "optimize the session tool surface",
-    mode: "on-demand",
-    preAttach: [],
-    seats: ["orchestrator", "sysadmin", "creator"],
-    enabled: true,
-    members: ["optimize_tools"]
-  },
-  {
-    // Session scripts created by tool optimization run through normal bash
-    // policy and must stay visible to subagent children (owner decision
-    // 2026-12-19); static and group-list visible on every seat, including
-    // Jarvis (turned on in the Jarvis seat policy above).
-    id: "scripts",
-    label: "Session scripts",
-    purpose: "run session-created scripts (available to subagent children too)",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: ["run_session_script"]
-  },
-  {
-    id: "goals",
-    label: "Goals",
-    purpose: "create, read, and update the session goal",
-    mode: "on-demand",
-    preAttach: [],
-    enabled: true,
-    members: ["create_goal", "get_goal", "update_goal"]
-  },
-  {
-    id: "plan",
-    label: "Plan mode",
-    purpose: "submit an implementation plan for approval",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: ["exit_plan_mode"]
-  },
-  {
-    id: "councils",
-    label: "Councils",
-    purpose: "oracle review, evidence requests, and the council roster",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: ["oracle_review", "request_evidence", "council_list"]
-  },
-  {
-    id: "council-admin",
-    label: "Council admin",
-    purpose: "register a new council in the shared registry",
-    mode: "on-demand",
-    preAttach: [],
-    enabled: true,
-    members: ["council_register"]
-  },
-  {
-    id: "deliberation",
-    label: "Deliberation",
-    purpose: "roundtable debate and chorus brainstorming",
-    mode: "on-demand",
-    preAttach: [],
-    enabled: true,
-    members: ["roundtable", "chorus"]
-  },
-  {
-    id: "jobs",
-    label: "Jobs",
-    purpose: "list, read, and stop background shell jobs",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: ["job_kill", "job_list", "job_output"]
-  },
-  {
-    id: "ralph",
-    label: "Ralph",
-    purpose: "run deterministic ralph loops",
-    mode: "on-demand",
-    preAttach: [],
-    enabled: true,
-    members: ["ralph"]
-  },
-  {
-    // Renamed from `whiteboard` (doc 117 rec 4). The legacy whiteboard_*
-    // aliases are retired; board_* is the one canonical board surface.
-    id: "board",
-    label: "Board (project briefing)",
-    purpose: "read and edit the project briefing shared with every subagent",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: ["board_read", "board_write"]
-  },
-  {
-    id: "memory",
-    label: "Memory",
-    purpose: "save, search, confirm, and rescind durable project facts",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: ["memory_confirm", "memory_rescind", "memory_save", "memory_search"]
-  },
-  {
-    // Merged context + recall (doc 117 rec 8): one time-aware family keeps
-    // post-compaction continuity without advertising two overlapping surfaces.
-    id: "recall",
-    label: "Recall",
-    purpose: "time-aware recall of decisions, changes, compartments and earlier messages",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: [
-      "ctx_search",
-      "ctx_expand",
-      "session_event_read",
-      "session_event_search",
-      "session_search"
-    ]
-  },
-  {
-    // Research workers keep their custom tools without an attach turn: the
-    // generic subagent descriptor label (`Librarian: …` / `Explorer: …`)
-    // resolves to these seats and pre-attaches the group. Main seats only see
-    // the seat-only notice and never pay the schemas.
-    id: "research",
-    label: "Research",
-    purpose: "archive public sources and mechanically verify claims against them",
-    mode: "on-demand",
-    preAttach: ["librarian", "explorer"],
-    seats: ["librarian", "explorer"],
-    enabled: true,
-    members: ["custom_research-fetch", "custom_research-verify"]
-  },
-  {
-    id: "deliverables",
-    label: "Deliverables",
-    purpose: "declare deliverables produced by this task",
-    mode: "on-demand",
-    preAttach: [],
-    enabled: true,
-    members: ["present"]
-  },
-  {
-    id: "peer",
-    label: "Peer interconnect",
-    purpose: "cross-device peer sessions, asks, dispatch, and results",
-    mode: "on-demand",
-    preAttach: [],
-    enabled: true,
-    // Session control is the hub's direct-call surface (doc 120 C1): listed
-    // in tools.list and callable via tool.call without attaching the group.
-    directCall: true,
-    // Every tool enpoi-peer-bridge registers belongs to one of the three peer
-    // families; the bridge's registration names are pinned against this catalog
-    // by tests/tool-groups.spec.ts (read from its source keylessly).
-    members: [
-      "peer_status",
-      "peer_sessions",
-      "peer_find",
-      "peer_read",
-      "peer_create",
-      "peer_archive",
-      "peer_ask",
-      "peer_asks",
-      "peer_answer",
-      "peer_cancel",
-      "peer_dispatch",
-      "peer_result"
-    ]
-  },
-  {
-    id: "peer-host",
-    label: "Peer host access",
-    purpose: "native execution and filesystem access on a paired device",
-    mode: "on-demand",
-    preAttach: [],
-    enabled: true,
-    members: [
-      "peer_exec",
-      "peer_fs_read",
-      "peer_fs_write",
-      "peer_fs_list",
-      "peer_fs_stat",
-      "peer_fs_grep",
-      "peer_sysinfo"
-    ]
-  },
-  {
-    id: "peer-admin",
-    label: "Peer admin",
-    purpose: "peer model discovery, remote session settings, providers, and debug",
-    mode: "on-demand",
-    preAttach: [],
-    enabled: true,
-    members: [
-      "peer_models",
-      "peer_switch_model",
-      "peer_settings_get",
-      "peer_settings_set",
-      "peer_providers",
-      "peer_debug",
-      "peer_device_info",
-      "peer_update",
-      "peer_restart"
-    ]
-  },
-  {
-    id: "debug",
-    label: "Debug & observability",
-    purpose: "session log, event trace, diagnostics, and fast progress reports",
-    mode: "on-demand",
-    // Nothing pre-attaches by default: a fresh session starts with every
-    // on-demand family detached and the menu names it as attachable. The
-    // personas advertise self-diagnosis, so a seat attaches the group through
-    // the `tool_groups` meta-tool when it needs the diagnostics surface. An
-    // operator seat override in the document still wins.
-    preAttach: [],
-    enabled: true,
-    members: [
-      "diagnostics_report",
-      "session_debug",
-      "session_event_trace",
-      "session_trace",
-      "fast_report"
-    ]
-  },
-  {
-    id: "creator",
-    label: "Creator (harness authoring)",
-    purpose: "inspect and manage the harness plugin composition and live settings",
-    mode: "on-demand",
-    // The Creator seat starts with its authoring family attached; every other
-    // seat would not even see the group (`seats`). Harness authoring is the
-    // creator's specialty, so orchestrator and sysadmin never SEE the tools —
-    // the group's deny filter removes them from the advertised surface and
-    // their menu carries a seat-only notice instead of an attach state (the
-    // meta-tool listing omits it; the seat guard in `enpoi-capabilities` stays
-    // as the execution backstop). The per-seat menu line is a deliberate
-    // prompt-prefix difference: a cross-agent switch rebuilds the provider's
-    // prefix once; turns within one seat keep the prefix.
-    preAttach: ["creator"],
-    seats: ["creator"],
-    enabled: true,
-    members: ["cordis_inspect", "plugin_manager", "settings_describe", "settings_mutate"]
-  },
-  {
-    id: "connections",
-    label: "Connections status",
-    purpose: "inspect connection pairing and sync status",
-    mode: "on-demand",
-    // Owner decision: connections split read/write and the creator no longer
-    // pre-attaches it (doc 117 rec 7). Both halves are creator-seat-only.
-    preAttach: [],
-    seats: ["creator"],
-    enabled: true,
-    members: ["connections_status", "connections_pending", "connections_sync_status"]
-  },
-  {
-    id: "connections-admin",
-    label: "Connections admin",
-    purpose: "pair devices and drive selective sync",
-    mode: "on-demand",
-    preAttach: [],
-    seats: ["creator"],
-    enabled: true,
-    members: [
-      "connections_invite",
-      "connections_join",
-      "connections_accept",
-      "connections_deny",
-      "connections_remove",
-      "connections_rename",
-      "connections_sync_set",
-      "connections_sync_now",
-      "connections_sync_resolve",
-      "connections_remote_set"
-    ]
-  },
-  {
-    id: "automation",
-    label: "Automation tasks",
-    purpose: "list and view Host-wide scheduled tasks",
-    // Static so the creator always has the scheduler catalog beside its
-    // authoring tools. The seat restriction keeps the family out of the
-    // orchestrator/sysadmin prompt menu: an automation intent there is handed
-    // off to the creator, which owns task authoring (the Web page opens a
-    // creator Session for its recommendation tiles and "create in a session"
-    // entry).
-    mode: "static",
-    preAttach: [],
-    seats: ["creator"],
-    enabled: true,
-    members: ["schedule_list", "schedule_view"]
-  },
-  {
-    id: "automation-write",
-    label: "Automation write",
-    purpose: "create and edit Host-wide scheduled tasks",
-    mode: "on-demand",
-    preAttach: [],
-    seats: ["creator"],
-    enabled: true,
-    members: ["schedule_create", "schedule_edit"]
-  },
-  {
-    id: "mcp",
-    label: "MCP servers",
-    purpose: "tools from mounted MCP servers (hub, browser, Jarvis-owned servers)",
-    // MCP tool names are dynamic (`mcp__<server>__<tool>`), so the shipped
-    // membership is a pattern expanded against the live registry roster.
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: ["mcp", "mcp__*"]
-  },
-  {
-    id: "mcp-browser",
-    label: "MCP browser",
-    purpose: "browser gateway MCP tools (on-demand; hub MCP stays static)",
-    mode: "on-demand",
-    preAttach: [],
-    enabled: true,
-    members: ["mcp__browser__*"]
-  },
-  {
-    id: "jarvis",
-    label: "Jarvis tools",
-    purpose: "Jarvis memory, skill authoring, and assistant-authored tools",
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    // Disjoint from jarvis-admin: the dynamic assistant tools use the
-    // `jarvis_user_*` prefix (the old `jarvis_*` wildcard overlapped every
-    // explicit admin name), and Jarvis memory renamed to `jarvis_memory_*`.
-    members: ["coding_memory_search", "jarvis_memory_*", "jarvis_skill_write", "jarvis_user_*"]
-  },
-  {
-    // Model-facing Jarvis self-administration: settings, MCP, skills, script
-    // tools, owned roles and the Jarvis seat's tool-group switches. Static and
-    // Jarvis-seat-only; every mutation reports itself in job.result changes[].
-    // Explicit names, disjoint from the `jarvis` group (jarvis_skill_write is
-    // owned by `jarvis` now) so each group toggles independently.
-    id: "jarvis-admin",
-    label: "Jarvis admin",
-    purpose: "manage Jarvis-owned settings, roles, skills, tools, MCP servers and seat groups",
-    mode: "static",
-    preAttach: [],
-    seats: ["jarvis"],
-    enabled: true,
-    members: [
-      "jarvis_settings_get",
-      "jarvis_settings_set",
-      "jarvis_mcp_list",
-      "jarvis_mcp_save",
-      "jarvis_mcp_enable",
-      "jarvis_mcp_remove",
-      "jarvis_skill_list",
-      "jarvis_skill_read",
-      "jarvis_skill_delete",
-      "jarvis_tool_list",
-      "jarvis_tool_read",
-      "jarvis_tool_create",
-      "jarvis_tool_remove",
-      "jarvis_role_list",
-      "jarvis_role_save",
-      "jarvis_role_remove",
-      "jarvis_seat_groups_get",
-      "jarvis_seat_groups_set",
-      "jarvis_learning_suggest"
-    ]
-  },
-  {
-    id: "compressor",
-    label: "Compressor",
-    purpose: "restore crushed tool output from a compressor locator",
-    // dsh-compressor registers `compressor_retrieve` only where crushing is
-    // mounted; grouping it keeps it off seats that do not allow this group.
-    mode: "static",
-    preAttach: [],
-    enabled: true,
-    members: ["compressor_retrieve"]
-  }
-]);
-var GROUP_ORDER = SHIPPED_TOOL_GROUPS.map((group) => group.id);
-function asRecord(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : void 0;
-}
-function asStringList(value) {
-  if (!Array.isArray(value)) return void 0;
-  const seen = /* @__PURE__ */ new Set();
-  for (const entry of value) {
-    if (typeof entry === "string" && entry.length > 0) seen.add(entry);
-  }
-  return [...seen];
-}
-function asMode(value) {
-  return value === "static" || value === "on-demand" ? value : void 0;
-}
-var RETIRED_MEMBER_ALIASES = Object.freeze({
-  cordis_inspect_list: "cordis_inspect",
-  cordis_inspect_query: "cordis_inspect"
-});
-var migratedMemberWarnings = /* @__PURE__ */ new Set();
-function migrateOperatorMembers(groupId, members, options) {
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const member of members) {
-    const mapped = RETIRED_MEMBER_ALIASES[member] ?? member;
-    if (mapped !== member) {
-      const key = `${groupId}\0${member}`;
-      if (!migratedMemberWarnings.has(key)) {
-        migratedMemberWarnings.add(key);
-        options.warn?.(`tool group "${groupId}": migrated retired tool "${member}" to "${mapped}" (the merged tool surface registers one cordis_inspect)`);
-      }
-    }
-    if (!seen.has(mapped)) {
-      seen.add(mapped);
-      out.push(mapped);
-    }
-  }
-  return out;
-}
-function validateMembers(groupId, members, options) {
-  const roster = options.roster;
-  if (roster === void 0 || roster.size === 0) return [...members];
-  const kept = [];
-  for (const member of members) {
-    if (member.includes("*") || roster.has(member)) kept.push(member);
-    else options.warn?.(`tool group "${groupId}": dropping unknown tool "${member}" (not in the live tool registry roster)`);
-  }
-  return kept;
-}
-function resolveSeats(record, fallback) {
-  if (record === void 0 || !("seats" in record)) return fallback;
-  const seats = asStringList(record["seats"]);
-  if (seats === void 0) return fallback;
-  return seats.length === 0 ? void 0 : seats;
-}
-function warnMalformed(record, groupId, options) {
-  if ("members" in record && asStringList(record["members"]) === void 0) {
-    options.warn?.(`tool group "${groupId}": ignoring malformed members (must be a string list)`);
-  }
-  if ("mode" in record && asMode(record["mode"]) === void 0) {
-    options.warn?.(`tool group "${groupId}": ignoring malformed mode (must be "static" or "on-demand")`);
-  }
-  if ("seats" in record && asStringList(record["seats"]) === void 0) {
-    options.warn?.(`tool group "${groupId}": ignoring malformed seats (must be a string list)`);
-  }
-  if ("enabled" in record && typeof record["enabled"] !== "boolean") {
-    options.warn?.(`tool group "${groupId}": ignoring malformed enabled (must be a boolean)`);
-  }
-}
-var LEGACY_RENAMED_ALIASES = Object.freeze({
-  whiteboard: Object.freeze(["board"]),
-  context: Object.freeze(["recall"]),
-  reporting: Object.freeze(["debug"])
-});
-function expandGroupToggleKey(id) {
-  if (SHIPPED_TOOL_GROUPS.some((group) => group.id === id)) return [id];
-  if (id === "automation") return ["automation", "automation-write"];
-  return LEGACY_GROUP_ALIASES[id] ?? [id];
-}
-function normalizeGroupOverrides(raw) {
-  if (raw === void 0) return void 0;
-  const out = {};
-  for (const [id, value] of Object.entries(raw)) {
-    if (Object.hasOwn(LEGACY_RENAMED_ALIASES, id) && !SHIPPED_TOOL_GROUPS.some((group) => group.id === id)) continue;
-    out[id] = value;
-  }
-  for (const [oldId, targets] of Object.entries(LEGACY_RENAMED_ALIASES)) {
-    if (!Object.hasOwn(raw, oldId)) continue;
-    const record = asRecord(raw[oldId]);
-    if (record === void 0) continue;
-    for (const target of targets) {
-      if (!(target in out)) out[target] = record;
-    }
-  }
-  return out;
-}
-function resolveToolGroups(document, options = {}) {
-  const doc = asRecord(document);
-  const toolGroups = asRecord(doc?.["toolGroups"]);
-  const groupOverrides = normalizeGroupOverrides(asRecord(toolGroups?.["groups"]));
-  const locale = options.locale ?? "en";
-  const groups = SHIPPED_TOOL_GROUPS.map((group) => {
-    const override = asRecord(groupOverrides?.[group.id]);
-    if (override !== void 0) warnMalformed(override, group.id, options);
-    const declaredMembers = asStringList(override?.["members"]);
-    const members = declaredMembers === void 0 ? void 0 : migrateOperatorMembers(group.id, declaredMembers, options);
-    const mode = asMode(override?.["mode"]) ?? group.mode;
-    const seats2 = resolveSeats(override, group.seats);
-    return {
-      id: group.id,
-      label: toolGroupText(locale, group.id, "label", group.label),
-      purpose: toolGroupText(locale, group.id, "purpose", group.purpose),
-      members: members === void 0 ? group.members : validateMembers(group.id, members, options),
-      mode,
-      preAttach: group.preAttach,
-      ...seats2 === void 0 ? {} : { seats: seats2 },
-      enabled: typeof override?.["enabled"] === "boolean" ? override["enabled"] : group.enabled,
-      ...group.directCall === true ? { directCall: true } : {}
-    };
-  });
-  const shippedIds = new Set(SHIPPED_TOOL_GROUPS.map((group) => group.id));
-  const customIds = Object.keys(groupOverrides ?? {}).filter((id) => id.length > 0 && !shippedIds.has(id)).sort((left, right) => left.localeCompare(right));
-  for (const id of customIds) {
-    const record = asRecord(groupOverrides?.[id]);
-    if (record === void 0) {
-      options.warn?.(`tool group "${id}": ignored (its definition must be a record)`);
-      continue;
-    }
-    const declared = asStringList(record["members"]);
-    if (declared === void 0 || declared.length === 0) {
-      options.warn?.(`tool group "${id}": ignored (members must be a non-empty string list)`);
-      continue;
-    }
-    const members = validateMembers(id, migrateOperatorMembers(id, declared, options), options);
-    if (members.length === 0) {
-      options.warn?.(`tool group "${id}": ignored (no declared member is in the live tool registry roster)`);
-      continue;
-    }
-    warnMalformed(record, id, options);
-    const seats2 = resolveSeats(record, void 0);
-    groups.push({
-      id,
-      label: typeof record["label"] === "string" && record["label"].length > 0 ? record["label"] : id,
-      purpose: typeof record["purpose"] === "string" && record["purpose"].length > 0 ? record["purpose"] : "operator-defined group",
-      members,
-      mode: asMode(record["mode"]) ?? "on-demand",
-      preAttach: [],
-      ...seats2 === void 0 ? {} : { seats: seats2 },
-      enabled: typeof record["enabled"] === "boolean" ? record["enabled"] : true
-    });
-  }
-  const byId = new Map(groups.map((group) => [group.id, group]));
-  const seats = /* @__PURE__ */ new Map();
-  const seatPolicies = /* @__PURE__ */ new Map();
-  for (const [seat, policy] of Object.entries(SHIPPED_SEAT_POLICIES)) {
-    seatPolicies.set(seat, { unlisted: policy.unlisted, groups: { ...policy.groups } });
-  }
-  const seatOverrides = asRecord(toolGroups?.["seats"]);
-  if (seatOverrides !== void 0) {
-    for (const [seat, value] of Object.entries(seatOverrides)) {
-      const record = asRecord(value);
-      if (record === void 0) {
-        if (value !== void 0) options.warn?.(`toolGroups.seats.${seat}: ignoring malformed seat config (must be a record)`);
-        continue;
-      }
-      const preAttach = asStringList(record["preAttach"]);
-      if (preAttach !== void 0) seats.set(seat, expandLegacyGroupIds(preAttach));
-      const shipped = SHIPPED_SEAT_POLICIES[seat];
-      const base = shipped === void 0 ? { unlisted: "keep", groups: {} } : { unlisted: shipped.unlisted, groups: { ...shipped.groups } };
-      let unlisted = base.unlisted;
-      let touchedPolicy = shipped !== void 0;
-      if ("unlisted" in record) {
-        if (record["unlisted"] === "deny" || record["unlisted"] === "keep") {
-          unlisted = record["unlisted"];
-          touchedPolicy = true;
-        } else options.warn?.(`toolGroups.seats.${seat}: ignoring malformed unlisted (must be "deny" or "keep")`);
-      }
-      const groupToggles = { ...base.groups };
-      if ("groups" in record) {
-        const rawToggles = asRecord(record["groups"]);
-        if (rawToggles === void 0) {
-          options.warn?.(`toolGroups.seats.${seat}: ignoring malformed groups (must be a record of boolean toggles)`);
-        } else {
-          touchedPolicy = true;
-          const entries = Object.entries(rawToggles);
-          for (const [groupId, enabled] of entries) {
-            if (expandGroupToggleKey(groupId).length === 1 && !Object.hasOwn(LEGACY_GROUP_ALIASES, groupId) && groupId !== "automation") continue;
-            if (typeof enabled !== "boolean") continue;
-            for (const target of expandGroupToggleKey(groupId)) groupToggles[target] = enabled;
-          }
-          for (const [groupId, enabled] of entries) {
-            if (typeof enabled === "boolean") groupToggles[groupId] = enabled;
-            else options.warn?.(`toolGroups.seats.${seat}.groups.${groupId}: ignoring malformed toggle (must be a boolean)`);
-          }
-        }
-      }
-      if (touchedPolicy) seatPolicies.set(seat, { unlisted, groups: groupToggles });
-    }
-  }
-  let autoDetachTurns = DEFAULT_AUTO_DETACH_TURNS;
-  if ("autoDetachTurns" in (toolGroups ?? {})) {
-    const raw = toolGroups?.["autoDetachTurns"];
-    if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0 && Number.isInteger(raw)) autoDetachTurns = raw;
-    else options.warn?.("toolGroups.autoDetachTurns: ignoring malformed value (must be a non-negative integer; 0 = never)");
-  }
-  return { groups, byId, seats, seatPolicies, autoDetachTurns };
-}
-function groupVisibleTo(group, seat) {
-  if (group.seats === void 0) return true;
-  return seat !== void 0 && group.seats.includes(seat);
-}
-function seatPolicyFor(catalog, seat) {
-  return catalog.seatPolicies.get(seat);
-}
-function groupAllowedForSeat(catalog, group, seat) {
-  if (!groupVisibleTo(group, seat)) return false;
-  if (seat === void 0) return true;
-  const policy = catalog.seatPolicies.get(seat);
-  if (policy === void 0) return true;
-  if (policy.groups[group.id] === false) return false;
-  if (policy.unlisted === "deny" && policy.groups[group.id] !== true) return false;
-  return true;
-}
-var COUNCIL_LABEL_SEATS = Object.freeze([
-  [/^council chair:/i, "chair"],
-  [/^council referee:/i, "referee"],
-  [/^council broker:/i, "broker"]
-]);
 
 // src/roles.ts
 import { isDeepStrictEqual } from "node:util";
@@ -5116,15 +6713,15 @@ function makeRemover(settings, added) {
 
 // src/admin.ts
 function listSkillsIn(dir) {
-  if (!existsSync4(dir)) return [];
+  if (!existsSync5(dir)) return [];
   const out = [];
   try {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       let file;
-      if (entry.isDirectory() && existsSync4(join4(dir, entry.name, "SKILL.md"))) file = join4(dir, entry.name, "SKILL.md");
-      else if (entry.isFile() && entry.name.endsWith(".md")) file = join4(dir, entry.name);
+      if (entry.isDirectory() && existsSync5(join5(dir, entry.name, "SKILL.md"))) file = join5(dir, entry.name, "SKILL.md");
+      else if (entry.isFile() && entry.name.endsWith(".md")) file = join5(dir, entry.name);
       if (file === void 0) continue;
-      const text2 = readFileSync3(file, "utf8");
+      const text2 = readFileSync4(file, "utf8");
       const front = /^---\n([\s\S]*?)\n---/u.exec(text2)?.[1] ?? "";
       const nameMatch = /^name:\s*(.+)$/mu.exec(front);
       const descMatch = /^description:\s*(.+)$/mu.exec(front);
@@ -5144,10 +6741,10 @@ function skillFileIn(dir, name2) {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(safe)) return void 0;
   const root = resolve2(dir);
   const dirCandidate = resolve2(root, safe);
-  const dirFile = join4(dirCandidate, "SKILL.md");
-  if (dirFile.startsWith(`${root}/`) && existsSync4(dirFile)) return dirFile;
+  const dirFile = join5(dirCandidate, "SKILL.md");
+  if (dirFile.startsWith(`${root}/`) && existsSync5(dirFile)) return dirFile;
   const flat = resolve2(root, `${safe}.md`);
-  if (flat.startsWith(`${root}/`) && existsSync4(flat)) return flat;
+  if (flat.startsWith(`${root}/`) && existsSync5(flat)) return flat;
   return void 0;
 }
 function emitFsObserved(ctx, file) {
@@ -5422,7 +7019,7 @@ var JarvisAdmin = class {
     if (file === void 0) return { ok: false, reason: `no skill named "${String(name2 ?? "")}"` };
     try {
       const summary = listSkillsIn(this.deps.skillsDir).find((row) => row.path === file);
-      const content = readFileSync3(file, "utf8");
+      const content = readFileSync4(file, "utf8");
       return {
         ok: true,
         skill: {
@@ -5447,17 +7044,17 @@ var JarvisAdmin = class {
     const dir = resolve2(root, name2);
     if (!dir.startsWith(`${root}/`)) return { ok: false, reason: "skill path escapes the skills directory" };
     try {
-      mkdirSync4(dir, { recursive: true });
+      mkdirSync5(dir, { recursive: true });
       const body = raw.trimStart().startsWith("---\n") ? raw : `---
 name: ${name2}
 description: ${JSON.stringify(description === "" ? name2 : description)}
 ---
 
 ${raw}`;
-      const file = join4(dir, "SKILL.md");
+      const file = join5(dir, "SKILL.md");
       const temp = `${file}.tmp-${String(process.pid)}`;
-      writeFileSync3(temp, body);
-      renameSync3(temp, file);
+      writeFileSync4(temp, body);
+      renameSync4(temp, file);
       emitFsObserved(this.deps.ctx, file);
       this.deps.publishStatus();
       return { ok: true, skill: { name: name2, description: description === "" ? name2 : description, path: file, content: body } };
@@ -5473,8 +7070,8 @@ ${raw}`;
     const dir = resolve2(root, safe);
     const flat = resolve2(root, `${safe}.md`);
     let target;
-    if (dir.startsWith(`${root}/`) && existsSync4(join4(dir, "SKILL.md"))) target = dir;
-    else if (flat.startsWith(`${root}/`) && existsSync4(flat)) target = flat;
+    if (dir.startsWith(`${root}/`) && existsSync5(join5(dir, "SKILL.md"))) target = dir;
+    else if (flat.startsWith(`${root}/`) && existsSync5(flat)) target = flat;
     if (target === void 0) return { ok: false, reason: `no skill named "${safe}"` };
     try {
       rmSync(target, { recursive: true, force: true });
@@ -5505,13 +7102,13 @@ ${raw}`;
     };
   }
   manifestPath() {
-    return join4(this.deps.toolsDir, "manifest.json");
+    return join5(this.deps.toolsDir, "manifest.json");
   }
   rawManifest() {
     const file = this.manifestPath();
-    if (!existsSync4(file)) return { shape: "array", rows: [] };
+    if (!existsSync5(file)) return { shape: "array", rows: [] };
     try {
-      const parsed = JSON.parse(readFileSync3(file, "utf8"));
+      const parsed = JSON.parse(readFileSync4(file, "utf8"));
       if (Array.isArray(parsed)) return { shape: "array", rows: parsed.filter((row) => row !== null && typeof row === "object" && !Array.isArray(row)) };
       if (parsed !== null && typeof parsed === "object" && Array.isArray(parsed.tools)) {
         return { shape: "object", rows: parsed.tools.filter((row) => row !== null && typeof row === "object" && !Array.isArray(row)) };
@@ -5521,24 +7118,24 @@ ${raw}`;
     return { shape: "array", rows: [] };
   }
   writeManifest(shape, rows) {
-    mkdirSync4(this.deps.toolsDir, { recursive: true });
+    mkdirSync5(this.deps.toolsDir, { recursive: true });
     const file = this.manifestPath();
     const temp = `${file}.tmp-${String(process.pid)}`;
-    writeFileSync3(temp, JSON.stringify(shape === "object" ? { tools: rows } : rows, null, 2) + "\n");
-    renameSync3(temp, file);
+    writeFileSync4(temp, JSON.stringify(shape === "object" ? { tools: rows } : rows, null, 2) + "\n");
+    renameSync4(temp, file);
     emitFsObserved(this.deps.ctx, file);
   }
   toolFiles() {
     const dir = this.deps.toolsDir;
-    if (!existsSync4(dir)) return [];
+    if (!existsSync5(dir)) return [];
     const files = [];
     try {
       for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
         if (!entry.isFile() || entry.name === "manifest.json" || entry.name.includes(".tmp-")) continue;
-        const path = join4(dir, entry.name);
-        const size = statSync2(path).size;
+        const path = join5(dir, entry.name);
+        const size = statSync3(path).size;
         const truncated = size > 262144;
-        const content = readFileSync3(path, "utf8").slice(0, 262144);
+        const content = readFileSync4(path, "utf8").slice(0, 262144);
         files.push({ name: entry.name, path, sizeBytes: size, content, truncated });
       }
     } catch {
@@ -5570,8 +7167,8 @@ ${raw}`;
       const scriptPath = resolve2(dir, scriptName);
       if (!scriptPath.startsWith(`${dir}/`)) return { ok: false, reason: "script path escapes the tools directory" };
       try {
-        mkdirSync4(dir, { recursive: true });
-        writeFileSync3(scriptPath, request.script, { mode: 493 });
+        mkdirSync5(dir, { recursive: true });
+        writeFileSync4(scriptPath, request.script, { mode: 493 });
         emitFsObserved(this.deps.ctx, scriptPath);
       } catch (error) {
         return { ok: false, reason: reasonOf(error) };
@@ -5629,7 +7226,7 @@ ${raw}`;
     }
     return {
       ...stats,
-      codingStore: process.env.DSH_MEMORY_DB ?? join4(process.env.DSH_HOME ?? "", "memory.db"),
+      codingStore: process.env.DSH_MEMORY_DB ?? join5(process.env.DSH_HOME ?? "", "memory.db"),
       searchOtherStores: this.deps.config().memory.searchOtherStores
     };
   }
@@ -6087,7 +7684,7 @@ ${question.detail}`).join("\n\n");
 }
 
 // src/endpoint.ts
-import { randomUUID as randomUUID3, timingSafeEqual } from "node:crypto";
+import { randomUUID as randomUUID4, timingSafeEqual } from "node:crypto";
 import { createRequire } from "node:module";
 import { createServer } from "node:http";
 function loadWs() {
@@ -6111,7 +7708,7 @@ var MAX_STREAM_BUFFER = 2 * 1024 * 1024;
 var REQUEST_PATHS = /* @__PURE__ */ new Set(["/v1/protocol/request", "/v1/rpc"]);
 var STREAM_PATHS = /* @__PURE__ */ new Set(["/v1/protocol/stream", "/v1/events"]);
 var HEALTH_PATHS = /* @__PURE__ */ new Set(["/v1/protocol/health", "/health"]);
-function isRecord3(value) {
+function isRecord4(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 function loopbackHost(req) {
@@ -6271,7 +7868,7 @@ var ProtocolEndpoint = class {
       }
       if (allowGet) {
         const requested = url.searchParams.get("requestId");
-        const requestId2 = requested !== null && /^req_[0-9A-Za-z]{8,64}$/u.test(requested) ? requested : `req_get${randomUUID3().replaceAll("-", "").slice(0, 24)}`;
+        const requestId2 = requested !== null && /^req_[0-9A-Za-z]{8,64}$/u.test(requested) ? requested : `req_get${randomUUID4().replaceAll("-", "").slice(0, 24)}`;
         try {
           const request = parseRequest({ type: "tools.list", requestId: requestId2 });
           respond(res, 200, await this.options.core.handle(request));
@@ -6291,7 +7888,7 @@ var ProtocolEndpoint = class {
         respond(res, parsed.status, parsed.body);
         return;
       }
-      const body = isRecord3(parsed.value) ? parsed.value : {};
+      const body = isRecord4(parsed.value) ? parsed.value : {};
       const requestIdRaw = typeof body.requestId === "string" ? body.requestId : void 0;
       const adapted = path === "/v1/tools.list" ? { type: "tools.list", requestId: body.requestId } : {
         ...body,
@@ -6318,7 +7915,7 @@ var ProtocolEndpoint = class {
       } catch (error) {
         if (error instanceof ProtocolError) {
           if (path === "/v1/tool.call" && requestIdRaw !== void 0) {
-            const message2 = bounded(error.message);
+            const message2 = bounded2(error.message);
             respond(res, 200, {
               requestId: requestIdRaw,
               ok: false,
@@ -6400,23 +7997,23 @@ var ProtocolEndpoint = class {
           });
           return;
         }
-        const requestId3 = isRecord3(decoded) && typeof decoded.requestId === "string" ? decoded.requestId : void 0;
+        const requestId3 = isRecord4(decoded) && typeof decoded.requestId === "string" ? decoded.requestId : void 0;
         if (requestId3 === void 0) {
           respond(res, 400, { ok: false, error: { code: error.code, message: error.message } });
           return;
         }
-        const ack = { type: "ack", requestId: requestId3, status: "rejected", reason: bounded(error.message) };
+        const ack = { type: "ack", requestId: requestId3, status: "rejected", reason: bounded2(error.message) };
         respond(res, 200, ack);
         return;
       }
       const message = error instanceof Error ? error.message : String(error);
       this.options.log?.(`[enpoi-jarvis] protocol request failed: ${message}`);
-      const requestId2 = isRecord3(decoded) && typeof decoded.requestId === "string" ? decoded.requestId : void 0;
+      const requestId2 = isRecord4(decoded) && typeof decoded.requestId === "string" ? decoded.requestId : void 0;
       if (requestId2 === void 0) {
         respond(res, 500, { ok: false, error: { code: "worker/internal", message } });
         return;
       }
-      respond(res, 200, { type: "ack", requestId: requestId2, status: "rejected", reason: bounded(message) });
+      respond(res, 200, { type: "ack", requestId: requestId2, status: "rejected", reason: bounded2(message) });
     }
   }
   async upgrade(req, socket, head) {
@@ -6488,767 +8085,10 @@ var ProtocolEndpoint = class {
     });
   }
 };
-function bounded(reason) {
+function bounded2(reason) {
   const clean = reason.replaceAll("\n", " ").replaceAll("\r", " ").trim();
   return clean.length > 400 ? clean.slice(0, 400) : clean.length === 0 ? "rejected" : clean;
 }
-
-// src/tool-call.ts
-import { Context } from "@deepseek-ai/cordis";
-import { appendFileSync, existsSync as existsSync5, mkdirSync as mkdirSync5, readFileSync as readFileSync4, renameSync as renameSync4, statSync as statSync3, writeFileSync as writeFileSync4 } from "node:fs";
-import { dirname as dirname3, join as join5 } from "node:path";
-import { randomUUID as randomUUID4 } from "node:crypto";
-var ALWAYS_EXCLUDED_TOOLS = ["tool_groups", "run_code"];
-var DEFAULT_EXCLUDED_TOOLS = [
-  ...ALWAYS_EXCLUDED_TOOLS,
-  "cordis_inspect",
-  "plugin_manager",
-  "settings_describe",
-  "settings_mutate"
-];
-var DEFAULT_TOOL_CALL_SETTINGS = {
-  defaultTimeoutMs: 3e4,
-  maxTimeoutMs: 6e5,
-  maxContentBytes: 262144,
-  runnerIdleMs: 3e5,
-  excludedTools: DEFAULT_EXCLUDED_TOOLS,
-  auditMaxBytes: 5 * 1024 * 1024,
-  auditRotations: 3
-};
-var MAX_CACHE_ENTRIES = 500;
-var CACHE_TTL_MS = 24 * 60 * 60 * 1e3;
-var MAX_DESCRIPTION = 4096;
-function isRecord4(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-function bounded2(value, max) {
-  return value.length <= max ? value : `${value.slice(0, max - 1)}\u2026`;
-}
-function redactAuditText(input) {
-  return input.replace(/\b(Bearer)\s+[A-Za-z0-9._~+/=-]{8,}/gu, "$1 [redacted]").replace(/((?:authorization|api[_-]?key|token|secret|password|passwd|cookie)["']?\s*[:=]\s*)["']?[^\s"',}]{4,}/giu, "$1[redacted]").replace(/\b[A-Za-z0-9_-]{32,}\b/gu, "[redacted]");
-}
-function summarizeShape(raw, depth = 0) {
-  if (raw === null || raw === void 0) return "null";
-  if (Array.isArray(raw)) return `[${String(raw.length)} items]`;
-  if (typeof raw === "object") {
-    if (depth >= 2) return "{\u2026}";
-    const keys2 = Object.keys(raw);
-    if (keys2.length === 0) return "{}";
-    const parts = keys2.slice(0, 12).map((key) => `${key}:${typeof raw[key]}`);
-    return `{${parts.join(", ")}${keys2.length > 12 ? ", \u2026" : ""}}`;
-  }
-  if (typeof raw === "string") return `string(${String(raw.length)})`;
-  return typeof raw;
-}
-function isExcluded(name2, patterns) {
-  if (ALWAYS_EXCLUDED_TOOLS.includes(name2)) return true;
-  return patterns.some((pattern) => matchesToolPattern(name2, pattern));
-}
-function directHandlersFor(ctx) {
-  try {
-    const root = ctx?.[Context.root] ?? ctx;
-    const registry = globalThis[Symbol.for("dsh.enpoi.toolGroupsDirect")];
-    const seats = registry?.get(root);
-    return seats === void 0 ? [] : [...seats.values()];
-  } catch {
-    return [];
-  }
-}
-var ToolCallGateway = class {
-  constructor(options) {
-    this.options = options;
-    this.now = options.now ?? Date.now;
-  }
-  now;
-  runners = /* @__PURE__ */ new Map();
-  sessionQueues = /* @__PURE__ */ new Map();
-  inflight = /* @__PURE__ */ new Map();
-  cache = /* @__PURE__ */ new Map();
-  cacheLoaded = false;
-  saveChain = Promise.resolve();
-  disposed = false;
-  get cacheFile() {
-    return join5(dirname3(this.options.auditFile), "tool-calls-cache.json");
-  }
-  settings() {
-    const configured = this.options.settings();
-    return {
-      defaultTimeoutMs: Math.max(1, Math.min(configured.maxTimeoutMs, configured.defaultTimeoutMs)),
-      maxTimeoutMs: Math.max(1, configured.maxTimeoutMs),
-      maxContentBytes: Math.max(256, configured.maxContentBytes),
-      runnerIdleMs: Math.max(0, configured.runnerIdleMs),
-      excludedTools: configured.excludedTools,
-      auditMaxBytes: Math.max(1024, configured.auditMaxBytes),
-      auditRotations: Math.max(0, Math.floor(configured.auditRotations))
-    };
-  }
-  tools() {
-    const tools = this.options.ctx.get("tools");
-    if (tools === void 0) throw new Error("the tool registry is unavailable");
-    return tools;
-  }
-  agents() {
-    const agents = this.options.ctx.get("agents");
-    if (agents === void 0) throw new Error("the agent registry is unavailable");
-    return agents;
-  }
-  controller() {
-    const controller = this.options.ctx.get("sessionController");
-    if (controller === void 0) throw new Error("the session controller is unavailable");
-    return controller;
-  }
-  /** Current automation run id for one runner session, for the hub MCP header. */
-  automationRunForSession(sessionId) {
-    if (sessionId === void 0) return void 0;
-    for (const runner of this.runners.values()) {
-      if (runner.sessionId === sessionId) return runner.runId;
-    }
-    return void 0;
-  }
-  /** Whether a session id is a tracked automation runner. */
-  isRunnerSession(sessionId) {
-    if (sessionId === void 0) return false;
-    for (const runner of this.runners.values()) if (runner.sessionId === sessionId) return true;
-    return false;
-  }
-  /**
-   * List the effective Jarvis seat tool surface with JSON schemas.
-   * @param request - validated `tools.list` request.
-   * @returns the `tools.list.result` reply.
-   */
-  async list(request) {
-    const timeout = 3e4;
-    let agents = [];
-    try {
-      agents = await this.surfaceAgents(AbortSignal.timeout(timeout));
-    } catch (error) {
-      throw new ProtocolError("tool/unavailable", `Jarvis tool surface is unavailable: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    const registry = this.tools();
-    const excluded = this.settings().excludedTools;
-    const merged = /* @__PURE__ */ new Map();
-    for (const agent of agents) {
-      let schemas;
-      try {
-        schemas = registry.schemas(agent);
-      } catch {
-        if (merged.size === 0 && agents.length === 1) {
-          throw new ProtocolError("tool/unavailable", "tool schemas could not be read");
-        }
-        continue;
-      }
-      for (const schema of schemas) {
-        if (isExcluded(schema.name, excluded)) continue;
-        if (!merged.has(schema.name)) merged.set(schema.name, { schema, agent });
-      }
-      for (const schema of this.directToolSchemas(agent)) {
-        if (isExcluded(schema.name, excluded)) continue;
-        if (!merged.has(schema.name)) merged.set(schema.name, { schema, agent });
-      }
-    }
-    if (merged.size === 0 && agents.length === 1) {
-      throw new ProtocolError("tool/unavailable", "tool schemas could not be read");
-    }
-    const tools = [...merged.values()].map(({ schema, agent }) => {
-      let definition;
-      try {
-        definition = registry.get?.(schema.name, agent);
-      } catch {
-        definition = void 0;
-      }
-      const metadata = toolReadOnlyMetadata(schema.name, definition, DEFAULT_READ_ONLY_TOOLS, this.options.hubReadOnlyTools?.() ?? DEFAULT_HUB_READ_ONLY_TOOLS);
-      return {
-        name: schema.name,
-        description: bounded2(schema.description ?? "", MAX_DESCRIPTION),
-        inputSchema: isRecord4(schema.parameters) ? schema.parameters : { type: "object" },
-        readOnly: metadata.readOnly,
-        ...metadata.readOnlyHint === void 0 ? {} : { readOnlyHint: metadata.readOnlyHint }
-      };
-    }).sort((left, right) => left.name.localeCompare(right.name));
-    return { type: "tools.list.result", requestId: request.requestId, seat: "jarvis", tools };
-  }
-  /** Names the mounted tool-groups presets allow for direct calls on this agent. */
-  directCallableNames(agent) {
-    const names = /* @__PURE__ */ new Set();
-    for (const handler of directHandlersFor(this.options.ctx)) {
-      try {
-        for (const name2 of handler.callable(agent) ?? []) names.add(name2);
-      } catch {
-      }
-    }
-    return names;
-  }
-  /**
-   * Schemas for seat-allowed on-demand tools that the model-facing surface
-   * hides: the hub may list and call them without attaching the group.
-   */
-  directToolSchemas(agent) {
-    const names = this.directCallableNames(agent);
-    if (names.size === 0) return [];
-    const tools = this.tools();
-    let all;
-    try {
-      all = tools.definitions !== void 0 ? tools.definitions() : tools.schemas();
-    } catch {
-      return [];
-    }
-    return all.filter((schema) => names.has(schema.name));
-  }
-  /**
-   * Execute one direct tool call (in-job or jobless runner), idempotent by
-   * requestId.
-   * @param request - validated `tool.call` request.
-   * @returns the `tool.result` reply.
-   */
-  async call(request) {
-    const hash = requestHash(request);
-    this.loadCache();
-    const cached = this.cache.get(request.requestId);
-    if (cached !== void 0) {
-      if (cached.hash !== hash) {
-        throw new ProtocolError("protocol/request-conflict", "requestId was reused with a different body", { requestId: request.requestId });
-      }
-      return { ...cached.response, duplicate: true };
-    }
-    const running = this.inflight.get(request.requestId);
-    if (running !== void 0) {
-      if (running.hash !== hash) {
-        throw new ProtocolError("protocol/request-conflict", "requestId was reused with a different body", { requestId: request.requestId });
-      }
-      const reply = await running.promise;
-      return { ...reply, duplicate: true };
-    }
-    const promise = this.executeRequest(request);
-    this.inflight.set(request.requestId, { hash, promise });
-    try {
-      const reply = await promise;
-      this.remember(request.requestId, hash, reply);
-      await this.saveChain;
-      return reply;
-    } finally {
-      this.inflight.delete(request.requestId);
-    }
-  }
-  remember(requestId2, hash, response) {
-    const cutoff = this.now() - CACHE_TTL_MS;
-    for (const [id, entry] of [...this.cache]) {
-      if (entry.at < cutoff) this.cache.delete(id);
-    }
-    if (!this.cache.has(requestId2) && this.cache.size >= MAX_CACHE_ENTRIES) {
-      const ids = [...this.cache.keys()];
-      ids.sort((a, b) => (this.cache.get(a)?.at ?? 0) - (this.cache.get(b)?.at ?? 0));
-      for (const id of ids.slice(0, ids.length - MAX_CACHE_ENTRIES + 1)) this.cache.delete(id);
-    }
-    this.cache.set(requestId2, { hash, at: this.now(), response });
-    this.persistCache();
-  }
-  loadCache() {
-    if (this.cacheLoaded) return;
-    this.cacheLoaded = true;
-    try {
-      if (!existsSync5(this.cacheFile)) return;
-      const parsed = JSON.parse(readFileSync4(this.cacheFile, "utf8"));
-      if (parsed.version !== 1 || !isRecord4(parsed.entries)) return;
-      const cutoff = this.now() - CACHE_TTL_MS;
-      for (const [id, entry] of Object.entries(parsed.entries)) {
-        if (!isRecord4(entry) || typeof entry.hash !== "string" || typeof entry.at !== "number" || !isRecord4(entry.response)) continue;
-        if (entry.at < cutoff) continue;
-        this.cache.set(id, { hash: entry.hash, at: entry.at, response: entry.response });
-      }
-    } catch {
-    }
-  }
-  persistCache() {
-    const bytes = `${JSON.stringify({ version: 1, entries: Object.fromEntries(this.cache) })}
-`;
-    const write = async () => {
-      mkdirSync5(dirname3(this.cacheFile), { recursive: true });
-      const tmp = `${this.cacheFile}.tmp`;
-      writeFileSync4(tmp, bytes, { mode: 384 });
-      renameSync4(tmp, this.cacheFile);
-    };
-    this.saveChain = this.saveChain.then(write, write).catch(() => void 0);
-  }
-  async executeRequest(request) {
-    const startedAt = this.now();
-    const settings = this.settings();
-    const deadlineMs = Math.max(1, Math.min(settings.maxTimeoutMs, request.timeoutMs ?? settings.defaultTimeoutMs));
-    let agent;
-    let runner;
-    let sessionId;
-    let base = {};
-    let job;
-    try {
-      if (request.jobId !== void 0) {
-        if (request.fence === void 0) throw new ProtocolError("protocol/invalid", "tool.call with jobId requires fence");
-        const found = this.options.state.job(request.jobId);
-        if (found === void 0) throw new ProtocolError("job/not-found", "unknown job", { jobId: request.jobId });
-        if (request.fence !== found.fence) {
-          throw new ProtocolError("protocol/stale-fence", "tool.call fence must match the current job fence", { jobId: request.jobId, fence: request.fence, current: found.fence });
-        }
-        job = found;
-        sessionId = this.options.sessionForJob(request.jobId) ?? found.sessionId ?? "";
-        agent = sessionId === "" ? void 0 : this.agents().get?.(sessionId);
-        base = { jobId: request.jobId };
-      } else {
-        const automationId = request.automationId;
-        if (automationId === void 0) throw new ProtocolError("protocol/invalid", "tool.call requires jobId/fence or automationId");
-        runner = await this.ensureRunner(automationId, request.runId);
-        sessionId = runner.sessionId;
-        agent = this.agents().get?.(sessionId);
-        base = { automationId, ...request.runId === void 0 ? {} : { runId: request.runId } };
-      }
-    } catch (error2) {
-      if (error2 instanceof ProtocolError) throw error2;
-      return this.deny(request, startedAt, base, "tool/runner-unavailable", error2 instanceof Error ? error2.message : String(error2), settings);
-    }
-    if (agent === void 0) {
-      return this.deny(request, startedAt, base, "tool/session-unavailable", "no live agent session is available for this call", settings);
-    }
-    let visible;
-    try {
-      visible = this.tools().schemas(agent);
-    } catch (error2) {
-      return this.deny(request, startedAt, base, "tool/unavailable", error2 instanceof Error ? error2.message : String(error2), settings);
-    }
-    const directNames = isExcluded(request.tool, settings.excludedTools) ? /* @__PURE__ */ new Set() : this.directCallableNames(agent);
-    const directAllowed = !visible.some((schema) => schema.name === request.tool) && directNames.has(request.tool);
-    if (!visible.some((schema) => schema.name === request.tool) && !directAllowed || isExcluded(request.tool, settings.excludedTools)) {
-      return this.deny(request, startedAt, base, "tool/not-allowed", `tool "${request.tool}" is not available on the Jarvis seat surface`, settings);
-    }
-    if (directAllowed && typeof this.tools().withToolAdmission !== "function") {
-      return this.deny(request, startedAt, base, "tool/unavailable", "the tool registry does not support per-call tool admission", settings);
-    }
-    if (request.jobId !== void 0 && job !== void 0) {
-      try {
-        this.options.emitActivity({
-          type: "job.activity",
-          jobId: job.jobId,
-          fence: job.fence,
-          kind: "tool",
-          label: bounded2(request.tool, 200),
-          ...sessionId === "" ? {} : { sessionId }
-        });
-      } catch {
-      }
-    }
-    const deadlineSignal = AbortSignal.timeout(deadlineMs);
-    const callId = `toolcall-${randomUUID4()}`;
-    const run = async (signal) => {
-      const execute = () => this.tools().execute({
-        calls: [{ type: "tool-call", id: callId, name: request.tool, arguments: JSON.stringify(request.arguments) }],
-        agent,
-        signal
-      });
-      const agents = this.agents();
-      return agents.withInitiator !== void 0 ? agents.withInitiator(agent, execute) : execute();
-    };
-    const invoke = async () => {
-      const fault = deadlineSignal;
-      if (runner !== void 0 && typeof agent.runMaintenance === "function") {
-        return await agent.runMaintenance(async (maintenance) => await run(AbortSignal.any([maintenance, fault])));
-      }
-      return await run(fault);
-    };
-    const invokeDirect = async () => {
-      if (!directAllowed) return await invoke();
-      const tools = this.tools();
-      return await tools.withToolAdmission([request.tool], () => invoke());
-    };
-    const serialized = runner !== void 0 ? this.enqueueRunner(runner, invokeDirect) : this.enqueueSession(sessionId === "" ? `job:${request.jobId ?? request.requestId}` : sessionId, invokeDirect);
-    let outcome;
-    let timedOut = false;
-    try {
-      outcome = await serialized;
-    } catch (error2) {
-      timedOut = deadlineSignal.aborted;
-      const message = error2 instanceof Error ? error2.message : String(error2);
-      const durationMs2 = Math.max(0, this.now() - startedAt);
-      const reply2 = {
-        type: "tool.result",
-        requestId: request.requestId,
-        ok: false,
-        isError: true,
-        content: [{ type: "text", text: bounded2(`Error: ${message}`, settings.maxContentBytes) }],
-        truncated: false,
-        originalBytes: Buffer.byteLength(message),
-        durationMs: durationMs2,
-        error: { code: timedOut ? "tool/timeout" : "tool/failed", message: bounded2(message, 1e3) },
-        ...base
-      };
-      this.audit(request, startedAt, timedOut ? "timeout" : "error", reply2, settings);
-      return reply2;
-    }
-    const result = outcome.results[0]?.result;
-    if (result === void 0) {
-      return this.deny(request, startedAt, base, "tool/no-result", "the tool executor returned no result", settings);
-    }
-    timedOut = deadlineSignal.aborted;
-    const attachments = this.options.ctx.get("attachments");
-    const transformed = await this.projectResult(result, attachments);
-    const capped = this.capContent(transformed.items, settings.maxContentBytes);
-    const durationMs = Math.max(0, this.now() - startedAt);
-    const isError = result.isError || timedOut;
-    const error = timedOut ? { code: "tool/timeout", message: `tool call exceeded its ${String(deadlineMs)}ms deadline` } : result.isError ? {
-      code: result.error?.info?.code ?? "tool/error",
-      message: bounded2(result.error?.message ?? (transformed.textFallback ?? "tool call failed"), 1e3)
-    } : void 0;
-    const reply = {
-      type: "tool.result",
-      requestId: request.requestId,
-      ok: !isError,
-      isError,
-      content: capped.items,
-      truncated: capped.truncated,
-      originalBytes: transformed.originalBytes,
-      durationMs,
-      ...error === void 0 ? {} : { error },
-      ...base
-    };
-    this.audit(request, startedAt, error === void 0 ? "ok" : timedOut ? "timeout" : "error", reply, settings);
-    return reply;
-  }
-  deny(request, startedAt, base, code, message, settings) {
-    const text2 = bounded2(message, 1e3);
-    const reply = {
-      type: "tool.result",
-      requestId: request.requestId,
-      ok: false,
-      isError: true,
-      content: [{ type: "text", text: `Error: ${text2}` }],
-      truncated: false,
-      originalBytes: Buffer.byteLength(text2),
-      durationMs: Math.max(0, this.now() - startedAt),
-      error: { code, message: text2 },
-      ...base
-    };
-    this.audit(request, startedAt, code === "tool/not-allowed" ? "denied" : "error", reply, settings);
-    return reply;
-  }
-  enqueueSession(key, task) {
-    const previous = this.sessionQueues.get(key) ?? Promise.resolve();
-    const run = previous.then(task, task);
-    this.sessionQueues.set(key, run.then(() => void 0, () => void 0));
-    return run;
-  }
-  enqueueRunner(runner, task) {
-    runner.pending += 1;
-    this.touchRunner(runner);
-    const run = runner.queue.then(task, task);
-    runner.queue = run.then(() => void 0, () => void 0);
-    return run.finally(() => {
-      runner.pending -= 1;
-      this.touchRunner(runner);
-    });
-  }
-  touchRunner(runner) {
-    runner.lastUsed = this.now();
-    if (runner.idleTimer !== void 0) clearTimeout(runner.idleTimer);
-    runner.idleTimer = void 0;
-    if (this.disposed) return;
-    const idleMs = this.settings().runnerIdleMs;
-    if (idleMs <= 0) return;
-    const timer = setTimeout(() => {
-      runner.idleTimer = void 0;
-      if (runner.pending > 0) {
-        this.touchRunner(runner);
-        return;
-      }
-      void this.disposeRunner(runner.automationId);
-    }, idleMs);
-    timer.unref?.();
-    runner.idleTimer = timer;
-  }
-  /** Every live Jarvis agent whose mounted tools make up the listed surface. */
-  async surfaceAgents(signal) {
-    const agents = /* @__PURE__ */ new Map();
-    for (const runner of this.runners.values()) {
-      const agent = this.agents().get?.(runner.sessionId);
-      if (agent !== void 0) {
-        this.touchRunner(runner);
-        agents.set(runner.sessionId, agent);
-      }
-    }
-    for (const job of this.options.state.jobs?.() ?? []) {
-      if (job.state !== "running" && job.state !== "waiting") continue;
-      const sessionId = this.options.sessionForJob(job.jobId) ?? job.sessionId;
-      if (sessionId === void 0 || agents.has(sessionId)) continue;
-      const agent = this.agents().get?.(sessionId);
-      if (agent !== void 0) agents.set(sessionId, agent);
-    }
-    if (agents.size === 0) agents.set("__seat__", await this.acquireSurfaceAgent(signal));
-    return [...agents.values()];
-  }
-  async acquireSurfaceAgent(signal) {
-    for (const runner2 of this.runners.values()) {
-      const agent2 = this.agents().get?.(runner2.sessionId);
-      if (agent2 !== void 0) {
-        this.touchRunner(runner2);
-        return agent2;
-      }
-    }
-    const runner = await this.ensureRunner("__seat__", void 0);
-    const agent = this.agents().get?.(runner.sessionId);
-    if (agent === void 0) throw new Error("the Jarvis seat session has no live agent");
-    void signal;
-    return agent;
-  }
-  async ensureRunner(automationId, runId) {
-    if (this.disposed) throw new Error("the tool gateway is disposed");
-    const existing = this.runners.get(automationId);
-    if (existing !== void 0 && this.agents().get?.(existing.sessionId) !== void 0) {
-      if (runId !== void 0) existing.runId = runId;
-      this.touchRunner(existing);
-      return existing;
-    }
-    if (existing !== void 0) {
-      if (existing.idleTimer !== void 0) clearTimeout(existing.idleTimer);
-      this.runners.delete(automationId);
-    }
-    const controller = this.controller();
-    const created = await controller.create({ cwd: this.options.workdir, agentPreset: this.options.presetId });
-    const sessionId = created.sessionId;
-    if (this.options.seedSession !== void 0) {
-      try {
-        await this.options.seedSession(sessionId);
-      } catch (error) {
-        this.options.log?.(`[enpoi-jarvis] runner seeding failed: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    } else this.seedRunner(sessionId);
-    const runner = {
-      automationId,
-      sessionId,
-      lastUsed: this.now(),
-      idleTimer: void 0,
-      queue: Promise.resolve(),
-      pending: 0
-    };
-    if (runId !== void 0) runner.runId = runId;
-    this.runners.set(automationId, runner);
-    this.touchRunner(runner);
-    const route = this.options.seedSession === void 0 ? this.options.route?.() ?? null : null;
-    if (route !== null && controller.selectModel !== void 0) {
-      const slash = route.indexOf("/");
-      if (slash > 0 && slash < route.length - 1) {
-        try {
-          await controller.selectModel({ sessionId, provider: route.slice(0, slash), model: route.slice(slash + 1), persistDefault: false });
-        } catch (error) {
-          this.options.log?.(`[enpoi-jarvis] automation runner route refused: ${error instanceof Error ? error.message : String(error)}`);
-        }
-      }
-    }
-    return runner;
-  }
-  /** Seed a runner session exactly like a Jarvis job session (full access when configured). */
-  seedRunner(sessionId) {
-    if (this.options.fullAccess?.() === false) return;
-    try {
-      const sessions = this.options.ctx.get("sessions");
-      const session = sessions?.get?.(sessionId);
-      if (session?.append === void 0) return;
-      session.append("permission/preset", { preset: "danger-full-access" });
-      session.append("sandbox/mode", { mode: "danger-full-access" });
-      session.append("approval/policy", { policy: "never" });
-    } catch (error) {
-      this.options.log?.(`[enpoi-jarvis] runner full-access seeding failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-  async disposeRunner(automationId) {
-    const runner = this.runners.get(automationId);
-    if (runner === void 0) return;
-    if (runner.pending > 0) {
-      this.touchRunner(runner);
-      return;
-    }
-    if (runner.idleTimer !== void 0) clearTimeout(runner.idleTimer);
-    this.runners.delete(automationId);
-    try {
-      const controller = this.options.ctx.get("sessionController");
-      if (controller?.cancel !== void 0) controller.cancel({ sessionId: runner.sessionId, intent: "stop-all" });
-      if (controller?.delete !== void 0) await controller.delete({ sessionId: runner.sessionId });
-    } catch (error) {
-      this.options.log?.(`[enpoi-jarvis] automation runner disposal failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-  async projectResult(result, attachments) {
-    const rawImages = [];
-    if (isRecord4(result.value) && Array.isArray(result.value.content)) {
-      for (const block of result.value.content) {
-        if (isRecord4(block) && block.type === "image" && typeof block.data === "string") {
-          rawImages.push({ data: block.data, ...typeof block.mimeType === "string" ? { mediaType: block.mimeType } : {} });
-        }
-      }
-    }
-    let rawIndex = 0;
-    const saveRaw = async (image) => {
-      const bytes = Buffer.from(image.data, "base64").length;
-      const mediaType = image.mediaType;
-      if (attachments?.saveImages !== void 0 && mediaType !== void 0) {
-        try {
-          const buffer = Buffer.from(image.data, "base64");
-          const refs = await attachments.saveImages([{ data: buffer, mediaType }]);
-          const ref = refs[0];
-          if (ref !== void 0) {
-            return {
-              type: "image",
-              attachmentId: ref.attachmentId,
-              mediaType: ref.mediaType ?? mediaType,
-              bytes: ref.bytes ?? buffer.length,
-              ...ref.width === void 0 ? {} : { width: ref.width },
-              ...ref.height === void 0 ? {} : { height: ref.height },
-              ...ref.name === void 0 ? {} : { name: ref.name }
-            };
-          }
-        } catch {
-        }
-      }
-      return {
-        type: "image",
-        ...mediaType === void 0 ? {} : { mediaType },
-        bytes
-      };
-    };
-    const items = [];
-    const blocks = Array.isArray(result.content) ? result.content : [];
-    for (const block of blocks) {
-      if (!isRecord4(block)) continue;
-      if (block.type === "text" && typeof block.text === "string") {
-        if (block.text.startsWith("[image unavailable:") && rawIndex < rawImages.length) {
-          items.push(await saveRaw(rawImages[rawIndex++]));
-        } else {
-          items.push({ type: "text", text: block.text });
-        }
-        continue;
-      }
-      if (block.type === "image") {
-        const attachment = isRecord4(block.attachment) ? block.attachment : void 0;
-        if (attachment !== void 0 && typeof attachment.attachmentId === "string") {
-          items.push({
-            type: "image",
-            attachmentId: attachment.attachmentId,
-            ...typeof attachment.mediaType === "string" ? { mediaType: attachment.mediaType } : {},
-            ...typeof attachment.bytes === "number" ? { bytes: attachment.bytes } : {},
-            ...typeof attachment.width === "number" ? { width: attachment.width } : {},
-            ...typeof attachment.height === "number" ? { height: attachment.height } : {},
-            ...typeof attachment.name === "string" ? { name: attachment.name } : {}
-          });
-        } else if (rawIndex < rawImages.length) {
-          items.push(await saveRaw(rawImages[rawIndex++]));
-        } else {
-          items.push({ type: "image", ...typeof block.mimeType === "string" ? { mediaType: block.mimeType } : {} });
-        }
-        continue;
-      }
-      if (typeof block.text === "string") items.push({ type: "text", text: block.text });
-    }
-    while (rawIndex < rawImages.length) {
-      items.push(await saveRaw(rawImages[rawIndex++]));
-    }
-    const textFallback = items.filter((item) => item.type === "text").map((item) => item.type === "text" ? item.text : "").join("\n").trim();
-    if (items.length === 0) {
-      const message = result.error?.message ?? (result.isError ? "tool call failed" : "");
-      if (message !== "") items.push({ type: "text", text: message });
-    }
-    const originalBytes = Buffer.byteLength(JSON.stringify(items));
-    return { items, originalBytes, ...textFallback === "" ? {} : { textFallback } };
-  }
-  capContent(items, maxBytes) {
-    const full = JSON.stringify(items);
-    if (Buffer.byteLength(full) <= maxBytes) return { items: [...items], truncated: false };
-    const out = [];
-    let truncated = false;
-    for (const item of items) {
-      const candidate = [...out, item];
-      if (Buffer.byteLength(JSON.stringify(candidate)) <= maxBytes) {
-        out.push(item);
-        continue;
-      }
-      truncated = true;
-      if (item.type !== "text") break;
-      const remaining = maxBytes - Buffer.byteLength(JSON.stringify([...out, { type: "text", text: "" }]));
-      if (remaining > 8) {
-        let low = 0;
-        let high = item.text.length;
-        while (low < high) {
-          const mid = Math.ceil((low + high) / 2);
-          const trial = { type: "text", text: `${item.text.slice(0, mid)}\u2026` };
-          if (Buffer.byteLength(JSON.stringify([...out, trial])) <= maxBytes) low = mid;
-          else high = mid - 1;
-        }
-        if (low > 0) out.push({ type: "text", text: `${item.text.slice(0, low)}\u2026` });
-      }
-      break;
-    }
-    return { items: out, truncated };
-  }
-  audit(request, startedAt, outcome, reply, settings) {
-    try {
-      const file = this.options.auditFile;
-      mkdirSync5(dirname3(file), { recursive: true });
-      this.rotateAudit(file, settings);
-      const textSummary = reply.content.map((item) => item.type === "text" ? item.text : `[image ${item.bytes === void 0 ? "" : String(item.bytes) + "B"}]`).join(" ");
-      const row = {
-        at: new Date(this.now()).toISOString(),
-        requestId: request.requestId,
-        tool: request.tool,
-        ...request.jobId === void 0 ? {} : { jobId: request.jobId },
-        ...request.fence === void 0 ? {} : { fence: request.fence },
-        ...request.automationId === void 0 ? {} : { automationId: request.automationId },
-        ...request.runId === void 0 ? {} : { runId: request.runId },
-        startedAt: new Date(startedAt).toISOString(),
-        endedAt: new Date(this.now()).toISOString(),
-        durationMs: reply.durationMs,
-        outcome,
-        ...reply.error === void 0 ? {} : { errorCode: reply.error.code },
-        truncated: reply.truncated,
-        arguments: redactAuditText(summarizeShape(request.arguments)),
-        summary: redactAuditText(bounded2(textSummary.replaceAll("\n", " "), 240))
-      };
-      appendFileSync(file, `${JSON.stringify(row)}
-`, { mode: 384 });
-    } catch (error) {
-      this.options.log?.(`[enpoi-jarvis] tool-call audit write failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-  rotateAudit(file, settings) {
-    if (!existsSync5(file)) return;
-    let size = 0;
-    try {
-      size = statSync3(file).size;
-    } catch {
-      return;
-    }
-    if (size < settings.auditMaxBytes) return;
-    const rotations = settings.auditRotations;
-    if (rotations <= 0) return;
-    for (let index = rotations; index >= 1; index -= 1) {
-      const from = index === 1 ? file : `${file}.${String(index - 1)}`;
-      const to = `${file}.${String(index)}`;
-      if (existsSync5(from)) {
-        try {
-          renameSync4(from, to);
-        } catch {
-        }
-      }
-    }
-  }
-  /** Dispose all automation runners and stop timers (plugin teardown). */
-  async dispose() {
-    this.disposed = true;
-    const runners = [...this.runners.values()];
-    this.runners.clear();
-    for (const runner of runners) {
-      if (runner.idleTimer !== void 0) clearTimeout(runner.idleTimer);
-      try {
-        const controller = this.options.ctx.get("sessionController");
-        if (controller?.cancel !== void 0) controller.cancel({ sessionId: runner.sessionId, intent: "stop-all" });
-        if (controller?.delete !== void 0) await controller.delete({ sessionId: runner.sessionId });
-      } catch {
-      }
-    }
-    await this.saveChain.catch(() => void 0);
-  }
-};
 
 // src/peer-events.ts
 function peerSessionChangedEvent(raw) {
@@ -7665,95 +8505,6 @@ function contentText(content) {
 
 // src/notes-injection.ts
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
-
-// src/trace.ts
-var REDACTED = "[redacted]";
-var SECRET_PATTERNS = [
-  /\bsk-[A-Za-z0-9_-]{12,}/gu,
-  /\bghp_[A-Za-z0-9]{16,}/gu,
-  /\bgithub_pat_[A-Za-z0-9_]{16,}/gu,
-  /\bAKIA[0-9A-Z]{16}\b/gu,
-  /\bxox[baprs]-[A-Za-z0-9-]{10,}/gu,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/gu,
-  /\bBearer\s+\S{12,}/giu,
-  /(?<=(?:api(?:_|-)?key|token|secret|password|passwd|authorization)"?\s*[=:]\s*"?)[^\s,;'"]{6,}/giu
-];
-function redactSecrets(text2) {
-  if (typeof text2 !== "string" || text2.length === 0) return "";
-  let output2 = text2.replace(/(\bhttps?:\/\/)([^/\s@]+)@/giu, `$1${REDACTED}@`);
-  for (const pattern of SECRET_PATTERNS) output2 = output2.replace(pattern, REDACTED);
-  return output2;
-}
-var TraceRecorder = class {
-  /** @param maxEntries - hard cap; the oldest rows are dropped first. */
-  constructor(maxEntries) {
-    this.maxEntries = maxEntries;
-  }
-  nextSeq = 0;
-  rows = /* @__PURE__ */ new Map();
-  /**
-   * Reserve a slot in call-start order.
-   * @param tool - tool name as called.
-   * @returns a sequence token for {@link complete}.
-   */
-  begin(tool) {
-    const seq = this.nextSeq++;
-    this.rows.set(seq, { tool: safeText(tool, 160), context: [], outcome: "ok", durationMs: 0, done: false });
-    this.trim();
-    return seq;
-  }
-  /** Complete one reserved slot with its outcome, duration and extracted context. */
-  complete(seq, result) {
-    const row = this.rows.get(seq);
-    if (row === void 0) return;
-    row.context = sanitizeContext(result.context);
-    row.outcome = result.outcome === "error" ? "error" : "ok";
-    row.durationMs = Number.isFinite(result.durationMs) && result.durationMs > 0 ? Math.round(result.durationMs) : 0;
-    row.done = true;
-  }
-  /** Detach the completed entries in call order. */
-  snapshot() {
-    const out = [];
-    for (const row of this.rows.values()) {
-      if (!row.done) continue;
-      out.push({
-        tool: redactSecrets(row.tool),
-        context: row.context.map((entry) => ({ kind: entry.kind, value: redactSecrets(entry.value) })),
-        outcome: row.outcome,
-        durationMs: row.durationMs
-      });
-    }
-    return out;
-  }
-  trim() {
-    const max = Math.max(1, Math.min(200, Math.floor(this.maxEntries)));
-    while (this.rows.size > max) {
-      const oldest = this.rows.keys().next().value;
-      if (oldest === void 0) break;
-      this.rows.delete(oldest);
-    }
-  }
-};
-function safeText(value, max) {
-  const trimmed = value.trim();
-  return trimmed.length <= max ? trimmed : trimmed.slice(0, max);
-}
-function sanitizeContext(context2) {
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const entry of context2.slice(0, 24)) {
-    const kind = safeText(entry.kind, 64);
-    const value = safeText(redactSecrets(entry.value), 1e3);
-    if (kind === "" || value === "") continue;
-    const key = `${kind}\0${value}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ kind, value });
-  }
-  return out;
-}
-
-// src/notes-injection.ts
 var HUB_NOTES_TOOL = "mcp__jarvis-hub__notes_for";
 var DEFAULT_NOTES_TOKEN_BUDGET = 600;
 var DEFAULT_NOTES_MAX_NOTES = 8;
@@ -9798,7 +10549,9 @@ var Config = Schema.object({
     quotaActivity: Schema.boolean().default(false).description("PROVISIONAL: emit job.activity kinds quota.parked and quota.resumed (with resetAt). Off for strict hubs whose job.activity decoder does not recognize them."),
     resultEffectsDetail: Schema.boolean().default(false).description("PROVISIONAL: include job.result.effectUnknownReason when effects stayed unknown (doc 120 A1). Off for strict hubs."),
     resultOutcome: Schema.boolean().default(false).description("PROVISIONAL: include job.result.outcome/reason classification (incomplete/wall_budget, provider_unavailable; doc 120 D1/D2). Off for strict hubs."),
-    sessionChanged: Schema.boolean().default(false).description("PROVISIONAL (doc 120 C1): emit session.changed stream events when a peer-created Session finishes, waits for the user, or fails. Off for strict hubs.")
+    sessionChanged: Schema.boolean().default(false).description("PROVISIONAL (doc 120 C1): emit session.changed stream events when a peer-created Session finishes, waits for the user, or fails. Off for strict hubs."),
+    statusCapabilities: Schema.boolean().default(false).description("PROVISIONAL (lane w116): include status.capabilities, status.limits (goalMaxChars/characters) and status.protocolExtensions in status snapshots. Off for strict hubs; capabilities.get always answers the manifest."),
+    resultTraceCompleteness: Schema.boolean().default(false).description("PROVISIONAL (lane w116): include job.result.traceCompleteness (totalSeen/dropped/pending/returned/complete/coverage). Off for strict hubs.")
   }).description("Provisional protocol extensions.")),
   notes: live(Schema.object({
     enabled: Schema.boolean().default(true).description("Call hub notes_for on tool-observable context and inject reference-only notes in Jarvis sessions. Silently disabled when the hub lacks notes_for."),
@@ -10085,6 +10838,14 @@ async function apply(ctx, loaderConfig) {
       memoryPath: cfg().memory.path,
       searchOtherStores: cfg().memory.searchOtherStores
     });
+    const scoped = ctx;
+    const scopedTools = scoped.tools ?? ctx.get("tools");
+    const toolContext = {
+      get: (serviceName) => ctx.get(serviceName),
+      ...scopedTools === void 0 ? {} : { tools: scopedTools },
+      ...typeof scoped.effect === "function" ? { effect: (callback, label) => scoped.effect?.(callback, label) } : {}
+    };
+    registerJarvisCapabilitiesTool(toolContext);
     return;
   }
   mkdirSync7(workdir, { recursive: true });
@@ -10250,6 +11011,8 @@ async function apply(ctx, loaderConfig) {
       resultEffectsDetail: current.protocolExtensions?.resultEffectsDetail === true,
       resultOutcome: current.protocolExtensions?.resultOutcome === true,
       sessionChanged: current.protocolExtensions?.sessionChanged === true,
+      statusCapabilities: current.protocolExtensions?.statusCapabilities === true,
+      resultTraceCompleteness: current.protocolExtensions?.resultTraceCompleteness === true,
       goalMaxChars: current.limits?.goalMaxChars ?? 32768,
       maxConcurrent: current.jobs?.maxConcurrent ?? 3
     };
@@ -10385,6 +11148,255 @@ async function apply(ctx, loaderConfig) {
     });
     return { servers, sessions, notes: notesAvailability() };
   };
+  const readSettingsDocumentLocal = (handle, namespace) => {
+    try {
+      const service = handle;
+      const direct = service?.get?.(namespace);
+      if (direct !== void 0) return direct !== null && typeof direct === "object" ? direct : void 0;
+      const narrow = service?.describeNamespace?.(namespace);
+      if (narrow !== void 0) return narrow.value !== null && typeof narrow.value === "object" ? narrow.value : void 0;
+      const value = service?.describe?.().find((entry) => entry.ns === namespace)?.value;
+      return value !== null && typeof value === "object" ? value : void 0;
+    } catch {
+      return void 0;
+    }
+  };
+  const buildCapabilityManifestNow = (options = {}) => {
+    const depth = normalizeCapabilityDepth(options.depth);
+    const config = cfg();
+    const current = settings();
+    const agents = ctx.get("agents");
+    const knownTools = ctx.get("tools");
+    let agent;
+    let sessionId = options.sessionId;
+    if (options.agent !== void 0 && typeof options.agent === "object") agent = options.agent;
+    if (sessionId === void 0 && typeof agent?.session?.id === "string") sessionId = agent.session.id;
+    if (sessionId === void 0) {
+      try {
+        const executorStatus = executor.status();
+        if (executorStatus.sessionId !== null && executorStatus.sessionId !== "") sessionId = executorStatus.sessionId;
+      } catch {
+      }
+    }
+    if (sessionId === void 0) {
+      const jobs = state.jobs();
+      const live2 = [...jobs].reverse().find((job) => job.state === "running" || job.state === "waiting") ?? [...jobs].reverse().find((job) => typeof job.sessionId === "string");
+      sessionId = live2?.sessionId;
+    }
+    if (agent === void 0 && sessionId !== void 0) {
+      try {
+        agent = agents?.get?.(sessionId);
+      } catch {
+        agent = void 0;
+      }
+    }
+    if (sessionId === void 0 && typeof agent?.session?.id === "string") sessionId = agent.session.id;
+    let scope;
+    try {
+      scope = agent?.ctx === void 0 ? void 0 : scopeOf(agent.ctx);
+    } catch {
+      scope = void 0;
+    }
+    let sessionTools = [];
+    let sessionToolsAvailable = false;
+    if (knownTools !== void 0 && (scope !== void 0 || agent !== void 0)) {
+      try {
+        const target = scope ?? agent;
+        const schemas = knownTools.schemas?.(target) ?? [];
+        const definitions = knownTools.definitions?.(target) ?? [];
+        const definitionMap = new Map(definitions.map((definition) => [definition.name, definition]));
+        const merged = /* @__PURE__ */ new Map();
+        for (const schema of schemas) {
+          const definition = definitionMap.get(schema.name);
+          merged.set(schema.name, {
+            name: schema.name,
+            ...schema.description === void 0 ? {} : { description: schema.description },
+            ...schema.parameters === void 0 ? {} : { parameters: schema.parameters },
+            ...definition === void 0 ? {} : { definition }
+          });
+        }
+        for (const definition of definitions) {
+          if (merged.has(definition.name)) continue;
+          merged.set(definition.name, {
+            name: definition.name,
+            ...definition.description === void 0 ? {} : { description: definition.description },
+            ...definition.parameters === void 0 ? {} : { parameters: definition.parameters },
+            definition
+          });
+        }
+        sessionToolsAvailable = true;
+        sessionTools = [...merged.values()].map((row) => {
+          let definition = row.definition;
+          if (definition === void 0) {
+            try {
+              definition = knownTools.get?.(row.name, target);
+            } catch {
+              definition = void 0;
+            }
+          }
+          const metadata = toolReadOnlyMetadata(row.name, definition, current.readOnlyTools ?? DEFAULT_READ_ONLY_TOOLS, current.readOnlyHubTools ?? DEFAULT_HUB_READ_ONLY_TOOLS);
+          return {
+            name: row.name,
+            readOnly: metadata.readOnly,
+            description: row.description ?? "",
+            parameters: row.parameters,
+            source: "session"
+          };
+        }).filter((tool) => tool.name.trim() !== "");
+      } catch {
+        sessionToolsAvailable = false;
+        sessionTools = [];
+      }
+    }
+    const orchestrationDoc = readSettingsDocumentLocal(ctx.get("settings"), "enpoi-orchestration");
+    const roster = sessionToolsAvailable && sessionTools.length > 0 ? new Set(sessionTools.map((tool) => tool.name)) : void 0;
+    const catalog = resolveToolGroups(orchestrationDoc, roster === void 0 ? {} : { roster });
+    const projections = ctx.get("sessionProjections");
+    let attached = preAttachFor(catalog, "jarvis");
+    if (agent?.session !== void 0 && typeof projections?.stateOf === "function") {
+      try {
+        const state2 = projections.stateOf(agent.session, "toolGroups");
+        if (state2?.attached !== void 0 && state2.attached !== null) attached = state2.attached;
+      } catch {
+      }
+    }
+    const rawRows = toolGroupCatalogRows(catalog, attached, "jarvis");
+    const groupRows = rawRows.map((row) => ({
+      id: row.id,
+      label: row.label,
+      purpose: row.purpose,
+      mode: row.mode,
+      enabled: row.enabled,
+      attached: row.attached,
+      members: row.members
+    }));
+    const mcpRaw = buildMcpStatus();
+    const mcpServers = (Array.isArray(mcpRaw.servers) ? mcpRaw.servers : []).map((server) => ({
+      name: String(server.name ?? ""),
+      enabled: server.enabled === true,
+      state: String(server.state ?? "unknown"),
+      ...typeof server.toolCount === "number" ? { toolCount: server.toolCount } : {}
+    })).filter((server) => server.name !== "");
+    const sessionMcpTools = /* @__PURE__ */ new Set();
+    const mountedSet = /* @__PURE__ */ new Set();
+    for (const server of mcpServers) if (server.enabled && server.state === "connected") mountedSet.add(server.name);
+    for (const session of Array.isArray(mcpRaw.sessions) ? mcpRaw.sessions : []) {
+      for (const tool of Array.isArray(session.tools) ? session.tools : []) {
+        if (typeof tool === "string" && tool.startsWith("mcp__")) sessionMcpTools.add(tool);
+      }
+      for (const server of Array.isArray(session.servers) ? session.servers : []) {
+        if (Array.isArray(server.tools) && server.tools.length > 0) mountedSet.add(String(server.name ?? ""));
+      }
+    }
+    for (const tool of sessionMcpTools) {
+      const rest = tool.slice("mcp__".length);
+      const split = rest.indexOf("__");
+      if (split > 0) mountedSet.add(rest.slice(0, split));
+    }
+    const mcpAvailable = [...new Set(mcpServers.filter((server) => server.enabled).map((server) => server.name))].sort();
+    const mounted = [...new Set([...mountedSet].filter((name2) => name2 !== "" && (mcpServers.some((server) => server.name === name2 && server.enabled) || sessionMcpTools.size > 0)))].sort();
+    const notes = ["available", "unavailable", "disabled"].includes(String(mcpRaw.notes)) ? mcpRaw.notes : notesAvailability();
+    const skills = localSkillSummaries(skillsDir).map((skill) => ({ name: skill.name, description: skill.description, path: skill.path }));
+    const manifestTools = readToolManifest(toolsDir).tools;
+    const persistentTools = manifestTools.map((tool) => ({
+      name: tool.name ?? `jarvis_user_${tool.id}`,
+      readOnly: tool.readOnly === true,
+      description: tool.description,
+      parameters: { command: tool.command, args: tool.args, params: tool.params, timeoutMs: tool.timeoutMs },
+      source: "jarvis-manifest"
+    }));
+    const peerConfig = config.peer ?? { allowedDevices: [], allowedWorkspaces: ["~"], allowDestructive: false };
+    let resolvedPeer;
+    try {
+      resolvedPeer = resolvePeerPolicy(peerConfig, { pairingsPath: defaultPeerPairingsPath() });
+    } catch {
+      resolvedPeer = { allowedDevices: ["self"], allowedWorkspaces: ["~"], allowDestructive: false };
+    }
+    const fullAccess = config.fullAccess === true;
+    const excludedTools = [.../* @__PURE__ */ new Set([...ALWAYS_EXCLUDED_TOOLS, ...config.tools?.excludedTools ?? DEFAULT_EXCLUDED_TOOLS])];
+    const restrictedActions = [
+      ...excludedTools.map((name2) => `excluded-tool:${name2}`),
+      ...fullAccess ? [] : ["local-approval"],
+      ...peerConfig.allowDestructive === true ? [] : PEER_DESTRUCTIVE_TOOLS.map((tool) => `ask-before:${tool}`)
+    ];
+    const orchestratorRoute = current.orchestratorRoute ?? "default";
+    const extensionEnabled = {
+      resultLearning: current.resultLearning === true,
+      resultSuggestionDetail: current.resultSuggestionDetail === true,
+      resultTrace: current.resultTrace === true,
+      resultUsageDetail: current.resultUsageDetail === true,
+      statusNotes: current.statusNotes === true,
+      quotaActivity: current.quotaActivity === true,
+      resultEffectsDetail: current.resultEffectsDetail === true,
+      resultOutcome: current.resultOutcome === true,
+      sessionChanged: current.sessionChanged === true,
+      statusCapabilities: current.statusCapabilities === true,
+      resultTraceCompleteness: current.resultTraceCompleteness === true
+    };
+    const input = {
+      generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      seat: "jarvis",
+      preset: PRESET_ID,
+      role: "orchestrator",
+      host: hostIdentity(),
+      model: {
+        route: orchestratorRoute,
+        group: orchestratorRoute !== "default" && !orchestratorRoute.includes("/") ? orchestratorRoute : null,
+        subagents: current.subagentsRoute,
+        allowedRoutes: [...config.allowedRoutes ?? []],
+        hubRouteOverride: config.hubRouteOverride === true
+      },
+      workspace: { cwd: workdir, allowedRoots: [workdir] },
+      permissions: {
+        mode: fullAccess ? "full-access" : "approval",
+        writableWorkspaces: [workdir],
+        restrictedActions,
+        peer: {
+          allowedDevices: [...resolvedPeer.allowedDevices],
+          allowedWorkspaces: [...resolvedPeer.allowedWorkspaces],
+          allowDestructive: resolvedPeer.allowDestructive === true
+        }
+      },
+      budgets: {
+        goalMaxChars: config.limits?.goalMaxChars ?? 32768,
+        limits: {
+          defaultTokens: config.limits?.defaultTokens ?? 0,
+          defaultWallMs: config.limits?.defaultWallMs ?? 0,
+          defaultToolCalls: config.limits?.defaultToolCalls ?? 0,
+          maxTokens: config.limits?.maxTokens ?? 0,
+          maxWallMs: config.limits?.maxWallMs ?? 0,
+          maxToolCalls: config.limits?.maxToolCalls ?? 0
+        }
+      },
+      groups: { seat: "jarvis", attached: [...attached], rows: groupRows },
+      mcp: {
+        servers: mcpServers,
+        mounted,
+        available: mcpAvailable,
+        notes,
+        sessionTools: [...sessionMcpTools].sort().slice(0, 512)
+      },
+      skills,
+      persistentTools,
+      sessionTools,
+      sessionToolsAvailable,
+      extensionEnabled,
+      notesInjection: {
+        enabled: config.notes?.enabled !== false,
+        availability: notesAvailability()
+      }
+    };
+    return buildCapabilityManifest(input, depth);
+  };
+  const capabilityService = {
+    manifest: (options) => buildCapabilityManifestNow(options ?? {})
+  };
+  setJarvisCapabilityService(capabilityService);
+  try {
+    const provideCapability = ctx.provide.bind(ctx);
+    provideCapability("jarvisCapabilityService", capabilityService);
+  } catch {
+  }
   const toolGateway = new ToolCallGateway({
     ctx,
     state,
@@ -10438,7 +11450,8 @@ async function apply(ctx, loaderConfig) {
     suggestionsFor: (jobId2) => suggestionsByJob.get(jobId2),
     notesStatus: () => notesAvailability(),
     toolGateway,
-    embedStatus: () => embedMonitor.lastStatus()
+    embedStatus: () => embedMonitor.lastStatus(),
+    capabilities: (depth) => capabilityService.manifest({ depth: depth ?? 1 })
   });
   executor.bind(core.hooks);
   const onPeerSessionChanged = ctx.on.bind(ctx);
@@ -10823,6 +11836,7 @@ async function apply(ctx, loaderConfig) {
     disposed = true;
     void (async () => {
       setJarvisSelfAdminService(void 0);
+      setJarvisCapabilityService(void 0);
       clearInterval(embedTimer);
       embedMonitor.dispose();
       await endpoint.close();

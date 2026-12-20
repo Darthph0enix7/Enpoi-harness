@@ -1095,7 +1095,8 @@ var init_catalog = __esm({
           "jarvis_role_remove",
           "jarvis_seat_groups_get",
           "jarvis_seat_groups_set",
-          "jarvis_learning_suggest"
+          "jarvis_learning_suggest",
+          "jarvis_capabilities"
         ]
       },
       {

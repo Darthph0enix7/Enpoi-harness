@@ -551,7 +551,7 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
       'jarvis_tool_list', 'jarvis_tool_read', 'jarvis_tool_create', 'jarvis_tool_remove',
       'jarvis_role_list', 'jarvis_role_save', 'jarvis_role_remove',
       'jarvis_seat_groups_get', 'jarvis_seat_groups_set',
-      'jarvis_learning_suggest',
+      'jarvis_learning_suggest', 'jarvis_capabilities',
     ],
   },
   {

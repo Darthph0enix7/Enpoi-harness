@@ -18,7 +18,16 @@ import type { Context } from '@deepseek-ai/cordis'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import Schema from '@deepseek-ai/schemastery'
 import { DEFAULT_READ_ONLY_TOOLS, WorkerCore } from './core.ts'
-import { DEFAULT_HUB_READ_ONLY_TOOLS, DEFAULT_READ_ONLY_COMMANDS } from './effects.ts'
+import { DEFAULT_HUB_READ_ONLY_TOOLS, DEFAULT_READ_ONLY_COMMANDS, toolReadOnlyMetadata } from './effects.ts'
+import { ALWAYS_EXCLUDED_TOOLS, DEFAULT_EXCLUDED_TOOLS, ToolCallGateway } from './tool-call.ts'
+import {
+  buildCapabilityManifest, hostIdentity, normalizeCapabilityDepth, registerJarvisCapabilitiesTool,
+  setJarvisCapabilityService, type CapabilityGroupInput, type CapabilityManifestInput, type CapabilityToolContext,
+  type CapabilityToolInput, type JarvisCapabilityService,
+} from './manifest.ts'
+import {
+  preAttachFor, resolveToolGroups, toolGroupCatalogRows, type ToolGroupRow,
+} from '../../enpoi-tool-groups/src/catalog.ts'
 import { capabilityOwnershipFile, syncJarvisCapabilities, type CapabilitySettingsHandle } from './capabilities.ts'
 import { JarvisAdmin, type JarvisSettingsHandle } from './admin.ts'
 import { registerJarvisTuiSection } from './tui-section.ts'
@@ -26,20 +35,19 @@ import { migrateLegacyJarvisMemoryPrompt, migrateLegacyJarvisPrompt } from './mi
 import { makeJarvisDecider } from './decider.ts'
 import { ProtocolEndpoint } from './endpoint.ts'
 import { EmbedMonitor } from './embed.ts'
-import { ToolCallGateway } from './tool-call.ts'
 import { JarvisMemory } from './memory.ts'
 import { DEFAULT_JARVIS_PROMPT } from './prompt.ts'
 import { forwardPeerSessionChanged } from './peer-events.ts'
 import { defaultJarvisRoles, normalizeJarvisRoles, registerJarvisRoles, type JarvisOwnedRole } from './roles.ts'
 import { setJarvisSelfAdminService, type JarvisSelfAdminService } from './admin-tools.ts'
-import type { JobChange, JobSuggestion } from './protocol/types.ts'
+import type { CapabilityManifest, JobChange, JobSuggestion } from './protocol/types.ts'
 import { SessionExecutor } from './session-executor.ts'
 import { StateStore } from './state.ts'
 import { applyPresetScope, dshHomePath, expandHomePath, readToolManifest, resolveJarvisMemoryPath, seedShippedSkills } from './preset.ts'
 import { DEFAULT_NOTES_EXTRACTORS, normalizeExtractors, type ContextExtractorRule } from './context-extract.ts'
 import { resolveNotesSettings } from './notes-injection.ts'
 import { normalizePrices, type ModelPrice } from './usage.ts'
-import { decidePeerTool, defaultPeerPairingsPath, resolvePeerPolicy } from './peer-policy.ts'
+import { PEER_DESTRUCTIVE_TOOLS, decidePeerTool, defaultPeerPairingsPath, resolvePeerPolicy } from './peer-policy.ts'
 
 /** Stable Cordis plugin name. */
 export const name = 'enpoi-jarvis'
@@ -91,6 +99,7 @@ export interface Config {
   protocolExtensions: {
     resultLearning: boolean; resultSuggestionDetail: boolean; resultTrace: boolean; resultUsageDetail: boolean; statusNotes: boolean
     quotaActivity: boolean; resultEffectsDetail: boolean; resultOutcome: boolean; sessionChanged: boolean
+    statusCapabilities: boolean; resultTraceCompleteness: boolean
   }
   /** Hub notes injection (doc 113 §3): extractors, budget, timeout. */
   notes: { enabled: boolean; tokenBudget: number; maxNotes: number; timeoutMs: number; extractors: ContextExtractorRule[] }
@@ -216,6 +225,8 @@ export const Config: Schema<Config> = Schema.object({
     resultEffectsDetail: Schema.boolean().default(false).description('PROVISIONAL: include job.result.effectUnknownReason when effects stayed unknown (doc 120 A1). Off for strict hubs.'),
     resultOutcome: Schema.boolean().default(false).description('PROVISIONAL: include job.result.outcome/reason classification (incomplete/wall_budget, provider_unavailable; doc 120 D1/D2). Off for strict hubs.'),
     sessionChanged: Schema.boolean().default(false).description('PROVISIONAL (doc 120 C1): emit session.changed stream events when a peer-created Session finishes, waits for the user, or fails. Off for strict hubs.'),
+    statusCapabilities: Schema.boolean().default(false).description('PROVISIONAL (lane w116): include status.capabilities, status.limits (goalMaxChars/characters) and status.protocolExtensions in status snapshots. Off for strict hubs; capabilities.get always answers the manifest.'),
+    resultTraceCompleteness: Schema.boolean().default(false).description('PROVISIONAL (lane w116): include job.result.traceCompleteness (totalSeen/dropped/pending/returned/complete/coverage). Off for strict hubs.'),
   }).description('Provisional protocol extensions.')),
   notes: live(Schema.object({
     enabled: Schema.boolean().default(true).description('Call hub notes_for on tool-observable context and inject reference-only notes in Jarvis sessions. Silently disabled when the hub lacks notes_for.'),
@@ -481,6 +492,20 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
       memoryPath: cfg().memory.path,
       searchOtherStores: cfg().memory.searchOtherStores,
     })
+    // Lane w116 wiring point: register the read-only effective capability tool
+    // in the Jarvis preset scope. It reads the root plugin's live manifest
+    // provider (global singleton) so the worker can inspect its own seat.
+    const scoped = ctx as unknown as {
+      tools?: { register?: (definition: unknown) => unknown }
+      effect?: (callback: () => unknown, label?: string) => unknown
+    }
+    const scopedTools = scoped.tools ?? (ctx.get('tools') as { register?: (definition: unknown) => unknown } | undefined)
+    const toolContext: CapabilityToolContext = {
+      get: (serviceName: string) => ctx.get(serviceName),
+      ...scopedTools === undefined ? {} : { tools: scopedTools },
+      ...typeof scoped.effect === 'function' ? { effect: (callback, label) => scoped.effect?.(callback, label) } : {},
+    }
+    registerJarvisCapabilitiesTool(toolContext)
     return
   }
   mkdirSync(workdir, { recursive: true })
@@ -666,6 +691,8 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
       resultEffectsDetail: current.protocolExtensions?.resultEffectsDetail === true,
       resultOutcome: current.protocolExtensions?.resultOutcome === true,
       sessionChanged: current.protocolExtensions?.sessionChanged === true,
+      statusCapabilities: current.protocolExtensions?.statusCapabilities === true,
+      resultTraceCompleteness: current.protocolExtensions?.resultTraceCompleteness === true,
       goalMaxChars: current.limits?.goalMaxChars ?? 32_768,
       maxConcurrent: current.jobs?.maxConcurrent ?? 3,
     }
@@ -814,6 +841,261 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     })
     return { servers, sessions, notes: notesAvailability() }
   }
+  // ── lane w116: effective capability manifest provider ───────────────────
+  // Derived at read time from the live runtime state (settings, tool-groups
+  // catalog + session projection, tool registry session scope, MCP status,
+  // skills/tools dirs, config policy and protocol switches). No hardcoded
+  // tool or MCP catalog. Read-only; never cached.
+  const readSettingsDocumentLocal = (handle: unknown, namespace: string): Record<string, unknown> | undefined => {
+    try {
+      const service = handle as {
+        get?: (ns: string) => unknown
+        describeNamespace?: (ns: string) => { value?: unknown } | undefined
+        describe?: () => ReadonlyArray<{ ns: string; value?: unknown }>
+      } | undefined
+      const direct = service?.get?.(namespace)
+      if (direct !== undefined) return direct !== null && typeof direct === 'object' ? direct as Record<string, unknown> : undefined
+      const narrow = service?.describeNamespace?.(namespace)
+      if (narrow !== undefined) return narrow.value !== null && typeof narrow.value === 'object' ? narrow.value as Record<string, unknown> : undefined
+      const value = service?.describe?.().find(entry => entry.ns === namespace)?.value
+      return value !== null && typeof value === 'object' ? value as Record<string, unknown> : undefined
+    } catch {
+      return undefined
+    }
+  }
+  const buildCapabilityManifestNow = (options: { depth?: number; sessionId?: string; agent?: unknown } = {}): CapabilityManifest => {
+    const depth = normalizeCapabilityDepth(options.depth)
+    const config = cfg()
+    const current = settings()
+    interface AgentRow {
+      readonly session?: { readonly id?: string; readonly header?: { readonly agentPreset?: string } }
+      readonly ctx?: Context
+    }
+    const agents = ctx.get('agents') as { get?: (id: string) => AgentRow | undefined } | undefined
+    const knownTools = ctx.get('tools') as {
+      schemas?: (scope?: unknown) => readonly { name: string; description?: string; parameters?: unknown }[]
+      definitions?: (scope?: unknown) => readonly { name: string; description?: string; parameters?: unknown; annotations?: Record<string, unknown>; readOnly?: unknown }[]
+      get?: (name: string, scope?: unknown) => { annotations?: Record<string, unknown>; readOnly?: unknown } | undefined
+    } | undefined
+    let agent: AgentRow | undefined
+    let sessionId: string | undefined = options.sessionId
+    if (options.agent !== undefined && typeof options.agent === 'object') agent = options.agent as AgentRow
+    if (sessionId === undefined && typeof agent?.session?.id === 'string') sessionId = agent.session.id
+    if (sessionId === undefined) {
+      try {
+        const executorStatus = executor.status()
+        if (executorStatus.sessionId !== null && executorStatus.sessionId !== '') sessionId = executorStatus.sessionId
+      } catch { /* no live session yet */ }
+    }
+    if (sessionId === undefined) {
+      const jobs = state.jobs()
+      const live = [...jobs].reverse().find(job => job.state === 'running' || job.state === 'waiting')
+        ?? [...jobs].reverse().find(job => typeof job.sessionId === 'string')
+      sessionId = live?.sessionId
+    }
+    if (agent === undefined && sessionId !== undefined) {
+      try { agent = agents?.get?.(sessionId) } catch { agent = undefined }
+    }
+    if (sessionId === undefined && typeof agent?.session?.id === 'string') sessionId = agent.session.id
+    let scope: unknown
+    try { scope = agent?.ctx === undefined ? undefined : scopeOf(agent.ctx) } catch { scope = undefined }
+    let sessionTools: CapabilityToolInput[] = []
+    let sessionToolsAvailable = false
+    if (knownTools !== undefined && (scope !== undefined || agent !== undefined)) {
+      try {
+        const target = scope ?? agent
+        const schemas = knownTools.schemas?.(target) ?? []
+        const definitions = knownTools.definitions?.(target) ?? []
+        const definitionMap = new Map(definitions.map(definition => [definition.name, definition]))
+        const merged = new Map<string, { name: string; description?: string; parameters?: unknown; definition?: { annotations?: Record<string, unknown>; readOnly?: unknown } }>()
+        for (const schema of schemas) {
+          const definition = definitionMap.get(schema.name)
+          merged.set(schema.name, {
+            name: schema.name,
+            ...schema.description === undefined ? {} : { description: schema.description },
+            ...schema.parameters === undefined ? {} : { parameters: schema.parameters },
+            ...definition === undefined ? {} : { definition },
+          })
+        }
+        for (const definition of definitions) {
+          if (merged.has(definition.name)) continue
+          merged.set(definition.name, {
+            name: definition.name,
+            ...definition.description === undefined ? {} : { description: definition.description },
+            ...definition.parameters === undefined ? {} : { parameters: definition.parameters },
+            definition,
+          })
+        }
+        sessionToolsAvailable = true
+        sessionTools = [...merged.values()].map((row) => {
+          let definition = row.definition
+          if (definition === undefined) {
+            try { definition = knownTools.get?.(row.name, target) } catch { definition = undefined }
+          }
+          const metadata = toolReadOnlyMetadata(row.name, definition, current.readOnlyTools ?? DEFAULT_READ_ONLY_TOOLS, current.readOnlyHubTools ?? DEFAULT_HUB_READ_ONLY_TOOLS)
+          return {
+            name: row.name,
+            readOnly: metadata.readOnly,
+            description: row.description ?? '',
+            parameters: row.parameters,
+            source: 'session',
+          }
+        }).filter(tool => tool.name.trim() !== '')
+      } catch {
+        sessionToolsAvailable = false
+        sessionTools = []
+      }
+    }
+    const orchestrationDoc = readSettingsDocumentLocal(ctx.get('settings'), 'enpoi-orchestration')
+    const roster = sessionToolsAvailable && sessionTools.length > 0 ? new Set(sessionTools.map(tool => tool.name)) : undefined
+    const catalog = resolveToolGroups(orchestrationDoc, roster === undefined ? {} : { roster })
+    const projections = ctx.get('sessionProjections') as {
+      stateOf?: (session: unknown, key: 'toolGroups') => { readonly attached?: readonly string[] | null } | undefined
+    } | undefined
+    let attached: readonly string[] = preAttachFor(catalog, 'jarvis')
+    if (agent?.session !== undefined && typeof projections?.stateOf === 'function') {
+      try {
+        const state = projections.stateOf(agent.session, 'toolGroups')
+        if (state?.attached !== undefined && state.attached !== null) attached = state.attached
+      } catch { /* projection unavailable: seat default */ }
+    }
+    const rawRows = toolGroupCatalogRows(catalog, attached, 'jarvis') as readonly ToolGroupRow[]
+    const groupRows: CapabilityGroupInput[] = rawRows.map(row => ({
+      id: row.id, label: row.label, purpose: row.purpose, mode: row.mode,
+      enabled: row.enabled, attached: row.attached, members: row.members,
+    }))
+    const mcpRaw = buildMcpStatus() as {
+      servers?: readonly { name?: unknown; enabled?: unknown; state?: unknown; toolCount?: unknown }[]
+      sessions?: readonly { sessionId?: unknown; tools?: unknown; servers?: readonly { name?: unknown; tools?: unknown }[] }[]
+      notes?: unknown
+    }
+    const mcpServers = (Array.isArray(mcpRaw.servers) ? mcpRaw.servers : []).map(server => ({
+      name: String(server.name ?? ''),
+      enabled: server.enabled === true,
+      state: String(server.state ?? 'unknown'),
+      ...typeof server.toolCount === 'number' ? { toolCount: server.toolCount } : {},
+    })).filter(server => server.name !== '')
+    const sessionMcpTools = new Set<string>()
+    const mountedSet = new Set<string>()
+    for (const server of mcpServers) if (server.enabled && server.state === 'connected') mountedSet.add(server.name)
+    for (const session of Array.isArray(mcpRaw.sessions) ? mcpRaw.sessions : []) {
+      for (const tool of Array.isArray(session.tools) ? session.tools : []) {
+        if (typeof tool === 'string' && tool.startsWith('mcp__')) sessionMcpTools.add(tool)
+      }
+      for (const server of Array.isArray(session.servers) ? session.servers : []) {
+        if (Array.isArray(server.tools) && server.tools.length > 0) mountedSet.add(String(server.name ?? ''))
+      }
+    }
+    for (const tool of sessionMcpTools) {
+      const rest = tool.slice('mcp__'.length)
+      const split = rest.indexOf('__')
+      if (split > 0) mountedSet.add(rest.slice(0, split))
+    }
+    const mcpAvailable = [...new Set(mcpServers.filter(server => server.enabled).map(server => server.name))].sort()
+    const mounted = [...new Set([...mountedSet].filter(name => name !== '' && (mcpServers.some(server => server.name === name && server.enabled) || sessionMcpTools.size > 0)))].sort()
+    const notes = ['available', 'unavailable', 'disabled'].includes(String(mcpRaw.notes))
+      ? mcpRaw.notes as 'available' | 'unavailable' | 'disabled'
+      : notesAvailability()
+    const skills = localSkillSummaries(skillsDir).map(skill => ({ name: skill.name, description: skill.description, path: skill.path }))
+    const manifestTools = readToolManifest(toolsDir).tools
+    const persistentTools: CapabilityToolInput[] = manifestTools.map(tool => ({
+      name: tool.name ?? `jarvis_user_${tool.id}`,
+      readOnly: tool.readOnly === true,
+      description: tool.description,
+      parameters: { command: tool.command, args: tool.args, params: tool.params, timeoutMs: tool.timeoutMs },
+      source: 'jarvis-manifest',
+    }))
+    const peerConfig = config.peer ?? { allowedDevices: [], allowedWorkspaces: ['~'], allowDestructive: false }
+    let resolvedPeer: { allowedDevices: readonly string[]; allowedWorkspaces: readonly string[]; allowDestructive: boolean }
+    try {
+      resolvedPeer = resolvePeerPolicy(peerConfig, { pairingsPath: defaultPeerPairingsPath() })
+    } catch {
+      resolvedPeer = { allowedDevices: ['self'], allowedWorkspaces: ['~'], allowDestructive: false }
+    }
+    const fullAccess = config.fullAccess === true
+    const excludedTools = [...new Set([...ALWAYS_EXCLUDED_TOOLS, ...(config.tools?.excludedTools ?? DEFAULT_EXCLUDED_TOOLS)])]
+    const restrictedActions = [
+      ...excludedTools.map(name => `excluded-tool:${name}`),
+      ...fullAccess ? [] : ['local-approval'],
+      ...peerConfig.allowDestructive === true ? [] : PEER_DESTRUCTIVE_TOOLS.map(tool => `ask-before:${tool}`),
+    ]
+    const orchestratorRoute = current.orchestratorRoute ?? 'default'
+    const extensionEnabled: Record<string, boolean> = {
+      resultLearning: current.resultLearning === true,
+      resultSuggestionDetail: current.resultSuggestionDetail === true,
+      resultTrace: current.resultTrace === true,
+      resultUsageDetail: current.resultUsageDetail === true,
+      statusNotes: current.statusNotes === true,
+      quotaActivity: current.quotaActivity === true,
+      resultEffectsDetail: current.resultEffectsDetail === true,
+      resultOutcome: current.resultOutcome === true,
+      sessionChanged: current.sessionChanged === true,
+      statusCapabilities: current.statusCapabilities === true,
+      resultTraceCompleteness: current.resultTraceCompleteness === true,
+    }
+    const input: CapabilityManifestInput = {
+      generatedAt: new Date().toISOString(),
+      seat: 'jarvis',
+      preset: PRESET_ID,
+      role: 'orchestrator',
+      host: hostIdentity(),
+      model: {
+        route: orchestratorRoute,
+        group: orchestratorRoute !== 'default' && !orchestratorRoute.includes('/') ? orchestratorRoute : null,
+        subagents: current.subagentsRoute,
+        allowedRoutes: [...(config.allowedRoutes ?? [])],
+        hubRouteOverride: config.hubRouteOverride === true,
+      },
+      workspace: { cwd: workdir, allowedRoots: [workdir] },
+      permissions: {
+        mode: fullAccess ? 'full-access' : 'approval',
+        writableWorkspaces: [workdir],
+        restrictedActions,
+        peer: {
+          allowedDevices: [...resolvedPeer.allowedDevices],
+          allowedWorkspaces: [...resolvedPeer.allowedWorkspaces],
+          allowDestructive: resolvedPeer.allowDestructive === true,
+        },
+      },
+      budgets: {
+        goalMaxChars: config.limits?.goalMaxChars ?? 32_768,
+        limits: {
+          defaultTokens: config.limits?.defaultTokens ?? 0,
+          defaultWallMs: config.limits?.defaultWallMs ?? 0,
+          defaultToolCalls: config.limits?.defaultToolCalls ?? 0,
+          maxTokens: config.limits?.maxTokens ?? 0,
+          maxWallMs: config.limits?.maxWallMs ?? 0,
+          maxToolCalls: config.limits?.maxToolCalls ?? 0,
+        },
+      },
+      groups: { seat: 'jarvis', attached: [...attached], rows: groupRows },
+      mcp: {
+        servers: mcpServers,
+        mounted,
+        available: mcpAvailable,
+        notes,
+        sessionTools: [...sessionMcpTools].sort().slice(0, 512),
+      },
+      skills,
+      persistentTools,
+      sessionTools,
+      sessionToolsAvailable,
+      extensionEnabled,
+      notesInjection: {
+        enabled: config.notes?.enabled !== false,
+        availability: notesAvailability(),
+      },
+    }
+    return buildCapabilityManifest(input, depth)
+  }
+  const capabilityService: JarvisCapabilityService = {
+    manifest: options => buildCapabilityManifestNow(options ?? {}),
+  }
+  setJarvisCapabilityService(capabilityService)
+  try {
+    const provideCapability = ctx.provide.bind(ctx) as (name: string, value: unknown) => unknown
+    provideCapability('jarvisCapabilityService', capabilityService)
+  } catch { /* another provider already owns the seam */ }
   // ── direct tool calls + local embedding endpoint (doc 113 §1/§2) ─────────
   const toolGateway = new ToolCallGateway({
     ctx,
@@ -857,6 +1139,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     notesStatus: () => notesAvailability(),
     toolGateway,
     embedStatus: () => embedMonitor.lastStatus(),
+    capabilities: (depth?: number) => capabilityService.manifest({ depth: depth ?? 1 }),
   })
   executor.bind(core.hooks)
   // Peer session completion events (doc 120 C1): the peer bridge announces
@@ -1273,6 +1556,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
     disposed = true
     void (async () => {
       setJarvisSelfAdminService(undefined)
+      setJarvisCapabilityService(undefined)
       clearInterval(embedTimer)
       embedMonitor.dispose()
       await endpoint.close()
