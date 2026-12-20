@@ -44,6 +44,8 @@ export const SELF_DEVICE_KEY = 'self'
 
 /** Default per-device info deadline in the dashboard scan. */
 const DASHBOARD_PROBE_TIMEOUT_MS = 3_000
+/** Default transport timeout for dashboard update/restart actions. */
+const DASHBOARD_ACTION_TIMEOUT_MS = 4_000
 /** Default how long an offline dashboard row is cached. */
 const DASHBOARD_OFFLINE_CACHE_MS = 30_000
 
@@ -182,7 +184,7 @@ export function adminClientFor(
   deps: { readonly fetch?: typeof fetch; readonly timeoutMs?: number; readonly device: string; readonly signal?: AbortSignal },
 ): PeerClient {
   const endpoint = pairing.endpoint ?? pairing.endpoints?.[0] ?? ''
-  const timeoutMs = deps.timeoutMs ?? DASHBOARD_PROBE_TIMEOUT_MS
+  const timeoutMs = deps.timeoutMs ?? DASHBOARD_ACTION_TIMEOUT_MS
   const baseFetch = deps.fetch ?? globalThis.fetch
   const fetchImpl: typeof fetch = (input, init) => {
     const signals: AbortSignal[] = []
@@ -356,7 +358,7 @@ export class PeerDashboardService extends TypertRemoteService {
       const client = adminClientFor(pairing, {
         device: caller,
         ...(this.deps.fetch === undefined ? {} : { fetch: this.deps.fetch }),
-        ...(this.deps.probeTimeoutMs === undefined ? {} : { timeoutMs: this.deps.probeTimeoutMs }),
+        timeoutMs,
         signal: controller.signal,
       })
       const call = client.invokeNamespace<PeerAdminInfoValue>('peer.admin', 'info', { alias: caller }, controller.signal)
