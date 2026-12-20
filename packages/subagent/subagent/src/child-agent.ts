@@ -219,7 +219,7 @@ export const SUBAGENT_DELEGATION_CONTEXT
  * retired; board_read is canonical.)
  */
 export const SUBAGENT_WHITEBOARD_GUIDANCE
-  = 'Your session inherits the parent\'s project briefing board (key project paths, rules, and facts) in your runtime context; use board_read if you need to query the full board.'
+  = 'Your parent\'s project briefing board (project, paths, conventions, current focus) is part of your system prompt under "Project briefing" and is refreshed automatically when the parent changes it. board_read returns the same text with its version, for when you need to confirm the latest revision.'
 
 /** Whether the child's composed surface (after its tool filter) resolves the board read tool. */
 function hasWhiteboardTool(childCtx: Context): boolean {

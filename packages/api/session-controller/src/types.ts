@@ -1668,12 +1668,16 @@ export interface SessionQuotaParkSignal {
   resetAt: number
   /** Header or body field that supplied the reset time. */
   source: string
+  /** Provider quota window length in minutes, when the failure reported it. */
+  windowMinutes?: number
   /** Open turn of the parked request. */
   turn: number
   /** Open step of the parked request. */
   step: number
   /** When `resumed`, whether the timer fired or the wait was cancelled. */
   outcome?: 'reset' | 'cancelled'
+  /** When `resumed`, epoch milliseconds at which the wait ended. */
+  resumedAt?: number
 }
 
 declare module '@deepseek-ai/cordis' {

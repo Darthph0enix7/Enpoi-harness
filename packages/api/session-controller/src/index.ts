@@ -366,6 +366,7 @@ export class SessionController extends TypertRemoteService {
           model: string
           resetAt: number
           source: string
+          windowMinutes?: number
           turn: number
           step: number
         }
@@ -375,6 +376,9 @@ export class SessionController extends TypertRemoteService {
           model: data.model,
           resetAt: data.resetAt,
           source: data.source,
+          ...typeof data.windowMinutes === 'number' && Number.isFinite(data.windowMinutes) && data.windowMinutes > 0
+            ? { windowMinutes: data.windowMinutes }
+            : {},
           turn: data.turn,
           step: data.step,
         })
@@ -384,6 +388,7 @@ export class SessionController extends TypertRemoteService {
           model: string
           resetAt: number
           outcome: 'reset' | 'cancelled'
+          resumedAt?: number
           turn: number
           step: number
         }
@@ -396,6 +401,7 @@ export class SessionController extends TypertRemoteService {
           turn: data.turn,
           step: data.step,
           outcome: data.outcome,
+          ...typeof data.resumedAt === 'number' && Number.isFinite(data.resumedAt) ? { resumedAt: data.resumedAt } : {},
         })
       }
       const structural = event as unknown as { type: string; data: unknown }

@@ -51,6 +51,8 @@ export interface QuotaParkedEventData {
   readonly resetAt: number
   /** Header or body field that supplied the reset time. */
   readonly source: string
+  /** Provider quota window length in minutes, when the failure body reports it. */
+  readonly windowMinutes?: number
   /** Open turn the parked request belongs to. */
   readonly turn: number
   /** Open step the parked request belongs to. */
@@ -82,6 +84,8 @@ export interface QuotaParkRecord {
   readonly model: string
   readonly resetAt: number
   readonly source: string
+  /** Provider quota window length in minutes, when the failure body reports it. */
+  readonly windowMinutes?: number
   readonly turn: number
   readonly step: number
 }
@@ -193,11 +197,42 @@ function isParkableCode(code: string): boolean {
 /** Absolute reset lookups learned from `llm/route-failure` events, keyed `provider/model`. */
 type ResetLookup = (provider: string, model: string) => number | undefined
 
+/** Read the provider quota window length reported inside a JSON failure body. */
+export function failureWindowMinutes(failure: LlmFailure): number | undefined {
+  const message = failure.message
+  if (typeof message !== 'string' || message.length === 0) return undefined
+  const start = message.indexOf('{')
+  const end = message.lastIndexOf('}')
+  if (start < 0 || end <= start) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(message.slice(start, end + 1))
+  } catch (_nonJsonMessage) {
+    return undefined
+  }
+  const outer = typeof parsed === 'object' && parsed !== null ? parsed as Record<string, unknown> : undefined
+  if (outer === undefined) return undefined
+  const inner = typeof outer['error'] === 'object' && outer['error'] !== null
+    ? outer['error'] as Record<string, unknown>
+    : undefined
+  for (const record of [inner, outer]) {
+    if (record === undefined) continue
+    for (const key of ['limit_window_minutes', 'window_minutes'] as const) {
+      const raw = record[key]
+      const minutes = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : Number.NaN
+      if (Number.isFinite(minutes) && minutes > 0) return minutes
+    }
+  }
+  return undefined
+}
+
 /** Whether one failure itself carries a positive reset hint. */
 function failureHint(
   failure: LlmFailure,
   now: number,
   lookup?: ResetLookup,
+  routeProvider: string = failure.provider ?? '',
+  routeModel: string = failure.model ?? '',
 ): { delayMs: number; source: string } | undefined {
   const delayMs = failure.providerRetryAfterMs
   if (delayMs !== undefined && Number.isFinite(delayMs) && delayMs > 0) {
@@ -214,7 +249,7 @@ function failureHint(
   }
   // Classified ledger seam: the runtime already reported the absolute reset
   // on `llm/route-failure`; use the most recent matching route window.
-  const learned = lookup?.(failure.provider ?? '', failure.model ?? '')
+  const learned = lookup?.(routeProvider, routeModel)
   if (learned !== undefined && Number.isFinite(learned) && learned > now) {
     return { delayMs: learned - now, source: 'route-failure-reset' }
   }
@@ -252,13 +287,17 @@ function resolveParkWindow(
   failure: LlmFailure,
   step: number,
   now: number,
+  route: { readonly provider?: string; readonly model?: string },
   lookup?: ResetLookup,
-): { resetAt: number; provider: string; model: string; source: string } | undefined {
+): { resetAt: number; provider: string; model: string; source: string; windowMinutes?: number } | undefined {
   if (!isParkableCode(failure.code)) return undefined
+  const routeProvider = routeName(route.provider) ?? routeName(failure.provider) ?? ''
+  const routeModel = routeName(route.model) ?? routeName(failure.model) ?? ''
+  const windowMinutes = failureWindowMinutes(failure)
   const attempts = stepAttemptFailures(session, step)
   const members = attempts.map((record) => {
-    const provider = typeof record['provider'] === 'string' ? record['provider'] : failure.provider ?? 'unknown'
-    const model = typeof record['model'] === 'string' ? record['model'] : failure.model ?? 'unknown'
+    const provider = routeName(record['provider']) ?? routeProvider
+    const model = routeName(record['model']) ?? routeModel
     const recordedDelay = typeof record['providerRetryAfterMs'] === 'number' ? record['providerRetryAfterMs'] : undefined
     const learned = recordedDelay === undefined ? lookup?.(provider, model) : undefined
     const delayMs = recordedDelay ?? (learned !== undefined && learned > now ? learned - now : undefined)
@@ -269,22 +308,23 @@ function resolveParkWindow(
   })
   const aggregate = failure.code === 'MODEL_CHAIN_EXHAUSTED' || failure.code === 'PROVIDER_POOL_EXHAUSTED' || attempts.length > 0
   if (!aggregate || (failure.code !== 'MODEL_CHAIN_EXHAUSTED' && failure.code !== 'PROVIDER_POOL_EXHAUSTED' && attempts.length === 0)) {
-    const hint = failureHint(failure, now, lookup)
+    const hint = failureHint(failure, now, lookup, routeProvider, routeModel)
     if (hint === undefined) return undefined
     return {
       resetAt: now + hint.delayMs,
-      provider: failure.provider ?? 'unknown',
-      model: failure.model ?? 'unknown',
+      provider: routeProvider,
+      model: routeModel,
       source: hint.source,
+      ...windowMinutes === undefined ? {} : { windowMinutes },
     }
   }
   // Include the terminal failure itself as the last attempted member.
-  const last = failureHint(failure, now, lookup)
+  const last = failureHint(failure, now, lookup, routeProvider, routeModel)
   const all = [
     ...members,
     {
-      provider: failure.provider ?? 'unknown',
-      model: failure.model ?? 'unknown',
+      provider: routeProvider,
+      model: routeModel,
       delayMs: last?.delayMs,
       source: last?.source,
     },
@@ -313,7 +353,16 @@ function resolveParkWindow(
     provider: earliest.provider,
     model: earliest.model,
     source: earliest.source ?? 'provider-reset',
+    ...windowMinutes === undefined ? {} : { windowMinutes },
   }
+}
+
+/** Accept one non-empty route identifier; blanks and the legacy placeholder are absent. */
+function routeName(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed === '' || trimmed.toLowerCase() === 'unknown') return undefined
+  return trimmed
 }
 
 /** Role and task label for one child session's descriptor. */
@@ -333,7 +382,11 @@ function childRoleTask(session: Session): { role: string; task: string } {
 
 /** Build the parent-injected notice text for a parked child. */
 export function childParkNoticeText(role: string, task: string, provider: string, model: string, resetAt: number): string {
-  return `${role} (${task}) is waiting for quota reset of ${provider}/${model} until ${clockHHMM(resetAt)}; `
+  const route = routeName(provider) !== undefined && routeName(model) !== undefined
+    ? `${routeName(provider)}/${routeName(model)}`
+    : routeName(provider) ?? routeName(model)
+  const of = route === undefined ? 'quota reset' : `quota reset of ${route}`
+  return `${role} (${task}) is waiting for ${of} until ${clockHHMM(resetAt)}; `
     + 'it will continue automatically. You can wait, cancel it, or ask the user whether to switch its model.'
 }
 
@@ -389,6 +442,7 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
       model: record.model,
       resetAt: record.resetAt,
       source: record.source,
+      ...record.windowMinutes === undefined ? {} : { windowMinutes: record.windowMinutes },
       turn: record.turn,
       step: record.step,
     })
@@ -415,10 +469,17 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     if (parent === undefined) return
     const { role, task } = childRoleTask(session)
     const text = childParkNoticeText(role, task, record.provider, record.model, record.resetAt)
+    const route = routeName(record.provider) !== undefined && routeName(record.model) !== undefined
+      ? `${routeName(record.provider)}/${routeName(record.model)}`
+      : routeName(record.provider) ?? routeName(record.model)
     try {
       const message = createUserMessage({
         content: [{ type: 'text', text }],
-        source: { kind: 'quota-park', form: 'notice', summary: `Waiting for quota reset of ${record.provider}/${record.model}` },
+        source: {
+          kind: 'quota-park',
+          form: 'notice',
+          summary: route === undefined ? 'Waiting for quota reset' : `Waiting for quota reset of ${route}`,
+        },
       })
       // An idle parent wakes to read the wait notice; a running parent receives
       // it at its next step without interrupting the live request.
@@ -467,7 +528,7 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     turn: number,
     step: number,
     signal: AbortSignal,
-    window: { resetAt: number; provider: string; model: string; source: string },
+    window: { resetAt: number; provider: string; model: string; source: string; windowMinutes?: number },
   ): Promise<RequestErrorAction> => {
     const record: QuotaParkRecord = {
       sessionId: agent.id,
@@ -475,6 +536,7 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
       model: window.model,
       resetAt: window.resetAt,
       source: window.source,
+      ...window.windowMinutes === undefined ? {} : { windowMinutes: window.windowMinutes },
       turn,
       step,
     }
@@ -533,7 +595,8 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     if (disposed.signal.aborted) return next()
     const { agent, turn, step, failure, signal } = payload
     if (signal.aborted) return next()
-    const window = resolveParkWindow(agent.session, failure, step, now(), resetLookup)
+    const route = { provider: payload.provider, model: payload.model }
+    const window = resolveParkWindow(agent.session, failure, step, now(), route, resetLookup)
     if (window === undefined) return next()
     const resetDelay = window.resetAt - now()
     if (!Number.isFinite(resetDelay) || resetDelay <= 0) return next()
@@ -562,12 +625,21 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     }
     try {
       appendResumed(agent.session, record, 'reset')
+      const route = routeName(record.provider) !== undefined && routeName(record.model) !== undefined
+        ? `${routeName(record.provider)}/${routeName(record.model)}`
+        : routeName(record.provider) ?? routeName(record.model)
       const message = createUserMessage({
         content: [{
           type: 'text' as const,
-          text: `The quota reset window for ${record.provider}/${record.model} has ended. Continue the interrupted task.`,
+          text: route === undefined
+            ? 'The quota reset window has ended. Continue the interrupted task.'
+            : `The quota reset window for ${route} has ended. Continue the interrupted task.`,
         }],
-        source: { kind: 'quota-park', form: 'notice', summary: `Quota reset for ${record.provider}/${record.model} ended` },
+        source: {
+          kind: 'quota-park',
+          form: 'notice',
+          summary: route === undefined ? 'Quota reset window ended' : `Quota reset for ${route} ended`,
+        },
       })
       agent.followup(message)
     } catch (error: unknown) {
@@ -604,6 +676,7 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
           model: data.model,
           resetAt: data.resetAt,
           source: data.source,
+          ...typeof data.windowMinutes === 'number' ? { windowMinutes: data.windowMinutes } : {},
           turn: data.turn,
           step: data.step,
         }

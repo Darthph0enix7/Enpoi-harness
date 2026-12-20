@@ -12,6 +12,18 @@ export type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { SessionReadModel } from './model.ts'
 
+/** One active deterministic quota-reset wait known to this Client. */
+export interface SessionQuotaWait {
+  /** Provider route whose quota is exhausted, when recorded and known. */
+  readonly provider?: string
+  /** Model whose quota is exhausted, when recorded and known. */
+  readonly model?: string
+  /** Epoch milliseconds at which the provider window resets. */
+  readonly resetAt: number
+  /** Provider quota window length in minutes, when reported. */
+  readonly windowMinutes?: number
+}
+
 /** Independent UI status facts for one Session identity. */
 export interface SessionStatus {
   /** Latest known running state; absent until a baseline or event establishes it. */
@@ -25,6 +37,8 @@ export interface SessionStatus {
   readonly completionUnread: boolean
   /** Latest unread completion ended with an execution error this Host observed. */
   readonly completionFailed: boolean
+  /** Active deterministic quota-reset wait, when the Session is parked. */
+  readonly quotaWait?: SessionQuotaWait | undefined
 }
 
 /** Current UI status indexed by Session identity. */
@@ -52,6 +66,7 @@ declare module '@deepseek-ai/dsh-client-ui-session/client' {
  */
 export class UiSessionStatus extends Service implements HostObservable<SessionStatusSnapshot> {
   private readonly running = new Map<SessionId, boolean>()
+  private readonly quotaWaits = new Map<SessionId, SessionQuotaWait>()
   private statusSnapshot: SessionStatusSnapshot = new Map()
   private viewedBinding: SessionBinding | undefined
   private viewedOpenState: string | undefined
@@ -89,6 +104,23 @@ export class UiSessionStatus extends Service implements HostObservable<SessionSt
       })
       const disposePending = pendingInteractions.subscribe(() => { this.publishStatus() })
       const disposeReading = reading.state.subscribe(() => { this.publishStatus() })
+      const disposeQuota = ctx.remote.$on('api-session/quota-park', (sessionId, signal) => {
+        if (signal.phase === 'parked') {
+          const provider = knownRoutePart(signal.provider)
+          const model = knownRoutePart(signal.model)
+          const windowMinutes = typeof signal.windowMinutes === 'number' && Number.isFinite(signal.windowMinutes)
+            && signal.windowMinutes > 0 ? signal.windowMinutes : undefined
+          this.quotaWaits.set(sessionId, {
+            ...provider === undefined ? {} : { provider },
+            ...model === undefined ? {} : { model },
+            resetAt: signal.resetAt,
+            ...windowMinutes === undefined ? {} : { windowMinutes },
+          })
+        } else {
+          this.quotaWaits.delete(sessionId)
+        }
+        this.publishStatus()
+      })
       const disposeView = watchViewVisibility(() => { this.publishStatus() })
       this.reconcileStatus()
       return () => {
@@ -96,6 +128,7 @@ export class UiSessionStatus extends Service implements HostObservable<SessionSt
         disposeRemoteStatus()
         disposePending()
         disposeReading()
+        disposeQuota()
         disposeView()
         this.releaseViewed()
       }
@@ -148,6 +181,10 @@ export class UiSessionStatus extends Service implements HostObservable<SessionSt
         if (present.has(id)) continue
         this.running.delete(id)
       }
+      for (const id of this.quotaWaits.keys()) {
+        if (present.has(id)) continue
+        this.quotaWaits.delete(id)
+      }
     }
     this.followMainView(list)
     this.publishStatus()
@@ -179,6 +216,7 @@ export class UiSessionStatus extends Service implements HostObservable<SessionSt
     const ids = new Set<SessionId>([
       ...(Object.keys(list.byId) as SessionId[]),
       ...this.running.keys(),
+      ...this.quotaWaits.keys(),
       ...pending.keys(),
       ...(Object.keys(reading) as SessionId[]),
     ])
@@ -187,17 +225,34 @@ export class UiSessionStatus extends Service implements HostObservable<SessionSt
       const record = reading[id]
       const unread = record !== undefined
         && (record.manualUnread || (id !== viewing && record.completedTurn > record.readTurn))
+      const quotaWait = this.quotaWaits.get(id)
       next.set(id, {
         running: this.running.get(id),
         pendingInteraction: pending.get(id),
         completionUnread: unread,
         completionFailed: unread && record.failed,
+        ...quotaWait === undefined ? {} : { quotaWait },
       })
     }
     if (sameSessionStatus(this.statusSnapshot, next)) return
     this.statusSnapshot = next
     notifySubscribers(this.statusListeners, '[session-status] Session status')
   }
+}
+
+/** Accept one route identifier; blanks and the legacy unknown placeholder are absent. */
+function knownRoutePart(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed === '' || trimmed.toLowerCase() === 'unknown') return undefined
+  return trimmed
+}
+
+function sameQuotaWait(left: SessionQuotaWait | undefined, right: SessionQuotaWait | undefined): boolean {
+  if (left === right) return true
+  if (left === undefined || right === undefined) return false
+  return left.resetAt === right.resetAt && left.provider === right.provider && left.model === right.model
+    && left.windowMinutes === right.windowMinutes
 }
 
 /** Whether the page is visible and focused; without a document there is no view. */
@@ -230,7 +285,8 @@ function sameSessionStatus(left: SessionStatusSnapshot, right: SessionStatusSnap
       || candidate.running !== status.running
       || candidate.pendingInteraction !== status.pendingInteraction
       || candidate.completionUnread !== status.completionUnread
-      || candidate.completionFailed !== status.completionFailed) return false
+      || candidate.completionFailed !== status.completionFailed
+      || !sameQuotaWait(candidate.quotaWait, status.quotaWait)) return false
   }
   return true
 }

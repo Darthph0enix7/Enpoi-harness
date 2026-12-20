@@ -61,7 +61,7 @@ The [format references](persistence-changes/historical-formats/README.md) cover 
 | `event:model/selection` | event | `b902b34dc7a4c08b58ad9c36519dad7dda638624a3d905d5394e9ef9969037a0` | [`{ type: "model/selection" }`](#persistence-type-sha256-b902b34dc7a4c08b58ad9c36519dad7dda638624a3d905d5394e9ef9969037a0) |
 | `event:permission/preset` | event | `5c45bf4c544a7211dcd8ba6ba7e5f1bc39b49e7a9df9d5cbdc8e87c22771b37b` | [`{ type: "permission/preset" }`](#persistence-type-sha256-5c45bf4c544a7211dcd8ba6ba7e5f1bc39b49e7a9df9d5cbdc8e87c22771b37b) |
 | `event:plan/mode` | event | `a7cf43ce7c2a4c038feed1885cd7a00d5c6ee2d90a7e0d56b46f78a3e1ca327f` | [`{ type: "plan/mode" }`](#persistence-type-sha256-a7cf43ce7c2a4c038feed1885cd7a00d5c6ee2d90a7e0d56b46f78a3e1ca327f) |
-| `event:quota/parked` | event | `76e580ef7ab33ae3ea7f84d750a9c15588cff22ce13055602a68164c559644e4` | [`{ type: "quota/parked" }`](#persistence-type-sha256-76e580ef7ab33ae3ea7f84d750a9c15588cff22ce13055602a68164c559644e4) |
+| `event:quota/parked` | event | `c0d1146d14973e89c8c6ee7bab25ae12d3424fbf4bfc6d628c4c744f89ce8b84` | [`{ type: "quota/parked" }`](#persistence-type-sha256-c0d1146d14973e89c8c6ee7bab25ae12d3424fbf4bfc6d628c4c744f89ce8b84) |
 | `event:quota/resumed` | event | `296b2ee1b10d6e822acf70bb099f1ac393c14a2771517e7a3c2e75806065564b` | [`{ type: "quota/resumed" }`](#persistence-type-sha256-296b2ee1b10d6e822acf70bb099f1ac393c14a2771517e7a3c2e75806065564b) |
 | `event:request/context` | event | `429ad19b7ae2b6270c50c98e807a5b227511c31b07c0db58cfe26a6ff84476eb` | [`{ type: "request/context" }`](#persistence-type-sha256-429ad19b7ae2b6270c50c98e807a5b227511c31b07c0db58cfe26a6ff84476eb) |
 | `event:request/header` | event | `4208123b50df5006b181481ab45fcf1cde807b88d3fd4d340090bc2e202fac41` | [`{ type: "request/header" }`](#persistence-type-sha256-4208123b50df5006b181481ab45fcf1cde807b88d3fd4d340090bc2e202fac41) |
@@ -964,7 +964,7 @@ Source: [`packages/plan/plan-mode/src/index.ts:55`](../packages/plan/plan-mode/s
 'quota/parked': QuotaParkedEventData
 ```
 
-Source: [`packages/llm/llm-retry/src/quota-park.ts:98`](../packages/llm/llm-retry/src/quota-park.ts)
+Source: [`packages/llm/llm-retry/src/quota-park.ts:102`](../packages/llm/llm-retry/src/quota-park.ts)
 
 <a id="quotaresumed--log-only"></a>
 
@@ -975,7 +975,7 @@ Source: [`packages/llm/llm-retry/src/quota-park.ts:98`](../packages/llm/llm-retr
 'quota/resumed': QuotaResumedEventData
 ```
 
-Source: [`packages/llm/llm-retry/src/quota-park.ts:100`](../packages/llm/llm-retry/src/quota-park.ts)
+Source: [`packages/llm/llm-retry/src/quota-park.ts:104`](../packages/llm/llm-retry/src/quota-park.ts)
 
 ### `request/*`
 
@@ -6659,7 +6659,7 @@ Sources: [`packages/core/tool-executor-ptc/src/types.ts:12`](../packages/core/to
 | `rootCallId` | required | `string` |
 | `subCallId` | required | `string` |
 
-<a id="persistence-type-sha256-ad83a3c1df808e13caf65ed62c83294b425713f4b48b810bf3f2ae115871e8cd"></a>
+<a id="persistence-type-sha256-6f878e0420a359a5376f372bf3352007bdd694a8c27d136fec56a6890c28b0c7"></a>
 
 <a id="persistence-type-packagesllmllm-retrysrcquota-parktsquotaparkedeventdata"></a>
 
@@ -6667,7 +6667,7 @@ Sources: [`packages/core/tool-executor-ptc/src/types.ts:12`](../packages/core/to
 
 ### `QuotaParkedEventData`
 
-SHA-256: `ad83a3c1df808e13caf65ed62c83294b425713f4b48b810bf3f2ae115871e8cd`
+SHA-256: `6f878e0420a359a5376f372bf3352007bdd694a8c27d136fec56a6890c28b0c7`
 
 Sources: [`packages/llm/llm-retry/src/quota-park.ts:45`](../packages/llm/llm-retry/src/quota-park.ts)
 
@@ -6679,6 +6679,7 @@ Sources: [`packages/llm/llm-retry/src/quota-park.ts:45`](../packages/llm/llm-ret
 | `source` | required | `string` |
 | `step` | required | `number` |
 | `turn` | required | `number` |
+| `windowMinutes` | optional | `number` |
 
 <a id="persistence-type-sha256-402138f1e1fdf241548a4a381db75737fe0d1a9545b927d27e469bcaa89198ba"></a>
 
@@ -6690,7 +6691,7 @@ Sources: [`packages/llm/llm-retry/src/quota-park.ts:45`](../packages/llm/llm-ret
 
 SHA-256: `402138f1e1fdf241548a4a381db75737fe0d1a9545b927d27e469bcaa89198ba`
 
-Sources: [`packages/llm/llm-retry/src/quota-park.ts:61`](../packages/llm/llm-retry/src/quota-park.ts)
+Sources: [`packages/llm/llm-retry/src/quota-park.ts:63`](../packages/llm/llm-retry/src/quota-park.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -11621,17 +11622,17 @@ SHA-256: `a7cf43ce7c2a4c038feed1885cd7a00d5c6ee2d90a7e0d56b46f78a3e1ca327f`
 | `time` | required | `number` |
 | `type` | required | `"plan/mode"` |
 
-<a id="persistence-type-sha256-76e580ef7ab33ae3ea7f84d750a9c15588cff22ce13055602a68164c559644e4"></a>
+<a id="persistence-type-sha256-c0d1146d14973e89c8c6ee7bab25ae12d3424fbf4bfc6d628c4c744f89ce8b84"></a>
 
 <a id="persistence-type-eventquotaparked"></a>
 
 ### `{ type: "quota/parked" }`
 
-SHA-256: `76e580ef7ab33ae3ea7f84d750a9c15588cff22ce13055602a68164c559644e4`
+SHA-256: `c0d1146d14973e89c8c6ee7bab25ae12d3424fbf4bfc6d628c4c744f89ce8b84`
 
 | Property | Presence | Type |
 |---|---|---|
-| `data` | required | [`QuotaParkedEventData`](#persistence-type-sha256-ad83a3c1df808e13caf65ed62c83294b425713f4b48b810bf3f2ae115871e8cd) |
+| `data` | required | [`QuotaParkedEventData`](#persistence-type-sha256-6f878e0420a359a5376f372bf3352007bdd694a8c27d136fec56a6890c28b0c7) |
 | `ignorable` | optional | `true` |
 | `seq` | required | `number` |
 | `time` | required | `number` |

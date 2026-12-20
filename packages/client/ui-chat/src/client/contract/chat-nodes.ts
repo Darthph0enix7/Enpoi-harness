@@ -70,10 +70,12 @@ export interface RetryChatData {
 /** Compact quota-reset park/resume status card. */
 export interface QuotaParkChatData {
   readonly phase: 'parked' | 'resumed'
-  readonly provider: string
-  readonly model: string
+  readonly provider?: string
+  readonly model?: string
   readonly resetAt: number
-  readonly source: string
+  readonly source?: string
+  readonly windowMinutes?: number
+  readonly resumedAt?: number
   readonly turn: number
   readonly step: number
   readonly seq: number
