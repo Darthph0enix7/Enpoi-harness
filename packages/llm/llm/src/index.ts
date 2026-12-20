@@ -3052,9 +3052,12 @@ export class LlmRuntime extends TypertRemoteService {
     void stallPromise.catch(() => undefined)
     /**
      * Arm the phase-appropriate deadline: the first-byte ceiling before any
-     * semantic chunk, the idle (inter-chunk) ceiling after commit. Raw
-     * provider activity and every emitted chunk restart the current phase.
-     * A non-positive budget disables the separate deadline.
+     * semantic chunk, the idle (inter-chunk) ceiling after commit. Every
+     * emitted chunk restarts the current phase, and after commit raw provider
+     * activity also does; before commit the first-byte deadline is a hard
+     * ceiling that keepalive bytes cannot extend (a stalled gateway that only
+     * writes SSE comments must still fail over). A non-positive budget
+     * disables the separate deadline.
      */
     const arm = (): void => {
       clearTimeout(timer)
@@ -3073,8 +3076,10 @@ export class LlmRuntime extends TypertRemoteService {
     }
     // A pulse arrives from the adapter on this attempt's exact signal, so a
     // torn-down attempt's late bytes never restart a later attempt's clock.
-    // Keepalive/keepalive deltas and reasoning deltas count as activity.
-    const unsubscribe = onAttemptActivity(controller.signal, () => { arm() })
+    // Only a committed stream treats raw activity as liveness; before the
+    // first semantic chunk a keepalive-only stall must still hit the
+    // first-byte ceiling and fail over instead of hanging the whole attempt.
+    const unsubscribe = onAttemptActivity(controller.signal, () => { if (committed) arm() })
     /** Release the clock, the caller bridge, and the activity subscription once. */
     const disarm = (): void => {
       clearTimeout(timer)

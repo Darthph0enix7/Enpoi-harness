@@ -21,6 +21,7 @@ import {
   createDeveloperMessage,
   createUserMessage,
   LlmAdapter,
+  reportAttemptActivity,
 } from '@deepseek-ai/dsh-llm'
 import type {
   GenerateOptions,
@@ -1313,4 +1314,203 @@ describe('context v2 keeper deadlines and failover (W102)', () => {
     const telemetry = h.events.find(event => event.type === 'compaction/telemetry' && event.data.phase === 'end')
     expect(telemetry?.type === 'compaction/telemetry' ? telemetry.data.keeperStatus : undefined).toBe('finished')
   })
+})
+
+/** A Keeper member that never answers, but emits transport keepalives forever. */
+class KeepaliveHangKeeperAdapter extends LlmAdapter {
+  calls = 0
+  override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    return Promise.resolve({ provider, id: model, name: model, context: { contextWindow: 200_000, source: 'configured' }, defaultMaxTokens: 2_000 })
+  }
+  stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.calls += 1
+    const signal = options.signal
+    return (async function* () {
+      if (signal === undefined) throw new Error('need signal')
+      await new Promise<never>((_resolve, reject) => {
+        if (signal.aborted) { reject(new Error('aborted')); return }
+        const stop = (): void => { reject(new Error('aborted')) }
+        signal.addEventListener('abort', stop, { once: true })
+        const timer = setInterval(() => { reportAttemptActivity(signal) }, 100)
+        signal.addEventListener('abort', () => { clearInterval(timer) }, { once: true })
+      })
+    })()
+  }
+}
+
+/** A Keeper member that answers a valid fold compartment for every chunk. */
+class KeeperAnswerAdapter extends LlmAdapter {
+  calls = 0
+  override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    return Promise.resolve({ provider, id: model, name: model, context: { contextWindow: 200_000, source: 'configured' }, defaultMaxTokens: 2_000 })
+  }
+  async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.calls += 1
+    const prompt = options.messages
+      .flatMap(message => message.content)
+      .map(block => block.type === 'text' ? block.text : '')
+      .join('\n')
+    const match = /CHUNK \d+ · seq (\d+)\.\.(\d+)/u.exec(prompt)
+    const json = JSON.stringify({
+      title: 'Live keeper fold',
+      period: { fromSeq: Number(match?.[1] ?? 0), toSeq: Number(match?.[2] ?? 0) },
+      summary: ['The second member answered after the first stalled.'],
+      userDirectives: [], decisions: [], changes: [], fixes: [], openItems: [], vision: [], memoryCandidates: [],
+    })
+    for (const chunk of textChunks(json)) yield chunk
+  }
+}
+
+describe('context v2 fold W122 regressions', () => {
+  it('reports the routed window in the prepared payload instead of the hard cap', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    const budget = budgetOf(h)
+    expect(await controller.prepare(h.agent, budget, readContextSettings(h.ctx), { force: true })).toBe(true)
+    await controller.whenPrepared(h.agent.session)
+    const prepared = h.events.find(event => event.type === 'context/fold-prepared')
+    expect(prepared?.type).toBe('context/fold-prepared')
+    if (prepared?.type === 'context/fold-prepared') {
+      expect(prepared.data.prepared.window).toBe(budget.window)
+      expect(prepared.data.prepared.hard).toBeLessThanOrEqual(budget.hard)
+      expect(prepared.data.prepared.window).not.toBe(prepared.data.prepared.hard)
+    }
+  })
+
+  it('shadows a system section delta that a later system message supersedes instead of splitting the fold', () => {
+    const system = (text: string) => ({
+      type: 'system/message',
+      data: { message: { content: [{ type: 'text', text }], source: { kind: 'system-prompt', sections: [{ name: 'harness:identity' }] } } },
+    })
+    const events = new Map<number, unknown>([
+      [4, system('The following replaces the earlier instructions from harness:identity.')],
+      [7, system('The following replaces the earlier instructions from harness:identity.')],
+    ])
+    const fake = {
+      surface: { nodes: [1, 2, 3, 4, 5, 6, 7] },
+      eventAt: (seq: number) => events.get(seq) ?? { type: 'assistant/message' },
+    } as unknown as Session
+    const node = (seq: number, tokens: number) => ({ seq: seq as SessionSeq, kind: 'U' as const, text: '', tokens })
+    const span = {
+      turns: [
+        { turn: 0, nodes: [node(1, 1_000), node(2, 1_000)], finished: true },
+        { turn: 1, nodes: [node(3, 1_000)], finished: true },
+        { turn: 2, nodes: [node(5, 500), node(6, 500)], finished: true },
+      ],
+      fromTurn: 0,
+      toTurn: 2,
+      fromSeq: 1 as SessionSeq,
+      toSeq: 6 as SessionSeq,
+      seqs: [1, 2, 3, 5, 6] as SessionSeq[],
+      rawTokens: 4_000,
+      projectedTokens: 400,
+    }
+    const trimmed = trimAtHardBarriers(fake, span)
+    expect(trimmed?.turns.map(turn => turn.turn)).toEqual([0, 1, 2])
+    expect(trimmed?.rawTokens).toBe(4_000)
+  })
+
+  it('does not re-append one-off optimizer notices or turn digests after a fold', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    const lastSeq = h.agent.session.surface.nodes.at(-1) as SessionSeq
+    h.agent.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'Tools optimized: old notice' }],
+      source: { kind: 'tool-optimization', form: 'notice', summary: 'Tools optimized' } as never,
+    }), { surfaceOp: 'append' })
+    h.agent.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: '[turn digest] old digest' }],
+      source: { kind: 'context-digest', of: [lastSeq] } as never,
+    }), { surfaceOp: 'append' })
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budget, settings, { force: true })).toBe(true)
+    await controller.whenPrepared(h.agent.session)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+    const surface = h.agent.session.surface.nodes
+      .map(seq => h.agent.session.eventAt(seq))
+      .filter(event => event?.type === 'user/message')
+      .map(event => event as SessionEvent<'user/message'>)
+    expect(surface.some(event => (event.data.source as { kind?: string }).kind === 'tool-optimization')).toBe(false)
+    expect(surface.some(event => event.data.source.kind === 'context-digest')).toBe(false)
+    expect(() => assertSnapshotRelationships(h.agent.session)).not.toThrow()
+  })
+
+  it('reports fixed-layers as the unreachable-target reason when fixed layers dominate', async () => {
+    const h = await harness(turnScript(3), 500, false, false, 0)
+    h.agent.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'un-foldable fixed layer '.repeat(12_000) }],
+      source: { kind: 'runtime-context', form: 'snapshot', sections: [] },
+    }), { surfaceOp: 'append' })
+    await drive(h, 3)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budget, settings, { force: true })).toBe(true)
+    await controller.whenPrepared(h.agent.session)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+    const telemetry = h.events.find(event => event.type === 'compaction/telemetry' && event.data.phase === 'end')
+    expect(telemetry?.type).toBe('compaction/telemetry')
+    if (telemetry?.type === 'compaction/telemetry') {
+      expect(telemetry.data.targetReached).toBe(false)
+      expect(telemetry.data.targetUnreachableReason).toBe('fixed-layers')
+    }
+  })
+
+  it('fails over from a keepalive-hanging Keeper member to the next member inside the first-byte deadline', async () => {
+    const h = await harness(turnScript(4), 1_500, false, false, 0, undefined, false, {
+      parameters: {
+        context: {
+          engine: 'v2',
+          budget: { minWorkingTokens: 0, overrides: { [`${MODEL}/${MODEL}`]: { soft: 1_500, tail: 300 } } },
+          keeper: { chain: 'free', enabled: true, firstByteTimeoutSec: 1, idleTimeoutSec: 1, failoverRounds: 2 },
+        },
+      },
+      personas: { compaction: { provider: 'kilo', model: 'subquadratic/subq-savant-1.4', chain: 'free' } },
+    })
+    await drive(h, 4)
+    const hang = new KeepaliveHangKeeperAdapter()
+    const live = new KeeperAnswerAdapter()
+    h.ctx.llm.registerAdapter(['opencode-go'], hang)
+    h.ctx.llm.registerAdapter(['kilo'], live)
+    h.ctx.reflect.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { id, links: [
+          { provider: 'opencode-go', model: 'subq-savant-1.4-free' },
+          { provider: 'kilo', model: 'baidu/ernie-5.5-flash-preview:free' },
+        ] }
+        : undefined,
+    })
+    const controller = new ContextV2Fold(h.ctx)
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    const started = Date.now()
+    expect(await controller.prepare(h.agent, budget, settings, { force: true, awaitKeeper: true })).toBe(true)
+    await controller.whenPrepared(h.agent.session)
+    expect(Date.now() - started).toBeLessThan(15_000)
+    expect(hang.calls).toBeGreaterThan(0)
+    expect(live.calls).toBeGreaterThan(0)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+    const telemetry = h.events.find(event => event.type === 'compaction/telemetry' && event.data.phase === 'end')
+    expect(telemetry?.type).toBe('compaction/telemetry')
+    if (telemetry?.type === 'compaction/telemetry') {
+      expect(telemetry.data.keeperStatus).toBe('finished')
+      expect(telemetry.data.foldTier).toBe('Keeper')
+      expect(telemetry.data.answeredProvider).toBe('kilo')
+    }
+  }, 30_000)
 })

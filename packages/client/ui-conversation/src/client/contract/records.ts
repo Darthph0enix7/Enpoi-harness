@@ -293,6 +293,8 @@ export interface CompactionDetails {
   configuredTargetTokens?: number
   /** Whether the applied span reached the target. */
   targetReached?: boolean
+  /** Why the target stayed unreachable, when the engine reported a reason. */
+  targetUnreachableReason?: 'fixed-layers' | 'protected-tail' | 'barrier' | 'history'
   /** Finished turns that were eligible for the plan. */
   eligibleTurns?: number
   /** Tokens the span reclaimed (raw minus compartment). */
