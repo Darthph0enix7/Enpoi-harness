@@ -1613,6 +1613,11 @@ var init_policy = __esm({
       // the normal bash policy pipeline (the inner bash call still asks/denies).
       optimize_tools: "allow",
       run_session_script: "allow",
+      // Proposal-only maintenance analysis (Lane 4): read-only dry-run that
+      // returns a versioned proposal and never applies changes or alters
+      // permissions/seat policy/settings; the plugin gates it to root and Jarvis
+      // seats. Allowing it avoids parking an unattended maintenance review.
+      analyze_tools: "allow",
       // Harness introspection is read-only. The creator tool group keeps it off
       // the orchestrator and sysadmin advertised surfaces; this default decides
       // the creator seat (and any future seat that advertises the tool). Upstream

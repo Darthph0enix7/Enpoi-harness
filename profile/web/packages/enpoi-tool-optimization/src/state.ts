@@ -23,6 +23,10 @@ import {
 export const STATE_EVENT = 'tool-optimization/state'
 /** The telemetry event name appended to the root session log. */
 export const TELEMETRY_EVENT = 'tool-optimization/telemetry'
+/** Marker event appended when a maintenance analysis run starts (excluded from evidence streams). */
+export const MAINTENANCE_EVENT = 'tool-optimization/maintenance'
+/** Stable marker value identifying maintenance-analysis runs/evidence. */
+export const MAINTENANCE_EVIDENCE_MARKER = 'maintenance:enpoi-tool-analysis'
 
 /** Minimal session shape read here (real Session or test fixture). */
 export interface SessionLike {
@@ -66,6 +70,14 @@ declare module '@deepseek-ai/dsh-session/types' {
     }
     /** One optimization attempt's compact telemetry row (ignorable). */
     'tool-optimization/telemetry': Record<string, unknown>
+    /** One maintenance-analysis run marker (excluded from its own evidence stream). */
+    'tool-optimization/maintenance': {
+      readonly version: 1
+      readonly marker: string
+      readonly kind: string
+      readonly runId: string
+      readonly at: number
+    }
   }
 }
 
@@ -87,6 +99,95 @@ export function latestEvent(session: SessionLike, type: string): { readonly type
 /** Whether a session header classifies as a root session. */
 export function isRootSession(session: SessionLike): boolean {
   return classifySessionAuthority(session.header).kind === 'root'
+}
+
+/**
+ * Whether a session carries the maintenance-run marker (its own events must
+ * never feed a maintenance evidence stream).
+ * @param session - session-like log.
+ * @returns true when the header origin or any event marks a maintenance run.
+ */
+export function sessionIsMaintenanceRun(session: SessionLike): boolean {
+  if (session.header.origin === MAINTENANCE_EVIDENCE_MARKER) return true
+  for (let index = session.seq - 1; index >= 0; index -= 1) {
+    const event = session.eventAt(index)
+    if (event?.type === MAINTENANCE_EVENT) return true
+  }
+  return false
+}
+
+/**
+ * Append one durable maintenance-run marker to the session log.
+ * @param session - session-like log.
+ * @param payload - run id, kind and timestamp.
+ */
+export function markMaintenanceRun(
+  session: SessionLike,
+  payload: { readonly runId: string; readonly kind?: string; readonly at?: number },
+): void {
+  session.append(MAINTENANCE_EVENT, {
+    version: 1,
+    marker: MAINTENANCE_EVIDENCE_MARKER,
+    kind: payload.kind ?? 'analyze_tools',
+    runId: payload.runId,
+    at: payload.at ?? 0,
+  }, { ignorable: true })
+}
+
+/** Compact usage/catalog stats read from one session log for maintenance analysis. */
+export interface SessionUsageStats {
+  readonly toolCalls: Readonly<Record<string, number>>
+  readonly folds: number
+  readonly maintenanceMarked: boolean
+  readonly excludedMaintenanceCalls: number
+}
+
+/**
+ * Read bounded usage stats from one session, excluding maintenance runs and
+ * maintenance-tool calls from their own evidence stream.
+ * @param session - session-like log.
+ * @param recentTurns - how many trailing turns to scan.
+ * @param options - tool names that never count as evidence.
+ * @returns usage stats.
+ */
+export function readSessionUsage(
+  session: SessionLike,
+  recentTurns: number,
+  options: { readonly excludeToolNames?: readonly string[] } = {},
+): SessionUsageStats {
+  const maintenanceMarked = sessionIsMaintenanceRun(session)
+  const excludedNames = new Set(options.excludeToolNames ?? [])
+  const counts: Record<string, number> = {}
+  let excludedMaintenanceCalls = 0
+  let folds = 0
+  let turnsSeen = 0
+  for (let index = session.seq - 1; index >= 0; index -= 1) {
+    const event = session.eventAt(index)
+    if (event === undefined) continue
+    if (event.type === 'compaction/end') {
+      if (eventData(event)?.['error'] === undefined) folds += 1
+      continue
+    }
+    if (event.type === 'turn/end') {
+      turnsSeen += 1
+      if (turnsSeen > recentTurns) break
+      continue
+    }
+    if (event.type !== 'tool/call') continue
+    const data = eventData(event)
+    const name = data?.['name']
+    if (typeof name !== 'string' || name === '') continue
+    const markedMaintenance = data?.['marker'] === MAINTENANCE_EVIDENCE_MARKER
+      || data?.['maintenance'] === true
+      || excludedNames.has(name)
+      || maintenanceMarked
+    if (markedMaintenance) {
+      excludedMaintenanceCalls += 1
+      continue
+    }
+    counts[name] = (counts[name] ?? 0) + 1
+  }
+  return { toolCalls: counts, folds, maintenanceMarked, excludedMaintenanceCalls }
 }
 
 function readItemsFromPayload(data: unknown): SessionToolItems {
@@ -221,6 +322,15 @@ export class SessionToolStore {
       }
     }
     return folds
+  }
+
+  /** Bounded usage stats for one session, excluding maintenance runs/calls. */
+  readUsage(
+    session: SessionLike,
+    recentTurns: number,
+    options: { readonly excludeToolNames?: readonly string[] } = {},
+  ): SessionUsageStats {
+    return readSessionUsage(session, recentTurns, options)
   }
 
   /** Read the newest durable session-item state (cached by log length). */

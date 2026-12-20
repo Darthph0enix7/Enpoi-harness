@@ -33,6 +33,7 @@ const CONNECTIONS_ADMIN = [
 ]
 const FLEET = ['send_message', 'list_agents', 'wait_agent', 'interrupt_agent']
 const TUNING = ['optimize_tools']
+const ANALYSIS = ['analyze_tools']
 const SCRIPTS = ['run_session_script']
 const GOALS = ['create_goal', 'get_goal', 'update_goal']
 const COUNCIL_ADMIN = ['council_register']
@@ -42,16 +43,16 @@ const RESEARCH = ['custom_research-fetch', 'custom_research-verify']
 const DELIVERABLES = ['present']
 const AUTOMATION_WRITE = ['schedule_create', 'schedule_edit']
 const ON_DEMAND = [
-  ...FLEET, ...TUNING, ...GOALS, ...COUNCIL_ADMIN, ...DELIBERATION, ...RALPH, ...RESEARCH, ...DELIVERABLES,
+  ...FLEET, ...TUNING, ...ANALYSIS, ...GOALS, ...COUNCIL_ADMIN, ...DELIBERATION, ...RALPH, ...RESEARCH, ...DELIVERABLES,
   ...PEER, ...PEER_HOST, ...PEER_ADMIN, ...DEBUG, ...CREATOR, ...CONNECTIONS, ...CONNECTIONS_ADMIN, ...AUTOMATION_WRITE,
 ]
 const ON_DEMAND_GROUPS = [
-  'fleet', 'tuning', 'goals', 'council-admin', 'deliberation', 'ralph', 'research', 'deliverables',
+  'fleet', 'tuning', 'analysis', 'goals', 'council-admin', 'deliberation', 'ralph', 'research', 'deliverables',
   'peer', 'peer-host', 'peer-admin', 'debug', 'creator', 'connections', 'connections-admin', 'automation-write',
   'mcp-browser',
 ]
 const ORCHESTRATOR_ON_DEMAND_GROUPS = [
-  'fleet', 'tuning', 'goals', 'council-admin', 'deliberation', 'ralph', 'deliverables',
+  'fleet', 'tuning', 'analysis', 'goals', 'council-admin', 'deliberation', 'ralph', 'deliverables',
   'peer', 'peer-host', 'peer-admin', 'debug', 'mcp-browser',
 ]
 /** Deny set for a default no-roster resolve with the given groups attached. */
@@ -286,6 +287,10 @@ describe('tool-group catalog', () => {
     expect(byId.get('agents')?.members).toEqual(['answer_child', 'escalate_to_user', 'list_subagent_models', 'switch_child_model'])
     expect(byId.get('tuning')?.seats).toEqual(['orchestrator', 'sysadmin', 'creator'])
     expect(byId.get('tuning')?.members).toEqual(['optimize_tools'])
+    expect(byId.get('analysis')?.mode).toBe('on-demand')
+    expect(byId.get('analysis')?.seats).toEqual(['orchestrator', 'sysadmin', 'creator', 'jarvis'])
+    expect(byId.get('analysis')?.members).toEqual(ANALYSIS)
+    expect(byId.get('analysis')?.preAttach).toEqual([])
     expect(byId.get('research')?.seats).toEqual(['librarian', 'explorer'])
     expect(byId.get('research')?.preAttach).toEqual(['librarian', 'explorer'])
     expect(byId.get('compressor')?.members).toEqual(['compressor_retrieve'])
@@ -1051,7 +1056,7 @@ describe('tool_groups plugin', () => {
     const { logs } = mount()
     expect(logs.some(line => line.includes('[enpoi-tool-groups] mounted')
       && line.includes('seat=orchestrator')
-      && line.includes('on-demand: fleet, tuning, goals, council-admin, deliberation, ralph, research, deliverables, peer, peer-host, peer-admin, debug, creator, connections, connections-admin, automation-write, mcp-browser'))).toBe(true)
+      && line.includes('on-demand: fleet, tuning, analysis, goals, council-admin, deliberation, ralph, research, deliverables, peer, peer-host, peer-admin, debug, creator, connections, connections-admin, automation-write, mcp-browser'))).toBe(true)
   })
 
   it('applies an operator membership override through the mount, warning once for the unknown name', async () => {
@@ -1386,10 +1391,10 @@ describe('Jarvis seat policy', () => {
       unlisted: 'deny',
       groups: {
         core: true, agents: true, memory: true, mcp: true, 'mcp-browser': true,
-        jarvis: true, 'jarvis-admin': true, scripts: true, peer: true, 'peer-host': true, 'peer-admin': true,
+        jarvis: true, 'jarvis-admin': true, scripts: true, peer: true, 'peer-host': true, 'peer-admin': true, analysis: true,
       },
     })
-    for (const id of ['core', 'agents', 'memory', 'mcp', 'mcp-browser', 'jarvis', 'jarvis-admin', 'scripts', 'peer', 'peer-host', 'peer-admin']) {
+    for (const id of ['core', 'agents', 'memory', 'mcp', 'mcp-browser', 'jarvis', 'jarvis-admin', 'scripts', 'peer', 'peer-host', 'peer-admin', 'analysis']) {
       expect(groupAllowedForSeat(catalog, catalog.byId.get(id)!, 'jarvis')).toBe(true)
     }
     for (const id of ['goals', 'plan', 'councils', 'jobs', 'ralph', 'board', 'recall', 'debug', 'compressor', 'tuning', 'fleet', 'creator', 'connections', 'automation']) {
@@ -1475,6 +1480,7 @@ describe('Jarvis seat policy', () => {
     expect(base).toContain('- mcp-browser —')
     expect(base).not.toContain('- debug —')
     expect(base).not.toContain('- tuning —')
+    expect(base).toContain('- analysis —')
     expect(base).not.toContain('Creator-seat-only')
     // An operator-enabled on-demand group appears as attachable for Jarvis.
     const opened = catalogWith({ toolGroups: { seats: { jarvis: { groups: { debug: true } } } } })
