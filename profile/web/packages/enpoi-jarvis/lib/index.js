@@ -11298,8 +11298,8 @@ var PeerClient = class {
     return this.rpc("state", { target }, signal);
   }
   /** List the pairings the host exposes, optionally narrowed to one resolved target. */
-  list(request = {}) {
-    return this.rpc("list", request);
+  list(request = {}, signal) {
+    return this.rpc("list", request, signal);
   }
   /** List the host's Sessions this pairing may discover, newest first. */
   sessions(request, signal) {

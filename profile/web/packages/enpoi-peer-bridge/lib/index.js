@@ -250,8 +250,8 @@ var PeerClient = class {
     return this.rpc("state", { target }, signal);
   }
   /** List the pairings the host exposes, optionally narrowed to one resolved target. */
-  list(request = {}) {
-    return this.rpc("list", request);
+  list(request = {}, signal) {
+    return this.rpc("list", request, signal);
   }
   /** List the host's Sessions this pairing may discover, newest first. */
   sessions(request, signal) {
@@ -3445,6 +3445,11 @@ function registerTools(ctx, config, deps = {}) {
   const statusProbeTimeoutMs = config.statusProbeTimeoutMs ?? DEFAULT_STATUS_PROBE_TIMEOUT_MS;
   const statusOfflineCacheMs = config.statusOfflineCacheMs ?? DEFAULT_STATUS_OFFLINE_CACHE_MS;
   const statusOfflineCache = /* @__PURE__ */ new Map();
+  const deviceProbeOptions = {
+    probeTimeoutMs: statusProbeTimeoutMs,
+    offlineCacheMs: statusOfflineCacheMs,
+    offlineCache: statusOfflineCache
+  };
   const remoteApprovals = config.remoteApprovals ?? true;
   const dispatchPath = config.dispatchPath ?? defaultDispatchPath(dirname5(pairingsPath));
   const dispatches = loadDispatches(dispatchPath);
@@ -3622,11 +3627,7 @@ function registerTools(ctx, config, deps = {}) {
       const request = narrow4(args);
       const targetRaw = typeof request.alias === "string" && request.alias !== "" ? request.alias : typeof request.device === "string" && request.device !== "" ? request.device : void 0;
       if (targetRaw === void 0) {
-        return await listDevicesStatus(pairingsPath, config, effectiveDeps, {
-          probeTimeoutMs: statusProbeTimeoutMs,
-          offlineCacheMs: statusOfflineCacheMs,
-          offlineCache: statusOfflineCache
-        });
+        return await listDevicesStatus(pairingsPath, config, effectiveDeps, deviceProbeOptions);
       }
       const alias = requireAlias2(targetRaw);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
@@ -3826,56 +3827,69 @@ function registerTools(ctx, config, deps = {}) {
           error: badRequest3("no caller-role pairings in the pairing document").error
         };
       }
-      const sessions = [];
-      let access;
-      let nextCursor;
-      for (const pairing of dialable) {
+      const works = await Promise.all(dialable.map(async (pairing) => {
         const base = {
           alias: pairing.alias,
           peer: pairing.peer,
           endpoint: pairing.endpoint,
           exposure: pairing.exposure ?? ""
         };
-        try {
+        const errorRow = (error) => ({
+          ...base,
+          sessionId: "",
+          remoteSessionId: pairing.remoteSessionId ?? "",
+          running: false,
+          shared: false,
+          participants: [],
+          bound: false,
+          summary: "",
+          error
+        });
+        const runProbe = async (signal) => {
           const client = makeClient4(pairing, config, document.device, effectiveDeps);
-          const handshake = await client.handshake();
+          const handshake = await client.handshake(signal);
           if (handshake.capabilities.includes("session-discovery")) {
             const page = await client.sessions({
               alias: dialAlias(pairing),
               ...query === void 0 ? {} : { query },
               ...cursor === void 0 ? {} : { cursor },
               ...limit === void 0 ? {} : { limit }
-            });
-            if (access === void 0) access = page.access;
-            if (dialable.length === 1 && page.nextCursor !== void 0) nextCursor = page.nextCursor;
+            }, signal);
+            const rows = [];
             if (page.sessions.length === 0) {
-              sessions.push({ ...base, sessionId: "", remoteSessionId: "", bound: false, running: false, shared: false, participants: [], summary: "no visible sessions" });
+              rows.push({ ...base, sessionId: "", remoteSessionId: "", bound: false, running: false, shared: false, participants: [], summary: "no visible sessions" });
             }
-            for (const entry of page.sessions) {
-              sessions.push({
+            for (const entry2 of page.sessions) {
+              rows.push({
                 ...base,
-                sessionId: entry.sessionId,
-                remoteSessionId: pairing.remoteSessionId ?? (entry.bound ? entry.sessionId : ""),
+                sessionId: entry2.sessionId,
+                remoteSessionId: pairing.remoteSessionId ?? (entry2.bound ? entry2.sessionId : ""),
                 exposure: handshake.capabilities.includes("session-discovery") ? base.exposure : base.exposure,
-                ...entry.title === void 0 ? {} : { title: entry.title },
-                ...entry.agentPreset === void 0 ? {} : { agentPreset: entry.agentPreset },
-                ...entry.model === void 0 ? {} : { model: `${entry.model.provider}/${entry.model.model}${entry.model.chain === void 0 ? "" : ` (${entry.model.chain})`}` },
-                ...entry.cwd === void 0 ? {} : { cwd: entry.cwd },
-                ...entry.workspaceTitle === void 0 && entry.workspaceId === void 0 ? {} : { workspace: entry.workspaceTitle ?? entry.workspaceId },
-                running: entry.running,
-                bound: entry.bound,
-                shared: entry.shared,
-                ...entry.latch === void 0 ? {} : { latch: entry.latch },
-                lastActivity: new Date(entry.lastActivity).toISOString(),
-                participants: entry.participants.map((participant) => participant.name === void 0 ? participant.kind : `${participant.kind}:${participant.name}${participant.device === void 0 ? "" : `@${participant.device}`}`),
-                summary: `${entry.running ? "running" : entry.latch ?? "idle"}${entry.shared ? " \xB7 shared" : ""}${entry.bound ? " \xB7 bound" : ""}`
+                ...entry2.title === void 0 ? {} : { title: entry2.title },
+                ...entry2.agentPreset === void 0 ? {} : { agentPreset: entry2.agentPreset },
+                ...entry2.model === void 0 ? {} : { model: `${entry2.model.provider}/${entry2.model.model}${entry2.model.chain === void 0 ? "" : ` (${entry2.model.chain})`}` },
+                ...entry2.cwd === void 0 ? {} : { cwd: entry2.cwd },
+                ...entry2.workspaceTitle === void 0 && entry2.workspaceId === void 0 ? {} : { workspace: entry2.workspaceTitle ?? entry2.workspaceId },
+                running: entry2.running,
+                bound: entry2.bound,
+                shared: entry2.shared,
+                ...entry2.latch === void 0 ? {} : { latch: entry2.latch },
+                lastActivity: new Date(entry2.lastActivity).toISOString(),
+                participants: entry2.participants.map((participant) => participant.name === void 0 ? participant.kind : `${participant.kind}:${participant.name}${participant.device === void 0 ? "" : `@${participant.device}`}`),
+                summary: `${entry2.running ? "running" : entry2.latch ?? "idle"}${entry2.shared ? " \xB7 shared" : ""}${entry2.bound ? " \xB7 bound" : ""}`
               });
             }
-          } else {
-            warnAskCapabilities(handshake, effectiveDeps, ["session-discovery"]);
-            const listed = await client.list({});
-            const entry = listed.pairings.find((candidate) => candidate.alias === dialAlias(pairing));
-            sessions.push({
+            return {
+              rows,
+              ...page.access === void 0 ? {} : { access: page.access },
+              ...page.nextCursor === void 0 ? {} : { nextCursor: page.nextCursor }
+            };
+          }
+          warnAskCapabilities(handshake, effectiveDeps, ["session-discovery"]);
+          const listed = await client.list({}, signal);
+          const entry = listed.pairings.find((candidate) => candidate.alias === dialAlias(pairing));
+          return {
+            rows: [{
               ...base,
               sessionId: entry?.sessionId ?? "",
               remoteSessionId: pairing.remoteSessionId ?? entry?.sessionId ?? "",
@@ -3887,21 +3901,26 @@ function registerTools(ctx, config, deps = {}) {
               ...entry?.latch === void 0 ? {} : { latch: entry.latch },
               ...entry?.lastActivity === void 0 ? {} : { lastActivity: new Date(entry.lastActivity).toISOString() },
               summary: entry === void 0 ? "the host lists no pairing under this alias" : entry.summary
-            });
+            }]
+          };
+        };
+        if (filterRaw !== void 0) {
+          try {
+            return await runProbe(void 0);
+          } catch (error) {
+            return { rows: [errorRow(failureFrom3(error, pairing.endpoint).error)] };
           }
-        } catch (error) {
-          sessions.push({
-            ...base,
-            sessionId: "",
-            remoteSessionId: pairing.remoteSessionId ?? "",
-            running: false,
-            shared: false,
-            participants: [],
-            bound: false,
-            summary: "",
-            error: failureFrom3(error, pairing.endpoint).error
-          });
         }
+        const outcome = await probePairingWithinBudget(pairing, deviceProbeOptions, runProbe);
+        return outcome.ok ? outcome.value : { rows: [errorRow(outcome.error)] };
+      }));
+      const sessions = [];
+      let access;
+      let nextCursor;
+      for (const work of works) {
+        if (access === void 0 && work.access !== void 0) access = work.access;
+        if (dialable.length === 1 && nextCursor === void 0 && work.nextCursor !== void 0) nextCursor = work.nextCursor;
+        sessions.push(...work.rows);
       }
       return {
         ok: true,
@@ -4004,18 +4023,28 @@ function registerTools(ctx, config, deps = {}) {
       if (dialable.length === 0) {
         return { ok: false, device: document.device, sessions: [], error: badRequest3("no caller-role pairings in the pairing document").error };
       }
-      const sessions = [];
-      let access;
-      for (const pairing of dialable) {
+      const works = await Promise.all(dialable.map(async (pairing) => {
         const base = { alias: pairing.alias, peer: pairing.peer, endpoint: pairing.endpoint, exposure: pairing.exposure ?? "" };
-        try {
+        const errorRow = (error) => ({
+          ...base,
+          sessionId: "",
+          remoteSessionId: pairing.remoteSessionId ?? "",
+          running: false,
+          shared: false,
+          participants: [],
+          bound: false,
+          summary: "",
+          error
+        });
+        const runProbe = async (signal) => {
           const client = makeClient4(pairing, config, document.device, effectiveDeps);
-          const handshake = await client.handshake();
+          const handshake = await client.handshake(signal);
           if (!handshake.capabilities.includes("session-discovery")) {
-            const listed = await client.list({});
+            const listed = await client.list({}, signal);
             const entry = listed.pairings.find((candidate) => candidate.alias === dialAlias(pairing));
-            if (!runningOnly) {
-              sessions.push({
+            if (runningOnly) return { rows: [] };
+            return {
+              rows: [{
                 ...base,
                 sessionId: entry?.sessionId ?? "",
                 remoteSessionId: pairing.remoteSessionId ?? entry?.sessionId ?? "",
@@ -4026,19 +4055,18 @@ function registerTools(ctx, config, deps = {}) {
                 participants: [],
                 ...entry?.latch === void 0 ? {} : { latch: entry.latch },
                 summary: entry?.summary ?? "the host lists no pairing under this alias"
-              });
-            }
-            continue;
+              }]
+            };
           }
           const page = await client.sessions({
             alias: dialAlias(pairing),
             ...query === void 0 ? {} : { query },
             ...limit === void 0 ? {} : { limit }
-          });
-          if (access === void 0) access = page.access;
+          }, signal);
+          const rows = [];
           for (const entry of page.sessions) {
             if (runningOnly && !entry.running) continue;
-            sessions.push({
+            rows.push({
               ...base,
               sessionId: entry.sessionId,
               remoteSessionId: pairing.remoteSessionId ?? (entry.bound ? entry.sessionId : ""),
@@ -4056,19 +4084,26 @@ function registerTools(ctx, config, deps = {}) {
               summary: `${entry.running ? "running" : entry.latch ?? "idle"}${entry.shared ? " \xB7 shared" : ""}${entry.bound ? " \xB7 bound" : ""}`
             });
           }
-        } catch (error) {
-          sessions.push({
-            ...base,
-            sessionId: "",
-            remoteSessionId: pairing.remoteSessionId ?? "",
-            running: false,
-            shared: false,
-            participants: [],
-            bound: false,
-            summary: "",
-            error: failureFrom3(error, pairing.endpoint).error
-          });
+          return {
+            rows,
+            ...page.access === void 0 ? {} : { access: page.access }
+          };
+        };
+        if (filterRaw !== void 0) {
+          try {
+            return await runProbe(void 0);
+          } catch (error) {
+            return { rows: [errorRow(failureFrom3(error, pairing.endpoint).error)] };
+          }
         }
+        const outcome = await probePairingWithinBudget(pairing, deviceProbeOptions, runProbe);
+        return outcome.ok ? outcome.value : { rows: [errorRow(outcome.error)] };
+      }));
+      const sessions = [];
+      let access;
+      for (const work of works) {
+        if (access === void 0 && work.access !== void 0) access = work.access;
+        sessions.push(...work.rows);
       }
       return { ok: true, device: document.device, ...access === void 0 ? {} : { access }, sessions };
     }
@@ -6519,21 +6554,13 @@ function workspacesOf(page) {
   }
   return [...names];
 }
-async function probeDeviceStatus(pairing, localDevice, config, deps, options) {
+async function probePairingWithinBudget(pairing, options, run) {
   const key = `${pairing.alias}\0${pairing.endpoint}`;
   const cached = options.offlineCache.get(key);
-  const nowMs = Date.now();
   if (cached !== void 0) {
-    if (cached.until > nowMs) return { ...cached.entry, workspaces: [...cached.entry.workspaces] };
+    if (cached.until > Date.now()) return { ok: false, error: { ...cached.error } };
     options.offlineCache.delete(key);
   }
-  const entry = {
-    id: pairing.alias,
-    name: pairing.peer,
-    alias: pairing.alias,
-    online: false,
-    workspaces: []
-  };
   const controller = new AbortController();
   let settled = false;
   let timer;
@@ -6542,7 +6569,7 @@ async function probeDeviceStatus(pairing, localDevice, config, deps, options) {
       if (settled) return;
       const error = new PeerBridgeError(
         "peer/target-unreachable",
-        `peer status probe timed out after ${String(options.probeTimeoutMs)}ms`,
+        `peer probe timed out after ${String(options.probeTimeoutMs)}ms`,
         pairing.endpoint,
         { endpoint: pairing.endpoint, reason: "status-probe-timeout" }
       );
@@ -6552,34 +6579,43 @@ async function probeDeviceStatus(pairing, localDevice, config, deps, options) {
     timer.unref?.();
   }) : void 0;
   try {
-    const probe = (async () => {
-      const client = makeClient4(pairing, config, localDevice, deps);
-      const handshake = await client.handshake(controller.signal);
-      entry.online = true;
-      if (handshake.capabilities.includes("session-discovery")) {
-        try {
-          entry.workspaces = workspacesOf(await client.sessions({ alias: dialAlias(pairing), limit: 100 }, controller.signal));
-        } catch {
-        }
-      }
-    })();
-    if (deadline !== void 0) {
-      await Promise.race([probe, deadline]);
-    } else {
-      await probe;
-    }
+    const probe = run(controller.signal);
+    const value = deadline === void 0 ? await probe : await Promise.race([probe, deadline]);
     options.offlineCache.delete(key);
+    return { ok: true, value };
   } catch (error) {
-    entry.online = false;
-    entry.error = failureFrom3(error, pairing.endpoint).error;
-    const lastSeen = lastSeenByEndpoint.get(pairing.endpoint);
-    if (lastSeen !== void 0) entry.lastSeen = lastSeen;
+    const failure = failureFrom3(error, pairing.endpoint).error;
     if (options.offlineCacheMs > 0) {
-      options.offlineCache.set(key, { until: Date.now() + options.offlineCacheMs, entry });
+      options.offlineCache.set(key, { until: Date.now() + options.offlineCacheMs, error: failure });
     }
+    return { ok: false, error: failure };
   } finally {
     settled = true;
     if (timer !== void 0) clearTimeout(timer);
+  }
+}
+async function probeDeviceStatus(pairing, localDevice, config, deps, options) {
+  const outcome = await probePairingWithinBudget(pairing, options, async (signal) => {
+    const client = makeClient4(pairing, config, localDevice, deps);
+    const handshake = await client.handshake(signal);
+    if (!handshake.capabilities.includes("session-discovery")) return [];
+    try {
+      return workspacesOf(await client.sessions({ alias: dialAlias(pairing), limit: 100 }, signal));
+    } catch {
+      return [];
+    }
+  });
+  const entry = {
+    id: pairing.alias,
+    name: pairing.peer,
+    alias: pairing.alias,
+    online: outcome.ok,
+    workspaces: outcome.ok ? outcome.value : []
+  };
+  if (!outcome.ok) {
+    entry.error = outcome.error;
+    const lastSeen = outcome.error.lastSeen ?? lastSeenByEndpoint.get(pairing.endpoint);
+    if (lastSeen !== void 0) entry.lastSeen = lastSeen;
   }
   return entry;
 }

@@ -71,8 +71,9 @@ fields (`pairingsPath`, `noticesPath`, `device`, `participantName`, `waitMs`,
 `statusOfflineCacheMs`) are declared `.volatile()`, so the merged settings
 service exposes them as a live form persisted in the profile patch.
 `statusProbeTimeoutMs` (default 3000 ms) bounds each device's connect/handshake
-in the no-alias `peer_status` device list, and `statusOfflineCacheMs` (default
-30000 ms) caches recent offline results so repeated calls stay fast.
+in the no-alias device fan-out (`peer_status` device list, `peer_sessions`, and
+`peer_find`), and `statusOfflineCacheMs` (default 30000 ms) shares a short-lived
+offline cache so repeated calls stay fast.
 `pairingsPath` in the plugin config (and `--pairings` on the CLI) points at
 another document so a test never touches the operator's real file.
 

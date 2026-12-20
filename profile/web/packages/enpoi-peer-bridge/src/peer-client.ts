@@ -665,8 +665,8 @@ export class PeerClient {
   }
 
   /** List the pairings the host exposes, optionally narrowed to one resolved target. */
-  list(request: { readonly target?: PeerTarget } = {}): Promise<PeerListValue> {
-    return this.rpc('list', request)
+  list(request: { readonly target?: PeerTarget } = {}, signal?: AbortSignal): Promise<PeerListValue> {
+    return this.rpc('list', request, signal)
   }
 
   /** List the host's Sessions this pairing may discover, newest first. */

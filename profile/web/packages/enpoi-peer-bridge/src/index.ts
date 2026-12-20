@@ -318,7 +318,12 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
   const probeIntervalMs = config.probeIntervalMs ?? DEFAULT_PROBE_INTERVAL_MS
   const statusProbeTimeoutMs = config.statusProbeTimeoutMs ?? DEFAULT_STATUS_PROBE_TIMEOUT_MS
   const statusOfflineCacheMs = config.statusOfflineCacheMs ?? DEFAULT_STATUS_OFFLINE_CACHE_MS
-  const statusOfflineCache = new Map<string, { readonly until: number; readonly entry: Record<string, unknown> }>()
+  const statusOfflineCache = new Map<string, OfflineProbeEntry>()
+  const deviceProbeOptions: DeviceProbeOptions = {
+    probeTimeoutMs: statusProbeTimeoutMs,
+    offlineCacheMs: statusOfflineCacheMs,
+    offlineCache: statusOfflineCache,
+  }
   const remoteApprovals = config.remoteApprovals ?? true
   // Background dispatches are durable: a bridge reload or Host restart must
   // keep peer_result serving and still deliver the settlement notice, so the
@@ -507,11 +512,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         ? request.alias
         : typeof request.device === 'string' && request.device !== '' ? request.device : undefined
       if (targetRaw === undefined) {
-        return await listDevicesStatus(pairingsPath, config, effectiveDeps, {
-          probeTimeoutMs: statusProbeTimeoutMs,
-          offlineCacheMs: statusOfflineCacheMs,
-          offlineCache: statusOfflineCache,
-        })
+        return await listDevicesStatus(pairingsPath, config, effectiveDeps, deviceProbeOptions)
       }
       const alias = requireAlias(targetRaw)
       const { pairing, document } = resolveEntry(pairingsPath, alias)
@@ -725,33 +726,44 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           error: badRequest('no caller-role pairings in the pairing document').error,
         }
       }
-      const sessions: Record<string, unknown>[] = []
-      let access: string | undefined
-      let nextCursor: string | undefined
-      for (const pairing of dialable) {
+      const works = await Promise.all(dialable.map(async (pairing) => {
         const base = {
           alias: pairing.alias,
           peer: pairing.peer,
           endpoint: pairing.endpoint,
           exposure: pairing.exposure ?? '',
         }
-        try {
+        const errorRow = (error: ProbeFailure): Record<string, unknown> => ({
+          ...base,
+          sessionId: '',
+          remoteSessionId: pairing.remoteSessionId ?? '',
+          running: false,
+          shared: false,
+          participants: [],
+          bound: false,
+          summary: '',
+          error,
+        })
+        const runProbe = async (signal?: AbortSignal): Promise<{
+          readonly rows: Record<string, unknown>[]
+          readonly access?: string
+          readonly nextCursor?: string
+        }> => {
           const client = makeClient(pairing, config, document.device, effectiveDeps)
-          const handshake = await client.handshake()
+          const handshake = await client.handshake(signal)
           if (handshake.capabilities.includes('session-discovery')) {
             const page = await client.sessions({
               alias: dialAlias(pairing),
               ...(query === undefined ? {} : { query }),
               ...(cursor === undefined ? {} : { cursor }),
               ...(limit === undefined ? {} : { limit }),
-            })
-            if (access === undefined) access = page.access
-            if (dialable.length === 1 && page.nextCursor !== undefined) nextCursor = page.nextCursor
+            }, signal)
+            const rows: Record<string, unknown>[] = []
             if (page.sessions.length === 0) {
-              sessions.push({ ...base, sessionId: '', remoteSessionId: '', bound: false, running: false, shared: false, participants: [], summary: 'no visible sessions' })
+              rows.push({ ...base, sessionId: '', remoteSessionId: '', bound: false, running: false, shared: false, participants: [], summary: 'no visible sessions' })
             }
             for (const entry of page.sessions) {
-              sessions.push({
+              rows.push({
                 ...base,
                 sessionId: entry.sessionId,
                 remoteSessionId: pairing.remoteSessionId ?? (entry.bound ? entry.sessionId : ''),
@@ -770,11 +782,17 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
                 summary: `${entry.running ? 'running' : (entry.latch ?? 'idle')}${entry.shared ? ' · shared' : ''}${entry.bound ? ' · bound' : ''}`,
               })
             }
-          } else {
-            warnAskCapabilities(handshake, effectiveDeps, ['session-discovery'])
-            const listed = await client.list({})
-            const entry = listed.pairings.find(candidate => candidate.alias === dialAlias(pairing))
-            sessions.push({
+            return {
+              rows,
+              ...(page.access === undefined ? {} : { access: page.access }),
+              ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
+            }
+          }
+          warnAskCapabilities(handshake, effectiveDeps, ['session-discovery'])
+          const listed = await client.list({}, signal)
+          const entry = listed.pairings.find(candidate => candidate.alias === dialAlias(pairing))
+          return {
+            rows: [{
               ...base,
               sessionId: entry?.sessionId ?? '',
               remoteSessionId: pairing.remoteSessionId ?? entry?.sessionId ?? '',
@@ -786,21 +804,26 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
               ...(entry?.latch === undefined ? {} : { latch: entry.latch }),
               ...(entry?.lastActivity === undefined ? {} : { lastActivity: new Date(entry.lastActivity).toISOString() }),
               summary: entry === undefined ? 'the host lists no pairing under this alias' : entry.summary,
-            })
+            }],
           }
-        } catch (error) {
-          sessions.push({
-            ...base,
-            sessionId: '',
-            remoteSessionId: pairing.remoteSessionId ?? '',
-            running: false,
-            shared: false,
-            participants: [],
-            bound: false,
-            summary: '',
-            error: failureFrom(error, pairing.endpoint).error,
-          })
         }
+        if (filterRaw !== undefined) {
+          try {
+            return await runProbe(undefined)
+          } catch (error) {
+            return { rows: [errorRow(failureFrom(error, pairing.endpoint).error as ProbeFailure)] }
+          }
+        }
+        const outcome = await probePairingWithinBudget(pairing, deviceProbeOptions, runProbe)
+        return outcome.ok ? outcome.value : { rows: [errorRow(outcome.error)] }
+      }))
+      const sessions: Record<string, unknown>[] = []
+      let access: string | undefined
+      let nextCursor: string | undefined
+      for (const work of works) {
+        if (access === undefined && work.access !== undefined) access = work.access
+        if (dialable.length === 1 && nextCursor === undefined && work.nextCursor !== undefined) nextCursor = work.nextCursor
+        sessions.push(...work.rows)
       }
       return {
         ok: true,
@@ -910,18 +933,28 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       if (dialable.length === 0) {
         return { ok: false, device: document.device, sessions: [], error: badRequest('no caller-role pairings in the pairing document').error }
       }
-      const sessions: Record<string, unknown>[] = []
-      let access: string | undefined
-      for (const pairing of dialable) {
+      const works = await Promise.all(dialable.map(async (pairing) => {
         const base = { alias: pairing.alias, peer: pairing.peer, endpoint: pairing.endpoint, exposure: pairing.exposure ?? '' }
-        try {
+        const errorRow = (error: ProbeFailure): Record<string, unknown> => ({
+          ...base,
+          sessionId: '',
+          remoteSessionId: pairing.remoteSessionId ?? '',
+          running: false,
+          shared: false,
+          participants: [],
+          bound: false,
+          summary: '',
+          error,
+        })
+        const runProbe = async (signal?: AbortSignal): Promise<{ readonly rows: Record<string, unknown>[]; readonly access?: string }> => {
           const client = makeClient(pairing, config, document.device, effectiveDeps)
-          const handshake = await client.handshake()
+          const handshake = await client.handshake(signal)
           if (!handshake.capabilities.includes('session-discovery')) {
-            const listed = await client.list({})
+            const listed = await client.list({}, signal)
             const entry = listed.pairings.find(candidate => candidate.alias === dialAlias(pairing))
-            if (!runningOnly) {
-              sessions.push({
+            if (runningOnly) return { rows: [] }
+            return {
+              rows: [{
                 ...base,
                 sessionId: entry?.sessionId ?? '',
                 remoteSessionId: pairing.remoteSessionId ?? entry?.sessionId ?? '',
@@ -932,19 +965,18 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
                 participants: [],
                 ...(entry?.latch === undefined ? {} : { latch: entry.latch }),
                 summary: entry?.summary ?? 'the host lists no pairing under this alias',
-              })
+              }],
             }
-            continue
           }
           const page = await client.sessions({
             alias: dialAlias(pairing),
             ...(query === undefined ? {} : { query }),
             ...(limit === undefined ? {} : { limit }),
-          })
-          if (access === undefined) access = page.access
+          }, signal)
+          const rows: Record<string, unknown>[] = []
           for (const entry of page.sessions) {
             if (runningOnly && !entry.running) continue
-            sessions.push({
+            rows.push({
               ...base,
               sessionId: entry.sessionId,
               remoteSessionId: pairing.remoteSessionId ?? (entry.bound ? entry.sessionId : ''),
@@ -962,19 +994,26 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
               summary: `${entry.running ? 'running' : (entry.latch ?? 'idle')}${entry.shared ? ' · shared' : ''}${entry.bound ? ' · bound' : ''}`,
             })
           }
-        } catch (error) {
-          sessions.push({
-            ...base,
-            sessionId: '',
-            remoteSessionId: pairing.remoteSessionId ?? '',
-            running: false,
-            shared: false,
-            participants: [],
-            bound: false,
-            summary: '',
-            error: failureFrom(error, pairing.endpoint).error,
-          })
+          return {
+            rows,
+            ...(page.access === undefined ? {} : { access: page.access }),
+          }
         }
+        if (filterRaw !== undefined) {
+          try {
+            return await runProbe(undefined)
+          } catch (error) {
+            return { rows: [errorRow(failureFrom(error, pairing.endpoint).error as ProbeFailure)] }
+          }
+        }
+        const outcome = await probePairingWithinBudget(pairing, deviceProbeOptions, runProbe)
+        return outcome.ok ? outcome.value : { rows: [errorRow(outcome.error)] }
+      }))
+      const sessions: Record<string, unknown>[] = []
+      let access: string | undefined
+      for (const work of works) {
+        if (access === undefined && work.access !== undefined) access = work.access
+        sessions.push(...work.rows)
       }
       return { ok: true, device: document.device, ...(access === undefined ? {} : { access }), sessions }
     },
@@ -3710,34 +3749,42 @@ function workspacesOf(page: unknown): string[] {
   return [...names]
 }
 
-/** Per-device probe policy and short-lived offline cache for the device list. */
-interface DeviceStatusProbeOptions {
-  readonly probeTimeoutMs: number
-  readonly offlineCacheMs: number
-  readonly offlineCache: Map<string, { readonly until: number; readonly entry: Record<string, unknown> }>
+/** Offline failure stored in the short-lived device probe cache. */
+type ProbeFailure = ToolFailure['error'] & { readonly lastSeen?: string }
+
+/** One cached offline probe failure for a paired device. */
+interface OfflineProbeEntry {
+  readonly until: number
+  readonly error: ProbeFailure
 }
 
+/** Per-device probe policy and short-lived offline cache shared by fan-out tools. */
+interface DeviceProbeOptions {
+  readonly probeTimeoutMs: number
+  readonly offlineCacheMs: number
+  readonly offlineCache: Map<string, OfflineProbeEntry>
+}
+
+/** Outcome of one bounded device probe. */
+type ProbeOutcome<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: ProbeFailure }
+
 /**
- * Probe one paired device for the device list with a hard deadline. The
- * underlying fetch is aborted through `signal`; a result that does not settle
- * in time is reported offline rather than blocking the whole list.
+ * Run one probe against a paired device under the shared per-device budget.
+ * A recent offline result short-circuits the call; on timeout the signal
+ * aborts the underlying fetch/client call. Failures are cached briefly.
  */
-async function probeDeviceStatus(
+async function probePairingWithinBudget<T>(
   pairing: DialablePairing,
-  localDevice: string | undefined,
-  config: ResolvedConfig,
-  deps: BridgeDeps,
-  options: DeviceStatusProbeOptions,
-): Promise<Record<string, unknown>> {
+  options: DeviceProbeOptions,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<ProbeOutcome<T>> {
   const key = `${pairing.alias}\u0000${pairing.endpoint}`
   const cached = options.offlineCache.get(key)
-  const nowMs = Date.now()
   if (cached !== undefined) {
-    if (cached.until > nowMs) return { ...cached.entry, workspaces: [...(cached.entry.workspaces as unknown[])] }
+    if (cached.until > Date.now()) return { ok: false, error: { ...cached.error } }
     options.offlineCache.delete(key)
-  }
-  const entry: Record<string, unknown> = {
-    id: pairing.alias, name: pairing.peer, alias: pairing.alias, online: false, workspaces: [],
   }
   const controller = new AbortController()
   let settled = false
@@ -3748,7 +3795,7 @@ async function probeDeviceStatus(
         if (settled) return
         const error = new PeerBridgeError(
           'peer/target-unreachable',
-          `peer status probe timed out after ${String(options.probeTimeoutMs)}ms`,
+          `peer probe timed out after ${String(options.probeTimeoutMs)}ms`,
           pairing.endpoint,
           { endpoint: pairing.endpoint, reason: 'status-probe-timeout' },
         )
@@ -3759,35 +3806,48 @@ async function probeDeviceStatus(
     })
     : undefined
   try {
-    const probe = (async () => {
-      const client = makeClient(pairing, config, localDevice, deps)
-      const handshake = await client.handshake(controller.signal)
-      entry.online = true
-      if (handshake.capabilities.includes('session-discovery')) {
-        try {
-          entry.workspaces = workspacesOf(await client.sessions({ alias: dialAlias(pairing), limit: 100 }, controller.signal))
-        } catch {
-          // Workspace listing is best-effort on an online device.
-        }
-      }
-    })()
-    if (deadline !== undefined) {
-      await Promise.race([probe, deadline])
-    } else {
-      await probe
-    }
+    const probe = run(controller.signal)
+    const value = deadline === undefined ? await probe : await Promise.race([probe, deadline])
     options.offlineCache.delete(key)
+    return { ok: true, value }
   } catch (error) {
-    entry.online = false
-    entry.error = failureFrom(error, pairing.endpoint).error
-    const lastSeen = lastSeenByEndpoint.get(pairing.endpoint)
-    if (lastSeen !== undefined) entry.lastSeen = lastSeen
+    const failure = failureFrom(error, pairing.endpoint).error as ProbeFailure
     if (options.offlineCacheMs > 0) {
-      options.offlineCache.set(key, { until: Date.now() + options.offlineCacheMs, entry })
+      options.offlineCache.set(key, { until: Date.now() + options.offlineCacheMs, error: failure })
     }
+    return { ok: false, error: failure }
   } finally {
     settled = true
     if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+/** Probe one paired device for the device list with a hard deadline. */
+async function probeDeviceStatus(
+  pairing: DialablePairing,
+  localDevice: string | undefined,
+  config: ResolvedConfig,
+  deps: BridgeDeps,
+  options: DeviceProbeOptions,
+): Promise<Record<string, unknown>> {
+  const outcome = await probePairingWithinBudget(pairing, options, async (signal) => {
+    const client = makeClient(pairing, config, localDevice, deps)
+    const handshake = await client.handshake(signal)
+    if (!handshake.capabilities.includes('session-discovery')) return []
+    try {
+      return workspacesOf(await client.sessions({ alias: dialAlias(pairing), limit: 100 }, signal))
+    } catch {
+      // Workspace listing is best-effort on an online device.
+      return []
+    }
+  })
+  const entry: Record<string, unknown> = {
+    id: pairing.alias, name: pairing.peer, alias: pairing.alias, online: outcome.ok, workspaces: outcome.ok ? outcome.value : [],
+  }
+  if (!outcome.ok) {
+    entry.error = outcome.error
+    const lastSeen = outcome.error.lastSeen ?? lastSeenByEndpoint.get(pairing.endpoint)
+    if (lastSeen !== undefined) entry.lastSeen = lastSeen
   }
   return entry
 }
@@ -3802,7 +3862,7 @@ async function listDevicesStatus(
   pairingsPath: string,
   config: ResolvedConfig,
   deps: BridgeDeps,
-  options: DeviceStatusProbeOptions,
+  options: DeviceProbeOptions,
 ): Promise<Record<string, unknown>> {
   const localTarget = localTargets.get(pairingsPath)
   const deviceName = localTarget?.device() ?? config.device ?? 'local'

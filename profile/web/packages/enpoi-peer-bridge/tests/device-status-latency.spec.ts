@@ -79,6 +79,36 @@ afterEach(async () => {
   while (cleanup.length > 0) await cleanup.pop()!()
 })
 
+function writePairings(dir: string, entries: readonly { readonly alias: string; readonly endpoint: string }[]): string {
+  const pairingsPath = join(dir, 'pairings.yaml')
+  const lines = ['version: 1', 'device: serverlocal', 'pairings:']
+  for (const entry of entries) {
+    lines.push(
+      `  - alias: ${entry.alias}`,
+      `    peer: ${entry.alias}`,
+      '    exposure: debug',
+      `    endpoint: ${entry.endpoint}`,
+    )
+  }
+  lines.push('')
+  writeFileSync(pairingsPath, lines.join('\n'))
+  return pairingsPath
+}
+
+function offlineEndpoints(blackholeA: Blackhole, blackholeB: Blackhole): readonly { readonly alias: string; readonly endpoint: string }[] {
+  return [
+    { alias: 'pc', endpoint: blackholeA.endpoint },
+    { alias: 'macbook', endpoint: blackholeB.endpoint },
+    { alias: 'nowhere', endpoint: 'http://192.0.2.1:9' },
+  ]
+}
+
+function offlineRowError(sessions: Record<string, unknown>[], alias: string): Record<string, unknown> {
+  const row = sessions.find(session => session.alias === alias)
+  expect(row, alias).toBeDefined()
+  return row!.error as Record<string, unknown>
+}
+
 describe('peer_status device list latency', () => {
   it('bounds total latency with blackhole and non-routable endpoints, aborts sockets, and caches offline rows', async () => {
     const blackholeA = await startBlackhole()
@@ -125,6 +155,58 @@ describe('peer_status device list latency', () => {
     const repeat = await h.tools.get('peer_status')!.execute({}, h.exec)
     const secondElapsed = Date.now() - secondStarted
     expect(secondElapsed).toBeLessThan(250)
+    expect(repeat.ok).toBe(true)
+    expect(blackholeA.connections() + blackholeB.connections()).toBe(connectionsAfterFirst)
+  })
+
+  it('bounds no-target peer_sessions with blackhole endpoints, aborts sockets, and caches offline rows', async () => {
+    const blackholeA = await startBlackhole()
+    const blackholeB = await startBlackhole()
+    cleanup.push(blackholeA.close, blackholeB.close)
+    const dir = mkdtempSync(join(tmpdir(), 'peer-sessions-latency-'))
+    const pairingsPath = writePairings(dir, offlineEndpoints(blackholeA, blackholeB))
+    const h = makeHarness(pairingsPath, { statusProbeTimeoutMs: 300 })
+    const started = Date.now()
+    const result = await h.tools.get('peer_sessions')!.execute({}, h.exec)
+    expect(Date.now() - started).toBeLessThan(1_500)
+    expect(result.ok).toBe(true)
+    const sessions = result.sessions as Record<string, unknown>[]
+    for (const alias of ['pc', 'macbook', 'nowhere']) {
+      expect(offlineRowError(sessions, alias).code, alias).toBe('device_offline')
+    }
+    await expect.poll(() => blackholeA.sockets.size + blackholeB.sockets.size, { timeout: 2_000 }).toBe(0)
+    const connectionsAfterFirst = blackholeA.connections() + blackholeB.connections()
+    expect(connectionsAfterFirst).toBeGreaterThan(0)
+
+    const secondStarted = Date.now()
+    const repeat = await h.tools.get('peer_sessions')!.execute({}, h.exec)
+    expect(Date.now() - secondStarted).toBeLessThan(250)
+    expect(repeat.ok).toBe(true)
+    expect(blackholeA.connections() + blackholeB.connections()).toBe(connectionsAfterFirst)
+  })
+
+  it('bounds no-target peer_find with blackhole endpoints, aborts sockets, and shares the offline cache', async () => {
+    const blackholeA = await startBlackhole()
+    const blackholeB = await startBlackhole()
+    cleanup.push(blackholeA.close, blackholeB.close)
+    const dir = mkdtempSync(join(tmpdir(), 'peer-find-latency-'))
+    const pairingsPath = writePairings(dir, offlineEndpoints(blackholeA, blackholeB))
+    const h = makeHarness(pairingsPath, { statusProbeTimeoutMs: 300 })
+    const started = Date.now()
+    const result = await h.tools.get('peer_find')!.execute({}, h.exec)
+    expect(Date.now() - started).toBeLessThan(1_500)
+    expect(result.ok).toBe(true)
+    const sessions = result.sessions as Record<string, unknown>[]
+    for (const alias of ['pc', 'macbook', 'nowhere']) {
+      expect(offlineRowError(sessions, alias).code, alias).toBe('device_offline')
+    }
+    await expect.poll(() => blackholeA.sockets.size + blackholeB.sockets.size, { timeout: 2_000 }).toBe(0)
+    const connectionsAfterFirst = blackholeA.connections() + blackholeB.connections()
+    expect(connectionsAfterFirst).toBeGreaterThan(0)
+
+    const secondStarted = Date.now()
+    const repeat = await h.tools.get('peer_find')!.execute({}, h.exec)
+    expect(Date.now() - secondStarted).toBeLessThan(250)
     expect(repeat.ok).toBe(true)
     expect(blackholeA.connections() + blackholeB.connections()).toBe(connectionsAfterFirst)
   })
