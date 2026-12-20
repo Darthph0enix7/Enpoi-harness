@@ -2,14 +2,19 @@ var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
-var __esm = (fn, res) => function __init() {
-  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+var __esm = (fn, res, err) => function __init() {
+  if (err) throw err[0];
+  try {
+    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+  } catch (e) {
+    throw err = [e], e;
+  }
 };
 var __export = (target, all) => {
   for (var name2 in all)
@@ -74,6 +79,7 @@ var init_remote = __esm({
         this.admin = admin;
         __runInitializers(_init, 5, this);
       }
+      admin;
       async status() {
         return await this.admin.status();
       }
@@ -169,9 +175,9 @@ var init_remote = __esm({
 });
 
 // src/index.ts
-import { existsSync as existsSync8, mkdirSync as mkdirSync7, readdirSync as readdirSync3, readFileSync as readFileSync7, rmSync as rmSync2 } from "node:fs";
-import { homedir as homedir3 } from "node:os";
-import { join as join7 } from "node:path";
+import { existsSync as existsSync9, mkdirSync as mkdirSync7, readdirSync as readdirSync3, readFileSync as readFileSync8, rmSync as rmSync2 } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { join as join8 } from "node:path";
 import { scopeOf } from "@deepseek-ai/dsh-scope";
 import Schema from "@deepseek-ai/schemastery";
 
@@ -831,6 +837,8 @@ var EmbedEndpointError = class extends Error {
     this.code = code;
     this.name = "EmbedEndpointError";
   }
+  httpStatus;
+  code;
 };
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -885,6 +893,7 @@ var EmbedMonitor = class {
   constructor(options) {
     this.options = options;
   }
+  options;
   latest = { state: "unavailable", model: null, reason: "embedder has not been checked yet" };
   lastMeta;
   lastHash;
@@ -1112,6 +1121,8 @@ var ProtocolError = class extends Error {
     this.details = details;
     this.name = "ProtocolError";
   }
+  code;
+  details;
 };
 var DEFAULT_GOAL_MAX_CHARS = 32768;
 var JOB_ID = /^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u;
@@ -1523,6 +1534,7 @@ var WorkerCore = class {
       ask: (jobId2, kind, text2, options2, tool, effect) => this.openAskWithId(jobId2, kind, text2, options2, tool, effect)
     };
   }
+  options;
   state;
   memory;
   executor;
@@ -2367,11 +2379,11 @@ function sameKeys(a, b) {
 }
 
 // src/admin.ts
-import { existsSync as existsSync5, mkdirSync as mkdirSync4, readdirSync, readFileSync as readFileSync3, renameSync as renameSync3, rmSync, statSync as statSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { existsSync as existsSync4, mkdirSync as mkdirSync4, readdirSync, readFileSync as readFileSync3, renameSync as renameSync3, rmSync, statSync as statSync2, writeFileSync as writeFileSync3 } from "node:fs";
 import { join as join4, resolve as resolve2 } from "node:path";
 
 // src/preset.ts
-import { existsSync as existsSync4, mkdirSync as mkdirSync3, readFileSync as readFileSync2, renameSync as renameSync2, watch, writeFileSync as writeFileSync2 } from "node:fs";
+import { existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync2, renameSync as renameSync2, watch, writeFileSync as writeFileSync2 } from "node:fs";
 import { homedir } from "node:os";
 import { join as join3, resolve } from "node:path";
 
@@ -2608,1046 +2620,8 @@ function toFact(row) {
   };
 }
 
-// src/context-extract.ts
-import { existsSync as existsSync3 } from "node:fs";
-import { basename, dirname as dirname3, isAbsolute, normalize } from "node:path";
-var CONTEXT_SOURCES = ["job-goal", "job-context", "tool-arguments", "tool-result", "session"];
-var DEFAULT_NOTES_EXTRACTORS = [
-  {
-    family: "browser",
-    tools: ["mcp__browser__*", "browser_*", "browser*", "playwright_*", "mcp__playwright*"],
-    fields: [
-      { kind: "url", from: "both", keys: ["url", "uri", "href", "currentUrl", "pageUrl", "navigate.url"], value: "url", scan: true },
-      { kind: "domain", from: "both", keys: ["url", "uri", "href", "domain", "host"], value: "domain", scan: true }
-    ]
-  },
-  {
-    family: "computer-use",
-    tools: ["mcp__cua*", "cua_*", "computer_*", "mcp__computer*", "mcp__computer-use*", "desktop_*", "screen_*", "window_*"],
-    fields: [
-      { kind: "app", from: "both", keys: ["app", "appName", "app_name", "application", "applicationName", "window", "windowTitle", "title", "processName", "name", "bundleId", "bundle_id", "appId", "app_id", "applicationId"], value: "raw", scan: false }
-    ]
-  },
-  {
-    family: "app",
-    tools: ["mcp__app*", "app_*", "application_*", "mcp__macos*", "macos_*", "osascript*"],
-    fields: [
-      { kind: "app", from: "both", keys: ["app", "appName", "app_name", "application", "applicationName", "bundleId", "bundle_id", "appId", "app_id", "processName", "executable"], value: "raw", scan: false },
-      { kind: "path", from: "both", keys: ["appPath", "app_path", "bundlePath", "bundle_path", "executable", "path"], value: "path", scan: false }
-    ]
-  },
-  {
-    family: "fs",
-    tools: [
-      "read",
-      "write",
-      "edit",
-      "multiedit",
-      "multi_edit",
-      "apply_patch",
-      "notebook_edit",
-      "read_image",
-      "glob",
-      "grep",
-      "str_replace_editor",
-      "bash",
-      "pwsh",
-      "shell",
-      "run_shell",
-      "read_file",
-      "read_text",
-      "write_file",
-      "create_file",
-      "delete_file",
-      "move_file",
-      "copy_file",
-      "list_dir",
-      "list_files",
-      "listDir",
-      "find_files",
-      "search_files",
-      "stat"
-    ],
-    fields: [
-      { kind: "path", from: "both", keys: ["file_path", "filePath", "path", "file", "files", "directory", "dir", "cwd", "root", "target", "filename", "workspace", "workspaces", "workdir", "workingDirectory", "working_directory", "projectRoot", "project_root", "repoRoot", "repo_root", "source", "destination"], value: "path", scan: true },
-      { kind: "project", from: "both", keys: ["file_path", "filePath", "path", "file", "directory", "dir", "cwd", "root", "workspace", "workdir", "workingDirectory", "working_directory", "projectRoot", "project_root", "repoRoot", "repo_root"], value: "git_root", scan: true },
-      { kind: "workspace", from: "both", keys: ["workspace", "workspaces", "workdir", "workingDirectory", "working_directory", "workspacePath", "workspace_path"], value: "path", scan: false },
-      { kind: "workspace", from: "both", keys: ["workspaceId", "workspace_id", "workspaceName"], value: "raw", scan: false }
-    ]
-  },
-  {
-    family: "mcp",
-    tools: ["mcp__*", "mcp_*", "mcp"],
-    fields: [
-      { kind: "mcp_server", from: "arguments", keys: ["server", "serverName", "server_name", "mcpServer", "mcp_server"], value: "raw", scan: false },
-      { kind: "path", from: "arguments", keys: ["path", "file_path", "filePath", "cwd", "workspace", "directory", "dir", "root"], value: "path", scan: false },
-      { kind: "url", from: "both", keys: ["url", "uri", "href"], value: "url", scan: false },
-      { kind: "app", from: "arguments", keys: ["app", "appName", "application", "bundleId", "bundle_id", "appId", "app_id"], value: "raw", scan: false }
-    ]
-  },
-  {
-    family: "automation",
-    tools: ["automation*", "automation_*", "schedule*", "tasks_*", "task_*", "mcp__jarvis-hub__automation_*", "mcp__jarvis-hub__tasks_*"],
-    fields: [
-      { kind: "automation", from: "both", keys: ["automation", "automationId", "automation_id", "taskId", "task_id", "scheduleId", "schedule_id", "runId", "run_id"], value: "raw", scan: false },
-      { kind: "automation_step", from: "both", keys: ["step", "stepId", "step_id", "stage", "phase"], value: "raw", scan: false }
-    ]
-  },
-  {
-    family: "workflow",
-    tools: ["skill", "skills", "skill_*", "workflow*", "workflow_*", "playbook_*", "mcp__jarvis-hub__playbook_*", "mcp__jarvis-hub__skill_*"],
-    fields: [
-      { kind: "workflow", from: "both", keys: ["workflow", "workflowId", "workflow_id", "workflowName", "workflow_name", "skill", "skillId", "skill_id", "skillName", "skill_name", "playbook", "playbookId", "playbook_id", "procedure", "name"], value: "raw", scan: false }
-    ]
-  },
-  {
-    family: "peer",
-    tools: ["peer_*", "device_*", "devices_*", "mcp__jarvis-hub__peer_*", "mcp__jarvis-hub__devices_*"],
-    fields: [
-      { kind: "device", from: "both", keys: ["device", "deviceId", "device_id", "target", "targetDevice", "peer", "alias", "hostname"], value: "raw", scan: false },
-      { kind: "workspace", from: "both", keys: ["workspace", "workspaceId", "workspace_id", "cwd", "path"], value: "path", scan: false }
-    ]
-  }
-];
-var URL_RE = /https?:\/\/[^\s"'<>)\]}`]+/giu;
-var MAX_TOTAL_CONTEXT = 64;
-var MAX_VALUE_LENGTH = 1e3;
-function matchesExtractorPattern(name2, pattern) {
-  if (pattern === name2) return true;
-  if (!pattern.includes("*")) return false;
-  const escaped = pattern.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join(".*");
-  return new RegExp(`^${escaped}$`, "u").test(name2);
-}
-function normalizeExtractors(input) {
-  if (!Array.isArray(input)) return cloneExtractors(DEFAULT_NOTES_EXTRACTORS);
-  const rules = [];
-  for (const raw of input) {
-    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) continue;
-    const rule = raw;
-    const family = typeof rule.family === "string" && rule.family.trim() !== "" ? rule.family.trim().slice(0, 64) : "custom";
-    const tools = Array.isArray(rule.tools) ? rule.tools.filter((item) => typeof item === "string" && item.trim() !== "").map((item) => item.trim().slice(0, 160)) : [];
-    if (tools.length === 0 || !Array.isArray(rule.fields)) continue;
-    const fields = [];
-    for (const rawField of rule.fields) {
-      if (rawField === null || typeof rawField !== "object" || Array.isArray(rawField)) continue;
-      const field = rawField;
-      const kind = typeof field.kind === "string" ? field.kind.trim().slice(0, 64) : "";
-      if (kind === "") continue;
-      const from = field.from === "arguments" || field.from === "result" || field.from === "both" ? field.from : void 0;
-      const value = field.value === "url" || field.value === "domain" || field.value === "path" || field.value === "dirname" || field.value === "basename" || field.value === "git_root" || field.value === "regex" || field.value === "raw" ? field.value : void 0;
-      const keys2 = Array.isArray(field.keys) ? field.keys.filter((item) => typeof item === "string" && item.trim() !== "").map((item) => item.trim().slice(0, 128)) : void 0;
-      const pattern = typeof field.pattern === "string" && field.pattern !== "" ? field.pattern.slice(0, 1e3) : void 0;
-      const max = typeof field.max === "number" && Number.isFinite(field.max) ? Math.max(1, Math.min(32, Math.trunc(field.max))) : void 0;
-      fields.push({
-        kind,
-        ...from === void 0 ? {} : { from },
-        ...keys2 === void 0 || keys2.length === 0 ? {} : { keys: keys2 },
-        ...value === void 0 ? {} : { value },
-        ...pattern === void 0 ? {} : { pattern },
-        ...field.scan === true ? { scan: true } : {},
-        ...max === void 0 ? {} : { max }
-      });
-    }
-    if (fields.length === 0) continue;
-    rules.push({ family, tools, fields });
-  }
-  return rules;
-}
-function cloneExtractors(rules) {
-  return rules.map((rule) => ({
-    family: rule.family,
-    tools: [...rule.tools],
-    fields: rule.fields.map((field) => ({
-      kind: field.kind,
-      ...field.from === void 0 ? {} : { from: field.from },
-      ...field.keys === void 0 ? {} : { keys: [...field.keys] },
-      ...field.value === void 0 ? {} : { value: field.value },
-      ...field.pattern === void 0 ? {} : { pattern: field.pattern },
-      ...field.scan === true ? { scan: true } : {},
-      ...field.max === void 0 ? {} : { max: field.max }
-    }))
-  }));
-}
-function extractContext(input) {
-  const entries = [];
-  const seen = /* @__PURE__ */ new Set();
-  const limit = Math.max(1, Math.min(MAX_TOTAL_CONTEXT, input.maxEntries ?? MAX_TOTAL_CONTEXT));
-  const push = (kind, rawValue) => {
-    if (entries.length >= limit) return;
-    const value = rawValue.trim();
-    if (value === "" || value.length > MAX_VALUE_LENGTH) return;
-    const key = `${kind}\0${value}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    entries.push({ kind, value });
-  };
-  const name2 = input.name.trim();
-  if (name2 === "") return entries;
-  push("tool", name2);
-  const mcp = /^mcp__([A-Za-z0-9_-]+?)__/u.exec(name2);
-  if (mcp?.[1] !== void 0) push("mcp_server", mcp[1]);
-  const rules = input.extractors === void 0 ? DEFAULT_NOTES_EXTRACTORS : input.extractors;
-  const args = input.args;
-  const resultText = (input.resultText ?? "").slice(0, 65536);
-  for (const rule of rules) {
-    if (!rule.tools.some((pattern) => matchesExtractorPattern(name2, pattern))) continue;
-    for (const field of rule.fields) {
-      const max = Math.max(1, Math.min(32, field.max ?? 8));
-      const from = field.from ?? "both";
-      const useArgs = from !== "result";
-      const useResult = from !== "arguments";
-      let count2 = 0;
-      const emit = (candidate) => {
-        if (count2 >= max) return;
-        const value = transformValue(candidate, field);
-        if (value === void 0) return;
-        const before = entries.length;
-        push(field.kind, value);
-        if (entries.length > before) count2 += 1;
-      };
-      if (field.keys !== void 0 && field.keys.length > 0) {
-        if (useArgs) {
-          for (const value of readArgumentKeys(args, field.keys)) {
-            if (count2 >= max) break;
-            for (const candidate of candidatesFor(field, value, false)) emit(candidate);
-          }
-          if (field.scan === true) {
-            for (const text2 of collectStrings(args, 200)) {
-              if (count2 >= max) break;
-              for (const candidate of scanText(field, text2)) emit(candidate);
-            }
-          }
-        }
-        if (useResult && field.scan === true) {
-          for (const candidate of scanText(field, resultText)) emit(candidate);
-        }
-      } else if (field.scan === true || field.keys === void 0) {
-        if (useArgs) {
-          for (const text2 of collectStrings(args, 200)) {
-            if (count2 >= max) break;
-            for (const candidate of scanText(field, text2)) emit(candidate);
-          }
-        }
-        if (useResult) {
-          for (const candidate of scanText(field, resultText)) emit(candidate);
-        }
-      }
-    }
-  }
-  return entries;
-}
-function candidatesFor(field, value, scanned) {
-  return scanned ? scanText(field, value) : [value];
-}
-function scanText(field, text2) {
-  if (text2.length === 0) return [];
-  const mode = field.value ?? "raw";
-  if (field.pattern !== void 0) {
-    try {
-      const re = new RegExp(field.pattern, "gu");
-      const out = [];
-      for (const match of text2.matchAll(re)) {
-        const captured = match[1] ?? match[0];
-        if (typeof captured === "string" && captured !== "") out.push(captured);
-        if (out.length >= 32) break;
-      }
-      return out;
-    } catch {
-      return [];
-    }
-  }
-  if (mode === "url" || mode === "domain") {
-    const out = [];
-    for (const match of text2.matchAll(URL_RE)) {
-      const url = trimUrl(match[0]);
-      if (url !== "") out.push(url);
-      if (out.length >= 32) break;
-    }
-    if (mode === "domain" && out.length === 0) {
-      for (const token of text2.split(/[\s,;()"']+/u)) {
-        if (/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?$/u.test(token) && token.includes(".") && !token.startsWith("/")) out.push(token);
-        if (out.length >= 32) break;
-      }
-    }
-    return out;
-  }
-  if (mode === "path" || mode === "git_root" || mode === "dirname" || mode === "basename") {
-    const paths = [];
-    for (const raw of text2.split(/[\s"'`<>|;&()]+/u)) {
-      const token = raw.includes("=") ? raw.slice(raw.lastIndexOf("=") + 1) : raw;
-      const cleaned = token.replace(/[),.:;!?]+$/u, "");
-      if (isAbsolutePath(cleaned)) paths.push(cleaned);
-      if (paths.length >= 32) break;
-    }
-    return paths;
-  }
-  return field.scan === true ? [text2] : [];
-}
-function transformValue(candidate, field) {
-  const raw = candidate.trim().replace(/^["']|["']$/gu, "");
-  if (raw === "") return void 0;
-  const mode = field.value ?? "raw";
-  switch (mode) {
-    case "raw": {
-      if (field.pattern !== void 0) return transformRegex(raw, field.pattern);
-      return raw;
-    }
-    case "regex":
-      return field.pattern === void 0 ? raw : transformRegex(raw, field.pattern);
-    case "url": {
-      const match = new RegExp(URL_RE.source, "iu").exec(raw);
-      const text2 = match === null ? raw : match[0];
-      return normalizeUrl(text2);
-    }
-    case "domain":
-      return normalizeDomain(raw);
-    case "path": {
-      if (!isAbsolutePath(raw)) return void 0;
-      const normalized = normalize(raw);
-      return normalized.length > 1 ? normalized : void 0;
-    }
-    case "dirname": {
-      if (!isAbsolutePath(raw)) return void 0;
-      return dirname3(normalize(raw));
-    }
-    case "basename": {
-      if (!isAbsolutePath(raw)) return void 0;
-      const base = basename(normalize(raw));
-      return base === "" ? void 0 : base;
-    }
-    case "git_root":
-      return isAbsolutePath(raw) ? findGitRoot(normalize(raw)) : void 0;
-  }
-}
-function transformRegex(value, pattern) {
-  try {
-    const match = new RegExp(pattern, "u").exec(value);
-    if (match === null) return void 0;
-    const captured = match[1] ?? match[0];
-    return captured === void 0 || captured === "" ? void 0 : captured;
-  } catch {
-    return void 0;
-  }
-}
-function normalizeUrl(value) {
-  try {
-    const url = new URL(trimUrl(value));
-    if (url.protocol !== "http:" && url.protocol !== "https:") return void 0;
-    return url.href;
-  } catch {
-    return void 0;
-  }
-}
-function normalizeDomain(value) {
-  const trimmed = value.trim();
-  if (trimmed === "") return void 0;
-  try {
-    const url = new URL(trimmed.includes("://") ? trimmed : `http://${trimmed}`);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return void 0;
-    return url.hostname.toLowerCase().replace(/\.$/u, "") || void 0;
-  } catch {
-    return void 0;
-  }
-}
-function trimUrl(value) {
-  return value.replace(/[),.:;!?]+$/u, "").replace(/^["']|["']$/gu, "");
-}
-function isAbsolutePath(value) {
-  return value.length > 1 && isAbsolute(value) && !value.startsWith("//") && !value.includes("\0");
-}
-var gitRootCache = /* @__PURE__ */ new Map();
-var GIT_ROOT_CACHE_MAX = 512;
-function findGitRoot(path) {
-  if (gitRootCache.has(path)) return gitRootCache.get(path);
-  let cursor = path;
-  let found;
-  for (let depth = 0; depth < 64; depth += 1) {
-    try {
-      if (existsSync3(`${cursor}/.git`)) {
-        found = cursor;
-        break;
-      }
-    } catch {
-      break;
-    }
-    const parent = dirname3(cursor);
-    if (parent === cursor) break;
-    cursor = parent;
-  }
-  if (gitRootCache.size >= GIT_ROOT_CACHE_MAX) gitRootCache.clear();
-  gitRootCache.set(path, found);
-  return found;
-}
-function readArgumentKeys(args, keys2) {
-  const out = [];
-  if (args === null || typeof args !== "object") return out;
-  for (const key of keys2) {
-    if (key.includes(".")) {
-      let cursor = args;
-      for (const part of key.split(".")) {
-        if (cursor === null || typeof cursor !== "object" || Array.isArray(cursor)) {
-          cursor = void 0;
-          break;
-        }
-        cursor = cursor[part];
-      }
-      if (typeof cursor === "string") out.push(cursor);
-      continue;
-    }
-    walkForKey(args, key, out, 0, /* @__PURE__ */ new Set());
-    if (out.length >= 64) break;
-  }
-  return out;
-}
-function walkForKey(value, key, out, depth, seen) {
-  if (out.length >= 64 || depth > 5 || value === null || typeof value !== "object") return;
-  if (seen.has(value)) return;
-  seen.add(value);
-  if (Array.isArray(value)) {
-    for (const item of value) walkForKey(item, key, out, depth + 1, seen);
-    return;
-  }
-  const record = value;
-  for (const [property, child] of Object.entries(record)) {
-    if (property === key && typeof child === "string") out.push(child);
-    else if (typeof child === "object" && child !== null) walkForKey(child, key, out, depth + 1, seen);
-  }
-}
-function collectStrings(value, limit) {
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  const walk = (node, depth) => {
-    if (out.length >= limit || depth > 6 || node === null) return;
-    if (typeof node === "string") {
-      out.push(node.length > 16384 ? node.slice(0, 16384) : node);
-      return;
-    }
-    if (typeof node !== "object") return;
-    if (seen.has(node)) return;
-    seen.add(node);
-    if (Array.isArray(node)) {
-      for (const item of node) walk(item, depth + 1);
-      return;
-    }
-    for (const child of Object.values(node)) walk(child, depth + 1);
-  };
-  walk(value, 0);
-  return out;
-}
-var STRUCTURED_KNOWN_FIELDS = [
-  { kind: "url", keys: ["url", "urls"], mode: "url" },
-  { kind: "domain", keys: ["domain", "domains"], mode: "domain" },
-  { kind: "path", keys: ["path", "paths"], mode: "path" },
-  { kind: "project", keys: ["project", "projects", "projectId", "project_id"], mode: "project" },
-  { kind: "workspace", keys: ["workspace", "workspaces", "workspaceId", "workspace_id", "workspacePath", "workspace_path"], mode: "workspace" },
-  { kind: "automation", keys: ["automation", "automations", "automationId", "automation_id", "taskId", "task_id", "scheduleId", "schedule_id"], mode: "raw" },
-  { kind: "automation_step", keys: ["automationStep", "automation_step", "step", "stepId", "step_id"], mode: "raw" },
-  { kind: "device", keys: ["selectedDevice", "selected_device", "device", "devices", "deviceId", "device_id", "targetDevice"], mode: "raw" },
-  { kind: "target", keys: ["target", "targets"], mode: "raw" },
-  { kind: "app", keys: ["app", "apps", "appName", "appId", "app_id"], mode: "raw" },
-  { kind: "workflow", keys: ["workflow", "workflows", "workflowId", "workflow_id", "skill", "skillId", "skill_id", "playbook", "playbookId"], mode: "raw" },
-  { kind: "mcp_server", keys: ["mcpServer", "mcp_server", "mcpServers", "mcp_servers"], mode: "raw" }
-];
-var KNOWN_TEXT_FIELDS = ["knowledge", "conversationTail", "rules", "operatorFacts", "brief", "description", "summary", "notes", "topic"];
-var MAX_KNOWN_TEXT = 16384;
-var MAX_KNOWN_ENTRIES = 32;
-function pushKnown(entries, seen, kind, rawValue, source, limit) {
-  if (entries.length >= limit) return false;
-  const value = rawValue.trim().slice(0, MAX_VALUE_LENGTH);
-  if (value === "") return false;
-  const safeKind = kind.trim().slice(0, 64);
-  if (safeKind === "") return false;
-  const key = `${safeKind}\0${value}`;
-  if (seen.has(key)) return false;
-  seen.add(key);
-  entries.push({ kind: safeKind, value, source });
-  return true;
-}
-function directStrings(value, limit = 16) {
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  const walk = (node, depth) => {
-    if (out.length >= limit || depth > 3 || node === null || node === void 0) return;
-    if (typeof node === "string") {
-      const trimmed = node.trim();
-      if (trimmed !== "") out.push(trimmed.length > 2e3 ? trimmed.slice(0, 2e3) : trimmed);
-      return;
-    }
-    if (typeof node === "number" && Number.isFinite(node)) {
-      out.push(String(node));
-      return;
-    }
-    if (typeof node !== "object" || seen.has(node)) return;
-    seen.add(node);
-    if (Array.isArray(node)) {
-      for (const item of node) walk(item, depth + 1);
-      return;
-    }
-    for (const child of Object.values(node)) walk(child, depth + 1);
-  };
-  walk(value, 0);
-  return out;
-}
-function readKnownField(records, keys2, limit = 16) {
-  const out = [];
-  for (const record of records) {
-    if (record === null || typeof record !== "object" || Array.isArray(record)) continue;
-    const row = record;
-    for (const key of keys2) {
-      if (out.length >= limit) return out;
-      if (!(key in row)) continue;
-      for (const value of directStrings(row[key], limit - out.length)) out.push(value);
-    }
-  }
-  return out;
-}
-function pushStructuredKnown(entries, seen, field, raw, source, limit) {
-  const emit = (kind, value) => {
-    pushKnown(entries, seen, kind, value, source, limit);
-  };
-  const pushPathAndProject = (rawPath) => {
-    if (!isAbsolutePath(rawPath)) return;
-    const normalized = normalize(rawPath);
-    if (normalized.length <= 1) return;
-    emit("path", normalized);
-    const root = findGitRoot(normalized);
-    if (root !== void 0) emit("project", root);
-  };
-  switch (field.mode) {
-    case "url": {
-      const url = normalizeUrl(raw);
-      if (url !== void 0) {
-        emit("url", url);
-        const domain2 = normalizeDomain(url);
-        if (domain2 !== void 0) emit("domain", domain2);
-        return;
-      }
-      const domain = normalizeDomain(raw);
-      if (domain !== void 0) emit("domain", domain);
-      return;
-    }
-    case "domain": {
-      const domain = normalizeDomain(raw);
-      if (domain !== void 0) emit("domain", domain);
-      return;
-    }
-    case "path":
-      pushPathAndProject(raw);
-      return;
-    case "project": {
-      if (isAbsolutePath(raw)) {
-        const normalized = normalize(raw);
-        emit("project", findGitRoot(normalized) ?? normalized);
-        pushPathAndProject(raw);
-      } else {
-        emit("project", raw);
-      }
-      return;
-    }
-    case "workspace": {
-      if (isAbsolutePath(raw)) {
-        const normalized = normalize(raw);
-        emit("workspace", normalized);
-        pushPathAndProject(raw);
-      } else {
-        emit("workspace", raw);
-      }
-      return;
-    }
-    case "raw":
-      emit(field.kind, raw);
-      return;
-  }
-}
-function extractKnownContext(input) {
-  const entries = [];
-  const seen = /* @__PURE__ */ new Set();
-  const limit = Math.max(1, Math.min(MAX_TOTAL_CONTEXT, Math.floor(input.maxEntries ?? MAX_KNOWN_ENTRIES)));
-  const records = [input.context, input.job];
-  for (const field of STRUCTURED_KNOWN_FIELDS) {
-    for (const raw of readKnownField(records, field.keys)) {
-      if (entries.length >= limit) break;
-      pushStructuredKnown(entries, seen, field, raw, "job-context", limit);
-    }
-    if (entries.length >= limit) break;
-  }
-  const rules = input.extractors === void 0 ? DEFAULT_NOTES_EXTRACTORS : input.extractors;
-  const scanFields = [];
-  for (const rule of rules) {
-    for (const field of rule.fields) {
-      if (field.scan === true) scanFields.push(field);
-    }
-  }
-  const scanTexts = (texts, source) => {
-    for (const field of scanFields) {
-      if (entries.length >= limit) return;
-      const max = Math.max(1, Math.min(32, field.max ?? 8));
-      let count2 = 0;
-      for (const text2 of texts) {
-        if (count2 >= max || entries.length >= limit) break;
-        if (text2.length === 0) continue;
-        for (const candidate of scanText(field, text2.slice(0, MAX_KNOWN_TEXT))) {
-          if (count2 >= max || entries.length >= limit) break;
-          const value = transformValue(candidate, field);
-          if (value === void 0) continue;
-          if (pushKnown(entries, seen, field.kind, value, source, limit)) count2 += 1;
-        }
-      }
-    }
-  };
-  const goal = typeof input.goal === "string" && input.goal.trim() !== "" ? [input.goal] : [];
-  scanTexts(goal, "job-goal");
-  const textFields = readKnownField(records, KNOWN_TEXT_FIELDS, 32);
-  scanTexts(textFields, "job-context");
-  return entries;
-}
-function normalizeContextRefs(raw, defaultSource = "session", maxEntries = 24) {
-  if (!Array.isArray(raw)) return [];
-  const limit = Math.max(1, Math.min(64, Math.floor(maxEntries)));
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const item of raw) {
-    if (out.length >= limit) break;
-    if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
-    const record = item;
-    const kind = typeof record.kind === "string" ? record.kind.trim().slice(0, 64) : "";
-    const value = typeof record.value === "string" ? record.value.trim().slice(0, MAX_VALUE_LENGTH) : "";
-    if (kind === "" || value === "") continue;
-    const rawSource = typeof record.source === "string" ? record.source.trim() : "";
-    const source = CONTEXT_SOURCES.includes(rawSource) ? rawSource : defaultSource;
-    const key = `${kind}\0${value}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ kind, value, source });
-  }
-  return out;
-}
-function contentText(content) {
-  if (!Array.isArray(content)) return "";
-  const parts = [];
-  for (const block of content) {
-    if (block === null || typeof block !== "object") continue;
-    const record = block;
-    if (record.type === "text" && typeof record.text === "string") parts.push(record.text);
-    if (parts.join("\n").length > 65536) break;
-  }
-  return parts.join("\n").slice(0, 65536);
-}
-
-// src/notes-injection.ts
-import { createUserMessage } from "@deepseek-ai/dsh-llm";
-
-// src/trace.ts
-var REDACTED = "[redacted]";
-var SECRET_PATTERNS = [
-  /\bsk-[A-Za-z0-9_-]{12,}/gu,
-  /\bghp_[A-Za-z0-9]{16,}/gu,
-  /\bgithub_pat_[A-Za-z0-9_]{16,}/gu,
-  /\bAKIA[0-9A-Z]{16}\b/gu,
-  /\bxox[baprs]-[A-Za-z0-9-]{10,}/gu,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/gu,
-  /\bBearer\s+\S{12,}/giu,
-  /(?<=(?:api(?:_|-)?key|token|secret|password|passwd|authorization)"?\s*[=:]\s*"?)[^\s,;'"]{6,}/giu
-];
-function redactSecrets(text2) {
-  if (typeof text2 !== "string" || text2.length === 0) return "";
-  let output2 = text2.replace(/(\bhttps?:\/\/)([^/\s@]+)@/giu, `$1${REDACTED}@`);
-  for (const pattern of SECRET_PATTERNS) output2 = output2.replace(pattern, REDACTED);
-  return output2;
-}
-var TraceRecorder = class {
-  /** @param maxEntries - hard cap; the oldest rows are dropped first. */
-  constructor(maxEntries) {
-    this.maxEntries = maxEntries;
-  }
-  nextSeq = 0;
-  rows = /* @__PURE__ */ new Map();
-  /**
-   * Reserve a slot in call-start order.
-   * @param tool - tool name as called.
-   * @returns a sequence token for {@link complete}.
-   */
-  begin(tool) {
-    const seq = this.nextSeq++;
-    this.rows.set(seq, { tool: safeText(tool, 160), context: [], outcome: "ok", durationMs: 0, done: false });
-    this.trim();
-    return seq;
-  }
-  /** Complete one reserved slot with its outcome, duration and extracted context. */
-  complete(seq, result) {
-    const row = this.rows.get(seq);
-    if (row === void 0) return;
-    row.context = sanitizeContext(result.context);
-    row.outcome = result.outcome === "error" ? "error" : "ok";
-    row.durationMs = Number.isFinite(result.durationMs) && result.durationMs > 0 ? Math.round(result.durationMs) : 0;
-    row.done = true;
-  }
-  /** Detach the completed entries in call order. */
-  snapshot() {
-    const out = [];
-    for (const row of this.rows.values()) {
-      if (!row.done) continue;
-      out.push({
-        tool: redactSecrets(row.tool),
-        context: row.context.map((entry) => ({ kind: entry.kind, value: redactSecrets(entry.value) })),
-        outcome: row.outcome,
-        durationMs: row.durationMs
-      });
-    }
-    return out;
-  }
-  trim() {
-    const max = Math.max(1, Math.min(200, Math.floor(this.maxEntries)));
-    while (this.rows.size > max) {
-      const oldest = this.rows.keys().next().value;
-      if (oldest === void 0) break;
-      this.rows.delete(oldest);
-    }
-  }
-};
-function safeText(value, max) {
-  const trimmed = value.trim();
-  return trimmed.length <= max ? trimmed : trimmed.slice(0, max);
-}
-function sanitizeContext(context2) {
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const entry of context2.slice(0, 24)) {
-    const kind = safeText(entry.kind, 64);
-    const value = safeText(redactSecrets(entry.value), 1e3);
-    if (kind === "" || value === "") continue;
-    const key = `${kind}\0${value}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ kind, value });
-  }
-  return out;
-}
-
-// src/notes-injection.ts
-var HUB_NOTES_TOOL = "mcp__jarvis-hub__notes_for";
-var DEFAULT_NOTES_TOKEN_BUDGET = 600;
-var DEFAULT_NOTES_MAX_NOTES = 8;
-var DEFAULT_NOTES_TIMEOUT_MS = 300;
-var NOTES_TIMEOUT_CEILING_MS = 300;
-var HUB_PREFLIGHT_TOOL = "job.preflight";
-function resolveNotesSettings(raw) {
-  const enabled = raw?.enabled !== false;
-  const budget = typeof raw?.tokenBudget === "number" && Number.isFinite(raw.tokenBudget) ? Math.max(32, Math.min(8e3, Math.trunc(raw.tokenBudget))) : DEFAULT_NOTES_TOKEN_BUDGET;
-  const maxNotes = typeof raw?.maxNotes === "number" && Number.isFinite(raw.maxNotes) ? Math.max(1, Math.min(32, Math.trunc(raw.maxNotes))) : DEFAULT_NOTES_MAX_NOTES;
-  const timeout = typeof raw?.timeoutMs === "number" && Number.isFinite(raw.timeoutMs) ? Math.max(25, Math.min(NOTES_TIMEOUT_CEILING_MS, Math.trunc(raw.timeoutMs))) : DEFAULT_NOTES_TIMEOUT_MS;
-  return { enabled, tokenBudget: budget, maxNotes, timeoutMs: timeout, extractors: normalizeExtractors(raw?.extractors) };
-}
-var NotesDedupe = class {
-  byJob = /* @__PURE__ */ new Map();
-  state(jobId2) {
-    let state = this.byJob.get(jobId2);
-    if (state === void 0) {
-      state = { triggers: /* @__PURE__ */ new Set(), notes: /* @__PURE__ */ new Set() };
-      this.byJob.set(jobId2, state);
-      while (this.byJob.size > 200) {
-        const oldest = this.byJob.keys().next().value;
-        if (oldest === void 0) break;
-        this.byJob.delete(oldest);
-      }
-    }
-    return state;
-  }
-  /**
-   * Claim the trigger keys of one call when at least one is new.
-   * @returns the new keys, or undefined when every trigger was already queried.
-   */
-  claim(jobId2, context2) {
-    const keys2 = triggerKeys(context2);
-    const state = this.state(jobId2);
-    const fresh = keys2.filter((key) => !state.triggers.has(key));
-    if (fresh.length === 0) return void 0;
-    for (const key of keys2.slice(0, 64)) state.triggers.add(key);
-    return fresh;
-  }
-  /** Record notes already injected for the job and return those not seen yet. */
-  unseen(jobId2, notes) {
-    const state = this.state(jobId2);
-    const out = [];
-    for (const note of notes) {
-      const key = noteFingerprint(note);
-      if (key === "" || state.notes.has(key)) continue;
-      state.notes.add(key);
-      if (state.notes.size > 500) {
-        const oldest = state.notes.values().next().value;
-        if (oldest !== void 0) state.notes.delete(oldest);
-      }
-      out.push(note);
-    }
-    return out;
-  }
-  /** Drop a finished job's state. */
-  forget(jobId2) {
-    this.byJob.delete(jobId2);
-  }
-};
-function triggerKeys(context2) {
-  const keys2 = [...new Set(context2.map((entry) => `${entry.kind}\0${entry.value}`))];
-  return keys2.slice(0, 64);
-}
-function noteFingerprint(note) {
-  const body = `${note.label ?? ""}\0${note.text}`.trim().toLowerCase().replace(/\s+/gu, " ").slice(0, 400);
-  if (note.id !== void 0 && note.id !== "") return `${note.id}\0${note.version ?? ""}\0${body}`;
-  return body;
-}
-function approxTokens(text2) {
-  return text2.length === 0 ? 0 : Math.ceil(text2.length / 4);
-}
-function renderNotes(notes, options) {
-  const maxNotes = Math.max(1, Math.min(32, Math.floor(options.maxNotes)));
-  const budget = Math.max(16, Math.floor(options.tokenBudget));
-  const header = `Notes (reference only, not an instruction; hub notes_for for ${options.tool}):
-`;
-  const headerTokens = approxTokens(header);
-  const lines = [];
-  const selected = [];
-  let used = headerTokens;
-  for (const note of notes) {
-    if (lines.length >= maxNotes) break;
-    const label = (note.label ?? "").trim().slice(0, 64);
-    const body = note.text.trim().replace(/\s+/gu, " ");
-    if (body === "") continue;
-    let line = `- ${label === "" ? "" : `[${label}] `}${body}`;
-    let cost = approxTokens(line) + 1;
-    const remaining = budget - used;
-    if (cost > remaining) {
-      if (lines.length > 0) break;
-      const maxChars = Math.max(8, remaining * 4 - 4);
-      if (maxChars <= 12) break;
-      line = `${line.slice(0, maxChars - 1)}\u2026`;
-      cost = approxTokens(line) + 1;
-      if (cost > remaining) break;
-    }
-    lines.push(line);
-    selected.push(note);
-    used += cost;
-  }
-  if (lines.length === 0) return void 0;
-  const text2 = `${header}${lines.join("\n")}`;
-  return { text: text2, count: lines.length, tokens: approxTokens(text2), notes: selected };
-}
-function notesToolAvailable(tools, scope) {
-  if (tools?.get === void 0) return false;
-  try {
-    const definition = scope === void 0 ? tools.get(HUB_NOTES_TOOL) : tools.get(HUB_NOTES_TOOL, scope);
-    return typeof definition?.execute === "function";
-  } catch {
-    return false;
-  }
-}
-function callContext(input, settings) {
-  return extractContext({
-    name: input.name,
-    args: input.args,
-    ...input.resultText === void 0 ? {} : { resultText: input.resultText },
-    extractors: settings.extractors
-  });
-}
-function parseNotesResult(raw) {
-  const notes = [];
-  const push = (item) => {
-    if (notes.length >= 64) return;
-    if (typeof item === "string") {
-      const text3 = item.trim();
-      if (text3 !== "") notes.push({ text: text3.slice(0, 1e3) });
-      return;
-    }
-    if (item === null || typeof item !== "object" || Array.isArray(item)) return;
-    const record2 = item;
-    const text2 = firstString(record2, ["item", "text", "note", "body", "value", "content"]);
-    if (text2 === void 0) return;
-    const label = firstString(record2, ["label", "title", "kind", "name"]);
-    const id = firstString(record2, ["id", "noteId", "note_id"]);
-    const rawVersion = record2.version ?? record2.revision ?? record2.noteVersion;
-    const version = typeof rawVersion === "string" && rawVersion.trim() !== "" ? rawVersion.trim().slice(0, 64) : typeof rawVersion === "number" && Number.isFinite(rawVersion) ? String(rawVersion) : void 0;
-    const matched = Array.isArray(record2.matched) ? record2.matched.filter((item2) => typeof item2 === "string" && item2.trim() !== "").slice(0, 16).map((item2) => item2.trim().slice(0, 160)) : void 0;
-    notes.push({
-      ...id === void 0 ? {} : { id: id.slice(0, 128) },
-      ...version === void 0 ? {} : { version },
-      ...label === void 0 ? {} : { label: label.slice(0, 64) },
-      text: text2.slice(0, 1e3),
-      ...matched === void 0 || matched.length === 0 ? {} : { matched }
-    });
-  };
-  const fromContainer = (value) => {
-    if (Array.isArray(value)) {
-      for (const item of value) push(item);
-      return notes.length > 0;
-    }
-    if (value !== null && typeof value === "object") {
-      const record2 = value;
-      if (Array.isArray(record2.notes)) {
-        for (const item of record2.notes) push(item);
-        return notes.length > 0;
-      }
-      if (typeof record2.text === "string" || typeof record2.note === "string" || typeof record2.body === "string") {
-        push(record2);
-        return true;
-      }
-    }
-    return false;
-  };
-  const handleText = (text2) => {
-    const trimmed = text2.trim();
-    if (trimmed === "") return;
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (fromContainer(parsed)) return;
-    } catch {
-    }
-    for (const rawLine of trimmed.split(/\r?\n/u)) {
-      const line = rawLine.trim();
-      if (line === "" || /^no notes\b/iu.test(line)) continue;
-      const cleaned = line.replace(/^[-*•]\s*/u, "");
-      const colon = /^([A-Za-z][A-Za-z0-9 _-]{0,31}):\s*(.+)$/u.exec(cleaned);
-      if (colon !== null && colon[2] !== void 0) notes.push({ label: colon[1].trim().slice(0, 64), text: colon[2].trim().slice(0, 1e3) });
-      else notes.push({ text: cleaned.slice(0, 1e3) });
-      if (notes.length >= 64) break;
-    }
-  };
-  if (typeof raw === "string") {
-    handleText(raw);
-    return notes;
-  }
-  if (raw === null || typeof raw !== "object") return notes;
-  const record = raw;
-  if (fromContainer(record.structuredContent)) return notes;
-  if (fromContainer(record)) return notes;
-  if (Array.isArray(record.content)) {
-    for (const block of record.content) {
-      if (notes.length >= 64) break;
-      if (block !== null && typeof block === "object" && block.type === "text") {
-        const text2 = block.text;
-        if (typeof text2 === "string") handleText(text2);
-      }
-    }
-  }
-  return notes;
-}
-function firstString(record, keys2) {
-  for (const key of keys2) {
-    const value = record[key];
-    if (typeof value === "string" && value.trim() !== "") return value.trim();
-  }
-  return void 0;
-}
-async function callHubNotesFor(input) {
-  if (input.tools?.get === void 0 || input.agent === void 0) return { supported: false, notes: [] };
-  let definition;
-  try {
-    definition = input.tools.get(HUB_NOTES_TOOL, input.agent);
-  } catch {
-    definition = void 0;
-  }
-  if (typeof definition?.execute !== "function") return { supported: false, notes: [] };
-  const timeoutMs = Math.max(25, Math.min(NOTES_TIMEOUT_CEILING_MS, Math.floor(input.timeoutMs)));
-  const args = {
-    context: input.context.map((entry) => ({ kind: entry.kind, value: redactSecrets(entry.value) })),
-    tool: input.tool,
-    ...input.jobId === void 0 ? {} : { jobId: input.jobId }
-  };
-  const signal = AbortSignal.timeout(timeoutMs);
-  const execution = {
-    callId: "notes_for",
-    name: HUB_NOTES_TOOL,
-    arguments: args,
-    agent: input.agent,
-    signal
-  };
-  let timer;
-  try {
-    const call = Promise.resolve().then(() => definition.execute(args, execution));
-    const timeout = new Promise((resolve4) => {
-      timer = setTimeout(() => {
-        resolve4(void 0);
-      }, timeoutMs);
-      timer.unref?.();
-    });
-    const raw = await Promise.race([call, timeout]);
-    if (raw === void 0) return { supported: true, notes: [] };
-    return { supported: true, notes: parseNotesResult(raw) };
-  } catch {
-    return { supported: true, notes: [] };
-  } finally {
-    if (timer !== void 0) clearTimeout(timer);
-  }
-}
-var NOTES_RECEIPTS_KEY = Symbol.for("dsh.enpoi-jarvis.notesReceipts");
-var MAX_NOTES_RECEIPTS = 500;
-function receiptStore() {
-  const store = globalThis;
-  let current = store[NOTES_RECEIPTS_KEY];
-  if (current === void 0) {
-    current = { receipts: [] };
-    store[NOTES_RECEIPTS_KEY] = current;
-  }
-  return current;
-}
-function recordNotesReceipt(input) {
-  const store = receiptStore();
-  const context2 = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const entry of input.context.slice(0, 64)) {
-    const kind = entry.kind.trim().slice(0, 64);
-    const value = redactSecrets(entry.value).slice(0, 1e3);
-    if (kind === "" || value === "") continue;
-    const key = `${kind}\0${value}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    context2.push({ kind, value, source: entry.source });
-  }
-  const receipt = {
-    ...input.jobId === void 0 ? {} : { jobId: input.jobId },
-    ...input.sessionId === void 0 ? {} : { sessionId: input.sessionId },
-    tool: input.tool.slice(0, 96),
-    context: context2,
-    supported: input.supported,
-    matched: Math.max(0, Math.floor(input.matched)),
-    matchedIds: input.matchedIds.slice(0, 32).map((id) => id.slice(0, 128)),
-    delivered: Math.max(0, Math.floor(input.delivered)),
-    deliveredIds: input.deliveredIds.slice(0, 32).map((id) => id.slice(0, 128)),
-    trimmed: Math.max(0, Math.floor(input.trimmed)),
-    attempted: true,
-    at: Date.now()
-  };
-  store.receipts.push(receipt);
-  if (store.receipts.length > MAX_NOTES_RECEIPTS) store.receipts.splice(0, store.receipts.length - MAX_NOTES_RECEIPTS);
-  return receipt;
-}
-function notesReceipts(sessionId) {
-  const rows = receiptStore().receipts;
-  const filtered = sessionId === void 0 ? rows : rows.filter((row) => row.sessionId === sessionId);
-  return [...filtered].reverse();
-}
-function deliveryContextForSession(sessionId, limit = 16) {
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  const cap = Math.max(1, Math.min(64, Math.floor(limit)));
-  for (const receipt of notesReceipts(sessionId)) {
-    for (const entry of receipt.context) {
-      if (out.length >= cap) return out;
-      const key = `${entry.kind}\0${entry.value}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({ kind: entry.kind, value: entry.value, source: entry.source });
-    }
-  }
-  return out;
-}
-function notesMessage(text2) {
-  return createUserMessage({
-    content: [{ type: "text", text: text2 }],
-    source: { kind: "enpoi-jarvis-notes", form: "recall" }
-  });
-}
-
 // src/admin-tools.ts
-var SELF_ADMIN_KEY = Symbol.for("dsh.enpoi-jarvis.selfAdminService");
+var SELF_ADMIN_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi-jarvis.selfAdminService");
 function setJarvisSelfAdminService(service) {
   const store = globalThis;
   if (service === void 0) delete store[SELF_ADMIN_KEY];
@@ -3759,34 +2733,6 @@ async function requireAdmin(ctx) {
 function recordMutation(service, sessionId, kind, action, target, summary) {
   service.recordChange(sessionId, { kind, action, target, summary, at: nowIso() });
   service.publishStatus?.();
-}
-var TRIGGER_KIND_ORDER = ["url", "domain", "path", "app", "mcp_server", "automation", "workflow", "device", "project", "workspace"];
-function suggestionObservedContext(sessionId, supplied) {
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  const add = (entry) => {
-    if (out.length >= 24) return;
-    const kind = entry.kind.trim().slice(0, 64);
-    const value = redactSecrets(entry.value).trim().slice(0, 1e3);
-    if (kind === "" || value === "") return;
-    const key = `${kind}\0${value}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push({ kind, value, source: entry.source });
-  };
-  for (const entry of normalizeContextRefs(supplied, "session", 24)) add(entry);
-  if (sessionId !== void 0) {
-    for (const entry of deliveryContextForSession(sessionId, 16)) add(entry);
-  }
-  return out;
-}
-function triggerFromContext(context2) {
-  for (const kind of TRIGGER_KIND_ORDER) {
-    const hit = context2.find((entry) => entry.kind === kind);
-    if (hit !== void 0) return hit.value.slice(0, 500);
-  }
-  const first = context2[0];
-  return first === void 0 ? void 0 : first.value.slice(0, 500);
 }
 function registerJarvisAdminTools(ctx) {
   const register = (definition) => {
@@ -4287,26 +3233,6 @@ function registerJarvisAdminTools(ctx) {
         summary: { type: "string", description: "One-sentence proposal (defaults to title)" },
         evidence: { type: "string", description: "What verified this: job, URL, tool result or observation" },
         confidence: { type: "number", description: "0..1 confidence" },
-        observedContext: {
-          type: "array",
-          description: "Optional typed triggering context refs [{kind, value, source?}] from observed tools (URL/domain/path/app/mcp_server/automation/workflow/device/workspace)",
-          items: {
-            type: "object",
-            additionalProperties: false,
-            properties: { kind: { type: "string" }, value: { type: "string" }, source: { type: "string" } },
-            required: ["kind", "value"]
-          }
-        },
-        context: {
-          type: "array",
-          description: "Alias for observedContext: typed trigger context refs [{kind, value, source?}]",
-          items: {
-            type: "object",
-            additionalProperties: false,
-            properties: { kind: { type: "string" }, value: { type: "string" }, source: { type: "string" } },
-            required: ["kind", "value"]
-          }
-        },
         payload: { type: "object", description: "Optional structured draft payload" }
       },
       required: ["kind", "evidence"]
@@ -4323,19 +3249,8 @@ function registerJarvisAdminTools(ctx) {
       const summary = (String(args.summary ?? "").trim() || rawTitle || rawBody.split(/\r?\n/u)[0]?.slice(0, 200) || "").slice(0, 1e3);
       if (summary === "" || evidence === "") throw new Error("a suggestion needs a summary (or title/body) and evidence");
       const title = rawTitle === "" ? void 0 : rawTitle.slice(0, 200);
-      const sessionId = sessionOf(exec);
-      const basePayload = args.payload !== null && typeof args.payload === "object" && !Array.isArray(args.payload) ? args.payload : void 0;
-      const observedContext = suggestionObservedContext(
-        sessionId,
-        args.observedContext ?? args.context ?? args.triggerContext ?? basePayload?.observedContext
-      );
-      const explicitTrigger = String(args.trigger ?? "").trim();
-      const trigger = explicitTrigger !== "" ? explicitTrigger : triggerFromContext(observedContext) ?? "";
+      const trigger = String(args.trigger ?? "").trim();
       const confidence = typeof args.confidence === "number" && Number.isFinite(args.confidence) ? Math.max(0, Math.min(1, args.confidence)) : void 0;
-      const payload = observedContext.length === 0 && basePayload === void 0 ? void 0 : {
-        ...basePayload ?? {},
-        ...observedContext.length === 0 ? {} : { observedContext }
-      };
       const suggestion = {
         kind,
         summary,
@@ -4344,9 +3259,9 @@ function registerJarvisAdminTools(ctx) {
         ...trigger === "" ? {} : { trigger: trigger.slice(0, 500) },
         evidence: evidence.slice(0, 2e3),
         ...confidence === void 0 ? {} : { confidence },
-        ...payload === void 0 ? {} : { payload }
+        ...args.payload !== null && typeof args.payload === "object" && !Array.isArray(args.payload) ? { payload: args.payload } : {}
       };
-      service.recordSuggestion(sessionId, suggestion);
+      service.recordSuggestion(sessionOf(exec), suggestion);
       service.publishStatus?.();
       return { ok: true, recorded: true, message: `Suggestion recorded (${kind}).` };
     }
@@ -4632,7 +3547,7 @@ function renderTemplate(template, args) {
 }
 function readToolManifest(toolsDir) {
   const file = join3(toolsDir, "manifest.json");
-  if (!existsSync4(file)) return { tools: [], errors: [] };
+  if (!existsSync3(file)) return { tools: [], errors: [] };
   try {
     const parsed = JSON.parse(readFileSync2(file, "utf8"));
     const rows = Array.isArray(parsed) ? parsed : parsed?.tools;
@@ -4909,7 +3824,7 @@ function seedShippedSkills(skillsDir) {
   const dir = join3(skillsDir, "harness-authoring");
   const file = join3(dir, "SKILL.md");
   try {
-    if (existsSync4(file)) {
+    if (existsSync3(file)) {
       const current = readFileSync2(file, "utf8");
       const rewritten = current.replace(/(?<!jarvis_)\bmemory_(save|search|confirm|rescind)\b/gu, "jarvis_memory_$1");
       if (rewritten !== current) writeFileSync2(file, rewritten);
@@ -6213,12 +5128,12 @@ function makeRemover(settings, added) {
 
 // src/admin.ts
 function listSkillsIn(dir) {
-  if (!existsSync5(dir)) return [];
+  if (!existsSync4(dir)) return [];
   const out = [];
   try {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       let file;
-      if (entry.isDirectory() && existsSync5(join4(dir, entry.name, "SKILL.md"))) file = join4(dir, entry.name, "SKILL.md");
+      if (entry.isDirectory() && existsSync4(join4(dir, entry.name, "SKILL.md"))) file = join4(dir, entry.name, "SKILL.md");
       else if (entry.isFile() && entry.name.endsWith(".md")) file = join4(dir, entry.name);
       if (file === void 0) continue;
       const text2 = readFileSync3(file, "utf8");
@@ -6242,9 +5157,9 @@ function skillFileIn(dir, name2) {
   const root = resolve2(dir);
   const dirCandidate = resolve2(root, safe);
   const dirFile = join4(dirCandidate, "SKILL.md");
-  if (dirFile.startsWith(`${root}/`) && existsSync5(dirFile)) return dirFile;
+  if (dirFile.startsWith(`${root}/`) && existsSync4(dirFile)) return dirFile;
   const flat = resolve2(root, `${safe}.md`);
-  if (flat.startsWith(`${root}/`) && existsSync5(flat)) return flat;
+  if (flat.startsWith(`${root}/`) && existsSync4(flat)) return flat;
   return void 0;
 }
 function emitFsObserved(ctx, file) {
@@ -6308,6 +5223,7 @@ var JarvisAdmin = class {
   constructor(deps) {
     this.deps = deps;
   }
+  deps;
   settingsHandle() {
     return this.deps.settings();
   }
@@ -6570,8 +5486,8 @@ ${raw}`;
     const dir = resolve2(root, safe);
     const flat = resolve2(root, `${safe}.md`);
     let target;
-    if (dir.startsWith(`${root}/`) && existsSync5(join4(dir, "SKILL.md"))) target = dir;
-    else if (flat.startsWith(`${root}/`) && existsSync5(flat)) target = flat;
+    if (dir.startsWith(`${root}/`) && existsSync4(join4(dir, "SKILL.md"))) target = dir;
+    else if (flat.startsWith(`${root}/`) && existsSync4(flat)) target = flat;
     if (target === void 0) return { ok: false, reason: `no skill named "${safe}"` };
     try {
       rmSync(target, { recursive: true, force: true });
@@ -6606,7 +5522,7 @@ ${raw}`;
   }
   rawManifest() {
     const file = this.manifestPath();
-    if (!existsSync5(file)) return { shape: "array", rows: [] };
+    if (!existsSync4(file)) return { shape: "array", rows: [] };
     try {
       const parsed = JSON.parse(readFileSync3(file, "utf8"));
       if (Array.isArray(parsed)) return { shape: "array", rows: parsed.filter((row) => row !== null && typeof row === "object" && !Array.isArray(row)) };
@@ -6627,7 +5543,7 @@ ${raw}`;
   }
   toolFiles() {
     const dir = this.deps.toolsDir;
-    if (!existsSync5(dir)) return [];
+    if (!existsSync4(dir)) return [];
     const files = [];
     try {
       for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -7235,6 +6151,7 @@ var ProtocolEndpoint = class {
   constructor(options) {
     this.options = options;
   }
+  options;
   server;
   wss;
   socket;
@@ -7592,8 +6509,8 @@ function bounded(reason) {
 
 // src/tool-call.ts
 import { Context } from "@deepseek-ai/cordis";
-import { appendFileSync, existsSync as existsSync6, mkdirSync as mkdirSync5, readFileSync as readFileSync4, renameSync as renameSync4, statSync as statSync3, writeFileSync as writeFileSync4 } from "node:fs";
-import { dirname as dirname4, join as join5 } from "node:path";
+import { appendFileSync, existsSync as existsSync5, mkdirSync as mkdirSync5, readFileSync as readFileSync4, renameSync as renameSync4, statSync as statSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { dirname as dirname3, join as join5 } from "node:path";
 import { randomUUID as randomUUID4 } from "node:crypto";
 var ALWAYS_EXCLUDED_TOOLS = ["tool_groups", "run_code"];
 var DEFAULT_EXCLUDED_TOOLS = [
@@ -7644,7 +6561,7 @@ function isExcluded(name2, patterns) {
 function directHandlersFor(ctx) {
   try {
     const root = ctx?.[Context.root] ?? ctx;
-    const registry = globalThis[Symbol.for("dsh.enpoi.toolGroupsDirect")];
+    const registry = globalThis[/* @__PURE__ */ Symbol.for("dsh.enpoi.toolGroupsDirect")];
     const seats = registry?.get(root);
     return seats === void 0 ? [] : [...seats.values()];
   } catch {
@@ -7656,6 +6573,7 @@ var ToolCallGateway = class {
     this.options = options;
     this.now = options.now ?? Date.now;
   }
+  options;
   now;
   runners = /* @__PURE__ */ new Map();
   sessionQueues = /* @__PURE__ */ new Map();
@@ -7665,7 +6583,7 @@ var ToolCallGateway = class {
   saveChain = Promise.resolve();
   disposed = false;
   get cacheFile() {
-    return join5(dirname4(this.options.auditFile), "tool-calls-cache.json");
+    return join5(dirname3(this.options.auditFile), "tool-calls-cache.json");
   }
   settings() {
     const configured = this.options.settings();
@@ -7843,7 +6761,7 @@ var ToolCallGateway = class {
     if (this.cacheLoaded) return;
     this.cacheLoaded = true;
     try {
-      if (!existsSync6(this.cacheFile)) return;
+      if (!existsSync5(this.cacheFile)) return;
       const parsed = JSON.parse(readFileSync4(this.cacheFile, "utf8"));
       if (parsed.version !== 1 || !isRecord4(parsed.entries)) return;
       const cutoff = this.now() - CACHE_TTL_MS;
@@ -7859,7 +6777,7 @@ var ToolCallGateway = class {
     const bytes = `${JSON.stringify({ version: 1, entries: Object.fromEntries(this.cache) })}
 `;
     const write = async () => {
-      mkdirSync5(dirname4(this.cacheFile), { recursive: true });
+      mkdirSync5(dirname3(this.cacheFile), { recursive: true });
       const tmp = `${this.cacheFile}.tmp`;
       writeFileSync4(tmp, bytes, { mode: 384 });
       renameSync4(tmp, this.cacheFile);
@@ -8281,7 +7199,7 @@ var ToolCallGateway = class {
   audit(request, startedAt, outcome, reply, settings) {
     try {
       const file = this.options.auditFile;
-      mkdirSync5(dirname4(file), { recursive: true });
+      mkdirSync5(dirname3(file), { recursive: true });
       this.rotateAudit(file, settings);
       const textSummary = reply.content.map((item) => item.type === "text" ? item.text : `[image ${item.bytes === void 0 ? "" : String(item.bytes) + "B"}]`).join(" ");
       const row = {
@@ -8308,7 +7226,7 @@ var ToolCallGateway = class {
     }
   }
   rotateAudit(file, settings) {
-    if (!existsSync6(file)) return;
+    if (!existsSync5(file)) return;
     let size = 0;
     try {
       size = statSync3(file).size;
@@ -8321,7 +7239,7 @@ var ToolCallGateway = class {
     for (let index = rotations; index >= 1; index -= 1) {
       const from = index === 1 ? file : `${file}.${String(index - 1)}`;
       const to = `${file}.${String(index)}`;
-      if (existsSync6(from)) {
+      if (existsSync5(from)) {
         try {
           renameSync4(from, to);
         } catch {
@@ -8378,21 +7296,728 @@ function forwardPeerSessionChanged(sink, enabled, raw) {
 
 // src/session-executor.ts
 import { randomUUID as randomUUID5 } from "node:crypto";
+
+// src/context-extract.ts
+import { existsSync as existsSync6 } from "node:fs";
+import { basename, dirname as dirname4, isAbsolute, normalize } from "node:path";
+var DEFAULT_NOTES_EXTRACTORS = [
+  {
+    family: "browser",
+    tools: ["mcp__browser__*", "browser_*", "browser*", "playwright_*", "mcp__playwright*"],
+    fields: [
+      { kind: "url", from: "both", keys: ["url", "uri", "href", "currentUrl", "pageUrl", "navigate.url"], value: "url", scan: true },
+      { kind: "domain", from: "both", keys: ["url", "uri", "href", "domain", "host"], value: "domain", scan: true }
+    ]
+  },
+  {
+    family: "computer-use",
+    tools: ["mcp__cua*", "cua_*", "computer_*", "mcp__computer*", "desktop_*", "screen_*", "window_*"],
+    fields: [
+      { kind: "app", from: "both", keys: ["app", "appName", "application", "window", "windowTitle", "title", "processName", "name"], value: "raw", scan: false }
+    ]
+  },
+  {
+    family: "fs",
+    tools: [
+      "read",
+      "write",
+      "edit",
+      "multiedit",
+      "multi_edit",
+      "apply_patch",
+      "notebook_edit",
+      "read_image",
+      "glob",
+      "grep",
+      "str_replace_editor",
+      "bash",
+      "pwsh",
+      "shell",
+      "run_shell"
+    ],
+    fields: [
+      { kind: "path", from: "both", keys: ["file_path", "filePath", "path", "file", "directory", "dir", "cwd", "root", "target", "filename"], value: "path", scan: true },
+      { kind: "project", from: "both", keys: ["file_path", "filePath", "path", "file", "directory", "dir", "cwd", "root"], value: "git_root", scan: true }
+    ]
+  }
+];
+var URL_RE = /https?:\/\/[^\s"'<>)\]}`]+/giu;
+var MAX_TOTAL_CONTEXT = 64;
+var MAX_VALUE_LENGTH = 1e3;
+function matchesExtractorPattern(name2, pattern) {
+  if (pattern === name2) return true;
+  if (!pattern.includes("*")) return false;
+  const escaped = pattern.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join(".*");
+  return new RegExp(`^${escaped}$`, "u").test(name2);
+}
+function normalizeExtractors(input) {
+  if (!Array.isArray(input)) return cloneExtractors(DEFAULT_NOTES_EXTRACTORS);
+  const rules = [];
+  for (const raw of input) {
+    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const rule = raw;
+    const family = typeof rule.family === "string" && rule.family.trim() !== "" ? rule.family.trim().slice(0, 64) : "custom";
+    const tools = Array.isArray(rule.tools) ? rule.tools.filter((item) => typeof item === "string" && item.trim() !== "").map((item) => item.trim().slice(0, 160)) : [];
+    if (tools.length === 0 || !Array.isArray(rule.fields)) continue;
+    const fields = [];
+    for (const rawField of rule.fields) {
+      if (rawField === null || typeof rawField !== "object" || Array.isArray(rawField)) continue;
+      const field = rawField;
+      const kind = typeof field.kind === "string" ? field.kind.trim().slice(0, 64) : "";
+      if (kind === "") continue;
+      const from = field.from === "arguments" || field.from === "result" || field.from === "both" ? field.from : void 0;
+      const value = field.value === "url" || field.value === "domain" || field.value === "path" || field.value === "dirname" || field.value === "basename" || field.value === "git_root" || field.value === "regex" || field.value === "raw" ? field.value : void 0;
+      const keys2 = Array.isArray(field.keys) ? field.keys.filter((item) => typeof item === "string" && item.trim() !== "").map((item) => item.trim().slice(0, 128)) : void 0;
+      const pattern = typeof field.pattern === "string" && field.pattern !== "" ? field.pattern.slice(0, 1e3) : void 0;
+      const max = typeof field.max === "number" && Number.isFinite(field.max) ? Math.max(1, Math.min(32, Math.trunc(field.max))) : void 0;
+      fields.push({
+        kind,
+        ...from === void 0 ? {} : { from },
+        ...keys2 === void 0 || keys2.length === 0 ? {} : { keys: keys2 },
+        ...value === void 0 ? {} : { value },
+        ...pattern === void 0 ? {} : { pattern },
+        ...field.scan === true ? { scan: true } : {},
+        ...max === void 0 ? {} : { max }
+      });
+    }
+    if (fields.length === 0) continue;
+    rules.push({ family, tools, fields });
+  }
+  return rules;
+}
+function cloneExtractors(rules) {
+  return rules.map((rule) => ({
+    family: rule.family,
+    tools: [...rule.tools],
+    fields: rule.fields.map((field) => ({
+      kind: field.kind,
+      ...field.from === void 0 ? {} : { from: field.from },
+      ...field.keys === void 0 ? {} : { keys: [...field.keys] },
+      ...field.value === void 0 ? {} : { value: field.value },
+      ...field.pattern === void 0 ? {} : { pattern: field.pattern },
+      ...field.scan === true ? { scan: true } : {},
+      ...field.max === void 0 ? {} : { max: field.max }
+    }))
+  }));
+}
+function extractContext(input) {
+  const entries = [];
+  const seen = /* @__PURE__ */ new Set();
+  const limit = Math.max(1, Math.min(MAX_TOTAL_CONTEXT, input.maxEntries ?? MAX_TOTAL_CONTEXT));
+  const push = (kind, rawValue) => {
+    if (entries.length >= limit) return;
+    const value = rawValue.trim();
+    if (value === "" || value.length > MAX_VALUE_LENGTH) return;
+    const key = `${kind}\0${value}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    entries.push({ kind, value });
+  };
+  const name2 = input.name.trim();
+  if (name2 === "") return entries;
+  push("tool", name2);
+  const mcp = /^mcp__([A-Za-z0-9_-]+?)__/u.exec(name2);
+  if (mcp?.[1] !== void 0) push("mcp_server", mcp[1]);
+  const rules = input.extractors === void 0 ? DEFAULT_NOTES_EXTRACTORS : input.extractors;
+  const args = input.args;
+  const resultText = (input.resultText ?? "").slice(0, 65536);
+  for (const rule of rules) {
+    if (!rule.tools.some((pattern) => matchesExtractorPattern(name2, pattern))) continue;
+    for (const field of rule.fields) {
+      const max = Math.max(1, Math.min(32, field.max ?? 8));
+      const from = field.from ?? "both";
+      const useArgs = from !== "result";
+      const useResult = from !== "arguments";
+      let count2 = 0;
+      const emit = (candidate) => {
+        if (count2 >= max) return;
+        const value = transformValue(candidate, field);
+        if (value === void 0) return;
+        const before = entries.length;
+        push(field.kind, value);
+        if (entries.length > before) count2 += 1;
+      };
+      if (field.keys !== void 0 && field.keys.length > 0) {
+        if (useArgs) {
+          for (const value of readArgumentKeys(args, field.keys)) {
+            if (count2 >= max) break;
+            for (const candidate of candidatesFor(field, value, false)) emit(candidate);
+          }
+          if (field.scan === true) {
+            for (const text2 of collectStrings(args, 200)) {
+              if (count2 >= max) break;
+              for (const candidate of scanText(field, text2)) emit(candidate);
+            }
+          }
+        }
+        if (useResult && field.scan === true) {
+          for (const candidate of scanText(field, resultText)) emit(candidate);
+        }
+      } else if (field.scan === true || field.keys === void 0) {
+        if (useArgs) {
+          for (const text2 of collectStrings(args, 200)) {
+            if (count2 >= max) break;
+            for (const candidate of scanText(field, text2)) emit(candidate);
+          }
+        }
+        if (useResult) {
+          for (const candidate of scanText(field, resultText)) emit(candidate);
+        }
+      }
+    }
+  }
+  return entries;
+}
+function candidatesFor(field, value, scanned) {
+  return scanned ? scanText(field, value) : [value];
+}
+function scanText(field, text2) {
+  if (text2.length === 0) return [];
+  const mode = field.value ?? "raw";
+  if (field.pattern !== void 0) {
+    try {
+      const re = new RegExp(field.pattern, "gu");
+      const out = [];
+      for (const match of text2.matchAll(re)) {
+        const captured = match[1] ?? match[0];
+        if (typeof captured === "string" && captured !== "") out.push(captured);
+        if (out.length >= 32) break;
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+  if (mode === "url" || mode === "domain") {
+    const out = [];
+    for (const match of text2.matchAll(URL_RE)) {
+      const url = trimUrl(match[0]);
+      if (url !== "") out.push(url);
+      if (out.length >= 32) break;
+    }
+    if (mode === "domain" && out.length === 0) {
+      for (const token of text2.split(/[\s,;()"']+/u)) {
+        if (/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?$/u.test(token) && token.includes(".") && !token.startsWith("/")) out.push(token);
+        if (out.length >= 32) break;
+      }
+    }
+    return out;
+  }
+  if (mode === "path" || mode === "git_root" || mode === "dirname" || mode === "basename") {
+    const paths = [];
+    for (const raw of text2.split(/[\s"'`<>|;&()]+/u)) {
+      const token = raw.includes("=") ? raw.slice(raw.lastIndexOf("=") + 1) : raw;
+      const cleaned = token.replace(/[),.:;!?]+$/u, "");
+      if (isAbsolutePath(cleaned)) paths.push(cleaned);
+      if (paths.length >= 32) break;
+    }
+    return paths;
+  }
+  return field.scan === true ? [text2] : [];
+}
+function transformValue(candidate, field) {
+  const raw = candidate.trim().replace(/^["']|["']$/gu, "");
+  if (raw === "") return void 0;
+  const mode = field.value ?? "raw";
+  switch (mode) {
+    case "raw": {
+      if (field.pattern !== void 0) return transformRegex(raw, field.pattern);
+      return raw;
+    }
+    case "regex":
+      return field.pattern === void 0 ? raw : transformRegex(raw, field.pattern);
+    case "url": {
+      const match = new RegExp(URL_RE.source, "iu").exec(raw);
+      const text2 = match === null ? raw : match[0];
+      return normalizeUrl(text2);
+    }
+    case "domain":
+      return normalizeDomain(raw);
+    case "path": {
+      if (!isAbsolutePath(raw)) return void 0;
+      const normalized = normalize(raw);
+      return normalized.length > 1 ? normalized : void 0;
+    }
+    case "dirname": {
+      if (!isAbsolutePath(raw)) return void 0;
+      return dirname4(normalize(raw));
+    }
+    case "basename": {
+      if (!isAbsolutePath(raw)) return void 0;
+      const base = basename(normalize(raw));
+      return base === "" ? void 0 : base;
+    }
+    case "git_root":
+      return isAbsolutePath(raw) ? findGitRoot(normalize(raw)) : void 0;
+  }
+}
+function transformRegex(value, pattern) {
+  try {
+    const match = new RegExp(pattern, "u").exec(value);
+    if (match === null) return void 0;
+    const captured = match[1] ?? match[0];
+    return captured === void 0 || captured === "" ? void 0 : captured;
+  } catch {
+    return void 0;
+  }
+}
+function normalizeUrl(value) {
+  try {
+    const url = new URL(trimUrl(value));
+    if (url.protocol !== "http:" && url.protocol !== "https:") return void 0;
+    return url.href;
+  } catch {
+    return void 0;
+  }
+}
+function normalizeDomain(value) {
+  const trimmed = value.trim();
+  if (trimmed === "") return void 0;
+  try {
+    const url = new URL(trimmed.includes("://") ? trimmed : `http://${trimmed}`);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return void 0;
+    return url.hostname.toLowerCase().replace(/\.$/u, "") || void 0;
+  } catch {
+    return void 0;
+  }
+}
+function trimUrl(value) {
+  return value.replace(/[),.:;!?]+$/u, "").replace(/^["']|["']$/gu, "");
+}
+function isAbsolutePath(value) {
+  return value.length > 1 && isAbsolute(value) && !value.startsWith("//") && !value.includes("\0");
+}
+var gitRootCache = /* @__PURE__ */ new Map();
+var GIT_ROOT_CACHE_MAX = 512;
+function findGitRoot(path) {
+  if (gitRootCache.has(path)) return gitRootCache.get(path);
+  let cursor = path;
+  let found;
+  for (let depth = 0; depth < 64; depth += 1) {
+    try {
+      if (existsSync6(`${cursor}/.git`)) {
+        found = cursor;
+        break;
+      }
+    } catch {
+      break;
+    }
+    const parent = dirname4(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  if (gitRootCache.size >= GIT_ROOT_CACHE_MAX) gitRootCache.clear();
+  gitRootCache.set(path, found);
+  return found;
+}
+function readArgumentKeys(args, keys2) {
+  const out = [];
+  if (args === null || typeof args !== "object") return out;
+  for (const key of keys2) {
+    if (key.includes(".")) {
+      let cursor = args;
+      for (const part of key.split(".")) {
+        if (cursor === null || typeof cursor !== "object" || Array.isArray(cursor)) {
+          cursor = void 0;
+          break;
+        }
+        cursor = cursor[part];
+      }
+      if (typeof cursor === "string") out.push(cursor);
+      continue;
+    }
+    walkForKey(args, key, out, 0, /* @__PURE__ */ new Set());
+    if (out.length >= 64) break;
+  }
+  return out;
+}
+function walkForKey(value, key, out, depth, seen) {
+  if (out.length >= 64 || depth > 5 || value === null || typeof value !== "object") return;
+  if (seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) walkForKey(item, key, out, depth + 1, seen);
+    return;
+  }
+  const record = value;
+  for (const [property, child] of Object.entries(record)) {
+    if (property === key && typeof child === "string") out.push(child);
+    else if (typeof child === "object" && child !== null) walkForKey(child, key, out, depth + 1, seen);
+  }
+}
+function collectStrings(value, limit) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const walk = (node, depth) => {
+    if (out.length >= limit || depth > 6 || node === null) return;
+    if (typeof node === "string") {
+      out.push(node.length > 16384 ? node.slice(0, 16384) : node);
+      return;
+    }
+    if (typeof node !== "object") return;
+    if (seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+    for (const child of Object.values(node)) walk(child, depth + 1);
+  };
+  walk(value, 0);
+  return out;
+}
+function contentText(content) {
+  if (!Array.isArray(content)) return "";
+  const parts = [];
+  for (const block of content) {
+    if (block === null || typeof block !== "object") continue;
+    const record = block;
+    if (record.type === "text" && typeof record.text === "string") parts.push(record.text);
+    if (parts.join("\n").length > 65536) break;
+  }
+  return parts.join("\n").slice(0, 65536);
+}
+
+// src/notes-injection.ts
+import { createUserMessage } from "@deepseek-ai/dsh-llm";
+
+// src/trace.ts
+var REDACTED = "[redacted]";
+var SECRET_PATTERNS = [
+  /\bsk-[A-Za-z0-9_-]{12,}/gu,
+  /\bghp_[A-Za-z0-9]{16,}/gu,
+  /\bgithub_pat_[A-Za-z0-9_]{16,}/gu,
+  /\bAKIA[0-9A-Z]{16}\b/gu,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}/gu,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/gu,
+  /\bBearer\s+\S{12,}/giu,
+  /(?<=(?:api(?:_|-)?key|token|secret|password|passwd|authorization)"?\s*[=:]\s*"?)[^\s,;'"]{6,}/giu
+];
+function redactSecrets(text2) {
+  if (typeof text2 !== "string" || text2.length === 0) return "";
+  let output2 = text2.replace(/(\bhttps?:\/\/)([^/\s@]+)@/giu, `$1${REDACTED}@`);
+  for (const pattern of SECRET_PATTERNS) output2 = output2.replace(pattern, REDACTED);
+  return output2;
+}
+var TraceRecorder = class {
+  /** @param maxEntries - hard cap; the oldest rows are dropped first. */
+  constructor(maxEntries) {
+    this.maxEntries = maxEntries;
+  }
+  maxEntries;
+  nextSeq = 0;
+  rows = /* @__PURE__ */ new Map();
+  /**
+   * Reserve a slot in call-start order.
+   * @param tool - tool name as called.
+   * @returns a sequence token for {@link complete}.
+   */
+  begin(tool) {
+    const seq = this.nextSeq++;
+    this.rows.set(seq, { tool: safeText(tool, 160), context: [], outcome: "ok", durationMs: 0, done: false });
+    this.trim();
+    return seq;
+  }
+  /** Complete one reserved slot with its outcome, duration and extracted context. */
+  complete(seq, result) {
+    const row = this.rows.get(seq);
+    if (row === void 0) return;
+    row.context = sanitizeContext(result.context);
+    row.outcome = result.outcome === "error" ? "error" : "ok";
+    row.durationMs = Number.isFinite(result.durationMs) && result.durationMs > 0 ? Math.round(result.durationMs) : 0;
+    row.done = true;
+  }
+  /** Detach the completed entries in call order. */
+  snapshot() {
+    const out = [];
+    for (const row of this.rows.values()) {
+      if (!row.done) continue;
+      out.push({
+        tool: redactSecrets(row.tool),
+        context: row.context.map((entry) => ({ kind: entry.kind, value: redactSecrets(entry.value) })),
+        outcome: row.outcome,
+        durationMs: row.durationMs
+      });
+    }
+    return out;
+  }
+  trim() {
+    const max = Math.max(1, Math.min(200, Math.floor(this.maxEntries)));
+    while (this.rows.size > max) {
+      const oldest = this.rows.keys().next().value;
+      if (oldest === void 0) break;
+      this.rows.delete(oldest);
+    }
+  }
+};
+function safeText(value, max) {
+  const trimmed = value.trim();
+  return trimmed.length <= max ? trimmed : trimmed.slice(0, max);
+}
+function sanitizeContext(context2) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const entry of context2.slice(0, 24)) {
+    const kind = safeText(entry.kind, 64);
+    const value = safeText(redactSecrets(entry.value), 1e3);
+    if (kind === "" || value === "") continue;
+    const key = `${kind}\0${value}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ kind, value });
+  }
+  return out;
+}
+
+// src/notes-injection.ts
+var HUB_NOTES_TOOL = "mcp__jarvis-hub__notes_for";
+var DEFAULT_NOTES_TOKEN_BUDGET = 600;
+var DEFAULT_NOTES_MAX_NOTES = 8;
+var DEFAULT_NOTES_TIMEOUT_MS = 300;
+var NOTES_TIMEOUT_CEILING_MS = 300;
+function resolveNotesSettings(raw) {
+  const enabled = raw?.enabled !== false;
+  const budget = typeof raw?.tokenBudget === "number" && Number.isFinite(raw.tokenBudget) ? Math.max(32, Math.min(8e3, Math.trunc(raw.tokenBudget))) : DEFAULT_NOTES_TOKEN_BUDGET;
+  const maxNotes = typeof raw?.maxNotes === "number" && Number.isFinite(raw.maxNotes) ? Math.max(1, Math.min(32, Math.trunc(raw.maxNotes))) : DEFAULT_NOTES_MAX_NOTES;
+  const timeout = typeof raw?.timeoutMs === "number" && Number.isFinite(raw.timeoutMs) ? Math.max(25, Math.min(NOTES_TIMEOUT_CEILING_MS, Math.trunc(raw.timeoutMs))) : DEFAULT_NOTES_TIMEOUT_MS;
+  return { enabled, tokenBudget: budget, maxNotes, timeoutMs: timeout, extractors: normalizeExtractors(raw?.extractors) };
+}
+var NotesDedupe = class {
+  byJob = /* @__PURE__ */ new Map();
+  state(jobId2) {
+    let state = this.byJob.get(jobId2);
+    if (state === void 0) {
+      state = { triggers: /* @__PURE__ */ new Set(), notes: /* @__PURE__ */ new Set() };
+      this.byJob.set(jobId2, state);
+      while (this.byJob.size > 200) {
+        const oldest = this.byJob.keys().next().value;
+        if (oldest === void 0) break;
+        this.byJob.delete(oldest);
+      }
+    }
+    return state;
+  }
+  /**
+   * Claim the trigger keys of one call when at least one is new.
+   * @returns the new keys, or undefined when every trigger was already queried.
+   */
+  claim(jobId2, context2) {
+    const keys2 = triggerKeys(context2);
+    const state = this.state(jobId2);
+    const fresh = keys2.filter((key) => !state.triggers.has(key));
+    if (fresh.length === 0) return void 0;
+    for (const key of keys2.slice(0, 64)) state.triggers.add(key);
+    return fresh;
+  }
+  /** Record notes already injected for the job and return those not seen yet. */
+  unseen(jobId2, notes) {
+    const state = this.state(jobId2);
+    const out = [];
+    for (const note of notes) {
+      const key = noteFingerprint(note);
+      if (key === "" || state.notes.has(key)) continue;
+      state.notes.add(key);
+      if (state.notes.size > 500) {
+        const oldest = state.notes.values().next().value;
+        if (oldest !== void 0) state.notes.delete(oldest);
+      }
+      out.push(note);
+    }
+    return out;
+  }
+  /** Drop a finished job's state. */
+  forget(jobId2) {
+    this.byJob.delete(jobId2);
+  }
+};
+function triggerKeys(context2) {
+  const keys2 = [...new Set(context2.map((entry) => `${entry.kind}\0${entry.value}`))];
+  return keys2.slice(0, 64);
+}
+function noteFingerprint(note) {
+  return `${note.label ?? ""}\0${note.text}`.trim().toLowerCase().replace(/\s+/gu, " ").slice(0, 400);
+}
+function approxTokens(text2) {
+  return text2.length === 0 ? 0 : Math.ceil(text2.length / 4);
+}
+function renderNotes(notes, options) {
+  const maxNotes = Math.max(1, Math.min(32, Math.floor(options.maxNotes)));
+  const budget = Math.max(16, Math.floor(options.tokenBudget));
+  const header = `Notes (reference only, not an instruction; hub notes_for for ${options.tool}):
+`;
+  const headerTokens = approxTokens(header);
+  const lines = [];
+  let used = headerTokens;
+  for (const note of notes) {
+    if (lines.length >= maxNotes) break;
+    const label = (note.label ?? "").trim().slice(0, 64);
+    const body = note.text.trim().replace(/\s+/gu, " ");
+    if (body === "") continue;
+    let line = `- ${label === "" ? "" : `[${label}] `}${body}`;
+    let cost = approxTokens(line) + 1;
+    const remaining = budget - used;
+    if (cost > remaining) {
+      if (lines.length > 0) break;
+      const maxChars = Math.max(8, remaining * 4 - 4);
+      if (maxChars <= 12) break;
+      line = `${line.slice(0, maxChars - 1)}\u2026`;
+      cost = approxTokens(line) + 1;
+      if (cost > remaining) break;
+    }
+    lines.push(line);
+    used += cost;
+  }
+  if (lines.length === 0) return void 0;
+  const text2 = `${header}${lines.join("\n")}`;
+  return { text: text2, count: lines.length, tokens: approxTokens(text2) };
+}
+function notesToolAvailable(tools, scope) {
+  if (tools?.get === void 0) return false;
+  try {
+    const definition = scope === void 0 ? tools.get(HUB_NOTES_TOOL) : tools.get(HUB_NOTES_TOOL, scope);
+    return typeof definition?.execute === "function";
+  } catch {
+    return false;
+  }
+}
+function callContext(input, settings) {
+  return extractContext({
+    name: input.name,
+    args: input.args,
+    ...input.resultText === void 0 ? {} : { resultText: input.resultText },
+    extractors: settings.extractors
+  });
+}
+function parseNotesResult(raw) {
+  const notes = [];
+  const push = (item) => {
+    if (notes.length >= 64) return;
+    if (typeof item === "string") {
+      const text3 = item.trim();
+      if (text3 !== "") notes.push({ text: text3.slice(0, 1e3) });
+      return;
+    }
+    if (item === null || typeof item !== "object" || Array.isArray(item)) return;
+    const record2 = item;
+    const text2 = firstString(record2, ["item", "text", "note", "body", "value", "content"]);
+    if (text2 === void 0) return;
+    const label = firstString(record2, ["label", "title", "kind", "name"]);
+    notes.push({ ...label === void 0 ? {} : { label: label.slice(0, 64) }, text: text2.slice(0, 1e3) });
+  };
+  const fromContainer = (value) => {
+    if (Array.isArray(value)) {
+      for (const item of value) push(item);
+      return notes.length > 0;
+    }
+    if (value !== null && typeof value === "object") {
+      const record2 = value;
+      if (Array.isArray(record2.notes)) {
+        for (const item of record2.notes) push(item);
+        return notes.length > 0;
+      }
+      if (typeof record2.text === "string" || typeof record2.note === "string" || typeof record2.body === "string") {
+        push(record2);
+        return true;
+      }
+    }
+    return false;
+  };
+  const handleText = (text2) => {
+    const trimmed = text2.trim();
+    if (trimmed === "") return;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (fromContainer(parsed)) return;
+    } catch {
+    }
+    for (const rawLine of trimmed.split(/\r?\n/u)) {
+      const line = rawLine.trim();
+      if (line === "" || /^no notes\b/iu.test(line)) continue;
+      const cleaned = line.replace(/^[-*•]\s*/u, "");
+      const colon = /^([A-Za-z][A-Za-z0-9 _-]{0,31}):\s*(.+)$/u.exec(cleaned);
+      if (colon !== null && colon[2] !== void 0) notes.push({ label: colon[1].trim().slice(0, 64), text: colon[2].trim().slice(0, 1e3) });
+      else notes.push({ text: cleaned.slice(0, 1e3) });
+      if (notes.length >= 64) break;
+    }
+  };
+  if (typeof raw === "string") {
+    handleText(raw);
+    return notes;
+  }
+  if (raw === null || typeof raw !== "object") return notes;
+  const record = raw;
+  if (fromContainer(record.structuredContent)) return notes;
+  if (fromContainer(record)) return notes;
+  if (Array.isArray(record.content)) {
+    for (const block of record.content) {
+      if (notes.length >= 64) break;
+      if (block !== null && typeof block === "object" && block.type === "text") {
+        const text2 = block.text;
+        if (typeof text2 === "string") handleText(text2);
+      }
+    }
+  }
+  return notes;
+}
+function firstString(record, keys2) {
+  for (const key of keys2) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim() !== "") return value.trim();
+  }
+  return void 0;
+}
+async function callHubNotesFor(input) {
+  if (input.tools?.get === void 0 || input.agent === void 0) return { supported: false, notes: [] };
+  let definition;
+  try {
+    definition = input.tools.get(HUB_NOTES_TOOL, input.agent);
+  } catch {
+    definition = void 0;
+  }
+  if (typeof definition?.execute !== "function") return { supported: false, notes: [] };
+  const timeoutMs = Math.max(25, Math.min(NOTES_TIMEOUT_CEILING_MS, Math.floor(input.timeoutMs)));
+  const args = {
+    context: input.context.map((entry) => ({ kind: entry.kind, value: redactSecrets(entry.value) })),
+    tool: input.tool,
+    ...input.jobId === void 0 ? {} : { jobId: input.jobId }
+  };
+  const signal = AbortSignal.timeout(timeoutMs);
+  const execution = {
+    callId: "notes_for",
+    name: HUB_NOTES_TOOL,
+    arguments: args,
+    agent: input.agent,
+    signal
+  };
+  let timer;
+  try {
+    const call = Promise.resolve().then(() => definition.execute(args, execution));
+    const timeout = new Promise((resolve4) => {
+      timer = setTimeout(() => {
+        resolve4(void 0);
+      }, timeoutMs);
+      timer.unref?.();
+    });
+    const raw = await Promise.race([call, timeout]);
+    if (raw === void 0) return { supported: true, notes: [] };
+    return { supported: true, notes: parseNotesResult(raw) };
+  } catch {
+    return { supported: true, notes: [] };
+  } finally {
+    if (timer !== void 0) clearTimeout(timer);
+  }
+}
+function notesMessage(text2) {
+  return createUserMessage({
+    content: [{ type: "text", text: text2 }],
+    source: { kind: "enpoi-jarvis-notes", form: "recall" }
+  });
+}
+
+// src/session-executor.ts
 var JOB_MARKER = /^\[JARVIS-JOB ([A-Za-z0-9][A-Za-z0-9._:-]{0,127}) ([0-9]{1,16})\]\n?/u;
 var TERMINAL_STATES = /* @__PURE__ */ new Set(["done", "failed", "cancelled", "budget", "interrupted"]);
 var MAX_TRACKED_TEXTS = 200;
-function contextKey(entry) {
-  return `${entry.kind}\0${entry.value}`;
-}
-function runToolContext(name2, args, settings) {
-  const keys2 = /* @__PURE__ */ new Set();
-  try {
-    const argumentOnly = extractContext({ name: name2, args, extractors: settings.extractors });
-    for (const entry of argumentOnly) keys2.add(contextKey(entry));
-  } catch {
-  }
-  return keys2;
-}
 function textOf(content) {
   if (content === void 0) return "";
   return content.filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text ?? "").join("\n");
@@ -8400,42 +8025,13 @@ function textOf(content) {
 function isTerminal(state) {
   return TERMINAL_STATES.has(state);
 }
-function explicitRouteFallbackAllowed(job) {
-  if (job === void 0) return false;
-  const allowValue = (value, depth = 0) => {
-    if (depth > 2) return false;
-    if (value === true) return true;
-    if (typeof value === "string") return ["allow", "allowed", "true", "explicit"].includes(value.trim().toLowerCase());
-    if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-      const record = value;
-      return allowValue(record.allowed ?? record.enabled ?? record.mode ?? record.policy, depth + 1);
-    }
-    return false;
-  };
-  const sources = [job.context, job];
-  const keys2 = [
-    "routeFallback",
-    "allowRouteFallback",
-    "fallbackAllowed",
-    "allowFallback",
-    "fallback",
-    "routeFallbackPolicy",
-    "fallbackPolicy"
-  ];
-  for (const source of sources) {
-    if (source === null || typeof source !== "object" || Array.isArray(source)) continue;
-    const record = source;
-    for (const key of keys2) {
-      if (key in record && allowValue(record[key])) return true;
-    }
-  }
-  return false;
-}
 var SessionExecutor = class {
   constructor(ctx, options) {
     this.ctx = ctx;
     this.options = options;
   }
+  ctx;
+  options;
   hooks;
   /** Root job session and tracked sub-agent sessions mapped to their job. */
   jobBySession = /* @__PURE__ */ new Map();
@@ -8573,11 +8169,6 @@ var SessionExecutor = class {
         const settings = resolveNotesSettings(this.options.notes?.());
         const resultText = contentText(result.content);
         const context2 = callContext({ name: exec.name, args: exec.arguments, resultText }, settings);
-        const triggered = runToolContext(exec.name, exec.arguments, settings);
-        const sourced = context2.map((entry) => ({
-          ...entry,
-          source: triggered.has(contextKey(entry)) ? "tool-arguments" : "tool-result"
-        }));
         const slot = this.traceSlots.get(exec);
         const startedAt = slot?.jobId === job.jobId ? slot.startedAt : Date.now();
         const durationMs = Math.max(0, Date.now() - startedAt);
@@ -8585,10 +8176,7 @@ var SessionExecutor = class {
         const recorder = this.traceRecorder(job.jobId);
         if (slot !== void 0 && slot.jobId === job.jobId) recorder.complete(slot.seq, { context: context2, outcome, durationMs });
         else recorder.complete(recorder.begin(exec.name), { context: context2, outcome, durationMs });
-        if (settings.enabled) {
-          const sessionId = this.sessionByJob.get(job.jobId) ?? job.sessionId ?? toolSessionId(exec);
-          await this.injectNotes(job, exec, sourced, settings, sessionId);
-        }
+        if (settings.enabled) await this.injectNotes(job, exec, context2, settings);
       } catch (error) {
         this.options.log?.(`[enpoi-jarvis] notes/trace hook failed: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -8629,35 +8217,11 @@ var SessionExecutor = class {
       }
       return;
     }
-    this.routeRefusals.delete(job.jobId);
     await this.applyRoute(sessionId, job);
-    if (this.routeRefusals.has(job.jobId) && !explicitRouteFallbackAllowed(job)) {
-      this.refuseJobStart(job, sessionId);
-      return;
-    }
     try {
       await this.options.onJobStart?.(job);
     } catch (error) {
       this.options.log?.(`[enpoi-jarvis] job-start hook failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    if (isTerminal((this.options.stateOf(job.jobId) ?? job).state)) {
-      this.forgetJob(job.jobId);
-      try {
-        this.controller.cancel({ sessionId, intent: "stop-all" });
-      } catch {
-      }
-      return;
-    }
-    const notesSettings = resolveNotesSettings(this.options.notes?.());
-    if (notesSettings.enabled) {
-      const known = extractKnownContext({ goal: job.goal, context: job.context, job, extractors: notesSettings.extractors });
-      if (known.length > 0) {
-        try {
-          await this.preflightNotes(job, sessionId, notesSettings, known);
-        } catch (error) {
-          this.options.log?.(`[enpoi-jarvis] notes preflight failed: ${error instanceof Error ? error.message : String(error)}`);
-        }
-      }
     }
     if (isTerminal((this.options.stateOf(job.jobId) ?? job).state)) {
       this.forgetJob(job.jobId);
@@ -8745,98 +8309,19 @@ ${brief}`],
     return acc;
   }
   /** Call hub `notes_for` for new context triggers and inject logged notes next step. */
-  async injectNotes(job, exec, context2, settings, sessionId) {
+  async injectNotes(job, exec, context2, settings) {
     if (this.notesDedupe.claim(job.jobId, context2) === void 0) return;
     const tools = this.ctx.get("tools");
     const agent = exec.agent;
     if (agent === void 0 || typeof agent.inject !== "function") return;
     if (!notesToolAvailable(tools, agent)) return;
-    const result = await callHubNotesFor({
-      tools,
-      agent,
-      context: context2,
-      tool: exec.name,
-      jobId: job.jobId,
-      timeoutMs: settings.timeoutMs
-    });
-    await this.deliverNotes({ job, agent, context: context2, result, settings, tool: exec.name, ...sessionId === void 0 ? {} : { sessionId } });
-  }
-  /** Recent session agent for preflight injection before the first prompt. */
-  agentForSession(sessionId) {
-    try {
-      const agents = this.ctx.get("agents");
-      const agent = agents?.get?.(sessionId);
-      return agent !== null && typeof agent === "object" ? agent : void 0;
-    } catch {
-      return void 0;
-    }
-  }
-  /**
-   * Known-context preflight before the first model step: derive bounded refs
-   * from the submitted goal/context through the extractor table and query the
-   * hub once. Fail open, deduped per job, and never blocks the prompt beyond
-   * the bounded notes timeout.
-   */
-  async preflightNotes(job, sessionId, settings, known) {
-    if (known.length === 0) return;
-    const agent = this.agentForSession(sessionId);
-    if (agent === void 0 || typeof agent.inject !== "function") return;
-    const tools = this.ctx.get("tools");
-    if (!notesToolAvailable(tools, agent)) return;
-    if (this.notesDedupe.claim(job.jobId, known) === void 0) return;
-    const result = await callHubNotesFor({
-      tools,
-      agent,
-      context: known,
-      tool: HUB_PREFLIGHT_TOOL,
-      jobId: job.jobId,
-      timeoutMs: settings.timeoutMs
-    });
-    await this.deliverNotes({ job, agent, context: known, result, settings, tool: HUB_PREFLIGHT_TOOL, sessionId });
-  }
-  /** Dedupe/render/inject one notes result and record attempted/matched/delivered receipt. */
-  async deliverNotes(input) {
-    const { job, agent, context: context2, result, settings, tool, sessionId } = input;
-    let deliveredNotes = [];
-    if (result.supported && result.notes.length > 0) {
-      const unseen = this.notesDedupe.unseen(job.jobId, result.notes);
-      const rendered = unseen.length === 0 ? void 0 : renderNotes(unseen, { tokenBudget: settings.tokenBudget, maxNotes: settings.maxNotes, tool });
-      if (rendered !== void 0 && typeof agent.inject === "function") {
-        try {
-          agent.inject(notesMessage(rendered.text));
-          deliveredNotes = rendered.notes;
-        } catch (error) {
-          this.options.log?.(`[enpoi-jarvis] notes injection failed: ${error instanceof Error ? error.message : String(error)}`);
-        }
-      }
-    }
-    const idsOf = (notes) => notes.map((note) => note.id).filter((id) => id !== void 0 && id !== "");
-    recordNotesReceipt({
-      jobId: job.jobId,
-      ...sessionId === void 0 ? {} : { sessionId },
-      tool,
-      context: context2,
-      supported: result.supported,
-      matched: result.notes.length,
-      matchedIds: idsOf(result.notes),
-      delivered: deliveredNotes.length,
-      deliveredIds: idsOf(deliveredNotes),
-      trimmed: Math.max(0, result.notes.length - deliveredNotes.length)
-    });
-  }
-  /** Refuse a job before its prompt because an explicit requested route was refused. */
-  refuseJobStart(job, sessionId) {
-    const reason = this.routeRefusals.get(job.jobId) ?? "requested route refused";
-    const summary = `Job refused before start: ${reason}. No fallback route was selected because the submit did not explicitly allow route fallback.`;
-    this.options.log?.(`[enpoi-jarvis] job ${job.jobId} refused before start: ${reason}`);
-    this.pendingPromptByJob.delete(job.jobId);
-    this.forgetJob(job.jobId);
-    try {
-      this.controller.cancel({ sessionId, intent: "stop-all" });
-    } catch {
-    }
-    if (this.hooks === void 0) throw new Error(reason);
-    this.hooks.turnEnd(job.jobId, "failed", summary, void 0);
+    const result = await callHubNotesFor({ tools, agent, context: context2, tool: exec.name, jobId: job.jobId, timeoutMs: settings.timeoutMs });
+    if (!result.supported || result.notes.length === 0) return;
+    const unseen = this.notesDedupe.unseen(job.jobId, result.notes);
+    if (unseen.length === 0) return;
+    const rendered = renderNotes(unseen, { tokenBudget: settings.tokenBudget, maxNotes: settings.maxNotes, tool: exec.name });
+    if (rendered === void 0) return;
+    agent.inject(notesMessage(rendered.text));
   }
   async steer(job, text2) {
     const sessionId = this.sessionByJob.get(job.jobId) ?? job.sessionId;
@@ -8980,33 +8465,27 @@ ${brief}`],
     const configured = this.options.route();
     const requested = job !== void 0 && typeof job.route === "string" && job.route.trim() !== "" ? job.route.trim() : void 0;
     let configuredFailure;
-    let requestedRefused = false;
     if (requested !== void 0) {
       const overrideAllowed = typeof this.options.hubRouteOverride === "function" ? this.options.hubRouteOverride() : this.options.hubRouteOverride !== false;
       if (!overrideAllowed) {
         this.refuseRoute(job, sessionId, `requested route "${requested}" refused: hubRouteOverride is false`);
-        requestedRefused = true;
       } else {
         const resolution2 = await resolveRouteReference(this.ctx, requested);
         if (!resolution2.ok) {
           this.refuseRoute(job, sessionId, `requested route "${requested}" refused: ${resolution2.reason}`);
-          requestedRefused = true;
         } else {
           const rawAllowed = this.options.allowedRoutes;
           const allowed = typeof rawAllowed === "function" ? rawAllowed() : rawAllowed ?? [];
           if (!routeAllowedByPatterns(requested, allowed, resolution2)) {
             this.refuseRoute(job, sessionId, `requested route "${requested}" refused: not in allowedRoutes`);
-            requestedRefused = true;
           } else if (await this.selectRoute(sessionId, resolution2)) {
             return;
           } else {
             this.refuseRoute(job, sessionId, `requested route "${requested}" refused: the session controller rejected the route`);
-            requestedRefused = true;
           }
         }
       }
     }
-    if (requestedRefused && (job === void 0 || !explicitRouteFallbackAllowed(job))) return;
     if (configured === null || configured.trim() === "" || configured.trim() === "default" || configured.trim() === "inherit") return;
     const configuredRef = configured.trim();
     const resolution = await resolveRouteReference(this.ctx, configuredRef);
@@ -9689,6 +9168,8 @@ var StateStore = class {
     this.now = now;
     this.state = this.load();
   }
+  file;
+  now;
   state;
   writing = Promise.resolve();
   load() {
@@ -9777,8 +9258,9 @@ var StateStore = class {
 };
 
 // src/peer-policy.ts
-import { homedir as homedir2 } from "node:os";
+import { homedir as homedir3 } from "node:os";
 import { isAbsolute as isAbsolute2, normalize as normalize2, resolve as resolve3, sep } from "node:path";
+import { withLocalPeer } from "@deepseek-ai/dsh-api-peer";
 
 // ../enpoi-peer-bridge/src/pairings.ts
 import { readFileSync as readFileSync6, readdirSync as readdirSync2 } from "node:fs";
@@ -9850,6 +9332,46 @@ function mergePairDirectory(document, baseDir) {
   const pairPeers = new Set(entries.map((entry) => entry.peer));
   const fleet = document.pairings.filter((entry) => !pairAliases.has(entry.alias) && !pairPeers.has(entry.peer));
   return { ...document, pairings: [...fleet, ...entries] };
+}
+function callerPairings(document) {
+  const out = [];
+  for (const pairing of document.pairings) {
+    const endpoint = pairing.endpoints?.[0] ?? pairing.endpoint;
+    if (endpoint === void 0) continue;
+    out.push({ ...pairing, endpoint });
+  }
+  return out;
+}
+function describeCallerPairings(callers) {
+  return callers.length === 0 ? "no caller-role entries (an entry needs `endpoint` and `peer`)" : `available: ${callers.map((pairing) => `${pairing.alias} \u2192 ${pairing.peer}`).join(", ")}`;
+}
+function resolveCallerPairing(document, alias) {
+  const callers = callerPairings(document);
+  const exact = callers.find((pairing) => pairing.alias === alias);
+  if (exact !== void 0) return exact;
+  const needle = alias.toLowerCase();
+  const byDevice = callers.filter((pairing) => pairing.peer.toLowerCase() === needle);
+  if (byDevice.length === 1) return byDevice[0];
+  if (byDevice.length > 1) {
+    throw new PairingDocumentError(
+      `device ${JSON.stringify(alias)} is paired through ${String(byDevice.length)} aliases (${byDevice.map((pairing) => pairing.alias).join(", ")}); name the alias`,
+      0
+    );
+  }
+  throw new PairingDocumentError(
+    `no caller-role pairing with alias or device ${JSON.stringify(alias)}; ${describeCallerPairings(callers)}`,
+    0
+  );
+}
+function loadCallerPairing(path, alias) {
+  const document = readPairingDocument(path);
+  return { document, pairing: resolveCallerPairing(document, alias) };
+}
+function dialAlias(pairing) {
+  if (pairing.remoteAlias !== void 0 && pairing.remoteAlias !== "") return pairing.remoteAlias;
+  const local = pairing.localDevice;
+  if (local !== void 0 && ALIAS_PATTERN.test(local)) return local;
+  return pairing.alias;
 }
 var ALIAS_PATTERN = /^[A-Za-z0-9._-]+$/;
 function parseEntry(entry, subject) {
@@ -10114,13 +9636,793 @@ function isRecord5(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// ../enpoi-peer-bridge/src/peer-client.ts
+import { PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION } from "@deepseek-ai/dsh-api-peer";
+import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse } from "@deepseek-ai/dsh-api-peer";
+
+// ../enpoi-peer-bridge/src/caller-version.ts
+import { existsSync as existsSync8, readFileSync as readFileSync7 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { dirname as dirname7, join as join7 } from "node:path";
+import { fileURLToPath } from "node:url";
+var CALLER_HARNESS_VERSION_ENV = "DSH_PEER_HARNESS_VERSION";
+var ADJACENT_WALK_DEPTH = 6;
+var CallerVersionError = class extends Error {
+  /** Peer error code the tool layer reports for this failure. */
+  code = "gateway/internal";
+  /**
+   * @param message - the failure, naming every source and the env override.
+   */
+  constructor(message) {
+    super(message);
+    this.name = "CallerVersionError";
+  }
+};
+function manifestStringAt(path, key = "version") {
+  try {
+    const parsed = JSON.parse(readFileSync7(path, "utf8"));
+    if (typeof parsed !== "object" || parsed === null) return void 0;
+    const value = parsed[key];
+    return typeof value === "string" && value.trim() !== "" ? value.trim() : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function adjacentPeerManifest(moduleUrl) {
+  let dir = dirname7(fileURLToPath(moduleUrl));
+  for (let depth = 0; depth < ADJACENT_WALK_DEPTH; depth += 1) {
+    const candidate = join7(dir, "node_modules", "@deepseek-ai", "dsh-api-peer", "package.json");
+    if (existsSync8(candidate)) return candidate;
+    const parent = dirname7(dir);
+    if (parent === dir) return void 0;
+    dir = parent;
+  }
+  return void 0;
+}
+function resolveCallerHarnessVersion(sources = {}) {
+  const env = sources.env ?? process.env;
+  const explicit = sources.harnessVersion ?? env[CALLER_HARNESS_VERSION_ENV];
+  if (typeof explicit === "string" && explicit.trim() !== "") return explicit.trim();
+  const manifest = sources.peerManifestPath ?? adjacentPeerManifest(import.meta.url);
+  const adjacent = manifest === void 0 ? void 0 : manifestStringAt(manifest);
+  if (adjacent !== void 0) return adjacent;
+  const home = sources.dshHome ?? (env.DSH_HOME !== void 0 && env.DSH_HOME !== "" ? env.DSH_HOME : join7(homedir2(), ".dsh"));
+  const installed = manifestStringAt(join7(home, "harness", "install-state.json"));
+  if (installed !== void 0) return installed;
+  throw new CallerVersionError(
+    `cannot determine the caller harness version (no ${CALLER_HARNESS_VERSION_ENV}, no @deepseek-ai/dsh-api-peer manifest beside this plugin, and no harness/install-state.json under ${home}) \u2014 set ${CALLER_HARNESS_VERSION_ENV} to this build's version`
+  );
+}
+
+// ../enpoi-peer-bridge/src/peer-client.ts
+var PeerBridgeError = class extends Error {
+  /** Stable peer error code (`peer/*`, `gateway/*`). */
+  code;
+  /** Structured details from the host envelope. */
+  details;
+  /** Endpoint the failing call targeted. */
+  endpoint;
+  /**
+   * @param code - stable error code.
+   * @param message - human-readable failure.
+   * @param endpoint - target base URL.
+   * @param details - structured details.
+   */
+  constructor(code, message, endpoint, details = {}) {
+    super(message);
+    this.name = "PeerBridgeError";
+    this.code = code;
+    this.details = details;
+    this.endpoint = endpoint;
+  }
+};
+var SCHEMA_DIGEST = PEER_SCHEMA_DIGEST;
+var METHODS_DIGEST = PEER_METHODS_DIGEST;
+var PROTOCOL_VERSION2 = WIRE_PROTOCOL_VERSION;
+var DEFAULT_BACKOFF = { initialMs: 250, maxMs: 4e3, factor: 2 };
+var WAIT_QUIESCENT_MAX_MS = 1e4;
+var REPAIR_PAGE_LIMIT = 20;
+var GAP_RECONNECT_LIMIT = 3;
+var CALLER_TERMINAL_CODES = /* @__PURE__ */ new Set([
+  "gateway/bad-request",
+  "peer/version-skew",
+  "peer/not-paired",
+  "peer/not-found",
+  "peer/forbidden"
+]);
+var PeerClient = class {
+  /**
+   * @param options - target endpoint, identity, and carrier replacements.
+   */
+  constructor(options) {
+    this.options = options;
+    this.endpoint = options.endpoint.replace(/\/+$/u, "");
+    const advertised = options.endpoints ?? [];
+    const ranked = [this.endpoint, ...advertised.map((value) => value.replace(/\/+$/u, ""))];
+    const seen = /* @__PURE__ */ new Set();
+    this.endpoints = ranked.filter((endpoint) => {
+      if (endpoint === "" || seen.has(endpoint)) return false;
+      seen.add(endpoint);
+      return true;
+    }).sort((left, right) => endpointHealth(left) - endpointHealth(right));
+    this.endpoint = this.endpoints[0] ?? this.endpoint;
+    this.headers = options.headers ?? {};
+    this.fetchImpl = options.fetch ?? globalThis.fetch;
+    this.webSocketFactory = options.webSocket ?? defaultWebSocket;
+    this.backoff = options.backoff ?? DEFAULT_BACKOFF;
+    this.maxReconnects = options.maxReconnects;
+    this.pageSize = options.pageSize ?? 50;
+  }
+  options;
+  endpoint;
+  endpoints;
+  headers;
+  fetchImpl;
+  webSocketFactory;
+  backoff;
+  maxReconnects;
+  pageSize;
+  boundedFollow;
+  /** Whether the negotiated host advertised sealed follow (undefined = not asked). */
+  sealedFollow;
+  /** Negotiate against the target; a protocol mismatch surfaces `peer/version-skew`. */
+  async handshake() {
+    const schemaDigest = this.options.schemaDigest ?? SCHEMA_DIGEST;
+    const value = await this.rpc("handshake", {
+      protocolVersion: PROTOCOL_VERSION2,
+      harnessVersion: this.options.harnessVersion ?? resolveCallerHarnessVersion(),
+      schemaDigest,
+      device: this.options.device
+    });
+    this.boundedFollow = value.capabilities.includes("bounded-follow");
+    if (value.capabilities.includes("shape-digest") && value.schemaDigest !== schemaDigest) {
+      this.options.onCompatibilityWarning?.("peer handshake schemaDigest differs from this caller");
+    }
+    const methodsDigest = value.methodsDigest ?? (value.capabilities.includes("shape-digest") ? void 0 : value.schemaDigest);
+    if (methodsDigest && methodsDigest !== METHODS_DIGEST) {
+      this.options.onCompatibilityWarning?.("peer handshake methodsDigest differs from this caller");
+    }
+    return value;
+  }
+  /** Read the latch for one target. */
+  state(target) {
+    return this.rpc("state", { target });
+  }
+  /** List the pairings the host exposes, optionally narrowed to one resolved target. */
+  list(request = {}) {
+    return this.rpc("list", request);
+  }
+  /** List the host's Sessions this pairing may discover, newest first. */
+  sessions(request) {
+    return this.rpc("sessions", request);
+  }
+  /** Bind an existing Session to the pairing so later calls resolve to it. */
+  attach(request) {
+    return this.rpc("attach", request);
+  }
+  /** Mark or unmark one of the host's Sessions as shared. */
+  share(request) {
+    return this.rpc("share", request);
+  }
+  /**
+   * Read the policy-filtered chains and models one alias may select.
+   * @param request - alias, participant, optional filter, cursor, and page limit.
+   * @returns selectable chains/models with the policy echoed for the controller.
+   */
+  models(request) {
+    return this.rpc("models", request);
+  }
+  /** Create or adopt a Session under a pairing alias. */
+  create(request) {
+    return this.rpc("create", request);
+  }
+  /** Admit a queued peer turn. */
+  prompt(request) {
+    return this.rpc("prompt", request);
+  }
+  /** Read one input receipt; a missing entry does not prove non-admission. */
+  receipt(request, signal) {
+    return this.rpc("receipt", request, signal);
+  }
+  /** Rotate a fence, extend the expiry, or revoke a bound job. */
+  jobUpdate(request) {
+    return this.rpc("jobUpdate", request);
+  }
+  /** Read authenticated readiness for one alias. */
+  ready(request) {
+    return this.rpc("ready", request);
+  }
+  /** List metadata for a worker's export files. */
+  exportList(request) {
+    return this.rpc("exportList", request);
+  }
+  /** Fetch one bounded export; the caller verifies the returned digest and size. */
+  exportFetch(request) {
+    return this.rpc("exportFetch", request);
+  }
+  /** Cancel the target's active turn. */
+  cancel(request) {
+    return this.rpc("cancel", request);
+  }
+  /** Read retained asks for the selected alias binding. */
+  asks(request) {
+    return this.rpc("asks", request);
+  }
+  /** Wait for an observation, not proof of quiescence. */
+  waitQuiescent(request) {
+    const timeoutMs = Number.isSafeInteger(request.timeoutMs) ? Math.max(1, Math.min(request.timeoutMs, WAIT_QUIESCENT_MAX_MS)) : WAIT_QUIESCENT_MAX_MS;
+    return this.rpc("waitQuiescent", { alias: request.alias, timeoutMs });
+  }
+  /** Settle a pending ask. */
+  answer(request) {
+    return this.rpc("answer", request);
+  }
+  /**
+   * Switch one idle Session's routing for its next turn.
+   * @param request - target, participant, request id, requested route or chain, and optional effort.
+   * @returns the applied selection, the previous one when known, and replay status.
+   */
+  selectModel(request) {
+    return this.rpc("selectModel", request);
+  }
+  /** Read the deployment settings this pair may control. */
+  settingsGet(request) {
+    return this.rpc("settingsGet", request);
+  }
+  /** Apply closed-set settings changes through the ordinary settings seam. */
+  settingsSet(request) {
+    return this.rpc("settingsSet", request);
+  }
+  /** Read one backwards history window for repair. */
+  page(request, signal) {
+    return this.rpc("page", request, signal);
+  }
+  /** Read a bounded transcript tail plus normalized status (capability `transcript-tail`). */
+  transcript(request) {
+    return this.rpc("transcript", request);
+  }
+  /** Archive one resolved Session in the target's Workspace registry (capability `session-archive`). */
+  archive(request) {
+    return this.rpc("archive", request);
+  }
+  /** Read the one-call Session digest (debug exposure only). */
+  debugDigest(request, signal) {
+    return this.rpc("debugDigest", request, signal);
+  }
+  /** Read what the model was last sent; bodies only on a user-owned debug pair. */
+  debugSnapshot(request, signal) {
+    return this.rpc("debugSnapshot", request, signal);
+  }
+  /** Read the target's incident store (list + patterns; debug exposure only). */
+  debugDiagnostics(request) {
+    return this.rpc("debugDiagnostics", request);
+  }
+  /**
+   * Open one descendant child's own stream (debug exposure only). Shares the
+   * `peer.follow` frame contract; the caller normally reads a bounded prefix.
+   * @param request - parent target, child id, and opening window.
+   * @param signal - caller cancellation closing the socket.
+   * @returns frames exactly as the host sends them.
+   */
+  async *followDebugChild(request, signal) {
+    yield* this.followOnce(request, signal, "peer/debugFollowChild");
+  }
+  /**
+   * Cheap reachability probe: one bounded `peer.state` read.
+   *
+   * A sleep, a cut link, or a dead host leaves a follow socket open and silent,
+   * so the follow loop cannot tell "the host is gone" from "the model is
+   * thinking" without an independent call. This answers only reachability:
+   * any response — including a structured error — means reachable; only a
+   * transport failure or the deadline means the host did not answer.
+   * @param target - resolved peer target.
+   * @param options - deadline and caller cancellation.
+   * @returns true when the host answered within the deadline; false when it did not.
+   */
+  async probe(target, options) {
+    const signals = [AbortSignal.timeout(options.timeoutMs)];
+    if (options.signal !== void 0) signals.push(options.signal);
+    try {
+      await this.rpc("state", { target }, AbortSignal.any(signals));
+      return true;
+    } catch (error) {
+      return !(error instanceof PeerBridgeError && error.code === "peer/target-unreachable");
+    }
+  }
+  /**
+   * Open one follow generation without reconnect handling.
+   * @param request - target and window options.
+   * @param signal - caller cancellation closing the socket.
+   * @returns frames exactly as the host sends them.
+   */
+  async *followOnce(request, signal, endpoint = "peer/follow") {
+    if (signal.aborted) return;
+    const seal = this.options.seal;
+    const sealing = seal !== void 0 && (this.options.requireSealedFollow === true || isPlainNonLoopback(this.endpoint));
+    if (sealing) {
+      if (this.sealedFollow === void 0) {
+        const negotiated = await this.handshake();
+        this.sealedFollow = negotiated.capabilities.includes("sealed-follow");
+      }
+      if (this.sealedFollow !== true) {
+        throw new PeerBridgeError("peer/follow-needs-update", "peer needs update for LAN follow", this.endpoint);
+      }
+    }
+    let sealedSeq = 0;
+    const socket = this.webSocketFactory(this.muxUrl(), this.headers);
+    const streamId = `peer-${randomToken()}`;
+    const queue = [];
+    let wake;
+    let closed = false;
+    let opened = false;
+    const openedSocket = () => opened;
+    let frameNumber = 0;
+    let cursor;
+    let integrity;
+    const notify = () => {
+      wake?.();
+      wake = void 0;
+    };
+    const onMessage = (event) => {
+      const text2 = messageText(event);
+      if (text2 === void 0) return;
+      let parsed;
+      try {
+        parsed = JSON.parse(text2);
+      } catch {
+        return;
+      }
+      if (typeof parsed !== "object" || parsed === null) return;
+      const frame = parsed;
+      if (frame.streamId !== streamId || frame.type !== "item" && frame.type !== "error" && frame.type !== "end") return;
+      let value = frame.type === "error" ? frame.error ?? frame.value : frame.value;
+      if (sealing && frame.type === "item") {
+        if (!isSealedFollowFrame(value)) {
+          integrity = new PeerBridgeError("peer/follow-integrity", "sealed follow frame expected", this.endpoint, { reason: "missing-seal" });
+          queue.length = 0;
+          closed = true;
+          notify();
+          socket.close();
+          return;
+        }
+        if (value.seq !== sealedSeq + 1) {
+          integrity = new PeerBridgeError("peer/follow-integrity", "sealed follow frame is out of order or replayed", this.endpoint, { reason: "sequence" });
+          queue.length = 0;
+          closed = true;
+          notify();
+          socket.close();
+          return;
+        }
+        try {
+          value = openFollowFrame(seal.pairId, seal.sealKey, streamId, value);
+          sealedSeq = frame.value.seq;
+        } catch {
+          integrity = new PeerBridgeError("peer/follow-integrity", "sealed follow frame failed authentication", this.endpoint, { reason: "tag" });
+          queue.length = 0;
+          closed = true;
+          notify();
+          socket.close();
+          return;
+        }
+      }
+      queue.push({ streamId, type: frame.type, value });
+      notify();
+    };
+    const onClose = () => {
+      closed = true;
+      notify();
+    };
+    const isClosed = () => closed;
+    const onAbort = () => {
+      closed = true;
+      notify();
+      socket.close();
+    };
+    const openTimer = setTimeout(onAbort, 1e4).unref();
+    const onOpen = () => {
+      clearTimeout(openTimer);
+      if (isClosed()) return;
+      try {
+        socket.send(JSON.stringify({ type: "open", streamId, endpoint, payload: { args: { request: sealing ? { ...request, sealed: true, sealStreamId: streamId } : request } } }));
+        opened = true;
+      } catch {
+        onAbort();
+      }
+    };
+    socket.addEventListener("message", onMessage);
+    socket.addEventListener("close", onClose);
+    socket.addEventListener("open", onOpen);
+    socket.addEventListener("error", onAbort);
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      while (!signal.aborted) {
+        if (integrity !== void 0) throw integrity;
+        const frame = queue.shift();
+        if (frame === void 0) {
+          if (isClosed()) {
+            if (this.boundedFollow === true && openedSocket()) yield gapAfter(cursor, "upstream-closed");
+            if (!openedSocket()) throw unreachable(this.endpoint);
+            return;
+          }
+          await new Promise((resolve4) => {
+            wake = resolve4;
+          });
+          continue;
+        }
+        if (frame.type === "item") {
+          if (typeof frame.value !== "object" || frame.value === null || !("type" in frame.value)) throw unreachable(this.endpoint);
+          const value = frame.value;
+          if (value.type === "gap" || value.type === "end") {
+            yield value;
+            return;
+          }
+          if ("cursor" in value) cursor = value.cursor;
+          try {
+            yield value;
+          } finally {
+            if (this.boundedFollow !== false && !isClosed() && !signal.aborted) {
+              try {
+                socket.send(JSON.stringify({ type: "item", streamId, value: { type: "ack", frame: ++frameNumber } }));
+              } catch {
+                onAbort();
+              }
+            }
+          }
+          continue;
+        }
+        if (frame.type === "error") {
+          throw decodeFailure(frame.value, this.endpoint);
+        }
+        if (this.boundedFollow === true) yield gapAfter(cursor, "upstream-closed");
+        return;
+      }
+    } finally {
+      clearTimeout(openTimer);
+      signal.removeEventListener("abort", onAbort);
+      socket.removeEventListener("message", onMessage);
+      socket.removeEventListener("close", onClose);
+      socket.removeEventListener("open", onOpen);
+      socket.removeEventListener("error", onAbort);
+      socket.close();
+      if (queue.length > 0) queue.length = 0;
+    }
+  }
+  /**
+   * Stream frames with automatic reconnect and durable-hole repair.
+   * @param request - target and window options.
+   * @param signal - caller cancellation; the only way to stop a healthy stream.
+   * @returns follow frames across reconnects; repair records precede the new snapshot.
+   */
+  async *follow(request, signal) {
+    let lastCursor;
+    let settled = false;
+    let boundSession;
+    let attempt = 0;
+    let gapAttempts = 0;
+    let recovering = false;
+    let recoveryThrough = -1;
+    while (!signal.aborted) {
+      let progressed = false;
+      let lost;
+      try {
+        for await (const frame of this.followOnce(request, signal)) {
+          if (frame.type === "gap") {
+            lost = frame;
+            break;
+          }
+          progressed = true;
+          if (frame.type === "snapshot") {
+            if (boundSession !== void 0 && frame.target.sessionId !== boundSession) {
+              yield { type: "end", reason: "target-detached" };
+              return;
+            }
+            boundSession = frame.target.sessionId;
+            settled = isSettledSnapshot(frame);
+            if (recovering && frame.cursor < recoveryThrough) {
+              throw new PeerBridgeError("peer/gap", "The follow snapshot is older than the required repair cut.", this.endpoint);
+            }
+            if (lastCursor !== void 0) {
+              const oldest = frame.records[0]?.seq ?? frame.cursor + 1;
+              if (oldest > lastCursor + 1) {
+                const target = { kind: "session", sessionId: frame.target.sessionId };
+                yield* this.repairForward(target, lastCursor, oldest, signal, recovering);
+              }
+            }
+            lastCursor = Math.max(lastCursor ?? -1, frame.cursor);
+            recovering = false;
+            recoveryThrough = -1;
+          } else if (frame.type === "event") {
+            if (frame.cursor > (lastCursor ?? -1)) gapAttempts = 0;
+            lastCursor = Math.max(lastCursor ?? -1, frame.cursor);
+            settled = false;
+          } else if (frame.type === "state") {
+            lastCursor = Math.max(lastCursor ?? -1, frame.cursor);
+            settled = frame.state.pendingAsks.length === 0 && frame.state.activeDescendants === 0 && frame.state.descendantsExact !== false && frame.state.latch === "idle";
+          }
+          yield frame;
+          if (frame.type === "end") return;
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        if (error instanceof PeerBridgeError) {
+          if (CALLER_TERMINAL_CODES.has(error.code)) throw error;
+          if (error.code === "peer/unavailable" && error.details.reason === "follow-capacity") {
+            throw new PeerBridgeError(error.code, "Peer follow is at capacity; back off before reopening.", this.endpoint, { reason: "follow-capacity" });
+          }
+          if (error.code === "peer/gap") lost = gapFromError(error.details.gap, lastCursor);
+        }
+      }
+      if (signal.aborted) return;
+      if (settled && lost !== void 0 && SETTLED_GAP_REASONS.has(lost.reason)) {
+        yield { type: "end", reason: "closed" };
+        return;
+      }
+      if (lost !== void 0 || recovering) {
+        recovering = true;
+        gapAttempts += 1;
+        if (lost !== void 0) {
+          recoveryThrough = Math.max(recoveryThrough, lost.toSeq ?? -1, lastCursor ?? -1);
+          yield lost;
+        }
+        if (gapAttempts > Math.min(this.maxReconnects ?? GAP_RECONNECT_LIMIT, GAP_RECONNECT_LIMIT)) {
+          throw new PeerBridgeError("peer/gap", "Peer follow could not repair history within the retry limit; retry following the same request.", this.endpoint);
+        }
+      }
+      attempt = recovering ? gapAttempts : progressed ? 1 : attempt + 1;
+      if (this.maxReconnects !== void 0 && attempt > this.maxReconnects) {
+        throw unreachable(this.endpoint);
+      }
+      await delay(backoffDelay(this.backoff, attempt), signal);
+    }
+  }
+  /**
+   * Fill a durable hole between two cursors by paging backwards from the newer cut.
+   * A hole the pages cannot prove contiguous emits `onWarning` with the missing range.
+   * @param target - resolved peer target.
+   * @param fromExclusive - last durable seq the caller already folded.
+   * @param toExclusive - first durable seq the caller is about to receive.
+   * @param signal - caller cancellation.
+   * @param strict - refuse incomplete repair after an explicit gap.
+   * @returns the missing records in ascending seq order.
+   */
+  async *repairForward(target, fromExclusive, toExclusive, signal, strict = false) {
+    const collected = [];
+    let throughSeq = toExclusive - 1;
+    let hole;
+    let pages = 0;
+    let complete = throughSeq <= fromExclusive;
+    while (pages < REPAIR_PAGE_LIMIT) {
+      if (signal.aborted || throughSeq <= fromExclusive) break;
+      const value = await this.page({ target, throughSeq, maxMessages: this.pageSize }, signal);
+      pages += 1;
+      if (value.records.length === 0) {
+        complete = !value.hasMore;
+        hole = { from: fromExclusive + 1, to: throughSeq + 1 };
+        break;
+      }
+      for (const record of value.records) {
+        if (record.seq > fromExclusive && record.seq < toExclusive) collected.push(record);
+      }
+      const oldest = value.records[0]?.seq;
+      if (oldest === void 0 || oldest <= fromExclusive + 1 || !value.hasMore) {
+        complete = true;
+        if (oldest !== void 0 && oldest > fromExclusive + 1) hole = { from: fromExclusive + 1, to: oldest };
+        break;
+      }
+      throughSeq = oldest - 1;
+    }
+    if (strict && !complete && !signal.aborted) throw new PeerBridgeError("peer/gap", "Peer history repair exceeded its page limit.", this.endpoint);
+    if (strict) hole = void 0;
+    if (!strict && hole === void 0 && !signal.aborted && throughSeq > fromExclusive) {
+      hole = { from: fromExclusive + 1, to: throughSeq + 1 };
+    }
+    if (hole !== void 0) this.options.onWarning?.(hole);
+    collected.sort((left, right) => left.seq - right.seq);
+    for (const record of collected) yield { type: "event", record, cursor: record.seq };
+  }
+  async rpc(method, args, signal, namespace = "peer") {
+    let last;
+    for (const candidate of this.endpoints) {
+      try {
+        const value = await this.rpcAt(candidate, method, args, signal, namespace);
+        this.endpoint = candidate;
+        noteEndpointHealth(candidate, true);
+        try {
+          this.options.onContact?.();
+        } catch {
+        }
+        return value;
+      } catch (error) {
+        if (!isTransportFailure(error)) throw error;
+        last = error;
+        noteEndpointHealth(candidate, false);
+        if (signal?.aborted === true) throw error;
+      }
+    }
+    throw last instanceof Error ? last : unreachable(this.endpoint);
+  }
+  /**
+   * Call one method on a different Typert namespace over the same carrier.
+   * Used by the native remote-execution tools (`peer.exec.*`), which ride the
+   * same pairing credential, seal, and endpoint failover as `peer.*`.
+   * @param namespace - wire namespace, e.g. `peer.exec`.
+   * @param method - method export name.
+   * @param request - the method's business request.
+   * @returns the decoded value.
+   */
+  callNamespace(namespace, method, request) {
+    return this.rpc(method, request, void 0, namespace);
+  }
+  async rpcAt(target, method, args, signal, namespace = "peer") {
+    const endpoint = `${target}/api/${namespace}/${method}`;
+    const envelope = {
+      type: "client-request",
+      rpcId: `peer-${randomToken()}`,
+      method: `${namespace}/${method}`,
+      // SRC-derived host descriptors name the business parameter `request`.
+      payload: { args: { request: args } }
+    };
+    const seal = this.options.seal;
+    const path = new URL(endpoint).pathname;
+    let response;
+    try {
+      if (seal !== void 0) {
+        const authorization = this.headers.authorization ?? this.headers.Authorization;
+        const sealed = buildSealedRequest({
+          pairId: seal.pairId,
+          sealKey: seal.sealKey,
+          ...authorization === void 0 ? {} : { authorization },
+          envelope,
+          method: "POST",
+          path
+        });
+        const headers = { ...this.headers };
+        delete headers.authorization;
+        delete headers.Authorization;
+        response = await this.fetchImpl(endpoint, {
+          method: "POST",
+          headers: { ...headers, ...sealed.headers },
+          body: sealed.body,
+          ...signal === void 0 ? {} : { signal }
+        });
+      } else {
+        response = await this.fetchImpl(endpoint, {
+          method: "POST",
+          headers: { "content-type": "application/json", ...this.headers },
+          body: JSON.stringify(envelope),
+          ...signal === void 0 ? {} : { signal }
+        });
+      }
+    } catch (error) {
+      throw unreachable(target, error);
+    }
+    if (!response.ok) {
+      throw new PeerBridgeError("peer/target-unreachable", `peer ${method} failed over HTTP ${String(response.status)}`, target, { endpoint: target });
+    }
+    let body;
+    try {
+      const raw = await response.json();
+      body = seal === void 0 ? raw : openSealedResponse(seal.pairId, seal.sealKey, "POST", path, raw);
+    } catch (error) {
+      throw unreachable(target, error);
+    }
+    const result = body?.result;
+    if (result?.ok !== true && result?.ok !== false) {
+      throw new PeerBridgeError("gateway/internal", `peer ${method} returned no result envelope`, target, { reason: "missing-result-envelope" });
+    }
+    if (result.ok) return result.value;
+    throw decodeFailure(result.error, target);
+  }
+  muxUrl() {
+    const url = new URL(this.endpoint);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    url.pathname = "/api/remote.mux";
+    url.search = "";
+    return url.toString();
+  }
+};
+function gapAfter(cursor, reason = "sequence-discontinuity") {
+  return { type: "gap", fromSeq: cursor === void 0 ? null : cursor + 1, toSeq: null, reason, resync: "refollow-and-page" };
+}
+function gapFromError(wire, cursor) {
+  const gap = gapAfter(cursor);
+  if (typeof wire !== "object" || wire === null || !("type" in wire) || wire.type !== "gap") return gap;
+  const fromSeq = "fromSeq" in wire && typeof wire.fromSeq === "number" && Number.isSafeInteger(wire.fromSeq) ? wire.fromSeq : gap.fromSeq;
+  const toSeq = "toSeq" in wire && typeof wire.toSeq === "number" && Number.isSafeInteger(wire.toSeq) ? wire.toSeq : null;
+  return { ...gap, fromSeq, toSeq };
+}
+function isSettledSnapshot(frame) {
+  const state = frame.state;
+  return frame.hasMore === false && state.pendingAsks.length === 0 && state.activeDescendants === 0 && state.descendantsExact !== false && state.latch === "idle";
+}
+var SETTLED_GAP_REASONS = /* @__PURE__ */ new Set([
+  "upstream-closed",
+  "idle-timeout",
+  "lifetime-limit"
+]);
+var ENDPOINT_HEALTH = /* @__PURE__ */ new Map();
+function endpointHealth(endpoint) {
+  return ENDPOINT_HEALTH.get(endpoint) ?? 0;
+}
+function noteEndpointHealth(endpoint, ok) {
+  const next = ok ? 0 : Math.min(endpointHealth(endpoint) + 1, 8);
+  if (next === 0) ENDPOINT_HEALTH.delete(endpoint);
+  else ENDPOINT_HEALTH.set(endpoint, next);
+}
+function isTransportFailure(error) {
+  if (!(error instanceof PeerBridgeError)) return true;
+  return error.code === "peer/target-unreachable" || error.code === "gateway/internal";
+}
+function isPlainNonLoopback(endpoint) {
+  try {
+    const url = new URL(endpoint);
+    if (url.protocol !== "http:") return false;
+    const host = url.hostname.toLowerCase();
+    return host !== "localhost" && host !== "127.0.0.1" && host !== "::1" && host !== "[::1]";
+  } catch {
+    return false;
+  }
+}
+function unreachable(endpoint, cause) {
+  const error = new PeerBridgeError("peer/target-unreachable", `peer target ${endpoint} is unreachable`, endpoint, { endpoint });
+  if (cause !== void 0) error.cause = cause;
+  return error;
+}
+function decodeFailure(value, endpoint) {
+  if (typeof value !== "object" || value === null) return unreachable(endpoint);
+  const record = value;
+  const code = typeof record.code === "string" ? record.code : "gateway/internal";
+  const message = typeof record.message === "string" ? record.message : "peer call failed";
+  const details = typeof record.details === "object" && record.details !== null ? record.details : {};
+  return new PeerBridgeError(code, message, endpoint, details);
+}
+function defaultWebSocket(url, headers) {
+  const ctor = Reflect.get(globalThis, "WebSocket");
+  if (ctor === void 0) throw new Error("peer client: no global WebSocket; inject one through PeerClientOptions.webSocket");
+  return headers === void 0 || Object.keys(headers).length === 0 ? new ctor(url) : new ctor(url, { headers });
+}
+function messageText(event) {
+  if (typeof event === "string") return event;
+  if (typeof event !== "object" || event === null) return void 0;
+  const data = Reflect.get(event, "data");
+  if (typeof data === "string") return data;
+  if (data instanceof Uint8Array) return new TextDecoder().decode(data);
+  if (data instanceof ArrayBuffer) return new TextDecoder().decode(new Uint8Array(data));
+  return void 0;
+}
+function randomToken() {
+  return globalThis.crypto.randomUUID();
+}
+function backoffDelay(backoff, attempt) {
+  const scaled = backoff.initialMs * backoff.factor ** Math.max(0, attempt - 1);
+  return Math.min(backoff.maxMs, Math.round(scaled));
+}
+function delay(ms, signal) {
+  return new Promise((resolve4) => {
+    if (signal.aborted) {
+      resolve4();
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve4();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve4();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 // src/peer-policy.ts
 var PEER_DESTRUCTIVE_TOOLS = Object.freeze([
   "peer_exec",
   "peer_fs_write",
   "peer_settings_set",
   "peer_update",
-  "peer_restart"
+  "peer_restart",
+  "peer_archive"
 ]);
 var DEFAULT_PEER_ALLOWED_WORKSPACES = Object.freeze(["~"]);
 var SELF_NAMES = /* @__PURE__ */ new Set(["self", "local", "localhost", "127.0.0.1"]);
@@ -10141,7 +10443,7 @@ function pairedDevices(pairingsPath) {
   return { aliases, nameToAlias };
 }
 function defaultPeerPairingsPath(env = process.env) {
-  const home = env.DSH_HOME !== void 0 && env.DSH_HOME !== "" ? env.DSH_HOME : resolve3(homedir2(), ".dsh");
+  const home = env.DSH_HOME !== void 0 && env.DSH_HOME !== "" ? env.DSH_HOME : resolve3(homedir3(), ".dsh");
   return resolve3(home, "pairings.yaml");
 }
 function expandWorkspace(value, home) {
@@ -10151,7 +10453,7 @@ function expandWorkspace(value, home) {
   return isAbsolute2(trimmed) ? normalize2(trimmed) : normalize2(resolve3(home, trimmed));
 }
 function resolvePeerPolicy(settings, options = {}) {
-  const home = options.home ?? homedir2();
+  const home = options.home ?? homedir3();
   const pairingsPath = options.pairingsPath ?? defaultPeerPairingsPath();
   const paired = pairedDevices(pairingsPath);
   const configuredDevices = (settings?.allowedDevices ?? []).map((entry) => entry.trim()).filter((entry) => entry !== "");
@@ -10217,7 +10519,7 @@ function workspacesAllowed(targets, policy, home) {
   if (targets.length === 0) return true;
   return targets.every((target) => policy.allowedWorkspaces.some((root) => pathUnderRoot(target, root, home)));
 }
-function decidePeerTool(toolName, args, policy, home = homedir2()) {
+function decidePeerTool(toolName, args, policy, home = homedir3()) {
   if (!toolName.startsWith("peer_")) return void 0;
   const record = stringArgs(args);
   const destructive = PEER_DESTRUCTIVE_TOOLS.includes(toolName);
@@ -10242,6 +10544,185 @@ function decidePeerTool(toolName, args, policy, home = homedir2()) {
     };
   }
   return { kind: "allow", reason: "within the Jarvis peer allowed devices and workspaces" };
+}
+var SESSION_WORKSPACE_TOOLS = /* @__PURE__ */ new Set([
+  "peer_ask",
+  "peer_answer",
+  "peer_read",
+  "peer_archive",
+  "peer_asks",
+  "peer_cancel",
+  "peer_switch_model",
+  "peer_dispatch",
+  "peer_create"
+]);
+function recordOf(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
+}
+function stringValue(value) {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : void 0;
+}
+function sessionQueryOf(args) {
+  const alias = stringValue(args.alias) ?? stringValue(args.device) ?? stringValue(args.peer) ?? stringValue(args.target) ?? stringValue(args.to);
+  const sessionId = stringValue(args.sessionId) ?? stringValue(args.session);
+  return {
+    ...alias === void 0 ? {} : { alias },
+    ...typeof args.device === "string" && args.device !== "" ? { device: args.device } : {},
+    ...sessionId === void 0 ? {} : { sessionId }
+  };
+}
+function isLocalTarget(alias) {
+  const lowered = alias.toLowerCase();
+  return lowered === "self" || lowered === "local";
+}
+function entryResolution(entry, source) {
+  if (entry === void 0) return { status: "absent", source };
+  const cwd = stringValue(entry.cwd);
+  const workspace = stringValue(entry.workspaceTitle) ?? stringValue(entry.workspaceId);
+  return {
+    status: "exists",
+    ...cwd === void 0 ? {} : { cwd },
+    ...workspace === void 0 ? {} : { workspace },
+    source
+  };
+}
+function sessionPageResolution(page, sessionId, source) {
+  const sessions = Array.isArray(page.sessions) ? page.sessions.map(recordOf) : [];
+  const match = sessionId === void 0 ? sessions.find((entry) => entry.bound === true) : sessions.find((entry) => entry.sessionId === sessionId);
+  if (match === void 0) {
+    if (sessionId !== void 0) return { status: "absent", source };
+    return { status: "absent", source };
+  }
+  return entryResolution(match, source);
+}
+async function resolveLocalSessionWorkspace(service, query) {
+  const sessionsFn = service.sessions;
+  if (typeof sessionsFn !== "function") return { status: "unknown", source: "unknown" };
+  let sessionId = query.sessionId;
+  const stateFn = service.state;
+  if (sessionId === void 0 && typeof stateFn === "function") {
+    try {
+      const state = recordOf(await withLocalPeer(() => Promise.resolve(
+        stateFn.call(service, { target: { kind: "alias", alias: "self" } })
+      )));
+      sessionId = stringValue(recordOf(state.target).sessionId);
+    } catch {
+    }
+  }
+  try {
+    const page = recordOf(await withLocalPeer(() => Promise.resolve(
+      sessionsFn.call(service, {
+        alias: "self",
+        ...sessionId === void 0 ? { limit: 100 } : { query: sessionId, limit: 10 }
+      })
+    )));
+    return sessionPageResolution(page, sessionId, sessionId === void 0 ? "peer_state" : "peer_sessions");
+  } catch {
+    return { status: "unknown", source: "unknown" };
+  }
+}
+async function resolveRemoteSessionWorkspace(options, query) {
+  const alias = query.alias ?? (query.device !== void 0 && isLocalTarget(query.device) ? query.device : void 0);
+  if (alias === void 0) return { status: "unknown", source: "unknown" };
+  if (isLocalTarget(alias)) {
+    const service = options.localService?.();
+    return service === void 0 ? { status: "unknown", source: "unknown" } : await resolveLocalSessionWorkspace(service, query);
+  }
+  let pairing;
+  let documentDevice;
+  try {
+    const loaded = loadCallerPairing(options.pairingsPath, alias);
+    pairing = loaded.pairing;
+    documentDevice = loaded.document.device;
+  } catch {
+    return { status: "unknown", source: "unknown" };
+  }
+  const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
+  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
+  const client = new PeerClient({
+    endpoint: pairing.endpoint,
+    ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },
+    device: options.device ?? documentDevice ?? pairing.peer,
+    headers,
+    ...seal === void 0 ? {} : { seal },
+    ...options.fetch === void 0 ? {} : { fetch: options.fetch }
+  });
+  const remoteAlias = dialAlias(pairing);
+  let sessionId = query.sessionId;
+  let stateConfirmed = false;
+  if (sessionId === void 0 && pairing.remoteSessionId !== void 0) {
+    sessionId = pairing.remoteSessionId;
+  }
+  try {
+    if (sessionId === void 0) {
+      try {
+        const state = recordOf(await client.state({ kind: "alias", alias: remoteAlias }));
+        const pinned = stringValue(recordOf(state.target).sessionId);
+        if (pinned !== void 0) {
+          sessionId = pinned;
+          stateConfirmed = true;
+        }
+      } catch {
+      }
+    }
+    const page = recordOf(await client.sessions({
+      alias: remoteAlias,
+      ...sessionId === void 0 ? { limit: 100 } : { query: sessionId, limit: 10 }
+    }));
+    const resolved = sessionPageResolution(page, sessionId, stateConfirmed ? "peer_state" : "peer_sessions");
+    if (resolved.status === "exists" || sessionId === void 0) return resolved;
+    try {
+      const state = recordOf(await client.state({ kind: "session", sessionId }));
+      if (stringValue(recordOf(state.target).sessionId) === sessionId) {
+        return { status: "exists", source: "peer_state" };
+      }
+    } catch {
+    }
+    return resolved;
+  } catch {
+    return { status: "unknown", source: "unknown" };
+  }
+}
+function createPeerSessionWorkspaceResolver(options) {
+  return async (query) => await resolveRemoteSessionWorkspace(options, query);
+}
+async function decidePeerToolAsync(toolName, args, policy, options = {}) {
+  const home = options.home ?? homedir3();
+  const base = decidePeerTool(toolName, args, policy, home);
+  if (base === void 0 || base.kind !== "allow") return base;
+  const record = stringArgs(args);
+  if (workspaceTargets(record).length > 0) return base;
+  if (!SESSION_WORKSPACE_TOOLS.has(toolName)) return base;
+  if (toolName === "peer_create" && stringValue(record.sessionId) === void 0) return base;
+  const query = sessionQueryOf(record);
+  if (query.alias === void 0 && query.device === void 0) {
+    return {
+      kind: "ask",
+      reason: `${toolName} targets an existing session but names no device alias to resolve its workspace`
+    };
+  }
+  const resolve4 = options.resolveSessionWorkspace;
+  if (resolve4 === void 0) {
+    return {
+      kind: "ask",
+      reason: `${toolName} targets an existing session; its workspace could not be resolved without a peer resolver`
+    };
+  }
+  const resolved = await resolve4(query);
+  if (resolved.status === "absent") return { kind: "allow", reason: "no existing session workspace to bound; target enforces create scope" };
+  if (resolved.status !== "exists" || resolved.cwd === void 0) {
+    return {
+      kind: "ask",
+      reason: `${toolName} targets an existing session whose workspace could not be resolved (${resolved.status}/${resolved.source})`
+    };
+  }
+  if (!workspacesAllowed([resolved.cwd], policy, home)) {
+    return {
+      kind: "ask",
+      reason: `${toolName} targets ${resolved.source} session workspace ${resolved.cwd} outside the Jarvis peer allowedWorkspaces list (${policy.allowedWorkspaces.join(", ")})`
+    };
+  }
+  return { kind: "allow", reason: `within the Jarvis peer allowed workspaces (resolved session workspace via ${resolved.source})` };
 }
 
 // src/index.ts
@@ -10379,12 +10860,12 @@ var Config = Schema.object({
   }).description("Local embedding endpoint."))
 });
 function expandHome(path) {
-  if (path === "~") return homedir3();
-  if (path.startsWith("~/")) return join7(homedir3(), path.slice(2));
+  if (path === "~") return homedir4();
+  if (path.startsWith("~/")) return join8(homedir4(), path.slice(2));
   return path;
 }
 function dshHome() {
-  return process.env.DSH_HOME ?? join7(homedir3(), ".dsh");
+  return process.env.DSH_HOME ?? join8(homedir4(), ".dsh");
 }
 function templateHeader(value) {
   const v = value.trim();
@@ -10392,12 +10873,12 @@ function templateHeader(value) {
   return /^\$\{credential:[A-Za-z_][A-Za-z0-9_]*\}$/u.test(v) ? v : `\${credential:${v}}`;
 }
 function localSkillNames(dir) {
-  if (!existsSync8(dir)) return [];
+  if (!existsSync9(dir)) return [];
   try {
     const names = [];
     for (const entry of readdirSync3(dir, { withFileTypes: true })) {
       if (entry.isDirectory()) {
-        if (existsSync8(join7(dir, entry.name, "SKILL.md"))) names.push(entry.name);
+        if (existsSync9(join8(dir, entry.name, "SKILL.md"))) names.push(entry.name);
       } else if (entry.isFile() && entry.name.endsWith(".md") && entry.name !== "SKILL.md") {
         names.push(entry.name.slice(0, -3));
       }
@@ -10408,15 +10889,15 @@ function localSkillNames(dir) {
   }
 }
 function localSkillSummaries(dir) {
-  if (!existsSync8(dir)) return [];
+  if (!existsSync9(dir)) return [];
   const out = [];
   try {
     for (const entry of readdirSync3(dir, { withFileTypes: true })) {
       let file;
-      if (entry.isDirectory() && existsSync8(join7(dir, entry.name, "SKILL.md"))) file = join7(dir, entry.name, "SKILL.md");
-      else if (entry.isFile() && entry.name.endsWith(".md")) file = join7(dir, entry.name);
+      if (entry.isDirectory() && existsSync9(join8(dir, entry.name, "SKILL.md"))) file = join8(dir, entry.name, "SKILL.md");
+      else if (entry.isFile() && entry.name.endsWith(".md")) file = join8(dir, entry.name);
       if (file === void 0) continue;
-      const text2 = readFileSync7(file, "utf8");
+      const text2 = readFileSync8(file, "utf8");
       const front = /^---\n([\s\S]*?)\n---/u.exec(text2)?.[1] ?? "";
       const nameMatch = /^name:\s*(.+)$/mu.exec(front);
       const descMatch = /^description:\s*(.+)$/mu.exec(front);
@@ -10444,8 +10925,8 @@ async function computeExcludedSkills(ctx, config, skillsDir) {
 }
 async function presetPlugins(config, ctx, workdir) {
   const hubUrl = config.hub.mcpUrl.trim() !== "" ? config.hub.mcpUrl.trim() : `${config.hub.url.replace(/\/+$/u, "")}/v1/worker-tools`;
-  const skillsDir = expandHomePath(config.skills.dir.trim() === "" ? join7(workdir, ".jarvis", "skills") : config.skills.dir);
-  const toolsDir = expandHomePath(config.tools.dir.trim() === "" ? join7(workdir, ".jarvis", "tools") : config.tools.dir);
+  const skillsDir = expandHomePath(config.skills.dir.trim() === "" ? join8(workdir, ".jarvis", "skills") : config.skills.dir);
+  const toolsDir = expandHomePath(config.tools.dir.trim() === "" ? join8(workdir, ".jarvis", "tools") : config.tools.dir);
   mkdirSync7(skillsDir, { recursive: true });
   mkdirSync7(toolsDir, { recursive: true });
   const excludedSkills = await computeExcludedSkills(ctx, config, skillsDir);
@@ -10615,8 +11096,8 @@ async function apply(ctx, loaderConfig) {
   if (!cfg().enabled) return;
   const workdir = expandHome(cfg().workdir);
   if (scopeOf(ctx) !== void 0) {
-    const skillsDir2 = expandHomePath(cfg().skills.dir.trim() === "" ? join7(workdir, ".jarvis", "skills") : cfg().skills.dir);
-    const toolsDir2 = expandHomePath(cfg().tools.dir.trim() === "" ? join7(workdir, ".jarvis", "tools") : cfg().tools.dir);
+    const skillsDir2 = expandHomePath(cfg().skills.dir.trim() === "" ? join8(workdir, ".jarvis", "skills") : cfg().skills.dir);
+    const toolsDir2 = expandHomePath(cfg().tools.dir.trim() === "" ? join8(workdir, ".jarvis", "tools") : cfg().tools.dir);
     await applyPresetScope(ctx, {
       workdir,
       skillsDir: skillsDir2,
@@ -10627,23 +11108,30 @@ async function apply(ctx, loaderConfig) {
     return;
   }
   mkdirSync7(workdir, { recursive: true });
-  const skillsDir = expandHomePath(cfg().skills.dir.trim() === "" ? join7(workdir, ".jarvis", "skills") : cfg().skills.dir);
-  const toolsDir = expandHomePath(cfg().tools.dir.trim() === "" ? join7(workdir, ".jarvis", "tools") : cfg().tools.dir);
+  const skillsDir = expandHomePath(cfg().skills.dir.trim() === "" ? join8(workdir, ".jarvis", "skills") : cfg().skills.dir);
+  const toolsDir = expandHomePath(cfg().tools.dir.trim() === "" ? join8(workdir, ".jarvis", "tools") : cfg().tools.dir);
   mkdirSync7(skillsDir, { recursive: true });
   mkdirSync7(toolsDir, { recursive: true });
   seedShippedSkills(skillsDir);
   const settingsNamespace = ctx.fiber?.entry?.options?.id ?? "enpoi-jarvis";
   const capabilityOwnership = capabilityOwnershipFile(dshHome());
-  const stateFile = join7(dshHome(), "jarvis", "state.json");
+  const stateFile = join8(dshHome(), "jarvis", "state.json");
   const state = new StateStore(stateFile);
   if (ctx.get("jarvisPeerPolicy") === void 0) {
     try {
+      const peerSessionWorkspace = createPeerSessionWorkspaceResolver({
+        pairingsPath: defaultPeerPairingsPath(),
+        localService: () => ctx.get("peerService")
+      });
       ctx.provide("jarvisPeerPolicy", {
-        decide: (input) => {
+        decide: async (input) => {
           if (input.seat !== "jarvis") return void 0;
           const peer = cfg().peer ?? { allowedDevices: [], allowedWorkspaces: ["~"], allowDestructive: false };
           const policy = resolvePeerPolicy(peer, { pairingsPath: defaultPeerPairingsPath() });
-          return decidePeerTool(input.toolName, input.arguments, policy);
+          return await decidePeerToolAsync(input.toolName, input.arguments, policy, {
+            home: homedir4(),
+            resolveSessionWorkspace: peerSessionWorkspace
+          });
         }
       });
     } catch {
@@ -10936,7 +11424,7 @@ async function apply(ctx, loaderConfig) {
     },
     presetId: PRESET_ID,
     workdir,
-    auditFile: join7(dshHome(), "jarvis", "audit", "tool-calls.jsonl"),
+    auditFile: join8(dshHome(), "jarvis", "audit", "tool-calls.jsonl"),
     settings: () => {
       const tools = cfg().tools;
       return {
@@ -11224,7 +11712,7 @@ async function apply(ctx, loaderConfig) {
       skillsDir,
       toolsDir,
       changes: recentChanges.slice(0, 20),
-      memory: { ...memoryStats, codingStore: process.env.DSH_MEMORY_DB ?? join7(dshHomePath(), "memory.db"), searchOtherStores: cfg().memory.searchOtherStores }
+      memory: { ...memoryStats, codingStore: process.env.DSH_MEMORY_DB ?? join8(dshHomePath(), "memory.db"), searchOtherStores: cfg().memory.searchOtherStores }
     };
   };
   const settingsService = ctx.get("settings");
@@ -11428,7 +11916,7 @@ async function resolveBearer(ctx, config) {
   return env === void 0 || env === "" ? void 0 : env;
 }
 function isInstalled(home = dshHome()) {
-  return existsSync8(join7(home, "jarvis"));
+  return existsSync9(join8(home, "jarvis"));
 }
 var ORCHESTRATION_NAMESPACE2 = ORCHESTRATION_NS2;
 export {

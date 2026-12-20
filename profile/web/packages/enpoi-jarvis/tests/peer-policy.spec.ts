@@ -1,8 +1,8 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it } from 'vitest'
-import { decidePeerTool, resolvePeerPolicy } from '../src/peer-policy.ts'
+import { afterEach, describe, expect, it } from 'vitest'
+import { createPeerSessionWorkspaceResolver, decidePeerTool, decidePeerToolAsync, resolvePeerPolicy, type PeerSessionWorkspaceResolver } from '../src/peer-policy.ts'
 
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
@@ -56,4 +56,86 @@ it('honors operator device/workspace lists and destructive opt-in', () => {
   expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command: 'ls' }, optedIn, home)).toMatchObject({ kind: 'allow' })
   // Non-peer tools are outside this policy.
   expect(decidePeerTool('read', {}, restricted, home)).toBeUndefined()
+})
+
+
+describe('caller-side existing-session workspace resolution (W113 follow-up)', () => {
+  it('bounds pathless session operations by the resolved existing session workspace', async () => {
+    const { pairingsPath, home } = fixture()
+    const policy = resolvePeerPolicy({}, { pairingsPath, home })
+    const resolver: PeerSessionWorkspaceResolver = async () => ({ status: 'exists', cwd: '/home/operator/work/project', source: 'peer_sessions' })
+    await expect(decidePeerToolAsync('peer_ask', { alias: 'pc', message: 'hi' }, policy, { home, resolveSessionWorkspace: resolver }))
+      .resolves.toMatchObject({ kind: 'allow' })
+    const denied = await decidePeerToolAsync('peer_read', { alias: 'pc', sessionId: 'sess-1' }, policy, { home, resolveSessionWorkspace: resolver })
+    expect(denied?.kind).toBe('allow')
+
+    const outsideResolver: PeerSessionWorkspaceResolver = async () => ({ status: 'exists', cwd: '/etc/ssl', source: 'peer_sessions' })
+    const deniedOutside = await decidePeerToolAsync('peer_ask', { alias: 'pc', message: 'hi' }, policy, { home, resolveSessionWorkspace: outsideResolver })
+    expect(deniedOutside).toMatchObject({ kind: 'ask' })
+    expect(deniedOutside?.reason).toContain('outside the Jarvis peer allowedWorkspaces')
+
+    const unknownResolver: PeerSessionWorkspaceResolver = async () => ({ status: 'unknown', source: 'unknown' })
+    expect((await decidePeerToolAsync('peer_read', { alias: 'pc' }, policy, { home, resolveSessionWorkspace: unknownResolver }))?.kind).toBe('ask')
+    const absentResolver: PeerSessionWorkspaceResolver = async () => ({ status: 'absent', source: 'peer_sessions' })
+    expect((await decidePeerToolAsync('peer_ask', { alias: 'pc', message: 'hi' }, policy, { home, resolveSessionWorkspace: absentResolver }))?.kind).toBe('allow')
+  })
+
+  it('treats peer_archive as destructive and still checks the resolved workspace after opt-in', async () => {
+    const { pairingsPath, home } = fixture()
+    const policy = resolvePeerPolicy({}, { pairingsPath, home })
+    expect(decidePeerTool('peer_archive', { alias: 'pc', sessionId: 's1' }, policy, home)).toMatchObject({ kind: 'ask' })
+    const optedIn = resolvePeerPolicy({ allowDestructive: true }, { pairingsPath, home })
+    const okResolver: PeerSessionWorkspaceResolver = async () => ({ status: 'exists', cwd: '~/work', source: 'peer_sessions' })
+    expect((await decidePeerToolAsync('peer_archive', { alias: 'pc', sessionId: 's1' }, optedIn, { home, resolveSessionWorkspace: okResolver }))?.kind).toBe('allow')
+    const badResolver: PeerSessionWorkspaceResolver = async () => ({ status: 'exists', cwd: '/etc', source: 'peer_sessions' })
+    expect((await decidePeerToolAsync('peer_archive', { alias: 'pc', sessionId: 's1' }, optedIn, { home, resolveSessionWorkspace: badResolver }))?.kind).toBe('ask')
+  })
+
+  it('resolves adapter session create without a path only when adopting', async () => {
+    const { pairingsPath, home } = fixture()
+    const policy = resolvePeerPolicy({}, { pairingsPath, home })
+    const resolver: PeerSessionWorkspaceResolver = async () => ({ status: 'exists', cwd: '/etc', source: 'peer_state' })
+    // New-session peer_create names no existing session; the target enforces its create scope.
+    expect((await decidePeerToolAsync('peer_create', { device: 'pc' }, policy, { home, resolveSessionWorkspace: resolver }))?.kind).toBe('allow')
+    // Adopting an existing session resolves that session's workspace and asks when outside.
+    expect((await decidePeerToolAsync('peer_create', { device: 'pc', sessionId: 's1' }, policy, { home, resolveSessionWorkspace: resolver }))?.kind).toBe('ask')
+  })
+
+  it('resolves self sessions through the mounted local peer service', async () => {
+    const { pairingsPath } = fixture()
+    const resolver = createPeerSessionWorkspaceResolver({
+      pairingsPath,
+      localService: () => ({
+        state: async () => ({ target: { sessionId: 'self-session' } }),
+        sessions: async (request: unknown) => {
+          expect(request).toMatchObject({ alias: 'self', query: 'self-session' })
+          return { sessions: [{ sessionId: 'self-session', cwd: '/home/operator/work', bound: true }] }
+        },
+      }),
+    })
+    await expect(resolver({ alias: 'self', sessionId: 'self-session' })).resolves.toMatchObject({
+      status: 'exists', cwd: '/home/operator/work', source: 'peer_sessions',
+    })
+  })
+
+  it('resolves remote sessions through peer.sessions over the carrier', async () => {
+    const { pairingsPath } = fixture()
+    const seen: string[] = []
+    const resolver = createPeerSessionWorkspaceResolver({
+      pairingsPath,
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        seen.push(new URL(url).pathname)
+        const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string }
+        expect(body.method).toBe('peer/sessions')
+        return new Response(JSON.stringify({
+          result: { ok: true, value: { sessions: [{ sessionId: 'sess-remote', cwd: '/home/operator/remote-work', bound: false }] } },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }) as typeof fetch,
+    })
+    await expect(resolver({ alias: 'pc', sessionId: 'sess-remote' })).resolves.toMatchObject({
+      status: 'exists', cwd: '/home/operator/remote-work', source: 'peer_sessions',
+    })
+    expect(seen).toEqual(['/api/peer/sessions'])
+  })
 })

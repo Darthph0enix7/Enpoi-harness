@@ -215,6 +215,7 @@ var PeerClient = class {
     this.maxReconnects = options.maxReconnects;
     this.pageSize = options.pageSize ?? 50;
   }
+  options;
   endpoint;
   endpoints;
   headers;
@@ -2336,6 +2337,8 @@ var LocalPeerClient = class {
     this.device = device;
     this.endpoint = target.endpoint;
   }
+  target;
+  device;
   /** Endpoint identity shown in structured failures. */
   endpoint;
   async invoke(method, args) {
@@ -2466,6 +2469,7 @@ var LocalPeerClient = class {
 import { homedir as homedir3 } from "node:os";
 import { join as join3 } from "node:path";
 import {
+  PeerService,
   describePeerAdminError,
   hintFor,
   localSleepMode,
@@ -2500,6 +2504,265 @@ function numberField2(value) {
 }
 function errorText(error) {
   return error instanceof Error ? error.message : String(error);
+}
+function deviceIdentitySchema() {
+  return {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      role: { type: "string" },
+      workerHost: { type: "string" },
+      targetAlias: { type: "string" },
+      targetDevice: { type: "string" },
+      targetIsSelf: { type: "boolean" },
+      source: { type: "string" },
+      hubOwner: { type: "string" },
+      operatorOwner: { type: "string" }
+    },
+    required: ["role", "workerHost", "targetAlias", "targetDevice", "targetIsSelf", "source", "hubOwner", "operatorOwner"]
+  };
+}
+function deviceSnapshotSchema() {
+  return {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      identity: deviceIdentitySchema(),
+      stable: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          os: { type: "string" },
+          platform: { type: "string" },
+          arch: { type: "string" },
+          release: { type: "string" },
+          cpuModel: { type: "string" },
+          cpuCount: { type: "number" },
+          memoryBytes: { type: "number" },
+          gpu: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              availability: { type: "string" },
+              name: { type: "string" },
+              vramBytes: { type: "number" },
+              driver: { type: "string" },
+              source: { type: "string" }
+            },
+            required: ["availability", "source"]
+          },
+          storage: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              path: { type: "string" },
+              totalBytes: { type: "number" },
+              freeBytes: { type: "number" },
+              source: { type: "string" }
+            },
+            required: ["source"]
+          },
+          runtimes: { type: "array", items: { type: "string" } },
+          harnessVersion: { type: "string" },
+          harnessChannel: { type: "string" },
+          harnessCommit: { type: "string" },
+          capabilities: { type: "array", items: { type: "string" } },
+          workspaces: { type: "array", items: { type: "string" } }
+        }
+      },
+      dynamic: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          online: { type: "boolean" },
+          observedAt: { type: "string" },
+          uptimeSec: { type: "number" },
+          loadAverage: { type: "array", items: { type: "number" } },
+          freeMemoryBytes: { type: "number" },
+          freeVramBytes: { type: "number" },
+          storagePressure: { type: "string" },
+          power: {
+            type: "object",
+            additionalProperties: false,
+            properties: {
+              state: { type: "string" },
+              batteryPercent: { type: "number" },
+              charging: { type: "boolean" }
+            },
+            required: ["state"]
+          },
+          activeSessions: { type: "number" },
+          sessionLatch: { type: "string" },
+          sleepMode: { type: "string" }
+        },
+        required: ["online", "observedAt"]
+      },
+      freshness: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          observedAt: { type: "string" },
+          ageMs: { type: "number" },
+          source: { type: "array", items: { type: "string" } },
+          stale: { type: "boolean" },
+          unknown: { type: "array", items: { type: "string" } }
+        },
+        required: ["observedAt", "ageMs", "source", "stale", "unknown"]
+      },
+      redaction: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          homeAlias: { type: "string" },
+          secretsIncluded: { type: "boolean" },
+          envIncluded: { type: "boolean" }
+        },
+        required: ["homeAlias", "secretsIncluded", "envIncluded"]
+      }
+    },
+    required: ["identity", "stable", "dynamic", "freshness", "redaction"]
+  };
+}
+function countActiveSessions(ctx) {
+  try {
+    const host = ctx;
+    const sessions = host.sessions ?? host.get?.("sessions");
+    if (typeof sessions?.list === "function") {
+      const list = sessions.list();
+      if (Array.isArray(list)) return list.length;
+    }
+    const agents = host.agents ?? host.get?.("agents");
+    if (typeof agents?.list === "function") {
+      const list = agents.list();
+      if (Array.isArray(list)) return list.length;
+    }
+  } catch {
+  }
+  return void 0;
+}
+function localDeviceName(ctx, configuredDevice, fallback) {
+  if (configuredDevice !== void 0 && configuredDevice !== "") return configuredDevice;
+  try {
+    const host = ctx;
+    const service = host.get?.("peerService");
+    const named = service?.pairings?.device?.();
+    if (typeof named === "string" && named !== "") return named;
+  } catch {
+  }
+  return fallback !== void 0 && fallback !== "" ? fallback : "self";
+}
+function localDeviceIdentity(workerHost, targetAlias = "self") {
+  return {
+    role: "worker",
+    workerHost,
+    targetAlias,
+    targetDevice: workerHost,
+    targetIsSelf: true,
+    source: "local",
+    hubOwner: "hub",
+    operatorOwner: "hub"
+  };
+}
+function remoteDeviceIdentity(input) {
+  return {
+    role: "worker",
+    workerHost: input.workerHost,
+    targetAlias: input.targetAlias,
+    targetDevice: input.targetDevice,
+    // A remote alias is a paired target, never inferred to be this host;
+    // `self`/`local` always take the local-target path instead.
+    targetIsSelf: false,
+    source: input.source,
+    hubOwner: "hub",
+    operatorOwner: "hub"
+  };
+}
+function localPeerDeviceSnapshot(ctx, deps, identity, options = {}) {
+  return PeerService.deviceSnapshot({
+    identity,
+    ...deps.home === void 0 ? {} : { home: deps.home },
+    ...deps.now === void 0 ? {} : { now: deps.now, observedAt: deps.now() },
+    ...options.capabilities === void 0 ? {} : { capabilities: options.capabilities },
+    ...options.sessionLatch === void 0 ? {} : { sessionLatch: options.sessionLatch },
+    ...options.harnessVersion === void 0 ? {} : { harnessVersion: options.harnessVersion },
+    ...options.harnessChannel === void 0 ? {} : { harnessChannel: options.harnessChannel },
+    ...options.harnessCommit === void 0 ? {} : { harnessCommit: options.harnessCommit },
+    workspaces: ["~"],
+    ...(() => {
+      const active = countActiveSessions(ctx);
+      return active === void 0 ? {} : { activeSessions: active };
+    })()
+  });
+}
+function safeToolMap(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return void 0;
+  const out = {};
+  for (const [name2, present] of Object.entries(value)) {
+    if (out[name2] !== void 0) continue;
+    out[name2] = present === false ? false : true;
+  }
+  return out;
+}
+function normalizeRemoteSysinfo(raw) {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return void 0;
+  const record2 = raw;
+  if (Object.keys(record2).length === 0) return void 0;
+  const text2 = (key) => typeof record2[key] === "string" && record2[key] !== "" ? record2[key] : void 0;
+  const num = (key) => typeof record2[key] === "number" && Number.isFinite(record2[key]) ? record2[key] : void 0;
+  const pathTools = safeToolMap(record2.pathTools);
+  const packageManagers = safeToolMap(record2.packageManagers);
+  const os = text2("os");
+  const platform = text2("platform");
+  const release = text2("release");
+  const arch = text2("arch");
+  const cpus = num("cpus");
+  const memoryBytes = num("memoryBytes");
+  const harnessVersion = text2("harnessVersion");
+  const nodeVersion = text2("nodeVersion");
+  const home = text2("home");
+  return {
+    ...os === void 0 ? {} : { os },
+    ...platform === void 0 ? {} : { platform },
+    ...release === void 0 ? {} : { release },
+    ...arch === void 0 ? {} : { arch },
+    ...cpus === void 0 ? {} : { cpus },
+    ...memoryBytes === void 0 ? {} : { memoryBytes },
+    ...harnessVersion === void 0 ? {} : { harnessVersion },
+    ...nodeVersion === void 0 ? {} : { nodeVersion },
+    ...pathTools === void 0 ? {} : { pathTools },
+    ...packageManagers === void 0 ? {} : { packageManagers },
+    ...home === void 0 ? {} : { home }
+  };
+}
+function remotePeerDeviceSnapshot(input) {
+  const sysinfo = normalizeRemoteSysinfo(input.sysinfoRaw);
+  const sysinfoHome = sysinfo?.home;
+  const sysinfoSafe = sysinfo === void 0 ? void 0 : {
+    ...sysinfo.os === void 0 ? {} : { os: sysinfo.os },
+    ...sysinfo.platform === void 0 ? {} : { platform: sysinfo.platform },
+    ...sysinfo.release === void 0 ? {} : { release: sysinfo.release },
+    ...sysinfo.arch === void 0 ? {} : { arch: sysinfo.arch },
+    ...sysinfo.cpus === void 0 ? {} : { cpus: sysinfo.cpus },
+    ...sysinfo.memoryBytes === void 0 ? {} : { memoryBytes: sysinfo.memoryBytes },
+    ...sysinfo.harnessVersion === void 0 ? {} : { harnessVersion: sysinfo.harnessVersion },
+    ...sysinfo.nodeVersion === void 0 ? {} : { nodeVersion: sysinfo.nodeVersion },
+    ...sysinfo.pathTools === void 0 ? {} : { pathTools: sysinfo.pathTools },
+    ...sysinfo.packageManagers === void 0 ? {} : { packageManagers: sysinfo.packageManagers }
+  };
+  const safeWorkspaces = input.workspaces?.map((root) => root);
+  return PeerService.remoteDeviceSnapshot({
+    identity: input.identity,
+    online: input.online,
+    ...input.observedAt === void 0 ? {} : { observedAt: input.observedAt },
+    ...input.admin === void 0 ? {} : { admin: input.admin },
+    ...sysinfoSafe === void 0 ? {} : { sysinfo: sysinfoSafe },
+    ...input.sysinfoUnavailable === void 0 ? {} : { sysinfoUnavailable: input.sysinfoUnavailable },
+    ...input.capabilities === void 0 ? {} : { capabilities: input.capabilities },
+    ...safeWorkspaces === void 0 ? {} : { workspaces: safeWorkspaces },
+    ...input.sessionLatch === void 0 ? {} : { sessionLatch: input.sessionLatch },
+    ...input.activeSessions === void 0 ? {} : { activeSessions: input.activeSessions },
+    ...sysinfoHome === void 0 ? {} : { userHome: sysinfoHome }
+  });
 }
 function isSelfDevice(device) {
   return device === void 0 || device === "" || SELF_NAMES.has(device.toLowerCase());
@@ -2633,6 +2896,21 @@ function renderInfo(value) {
     `OS ${value.os ?? ""} ${value.arch ?? ""} \xB7 uptime ${String(Math.floor(value.uptimeSec / 60))}m \xB7 sleep ${value.sleepMode}`,
     `update: ${value.updateState}${value.latestVersion === void 0 ? "" : ` \u2192 ${value.latestVersion}`}${value.prepared ? ` (prepared ${value.preparedVersion ?? ""})` : ""}${value.runPhase === void 0 ? "" : ` \xB7 run ${value.runPhase}`}`
   ];
+  if (value.identity !== void 0) {
+    const identity = narrow3(value.identity);
+    lines.push(`worker=${String(identity.workerHost ?? "")} \u2192 target=${String(identity.targetAlias ?? "")} (${String(identity.targetDevice ?? "")})${identity.targetIsSelf === true ? " [this worker host]" : ""}`);
+  }
+  if (value.snapshot !== void 0) {
+    const snapshot = narrow3(value.snapshot);
+    const stable = narrow3(snapshot.stable);
+    const dynamic = narrow3(snapshot.dynamic);
+    const gpu = narrow3(stable.gpu);
+    const freshness = narrow3(snapshot.freshness);
+    const unknown = Array.isArray(freshness.unknown) ? freshness.unknown : [];
+    const os = [stable.os, stable.arch].filter((part) => typeof part === "string" && part !== "").join("/") || "unknown";
+    const gpuLabel = gpu.availability === "present" ? `present${typeof gpu.name === "string" ? ` (${gpu.name})` : ""}` : String(gpu.availability ?? "unknown");
+    lines.push(`snapshot ${os} cpu=${String(stable.cpuCount ?? "unknown")} mem=${String(stable.memoryBytes ?? "unknown")} gpu=${gpuLabel} online=${String(dynamic.online === true)}${unknown.length === 0 ? "" : ` unknown=${unknown.join(",")}`}`);
+  }
   return lines.join("\n");
 }
 function renderFailure2(error) {
@@ -2723,6 +3001,8 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
           preparedVersion: { type: "string" },
           runPhase: { type: "string" },
           updateCurrent: { type: "string" },
+          identity: deviceIdentitySchema(),
+          snapshot: deviceSnapshotSchema(),
           error: ERROR_SCHEMA2
         },
         required: ["ok"]
@@ -2739,28 +3019,88 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
       const device = textField2(request.device);
       if (isSelfDevice(device)) {
         const local = localInfo(ctx, deps);
-        return flattenInfo("self", true, void 0, {
-          ok: true,
-          device: "self",
-          alias: "self",
-          version: local.version,
-          channel: local.channel,
-          commit: local.commit,
-          os: { platform: local.os, type: "", release: "", version: "", arch: local.arch, hostname: "" },
-          uptimeSec: local.uptimeSec,
-          lastRestartAt: local.lastRestartAt,
-          sleepMode: local.sleepMode,
-          update: local.update
+        let fallbackDevice = config.device;
+        if (fallbackDevice === void 0) {
+          try {
+            fallbackDevice = readPairingDocument(config.pairingsPath).device;
+          } catch {
+            fallbackDevice = void 0;
+          }
+        }
+        const workerHost = localDeviceName(ctx, fallbackDevice);
+        const identity = localDeviceIdentity(workerHost);
+        const snapshot = localPeerDeviceSnapshot(ctx, deps, identity, {
+          harnessVersion: local.version,
+          harnessChannel: local.channel,
+          harnessCommit: local.commit
         });
+        return {
+          ...flattenInfo("self", true, void 0, {
+            ok: true,
+            device: "self",
+            alias: "self",
+            version: local.version,
+            channel: local.channel,
+            commit: local.commit,
+            os: { platform: local.os, type: "", release: "", version: "", arch: local.arch, hostname: "" },
+            uptimeSec: local.uptimeSec,
+            lastRestartAt: local.lastRestartAt,
+            sleepMode: local.sleepMode,
+            update: local.update
+          }),
+          identity,
+          snapshot
+        };
       }
       let endpoint = "";
       try {
-        const { pairing } = loadCallerPairing(config.pairingsPath, device);
+        const { pairing, document } = loadCallerPairing(config.pairingsPath, device);
         endpoint = pairing.endpoint;
         const client = makeClient3(config, pairing, deps);
-        await requireAdmin(client, endpoint);
+        const handshake = await requireAdmin(client, endpoint);
         const info = await callAdmin(client, endpoint, "info", { alias: dialAlias(pairing) });
-        return flattenInfo(pairing.alias, false, dialAlias(pairing), info);
+        let sysinfoRaw;
+        let sysinfoUnavailable;
+        try {
+          sysinfoRaw = await client.callNamespace("peer.exec", "sysinfo", {});
+        } catch (error) {
+          sysinfoUnavailable = error instanceof PeerBridgeError && error.code === "peer/forbidden" ? "denied" : "unsupported";
+        }
+        let workspaceRoots;
+        try {
+          const execHandshake = narrow3(await client.callNamespace("peer.exec", "handshake", {}));
+          if (Array.isArray(execHandshake.workspaceRoots)) {
+            workspaceRoots = execHandshake.workspaceRoots.filter((root) => typeof root === "string");
+          }
+        } catch {
+        }
+        const identity = remoteDeviceIdentity({
+          workerHost: localDeviceName(ctx, config.device, document.device),
+          targetAlias: pairing.alias,
+          targetDevice: handshake.hostDevice ?? pairing.peer,
+          source: "peer.admin"
+        });
+        const snapshot = remotePeerDeviceSnapshot({
+          identity,
+          online: true,
+          admin: {
+            version: info.version,
+            channel: info.channel,
+            commit: info.commit,
+            os: info.os,
+            uptimeSec: info.uptimeSec,
+            sleepMode: info.sleepMode
+          },
+          ...sysinfoRaw === void 0 ? {} : { sysinfoRaw },
+          ...sysinfoUnavailable === void 0 ? {} : { sysinfoUnavailable },
+          capabilities: handshake.capabilities,
+          ...workspaceRoots === void 0 || workspaceRoots.length === 0 ? {} : { workspaces: workspaceRoots }
+        });
+        return {
+          ...flattenInfo(pairing.alias, false, dialAlias(pairing), info),
+          identity,
+          snapshot
+        };
       } catch (error) {
         return failureOf(error, endpoint);
       }
@@ -3047,7 +3387,7 @@ var HOST_PROBE_TIMEOUT_MS = 4e3;
 var MAX_MESSAGE_CHARS = 1e5;
 var MAX_SURFACE_TASKS = 4;
 var LOCAL_ENDPOINT = "local://self";
-var LOCAL_PAIRING = Symbol("dsh.enpoi.peerBridge.localTarget");
+var LOCAL_PAIRING = /* @__PURE__ */ Symbol("dsh.enpoi.peerBridge.localTarget");
 var localTargets = /* @__PURE__ */ new Map();
 var lastSeenByEndpoint = /* @__PURE__ */ new Map();
 function isLocalAlias(alias) {
@@ -3265,6 +3605,8 @@ function registerTools(ctx, config, deps = {}) {
             }
           },
           note: { type: "string" },
+          identity: deviceIdentitySchema(),
+          snapshot: deviceSnapshotSchema(),
           error: failureSchema()
         },
         required: ["ok"]
@@ -3279,6 +3621,8 @@ function registerTools(ctx, config, deps = {}) {
       const alias = requireAlias2(targetRaw);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
+      const selfTarget = isLocalAlias(alias);
+      const workerHost = config.device ?? document.device;
       try {
         const handshake = await client.handshake();
         warnAskCapabilities(handshake, effectiveDeps, ["stop-intent"]);
@@ -3307,11 +3651,29 @@ function registerTools(ctx, config, deps = {}) {
         }
         const status = transcriptStatus ?? statusFromLatch(state?.latch ?? "idle", pendingAsks, state?.lastTurnEnd?.reason);
         if (pendingQuestion === void 0) pendingQuestion = pendingQuestionOf(pendingAsks);
+        const identity = selfTarget ? localDeviceIdentity(workerHost, alias) : remoteDeviceIdentity({
+          workerHost,
+          targetAlias: alias,
+          targetDevice: handshake.hostDevice ?? pairing.peer,
+          source: "peer.handshake"
+        });
+        const snapshot = selfTarget ? localPeerDeviceSnapshot(ctx, effectiveDeps, identity, {
+          capabilities: handshake.capabilities,
+          harnessVersion: handshake.harnessVersion,
+          ...state?.latch === void 0 ? {} : { sessionLatch: state.latch }
+        }) : remotePeerDeviceSnapshot({
+          identity,
+          online: true,
+          capabilities: handshake.capabilities,
+          ...state?.latch === void 0 ? {} : { sessionLatch: state.latch }
+        });
         return {
           ok: true,
           alias,
           peer: pairing.peer,
           endpoint: pairing.endpoint,
+          identity,
+          snapshot,
           host: {
             device: handshake.hostDevice,
             harnessVersion: handshake.harnessVersion,
@@ -3338,7 +3700,18 @@ function registerTools(ctx, config, deps = {}) {
           note: bound ? "" : "alias is not bound to a session and the pairing pins no remoteSessionId \u2014 peer_ask creates one when the host pairing has a create block"
         };
       } catch (error) {
-        return failureFrom3(error, pairing.endpoint);
+        const identity = selfTarget ? localDeviceIdentity(workerHost, alias) : remoteDeviceIdentity({
+          workerHost,
+          targetAlias: alias,
+          targetDevice: pairing.peer,
+          source: "peer.handshake"
+        });
+        return {
+          ...failureFrom3(error, pairing.endpoint),
+          alias,
+          identity,
+          snapshot: remotePeerDeviceSnapshot({ identity, online: false })
+        };
       }
     }
   });
@@ -6557,8 +6930,26 @@ function renderStatus(value) {
     pendingAsks.length === 0 ? "no pending asks" : `pending: ${pendingAsks.join("; ")}`,
     ...typeof record2.status === "string" ? [`status ${record2.status}`] : [],
     ...typeof record2.lastAssistantText === "string" && record2.lastAssistantText !== "" ? [`last assistant: ${record2.lastAssistantText}`] : [],
-    ...record2.pendingQuestion === void 0 ? [] : [`pending question: ${JSON.stringify(record2.pendingQuestion)}`]
+    ...record2.pendingQuestion === void 0 ? [] : [`pending question: ${JSON.stringify(record2.pendingQuestion)}`],
+    ...record2.identity === void 0 ? [] : [`identity ${renderIdentityLine(record2.identity)}`],
+    ...record2.snapshot === void 0 ? [] : [renderSnapshotLine(record2.snapshot)]
   ].join("\n");
+}
+function renderIdentityLine(value) {
+  const identity = narrow4(value);
+  const target = `${String(identity.targetAlias ?? "")} (${String(identity.targetDevice ?? "")})${identity.targetIsSelf === true ? " [this worker host]" : ""}`;
+  return `worker=${String(identity.workerHost ?? "")} \u2192 target=${target}; hub/operator owned by hub`;
+}
+function renderSnapshotLine(value) {
+  const snapshot = narrow4(value);
+  const stable = narrow4(snapshot.stable);
+  const dynamic = narrow4(snapshot.dynamic);
+  const gpu = narrow4(stable.gpu);
+  const freshness = narrow4(snapshot.freshness);
+  const unknown = Array.isArray(freshness.unknown) ? freshness.unknown : [];
+  const os = [stable.os, stable.arch].filter((part) => typeof part === "string" && part !== "").join("/") || "unknown";
+  const gpuLabel = gpu.availability === "present" ? `present${typeof gpu.name === "string" ? ` (${gpu.name})` : ""}${gpu.vramBytes === void 0 ? "" : ` ${Math.round(gpu.vramBytes / (1024 * 1024))}MiB`}` : String(gpu.availability ?? "unknown");
+  return `snapshot ${os} cpu=${String(stable.cpuCount ?? "unknown")} mem=${String(stable.memoryBytes ?? "unknown")} gpu=${gpuLabel} online=${String(dynamic.online === true)} observedAt=${String(freshness.observedAt ?? dynamic.observedAt ?? "")}${unknown.length === 0 ? "" : ` unknown=${unknown.join(",")}`}`;
 }
 function stopIntentSchema() {
   const keys = {

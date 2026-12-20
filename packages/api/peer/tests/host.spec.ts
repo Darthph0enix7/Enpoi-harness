@@ -310,6 +310,8 @@ async function setup(options: {
       '    insecure: true',
       '    create:',
       `      cwd: ${cwd}`,
+      '    allowedWorkspaces:',
+      `      - ${root}`,
     ]),
     ...(options.extraAliases ?? []).map(alias => [
       `  - alias: ${alias}`,
@@ -319,6 +321,8 @@ async function setup(options: {
       '    insecure: true',
       '    create:',
       `      cwd: ${cwd}`,
+      '    allowedWorkspaces:',
+      `      - ${root}`,
       ...options.routingBlocks?.[alias]
         ?? (options.routingAliases?.includes(alias) === true ? ROUTING_BLOCK : []),
     ]),
@@ -3720,11 +3724,12 @@ describe('peer hardening P-01 / P-03 / P-05', () => {
 
   it('drops only the cancelling alias’s pending prompts and counts only successful removals', async () => {
     const sessionId = SessionId('shared-queue')
-    const { ctx, peer, adapter, root } = await authHarness(() => [
+    const { ctx, peer, adapter, root } = await authHarness(dir => [
       'version: 1', 'device: serverlocal', 'pairings:',
       ...['alpha', 'beta'].flatMap(alias => [
         `  - alias: ${alias}`, '    peer: laptop', '    exposure: debug',
         `    sessionId: ${sessionId}`, '    insecure: true',
+        '    allowedWorkspaces:', `      - ${dir}`,
       ]),
     ].join('\n'))
     await ctx.sessionController.create({ sessionId, cwd: root })
@@ -4390,6 +4395,8 @@ describe('peer debug surface', () => {
       '    exposure: debug',
       '    insecure: true',
       `    sessionId: ${sessionId}`,
+      '    allowedWorkspaces:',
+      `      - ${root}`,
     ].join('\n') + '\n')
     const quiet = { kind: 'alias', alias: 'quiet' } as never
 

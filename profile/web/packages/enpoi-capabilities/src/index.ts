@@ -2032,9 +2032,9 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
     const explicitPeerRow = config.tools?.[exec.name] !== undefined
       || (agentRole !== undefined && config.agents?.[agentRole]?.tools?.[exec.name] !== undefined)
     if (!isDelegated && !explicitPeerRow && agentRole === 'jarvis' && exec.name.startsWith('peer_')) {
-      const seam = ctx.get('jarvisPeerPolicy') as { decide?: (input: { toolName: string; arguments?: unknown; seat?: string; agent?: unknown }) => { kind: 'allow' | 'ask' | 'deny'; reason?: string } | undefined } | undefined
+      const seam = ctx.get('jarvisPeerPolicy') as { decide?: (input: { toolName: string; arguments?: unknown; seat?: string; agent?: unknown }) => { kind: 'allow' | 'ask' | 'deny'; reason?: string } | Promise<{ kind: 'allow' | 'ask' | 'deny'; reason?: string } | undefined> | undefined } | undefined
       let seamDecision: { kind: 'allow' | 'ask' | 'deny'; reason?: string } | undefined
-      try { seamDecision = seam?.decide?.({ toolName: exec.name, arguments: exec.arguments, seat: agentRole, agent: exec.agent }) } catch { seamDecision = undefined }
+      try { seamDecision = await seam?.decide?.({ toolName: exec.name, arguments: exec.arguments, seat: agentRole, agent: exec.agent }) } catch { seamDecision = undefined }
       if (seamDecision?.kind === 'deny') return { kind: 'deny', reason: seamDecision.reason ?? `Jarvis peer policy denied ${exec.name}` }
       if (seamDecision?.kind === 'ask') {
         if (isFullAccessMode(approvalPolicy?.policy, readSandboxMode(exec.agent))) {

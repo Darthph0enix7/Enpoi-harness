@@ -14,6 +14,7 @@
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { chmodSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
+import { resolve } from 'node:path'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
@@ -218,6 +219,9 @@ function withLocalPairing(loaded: LoadedPeerPairings): LoadedPeerPairings {
     debug: false,
     sessionAccess: 'all',
     create: {},
+    // In-process operator self: the caller's own Jarvis policy still bounds
+    // paths, while a remote wire caller can never assert the local marker.
+    allowedWorkspaces: ['*'],
   }
   return { ...loaded, pairings: [...loaded.pairings, local] }
 }
@@ -857,6 +861,7 @@ const PAIRING_KEYS: ReadonlySet<string> = new Set([
   'runawayCeiling',
   'allowModelChange',
   'create',
+  'allowedWorkspaces',
   'routing',
   'worker',
   'exec',
@@ -987,7 +992,17 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
       ...(freshOnly === undefined ? {} : { freshOnly }),
     }
   }
-  if (sessionId === undefined && create === undefined && sessionAccess === undefined) {
+  const allowedWorkspaces = optionalStringList(value, 'allowedWorkspaces', subject)
+  if (allowedWorkspaces !== undefined) {
+    for (const [index, entry] of allowedWorkspaces.entries()) {
+      if (entry === '*') continue
+      if (entry === '~' || entry.startsWith('~/')) continue
+      if (!isAbsolutePath(entry)) {
+        throw new PeerConfigError(`${subject}: allowedWorkspaces[${index}] must be an absolute path, ~, ~/..., or *`)
+      }
+    }
+  }
+  if (sessionId === undefined && create === undefined && sessionAccess === undefined && allowedWorkspaces === undefined) {
     throw new PeerConfigError(`${subject}: declare sessionId, create, or both; an entry with neither is unreachable`)
   }
   const routing = value.routing === undefined
@@ -1013,6 +1028,7 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
     exposure: exposure as PeerExposure,
     ...(sessionId === undefined ? {} : { sessionId: sessionIdOf(sessionId) }),
     ...(create === undefined ? {} : { create }),
+    ...(allowedWorkspaces === undefined ? {} : { allowedWorkspaces }),
     ...(worker === undefined ? {} : { worker }),
     ...(exec === undefined ? {} : { exec }),
     ...(remoteSessionId === undefined ? {} : { remoteSessionId: sessionIdOf(remoteSessionId) }),
@@ -1038,6 +1054,45 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
     ...(routing === undefined ? {} : { routing }),
     ...(settings === undefined ? {} : { settings }),
   }
+}
+
+/** Expand one peer workspace entry (`~`/`~/...`) against the serving home. */
+export function expandPeerWorkspaceRoot(entry: string, home: string): string {
+  const trimmed = entry.trim()
+  if (trimmed === '*') return '*'
+  if (trimmed === '~') return resolve(home)
+  if (trimmed.startsWith('~/')) return resolve(home, trimmed.slice(2))
+  return resolve(trimmed)
+}
+
+/**
+ * Effective workspace roots a pairing allows on THIS (serving) host.
+ *
+ * Explicit `allowedWorkspaces` wins; otherwise the configured create pin
+ * (`create.cwd`) and native-exec roots (`exec.workspaceRoots`) are combined;
+ * a pairing with no workspace grant at all ships the operator home (`~`), the
+ * same default the Jarvis caller policy uses. `*` allows every path.
+ * @param pairing - one inbound pairing entry on this host.
+ * @param home - serving host home directory used to expand `~` and as default.
+ * @returns resolved absolute roots (or `*`).
+ */
+export function resolvePairingAllowedWorkspaces(pairing: PeerPairing, home: string): readonly string[] {
+  const explicit = (pairing.allowedWorkspaces ?? []).map(entry => entry.trim()).filter(entry => entry !== '')
+  if (explicit.length > 0) return uniqueRoots(explicit.map(entry => expandPeerWorkspaceRoot(entry, home)))
+  const roots: string[] = []
+  if (pairing.create?.cwd !== undefined && pairing.create.cwd !== '') {
+    roots.push(expandPeerWorkspaceRoot(pairing.create.cwd, home))
+  }
+  for (const root of pairing.exec?.workspaceRoots ?? []) {
+    const trimmed = root.trim()
+    if (trimmed !== '') roots.push(expandPeerWorkspaceRoot(trimmed, home))
+  }
+  if (roots.length > 0) return uniqueRoots(roots)
+  return [resolve(home)]
+}
+
+function uniqueRoots(roots: readonly string[]): readonly string[] {
+  return [...new Set(roots)]
 }
 
 const ROUTING_KEYS: ReadonlySet<string> = new Set([

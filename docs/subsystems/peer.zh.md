@@ -834,7 +834,7 @@ ceilingOf(sessionId: SessionId): number | undefined
  * @param request - alias, request id, listed path, optional byte cap.
  * @returns exact bytes, byte length, and SHA-256 from the export file.
  */
-@Remote('resultFetch') resultFetch(request: PeerResultFetchRequest): PeerExportFetchValue
+@Remote('resultFetch') async resultFetch(request: PeerResultFetchRequest): Promise<PeerExportFetchValue>
 
 /**
  * Stop a paired Session and optionally discard the pairing's pending prompts.

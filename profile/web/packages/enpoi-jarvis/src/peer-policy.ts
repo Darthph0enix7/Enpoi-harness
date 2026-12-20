@@ -16,7 +16,9 @@
  */
 import { homedir } from 'node:os'
 import { isAbsolute, normalize, resolve, sep } from 'node:path'
-import { readPairingDocument } from '../../enpoi-peer-bridge/src/pairings.ts'
+import { withLocalPeer } from '@deepseek-ai/dsh-api-peer'
+import { readPairingDocument, loadCallerPairing, dialAlias } from '../../enpoi-peer-bridge/src/pairings.ts'
+import { PeerClient } from '../../enpoi-peer-bridge/src/peer-client.ts'
 
 /** Jarvis peer policy settings (`peer` in the enpoi-jarvis settings). */
 export interface PeerPolicySettings {
@@ -43,7 +45,7 @@ export interface PeerPolicyDecision {
 
 /** Destructive peer-admin tools: ask unless the operator opts in. */
 export const PEER_DESTRUCTIVE_TOOLS: readonly string[] = Object.freeze([
-  'peer_exec', 'peer_fs_write', 'peer_settings_set', 'peer_update', 'peer_restart',
+  'peer_exec', 'peer_fs_write', 'peer_settings_set', 'peer_update', 'peer_restart', 'peer_archive',
 ])
 
 /** Shipped default allowed workspaces. */
@@ -219,4 +221,261 @@ export function decidePeerTool(
     }
   }
   return { kind: 'allow', reason: 'within the Jarvis peer allowed devices and workspaces' }
+}
+
+
+/** Session-addressed tools whose effective workspace must be resolved when no path argument is given. */
+const SESSION_WORKSPACE_TOOLS: ReadonlySet<string> = new Set([
+  'peer_ask', 'peer_answer', 'peer_read', 'peer_archive', 'peer_asks', 'peer_cancel',
+  'peer_switch_model', 'peer_dispatch', 'peer_create',
+])
+
+/** Lookup input for resolving an existing peer session's workspace. */
+export interface PeerSessionWorkspaceQuery {
+  readonly alias?: string
+  readonly device?: string
+  readonly sessionId?: string
+}
+
+/** Result of resolving a session workspace on the peer. */
+export interface PeerSessionWorkspaceResolution {
+  /** `exists` (scope read), `absent` (no session yet), or `unknown` (could not tell). */
+  readonly status: 'exists' | 'absent' | 'unknown'
+  readonly cwd?: string
+  readonly workspace?: string
+  readonly source: 'peer_sessions' | 'peer_state' | 'unknown'
+}
+
+/** Resolver seam used by {@link decidePeerToolAsync}. */
+export type PeerSessionWorkspaceResolver = (query: PeerSessionWorkspaceQuery) => Promise<PeerSessionWorkspaceResolution>
+
+/** Minimal local peer service shape needed to resolve sessions in-process. */
+interface LocalPeerServiceLike {
+  readonly [method: string]: unknown
+}
+
+/** Options for building the bridge-backed session workspace resolver. */
+export interface PeerSessionWorkspaceResolverOptions {
+  readonly pairingsPath: string
+  /** Accessor for the mounted local peer service (`self`/`local` targets). */
+  readonly localService?: () => LocalPeerServiceLike | undefined
+  readonly device?: string
+  readonly fetch?: typeof fetch
+}
+
+function recordOf(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+
+function stringValue(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+}
+
+function sessionQueryOf(args: Record<string, unknown>): PeerSessionWorkspaceQuery {
+  const alias = stringValue(args.alias) ?? stringValue(args.device) ?? stringValue(args.peer)
+    ?? stringValue(args.target) ?? stringValue(args.to)
+  const sessionId = stringValue(args.sessionId) ?? stringValue(args.session)
+  return {
+    ...(alias === undefined ? {} : { alias }),
+    ...(typeof args.device === 'string' && args.device !== '' ? { device: args.device } : {}),
+    ...(sessionId === undefined ? {} : { sessionId }),
+  }
+}
+
+function isLocalTarget(alias: string): boolean {
+  const lowered = alias.toLowerCase()
+  return lowered === 'self' || lowered === 'local'
+}
+
+function entryResolution(entry: Record<string, unknown> | undefined, source: 'peer_sessions' | 'peer_state'): PeerSessionWorkspaceResolution {
+  if (entry === undefined) return { status: 'absent', source }
+  const cwd = stringValue(entry.cwd)
+  const workspace = stringValue(entry.workspaceTitle) ?? stringValue(entry.workspaceId)
+  return {
+    status: 'exists',
+    ...(cwd === undefined ? {} : { cwd }),
+    ...(workspace === undefined ? {} : { workspace }),
+    source,
+  }
+}
+
+function sessionPageResolution(
+  page: Record<string, unknown>,
+  sessionId: string | undefined,
+  source: 'peer_sessions' | 'peer_state',
+): PeerSessionWorkspaceResolution {
+  const sessions = Array.isArray(page.sessions) ? page.sessions.map(recordOf) : []
+  const match = sessionId === undefined
+    ? sessions.find(entry => entry.bound === true)
+    : sessions.find(entry => entry.sessionId === sessionId)
+  if (match === undefined) {
+    if (sessionId !== undefined) return { status: 'absent', source }
+    return { status: 'absent', source }
+  }
+  return entryResolution(match, source)
+}
+
+async function resolveLocalSessionWorkspace(
+  service: LocalPeerServiceLike,
+  query: PeerSessionWorkspaceQuery,
+): Promise<PeerSessionWorkspaceResolution> {
+  const sessionsFn = service.sessions
+  if (typeof sessionsFn !== 'function') return { status: 'unknown', source: 'unknown' }
+  let sessionId = query.sessionId
+  const stateFn = service.state
+  if (sessionId === undefined && typeof stateFn === 'function') {
+    try {
+      const state = recordOf(await withLocalPeer(() => Promise.resolve(
+        (stateFn as (input: unknown) => unknown).call(service, { target: { kind: 'alias', alias: 'self' } }),
+      )))
+      sessionId = stringValue(recordOf(state.target).sessionId)
+    } catch { /* fall through to bound-entry discovery */ }
+  }
+  try {
+    const page = recordOf(await withLocalPeer(() => Promise.resolve(
+      (sessionsFn as (input: unknown) => unknown).call(service, {
+        alias: 'self',
+        ...(sessionId === undefined ? { limit: 100 } : { query: sessionId, limit: 10 }),
+      }),
+    )))
+    return sessionPageResolution(page, sessionId, sessionId === undefined ? 'peer_state' : 'peer_sessions')
+  } catch {
+    return { status: 'unknown', source: 'unknown' }
+  }
+}
+
+async function resolveRemoteSessionWorkspace(
+  options: PeerSessionWorkspaceResolverOptions,
+  query: PeerSessionWorkspaceQuery,
+): Promise<PeerSessionWorkspaceResolution> {
+  const alias = query.alias ?? (query.device !== undefined && isLocalTarget(query.device) ? query.device : undefined)
+  if (alias === undefined) return { status: 'unknown', source: 'unknown' }
+  if (isLocalTarget(alias)) {
+    const service = options.localService?.()
+    return service === undefined
+      ? { status: 'unknown', source: 'unknown' }
+      : await resolveLocalSessionWorkspace(service, query)
+  }
+  let pairing
+  let documentDevice: string | undefined
+  try {
+    const loaded = loadCallerPairing(options.pairingsPath, alias)
+    pairing = loaded.pairing
+    documentDevice = loaded.document.device
+  } catch {
+    return { status: 'unknown', source: 'unknown' }
+  }
+  const headers: Record<string, string> = pairing.outboundToken === undefined
+    ? {}
+    : { authorization: `Bearer ${pairing.outboundToken}` }
+  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== undefined && pairing.sealKey !== undefined
+    ? { pairId: pairing.localPairId, sealKey: pairing.sealKey }
+    : undefined
+  const client = new PeerClient({
+    endpoint: pairing.endpoint,
+    ...(pairing.endpoints === undefined ? {} : { endpoints: pairing.endpoints }),
+    device: options.device ?? documentDevice ?? pairing.peer,
+    headers,
+    ...(seal === undefined ? {} : { seal }),
+    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+  })
+  const remoteAlias = dialAlias(pairing)
+  let sessionId = query.sessionId
+  let stateConfirmed = false
+  if (sessionId === undefined && pairing.remoteSessionId !== undefined) {
+    sessionId = pairing.remoteSessionId
+  }
+  try {
+    if (sessionId === undefined) {
+      try {
+        const state = recordOf(await client.state({ kind: 'alias', alias: remoteAlias }) as unknown)
+        const pinned = stringValue(recordOf(state.target).sessionId)
+        if (pinned !== undefined) {
+          sessionId = pinned
+          stateConfirmed = true
+        }
+      } catch { /* discovery below may still answer */ }
+    }
+    const page = recordOf(await client.sessions({
+      alias: remoteAlias,
+      ...(sessionId === undefined ? { limit: 100 } : { query: sessionId, limit: 10 }),
+    }) as unknown)
+    const resolved = sessionPageResolution(page, sessionId, stateConfirmed ? 'peer_state' : 'peer_sessions')
+    if (resolved.status === 'exists' || sessionId === undefined) return resolved
+    // Session id was explicit but absent from discovery: confirm with state.
+    try {
+      const state = recordOf(await client.state({ kind: 'session', sessionId }) as unknown)
+      if (stringValue(recordOf(state.target).sessionId) === sessionId) {
+        return { status: 'exists', source: 'peer_state' }
+      }
+    } catch { /* fall through */ }
+    return resolved
+  } catch {
+    return { status: 'unknown', source: 'unknown' }
+  }
+}
+
+/**
+ * Build the bridge-backed resolver that reads an existing session's workspace
+ * from `peer.sessions` (with `peer.state` confirmation) on `self` or a paired
+ * device. Errors fail closed as `unknown`, which makes the async policy ask.
+ */
+export function createPeerSessionWorkspaceResolver(
+  options: PeerSessionWorkspaceResolverOptions,
+): PeerSessionWorkspaceResolver {
+  return async (query) => await resolveRemoteSessionWorkspace(options, query)
+}
+
+/**
+ * Async companion to {@link decidePeerTool}: when a session-addressed peer
+ * tool carries no path argument, resolve the existing session's workspace via
+ * {@link PeerSessionWorkspaceResolver} and apply the same allowedWorkspaces
+ * boundary (closes the W113 caller-side lexical-only limitation). The target
+ * host independently enforces its own pairing workspace grant.
+ */
+export async function decidePeerToolAsync(
+  toolName: string,
+  args: unknown,
+  policy: ReturnType<typeof resolvePeerPolicy>,
+  options: {
+    readonly home?: string
+    readonly resolveSessionWorkspace?: PeerSessionWorkspaceResolver
+  } = {},
+): Promise<PeerPolicyDecision | undefined> {
+  const home = options.home ?? homedir()
+  const base = decidePeerTool(toolName, args, policy, home)
+  if (base === undefined || base.kind !== 'allow') return base
+  const record = stringArgs(args)
+  if (workspaceTargets(record).length > 0) return base
+  if (!SESSION_WORKSPACE_TOOLS.has(toolName)) return base
+  if (toolName === 'peer_create' && stringValue(record.sessionId) === undefined) return base
+  const query = sessionQueryOf(record)
+  if (query.alias === undefined && query.device === undefined) {
+    return {
+      kind: 'ask',
+      reason: `${toolName} targets an existing session but names no device alias to resolve its workspace`,
+    }
+  }
+  const resolve = options.resolveSessionWorkspace
+  if (resolve === undefined) {
+    return {
+      kind: 'ask',
+      reason: `${toolName} targets an existing session; its workspace could not be resolved without a peer resolver`,
+    }
+  }
+  const resolved = await resolve(query)
+  if (resolved.status === 'absent') return { kind: 'allow', reason: 'no existing session workspace to bound; target enforces create scope' }
+  if (resolved.status !== 'exists' || resolved.cwd === undefined) {
+    return {
+      kind: 'ask',
+      reason: `${toolName} targets an existing session whose workspace could not be resolved (${resolved.status}/${resolved.source})`,
+    }
+  }
+  if (!workspacesAllowed([resolved.cwd], policy, home)) {
+    return {
+      kind: 'ask',
+      reason: `${toolName} targets ${resolved.source} session workspace ${resolved.cwd} outside the Jarvis peer allowedWorkspaces list (${policy.allowedWorkspaces.join(', ')})`,
+    }
+  }
+  return { kind: 'allow', reason: `within the Jarvis peer allowed workspaces (resolved session workspace via ${resolved.source})` }
 }

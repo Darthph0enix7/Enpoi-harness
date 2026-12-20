@@ -1615,6 +1615,14 @@ export interface PeerPairing {
   readonly sessionId?: SessionId
   /** Present when a peer may create (or adopt) a session under this alias; its fields act as limits. */
   readonly create?: PeerCreateDefaults
+  /**
+   * Workspace roots this host allows the pair to use for create and for every
+   * existing-session operation (prompt, answer, read, archive, follow, result).
+   * Entries are absolute paths, `~` / `~/...` expanded on this host, or `*`.
+   * Absent means `create.cwd` plus `exec.workspaceRoots` when configured, else
+   * the serving host's home directory (`~`).
+   */
+  readonly allowedWorkspaces?: readonly string[]
   /** Optional worker policy bounding `job` scope, limits, MCP endpoints, and allowed tools. */
   readonly worker?: PeerWorkerPolicy
   /**
@@ -2106,3 +2114,99 @@ export interface PeerShareListValue {
 }
 
 export type * from './admin/types.ts'
+
+// ── Safe device snapshot (peer_device_info / peer_status) ───────────────────
+
+/** Who a snapshot describes: this worker host versus the requested target. */
+export interface PeerDeviceIdentitySnapshot {
+  /** This harness process is the worker side; hub and operator are hub-owned. */
+  readonly role: 'worker'
+  /** Harness host device of the caller (the worker) running this tool. */
+  readonly workerHost: string
+  /** Pairing alias the call addressed (`self` for this host). */
+  readonly targetAlias: string
+  /** Target host device name as reported by the target (or this host). */
+  readonly targetDevice: string
+  /** Whether the target is this same worker host. */
+  readonly targetIsSelf: boolean
+  /** Where the identity facts came from. */
+  readonly source: 'local' | 'peer.handshake' | 'peer.admin'
+  /** Hub host identity is owned by the hub; this harness never infers it. */
+  readonly hubOwner: 'hub'
+  /** Operator client identity is owned by the hub; this harness never infers it. */
+  readonly operatorOwner: 'hub'
+}
+
+/** Stable, slowly changing facts of a device, explicitly bounded and redacted. */
+export interface PeerDeviceStableSnapshot {
+  readonly os?: string
+  readonly platform?: string
+  readonly arch?: string
+  readonly release?: string
+  readonly cpuModel?: string
+  readonly cpuCount?: number
+  readonly memoryBytes?: number
+  readonly gpu?: {
+    /** `present` when a probe reported a GPU, `unknown` when no probe answered. */
+    readonly availability: 'present' | 'absent' | 'unknown' | 'denied'
+    readonly name?: string
+    readonly vramBytes?: number
+    readonly driver?: string
+    readonly source: string
+  }
+  readonly storage?: {
+    /** Path alias; the operator home is reported as `~`, never a username. */
+    readonly path?: string
+    readonly totalBytes?: number
+    readonly freeBytes?: number
+    readonly source: string
+  }
+  /** Present runtime names/versions, never executable paths or environment values. */
+  readonly runtimes?: readonly string[]
+  readonly harnessVersion?: string
+  readonly harnessChannel?: string
+  readonly harnessCommit?: string
+  readonly capabilities?: readonly string[]
+  readonly workspaces?: readonly string[]
+}
+
+/** Live facts of a device; unavailable probes stay explicitly unknown. */
+export interface PeerDeviceDynamicSnapshot {
+  readonly online: boolean
+  readonly observedAt: string
+  readonly uptimeSec?: number
+  readonly loadAverage?: readonly number[]
+  readonly freeMemoryBytes?: number
+  readonly freeVramBytes?: number
+  readonly storagePressure?: 'ok' | 'tight' | 'low' | 'unknown'
+  readonly power?: {
+    readonly state: 'ac' | 'battery' | 'unknown'
+    readonly batteryPercent?: number
+    readonly charging?: boolean
+  }
+  readonly activeSessions?: number
+  readonly sessionLatch?: string
+  readonly sleepMode?: string
+}
+
+/** Freshness and provenance of a snapshot; `unknown` lists fields not observed. */
+export interface PeerDeviceSnapshotFreshness {
+  readonly observedAt: string
+  readonly ageMs: number
+  readonly source: readonly string[]
+  readonly stale: boolean
+  readonly unknown: readonly string[]
+}
+
+/** Compact redacted capability/device snapshot shared by peer_device_info and peer_status. */
+export interface PeerDeviceSnapshotValue {
+  readonly identity: PeerDeviceIdentitySnapshot
+  readonly stable: PeerDeviceStableSnapshot
+  readonly dynamic: PeerDeviceDynamicSnapshot
+  readonly freshness: PeerDeviceSnapshotFreshness
+  readonly redaction: {
+    readonly homeAlias: '~'
+    readonly secretsIncluded: false
+    readonly envIncluded: false
+  }
+}
