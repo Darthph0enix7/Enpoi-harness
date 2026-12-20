@@ -38,6 +38,18 @@ export interface ToolOptimizationSettings {
   /** Full passes across the resolved model-group links before declaring failure. */
   readonly failoverRounds: number
   readonly languages: readonly string[]
+  /** Maintenance analyzer (`analyze_tools`) output token budget. */
+  readonly analysisMaxTokens: number
+  /** Maintenance analyzer wall-clock ceiling per run. */
+  readonly analysisTimeoutMs: number
+  /** Explicit analyzer route (`provider/model` or chain id); empty = auto (`free` chain else session route). */
+  readonly analysisRoute: string
+  /** Total evidence summary character budget fed to the analyzer. */
+  readonly analysisMaxEvidenceChars: number
+  /** Maximum caller-supplied evidence entries fed to the analyzer. */
+  readonly analysisMaxEvidenceItems: number
+  /** Lifetime of one proposal payload (expiry timestamp). */
+  readonly analysisProposalTtlMs: number
 }
 
 /** Shipped defaults; operator settings override each valid field. */
@@ -60,6 +72,12 @@ export const DEFAULT_TOOL_OPTIMIZATION_SETTINGS: ToolOptimizationSettings = Obje
   idleTimeoutMs: 10_000,
   failoverRounds: 2,
   languages: Object.freeze(['bash', 'node', 'python']),
+  analysisMaxTokens: 8000,
+  analysisTimeoutMs: 60_000,
+  analysisRoute: '',
+  analysisMaxEvidenceChars: 32_000,
+  analysisMaxEvidenceItems: 32,
+  analysisProposalTtlMs: 86_400_000,
 })
 
 type SettingsRecord = Record<string, unknown>
@@ -88,6 +106,7 @@ export function readToolOptimizationSettings(document: SettingsRecord | undefine
   const d = DEFAULT_TOOL_OPTIMIZATION_SETTINGS
   const trigger = record['trigger'] === 'next-turn' ? 'next-turn' : record['trigger'] === 'after-fold' ? 'after-fold' : d.trigger
   const route = typeof record['route'] === 'string' ? record['route'].trim() : d.route
+  const analysisRoute = typeof record['analysisRoute'] === 'string' ? record['analysisRoute'].trim() : d.analysisRoute
   const languagesRaw = record['languages']
   const languages = Array.isArray(languagesRaw)
     ? [...new Set(languagesRaw.filter((value): value is string => typeof value === 'string' && value.trim() !== '').map(value => value.trim().toLowerCase()))]
@@ -111,6 +130,12 @@ export function readToolOptimizationSettings(document: SettingsRecord | undefine
     idleTimeoutMs: intField(record, 'idleTimeoutMs', d.idleTimeoutMs, 0, 120_000),
     failoverRounds: intField(record, 'failoverRounds', d.failoverRounds, 1, 8),
     languages: languages.length > 0 ? Object.freeze(languages) : d.languages,
+    analysisMaxTokens: intField(record, 'analysisMaxTokens', d.analysisMaxTokens, 100, 32_000),
+    analysisTimeoutMs: intField(record, 'analysisTimeoutMs', d.analysisTimeoutMs, 100, 300_000),
+    analysisRoute,
+    analysisMaxEvidenceChars: intField(record, 'analysisMaxEvidenceChars', d.analysisMaxEvidenceChars, 200, 200_000),
+    analysisMaxEvidenceItems: intField(record, 'analysisMaxEvidenceItems', d.analysisMaxEvidenceItems, 1, 100),
+    analysisProposalTtlMs: intField(record, 'analysisProposalTtlMs', d.analysisProposalTtlMs, 60_000, 7 * 86_400_000),
   }
 }
 

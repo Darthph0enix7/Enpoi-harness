@@ -18,12 +18,13 @@
  * tool-defaults completeness spec verifies it from the other side.
  */
 
-export const HOST_DEFAULTS_DIGEST = 'd7e74257bd7673732a21a4ee71c4e2a0b75ca94c4ff92a541622f6af9a72d2c4'
+export const HOST_DEFAULTS_DIGEST = '71764391b39baffad225f102f3be6add73117a378d99dfc587b4e4e364fd34bb'
 
-export const MIRROR_SOURCE_DIGEST = '0e826167765e9256aa4c0cf491e35025d424691c4e575dafb1771b7c7a3165c1'
+export const MIRROR_SOURCE_DIGEST = '40563fba2508ba5fa85d1e4a51715fd9a547ffb0ff9f2f712c44da79940deafe'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
+  'analyze_tools': 'allow',
   'answer_child': 'allow',
   'ask_user_question': 'allow',
   'bash': 'ask',
@@ -195,6 +196,16 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
     members: Object.freeze(['optimize_tools']),
     preAttach: Object.freeze([]),
     seats: Object.freeze(['orchestrator', 'sysadmin', 'creator']),
+    enabled: true,
+  }),
+  Object.freeze({
+    id: 'analysis',
+    label: 'Tool analysis',
+    purpose: 'propose tool-surface changes for maintenance review (report-only)',
+    mode: 'on-demand',
+    members: Object.freeze(['analyze_tools']),
+    preAttach: Object.freeze([]),
+    seats: Object.freeze(['orchestrator', 'sysadmin', 'creator', 'jarvis']),
     enabled: true,
   }),
   Object.freeze({

@@ -4100,7 +4100,8 @@ var SHIPPED_SEAT_POLICIES = Object.freeze({
       scripts: true,
       peer: true,
       "peer-host": true,
-      "peer-admin": true
+      "peer-admin": true,
+      analysis: true
     })
   })
 });
@@ -4196,6 +4197,19 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
     seats: ["orchestrator", "sysadmin", "creator"],
     enabled: true,
     members: ["optimize_tools"]
+  },
+  {
+    // Proposal-only maintenance analysis (Lane 4): available to root seats and
+    // the Jarvis seat; on-demand on every seat (never pre-attached). Kept
+    // separate from `tuning` so `optimize_tools` stays root-only.
+    id: "analysis",
+    label: "Tool analysis",
+    purpose: "propose tool-surface changes for maintenance review (report-only)",
+    mode: "on-demand",
+    preAttach: [],
+    seats: ["orchestrator", "sysadmin", "creator", "jarvis"],
+    enabled: true,
+    members: ["analyze_tools"]
   },
   {
     // Session scripts created by tool optimization run through normal bash
