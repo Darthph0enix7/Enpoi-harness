@@ -76,7 +76,7 @@ describe('pairing allowed workspaces', () => {
     ]), 'pairings.yaml')).toThrow(/allowedWorkspaces/)
   })
 
-  it('resolves explicit lists, then create/exec roots, then the home default', () => {
+  it('resolves explicit lists, then create/exec roots, then the legacy unrestricted default', () => {
     const home = '/home/operator'
     const [explicit] = parsePairingsDocument(document([
       '    allowedWorkspaces:',
@@ -95,8 +95,10 @@ describe('pairing allowed workspaces', () => {
       '      workspaceRoots: [/srv/exec]',
     ]), 'pairings.yaml').pairings
     expect(resolvePairingAllowedWorkspaces(fallback!, home)).toEqual(['/srv/create', '/srv/exec'])
-    const [defaulted] = parsePairingsDocument(document([]), 'pairings.yaml').pairings
-    expect(resolvePairingAllowedWorkspaces(defaulted!, home)).toEqual([home])
+    // Upgrade safety (lane w120): a pairing with no workspace grant keeps its
+    // pre-w118 scope so existing sessions keep working after an upgrade.
+    const [defaulted] = parsePairingsDocument(document(['    create:', '      agentPreset: orchestrator']), 'pairings.yaml').pairings
+    expect(resolvePairingAllowedWorkspaces(defaulted!, home)).toEqual(['*'])
     expect(expandPeerWorkspaceRoot('~/x', home)).toBe('/home/operator/x')
     expect(expandPeerWorkspaceRoot('*', home)).toBe('*')
   })
@@ -225,8 +227,10 @@ async function bootTarget(input: {
     '    debug: true',
     '    insecure: true',
     '    sessionId: existing-session',
-    '    allowedWorkspaces:',
-    ...input.allowedWorkspaces.map(entry => `      - ${entry}`),
+    ...input.allowedWorkspaces.length === 0 ? [] : [
+      '    allowedWorkspaces:',
+      ...input.allowedWorkspaces.map(entry => `      - ${entry}`),
+    ],
     ...input.createCwd === undefined ? [] : ['    create:', `      cwd: ${input.createCwd}`],
   ]
   const pairingsPath = join(root, 'pairings.yaml')
@@ -387,6 +391,22 @@ describe('receiver-side workspace scope (two-host loopback HTTP)', () => {
       host: '127.0.0.2',
       sessionCwd: link,
       allowedWorkspaces: [allowed],
+    })
+    const caller = new PeerClient({ endpoint: target.address, device: 'host-a' })
+    const state = await caller.state({ kind: 'alias', alias: 'caller-alias' as never })
+    expect(state.target).toMatchObject({ sessionId: 'existing-session', alias: 'caller-alias' })
+  })
+})
+
+describe('upgrade safety for pre-w118 pairings (lane w120)', () => {
+  it('serves an existing session outside home when the pairing declares no workspace grant', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'peer-ws-legacy-'))
+    roots.push(root)
+    const outside = join(root, 'legacy-work')
+    const target = await bootTarget({
+      host: '127.0.0.2',
+      sessionCwd: outside,
+      allowedWorkspaces: [],
     })
     const caller = new PeerClient({ endpoint: target.address, device: 'host-a' })
     const state = await caller.state({ kind: 'alias', alias: 'caller-alias' as never })

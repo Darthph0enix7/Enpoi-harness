@@ -1294,10 +1294,13 @@ describe('Jarvis worker on the real composition', () => {
     expect(preflightContext).toContainEqual({ kind: 'path', value: '/tmp/portal-demo/file.txt' })
     expect(preflightContext).toContainEqual({ kind: 'device', value: 'macbook: Adam' })
     expect(preflightContext).toContainEqual({ kind: 'target', value: 'harness' })
-    const llmRows = (): { userText?: string; noteSeen?: boolean; toolCount?: number }[] =>
+    const llmRows = (): { userText?: string; noteSeen?: boolean; toolCount?: number; jobUser?: boolean }[] =>
       readFileSync(h.llmLog, 'utf8').trim().split('\n').filter(line => line.trim() !== '')
-        .map(line => JSON.parse(line) as { userText?: string; noteSeen?: boolean; toolCount?: number })
-    const preflightRows = llmRows().filter(row => (row.userText ?? '').includes('E2E_PREFLIGHT'))
+        .map(line => JSON.parse(line) as { userText?: string; noteSeen?: boolean; toolCount?: number; jobUser?: boolean })
+    // Only real job prompt requests count: the background session-title call
+    // echoes the same user text inside its JSON prompt (jobUser=false) and can
+    // land at any time under load.
+    const preflightRows = llmRows().filter(row => row.jobUser === true && (row.userText ?? '').includes('E2E_PREFLIGHT'))
     expect(preflightRows.length, 'preflight job reached the model').toBeGreaterThanOrEqual(1)
     expect(preflightRows[0]?.toolCount).toBe(0)
     expect(preflightRows[0]?.noteSeen, 'preflight note reached the first model request').toBe(true)

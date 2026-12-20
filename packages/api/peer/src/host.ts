@@ -1641,7 +1641,7 @@ export class PeerService extends TypertRemoteService {
       }
       const createScope = resolveCreateScope(pairing.create, request)
       if (createScope.cwd !== undefined && !this.workspaceAllowedFor(pairing, createScope.cwd)) {
-        throw new RemoteError('peer/forbidden', 'requested create workspace is outside this pairing\'s allowed workspaces', {
+        throw new RemoteError('peer/forbidden', 'requested create workspace is outside this pairing\'s allowed workspaces; extend allowedWorkspaces on the receiver pairing', {
           reason: 'workspace',
           denied: createScope.cwd,
         })
@@ -5284,7 +5284,7 @@ export class PeerService extends TypertRemoteService {
       })
     }
     if (!this.workspaceAllowedFor(pairing, cwd)) {
-      throw new RemoteError('peer/forbidden', `session ${JSON.stringify(sessionId)} workspace is outside this pairing's allowed workspaces`, {
+      throw new RemoteError('peer/forbidden', `session ${JSON.stringify(sessionId)} workspace is outside this pairing's allowed workspaces; extend allowedWorkspaces on the receiver pairing`, {
         reason: 'workspace',
         denied: sessionId,
       })
@@ -5322,7 +5322,7 @@ export class PeerService extends TypertRemoteService {
       })
     }
     if (!this.workspaceAllowedFor(pairing, cwd)) {
-      throw new RemoteError('peer/forbidden', `session ${JSON.stringify(sessionId)} workspace is outside this pairing's allowed workspaces`, {
+      throw new RemoteError('peer/forbidden', `session ${JSON.stringify(sessionId)} workspace is outside this pairing's allowed workspaces; extend allowedWorkspaces on the receiver pairing`, {
         reason: 'workspace',
         denied: sessionId,
       })

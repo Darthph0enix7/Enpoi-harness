@@ -1069,11 +1069,14 @@ export function expandPeerWorkspaceRoot(entry: string, home: string): string {
  * Effective workspace roots a pairing allows on THIS (serving) host.
  *
  * Explicit `allowedWorkspaces` wins; otherwise the configured create pin
- * (`create.cwd`) and native-exec roots (`exec.workspaceRoots`) are combined;
- * a pairing with no workspace grant at all ships the operator home (`~`), the
- * same default the Jarvis caller policy uses. `*` allows every path.
+ * (`create.cwd`) and native-exec roots (`exec.workspaceRoots`) are combined.
+ * A pairing with NO workspace grant at all keeps its pre-upgrade scope (`*`)
+ * so existing pairings (for example a pairing that only pins
+ * `create.agentPreset`) keep serving every Session they served before an
+ * upgrade; strict receiver scope applies once the pairing names
+ * `allowedWorkspaces` or carries create.cwd/exec roots. `*` allows every path.
  * @param pairing - one inbound pairing entry on this host.
- * @param home - serving host home directory used to expand `~` and as default.
+ * @param home - serving host home directory used to expand `~`.
  * @returns resolved absolute roots (or `*`).
  */
 export function resolvePairingAllowedWorkspaces(pairing: PeerPairing, home: string): readonly string[] {
@@ -1088,7 +1091,10 @@ export function resolvePairingAllowedWorkspaces(pairing: PeerPairing, home: stri
     if (trimmed !== '') roots.push(expandPeerWorkspaceRoot(trimmed, home))
   }
   if (roots.length > 0) return uniqueRoots(roots)
-  return [resolve(home)]
+  // Upgrade safety (lane w120): pre-w118 pairings had no receiver workspace
+  // scope, so they default to their previous unrestricted scope. Configure
+  // allowedWorkspaces (or create.cwd / exec.workspaceRoots) to opt in.
+  return ['*']
 }
 
 function uniqueRoots(roots: readonly string[]): readonly string[] {
