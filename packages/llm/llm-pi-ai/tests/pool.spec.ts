@@ -670,6 +670,13 @@ describe('pool classifier live wording and structured scope', () => {
     expect(qRecorded.cooldownUntil).toBe(2_000 + 3 * 3600_000)
   })
 
+  it('classifies a bare connection error as transient transport, never a quota window', () => {
+    const connection = classifyPoolFailure('Connection error.')
+    expect(connection).toMatchObject({ failureClass: 'UPSTREAM', category: 'stream_closed', scope: 'key' })
+    expect(connection.resetHintMs).toBeUndefined()
+    expect(ROTATING_CLASSES.has(connection.failureClass)).toBe(true)
+  })
+
   it('maps model-scope errors to a non-rotating model scope', () => {
     for (const message of [
       '410: {"type":"ModelDeprecated","message":"Model muse-ember-1.1-free has been deprecated. Use muse-ember-1.1 instead."}',

@@ -1410,7 +1410,7 @@ export class PiAiAdapter extends LlmAdapter {
             const lastError = snap[ident.id]?.[options.model]?.lastError
             const errSuffix = lastError !== undefined ? `, last: ${lastError.slice(0, 120)}` : ''
             if (remaining > 0 && until) {
-              return `${ident.id} reset at ${new Date(until).toISOString()} (in ${Math.ceil(remaining / 1000)}s${errSuffix})`
+              return `${ident.id} cooldown until ${new Date(until).toISOString()} (${Math.ceil(remaining / 1000)}s${errSuffix})`
             } else if (remaining > 0) {
               return `${ident.id} cooling ${Math.ceil(remaining / 1000)}s${errSuffix}`
             } else {
@@ -1428,14 +1428,17 @@ export class PiAiAdapter extends LlmAdapter {
           const prio1 = sortedByPriority[0]
           const prio1Until = prio1 ? snap[prio1.id]?.[options.model]?.cooldownUntil : undefined
           const prio1Remaining = prio1 ? engine.cooldownRemaining(options.provider, prio1.id, options.model) : 0
+          // Wording matters: this diagnostic is not a provider reset hint, so
+          // it must never say "reset in <duration>" — the llm seam's message
+          // parser would read our own summary as a provider-supplied window.
           let enriched = `llm-pi-ai: provider "${options.provider}" exhausted its credential pool after ${attempts} attempt(s): ${lastFailure}`
           if (soonestMs !== undefined) {
-            enriched += ` (soonest reset in ${Math.ceil(soonestMs / 1000)}s`
+            enriched += ` (soonest cooldown ${Math.ceil(soonestMs / 1000)}s`
             if (prio1) {
               if (prio1Until) {
-                enriched += `, prio-1 ${prio1.id} reset at ${new Date(prio1Until).toISOString()}`
+                enriched += `, prio-1 ${prio1.id} cooldown until ${new Date(prio1Until).toISOString()}`
               } else if (prio1Remaining > 0) {
-                enriched += `, prio-1 ${prio1.id} reset in ${Math.ceil(prio1Remaining / 1000)}s`
+                enriched += `, prio-1 ${prio1.id} cooling ${Math.ceil(prio1Remaining / 1000)}s`
               } else {
                 enriched += `, prio-1 ${prio1.id} ready`
               }
