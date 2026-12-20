@@ -11,6 +11,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { RetryId } from '@deepseek-ai/dsh-llm-retry/types'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 import type { CompactionId } from '@deepseek-ai/dsh-compaction/types'
+import { contextPressureProjectionDefinition } from '../src/usage-projection.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -460,7 +461,7 @@ describe('contextPressure session projection', () => {
     const checkpoint = JSON.parse(JSON.stringify(
       ctx.sessionProjections.checkpoint(session),
     )) as ReturnType<typeof ctx.sessionProjections.checkpoint>
-    expect(checkpoint.contextPressure?.ver).toBe(6)
+    expect(checkpoint.contextPressure?.ver).toBe(7)
 
     await meterFiber.dispose()
     expect(ctx.sessionProjections.snapshot(session).values).not.toHaveProperty('contextPressure')
@@ -507,39 +508,93 @@ describe('contextPressure session projection', () => {
     expect(compacted.projectedTokens).toBeLessThan(beforeCompaction!)
   })
 
-  it.each(['start', 'end'] as const)('rejects a shadow claim with a mismatched %s endpoint', async (endpoint) => {
-    const { ctx, session } = await harness()
-    try {
-      const first = appendUser(session, 'first')
-      const last = appendUser(session, 'last')
-      appendSummaryMeter(ctx, session, first, last)
-      const target = endpoint === 'start' ? last : first
-      session.append('user/message', createUserMessage({
-        content: [{ type: 'text', text: 'summary' }], source: { kind: 'test' },
-      }), { surfaceOp: { op: 'replace', startSeq: target, endSeq: target }, sourceEventSeqs: [target] })
-      expect(() => pressure(ctx, session)).toThrow('has no adjacent shadow price')
-    } finally {
-      await ctx.fiber.dispose()
-    }
+  it('rejects a replacement whose range is outside the current surface', async () => {
+    const { session } = await harness()
+    const first = appendUser(session, 'first')
+    const definition = contextPressureProjectionDefinition
+    const state = session.snapshotEvents().reduce(definition.apply, definition.init())
+    const missing = {
+      type: 'user/message',
+      seq: session.seq,
+      time: 0,
+      data: createUserMessage({ content: [{ type: 'text', text: 'summary' }], source: { kind: 'test' } }),
+      surfaceOp: { op: 'replace', startSeq: first, endSeq: 999 },
+    } as never
+    expect(() => definition.apply(state, missing)).toThrow('invalid current range')
   })
 
-  it('folds a replacement without a claim at zero', async () => {
+  it('folds a replacement without a claim with its exact heuristic delta', async () => {
     const { ctx, session } = await harness()
     const question = appendUser(session, 'a question from an unmetered log')
     startStep(session, 1, 1)
     usageChunk(session, { inputTokens: 100, outputTokens: 1 }, 1, 1)
     session.append('step/end', { turn: 1, step: 1 })
     const before = pressure(ctx, session)
-
-    session.append('user/message', createUserMessage({
+    const oldTokens = ctx.tokenMeter.measure(session).nodes.find(node => node.seq === question)!.heuristicTokens
+    const summary = createUserMessage({
       content: [{ type: 'text', text: 'summary without a preceding claim' }],
       source: { kind: 'test' },
-    }), {
+    })
+
+    session.append('user/message', summary, {
       surfaceOp: { op: 'replace', startSeq: question, endSeq: question },
       sourceEventSeqs: [question],
     })
 
-    expect(pressure(ctx, session)).toEqual(before)
+    const after = pressure(ctx, session)
+    expect(after.pressureTokens).toBe(before.pressureTokens)
+    expect(after.projectedTokens).toBe(
+      Math.max(0, (before.projectedTokens ?? 0) - oldTokens + ctx.tokenMeter.estimateMessage(summary)),
+    )
+  })
+
+  it('counts disjoint and inclusive provider usage shapes identically in totals and pressure', async () => {
+    const disjoint = await harness()
+    startStep(disjoint.session, 1, 1)
+    disjoint.session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      stream: [],
+      message: createMessage({
+        role: 'assistant',
+        content: [{ type: 'text', text: 'ok' }],
+        source: { kind: 'model', provider: 'cliproxyapi', model: 'claude-opus-5-5' },
+      }),
+      usage: { inputTokens: 2, outputTokens: 803, totalTokens: 252407, cacheReadTokens: 250762, cacheWriteTokens: 840 },
+    }, { surfaceOp: 'append' })
+    disjoint.session.append('step/end', { turn: 1, step: 1 })
+    expect(projected(disjoint.ctx, disjoint.session)).toEqual({
+      uncachedInputTokens: 2,
+      outputTokens: 803,
+      cacheReadTokens: 250762,
+      cacheWriteTokens: 840,
+    })
+    expect(pressure(disjoint.ctx, disjoint.session).pressureTokens).toBe(2 + 250762 + 840)
+
+    const inclusive = await harness()
+    startStep(inclusive.session, 1, 1)
+    inclusive.session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      stream: [],
+      message: createMessage({
+        role: 'assistant',
+        content: [{ type: 'text', text: 'ok' }],
+        source: { kind: 'model', provider: 'openai-compatible', model: 'deepseek-chat' },
+      }),
+      // Inclusive provider shape: inputTokens is the total prompt including
+      // cache, and totalTokens is inputTokens + outputTokens.
+      usage: { inputTokens: 1002, outputTokens: 10, totalTokens: 1012, cacheReadTokens: 900, cacheWriteTokens: 50 },
+    }, { surfaceOp: 'append' })
+    inclusive.session.append('step/end', { turn: 1, step: 1 })
+    expect(projected(inclusive.ctx, inclusive.session)).toEqual({
+      uncachedInputTokens: 52,
+      outputTokens: 10,
+      cacheReadTokens: 900,
+      cacheWriteTokens: 50,
+    })
+    expect(pressure(inclusive.ctx, inclusive.session).pressureTokens).toBe(1002)
+    await Promise.all([disjoint.meterFiber.dispose(), inclusive.meterFiber.dispose()])
   })
 
   it('clamps a projection that heuristic error drove below zero', async () => {

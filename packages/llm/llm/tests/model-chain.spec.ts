@@ -1423,7 +1423,7 @@ describe('model-group failover', () => {
     ctx.llm.registerAdapter(['chain-a'], new UsageThenFailAdapter({
       inputTokens: 3,
       outputTokens: 4,
-      totalTokens: 7,
+      totalTokens: 10,
       cacheReadTokens: 1,
       cacheWriteTokens: 2,
       reasoningTokens: 5,
@@ -1431,7 +1431,7 @@ describe('model-group failover', () => {
     ctx.llm.registerAdapter(['chain-b'], new UsageThenFailAdapter({
       inputTokens: 5,
       outputTokens: 6,
-      totalTokens: 11,
+      totalTokens: 18,
       cacheReadTokens: 3,
       cacheWriteTokens: 4,
       reasoningTokens: 7,
@@ -1452,7 +1452,7 @@ describe('model-group failover', () => {
       usage: {
         inputTokens: 8,
         outputTokens: 10,
-        totalTokens: 18,
+        totalTokens: 28,
         cacheReadTokens: 4,
         cacheWriteTokens: 6,
         reasoningTokens: 12,
@@ -1464,7 +1464,7 @@ describe('model-group failover', () => {
     expect(assemble(chunks).usage).toEqual({
       inputTokens: 8,
       outputTokens: 10,
-      totalTokens: 18,
+      totalTokens: 28,
       cacheReadTokens: 4,
       cacheWriteTokens: 6,
       reasoningTokens: 12,

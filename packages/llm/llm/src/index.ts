@@ -41,7 +41,7 @@ import type {
   ToolSchema,
   ToolUpdate,
 } from './types.ts'
-import { validateLlmNativeFileInputs } from './types.ts'
+import { normalizeTokenUsage, validateLlmNativeFileInputs } from './types.ts'
 import { effectiveWindowOf } from './effective-window.ts'
 import { freezeMessage } from './message.ts'
 import { MODEL_CHAIN_EXHAUSTED_CODE, POLICY_REFUSAL_CODE, resolveRetryPolicy } from './retry-policy.ts'
@@ -2268,7 +2268,11 @@ export class LlmRuntime extends TypertRemoteService {
         if (isAnswerContent(value)) answered = true
         // End the adapter-owned try before yielding: consumer/middleware
         // failures resumed into this generator must remain thrown.
-        yield value
+        // Every adapter's usage passes this one chokepoint, so an inclusive-input
+        // provider sample is normalized before loops, logs, and aggregations see it.
+        yield value.type === 'usage'
+          ? { ...value, usage: normalizeTokenUsage(value.usage) }
+          : value
       }
     } finally {
       // Only an actual answer proves the route usable: a completed-but-empty

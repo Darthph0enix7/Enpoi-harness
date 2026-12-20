@@ -1101,6 +1101,7 @@ export class ContextV2Fold {
     runtime.lastPayload = prepared
     runtime.preparedAt = prepared.preparedAt
     runtime.budget = {
+      ...prepared.window > 0 ? { window: prepared.window } : {},
       soft: prepared.soft,
       hard: prepared.hard,
       target: prepared.target,
@@ -1328,7 +1329,7 @@ export class ContextV2Fold {
     runtime.deterministic = deterministic
     const payload: ContextFoldPreparedEventData = {
       trigger: options.trigger ?? 'soft',
-      window: effective.budget.hard,
+      window: effective.budget.window ?? effective.budget.hard,
       soft: effective.budget.soft,
       hard: effective.budget.hard,
       target: effective.budget.target,
@@ -2360,7 +2361,7 @@ export class ContextV2Fold {
         trigger: 'pressure',
         retainTokens: applied.payload.target,
         thresholdTokens: applied.payload.soft,
-        contextWindow: applied.payload.window,
+        contextWindow: runtime.budget?.window ?? applied.payload.window,
         foldTier: 'Keeper',
         keeperStatus: 'late-upgrade',
         ...firstKeeper === undefined ? {} : {
@@ -2862,7 +2863,7 @@ export class ContextV2Fold {
     }))
     const payload: ContextFoldPreparedEventData = {
       trigger,
-      window: budget?.hard ?? 0,
+      window: budget?.window ?? budget?.hard ?? 0,
       soft: budget?.soft ?? 0,
       hard: budget?.hard ?? 0,
       target: budget?.target ?? 0,

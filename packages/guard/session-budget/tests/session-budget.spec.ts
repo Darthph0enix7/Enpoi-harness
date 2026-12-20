@@ -77,16 +77,14 @@ describe('SessionBudgetService', () => {
     expect(handle.read().sessions.map(entry => entry.id)).toContain(String(grandchild.id))
   })
 
-  it('reads cumulative token usage from the tokenUsage projection, including cache buckets', async () => {
+  it('reads cumulative token usage from the flat tokenUsage wire value, including cache buckets', async () => {
     const ctx = await mounted()
     const session = ctx.sessions.create()
     ctx.provide('sessionQuery', {
       observeSession: async () => ({
         projections: {
           values: {
-            tokenUsage: {
-              totals: { uncachedInputTokens: 100, outputTokens: 50, cacheReadTokens: 25, cacheWriteTokens: 25 },
-            },
+            tokenUsage: { uncachedInputTokens: 100, outputTokens: 50, cacheReadTokens: 25, cacheWriteTokens: 25 },
           },
         },
         [Symbol.dispose]: () => {},
@@ -103,6 +101,40 @@ describe('SessionBudgetService', () => {
       expect(report.terminal).toBe('budget')
       expect(report.limit).toBe('tokens')
     })
+  })
+
+  it('rolls subagent child usage into the parent tree total from durable projections', async () => {
+    const ctx = await mounted()
+    const root = ctx.sessions.create()
+    const child = ctx.sessions.create(undefined, {
+      meta: { parentSession: root.id, origin: 'subagent', delegationDepth: 1, cwd: '/tmp' },
+    })
+    const usage = {
+      [String(root.id)]: { uncachedInputTokens: 100, outputTokens: 20, cacheReadTokens: 300, cacheWriteTokens: 5 },
+      [String(child.id)]: { uncachedInputTokens: 40, outputTokens: 10, cacheReadTokens: 60, cacheWriteTokens: 0 },
+    }
+    const queried: string[] = []
+    ctx.provide('sessionQuery', {
+      observeSession: async (id: string) => {
+        queried.push(id)
+        return { projections: { values: { tokenUsage: usage[id] } }, [Symbol.dispose]: () => {} }
+      },
+    } as never)
+    const handle = ctx.sessionBudgets.attach(root, { tokens: 1000 })
+
+    root.append('turn/start', { turn: 1 })
+    root.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    child.append('turn/start', { turn: 1 })
+    child.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+    await vi.waitFor(() => {
+      const report = handle.read()
+      expect(report.usage.tokens).toBe(535)
+      expect(report.sessions.find(entry => entry.id === String(child.id))?.tokens).toBe(110)
+      expect(report.sessions.find(entry => entry.id === String(root.id))?.tokens).toBe(425)
+      expect(report.terminal).toBeNull()
+    })
+    expect(new Set(queried)).toEqual(new Set([String(root.id), String(child.id)]))
   })
 
   it('trips the wall-clock limit on the timer lane', async () => {

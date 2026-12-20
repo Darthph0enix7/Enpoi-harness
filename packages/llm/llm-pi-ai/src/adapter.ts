@@ -49,6 +49,7 @@ import {
   LlmAdapter,
   LlmError,
   llmNativeFileEncoderFor,
+  normalizeTokenUsage,
   POLICY_REFUSAL_CODE,
   reportAttemptActivity,
   ReasoningEffortId,
@@ -71,6 +72,7 @@ import type {
   RequestMessage,
   ResolvedRetryPolicy,
   StreamChunk,
+  TokenUsage,
 } from '@deepseek-ai/dsh-llm'
 import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type {
@@ -985,6 +987,26 @@ export class PiAiAdapter extends LlmAdapter {
         let lastFailure = 'no identity was attempted'
         let lastFailureFacts: LlmFailure | undefined
         let lastFailedUsage: Extract<StreamChunk, { type: 'usage' }> | undefined
+        /** Merge one failed attempt's reported usage into the pool's cumulative failed-attempt report. */
+        const mergeUsage = (left: TokenUsage | undefined, right: TokenUsage | undefined): TokenUsage | undefined => {
+          if (right === undefined) return left
+          const next = normalizeTokenUsage(right)
+          if (left === undefined) return next
+          const addOptional = (a: number | undefined, b: number | undefined): number | undefined =>
+            a === undefined || b === undefined ? undefined : a + b
+          const totalTokens = addOptional(left.totalTokens, next.totalTokens)
+          const cacheReadTokens = addOptional(left.cacheReadTokens, next.cacheReadTokens)
+          const cacheWriteTokens = addOptional(left.cacheWriteTokens, next.cacheWriteTokens)
+          const reasoningTokens = addOptional(left.reasoningTokens, next.reasoningTokens)
+          return {
+            inputTokens: left.inputTokens + next.inputTokens,
+            outputTokens: left.outputTokens + next.outputTokens,
+            ...totalTokens === undefined ? {} : { totalTokens },
+            ...cacheReadTokens === undefined ? {} : { cacheReadTokens },
+            ...cacheWriteTokens === undefined ? {} : { cacheWriteTokens },
+            ...reasoningTokens === undefined ? {} : { reasoningTokens },
+          }
+        }
         /** Every attempted identity's structured failure record, in attempt order. */
         const attemptRecords: PoolAttemptRecord[] = []
         const recordFailureAttempt = (
@@ -1108,8 +1130,14 @@ export class PiAiAdapter extends LlmAdapter {
                   break
                 }
                 committed = true
-                if (bufferedUsage !== undefined) yield bufferedUsage
                 engine.recordSuccess(options.provider, identity.id, options.model)
+              }
+              if (chunk.type === 'usage') {
+                // A usage sample may follow committed content; hold it so the
+                // terminal finish emits one cumulative report with any failed
+                // pooled attempt's billed usage.
+                bufferedUsage = chunk
+                continue
               }
               if (chunk.type === 'finish') {
                 if (chunk.reason.kind === 'error') {
@@ -1134,6 +1162,8 @@ export class PiAiAdapter extends LlmAdapter {
                   // pool failure on the terminal chunk so the caller can retry
                   // the step.
                   const pool = buildSummary()
+                  const midUsage = mergeUsage(lastFailedUsage?.usage, bufferedUsage?.usage)
+                  if (midUsage !== undefined) yield { type: 'usage', usage: midUsage }
                   yield {
                     ...chunk,
                     reason: {
@@ -1143,6 +1173,8 @@ export class PiAiAdapter extends LlmAdapter {
                   }
                   return
                 }
+                const finishUsage = mergeUsage(lastFailedUsage?.usage, bufferedUsage?.usage)
+                if (finishUsage !== undefined) yield { type: 'usage', usage: finishUsage }
               }
               yield chunk
             }
@@ -1277,7 +1309,8 @@ export class PiAiAdapter extends LlmAdapter {
               failureStatus,
               true,
             )
-            if (bufferedUsage !== undefined) yield bufferedUsage
+            const terminalUsage = mergeUsage(lastFailedUsage?.usage, bufferedUsage?.usage)
+            if (terminalUsage !== undefined) yield { type: 'usage', usage: terminalUsage }
             throwAttemptFailure(
               failure?.message ?? failureDetail,
               failure?.code ?? POLICY_REFUSAL_CODE,
@@ -1298,7 +1331,8 @@ export class PiAiAdapter extends LlmAdapter {
               failureStatus,
               true,
             )
-            if (bufferedUsage !== undefined) yield bufferedUsage
+            const terminalUsage = mergeUsage(lastFailedUsage?.usage, bufferedUsage?.usage)
+            if (terminalUsage !== undefined) yield { type: 'usage', usage: terminalUsage }
             throwAttemptFailure(
               `llm-pi-ai: keyless provider "${options.provider}" answered an auth failure (AUTH):`
               + ` ${failureDetail}`,
@@ -1326,7 +1360,8 @@ export class PiAiAdapter extends LlmAdapter {
               skipEngine,
             )
             lastFailure = failureDetail
-            if (bufferedUsage !== undefined) yield bufferedUsage
+            const terminalUsage = mergeUsage(lastFailedUsage?.usage, bufferedUsage?.usage)
+            if (terminalUsage !== undefined) yield { type: 'usage', usage: terminalUsage }
             throwAttemptFailure(
               `llm-pi-ai: provider "${options.provider}" request failed without failover (${failureClass}): ${lastFailure}`
               + (failureClass === 'POLICY' ? ` — ${FREE_TIER_GATED_EXPLANATION}` : ''),
@@ -1348,7 +1383,8 @@ export class PiAiAdapter extends LlmAdapter {
           )
           lastFailure = failureDetail
           lastFailureFacts = failureFacts
-          lastFailedUsage = bufferedUsage
+          const mergedFailureUsage = mergeUsage(lastFailedUsage?.usage, bufferedUsage?.usage)
+          if (mergedFailureUsage !== undefined) lastFailedUsage = { type: 'usage', usage: mergedFailureUsage }
           // A rotation the pool will actually make: another resolvable identity
           // remains and the attempt budget has not elapsed. The record is
           // durable before the next identity starts, so a caller sees the

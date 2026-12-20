@@ -277,6 +277,40 @@ export interface TokenUsage {
   reasoningTokens?: number
 }
 
+function isUsageCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+/**
+ * Normalize one provider usage sample to the disjoint-bucket contract.
+ *
+ * Some OpenAI-compatible, DeepSeek and gateway routes report `inputTokens` as
+ * the full prompt count (cached input included) and `totalTokens` as
+ * `inputTokens + outputTokens`. The harness contract is disjoint: `inputTokens`
+ * is uncached input only and cache reads/writes are separate buckets, so the
+ * full-call total is the sum of all four buckets. When an exact total proves the
+ * inclusive convention (`total === input + output`, with positive cache that
+ * fits inside input), subtract cache reads and writes out of `inputTokens`.
+ *
+ * The transform is idempotent: after normalization the total equals the four
+ * disjoint buckets plus output, never `inputTokens + outputTokens` with cache.
+ * Samples that cannot be classified (missing/contradictory total, cache larger
+ * than input, unsafe counts) are returned unchanged.
+ * @param usage - one reported usage sample.
+ * @returns usage with disjoint prompt buckets.
+ */
+export function normalizeTokenUsage(usage: TokenUsage): TokenUsage {
+  const { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, totalTokens } = usage
+  if (!isUsageCount(inputTokens) || !isUsageCount(outputTokens)) return usage
+  if (cacheReadTokens !== undefined && !isUsageCount(cacheReadTokens)) return usage
+  if (cacheWriteTokens !== undefined && !isUsageCount(cacheWriteTokens)) return usage
+  const cache = (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0)
+  if (cache <= 0 || totalTokens === undefined || !isUsageCount(totalTokens)) return usage
+  if (totalTokens !== inputTokens + outputTokens || cache > inputTokens) return usage
+  if (totalTokens === Number.MAX_SAFE_INTEGER) return usage
+  return { ...usage, inputTokens: inputTokens - cache }
+}
+
 /**
  * Request price of one ordered image occurrence under one exact model route's
  * request projection. Every occurrence resolves to the pair the wire actually

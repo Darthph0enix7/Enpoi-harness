@@ -3,13 +3,14 @@
  */
 
 import { z } from 'zod'
-import { lastAssistantStreamChunk, type TokenUsage } from '@deepseek-ai/dsh-llm'
+import { lastAssistantStreamChunk } from '@deepseek-ai/dsh-llm'
+import { normalizeTokenUsage, type TokenUsage } from '@deepseek-ai/dsh-llm/types'
 import type {} from '@deepseek-ai/dsh-llm-retry/types'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import type { ContextPressureProjection, TokenUsageProjection } from './projection.ts'
-import { foldSurfaceProjection } from './surface-projection.ts'
+import { foldSurfaceTokenNodes } from './surface-projection.ts'
 
 const zeroBuckets = (): TokenUsageProjection => ({
   uncachedInputTokens: 0,
@@ -18,12 +19,15 @@ const zeroBuckets = (): TokenUsageProjection => ({
   cacheWriteTokens: 0,
 })
 
-const bucketsFrom = (usage: TokenUsage): TokenUsageProjection => ({
-  uncachedInputTokens: usage.inputTokens,
-  outputTokens: usage.outputTokens,
-  cacheReadTokens: usage.cacheReadTokens ?? 0,
-  cacheWriteTokens: usage.cacheWriteTokens ?? 0,
-})
+const bucketsFrom = (usage: TokenUsage): TokenUsageProjection => {
+  const normalized = normalizeTokenUsage(usage)
+  return {
+    uncachedInputTokens: normalized.inputTokens,
+    outputTokens: normalized.outputTokens,
+    cacheReadTokens: normalized.cacheReadTokens ?? 0,
+    cacheWriteTokens: normalized.cacheWriteTokens ?? 0,
+  }
+}
 
 const bucketsEqual = (left: TokenUsageProjection, right: TokenUsageProjection): boolean =>
   left.uncachedInputTokens === right.uncachedInputTokens
@@ -75,8 +79,10 @@ const pressureSchema: z.ZodType<ContextPressureProjection> = z.object({
 }))
 
 /** Prompt-side pressure of one request: input plus cache traffic, no output. */
-const pressureFrom = (usage: TokenUsage): number =>
-  usage.inputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
+const pressureFrom = (usage: TokenUsage): number => {
+  const normalized = normalizeTokenUsage(usage)
+  return normalized.inputTokens + (normalized.cacheReadTokens ?? 0) + (normalized.cacheWriteTokens ?? 0)
+}
 
 /** The usage one durable Assistant settlement reports for its attempt, if any. */
 function usageOf(event: SessionEvent): TokenUsage | undefined {
@@ -86,16 +92,18 @@ function usageOf(event: SessionEvent): TokenUsage | undefined {
 }
 
 /** The context-pressure state schema and source of its inferred type. */
+const pricedSurfaceNodeSchema = z.object({
+  seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(SessionSeq),
+  tokens: z.number().int().nonnegative(),
+}).strict()
+
 const contextPressureStateSchema = z.object({
   contextWindow: z.number().int().positive().optional(),
   pressureTokens: z.number().int().nonnegative().optional(),
   surfaceTokens: z.number().int().nonnegative(),
   sampledSurfaceTokens: z.number().int().nonnegative().optional(),
-  claim: z.object({
-    start: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(SessionSeq),
-    end: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(SessionSeq),
-    tokens: z.number().int().nonnegative(),
-  }).optional(),
+  /** Surviving surface nodes in model-visible order with their heuristic price. */
+  nodes: z.array(pricedSurfaceNodeSchema),
 }).strict()
 
 /** Host fold state for provider pressure and surface adjustments. */
@@ -154,23 +162,23 @@ export const tokenUsageProjectionDefinition = {
  *
  * `pressureTokens` is prompt-side only, so it holds still while a turn streams
  * and steps forward once the next request reports its usage. Because nothing
- * but a request reports usage, it also cannot see a compaction: the fold
- * therefore carries a running surface total alongside it and publishes
- * `projectedTokens` — the sample plus the surface's signed movement since it
- * was taken — so occupancy answers for the next request rather than the last
- * one. The total rides {@link foldSurfaceProjection}, so the state stays O(1)
- * and a replacement shrinks it by its logged shadow price. A replacement
- * without a claim preserves the previous total. A usage sample is stamped
+ * but a request reports usage, it also needs to see compactions and other
+ * replacements immediately: the fold carries the exact ordered surface prices
+ * alongside the running total and publishes `projectedTokens` — the sample plus
+ * the surface's exact signed movement since it was taken — so occupancy answers
+ * for the next request rather than the last one. A usage sample is stamped
  * BEFORE the same event joins the surface, so an `assistant/message` anchors
- * against the surface its own request saw.
+ * against the surface its own request saw. Keeping the current surface prices
+ * makes every replacement (compartment fold, digest, stub, tier merge, system
+ * prompt rewrite, runtime-context snapshot) exact without trusting producer
+ * shadow-price counts.
  */
 export const contextPressureProjectionDefinition = {
   key: 'contextPressure',
-  stateVersion: 6,
+  stateVersion: 7,
   stateSchema: contextPressureStateSchema,
-  init: () => ({ surfaceTokens: 0 }),
+  init: () => ({ surfaceTokens: 0, nodes: [] }),
   apply: (state, event) => {
-    const fold = foldSurfaceProjection(state.claim, event)
     let next = state
     if (event.type === 'request/context') {
       const contextWindow = event.data.contextWindow
@@ -190,14 +198,11 @@ export const contextPressureProjectionDefinition = {
         next = { ...next, pressureTokens, sampledSurfaceTokens: next.surfaceTokens }
       }
     }
-    if (fold.deltaTokens !== 0) {
-      next = { ...next, surfaceTokens: next.surfaceTokens + fold.deltaTokens }
+    const fold = foldSurfaceTokenNodes(state.nodes, event, (tokens, seq) => ({ seq, tokens }))
+    if (fold.changed) {
+      next = { ...next, nodes: fold.nodes, surfaceTokens: Math.max(0, next.surfaceTokens + fold.deltaTokens) }
     }
-    // A defined fold.claim is always freshly built, so presence decides claim
-    // bookkeeping: no claim before or after this event leaves `next` as is.
-    if (state.claim === undefined && fold.claim === undefined) return next
-    const { claim: _expired, ...withoutClaim } = next
-    return fold.claim === undefined ? withoutClaim : { ...withoutClaim, claim: fold.claim }
+    return next
   },
   wire: {
     viewSchema: pressureSchema,

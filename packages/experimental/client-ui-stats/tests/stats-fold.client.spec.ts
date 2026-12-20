@@ -404,6 +404,21 @@ describe('token accounting helpers', () => {
     expect(cacheHitRate({ cacheReadTokens: 100, cacheWriteTokens: 50 })).toBeCloseTo(2 / 3)
     expect(cacheHitRate({ cacheReadTokens: 10 })).toBe(1)
   })
+
+  it('normalizes inclusive provider samples before summing the prompt', () => {
+    const inclusive = {
+      inputTokens: 1002, outputTokens: 10, totalTokens: 1012,
+      cacheReadTokens: 900, cacheWriteTokens: 50,
+    }
+    expect(contextTokens(inclusive)).toBe(1002)
+    expect(cacheHitRate(inclusive)).toBeCloseTo(900 / 1002)
+    const disjoint = {
+      inputTokens: 2, outputTokens: 803, totalTokens: 252407,
+      cacheReadTokens: 250762, cacheWriteTokens: 840,
+    }
+    expect(contextTokens(disjoint)).toBe(251604)
+    expect(cacheHitRate(disjoint)).toBeCloseTo(250762 / 251604)
+  })
 })
 
 describe('tool call hints', () => {

@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { normalizeTokenUsage, type TokenUsage } from '@deepseek-ai/dsh-llm/types'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 
 declare module '@deepseek-ai/cordis' {
@@ -153,24 +154,39 @@ function positive(value: number | undefined, name: string): void {
 }
 
 function sumUsage(value: unknown): number | undefined {
-  if (!isRecord(value) || !isRecord(value.totals)) return undefined
-  const totals = value.totals
+  if (!isRecord(value)) return undefined
+  // The projection's wire view is the flat four-bucket object; accept the
+  // legacy `{ totals }` state wrapper too so either observation shape works.
+  const totals = isRecord(value.totals) ? value.totals : value
   const parts = ['uncachedInputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens']
   let total = 0
+  let seen = 0
   for (const part of parts) {
     const count = totals[part]
-    if (typeof count !== 'number' || !Number.isFinite(count)) continue
+    if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) continue
     total += count
+    seen += 1
   }
-  return total
+  return seen === 0 ? undefined : total
 }
 
-/** Read one Assistant settlement's provider usage, if any. */
+/** Read one baked settlement or failed attempt's provider usage, if any. */
 function eventUsage(event: SessionEvent): number {
-  if (event.type !== 'assistant/message') return 0
-  const usage = event.data.usage
+  let usage: TokenUsage | undefined
+  if (event.type === 'assistant/message') usage = event.data.usage
+  else if (event.type === 'assistant/attempt') {
+    const stream = event.data.stream
+    if (Array.isArray(stream)) {
+      for (let index = stream.length - 1; index >= 0; index -= 1) {
+        const chunk = (stream[index] as { chunk?: { type?: string; usage?: typeof usage } } | undefined)?.chunk
+        if (chunk?.type === 'usage' && chunk.usage !== undefined) { usage = chunk.usage; break }
+      }
+    }
+  }
   if (usage === undefined) return 0
-  return usage.inputTokens + usage.outputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
+  const normalized = normalizeTokenUsage(usage)
+  return normalized.inputTokens + normalized.outputTokens
+    + (normalized.cacheReadTokens ?? 0) + (normalized.cacheWriteTokens ?? 0)
 }
 
 /**

@@ -12,6 +12,7 @@ export type LoadOlderResult = 'grew' | 'exhausted' | 'retry'
 export interface StatsUsage {
   readonly inputTokens?: number
   readonly outputTokens?: number
+  readonly totalTokens?: number
   readonly cacheReadTokens?: number
   readonly cacheWriteTokens?: number
 }
