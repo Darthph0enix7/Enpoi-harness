@@ -3,7 +3,10 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type LlmFailure } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
-import { apply, childParkNoticeText, clockHHMM, type Config, type QuotaParkService } from '../src/quota-park.ts'
+import {
+  apply, childParkNoticeText, childResumeNoticeText, formatClockWithZone, formatRelativeDelay,
+  type Config, type QuotaParkService,
+} from '../src/quota-park.ts'
 
 const NOW = Date.parse('2026-12-01T10:00:00Z')
 
@@ -68,7 +71,13 @@ interface Harness {
   cleanup: () => void
 }
 
-function harness(options: { parkMaxHours?: number; persistence?: Harness['persistence']; resumeAgent?: (id: string) => Agent } = {}): Harness {
+function harness(options: {
+  parkMaxHours?: number
+  parkMinSeconds?: number
+  parentNoticeDelaySeconds?: number
+  persistence?: Harness['persistence']
+  resumeAgent?: (id: string) => Agent
+} = {}): Harness {
   const agents = new Map<string, Agent>()
   const emitted: { event: string; payload: unknown }[] = []
   const listeners = new Map<string, ((...args: unknown[]) => unknown)[]>()
@@ -108,6 +117,8 @@ function harness(options: { parkMaxHours?: number; persistence?: Harness['persis
   } as unknown as Context
   const config = {
     parkMaxHours: { get: () => options.parkMaxHours ?? 12 },
+    parkMinSeconds: { get: () => options.parkMinSeconds ?? 60 },
+    parentNoticeDelaySeconds: { get: () => options.parentNoticeDelaySeconds ?? 60 },
   } as unknown as Config
   apply(ctx, config, { now: () => Date.now(), random: () => 0, log: () => {}, bootScanDelayMs: 60_000_000 })
   const requestError = (payload: unknown, next: () => Promise<unknown>) => {
@@ -268,18 +279,22 @@ describe('quota-park', () => {
     const pending = h.requestError(payload(child, controller, {
       code: 'QUOTA',
       status: 429,
-      message: '429: {"type":"usage_limit_reached","limit_window_minutes":300,"resets_in_seconds":60}',
-      providerRetryAfterMs: 60_000,
+      message: '429: {"type":"usage_limit_reached","limit_window_minutes":300,"resets_in_seconds":120}',
+      providerRetryAfterMs: 120_000,
       providerRetryAfterSource: 'body:resets_in_seconds',
     } as LlmFailure, { provider: 'cliproxyapi', model: 'gpt-6.3-astra' }), async () => undefined)
     await Promise.resolve()
+    expect(parent.messages).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(parent.messages).toHaveLength(1)
     const notice = parent.messages[0] as { content: { text?: string }[] }
     const text = notice.content[0]?.text ?? ''
     expect(text).toContain('cliproxyapi/gpt-6.3-astra')
-    expect(text).toContain(`until ${clockHHMM(NOW + 60_000)}`)
-    expect(text).not.toContain('unknown')
+    expect(text).toContain(`until ${formatClockWithZone(NOW + 120_000)}`)
+    expect(text).toContain('(in 1 min)')
     await vi.advanceTimersByTimeAsync(60_000)
     await expect(pending).resolves.toEqual({ kind: 'retry', sameRoute: true })
+    expect(text).not.toContain('unknown')
     h.cleanup()
   })
 
@@ -321,7 +336,7 @@ describe('quota-park', () => {
     h.agents.set('root', agent)
     const next = vi.fn(async () => undefined)
     const pending = h.requestError(payload(agent, controller, failure({
-      providerRetryAfterMs: 30_000,
+      providerRetryAfterMs: 90_000,
       providerRetryAfterSource: 'retry-after',
     })), next)
     await Promise.resolve()
@@ -330,7 +345,7 @@ describe('quota-park', () => {
     expect(next).not.toHaveBeenCalled()
     expect(session.events.map(event => event.type)).toEqual(['quota/parked', 'quota/resumed'])
     expect(session.events[1]?.data).toMatchObject({ outcome: 'cancelled' })
-    await vi.advanceTimersByTimeAsync(30_000)
+    await vi.advanceTimersByTimeAsync(90_000)
     expect(session.events.map(event => event.type)).toEqual(['quota/parked', 'quota/resumed'])
     h.cleanup()
   })
@@ -412,18 +427,30 @@ describe('quota-park', () => {
       providerRetryAfterSource: 'retry-after',
     })), next)
     await Promise.resolve()
+    // Debounced: the parent hears nothing before parentNoticeDelaySeconds.
+    expect(parent.messages).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(60_000)
     expect(parent.messages).toHaveLength(1)
     const notice = parent.messages[0] as { content: { text?: string }[]; source: { kind: string } }
     expect(notice.source.kind).toBe('quota-park')
     const resetAt = NOW + 90_000
     expect(notice.content[0]?.text).toBe(
-      `Fixer (patch the parser) is waiting for quota reset of anthropic/claude-sonnet until ${clockHHMM(resetAt)}; `
-      + 'it will continue automatically. You can wait, cancel it, or ask the user whether to switch its model.',
+      `Fixer (patch the parser) is waiting for quota reset of anthropic/claude-sonnet until ${formatClockWithZone(resetAt)} `
+      + `(${formatRelativeDelay(30_000)}); it will continue automatically. `
+      + 'You can wait, cancel it, or ask the user whether to switch its model.',
     )
-    expect(childParkNoticeText('Fixer', 'patch the parser', 'anthropic', 'claude-sonnet', resetAt))
+    expect(childParkNoticeText('Fixer', 'patch the parser', 'anthropic', 'claude-sonnet', resetAt, NOW + 60_000))
       .toBe(notice.content[0]?.text)
-    await vi.advanceTimersByTimeAsync(90_000)
+    await vi.advanceTimersByTimeAsync(30_000)
     await expect(pending).resolves.toEqual({ kind: 'retry', sameRoute: true })
+    // The parent is told the child resumed so its picture is never stale.
+    expect(parent.messages).toHaveLength(2)
+    const resumed = parent.messages[1] as { content: { text?: string }[]; source: { kind: string; summary?: string } }
+    expect(resumed.source.kind).toBe('quota-park')
+    expect(resumed.content[0]?.text).toBe(
+      childResumeNoticeText('Fixer', 'patch the parser', 'anthropic', 'claude-sonnet', 'reset', resetAt),
+    )
+    expect(resumed.content[0]?.text).toContain(`resumed at ${formatClockWithZone(resetAt)}`)
     h.cleanup()
   })
 
@@ -434,7 +461,7 @@ describe('quota-park', () => {
     const parent = fakeAgent('parent', parentSession, controller)
     h.agents.set('parent', parent)
     const pending = h.requestError(payload(parent, controller, failure({
-      providerRetryAfterMs: 45_000,
+      providerRetryAfterMs: 90_000,
       providerRetryAfterSource: 'retry-after',
     })), async () => undefined)
     await Promise.resolve()
@@ -444,7 +471,7 @@ describe('quota-park', () => {
       source: { kind: 'user' },
     }))
     expect(parent.messages).toHaveLength(1)
-    await vi.advanceTimersByTimeAsync(45_000)
+    await vi.advanceTimersByTimeAsync(90_000)
     await expect(pending).resolves.toEqual({ kind: 'retry', sameRoute: true })
     expect(parent.messages).toHaveLength(1)
     h.cleanup()
@@ -547,6 +574,183 @@ describe('quota-park', () => {
     })
     await vi.advanceTimersByTimeAsync(60_000)
     await expect(pending).resolves.toEqual({ kind: 'retry', sameRoute: true })
+    h.cleanup()
+  })
+
+  it('never parks or notifies on the live unknown-category pool exhaustion payload', async () => {
+    const h = harness()
+    const controller = new AbortController()
+    const childSession = fakeSession('child', { origin: 'subagent', parentSession: 'parent' })
+    childSession.append('subagent/descriptor', {
+      version: 3, mode: 'continuable', provider: 'spawn', label: 'Fixer: patch the parser',
+    }, { ignorable: true })
+    const child = fakeAgent('child', childSession, controller)
+    const parent = fakeAgent('parent', fakeSession('parent'), new AbortController())
+    h.agents.set('parent', parent)
+    h.agents.set('child', child)
+    const next = vi.fn(async () => ({ kind: 'retry' as const }))
+    // Exact live 2.62 payload: the enriched pool diagnostic text was parsed as
+    // a `message:resets-in` provider hint, but the pool category is `unknown`
+    // (a key cooldown computed after a connection error), not a quota window.
+    const liveFailure = {
+      code: 'PROVIDER_POOL_EXHAUSTED',
+      message: 'llm-pi-ai: provider "opencode-go" exhausted its credential pool after 1 attempt(s): '
+        + 'Connection error. (soonest reset in 15s, prio-1 pri-1 reset at 2026-12-01T10:00:15.000Z; '
+        + 'pri-1 reset at 2026-12-01T10:00:15.000Z (in 15s, last: Connection error.))',
+      providerRetryAfterMs: 15_000,
+      providerRetryAfterSource: 'message:resets-in',
+      pool: {
+        category: 'unknown',
+        scope: 'key',
+        resetAt: NOW + 15_000,
+        attempts: [{ identity: 'pri-1', category: 'unknown', detail: 'Connection error.' }],
+      },
+    } as LlmFailure
+    const result = await h.requestError(
+      payload(child, controller, liveFailure, { provider: 'opencode-go', model: 'deepseek-v4.1-flash' }),
+      next,
+    )
+    expect(result).toEqual({ kind: 'retry' })
+    expect(next).toHaveBeenCalledTimes(1)
+    expect(childSession.events.some(event => event.type === 'quota/parked')).toBe(false)
+    expect(h.emitted).toEqual([])
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(parent.messages).toHaveLength(0)
+    h.cleanup()
+  })
+
+  it('never parks on a pool cooldown for transient provider_5xx/timeout/idle categories', async () => {
+    for (const category of ['provider_5xx', 'timeout', 'idle'] as const) {
+      const h = harness()
+      const controller = new AbortController()
+      const session = fakeSession(`root-${category}`)
+      const agent = fakeAgent(`root-${category}`, session, controller)
+      h.agents.set(agent.id, agent)
+      const next = vi.fn(async () => undefined)
+      await h.requestError(payload(agent, controller, failure({
+        code: 'PROVIDER_POOL_EXHAUSTED',
+        message: 'pool exhausted',
+        providerRetryAfterMs: 90_000,
+        providerRetryAfterSource: 'retry-after',
+        pool: {
+          category,
+          scope: 'key',
+          resetAt: NOW + 90_000,
+          attempts: [{ identity: 'k1', category, detail: 'transient' }],
+        },
+      })), next)
+      expect(next).toHaveBeenCalledTimes(1)
+      expect(session.events).toEqual([])
+      h.cleanup()
+    }
+  })
+
+  it('parks a genuine 429 usage_limit_reached, notifies the parent, and sends a resumed follow-up', async () => {
+    const h = harness()
+    const controller = new AbortController()
+    const childSession = fakeSession('child', { origin: 'subagent', parentSession: 'parent' })
+    childSession.append('subagent/descriptor', {
+      version: 3, mode: 'continuable', provider: 'spawn', label: 'Fixer: patch the parser',
+    }, { ignorable: true })
+    const child = fakeAgent('child', childSession, controller)
+    const parent = fakeAgent('parent', fakeSession('parent'), new AbortController())
+    h.agents.set('parent', parent)
+    h.agents.set('child', child)
+    const next = vi.fn(async () => undefined)
+    const liveQuota = {
+      code: 'QUOTA',
+      status: 429,
+      message: '429: {"type":"usage_limit_reached","limit_window_minutes":300,"resets_in_seconds":8003}',
+      providerRetryAfterMs: 8_003_000,
+      providerRetryAfterSource: 'body:resets_in_seconds',
+      pool: {
+        category: 'quota',
+        scope: 'key',
+        resetAt: NOW + 8_003_000,
+        attempts: [{ identity: 'pri-1', category: 'quota', detail: 'usage_limit_reached' }],
+      },
+    } as LlmFailure
+    const pending = h.requestError(
+      payload(child, controller, liveQuota, { provider: 'opencode-go', model: 'deepseek-v4.1-flash' }),
+      next,
+    )
+    await Promise.resolve()
+    expect(next).not.toHaveBeenCalled()
+    expect(childSession.events.at(-1)?.type).toBe('quota/parked')
+    expect(childSession.events.at(-1)?.data).toMatchObject({
+      provider: 'opencode-go', model: 'deepseek-v4.1-flash', resetAt: NOW + 8_003_000, source: 'body:resets_in_seconds',
+    })
+    expect(parent.messages).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(parent.messages).toHaveLength(1)
+    const waiting = parent.messages[0] as { content: { text?: string }[] }
+    const waitingText = waiting.content[0]?.text ?? ''
+    expect(waitingText).toContain('until ' + formatClockWithZone(NOW + 8_003_000))
+    expect(waitingText).toContain('(in 2 h 12 min)')
+    await vi.advanceTimersByTimeAsync(8_003_000 - 60_000)
+    await expect(pending).resolves.toEqual({ kind: 'retry', sameRoute: true })
+    expect(parent.messages).toHaveLength(2)
+    const resumed = parent.messages[1] as { content: { text?: string }[] }
+    expect(resumed.content[0]?.text).toBe(
+      `Fixer (patch the parser) resumed at ${formatClockWithZone(NOW + 8_003_000)} after waiting for the quota reset of opencode-go/deepseek-v4.1-flash; it is continuing its task.`,
+    )
+    expect(childSession.events.at(-1)?.type).toBe('quota/resumed')
+    expect(childSession.events.at(-1)?.data).toMatchObject({ outcome: 'reset', resumedAt: NOW + 8_003_000 })
+    h.cleanup()
+  })
+
+  it('sends no parent notice for a short park below the minimum and below the notice debounce', async () => {
+    const h = harness()
+    const controller = new AbortController()
+    const childSession = fakeSession('child', { origin: 'subagent', parentSession: 'parent' })
+    childSession.append('subagent/descriptor', {
+      version: 3, mode: 'continuable', provider: 'spawn', label: 'Fixer: patch the parser',
+    }, { ignorable: true })
+    const child = fakeAgent('child', childSession, controller)
+    const parent = fakeAgent('parent', fakeSession('parent'), new AbortController())
+    h.agents.set('parent', parent)
+    h.agents.set('child', child)
+    const next = vi.fn(async () => undefined)
+    const pending = h.requestError(payload(child, controller, failure({
+      providerRetryAfterMs: 30_000,
+      providerRetryAfterSource: 'retry-after',
+    })), next)
+    await Promise.resolve()
+    const parkEvents = () => childSession.events.filter(event => event.type === 'quota/parked' || event.type === 'quota/resumed')
+    expect(parkEvents()).toEqual([])
+    expect(h.emitted).toEqual([])
+    expect(parent.messages).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await expect(pending).resolves.toEqual({ kind: 'retry', sameRoute: true })
+    expect(next).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(parent.messages).toHaveLength(0)
+    expect(parkEvents()).toEqual([])
+    h.cleanup()
+  })
+
+  it('sends no parent notice for a park that ends before the notice delay even when it is durable', async () => {
+    const h = harness({ parkMinSeconds: 10, parentNoticeDelaySeconds: 60 })
+    const controller = new AbortController()
+    const childSession = fakeSession('child', { origin: 'subagent', parentSession: 'parent' })
+    childSession.append('subagent/descriptor', {
+      version: 3, mode: 'continuable', provider: 'spawn', label: 'Fixer: patch the parser',
+    }, { ignorable: true })
+    const child = fakeAgent('child', childSession, controller)
+    const parent = fakeAgent('parent', fakeSession('parent'), new AbortController())
+    h.agents.set('parent', parent)
+    h.agents.set('child', child)
+    const pending = h.requestError(payload(child, controller, failure({
+      providerRetryAfterMs: 30_000,
+      providerRetryAfterSource: 'retry-after',
+    })), async () => undefined)
+    await Promise.resolve()
+    expect(childSession.events.at(-1)?.type).toBe('quota/parked')
+    await vi.advanceTimersByTimeAsync(30_000)
+    await expect(pending).resolves.toEqual({ kind: 'retry', sameRoute: true })
+    expect(parent.messages).toHaveLength(0)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(parent.messages).toHaveLength(0)
     h.cleanup()
   })
 

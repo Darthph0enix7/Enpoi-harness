@@ -195,11 +195,11 @@
   en: 90a9062f8810536d
   zh: 90a9062f8810536d
 /session-persistence-event-catalog/events/quota/quota-parked-log-only:
-  en: 39d0cd3c3672c4aa
-  zh: afdf9a24e380cc13
+  en: c626c574a8fced46
+  zh: 0d1e4e7c1d9b9438
 /session-persistence-event-catalog/events/quota/quota-resumed-log-only:
-  en: 677ed697bbd2f78b
-  zh: b80213e3c49dcddd
+  en: cf0b6b2fd9062311
+  zh: 8cb9ba3fbc2dc31a
 /session-persistence-event-catalog/events/request:
   en: a8df82440ebdf5f8
   zh: a8df82440ebdf5f8
@@ -1671,11 +1671,11 @@
   en: f188461007cb2086
   zh: 90952b14f2c94ed9
 /session-persistence-event-catalog/resolved-persistence-types/quotaparkedeventdata:
-  en: c6d622983de8da67
-  zh: a721981aa986c48f
+  en: 7b9afaa2bd547599
+  zh: 1e6beecb8d5270a4
 /session-persistence-event-catalog/resolved-persistence-types/quotaresumedeventdata:
-  en: 29489abc3e2601ed
-  zh: b844322e06dc3695
+  en: 58aa706a56184019
+  zh: 06a3d0b32756e7b3
 /session-persistence-event-catalog/resolved-persistence-types/reasoningblock:
   en: ab2f3cb510a3f48d
   zh: a29857dd9626be55

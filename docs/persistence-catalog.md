@@ -964,7 +964,7 @@ Source: [`packages/plan/plan-mode/src/index.ts:55`](../packages/plan/plan-mode/s
 'quota/parked': QuotaParkedEventData
 ```
 
-Source: [`packages/llm/llm-retry/src/quota-park.ts:102`](../packages/llm/llm-retry/src/quota-park.ts)
+Source: [`packages/llm/llm-retry/src/quota-park.ts:110`](../packages/llm/llm-retry/src/quota-park.ts)
 
 <a id="quotaresumed--log-only"></a>
 
@@ -975,7 +975,7 @@ Source: [`packages/llm/llm-retry/src/quota-park.ts:102`](../packages/llm/llm-ret
 'quota/resumed': QuotaResumedEventData
 ```
 
-Source: [`packages/llm/llm-retry/src/quota-park.ts:104`](../packages/llm/llm-retry/src/quota-park.ts)
+Source: [`packages/llm/llm-retry/src/quota-park.ts:112`](../packages/llm/llm-retry/src/quota-park.ts)
 
 ### `request/*`
 
@@ -6636,7 +6636,7 @@ Sources: [`packages/core/tool-executor-ptc/src/types.ts:12`](../packages/core/to
 
 SHA-256: `6f878e0420a359a5376f372bf3352007bdd694a8c27d136fec56a6890c28b0c7`
 
-Sources: [`packages/llm/llm-retry/src/quota-park.ts:45`](../packages/llm/llm-retry/src/quota-park.ts)
+Sources: [`packages/llm/llm-retry/src/quota-park.ts:53`](../packages/llm/llm-retry/src/quota-park.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -6658,7 +6658,7 @@ Sources: [`packages/llm/llm-retry/src/quota-park.ts:45`](../packages/llm/llm-ret
 
 SHA-256: `402138f1e1fdf241548a4a381db75737fe0d1a9545b927d27e469bcaa89198ba`
 
-Sources: [`packages/llm/llm-retry/src/quota-park.ts:63`](../packages/llm/llm-retry/src/quota-park.ts)
+Sources: [`packages/llm/llm-retry/src/quota-park.ts:71`](../packages/llm/llm-retry/src/quota-park.ts)
 
 | Property | Presence | Type |
 |---|---|---|

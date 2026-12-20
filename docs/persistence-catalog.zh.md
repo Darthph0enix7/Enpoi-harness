@@ -966,7 +966,7 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 'quota/parked': QuotaParkedEventData
 ```
 
-来源：[`packages/llm/llm-retry/src/quota-park.ts:102`](../packages/llm/llm-retry/src/quota-park.ts)
+来源：[`packages/llm/llm-retry/src/quota-park.ts:110`](../packages/llm/llm-retry/src/quota-park.ts)
 
 <a id="quotaresumed--log-only"></a>
 
@@ -977,7 +977,7 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 'quota/resumed': QuotaResumedEventData
 ```
 
-来源：[`packages/llm/llm-retry/src/quota-park.ts:104`](../packages/llm/llm-retry/src/quota-park.ts)
+来源：[`packages/llm/llm-retry/src/quota-park.ts:112`](../packages/llm/llm-retry/src/quota-park.ts)
 
 ### `request/*`
 
@@ -6638,7 +6638,7 @@ SHA-256: `2fe5026daf14bd4ff2b7bfb7cf9791c302d9cbba06802178b6dfec00b892698f`
 
 SHA-256: `6f878e0420a359a5376f372bf3352007bdd694a8c27d136fec56a6890c28b0c7`
 
-来源：[`packages/llm/llm-retry/src/quota-park.ts:45`](../packages/llm/llm-retry/src/quota-park.ts)
+来源：[`packages/llm/llm-retry/src/quota-park.ts:53`](../packages/llm/llm-retry/src/quota-park.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -6660,7 +6660,7 @@ SHA-256: `6f878e0420a359a5376f372bf3352007bdd694a8c27d136fec56a6890c28b0c7`
 
 SHA-256: `402138f1e1fdf241548a4a381db75737fe0d1a9545b927d27e469bcaa89198ba`
 
-来源：[`packages/llm/llm-retry/src/quota-park.ts:63`](../packages/llm/llm-retry/src/quota-park.ts)
+来源：[`packages/llm/llm-retry/src/quota-park.ts:71`](../packages/llm/llm-retry/src/quota-park.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
