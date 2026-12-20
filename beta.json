@@ -1,8 +1,43 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-19T14:40:37.674Z",
+  "generatedAt": "2026-12-20T02:58:02.215Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.60",
+      "commit": "65d8b00",
+      "releasedAt": "2026-12-20T02:15:23.000Z",
+      "notes": [
+        "chore(release): rebuild profile bundles, permissions mirror and keyless inventory receipts for w120",
+        "fix(peer): keep pre-w118 pairing workspace scope across upgrade; add live-shaped boot check",
+        "feat(jarvis): W117 leftovers — structured job context, route-refused outcome, suggestion context flag, TLD-checked domains",
+        "Add target-side peer workspace scope and redacted device snapshot",
+        "Lane w116: effective capability manifest, capabilities.get, jarvis_capabilities, trace completeness",
+        "build(jarvis): rebuild enpoi-jarvis profile bundle and fingerprints",
+        "feat(jarvis): known-context preflight, extractor defaults, suggestion triggers and strict route refusal",
+        "feat(tool-optimization): proposal-only analyze_tools maintenance analyzer (Lane 4)",
+        "Integrate w111/w112/w114: per-call tool admission token, peer policy/effects, catalogs, bundles, inventory",
+        "fix(context): restore board_read output schema and child project briefing delivery",
+        "feat(jarvis): 120 hub extras: peer allow-list policy, hub/peer read effects, H5 notes parse, script tool naming; integrate w108/w110",
+        "feat(peer): remote device dashboard (peer.admin tools, self target, devices card)",
+        "feat(peer): local self target, peer_read/archive, device list/offline, session.changed and direct peer tool.call",
+        "feat(jarvis): harness 120 items A1-A5, C4, C5, D1, D2; restore child run_session_script",
+        "Integrate w103-w107 and migrate Keeper onto shared chain runtime (w109)",
+        "test(e2e): prove idle child approval card and Full-access auto-allow in the Web profile",
+        "fix(subagent): keep a child alive while its forwarded approval is pending",
+        "fix(enpoi-capabilities): resolve idle forwarded asks by the root's mode and name aborts",
+        "chore(catalogs): regenerate config, persistence, and cordis catalogs (W107)",
+        "fix(llm-pi-ai): pooled attempt executor reliability and structured pool failures (W107)",
+        "feat(quota): park requests on deterministic resets and resume automatically",
+        "feat(llm): parse deterministic quota reset hints and carry their source",
+        "fix(llm): shared chain deadlines, classified route health, post-stall failover (w106)",
+        "feat(jarvis): rename memory tools to jarvis_memory_*, add coding_memory_search, on-demand peer and explicit role allowlists",
+        "feat(tool-groups): regroup shipped tool catalog per doc 117",
+        "fix(context): stop below-soft holdTimeout replans and mark late Keeper upgrades",
+        "fix(tool-optimization): planner deadlines and model-group failover (W102)",
+        "fix(context): Keeper per-attempt deadlines and full-chain failover (W102)"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.59",
       "commit": "88f435b",
@@ -568,14 +603,6 @@
         "test(sync): order key enablement so the push assertion is deterministic",
         "feat(connections): negotiate peer and sync format versions",
         "fix(connections): removing a pair clears its sync state"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.14",
-      "commit": "48bc4ae",
-      "releasedAt": "2026-12-06T17:27:53.000Z",
-      "notes": [
-        "fix(sync): a resolution on one device clears the conflict on the other"
       ]
     }
   ]
