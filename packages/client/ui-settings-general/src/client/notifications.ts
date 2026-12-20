@@ -440,6 +440,45 @@ export function quotaParkNotificationTitle(
   return suffix === '' ? label : `${label} — ${suffix}`
 }
 
+/** Provider/model route label, omitting absent or legacy-unknown parts. */
+export function quotaNotificationRoute(provider?: string, model?: string): string | undefined {
+  const clean = (value?: string): string | undefined => {
+    if (typeof value !== 'string') return undefined
+    const trimmed = value.trim()
+    if (trimmed === '' || trimmed.toLowerCase() === 'unknown') return undefined
+    return trimmed
+  }
+  const p = clean(provider)
+  const m = clean(model)
+  if (p !== undefined && m !== undefined) return `${p}/${m}`
+  return p ?? m
+}
+
+/** Local clock HH:MM with the viewer's zone abbreviation. */
+export function quotaNotificationTime(epoch: number): string {
+  const date = new Date(epoch)
+  const clock = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+  try {
+    const zone = new Intl.DateTimeFormat(undefined, { timeZoneName: 'short' })
+      .formatToParts(date)
+      .find(part => part.type === 'timeZoneName')?.value
+    return zone === undefined || zone === '' ? clock : `${clock} ${zone}`
+  } catch (_intlUnavailable) {
+    return clock
+  }
+}
+
+/** Quota window length: whole hours when exact, otherwise minutes. */
+export function quotaNotificationWindow(minutes: number, t: NotificationTranslate): string {
+  if (minutes % 60 === 0) return t('notification.quotaWindowHours', { hours: String(minutes / 60) })
+  if (minutes > 60) {
+    return t('notification.quotaWindowHoursMinutes', {
+      hours: String(Math.floor(minutes / 60)), minutes: String(minutes % 60),
+    })
+  }
+  return t('notification.quotaWindowMinutes', { minutes: String(minutes) })
+}
+
 /** Body for one quota park/resume notification: route, reset clock, continue note. */
 export function quotaParkNotificationBody(
   facts: {
@@ -447,15 +486,29 @@ export function quotaParkNotificationBody(
     readonly provider: string
     readonly model: string
     readonly resetAt: number
+    readonly windowMinutes?: number
+    readonly resumedAt?: number
   },
   t: NotificationTranslate,
 ): string {
-  const date = new Date(facts.resetAt)
-  const time = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
-  return t(facts.phase === 'parked' ? 'notification.quotaParkedBody' : 'notification.quotaResumedBody', {
-    model: `${facts.provider}/${facts.model}`,
-    time,
-  })
+  const route = quotaNotificationRoute(facts.provider, facts.model)
+  const time = quotaNotificationTime(
+    facts.phase === 'resumed' && facts.resumedAt !== undefined && Number.isFinite(facts.resumedAt) && facts.resumedAt > 0
+      ? facts.resumedAt
+      : facts.resetAt,
+  )
+  if (facts.phase === 'parked') {
+    let body = route === undefined
+      ? t('notification.quotaParkedBodyNoModel', { time })
+      : t('notification.quotaParkedBody', { model: route, time })
+    if (facts.windowMinutes !== undefined && Number.isFinite(facts.windowMinutes) && facts.windowMinutes > 0) {
+      body = `${body} · ${t('notification.quotaWindow', { window: quotaNotificationWindow(facts.windowMinutes, t) })}`
+    }
+    return body
+  }
+  return route === undefined
+    ? t('notification.quotaResumedBodyNoModel', { time })
+    : t('notification.quotaResumedBody', { model: route, time })
 }
 
 /** Dedupe key for one quota park/resume phase of one session wait. */

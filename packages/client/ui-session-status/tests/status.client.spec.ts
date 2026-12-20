@@ -22,11 +22,31 @@ function bench() {
   const ctx = new Context()
   roots.push(ctx)
   let statusListener: ((id: SessionId, running: boolean) => void) | undefined
+  interface QuotaSignal {
+    phase: 'parked' | 'resumed'
+    provider: string
+    model: string
+    resetAt: number
+    source: string
+    windowMinutes?: number
+    resumedAt?: number
+    outcome?: 'reset' | 'cancelled'
+    turn: number
+    step: number
+  }
+  let quotaListener: ((id: SessionId, signal: QuotaSignal) => void) | undefined
   const remoteMark = vi.fn(async () => ({ ok: true as const, value: undefined }))
   ctx.provide('remote', {
-    $on: (_event: string, listener: (id: SessionId, running: boolean) => void) => {
-      statusListener = listener
-      return () => { if (statusListener === listener) statusListener = undefined }
+    $on: (event: string, listener: (...args: never[]) => void) => {
+      if (event === 'api-session/status') {
+        statusListener = listener as unknown as (id: SessionId, running: boolean) => void
+        return () => { if (statusListener === (listener as unknown)) statusListener = undefined }
+      }
+      if (event === 'api-session/quota-park') {
+        quotaListener = listener as unknown as typeof quotaListener
+        return () => { if (quotaListener === (listener as unknown)) quotaListener = undefined }
+      }
+      return () => {}
     },
     sessionStatus: { mark: remoteMark },
   } as never)
@@ -64,11 +84,15 @@ function bench() {
     if (statusListener === undefined) throw new Error('api-session/status is not subscribed')
     statusListener(id, running)
   }
+  const emitQuota = (id: SessionId, signal: Parameters<NonNullable<typeof quotaListener>>[1]) => {
+    if (quotaListener === undefined) throw new Error('api-session/quota-park is not subscribed')
+    quotaListener(id, signal)
+  }
   const record = (id: SessionId, value: Partial<SessionReadState>): SessionReadState => ({
     sessionId: id, completedTurn: 0, failed: false, readTurn: 0, manualUnread: false, ...value,
   })
   return {
-    ctx, list, pending, reading, remoteMark, create, status, row, setMainView, emitStatus, record,
+    ctx, list, pending, reading, remoteMark, create, status, row, setMainView, emitStatus, emitQuota, record,
     subscribed: () => statusListener !== undefined,
   }
 }
@@ -296,5 +320,38 @@ describe('session-status apply', () => {
     const provided: unknown = b.ctx.get('uiSession.sessionStatus')
     if (!(provided instanceof UiSessionStatus)) throw new Error('uiSession.sessionStatus is not provided')
     expect(root.hooks.sessionStatus.getSnapshot()).toBe(provided.getSnapshot())
+  })
+})
+
+describe('Session quota wait status', () => {
+  it('publishes a parked quota wait, sanitizes unknown fields, and clears it on resume', () => {
+    const b = bench()
+    const id = sessionId('quota-session')
+    b.row(id)
+    const service = b.status()
+    expect(service.getSnapshot().get(id)?.quotaWait).toBeUndefined()
+    const changed = vi.fn()
+    service.subscribe(changed)
+
+    b.emitQuota(id, {
+      phase: 'parked', provider: 'unknown', model: 'unknown', resetAt: 1_900_000_000_000,
+      source: 'body:resets_in_seconds', windowMinutes: 300, turn: 1, step: 2,
+    })
+    expect(service.getSnapshot().get(id)?.quotaWait).toEqual({ resetAt: 1_900_000_000_000, windowMinutes: 300 })
+    expect(changed).toHaveBeenCalled()
+
+    b.emitQuota(id, {
+      phase: 'parked', provider: 'cliproxyapi', model: 'gpt-6.3-astra', resetAt: 1_900_000_000_000,
+      source: 'body:resets_in_seconds', windowMinutes: 300, turn: 1, step: 2,
+    })
+    expect(service.getSnapshot().get(id)?.quotaWait).toEqual({
+      provider: 'cliproxyapi', model: 'gpt-6.3-astra', resetAt: 1_900_000_000_000, windowMinutes: 300,
+    })
+
+    b.emitQuota(id, {
+      phase: 'resumed', provider: 'cliproxyapi', model: 'gpt-6.3-astra', resetAt: 1_900_000_000_000,
+      source: 'quota-park', turn: 1, step: 2, outcome: 'reset', resumedAt: 1_900_000_001_000,
+    })
+    expect(service.getSnapshot().get(id)?.quotaWait).toBeUndefined()
   })
 })

@@ -592,24 +592,113 @@ export interface QuotaParkInjected {
   cancel: () => void
 }
 
+/** Provider/model route label, omitting absent or legacy-unknown parts. */
+export function quotaRouteLabel(provider?: string, model?: string): string | undefined {
+  const clean = (value?: string): string | undefined => {
+    if (typeof value !== 'string') return undefined
+    const trimmed = value.trim()
+    if (trimmed === '' || trimmed.toLowerCase() === 'unknown') return undefined
+    return trimmed
+  }
+  const p = clean(provider)
+  const m = clean(model)
+  if (p !== undefined && m !== undefined) return `${p}/${m}`
+  return p ?? m
+}
+
+/** Local clock HH:MM with the viewer's zone abbreviation for a quota reset instant. */
+export function quotaClockTime(epoch: number): string {
+  const date = new Date(epoch)
+  const clock = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+  try {
+    const zone = new Intl.DateTimeFormat(undefined, { timeZoneName: 'short' })
+      .formatToParts(date)
+      .find(part => part.type === 'timeZoneName')?.value
+    return zone === undefined || zone === '' ? clock : `${clock} ${zone}`
+  } catch (_intlUnavailable) {
+    return clock
+  }
+}
+
+/** Human-readable remaining wait: `2 h 13 min`, `13 min`, or `45 s`. */
+export function quotaRemainingLabel(milliseconds: number, t: ChatViewSlotProps['t']): string {
+  const seconds = Math.max(0, Math.ceil(milliseconds / 1_000))
+  if (seconds >= 3_600) {
+    return t('quota.remaining.hm', {
+      hours: Math.floor(seconds / 3_600),
+      minutes: Math.floor((seconds % 3_600) / 60),
+    })
+  }
+  if (seconds >= 60) return t('quota.remaining.m', { minutes: Math.ceil(seconds / 60) })
+  return t('quota.remaining.s', { seconds })
+}
+
+/** Quota window length: whole hours when exact, otherwise minutes. */
+export function quotaWindowLabel(minutes: number, t: ChatViewSlotProps['t']): string {
+  if (minutes % 60 === 0) return t('quota.window.hours', { hours: minutes / 60 })
+  if (minutes > 60) return t('quota.window.hm', { hours: Math.floor(minutes / 60), minutes: minutes % 60 })
+  return t('quota.window.minutes', { minutes })
+}
+
 /** Compact quota-reset park/resume status card keyed Chat renderer. */
 export const QuotaParkNodeView = memo(function QuotaParkNodeView({ node, cancel, t }: ChatNodeViewProps<'quota-park'> & InjectFace<QuotaParkInjected>) {
   const data = node.data
-  const date = new Date(data.resetAt)
-  const time = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
-  const model = `${data.provider}/${data.model}`
-  const text = data.phase === 'parked'
-    ? t('quota.waiting', { model, time })
-    : data.outcome === 'cancelled'
-      ? t('quota.cancelled', { model })
-      : t('quota.resumed', { model })
+  const parked = data.phase === 'parked'
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!parked) return undefined
+    const timer = setInterval(() => { setNow(Date.now()) }, 1_000)
+    return () => { clearInterval(timer) }
+  }, [parked])
+  const route = quotaRouteLabel(data.provider, data.model)
+  let text: string
+  if (parked) {
+    const hasTime = Number.isFinite(data.resetAt) && data.resetAt > 0
+    const remaining = hasTime ? data.resetAt - now : 0
+    const counting = hasTime && remaining > 0
+    const time = hasTime ? quotaClockTime(data.resetAt) : ''
+    const remainingText = counting ? quotaRemainingLabel(remaining, t) : ''
+    if (route !== undefined) {
+      text = hasTime
+        ? counting
+          ? t('quota.waiting.model.countdown', { model: route, time, remaining: remainingText })
+          : t('quota.waiting.model', { model: route, time })
+        : t('quota.waiting.model.notime', { model: route })
+    } else {
+      text = hasTime
+        ? counting
+          ? t('quota.waiting.countdown', { time, remaining: remainingText })
+          : t('quota.waiting', { time })
+        : t('quota.waiting.notime')
+    }
+    if (typeof data.windowMinutes === 'number' && Number.isFinite(data.windowMinutes) && data.windowMinutes > 0) {
+      text = `${text} · ${t('quota.window', { window: quotaWindowLabel(data.windowMinutes, t) })}`
+    }
+  } else if (data.outcome === 'cancelled') {
+    text = t('quota.cancelled')
+  } else if (data.resumedAt !== undefined && Number.isFinite(data.resumedAt) && data.resumedAt > 0) {
+    const time = quotaClockTime(data.resumedAt)
+    text = route === undefined
+      ? t('quota.resumedAt', { time })
+      : t('quota.resumedAt.model', { time, model: route })
+  } else {
+    text = route === undefined ? t('quota.resumed.generic') : t('quota.resumed', { model: route })
+  }
   return (
-    <div className={css.retryRow} role="status" data-active={data.phase === 'parked' || undefined}>
+    <div className={css.retryRow} role="status" data-active={parked || undefined}>
       <span className={css.retrySummary}>
         <span className={css.retryText}>{text}</span>
       </span>
-      {data.phase === 'parked' && (
-        <button type="button" onClick={cancel}>{t('quota.cancel')}</button>
+      {parked && (
+        <>
+          <button type="button" onClick={cancel}>{t('quota.cancel')}</button>
+          <button
+            type="button"
+            onClick={() => { window.dispatchEvent(new CustomEvent(MODEL_PICKER_OPEN_EVENT)) }}
+          >
+            {t('quota.continueWithAnother')}
+          </button>
+        </>
       )}
     </div>
   )

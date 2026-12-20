@@ -9,7 +9,7 @@ import {
 import { selectSessionDirectory } from '@deepseek-ai/dsh-api-session-controller/client/directories'
 import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {
-  SessionStatusSnapshot,
+  SessionStatus, SessionStatusSnapshot,
 } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { TextSearchIndex, type SearchKeys } from '@deepseek-ai/dsh-util-text-search'
@@ -78,6 +78,25 @@ export function owningGroupKey(
 export type SessionPendingInteractionStatus = 'approval' | 'plan-review' | 'question'
 type SessionStatuses = SessionStatusSnapshot
 
+/** Active quota-reset wait facts carried onto a Session row. */
+export interface SessionQuotaWaitNode {
+  readonly provider?: string
+  readonly model?: string
+  readonly resetAt: number
+  readonly windowMinutes?: number
+}
+
+function quotaWaitNode(status: SessionStatus | undefined): SessionQuotaWaitNode | undefined {
+  const wait = status?.quotaWait
+  if (wait === undefined) return undefined
+  return {
+    ...wait.provider === undefined ? {} : { provider: wait.provider },
+    ...wait.model === undefined ? {} : { model: wait.model },
+    resetAt: wait.resetAt,
+    ...wait.windowMinutes === undefined ? {} : { windowMinutes: wait.windowMinutes },
+  }
+}
+
 function mainSessionId(list: SessionListState): SessionId | undefined {
   return Object.values(list.byId)
     .find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
@@ -92,6 +111,8 @@ export interface SessionNode {
   blank: boolean
   /** A Session-scoped UI consumer is awaiting this user. */
   pendingInteraction?: SessionPendingInteractionStatus
+  /** Active deterministic quota-reset wait, when the Session is parked. */
+  quotaWait?: SessionQuotaWaitNode
   running: boolean
   /** Running direct children in the loaded subagent catalog. */
   runningSubagentCount: number
@@ -141,6 +162,8 @@ export interface SearchResultNode {
   workspace: string
   /** A Session-scoped UI consumer is awaiting this user. */
   pendingInteraction?: SessionPendingInteractionStatus
+  /** Active deterministic quota-reset wait, when the Session is parked. */
+  quotaWait?: SessionQuotaWaitNode
   running: boolean
   /** Running direct children in the loaded subagent catalog. */
   runningSubagentCount: number
@@ -506,12 +529,14 @@ function sessionNode(
 ): SessionNode {
   const status = statuses.get(s.id)
   const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind)
+  const quotaWait = quotaWaitNode(status)
   // Rows show the checkout the Session works in; grouping stays with the header's original project.
   const root = selectSessionDirectory(list, s.id)
   return {
     id: s.id,
     title: sessionTitle(s),
     blank: s.blank,
+    ...(quotaWait === undefined ? {} : { quotaWait }),
     running: status?.running ?? s.running,
     runningSubagentCount: runningChildCount(list, s.id, statuses),
     completed: status?.completionUnread === true,
@@ -739,10 +764,12 @@ export function deriveSearchResults(
       const match = contentBySession.get(summary.id)
       const status = statuses.get(summary.id)
       const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind)
+      const quotaWait = quotaWaitNode(status)
       return {
         id: summary.id,
         title: sessionTitle(summary),
         workspace: labelOf(summary),
+        ...(quotaWait === undefined ? {} : { quotaWait }),
         running: status?.running ?? summary.running,
         runningSubagentCount: runningChildCount(list, summary.id, statuses),
         ...(pendingInteraction === undefined

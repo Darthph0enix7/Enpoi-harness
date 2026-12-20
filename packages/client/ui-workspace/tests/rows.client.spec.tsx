@@ -1596,3 +1596,17 @@ it.each([['未命名', t], ['Untitled', tEn]])('labels unnamed search results as
   fireEvent.click(screen.getByText(label))
   expect(onOpen).toHaveBeenCalledWith(result.id)
 })
+
+it('shows an active quota wait as the session row status', () => {
+  const resetAt = Date.parse('2026-12-01T19:14:00Z')
+  const date = new Date(resetAt)
+  const time = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+  const node: SessionNode = {
+    id: sid('quota'), title: 'Quota Session', blank: false, running: true,
+    quotaWait: { provider: 'cliproxyapi', model: 'gpt-6.3-astra', resetAt, windowMinutes: 300 },
+    runningSubagentCount: 0, completed: false, failed: false, updatedAt: 0, pinned: false, archived: false,
+  }
+  render(<SessionNodeItem node={node} currentId={undefined} now={0} onOpen={vi.fn()} t={tEn} />)
+  expect(screen.getByText(`Quota ${time}`)).toBeTruthy()
+  expect(screen.getByText(`Waiting for quota until ${time}`)).toBeTruthy()
+})

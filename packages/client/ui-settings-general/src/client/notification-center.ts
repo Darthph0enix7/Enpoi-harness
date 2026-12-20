@@ -54,6 +54,8 @@ export interface NotificationQuotaParkEvent {
   readonly model: string
   readonly resetAt: number
   readonly source: string
+  readonly windowMinutes?: number
+  readonly resumedAt?: number
   readonly turn: number
   readonly step: number
   readonly outcome?: 'reset' | 'cancelled'
@@ -310,6 +312,8 @@ export class NotificationCenter {
         provider: event.provider,
         model: event.model,
         resetAt: event.resetAt,
+        ...event.windowMinutes === undefined ? {} : { windowMinutes: event.windowMinutes },
+        ...event.resumedAt === undefined ? {} : { resumedAt: event.resumedAt },
       }, translate),
       tag: `dsh-quota-park-${event.sessionId}-${event.phase}-${String(event.resetAt)}`,
       sessionId: event.sessionId,

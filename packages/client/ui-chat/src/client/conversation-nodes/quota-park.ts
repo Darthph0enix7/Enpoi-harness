@@ -17,6 +17,7 @@ interface QuotaEventData {
   readonly model?: unknown
   readonly resetAt?: unknown
   readonly source?: unknown
+  readonly windowMinutes?: unknown
   readonly turn?: unknown
   readonly step?: unknown
   readonly outcome?: unknown
@@ -45,23 +46,44 @@ function quotaEvent(event: ConversationMatch['event']): {
   }
 }
 
-function text(value: unknown, fallback: string): string {
-  return typeof value === 'string' && value.length > 0 ? value : fallback
+/** Accept one recorded identifier, dropping blanks and the legacy unknown placeholder. */
+function identifier(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed === '' || trimmed.toLowerCase() === 'unknown') return undefined
+  return trimmed
 }
 
 function count(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0
 }
 
+/** Positive finite quota window minutes, when the event carries them. */
+function minutes(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+}
+
+/** One recorded route field pair, omitting absent values from the state. */
+function routeFields(data: QuotaEventData): { provider?: string; model?: string } {
+  const provider = identifier(data.provider)
+  const model = identifier(data.model)
+  return {
+    ...provider === undefined ? {} : { provider },
+    ...model === undefined ? {} : { model },
+  }
+}
+
 function parkedState(match: ConversationMatch, event: ReturnType<typeof quotaEvent>): QuotaParkState | undefined {
   if (event?.type !== 'quota/parked') return undefined
   const data = event.data
+  const source = identifier(data.source)
+  const windowMinutes = minutes(data.windowMinutes)
   return {
     phase: 'parked',
-    provider: text(data.provider, 'provider'),
-    model: text(data.model, 'model'),
+    ...routeFields(data),
     resetAt: count(data.resetAt),
-    source: text(data.source, 'provider-reset'),
+    ...source === undefined ? {} : { source },
+    ...windowMinutes === undefined ? {} : { windowMinutes },
     turn: count(data.turn),
     step: count(data.step),
     seq: event.seq,
@@ -89,16 +111,16 @@ export const quotaParkDefinition: ConversationNodeDefinition<QuotaParkState> = {
       // renders a compact resumed row.
       if (event?.type === 'quota/resumed') {
         const data = event.data
+        const resumedAt = count(data.resumedAt) || event.time
         return {
           phase: 'resumed',
-          provider: text(data.provider, 'provider'),
-          model: text(data.model, 'model'),
+          ...routeFields(data),
           resetAt: count(data.resetAt),
-          source: text(data.source, 'provider-reset'),
           turn: count(data.turn),
           step: count(data.step),
           seq: event.seq,
           time: event.time,
+          ...resumedAt > 0 ? { resumedAt } : {},
           ...(data.outcome === 'cancelled' ? { outcome: 'cancelled' as const } : { outcome: 'reset' as const }),
           active: false,
         }
@@ -114,12 +136,18 @@ export const quotaParkDefinition: ConversationNodeDefinition<QuotaParkState> = {
     const event = quotaEvent(match.event)
     if (event === undefined) return context.state
     const data = event.data
+    const provider = identifier(data.provider) ?? context.state.provider
+    const model = identifier(data.model) ?? context.state.model
+    const windowMinutes = minutes(data.windowMinutes) ?? context.state.windowMinutes
+    const resumedAt = count(data.resumedAt) || event.time
     return {
       phase: 'resumed',
-      provider: text(data.provider, context.state.provider),
-      model: text(data.model, context.state.model),
+      ...provider === undefined ? {} : { provider },
+      ...model === undefined ? {} : { model },
       resetAt: count(data.resetAt) || context.state.resetAt,
-      source: context.state.source,
+      ...context.state.source === undefined ? {} : { source: context.state.source },
+      ...windowMinutes === undefined ? {} : { windowMinutes },
+      ...resumedAt > 0 ? { resumedAt } : {},
       turn: count(data.turn) || context.state.turn,
       step: count(data.step) || context.state.step,
       seq: event.seq,

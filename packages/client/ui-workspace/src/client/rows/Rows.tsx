@@ -354,10 +354,23 @@ interface SessionStatus {
  * Session status presentation; pending interaction is primary and live activity
  * outranks completion reminders.
  */
+/** Local clock HH:MM for a quota reset instant. */
+function quotaTimeLabel(epoch: number): string {
+  const date = new Date(epoch)
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+}
+
 function sessionStatuses(
-  node: Pick<SessionNode, 'pendingInteraction' | 'running' | 'runningSubagentCount' | 'completed' | 'failed'>,
+  node: Pick<SessionNode, 'pendingInteraction' | 'quotaWait' | 'running' | 'runningSubagentCount' | 'completed' | 'failed'>,
   t: RowTranslate,
 ): readonly [SessionStatus, ...SessionStatus[]] {
+  const quota: SessionStatus | undefined = node.quotaWait === undefined
+    ? undefined
+    : {
+      state: 'ongoing',
+      label: t('status.quotaWaiting', { time: quotaTimeLabel(node.quotaWait.resetAt) }),
+      trailingLabel: t('status.compact.quota', { time: quotaTimeLabel(node.quotaWait.resetAt) }),
+    }
   const subagents: SessionStatus | undefined = node.runningSubagentCount === 0
     ? undefined
     : {
@@ -401,6 +414,7 @@ function sessionStatuses(
     : { state: 'done', label: t('status.unread') }
   const unread: SessionStatus[] = node.completed ? [completion] : []
   if (pending !== undefined) return subagents === undefined ? [pending, ...unread] : [pending, subagents, ...unread]
+  if (quota !== undefined) return subagents === undefined ? [quota, ...unread] : [quota, subagents, ...unread]
   if (node.running) {
     const primary: SessionStatus = { state: 'ongoing', label: t('status.running') }
     return subagents === undefined ? [primary, ...unread] : [primary, subagents, ...unread]
