@@ -21,10 +21,10 @@ import type {
 } from './protocol/types.ts'
 import type { StoredJob } from './state.ts'
 import { randomUUID } from 'node:crypto'
-import { contentText } from './context-extract.ts'
+import { contentText, extractContext, extractKnownContext, type ContextRef, type SourcedContextRef } from './context-extract.ts'
 import {
-  callContext, callHubNotesFor, NotesDedupe, notesMessage, notesToolAvailable, renderNotes, resolveNotesSettings,
-  type NotesSettings, type ToolRegistryLike,
+  callContext, callHubNotesFor, HUB_PREFLIGHT_TOOL, NotesDedupe, notesMessage, notesToolAvailable, recordNotesReceipt,
+  renderNotes, resolveNotesSettings, type NotesCallResult, type NotesSettings, type NoteItem, type ToolRegistryLike,
 } from './notes-injection.ts'
 import { TraceRecorder, type JobTraceEntry } from './trace.ts'
 import { parseDeclaredEffect } from './effects.ts'
@@ -34,6 +34,7 @@ import { UsageAccumulator, type ModelPrice, type UsageDetail } from './usage.ts'
 interface AgentLike {
   readonly id?: string
   readonly session: { readonly id: string }
+  readonly inject?: (message: unknown) => void
   readonly inbox?: {
     readonly nextTurn: readonly { readonly id: string; readonly source?: { readonly rpcId?: string } }[]
     readonly nextStep: readonly { readonly id: string; readonly source?: { readonly rpcId?: string } }[]
@@ -165,6 +166,22 @@ const JOB_MARKER = /^\[JARVIS-JOB ([A-Za-z0-9][A-Za-z0-9._:-]{0,127}) ([0-9]{1,1
 const TERMINAL_STATES: ReadonlySet<string> = new Set(['done', 'failed', 'cancelled', 'budget', 'interrupted'])
 const MAX_TRACKED_TEXTS = 200
 
+function contextKey(entry: { readonly kind: string; readonly value: string }): string {
+  return `${entry.kind}\u0000${entry.value}`
+}
+
+/** Context entries explained by tool arguments (vs only by the tool result). */
+function runToolContext(name: string, args: unknown, settings: NotesSettings): Set<string> {
+  const keys = new Set<string>()
+  try {
+    const argumentOnly = extractContext({ name, args, extractors: settings.extractors })
+    for (const entry of argumentOnly) keys.add(contextKey(entry))
+  } catch {
+    // Provenance tagging is best effort; unknown tags fall back to result.
+  }
+  return keys
+}
+
 function textOf(content: readonly { type: string; text?: string }[] | undefined): string {
   if (content === undefined) return ''
   return content.filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text ?? '').join('\n')
@@ -172,6 +189,40 @@ function textOf(content: readonly { type: string; text?: string }[] | undefined)
 
 function isTerminal(state: string): boolean {
   return TERMINAL_STATES.has(state)
+}
+
+
+/**
+ * Whether a submit explicitly authorized a fallback to the configured/default
+ * route after an explicit hub-requested route was refused. Tolerant adapter:
+ * works whether the optional fields exist in the protocol or arrive on the job
+ * context (and never treats truthy prose as authorization).
+ */
+export function explicitRouteFallbackAllowed(job: StoredJob | undefined): boolean {
+  if (job === undefined) return false
+  const allowValue = (value: unknown, depth = 0): boolean => {
+    if (depth > 2) return false
+    if (value === true) return true
+    if (typeof value === 'string') return ['allow', 'allowed', 'true', 'explicit'].includes(value.trim().toLowerCase())
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      const record = value as Record<string, unknown>
+      return allowValue(record.allowed ?? record.enabled ?? record.mode ?? record.policy, depth + 1)
+    }
+    return false
+  }
+  const sources: unknown[] = [job.context, job]
+  const keys = [
+    'routeFallback', 'allowRouteFallback', 'fallbackAllowed', 'allowFallback', 'fallback',
+    'routeFallbackPolicy', 'fallbackPolicy',
+  ] as const
+  for (const source of sources) {
+    if (source === null || typeof source !== 'object' || Array.isArray(source)) continue
+    const record = source as Record<string, unknown>
+    for (const key of keys) {
+      if (key in record && allowValue(record[key])) return true
+    }
+  }
+  return false
 }
 
 /** One executor bound to a live harness context. */
@@ -319,7 +370,12 @@ export class SessionExecutor implements Executor {
       try {
         const settings = resolveNotesSettings(this.options.notes?.())
         const resultText = contentText(result.content)
-        const context = callContext({ name: exec.name, args: exec.arguments, resultText }, settings)
+        const context: ContextRef[] = callContext({ name: exec.name, args: exec.arguments, resultText }, settings)
+        const triggered = runToolContext(exec.name, exec.arguments, settings)
+        const sourced: SourcedContextRef[] = context.map(entry => ({
+          ...entry,
+          source: triggered.has(contextKey(entry)) ? 'tool-arguments' : 'tool-result',
+        }))
         const slot = this.traceSlots.get(exec)
         const startedAt = slot?.jobId === job.jobId ? slot.startedAt : Date.now()
         const durationMs = Math.max(0, Date.now() - startedAt)
@@ -327,7 +383,10 @@ export class SessionExecutor implements Executor {
         const recorder = this.traceRecorder(job.jobId)
         if (slot !== undefined && slot.jobId === job.jobId) recorder.complete(slot.seq, { context, outcome, durationMs })
         else recorder.complete(recorder.begin(exec.name), { context, outcome, durationMs })
-        if (settings.enabled) await this.injectNotes(job, exec, context, settings)
+        if (settings.enabled) {
+          const sessionId = this.sessionByJob.get(job.jobId) ?? job.sessionId ?? toolSessionId(exec)
+          await this.injectNotes(job, exec, sourced, settings, sessionId)
+        }
       } catch (error) {
         this.options.log?.(`[enpoi-jarvis] notes/trace hook failed: ${error instanceof Error ? error.message : String(error)}`)
       }
@@ -371,11 +430,39 @@ export class SessionExecutor implements Executor {
       try { this.controller.cancel({ sessionId, intent: 'stop-all' }) } catch { /* already stopped */ }
       return
     }
+    this.routeRefusals.delete(job.jobId)
     await this.applyRoute(sessionId, job)
+    // An explicit hub-requested route refusal must never silently select the
+    // configured/default (possibly paid) route. Only a submit that explicitly
+    // authorizes fallback may proceed; otherwise refuse the job before any
+    // prompt/model request is issued.
+    if (this.routeRefusals.has(job.jobId) && !explicitRouteFallbackAllowed(job)) {
+      this.refuseJobStart(job, sessionId)
+      return
+    }
     try {
       await this.options.onJobStart?.(job)
     } catch (error) {
       this.options.log?.(`[enpoi-jarvis] job-start hook failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (isTerminal((this.options.stateOf(job.jobId) ?? job).state)) {
+      this.forgetJob(job.jobId)
+      try { this.controller.cancel({ sessionId, intent: 'stop-all' }) } catch { /* already stopped */ }
+      return
+    }
+    // Known-context preflight (doc 123 §4): query notes_for before the first
+    // model step with goal/context refs known at submit time. Fail open and
+    // bounded by the same timeout/token budget as post-tool injection.
+    const notesSettings = resolveNotesSettings(this.options.notes?.())
+    if (notesSettings.enabled) {
+      const known = extractKnownContext({ goal: job.goal, context: job.context, job, extractors: notesSettings.extractors })
+      if (known.length > 0) {
+        try {
+          await this.preflightNotes(job, sessionId, notesSettings, known)
+        } catch (error) {
+          this.options.log?.(`[enpoi-jarvis] notes preflight failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
     }
     if (isTerminal((this.options.stateOf(job.jobId) ?? job).state)) {
       this.forgetJob(job.jobId)
@@ -468,19 +555,113 @@ export class SessionExecutor implements Executor {
   }
 
   /** Call hub `notes_for` for new context triggers and inject logged notes next step. */
-  private async injectNotes(job: StoredJob, exec: ToolHookExecLike, context: ReturnType<typeof callContext>, settings: NotesSettings): Promise<void> {
+  private async injectNotes(
+    job: StoredJob,
+    exec: ToolHookExecLike,
+    context: readonly SourcedContextRef[],
+    settings: NotesSettings,
+    sessionId?: string,
+  ): Promise<void> {
     if (this.notesDedupe.claim(job.jobId, context) === undefined) return
     const tools = this.ctx.get('tools') as ToolRegistryLike | undefined
     const agent = exec.agent as (AgentLike & { readonly inject?: (message: unknown) => void }) | undefined
     if (agent === undefined || typeof agent.inject !== 'function') return
     if (!notesToolAvailable(tools, agent)) return
-    const result = await callHubNotesFor({ tools, agent, context, tool: exec.name, jobId: job.jobId, timeoutMs: settings.timeoutMs })
-    if (!result.supported || result.notes.length === 0) return
-    const unseen = this.notesDedupe.unseen(job.jobId, result.notes)
-    if (unseen.length === 0) return
-    const rendered = renderNotes(unseen, { tokenBudget: settings.tokenBudget, maxNotes: settings.maxNotes, tool: exec.name })
-    if (rendered === undefined) return
-    agent.inject(notesMessage(rendered.text))
+    const result = await callHubNotesFor({
+      tools, agent, context, tool: exec.name, jobId: job.jobId, timeoutMs: settings.timeoutMs,
+    })
+    await this.deliverNotes({ job, agent, context, result, settings, tool: exec.name, ...sessionId === undefined ? {} : { sessionId } })
+  }
+
+  /** Recent session agent for preflight injection before the first prompt. */
+  private agentForSession(sessionId: string): (AgentLike & { readonly inject?: (message: unknown) => void }) | undefined {
+    try {
+      const agents = this.ctx.get('agents') as { get?: (id: string) => unknown } | undefined
+      const agent = agents?.get?.(sessionId)
+      return agent !== null && typeof agent === 'object'
+        ? agent as AgentLike & { readonly inject?: (message: unknown) => void }
+        : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Known-context preflight before the first model step: derive bounded refs
+   * from the submitted goal/context through the extractor table and query the
+   * hub once. Fail open, deduped per job, and never blocks the prompt beyond
+   * the bounded notes timeout.
+   */
+  private async preflightNotes(
+    job: StoredJob,
+    sessionId: string,
+    settings: NotesSettings,
+    known: readonly SourcedContextRef[],
+  ): Promise<void> {
+    if (known.length === 0) return
+    const agent = this.agentForSession(sessionId)
+    if (agent === undefined || typeof agent.inject !== 'function') return
+    const tools = this.ctx.get('tools') as ToolRegistryLike | undefined
+    if (!notesToolAvailable(tools, agent)) return
+    if (this.notesDedupe.claim(job.jobId, known) === undefined) return
+    const result = await callHubNotesFor({
+      tools, agent, context: known, tool: HUB_PREFLIGHT_TOOL, jobId: job.jobId, timeoutMs: settings.timeoutMs,
+    })
+    await this.deliverNotes({ job, agent, context: known, result, settings, tool: HUB_PREFLIGHT_TOOL, sessionId })
+  }
+
+  /** Dedupe/render/inject one notes result and record attempted/matched/delivered receipt. */
+  private async deliverNotes(input: {
+    readonly job: StoredJob
+    readonly agent: AgentLike & { readonly inject?: (message: unknown) => void }
+    readonly context: readonly SourcedContextRef[]
+    readonly result: NotesCallResult
+    readonly settings: NotesSettings
+    readonly tool: string
+    readonly sessionId?: string
+  }): Promise<void> {
+    const { job, agent, context, result, settings, tool, sessionId } = input
+    let deliveredNotes: readonly NoteItem[] = []
+    if (result.supported && result.notes.length > 0) {
+      const unseen = this.notesDedupe.unseen(job.jobId, result.notes)
+      const rendered = unseen.length === 0
+        ? undefined
+        : renderNotes(unseen, { tokenBudget: settings.tokenBudget, maxNotes: settings.maxNotes, tool })
+      if (rendered !== undefined && typeof agent.inject === 'function') {
+        try {
+          agent.inject(notesMessage(rendered.text))
+          deliveredNotes = rendered.notes
+        } catch (error) {
+          this.options.log?.(`[enpoi-jarvis] notes injection failed: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+    }
+    const idsOf = (notes: readonly NoteItem[]): string[] =>
+      notes.map(note => note.id).filter((id): id is string => id !== undefined && id !== '')
+    recordNotesReceipt({
+      jobId: job.jobId,
+      ...sessionId === undefined ? {} : { sessionId },
+      tool,
+      context,
+      supported: result.supported,
+      matched: result.notes.length,
+      matchedIds: idsOf(result.notes),
+      delivered: deliveredNotes.length,
+      deliveredIds: idsOf(deliveredNotes),
+      trimmed: Math.max(0, result.notes.length - deliveredNotes.length),
+    })
+  }
+
+  /** Refuse a job before its prompt because an explicit requested route was refused. */
+  private refuseJobStart(job: StoredJob, sessionId: string): void {
+    const reason = this.routeRefusals.get(job.jobId) ?? 'requested route refused'
+    const summary = `Job refused before start: ${reason}. No fallback route was selected because the submit did not explicitly allow route fallback.`
+    this.options.log?.(`[enpoi-jarvis] job ${job.jobId} refused before start: ${reason}`)
+    this.pendingPromptByJob.delete(job.jobId)
+    this.forgetJob(job.jobId)
+    try { this.controller.cancel({ sessionId, intent: 'stop-all' }) } catch { /* session never started */ }
+    if (this.hooks === undefined) throw new Error(reason)
+    this.hooks.turnEnd(job.jobId, 'failed', summary, undefined)
   }
 
   async steer(job: StoredJob, text: string): Promise<void> {
@@ -637,27 +818,36 @@ export class SessionExecutor implements Executor {
     const configured = this.options.route()
     const requested = job !== undefined && typeof job.route === 'string' && job.route.trim() !== '' ? job.route.trim() : undefined
     let configuredFailure: string | undefined
+    let requestedRefused = false
     if (requested !== undefined) {
       const overrideAllowed = typeof this.options.hubRouteOverride === 'function' ? this.options.hubRouteOverride() : this.options.hubRouteOverride !== false
       if (!overrideAllowed) {
         this.refuseRoute(job, sessionId, `requested route "${requested}" refused: hubRouteOverride is false`)
+        requestedRefused = true
       } else {
         const resolution = await resolveRouteReference(this.ctx, requested)
         if (!resolution.ok) {
           this.refuseRoute(job, sessionId, `requested route "${requested}" refused: ${resolution.reason}`)
+          requestedRefused = true
         } else {
           const rawAllowed = this.options.allowedRoutes
           const allowed = typeof rawAllowed === 'function' ? rawAllowed() : rawAllowed ?? []
           if (!routeAllowedByPatterns(requested, allowed, resolution)) {
             this.refuseRoute(job, sessionId, `requested route "${requested}" refused: not in allowedRoutes`)
+            requestedRefused = true
           } else if (await this.selectRoute(sessionId, resolution)) {
             return
           } else {
             this.refuseRoute(job, sessionId, `requested route "${requested}" refused: the session controller rejected the route`)
+            requestedRefused = true
           }
         }
       }
     }
+    // A refused explicit hub route only falls through to the configured route
+    // when the submit explicitly authorized fallback; start() refuses the job
+    // otherwise so no unintended paid/default route is selected.
+    if (requestedRefused && (job === undefined || !explicitRouteFallbackAllowed(job))) return
     if (configured === null || configured.trim() === '' || configured.trim() === 'default' || configured.trim() === 'inherit') return
     const configuredRef = configured.trim()
     const resolution = await resolveRouteReference(this.ctx, configuredRef)

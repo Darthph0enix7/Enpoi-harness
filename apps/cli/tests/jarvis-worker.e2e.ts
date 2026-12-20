@@ -134,7 +134,7 @@ const server = createServer((req, res) => {
     const lastUser = jobUser ?? messages.filter(m => m.role === 'user').at(-1)
     const userText = lastUser === undefined ? '' : textOf(lastUser)
     const toolCount = lastUser === undefined ? 0 : messages.slice(messages.lastIndexOf(lastUser) + 1).filter(m => m.role === 'tool').length
-    if (log) { try { appendFileSync(log, JSON.stringify({ model: body.model, allTools: toolNames.filter(n => n.includes('testmcp')), tools: toolNames, child: all.includes('E2E_CHILD_WORKER'), jobUser: !!jobUser, userText: userText.slice(0, 160), toolCount, noteSeen: all.includes('H5_NOTE_MARKER'), lastUser: textOf(messages.filter(m => m.role === 'user').at(-1) ?? {}).slice(0, 120), toolResults: messages.filter(m => m.role === 'tool').map(m => textOf(m).slice(0, 600)) }) + '\\n') } catch {} }
+    if (log) { try { appendFileSync(log, JSON.stringify({ model: body.model, allTools: toolNames.filter(n => n.includes('testmcp')), tools: toolNames, child: all.includes('E2E_CHILD_WORKER'), jobUser: !!jobUser, userText: userText.slice(0, 512), toolCount, noteSeen: all.includes('H5_NOTE_MARKER'), lastUser: textOf(messages.filter(m => m.role === 'user').at(-1) ?? {}).slice(0, 120), toolResults: messages.filter(m => m.role === 'tool').map(m => textOf(m).slice(0, 600)) }) + '\\n') } catch {} }
     const lastTool = messages.filter(m => m.role === 'tool').at(-1)
     const lastToolText = lastTool === undefined ? '' : textOf(lastTool)
     const send = (delta) => res.write('data: ' + JSON.stringify({ id: 'chatcmpl-e2e', object: 'chat.completion.chunk', created: 0, model: body.model ?? 'free-a', ...delta }) + '\\n\\n')
@@ -202,6 +202,7 @@ const server = createServer((req, res) => {
         : userText.includes('E2E_INSPECT') ? 'Inspect done.'
         : userText.includes('E2E_CHAIN') ? 'Chain job finished.'
         : userText.includes('E2E_READONLY_BASH') ? 'Nothing was modified.'
+        : userText.includes('E2E_PREFLIGHT') ? 'Preflight job finished.'
         : userText.includes('E2E_SLOW') ? 'Slow job finished.' : 'E2E job finished.'
       answer(text)
     }
@@ -1267,6 +1268,57 @@ describe('Jarvis worker on the real composition', () => {
     expect(String(inJob.content?.[0]?.text ?? '')).toContain('LIVE_TOOL fresh-injob')
     expect(await hub.cancel(slowJob, 'tool call done')).toMatchObject({ type: 'ack', status: 'accepted' })
     await hub.waitFor(event => event.type === 'job.result' && event.jobId === slowJob, 30_000)
+
+    // Lane 2: known-context preflight queries notes_for BEFORE the first model
+    // step, and the returned note reaches the first model request without any
+    // prior tool call (goal URL/path + context device/targets).
+    const preflightJob = jid('preflight')
+    expect(await hub.rpc({
+      type: 'job.submit', requestId: rid(), jobId: preflightJob, fence: 1,
+      goal: 'E2E_PREFLIGHT: review https://portal.example/archive and /tmp/portal-demo/file.txt without acting yet',
+      context: {
+        conversationTail: [], devices: ['macbook: Adam'], targets: ['harness'],
+        knowledge: 'Known portal https://portal.example/archive',
+      },
+    })).toMatchObject({ type: 'ack', status: 'accepted' })
+    expect(await hub.waitFor(event => event.type === 'job.result' && event.jobId === preflightJob, 60_000)).toMatchObject({ status: 'done' })
+    const preflightNotesCall = h.mcp.records.find(record =>
+      record.method === 'tools/call' && callName(record) === 'notes_for'
+      && record.headers['x-jarvis-job-id'] === preflightJob)
+    expect(preflightNotesCall, JSON.stringify(h.mcp.records.map(record => [record.method, callName(record), record.headers['x-jarvis-job-id']]))).toBeDefined()
+    const preflightArgs = (preflightNotesCall?.body.params as { arguments?: Record<string, unknown> } | undefined)?.arguments ?? {}
+    expect(preflightArgs.tool).toBe('job.preflight')
+    const preflightContext = preflightArgs.context as { kind: string; value: string }[]
+    expect(preflightContext).toContainEqual({ kind: 'url', value: 'https://portal.example/archive' })
+    expect(preflightContext).toContainEqual({ kind: 'domain', value: 'portal.example' })
+    expect(preflightContext).toContainEqual({ kind: 'path', value: '/tmp/portal-demo/file.txt' })
+    expect(preflightContext).toContainEqual({ kind: 'device', value: 'macbook: Adam' })
+    expect(preflightContext).toContainEqual({ kind: 'target', value: 'harness' })
+    const llmRows = (): { userText?: string; noteSeen?: boolean; toolCount?: number }[] =>
+      readFileSync(h.llmLog, 'utf8').trim().split('\n').filter(line => line.trim() !== '')
+        .map(line => JSON.parse(line) as { userText?: string; noteSeen?: boolean; toolCount?: number })
+    const preflightRows = llmRows().filter(row => (row.userText ?? '').includes('E2E_PREFLIGHT'))
+    expect(preflightRows.length, 'preflight job reached the model').toBeGreaterThanOrEqual(1)
+    expect(preflightRows[0]?.toolCount).toBe(0)
+    expect(preflightRows[0]?.noteSeen, 'preflight note reached the first model request').toBe(true)
+    expect(preflightRows.every(row => row.noteSeen === true), JSON.stringify(preflightRows)).toBe(true)
+
+    // Lane 2 / 123 §1: an explicit hub-requested route that is refused must
+    // fail the job with a structured reason and must NOT silently reach the
+    // configured/default route or the model.
+    const refusedJob = jid('refusefree')
+    expect(await hub.rpc({
+      type: 'job.submit', requestId: rid(), jobId: refusedJob, fence: 1,
+      goal: 'E2E_ROUTE_REFUSED: must never reach the model', context: { conversationTail: [] },
+      route: 'missing-chain',
+    })).toMatchObject({ type: 'ack', status: 'accepted' })
+    const refused = await hub.waitFor(event => event.type === 'job.result' && event.jobId === refusedJob, 60_000)
+    expect(refused).toMatchObject({ status: 'failed' })
+    expect(String(refused.stopReason ?? '')).toContain('route refused')
+    expect(String(refused.summary ?? '')).toContain('Route note:')
+    expect(String(refused.summary ?? '')).toContain('missing-chain')
+    expect(hub.events.some(event => event.type === 'job.accepted' && event.jobId === refusedJob)).toBe(false)
+    expect(llmRows().filter(row => (row.userText ?? '').includes('E2E_ROUTE_REFUSED'))).toEqual([])
     hub.close()
   }, 240_000)
 })

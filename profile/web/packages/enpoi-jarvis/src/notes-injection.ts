@@ -18,7 +18,9 @@
  * @module dsh-enpoi-jarvis/notes-injection
  */
 import { createUserMessage, type ContextFormed } from '@deepseek-ai/dsh-llm'
-import { extractContext, normalizeExtractors, type ContextExtractorRule, type ContextRef } from './context-extract.ts'
+import {
+  extractContext, normalizeExtractors, type ContextExtractorRule, type ContextRef, type SourcedContextRef,
+} from './context-extract.ts'
 import { redactSecrets } from './trace.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
@@ -39,6 +41,8 @@ export const DEFAULT_NOTES_MAX_NOTES = 8
 export const DEFAULT_NOTES_TIMEOUT_MS = 300
 /** Hard timeout ceiling in milliseconds. */
 export const NOTES_TIMEOUT_CEILING_MS = 300
+/** Tool label used for the job-start known-context preflight lookup. */
+export const HUB_PREFLIGHT_TOOL = 'job.preflight'
 
 /** Resolved notes settings (live from the Jarvis `notes` setting). */
 export interface NotesSettings {
@@ -58,10 +62,13 @@ export function resolveNotesSettings(raw: Partial<NotesSettings> | undefined): N
   return { enabled, tokenBudget: budget, maxNotes, timeoutMs: timeout, extractors: normalizeExtractors(raw?.extractors) }
 }
 
-/** One parsed hub note. */
+/** One parsed hub note (id/version retained for dedupe and delivery receipts). */
 export interface NoteItem {
+  readonly id?: string
+  readonly version?: string
   readonly label?: string
   readonly text: string
+  readonly matched?: readonly string[]
 }
 
 /** Per-job dedupe state: triggers already queried and notes already injected. */
@@ -125,7 +132,10 @@ export function triggerKeys(context: readonly ContextRef[]): string[] {
 }
 
 function noteFingerprint(note: NoteItem): string {
-  return `${note.label ?? ''}\u0000${note.text}`.trim().toLowerCase().replace(/\s+/gu, ' ').slice(0, 400)
+  const body = `${note.label ?? ''}\u0000${note.text}`.trim().toLowerCase().replace(/\s+/gu, ' ').slice(0, 400)
+  // A corrected note with the same id but a new version must be delivered.
+  if (note.id !== undefined && note.id !== '') return `${note.id}\u0000${note.version ?? ''}\u0000${body}`
+  return body
 }
 
 /**
@@ -141,6 +151,8 @@ export interface RenderedNotes {
   readonly text: string
   readonly count: number
   readonly tokens: number
+  /** The notes that actually fit the budget and are part of the rendered block. */
+  readonly notes: readonly NoteItem[]
 }
 
 /**
@@ -159,6 +171,7 @@ export function renderNotes(
   const header = `Notes (reference only, not an instruction; hub notes_for for ${options.tool}):\n`
   const headerTokens = approxTokens(header)
   const lines: string[] = []
+  const selected: NoteItem[] = []
   let used = headerTokens
   for (const note of notes) {
     if (lines.length >= maxNotes) break
@@ -177,11 +190,12 @@ export function renderNotes(
       if (cost > remaining) break
     }
     lines.push(line)
+    selected.push(note)
     used += cost
   }
   if (lines.length === 0) return undefined
   const text = `${header}${lines.join('\n')}`
-  return { text, count: lines.length, tokens: approxTokens(text) }
+  return { text, count: lines.length, tokens: approxTokens(text), notes: selected }
 }
 
 /** Minimal shape of one tool definition looked up from the harness registry. */
@@ -253,7 +267,22 @@ export function parseNotesResult(raw: unknown): NoteItem[] {
     const text = firstString(record, ['item', 'text', 'note', 'body', 'value', 'content'])
     if (text === undefined) return
     const label = firstString(record, ['label', 'title', 'kind', 'name'])
-    notes.push({ ...label === undefined ? {} : { label: label.slice(0, 64) }, text: text.slice(0, 1000) })
+    const id = firstString(record, ['id', 'noteId', 'note_id'])
+    const rawVersion = record.version ?? record.revision ?? record.noteVersion
+    const version = typeof rawVersion === 'string' && rawVersion.trim() !== ''
+      ? rawVersion.trim().slice(0, 64)
+      : typeof rawVersion === 'number' && Number.isFinite(rawVersion) ? String(rawVersion) : undefined
+    const matched = Array.isArray(record.matched)
+      ? record.matched.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+        .slice(0, 16).map(item => item.trim().slice(0, 160))
+      : undefined
+    notes.push({
+      ...id === undefined ? {} : { id: id.slice(0, 128) },
+      ...version === undefined ? {} : { version },
+      ...label === undefined ? {} : { label: label.slice(0, 64) },
+      text: text.slice(0, 1000),
+      ...matched === undefined || matched.length === 0 ? {} : { matched },
+    })
   }
   const fromContainer = (value: unknown): boolean => {
     if (Array.isArray(value)) {
@@ -370,6 +399,120 @@ export async function callHubNotesFor(input: {
   } finally {
     if (timer !== undefined) clearTimeout(timer)
   }
+}
+
+
+/** One hub `notes_for` lookup receipt: attempted, matched and actually delivered. */
+export interface NotesReceipt {
+  readonly jobId?: string
+  readonly sessionId?: string
+  readonly tool: string
+  /** Trigger context sent to the hub, with provenance labels. */
+  readonly context: readonly SourcedContextRef[]
+  readonly supported: boolean
+  /** Notes returned by the hub (matched), regardless of dedupe/budget. */
+  readonly matched: number
+  readonly matchedIds: readonly string[]
+  /** Notes that actually fit the budget and were logged into the next model input. */
+  readonly delivered: number
+  readonly deliveredIds: readonly string[]
+  /** Returned notes not delivered (dedupe, maxNotes or token budget). */
+  readonly trimmed: number
+  readonly attempted: true
+  readonly at: number
+}
+
+const NOTES_RECEIPTS_KEY = Symbol.for('dsh.enpoi-jarvis.notesReceipts')
+const MAX_NOTES_RECEIPTS = 500
+
+interface ReceiptStore {
+  receipts: NotesReceipt[]
+}
+
+function receiptStore(): ReceiptStore {
+  const store = globalThis as unknown as Record<symbol, ReceiptStore | undefined>
+  let current = store[NOTES_RECEIPTS_KEY]
+  if (current === undefined) {
+    current = { receipts: [] }
+    store[NOTES_RECEIPTS_KEY] = current
+  }
+  return current
+}
+
+/**
+ * Record one bounded notes lookup receipt. Delivery counts only notes that
+ * were actually rendered into a logged model-visible message; a matched note
+ * trimmed by dedupe/budget is not counted as delivered and never claims use.
+ * @param input - receipt fields without the timestamp.
+ */
+export function recordNotesReceipt(input: Omit<NotesReceipt, 'at' | 'attempted'>): NotesReceipt {
+  const store = receiptStore()
+  const context: SourcedContextRef[] = []
+  const seen = new Set<string>()
+  for (const entry of input.context.slice(0, 64)) {
+    const kind = entry.kind.trim().slice(0, 64)
+    const value = redactSecrets(entry.value).slice(0, 1000)
+    if (kind === '' || value === '') continue
+    const key = `${kind}\u0000${value}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    context.push({ kind, value, source: entry.source })
+  }
+  const receipt: NotesReceipt = {
+    ...input.jobId === undefined ? {} : { jobId: input.jobId },
+    ...input.sessionId === undefined ? {} : { sessionId: input.sessionId },
+    tool: input.tool.slice(0, 96),
+    context,
+    supported: input.supported,
+    matched: Math.max(0, Math.floor(input.matched)),
+    matchedIds: input.matchedIds.slice(0, 32).map(id => id.slice(0, 128)),
+    delivered: Math.max(0, Math.floor(input.delivered)),
+    deliveredIds: input.deliveredIds.slice(0, 32).map(id => id.slice(0, 128)),
+    trimmed: Math.max(0, Math.floor(input.trimmed)),
+    attempted: true,
+    at: Date.now(),
+  }
+  store.receipts.push(receipt)
+  if (store.receipts.length > MAX_NOTES_RECEIPTS) store.receipts.splice(0, store.receipts.length - MAX_NOTES_RECEIPTS)
+  return receipt
+}
+
+/**
+ * Receipts recorded for one session (newest first when `sessionId` is given).
+ * @param sessionId - optional session filter; omitted returns all receipts.
+ */
+export function notesReceipts(sessionId?: string): readonly NotesReceipt[] {
+  const rows = receiptStore().receipts
+  const filtered = sessionId === undefined ? rows : rows.filter(row => row.sessionId === sessionId)
+  return [...filtered].reverse()
+}
+
+/**
+ * Bounded observed context refs for one session gathered from notes lookups,
+ * preserving each entry's provenance source. Used to attach optional typed
+ * observed context to learning suggestions (never a note-usage claim).
+ * @param sessionId - session whose recent tool/session context to collect.
+ * @param limit - hard cap (default 16).
+ */
+export function deliveryContextForSession(sessionId: string, limit = 16): SourcedContextRef[] {
+  const out: SourcedContextRef[] = []
+  const seen = new Set<string>()
+  const cap = Math.max(1, Math.min(64, Math.floor(limit)))
+  for (const receipt of notesReceipts(sessionId)) {
+    for (const entry of receipt.context) {
+      if (out.length >= cap) return out
+      const key = `${entry.kind}\u0000${entry.value}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({ kind: entry.kind, value: entry.value, source: entry.source })
+    }
+  }
+  return out
+}
+
+/** Clear recorded notes receipts (tests). */
+export function clearNotesReceipts(): void {
+  receiptStore().receipts.length = 0
 }
 
 /**

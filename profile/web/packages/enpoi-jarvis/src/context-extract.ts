@@ -19,6 +19,17 @@ export interface ContextRef {
   readonly value: string
 }
 
+/** Where a known/observed context value came from (source provenance). */
+export type ContextSource = 'job-goal' | 'job-context' | 'tool-arguments' | 'tool-result' | 'session'
+
+/** A context entry carrying its provenance label (never sent as an extra wire field). */
+export interface SourcedContextRef extends ContextRef {
+  readonly source: ContextSource
+}
+
+/** All recognised provenance labels. */
+export const CONTEXT_SOURCES: readonly ContextSource[] = ['job-goal', 'job-context', 'tool-arguments', 'tool-result', 'session']
+
 /** Where an extractor field reads its value. */
 export type ExtractorSource = 'arguments' | 'result' | 'both'
 
@@ -63,9 +74,17 @@ export const DEFAULT_NOTES_EXTRACTORS: readonly ContextExtractorRule[] = [
   },
   {
     family: 'computer-use',
-    tools: ['mcp__cua*', 'cua_*', 'computer_*', 'mcp__computer*', 'desktop_*', 'screen_*', 'window_*'],
+    tools: ['mcp__cua*', 'cua_*', 'computer_*', 'mcp__computer*', 'mcp__computer-use*', 'desktop_*', 'screen_*', 'window_*'],
     fields: [
-      { kind: 'app', from: 'both', keys: ['app', 'appName', 'application', 'window', 'windowTitle', 'title', 'processName', 'name'], value: 'raw', scan: false },
+      { kind: 'app', from: 'both', keys: ['app', 'appName', 'app_name', 'application', 'applicationName', 'window', 'windowTitle', 'title', 'processName', 'name', 'bundleId', 'bundle_id', 'appId', 'app_id', 'applicationId'], value: 'raw', scan: false },
+    ],
+  },
+  {
+    family: 'app',
+    tools: ['mcp__app*', 'app_*', 'application_*', 'mcp__macos*', 'macos_*', 'osascript*'],
+    fields: [
+      { kind: 'app', from: 'both', keys: ['app', 'appName', 'app_name', 'application', 'applicationName', 'bundleId', 'bundle_id', 'appId', 'app_id', 'processName', 'executable'], value: 'raw', scan: false },
+      { kind: 'path', from: 'both', keys: ['appPath', 'app_path', 'bundlePath', 'bundle_path', 'executable', 'path'], value: 'path', scan: false },
     ],
   },
   {
@@ -73,10 +92,47 @@ export const DEFAULT_NOTES_EXTRACTORS: readonly ContextExtractorRule[] = [
     tools: [
       'read', 'write', 'edit', 'multiedit', 'multi_edit', 'apply_patch', 'notebook_edit',
       'read_image', 'glob', 'grep', 'str_replace_editor', 'bash', 'pwsh', 'shell', 'run_shell',
+      'read_file', 'read_text', 'write_file', 'create_file', 'delete_file', 'move_file', 'copy_file',
+      'list_dir', 'list_files', 'listDir', 'find_files', 'search_files', 'stat',
     ],
     fields: [
-      { kind: 'path', from: 'both', keys: ['file_path', 'filePath', 'path', 'file', 'directory', 'dir', 'cwd', 'root', 'target', 'filename'], value: 'path', scan: true },
-      { kind: 'project', from: 'both', keys: ['file_path', 'filePath', 'path', 'file', 'directory', 'dir', 'cwd', 'root'], value: 'git_root', scan: true },
+      { kind: 'path', from: 'both', keys: ['file_path', 'filePath', 'path', 'file', 'files', 'directory', 'dir', 'cwd', 'root', 'target', 'filename', 'workspace', 'workspaces', 'workdir', 'workingDirectory', 'working_directory', 'projectRoot', 'project_root', 'repoRoot', 'repo_root', 'source', 'destination'], value: 'path', scan: true },
+      { kind: 'project', from: 'both', keys: ['file_path', 'filePath', 'path', 'file', 'directory', 'dir', 'cwd', 'root', 'workspace', 'workdir', 'workingDirectory', 'working_directory', 'projectRoot', 'project_root', 'repoRoot', 'repo_root'], value: 'git_root', scan: true },
+      { kind: 'workspace', from: 'both', keys: ['workspace', 'workspaces', 'workdir', 'workingDirectory', 'working_directory', 'workspacePath', 'workspace_path'], value: 'path', scan: false },
+      { kind: 'workspace', from: 'both', keys: ['workspaceId', 'workspace_id', 'workspaceName'], value: 'raw', scan: false },
+    ],
+  },
+  {
+    family: 'mcp',
+    tools: ['mcp__*', 'mcp_*', 'mcp'],
+    fields: [
+      { kind: 'mcp_server', from: 'arguments', keys: ['server', 'serverName', 'server_name', 'mcpServer', 'mcp_server'], value: 'raw', scan: false },
+      { kind: 'path', from: 'arguments', keys: ['path', 'file_path', 'filePath', 'cwd', 'workspace', 'directory', 'dir', 'root'], value: 'path', scan: false },
+      { kind: 'url', from: 'both', keys: ['url', 'uri', 'href'], value: 'url', scan: false },
+      { kind: 'app', from: 'arguments', keys: ['app', 'appName', 'application', 'bundleId', 'bundle_id', 'appId', 'app_id'], value: 'raw', scan: false },
+    ],
+  },
+  {
+    family: 'automation',
+    tools: ['automation*', 'automation_*', 'schedule*', 'tasks_*', 'task_*', 'mcp__jarvis-hub__automation_*', 'mcp__jarvis-hub__tasks_*'],
+    fields: [
+      { kind: 'automation', from: 'both', keys: ['automation', 'automationId', 'automation_id', 'taskId', 'task_id', 'scheduleId', 'schedule_id', 'runId', 'run_id'], value: 'raw', scan: false },
+      { kind: 'automation_step', from: 'both', keys: ['step', 'stepId', 'step_id', 'stage', 'phase'], value: 'raw', scan: false },
+    ],
+  },
+  {
+    family: 'workflow',
+    tools: ['skill', 'skills', 'skill_*', 'workflow*', 'workflow_*', 'playbook_*', 'mcp__jarvis-hub__playbook_*', 'mcp__jarvis-hub__skill_*'],
+    fields: [
+      { kind: 'workflow', from: 'both', keys: ['workflow', 'workflowId', 'workflow_id', 'workflowName', 'workflow_name', 'skill', 'skillId', 'skill_id', 'skillName', 'skill_name', 'playbook', 'playbookId', 'playbook_id', 'procedure', 'name'], value: 'raw', scan: false },
+    ],
+  },
+  {
+    family: 'peer',
+    tools: ['peer_*', 'device_*', 'devices_*', 'mcp__jarvis-hub__peer_*', 'mcp__jarvis-hub__devices_*'],
+    fields: [
+      { kind: 'device', from: 'both', keys: ['device', 'deviceId', 'device_id', 'target', 'targetDevice', 'peer', 'alias', 'hostname'], value: 'raw', scan: false },
+      { kind: 'workspace', from: 'both', keys: ['workspace', 'workspaceId', 'workspace_id', 'cwd', 'path'], value: 'path', scan: false },
     ],
   },
 ]
@@ -460,6 +516,259 @@ function collectStrings(value: unknown, limit: number): string[] {
     for (const child of Object.values(node as Record<string, unknown>)) walk(child, depth + 1)
   }
   walk(value, 0)
+  return out
+}
+
+
+/** Input for deriving known context from a submitted job goal/context. */
+export interface KnownContextInput {
+  /** Operator-provided goal text (scanned with the extractor table). */
+  readonly goal?: string
+  /** Submitted `job.context` (structured fields win over free-text scanning). */
+  readonly context?: unknown
+  /** Optional extra job fields (tolerant adapter for optional submit fields). */
+  readonly job?: unknown
+  /** Extractor table; omitted uses the shipped defaults. */
+  readonly extractors?: readonly ContextExtractorRule[]
+  /** Maximum returned entries overall (default 32). */
+  readonly maxEntries?: number
+}
+
+interface StructuredKnownField {
+  readonly kind: string
+  readonly keys: readonly string[]
+  readonly mode: 'url' | 'domain' | 'path' | 'project' | 'workspace' | 'raw'
+}
+
+const STRUCTURED_KNOWN_FIELDS: readonly StructuredKnownField[] = [
+  { kind: 'url', keys: ['url', 'urls'], mode: 'url' },
+  { kind: 'domain', keys: ['domain', 'domains'], mode: 'domain' },
+  { kind: 'path', keys: ['path', 'paths'], mode: 'path' },
+  { kind: 'project', keys: ['project', 'projects', 'projectId', 'project_id'], mode: 'project' },
+  { kind: 'workspace', keys: ['workspace', 'workspaces', 'workspaceId', 'workspace_id', 'workspacePath', 'workspace_path'], mode: 'workspace' },
+  { kind: 'automation', keys: ['automation', 'automations', 'automationId', 'automation_id', 'taskId', 'task_id', 'scheduleId', 'schedule_id'], mode: 'raw' },
+  { kind: 'automation_step', keys: ['automationStep', 'automation_step', 'step', 'stepId', 'step_id'], mode: 'raw' },
+  { kind: 'device', keys: ['selectedDevice', 'selected_device', 'device', 'devices', 'deviceId', 'device_id', 'targetDevice'], mode: 'raw' },
+  { kind: 'target', keys: ['target', 'targets'], mode: 'raw' },
+  { kind: 'app', keys: ['app', 'apps', 'appName', 'appId', 'app_id'], mode: 'raw' },
+  { kind: 'workflow', keys: ['workflow', 'workflows', 'workflowId', 'workflow_id', 'skill', 'skillId', 'skill_id', 'playbook', 'playbookId'], mode: 'raw' },
+  { kind: 'mcp_server', keys: ['mcpServer', 'mcp_server', 'mcpServers', 'mcp_servers'], mode: 'raw' },
+]
+
+const KNOWN_TEXT_FIELDS = ['knowledge', 'conversationTail', 'rules', 'operatorFacts', 'brief', 'description', 'summary', 'notes', 'topic'] as const
+const MAX_KNOWN_TEXT = 16_384
+const MAX_KNOWN_ENTRIES = 32
+
+function pushKnown(
+  entries: SourcedContextRef[],
+  seen: Set<string>,
+  kind: string,
+  rawValue: string,
+  source: ContextSource,
+  limit: number,
+): boolean {
+  if (entries.length >= limit) return false
+  const value = rawValue.trim().slice(0, MAX_VALUE_LENGTH)
+  if (value === '') return false
+  const safeKind = kind.trim().slice(0, 64)
+  if (safeKind === '') return false
+  const key = `${safeKind}\u0000${value}`
+  if (seen.has(key)) return false
+  seen.add(key)
+  entries.push({ kind: safeKind, value, source })
+  return true
+}
+
+function directStrings(value: unknown, limit = 16): string[] {
+  const out: string[] = []
+  const seen = new Set<object>()
+  const walk = (node: unknown, depth: number): void => {
+    if (out.length >= limit || depth > 3 || node === null || node === undefined) return
+    if (typeof node === 'string') {
+      const trimmed = node.trim()
+      if (trimmed !== '') out.push(trimmed.length > 2000 ? trimmed.slice(0, 2000) : trimmed)
+      return
+    }
+    if (typeof node === 'number' && Number.isFinite(node)) {
+      out.push(String(node))
+      return
+    }
+    if (typeof node !== 'object' || seen.has(node)) return
+    seen.add(node)
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1)
+      return
+    }
+    for (const child of Object.values(node as Record<string, unknown>)) walk(child, depth + 1)
+  }
+  walk(value, 0)
+  return out
+}
+
+function readKnownField(records: readonly unknown[], keys: readonly string[], limit = 16): string[] {
+  const out: string[] = []
+  for (const record of records) {
+    if (record === null || typeof record !== 'object' || Array.isArray(record)) continue
+    const row = record as Record<string, unknown>
+    for (const key of keys) {
+      if (out.length >= limit) return out
+      if (!(key in row)) continue
+      for (const value of directStrings(row[key], limit - out.length)) out.push(value)
+    }
+  }
+  return out
+}
+
+function pushStructuredKnown(
+  entries: SourcedContextRef[],
+  seen: Set<string>,
+  field: StructuredKnownField,
+  raw: string,
+  source: ContextSource,
+  limit: number,
+): void {
+  const emit = (kind: string, value: string): void => { pushKnown(entries, seen, kind, value, source, limit) }
+  const pushPathAndProject = (rawPath: string): void => {
+    if (!isAbsolutePath(rawPath)) return
+    const normalized = normalize(rawPath)
+    if (normalized.length <= 1) return
+    emit('path', normalized)
+    const root = findGitRoot(normalized)
+    if (root !== undefined) emit('project', root)
+  }
+  switch (field.mode) {
+    case 'url': {
+      const url = normalizeUrl(raw)
+      if (url !== undefined) {
+        emit('url', url)
+        const domain = normalizeDomain(url)
+        if (domain !== undefined) emit('domain', domain)
+        return
+      }
+      const domain = normalizeDomain(raw)
+      if (domain !== undefined) emit('domain', domain)
+      return
+    }
+    case 'domain': {
+      const domain = normalizeDomain(raw)
+      if (domain !== undefined) emit('domain', domain)
+      return
+    }
+    case 'path':
+      pushPathAndProject(raw)
+      return
+    case 'project': {
+      if (isAbsolutePath(raw)) {
+        const normalized = normalize(raw)
+        emit('project', findGitRoot(normalized) ?? normalized)
+        pushPathAndProject(raw)
+      } else {
+        emit('project', raw)
+      }
+      return
+    }
+    case 'workspace': {
+      if (isAbsolutePath(raw)) {
+        const normalized = normalize(raw)
+        emit('workspace', normalized)
+        pushPathAndProject(raw)
+      } else {
+        emit('workspace', raw)
+      }
+      return
+    }
+    case 'raw':
+      emit(field.kind, raw)
+      return
+  }
+}
+
+/**
+ * Derive bounded known context from a submitted job goal/context before the
+ * first model step. Explicit structured context fields (urls/paths/project/
+ * automation/device/workspace/...) are read tolerantly when present; goal and
+ * free-text context fields are scanned through the same data-driven
+ * `notes.extractors` table as tool observations. Every entry carries its
+ * provenance (`job-goal` / `job-context`) so callers can distinguish known
+ * operator-provided context from tool-observed values.
+ * @param input - goal, submitted context and optional extractor table.
+ * @returns deduplicated sourced context entries in extraction order.
+ */
+export function extractKnownContext(input: KnownContextInput): SourcedContextRef[] {
+  const entries: SourcedContextRef[] = []
+  const seen = new Set<string>()
+  const limit = Math.max(1, Math.min(MAX_TOTAL_CONTEXT, Math.floor(input.maxEntries ?? MAX_KNOWN_ENTRIES)))
+  const records = [input.context, input.job]
+  for (const field of STRUCTURED_KNOWN_FIELDS) {
+    for (const raw of readKnownField(records, field.keys)) {
+      if (entries.length >= limit) break
+      pushStructuredKnown(entries, seen, field, raw, 'job-context', limit)
+    }
+    if (entries.length >= limit) break
+  }
+  const rules = input.extractors === undefined ? DEFAULT_NOTES_EXTRACTORS : input.extractors
+  const scanFields: ContextExtractorField[] = []
+  for (const rule of rules) {
+    for (const field of rule.fields) {
+      if (field.scan === true) scanFields.push(field)
+    }
+  }
+  const scanTexts = (texts: readonly string[], source: ContextSource): void => {
+    for (const field of scanFields) {
+      if (entries.length >= limit) return
+      const max = Math.max(1, Math.min(32, field.max ?? 8))
+      let count = 0
+      for (const text of texts) {
+        if (count >= max || entries.length >= limit) break
+        if (text.length === 0) continue
+        for (const candidate of scanText(field, text.slice(0, MAX_KNOWN_TEXT))) {
+          if (count >= max || entries.length >= limit) break
+          const value = transformValue(candidate, field)
+          if (value === undefined) continue
+          if (pushKnown(entries, seen, field.kind, value, source, limit)) count += 1
+        }
+      }
+    }
+  }
+  const goal = typeof input.goal === 'string' && input.goal.trim() !== '' ? [input.goal] : []
+  scanTexts(goal, 'job-goal')
+  const textFields = readKnownField(records, KNOWN_TEXT_FIELDS, 32)
+  scanTexts(textFields, 'job-context')
+  return entries
+}
+
+/**
+ * Normalize optional structured context refs supplied by a model or adapter
+ * (`[{kind, value, source?}]`) into bounded, deduplicated sourced entries.
+ * @param raw - untrusted array value.
+ * @param defaultSource - source used when an entry has no recognised source.
+ * @param maxEntries - hard cap (default 24).
+ */
+export function normalizeContextRefs(
+  raw: unknown,
+  defaultSource: ContextSource = 'session',
+  maxEntries = 24,
+): SourcedContextRef[] {
+  if (!Array.isArray(raw)) return []
+  const limit = Math.max(1, Math.min(64, Math.floor(maxEntries)))
+  const out: SourcedContextRef[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (out.length >= limit) break
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
+    const record = item as Record<string, unknown>
+    const kind = typeof record.kind === 'string' ? record.kind.trim().slice(0, 64) : ''
+    const value = typeof record.value === 'string' ? record.value.trim().slice(0, MAX_VALUE_LENGTH) : ''
+    if (kind === '' || value === '') continue
+    const rawSource = typeof record.source === 'string' ? record.source.trim() : ''
+    const source = (CONTEXT_SOURCES as readonly string[]).includes(rawSource)
+      ? rawSource as ContextSource
+      : defaultSource
+    const key = `${kind}\u0000${value}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ kind, value, source })
+  }
   return out
 }
 
