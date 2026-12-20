@@ -16,7 +16,8 @@ import {
   existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
@@ -77,7 +78,9 @@ import {
   DEFAULT_WATCHDOG_MS,
   PeerPairingsStore,
   dummyVerifyToken,
+  expandPeerWorkspaceRoot,
   parseBearerAuthorization,
+  resolvePairingAllowedWorkspaces,
   verifyPairingToken,
   type LoadedPeerPairings,
   type ResolvedPeerPairing,
@@ -116,6 +119,12 @@ import { PeerSessionShareStore } from './share-store.ts'
 import { HARNESS_VERSION } from './version.ts'
 import { PeerAskRegistry, summarizeApprovalArguments } from './registry.ts'
 import { PeerExecService } from './remote-exec/service.ts'
+import {
+  readSafeDeviceSnapshot,
+  remoteDeviceSnapshot,
+  type RemoteDeviceSnapshotInput,
+  type SafeDeviceSnapshotOptions,
+} from './remote-exec/sysinfo.ts'
 import { PeerAdminService } from './admin/service.ts'
 import { PeerDashboardService } from './admin/dashboard.ts'
 import { PeerShareService } from './share-service.ts'
@@ -160,6 +169,7 @@ import type {
   PeerDebugSnapshotRequest,
   PeerDebugSnapshotValue,
   PeerDeviceName,
+  PeerDeviceSnapshotValue,
   PeerExecutionState,
   PeerExportFetchRequest,
   PeerExportFetchValue,
@@ -600,6 +610,26 @@ const maxTimerDelayMs = 2_147_483_647
  * @typert service peerService
  */
 export class PeerService extends TypertRemoteService {
+  /**
+   * Build the redacted local device snapshot (identity + stable/dynamic facts)
+   * used by peer_device_info/peer_status for this host (owned sysinfo seam).
+   * @param options - identity, redaction home, and probe seams.
+   * @returns the compact safe snapshot.
+   */
+  static deviceSnapshot(options: SafeDeviceSnapshotOptions): PeerDeviceSnapshotValue {
+    return readSafeDeviceSnapshot(options)
+  }
+
+  /**
+   * Build the redacted remote device snapshot from facts already observed via
+   * existing peer calls (`handshake`, `peer.admin.info`, `peer.exec.sysinfo`).
+   * @param input - verified remote identity and observed facts.
+   * @returns the compact safe snapshot with explicit unknowns.
+   */
+  static remoteDeviceSnapshot(input: RemoteDeviceSnapshotInput): PeerDeviceSnapshotValue {
+    return remoteDeviceSnapshot(input)
+  }
+
   static inject = ['agentDefaultModel', 'agents', 'sessionController', 'sessionQuery']
 
   static Config: z<Config> = z.object({
@@ -1029,7 +1059,10 @@ export class PeerService extends TypertRemoteService {
       throw new RemoteError('gateway/bad-request', 'state requires a request object', {})
     }
     const { resolved, auth } = this.authenticateTarget(request.target)
-    return authenticatedContextStorage.run(auth, () => this.stateOf(resolved))
+    return authenticatedContextStorage.run(auth, async () => {
+      await this.assertSessionWorkspaceAllowedFor(resolved.pairing, resolved.sessionId)
+      return this.stateOf(resolved)
+    })
   }
 
   private async stateOf(resolved: ResolvedPeerPairing, signal?: AbortSignal): Promise<PeerStateValue> {
@@ -1059,9 +1092,12 @@ export class PeerService extends TypertRemoteService {
     if (sessionId !== resolved.sessionId && !this.pairings.isSessionBoundToAlias(resolved.pairing.alias, sessionId)) {
       throw unauthorizedError()
     }
-    return authenticatedContextStorage.run(auth, () => ({
-      instanceId: this.instanceId, asks: this.registry.list({ ...resolved, sessionId }),
-    }))
+    return authenticatedContextStorage.run(auth, () => {
+      this.assertSessionWorkspaceAllowedSyncFor(resolved.pairing, sessionId)
+      return {
+        instanceId: this.instanceId, asks: this.registry.list({ ...resolved, sessionId }),
+      }
+    })
   }
 
   private requiredAlias(request: unknown, method: string): string {
@@ -1604,6 +1640,17 @@ export class PeerService extends TypertRemoteService {
         throw routingForbidden('plan-mode-worker-only', 'plan mode is a worker-contract seam only')
       }
       const createScope = resolveCreateScope(pairing.create, request)
+      if (createScope.cwd !== undefined && !this.workspaceAllowedFor(pairing, createScope.cwd)) {
+        throw new RemoteError('peer/forbidden', 'requested create workspace is outside this pairing\'s allowed workspaces', {
+          reason: 'workspace',
+          denied: createScope.cwd,
+        })
+      }
+      if (request.sessionId !== undefined
+        && this.pairings.isSessionBoundToAlias(pairing.alias, request.sessionId)
+        && await this.sessionExistsSafe(request.sessionId)) {
+        await this.assertSessionWorkspaceAllowedFor(pairing, request.sessionId)
+      }
       const policy = effectiveRoutingPolicy(pairing)
       const routingRequested = request.provider !== undefined
         || request.model !== undefined
@@ -2276,6 +2323,7 @@ export class PeerService extends TypertRemoteService {
       throw new RemoteError('gateway/bad-request', `transcript maxChars must be an integer between 64 and ${String(TRANSCRIPT_MAX_MESSAGE_CHARS)}`, {})
     }
     return authenticatedContextStorage.run(auth, async () => {
+      await this.assertSessionWorkspaceAllowedFor(resolved.pairing, resolved.sessionId)
       const carrier = signal ?? new AbortController().signal
       const state = await this.stateOf(resolved, carrier)
       const page = await this.ctx.sessionController.page({
@@ -2358,6 +2406,7 @@ export class PeerService extends TypertRemoteService {
     const { resolved, auth } = this.authenticateTarget(request.target)
     return authenticatedContextStorage.run(auth, async () => {
       requireParticipant(request.participant, auth.device)
+      await this.assertSessionWorkspaceAllowedFor(resolved.pairing, resolved.sessionId)
       const registry = (this.ctx as unknown as { get?: (key: string) => unknown }).get?.('workspaceRegistry') as
         | { archiveSession?: (sessionId: SessionId, options?: { readonly stopActivity?: boolean }) => Promise<void> }
         | undefined
@@ -3001,6 +3050,7 @@ export class PeerService extends TypertRemoteService {
     const { resolved, auth } = this.authenticateTarget(request.target)
     return authenticatedContextStorage.run(auth, async () => {
       const participant = requireParticipant(request.participant, auth.device)
+      await this.assertSessionWorkspaceAllowedFor(resolved.pairing, resolved.sessionId)
       const requestId = brandString<PeerRequestId>(
         requireRequestId(request.requestId, 'prompt', this.resolved.requestIdMaxLength),
       )
@@ -3521,10 +3571,10 @@ export class PeerService extends TypertRemoteService {
    * @returns exact bytes, byte length, and SHA-256 from the export file.
    */
   @Remote('resultFetch')
-  resultFetch(request: PeerResultFetchRequest): PeerExportFetchValue {
+  async resultFetch(request: PeerResultFetchRequest): Promise<PeerExportFetchValue> {
     const { resolved, auth } = this.authenticateTarget({ kind: 'alias', alias: request.alias })
     if (resolved.pairing.worker !== undefined && auth.via !== 'bearer') throw unauthorizedError()
-    return authenticatedContextStorage.run(auth, () => {
+    return authenticatedContextStorage.run(auth, async () => {
       const requestId = brandString<PeerRequestId>(requireRequestId(request.requestId, 'resultFetch', this.resolved.requestIdMaxLength))
       if (typeof request.path !== 'string' || Buffer.byteLength(request.path) > this.resolved.exportPathMaxBytes) {
         throw new RemoteError('gateway/bad-request', 'resultFetch path must be a string within the configured byte cap', {})
@@ -3535,6 +3585,7 @@ export class PeerService extends TypertRemoteService {
       }
       const receipt = this.inputReceipts.get('prompt', resolved.pairing.alias, requestId)
       if (receipt === undefined) throw resultNotFound(requestId)
+      await this.assertSessionWorkspaceAllowedFor(resolved.pairing, receipt.sessionId)
       const resultId = resultIdFor(receipt.alias, receipt.sessionId, requestId, receipt.payloadHash)
       const manifest = this.readResultManifest(receipt.sessionId, resultId)
       if (manifest === undefined
@@ -3583,6 +3634,7 @@ export class PeerService extends TypertRemoteService {
     const requestId = brandString<PeerRequestId>(requireRequestId(request.requestId, 'result', this.resolved.requestIdMaxLength))
     const receipt = this.inputReceipts.get('prompt', resolved.pairing.alias, requestId)
     if (receipt === undefined) throw resultNotFound(requestId)
+    await this.assertSessionWorkspaceAllowedFor(resolved.pairing, receipt.sessionId)
     if (request.sessionId !== undefined && request.sessionId !== receipt.sessionId) {
       throw new RemoteError('peer/forbidden', 'result session does not match the accepted prompt', {
         reason: 'result-session-mismatch',
@@ -3970,6 +4022,7 @@ export class PeerService extends TypertRemoteService {
     const { resolved, auth } = this.authenticateTarget(request.target)
     return authenticatedContextStorage.run(auth, () => {
       const participant = requireParticipant(request.participant, auth.device)
+      this.assertSessionWorkspaceAllowedSync(resolved)
       const rawDropQueued: unknown = request.dropQueued
       if (rawDropQueued !== undefined && typeof rawDropQueued !== 'boolean') {
         throw new RemoteError('gateway/bad-request', 'cancel dropQueued must be a boolean', {})
@@ -3997,6 +4050,7 @@ export class PeerService extends TypertRemoteService {
     const { resolved, auth } = this.authenticateTarget(request.target)
     return authenticatedContextStorage.run(auth, () => {
       const participant = requireParticipant(request.participant, auth.device)
+      this.assertSessionWorkspaceAllowedSync(resolved)
       const value = this.stopTarget(resolved, auth, participant, false, 'interrupt')
       return { accepted: value.accepted, cancelled: value.cancelled, stopIntent: value.stopIntent }
     })
@@ -4086,6 +4140,7 @@ export class PeerService extends TypertRemoteService {
           reason: 'result-session-mismatch',
         })
       }
+      await this.assertSessionWorkspaceAllowedFor(resolved.pairing, resolved.sessionId)
       const bounded = (value: unknown, fallback: number, max: number): number =>
         typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? Math.min(value, max) : fallback
       const maxTools = bounded(request.maxTools, 20, 100)
@@ -4330,6 +4385,7 @@ export class PeerService extends TypertRemoteService {
     const { resolved, auth } = this.authenticateTarget(request.target)
     return authenticatedContextStorage.run(auth, () => {
       const participant = requireParticipant(request.participant, auth.device)
+      this.assertSessionWorkspaceAllowedSync(resolved)
       const requestId = brandString<PeerRequestId>(requireRequestId(request.requestId, 'answer', this.resolved.requestIdMaxLength))
       if (typeof request.askId !== 'string' || request.askId.length === 0) {
         throw new RemoteError('gateway/bad-request', 'answer requires a non-empty askId', {})
@@ -4366,6 +4422,7 @@ export class PeerService extends TypertRemoteService {
     }
     const { resolved, auth } = this.authenticateTarget(request.target)
     return authenticatedContextStorage.run(auth, async () => {
+      await this.assertSessionWorkspaceAllowedFor(resolved.pairing, resolved.sessionId)
       const page = await this.ctx.sessionController.page({
         address: { kind: 'session', sessionId: resolved.sessionId },
         throughSeq: request.throughSeq,
@@ -4525,6 +4582,7 @@ export class PeerService extends TypertRemoteService {
     request: PeerFollowRequest,
     signal: AbortSignal,
   ): AsyncIterable<PeerFollowFrame> {
+    await this.assertSessionWorkspaceAllowedFor(resolved.pairing, resolved.sessionId)
     let fold: PeerLatchFold | undefined
     let projections: ObservationView['projections']
     const target = this.pairings.describe(resolved)
@@ -5167,6 +5225,114 @@ export class PeerService extends TypertRemoteService {
     throw new RemoteError('gateway/bad-request', 'target.kind must be alias or session', {})
   }
 
+  /** Canonical real path of a pairing-scoped workspace candidate on this host. */
+  private canonicalWorkspacePath(value: string): string {
+    const home = homedir()
+    const expanded = expandPeerWorkspaceRoot(value.trim(), home)
+    return resolveCanonicalPath(expanded)
+  }
+
+  /** Whether one pairing's allowed workspace roots contain `cwd` (real path, OS case rules). */
+  private workspaceAllowedFor(pairing: PeerPairing, cwd: string): boolean {
+    const roots = resolvePairingAllowedWorkspaces(pairing, homedir())
+    if (roots.includes('*')) return true
+    let candidate: string
+    try {
+      candidate = this.canonicalWorkspacePath(cwd)
+    } catch {
+      return false
+    }
+    return roots.some((root) => {
+      let canonicalRoot: string
+      try {
+        canonicalRoot = this.canonicalWorkspacePath(root)
+      } catch {
+        return false
+      }
+      return workspacePathWithin(canonicalRoot, candidate)
+    })
+  }
+
+  /**
+   * Receiver-side scope check for an existing Session: read the Session's own
+   * header cwd from durable observation and require it inside the caller
+   * pairing's allowed workspaces. Missing scope is refused, never inferred
+   * from a caller argument.
+   */
+  private async assertSessionWorkspaceAllowedFor(pairing: PeerPairing, sessionId: SessionId): Promise<void> {
+    const live = this.liveSessionHeaderOf(sessionId)
+    let cwd: string | undefined = live?.cwd
+    if (typeof cwd !== 'string' || cwd.trim() === '') {
+      try {
+        const observation = await this.ctx.sessionQuery.observeSession(sessionId, { projectionMode: 'none' })
+        try {
+          cwd = observation.header.cwd
+        } finally {
+          observation[Symbol.dispose]()
+        }
+      } catch (error) {
+        if (error instanceof SessionQueryError && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
+          throw new RemoteError('peer/not-found', `session ${JSON.stringify(sessionId)} was not found`, { sessionId })
+        }
+        throw error
+      }
+    }
+    if (typeof cwd !== 'string' || cwd.trim() === '') {
+      throw new RemoteError('peer/forbidden', `session ${JSON.stringify(sessionId)} has no resolvable workspace`, {
+        reason: 'workspace',
+        denied: sessionId,
+      })
+    }
+    if (!this.workspaceAllowedFor(pairing, cwd)) {
+      throw new RemoteError('peer/forbidden', `session ${JSON.stringify(sessionId)} workspace is outside this pairing's allowed workspaces`, {
+        reason: 'workspace',
+        denied: sessionId,
+      })
+    }
+  }
+
+  /** Live Session header from the agent/session registries when mounted. */
+  private liveSessionHeaderOf(sessionId: SessionId): { readonly cwd?: string } | undefined {
+    try {
+      type HeaderLike = { readonly cwd?: string }
+      const host = this.ctx as unknown as {
+        readonly agents?: {
+          readonly get?: (id: SessionId) => { readonly session?: { readonly header?: HeaderLike } } | undefined
+        }
+        readonly sessions?: {
+          readonly get?: (id: SessionId) => { readonly header?: HeaderLike } | undefined
+        }
+      }
+      const agent = host.agents?.get?.(sessionId)
+      if (agent?.session?.header !== undefined) return agent.session.header
+      return host.sessions?.get?.(sessionId)?.header
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Synchronous receiver-side scope check using the live Session header. */
+  private assertSessionWorkspaceAllowedSyncFor(pairing: PeerPairing, sessionId: SessionId): void {
+    const header = this.liveSessionHeaderOf(sessionId)
+    const cwd = header?.cwd
+    if (typeof cwd !== 'string' || cwd.trim() === '') {
+      throw new RemoteError('peer/forbidden', `session ${JSON.stringify(sessionId)} has no resolvable workspace`, {
+        reason: 'workspace',
+        denied: sessionId,
+      })
+    }
+    if (!this.workspaceAllowedFor(pairing, cwd)) {
+      throw new RemoteError('peer/forbidden', `session ${JSON.stringify(sessionId)} workspace is outside this pairing's allowed workspaces`, {
+        reason: 'workspace',
+        denied: sessionId,
+      })
+    }
+  }
+
+  private assertSessionWorkspaceAllowedSync(resolved: ResolvedPeerPairing): void {
+    this.assertSessionWorkspaceAllowedSyncFor(resolved.pairing, resolved.sessionId)
+  }
+
   private resolveTarget(target: PeerTarget): ResolvedPeerPairing {
     const resolved = this.pairings.resolve(target)
     if (resolved === undefined) {
@@ -5516,6 +5682,18 @@ function createFailure(error: unknown, alias: PeerAlias): unknown {
  * One routing refusal in the peer vocabulary. `denied` is only the offending
  * identifier, never an allow list; the message stays route-agnostic.
  */
+/** OS-aware real-path containment check for workspace roots. */
+function workspacePathWithin(root: string, candidate: string): boolean {
+  const caseFold = process.platform === 'win32' || process.platform === 'darwin'
+  const left = caseFold ? root.toLowerCase() : root
+  const right = caseFold ? candidate.toLowerCase() : candidate
+  if (left === right) return true
+  const rel = relative(left, right)
+  return rel !== '' && rel !== '..'
+    && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !rel.startsWith('..\\')
+    && !isAbsolute(rel)
+}
+
 function routingForbidden(reason: string, message: string, denied?: string): RemoteError {
   return new RemoteError('peer/forbidden', message, {
     reason,

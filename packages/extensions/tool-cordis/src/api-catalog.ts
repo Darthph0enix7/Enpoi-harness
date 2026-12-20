@@ -3547,7 +3547,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the terminal manifest, or a non-terminal running projection.',
       },
       {
-        signature: '@Remote(\'resultFetch\') resultFetch(request: PeerResultFetchRequest): PeerExportFetchValue',
+        signature: '@Remote(\'resultFetch\') async resultFetch(request: PeerResultFetchRequest): Promise<PeerExportFetchValue>',
         description: 'Fetch one path only when a stored `peer.result` manifest for the same alias/request lists it. This fences artifact/final fetches to the result, not merely to the session export root.',
         parameters: [{ name: 'request', description: 'alias, request id, listed path, optional byte cap.' }],
         returns: 'exact bytes, byte length, and SHA-256 from the export file.',
@@ -11039,7 +11039,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerPairing',
-    declaration: 'export interface PeerPairing {\n    readonly alias: PeerAlias;\n    readonly peer: PeerDeviceName;\n    readonly exposure: PeerExposure;\n    readonly debug?: boolean;\n    readonly debugMigrated?: number;\n    readonly sessionId?: SessionId;\n    readonly create?: PeerCreateDefaults;\n    readonly worker?: PeerWorkerPolicy;\n    readonly exec?: PeerExecPolicy;\n    readonly remoteSessionId?: SessionId;\n    readonly endpoint?: string;\n    readonly endpoints?: readonly string[];\n    readonly exposureMigrated?: number;\n    readonly pairId?: string;\n    readonly remoteAlias?: PeerAlias;\n    readonly localPairId?: string;\n    readonly sealKey?: string;\n    readonly tokenHash?: string;\n    readonly outboundToken?: string;\n    readonly previousTokenHash?: string;\n    readonly previousSealKey?: string;\n    readonly previousOutboundToken?: string;\n    readonly previousExpiresAt?: number;\n    readonly insecure?: boolean;\n    readonly sessionAccess?: PeerSessionAccess;\n    readonly runawayCeiling?: number;\n    readonly allowModelChange?: boolean;\n    readonly routing?: PeerRoutingPolicy;\n    readonly settings?: PeerSettingsPolicy;\n}',
+    declaration: 'export interface PeerPairing {\n    readonly alias: PeerAlias;\n    readonly peer: PeerDeviceName;\n    readonly exposure: PeerExposure;\n    readonly debug?: boolean;\n    readonly debugMigrated?: number;\n    readonly sessionId?: SessionId;\n    readonly create?: PeerCreateDefaults;\n    readonly allowedWorkspaces?: readonly string[];\n    readonly worker?: PeerWorkerPolicy;\n    readonly exec?: PeerExecPolicy;\n    readonly remoteSessionId?: SessionId;\n    readonly endpoint?: string;\n    readonly endpoints?: readonly string[];\n    readonly exposureMigrated?: number;\n    readonly pairId?: string;\n    readonly remoteAlias?: PeerAlias;\n    readonly localPairId?: string;\n    readonly sealKey?: string;\n    readonly tokenHash?: string;\n    readonly outboundToken?: string;\n    readonly previousTokenHash?: string;\n    readonly previousSealKey?: string;\n    readonly previousOutboundToken?: string;\n    readonly previousExpiresAt?: number;\n    readonly insecure?: boolean;\n    readonly sessionAccess?: PeerSessionAccess;\n    readonly runawayCeiling?: number;\n    readonly allowModelChange?: boolean;\n    readonly routing?: PeerRoutingPolicy;\n    readonly settings?: PeerSettingsPolicy;\n}',
   },
   {
     name: 'PeerPairingsStore',

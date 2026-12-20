@@ -77,7 +77,15 @@ import {
 } from './engagement.js'
 import { registerRemoteExecTools } from './remote-exec-tools.js'
 import { LocalPeerClient, type LocalPeerService, type LocalTarget } from './local-client.ts'
-import { registerPeerAdminTools } from './admin-tools.js'
+import {
+  registerPeerAdminTools,
+  deviceIdentitySchema,
+  deviceSnapshotSchema,
+  localDeviceIdentity,
+  localPeerDeviceSnapshot,
+  remoteDeviceIdentity,
+  remotePeerDeviceSnapshot,
+} from './admin-tools.js'
 import { hintFor } from '@deepseek-ai/dsh-api-peer'
 import type { DialablePairing, PairingDocument } from './pairings.js'
 import { callerPairings, defaultPairingsPath, describeCallerPairings, dialAlias, loadCallerPairing, readPairingDocument } from './pairings.js'
@@ -469,6 +477,8 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
             },
           },
           note: { type: 'string' },
+          identity: deviceIdentitySchema(),
+          snapshot: deviceSnapshotSchema(),
           error: failureSchema(),
         },
         required: ['ok'],
@@ -485,6 +495,8 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       const alias = requireAlias(targetRaw)
       const { pairing, document } = resolveEntry(pairingsPath, alias)
       const client = makeClient(pairing, config, document.device, effectiveDeps)
+      const selfTarget = isLocalAlias(alias)
+      const workerHost = config.device ?? document.device
       try {
         const handshake = await client.handshake()
         warnAskCapabilities(handshake, effectiveDeps, ['stop-intent'])
@@ -514,11 +526,33 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         }
         const status = transcriptStatus ?? statusFromLatch(state?.latch ?? 'idle', pendingAsks, state?.lastTurnEnd?.reason)
         if (pendingQuestion === undefined) pendingQuestion = pendingQuestionOf(pendingAsks)
+        const identity = selfTarget
+          ? localDeviceIdentity(workerHost, alias)
+          : remoteDeviceIdentity({
+            workerHost,
+            targetAlias: alias,
+            targetDevice: handshake.hostDevice ?? pairing.peer,
+            source: 'peer.handshake',
+          })
+        const snapshot = selfTarget
+          ? localPeerDeviceSnapshot(ctx, effectiveDeps, identity, {
+            capabilities: handshake.capabilities,
+            harnessVersion: handshake.harnessVersion,
+            ...(state?.latch === undefined ? {} : { sessionLatch: state.latch }),
+          })
+          : remotePeerDeviceSnapshot({
+            identity,
+            online: true,
+            capabilities: handshake.capabilities,
+            ...(state?.latch === undefined ? {} : { sessionLatch: state.latch }),
+          })
         return {
           ok: true,
           alias,
           peer: pairing.peer,
           endpoint: pairing.endpoint,
+          identity,
+          snapshot,
           host: {
             device: handshake.hostDevice,
             harnessVersion: handshake.harnessVersion,
@@ -547,7 +581,20 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
             : 'alias is not bound to a session and the pairing pins no remoteSessionId — peer_ask creates one when the host pairing has a create block',
         }
       } catch (error) {
-        return failureFrom(error, pairing.endpoint)
+        const identity = selfTarget
+          ? localDeviceIdentity(workerHost, alias)
+          : remoteDeviceIdentity({
+            workerHost,
+            targetAlias: alias,
+            targetDevice: pairing.peer,
+            source: 'peer.handshake',
+          })
+        return {
+          ...failureFrom(error, pairing.endpoint),
+          alias,
+          identity,
+          snapshot: remotePeerDeviceSnapshot({ identity, online: false }),
+        }
       }
     },
   })
@@ -4181,7 +4228,29 @@ function renderStatus(value: unknown): string {
     ...(typeof record.status === 'string' ? [`status ${record.status}`] : []),
     ...(typeof record.lastAssistantText === 'string' && record.lastAssistantText !== '' ? [`last assistant: ${record.lastAssistantText}`] : []),
     ...(record.pendingQuestion === undefined ? [] : [`pending question: ${JSON.stringify(record.pendingQuestion)}`]),
+    ...(record.identity === undefined ? [] : [`identity ${renderIdentityLine(record.identity)}`]),
+    ...(record.snapshot === undefined ? [] : [renderSnapshotLine(record.snapshot)]),
   ].join('\n')
+}
+
+function renderIdentityLine(value: unknown): string {
+  const identity = narrow(value)
+  const target = `${String(identity.targetAlias ?? '')} (${String(identity.targetDevice ?? '')})${identity.targetIsSelf === true ? ' [this worker host]' : ''}`
+  return `worker=${String(identity.workerHost ?? '')} → target=${target}; hub/operator owned by hub`
+}
+
+function renderSnapshotLine(value: unknown): string {
+  const snapshot = narrow(value)
+  const stable = narrow(snapshot.stable)
+  const dynamic = narrow(snapshot.dynamic)
+  const gpu = narrow(stable.gpu)
+  const freshness = narrow(snapshot.freshness)
+  const unknown = Array.isArray(freshness.unknown) ? freshness.unknown as unknown[] : []
+  const os = [stable.os, stable.arch].filter(part => typeof part === 'string' && part !== '').join('/') || 'unknown'
+  const gpuLabel = gpu.availability === 'present'
+    ? `present${typeof gpu.name === 'string' ? ` (${gpu.name})` : ''}${gpu.vramBytes === undefined ? '' : ` ${Math.round((gpu.vramBytes as number) / (1024 * 1024))}MiB`}`
+    : String(gpu.availability ?? 'unknown')
+  return `snapshot ${os} cpu=${String(stable.cpuCount ?? 'unknown')} mem=${String(stable.memoryBytes ?? 'unknown')} gpu=${gpuLabel} online=${String(dynamic.online === true)} observedAt=${String(freshness.observedAt ?? dynamic.observedAt ?? '')}${unknown.length === 0 ? '' : ` unknown=${unknown.join(',')}`}`
 }
 
 function stopIntentSchema(): Record<string, unknown> {

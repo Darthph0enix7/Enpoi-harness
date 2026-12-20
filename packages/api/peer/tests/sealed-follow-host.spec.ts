@@ -62,6 +62,8 @@ function bootPeer(): { peer: PeerService; sealKey: string; pairId: string } {
     '    pairId: ' + pairId,
     '    localPairId: host-a',
     '    sealKey: ' + sealKey,
+    '    allowedWorkspaces:',
+    `      - ${root}`,
   ].join('\n'))
   const ctx = new Context()
   contexts.push(ctx)
@@ -72,7 +74,7 @@ function bootPeer(): { peer: PeerService; sealKey: string; pairId: string } {
     follow: () => (async function* () { yield SNAPSHOT })(),
   } as never)
   ctx.provide('sessionQuery', {
-    observeSession: async () => ({ cursor: 0, events: [], projections: undefined, [Symbol.dispose]: () => {} }),
+    observeSession: async () => ({ header: { id: 's1', cwd: root }, cursor: 0, events: [], projections: undefined, [Symbol.dispose]: () => {} }),
     listSessions: async () => [],
   } as never)
   const peer = new PeerService(ctx, {

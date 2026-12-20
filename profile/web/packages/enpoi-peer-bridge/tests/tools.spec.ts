@@ -796,6 +796,16 @@ describe('enpoi-peer-bridge tools', () => {
     })
     expect((result.host as Record<string, unknown>).device).toBe('serverlocal')
     expect(result.host).toMatchObject({ instanceId: 'boot-1' })
+    expect(result.identity).toMatchObject({
+      role: 'worker', workerHost: 'serverlocal', targetAlias: 'scratch', targetDevice: 'serverlocal',
+      source: 'peer.handshake', hubOwner: 'hub', operatorOwner: 'hub',
+    })
+    expect(result.snapshot).toMatchObject({
+      identity: { source: 'peer.handshake' },
+      dynamic: { online: true },
+      freshness: { source: expect.arrayContaining(['peer.handshake']), stale: false },
+      redaction: { homeAlias: '~', secretsIncluded: false, envIncluded: false },
+    })
   })
 
   it.each(['queued', 'claimed', 'cancelled_before_dispatch', 'terminal', 'unknown'])('reports a lost prompt reply with receipt disposition %s', async disposition => {
@@ -853,6 +863,8 @@ describe('enpoi-peer-bridge tools', () => {
     expect(error.reason).toBe('peer/target-unreachable')
     expect(String(error.message)).toContain('https://serverlocal.pike-acrux.ts.net:8443')
     expect(String(error.hint)).toContain('caller owns backoff')
+    expect(result.identity).toMatchObject({ targetAlias: 'scratch', source: 'peer.handshake' })
+    expect(result.snapshot).toMatchObject({ dynamic: { online: false } })
   })
 
   it('peer_ask prompts, follows, and returns the remote answer', async () => {

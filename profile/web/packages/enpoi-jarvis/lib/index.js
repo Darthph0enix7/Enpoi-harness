@@ -2,14 +2,19 @@ var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
-var __esm = (fn, res) => function __init() {
-  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+var __esm = (fn, res, err) => function __init() {
+  if (err) throw err[0];
+  try {
+    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+  } catch (e) {
+    throw err = [e], e;
+  }
 };
 var __export = (target, all) => {
   for (var name2 in all)
@@ -74,6 +79,7 @@ var init_remote = __esm({
         this.admin = admin;
         __runInitializers(_init, 5, this);
       }
+      admin;
       async status() {
         return await this.admin.status();
       }
@@ -169,9 +175,9 @@ var init_remote = __esm({
 });
 
 // src/index.ts
-import { existsSync as existsSync8, mkdirSync as mkdirSync7, readdirSync as readdirSync3, readFileSync as readFileSync7, rmSync as rmSync2 } from "node:fs";
-import { homedir as homedir3 } from "node:os";
-import { join as join7 } from "node:path";
+import { existsSync as existsSync9, mkdirSync as mkdirSync7, readdirSync as readdirSync3, readFileSync as readFileSync8, rmSync as rmSync2 } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { join as join8 } from "node:path";
 import { scopeOf } from "@deepseek-ai/dsh-scope";
 import Schema from "@deepseek-ai/schemastery";
 
@@ -831,6 +837,8 @@ var EmbedEndpointError = class extends Error {
     this.code = code;
     this.name = "EmbedEndpointError";
   }
+  httpStatus;
+  code;
 };
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -885,6 +893,7 @@ var EmbedMonitor = class {
   constructor(options) {
     this.options = options;
   }
+  options;
   latest = { state: "unavailable", model: null, reason: "embedder has not been checked yet" };
   lastMeta;
   lastHash;
@@ -1112,6 +1121,8 @@ var ProtocolError = class extends Error {
     this.details = details;
     this.name = "ProtocolError";
   }
+  code;
+  details;
 };
 var DEFAULT_GOAL_MAX_CHARS = 32768;
 var JOB_ID = /^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u;
@@ -1523,6 +1534,7 @@ var WorkerCore = class {
       ask: (jobId2, kind, text2, options2, tool, effect) => this.openAskWithId(jobId2, kind, text2, options2, tool, effect)
     };
   }
+  options;
   state;
   memory;
   executor;
@@ -2609,7 +2621,7 @@ function toFact(row) {
 }
 
 // src/admin-tools.ts
-var SELF_ADMIN_KEY = Symbol.for("dsh.enpoi-jarvis.selfAdminService");
+var SELF_ADMIN_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi-jarvis.selfAdminService");
 function setJarvisSelfAdminService(service) {
   const store = globalThis;
   if (service === void 0) delete store[SELF_ADMIN_KEY];
@@ -5211,6 +5223,7 @@ var JarvisAdmin = class {
   constructor(deps) {
     this.deps = deps;
   }
+  deps;
   settingsHandle() {
     return this.deps.settings();
   }
@@ -6138,6 +6151,7 @@ var ProtocolEndpoint = class {
   constructor(options) {
     this.options = options;
   }
+  options;
   server;
   wss;
   socket;
@@ -6547,7 +6561,7 @@ function isExcluded(name2, patterns) {
 function directHandlersFor(ctx) {
   try {
     const root = ctx?.[Context.root] ?? ctx;
-    const registry = globalThis[Symbol.for("dsh.enpoi.toolGroupsDirect")];
+    const registry = globalThis[/* @__PURE__ */ Symbol.for("dsh.enpoi.toolGroupsDirect")];
     const seats = registry?.get(root);
     return seats === void 0 ? [] : [...seats.values()];
   } catch {
@@ -6559,6 +6573,7 @@ var ToolCallGateway = class {
     this.options = options;
     this.now = options.now ?? Date.now;
   }
+  options;
   now;
   runners = /* @__PURE__ */ new Map();
   sessionQueues = /* @__PURE__ */ new Map();
@@ -7689,6 +7704,7 @@ var TraceRecorder = class {
   constructor(maxEntries) {
     this.maxEntries = maxEntries;
   }
+  maxEntries;
   nextSeq = 0;
   rows = /* @__PURE__ */ new Map();
   /**
@@ -8014,6 +8030,8 @@ var SessionExecutor = class {
     this.ctx = ctx;
     this.options = options;
   }
+  ctx;
+  options;
   hooks;
   /** Root job session and tracked sub-agent sessions mapped to their job. */
   jobBySession = /* @__PURE__ */ new Map();
@@ -9150,6 +9168,8 @@ var StateStore = class {
     this.now = now;
     this.state = this.load();
   }
+  file;
+  now;
   state;
   writing = Promise.resolve();
   load() {
@@ -9238,8 +9258,9 @@ var StateStore = class {
 };
 
 // src/peer-policy.ts
-import { homedir as homedir2 } from "node:os";
+import { homedir as homedir3 } from "node:os";
 import { isAbsolute as isAbsolute2, normalize as normalize2, resolve as resolve3, sep } from "node:path";
+import { withLocalPeer } from "@deepseek-ai/dsh-api-peer";
 
 // ../enpoi-peer-bridge/src/pairings.ts
 import { readFileSync as readFileSync6, readdirSync as readdirSync2 } from "node:fs";
@@ -9311,6 +9332,46 @@ function mergePairDirectory(document, baseDir) {
   const pairPeers = new Set(entries.map((entry) => entry.peer));
   const fleet = document.pairings.filter((entry) => !pairAliases.has(entry.alias) && !pairPeers.has(entry.peer));
   return { ...document, pairings: [...fleet, ...entries] };
+}
+function callerPairings(document) {
+  const out = [];
+  for (const pairing of document.pairings) {
+    const endpoint = pairing.endpoints?.[0] ?? pairing.endpoint;
+    if (endpoint === void 0) continue;
+    out.push({ ...pairing, endpoint });
+  }
+  return out;
+}
+function describeCallerPairings(callers) {
+  return callers.length === 0 ? "no caller-role entries (an entry needs `endpoint` and `peer`)" : `available: ${callers.map((pairing) => `${pairing.alias} \u2192 ${pairing.peer}`).join(", ")}`;
+}
+function resolveCallerPairing(document, alias) {
+  const callers = callerPairings(document);
+  const exact = callers.find((pairing) => pairing.alias === alias);
+  if (exact !== void 0) return exact;
+  const needle = alias.toLowerCase();
+  const byDevice = callers.filter((pairing) => pairing.peer.toLowerCase() === needle);
+  if (byDevice.length === 1) return byDevice[0];
+  if (byDevice.length > 1) {
+    throw new PairingDocumentError(
+      `device ${JSON.stringify(alias)} is paired through ${String(byDevice.length)} aliases (${byDevice.map((pairing) => pairing.alias).join(", ")}); name the alias`,
+      0
+    );
+  }
+  throw new PairingDocumentError(
+    `no caller-role pairing with alias or device ${JSON.stringify(alias)}; ${describeCallerPairings(callers)}`,
+    0
+  );
+}
+function loadCallerPairing(path, alias) {
+  const document = readPairingDocument(path);
+  return { document, pairing: resolveCallerPairing(document, alias) };
+}
+function dialAlias(pairing) {
+  if (pairing.remoteAlias !== void 0 && pairing.remoteAlias !== "") return pairing.remoteAlias;
+  const local = pairing.localDevice;
+  if (local !== void 0 && ALIAS_PATTERN.test(local)) return local;
+  return pairing.alias;
 }
 var ALIAS_PATTERN = /^[A-Za-z0-9._-]+$/;
 function parseEntry(entry, subject) {
@@ -9575,13 +9636,793 @@ function isRecord5(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// ../enpoi-peer-bridge/src/peer-client.ts
+import { PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION } from "@deepseek-ai/dsh-api-peer";
+import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse } from "@deepseek-ai/dsh-api-peer";
+
+// ../enpoi-peer-bridge/src/caller-version.ts
+import { existsSync as existsSync8, readFileSync as readFileSync7 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { dirname as dirname7, join as join7 } from "node:path";
+import { fileURLToPath } from "node:url";
+var CALLER_HARNESS_VERSION_ENV = "DSH_PEER_HARNESS_VERSION";
+var ADJACENT_WALK_DEPTH = 6;
+var CallerVersionError = class extends Error {
+  /** Peer error code the tool layer reports for this failure. */
+  code = "gateway/internal";
+  /**
+   * @param message - the failure, naming every source and the env override.
+   */
+  constructor(message) {
+    super(message);
+    this.name = "CallerVersionError";
+  }
+};
+function manifestStringAt(path, key = "version") {
+  try {
+    const parsed = JSON.parse(readFileSync7(path, "utf8"));
+    if (typeof parsed !== "object" || parsed === null) return void 0;
+    const value = parsed[key];
+    return typeof value === "string" && value.trim() !== "" ? value.trim() : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function adjacentPeerManifest(moduleUrl) {
+  let dir = dirname7(fileURLToPath(moduleUrl));
+  for (let depth = 0; depth < ADJACENT_WALK_DEPTH; depth += 1) {
+    const candidate = join7(dir, "node_modules", "@deepseek-ai", "dsh-api-peer", "package.json");
+    if (existsSync8(candidate)) return candidate;
+    const parent = dirname7(dir);
+    if (parent === dir) return void 0;
+    dir = parent;
+  }
+  return void 0;
+}
+function resolveCallerHarnessVersion(sources = {}) {
+  const env = sources.env ?? process.env;
+  const explicit = sources.harnessVersion ?? env[CALLER_HARNESS_VERSION_ENV];
+  if (typeof explicit === "string" && explicit.trim() !== "") return explicit.trim();
+  const manifest = sources.peerManifestPath ?? adjacentPeerManifest(import.meta.url);
+  const adjacent = manifest === void 0 ? void 0 : manifestStringAt(manifest);
+  if (adjacent !== void 0) return adjacent;
+  const home = sources.dshHome ?? (env.DSH_HOME !== void 0 && env.DSH_HOME !== "" ? env.DSH_HOME : join7(homedir2(), ".dsh"));
+  const installed = manifestStringAt(join7(home, "harness", "install-state.json"));
+  if (installed !== void 0) return installed;
+  throw new CallerVersionError(
+    `cannot determine the caller harness version (no ${CALLER_HARNESS_VERSION_ENV}, no @deepseek-ai/dsh-api-peer manifest beside this plugin, and no harness/install-state.json under ${home}) \u2014 set ${CALLER_HARNESS_VERSION_ENV} to this build's version`
+  );
+}
+
+// ../enpoi-peer-bridge/src/peer-client.ts
+var PeerBridgeError = class extends Error {
+  /** Stable peer error code (`peer/*`, `gateway/*`). */
+  code;
+  /** Structured details from the host envelope. */
+  details;
+  /** Endpoint the failing call targeted. */
+  endpoint;
+  /**
+   * @param code - stable error code.
+   * @param message - human-readable failure.
+   * @param endpoint - target base URL.
+   * @param details - structured details.
+   */
+  constructor(code, message, endpoint, details = {}) {
+    super(message);
+    this.name = "PeerBridgeError";
+    this.code = code;
+    this.details = details;
+    this.endpoint = endpoint;
+  }
+};
+var SCHEMA_DIGEST = PEER_SCHEMA_DIGEST;
+var METHODS_DIGEST = PEER_METHODS_DIGEST;
+var PROTOCOL_VERSION2 = WIRE_PROTOCOL_VERSION;
+var DEFAULT_BACKOFF = { initialMs: 250, maxMs: 4e3, factor: 2 };
+var WAIT_QUIESCENT_MAX_MS = 1e4;
+var REPAIR_PAGE_LIMIT = 20;
+var GAP_RECONNECT_LIMIT = 3;
+var CALLER_TERMINAL_CODES = /* @__PURE__ */ new Set([
+  "gateway/bad-request",
+  "peer/version-skew",
+  "peer/not-paired",
+  "peer/not-found",
+  "peer/forbidden"
+]);
+var PeerClient = class {
+  /**
+   * @param options - target endpoint, identity, and carrier replacements.
+   */
+  constructor(options) {
+    this.options = options;
+    this.endpoint = options.endpoint.replace(/\/+$/u, "");
+    const advertised = options.endpoints ?? [];
+    const ranked = [this.endpoint, ...advertised.map((value) => value.replace(/\/+$/u, ""))];
+    const seen = /* @__PURE__ */ new Set();
+    this.endpoints = ranked.filter((endpoint) => {
+      if (endpoint === "" || seen.has(endpoint)) return false;
+      seen.add(endpoint);
+      return true;
+    }).sort((left, right) => endpointHealth(left) - endpointHealth(right));
+    this.endpoint = this.endpoints[0] ?? this.endpoint;
+    this.headers = options.headers ?? {};
+    this.fetchImpl = options.fetch ?? globalThis.fetch;
+    this.webSocketFactory = options.webSocket ?? defaultWebSocket;
+    this.backoff = options.backoff ?? DEFAULT_BACKOFF;
+    this.maxReconnects = options.maxReconnects;
+    this.pageSize = options.pageSize ?? 50;
+  }
+  options;
+  endpoint;
+  endpoints;
+  headers;
+  fetchImpl;
+  webSocketFactory;
+  backoff;
+  maxReconnects;
+  pageSize;
+  boundedFollow;
+  /** Whether the negotiated host advertised sealed follow (undefined = not asked). */
+  sealedFollow;
+  /** Negotiate against the target; a protocol mismatch surfaces `peer/version-skew`. */
+  async handshake() {
+    const schemaDigest = this.options.schemaDigest ?? SCHEMA_DIGEST;
+    const value = await this.rpc("handshake", {
+      protocolVersion: PROTOCOL_VERSION2,
+      harnessVersion: this.options.harnessVersion ?? resolveCallerHarnessVersion(),
+      schemaDigest,
+      device: this.options.device
+    });
+    this.boundedFollow = value.capabilities.includes("bounded-follow");
+    if (value.capabilities.includes("shape-digest") && value.schemaDigest !== schemaDigest) {
+      this.options.onCompatibilityWarning?.("peer handshake schemaDigest differs from this caller");
+    }
+    const methodsDigest = value.methodsDigest ?? (value.capabilities.includes("shape-digest") ? void 0 : value.schemaDigest);
+    if (methodsDigest && methodsDigest !== METHODS_DIGEST) {
+      this.options.onCompatibilityWarning?.("peer handshake methodsDigest differs from this caller");
+    }
+    return value;
+  }
+  /** Read the latch for one target. */
+  state(target) {
+    return this.rpc("state", { target });
+  }
+  /** List the pairings the host exposes, optionally narrowed to one resolved target. */
+  list(request = {}) {
+    return this.rpc("list", request);
+  }
+  /** List the host's Sessions this pairing may discover, newest first. */
+  sessions(request) {
+    return this.rpc("sessions", request);
+  }
+  /** Bind an existing Session to the pairing so later calls resolve to it. */
+  attach(request) {
+    return this.rpc("attach", request);
+  }
+  /** Mark or unmark one of the host's Sessions as shared. */
+  share(request) {
+    return this.rpc("share", request);
+  }
+  /**
+   * Read the policy-filtered chains and models one alias may select.
+   * @param request - alias, participant, optional filter, cursor, and page limit.
+   * @returns selectable chains/models with the policy echoed for the controller.
+   */
+  models(request) {
+    return this.rpc("models", request);
+  }
+  /** Create or adopt a Session under a pairing alias. */
+  create(request) {
+    return this.rpc("create", request);
+  }
+  /** Admit a queued peer turn. */
+  prompt(request) {
+    return this.rpc("prompt", request);
+  }
+  /** Read one input receipt; a missing entry does not prove non-admission. */
+  receipt(request, signal) {
+    return this.rpc("receipt", request, signal);
+  }
+  /** Rotate a fence, extend the expiry, or revoke a bound job. */
+  jobUpdate(request) {
+    return this.rpc("jobUpdate", request);
+  }
+  /** Read authenticated readiness for one alias. */
+  ready(request) {
+    return this.rpc("ready", request);
+  }
+  /** List metadata for a worker's export files. */
+  exportList(request) {
+    return this.rpc("exportList", request);
+  }
+  /** Fetch one bounded export; the caller verifies the returned digest and size. */
+  exportFetch(request) {
+    return this.rpc("exportFetch", request);
+  }
+  /** Cancel the target's active turn. */
+  cancel(request) {
+    return this.rpc("cancel", request);
+  }
+  /** Read retained asks for the selected alias binding. */
+  asks(request) {
+    return this.rpc("asks", request);
+  }
+  /** Wait for an observation, not proof of quiescence. */
+  waitQuiescent(request) {
+    const timeoutMs = Number.isSafeInteger(request.timeoutMs) ? Math.max(1, Math.min(request.timeoutMs, WAIT_QUIESCENT_MAX_MS)) : WAIT_QUIESCENT_MAX_MS;
+    return this.rpc("waitQuiescent", { alias: request.alias, timeoutMs });
+  }
+  /** Settle a pending ask. */
+  answer(request) {
+    return this.rpc("answer", request);
+  }
+  /**
+   * Switch one idle Session's routing for its next turn.
+   * @param request - target, participant, request id, requested route or chain, and optional effort.
+   * @returns the applied selection, the previous one when known, and replay status.
+   */
+  selectModel(request) {
+    return this.rpc("selectModel", request);
+  }
+  /** Read the deployment settings this pair may control. */
+  settingsGet(request) {
+    return this.rpc("settingsGet", request);
+  }
+  /** Apply closed-set settings changes through the ordinary settings seam. */
+  settingsSet(request) {
+    return this.rpc("settingsSet", request);
+  }
+  /** Read one backwards history window for repair. */
+  page(request, signal) {
+    return this.rpc("page", request, signal);
+  }
+  /** Read a bounded transcript tail plus normalized status (capability `transcript-tail`). */
+  transcript(request) {
+    return this.rpc("transcript", request);
+  }
+  /** Archive one resolved Session in the target's Workspace registry (capability `session-archive`). */
+  archive(request) {
+    return this.rpc("archive", request);
+  }
+  /** Read the one-call Session digest (debug exposure only). */
+  debugDigest(request, signal) {
+    return this.rpc("debugDigest", request, signal);
+  }
+  /** Read what the model was last sent; bodies only on a user-owned debug pair. */
+  debugSnapshot(request, signal) {
+    return this.rpc("debugSnapshot", request, signal);
+  }
+  /** Read the target's incident store (list + patterns; debug exposure only). */
+  debugDiagnostics(request) {
+    return this.rpc("debugDiagnostics", request);
+  }
+  /**
+   * Open one descendant child's own stream (debug exposure only). Shares the
+   * `peer.follow` frame contract; the caller normally reads a bounded prefix.
+   * @param request - parent target, child id, and opening window.
+   * @param signal - caller cancellation closing the socket.
+   * @returns frames exactly as the host sends them.
+   */
+  async *followDebugChild(request, signal) {
+    yield* this.followOnce(request, signal, "peer/debugFollowChild");
+  }
+  /**
+   * Cheap reachability probe: one bounded `peer.state` read.
+   *
+   * A sleep, a cut link, or a dead host leaves a follow socket open and silent,
+   * so the follow loop cannot tell "the host is gone" from "the model is
+   * thinking" without an independent call. This answers only reachability:
+   * any response — including a structured error — means reachable; only a
+   * transport failure or the deadline means the host did not answer.
+   * @param target - resolved peer target.
+   * @param options - deadline and caller cancellation.
+   * @returns true when the host answered within the deadline; false when it did not.
+   */
+  async probe(target, options) {
+    const signals = [AbortSignal.timeout(options.timeoutMs)];
+    if (options.signal !== void 0) signals.push(options.signal);
+    try {
+      await this.rpc("state", { target }, AbortSignal.any(signals));
+      return true;
+    } catch (error) {
+      return !(error instanceof PeerBridgeError && error.code === "peer/target-unreachable");
+    }
+  }
+  /**
+   * Open one follow generation without reconnect handling.
+   * @param request - target and window options.
+   * @param signal - caller cancellation closing the socket.
+   * @returns frames exactly as the host sends them.
+   */
+  async *followOnce(request, signal, endpoint = "peer/follow") {
+    if (signal.aborted) return;
+    const seal = this.options.seal;
+    const sealing = seal !== void 0 && (this.options.requireSealedFollow === true || isPlainNonLoopback(this.endpoint));
+    if (sealing) {
+      if (this.sealedFollow === void 0) {
+        const negotiated = await this.handshake();
+        this.sealedFollow = negotiated.capabilities.includes("sealed-follow");
+      }
+      if (this.sealedFollow !== true) {
+        throw new PeerBridgeError("peer/follow-needs-update", "peer needs update for LAN follow", this.endpoint);
+      }
+    }
+    let sealedSeq = 0;
+    const socket = this.webSocketFactory(this.muxUrl(), this.headers);
+    const streamId = `peer-${randomToken()}`;
+    const queue = [];
+    let wake;
+    let closed = false;
+    let opened = false;
+    const openedSocket = () => opened;
+    let frameNumber = 0;
+    let cursor;
+    let integrity;
+    const notify = () => {
+      wake?.();
+      wake = void 0;
+    };
+    const onMessage = (event) => {
+      const text2 = messageText(event);
+      if (text2 === void 0) return;
+      let parsed;
+      try {
+        parsed = JSON.parse(text2);
+      } catch {
+        return;
+      }
+      if (typeof parsed !== "object" || parsed === null) return;
+      const frame = parsed;
+      if (frame.streamId !== streamId || frame.type !== "item" && frame.type !== "error" && frame.type !== "end") return;
+      let value = frame.type === "error" ? frame.error ?? frame.value : frame.value;
+      if (sealing && frame.type === "item") {
+        if (!isSealedFollowFrame(value)) {
+          integrity = new PeerBridgeError("peer/follow-integrity", "sealed follow frame expected", this.endpoint, { reason: "missing-seal" });
+          queue.length = 0;
+          closed = true;
+          notify();
+          socket.close();
+          return;
+        }
+        if (value.seq !== sealedSeq + 1) {
+          integrity = new PeerBridgeError("peer/follow-integrity", "sealed follow frame is out of order or replayed", this.endpoint, { reason: "sequence" });
+          queue.length = 0;
+          closed = true;
+          notify();
+          socket.close();
+          return;
+        }
+        try {
+          value = openFollowFrame(seal.pairId, seal.sealKey, streamId, value);
+          sealedSeq = frame.value.seq;
+        } catch {
+          integrity = new PeerBridgeError("peer/follow-integrity", "sealed follow frame failed authentication", this.endpoint, { reason: "tag" });
+          queue.length = 0;
+          closed = true;
+          notify();
+          socket.close();
+          return;
+        }
+      }
+      queue.push({ streamId, type: frame.type, value });
+      notify();
+    };
+    const onClose = () => {
+      closed = true;
+      notify();
+    };
+    const isClosed = () => closed;
+    const onAbort = () => {
+      closed = true;
+      notify();
+      socket.close();
+    };
+    const openTimer = setTimeout(onAbort, 1e4).unref();
+    const onOpen = () => {
+      clearTimeout(openTimer);
+      if (isClosed()) return;
+      try {
+        socket.send(JSON.stringify({ type: "open", streamId, endpoint, payload: { args: { request: sealing ? { ...request, sealed: true, sealStreamId: streamId } : request } } }));
+        opened = true;
+      } catch {
+        onAbort();
+      }
+    };
+    socket.addEventListener("message", onMessage);
+    socket.addEventListener("close", onClose);
+    socket.addEventListener("open", onOpen);
+    socket.addEventListener("error", onAbort);
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      while (!signal.aborted) {
+        if (integrity !== void 0) throw integrity;
+        const frame = queue.shift();
+        if (frame === void 0) {
+          if (isClosed()) {
+            if (this.boundedFollow === true && openedSocket()) yield gapAfter(cursor, "upstream-closed");
+            if (!openedSocket()) throw unreachable(this.endpoint);
+            return;
+          }
+          await new Promise((resolve4) => {
+            wake = resolve4;
+          });
+          continue;
+        }
+        if (frame.type === "item") {
+          if (typeof frame.value !== "object" || frame.value === null || !("type" in frame.value)) throw unreachable(this.endpoint);
+          const value = frame.value;
+          if (value.type === "gap" || value.type === "end") {
+            yield value;
+            return;
+          }
+          if ("cursor" in value) cursor = value.cursor;
+          try {
+            yield value;
+          } finally {
+            if (this.boundedFollow !== false && !isClosed() && !signal.aborted) {
+              try {
+                socket.send(JSON.stringify({ type: "item", streamId, value: { type: "ack", frame: ++frameNumber } }));
+              } catch {
+                onAbort();
+              }
+            }
+          }
+          continue;
+        }
+        if (frame.type === "error") {
+          throw decodeFailure(frame.value, this.endpoint);
+        }
+        if (this.boundedFollow === true) yield gapAfter(cursor, "upstream-closed");
+        return;
+      }
+    } finally {
+      clearTimeout(openTimer);
+      signal.removeEventListener("abort", onAbort);
+      socket.removeEventListener("message", onMessage);
+      socket.removeEventListener("close", onClose);
+      socket.removeEventListener("open", onOpen);
+      socket.removeEventListener("error", onAbort);
+      socket.close();
+      if (queue.length > 0) queue.length = 0;
+    }
+  }
+  /**
+   * Stream frames with automatic reconnect and durable-hole repair.
+   * @param request - target and window options.
+   * @param signal - caller cancellation; the only way to stop a healthy stream.
+   * @returns follow frames across reconnects; repair records precede the new snapshot.
+   */
+  async *follow(request, signal) {
+    let lastCursor;
+    let settled = false;
+    let boundSession;
+    let attempt = 0;
+    let gapAttempts = 0;
+    let recovering = false;
+    let recoveryThrough = -1;
+    while (!signal.aborted) {
+      let progressed = false;
+      let lost;
+      try {
+        for await (const frame of this.followOnce(request, signal)) {
+          if (frame.type === "gap") {
+            lost = frame;
+            break;
+          }
+          progressed = true;
+          if (frame.type === "snapshot") {
+            if (boundSession !== void 0 && frame.target.sessionId !== boundSession) {
+              yield { type: "end", reason: "target-detached" };
+              return;
+            }
+            boundSession = frame.target.sessionId;
+            settled = isSettledSnapshot(frame);
+            if (recovering && frame.cursor < recoveryThrough) {
+              throw new PeerBridgeError("peer/gap", "The follow snapshot is older than the required repair cut.", this.endpoint);
+            }
+            if (lastCursor !== void 0) {
+              const oldest = frame.records[0]?.seq ?? frame.cursor + 1;
+              if (oldest > lastCursor + 1) {
+                const target = { kind: "session", sessionId: frame.target.sessionId };
+                yield* this.repairForward(target, lastCursor, oldest, signal, recovering);
+              }
+            }
+            lastCursor = Math.max(lastCursor ?? -1, frame.cursor);
+            recovering = false;
+            recoveryThrough = -1;
+          } else if (frame.type === "event") {
+            if (frame.cursor > (lastCursor ?? -1)) gapAttempts = 0;
+            lastCursor = Math.max(lastCursor ?? -1, frame.cursor);
+            settled = false;
+          } else if (frame.type === "state") {
+            lastCursor = Math.max(lastCursor ?? -1, frame.cursor);
+            settled = frame.state.pendingAsks.length === 0 && frame.state.activeDescendants === 0 && frame.state.descendantsExact !== false && frame.state.latch === "idle";
+          }
+          yield frame;
+          if (frame.type === "end") return;
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        if (error instanceof PeerBridgeError) {
+          if (CALLER_TERMINAL_CODES.has(error.code)) throw error;
+          if (error.code === "peer/unavailable" && error.details.reason === "follow-capacity") {
+            throw new PeerBridgeError(error.code, "Peer follow is at capacity; back off before reopening.", this.endpoint, { reason: "follow-capacity" });
+          }
+          if (error.code === "peer/gap") lost = gapFromError(error.details.gap, lastCursor);
+        }
+      }
+      if (signal.aborted) return;
+      if (settled && lost !== void 0 && SETTLED_GAP_REASONS.has(lost.reason)) {
+        yield { type: "end", reason: "closed" };
+        return;
+      }
+      if (lost !== void 0 || recovering) {
+        recovering = true;
+        gapAttempts += 1;
+        if (lost !== void 0) {
+          recoveryThrough = Math.max(recoveryThrough, lost.toSeq ?? -1, lastCursor ?? -1);
+          yield lost;
+        }
+        if (gapAttempts > Math.min(this.maxReconnects ?? GAP_RECONNECT_LIMIT, GAP_RECONNECT_LIMIT)) {
+          throw new PeerBridgeError("peer/gap", "Peer follow could not repair history within the retry limit; retry following the same request.", this.endpoint);
+        }
+      }
+      attempt = recovering ? gapAttempts : progressed ? 1 : attempt + 1;
+      if (this.maxReconnects !== void 0 && attempt > this.maxReconnects) {
+        throw unreachable(this.endpoint);
+      }
+      await delay(backoffDelay(this.backoff, attempt), signal);
+    }
+  }
+  /**
+   * Fill a durable hole between two cursors by paging backwards from the newer cut.
+   * A hole the pages cannot prove contiguous emits `onWarning` with the missing range.
+   * @param target - resolved peer target.
+   * @param fromExclusive - last durable seq the caller already folded.
+   * @param toExclusive - first durable seq the caller is about to receive.
+   * @param signal - caller cancellation.
+   * @param strict - refuse incomplete repair after an explicit gap.
+   * @returns the missing records in ascending seq order.
+   */
+  async *repairForward(target, fromExclusive, toExclusive, signal, strict = false) {
+    const collected = [];
+    let throughSeq = toExclusive - 1;
+    let hole;
+    let pages = 0;
+    let complete = throughSeq <= fromExclusive;
+    while (pages < REPAIR_PAGE_LIMIT) {
+      if (signal.aborted || throughSeq <= fromExclusive) break;
+      const value = await this.page({ target, throughSeq, maxMessages: this.pageSize }, signal);
+      pages += 1;
+      if (value.records.length === 0) {
+        complete = !value.hasMore;
+        hole = { from: fromExclusive + 1, to: throughSeq + 1 };
+        break;
+      }
+      for (const record of value.records) {
+        if (record.seq > fromExclusive && record.seq < toExclusive) collected.push(record);
+      }
+      const oldest = value.records[0]?.seq;
+      if (oldest === void 0 || oldest <= fromExclusive + 1 || !value.hasMore) {
+        complete = true;
+        if (oldest !== void 0 && oldest > fromExclusive + 1) hole = { from: fromExclusive + 1, to: oldest };
+        break;
+      }
+      throughSeq = oldest - 1;
+    }
+    if (strict && !complete && !signal.aborted) throw new PeerBridgeError("peer/gap", "Peer history repair exceeded its page limit.", this.endpoint);
+    if (strict) hole = void 0;
+    if (!strict && hole === void 0 && !signal.aborted && throughSeq > fromExclusive) {
+      hole = { from: fromExclusive + 1, to: throughSeq + 1 };
+    }
+    if (hole !== void 0) this.options.onWarning?.(hole);
+    collected.sort((left, right) => left.seq - right.seq);
+    for (const record of collected) yield { type: "event", record, cursor: record.seq };
+  }
+  async rpc(method, args, signal, namespace = "peer") {
+    let last;
+    for (const candidate of this.endpoints) {
+      try {
+        const value = await this.rpcAt(candidate, method, args, signal, namespace);
+        this.endpoint = candidate;
+        noteEndpointHealth(candidate, true);
+        try {
+          this.options.onContact?.();
+        } catch {
+        }
+        return value;
+      } catch (error) {
+        if (!isTransportFailure(error)) throw error;
+        last = error;
+        noteEndpointHealth(candidate, false);
+        if (signal?.aborted === true) throw error;
+      }
+    }
+    throw last instanceof Error ? last : unreachable(this.endpoint);
+  }
+  /**
+   * Call one method on a different Typert namespace over the same carrier.
+   * Used by the native remote-execution tools (`peer.exec.*`), which ride the
+   * same pairing credential, seal, and endpoint failover as `peer.*`.
+   * @param namespace - wire namespace, e.g. `peer.exec`.
+   * @param method - method export name.
+   * @param request - the method's business request.
+   * @returns the decoded value.
+   */
+  callNamespace(namespace, method, request) {
+    return this.rpc(method, request, void 0, namespace);
+  }
+  async rpcAt(target, method, args, signal, namespace = "peer") {
+    const endpoint = `${target}/api/${namespace}/${method}`;
+    const envelope = {
+      type: "client-request",
+      rpcId: `peer-${randomToken()}`,
+      method: `${namespace}/${method}`,
+      // SRC-derived host descriptors name the business parameter `request`.
+      payload: { args: { request: args } }
+    };
+    const seal = this.options.seal;
+    const path = new URL(endpoint).pathname;
+    let response;
+    try {
+      if (seal !== void 0) {
+        const authorization = this.headers.authorization ?? this.headers.Authorization;
+        const sealed = buildSealedRequest({
+          pairId: seal.pairId,
+          sealKey: seal.sealKey,
+          ...authorization === void 0 ? {} : { authorization },
+          envelope,
+          method: "POST",
+          path
+        });
+        const headers = { ...this.headers };
+        delete headers.authorization;
+        delete headers.Authorization;
+        response = await this.fetchImpl(endpoint, {
+          method: "POST",
+          headers: { ...headers, ...sealed.headers },
+          body: sealed.body,
+          ...signal === void 0 ? {} : { signal }
+        });
+      } else {
+        response = await this.fetchImpl(endpoint, {
+          method: "POST",
+          headers: { "content-type": "application/json", ...this.headers },
+          body: JSON.stringify(envelope),
+          ...signal === void 0 ? {} : { signal }
+        });
+      }
+    } catch (error) {
+      throw unreachable(target, error);
+    }
+    if (!response.ok) {
+      throw new PeerBridgeError("peer/target-unreachable", `peer ${method} failed over HTTP ${String(response.status)}`, target, { endpoint: target });
+    }
+    let body;
+    try {
+      const raw = await response.json();
+      body = seal === void 0 ? raw : openSealedResponse(seal.pairId, seal.sealKey, "POST", path, raw);
+    } catch (error) {
+      throw unreachable(target, error);
+    }
+    const result = body?.result;
+    if (result?.ok !== true && result?.ok !== false) {
+      throw new PeerBridgeError("gateway/internal", `peer ${method} returned no result envelope`, target, { reason: "missing-result-envelope" });
+    }
+    if (result.ok) return result.value;
+    throw decodeFailure(result.error, target);
+  }
+  muxUrl() {
+    const url = new URL(this.endpoint);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    url.pathname = "/api/remote.mux";
+    url.search = "";
+    return url.toString();
+  }
+};
+function gapAfter(cursor, reason = "sequence-discontinuity") {
+  return { type: "gap", fromSeq: cursor === void 0 ? null : cursor + 1, toSeq: null, reason, resync: "refollow-and-page" };
+}
+function gapFromError(wire, cursor) {
+  const gap = gapAfter(cursor);
+  if (typeof wire !== "object" || wire === null || !("type" in wire) || wire.type !== "gap") return gap;
+  const fromSeq = "fromSeq" in wire && typeof wire.fromSeq === "number" && Number.isSafeInteger(wire.fromSeq) ? wire.fromSeq : gap.fromSeq;
+  const toSeq = "toSeq" in wire && typeof wire.toSeq === "number" && Number.isSafeInteger(wire.toSeq) ? wire.toSeq : null;
+  return { ...gap, fromSeq, toSeq };
+}
+function isSettledSnapshot(frame) {
+  const state = frame.state;
+  return frame.hasMore === false && state.pendingAsks.length === 0 && state.activeDescendants === 0 && state.descendantsExact !== false && state.latch === "idle";
+}
+var SETTLED_GAP_REASONS = /* @__PURE__ */ new Set([
+  "upstream-closed",
+  "idle-timeout",
+  "lifetime-limit"
+]);
+var ENDPOINT_HEALTH = /* @__PURE__ */ new Map();
+function endpointHealth(endpoint) {
+  return ENDPOINT_HEALTH.get(endpoint) ?? 0;
+}
+function noteEndpointHealth(endpoint, ok) {
+  const next = ok ? 0 : Math.min(endpointHealth(endpoint) + 1, 8);
+  if (next === 0) ENDPOINT_HEALTH.delete(endpoint);
+  else ENDPOINT_HEALTH.set(endpoint, next);
+}
+function isTransportFailure(error) {
+  if (!(error instanceof PeerBridgeError)) return true;
+  return error.code === "peer/target-unreachable" || error.code === "gateway/internal";
+}
+function isPlainNonLoopback(endpoint) {
+  try {
+    const url = new URL(endpoint);
+    if (url.protocol !== "http:") return false;
+    const host = url.hostname.toLowerCase();
+    return host !== "localhost" && host !== "127.0.0.1" && host !== "::1" && host !== "[::1]";
+  } catch {
+    return false;
+  }
+}
+function unreachable(endpoint, cause) {
+  const error = new PeerBridgeError("peer/target-unreachable", `peer target ${endpoint} is unreachable`, endpoint, { endpoint });
+  if (cause !== void 0) error.cause = cause;
+  return error;
+}
+function decodeFailure(value, endpoint) {
+  if (typeof value !== "object" || value === null) return unreachable(endpoint);
+  const record = value;
+  const code = typeof record.code === "string" ? record.code : "gateway/internal";
+  const message = typeof record.message === "string" ? record.message : "peer call failed";
+  const details = typeof record.details === "object" && record.details !== null ? record.details : {};
+  return new PeerBridgeError(code, message, endpoint, details);
+}
+function defaultWebSocket(url, headers) {
+  const ctor = Reflect.get(globalThis, "WebSocket");
+  if (ctor === void 0) throw new Error("peer client: no global WebSocket; inject one through PeerClientOptions.webSocket");
+  return headers === void 0 || Object.keys(headers).length === 0 ? new ctor(url) : new ctor(url, { headers });
+}
+function messageText(event) {
+  if (typeof event === "string") return event;
+  if (typeof event !== "object" || event === null) return void 0;
+  const data = Reflect.get(event, "data");
+  if (typeof data === "string") return data;
+  if (data instanceof Uint8Array) return new TextDecoder().decode(data);
+  if (data instanceof ArrayBuffer) return new TextDecoder().decode(new Uint8Array(data));
+  return void 0;
+}
+function randomToken() {
+  return globalThis.crypto.randomUUID();
+}
+function backoffDelay(backoff, attempt) {
+  const scaled = backoff.initialMs * backoff.factor ** Math.max(0, attempt - 1);
+  return Math.min(backoff.maxMs, Math.round(scaled));
+}
+function delay(ms, signal) {
+  return new Promise((resolve4) => {
+    if (signal.aborted) {
+      resolve4();
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve4();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve4();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 // src/peer-policy.ts
 var PEER_DESTRUCTIVE_TOOLS = Object.freeze([
   "peer_exec",
   "peer_fs_write",
   "peer_settings_set",
   "peer_update",
-  "peer_restart"
+  "peer_restart",
+  "peer_archive"
 ]);
 var DEFAULT_PEER_ALLOWED_WORKSPACES = Object.freeze(["~"]);
 var SELF_NAMES = /* @__PURE__ */ new Set(["self", "local", "localhost", "127.0.0.1"]);
@@ -9602,7 +10443,7 @@ function pairedDevices(pairingsPath) {
   return { aliases, nameToAlias };
 }
 function defaultPeerPairingsPath(env = process.env) {
-  const home = env.DSH_HOME !== void 0 && env.DSH_HOME !== "" ? env.DSH_HOME : resolve3(homedir2(), ".dsh");
+  const home = env.DSH_HOME !== void 0 && env.DSH_HOME !== "" ? env.DSH_HOME : resolve3(homedir3(), ".dsh");
   return resolve3(home, "pairings.yaml");
 }
 function expandWorkspace(value, home) {
@@ -9612,7 +10453,7 @@ function expandWorkspace(value, home) {
   return isAbsolute2(trimmed) ? normalize2(trimmed) : normalize2(resolve3(home, trimmed));
 }
 function resolvePeerPolicy(settings, options = {}) {
-  const home = options.home ?? homedir2();
+  const home = options.home ?? homedir3();
   const pairingsPath = options.pairingsPath ?? defaultPeerPairingsPath();
   const paired = pairedDevices(pairingsPath);
   const configuredDevices = (settings?.allowedDevices ?? []).map((entry) => entry.trim()).filter((entry) => entry !== "");
@@ -9678,7 +10519,7 @@ function workspacesAllowed(targets, policy, home) {
   if (targets.length === 0) return true;
   return targets.every((target) => policy.allowedWorkspaces.some((root) => pathUnderRoot(target, root, home)));
 }
-function decidePeerTool(toolName, args, policy, home = homedir2()) {
+function decidePeerTool(toolName, args, policy, home = homedir3()) {
   if (!toolName.startsWith("peer_")) return void 0;
   const record = stringArgs(args);
   const destructive = PEER_DESTRUCTIVE_TOOLS.includes(toolName);
@@ -9703,6 +10544,185 @@ function decidePeerTool(toolName, args, policy, home = homedir2()) {
     };
   }
   return { kind: "allow", reason: "within the Jarvis peer allowed devices and workspaces" };
+}
+var SESSION_WORKSPACE_TOOLS = /* @__PURE__ */ new Set([
+  "peer_ask",
+  "peer_answer",
+  "peer_read",
+  "peer_archive",
+  "peer_asks",
+  "peer_cancel",
+  "peer_switch_model",
+  "peer_dispatch",
+  "peer_create"
+]);
+function recordOf(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
+}
+function stringValue(value) {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : void 0;
+}
+function sessionQueryOf(args) {
+  const alias = stringValue(args.alias) ?? stringValue(args.device) ?? stringValue(args.peer) ?? stringValue(args.target) ?? stringValue(args.to);
+  const sessionId = stringValue(args.sessionId) ?? stringValue(args.session);
+  return {
+    ...alias === void 0 ? {} : { alias },
+    ...typeof args.device === "string" && args.device !== "" ? { device: args.device } : {},
+    ...sessionId === void 0 ? {} : { sessionId }
+  };
+}
+function isLocalTarget(alias) {
+  const lowered = alias.toLowerCase();
+  return lowered === "self" || lowered === "local";
+}
+function entryResolution(entry, source) {
+  if (entry === void 0) return { status: "absent", source };
+  const cwd = stringValue(entry.cwd);
+  const workspace = stringValue(entry.workspaceTitle) ?? stringValue(entry.workspaceId);
+  return {
+    status: "exists",
+    ...cwd === void 0 ? {} : { cwd },
+    ...workspace === void 0 ? {} : { workspace },
+    source
+  };
+}
+function sessionPageResolution(page, sessionId, source) {
+  const sessions = Array.isArray(page.sessions) ? page.sessions.map(recordOf) : [];
+  const match = sessionId === void 0 ? sessions.find((entry) => entry.bound === true) : sessions.find((entry) => entry.sessionId === sessionId);
+  if (match === void 0) {
+    if (sessionId !== void 0) return { status: "absent", source };
+    return { status: "absent", source };
+  }
+  return entryResolution(match, source);
+}
+async function resolveLocalSessionWorkspace(service, query) {
+  const sessionsFn = service.sessions;
+  if (typeof sessionsFn !== "function") return { status: "unknown", source: "unknown" };
+  let sessionId = query.sessionId;
+  const stateFn = service.state;
+  if (sessionId === void 0 && typeof stateFn === "function") {
+    try {
+      const state = recordOf(await withLocalPeer(() => Promise.resolve(
+        stateFn.call(service, { target: { kind: "alias", alias: "self" } })
+      )));
+      sessionId = stringValue(recordOf(state.target).sessionId);
+    } catch {
+    }
+  }
+  try {
+    const page = recordOf(await withLocalPeer(() => Promise.resolve(
+      sessionsFn.call(service, {
+        alias: "self",
+        ...sessionId === void 0 ? { limit: 100 } : { query: sessionId, limit: 10 }
+      })
+    )));
+    return sessionPageResolution(page, sessionId, sessionId === void 0 ? "peer_state" : "peer_sessions");
+  } catch {
+    return { status: "unknown", source: "unknown" };
+  }
+}
+async function resolveRemoteSessionWorkspace(options, query) {
+  const alias = query.alias ?? (query.device !== void 0 && isLocalTarget(query.device) ? query.device : void 0);
+  if (alias === void 0) return { status: "unknown", source: "unknown" };
+  if (isLocalTarget(alias)) {
+    const service = options.localService?.();
+    return service === void 0 ? { status: "unknown", source: "unknown" } : await resolveLocalSessionWorkspace(service, query);
+  }
+  let pairing;
+  let documentDevice;
+  try {
+    const loaded = loadCallerPairing(options.pairingsPath, alias);
+    pairing = loaded.pairing;
+    documentDevice = loaded.document.device;
+  } catch {
+    return { status: "unknown", source: "unknown" };
+  }
+  const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
+  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
+  const client = new PeerClient({
+    endpoint: pairing.endpoint,
+    ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },
+    device: options.device ?? documentDevice ?? pairing.peer,
+    headers,
+    ...seal === void 0 ? {} : { seal },
+    ...options.fetch === void 0 ? {} : { fetch: options.fetch }
+  });
+  const remoteAlias = dialAlias(pairing);
+  let sessionId = query.sessionId;
+  let stateConfirmed = false;
+  if (sessionId === void 0 && pairing.remoteSessionId !== void 0) {
+    sessionId = pairing.remoteSessionId;
+  }
+  try {
+    if (sessionId === void 0) {
+      try {
+        const state = recordOf(await client.state({ kind: "alias", alias: remoteAlias }));
+        const pinned = stringValue(recordOf(state.target).sessionId);
+        if (pinned !== void 0) {
+          sessionId = pinned;
+          stateConfirmed = true;
+        }
+      } catch {
+      }
+    }
+    const page = recordOf(await client.sessions({
+      alias: remoteAlias,
+      ...sessionId === void 0 ? { limit: 100 } : { query: sessionId, limit: 10 }
+    }));
+    const resolved = sessionPageResolution(page, sessionId, stateConfirmed ? "peer_state" : "peer_sessions");
+    if (resolved.status === "exists" || sessionId === void 0) return resolved;
+    try {
+      const state = recordOf(await client.state({ kind: "session", sessionId }));
+      if (stringValue(recordOf(state.target).sessionId) === sessionId) {
+        return { status: "exists", source: "peer_state" };
+      }
+    } catch {
+    }
+    return resolved;
+  } catch {
+    return { status: "unknown", source: "unknown" };
+  }
+}
+function createPeerSessionWorkspaceResolver(options) {
+  return async (query) => await resolveRemoteSessionWorkspace(options, query);
+}
+async function decidePeerToolAsync(toolName, args, policy, options = {}) {
+  const home = options.home ?? homedir3();
+  const base = decidePeerTool(toolName, args, policy, home);
+  if (base === void 0 || base.kind !== "allow") return base;
+  const record = stringArgs(args);
+  if (workspaceTargets(record).length > 0) return base;
+  if (!SESSION_WORKSPACE_TOOLS.has(toolName)) return base;
+  if (toolName === "peer_create" && stringValue(record.sessionId) === void 0) return base;
+  const query = sessionQueryOf(record);
+  if (query.alias === void 0 && query.device === void 0) {
+    return {
+      kind: "ask",
+      reason: `${toolName} targets an existing session but names no device alias to resolve its workspace`
+    };
+  }
+  const resolve4 = options.resolveSessionWorkspace;
+  if (resolve4 === void 0) {
+    return {
+      kind: "ask",
+      reason: `${toolName} targets an existing session; its workspace could not be resolved without a peer resolver`
+    };
+  }
+  const resolved = await resolve4(query);
+  if (resolved.status === "absent") return { kind: "allow", reason: "no existing session workspace to bound; target enforces create scope" };
+  if (resolved.status !== "exists" || resolved.cwd === void 0) {
+    return {
+      kind: "ask",
+      reason: `${toolName} targets an existing session whose workspace could not be resolved (${resolved.status}/${resolved.source})`
+    };
+  }
+  if (!workspacesAllowed([resolved.cwd], policy, home)) {
+    return {
+      kind: "ask",
+      reason: `${toolName} targets ${resolved.source} session workspace ${resolved.cwd} outside the Jarvis peer allowedWorkspaces list (${policy.allowedWorkspaces.join(", ")})`
+    };
+  }
+  return { kind: "allow", reason: `within the Jarvis peer allowed workspaces (resolved session workspace via ${resolved.source})` };
 }
 
 // src/index.ts
@@ -9840,12 +10860,12 @@ var Config = Schema.object({
   }).description("Local embedding endpoint."))
 });
 function expandHome(path) {
-  if (path === "~") return homedir3();
-  if (path.startsWith("~/")) return join7(homedir3(), path.slice(2));
+  if (path === "~") return homedir4();
+  if (path.startsWith("~/")) return join8(homedir4(), path.slice(2));
   return path;
 }
 function dshHome() {
-  return process.env.DSH_HOME ?? join7(homedir3(), ".dsh");
+  return process.env.DSH_HOME ?? join8(homedir4(), ".dsh");
 }
 function templateHeader(value) {
   const v = value.trim();
@@ -9853,12 +10873,12 @@ function templateHeader(value) {
   return /^\$\{credential:[A-Za-z_][A-Za-z0-9_]*\}$/u.test(v) ? v : `\${credential:${v}}`;
 }
 function localSkillNames(dir) {
-  if (!existsSync8(dir)) return [];
+  if (!existsSync9(dir)) return [];
   try {
     const names = [];
     for (const entry of readdirSync3(dir, { withFileTypes: true })) {
       if (entry.isDirectory()) {
-        if (existsSync8(join7(dir, entry.name, "SKILL.md"))) names.push(entry.name);
+        if (existsSync9(join8(dir, entry.name, "SKILL.md"))) names.push(entry.name);
       } else if (entry.isFile() && entry.name.endsWith(".md") && entry.name !== "SKILL.md") {
         names.push(entry.name.slice(0, -3));
       }
@@ -9869,15 +10889,15 @@ function localSkillNames(dir) {
   }
 }
 function localSkillSummaries(dir) {
-  if (!existsSync8(dir)) return [];
+  if (!existsSync9(dir)) return [];
   const out = [];
   try {
     for (const entry of readdirSync3(dir, { withFileTypes: true })) {
       let file;
-      if (entry.isDirectory() && existsSync8(join7(dir, entry.name, "SKILL.md"))) file = join7(dir, entry.name, "SKILL.md");
-      else if (entry.isFile() && entry.name.endsWith(".md")) file = join7(dir, entry.name);
+      if (entry.isDirectory() && existsSync9(join8(dir, entry.name, "SKILL.md"))) file = join8(dir, entry.name, "SKILL.md");
+      else if (entry.isFile() && entry.name.endsWith(".md")) file = join8(dir, entry.name);
       if (file === void 0) continue;
-      const text2 = readFileSync7(file, "utf8");
+      const text2 = readFileSync8(file, "utf8");
       const front = /^---\n([\s\S]*?)\n---/u.exec(text2)?.[1] ?? "";
       const nameMatch = /^name:\s*(.+)$/mu.exec(front);
       const descMatch = /^description:\s*(.+)$/mu.exec(front);
@@ -9905,8 +10925,8 @@ async function computeExcludedSkills(ctx, config, skillsDir) {
 }
 async function presetPlugins(config, ctx, workdir) {
   const hubUrl = config.hub.mcpUrl.trim() !== "" ? config.hub.mcpUrl.trim() : `${config.hub.url.replace(/\/+$/u, "")}/v1/worker-tools`;
-  const skillsDir = expandHomePath(config.skills.dir.trim() === "" ? join7(workdir, ".jarvis", "skills") : config.skills.dir);
-  const toolsDir = expandHomePath(config.tools.dir.trim() === "" ? join7(workdir, ".jarvis", "tools") : config.tools.dir);
+  const skillsDir = expandHomePath(config.skills.dir.trim() === "" ? join8(workdir, ".jarvis", "skills") : config.skills.dir);
+  const toolsDir = expandHomePath(config.tools.dir.trim() === "" ? join8(workdir, ".jarvis", "tools") : config.tools.dir);
   mkdirSync7(skillsDir, { recursive: true });
   mkdirSync7(toolsDir, { recursive: true });
   const excludedSkills = await computeExcludedSkills(ctx, config, skillsDir);
@@ -10076,8 +11096,8 @@ async function apply(ctx, loaderConfig) {
   if (!cfg().enabled) return;
   const workdir = expandHome(cfg().workdir);
   if (scopeOf(ctx) !== void 0) {
-    const skillsDir2 = expandHomePath(cfg().skills.dir.trim() === "" ? join7(workdir, ".jarvis", "skills") : cfg().skills.dir);
-    const toolsDir2 = expandHomePath(cfg().tools.dir.trim() === "" ? join7(workdir, ".jarvis", "tools") : cfg().tools.dir);
+    const skillsDir2 = expandHomePath(cfg().skills.dir.trim() === "" ? join8(workdir, ".jarvis", "skills") : cfg().skills.dir);
+    const toolsDir2 = expandHomePath(cfg().tools.dir.trim() === "" ? join8(workdir, ".jarvis", "tools") : cfg().tools.dir);
     await applyPresetScope(ctx, {
       workdir,
       skillsDir: skillsDir2,
@@ -10088,23 +11108,30 @@ async function apply(ctx, loaderConfig) {
     return;
   }
   mkdirSync7(workdir, { recursive: true });
-  const skillsDir = expandHomePath(cfg().skills.dir.trim() === "" ? join7(workdir, ".jarvis", "skills") : cfg().skills.dir);
-  const toolsDir = expandHomePath(cfg().tools.dir.trim() === "" ? join7(workdir, ".jarvis", "tools") : cfg().tools.dir);
+  const skillsDir = expandHomePath(cfg().skills.dir.trim() === "" ? join8(workdir, ".jarvis", "skills") : cfg().skills.dir);
+  const toolsDir = expandHomePath(cfg().tools.dir.trim() === "" ? join8(workdir, ".jarvis", "tools") : cfg().tools.dir);
   mkdirSync7(skillsDir, { recursive: true });
   mkdirSync7(toolsDir, { recursive: true });
   seedShippedSkills(skillsDir);
   const settingsNamespace = ctx.fiber?.entry?.options?.id ?? "enpoi-jarvis";
   const capabilityOwnership = capabilityOwnershipFile(dshHome());
-  const stateFile = join7(dshHome(), "jarvis", "state.json");
+  const stateFile = join8(dshHome(), "jarvis", "state.json");
   const state = new StateStore(stateFile);
   if (ctx.get("jarvisPeerPolicy") === void 0) {
     try {
+      const peerSessionWorkspace = createPeerSessionWorkspaceResolver({
+        pairingsPath: defaultPeerPairingsPath(),
+        localService: () => ctx.get("peerService")
+      });
       ctx.provide("jarvisPeerPolicy", {
-        decide: (input) => {
+        decide: async (input) => {
           if (input.seat !== "jarvis") return void 0;
           const peer = cfg().peer ?? { allowedDevices: [], allowedWorkspaces: ["~"], allowDestructive: false };
           const policy = resolvePeerPolicy(peer, { pairingsPath: defaultPeerPairingsPath() });
-          return decidePeerTool(input.toolName, input.arguments, policy);
+          return await decidePeerToolAsync(input.toolName, input.arguments, policy, {
+            home: homedir4(),
+            resolveSessionWorkspace: peerSessionWorkspace
+          });
         }
       });
     } catch {
@@ -10397,7 +11424,7 @@ async function apply(ctx, loaderConfig) {
     },
     presetId: PRESET_ID,
     workdir,
-    auditFile: join7(dshHome(), "jarvis", "audit", "tool-calls.jsonl"),
+    auditFile: join8(dshHome(), "jarvis", "audit", "tool-calls.jsonl"),
     settings: () => {
       const tools = cfg().tools;
       return {
@@ -10685,7 +11712,7 @@ async function apply(ctx, loaderConfig) {
       skillsDir,
       toolsDir,
       changes: recentChanges.slice(0, 20),
-      memory: { ...memoryStats, codingStore: process.env.DSH_MEMORY_DB ?? join7(dshHomePath(), "memory.db"), searchOtherStores: cfg().memory.searchOtherStores }
+      memory: { ...memoryStats, codingStore: process.env.DSH_MEMORY_DB ?? join8(dshHomePath(), "memory.db"), searchOtherStores: cfg().memory.searchOtherStores }
     };
   };
   const settingsService = ctx.get("settings");
@@ -10889,7 +11916,7 @@ async function resolveBearer(ctx, config) {
   return env === void 0 || env === "" ? void 0 : env;
 }
 function isInstalled(home = dshHome()) {
-  return existsSync8(join7(home, "jarvis"));
+  return existsSync9(join8(home, "jarvis"));
 }
 var ORCHESTRATION_NAMESPACE2 = ORCHESTRATION_NS2;
 export {

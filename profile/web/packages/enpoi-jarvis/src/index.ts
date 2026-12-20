@@ -39,7 +39,7 @@ import { applyPresetScope, dshHomePath, expandHomePath, readToolManifest, resolv
 import { DEFAULT_NOTES_EXTRACTORS, normalizeExtractors, type ContextExtractorRule } from './context-extract.ts'
 import { resolveNotesSettings } from './notes-injection.ts'
 import { normalizePrices, type ModelPrice } from './usage.ts'
-import { decidePeerTool, defaultPeerPairingsPath, resolvePeerPolicy } from './peer-policy.ts'
+import { createPeerSessionWorkspaceResolver, decidePeerToolAsync, defaultPeerPairingsPath, resolvePeerPolicy } from './peer-policy.ts'
 
 /** Stable Cordis plugin name. */
 export const name = 'enpoi-jarvis'
@@ -502,12 +502,19 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   // otherwise; destructive peer-admin stays ask unless the operator opted in.
   if (ctx.get('jarvisPeerPolicy') === undefined) {
     try {
+      const peerSessionWorkspace = createPeerSessionWorkspaceResolver({
+        pairingsPath: defaultPeerPairingsPath(),
+        localService: () => ctx.get('peerService') as never,
+      })
       ctx.provide('jarvisPeerPolicy', {
-        decide: (input: { toolName: string; arguments?: unknown; seat?: string }) => {
+        decide: async (input: { toolName: string; arguments?: unknown; seat?: string }) => {
           if (input.seat !== 'jarvis') return undefined
           const peer = cfg().peer ?? { allowedDevices: [], allowedWorkspaces: ['~'], allowDestructive: false }
           const policy = resolvePeerPolicy(peer, { pairingsPath: defaultPeerPairingsPath() })
-          return decidePeerTool(input.toolName, input.arguments, policy)
+          return await decidePeerToolAsync(input.toolName, input.arguments, policy, {
+            home: homedir(),
+            resolveSessionWorkspace: peerSessionWorkspace,
+          })
         },
       })
     } catch { /* a host without the seam keeps the base unknown-tools ask */ }

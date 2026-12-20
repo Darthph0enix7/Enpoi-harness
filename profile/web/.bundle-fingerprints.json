@@ -8,10 +8,10 @@
       "compiler": "0.25.12"
     },
     "enpoi-capabilities": {
-      "sourceInputs": "27fa1402074836659ab1de2f25826f2e34fd4f70dda7d9b607431dcb4b5cc670",
-      "outputSha": "6d4a6a064b22bdbb55e8e4462b26815126ffe5bdba591dc62b44314b8409772d",
+      "sourceInputs": "d1f189a017a55c9af7a9d615899df37eef20c4c0496b5a16d88d4ad156ca55e2",
+      "outputSha": "129d20b9a48cb60035a56e205a3c17b61525b11e638b5fb862453bc5fd4c1f25",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.25.12"
+      "compiler": "0.28.2"
     },
     "enpoi-cascade": {
       "sourceInputs": "efeba53b5fc504639932d07455f75e97fb31bed62c9f4faa550ec3f527cb8871",
@@ -105,10 +105,10 @@
       "compiler": "0.25.12"
     },
     "enpoi-jarvis": {
-      "sourceInputs": "87176c9327acee55863a53ca9f229c4d60d21288e6227326590cb1545174e878",
-      "outputSha": "1c273f04ff2507017ccf2551b26d9a859e81d231787e4772f9164fb4f9fdc39a",
+      "sourceInputs": "4de4de0daa988e8bf2c871e99e16860efa1e5ce616a2e7e3a6d1dbe51dd8ab80",
+      "outputSha": "26e96f3338d1c155b687088f70413b750daa70591d348b7d3c685edd77820512",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.25.12"
+      "compiler": "0.28.2"
     },
     "enpoi-jarvis-worker": {
       "sourceInputs": "0c2b855a402904c1c0286d6eed8ecdde2f762cdc0d0a537f0e1fa92517aec858",
@@ -147,10 +147,10 @@
       "compiler": "0.25.12"
     },
     "enpoi-peer-bridge": {
-      "sourceInputs": "6220ca8b0b43bc6ef0ec5a795d51b9533a9ac69be62be110b85120760ae482e6",
-      "outputSha": "7ee1104bc31efed12b8843b4f3b255144eed2fbd96032f05c035de782ed4d623",
+      "sourceInputs": "287aa6ae45f383697141c65699cd2de841314b0e581c3baf9b038614003daf03",
+      "outputSha": "1769df3b7101cd93f3b5d37f2332cf25cc3ed1827c5ed665d692c68a3004f9cc",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.25.12"
+      "compiler": "0.28.2"
     },
     "enpoi-peer-carrier": {
       "sourceInputs": "2935d4c7c91e9fa2f1927f54a58ca8f8ff4ed3483513259fb3908c5526b1dbc6",

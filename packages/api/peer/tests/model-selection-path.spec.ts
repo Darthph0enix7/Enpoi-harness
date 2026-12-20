@@ -48,6 +48,8 @@ function boot(): Harness {
     '    sessionId: s1',
     '    insecure: true',
     '    create: {}',
+    '    allowedWorkspaces:',
+    `      - ${root}`,
     '    routing:',
     '      allowSwitch: idle-only',
     "      allowModels: ['scripted/*']",
@@ -74,7 +76,7 @@ function boot(): Harness {
     },
   } as never)
   ctx.provide('sessionQuery', {
-    observeSession: async () => ({ cursor: 0, events: [], projections: undefined, [Symbol.dispose]: () => {} }),
+    observeSession: async () => ({ header: { id: 's1', cwd: root }, cursor: 0, events: [], projections: undefined, [Symbol.dispose]: () => {} }),
     listSessions: async () => [],
   } as never)
   ctx.provide('peerRouting', new FixedRouting() as never)

@@ -123,8 +123,21 @@ describe('peer_device_info', () => {
       prepared: false,
       sleepMode: 'awake',
     })
-    expect(calls.map(call => call.path)).toEqual(['/api/peer/handshake', '/api/peer.admin/info'])
+    expect(calls.map(call => call.path)).toEqual([
+      '/api/peer/handshake', '/api/peer.admin/info', '/api/peer.exec/sysinfo', '/api/peer.exec/handshake',
+    ])
     expect(calls[1]?.body.method).toBe('peer.admin/info')
+    expect(result.identity).toMatchObject({
+      role: 'worker', workerHost: 'callera', targetAlias: 'hostb', targetDevice: 'hostb', targetIsSelf: false,
+      source: 'peer.admin', hubOwner: 'hub', operatorOwner: 'hub',
+    })
+    expect(result.snapshot).toMatchObject({
+      identity: { workerHost: 'callera', targetAlias: 'hostb', targetIsSelf: false },
+      stable: { os: 'Linux', arch: 'x64', harnessVersion: '0.2.3-enpoi.2.60' },
+      dynamic: { online: true },
+      redaction: { homeAlias: '~', secretsIncluded: false, envIncluded: false },
+    })
+    expect(result.snapshot).toMatchObject({ freshness: { stale: false } })
   })
 
   it('reads this device from the local updater when device is self or omitted', async () => {
@@ -145,7 +158,57 @@ describe('peer_device_info', () => {
     })
     const result = await tools.get('peer_device_info')!.execute({ device: 'self' }, {})
     expect(result).toMatchObject({ ok: true, device: 'self', self: true, version: '0.2.3-enpoi.2.59', channel: 'stable', updateState: 'available' })
+    expect(result.identity).toMatchObject({
+      role: 'worker', workerHost: 'callera', targetAlias: 'self', targetDevice: 'callera', targetIsSelf: true,
+      source: 'local', hubOwner: 'hub', operatorOwner: 'hub',
+    })
+    expect(result.snapshot).toMatchObject({
+      identity: { targetAlias: 'self', targetIsSelf: true },
+      stable: { harnessVersion: '0.2.3-enpoi.2.59', harnessChannel: 'stable', workspaces: ['~'] },
+      dynamic: { online: true },
+      freshness: { stale: false },
+      redaction: { homeAlias: '~', secretsIncluded: false, envIncluded: false },
+    })
     expect(calls).toHaveLength(0)
+  })
+
+  it('builds a redacted remote snapshot from admin info, sysinfo, and exec workspace roots', async () => {
+    const { tools } = setup((path) => {
+      if (path === '/api/peer/handshake') return rpcResponse(HANDSHAKE)
+      if (path === '/api/peer.admin/info') return rpcResponse(INFO)
+      if (path === '/api/peer.exec/sysinfo') {
+        return rpcResponse({
+          os: 'Linux', platform: 'linux', release: '6.8', arch: 'x64', cpus: 12, memoryBytes: 68719476736,
+          harnessVersion: '0.2.3-enpoi.2.60', nodeVersion: 'v24.22.3', home: '/home/alice',
+          user: 'alice', path: '/home/alice/.local/bin:/usr/bin', hostname: 'private-host',
+          pathTools: { git: '/usr/bin/git', node: '/usr/bin/node' },
+          packageManagers: { pnpm: '/usr/bin/pnpm', npm: false },
+        })
+      }
+      if (path === '/api/peer.exec/handshake') {
+        return rpcResponse({ workspaceRoots: ['/home/alice/work', '/srv/shared'], mode: 'ask' })
+      }
+      return rpcResponse({})
+    })
+    const result = await tools.get('peer_device_info')!.execute({ device: 'hostb' }, {})
+    expect(result).toMatchObject({
+      ok: true,
+      identity: { workerHost: 'callera', targetAlias: 'hostb', targetDevice: 'hostb', targetIsSelf: false, source: 'peer.admin' },
+      snapshot: {
+        stable: {
+          os: 'Linux', arch: 'x64', cpuCount: 12, memoryBytes: 68719476736,
+          runtimes: ['node v24.22.3', 'harness 0.2.3-enpoi.2.60', 'pnpm'],
+          harnessVersion: '0.2.3-enpoi.2.60', workspaces: ['~/work', '/srv/shared'],
+        },
+        dynamic: { online: true, uptimeSec: 3600, sleepMode: 'awake' },
+        redaction: { homeAlias: '~', secretsIncluded: false, envIncluded: false },
+      },
+    })
+    const text = JSON.stringify(result)
+    expect(text).not.toContain('/home/alice')
+    expect(text).not.toContain('alice')
+    expect(text).not.toContain('/usr/bin')
+    expect(text).not.toContain('private-host')
   })
 
   it('tells the operator to update once locally when the target is too old', async () => {
