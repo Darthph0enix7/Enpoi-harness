@@ -1035,7 +1035,7 @@ describe('model-group failover', () => {
     expect(stderr.text()).toContain('link 1 chain-a/m-a → RETRYABLE (TIMEOUT) → link 2 chain-b/m-b')
   })
 
-  it('keeps an idle-looking link alive past the pre-commit budget on raw provider activity', async () => {
+  it('cuts a keepalive-only link at its pre-commit budget and fails over (W122)', async () => {
     vi.useFakeTimers()
     const ctx = new Context()
     await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0, firstByteTimeoutMs: 15_000 })
@@ -1052,15 +1052,16 @@ describe('model-group failover', () => {
       chain: 'paced',
       messages: [],
     }))
-    // Four keepalives keep the attempt alive for 20s, past the 15s budget;
-    // only then does it answer.
-    await vi.advanceTimersByTimeAsync(20_000)
+    // Keepalive bytes are not semantic output: the 15s first-byte ceiling is
+    // hard, so four keepalives at 5s intervals no longer keep the link alive
+    // past it and the chain fails over to the answering member.
+    await vi.advanceTimersByTimeAsync(15_000)
     const chunks = await draining
 
-    expect(chunks).toStrictEqual(SCRIPT)
+    expect(chunks).toEqual(answeredBy('chain-b', 'm-b'))
     expect(pulsing.calls).toHaveLength(1)
-    expect(fallback.calls).toHaveLength(0)
-    expect(stderr.text()).not.toContain('[model-chain] paced')
+    expect(fallback.calls).toHaveLength(1)
+    expect(stderr.text()).toContain('link 1 chain-a/m-a → RETRYABLE (TIMEOUT) → link 2 chain-b/m-b')
   })
 
   it('streams reasoning to the consumer before any answer arrives', async () => {
@@ -1732,7 +1733,12 @@ describe('model-group failover', () => {
     const lateButActive = new PulsingAdapter(2, 8_000)
     ctx.llm.registerAdapter(['chain-a'], slowFailure)
     ctx.llm.registerAdapter(['chain-b'], lateButActive)
-    provideChains(ctx, id => id === 'late-start' ? group('late-start', ['chain-a', 'm-a'], ['chain-b', 'm-b']) : undefined)
+    // The group allows the first link enough first-byte room to stay alive on
+    // keepalives for 55s before its own SERVER failure; the second link then
+    // starts after the overall 60s chain-start budget has nearly elapsed.
+    provideChains(ctx, id => id === 'late-start'
+      ? { ...group('late-start', ['chain-a', 'm-a'], ['chain-b', 'm-b']), firstByteTimeoutMs: 60_000 }
+      : undefined)
     const stderr = captureStderr()
 
     const draining = collect(ctx.llm.stream({
