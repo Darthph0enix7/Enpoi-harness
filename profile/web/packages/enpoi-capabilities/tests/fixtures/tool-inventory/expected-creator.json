@@ -4,7 +4,7 @@
   "captureSource": "apps/web/tests/keyless-tool-inventory.e2e.ts",
   "captureReceipt": {
     "version": "0.2.3-enpoi.2",
-    "head": "e00dedec29c032e6b9d88b0f0b45c46645fc2dd0",
+    "head": "1fa9e6d70eae1c55c4a666e3863490452d813323",
     "profileFingerprints": {
       "dsh-enpoi-agent-switch": {
         "dir": "enpoi-agent-switch",
@@ -308,11 +308,11 @@
   "captureClientBuild": {
     "artifacts": {
       "fileCount": 413,
-      "sha256": "c48850d91043763fa78fc424c0ec5c0a1c0a556700f77db0a120ee58c9e7cb3f"
+      "sha256": "e7dc2acf31cef18017349debcfabeb9f0382eefbbf7fb1f214c5278c7bb7c16d"
     },
     "environment": {
       "DSH_CLIENT_BUILD_PROFILE": "official",
-      "DSH_CLIENT_COMMIT_HASH": "e00dede",
+      "DSH_CLIENT_COMMIT_HASH": "1fa9e6d",
       "DSH_CLIENT_TITLE": "DeepSeek Harness",
       "DSH_CLIENT_VERSION": "0.2.3-enpoi.2"
     }
