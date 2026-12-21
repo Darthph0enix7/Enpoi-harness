@@ -885,6 +885,206 @@ prune_orphaned_update_artifacts
   })
 })
 
+describe.skipIf(win32)('version retention and consumed-download hygiene', () => {
+  it('defaults K=1: keeps only the active tree and drops replaced trees and their bases', () => {
+    const prefix = join(scratch(), 'prefix')
+    const home = join(prefix, 'home')
+    const harness = join(prefix, 'harness')
+    mkdirSync(home, { recursive: true })
+    for (const name of ['1', '2', '3']) {
+      write(harness, `${name}/.dsh-install-complete`, `{"version":"${name}"}\n`)
+      write(harness, `.bases/${name}.tar`, `base ${name}\n`)
+      write(harness, `.bases/work/${name}/merge/file.txt`, `work ${name}\n`)
+    }
+    symlinkSync('2', join(harness, 'current'))
+    const result = runLib(String.raw`
+PREFIX="$PREFIX_DIR"; DSH_HOME="$HOME_DIR"; NODE="$NODE_BIN"
+LOG_FILE="$PREFIX/harness/lifecycle.log"
+prune_versions 2 1
+`, { PREFIX_DIR: prefix, HOME_DIR: home, NODE_BIN: process.execPath })
+    expect(result.status, result.stderr).toBe(0)
+    expect(existsSync(join(harness, '2/.dsh-install-complete'))).toBe(true)
+    expect(existsSync(join(harness, '1'))).toBe(false)
+    expect(existsSync(join(harness, '3'))).toBe(false)
+    expect(existsSync(join(harness, '.bases/2.tar'))).toBe(true)
+    expect(existsSync(join(harness, '.bases/1.tar'))).toBe(false)
+    expect(existsSync(join(harness, '.bases/3.tar'))).toBe(false)
+    expect(existsSync(join(harness, '.bases/work/2/merge/file.txt'))).toBe(true)
+    expect(existsSync(join(harness, '.bases/work/1'))).toBe(false)
+    const logText = readFileSync(join(harness, 'lifecycle.log'), 'utf8')
+    expect(logText).toContain('pruning old version 1 (retention K=1')
+    expect(logText).toContain('retention: kept 1 version tree(s) (K=1); pruned 2')
+  })
+
+  it('keeps the previous tree only when K >= 2 and never prunes the active current target', () => {
+    const prefix = join(scratch(), 'prefix')
+    const home = join(prefix, 'home')
+    const harness = join(prefix, 'harness')
+    mkdirSync(home, { recursive: true })
+    for (const name of ['1', '2', '3']) {
+      write(join(harness, name), '.dsh-install-complete', `{"version":"${name}"}\n`)
+    }
+    symlinkSync('2', join(harness, 'current'))
+    const result = runLib(String.raw`
+PREFIX="$PREFIX_DIR"; DSH_HOME="$HOME_DIR"; NODE="$NODE_BIN"
+DSH_KEEP_VERSIONS=2 prune_versions 2 1
+`, { PREFIX_DIR: prefix, HOME_DIR: home, NODE_BIN: process.execPath })
+    expect(result.status, result.stderr).toBe(0)
+    expect(existsSync(join(harness, '2/.dsh-install-complete'))).toBe(true)
+    expect(existsSync(join(harness, '1/.dsh-install-complete'))).toBe(true)
+    expect(existsSync(join(harness, '3'))).toBe(false)
+
+    // Even a caller that hands prune_versions only an old keep1 must never
+    // remove the tree current points at.
+    const pinned = runLib(String.raw`
+PREFIX="$PREFIX_DIR"; DSH_HOME="$HOME_DIR"; NODE="$NODE_BIN"
+DSH_KEEP_VERSIONS=1 prune_versions 1 ""
+printf 'CURRENT=%s\n' "$(readlink "$PREFIX/harness/current")"
+`, { PREFIX_DIR: prefix, HOME_DIR: home, NODE_BIN: process.execPath })
+    expect(pinned.status, pinned.stderr).toBe(0)
+    expect(pinned.stdout).toContain('CURRENT=2')
+    expect(existsSync(join(harness, '2/.dsh-install-complete'))).toBe(true)
+  })
+
+  it('defaults KEEP_FAILED=0: failed trees are dropped instead of hoarded', () => {
+    const prefix = join(scratch(), 'prefix')
+    const home = join(prefix, 'home')
+    const harness = join(prefix, 'harness')
+    mkdirSync(home, { recursive: true })
+    for (const name of ['2.failed-20260101-000001', '2.failed-20260102-000002', '2.failed-20260103-000003']) {
+      write(harness, `${name}/tree.txt`, `${name}\n`)
+    }
+    const all = runLib(String.raw`
+PREFIX="$PREFIX_DIR"; DSH_HOME="$HOME_DIR"; NODE="$NODE_BIN"
+prune_failed_versions
+`, { PREFIX_DIR: prefix, HOME_DIR: home, NODE_BIN: process.execPath })
+    expect(all.status, all.stderr).toBe(0)
+    expect(readdirSync(harness).filter(name => name.includes('.failed-'))).toEqual([])
+
+    for (const name of ['2.failed-20260101-000001', '2.failed-20260102-000002']) {
+      write(harness, `${name}/tree.txt`, `${name}\n`)
+    }
+    const keepOne = runLib(String.raw`
+PREFIX="$PREFIX_DIR"; DSH_HOME="$HOME_DIR"; NODE="$NODE_BIN"
+DSH_KEEP_FAILED=1 prune_failed_versions
+`, { PREFIX_DIR: prefix, HOME_DIR: home, NODE_BIN: process.execPath })
+    expect(keepOne.status, keepOne.stderr).toBe(0)
+    expect(readdirSync(harness).filter(name => name.includes('.failed-'))).toHaveLength(1)
+  })
+
+  it('removes consumed release downloads and downloader side channels, keeping .download-fast.mjs', () => {
+    const prefix = join(scratch(), 'prefix')
+    const home = join(prefix, 'home')
+    const cache = join(prefix, 'harness/.cache')
+    mkdirSync(join(cache, 'dsh-harness-1.2.3-linux-x64.tar.gz.chunks'), { recursive: true })
+    mkdirSync(join(cache, 'archive-stable-abc.tar.gz.chunks'), { recursive: true })
+    write(cache, 'dsh-harness-1.2.3-linux-x64.tar.gz', 'archive\n')
+    write(cache, 'dsh-harness-1.2.3-linux-x64.tar.gz.sha256', 'hash\n')
+    write(cache, 'dsh-harness-1.2.3-linux-x64.tar.gz.progress', '100%\n')
+    write(cache, 'dsh-harness-1.2.3-linux-x64.tar.gz.chunks/part-0', 'bytes\n')
+    write(cache, 'archive-stable-abc.tar.gz', 'source archive\n')
+    write(cache, 'archive-stable-abc.tar.gz.sha256', 'hash\n')
+    write(cache, 'archive-stable-abc.tar.gz.chunks/part-0', 'bytes\n')
+    write(cache, '.download-fast.mjs', '// engine\n')
+    write(cache, 'manifest-linux-x64-1.json.gz', 'manifest\n')
+    write(cache, 'diff-linux-x64-1-2.tar.gz', 'diff\n')
+    mkdirSync(home, { recursive: true })
+    const result = runLib(String.raw`
+PREFIX="$PREFIX_DIR"; DSH_HOME="$HOME_DIR"; NODE="$NODE_BIN"
+prune_consumed_downloads
+`, { PREFIX_DIR: prefix, HOME_DIR: home, NODE_BIN: process.execPath })
+    expect(result.status, result.stderr).toBe(0)
+    expect(existsSync(join(cache, 'dsh-harness-1.2.3-linux-x64.tar.gz'))).toBe(false)
+    expect(existsSync(join(cache, 'dsh-harness-1.2.3-linux-x64.tar.gz.sha256'))).toBe(false)
+    expect(existsSync(join(cache, 'dsh-harness-1.2.3-linux-x64.tar.gz.progress'))).toBe(false)
+    expect(existsSync(join(cache, 'dsh-harness-1.2.3-linux-x64.tar.gz.chunks'))).toBe(false)
+    expect(existsSync(join(cache, 'archive-stable-abc.tar.gz'))).toBe(false)
+    expect(existsSync(join(cache, 'archive-stable-abc.tar.gz.sha256'))).toBe(false)
+    expect(existsSync(join(cache, 'archive-stable-abc.tar.gz.chunks'))).toBe(false)
+    expect(existsSync(join(cache, '.download-fast.mjs'))).toBe(true)
+    // Release metadata/diff archives are not consumed downloads.
+    expect(existsSync(join(cache, 'manifest-linux-x64-1.json.gz'))).toBe(true)
+    expect(existsSync(join(cache, 'diff-linux-x64-1-2.tar.gz'))).toBe(true)
+  })
+
+  it('orphan sweep reaps stale cached downloads only when no live run owns the cache', () => {
+    const prefix = join(scratch(), 'prefix')
+    const harness = join(prefix, 'harness')
+    const cache = join(harness, '.cache')
+    mkdirSync(cache, { recursive: true })
+    const old = new Date(Date.now() - 3600_000)
+    const stale = [
+      join(cache, 'dsh-harness-9.9.9-linux-x64.tar.gz'),
+      join(cache, 'dsh-harness-9.9.9-linux-x64.tar.gz.sha256'),
+      join(cache, 'archive-old-abc.tar.gz'),
+    ]
+    for (const file of stale) {
+      writeFileSync(file, 'stale\n')
+      utimesSync(file, old, old)
+    }
+    const dead = runLib(String.raw`
+PREFIX="$PREFIX_DIR"
+prune_orphaned_update_artifacts
+`, { PREFIX_DIR: prefix })
+    expect(dead.status, dead.stderr).toBe(0)
+    for (const file of stale) expect(existsSync(file)).toBe(false)
+
+    const live = spawn('sleep', ['30'])
+    sleepers.push(live)
+    const liveArchive = join(cache, 'dsh-harness-8.8.8-linux-x64.tar.gz')
+    const liveSource = join(cache, 'archive-live-abc.tar.gz')
+    for (const file of [liveArchive, liveSource]) {
+      writeFileSync(file, 'live\n')
+      utimesSync(file, old, old)
+    }
+    writeFileSync(join(harness, '.update-run.json'), `{"runId":"t","pid":${String(live.pid)},"mode":"one-shot","step":1,"steps":9,"phase":"running","startedAt":"x","logPath":"/dev/null","version":"","target":""}\n`)
+    const kept = runLib(String.raw`
+PREFIX="$PREFIX_DIR"
+prune_orphaned_update_artifacts
+`, { PREFIX_DIR: prefix })
+    expect(kept.status, kept.stderr).toBe(0)
+    expect(existsSync(liveArchive)).toBe(true)
+    expect(existsSync(liveSource)).toBe(true)
+  })
+
+  it('prunes stale .backup-* to the newest completed snapshot and pins a pending staged-apply backup', () => {
+    const prefix = join(scratch(), 'prefix')
+    const profile = join(scratch(), 'profile')
+    const harness = join(prefix, 'harness')
+    mkdirSync(harness, { recursive: true })
+    mkdirSync(profile, { recursive: true })
+    const base = Math.floor(Date.now() / 1000) - 100000
+    for (let index = 0; index < 4; index += 1) {
+      const dir = join(harness, `.backup-2026010${index}-000000`)
+      mkdirSync(dir, { recursive: true })
+      utimesSync(dir, base + index, base + index)
+      const patch = join(profile, `cordis.patch.yml.backup-2026010${index}-000000`)
+      writeFileSync(patch, `patch ${index}\n`)
+      utimesSync(patch, base + index, base + index)
+    }
+    const pinned = join(harness, '.backup-20260100-000000')
+    writeFileSync(join(harness, '.staged-apply-backup.json'), `${JSON.stringify({ backupDir: pinned })}\n`)
+    const first = runLib(String.raw`
+PREFIX="$PREFIX_DIR"; PROFILE_DIR="$PROFILE_DIR"; NODE="$NODE_BIN"
+prune_update_artifacts
+`, { PREFIX_DIR: prefix, PROFILE_DIR: profile, NODE_BIN: process.execPath })
+    expect(first.status, first.stderr).toBe(0)
+    expect(readdirSync(harness).filter(name => name.startsWith('.backup-')).sort()).toEqual([
+      '.backup-20260100-000000',
+      '.backup-20260103-000000',
+    ])
+    expect(readdirSync(profile).filter(name => name.includes('.backup-'))).toHaveLength(4)
+
+    rmSync(join(harness, '.staged-apply-backup.json'))
+    const second = runLib(String.raw`
+PREFIX="$PREFIX_DIR"; PROFILE_DIR="$PROFILE_DIR"; NODE="$NODE_BIN"
+prune_update_artifacts
+`, { PREFIX_DIR: prefix, PROFILE_DIR: profile, NODE_BIN: process.execPath })
+    expect(second.status, second.stderr).toBe(0)
+    expect(readdirSync(harness).filter(name => name.startsWith('.backup-'))).toEqual(['.backup-20260103-000000'])
+  })
+})
+
 describe('install log rotation', () => {
   it('rotates a log past the cap to exactly one predecessor, losing nothing', () => {
     const dir = scratch()

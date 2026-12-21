@@ -666,7 +666,9 @@ describe.skipIf(win32)('scratch-prefix delta update', () => {
   it('applies a rung-1 diff with the preservation net, atomic switch, and retention', async () => {
     const fixture = await buildFixture()
     const started = Date.now()
-    const result = await runUpdate(fixture)
+    // Explicit K=3 override keeps this test on the multi-version retention
+    // semantics it asserts (the shipped default is K=1, covered separately).
+    const result = await runUpdate(fixture, { DSH_KEEP_VERSIONS: '3' })
     const elapsedMs = Date.now() - started
     expect(result.status, result.stderr).toBe(0)
     expect(result.json?.ok).toBe(1)
@@ -719,7 +721,8 @@ describe.skipIf(win32)('scratch-prefix delta update', () => {
     expect(readFileSync(join(v2, 'node_modules/pkg/index.js'), 'utf8')).toBe('A-patched\nB\nC\nNEW\n')
     expect(readFileSync(join(v2, 'node_modules/@fixture/pkg/index.js'), 'utf8')).toBe('A-scoped\nB\nC\nNEW\n')
 
-    // Retention K=3: v2, v1, and exactly one older complete tree survive.
+    // Retention with DSH_KEEP_VERSIONS=3: v2, v1, and exactly one older
+    // complete tree survive.
     const kept = completeVersions(fixture.prefix)
     expect(kept).toEqual(['1', '2', 'old-a'])
 
@@ -842,7 +845,9 @@ describe.skipIf(win32)('scratch-prefix delta update', () => {
     // Second hop: both-changed files must 3-way merge again, from the retained
     // base — not degrade to keep-local. Release 3 becomes newest only now.
     fixture.server.publish('3')
-    const hop2 = await runUpdate(fixture)
+    // Explicit K=2 keeps the previous tree (and its scan-index assertion)
+    // while both hops' merge bases are verified.
+    const hop2 = await runUpdate(fixture, { DSH_KEEP_VERSIONS: '2' })
     expect(hop2.status, hop2.stderr).toBe(0)
     expect(currentTarget(fixture.prefix)).toBe('3')
     const update = hop2.json?.update as Record<string, unknown>
@@ -996,7 +1001,11 @@ describe.skipIf(win32)('scratch-prefix delta update', () => {
     const result = await runUpdate(fixture, { DSH_DELTA: '1' })
     expect(result.status, result.stderr).toBe(0)
     expect(readFileSync(join(fixture.prefix, 'logs/install.log'), 'utf8')).toContain('cleanup: residue sweep skipped (DSH_DELTA=1')
-    expect(existsSync(join(fixture.prefix, 'harness/.bases/1.tar'))).toBe(true)
+    // K=1 retention keeps only the active tree: the retained base moves to the
+    // new version and the replaced version's base follows its removed tree.
+    expect(existsSync(join(fixture.prefix, 'harness/.bases/2.tar'))).toBe(true)
+    expect(existsSync(join(fixture.prefix, 'harness/.bases/1.tar'))).toBe(false)
+    expect(existsSync(join(fixture.prefix, 'harness/1'))).toBe(false)
     // The delta path itself maintains scan indexes in the new tree.
     expect(existsSync(join(fixture.prefix, 'harness/2/.dsh-scan-index'))).toBe(true)
     expect(result.json?.health).toBeUndefined()
@@ -1104,11 +1113,12 @@ describe.skipIf(win32)('scratch-prefix delta update', () => {
     const result = await runUpdate(fixture)
     expect(result.status, result.stderr).toBe(0)
     const bases = join(fixture.prefix, 'harness/.bases')
-    // old-b/old-c/old-d fall outside retention K=3; old-b's base follows it.
+    // Default retention K=1 keeps only the active tree; every replaced tree's
+    // base follows its removed version directory.
     expect(existsSync(join(bases, 'old-b.tar'))).toBe(false)
     expect(existsSync(join(bases, 'old-b.tar.sha256'))).toBe(false)
-    // old-a survives as the third retention slot, so its base stays.
-    expect(existsSync(join(bases, 'old-a.tar'))).toBe(true)
+    expect(existsSync(join(bases, 'old-a.tar'))).toBe(false)
+    expect(completeVersions(fixture.prefix)).toEqual(['2'])
     // A version-less base slot is orphaned and reaped even without a prune.
     expect(existsSync(join(bases, 'ghost.tar'))).toBe(false)
     expect(existsSync(join(bases, 'ghost.tar.sha256'))).toBe(false)
@@ -1261,7 +1271,9 @@ describe.skipIf(win32)('scratch-prefix delta update', () => {
     expect(dry.stderr).toContain('identity mismatch (dry run; nothing was changed)')
     expect(markerVersionAt(fixture.prefix, '1')).toBe('2')
 
-    const result = await runUpdate(fixture)
+    // Explicit K=3 override keeps the healed tree 1 on disk for the forensic
+    // marker check (the shipped default K=1 prunes the replaced tree).
+    const result = await runUpdate(fixture, { DSH_KEEP_VERSIONS: '3' })
     expect(result.status, result.stderr).toBe(0)
     expect(result.stderr).toContain('identity mismatch:')
     expect(result.stderr).toContain("its .dsh-install-complete says '2'")
@@ -1276,7 +1288,7 @@ describe.skipIf(win32)('scratch-prefix delta update', () => {
     expect(stateField(fixture.prefix, 'version')).toBe('2')
     expect(stateField(fixture.prefix, 'harnessDir')).toBe('2')
     expect(dshVersion(fixture)).toBe('2')
-    // The leftover tree was reused, not rebuilt, and retention stays at K=3.
+    // The leftover tree was reused, not rebuilt; retention follows the override.
     const log = readFileSync(join(fixture.prefix, 'logs/install.log'), 'utf8')
     expect(log).toMatch(/delta: version 2 is already installed at .* \(reusing\)/)
     expect(completeVersions(fixture.prefix)).toEqual(['1', '2', 'old-a'])
@@ -1312,7 +1324,8 @@ describe.skipIf(win32)('scratch-prefix delta update', () => {
     expect(stateField(fixture.prefix, 'version')).toBe('2')
     expect(stateField(fixture.prefix, 'harnessDir')).toBe('2')
     expect(dshVersion(fixture)).toBe('2')
-    expect(completeVersions(fixture.prefix)).toEqual(['1', '2', 'old-a'])
+    // Default K=1: only the active tree remains after the switch.
+    expect(completeVersions(fixture.prefix)).toEqual(['2'])
     const log = readFileSync(join(fixture.prefix, 'logs/install.log'), 'utf8')
     expect(log).toMatch(/delta: version 2 is already installed at .* \(reusing\)/)
   }, 240_000)

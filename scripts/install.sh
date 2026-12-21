@@ -9328,15 +9328,18 @@ prune_version_bases() { # version
 }
 
 # Version retention (design §2.3): keep the last K version directories
-# (DSH_KEEP_VERSIONS, default 3) — they are the rollback targets and carry the
-# installer state a later update inspects. Never prune within K; every removal
-# and the kept set are reported. Each version's retained pristine merge base
-# follows its version directory, and orphaned slots (a crash between archive
-# write and version install) are reaped here too.
+# (DSH_KEEP_VERSIONS, default 1 — the freshly active tree only after its health
+# proof). Never prune the active current target; every removal and the kept set
+# are reported. Each version's retained pristine merge base follows its version
+# directory, and orphaned slots (a crash between archive write and version
+# install) are reaped here too.
 prune_versions() { # keep1 keep2
-  local keep1="$1" keep2="${2:-}" keep_k="${DSH_KEEP_VERSIONS:-3}" removed=0 kept_n=0 d name size
-  case "$keep_k" in ''|*[!0-9]*) keep_k=3;; esac
-  [ "$keep_k" -ge 2 ] || keep_k=2
+  local keep1="$1" keep2="${2:-}" keep_k="${DSH_KEEP_VERSIONS:-1}" removed=0 kept_n=0 d name size
+  case "$keep_k" in ''|*[!0-9]*) keep_k=1;; esac
+  [ "$keep_k" -ge 1 ] || keep_k=1
+  local active_target=""
+  active_target="$(basename "$(readlink "$PREFIX/harness/current" 2>/dev/null || true)")"
+  case "$active_target" in ''|.|..|*/*) active_target="";; esac
   local -a order=() keep_set=()
   while IFS= read -r d; do
     [ -n "$d" ] || continue
@@ -9348,10 +9351,14 @@ prune_versions() { # keep1 keep2
   done <<EOF
 $(ls -1dt "$PREFIX/harness"/*/ 2>/dev/null)
 EOF
-  # The freshly installed tree and the previous active one are pinned; the
-  # remaining retention slots fill newest-first by directory mtime.
+  # The freshly installed tree and the active current target are always
+  # pinned; the previous active tree only joins when the retention budget is
+  # at least 2. Remaining slots fill newest-first by directory mtime.
   [ -n "$keep1" ] && keep_set+=("$keep1")
-  [ -n "$keep2" ] && [ "$keep2" != "$keep1" ] && keep_set+=("$keep2")
+  [ -n "$active_target" ] && [ "$active_target" != "$keep1" ] && keep_set+=("$active_target")
+  if [ "$keep_k" -ge 2 ] && [ -n "$keep2" ] && [ "$keep2" != "$keep1" ] && [ "$keep2" != "$active_target" ]; then
+    keep_set+=("$keep2")
+  fi
   for name in ${order[@]+"${order[@]}"}; do
     [ "${#keep_set[@]}" -ge "$keep_k" ] && break
     local seen_keep=0 k
@@ -9439,14 +9446,14 @@ prune_orphaned_bases() {
   return 0
 }
 
-# Failed update trees (<version>.failed-<ts>) are skipped by the
-# keep-current-plus-previous rule and would grow without bound. Keep the newest
-# DSH_KEEP_FAILED (default 2) for diagnosis, remove the rest newest-first, and
-# report the disk space reclaimed. Safe to run before a fetch: it never touches
-# a keep-eligible or incomplete tree.
+# Failed update trees (<version>.failed-<ts>) are skipped by the retention rule
+# and would grow without bound. Keep the newest DSH_KEEP_FAILED (default 0:
+# failures are logged and the broken tree is not hoarded), remove the rest
+# newest-first, and report the disk space reclaimed. Safe to run before a
+# fetch: it never touches a keep-eligible or incomplete tree.
 prune_failed_versions() {
-  local keep="${DSH_KEEP_FAILED:-2}" i=0 f name size removed=0
-  case "$keep" in ''|*[!0-9]*) keep=2;; esac
+  local keep="${DSH_KEEP_FAILED:-0}" i=0 f name size removed=0
+  case "$keep" in ''|*[!0-9]*) keep=0;; esac
   while IFS= read -r f; do
     [ -d "$f" ] || continue
     i=$((i + 1))
@@ -9464,7 +9471,13 @@ prune_failed_versions() {
       warn "could not prune failed tree $name"
     fi
   done < <(ls -1dt "$PREFIX/harness"/*.failed-* 2>/dev/null)
-  [ "$removed" -gt 0 ] && log "pruned $removed failed tree(s); kept the newest $keep for diagnosis"
+  if [ "$removed" -gt 0 ]; then
+    if [ "$keep" -gt 0 ]; then
+      log "pruned $removed failed tree(s); kept the newest $keep for diagnosis"
+    else
+      log "pruned $removed failed tree(s); kept none (DSH_KEEP_FAILED=$keep)"
+    fi
+  fi
   return 0
 }
 
@@ -9578,8 +9591,10 @@ prune_orphaned_update_artifacts() {
   fi
   if [ -z "$mpid" ] || ! pid_live "$mpid"; then
     now="$(date +%s)"
-    for p in "$h/.cache"/*.progress "$h/.cache"/*.chunks; do
+    for p in "$h/.cache"/*.progress "$h/.cache"/*.chunks \
+      "$h/.cache"/dsh-harness-*.tar.gz* "$h/.cache"/archive-*.tar.gz*; do
       [ -e "$p" ] || continue
+      case "$(basename "$p")" in .download-fast.mjs) continue;; esac
       base="$(basename "$p")"
       mtime="$(stat -c %Y "$p" 2>/dev/null || stat -f %m "$p" 2>/dev/null || true)"
       case "$mtime" in
@@ -9601,17 +9616,40 @@ prune_orphaned_update_artifacts() {
   return 0
 }
 
-# Successful-update disk hygiene: bounded release-archive cache (newest 2) and
-# bounded backup sets (newest 5) under the harness and the live profile.
-prune_update_artifacts() {
-  local removed=0 i f d group
-  i=0
-  while IFS= read -r f; do
+# Consumed release downloads under harness/.cache: once an update/install has
+# finished, the installed tree and its retained pristine base hold the bytes,
+# so the cached tarballs, sidecars and downloader side channels are dead
+# weight. The parallel engine script (.download-fast.mjs) stays. Runs while
+# the update lock is held and only after the tree is committed, never while a
+# fresh download is still in flight.
+prune_consumed_downloads() {
+  local cache="$PREFIX/harness/.cache" f base sz removed=0 freed_kb=0
+  [ -d "$cache" ] || return 0
+  for f in "$cache"/dsh-harness-*.tar.gz* "$cache"/archive-*.tar.gz*; do
     [ -e "$f" ] || continue
-    i=$((i + 1))
-    [ "$i" -le 2 ] && continue
-    if rm -f "$f" "$f.sha256" 2>/dev/null; then removed=$((removed + 1)); else warn "could not prune cached archive $f"; fi
-  done < <(ls -1t "$PREFIX/harness/.cache"/dsh-harness-*.tar.gz 2>/dev/null)
+    base="$(basename "$f")"
+    sz="$(du -sk "$f" 2>/dev/null | awk '{print $1}')"
+    sz="${sz:-0}"
+    if rm -rf -- "$f" 2>/dev/null; then
+      removed=$((removed + 1))
+      freed_kb=$((freed_kb + sz))
+      log "pruned consumed download $base (freed ${sz}KB)"
+    else
+      warn "could not prune consumed download $base"
+    fi
+  done
+  [ "$removed" -gt 0 ] && log "pruned $removed consumed download artifact(s) (freed $(human_bytes $((freed_kb * 1024))))"
+  return 0
+}
+
+# Successful-update disk hygiene: no consumed release downloads remain under
+# .cache, release metadata/diff archives stay bounded (newest 4), harness
+# backups keep only the newest completed snapshot (the staged-apply rollback
+# backup is pinned while a prepare/apply is pending), and the live profile
+# keeps its newest 5 patch/doc backups.
+prune_update_artifacts() {
+  local removed=0 i f d group keep_n pinned
+  prune_consumed_downloads
   # Release metadata and diff archives are needed only for the active and the
   # target version; keep the newest 4 (with sidecars) so a resumed apply still
   # finds its chain, and prune older.
@@ -9628,11 +9666,20 @@ prune_update_artifacts() {
   prune_orphaned_update_artifacts
   for group in "$PREFIX/harness" "$PROFILE_DIR"; do
     [ -d "$group" ] || continue
+    keep_n=5
+    pinned=""
+    if [ "$group" = "$PREFIX/harness" ]; then
+      keep_n=1
+      if [ -f "$group/.staged-apply-backup.json" ]; then
+        pinned="$(json_field "$group/.staged-apply-backup.json" backupDir 2>/dev/null || true)"
+      fi
+    fi
     i=0
     while IFS= read -r d; do
       [ -e "$d" ] || continue
+      if [ -n "$pinned" ] && [ "$d" = "$pinned" ]; then continue; fi
       i=$((i + 1))
-      [ "$i" -le 5 ] && continue
+      [ "$i" -le "$keep_n" ] && continue
       if rm -rf "$d" 2>/dev/null; then removed=$((removed + 1)); else warn "could not prune backup $d"; fi
     done < <(ls -1dt "$group"/.backup-* 2>/dev/null)
     # Patch-file backups live beside the live document (cordis.patch.yml.backup-*).
@@ -11457,6 +11504,9 @@ process.stdout.write(fields.join("\n"));
     warn "apply: could not remove the staged record $staged; it names the active tree and cannot be reapplied"
   else
     remove_staged_backup_record "$staged_backup" "$backup_record"
+    # The staged rollback backup is no longer pinned: keep only the newest
+    # completed snapshot.
+    prune_update_artifacts
   fi
   say ""
   say "${C_GREEN}${C_BOLD}Update applied:${C_RESET} $version (${CHANNEL} channel) — current → $tree"

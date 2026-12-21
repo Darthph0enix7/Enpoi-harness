@@ -291,11 +291,15 @@ jobs:
             cp -a "$GITHUB_WORKSPACE" "$STAGE/$TOP"
           fi
 
-          bash "$GITHUB_WORKSPACE/scripts/prune-release-tree.sh" "$STAGE/$TOP"
+          bash "$GITHUB_WORKSPACE/scripts/prune-release-tree.sh" "$STAGE/$TOP" \
+            --os "${{ matrix.os }}" --arch "${{ matrix.arch }}"
 
           # A no-op or partial prune must fail the release, not ship the weight.
           test ! -e "$STAGE/$TOP/.agents/notes"
           test -z "$(find "$STAGE/$TOP" -name '*.map' -print -quit)"
+          test ! -e "$STAGE/$TOP/apps/desktop-publisher"
+          test ! -e "$STAGE/$TOP/apps/enpoi-tui/src"
+          test -f "$STAGE/$TOP/apps/enpoi-tui/lib/types/dsh-adapter/host-entry.js"
           echo "tree=$STAGE/$TOP" >> "$GITHUB_OUTPUT"
 
       - name: Smoke test (CLI + web surface, pruned tree)

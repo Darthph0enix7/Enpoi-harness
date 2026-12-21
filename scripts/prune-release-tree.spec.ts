@@ -105,6 +105,65 @@ beforeAll(() => {
   write('node_modules/.pnpm/@mermaid-js+parser@1.2.0/dist/parser.js', 'doc\n')
   write('node_modules/.pnpm/vitepress-plugin-mermaid@2.0.17/index.js', 'doc\n')
 
+  // Removed: build/dev/packaging-only packages; kept: TUI/browser runtime packages.
+  write('node_modules/.pnpm/electron-winstaller@5.4.0_supports-color@9.4.0/node_modules/electron-winstaller/package.json', '{}')
+  write('node_modules/.pnpm/lefthook@2.1.12/node_modules/lefthook/package.json', '{}')
+  write('node_modules/.pnpm/lefthook-linux-x64@2.1.12/node_modules/lefthook-linux-x64/lefthook', 'bin')
+  write('node_modules/.pnpm/oxlint@1.81.0_oxlint-tsgolint@7.0.2001/node_modules/oxlint/package.json', '{}')
+  write('node_modules/.pnpm/@oxlint+binding-linux-x64-gnu@1.81.0/node_modules/@oxlint/binding/package.json', '{}')
+  write('node_modules/.pnpm/oxlint-tsgolint@7.0.2001/node_modules/oxlint-tsgolint/package.json', '{}')
+  write('node_modules/.pnpm/@oxlint-tsgolint+linux-x64@7.0.2001/node_modules/@oxlint-tsgolint/linux-x64/binding', 'bin')
+  write('node_modules/.pnpm/typescript@6.0.3/node_modules/typescript/lib/typescript.js', 'ts')
+  write('node_modules/.pnpm/@rolldown+binding-linux-x64-gnu@1.1.1/node_modules/@rolldown/binding/binding', 'bin')
+  write('node_modules/.pnpm/@rolldown+pluginutils@1.0.1/node_modules/@rolldown/pluginutils/index.js', 'js')
+  write('node_modules/.pnpm/rolldown@1.1.1/node_modules/rolldown/package.json', '{}')
+  write('node_modules/.pnpm/tencentcloud-sdk-nodejs-teo@4.1.330/node_modules/tencentcloud-sdk-nodejs-teo/index.js', 'js')
+  write('node_modules/.pnpm/tencentcloud-sdk-nodejs-common@4.1.220/node_modules/tencentcloud-sdk-nodejs-common/index.js', 'js')
+  write('node_modules/.pnpm/onnxruntime-web@1.22.0-dev.20250409-89f8206ba4/node_modules/onnxruntime-web/dist/ort.js', 'js')
+  write('node_modules/.pnpm/simple-icons@16.31.0/node_modules/simple-icons/data/simple-icons.json', '{}')
+  write('node_modules/.pnpm/guid-typescript@1.0.9/node_modules/guid-typescript/index.js', 'js')
+  write('node_modules/.pnpm/pnpm@11.28.5/node_modules/pnpm/bin/pnpm.cjs', 'js')
+  write('node_modules/.pnpm/@trycua+cua-driver-linux-x64-gnu@0.28.0/node_modules/@trycua/driver/index.js', 'js')
+  write('node_modules/.pnpm/sherpa-onnx-linux-x64@1.13.8/node_modules/sherpa-onnx-linux-x64/index.js', 'js')
+  write('node_modules/.pnpm/chrome-devtools-mcp@1.9.0/node_modules/chrome-devtools-mcp/index.js', 'js')
+  write('node_modules/.pnpm/chrome-devtools-frontend@1.0.1638082/node_modules/chrome-devtools-frontend/index.js', 'js')
+  write('node_modules/.pnpm/playwright-core@1.61.1/node_modules/playwright-core/index.js', 'js')
+  write('node_modules/.pnpm/@tencentcloud+tmeet@1.0.18/node_modules/@tencentcloud/tmeet/package.json', '{}')
+  write('node_modules/.pnpm/@tencentcloud+tmeet@1.0.18/node_modules/@tencentcloud/tmeet/dist/tmeet-Linux-x86_64', 'bin')
+  write('node_modules/.pnpm/@tencentcloud+tmeet@1.0.18/node_modules/@tencentcloud/tmeet/dist/tmeet-Linux-ARM64', 'bin')
+  write('node_modules/.pnpm/@tencentcloud+tmeet@1.0.18/node_modules/@tencentcloud/tmeet/dist/tmeet-macOS-AppleSilicon', 'bin')
+  write('node_modules/.pnpm/@tencentcloud+tmeet@1.0.18/node_modules/@tencentcloud/tmeet/dist/tmeet-macOS-Intel', 'bin')
+  write('node_modules/.pnpm/@tencentcloud+tmeet@1.0.18/node_modules/@tencentcloud/tmeet/dist/tmeet-Windows-x86_64.exe', 'bin')
+
+  // Removed: ENPOI TUI repo/dev artifacts; kept: compiled runtime surfaces.
+  write('apps/enpoi-tui/WAVE10-REPORT.md', 'report\n')
+  write('apps/enpoi-tui/ADAPTER-REPORT.md', 'report\n')
+  write('apps/enpoi-tui/SYNC-FIXES-MERGE.md', 'notes\n')
+  write('apps/enpoi-tui/TRY-IT.md', 'notes\n')
+  write('apps/enpoi-tui/ADAPTER.md', 'docs\n')
+  write('apps/enpoi-tui/AGENTS.md', 'agents\n')
+  write('apps/enpoi-tui/CLAUDE.md', 'agents\n')
+  write('apps/enpoi-tui/CODE_OF_CONDUCT.en.md', 'coc\n')
+  write('apps/enpoi-tui/CODE_OF_CONDUCT.md', 'coc\n')
+  write('apps/enpoi-tui/HOST-API-GAPS.md', 'notes\n')
+  write('apps/enpoi-tui/README.md', 'readme\n')
+  write('apps/enpoi-tui/README_ZH.md', 'readme\n')
+  write('apps/enpoi-tui/THIRD_PARTY_LICENSES/LICENSE.txt', 'licenses\n')
+  write('apps/enpoi-tui/captures/session.jsonl', 'capture\n')
+  write('apps/enpoi-tui/docs/architecture.md', 'docs\n')
+  write('apps/enpoi-tui/guide/dsh-tui-guide/cli.md', 'guide\n')
+  write('apps/enpoi-tui/src/index.ts', 'source\n')
+  write('apps/enpoi-tui/scripts/build.sh', 'build\n')
+  write('apps/enpoi-tui/vendor/dsh-std/node_modules/typescript/lib/typescript.js', 'ts\n')
+  write('apps/enpoi-tui/vendor/dsh-std/packages/core/lib/index.js', 'export {}\n')
+  write('apps/enpoi-tui/lib/types/index.js', 'export {}\n')
+  write('apps/enpoi-tui/lib/types/index.js.map', '{}')
+  write('apps/enpoi-tui/bin/dsh-tui.js', '#!/usr/bin/env node\n')
+  write('apps/enpoi-tui/assets/icon.txt', 'asset\n')
+  write('apps/enpoi-tui/tui-profile/registry/registry-0.15.json', '{}\n')
+  write('apps/enpoi-tui/LICENSE', 'MIT\n')
+  write('apps/enpoi-tui/NOTICE', 'notice\n')
+
   // Kept: the updater tree, the unresolved desktop consumers, and product files.
   write('scripts/install.sh', '#!/usr/bin/env bash\n')
   write('scripts/tests/install.spec.ts', 'test\n')
@@ -220,6 +279,87 @@ describe('prune-release-tree.sh', () => {
     }
   })
 
+  it('removes build/dev/packaging-only packages while keeping browser, TUI, and native runtime packages', () => {
+    for (const path of [
+      'node_modules/.pnpm/electron-winstaller@5.4.0_supports-color@9.4.0',
+      'node_modules/.pnpm/lefthook@2.1.12',
+      'node_modules/.pnpm/lefthook-linux-x64@2.1.12',
+      'node_modules/.pnpm/oxlint@1.81.0_oxlint-tsgolint@7.0.2001',
+      'node_modules/.pnpm/@oxlint+binding-linux-x64-gnu@1.81.0',
+      'node_modules/.pnpm/oxlint-tsgolint@7.0.2001',
+      'node_modules/.pnpm/@oxlint-tsgolint+linux-x64@7.0.2001',
+      'node_modules/.pnpm/typescript@6.0.3',
+      'node_modules/.pnpm/@rolldown+binding-linux-x64-gnu@1.1.1',
+      'node_modules/.pnpm/@rolldown+pluginutils@1.0.1',
+      'node_modules/.pnpm/rolldown@1.1.1',
+      'node_modules/.pnpm/tencentcloud-sdk-nodejs-teo@4.1.330',
+      'node_modules/.pnpm/tencentcloud-sdk-nodejs-common@4.1.220',
+      'node_modules/.pnpm/onnxruntime-web@1.22.0-dev.20250409-89f8206ba4',
+      'node_modules/.pnpm/simple-icons@16.31.0',
+      'apps/desktop-publisher',
+    ]) {
+      expect(exists(path), path).toBe(false)
+    }
+    for (const path of [
+      'node_modules/.pnpm/guid-typescript@1.0.9/node_modules/guid-typescript/index.js',
+      'node_modules/.pnpm/pnpm@11.28.5/node_modules/pnpm/bin/pnpm.cjs',
+      'node_modules/.pnpm/@trycua+cua-driver-linux-x64-gnu@0.28.0/node_modules/@trycua/driver/index.js',
+      'node_modules/.pnpm/sherpa-onnx-linux-x64@1.13.8/node_modules/sherpa-onnx-linux-x64/index.js',
+      'node_modules/.pnpm/chrome-devtools-mcp@1.9.0/node_modules/chrome-devtools-mcp/index.js',
+      'node_modules/.pnpm/chrome-devtools-frontend@1.0.1638082/node_modules/chrome-devtools-frontend/index.js',
+      'node_modules/.pnpm/playwright-core@1.61.1/node_modules/playwright-core/index.js',
+    ]) {
+      expect(exists(path), path).toBe(true)
+    }
+  })
+
+  it('strips foreign platform binaries from @tencentcloud/tmeet for the target platform', () => {
+    const dist = 'node_modules/.pnpm/@tencentcloud+tmeet@1.0.18/node_modules/@tencentcloud/tmeet/dist'
+    expect(exists(`${dist}/tmeet-Linux-x86_64`)).toBe(true)
+    expect(exists('node_modules/.pnpm/@tencentcloud+tmeet@1.0.18/node_modules/@tencentcloud/tmeet/package.json')).toBe(true)
+    for (const name of ['tmeet-Linux-ARM64', 'tmeet-macOS-AppleSilicon', 'tmeet-macOS-Intel', 'tmeet-Windows-x86_64.exe']) {
+      expect(exists(`${dist}/${name}`), name).toBe(false)
+    }
+  })
+
+  it('removes ENPOI TUI repo/dev artifacts without touching the compiled runtime surfaces', () => {
+    for (const path of [
+      'apps/enpoi-tui/WAVE10-REPORT.md',
+      'apps/enpoi-tui/ADAPTER-REPORT.md',
+      'apps/enpoi-tui/SYNC-FIXES-MERGE.md',
+      'apps/enpoi-tui/TRY-IT.md',
+      'apps/enpoi-tui/ADAPTER.md',
+      'apps/enpoi-tui/AGENTS.md',
+      'apps/enpoi-tui/CLAUDE.md',
+      'apps/enpoi-tui/CODE_OF_CONDUCT.md',
+      'apps/enpoi-tui/CODE_OF_CONDUCT.en.md',
+      'apps/enpoi-tui/HOST-API-GAPS.md',
+      'apps/enpoi-tui/README.md',
+      'apps/enpoi-tui/README_ZH.md',
+      'apps/enpoi-tui/THIRD_PARTY_LICENSES',
+      'apps/enpoi-tui/captures',
+      'apps/enpoi-tui/docs',
+      'apps/enpoi-tui/guide',
+      'apps/enpoi-tui/src',
+      'apps/enpoi-tui/scripts',
+      'apps/enpoi-tui/vendor/dsh-std/node_modules',
+      'apps/enpoi-tui/lib/types/index.js.map',
+    ]) {
+      expect(exists(path), path).toBe(false)
+    }
+    for (const path of [
+      'apps/enpoi-tui/lib/types/index.js',
+      'apps/enpoi-tui/bin/dsh-tui.js',
+      'apps/enpoi-tui/assets/icon.txt',
+      'apps/enpoi-tui/tui-profile/registry/registry-0.15.json',
+      'apps/enpoi-tui/vendor/dsh-std/packages/core/lib/index.js',
+      'apps/enpoi-tui/LICENSE',
+      'apps/enpoi-tui/NOTICE',
+    ]) {
+      expect(exists(path), path).toBe(true)
+    }
+  })
+
   it('fails with usage when the tree argument is missing or not a directory', () => {
     const missing = spawnSync('bash', [script], { encoding: 'utf8' })
     expect(missing.status).toBe(2)
@@ -227,5 +367,93 @@ describe('prune-release-tree.sh', () => {
     const notDirectory = spawnSync('bash', [script, join(root, 'does-not-exist')], { encoding: 'utf8' })
     expect(notDirectory.status).toBe(2)
     expect(notDirectory.stderr).toContain('not a directory')
+    const badOs = spawnSync('bash', [script, tree, '--os', 'win32'], { encoding: 'utf8' })
+    expect(badOs.status).toBe(2)
+    expect(badOs.stderr).toContain('unsupported target os')
+    const badArch = spawnSync('bash', [script, tree, '--arch', 'riscv'], { encoding: 'utf8' })
+    expect(badArch.status).toBe(2)
+    expect(badArch.stderr).toContain('unsupported target arch')
+  })
+
+  it.each([
+    ['linux', 'x64', 'linux/x64', 'libonnxruntime.so.1', 'tmeet-Linux-x86_64', 'linux-x64'],
+    ['linux', 'arm64', 'linux/arm64', 'libonnxruntime.so.1', 'tmeet-Linux-ARM64', 'linux-arm64'],
+    ['darwin', 'arm64', 'darwin/arm64', 'libonnxruntime.1.23.2.dylib', 'tmeet-macOS-AppleSilicon', 'darwin-arm64'],
+    ['darwin', 'x64', 'darwin/x64', 'libonnxruntime.1.23.2.dylib', 'tmeet-macOS-Intel', 'darwin-x64'],
+  ] as const)('strips foreign native binaries for --os %s --arch %s', (os, arch, keepDir, keepLib, keepTmeet, ptyKeep) => {
+    const platformRoot = mkdtempSync(join(tmpdir(), 'dsh-prune-platform-'))
+    try {
+      const platformTree = join(platformRoot, 'tree')
+      const put = (rel: string, contents = 'x'): void => {
+        const path = join(platformTree, rel)
+        mkdirSync(dirname(path), { recursive: true })
+        writeFileSync(path, contents)
+      }
+      const onnx = 'node_modules/.pnpm/onnxruntime-node@1.23.2/node_modules/onnxruntime-node/bin/napi-v6'
+      for (const [key, lib] of [
+        ['linux/x64', 'libonnxruntime.so.1'],
+        ['linux/arm64', 'libonnxruntime.so.1'],
+        ['darwin/arm64', 'libonnxruntime.1.23.2.dylib'],
+        ['darwin/x64', 'libonnxruntime.1.23.2.dylib'],
+        ['win32/x64', 'onnxruntime.dll'],
+      ] as const) {
+        put(`${onnx}/${key}/onnxruntime_binding.node`, 'binding')
+        put(`${onnx}/${key}/${lib}`, 'lib')
+      }
+      put(`${onnx}/linux/x64/libonnxruntime_providers_cuda.so`, 'cuda')
+      put(`${onnx}/linux/x64/libonnxruntime_providers_tensorrt.so`, 'tensorrt')
+      put(`${onnx}/linux/x64/libonnxruntime_providers_shared.so`, 'shared')
+      const tmeet = 'node_modules/.pnpm/@tencentcloud+tmeet@1.0.18/node_modules/@tencentcloud/tmeet/dist'
+      for (const bin of ['tmeet-Linux-x86_64', 'tmeet-Linux-ARM64', 'tmeet-macOS-AppleSilicon', 'tmeet-macOS-Intel', 'tmeet-Windows-x86_64.exe']) {
+        put(`${tmeet}/${bin}`, 'bin')
+      }
+      const pty = 'node_modules/.pnpm/node-pty@1.2.0/node_modules/node-pty/prebuilds'
+      for (const key of ['linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64', 'win32-x64']) {
+        put(`${pty}/${key}/pty.node`, 'native')
+      }
+      put(`${pty}/win32-x64/conpty.pdb`, 'debug')
+      for (const key of ['linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64']) {
+        put(`node_modules/.pnpm/@img+sharp-libvips-${key}@1.3.4/node_modules/@img/sharp-libvips-${key}/lib/libvips`, 'lib')
+      }
+
+      const result = spawnSync('bash', [script, platformTree, '--os', os, '--arch', arch], { encoding: 'utf8' })
+      expect(result.status, result.stdout + result.stderr).toBe(0)
+
+      const onnxBase = join(platformTree, onnx)
+      const keptOnnx = join(onnxBase, keepDir)
+      expect(existsSync(join(keptOnnx, keepLib)), keepLib).toBe(true)
+      expect(existsSync(join(keptOnnx, 'onnxruntime_binding.node'))).toBe(true)
+      expect(existsSync(join(keptOnnx, 'libonnxruntime_providers_cuda.so'))).toBe(false)
+      expect(existsSync(join(keptOnnx, 'libonnxruntime_providers_tensorrt.so'))).toBe(false)
+      for (const other of ['linux/x64', 'linux/arm64', 'darwin/arm64', 'darwin/x64', 'win32/x64']) {
+        if (other === keepDir) continue
+        expect(existsSync(join(onnxBase, other)), other).toBe(false)
+      }
+      const tmeetBase = join(platformTree, tmeet)
+      expect(existsSync(join(tmeetBase, keepTmeet)), keepTmeet).toBe(true)
+      for (const bin of ['tmeet-Linux-x86_64', 'tmeet-Linux-ARM64', 'tmeet-macOS-AppleSilicon', 'tmeet-macOS-Intel', 'tmeet-Windows-x86_64.exe']) {
+        if (bin === keepTmeet) continue
+        expect(existsSync(join(tmeetBase, bin)), bin).toBe(false)
+      }
+
+      const ptyBase = join(platformTree, pty)
+      expect(existsSync(join(ptyBase, ptyKeep, 'pty.node')), ptyKeep).toBe(true)
+      for (const key of ['linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64', 'win32-x64']) {
+        if (key === ptyKeep) continue
+        expect(existsSync(join(ptyBase, key)), key).toBe(false)
+      }
+      expect(existsSync(join(ptyBase, 'win32-x64/conpty.pdb'))).toBe(false)
+
+      const sharpKeep = `@img+sharp-libvips-${os}-${arch}@1.3.4`
+      expect(existsSync(join(platformTree, 'node_modules/.pnpm', sharpKeep))).toBe(true)
+      for (const key of ['linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64']) {
+        if (key === `${os}-${arch}`) continue
+        expect(existsSync(join(platformTree, `node_modules/.pnpm/@img+sharp-libvips-${key}@1.3.4`)), key).toBe(false)
+      }
+      // The kept platform directory holds the narrow target triplet.
+      expect(readdirSync(join(onnxBase, os))).toEqual([arch])
+    } finally {
+      rmSync(platformRoot, { recursive: true, force: true })
+    }
   })
 })

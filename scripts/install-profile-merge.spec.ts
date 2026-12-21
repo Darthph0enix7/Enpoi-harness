@@ -1396,7 +1396,7 @@ describe('profile refresh wiring', () => {
 })
 
 describe('update artifact pruning', () => {
-  it('keeps the newest two archives and the newest five backup sets', () => {
+  it('drops consumed release archives, keeps the newest harness backup and profile backups', () => {
     const prefix = join(root, 'prune-prefix')
     const profile = join(root, 'prune-profile')
     const cache = join(prefix, 'harness', '.cache')
@@ -1431,9 +1431,9 @@ describe('update artifact pruning', () => {
       encoding: 'utf8',
     })
     expect(result.status).toBe(0)
-    expect(readdirSync(cache).filter(name => name.endsWith('.tar.gz'))).toHaveLength(2)
-    expect(readdirSync(cache).filter(name => name.endsWith('.sha256'))).toHaveLength(2)
-    expect(readdirSync(join(prefix, 'harness')).filter(name => name.startsWith('.backup-'))).toHaveLength(5)
+    expect(readdirSync(cache).filter(name => name.endsWith('.tar.gz'))).toHaveLength(0)
+    expect(readdirSync(cache).filter(name => name.endsWith('.sha256'))).toHaveLength(0)
+    expect(readdirSync(join(prefix, 'harness')).filter(name => name.startsWith('.backup-'))).toHaveLength(1)
     expect(readdirSync(profile).filter(name => name.includes('.backup-'))).toHaveLength(5)
   })
 })
