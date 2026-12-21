@@ -1,8 +1,16 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-21T21:49:16.954Z",
+  "generatedAt": "2026-12-21T23:40:15.066Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.64",
+      "commit": "adbd03b",
+      "releasedAt": "2026-12-21T23:11:47.000Z",
+      "notes": [
+        "feat(release): W128 storage & prebuilt release optimization"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.63",
       "commit": "d294979",
@@ -604,15 +612,6 @@
         "chore(remote-connection): drop unused locale keys and page CSS",
         "chore(connections-contract): drop unused Remote surface types and setup labels",
         "fix(sync): keep device-local provider state on apply and refresh runtime"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.18",
-      "commit": "46fb2cf",
-      "releasedAt": "2026-12-06T21:27:55.000Z",
-      "notes": [
-        "feat(connections): bulk sync mode control and undo surface",
-        "fix(sync): chain-authoritative routes, device-local settings, persona truth, user edits"
       ]
     }
   ]
