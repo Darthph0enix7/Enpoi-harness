@@ -1,8 +1,27 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-20T09:23:32.551Z",
+  "generatedAt": "2026-12-21T21:49:16.954Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.63",
+      "commit": "d294979",
+      "releasedAt": "2026-12-21T21:11:12.000Z",
+      "notes": [
+        "chore(release): refresh tool-inventory client build receipts after w126+w127 merge",
+        "fix(quota-park): park only genuine quota resets, debounce parent notices, send resumed follow-up",
+        "fix(llm-pi-ai): keep pool-exhausted diagnostics from reading as provider reset hints",
+        "docs(persistence): refresh catalog for background usage event comment wrap",
+        "feat(usage): background call usage, session-tree totals, failed-attempt step rows, effective prompt window, jarvis_memory_get",
+        "fix(usage): normalize cache-inclusive providers, exact context folds, pool usage roll-up",
+        "feat(context): richer board and memory recall — full-board injection budget, rich memory saves, batch search/get",
+        "docs(subagent): describe board injection naturally in child guidance",
+        "fix(quota-ui): readable quota-wait card, countdown, notifications, sidebar status",
+        "fix(quota-park): capture real provider/model and quota window from request route",
+        "fix(context): reach fold target, stop notice/digest replay, honest unreachable reason (W122)",
+        "fix(llm): hard first-byte ceiling for keepalive-only chain links (W122)"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.62",
       "commit": "e43922f",
@@ -594,14 +613,6 @@
       "notes": [
         "feat(connections): bulk sync mode control and undo surface",
         "fix(sync): chain-authoritative routes, device-local settings, persona truth, user edits"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.17",
-      "commit": "5fe205e",
-      "releasedAt": "2026-12-06T19:58:02.000Z",
-      "notes": [
-        "fix(update): a pre-start check can never brick the Web; name the real start failure"
       ]
     }
   ]
