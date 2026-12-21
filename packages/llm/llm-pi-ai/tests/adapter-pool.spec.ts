@@ -1077,6 +1077,30 @@ describe('pooled attempt executor reliability', () => {
     expect(pool?.resetAt).toBeLessThanOrEqual(Date.now() + 5 * 60_000 + 1_000)
   })
 
+  it('never turns the pool-exhausted diagnostic text into a provider reset hint', async () => {
+    const dead = await mockServer([{ status: 500, body: 'unused' }])
+    const deadUrl = dead.url
+    await closeMockServers()
+    const engine = await engineOf()
+    const adapter = pooledAdapter(POOLED_PROVIDERS(deadUrl), engine, {
+      POOL_KEY_A: 'key-a', POOL_KEY_B: 'key-b',
+    })
+    const error = await collect(adapter, deadUrl).catch((caught: unknown) => caught)
+
+    expect(error).toBeInstanceOf(LlmError)
+    const failure = (error as LlmError).failure
+    expect(failure.code).toBe('PROVIDER_POOL_EXHAUSTED')
+    // The failure carries no provider-supplied reset, and the synthesized
+    // diagnostic must not read like a provider reset phrase either.
+    expect(failure.providerRetryAfterMs).toBeUndefined()
+    expect(failure.providerRetryAfterSource).toBeUndefined()
+    expect(failure.message).not.toMatch(/resets?\s+in\s+\d/iu)
+    const pool = failure.pool
+    expect(pool?.category).not.toBe('quota')
+    expect(pool?.category).not.toBe('rate_limit')
+    expect(pool?.resetAt).toBeDefined()
+  })
+
   it('attempts every healthy identity beyond five unless a cap is configured', async () => {
     const server = await mockServer(Array.from({ length: 6 }, () => ({
       status: 500,

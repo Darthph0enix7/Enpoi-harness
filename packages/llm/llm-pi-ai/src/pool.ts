@@ -277,7 +277,7 @@ export const DEFAULT_POOL_CLASSIFIER_RULES: readonly PoolClassifierRule[] = Obje
     category: 'stream_closed',
     scope: 'key',
     failureClass: 'UPSTREAM',
-    patterns: ['terminated', 'premature close', 'network', 'econn', 'socket', 'fetch failed', 'other side closed', 'http2'],
+    patterns: ['terminated', 'premature close', 'connection error', 'network', 'econn', 'socket', 'fetch failed', 'other side closed', 'http2'],
   },
 ])
 

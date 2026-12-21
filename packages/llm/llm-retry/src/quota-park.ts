@@ -28,6 +28,10 @@ export const inject = ['agents']
 export interface Config {
   /** Largest reset delay that parks; a farther reset stays a normal error (default 12 h). */
   parkMaxHours: Volatile<number>
+  /** Shortest reset delay that becomes a durable park; shorter waits run in-line silently (default 60 s). */
+  parkMinSeconds: Volatile<number>
+  /** Delay a parked child must wait before its parent is notified; shorter parks notify nobody (default 60 s). */
+  parentNoticeDelaySeconds: Volatile<number>
 }
 
 /** Mark a schema subtree live-editable; older vendored schemastery predates `.volatile()`. */
@@ -39,6 +43,10 @@ function live<T extends object>(schema: T): T {
 export const Config: Schema<Config> = Schema.object({
   parkMaxHours: live(Schema.number().min(0.001).max(168).default(12)
     .description('Largest deterministic reset delay that parks a request; farther resets stay normal errors.')),
+  parkMinSeconds: live(Schema.number().min(0).max(86_400).default(60)
+    .description('Shortest deterministic reset delay that becomes a durable quota park; shorter waits are handled in-line silently.')),
+  parentNoticeDelaySeconds: live(Schema.number().min(0).max(86_400).default(60)
+    .description('How long a child park must last before its parent receives the waiting notice; shorter parks send no notice.')),
 }) as unknown as Schema<Config>
 
 /** Durable record appended when a request parks on a known reset. */
@@ -169,6 +177,10 @@ interface ActivePark {
   readonly promise: Promise<QuotaParkOutcome>
   readonly resolve: (outcome: QuotaParkOutcome) => void
   timer?: ReturnType<typeof setTimeout>
+  /** Debounce timer for the parent waiting notice. */
+  noticeTimer?: ReturnType<typeof setTimeout> | undefined
+  /** True once the parent received the waiting notice for this park. */
+  parentNotified?: boolean
   signalListener?: () => void
   signal?: AbortSignal
   done: boolean
@@ -189,9 +201,53 @@ export function clockHHMM(epoch: number): string {
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
 }
 
+/**
+ * Format one epoch as local `HH:MM ZONE` with the host's zone abbreviation.
+ * @param epoch - epoch milliseconds.
+ * @returns local clock with zone abbreviation (e.g. `23:31 CET`), or plain HH:MM when no zone name is available.
+ */
+export function formatClockWithZone(epoch: number): string {
+  const clock = clockHHMM(epoch)
+  try {
+    const zone = new Intl.DateTimeFormat(undefined, { timeZoneName: 'short' })
+      .formatToParts(new Date(epoch))
+      .find(part => part.type === 'timeZoneName')?.value
+    return zone === undefined || zone.trim() === '' ? clock : `${clock} ${zone.trim()}`
+  } catch (_zoneFormatFailure) {
+    return clock
+  }
+}
+
+/**
+ * Format a delay from now as a short relative phrase (`in 2 h 13 min`).
+ * @param delayMs - milliseconds until the target instant (negative clamps to zero).
+ * @returns relative phrase.
+ */
+export function formatRelativeDelay(delayMs: number): string {
+  const totalSeconds = Math.max(0, Math.round(delayMs / 1000))
+  if (totalSeconds < 60) return `in ${totalSeconds} s`
+  const totalMinutes = Math.floor(totalSeconds / 60)
+  const hours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  if (hours > 0) return minutes > 0 ? `in ${hours} h ${minutes} min` : `in ${hours} h`
+  return `in ${minutes} min`
+}
+
 /** Failure codes whose deterministic reset represents quota/rate/capacity exhaustion. */
 function isParkableCode(code: string): boolean {
   return code !== 'POLICY_REFUSAL' && code !== 'ABORTED' && code !== 'CONTEXT_WINDOW_EXCEEDED'
+}
+
+/**
+ * Whether a structured credential-pool summary describes a genuine quota or
+ * rate-limit reset. Key cooldowns computed after connection errors, 5xx,
+ * timeouts, idle, auth, or unknown failures are transient hygiene, not quota
+ * windows: they must never park or notify.
+ */
+function poolAllowsPark(failure: LlmFailure): boolean {
+  const pool = failure.pool
+  if (pool === undefined) return true
+  return pool.category === 'quota' || pool.category === 'rate_limit'
 }
 
 /** Absolute reset lookups learned from `llm/route-failure` events, keyed `provider/model`. */
@@ -291,6 +347,7 @@ function resolveParkWindow(
   lookup?: ResetLookup,
 ): { resetAt: number; provider: string; model: string; source: string; windowMinutes?: number } | undefined {
   if (!isParkableCode(failure.code)) return undefined
+  if (!poolAllowsPark(failure)) return undefined
   const routeProvider = routeName(route.provider) ?? routeName(failure.provider) ?? ''
   const routeModel = routeName(route.model) ?? routeName(failure.model) ?? ''
   const windowMinutes = failureWindowMinutes(failure)
@@ -380,14 +437,44 @@ function childRoleTask(session: Session): { role: string; task: string } {
   return { role: 'subagent', task: label.trim() }
 }
 
-/** Build the parent-injected notice text for a parked child. */
-export function childParkNoticeText(role: string, task: string, provider: string, model: string, resetAt: number): string {
-  const route = routeName(provider) !== undefined && routeName(model) !== undefined
+/** Render a route as `provider/model` when both parts are known. */
+function routeLabel(provider: string, model: string): string | undefined {
+  return routeName(provider) !== undefined && routeName(model) !== undefined
     ? `${routeName(provider)}/${routeName(model)}`
     : routeName(provider) ?? routeName(model)
+}
+
+/** Build the parent-injected notice text for a parked child. */
+export function childParkNoticeText(
+  role: string,
+  task: string,
+  provider: string,
+  model: string,
+  resetAt: number,
+  now: number = Date.now(),
+): string {
+  const route = routeLabel(provider, model)
   const of = route === undefined ? 'quota reset' : `quota reset of ${route}`
-  return `${role} (${task}) is waiting for ${of} until ${clockHHMM(resetAt)}; `
-    + 'it will continue automatically. You can wait, cancel it, or ask the user whether to switch its model.'
+  return `${role} (${task}) is waiting for ${of} until ${formatClockWithZone(resetAt)} `
+    + `(${formatRelativeDelay(resetAt - now)}); it will continue automatically. `
+    + 'You can wait, cancel it, or ask the user whether to switch its model.'
+}
+
+/** Build the follow-up parent notice text when a previously notified child park ends. */
+export function childResumeNoticeText(
+  role: string,
+  task: string,
+  provider: string,
+  model: string,
+  outcome: 'reset' | 'cancelled',
+  resumedAt: number,
+): string {
+  const route = routeLabel(provider, model)
+  const of = route === undefined ? 'the quota reset' : `the quota reset of ${route}`
+  const when = formatClockWithZone(resumedAt)
+  return outcome === 'reset'
+    ? `${role} (${task}) resumed at ${when} after waiting for ${of}; it is continuing its task.`
+    : `${role} (${task}) cancelled its wait for ${of} at ${when}.`
 }
 
 /**
@@ -428,6 +515,16 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     return Number.isFinite(hours) && hours > 0 ? hours * 3_600_000 : 12 * 3_600_000
   }
 
+  const minParkMs = (): number => {
+    const seconds = Number(field(config.parkMinSeconds))
+    return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1_000 : 60_000
+  }
+
+  const parentNoticeDelayMs = (): number => {
+    const seconds = Number(field(config.parentNoticeDelaySeconds))
+    return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1_000 : 60_000
+  }
+
   const emitSignal = (event: 'quota/parked' | 'quota/resumed', record: QuotaParkRecord, extra: Partial<QuotaParkSignal> = {}): void => {
     try {
       ctx.emit(event, { ...record, ...extra })
@@ -448,8 +545,7 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     })
   }
 
-  const appendResumed = (session: Session, record: QuotaParkRecord, outcome: 'reset' | 'cancelled'): void => {
-    const resumedAt = now()
+  const appendResumed = (session: Session, record: QuotaParkRecord, outcome: 'reset' | 'cancelled', resumedAt: number = now()): void => {
     session.append('quota/resumed', {
       provider: record.provider,
       model: record.model,
@@ -462,27 +558,15 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     emitSignal('quota/resumed', record, { outcome, resumedAt })
   }
 
-  const notifyParent = (session: Session, record: QuotaParkRecord): void => {
-    const parentId = session.header.parentSession
-    if (parentId === undefined || parentId === session.id) return
-    const parent = ctx.agents.get(parentId)
-    if (parent === undefined) return
-    const { role, task } = childRoleTask(session)
-    const text = childParkNoticeText(role, task, record.provider, record.model, record.resetAt)
-    const route = routeName(record.provider) !== undefined && routeName(record.model) !== undefined
-      ? `${routeName(record.provider)}/${routeName(record.model)}`
-      : routeName(record.provider) ?? routeName(record.model)
+  /** Deliver one notice message to a child's parent without interrupting a live request. */
+  const sendParentNotice = (session: Session, parent: Agent, text: string, summary: string): void => {
     try {
       const message = createUserMessage({
         content: [{ type: 'text', text }],
-        source: {
-          kind: 'quota-park',
-          form: 'notice',
-          summary: route === undefined ? 'Waiting for quota reset' : `Waiting for quota reset of ${route}`,
-        },
+        source: { kind: 'quota-park', form: 'notice', summary },
       })
-      // An idle parent wakes to read the wait notice; a running parent receives
-      // it at its next step without interrupting the live request.
+      // An idle parent wakes to read the notice; a running parent receives it
+      // at its next step without interrupting the live request.
       if (parent.status === 'idle') parent.followup(message)
       else parent.steer(message)
     } catch (error: unknown) {
@@ -490,21 +574,84 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     }
   }
 
+  const notifyParent = (session: Session, record: QuotaParkRecord): void => {
+    const parentId = session.header.parentSession
+    if (parentId === undefined || parentId === session.id) return
+    const parent = ctx.agents.get(parentId)
+    if (parent === undefined) return
+    const { role, task } = childRoleTask(session)
+    const text = childParkNoticeText(role, task, record.provider, record.model, record.resetAt, now())
+    const route = routeLabel(record.provider, record.model)
+    sendParentNotice(
+      session,
+      parent,
+      text,
+      route === undefined ? 'Waiting for quota reset' : `Waiting for quota reset of ${route}`,
+    )
+  }
+
+  const notifyParentResumed = (
+    session: Session,
+    record: QuotaParkRecord,
+    outcome: 'reset' | 'cancelled',
+    resumedAt: number,
+  ): void => {
+    const parentId = session.header.parentSession
+    if (parentId === undefined || parentId === session.id) return
+    const parent = ctx.agents.get(parentId)
+    if (parent === undefined) return
+    const { role, task } = childRoleTask(session)
+    const text = childResumeNoticeText(role, task, record.provider, record.model, outcome, resumedAt)
+    const route = routeLabel(record.provider, record.model)
+    const summary = outcome === 'reset'
+      ? (route === undefined ? 'Resumed after quota reset' : `Resumed after quota reset of ${route}`)
+      : (route === undefined ? 'Quota wait cancelled' : `Quota wait of ${route} cancelled`)
+    sendParentNotice(session, parent, text, summary)
+  }
+
   const finish = (sessionId: SessionId, outcome: QuotaParkOutcome, emit: boolean): void => {
     const entry = active.get(sessionId)
     if (entry === undefined || entry.done) return
     entry.done = true
     if (entry.timer !== undefined) clearTimeout(entry.timer)
+    if (entry.noticeTimer !== undefined) clearTimeout(entry.noticeTimer)
     if (entry.signal !== undefined && entry.signalListener !== undefined) {
       entry.signal.removeEventListener('abort', entry.signalListener)
     }
     active.delete(sessionId)
     if (emit && outcome.kind !== 'reset') {
-      try { appendResumed(entry.agent.session, entry.record, 'cancelled') } catch (error: unknown) {
+      const resumedAt = now()
+      try { appendResumed(entry.agent.session, entry.record, 'cancelled', resumedAt) } catch (error: unknown) {
         log(`[quota-park] resume record append failed for "${sessionId}": ${String(error)}`)
+      }
+      // Only a parent that already saw the waiting notice gets the follow-up;
+      // a park that ended before the debounce sends nothing at all.
+      if (entry.parentNotified === true) {
+        notifyParentResumed(entry.agent.session, entry.record, 'cancelled', resumedAt)
       }
     }
     entry.resolve(outcome)
+  }
+
+  const completeReset = (entry: ActivePark): void => {
+    if (entry.done) return
+    entry.done = true
+    if (entry.timer !== undefined) clearTimeout(entry.timer)
+    if (entry.noticeTimer !== undefined) clearTimeout(entry.noticeTimer)
+    if (entry.signal !== undefined && entry.signalListener !== undefined) {
+      entry.signal.removeEventListener('abort', entry.signalListener)
+    }
+    active.delete(entry.agent.id)
+    const resumedAt = now()
+    try {
+      appendResumed(entry.agent.session, entry.record, 'reset', resumedAt)
+    } catch (error: unknown) {
+      log(`[quota-park] resume record append failed for "${entry.agent.id}": ${String(error)}`)
+    }
+    if (entry.parentNotified === true) {
+      notifyParentResumed(entry.agent.session, entry.record, 'reset', resumedAt)
+    }
+    entry.resolve({ kind: 'reset' })
   }
 
   const service: QuotaParkService = {
@@ -554,8 +701,22 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     active.set(agent.id, entry)
     appendParked(agent.session, record)
     emitSignal('quota/parked', record)
+    // Debounce the parent notice: a short park that ends before the delay
+    // elapses never tells the parent anything at all.
     if (agent.session.header.origin === 'subagent' || agent.session.header.parentSession !== undefined) {
-      notifyParent(agent.session, record)
+      const noticeDelay = parentNoticeDelayMs()
+      if (noticeDelay <= 0) {
+        notifyParent(agent.session, record)
+        entry.parentNotified = true
+      } else {
+        entry.noticeTimer = setTimeout(() => {
+          entry.noticeTimer = undefined
+          if (entry.done) return
+          notifyParent(agent.session, record)
+          entry.parentNotified = true
+        }, Math.min(noticeDelay, 2_147_483_647))
+        entry.noticeTimer.unref?.()
+      }
     }
     if (signal.aborted) {
       finish(agent.id, { kind: 'aborted' }, true)
@@ -567,25 +728,31 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     const remaining = Math.max(0, record.resetAt - now())
     const jitter = Math.floor(Math.max(0, Math.min(1, random())) * Math.min(1_000, remaining * 0.05 + 250))
     const delay = remaining + jitter
-    entry.timer = setTimeout(() => {
-      if (entry.done) return
-      entry.done = true
-      if (entry.signal !== undefined && entry.signalListener !== undefined) {
-        entry.signal.removeEventListener('abort', entry.signalListener)
-      }
-      active.delete(agent.id)
-      try {
-        appendResumed(agent.session, record, 'reset')
-      } catch (error: unknown) {
-        log(`[quota-park] resume record append failed for "${agent.id}": ${String(error)}`)
-      }
-      entry.resolve({ kind: 'reset' })
-    }, Math.min(delay, 2_147_483_647))
+    entry.timer = setTimeout(() => { completeReset(entry) }, Math.min(delay, 2_147_483_647))
     entry.timer.unref?.()
 
     const outcome = await waiter.promise
     if (outcome.kind === 'reset') return { kind: 'retry', sameRoute: true }
     return undefined
+  }
+
+  /** Wait out a reset shorter than the minimum park duration without any record, signal, or notice. */
+  const startInlineWait = (signal: AbortSignal, delayMs: number): Promise<RequestErrorAction> => {
+    if (signal.aborted) return Promise.resolve(undefined)
+    return new Promise<RequestErrorAction>((resolve) => {
+      let settled = false
+      const onAbort = (): void => { settle('aborted') }
+      const timer = setTimeout(() => { settle('reset') }, Math.min(Math.max(0, delayMs), 2_147_483_647))
+      function settle(outcome: 'reset' | 'aborted'): void {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        signal.removeEventListener('abort', onAbort)
+        resolve(outcome === 'reset' ? { kind: 'retry', sameRoute: true } : undefined)
+      }
+      timer.unref?.()
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
   }
 
   const onRequestError = async (
@@ -601,6 +768,9 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     const resetDelay = window.resetAt - now()
     if (!Number.isFinite(resetDelay) || resetDelay <= 0) return next()
     if (resetDelay > maxDelayMs()) return next()
+    // A reset shorter than the minimum park duration is not worth a durable
+    // park: wait in-line silently and retry the same route, no record or notice.
+    if (resetDelay < minParkMs()) return startInlineWait(signal, resetDelay)
     return startPark(agent, turn, step, signal, window)
   }
   // Outermost listener: a deterministic reset parks before llm-retry's local
@@ -625,15 +795,13 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     }
     try {
       appendResumed(agent.session, record, 'reset')
-      const route = routeName(record.provider) !== undefined && routeName(record.model) !== undefined
-        ? `${routeName(record.provider)}/${routeName(record.model)}`
-        : routeName(record.provider) ?? routeName(record.model)
+      const route = routeLabel(record.provider, record.model)
       const message = createUserMessage({
         content: [{
           type: 'text' as const,
           text: route === undefined
-            ? 'The quota reset window has ended. Continue the interrupted task.'
-            : `The quota reset window for ${route} has ended. Continue the interrupted task.`,
+            ? `The quota reset window has ended (${formatClockWithZone(now())}). Continue the interrupted task.`
+            : `The quota reset window for ${route} has ended (${formatClockWithZone(now())}). Continue the interrupted task.`,
         }],
         source: {
           kind: 'quota-park',
