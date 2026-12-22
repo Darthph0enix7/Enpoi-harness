@@ -125,18 +125,24 @@ function finishOf(chunks: readonly StreamChunk[]): Extract<StreamChunk, { type: 
 }
 
 describe('model group + key pool end-to-end matrix (w135)', () => {
-  it('429 with Retry-After rotates keys inside the pool and serves from the sibling key', async () => {
+  it('429 with Retry-After rotates keys inside the pool and honors the header window', async () => {
     const fake = await fakeOf([
       { id: 'k1', token: 'key-a' },
       { id: 'k2', token: 'key-b' },
     ])
-    fake.setScenario('k1', { failMode: '429', resetAfterMs: 2_000 })
+    fake.setScenario('k1', {
+      failMode: '429',
+      resetAfterMs: 120_000,
+      errorBody: { error: { code: 'rate_limit_exceeded', message: 'Rate limit exceeded. Resets in 120sec' } },
+    })
     const m = await mount({ p1: { fake, keys: [{ id: 'k1', token: 'key-a' }, { id: 'k2', token: 'key-b' }] } })
 
     const chunks = await m.stream('group', 'p1', 'deepseek-flash')
 
     expect(finishOf(chunks)).toMatchObject({ reason: { kind: 'stop' } })
     expect(fake.requests.map(record => record.keyId)).toEqual(['k1', 'k2'])
+    expect(m.engine.cooldownRemaining('p1', 'k1', 'deepseek-flash')).toBeGreaterThan(100_000)
+    expect(m.engine.cooldownRemaining('p1', 'k2', 'deepseek-flash')).toBe(0)
   })
 
   it('429 without Retry-After still rotates to the sibling key', async () => {

@@ -5,8 +5,10 @@ import LlmRuntime, {
   LlmError,
   MODEL_CHAIN_EXHAUSTED_CODE,
   createUserMessage,
+  resolveRetryPolicy,
   type GenerateOptions,
   type ResolvedModelChain,
+  type ResolvedRetryPolicy,
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import { createIsolatedTestEnvironment } from './test-env.ts'
@@ -96,6 +98,12 @@ async function collect(stream: AsyncIterable<StreamChunk>): Promise<StreamChunk[
   const chunks: StreamChunk[] = []
   for await (const chunk of stream) chunks.push(chunk)
   return chunks
+}
+
+function finishOf(chunks: readonly StreamChunk[]): Extract<StreamChunk, { type: 'finish' }> {
+  const finish = chunks.at(-1)
+  if (finish?.type !== 'finish') throw new Error('expected a finish chunk')
+  return finish
 }
 
 function group(id: string, ...links: Array<[string, string]>): ResolvedModelChain {
@@ -389,4 +397,252 @@ describe('model chain rotation findings (w135)', () => {
     )
     expect(fromGroup).toMatchObject({ ok: true, provider: 'p-a', model: 'm-a' })
   })
+  it('review item 1a: nextChainStep skips permanent links so a later pass still runs', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, {
+      chainRetryBudgetMs: 5_000,
+      chainRetryInitialDelayMs: 10,
+      chainRetryMaxDelayMs: 10,
+      chainRounds: 3,
+      rateLimitCooldownMs: 0,
+      invalidCooldownMs: 0,
+    })
+    const transient = new FlakyAdapter(new LlmError('rate limited', 'RATE_LIMIT'), SCRIPT, 2)
+    const permanent = new FailingAdapter(new LlmError('unknown model', 'UNKNOWN_MODEL'))
+    ctx.llm.registerAdapter(['p-a'], transient)
+    ctx.llm.registerAdapter(['p-b'], permanent)
+    provideChains(ctx, id => id === 'permanent-after' ? group('permanent-after', ['p-a', 'm-a'], ['p-b', 'm-b']) : undefined)
+    const lines: string[] = []
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk: unknown) => {
+      lines.push(String(chunk))
+      return true
+    })
+
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'p-a', model: 'm-a', chain: 'permanent-after', messages: msg(),
+    }))
+
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+    expect(transient.calls).toHaveLength(3)
+    expect(permanent.calls).toHaveLength(1)
+    const escalations = lines.join('').split('\n').filter(line => line.includes('→ RETRYABLE'))
+    expect(escalations.filter(line => line.includes('p-a/m-a → RETRYABLE (RATE_LIMIT) → link 2 p-b/m-b'))).toHaveLength(1)
+  })
+
+  it('review item 1b: permanent links before and after a transient member do not end later passes early', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, {
+      chainRetryBudgetMs: 5_000,
+      chainRetryInitialDelayMs: 10,
+      chainRetryMaxDelayMs: 10,
+      chainRounds: 3,
+      rateLimitCooldownMs: 0,
+      invalidCooldownMs: 0,
+    })
+    const before = new FailingAdapter(new LlmError('unknown before', 'UNKNOWN_MODEL'))
+    const transient = new FlakyAdapter(new LlmError('rate limited', 'RATE_LIMIT'), SCRIPT, 2)
+    const after = new FailingAdapter(new LlmError('unknown after', 'UNKNOWN_MODEL'))
+    ctx.llm.registerAdapter(['p-before'], before)
+    ctx.llm.registerAdapter(['p-mid'], transient)
+    ctx.llm.registerAdapter(['p-after'], after)
+    provideChains(ctx, id => id === 'permanent-around' ? group(
+      'permanent-around',
+      ['p-before', 'm-before'],
+      ['p-mid', 'm-mid'],
+      ['p-after', 'm-after'],
+    ) : undefined)
+    const lines: string[] = []
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk: unknown) => {
+      lines.push(String(chunk))
+      return true
+    })
+
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'p-before', model: 'm-before', chain: 'permanent-around', messages: msg(),
+    }))
+
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+    expect(transient.calls).toHaveLength(3)
+    expect(before.calls).toHaveLength(1)
+    expect(after.calls).toHaveLength(1)
+    const escalations = lines.join('').split('\n').filter(line => line.includes('p-mid/m-mid → RETRYABLE (RATE_LIMIT) → link 3 p-after/m-after'))
+    expect(escalations).toHaveLength(1)
+  })
+
+  it.each([
+    ['IDLE_TIMEOUT', 'idle'],
+    ['HTTP_503', 'provider_5xx'],
+    ['UNCLASSIFIED_ROUTE_ERROR', 'provider'],
+  ] as const)('review item 2a: callValidated retries a round failed only by %s', async (code, _category) => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, {
+      chainRetryBudgetMs: 2_000,
+      chainRetryInitialDelayMs: 10,
+      chainRetryMaxDelayMs: 10,
+      idleCooldownMs: 0,
+      serverCooldownMs: 0,
+    })
+    const flaky = new FlakyAdapter(new LlmError(`${code} failure`, code), SCRIPT, 1)
+    ctx.llm.registerAdapter(['p-a'], flaky)
+    quiet()
+
+    const result = await ctx.llm.callValidated(
+      {
+        provider: 'p-a',
+        model: 'm-a',
+        messages: msg(),
+        chainDeadlines: { firstByteTimeoutMs: 1_000, idleTimeoutMs: 1_000, rounds: 2 },
+      },
+      () => ({ ok: true }),
+      {
+        chainLinks: [{ provider: 'p-a', model: 'm-a' }],
+        chain: `validated-${code}`,
+        maxRepairs: 0,
+      },
+    )
+    expect(result).toMatchObject({ ok: true, provider: 'p-a', model: 'm-a' })
+    expect(flaky.calls).toHaveLength(2)
+  })
+
+  it('review item 2b: callValidated runs the next round immediately when only the local floor exceeds the budget', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, {
+      chainRetryBudgetMs: 5,
+      chainRetryInitialDelayMs: 500,
+      chainRetryMaxDelayMs: 500,
+      rateLimitCooldownMs: 0,
+    })
+    const flaky = new FlakyAdapter(new LlmError('rate limited', 'RATE_LIMIT'), SCRIPT, 1)
+    ctx.llm.registerAdapter(['p-a'], flaky)
+    quiet()
+
+    const result = await ctx.llm.callValidated(
+      {
+        provider: 'p-a',
+        model: 'm-a',
+        messages: msg(),
+        chainDeadlines: { firstByteTimeoutMs: 1_000, idleTimeoutMs: 1_000, rounds: 2 },
+      },
+      () => ({ ok: true }),
+      { chainLinks: [{ provider: 'p-a', model: 'm-a' }], chain: 'tiny-budget', maxRepairs: 0 },
+    )
+    expect(result).toMatchObject({ ok: true, provider: 'p-a', model: 'm-a' })
+    expect(flaky.calls).toHaveLength(2)
+  })
+
+  it('review item 2b: callValidated gives up when every failed member has a known reset beyond the budget', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, {
+      chainRetryBudgetMs: 50,
+      chainRetryInitialDelayMs: 1,
+      chainRetryMaxDelayMs: 1,
+      rateLimitCooldownMs: 0,
+    })
+    const hinted = new FlakyAdapter(new LlmError('reset later', 'RATE_LIMIT', {
+      providerRetryAfterMs: 3_600_000,
+    }), SCRIPT, 1)
+    ctx.llm.registerAdapter(['p-a'], hinted)
+    quiet()
+
+    const result = await ctx.llm.callValidated(
+      {
+        provider: 'p-a',
+        model: 'm-a',
+        messages: msg(),
+        chainDeadlines: { firstByteTimeoutMs: 1_000, idleTimeoutMs: 1_000, rounds: 2 },
+      },
+      () => ({ ok: true }),
+      { chainLinks: [{ provider: 'p-a', model: 'm-a' }], chain: 'known-reset', maxRepairs: 0 },
+    )
+    expect(result.ok).toBe(false)
+    expect(hinted.calls).toHaveLength(1)
+  })
+
+  it('review item 2c: chainStream retries an HTTP_5xx code accepted by the link retry policy', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, {
+      chainRetryBudgetMs: 2_000,
+      chainRetryInitialDelayMs: 10,
+      chainRetryMaxDelayMs: 10,
+      serverCooldownMs: 0,
+    })
+    class Http503Adapter extends FlakyAdapter {
+      override providerRetryPolicy(): ResolvedRetryPolicy {
+        return resolveRetryPolicy({ mode: 'normal', retryableCodes: ['HTTP_503'] }, 'http 503 fixture')
+      }
+    }
+    const flaky = new Http503Adapter(new LlmError('bad gateway', 'HTTP_503'), SCRIPT, 1)
+    ctx.llm.registerAdapter(['p-a'], flaky)
+    provideChains(ctx, id => id === 'http-503' ? group('http-503', ['p-a', 'm-a']) : undefined)
+    quiet()
+
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'p-a', model: 'm-a', chain: 'http-503', messages: msg(),
+    }))
+
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+    expect(flaky.calls).toHaveLength(2)
+  })
+
+  it('review budget bound: chainAttemptBudgetMs caps total attempt wall clock across passes', async () => {
+    vi.useFakeTimers()
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, {
+      chainAttemptBudgetMs: 2_500,
+      chainRetryBudgetMs: 0,
+      firstByteTimeoutMs: 1_000,
+      chainRounds: 1,
+    })
+    const hanging = new HangingAdapter()
+    ctx.llm.registerAdapter(['p1', 'p2', 'p3', 'p4'], hanging)
+    provideChains(ctx, id => id === 'many' ? group(
+      'many', ['p1', 'm1'], ['p2', 'm2'], ['p3', 'm3'], ['p4', 'm4'],
+    ) : undefined)
+    quiet()
+
+    const draining = collect(ctx.llm.stream({
+      provider: 'p1', model: 'm1', chain: 'many', messages: msg(),
+    }))
+    await vi.advanceTimersByTimeAsync(5_000)
+    const chunks = await draining
+
+    expect(hanging.calls.map(call => call.provider)).toEqual(['p1', 'p2', 'p3'])
+    const finish = chunks.at(-1)
+    if (finish?.type !== 'finish' || finish.reason.kind !== 'error') throw new Error('expected error finish')
+    expect(finish.reason.failure.message).toContain('failover budget elapsed')
+  })
+
+  it('review budget bound: 30 silent members across 4 providers stay bounded and still try every provider', async () => {
+    vi.useFakeTimers()
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, {
+      chainAttemptBudgetMs: 1_000,
+      chainRetryBudgetMs: 5_000,
+      chainRetryInitialDelayMs: 1,
+      chainRetryMaxDelayMs: 1,
+      chainRounds: 2,
+      firstByteTimeoutMs: 50,
+    })
+    const hanging = new HangingAdapter()
+    const providers = ['p1', 'p2', 'p3', 'p4']
+    ctx.llm.registerAdapter(providers, hanging)
+    const links: Array<[string, string]> = []
+    for (let index = 0; index < 30; index += 1) {
+      const provider = providers[index % providers.length]!
+      links.push([provider, `m-${String(index)}`])
+    }
+    provideChains(ctx, id => id === 'thirty' ? group('thirty', ...links) : undefined)
+    quiet()
+
+    const draining = collect(ctx.llm.stream({
+      provider: 'p1', model: 'm-0', chain: 'thirty', messages: msg(),
+    }))
+    await vi.advanceTimersByTimeAsync(5_000)
+    const chunks = await draining
+
+    expect(hanging.calls.length).toBeLessThanOrEqual(21)
+    expect(new Set(hanging.calls.map(call => call.provider))).toEqual(new Set(providers))
+    expect(finishOf(chunks).reason.kind).toBe('error')
+  })
+
 })
