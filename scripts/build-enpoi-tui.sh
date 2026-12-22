@@ -54,10 +54,10 @@ link_workspace() {
   [ -d "$target" ] || { echo "build-enpoi-tui: missing workspace package $name at $dir" >&2; exit 1; }
   mkdir -p "node_modules/@deepseek-ai"
   if [ "$COPY_LINKS" = 1 ]; then
-    # Symlink-free Windows release: copy the real package contents (dereference
-    # any links inside) so the zip carries no junctions/symlinks.
-    rm -rf "node_modules/@deepseek-ai/$name"
-    cp -RL "$target" "node_modules/@deepseek-ai/$name"
+    # Symlink-free Windows release: copy the real package contents, resolving
+    # workspace links into real files but skipping cyclic pnpm links (a plain
+    # `cp -RL` aborts on vendor/cordis node_modules cycles).
+    node "$ROOT/scripts/lifecycle/deref-copy.mjs" "$target" "node_modules/@deepseek-ai/$name"
     return
   fi
   # Relative links survive the staged/tarred release tree. Compute them with
