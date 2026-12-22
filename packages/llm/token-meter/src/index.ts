@@ -8,6 +8,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-compaction-image-offload/projection'
 import z from '@deepseek-ai/schemastery'
 import { normalizeTokenUsage } from '@deepseek-ai/dsh-llm/types'
+import { assembleAssistantStream } from '@deepseek-ai/dsh-llm'
 import type { LlmImageRequestPricing, LlmNativeFileInputs, LlmRuntime, Message, TokenUsage } from '@deepseek-ai/dsh-llm'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {
@@ -36,7 +37,7 @@ import { contextV2ProjectionDefinition } from './v2-projection.ts'
 import { contextCompactionsProjectionDefinition } from './compaction-projection.ts'
 import { backgroundUsageProjectionDefinition, contextPressureProjectionDefinition, tokenUsageProjectionDefinition } from './usage-projection.ts'
 import type { ContextPressureState } from './usage-projection.ts'
-import { estimateMessage, estimateToolsTokens } from './estimate.ts'
+import { estimateContent, estimateMessage, estimateToolsTokens, ROLE_OVERHEAD } from './estimate.ts'
 import { advanceMeasurement, measurementProjectionDefinition } from './measurement-projection.ts'
 import type { MeasurementState } from './measurement-projection.ts'
 import { commitSurfaceTokens, planSurfaceTokens } from './surface-fold.ts'
@@ -59,6 +60,8 @@ interface ReplayState {
   header: { seq: SessionSeqType | null; value: EpochHeader } | undefined
   anchorHeader: { seq: SessionSeqType | null; value: EpochHeader } | undefined
   anchorNodes: readonly MeterSurfaceNode[]
+  /** Last trusted provider-usage / heuristic ratio per provider/model route. */
+  trustedScales: Map<string, number>
   /** Preserve synchronous construction-time reads before registration completes. */
   pendingMeasurement: MeasurementState
 }
@@ -78,12 +81,19 @@ const MIN_SCALE_ANCHOR_TOKENS = 256
 const MIN_TOKEN_SCALE = 0.5
 const MAX_TOKEN_SCALE = 4
 
-function providerTokenScale(usageTotal: number, estimatedAnchorTokens: number): number {
-  if (!Number.isFinite(usageTotal) || !Number.isFinite(estimatedAnchorTokens)) return 1
-  if (estimatedAnchorTokens < MIN_SCALE_ANCHOR_TOKENS || usageTotal <= 0) return 1
+function validTokenScale(usageTotal: number, estimatedAnchorTokens: number): number | undefined {
+  if (!Number.isFinite(usageTotal) || !Number.isFinite(estimatedAnchorTokens)) return undefined
+  if (estimatedAnchorTokens < MIN_SCALE_ANCHOR_TOKENS || usageTotal <= 0) return undefined
   const ratio = usageTotal / estimatedAnchorTokens
-  if (!Number.isFinite(ratio) || ratio < MIN_TOKEN_SCALE || ratio > MAX_TOKEN_SCALE) return 1
+  if (!Number.isFinite(ratio) || ratio < MIN_TOKEN_SCALE || ratio > MAX_TOKEN_SCALE) return undefined
   return ratio
+}
+
+/** Provider/model key for the trusted ratio (same route keeps it across header changes). */
+function routeKey(header: EpochHeader | undefined): string | undefined {
+  const config = header?.config
+  if (config === undefined || config.provider === '' || config.model === '') return undefined
+  return `${config.provider}/${config.model}`
 }
 
 function scaleTokens(tokens: number, scale: number): number {
@@ -192,31 +202,39 @@ export class TokenMeter extends Service {
     const surface = priceSurface(state.surface, pricing, fileText, nativeInputs)
     const anchor = measurement.anchor
 
+    const trusted = state.trustedScales.get(routeKey(header) ?? '')
     let baseline: TokenMeasurementBaseline | undefined
-    let anchorSurfaceTokens = 0
     let baselineScale = 1
+    let anchorSurfaceTokens = 0
+    let estimatedBaseline = false
     if (anchor !== null && optionalHeaderEquals(this._cachedHeader(state, anchor.headerSeq), header)) {
-      // Matching headers share one route, so the anchored snapshot reprices
-      // under the same pricing as the current surface and the signed delta
-      // compares like with like.
       const anchorPriced = priceSurface(state.anchorNodes, pricing, fileText, nativeInputs)
       const anchorHeuristic = anchorPriced.surfaceTokens + anchor.assistantTokens
       const estimatedAnchorTokens = estimateToolsTokens(header) + anchorHeuristic
       const usage = anchor.usage
       const usageTotal = usage === null ? 0 : usageTokens(usage)
-      // Signed heuristic deltas remain conservative only from an anchor
-      // that is at least as large as the matching full heuristic price.
       if (usage !== null && usageTotal >= estimatedAnchorTokens) {
         baseline = { kind: 'usage', tokens: usageTotal, usage }
-        baselineScale = providerTokenScale(usageTotal, estimatedAnchorTokens)
+        baselineScale = validTokenScale(usageTotal, estimatedAnchorTokens) ?? trusted ?? 1
         anchorSurfaceTokens = anchorPriced.nodes.reduce(
           (total, node) => total + scaleTokens(node.tokens, baselineScale),
           0,
         ) + scaleTokens(anchor.assistantTokens, baselineScale)
       } else {
-        baseline = { kind: 'estimated', tokens: estimatedAnchorTokens }
-        anchorSurfaceTokens = anchorHeuristic
+        baselineScale = trusted ?? 1
+        estimatedBaseline = true
+        baseline = {
+          kind: 'estimated',
+          tokens: scaleTokens(estimatedAnchorTokens, baselineScale),
+        }
+        anchorSurfaceTokens = scaleTokens(anchorHeuristic, baselineScale)
       }
+    } else {
+      // A header change on the same provider/model keeps the last trusted
+      // ratio (tools attached/detached, system prompt changed); a different
+      // route starts at 1 until its own usage anchor arrives (W137 review).
+      baselineScale = trusted ?? 1
+      estimatedBaseline = true
     }
 
     let surfaceTokens = surface.surfaceTokens
@@ -230,26 +248,31 @@ export class TokenMeter extends Service {
       })
     }
     let surfaceDeltaTokens: number
-    if (baseline === undefined) {
-      if (header === undefined && surfaceTokens === 0) {
-        baseline = { kind: 'none', tokens: 0 }
-        surfaceDeltaTokens = 0
-      } else {
-        baseline = {
-          kind: 'estimated',
-          tokens: estimateToolsTokens(header) + surfaceTokens,
+    if (estimatedBaseline) {
+      if (baseline === undefined) {
+        if (header === undefined && surface.surfaceTokens === 0) {
+          baseline = { kind: 'none', tokens: 0 }
+          surfaceDeltaTokens = 0
+        } else {
+          baseline = {
+            kind: 'estimated',
+            tokens: scaleTokens(estimateToolsTokens(header) + surface.surfaceTokens, baselineScale),
+          }
+          surfaceDeltaTokens = 0
         }
-        surfaceDeltaTokens = 0
+      } else {
+        surfaceDeltaTokens = surfaceTokens - anchorSurfaceTokens
       }
     } else {
       surfaceDeltaTokens = surfaceTokens - anchorSurfaceTokens
     }
 
+    const resolvedBaseline = baseline ?? { kind: 'none' as const, tokens: 0 }
     return deepFreeze(structuredClone({
       logRevision: state.consumedEvents,
-      baseline,
+      baseline: resolvedBaseline,
       surfaceDeltaTokens,
-      totalTokens: Math.max(0, baseline.tokens + surfaceDeltaTokens),
+      totalTokens: Math.max(0, resolvedBaseline.tokens + surfaceDeltaTokens),
       surfaceTokens,
       nodes,
       tokenScale: baselineScale,
@@ -325,6 +348,7 @@ export class TokenMeter extends Service {
         header: undefined,
         anchorHeader: undefined,
         anchorNodes: [],
+        trustedScales: new Map(),
         pendingMeasurement: measurementProjectionDefinition.init(),
       }
       this.states.set(session, state)
@@ -343,7 +367,7 @@ export class TokenMeter extends Service {
         if (event.type === 'assistant/message') planSurfaceTokens(state.surface, event)
         advanceMeasurement(measurement, event)
       }
-      this._foldEvent(state, event)
+      this._foldEvent(state, event, session)
       if (next !== undefined) state.pendingMeasurement = next
       state.consumedEvents = SessionLogOffset(state.consumedEvents + 1)
     }
@@ -359,7 +383,7 @@ export class TokenMeter extends Service {
   }
 
   /** Update only discardable positional prices and the pre-assistant view. */
-  private _foldEvent(state: ReplayState, event: SessionEvent): void {
+  private _foldEvent(state: ReplayState, event: SessionEvent, session: Session): void {
     if (event.type === 'request/header') state.header = { seq: event.seq, value: canonicalHeader(event.data.header) }
     if (event.type === 'image/offload') {
       const offloaded = new Map(event.data.targets.map(target => [target.seq, new Set(target.imageIndexes)]))
@@ -374,6 +398,25 @@ export class TokenMeter extends Service {
     }
     const plan = isSurfaceEvent(event) ? planSurfaceTokens(state.surface, event) : undefined
     if (event.type === 'assistant/message') {
+      // Record the usage/heuristic ratio as a trusted scale for this
+      // provider/model route; later header changes keep it until a new usage
+      // anchor arrives (W137 review).
+      if (event.data.usage !== undefined && state.header !== undefined) {
+        const header = state.header.value
+        const content = assembleAssistantStream(event.data.stream).blocks()
+        const assistantTokens = content.length === 0 ? 0 : estimateContent(content) + ROLE_OVERHEAD
+        const headerPricing = this._routeImagePricing(header)
+        const headerNative = this._routeNativeFileInputs(session, header)
+        const anchorSurface = priceSurface(state.surface, headerPricing, this._fileRequestText(), headerNative).surfaceTokens
+        const estimated = estimateToolsTokens(header) + anchorSurface + assistantTokens
+        const usageTotal = usageTokens(event.data.usage)
+        // Same conservativeness as the usage baseline: only a provider total
+        // at least the full heuristic estimate is a trusted scale; a smaller
+        // one would shrink pressure below the heuristic floor.
+        const ratio = usageTotal >= estimated ? validTokenScale(usageTotal, estimated) : undefined
+        const key = routeKey(header)
+        if (ratio !== undefined && key !== undefined) state.trustedScales.set(key, ratio)
+      }
       state.anchorNodes = [...state.surface]
       state.anchorHeader = state.header
     }

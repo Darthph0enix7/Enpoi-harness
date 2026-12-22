@@ -314,6 +314,9 @@ interface Metrics {
   retainedTurns: number[]
   retainedTokens: number[]
   tailOnly: number
+  tailUnderHalf: number
+  tailUnderHalfOversized: number
+  tailUnderHalfShort: number
 }
 
 function emptyMetrics(): Metrics {
@@ -321,6 +324,7 @@ function emptyMetrics(): Metrics {
     folds: 0, frees: [], planned: [], reached: 0, belowSoft: 0,
     maxProtectedTail: 0, softFolds: 0, hardFolds: 0, softReached: 0, softBelow: 0,
     retainedTurns: [], retainedTokens: [], tailOnly: 0,
+    tailUnderHalf: 0, tailUnderHalfOversized: 0, tailUnderHalfShort: 0,
   }
 }
 
@@ -351,6 +355,7 @@ function fmt(metrics: Metrics): string {
     `retainedTurns avg=${String(Math.round(avg(metrics.retainedTurns)))} med=${String(median(metrics.retainedTurns))} min=${String(metrics.retainedTurns.length === 0 ? 0 : Math.min(...metrics.retainedTurns))} max=${String(metrics.retainedTurns.length === 0 ? 0 : Math.max(...metrics.retainedTurns))}`,
     `retainedTokens avg=${String(Math.round(avg(metrics.retainedTokens)))} med=${String(median(metrics.retainedTokens))} min=${String(metrics.retainedTokens.length === 0 ? 0 : Math.min(...metrics.retainedTokens))} max=${String(metrics.retainedTokens.length === 0 ? 0 : Math.max(...metrics.retainedTokens))}`,
     `tailOnly=${(ratio(metrics.tailOnly) * 100).toFixed(0)}%`,
+    `tailUnderHalf=${String(metrics.tailUnderHalf)} (oversized=${String(metrics.tailUnderHalfOversized)}, short=${String(metrics.tailUnderHalfShort)})`,
   ].join(' ')
 }
 
@@ -438,9 +443,9 @@ function simulateWindow(
     factsTokens: settings.compartments.factsTokens,
   }
   const exactOptions = { ...options, tokenScale: 1 }
-  const projectedOptions = { ...options, tokenScale: ratio }
   const surface: SimTurn[] = []
   const compartments = new Set<number>()
+  const stubbed = new Set<number>()
   const nextSeq = { value: Math.max(...original.flatMap(turn => turn.nodes.map(node => Number(node.seq)))) + 1_000_000 }
   const fixedScaled = Math.round(fixedRaw * ratio)
   let providerTokens = 0
@@ -473,27 +478,116 @@ function simulateWindow(
     metrics.retainedTokens.push(kept.tokens)
     if (kept.tokens <= protectedTail) metrics.tailOnly += 1
   }
-  for (const inputTurn of original) {
-    const turn: SimTurn = { ...inputTurn, nodes: inputTurn.nodes.map(node => ({ ...node })) }
-    surface.push(turn)
-    if (!turn.finished) continue
-    const rawSurface = spanTokens(surface)
-    if (rawSurface <= 0) continue
-    // Provider truth: the model's own route-priced token sum is the baseline;
-    // the meter now prices surface changes by the same anchor ratio.
-    const measured = refreshProvider()
+  const recordTail = (analysis: ReturnType<typeof analyzeTail>): void => {
+    if (!analysis.tailBelowHalf) return
+    metrics.tailUnderHalf += 1
+    if (analysis.tailBelowHalfReason === 'oversized-unit') metrics.tailUnderHalfOversized += 1
+    else metrics.tailUnderHalfShort += 1
+  }
+  // Mechanical L5 stub relief at the hard limit (same rule for old and new):
+  // stub every old successful tool result beyond the newest tailToolKeep.
+  const applyStubRelief = (): boolean => {
+    const candidates: { turn: SimTurn; node: FoldNode }[] = []
+    for (const turn of surface) {
+      for (const node of turn.nodes) {
+        if (compartments.has(Number(node.seq)) || stubbed.has(Number(node.seq))) continue
+        if (node.event?.type !== 'tool/result') continue
+        candidates.push({ turn, node })
+      }
+    }
+    const keep = Math.max(0, Math.floor(budget.tailToolKeep))
+    const eligible = candidates.slice(0, Math.max(0, candidates.length - keep))
+    let changed = false
+    for (const { node } of eligible) {
+      const stubTokens = 60
+      if (node.tokens <= stubTokens) continue
+      node.tokens = stubTokens
+      node.text = '[tool result stubbed]'
+      stubbed.add(Number(node.seq))
+      changed = true
+    }
+    return changed
+  }
+  const applyPlan = (spans: readonly { seqs: readonly number[]; compartmentRaw: number }[]): void => {
+    for (const span of spans) {
+      const wanted = new Set(span.seqs.map(Number))
+      const firstTurnIndex = surface.findIndex(turn => turn.nodes.some(node => wanted.has(Number(node.seq))))
+      if (firstTurnIndex < 0) continue
+      for (const turn of surface) {
+        const kept = turn.nodes.filter(node => !wanted.has(Number(node.seq)))
+        if (kept.length !== turn.nodes.length) {
+          turn.nodes = kept
+        }
+      }
+      const seq = nextSeq.value++ as SessionSeq
+      compartments.add(Number(seq))
+      const node: FoldNode = {
+        seq, kind: 'S', text: '[context compartment]', tokens: span.compartmentRaw,
+      }
+      const host = surface[firstTurnIndex]
+      if (host === undefined) continue
+      host.nodes = [...host.nodes, node]
+    }
+  }
+  const rawTurnForSeqs = (seqs: readonly number[]): FoldTurn[] => {
+    const wanted = new Set(seqs.map(Number))
+    const out: FoldTurn[] = []
+    for (const turn of surface) {
+      const nodes = turn.nodes.filter(node => wanted.has(Number(node.seq)))
+      if (nodes.length === turn.nodes.length && nodes.length > 0) { out.push(turn); continue }
+      if (nodes.length > 0) {
+        const first = Number(nodes[0]?.seq ?? 0)
+        const last = Number(nodes[nodes.length - 1]?.seq ?? 0)
+        out.push({
+          ...turn,
+          nodes,
+          finished: true,
+          ...(turn.events === undefined ? {} : {
+            events: turn.events.filter(event => Number(event.seq) >= first && Number(event.seq) <= last),
+          }),
+        })
+      }
+    }
+    return out
+  }
+
+  /** One fold decision at the current checkpoint. */
+  const decide = (kind: 'step' | 'turnEnd', currentTurn: number): void => {
+    let measured = refreshProvider()
+    const hard = measured >= budget.hard
+    if (!hard && (kind !== 'turnEnd' || measured < budget.soft)) return
+    if (hard) {
+      const reliefChanged = applyStubRelief()
+      measured = refreshProvider()
+      if (reliefChanged && measured < budget.soft) return
+    }
+    let planSpans: {
+      seqs: number[]
+      compartmentRaw: number
+      rawProvider: number
+      projectedProvider: number
+      fromTurn: number
+      toTurn: number
+    }[] = []
+    let target = budget.target
+    let soft = budget.soft
+    let plannedFreed = 0
+    let protectedTail = 0
+    let tailAnalysis: ReturnType<typeof analyzeTail> | undefined
     if (mode === 'old') {
+      const rawSurface = spanTokens(surface)
       const basis = rawSurface + 10_000
       const rawScale = basis > 0 && measured > 0 ? measured / basis : 1
       const scale = Number.isFinite(rawScale) && rawScale >= 0.5 && rawScale <= 4 ? rawScale : 1
       const scaledSurface = scaleSurface(surface, scale)
       const fixedScaledOld = Math.max(0, measured - spanTokens(scaledSurface))
       const effective = oldRaise(budget, fixedScaledOld, settings.budget.minWorkingTokens)
-      if (measured < effective.soft) continue
-      const hard = measured >= effective.hard
+      if (measured < effective.soft) return
+      target = effective.target
+      soft = effective.soft
       if (!hard) {
-        if (lastFoldTurn !== undefined && turn.turn - lastFoldTurn < Math.max(1, settings.budget.minFoldIntervalTurns)) continue
-        if (fixedScaledOld + budget.tail >= effective.soft) continue
+        if (lastFoldTurn !== undefined && currentTurn - lastFoldTurn < Math.max(1, settings.budget.minFoldIntervalTurns)) return
+        if (fixedScaledOld + budget.tail >= effective.soft) return
       }
       const plan = oldPlanFold(scaledSurface, {
         target: effective.target,
@@ -502,37 +596,37 @@ function simulateWindow(
         detReportChars: options.detReportChars,
         pasteKeepChars: options.pasteKeepChars,
       })
-      if (plan === undefined) continue
-      const protectedTail = spanTokens(surface.slice(oldTailStartIndex(surface, budget.tail)))
-      metrics.maxProtectedTail = Math.max(metrics.maxProtectedTail, protectedTail)
-      const rawTurns = rawTurnForSeqs(surface, plan.seqs)
-      const projected = oldEstimate(rawTurns, options)
-      const reclaim = Math.max(0, plan.rawTokens - projected)
-      const targetReached = measured - reclaim <= effective.target
+      if (plan === undefined) return
+      const protectedTailRaw = spanTokens(surface.slice(oldTailStartIndex(surface, budget.tail)))
+      protectedTail = protectedTailRaw
+      metrics.maxProtectedTail = Math.max(metrics.maxProtectedTail, protectedTailRaw)
+      const rawTurns = rawTurnForSeqs(plan.seqs)
+      const projectedRaw = oldEstimate(rawTurns, options)
+      const planRawScaled = plan.rawTokens
+      plannedFreed = Math.max(0, planRawScaled - projectedRaw)
+      const projectedAfter = measured - plannedFreed
       const minReclaim = Math.max(1, Math.round(effective.soft * settings.budget.minFoldReclaimRatio))
-      const projectedAfter = measured - reclaim
       const softCeiling = effective.soft * (1 - settings.budget.minFoldReclaimRatio)
-      const shallow = (!targetReached && reclaim < minReclaim) || projectedAfter > softCeiling
-      if (!hard && shallow) continue
-      const scaledRemoved = scaledNodeSum(rawTurns, ratio)
-      const compHeuristic = estimateCompartmentTokens(rawTurns, exactOptions)
-      const compScaled = Math.max(1, Math.round(compHeuristic * ratio))
-      const nextSurface = applyFold(surface, plan.seqs, compHeuristic, nextSeq, compartments)
-      surface.length = 0
-      surface.push(...nextSurface)
-      lastFoldTurn = turn.turn
-      const after = refreshProvider()
-      recordFold(hard, reclaim, measured - after, effective.target, effective.soft, protectedTail)
-      void scaledRemoved
-      void compScaled
+      const shallow = (measured - plannedFreed > effective.target && plannedFreed < minReclaim) || projectedAfter > softCeiling
+      if (!hard && shallow) return
+      const compRaw = estimateCompartmentTokens(rawTurns, exactOptions)
+      planSpans = [{
+        seqs: plan.seqs,
+        compartmentRaw: compRaw,
+        rawProvider: planRawScaled,
+        projectedProvider: Math.round(projectedRaw * ratio),
+        fromTurn: rawTurns[0]?.turn ?? currentTurn,
+        toTurn: rawTurns[rawTurns.length - 1]?.turn ?? currentTurn,
+      }]
     } else {
       const scaledSurface = scaleSurface(surface, ratio)
       const fixedNew = Math.max(0, measured - spanTokens(scaledSurface))
-      const protectedTailScaled = analyzeTail(scaledSurface, budget.tail).protectedTokens
-      const protectedTail = Math.round(protectedTailScaled / ratio)
+      const tailAnalysisNow = analyzeTail(scaledSurface, budget.tail)
+      tailAnalysis = tailAnalysisNow
+      protectedTail = Math.round(tailAnalysisNow.protectedTokens / ratio)
       metrics.maxProtectedTail = Math.max(metrics.maxProtectedTail, protectedTail)
       const effective = raiseBudgetForFixedLayers(
-        budget, fixedNew, settings.budget.minWorkingTokens, protectedTailScaled,
+        budget, fixedNew, settings.budget.minWorkingTokens, tailAnalysisNow.protectedTokens,
       )
       let planTail = effective.budget.tail
       if (effective.shrunkTailTokens > 0) {
@@ -550,11 +644,12 @@ function simulateWindow(
         }
         planTail = best
       }
-      if (measured < effective.budget.soft) continue
-      const hard = measured >= effective.budget.hard
+      if (measured < effective.budget.soft) return
+      target = effective.budget.target
+      soft = effective.budget.soft
       if (!hard) {
-        if (skipBelow !== undefined && measured < skipBelow) continue
-        if (lastFoldTurn !== undefined && turn.turn - lastFoldTurn < Math.max(1, settings.budget.minFoldIntervalTurns)) continue
+        if (skipBelow !== undefined && measured < skipBelow) return
+        if (lastFoldTurn !== undefined && currentTurn - lastFoldTurn < Math.max(1, settings.budget.minFoldIntervalTurns)) return
       }
       const plan = planFold(scaledSurface, {
         target: effective.budget.target,
@@ -565,28 +660,63 @@ function simulateWindow(
         factsTokens: options.factsTokens,
         tokenScale: ratio,
       })
-      if (plan.span === undefined) continue
-      const rawTurns = rawTurnForSeqs(surface, plan.span.seqs)
-      const compHeuristic = estimateCompartmentTokens(rawTurns, exactOptions)
-      const projected = Math.max(1, Math.round(compHeuristic * ratio))
-      const reclaim = Math.max(0, plan.span.rawTokens - projected)
+      const plans = plan.spans ?? (plan.span === undefined ? [] : [plan.span])
+      if (plans.length === 0) return
       const minReclaim = Math.max(1, Math.round(effective.budget.soft * settings.budget.minFoldReclaimRatio))
-      const projectedAfter = measured - reclaim
       const softCeiling = effective.budget.soft * (1 - settings.budget.minFoldReclaimRatio)
-      const shallow = reclaim < minReclaim || projectedAfter > softCeiling
+      plannedFreed = Math.max(0, plan.rawTokens - plan.compartmentTokens)
+      const shallow = plannedFreed < minReclaim || measured - plannedFreed > softCeiling
       if (!hard && shallow) {
         skipBelow = Math.max(measured + minReclaim, effective.budget.soft + minReclaim)
-        continue
+        return
       }
-      const nextSurface = applyFold(surface, plan.span.seqs, compHeuristic, nextSeq, compartments)
-      surface.length = 0
-      surface.push(...nextSurface)
-      lastFoldTurn = turn.turn
-      skipBelow = undefined
-      const after = refreshProvider()
-      recordFold(hard, reclaim, measured - after, effective.budget.target, effective.budget.soft, protectedTail)
-      void projectedOptions
+      for (const span of plans) {
+        const rawTurns = rawTurnForSeqs(span.seqs)
+        const compRaw = estimateCompartmentTokens(rawTurns, exactOptions)
+        planSpans.push({
+          seqs: span.seqs.map(Number),
+          compartmentRaw: compRaw,
+          rawProvider: span.rawTokens,
+          projectedProvider: Math.max(1, Math.round(compRaw * ratio)),
+          fromTurn: span.fromTurn,
+          toTurn: span.toTurn,
+        })
+      }
     }
+    if (planSpans.length === 0) return
+    if (tailAnalysis !== undefined) recordTail(tailAnalysis)
+    const beforeApply = providerTokens
+    applyPlan(planSpans)
+    lastFoldTurn = currentTurn
+    skipBelow = undefined
+    const after = refreshProvider()
+    recordFold(hard, plannedFreed, beforeApply - after, target, soft, protectedTail)
+  }
+
+  for (const inputTurn of original) {
+    const turn: SimTurn = { ...inputTurn, nodes: [], finished: false }
+    surface.push(turn)
+    const nodes = inputTurn.nodes.map(node => ({ ...node }))
+    let cursor = 0
+    while (cursor < nodes.length && nodes[cursor]?.event?.type === 'user/message') {
+      turn.nodes.push(nodes[cursor]!)
+      cursor += 1
+    }
+    if (cursor > 0) decide('step', turn.turn)
+    while (cursor < nodes.length) {
+      const stepOf = (node: FoldNode): number => {
+        const data = (node.event as { data?: { step?: unknown } } | undefined)?.data
+        return typeof data?.step === 'number' ? data.step : 1
+      }
+      const step = stepOf(nodes[cursor]!)
+      while (cursor < nodes.length && stepOf(nodes[cursor]!) === step) {
+        turn.nodes.push(nodes[cursor]!)
+        cursor += 1
+      }
+      decide('step', turn.turn)
+    }
+    turn.finished = true
+    decide('turnEnd', turn.turn)
   }
   return { window, budget, old: mode === 'old' ? metrics : emptyMetrics(), fresh: mode === 'fresh' ? metrics : emptyMetrics() }
 }

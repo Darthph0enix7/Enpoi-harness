@@ -43,6 +43,8 @@ export interface ContextFoldPreparedSpan {
 /** One prepared chunk: a validated Keeper output or a deterministic body. */
 export interface ContextFoldPreparedChunk {
   index: number
+  /** Index into `spans` (defaults to the legacy single `span`, 0). */
+  spanIndex?: number
   fromSeq: number
   toSeq: number
   seqs: number[]
@@ -64,7 +66,13 @@ export interface ContextFoldPreparedEventData {
   soft: number
   hard: number
   target: number
+  /** Combined span summary; old logs carry only this field. */
   span: ContextFoldPreparedSpan
+  /**
+   * All spans folded by one transaction, oldest first. Optional for old logs
+   * with a single `span`; when absent the reader uses `[span]`.
+   */
+  spans?: ContextFoldPreparedSpan[]
   chunks: ContextFoldPreparedChunk[]
   deterministic: boolean
   /** Spans prepared after a stale discard; used for the one-retry rule. */

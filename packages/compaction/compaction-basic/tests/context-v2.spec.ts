@@ -9,6 +9,7 @@ import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
+import { runHardRecoveryLoop } from '@deepseek-ai/dsh-compaction-basic/src/index.ts'
 import { applyContextV2, resolveV2Budget } from '@deepseek-ai/dsh-compaction-basic/src/context-v2.ts'
 import type { SummaryResult } from '@deepseek-ai/dsh-compaction-basic/src/summarizer.ts'
 import {
@@ -435,5 +436,37 @@ describe('context v2 W137 cache-safe maintenance', () => {
     // The next between-turns point performs the deferred batch once.
     const digestsAfter = h.events.filter(event => event.type === 'context/digest').length
     expect(digestsAfter).toBeGreaterThan(digestsBefore)
+  })
+})
+describe('context v2 hard recovery after a held fold (W137 review point 5)', () => {
+  it('measures again and folds a fresh deterministic floor while still at hard', () => {
+    const values = [1_500, 1_200, 900, 800]
+    let reads = 0
+    const discarded: number[] = []
+    let folds = 0
+    const progress: string[] = []
+    const final = runHardRecoveryLoop({
+      measure: () => values[Math.min(reads++, values.length - 1)] ?? 800,
+      discard: () => { discarded.push(folds) },
+      applyDeterministic: () => { folds += 1; return folds <= 2 },
+      hard: 1_000,
+      onProgress: (before, after) => { progress.push(`${String(before)}->${String(after)}`) },
+    })
+    expect(final).toBe(900)
+    expect(folds).toBe(2)
+    expect(discarded).toEqual([0, 1])
+    expect(progress).toEqual(['1500->1200', '1200->900'])
+  })
+
+  it('stops when a deterministic fold makes no progress', () => {
+    let folds = 0
+    const final = runHardRecoveryLoop({
+      measure: () => 1_200,
+      discard: () => {},
+      applyDeterministic: () => { folds += 1; return true },
+      hard: 1_000,
+    })
+    expect(final).toBe(1_200)
+    expect(folds).toBe(1)
   })
 })

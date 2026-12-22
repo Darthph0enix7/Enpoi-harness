@@ -10,6 +10,7 @@ import {
   raiseBudgetForFixedLayers,
   renderBody,
   resolveBudget,
+  spanTokens,
   type FoldNode,
   type FoldNodeKind,
   type FoldTurn,
@@ -425,5 +426,194 @@ describe('W137 review point 6: incremental estimator parity', () => {
         }
       },
     ), { numRuns: 60 })
+  })
+})
+
+
+describe('W137 review point 2: retained tool pairs stay paired after a fold', () => {
+
+
+  it('keeps every matched call/result pair on the same side of a fold (random surfaces)', () => {
+    fc.assert(fc.property(
+      fc.array(fc.record({
+        steps: fc.array(fc.record({
+          kind: fc.constantFrom<'call' | 'result' | 'notice' | 'user' | 'answer'>('call', 'result', 'notice', 'user', 'answer'),
+          id: fc.constantFrom('a', 'b', 'c'),
+          tokens: fc.integer({ min: 5, max: 400 }),
+          real: fc.boolean(),
+        }), { minLength: 1, maxLength: 12 }),
+      }), { minLength: 1, maxLength: 6 }),
+      fc.integer({ min: 0, max: 1_500 }),
+      fc.integer({ min: 0, max: 1_200 }),
+      (turnInput, target, tail) => {
+        let seq = 1
+        const turns: FoldTurn[] = turnInput.map((entry, index) => {
+          const nodes: FoldNode[] = []
+          for (const item of entry.steps) {
+            const at = seq++
+            if (item.kind === 'call') {
+              nodes.push(node(at, 'N', '', item.tokens, {
+                type: 'assistant/message',
+                seq: SessionSeq(at),
+                time: 1,
+                data: { turn: index + 1, step: 1, message: { role: 'assistant', id: `a${String(at)}`, content: [{ type: 'tool-call', id: item.id, name: 'read', arguments: '{}' }] } },
+              } as unknown as SessionEvent))
+            } else if (item.kind === 'result') {
+              if (!item.real) continue
+              nodes.push(node(at, 'T', 'r'.repeat(item.tokens * 4), item.tokens, {
+                type: 'tool/result',
+                seq: SessionSeq(at),
+                time: 1,
+                data: { turn: index + 1, step: 1, message: { role: 'tool', id: `r${String(at)}`, toolCallId: item.id, isError: false, content: [{ type: 'text', text: 'r'.repeat(item.tokens * 4) }] } },
+              } as unknown as SessionEvent))
+            } else if (item.kind === 'notice') {
+              nodes.push(node(at, 'X', 'notice', item.tokens, {
+                type: 'user/message',
+                seq: SessionSeq(at),
+                time: 1,
+                data: { role: 'user', id: `n${String(at)}`, content: [{ type: 'text', text: 'notice' }], source: { kind: 'time-context' } },
+              } as unknown as SessionEvent))
+            } else if (item.kind === 'user') {
+              nodes.push(node(at, 'U', 'user', item.tokens, userEvent(at, 'user')))
+            } else {
+              nodes.push(node(at, 'R', 'answer', item.tokens, {
+                type: 'assistant/message',
+                seq: SessionSeq(at),
+                time: 1,
+                data: { turn: index + 1, step: 1, message: { role: 'assistant', id: `ans${String(at)}`, content: [{ type: 'text', text: 'answer' }] } },
+              } as unknown as SessionEvent))
+            }
+          }
+          return { turn: index + 1, finished: true, nodes, events: [] }
+        })
+        // Pair each result with an earlier unmatched call of the same id.
+        const pending = new Map<string, number[]>()
+        const pairs: { call: number; result: number }[] = []
+        for (const turn of turns) {
+          for (const entry of turn.nodes) {
+            const event = entry.event
+            if (event?.type === 'assistant/message') {
+              for (const block of event.data.message.content) {
+                if (block.type !== 'tool-call') continue
+                const list = pending.get(block.id) ?? []
+                list.push(Number(entry.seq))
+                pending.set(block.id, list)
+              }
+            } else if (event?.type === 'tool/result') {
+              const data = event.data as { message?: { toolCallId?: unknown } }
+              const id = typeof data.message?.toolCallId === 'string' ? data.message.toolCallId : undefined
+              if (id === undefined) continue
+              const list = pending.get(id)
+              const callSeq = list?.shift()
+              if (callSeq !== undefined) {
+                pairs.push({ call: callSeq, result: Number(entry.seq) })
+                pending.set(id, list ?? [])
+              }
+            }
+          }
+        }
+        const plan = planFold(turns, { target, tail, factsTokens: 100 })
+        const removed = new Set<number>((plan.spans ?? []).flatMap(span => span.seqs.map(Number)))
+        const kept = new Set<number>()
+        for (const turn of turns) for (const entry of turn.nodes) {
+          if (!removed.has(Number(entry.seq))) kept.add(Number(entry.seq))
+        }
+        // Every originally matched call/result pair stays together: a retained
+        // result has its retained call and the reverse. Unpaired dangling calls
+        // or orphan results (original log lacked the mate) are exempt.
+        for (const pair of pairs) {
+          const keptCall = kept.has(pair.call)
+          const keptResult = kept.has(pair.result)
+          expect(keptCall).toBe(keptResult)
+        }
+      },
+    ), { numRuns: 80 })
+  })
+})
+
+describe('W137 review point 3: newest answer and current step survive an oversized unit', () => {
+  it('protects the newest answer even when its atomic unit exceeds the tail cap', () => {
+    const surface: FoldTurn[] = [
+      { turn: 1, finished: true, nodes: [node(1, 'U', 'old', 5, userEvent(1, 'old')), ...toolPair(2, 500)], events: [] },
+      {
+        turn: 2,
+        finished: true,
+        nodes: [
+          node(7, 'U', 'current', 5, userEvent(7, 'current')),
+          ...toolPair(8, 200),
+          node(10, 'R', 'the final answer', 1_500, {
+            type: 'assistant/message',
+            seq: SessionSeq(10),
+            time: 1,
+            data: { turn: 2, step: 2, message: { role: 'assistant', id: 'ans', content: [{ type: 'text', text: 'the final answer' }] } },
+          } as unknown as SessionEvent),
+        ],
+        events: [],
+      },
+    ]
+    const analysis = analyzeTail(surface, 100)
+    const foldable = seqsOf(analysis.runs.flat())
+    expect(foldable.has(10)).toBe(false)
+    expect(foldable.has(7)).toBe(false)
+    // The cap cannot take the oversized newest answer unit, so the tail reports
+    // the honest reason rather than silently leaving recent history empty.
+    expect(analysis.tailBelowHalf).toBe(true)
+    expect(analysis.tailBelowHalfReason).toBe('oversized-unit')
+  })
+
+  it('keeps an oversized current step protected while older completed steps stay foldable', () => {
+    const surface: FoldTurn[] = [
+      {
+        turn: 1,
+        finished: false,
+        nodes: [
+          node(1, 'U', 'task', 5, userEvent(1, 'task')),
+          ...toolPair(2, 500, 1),
+          ...toolPair(4, 700, 2),
+        ],
+        events: [],
+      },
+    ]
+    const analysis = analyzeTail(surface, 100)
+    const foldable = seqsOf(analysis.runs.flat())
+    expect(foldable.has(4)).toBe(false)
+    expect(foldable.has(5)).toBe(false)
+    expect(foldable.has(2)).toBe(foldable.has(3))
+  })
+})
+
+
+describe('W137 review point 1: one plan covers every needed foldable run', () => {
+  it('selects several runs oldest first and never includes the protected user/answer', () => {
+    const surface: FoldTurn[] = [
+      { turn: 1, finished: true, nodes: [node(1, 'U', 'old 1', 5, userEvent(1, 'old 1')), ...toolPair(2, 700)], events: [] },
+      { turn: 2, finished: true, nodes: [node(4, 'U', 'old 2', 5, userEvent(4, 'old 2')), ...toolPair(5, 700)], events: [] },
+      {
+        turn: 3,
+        finished: false,
+        nodes: [
+          node(20, 'U', 'current directive', 5, userEvent(20, 'current directive')),
+          ...toolPair(21, 700, 1),
+          node(23, 'R', 'current answer', 800, {
+            type: 'assistant/message',
+            seq: SessionSeq(23),
+            time: 1,
+            data: { turn: 3, step: 2, message: { role: 'assistant', id: 'a23', content: [{ type: 'text', text: 'current answer' }] } },
+          } as unknown as SessionEvent),
+        ],
+        events: [],
+      },
+    ]
+    const total = spanTokens(surface)
+    // Target requires removing both the older history run and the completed
+    // step run before the current answer.
+    const plan = planFold(surface, { target: Math.round(total * 0.4), tail: 100 })
+    expect(plan.spans?.length).toBe(2)
+    expect(plan.spans?.[0]?.turns.map(turn => turn.turn)).toEqual([1, 2])
+    expect(plan.spans?.[1]?.turns.map(turn => turn.turn)).toEqual([3])
+    const seqs = new Set((plan.spans ?? []).flatMap(span => span.seqs.map(Number)))
+    for (const protectedSeq of [20, 23]) expect(seqs.has(protectedSeq)).toBe(false)
+    expect(plan.reason).toBe('target')
+    expect(plan.projectedWorkingSet).toBeLessThanOrEqual(Math.round(total * 0.4))
   })
 })

@@ -370,6 +370,57 @@ describe('replay anchors and surface folds', () => {
     expect(Math.abs(removedDelta)).toBeGreaterThan(heuristicAdded * 1.5)
   })
 
+  it('keeps the trusted ratio across tool attach/detach on the same provider/model', () => {
+    const { service, session } = scaledAnchorSession(2)
+    const anchored = service.measure(session)
+    const ratio = anchored.tokenScale
+    expect(ratio).toBeGreaterThan(1.5)
+
+    // Attach a tool group: header changes (tools differ), same provider/model.
+    const attachedHeader = header('deepseek-v4-flash', { tools: [READ_TOOL] })
+    session.append('request/header', { header: attachedHeader, reason: 'initial' })
+    const attached = service.measure(session)
+    expect(attached.baseline.kind).toBe('estimated')
+    expect(attached.tokenScale).toBeCloseTo(ratio, 6)
+    expect(attached.totalTokens).toBeGreaterThan(0)
+    expect(attached.nodes.reduce((sum, node) => sum + node.tokens, 0)).toBe(attached.surfaceTokens)
+
+    // Detach it again: still the same trusted ratio.
+    session.append('request/header', { header: header('deepseek-v4-flash'), reason: 'initial' })
+    const detached = service.measure(session)
+    expect(detached.tokenScale).toBeCloseTo(ratio, 6)
+  })
+
+  it('resets the trusted ratio on a model switch until the new model has usage', () => {
+    const { service, session } = scaledAnchorSession(2)
+    expect(service.measure(session).tokenScale).toBeGreaterThan(1.5)
+    const other = header('deepseek-other')
+    session.append('request/header', { header: other, reason: 'initial' })
+    const switched = service.measure(session)
+    expect(switched.tokenScale).toBe(1)
+    expect(switched.baseline.kind).toBe('estimated')
+
+    const probe = switched.totalTokens
+    appendSuccessfulCall(session, other, {
+      providerText: 'other answer',
+      usage: { inputTokens: Math.round(probe * 3), outputTokens: 0 },
+    })
+    const anchored = service.measure(session)
+    expect(anchored.baseline.kind).toBe('usage')
+    expect(anchored.tokenScale).toBeGreaterThan(2.5)
+  })
+
+  it('rebuilds the trusted ratio after a restart with the same provider/model', () => {
+    const { service, session } = scaledAnchorSession(2)
+    const ratio = service.measure(session).tokenScale
+    expect(ratio).toBeGreaterThan(1.5)
+    // Simulate a restart: a new service replays the durable log from seq 0.
+    const restarted = meter()
+    const measured = restarted.measure(session)
+    expect(measured.tokenScale).toBeCloseTo(ratio, 6)
+    expect(measured.baseline.kind).toBe('usage')
+  })
+
   it('keeps scale 1 for estimated baselines and absurd usage ratios', () => {
     const estimatedService = meter()
     const estimatedSession = Session.create(brandString<SessionId>('estimated-scale'))

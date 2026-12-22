@@ -70,6 +70,7 @@ import {
   type ApplyObservation,
   type ContextFoldPreparedChunk,
   type ContextFoldPreparedEventData,
+  type ContextFoldPreparedSpan,
   type ContextFoldTrigger,
   type ContextSettings,
   type DeterministicAppendix,
@@ -333,14 +334,23 @@ interface PendingTelemetry {
  * One fold that landed deterministically while its background Keeper was still
  * running; a late Keeper result may replace its surface compartment in place.
  */
+interface AppliedSpanGroup {
+  spanIndex: number
+  summarySeq: SessionSeq
+  surfaceMessageSeq: SessionSeq
+  shadowedSeqs: SessionSeq[]
+  chunkIndices: number[]
+}
+
 interface AppliedFold {
   compactionId: CompactionId
   payload: ContextFoldPreparedEventData
   deterministic: Map<number, DeterministicCompartment>
   shadowedSeqs: SessionSeq[]
   summarySeq: SessionSeq
-  /** Surface message seq of the applied compartment (the replace anchor). */
+  /** Surface message seq of the first applied compartment group. */
   surfaceMessageSeq: SessionSeq
+  groups: AppliedSpanGroup[]
   epoch: number
   appliedAt: number
   /** Rows materialized by the deterministic apply, keyed by chunk index. */
@@ -646,6 +656,54 @@ function spanSurfaceDigest(session: Session, seqs: readonly number[]): string {
     hash.update('\n')
   }
   return hash.digest('hex')
+}
+
+/** Spans of a prepared payload; old logs carry a single `span`. */
+function payloadSpans(payload: ContextFoldPreparedEventData): ContextFoldPreparedSpan[] {
+  return payload.spans !== undefined && payload.spans.length > 0 ? payload.spans : [payload.span]
+}
+
+/** Chunks belonging to one span group. */
+function groupChunks(
+  chunks: readonly ContextFoldPreparedChunk[],
+  spanIndex: number,
+): ContextFoldPreparedChunk[] {
+  return chunks.filter(chunk => (chunk.spanIndex ?? 0) === spanIndex)
+}
+
+/** Serialize a FoldSpan into its prepared payload shape. */
+function preparedSpanOf(session: Session, span: FoldSpan): ContextFoldPreparedSpan {
+  return {
+    fromTurn: span.fromTurn,
+    toTurn: span.toTurn,
+    fromSeq: span.fromSeq,
+    toSeq: span.toSeq,
+    seqs: [...span.seqs],
+    turns: span.turns.map(turn => ({
+      turn: turn.turn,
+      seqs: turn.nodes.map(node => node.seq),
+      tokens: turn.nodes.reduce((sum, node) => sum + node.tokens, 0),
+    })),
+    rawTokens: span.rawTokens,
+    digest: spanSurfaceDigest(session, span.seqs),
+  }
+}
+
+/** Combined span record for legacy telemetry/header fields. */
+function combineSpans(spans: readonly FoldSpan[]): FoldSpan | undefined {
+  const first = spans[0]
+  const last = spans[spans.length - 1]
+  if (first === undefined || last === undefined) return undefined
+  return {
+    turns: spans.flatMap(span => [...span.turns]),
+    fromTurn: first.fromTurn,
+    toTurn: last.toTurn,
+    fromSeq: first.fromSeq,
+    toSeq: last.toSeq,
+    seqs: spans.flatMap(span => [...span.seqs]),
+    rawTokens: spans.reduce((sum, span) => sum + span.rawTokens, 0),
+    projectedTokens: spans.reduce((sum, span) => sum + span.projectedTokens, 0),
+  }
 }
 
 function messageText(message: Message | undefined): string {
@@ -1424,8 +1482,11 @@ export class ContextV2Fold {
       tokenScale: measurement.tokenScale,
       overheadTokens: fixedTokens,
     })
-    const span = plan.span === undefined ? undefined : trimAtHardBarriers(session, plan.span)
-    if (span === undefined || span.turns.length === 0) return false
+    const plannedSpans = (plan.spans ?? (plan.span === undefined ? [] : [plan.span]))
+      .map(candidate => trimAtHardBarriers(session, candidate))
+      .filter((candidate): candidate is FoldSpan => candidate !== undefined && candidate.turns.length > 0)
+    const span = combineSpans(plannedSpans)
+    if (span === undefined || plannedSpans.length === 0) return false
     const planMeta: FoldPlanMeta = {
       ...this.metaForSpan(
         measurement.totalTokens,
@@ -1503,26 +1564,31 @@ export class ContextV2Fold {
     const keeperBudget = memberWindow > 0
       ? Math.min(chunkTarget, windowBudget)
       : Math.min(chunkTarget, Math.max(1, Math.floor(effective.budget.soft)))
-    const chunks = chunkSpan(span, keeperBudget)
+    const chunks: FoldChunk[] = []
     const deterministic = new Map<number, DeterministicCompartment>()
     const preparedChunks: ContextFoldPreparedChunk[] = []
-    for (const chunk of chunks) {
-      const compartment = buildDeterministicCompartment(chunk.turns, {
-        detReportChars: settings.compartments.detReportChars,
-        pasteKeepChars: settings.compartments.pasteKeepChars,
-        factsTokens: settings.compartments.factsTokens,
-        id: `det-${String(chunk.fromSeq)}-${String(chunk.toSeq)}`,
-      })
-      deterministic.set(chunk.index, compartment)
-      preparedChunks.push({
-        index: chunk.index,
-        fromSeq: chunk.fromSeq,
-        toSeq: chunk.toSeq,
-        seqs: [...chunk.seqs] as SessionSeq[],
-        tokens: compartment.tokens,
-        deterministic: { id: compartment.id, title: compartment.title, tokens: compartment.tokens },
-      })
-    }
+    plannedSpans.forEach((plannedSpan, spanIndex) => {
+      for (const local of chunkSpan(plannedSpan, keeperBudget)) {
+        const chunk: FoldChunk = { ...local, index: chunks.length }
+        chunks.push(chunk)
+        const compartment = buildDeterministicCompartment(chunk.turns, {
+          detReportChars: settings.compartments.detReportChars,
+          pasteKeepChars: settings.compartments.pasteKeepChars,
+          factsTokens: settings.compartments.factsTokens,
+          id: `det-${String(chunk.fromSeq)}-${String(chunk.toSeq)}`,
+        })
+        deterministic.set(chunk.index, compartment)
+        preparedChunks.push({
+          index: chunk.index,
+          spanIndex,
+          fromSeq: chunk.fromSeq,
+          toSeq: chunk.toSeq,
+          seqs: [...chunk.seqs] as SessionSeq[],
+          tokens: compartment.tokens,
+          deterministic: { id: compartment.id, title: compartment.title, tokens: compartment.tokens },
+        })
+      }
+    })
     runtime.deterministic = deterministic
     const payloadMeta: Omit<FoldPlanMeta, 'targetUnreachableReason'> = {
       fixedTokens: planMeta.fixedTokens,
@@ -1538,20 +1604,8 @@ export class ContextV2Fold {
       soft: effective.budget.soft,
       hard: effective.budget.hard,
       target: effective.budget.target,
-      span: {
-        fromTurn: span.fromTurn,
-        toTurn: span.toTurn,
-        fromSeq: span.fromSeq as SessionSeq,
-        toSeq: span.toSeq as SessionSeq,
-        seqs: [...span.seqs] as SessionSeq[],
-        turns: span.turns.map(turn => ({
-          turn: turn.turn,
-          seqs: turn.nodes.map(node => node.seq),
-          tokens: turn.nodes.reduce((sum, node) => sum + node.tokens, 0),
-        })),
-        rawTokens: span.rawTokens,
-        digest: spanSurfaceDigest(session, span.seqs),
-      },
+      span: preparedSpanOf(session, span),
+      spans: plannedSpans.map(plannedSpan => preparedSpanOf(session, plannedSpan)),
       chunks: preparedChunks,
       deterministic: true,
       attempt: runtime.machine.attempts,
@@ -1812,7 +1866,10 @@ export class ContextV2Fold {
         tokenScale: measurement.tokenScale,
         overheadTokens: fixedTokens,
       })
-      const span = plan.span === undefined ? undefined : trimAtHardBarriers(session, plan.span)
+      const plannedSpans = (plan.spans ?? (plan.span === undefined ? [] : [plan.span]))
+        .map(candidate => trimAtHardBarriers(session, candidate))
+        .filter((candidate): candidate is FoldSpan => candidate !== undefined && candidate.turns.length > 0)
+      const span = combineSpans(plannedSpans)
       if (span === undefined) return false
       runtime.planMeta = {
         ...this.metaForSpan(
@@ -1832,17 +1889,20 @@ export class ContextV2Fold {
       runtime.skipBelowTokens = undefined
       runtime.skipAfterSeq = undefined
       runtime.lastDominance = undefined
-      const chunks = chunkSpan(span, Math.max(1, Math.floor(budget.soft)))
       runtime.budget = effective.budget
       runtime.deterministic = new Map()
       runtime.keeper = new Map()
-      for (const chunk of chunks) {
-        runtime.deterministic.set(chunk.index, buildDeterministicCompartment(chunk.turns, {
-          detReportChars: settings.compartments.detReportChars,
-          pasteKeepChars: settings.compartments.pasteKeepChars,
-          factsTokens: settings.compartments.factsTokens,
-          id: `det-${String(chunk.fromSeq)}-${String(chunk.toSeq)}`,
-        }))
+      let chunkIndex = 0
+      for (const plannedSpan of plannedSpans) {
+        for (const chunk of chunkSpan(plannedSpan, Math.max(1, Math.floor(budget.soft)))) {
+          runtime.deterministic.set(chunkIndex, buildDeterministicCompartment(chunk.turns, {
+            detReportChars: settings.compartments.detReportChars,
+            pasteKeepChars: settings.compartments.pasteKeepChars,
+            factsTokens: settings.compartments.factsTokens,
+            id: `det-${String(chunk.fromSeq)}-${String(chunk.toSeq)}`,
+          }))
+          chunkIndex += 1
+        }
       }
       this.storePrepared(
         session,
@@ -1854,79 +1914,26 @@ export class ContextV2Fold {
         span.fromSeq,
         span.toSeq,
         trigger,
+        plannedSpans,
       )
     }
     return this.applyNow(session, runtime, trigger, 'hard')
   }
 
-  /** Land one prepared fold as a contiguous surface replacement plus durable rows. */
-  private applyNow(
+  /** Validate and describe one span's positional replacement slice. */
+  private prepareSpanApply(
     session: Session,
-    runtime: FoldRuntime,
-    trigger: ContextFoldTrigger,
-    reason: string,
-  ): boolean {
-    if (runtime.machine.state !== 'ready' && runtime.machine.state !== 'deterministic-ready'
-      && runtime.machine.state !== 'emergency') return false
-    const payload = runtime.lastPayload
-    const budget = runtime.budget
-    if (payload === undefined || budget === undefined) return false
-    // Validate the prepared span against the live surface before deriving the
-    // replacement range: a stale span that is rebuilt inline supplies a new
-    // range, and the shadow lineage/re-appends must be computed from the
-    // payload that is actually applied.
-    let currentPayload = payload
-    const current = session.surface.nodes.filter((seq) => {
-      const event = session.eventAt(seq)
-      return event !== undefined && payload.span.seqs.includes(seq)
-    })
-    const stale = checkSpanStale(
-      payload,
-      current,
-      undefined,
-      payload.span.digest === undefined ? undefined : spanSurfaceDigest(session, payload.span.seqs),
-    )
-    if (stale.stale) {
-      const measuredNow = this.ctx.tokenMeter.measure(session).totalTokens
-      const pressureTrigger = trigger === 'hard' || trigger === 'modelSwitch'
-        || trigger === 'overflow' || trigger === 'manual'
-      if (measuredNow < payload.soft && !pressureTrigger) {
-        // No pressure crossing exists to justify a fresh plan below soft.
-        runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
-        runtime.lastPayload = undefined
-        runtime.deterministic = new Map()
-        runtime.keeper = new Map()
-        runtime.preparedAt = undefined
-        return false
-      }
-      // Re-prepare once inline (deterministic, no LLM); if the rebuilt span is
-      // still stale or empty, discard and let the caller fall back. The
-      // rebuilt payload keeps the original planning trigger, never an apply
-      // reason such as holdTimeout.
-      const rebuiltTrigger: ContextFoldPrepareTrigger = currentPayload.trigger === 'holdTimeout'
-        ? 'soft'
-        : currentPayload.trigger
-      const rebuilt = runtime.machine.attempts < 1
-        ? this.rebuildDeterministic(session, runtime, rebuiltTrigger)
-        : undefined
-      if (rebuilt === undefined) {
-        runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
-        runtime.lastPayload = undefined
-        runtime.deterministic = new Map()
-        runtime.keeper = new Map()
-        return false
-      }
-      currentPayload = rebuilt
-    }
+    span: ContextFoldPreparedSpan,
+  ): { rangeStart: number; rangeEnd: number; shadowedSeqs: number[]; reAppend: SessionEvent[] } | undefined {
     // A surface replacement covers one seq range, so a live node whose seq
     // falls inside the span (an older compartment, a replayed runtime-context
     // block, a legacy checkpoint) is shadowed too even when it sits earlier in
     // surface order. Shadow it in lineage and re-append a copy after the
     // compartment so the live block never disappears from the surface.
-    const spanSeqs = currentPayload.span.seqs.map(seq => Number(seq))
+    const spanSeqs = span.seqs.map(seq => Number(seq))
     const spanSet = new Set(spanSeqs)
-    const rangeStart = Number(currentPayload.span.fromSeq)
-    const rangeEnd = Number(currentPayload.span.toSeq)
+    const rangeStart = Number(span.fromSeq)
+    const rangeEnd = Number(span.toSeq)
     const surface = session.surface.nodes
     // The surface is not seq-ordered: a re-appended live node keeps its old
     // seq but sits at its new position. The replacement shadows the *index*
@@ -1935,11 +1942,7 @@ export class ContextV2Fold {
     const startIdx = surface.findIndex(seq => Number(seq) === rangeStart)
     const endIdx = surface.findIndex(seq => Number(seq) === rangeEnd)
     if (startIdx < 0 || endIdx < 0 || startIdx > endIdx) {
-      runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
-      runtime.lastPayload = undefined
-      runtime.deterministic = new Map()
-      runtime.keeper = new Map()
-      return false
+      return undefined
     }
     // Live nodes already present later in the surface need no re-append, and a
     // superseded injected block (runtime context, instructions, skill catalog,
@@ -1985,11 +1988,7 @@ export class ContextV2Fold {
       if (event.type !== 'user/message' && event.type !== 'developer/message' && event.type !== 'system/message') {
         // No safe re-emit path for this surface type: leave the surface alone
         // and let the next pre-step re-plan instead of shadowing it.
-        runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
-        runtime.lastPayload = undefined
-        runtime.deterministic = new Map()
-        runtime.keeper = new Map()
-        return false
+        return undefined
       }
       // `developer/message` and `system/message` are step-owned: the V4
       // relationships gate requires their turn/step to match the *open* step,
@@ -2052,12 +2051,90 @@ export class ContextV2Fold {
     // the relationships validator recomputes, then self-check before appending.
     const shadowedSeqs = surface.slice(startIdx, endIdx + 1).map(seq => Number(seq))
     if (!foldSpanMatchesSurface(surface, rangeStart, rangeEnd, shadowedSeqs)) {
-      runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
-      runtime.lastPayload = undefined
-      runtime.deterministic = new Map()
-      runtime.keeper = new Map()
-      return false
+      return undefined
     }
+    return { rangeStart, rangeEnd, shadowedSeqs, reAppend }
+  }
+
+
+  /** Land one prepared fold as a contiguous surface replacement plus durable rows. */
+  private applyNow(
+    session: Session,
+    runtime: FoldRuntime,
+    trigger: ContextFoldTrigger,
+    reason: string,
+  ): boolean {
+    if (runtime.machine.state !== 'ready' && runtime.machine.state !== 'deterministic-ready'
+      && runtime.machine.state !== 'emergency') return false
+    const payload = runtime.lastPayload
+    const budget = runtime.budget
+    if (payload === undefined || budget === undefined) return false
+    // Validate the prepared span against the live surface before deriving the
+    // replacement range: a stale span that is rebuilt inline supplies a new
+    // range, and the shadow lineage/re-appends must be computed from the
+    // payload that is actually applied.
+    let currentPayload = payload
+    const current = session.surface.nodes.filter((seq) => {
+      const event = session.eventAt(seq)
+      return event !== undefined && payload.span.seqs.includes(seq)
+    })
+    const stale = checkSpanStale(
+      payload,
+      current,
+      undefined,
+      payload.span.digest === undefined ? undefined : spanSurfaceDigest(session, payload.span.seqs),
+    )
+    if (stale.stale) {
+      const measuredNow = this.ctx.tokenMeter.measure(session).totalTokens
+      const pressureTrigger = trigger === 'hard' || trigger === 'modelSwitch'
+        || trigger === 'overflow' || trigger === 'manual'
+      if (measuredNow < payload.soft && !pressureTrigger) {
+        // No pressure crossing exists to justify a fresh plan below soft.
+        runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
+        runtime.lastPayload = undefined
+        runtime.deterministic = new Map()
+        runtime.keeper = new Map()
+        runtime.preparedAt = undefined
+        return false
+      }
+      // Re-prepare once inline (deterministic, no LLM); if the rebuilt span is
+      // still stale or empty, discard and let the caller fall back. The
+      // rebuilt payload keeps the original planning trigger, never an apply
+      // reason such as holdTimeout.
+      const rebuiltTrigger: ContextFoldPrepareTrigger = currentPayload.trigger === 'holdTimeout'
+        ? 'soft'
+        : currentPayload.trigger
+      const rebuilt = runtime.machine.attempts < 1
+        ? this.rebuildDeterministic(session, runtime, rebuiltTrigger)
+        : undefined
+      if (rebuilt === undefined) {
+        runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
+        runtime.lastPayload = undefined
+        runtime.deterministic = new Map()
+        runtime.keeper = new Map()
+        return false
+      }
+      currentPayload = rebuilt
+    }
+
+
+    const spans = payloadSpans(currentPayload)
+    const spanInfos: {
+      span: ContextFoldPreparedSpan
+      info: { rangeStart: number; rangeEnd: number; shadowedSeqs: number[]; reAppend: SessionEvent[] }
+    }[] = []
+    for (const span of spans) {
+      const info = this.prepareSpanApply(session, span)
+      if (info === undefined) {
+        runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
+        runtime.lastPayload = undefined
+        runtime.deterministic = new Map()
+        runtime.keeper = new Map()
+        return false
+      }
+      spanInfos.push({ span, info })
+    }
+    const shadowedSeqs = spanInfos.flatMap(entry => entry.info.shadowedSeqs)
     assertNoActiveCompaction(session, 'context v2 fold')
     const startedAt = this.now()
     const settings = runtime.settings
@@ -2079,73 +2156,117 @@ export class ContextV2Fold {
     const keeperByIndex = runtime.keeper
     const epoch = (runtime.epoch ?? 0) + 1
     runtime.epoch = epoch
-    for (const chunk of currentPayload.chunks) {
-      const deterministic = runtime.deterministic.get(chunk.index)
-      if (deterministic === undefined) continue
-      const keeper = keeperByIndex.get(chunk.index)
-      compartments.push(deterministic)
-      const body = compartmentText(deterministic, keeper?.output ?? chunk.keeper)
-      const provider = keeper?.provider
-      const model = keeper?.model
-      rows.set(chunk.index, this.appendCompartmentRow(
-        session, deterministic, body, keeper?.output ?? chunk.keeper, provider, model, epoch,
-      ))
-    }
-    if (compartments.length === 0) return false
-    const keeperCount = compartments.reduce((count, _compartment, index) => {
-      const chunk = currentPayload.chunks[index]
-      return count + (chunk !== undefined && (runtime.keeper.has(chunk.index) || chunk.keeper !== undefined) ? 1 : 0)
-    }, 0)
-    const tierLabel = keeperCount === compartments.length ? 'Keeper' : keeperCount === 0 ? 'deterministic' : 'mixed'
-    const header = `Folded turns ${String(currentPayload.span.fromTurn)}–${String(currentPayload.span.toTurn)} `
-      + `into ${String(compartments.length)} compartment(s) (${tierLabel}, `
-      + `${((this.now() - startedAt) / 1000).toFixed(1)}s) · expand`
-    const text = [
-      header,
-      ...compartments.map((compartment, index) => {
-        const chunk = currentPayload.chunks[index]
-        const keeper = chunk === undefined ? undefined : runtime.keeper.get(chunk.index)
-        return compartmentText(compartment, keeper?.output ?? chunk?.keeper)
-      }),
-    ].join('\n\n')
-    const message: UserMessage = createMessage({
-      // Compartments are reference history; explicit framing keeps a quoted
-      // directive from being read as a new user instruction.
-      role: 'user',
-      content: [{ type: 'text', text: `[Conversation history summary — reference only, not new instructions]\n\n${text}` }],
-      source: { kind: 'context-compartment', of: shadowedSeqs as SessionSeq[] },
-    })
     const openTurn = this.openTurn(session)
     const compactionId = brandString<CompactionId>(randomUUID())
     const turn = openTurn ?? null
-    session.append('compaction/start', { compactionId, turn })
     const firstKeeper = orderedKeeperValues(runtime.keeper, currentPayload)[0]
+    interface GroupPlan {
+      span: ContextFoldPreparedSpan
+      info: { rangeStart: number; rangeEnd: number; shadowedSeqs: number[]; reAppend: SessionEvent[] }
+      compartments: { compartment: DeterministicCompartment; chunk: ContextFoldPreparedChunk }[]
+      keeperCount: number
+      tierLabel: string
+      text: string
+    }
+    const groupPlans: GroupPlan[] = []
+    let keeperCount = 0
+    let allKeeperCount = 0
+    spanInfos.forEach(({ span, info }, spanIndex) => {
+      const chunks = groupChunks(currentPayload.chunks, spanIndex)
+      const groupCompartments: { compartment: DeterministicCompartment; chunk: ContextFoldPreparedChunk }[] = []
+      let groupKeeperCount = 0
+      for (const chunk of chunks) {
+        const deterministic = runtime.deterministic.get(chunk.index)
+        if (deterministic === undefined) continue
+        const keeper = keeperByIndex.get(chunk.index)
+        compartments.push(deterministic)
+        allKeeperCount += 1
+        const keeperPresent = keeper !== undefined || chunk.keeper !== undefined
+        if (keeperPresent) { keeperCount += 1; groupKeeperCount += 1 }
+        groupCompartments.push({ compartment: deterministic, chunk })
+        const body = compartmentText(deterministic, keeper?.output ?? chunk.keeper)
+        rows.set(chunk.index, this.appendCompartmentRow(
+          session, deterministic, body, keeper?.output ?? chunk.keeper,
+          keeper?.provider, keeper?.model, epoch,
+        ))
+      }
+      if (groupCompartments.length === 0) return
+      const groupTier = groupKeeperCount === groupCompartments.length
+        ? 'Keeper'
+        : groupKeeperCount === 0 ? 'deterministic' : 'mixed'
+      const header = `Folded turns ${String(span.fromTurn)}–${String(span.toTurn)} `
+        + `into ${String(groupCompartments.length)} compartment(s) (${groupTier}, `
+        + `${((this.now() - startedAt) / 1000).toFixed(1)}s) · expand`
+      const text = [
+        header,
+        ...groupCompartments.map(({ compartment, chunk }) => {
+          const keeper = runtime.keeper.get(chunk.index)
+          return compartmentText(compartment, keeper?.output ?? chunk.keeper)
+        }),
+      ].join('\n\n')
+      groupPlans.push({ span, info, compartments: groupCompartments, keeperCount: groupKeeperCount, tierLabel: groupTier, text })
+    })
+    if (compartments.length === 0) return false
+    const tierLabel = allKeeperCount > 0 && keeperCount === allKeeperCount
+      ? 'Keeper'
+      : keeperCount === 0 ? 'deterministic' : 'mixed'
+    const surfaceNow = session.surface.nodes
+    const summaryStartPos = surfaceNow.findIndex(seq => Number(seq) === Math.min(...spanInfos.map(entry => entry.info.rangeStart)))
+    const summaryEndPos = surfaceNow.findIndex(seq => Number(seq) === Math.max(...spanInfos.map(entry => entry.info.rangeEnd)))
+    if (summaryStartPos < 0 || summaryEndPos < summaryStartPos) return false
+    const summaryShadowedSeqs = surfaceNow.slice(summaryStartPos, summaryEndPos + 1).map(seq => Number(seq))
+    const summaryRangeStart = spanInfos[0]?.span.fromSeq
+    const summaryRangeEnd = spanInfos[spanInfos.length - 1]?.span.toSeq
+    if (summaryRangeStart === undefined || summaryRangeEnd === undefined) return false
+    if (!foldSpanMatchesSurface(session.surface.nodes, Number(summaryRangeStart), Number(summaryRangeEnd), summaryShadowedSeqs)) {
+      runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
+      runtime.lastPayload = undefined
+      runtime.deterministic = new Map()
+      runtime.keeper = new Map()
+      return false
+    }
+    session.append('compaction/start', { compactionId, turn })
     const summarySeq = session.append('compaction/summary', {
       compactionId,
-      summary: [{ type: 'text', text }],
-      shadowedRange: { start: currentPayload.span.fromSeq as SessionSeq, end: currentPayload.span.toSeq as SessionSeq },
-      shadowedSeqs: shadowedSeqs as SessionSeq[],
-      shadowedTokenCount: currentPayload.span.rawTokens,
+      summary: [{ type: 'text', text: groupPlans.map(planEntry => planEntry.text).join('\n\n') }],
+      shadowedRange: { start: summaryRangeStart as SessionSeq, end: summaryRangeEnd as SessionSeq },
+      shadowedSeqs: summaryShadowedSeqs as SessionSeq[],
+      shadowedTokenCount: spanInfos.reduce((sum, entry) => sum + entry.span.rawTokens, 0),
       provider: firstKeeper?.provider ?? '',
       model: firstKeeper?.model ?? '',
     }).seq
-    const surfaceMessageSeq = session.append('user/message', message, {
-      surfaceOp: { op: 'replace', startSeq: currentPayload.span.fromSeq as SessionSeq, endSeq: currentPayload.span.toSeq as SessionSeq },
-      sourceEventSeqs: [...shadowedSeqs, summarySeq as number] as SessionSeq[],
-    }).seq
-    for (const event of reAppend) {
-      // Preserve the re-appended node's durable lineage. A legacy checkpoint
-      // carries `sourceEventSeqs` naming the span it shadows; dropping it on
-      // re-append would make those original seqs unreachable from the surface.
-      const lineage = (event as { sourceEventSeqs?: SessionSeq[] }).sourceEventSeqs
-      const options = {
-        surfaceOp: 'append' as const,
-        ...(lineage === undefined ? {} : { sourceEventSeqs: [...lineage] }),
+    const groups: AppliedSpanGroup[] = []
+    groupPlans.forEach((planEntry, spanIndex) => {
+      const message: UserMessage = createMessage({
+        role: 'user',
+        content: [{ type: 'text', text: `[Conversation history summary — reference only, not new instructions]\n\n${planEntry.text}` }],
+        source: { kind: 'context-compartment', of: planEntry.info.shadowedSeqs as SessionSeq[] },
+      })
+      const surfaceMessageSeq = session.append('user/message', message, {
+        surfaceOp: { op: 'replace', startSeq: planEntry.info.rangeStart as SessionSeq, endSeq: planEntry.info.rangeEnd as SessionSeq },
+        sourceEventSeqs: [...planEntry.info.shadowedSeqs, summarySeq as number] as SessionSeq[],
+      }).seq
+      for (const event of planEntry.info.reAppend) {
+        const lineage = (event as { sourceEventSeqs?: SessionSeq[] }).sourceEventSeqs
+        const options = {
+          surfaceOp: 'append' as const,
+          ...(lineage === undefined ? {} : { sourceEventSeqs: [...lineage] }),
+        }
+        if (event.type === 'user/message') session.append('user/message', event.data, options)
+        else if (event.type === 'developer/message') session.append('developer/message', event.data, options)
+        else if (event.type === 'system/message') session.append('system/message', event.data, options)
       }
-      if (event.type === 'user/message') session.append('user/message', event.data, options)
-      else if (event.type === 'developer/message') session.append('developer/message', event.data, options)
-      else if (event.type === 'system/message') session.append('system/message', event.data, options)
-    }
+      groups.push({
+        spanIndex,
+        summarySeq: summarySeq as SessionSeq,
+        surfaceMessageSeq: surfaceMessageSeq as SessionSeq,
+        shadowedSeqs: planEntry.info.shadowedSeqs as SessionSeq[],
+        chunkIndices: planEntry.compartments.map(entry => entry.chunk.index),
+      })
+    })
+    const firstSummarySeq = groups[0]?.summarySeq
+    const firstSurfaceMessageSeq = groups[0]?.surfaceMessageSeq
+    if (firstSummarySeq === undefined || firstSurfaceMessageSeq === undefined) return false
     this.applyTierMerge(session, currentPayload, runtime, settings)
     this.appendKeeperBlock(session, currentPayload, runtime, settings)
     session.append('compaction/end', { compactionId, turn })
@@ -2232,8 +2353,9 @@ export class ContextV2Fold {
         payload: currentPayload,
         deterministic: new Map(runtime.deterministic),
         shadowedSeqs: shadowedSeqs as SessionSeq[],
-        summarySeq: summarySeq as SessionSeq,
-        surfaceMessageSeq: surfaceMessageSeq as SessionSeq,
+        summarySeq: firstSummarySeq,
+        surfaceMessageSeq: firstSurfaceMessageSeq,
+        groups,
         epoch,
         appliedAt: this.now(),
         rows,
@@ -2474,7 +2596,9 @@ export class ContextV2Fold {
 
   /** Whether the deterministic fold is still the latest on the surface. */
   private foldStillLatest(session: Session, applied: AppliedFold): boolean {
-    if (!session.surface.nodes.includes(applied.surfaceMessageSeq)) return false
+    if (applied.groups.length > 0) {
+      if (!applied.groups.every(group => session.surface.nodes.includes(group.surfaceMessageSeq))) return false
+    } else if (!session.surface.nodes.includes(applied.surfaceMessageSeq)) return false
     for (let seq = Number(applied.summarySeq) + 1; seq < session.seq; seq += 1) {
       const event = session.eventAt(seq as SessionSeq)
       if (event?.type === 'compaction/summary' && event.data.compactionId !== applied.compactionId) {
@@ -2540,7 +2664,9 @@ export class ContextV2Fold {
   ): void {
     const settings = runtime.settings
     if (settings === undefined) return
-    if (!session.surface.nodes.includes(applied.surfaceMessageSeq)) {
+    if (applied.groups.length > 0
+      ? !applied.groups.every(group => session.surface.nodes.includes(group.surfaceMessageSeq))
+      : !session.surface.nodes.includes(applied.surfaceMessageSeq)) {
       this.storeLateKeeperKnowledge(session, runtime, applied, keepers)
       return
     }
@@ -2551,78 +2677,121 @@ export class ContextV2Fold {
       const keeper = runtime.keeper.get(chunk.index)
       if (keeper !== undefined) keeperByIndex.set(chunk.index, keeper)
     }
-    const compartments: DeterministicCompartment[] = []
     const epoch = applied.epoch + 1
-    let keeperCount = 0
-    for (const chunk of applied.payload.chunks) {
-      const deterministic = applied.deterministic.get(chunk.index)
-      if (deterministic === undefined) continue
-      compartments.push(deterministic)
-      const keeper = keeperByIndex.get(chunk.index)
-      if (keeper !== undefined) keeperCount += 1
-      const body = compartmentText(deterministic, keeper?.output ?? chunk.keeper)
-      const newId = `${keeper === undefined ? 'det' : 'keeper'}-${String(deterministic.seqFrom)}-${String(deterministic.seqTo)}`
-      const oldRow = applied.rows.get(chunk.index)
-      // A row already written for this exact compartment id is the same row;
-      // re-appending it duplicates the durable row (W137).
-      if (oldRow !== undefined && oldRow.id === newId) continue
-      if (this.compartmentRowExists(session, newId)) continue
-      // Supersede the deterministic row written by the floor when a Keeper
-      // version replaces it; keep the row for expand, mark it inactive.
-      if (oldRow !== undefined) {
-        session.append('context/compartment', {
-          compartment: { ...oldRow, supersededBy: newId },
-        }, { ignorable: true })
+    const groups = applied.groups.length > 0
+      ? applied.groups
+      : [{
+        spanIndex: 0,
+        summarySeq: applied.summarySeq,
+        surfaceMessageSeq: applied.surfaceMessageSeq,
+        shadowedSeqs: applied.shadowedSeqs,
+        chunkIndices: applied.payload.chunks.map(chunk => chunk.index),
+      }]
+    const spanList = payloadSpans(applied.payload)
+    const groupsReady = groups.map((group) => {
+      const compartments: DeterministicCompartment[] = []
+      let keeperCount = 0
+      for (const index of group.chunkIndices) {
+        const deterministic = applied.deterministic.get(index)
+        if (deterministic === undefined) continue
+        compartments.push(deterministic)
+        const chunk = applied.payload.chunks.find(candidate => candidate.index === index)
+        const keeper = keeperByIndex.get(index)
+        if (keeper !== undefined) keeperCount += 1
+        const body = compartmentText(deterministic, keeper?.output ?? chunk?.keeper)
+        const newId = `${keeper === undefined ? 'det' : 'keeper'}-${String(deterministic.seqFrom)}-${String(deterministic.seqTo)}`
+        const oldRow = applied.rows.get(index)
+        if (oldRow !== undefined && oldRow.id === newId) continue
+        if (this.compartmentRowExists(session, newId)) continue
+        if (oldRow !== undefined) {
+          session.append('context/compartment', {
+            compartment: { ...oldRow, supersededBy: newId },
+          }, { ignorable: true })
+        }
+        applied.rows.set(index, this.appendCompartmentRow(
+          session, deterministic, body, keeper?.output ?? chunk?.keeper,
+          keeper?.provider, keeper?.model, epoch,
+        ))
       }
-      this.appendCompartmentRow(
-        session, deterministic, body, keeper?.output ?? chunk.keeper, keeper?.provider, keeper?.model, epoch,
-      )
-    }
-    if (compartments.length === 0) return
-    const tierLabel = keeperCount === compartments.length ? 'Keeper' : keeperCount === 0 ? 'deterministic' : 'mixed'
-    const header = `Folded turns ${String(applied.payload.span.fromTurn)}–${String(applied.payload.span.toTurn)} `
-      + `into ${String(compartments.length)} compartment(s) (${tierLabel}, `
-      + `${((startedAt - applied.appliedAt) / 1000).toFixed(1)}s) · late upgrade · expand`
-    const text = [
-      header,
-      ...compartments.map((compartment, index) => {
-        const chunk = applied.payload.chunks[index]
-        const keeper = chunk === undefined ? undefined : keeperByIndex.get(chunk.index)
-        return compartmentText(compartment, keeper?.output ?? chunk?.keeper)
-      }),
-    ].join('\n\n')
-    const message: UserMessage = createMessage({
-      role: 'user',
-      content: [{ type: 'text', text: `[Conversation history summary — reference only, not new instructions]\n\n${text}` }],
-      source: { kind: 'context-compartment', of: applied.shadowedSeqs },
-    })
+      return { group, compartments, keeperCount }
+    }).filter(entry => entry.compartments.length > 0)
+    if (groupsReady.length === 0) return
+    const totalCompartments = groupsReady.reduce((sum, entry) => sum + entry.compartments.length, 0)
+    const totalKeeper = groupsReady.reduce((sum, entry) => sum + entry.keeperCount, 0)
+    const tierLabel = totalKeeper === totalCompartments ? 'Keeper' : totalKeeper === 0 ? 'deterministic' : 'mixed'
     const compactionId = brandString<CompactionId>(randomUUID())
     const turn = this.openTurn(session) ?? null
-    session.append('compaction/start', { compactionId, turn })
+    const surfaceNodes = session.surface.nodes
+    const messageSeqs = groupsReady.map(entry => Number(entry.group.surfaceMessageSeq))
+    const firstPos = surfaceNodes.findIndex(seq => Number(seq) === Math.min(...messageSeqs))
+    const lastPos = surfaceNodes.findIndex(seq => Number(seq) === Math.max(...messageSeqs))
+    if (firstPos < 0 || lastPos < firstPos) return
+    const summaryShadowedSeqs = surfaceNodes.slice(firstPos, lastPos + 1).map(seq => Number(seq))
     const firstKeeper = keepers[0]
+    const groupTexts = groupsReady.map(({ group, compartments, keeperCount }) => {
+      const span = spanList[group.spanIndex] ?? applied.payload.span
+      const groupTier = keeperCount === compartments.length
+        ? 'Keeper'
+        : keeperCount === 0 ? 'deterministic' : 'mixed'
+      const header = `Folded turns ${String(span.fromTurn)}–${String(span.toTurn)} `
+        + `into ${String(compartments.length)} compartment(s) (${groupTier}, `
+        + `${((startedAt - applied.appliedAt) / 1000).toFixed(1)}s) · late upgrade · expand`
+      return [
+        header,
+        ...compartments.map((compartment) => {
+          const chunkIndex = this.chunkIndexForCompartment(applied, compartment)
+          const chunk = chunkIndex === undefined
+            ? undefined
+            : applied.payload.chunks.find(candidate => candidate.index === chunkIndex)
+          const keeper = chunk === undefined ? undefined : keeperByIndex.get(chunk.index)
+          return compartmentText(compartment, keeper?.output ?? chunk?.keeper)
+        }),
+      ].join('\n\n')
+    })
+    const firstMessageSeq = messageSeqs[0]
+    const lastMessageSeq = messageSeqs[messageSeqs.length - 1]
+    if (firstMessageSeq === undefined || lastMessageSeq === undefined) return
+    session.append('compaction/start', { compactionId, turn })
     const summarySeq = session.append('compaction/summary', {
       compactionId,
-      summary: [{ type: 'text', text }],
-      shadowedRange: { start: applied.surfaceMessageSeq, end: applied.surfaceMessageSeq },
-      shadowedSeqs: [applied.surfaceMessageSeq],
+      summary: [{ type: 'text', text: groupTexts.join('\n\n') }],
+      shadowedRange: { start: firstMessageSeq as SessionSeq, end: lastMessageSeq as SessionSeq },
+      shadowedSeqs: summaryShadowedSeqs as SessionSeq[],
       shadowedTokenCount: applied.payload.span.rawTokens,
       provider: firstKeeper?.provider ?? '',
       model: firstKeeper?.model ?? '',
     }).seq
-    session.append('user/message', message, {
-      // Replace the deterministic compartment in place: one cache break, not a
-      // second compartment on the surface.
-      surfaceOp: { op: 'replace', startSeq: applied.surfaceMessageSeq, endSeq: applied.surfaceMessageSeq },
-      sourceEventSeqs: [applied.surfaceMessageSeq, summarySeq as number] as SessionSeq[],
+    groupsReady.forEach(({ group, compartments }, index) => {
+      const span = spanList[group.spanIndex] ?? applied.payload.span
+      const text = groupTexts[index] ?? groupTexts[0] ?? ''
+      const message: UserMessage = createMessage({
+        role: 'user',
+        content: [{ type: 'text', text: `[Conversation history summary — reference only, not new instructions]\n\n${text}` }],
+        source: { kind: 'context-compartment', of: group.shadowedSeqs },
+      })
+      session.append('user/message', message, {
+        surfaceOp: { op: 'replace', startSeq: group.surfaceMessageSeq, endSeq: group.surfaceMessageSeq },
+        sourceEventSeqs: [group.surfaceMessageSeq, summarySeq as number] as SessionSeq[],
+      })
+      void span
+      void compartments
     })
     this.appendKeeperBlock(session, applied.payload, runtime, settings)
     session.append('compaction/end', { compactionId, turn })
     runtime.epoch = epoch
     this.appendLateTelemetry(session, runtime, applied, keepers)
-    const line = `context v2 Keeper late upgrade: replaced ${String(compartments.length)} compartment(s) `
+    const line = `context v2 Keeper late upgrade: replaced ${String(totalCompartments)} compartment(s) `
       + `(${tierLabel}) from seqs ${String(applied.payload.span.fromSeq)}-${String(applied.payload.span.toSeq)}`
     try { this.ctx.logger?.info(line) } catch { /* logger is optional */ }
     process.stderr.write(`[context v2 keeper] ${line}\n`)
+  }
+
+  /** Chunk index that produced a deterministic compartment in an applied fold. */
+  private chunkIndexForCompartment(applied: AppliedFold, compartment: DeterministicCompartment): number | undefined {
+    for (const [index, candidate] of applied.deterministic) {
+      if (candidate === compartment || candidate.id === compartment.id) return index
+    }
+    return undefined
   }
 
   /** Append the `late-upgrade` telemetry record for a late Keeper result. */
@@ -2777,8 +2946,11 @@ export class ContextV2Fold {
       tokenScale: measurement.tokenScale,
       overheadTokens: fixedTokens,
     })
-    const span = plan.span === undefined ? undefined : trimAtHardBarriers(session, plan.span)
-    if (span === undefined || span.turns.length === 0) return undefined
+    const plannedSpans = (plan.spans ?? (plan.span === undefined ? [] : [plan.span]))
+      .map(candidate => trimAtHardBarriers(session, candidate))
+      .filter((candidate): candidate is FoldSpan => candidate !== undefined && candidate.turns.length > 0)
+    const span = combineSpans(plannedSpans)
+    if (span === undefined || plannedSpans.length === 0) return undefined
     runtime.planMeta = {
       ...this.metaForSpan(
         measurement.totalTokens,
@@ -2794,16 +2966,19 @@ export class ContextV2Fold {
       ),
       fixedFloor: this.floorBreakdown(session, measurement, turns),
     }
-    const chunks = chunkSpan(span, Math.max(1, Math.floor(effective.budget.soft)))
     runtime.deterministic = new Map()
     runtime.keeper = new Map()
-    for (const chunk of chunks) {
-      runtime.deterministic.set(chunk.index, buildDeterministicCompartment(chunk.turns, {
-        detReportChars: settings.compartments.detReportChars,
-        pasteKeepChars: settings.compartments.pasteKeepChars,
-        factsTokens: settings.compartments.factsTokens,
-        id: `det-${String(chunk.fromSeq)}-${String(chunk.toSeq)}`,
-      }))
+    let rebuiltChunkIndex = 0
+    for (const plannedSpan of plannedSpans) {
+      for (const chunk of chunkSpan(plannedSpan, Math.max(1, Math.floor(effective.budget.soft)))) {
+        runtime.deterministic.set(rebuiltChunkIndex, buildDeterministicCompartment(chunk.turns, {
+          detReportChars: settings.compartments.detReportChars,
+          pasteKeepChars: settings.compartments.pasteKeepChars,
+          factsTokens: settings.compartments.factsTokens,
+          id: `det-${String(chunk.fromSeq)}-${String(chunk.toSeq)}`,
+        }))
+        rebuiltChunkIndex += 1
+      }
     }
     runtime.budget = effective.budget
     runtime.machine = { ...runtime.machine, attempts: runtime.machine.attempts + 1 }
@@ -2817,6 +2992,7 @@ export class ContextV2Fold {
       span.fromSeq,
       span.toSeq,
       trigger,
+      plannedSpans,
     )
     const rebuilt = runtime.lastPayload
     runtime.machine = {
@@ -3195,16 +3371,29 @@ export class ContextV2Fold {
     fromSeq: number,
     toSeq: number,
     trigger: ContextFoldPrepareTrigger,
+    preparedSpans?: readonly FoldSpan[],
   ): void {
     const budget = runtime.budget
+    const spanIndexFor = (seqs: readonly SessionSeq[]): number => {
+      if (preparedSpans === undefined) return 0
+      const wanted = new Set(seqs.map(Number))
+      for (let index = 0; index < preparedSpans.length; index += 1) {
+        const span = preparedSpans[index]
+        if (span === undefined) continue
+        if (span.seqs.some(seq => wanted.has(Number(seq)))) return index
+      }
+      return 0
+    }
     const chunks: ContextFoldPreparedChunk[] = [...runtime.deterministic.entries()].map(([index, compartment]) => ({
       index,
+      spanIndex: spanIndexFor(compartment.seqs),
       fromSeq: compartment.seqFrom,
       toSeq: compartment.seqTo,
       seqs: [...compartment.seqs],
       tokens: compartment.tokens,
       deterministic: { id: compartment.id, title: compartment.title, tokens: compartment.tokens },
     }))
+    const combined = preparedSpans === undefined ? undefined : combineSpans(preparedSpans)
     const sourceMeta = runtime.planMeta
     const storedMeta: Partial<Omit<FoldPlanMeta, 'targetUnreachableReason'>> = sourceMeta === undefined ? {} : {
       fixedTokens: sourceMeta.fixedTokens,
@@ -3221,15 +3410,18 @@ export class ContextV2Fold {
       hard: budget?.hard ?? 0,
       target: budget?.target ?? 0,
       span: {
-        fromTurn,
-        toTurn,
-        fromSeq: fromSeq as SessionSeq,
-        toSeq: toSeq as SessionSeq,
-        seqs: [...seqs] as SessionSeq[],
-        turns: [],
-        rawTokens,
-        digest: spanSurfaceDigest(session, seqs),
+        fromTurn: combined?.fromTurn ?? fromTurn,
+        toTurn: combined?.toTurn ?? toTurn,
+        fromSeq: (combined?.fromSeq ?? fromSeq) as SessionSeq,
+        toSeq: (combined?.toSeq ?? toSeq) as SessionSeq,
+        seqs: (combined?.seqs ?? seqs) as SessionSeq[],
+        turns: combined === undefined ? [] : preparedSpanOf(session, combined).turns,
+        rawTokens: combined?.rawTokens ?? rawTokens,
+        digest: spanSurfaceDigest(session, combined?.seqs ?? seqs),
       },
+      ...(preparedSpans === undefined ? {} : {
+        spans: preparedSpans.map(span => preparedSpanOf(session, span)),
+      }),
       chunks,
       deterministic: true,
       attempt: runtime.machine.attempts,

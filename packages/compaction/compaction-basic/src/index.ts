@@ -87,6 +87,35 @@ export type {
  * circuit is open. It names the state rather than a provider refusal, so a
  * post-hoc reader can tell "we stopped paying" from "the provider said no".
  */
+/** Ops for continuing deterministic hard recovery after a held fold. */
+export interface HardRecoveryOps {
+  measure: () => number
+  discard: () => void
+  applyDeterministic: () => boolean
+  hard: number
+  maxRounds?: number
+  onProgress?: (before: number, after: number) => void
+}
+
+/**
+ * Continue with fresh deterministic folds while the surface is at/above hard
+ * and each applied fold still makes progress (W137 review point 5).
+ * @returns the final measured working-set tokens.
+ */
+export function runHardRecoveryLoop(ops: HardRecoveryOps): number {
+  let current = ops.measure()
+  const maxRounds = Math.max(1, Math.floor(ops.maxRounds ?? 8))
+  for (let round = 0; current >= ops.hard && round < maxRounds; round += 1) {
+    const before = current
+    ops.discard()
+    if (!ops.applyDeterministic()) break
+    current = ops.measure()
+    ops.onProgress?.(before, current)
+    if (current >= before) break
+  }
+  return current
+}
+
 export const SUMMARIZER_CIRCUIT_OPEN_CODE = 'SUMMARIZER_CIRCUIT_OPEN'
 
 /** Re-exported framing failure codes; see the summariser for their exact conditions. */
@@ -1166,18 +1195,31 @@ export class BasicCompactionEngine extends CompactionEngine {
       // Keep a held plan (and its Keeper work) when relief did not touch its
       // span; discard only when the span changed (W137 review point 5).
       if (reliefChanged) this.v2Fold.reconcileHeldPlan(session)
-      const afterRelief = this.ctx.tokenMeter.measure(session).totalTokens
-      if (reliefChanged && afterRelief < effective.budget.soft) return
-      const applied = this.v2Fold.maybeApply(agent, {
-        workingSetTokens: afterRelief,
-        hard: effective.budget.hard,
-      })
-      if (!applied && afterRelief >= effective.budget.hard) {
-        this.v2Fold.discard(session)
-        if (this.v2Fold.applyDeterministic(agent, effective.budget, settings, 'hard')) {
-          this.ctx.logger.info('context v2 fold: deterministic compartments applied at the hard limit')
-        }
+      let current = this.ctx.tokenMeter.measure(session).totalTokens
+      if (reliefChanged && current < effective.budget.soft) return
+      let applied = false
+      if (!reliefChanged) {
+        applied = this.v2Fold.maybeApply(agent, {
+          workingSetTokens: current,
+          hard: effective.budget.hard,
+        })
+        if (applied) current = this.ctx.tokenMeter.measure(session).totalTokens
       }
+      // A held plan may reclaim less than the pressure gap. Keep folding a
+      // fresh deterministic floor while the surface is at/above hard and each
+      // round still makes progress (W137 review point 5).
+      runHardRecoveryLoop({
+        measure: () => this.ctx.tokenMeter.measure(session).totalTokens,
+        discard: () => { this.v2Fold.discard(session) },
+        applyDeterministic: () => this.v2Fold.applyDeterministic(agent, effective.budget, settings, 'hard'),
+        hard: effective.budget.hard,
+        onProgress: (before, after) => {
+          this.ctx.logger.info(
+            'context v2 fold: deterministic compartments applied at the hard limit '
+            + `(${String(before)}→${String(after)} tokens)`,
+          )
+        },
+      })
       return
     }
 
