@@ -340,8 +340,8 @@ async function startServiceForSmoke(prefix, home, port, env, node, engine, tree)
   })
   if (installed.status === 0) {
     try {
-      await waitForSupervisorRunning(stateFile, 60_000, 'task service start')
-      await waitForWeb(port)
+      await waitForSupervisorRunning(stateFile, 45_000, 'task service start')
+      await waitForWeb(port, 45_000)
       return { mode: 'task' }
     } catch (error) {
       console.warn(`windows-smoke: Scheduled Task start did not bring the service up (${error instanceof Error ? error.message : String(error)}); falling back to a hidden supervisor spawn`)
@@ -940,7 +940,11 @@ async function main() {
   await assertSingleSupervisor(prefix, 'restart --now')
   console.log(`windows-smoke: dsh restart --now confirmed generation ${String(generationBeforeRestart)} -> ${String(restartedState.generation)}`)
 
-  const launcherModule = path.join(home, 'profiles', 'web', 'packages', 'enpoi-update-check', 'lib', 'index.js')
+  // Node 24 strips TypeScript types natively, so the smoke can import the real
+  // launcher source directly without resolving the whole profile bundle's peers.
+  const launcherSource = path.join(home, 'profiles', 'web', 'packages', 'enpoi-update-check', 'src', 'launcher.ts')
+  const launcherLib = path.join(home, 'profiles', 'web', 'packages', 'enpoi-update-check', 'lib', 'index.js')
+  const launcherModule = fs.existsSync(launcherSource) ? launcherSource : launcherLib
   if (!fs.existsSync(launcherModule)) throw new Error(`windows-smoke: child-web update: missing ${launcherModule}`)
   await runChildWebUpdate('graceful', {
     prefix, home, port: servicePort, env, node, engine, tree, expectedVersion, launcherModule,
