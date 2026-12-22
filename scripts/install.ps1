@@ -88,9 +88,9 @@ if (Test-Path -LiteralPath $installSh) {
   $text = Get-Content -LiteralPath $installSh -Raw
   $m = [regex]::Match($text, 'DSH_NODE_VERSION="\$\{DSH_NODE_VERSION:-([0-9]+\.[0-9]+\.[0-9]+)\}"')
   if ($m.Success) { $NodeVersion = $m.Groups[1].Value }
-  $mx = [regex]::Match($text, '(?m)win-x64\)\s+printf\s+''%s''\s+''([0-9a-fA-F]{64})''')
+  $mx = [regex]::Match($text, '(?m)^[ \t]*win-x64\)\s+printf\s+''%s''\s+''([0-9a-fA-F]{64})''')
   if ($mx.Success) { $ShaX64 = $mx.Groups[1].Value.ToLowerInvariant() }
-  $ma = [regex]::Match($text, '(?m)win-arm64\)\s+printf\s+''%s''\s+''([0-9a-fA-F]{64})''')
+  $ma = [regex]::Match($text, '(?m)^[ \t]*win-arm64\)\s+printf\s+''%s''\s+''([0-9a-fA-F]{64})''')
   if ($ma.Success) { $ShaArm64 = $ma.Groups[1].Value.ToLowerInvariant() }
 }
 

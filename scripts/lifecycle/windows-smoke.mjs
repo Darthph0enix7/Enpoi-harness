@@ -1,22 +1,38 @@
 #!/usr/bin/env node
 /**
  * Real Windows smoke orchestrator (run by .github/workflows/windows-smoke.yml
- * on a GitHub-hosted windows runner, after the release zip is extracted into a
- * clean prefix).
+ * on a GitHub-hosted Windows runner — win32-x64 and win32-arm64 — after the
+ * release zip is extracted into a clean prefix).
  *
  * Exercises, against the real extracted release tree:
  *   1. lifecycle install (--no-service) + active.json + shims
  *   2. dsh.cmd --version and dsh.cmd doctor --json
- *   3. onnxruntime-node CPU inference (VC++ runtime + stripped DirectML)
+ *   3. arch-native layout (onnxruntime-node napi-v6/win32/<arch>, node-pty
+ *      prebuilds/win32-<arch>, @img/sharp-win32-<arch>, tmeet x64-kept /
+ *      arm64-dropped), onnxruntime-node CPU inference (VC++ runtime + stripped
+ *      DirectML), cmd.exe batch trampoline quoting
  *   4. apps/enpoi-tui/lib/types/index.js import
- *   5. supervisor start -> HTTP healthy -> restart request -> generation
+ *   5. ENPOI TUI CLI launcher (bin/dsh-tui.js) presence + argument forwarding
+ *      (the launcher boots the interactive TUI for every arg — no --help — so
+ *      forwarding is proven against a fixture compiled entry, bounded 30s)
+ *   6. ConPTY terminal via the extracted node-pty + powershell.exe
+ *      (scripts/lifecycle/windows-conpty-smoke.mjs — separate process so a
+ *      node-pty conout worker can never keep the smoke process alive)
+ *   7. enpoi-capabilities policy/rails + enpoi-memory SQLite smoke
+ *      (scripts/lifecycle/windows-agent-smoke.mjs)
+ *   8. supervisor start -> HTTP healthy -> restart request -> generation
  *      bumped -> HTTP healthy -> clean stop via control file
- *   6. update lifecycle: rollback on failed health, K=1 prune, KEEP_FAILED=0,
+ *   9. update lifecycle: rollback on failed health, K=1 prune, KEEP_FAILED=0,
  *      .cache cleanup, successful update and shim resolution
- *   7. clean uninstall (prefix removed, DSH_HOME preserved)
+ *  10. clean uninstall (prefix removed, DSH_HOME preserved)
+ *  11. scripts/install.ps1 -DryRun AND a real offline install from the release
+ *      zip (-Source <zip> -NoService -NoPath -SkipVCRedist), verify
+ *      active.json + dsh.cmd --version, then remove the scratch prefix
+ *  12. schtasks create/query/delete round-trip (test task always deleted)
  *
  * Usage: node scripts/lifecycle/windows-smoke.mjs --tree <extracted-tree>
  *          --prefix <clean-prefix> --home <dsh-home>
+ *          [--arch x64|arm64] [--zip <release.zip>]
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -30,7 +46,7 @@ function parseArgs(argv) {
   const options = {}
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index]
-    if (token === '--tree' || token === '--prefix' || token === '--home') {
+    if (token === '--tree' || token === '--prefix' || token === '--home' || token === '--arch' || token === '--zip') {
       options[token.slice(2)] = argv[index + 1]
       index += 1
     }
@@ -58,10 +74,66 @@ function run(label, command, args, options = {}) {
   return { ok, status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
 }
 
+/**
+ * Spawn-based bounded runner for long child trees (install.ps1): on timeout the
+ * whole process tree is killed with taskkill /T /F so a grandchild can never
+ * keep the stdio pipes open and wedge spawnSync.
+ */
+function runAsync(label, command, args, options = {}) {
+  const timeout = options.timeout ?? 600_000
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      cwd: options.cwd,
+      env: options.env ?? process.env,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    let timedOut = false
+    child.stdout.on('data', (chunk) => {
+      const text = String(chunk)
+      stdout += text
+      if (options.echo !== false) process.stdout.write(text)
+    })
+    child.stderr.on('data', (chunk) => {
+      const text = String(chunk)
+      stderr += text
+      if (options.echo !== false) process.stderr.write(text)
+    })
+    const timer = setTimeout(() => {
+      timedOut = true
+      killTree(child.pid)
+    }, timeout)
+    child.on('error', (error) => {
+      clearTimeout(timer)
+      reject(new Error(`${label} failed: ${error.message}`))
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      if (timedOut) {
+        reject(new Error(`${label} timed out after ${String(timeout)}ms`))
+        return
+      }
+      if (code !== 0 && options.allowFailure !== true) {
+        reject(new Error(`${label} failed (status ${String(code)}): ${stderr.slice(-2000)}`))
+        return
+      }
+      resolve({ ok: code === 0, status: code, stdout, stderr })
+    })
+  })
+}
+
 function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)) }
 
 function readJsonFile(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return undefined }
+}
+
+function rmRetry(target) {
+  try { fs.rmSync(target, { recursive: true, force: true, maxRetries: 6, retryDelay: 500 }) } catch (error) {
+    console.warn(`windows-smoke: cleanup warning for ${target}: ${error instanceof Error ? error.message : String(error)}`)
+  }
 }
 
 function killTree(pid) {
@@ -80,6 +152,45 @@ function failedTreeNames(harness) {
 function activeVersion(prefix) {
   const active = readJsonFile(path.join(prefix, 'harness', 'active.json'))
   return active?.version ?? active?.dir
+}
+
+/** Find an installed npm package dir in a (hoisted or .pnpm) node_modules tree. */
+function locatePackage(tree, name) {
+  const segments = name.split('/')
+  const basenames = [path.join(tree, 'node_modules'), path.join(tree, 'profile', 'web', 'node_modules')]
+  for (const base of basenames) {
+    const direct = path.join(base, ...segments)
+    if (fs.existsSync(path.join(direct, 'package.json'))) return direct
+    const pnpmDir = path.join(base, '.pnpm')
+    let entries = []
+    try { entries = fs.readdirSync(pnpmDir) } catch { entries = [] }
+    const escaped = name.replace('/', '+')
+    for (const entry of entries) {
+      if (!entry.startsWith(`${escaped}@`) && !entry.startsWith(`${segments.at(-1)}@`)) continue
+      const candidate = path.join(pnpmDir, entry, 'node_modules', ...segments)
+      if (fs.existsSync(path.join(candidate, 'package.json'))) return candidate
+    }
+  }
+  return undefined
+}
+
+function listTree(root, options = {}) {
+  const files = []
+  const stack = [root]
+  while (stack.length > 0) {
+    const current = stack.pop()
+    let stat
+    try { stat = fs.lstatSync(current) } catch { continue }
+    if (stat.isSymbolicLink()) continue
+    if (stat.isDirectory()) {
+      let names = []
+      try { names = fs.readdirSync(current) } catch { continue }
+      for (const name of names) stack.push(path.join(current, name))
+      continue
+    }
+    if (stat.isFile() && (options.filter === undefined || options.filter(current))) files.push(current)
+  }
+  return files
 }
 
 async function waitForWeb(port, timeoutMs = 180_000) {
@@ -101,15 +212,247 @@ async function waitForWeb(port, timeoutMs = 180_000) {
   throw new Error(`windows-smoke: web did not answer on port ${String(port)} within ${String(timeoutMs)}ms (${last})`)
 }
 
+/** Step 3: target-arch native layout assertions (prune contract for win32-<arch>). */
+function verifyArchLayout(tree, arch) {
+  const otherArch = arch === 'x64' ? 'arm64' : 'x64'
+  const targetKey = `win32-${arch}`
+
+  // onnxruntime-node: keep only bin/napi-v*/win32/<arch> (DirectML/dx stripped).
+  const onnxDir = locatePackage(tree, 'onnxruntime-node')
+  if (onnxDir === undefined) throw new Error('arch check: onnxruntime-node not found in release tree')
+  const onnxBin = path.join(onnxDir, 'bin')
+  for (const dll of ['onnxruntime.dll', 'onnxruntime_binding.node']) {
+    const file = path.join(onnxBin, 'napi-v6', 'win32', arch, dll)
+    if (!fs.existsSync(file)) throw new Error(`arch check: onnxruntime-node missing ${path.relative(tree, file)}`)
+  }
+  const foreignOnnx = path.join(onnxBin, 'napi-v6', 'win32', otherArch)
+  if (fs.existsSync(foreignOnnx)) throw new Error(`arch check: onnxruntime-node kept foreign ${foreignOnnx}`)
+  for (const osDir of fs.readdirSync(onnxBin)) {
+    const osPath = path.join(onnxBin, osDir)
+    if (!fs.statSync(osPath).isDirectory()) continue
+    for (const name of fs.readdirSync(osPath)) {
+      if (name !== 'win32') throw new Error(`arch check: onnxruntime-node kept foreign OS ${path.relative(tree, path.join(osPath, name))}`)
+    }
+  }
+  for (const file of listTree(onnxBin)) {
+    const lower = path.basename(file).toLowerCase()
+    if (lower.includes('directml') || lower.includes('dxcompiler') || lower.includes('dxil')) {
+      throw new Error(`arch check: onnxruntime-node kept ${path.relative(tree, file)}`)
+    }
+    if (lower.includes('cuda') || lower.includes('tensorrt')) {
+      throw new Error(`arch check: onnxruntime-node kept ${path.relative(tree, file)}`)
+    }
+  }
+  console.log(`windows-smoke: onnxruntime-node native layout ok for ${targetKey}`)
+
+  // node-pty: only prebuilds/win32-<arch>, no .pdb debug symbols.
+  const ptyDir = locatePackage(tree, 'node-pty')
+  if (ptyDir === undefined) throw new Error('arch check: node-pty not found in release tree')
+  const prebuilds = path.join(ptyDir, 'prebuilds')
+  const prebuildEntries = fs.existsSync(prebuilds) ? fs.readdirSync(prebuilds) : []
+  if (!prebuildEntries.includes(targetKey)) {
+    throw new Error(`arch check: node-pty prebuilds missing ${targetKey} (have ${prebuildEntries.join(', ')})`)
+  }
+  for (const entry of prebuildEntries) {
+    if (entry.startsWith('win32-') && entry !== targetKey) throw new Error(`arch check: node-pty kept foreign prebuild ${entry}`)
+  }
+  for (const binary of ['conpty.node', 'conpty_console_list.node']) {
+    const file = path.join(prebuilds, targetKey, binary)
+    if (!fs.existsSync(file)) throw new Error(`arch check: node-pty missing prebuilds/${targetKey}/${binary}`)
+  }
+  const pdbs = listTree(prebuilds, { filter: file => file.toLowerCase().endsWith('.pdb') })
+  if (pdbs.length > 0) throw new Error(`arch check: node-pty kept debug symbols: ${pdbs.map(p => path.relative(tree, p)).join(', ')}`)
+  console.log(`windows-smoke: node-pty prebuilds ok (${targetKey} only, no .pdb)`)
+
+  // @tencentcloud/tmeet: x64 keeps tmeet-Windows-x86_64.exe; arm64 drops all.
+  const tmeetDir = locatePackage(tree, '@tencentcloud/tmeet')
+  if (tmeetDir === undefined) throw new Error('arch check: @tencentcloud/tmeet not found in release tree')
+  const tmeetDist = path.join(tmeetDir, 'dist')
+  const tmeetBins = fs.existsSync(tmeetDist) ? fs.readdirSync(tmeetDist).filter(name => name.startsWith('tmeet-')) : []
+  if (arch === 'arm64') {
+    if (tmeetBins.length > 0) throw new Error(`arch check: win32-arm64 kept tmeet binaries: ${tmeetBins.join(', ')}`)
+    console.log('windows-smoke: tmeet binaries dropped for win32-arm64')
+  } else {
+    if (JSON.stringify(tmeetBins) !== JSON.stringify(['tmeet-Windows-x86_64.exe'])) {
+      throw new Error(`arch check: expected only tmeet-Windows-x86_64.exe on win32-x64, got [${tmeetBins.join(', ')}]`)
+    }
+    console.log('windows-smoke: tmeet kept tmeet-Windows-x86_64.exe for win32-x64')
+  }
+
+  // @img/sharp-*: keep only the target pair when present.
+  for (const nm of [path.join(tree, 'node_modules'), path.join(tree, 'profile', 'web', 'node_modules')]) {
+    const imgDir = path.join(nm, '@img')
+    if (!fs.existsSync(imgDir)) continue
+    for (const entry of fs.readdirSync(imgDir)) {
+      if (!/^sharp-(libvips-)?/.test(entry)) continue
+      const expected = entry.startsWith('sharp-libvips-') ? `sharp-libvips-${targetKey}` : `sharp-${targetKey}`
+      if (entry !== expected) throw new Error(`arch check: ${path.join(imgDir, entry)} is not the ${targetKey} package`)
+    }
+  }
+}
+
+/** Step 5: ENPOI TUI CLI launcher (bin/dsh-tui.js) argument forwarding. */
+function tuiLauncherCheck(tree, prefix, env) {
+  const launcher = path.join(tree, 'apps', 'enpoi-tui', 'bin', 'dsh-tui.js')
+  const entry = path.join(tree, 'apps', 'enpoi-tui', 'lib', 'types', 'dsh-adapter', 'host-entry.js')
+  for (const file of [launcher, entry]) {
+    if (!fs.existsSync(file)) throw new Error(`tui launcher: missing ${file}`)
+  }
+  // bin/dsh-tui.js spawns host-entry.js for every argument and has no
+  // --help/--version handler: running it against the real entry would start
+  // the interactive TUI. Prove the launcher contract against a fixture entry
+  // copied next to a copy of the launcher instead (never hangs, exits at once).
+  const fixture = path.join(prefix, '.tui-launcher-fixture')
+  rmRetry(fixture)
+  try {
+    fs.mkdirSync(path.join(fixture, 'bin'), { recursive: true })
+    fs.mkdirSync(path.join(fixture, 'lib', 'types', 'dsh-adapter'), { recursive: true })
+    const fixtureLauncher = path.join(fixture, 'bin', 'dsh-tui.js')
+    fs.copyFileSync(launcher, fixtureLauncher)
+    const fixtureEntry = path.join(fixture, 'lib', 'types', 'dsh-adapter', 'host-entry.js')
+    fs.writeFileSync(fixtureEntry, [
+      'console.log(JSON.stringify({ argv: process.argv.slice(2), resume: process.env.DSH_TUI_RESUME_SESSION ?? null }))',
+      'process.exit(0)',
+      '',
+    ].join('\n'))
+    const forwarded = spawnSync(process.execPath, [
+      fixtureLauncher, '--resume', 'sess-smoke-42', '--backend', 'enpoi', 'hello world',
+    ], { encoding: 'utf8', env, windowsHide: true, timeout: 30_000, cwd: tree })
+    if (forwarded.error !== undefined || forwarded.status !== 0) {
+      throw new Error(`tui launcher: fixture run failed (status ${String(forwarded.status)}): ${forwarded.error?.message ?? forwarded.stderr}`)
+    }
+    let parsed
+    try { parsed = JSON.parse(forwarded.stdout.trim().split(/\r?\n/u).at(-1) ?? '') } catch {
+      throw new Error(`tui launcher: fixture produced no JSON: ${forwarded.stdout}${forwarded.stderr}`)
+    }
+    if (JSON.stringify(parsed.argv) !== JSON.stringify(['hello world'])) {
+      throw new Error(`tui launcher: argv forwarding mismatch: ${JSON.stringify(parsed.argv)}`)
+    }
+    if (parsed.resume !== 'sess-smoke-42') {
+      throw new Error(`tui launcher: --resume did not map to DSH_TUI_RESUME_SESSION: ${JSON.stringify(parsed.resume)}`)
+    }
+    console.log('windows-smoke: TUI launcher forwards argv and --resume -> DSH_TUI_RESUME_SESSION (fixture entry, 30s bound)')
+  } finally {
+    rmRetry(fixture)
+  }
+}
+
+/** Step 6: ConPTY terminal check through the extracted node-pty (child process). */
+function conptyCheck(tree, arch, env) {
+  const helper = fs.existsSync(path.join(tree, 'scripts', 'lifecycle', 'windows-conpty-smoke.mjs'))
+    ? path.join(tree, 'scripts', 'lifecycle', 'windows-conpty-smoke.mjs')
+    : path.join(SCRIPT_DIR, 'windows-conpty-smoke.mjs')
+  run('conpty smoke', process.execPath, [helper, '--tree', tree, '--arch', arch], { env, timeout: 90_000 })
+}
+
+/** Step 11 helper: install.ps1 -DryRun plus a real offline install from the zip. */
+async function installPs1Check(tree, zip, expectedVersion, env) {
+  const script = path.join(tree, 'scripts', 'install.ps1')
+  if (!fs.existsSync(script)) throw new Error(`install.ps1 check: missing ${script}`)
+  const scratch2 = path.join(path.dirname(tree), 'dsh-installps1-prefix')
+  const scratch2Home = path.join(path.dirname(tree), 'dsh-installps1-home')
+  const outDir = path.join(path.dirname(tree), 'dsh-installps1-out')
+  const binDir = path.join(scratch2, 'bin')
+  rmRetry(scratch2); rmRetry(scratch2Home); rmRetry(outDir)
+  // Windows PowerShell 5.1 inherits PSModulePath from the pwsh 7 caller on CI
+  // runners; that value omits its own v1.0\Modules directory, so built-in
+  // cmdlets such as Get-FileHash fail to resolve. Let PowerShell compute its
+  // default module path (what a normal Windows user session sees).
+  const psEnv = { ...env }
+  for (const key of Object.keys(psEnv)) {
+    if (key.toUpperCase() === 'PSMODULEPATH') delete psEnv[key]
+  }
+  try {
+    const dry = run('install.ps1 -DryRun', 'powershell.exe', [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script,
+      '-DryRun', '-Prefix', scratch2, '-DshHome', scratch2Home,
+      '-NoService', '-NoPath', '-SkipVCRedist',
+    ], { cwd: tree, env: psEnv, timeout: 120_000 })
+    if (!/dry run/i.test(dry.stdout)) throw new Error(`install.ps1 -DryRun did not report a dry run: ${dry.stdout}`)
+    if (fs.existsSync(scratch2)) throw new Error(`install.ps1 -DryRun wrote the prefix ${scratch2}`)
+    console.log('windows-smoke: install.ps1 -DryRun ok (nothing written)')
+
+    const source = zip !== undefined && fs.existsSync(zip) ? zip : tree
+    console.log(`windows-smoke: install.ps1 real offline install from ${source}`)
+    const installed = await runAsync('install.ps1 real install', 'powershell.exe', [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script,
+      '-Source', source, '-Prefix', scratch2, '-DshHome', scratch2Home,
+      '-NoService', '-NoPath', '-SkipVCRedist',
+    ], { cwd: tree, env: psEnv, timeout: 1_200_000 })
+    if (installed.status !== 0) throw new Error('install.ps1 real install failed')
+    const version = activeVersion(scratch2)
+    if (version !== expectedVersion) {
+      throw new Error(`install.ps1 active.json version ${String(version)} != tree ${expectedVersion}`)
+    }
+    const cmd = path.join(scratch2, 'bin', 'dsh.cmd')
+    if (!fs.existsSync(cmd)) throw new Error(`install.ps1 did not emit ${cmd}`)
+    const versionRun = run('install.ps1 dsh.cmd --version', cmd, ['--version'], {
+      shell: process.platform === 'win32', env: { ...env, DSH_HOME: scratch2Home }, cwd: tree, timeout: 120_000,
+    })
+    if (!versionRun.stdout.includes(expectedVersion)) {
+      throw new Error(`install.ps1 dsh.cmd --version did not report ${expectedVersion}: ${versionRun.stdout}`)
+    }
+    console.log(`windows-smoke: install.ps1 offline install ok (active.json ${version}, dsh.cmd --version reported it)`)
+  } finally {
+    rmRetry(scratch2); rmRetry(scratch2Home); rmRetry(outDir)
+  }
+}
+
+/** Step 12: schtasks create -> query -> delete round-trip (never leaks a task). */
+function schtasksCheck(env) {
+  const task = `dsh-smoke-schtasks-${process.pid}-${Date.now() % 100000}`
+  const runTask = (label, args, options = {}) => spawnSync('schtasks.exe', args, {
+    encoding: 'utf8', windowsHide: true, env, timeout: 60_000, ...options,
+  })
+  let bodyError
+  try {
+    const created = runTask('create', ['/Create', '/TN', task, '/TR', 'cmd.exe /c exit 0', '/SC', 'ONLOGON', '/RL', 'LIMITED', '/F'])
+    if (created.error !== undefined || created.status !== 0) {
+      throw new Error(`schtasks /Create failed (status ${String(created.status)}): ${created.stdout ?? ''} ${created.stderr ?? ''} ${created.error?.message ?? ''}`)
+    }
+    const queried = runTask('query', ['/Query', '/TN', task, '/FO', 'LIST'])
+    if (queried.error !== undefined || queried.status !== 0) {
+      throw new Error(`schtasks /Query failed (status ${String(queried.status)}): ${queried.stdout ?? ''} ${queried.stderr ?? ''}`)
+    }
+    if (!queried.stdout.toLowerCase().includes(task.toLowerCase())) {
+      throw new Error(`schtasks /Query did not report task ${task}: ${queried.stdout}`)
+    }
+    console.log(`windows-smoke: schtasks create/query ok (${task})`)
+  } catch (error) {
+    bodyError = error
+  }
+  try {
+    const deleted = runTask('delete', ['/Delete', '/TN', task, '/F'])
+    if (deleted.error !== undefined || deleted.status !== 0) {
+      if (bodyError !== undefined) {
+        console.warn(`windows-smoke: schtasks cleanup failed for ${task}: ${deleted.stdout ?? ''} ${deleted.stderr ?? ''}`)
+      } else {
+        throw new Error(`schtasks /Delete failed (status ${String(deleted.status)}): ${deleted.stdout ?? ''} ${deleted.stderr ?? ''}`)
+      }
+    } else {
+      const after = runTask('query-after-delete', ['/Query', '/TN', task])
+      if (after.status === 0) throw new Error(`schtasks task ${task} still exists after /Delete /F`)
+      console.log(`windows-smoke: schtasks delete ok (${task} gone)`)
+    }
+  } finally {
+    // Belt and braces: /Delete /F is idempotent and MUST leave no test task.
+    runTask('delete-fallback', ['/Delete', '/TN', task, '/F'])
+  }
+  if (bodyError !== undefined) throw bodyError
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2))
   if (!args.tree || !args.prefix || !args.home) {
-    process.stderr.write('usage: windows-smoke.mjs --tree <extracted-tree> --prefix <prefix> --home <dsh-home>\n')
+    process.stderr.write('usage: windows-smoke.mjs --tree <extracted-tree> --prefix <prefix> --home <dsh-home> [--arch x64|arm64] [--zip <release.zip>]\n')
     return 2
   }
+  const arch = args.arch ?? process.arch
+  if (arch !== 'x64' && arch !== 'arm64') throw new Error(`windows-smoke: unsupported --arch ${arch}`)
   const tree = path.resolve(args.tree)
   const prefix = path.resolve(args.prefix)
   const home = path.resolve(args.home)
+  const zip = args.zip === undefined ? undefined : path.resolve(args.zip)
   const harness = path.join(prefix, 'harness')
   const binDir = path.join(prefix, 'bin')
   const engine = path.join(tree, 'scripts', 'lifecycle', 'cli.mjs')
@@ -124,11 +467,12 @@ async function main() {
     SSH_TTY: '',
   }
   const node = process.execPath
+  console.log(`windows-smoke: target win32-${arch} (runner arch ${process.arch}), tree ${tree}`)
 
   // ── 1. Install into a clean prefix (no Developer Mode symlink assumption) ──
-  console.log('windows-smoke: 1/7 install (--no-service)')
-  if (fs.existsSync(prefix)) fs.rmSync(prefix, { recursive: true, force: true })
-  if (fs.existsSync(home)) fs.rmSync(home, { recursive: true, force: true })
+  console.log('windows-smoke: 1/12 install (--no-service)')
+  if (fs.existsSync(prefix)) rmRetry(prefix)
+  if (fs.existsSync(home)) rmRetry(home)
   const installed = run('install', node, [engine, 'install', '--prefix', prefix, '--dsh-home', home, '--bin-dir', binDir, '--channel', 'stable', '--source', tree, '--no-service', '--no-path', '--keep-versions', '1', '--keep-failed', '0'])
   const expectedVersion = JSON.parse(fs.readFileSync(path.join(tree, 'package.json'), 'utf8')).version
   if (installed.status !== 0) throw new Error('install failed')
@@ -141,7 +485,7 @@ async function main() {
   console.log(`windows-smoke: installed ${version} at ${prefix}`)
 
   // ── 2. Shims: dsh.cmd --version and dsh.cmd doctor --json ──
-  console.log('windows-smoke: 2/7 dsh.cmd --version && doctor')
+  console.log('windows-smoke: 2/12 dsh.cmd --version && doctor')
   const dshCmd = path.join(binDir, 'dsh.cmd')
   const versionRun = run('dsh.cmd --version', dshCmd, ['--version'], { shell: process.platform === 'win32', env, cwd: tree })
   if (!versionRun.stdout.includes(expectedVersion)) throw new Error(`dsh.cmd --version did not report ${expectedVersion}: ${versionRun.stdout}`)
@@ -154,8 +498,9 @@ async function main() {
     console.log(`windows-smoke: doctor ran (exit ${String(doctorRun.status)}); non-JSON output tolerated`)
   }
 
-  // ── 3. ONNX Runtime CPU inference + cmd.exe batch trampoline smoke ──
-  console.log('windows-smoke: 3/7 onnxruntime-node CPU inference')
+  // ── 3. Arch layout + ONNX Runtime CPU inference + cmd.exe trampoline ──
+  console.log('windows-smoke: 3/12 arch layout, onnxruntime-node CPU inference, cmd trampoline')
+  verifyArchLayout(tree, arch)
   const vcDlls = ['vcruntime140.dll', 'msvcp140.dll', 'vcruntime140_1.dll', 'msvcp140_1.dll']
   const sys32 = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
   const present = vcDlls.filter(dll => fs.existsSync(path.join(sys32, dll)))
@@ -178,26 +523,42 @@ async function main() {
       encoding: 'utf8',
       windowsVerbatimArguments: true,
       windowsHide: true,
+      timeout: 60_000,
     })
     if (probeOut.status !== 0) throw new Error(`cmd trampoline probe exited ${probeOut.status}: ${probeOut.stderr}`)
     const parsed = JSON.parse(probeOut.stdout.trim())
     if (JSON.stringify(parsed) !== JSON.stringify(testArgs)) {
       throw new Error(`cmd trampoline quoting mismatch: expected ${JSON.stringify(testArgs)}, got ${JSON.stringify(parsed)}`)
     }
-    fs.rmSync(probeDir, { recursive: true, force: true })
+    rmRetry(probeDir)
     console.log('windows-smoke: cmd.exe batch trampoline preserved spaces & metacharacters verbatim')
   }
 
   // ── 4. Compiled TUI import ──
-  console.log('windows-smoke: 4/7 TUI import')
+  console.log('windows-smoke: 4/12 TUI import')
   const tuiEntry = path.join(tree, 'apps', 'enpoi-tui', 'lib', 'types', 'index.js')
   if (!fs.existsSync(tuiEntry)) throw new Error(`missing ${tuiEntry}`)
   const tuiImport = spawnSync(node, ['--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(tuiEntry).href)})`], { cwd: tree, env, encoding: 'utf8', windowsHide: true, timeout: 120_000 })
   if (tuiImport.status !== 0) throw new Error(`TUI import failed: ${tuiImport.stderr}`)
   console.log('windows-smoke: TUI import ok')
 
-  // ── 5. Supervisor: start -> health -> restart -> generation bump -> stop ──
-  console.log('windows-smoke: 5/7 supervisor lifecycle')
+  // ── 5. ENPOI TUI CLI launcher ──
+  console.log('windows-smoke: 5/12 TUI launcher')
+  tuiLauncherCheck(tree, prefix, env)
+
+  // ── 6. ConPTY terminal check (node-pty) ──
+  console.log('windows-smoke: 6/12 ConPTY (node-pty)')
+  conptyCheck(tree, arch, env)
+
+  // ── 7. Agent policy/rails + memory SQLite smoke ──
+  console.log('windows-smoke: 7/12 capabilities policy + memory SQLite')
+  const agentSmoke = fs.existsSync(path.join(tree, 'scripts', 'lifecycle', 'windows-agent-smoke.mjs'))
+    ? path.join(tree, 'scripts', 'lifecycle', 'windows-agent-smoke.mjs')
+    : path.join(SCRIPT_DIR, 'windows-agent-smoke.mjs')
+  run('agent policy/memory smoke', node, [agentSmoke, '--tree', tree, '--home', home], { env, timeout: 180_000 })
+
+  // ── 8. Supervisor: start -> health -> restart -> generation bump -> stop ──
+  console.log('windows-smoke: 8/12 supervisor lifecycle')
   const port = await findFreePort()
   const stateFile = path.join(home, 'state', 'supervisor.json')
   const supervisorLog = []
@@ -261,8 +622,8 @@ async function main() {
     await Promise.race([new Promise(resolve => supervisor.once('exit', resolve)), sleep(5000)])
   }
 
-  // ── 6. Update lifecycle: rollback, K=1, KEEP_FAILED=0, .cache cleanup ──
-  console.log('windows-smoke: 6/7 update lifecycle')
+  // ── 9. Update lifecycle: rollback, K=1, KEEP_FAILED=0, .cache cleanup ──
+  console.log('windows-smoke: 9/12 update lifecycle')
   const cacheDir = path.join(harness, '.cache')
   fs.mkdirSync(cacheDir, { recursive: true })
   fs.writeFileSync(path.join(cacheDir, 'dsh-harness-0.0.1-win32-x64.zip'), 'stale')
@@ -296,8 +657,8 @@ async function main() {
   if (!versionAfter.stdout.includes(target2)) throw new Error(`shims did not follow active.json: ${versionAfter.stdout}`)
   console.log(`windows-smoke: update switched ${version} -> ${target2}; K=1 pruned previous; shims resolve active.json`)
 
-  // 7. Clean uninstall (keep user data).
-  console.log('windows-smoke: 7/7 clean uninstall (--keep-data)')
+  // ── 10. Clean uninstall (keep user data) — frees disk before install.ps1 ──
+  console.log('windows-smoke: 10/12 clean uninstall (--keep-data)')
   fs.mkdirSync(home, { recursive: true })
   fs.writeFileSync(path.join(home, 'keep-me.txt'), 'user data')
   const uninstalled = run('uninstall', node, [engine, 'uninstall', '--prefix', prefix, '--dsh-home', home, '--no-path', '--keep-data'], { env })
@@ -305,11 +666,28 @@ async function main() {
   if (fs.existsSync(prefix)) throw new Error(`uninstall left the prefix behind: ${prefix}`)
   if (!fs.existsSync(path.join(home, 'keep-me.txt'))) throw new Error('uninstall removed user data without --purge')
   console.log('windows-smoke: uninstall removed prefix and preserved DSH_HOME')
+
+  // ── 11. scripts/install.ps1: -DryRun + real offline install from the zip ──
+  console.log('windows-smoke: 11/12 install.ps1 (-DryRun + offline real install)')
+  await installPs1Check(tree, zip, expectedVersion, env)
+
+  // ── 12. schtasks create/query/delete round-trip ──
+  console.log('windows-smoke: 12/12 schtasks create/query/delete')
+  schtasksCheck(env)
+
   console.log('windows-smoke: ALL PASS')
   return 0
 }
 
-main().then(code => { process.exitCode = code }, (error) => {
+main().then(code => {
+  process.exitCode = code
+  // Safety net: never let a lingering detached handle (supervisor, child tree)
+  // keep the smoke process alive after it finished reporting its verdict.
+  const guard = setTimeout(() => { process.exit(code) }, 15_000)
+  guard.unref()
+}, (error) => {
   process.stderr.write(`windows-smoke: FAIL: ${error instanceof Error ? error.message : String(error)}\n`)
   process.exitCode = 1
+  const guard = setTimeout(() => { process.exit(1) }, 15_000)
+  guard.unref()
 })
