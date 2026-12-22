@@ -400,17 +400,10 @@ export function runSupervisor(argv = process.argv.slice(2), options = {}) {
     handle.stop()
     process.exit(code)
   }
-  try {
-    process.stdin.resume()
-    process.stdin.on('end', () => finish(0))
-    process.stdin.on('close', () => finish(0))
-    if (process.stdin.isTTY === false) {
-      // Detached tasks have no stdin; do not exit on an immediate end.
-      process.stdin.removeAllListeners('end')
-      process.stdin.removeAllListeners('close')
-      process.stdin.pause()
-    }
-  } catch { /* no stdin */ }
+  // Stop only on explicit `state/supervisor.stop` control file or SIGINT/SIGTERM.
+  // Never hook stdin `end`/`close`: detached/Scheduled-Task launches pass NUL /
+  // `stdio: 'ignore'`, where `process.stdin.isTTY` is `undefined` (not `false`)
+  // and Node immediately emits `end`, which would kill the supervisor at boot.
   for (const signal of ['SIGINT', 'SIGTERM']) {
     try { process.on(signal, () => finish(0)) } catch { /* unsupported */ }
   }

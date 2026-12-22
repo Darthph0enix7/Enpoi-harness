@@ -76,6 +76,13 @@ export function dereferenceLink(linkPath, options = {}) {
 /** Dereference every symlink under `root`; returns counts. */
 export function dereferenceTree(root, options = {}) {
   const before = findLinks(root)
+  const buckets = new Map()
+  for (const link of before) {
+    const rel = path.relative(root, link).split(path.sep)
+    const key = rel.slice(0, 2).join('/')
+    buckets.set(key, (buckets.get(key) ?? 0) + 1)
+  }
+  const topBuckets = [...buckets.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10)
   let copied = 0
   let brokenSkipped = 0
   for (const link of before) {
@@ -84,7 +91,7 @@ export function dereferenceTree(root, options = {}) {
     else brokenSkipped += 1
   }
   const remaining = findLinks(root)
-  return { linksFound: before.length, copied, brokenSkipped, remaining: remaining.length, remainingLinks: remaining }
+  return { linksFound: before.length, copied, brokenSkipped, remaining: remaining.length, remainingLinks: remaining, topBuckets }
 }
 
 /** Collect every regular file under `root` as zip entry descriptors. */

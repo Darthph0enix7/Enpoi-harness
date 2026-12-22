@@ -219,7 +219,13 @@ async function main() {
       if (supervisor.exitCode !== null) break
       await sleep(1000)
     }
-    if (!baseline || !baseline.childPid) throw new Error(`supervisor did not start a child\n${supervisorLog.join('')}`)
+    if (!baseline || !baseline.childPid) {
+      const dump = ['supervisor.log', 'web.log'].map((name) => {
+        const p = path.join(home, 'logs', name)
+        try { return `--- ${name} ---\n${fs.readFileSync(p, 'utf8').slice(-4000)}` } catch { return `--- ${name} (absent) ---` }
+      }).join('\n')
+      throw new Error(`supervisor did not start a child (exitCode=${String(supervisor.exitCode)}, state=${JSON.stringify(baseline)})\n${supervisorLog.join('')}\n${dump}`)
+    }
     await waitForWeb(port)
     console.log(`windows-smoke: supervisor gen ${String(baseline.generation)} child ${String(baseline.childPid)} healthy on :${String(port)}`)
     // Restart request through the engine CLI (writes state/restart.request).
