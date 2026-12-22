@@ -206,7 +206,7 @@ import { useExternalVersion } from '../hooks/useExternalVersion.js'
 import { TrajectoryScene } from './TrajectoryScene.js'
 import { markHomeSeen } from '../homePrefs.js'
 import { clearOnboardingDraft } from '../onboardingDraft.js'
-import { markOnboardingDone } from '../onboardingPrefs.js'
+import { persistOnboardingCompletion } from '../onboardingServer.js'
 import { Launchpad, launchpadVisible, type LaunchpadAction, type LaunchpadSessionBar } from './Launchpad.js'
 import { LaunchpadDraftEditor } from '../components/LaunchpadDraftEditor.js'
 import { resolveLaunchpadActions } from '../components/launchpadActions.js'
@@ -2240,29 +2240,41 @@ export function Chat({
   /**
    * Leave the first-run guide.
    *
-   * `done` writes the one-shot marker; `skipped` deliberately does NOT — the
-   * user has not answered, and a later launch is exactly when they might.
-   * Both cases land on the launchpad rather than the transcript: the wizard
-   * interrupted a launch, so the launch resumes where it left off.
+   * Both `done` and `skipped` persist the shared completion marker (the
+   * Host's `ui-settings-general.onboardingCompleted` when attached, with the
+   * local file as offline fallback/cache), so the guide never reopens on its
+   * own; `/setup` still opens it explicitly. Both cases land on the launchpad
+   * rather than the transcript: the wizard interrupted a launch, so the launch
+   * resumes where it left off.
    *
-   * The write is best-effort by design (`markOnboardingDone` returns false
-   * when the data directory is unwritable); a read-only install gets one more
-   * offer next launch, which is the recoverable end of the trade.
+   * The write is best-effort by design; a refused write keeps the guide
+   * reachable next launch and says so on the notice line.
    */
   const closeOnboarding = React.useCallback((outcome: 'skipped' | 'done'): void => {
     setOnboardingOpen(false)
     // The guide's in-process progress (step, diff baseline, in-flight action)
     // is only meaningful while it is on screen; a later `/setup` starts fresh.
     clearOnboardingDraft()
+    // Both exits persist the shared completion marker (the Host's
+    // `onboardingCompleted` when attached, the local file otherwise): a guide
+    // that was finished OR skipped never reopens on its own, and the Web
+    // wizard sees the same marker. `/setup` still reopens it explicitly.
+    const persist = persistOnboardingCompletion()
+    setOnboardingPending(false)
     if (outcome === 'done') {
-      const written = markOnboardingDone()
-      setOnboardingPending(false)
-      channel.notify(t(written ? 'onboarding-finished' : 'onboarding-write-failed'), {
-        color: written ? 'success' : 'warning',
-        timeoutMs: written ? 3000 : 6000,
+      void persist.then(({ persisted }) => {
+        channel.notify(t(persisted ? 'onboarding-finished' : 'onboarding-write-failed'), {
+          color: persisted ? 'success' : 'warning',
+          timeoutMs: persisted ? 3000 : 6000,
+        })
       })
     } else {
-      channel.notify(t('onboarding-skipped'), { timeoutMs: 4000 })
+      void persist.then(({ persisted }) => {
+        channel.notify(t(persisted ? 'onboarding-skipped-saved' : 'onboarding-write-failed'), {
+          color: persisted ? undefined : 'warning',
+          timeoutMs: persisted ? 4000 : 6000,
+        })
+      })
     }
   }, [channel])
 

@@ -69,7 +69,8 @@ import { handoffEventTag, formatHandoffNotice } from '../handoffEvents.js'
 import { adoptHeldInputs, collectHeldInputs, heldInputsResumeCommand, takeHeldInputs, writeHeldInputs } from '../heldInputs.js'
 import { armFirstFrameAck, beginHandoffAck, handoffAttemptId, ownsAltScreenExit } from '../handoffAck.js'
 import { DSH_BACKEND_ID, HOST_NOTICE_ENV, KERNEL_SWITCH_HANDOFF_ENV, RESUME_BACKEND_ENV, RESUME_RETRY_ENV, parseBackendId, readKernelPrefs, resolveRememberedBackend, resolveResumeTarget, writeKernelPrefs, type KernelBackendId } from '../kernelPrefs.js'
-import { onboardingOfferedForBackend, shouldOfferOnboarding } from '../onboardingPrefs.js'
+import { onboardingOfferedForBackend } from '../onboardingPrefs.js'
+import { resolveOnboardingOffer } from '../onboardingServer.js'
 import { resolveSessionCwd } from '../utils/workspaceRoot.js'
 import { LAUNCH_PROMPT_SENT_ENV, SELF_UPDATE_DISABLED, beginRestartAttempt, blockedUpdateMessages, checkForTuiUpdate, describeHostStepReason, describeLauncherStepReason, deliverEngineSkipReport, idleReportMessages, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveUpdatePlan, restartTui, updatePlanLayers, updatePlanState, updatePlanSuite, updateTuiAndRestart, writeHandoffNotice, writeLastRunRecord, type TuiRestartOptions, type UpdatePlan } from '../update.js'
 import { getLang, isLang, resolveStartupLang, setLang, t, writeLangPref } from '../i18n.js'
@@ -3424,7 +3425,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   const onboardingOnBoot = onboardingOfferedForBackend({
     dshBoot,
     backendId: backendStart?.backendId,
-  }) && noResume && shouldOfferOnboarding()
+  }) && noResume && (await resolveOnboardingOffer()).offer
   // 品牌镜像初值（branding.ts）：首帧渲染前铺好，避免 Claude 后端先画一屏
   // 蓝再变橙。Chat 里的 effect 会在品牌解析变化时跟进更新这个镜像。
   setActiveBrand(resolveBrand(config.brand, backendChoice))

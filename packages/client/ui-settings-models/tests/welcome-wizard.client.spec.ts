@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   WIZARD_COMPLETED_FIELD, WIZARD_STEPS, WIZARD_VERSION, WelcomeWizardStore, initialWizardState,
-  intelligenceWrites, sandboxWrite, skippedSteps, skipWholeTour, wizardReducer,
+  defaultModelGroupWrite, intelligenceWrites, sandboxWrite, skippedSteps, skipWholeTour, wizardReducer,
   type WizardAnalysisView, type WizardScope, type WizardScopeSnapshot,
 } from '../src/client/welcome-wizard.ts'
 import { en, zh } from '../src/client/locales.ts'
@@ -58,6 +58,17 @@ describe('welcome wizard state machine', () => {
     expect(wizardReducer(dirty, { type: 'restart' })).toEqual(initialWizardState())
   })
 
+  it('writes an accepted default as the group-only shape, with no pinned member', () => {
+    expect(defaultModelGroupWrite('free')).toEqual({
+      ns: 'agent-default-model',
+      ops: [
+        { op: 'set', path: ['provider'], value: '' },
+        { op: 'set', path: ['model'], value: '' },
+        { op: 'set', path: ['chain'], value: 'free' },
+      ],
+    })
+  })
+
   it('writes the sandbox preset through the profile entry namespace', () => {
     expect(sandboxWrite('read-only')).toEqual({
       ns: 'permission',
@@ -65,22 +76,25 @@ describe('welcome wizard state machine', () => {
     })
   })
 
-  it('writes the background helpers with the Kilo free seats, never the main model', () => {
+  it('writes the background helpers as the free group, never a pinned model', () => {
     const writes = intelligenceWrites({ compaction: true, keeper: true, whiteboard: true })
     expect(writes.map(write => write.ns)).toEqual(['enpoi-orchestration', 'enpoi-orchestration', 'enpoi-orchestration', 'enpoi-orchestration'])
     expect(writes[2]?.ops).toEqual([{
-      op: 'set', path: ['personas', 'compaction'], value: { provider: 'kilo', model: 'baidu/ernie-5.5-flash-preview:free', chain: 'free' },
+      op: 'set', path: ['personas', 'compaction'], value: { provider: '', model: '', chain: 'free' },
     }])
     expect(writes[3]?.ops).toEqual([{
-      op: 'set', path: ['personas', 'keeper'], value: { provider: 'kilo', model: 'baidu/ernie-5.5-flash-preview:free', chain: 'free' },
+      op: 'set', path: ['personas', 'keeper'], value: { provider: '', model: '', chain: 'free' },
     }])
   })
 
-  it('clears the compaction seat when the helper is switched off', () => {
+  it('leaves a disabled helper seat alone', () => {
     const writes = intelligenceWrites({ compaction: false, keeper: true, whiteboard: false })
     expect(writes[1]?.ops).toEqual([{ op: 'set', path: ['toolGroups', 'groups', 'whiteboard', 'enabled'], value: false }])
-    expect(writes[2]?.ops).toEqual([{ op: 'unset', path: ['personas', 'compaction'] }])
-    expect(writes).toHaveLength(4)
+    expect(writes).toHaveLength(3)
+    expect(writes.some(write => write.ops.some(op => op.path[0] === 'personas' && op.path[1] === 'compaction'))).toBe(false)
+    expect(writes[2]?.ops).toEqual([{
+      op: 'set', path: ['personas', 'keeper'], value: { provider: '', model: '', chain: 'free' },
+    }])
   })
 })
 

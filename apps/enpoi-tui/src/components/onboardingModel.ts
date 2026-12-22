@@ -11,7 +11,7 @@ import type { LlmModelInfo, LlmProviderInfo } from '../adapter/ports/channel-vie
 import type { BalanceResult } from '../adapter/ports/channel-catalog.js'
 
 /** 引导的五个配置域，按"先解决拦路的事、再解决好不好看、最后解决怎么用"排。 */
-export const ONBOARDING_STEPS = ['access', 'look', 'model', 'keys', 'analysis'] as const
+export const ONBOARDING_STEPS = ['access', 'look', 'model', 'keys', 'security', 'web', 'intelligence', 'analysis'] as const
 export type OnboardingStep = (typeof ONBOARDING_STEPS)[number]
 
 /**
@@ -72,7 +72,44 @@ const STEP_TEXT: Readonly<Record<OnboardingStep, { readonly title: string; reado
   look: { title: 'onboarding-step-look-title', desc: 'onboarding-step-look-desc' },
   model: { title: 'onboarding-step-model-title', desc: 'onboarding-step-model-desc' },
   keys: { title: 'onboarding-step-keys-title', desc: 'onboarding-step-keys-desc' },
+  security: { title: 'onboarding-step-security-title', desc: 'onboarding-step-security-desc' },
+  web: { title: 'onboarding-step-web-title', desc: 'onboarding-step-web-desc' },
+  intelligence: { title: 'onboarding-step-intelligence-title', desc: 'onboarding-step-intelligence-desc' },
   analysis: { title: 'onboarding-step-analysis-title', desc: 'onboarding-step-analysis-desc' },
+}
+
+/** Shipped free model group the setup seats and default selections use. */
+export const ONBOARDING_FREE_CHAIN = 'free'
+
+/** Background-helper choices the intelligence step writes. */
+export interface OnboardingHelperChoice {
+  readonly compaction: boolean
+  readonly keeper: boolean
+  readonly whiteboard: boolean
+}
+
+/** One path-addressed settings mutation for the new setup steps. */
+export type OnboardingSettingsOp =
+  | { readonly op: 'set'; readonly path: readonly (string | number)[]; readonly value: unknown }
+  | { readonly op: 'unset'; readonly path: readonly (string | number)[] }
+
+/**
+ * The `enpoi-orchestration` ops for the background-helper step. Enabled
+ * helper seats name only the free group (`provider: '', model: '', chain:
+ * 'free'`) so the runtime resolves the live member; a disabled helper leaves
+ * an existing persona assignment untouched.
+ * @param choice - which helpers stay on.
+ * @returns the path operations in application order.
+ */
+export function intelligenceWriteOps(choice: OnboardingHelperChoice): OnboardingSettingsOp[] {
+  const ops: OnboardingSettingsOp[] = [
+    { op: 'set', path: ['capabilities', 'tools', 'keeper'], value: choice.keeper },
+    { op: 'set', path: ['toolGroups', 'groups', 'whiteboard', 'enabled'], value: choice.whiteboard },
+  ]
+  const freeGroupSeat = { provider: '', model: '', chain: ONBOARDING_FREE_CHAIN }
+  if (choice.compaction) ops.push({ op: 'set', path: ['personas', 'compaction'], value: freeGroupSeat })
+  if (choice.keeper) ops.push({ op: 'set', path: ['personas', 'keeper'], value: freeGroupSeat })
+  return ops
 }
 
 /**
@@ -93,25 +130,117 @@ export function stepDescKey(step: OnboardingStep): string {
   return STEP_TEXT[step].desc
 }
 
-/** provider 分组（首现顺序，名字用注册表的，取不到就退回 route key）。 */
+/**
+ * One top-level row of the onboarding model step: either a model-chain group
+ * (`chain: true`, selecting the group itself) or a provider bucket.
+ */
+export interface OnboardingModelGroup {
+  /** Stable row key. */
+  readonly key: string
+  /** Provider value handed to `channel.switchModel` (a chain group is `chain:<id>`). */
+  readonly provider: string
+  /** Catalog model id sent with the group selector (first member). */
+  readonly model: string
+  /** Display label: the Host's group label for a chain group, the registry name for a provider. */
+  readonly label: string
+  /** True when Enter selects the whole model group instead of one model. */
+  readonly chain: boolean
+  /** Models listed when the row is drilled into. */
+  readonly models: readonly LlmModelInfo[]
+  readonly count: number
+}
+
+/**
+ * Group the model catalogue for the onboarding model step. A resolved model
+ * group (the Host's `chainHead` row plus its grouped members) is one row
+ * labelled with the Host's group label — the shipped "Free" group is the
+ * preselected default, never shown as a raw `chain:free` id. Plain provider
+ * rows follow, labelled from the provider registry (route key fallback).
+ * @param models - the flat catalogue from `channel.listModels()`.
+ * @param providers - provider registry rows (empty on backends without one).
+ * @returns rows in catalogue order.
+ */
 export function modelGroupsOf(
   models: readonly LlmModelInfo[],
   providers: readonly LlmProviderInfo[],
-): readonly { provider: string; label: string; count: number }[] {
-  const order: string[] = []
-  const counts = new Map<string, number>()
+): readonly OnboardingModelGroup[] {
+  const headedGroups = new Set(models.flatMap(model =>
+    model.chainHead === true && model.group !== undefined ? [model.group] : []))
+  const members = new Map<string, LlmModelInfo[]>()
   for (const model of models) {
-    if (!counts.has(model.provider)) {
-      order.push(model.provider)
-      counts.set(model.provider, 0)
-    }
-    counts.set(model.provider, counts.get(model.provider)! + 1)
+    if (model.chainHead === true || model.group === undefined || !headedGroups.has(model.group)) continue
+    const list = members.get(model.group)
+    if (list === undefined) members.set(model.group, [model])
+    else list.push(model)
   }
-  return order.map(provider => ({
-    provider,
-    label: providers.find(info => info.id === provider)?.name ?? provider,
-    count: counts.get(provider)!,
-  }))
+  const rows: OnboardingModelGroup[] = []
+  const emittedGroups = new Set<string>()
+  const providerRows = new Map<string, { row: OnboardingModelGroup; models: LlmModelInfo[] }>()
+  for (const model of models) {
+    if (model.chainHead === true && model.group !== undefined) {
+      if (emittedGroups.has(model.group)) continue
+      emittedGroups.add(model.group)
+      const groupMembers = members.get(model.group) ?? []
+      rows.push({
+        key: `chain:${model.group}`,
+        provider: model.provider.startsWith('chain:') ? model.provider : `chain:${model.group}`,
+        model: model.id,
+        label: model.groupLabel ?? (model.name !== '' ? model.name : model.group),
+        chain: true,
+        models: groupMembers,
+        count: groupMembers.length,
+      })
+      continue
+    }
+    // A grouped member is shown inside its chain row, not as a separate provider.
+    if (model.group !== undefined && headedGroups.has(model.group)) continue
+    const existing = providerRows.get(model.provider)
+    if (existing !== undefined) {
+      existing.models.push(model)
+      continue
+    }
+    const list = [model]
+    const row: OnboardingModelGroup = {
+      key: model.provider,
+      provider: model.provider,
+      model: model.id,
+      label: providers.find(info => info.id === model.provider)?.name ?? model.provider,
+      chain: false,
+      models: list,
+      count: 1,
+    }
+    providerRows.set(model.provider, { row, models: list })
+    rows.push(row)
+  }
+  return rows.map(row => {
+    const entry = providerRows.get(row.provider)
+    return entry === undefined ? row : { ...entry.row, models: entry.models, count: entry.models.length }
+  })
+}
+
+/**
+ * The row that should carry the selected state for the current channel route.
+ * A chain selection (`channel.provider === 'chain:<id>'`) highlights the group
+ * row; a concrete route highlights its provider row or member.
+ * @param groups - rows from {@link modelGroupsOf}.
+ * @param provider - current channel provider (`chain:<id>` for a group).
+ * @param model - current channel model id.
+ * @returns the matching row index, or 0 when nothing matches.
+ */
+export function selectedModelGroupIndex(
+  groups: readonly OnboardingModelGroup[],
+  provider: string,
+  model: string,
+): number {
+  const chain = provider.startsWith('chain:') ? provider : undefined
+  if (chain !== undefined) {
+    const index = groups.findIndex(group => group.chain && group.provider === chain)
+    if (index >= 0) return index
+  }
+  const direct = groups.findIndex(group => group.provider === provider && (group.model === model || group.models.some(member => member.id === model && member.provider === provider)))
+  if (direct >= 0) return direct
+  const member = groups.findIndex(group => group.models.some(entry => entry.provider === provider && entry.id === model))
+  return member >= 0 ? member : 0
 }
 
 /**

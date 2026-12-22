@@ -43,6 +43,15 @@ import * as host from './host.js'
 import { approvalOptions, questionView, translateJournalEvent, translateStreamFrame } from './translate.js'
 import { isCatalogHidden, type CatalogVisibilityDecision } from '../shared/modelVisibility.js'
 import { readWorkspaceEntries } from './workspaces.js'
+import {
+  currentRefOf,
+  displayModelOf,
+  groupSelection,
+  representativeSelection,
+  sameSelection,
+  selectionEventProvider,
+  withDefaultChain as adoptDefaultChain,
+} from './modelSelection.js'
 
 /** Fields one Enpoi session is opened with. */
 export interface EnpoiSessionOptions {
@@ -321,16 +330,18 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
         const state = asRecord(value)
         const next = asRecord(state?.['pending']) ?? asRecord(state?.['lastUsed'])
         if (next === undefined) break
-        const provider = asString(next['provider'])
-        const model = asString(next['model'])
-        if (provider === undefined || model === undefined) break
         const chain = asString(next['chain'])
+        const provider = asString(next['provider']) ?? ''
+        const model = asString(next['model']) ?? ''
+        // A group-only stored default may carry blank (or absent) provider and
+        // model; only a row naming neither a route nor a group is unusable.
+        if (provider === '' && model === '' && (chain === undefined || chain === '')) break
         const effort = asString(next['reasoningEffort'])
         const merged = withDefaultChain({ provider, model, ...(chain === undefined ? {} : { chain }), ...(effort === undefined ? {} : { reasoningEffort: effort }) })
-        const changed = currentModel?.provider !== merged.provider || currentModel?.model !== merged.model || currentModel?.chain !== merged.chain
+        const changed = !sameSelection(currentModel, merged)
         currentModel = merged
         currentEffort = merged.reasoningEffort
-        if (changed) emit([{ type: 'model.changed', model: merged.model, provider: merged.chain === undefined ? merged.provider : `chain:${merged.chain}`, source: 'user' }], QUIET)
+        if (changed) emit([{ type: 'model.changed', model: displayModelOf(merged, modelGroups, currentModel.model), provider: selectionEventProvider(merged, channelProvider()), source: 'user' }], QUIET)
         emit([{ type: 'effort.changed', effort: currentEffort ?? null }], QUIET)
         // A chain selection shows the GROUP label (the Web's “Free” chip), but
         // the resolved group artifact is loaded lazily by the picker. On a
@@ -685,13 +696,17 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
 
   const applyLatch = (state: host.WireExecutionState): void => {
     if (state.model !== undefined) {
-      const same = currentModel !== undefined
+      const sameRoute = currentModel !== undefined
         && currentModel.provider === state.model.provider
         && currentModel.model === state.model.model
-      const chain = same ? currentModel?.chain : undefined
-      const changed = !same
-      currentModel = { ...state.model, ...(chain === undefined ? {} : { chain }) }
-      if (changed) emit([{ type: 'model.changed', model: state.model.model, provider: channelProvider() ?? state.model.provider, source: 'resume' }], QUIET)
+      // Prefer the incoming chain (the Host may already carry the group-only
+      // default); otherwise keep the current chain for the same route.
+      const chain = state.model.chain ?? (sameRoute ? currentModel?.chain : undefined)
+      const next = { ...state.model, ...(chain === undefined || chain === '' ? {} : { chain }) }
+      const merged = withDefaultChain(next)
+      const changed = !sameSelection(currentModel, merged)
+      currentModel = merged
+      if (changed) emit([{ type: 'model.changed', model: displayModelOf(merged, modelGroups, state.model.model), provider: selectionEventProvider(merged, channelProvider()), source: 'resume' }], QUIET)
       // The execution-state snapshot is what usually carries a chain selection
       // on a fresh session (the modelSelection projection may not exist yet),
       // so resolve the group label here too.
@@ -773,7 +788,7 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
         }
         // A fresh catalog can unlock effort levels and the footer model.
         if (!disposed) {
-          if (currentModel !== undefined) emit([{ type: 'model.changed', model: currentModel.model, provider: channelProvider() ?? currentModel.provider, source: 'resume' }], QUIET)
+          if (currentModel !== undefined) emit([{ type: 'model.changed', model: displayModelOf(currentModel, modelGroups), provider: selectionEventProvider(currentModel, channelProvider()), source: 'resume' }], QUIET)
           emit([{ type: 'effort.changed', effort: currentEffort ?? null }], QUIET)
         }
       } catch { /* a bare Host may not mount the catalog */ } finally {
@@ -893,7 +908,7 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
       // not pin the raw chain id for the whole TTL.
       void ensureGroups(true).then(() => {
         if (disposed || currentModel?.chain !== chain) return
-        emit([{ type: 'model.changed', model: currentModel.model, provider: `chain:${chain}`, source: 'resume' }], QUIET)
+        emit([{ type: 'model.changed', model: displayModelOf(currentModel, modelGroups), provider: `chain:${chain}`, source: 'resume' }], QUIET)
       }).catch(() => undefined)
     })
   }
@@ -949,40 +964,33 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
   }
 
   /**
-   * Adopt the Host default's group id when a selection names exactly the
-   * default's provider+model but no chain. This is the blank/resumed-session
-   * case: the `modelSelection` projection may lag the catalog and paint the
-   * concrete flash member until the first prompt re-resolves the chain.
+   * Adopt the Host default's group id when a selection names the same route
+   * (or the blank group-only default) without a chain. The `modelSelection`
+   * projection may lag the catalog and paint a concrete member until the
+   * first prompt re-resolves the chain.
    */
-  const withDefaultChain = (selection: host.WireModelSelection): host.WireModelSelection => {
-    const fallback = modelCatalog?.default
-    if (selection.chain !== undefined || fallback?.chain === undefined) return selection
-    if (fallback.provider !== selection.provider || fallback.model !== selection.model) return selection
-    return { ...selection, chain: fallback.chain }
-  }
+  const withDefaultChain = (selection: host.WireModelSelection): host.WireModelSelection =>
+    adoptDefaultChain(selection, modelCatalog?.default, modelGroups)
 
-  /** Resolve one ModelRef, mapping a synthetic `chain:<id>` provider. */
+  /**
+   * Resolve one ModelRef. A synthetic `chain:<id>` provider is the group
+   * itself: the Host receives the group-only shape (`provider: '', model: '',
+   * chain: '<id>'`), never a pinned member. A concrete row is an explicit
+   * single-model route and saves only that model.
+   */
   const resolveRef = (ref: ModelRef): host.WireModelSelection | undefined => {
     const provider = ref.provider ?? currentModel?.provider ?? modelCatalog?.default.provider
-    if (provider === undefined) return undefined
-    if (provider.startsWith('chain:')) {
+    if (provider !== undefined && provider.startsWith('chain:')) {
       const groupId = provider.slice('chain:'.length)
-      const group = modelGroups.find(candidate => candidate.id === groupId)
-      if (group === undefined) {
-        // The group artifact has not resolved yet: the Host default is the
-        // only safe target for the group it names. `selectModel` still carries
-        // the chain id, so the Host can resolve the real member itself.
-        const fallback = modelCatalog?.default
-        return fallback?.chain === groupId ? { ...fallback } : undefined
-      }
-      const link = group.members.find(candidate => candidate.model === ref.model) ?? group.members[0] ?? group.links[0]
-      if (link === undefined) return undefined
-      return { provider: link.provider, model: link.model, chain: group.id, ...(link.reasoningEffort === undefined ? {} : { reasoningEffort: link.reasoningEffort }) }
+      if (groupId === '') return undefined
+      return groupSelection(groupId)
     }
-    // A concrete provider/model row is an explicit single-model route. Only a
-    // group head (`chain:<id>`) selects the chain itself, matching the Web's
-    // one-button group picker: choosing a member never silently re-binds the
-    // whole group.
+    if (provider === undefined || provider === '') {
+      // An omitted provider may still ride a current group selection.
+      const chain = currentModel?.chain ?? modelCatalog?.default.chain
+      if (chain !== undefined && chain !== '' && (ref.model === undefined || ref.model === '')) return groupSelection(chain)
+      if (provider === undefined || provider === '') return undefined
+    }
     return { provider, model: ref.model }
   }
 
@@ -1058,14 +1066,12 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
     return options
   }
 
-  const currentRef = (): ModelRef => currentModel === undefined
-    ? { model: '' }
-    : currentModel.chain === undefined
-      ? { provider: channelProvider() ?? currentModel.provider, model: currentModel.model }
-      : { provider: `chain:${currentModel.chain}`, model: currentModel.model }
+  const currentRef = (): ModelRef => currentRefOf(currentModel, modelGroups)
 
   const effortLevels = (ref?: ModelRef): EffortOption[] => {
-    const resolved = ref === undefined ? (currentModel ?? modelCatalog?.default) : resolveRef(ref)
+    const resolved = ref === undefined
+      ? representativeSelection(currentModel, modelGroups, modelCatalog?.default)
+      : representativeSelection(resolveRef(ref), modelGroups)
     if (resolved === undefined) return []
     return (modelInfo(resolved.provider, resolved.model)?.reasoning?.efforts ?? []).map(effort => ({ id: effort.id, label: effort.name }))
   }
@@ -1076,7 +1082,7 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
       const selected = result.selected
       currentModel = { ...selected }
       currentEffort = selected.reasoningEffort
-      emit([{ type: 'model.changed', model: selected.model, provider: channelProvider() ?? selected.provider, source: 'user' }], QUIET)
+      emit([{ type: 'model.changed', model: displayModelOf(selected, modelGroups, selection.model), provider: selectionEventProvider(selected, channelProvider()), source: 'user' }], QUIET)
       emit([{ type: 'effort.changed', effort: selected.reasoningEffort ?? null }], QUIET)
       return { kind: 'switched' }
     } catch (error) {
@@ -1361,7 +1367,7 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
         // selection so the footer chip can switch from the member name/id to
         // the group label (display() reads modelGroups).
         if (!disposed && currentModel?.chain !== undefined) {
-          emit([{ type: 'model.changed', model: currentModel.model, provider: channelProvider() ?? currentModel.provider, source: 'resume' }], QUIET)
+          emit([{ type: 'model.changed', model: displayModelOf(currentModel, modelGroups), provider: selectionEventProvider(currentModel, channelProvider()), source: 'resume' }], QUIET)
         }
         return catalogOptions()
       },
@@ -1381,7 +1387,7 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
           if (!disposed) {
             void ensureCatalogReady().then(() => {
               if (disposed || currentModel === undefined) return
-              emit([{ type: 'model.changed', model: currentModel.model, provider: channelProvider() ?? currentModel.provider, source: 'resume' }], QUIET)
+              emit([{ type: 'model.changed', model: displayModelOf(currentModel, modelGroups), provider: selectionEventProvider(currentModel, channelProvider()), source: 'resume' }], QUIET)
             }).catch(() => undefined)
           }
           return undefined
@@ -1408,7 +1414,7 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
       levels: () => effortLevels(),
       levelsAvailable: modelCatalog !== undefined,
       forModel: (ref) => {
-        const resolved = resolveRef(ref)
+        const resolved = representativeSelection(resolveRef(ref), modelGroups)
         const info = resolved === undefined ? undefined : modelInfo(resolved.provider, resolved.model)
         return { levels: effortLevels(ref), defaultEffort: info?.reasoning?.defaultEffort }
       },
@@ -1417,8 +1423,8 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
         const resolved = currentModel ?? modelCatalog?.default
         if (resolved === undefined) return
         await applySelection({
-          provider: resolved.provider,
-          model: resolved.model,
+          provider: resolved.provider ?? '',
+          model: resolved.model ?? '',
           ...(resolved.chain === undefined ? {} : { chain: resolved.chain }),
           ...(id === null ? {} : { reasoningEffort: id }),
         })

@@ -136,6 +136,7 @@ function scratchState(thinkingFold: ProjectionState['thinkingFold']): Projection
     tokens: { ...bucket(), peak: bucket(), idle: bucket() },
     mainCost: {},
     model: '',
+    provider: '',
     lastUsage: undefined,
     turnUsage: undefined,
     turnOutcome: undefined,

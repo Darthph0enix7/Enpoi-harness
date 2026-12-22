@@ -200,7 +200,7 @@ describe('WelcomeWizard', () => {
     const namespaces = h.operations.mock.calls.map(call => call[0])
     expect(namespaces).toEqual(['enpoi-orchestration', 'enpoi-orchestration', 'enpoi-orchestration'])
     expect(h.operations).toHaveBeenCalledWith('enpoi-orchestration', [
-      { op: 'set', path: ['personas', 'compaction'], value: { provider: 'kilo', model: 'baidu/ernie-5.5-flash-preview:free', chain: 'free' } },
+      { op: 'set', path: ['personas', 'compaction'], value: { provider: '', model: '', chain: 'free' } },
     ], undefined)
   })
 
@@ -209,6 +209,15 @@ describe('WelcomeWizard', () => {
     await screen.findByRole('dialog', { name: zh.wizTitle })
     fireEvent.click(screen.getByRole('button', { name: zh.wizNameDone }))
     fireEvent.click(screen.getByRole('button', { name: zh.wizFinish }))
+    await act(async () => { await Promise.resolve() })
+    expect(h.set).toHaveBeenCalledWith(WIZARD_COMPLETED_FIELD, WIZARD_VERSION)
+    expect(h.complete).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips the whole tour by persisting the completion marker', async () => {
+    const h = mount()
+    await screen.findByRole('dialog', { name: zh.wizTitle })
+    fireEvent.click(screen.getByRole('button', { name: zh.wizSkipTour }))
     await act(async () => { await Promise.resolve() })
     expect(h.set).toHaveBeenCalledWith(WIZARD_COMPLETED_FIELD, WIZARD_VERSION)
     expect(h.complete).toHaveBeenCalledTimes(1)

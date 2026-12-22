@@ -35,11 +35,10 @@ export const WIZARD_SETTINGS_NAMESPACE = WELCOME_NOTICE_SETTINGS_NAMESPACE
 export const WIZARD_COMPLETED_FIELD = 'onboardingCompleted'
 
 /**
- * Route id, free model, and fallback group the background helpers use for
- * their seats. `baidu/ernie-5.5-flash-preview:free` is the measured working
- * free id (2026-11-28: tools and structured output, unlike the retired
- * `poolside/laguna-s-2.1:free` or the rotating `kilo-auto/free`); the
- * first-run seed resolves and writes the same pair.
+ * Route id and fallback group the default-route facts name. The shipped
+ * first-run route is resolved through the generated provider catalog, never
+ * pinned into a helper seat: a background seat names only the shipped free
+ * group, so the runtime's group resolver decides the live member.
  */
 export const WIZARD_FREE_PROVIDER = 'kilo'
 export const WIZARD_FREE_MODEL = 'baidu/ernie-5.5-flash-preview:free'
@@ -89,6 +88,25 @@ export type WizardAction =
   | { type: 'configured' }
   | { type: 'restart' }
 
+/**
+ * The settings write the provider step performs when the user accepts the
+ * shipped default: the stored default is group-only (`provider: '', model:
+ * '', chain: '<id>'`), so the group decides the live member and no member is
+ * pinned into the seat row.
+ * @param chain - the default model group id.
+ * @returns the path operations against `agent-default-model`.
+ */
+export function defaultModelGroupWrite(chain: string): WizardWrite {
+  return {
+    ns: 'agent-default-model',
+    ops: [
+      { op: 'set', path: ['provider'], value: '' },
+      { op: 'set', path: ['model'], value: '' },
+      { op: 'set', path: ['chain'], value: chain },
+    ],
+  }
+}
+
 /** The settings write the security step performs for one sandbox preset.
  * The namespace is the profile entry id (`permission` in the base bundle),
  * never the package name `@deepseek-ai/dsh-permission-presets`. */
@@ -110,18 +128,20 @@ export function intelligenceWrites(choice: IntelligenceChoice): WizardWrite[] {
     { ns, ops: [{ op: 'set', path: ['capabilities', 'tools', 'keeper'], value: choice.keeper }] },
     { ns, ops: [{ op: 'set', path: ['toolGroups', 'groups', 'whiteboard', 'enabled'], value: choice.whiteboard }] },
   ]
+  // A helper seat names only the shipped free group: the runtime resolves the
+  // live member from the group, so no provider or model is pinned here. A
+  // helper the user did not enable leaves an existing seat assignment alone.
+  const freeGroupSeat = { provider: '', model: '', chain: WIZARD_FREE_CHAIN }
   if (choice.compaction) {
     writes.push({
       ns,
-      ops: [{ op: 'set', path: ['personas', 'compaction'], value: { provider: WIZARD_FREE_PROVIDER, model: WIZARD_FREE_MODEL, chain: WIZARD_FREE_CHAIN } }],
+      ops: [{ op: 'set', path: ['personas', 'compaction'], value: freeGroupSeat }],
     })
-  } else {
-    writes.push({ ns, ops: [{ op: 'unset', path: ['personas', 'compaction'] }] })
   }
   if (choice.keeper) {
     writes.push({
       ns,
-      ops: [{ op: 'set', path: ['personas', 'keeper'], value: { provider: WIZARD_FREE_PROVIDER, model: WIZARD_FREE_MODEL, chain: WIZARD_FREE_CHAIN } }],
+      ops: [{ op: 'set', path: ['personas', 'keeper'], value: freeGroupSeat }],
     })
   }
   return writes
@@ -329,7 +349,7 @@ export class WelcomeWizardStore {
     })
   }
 
-  /** Skip the whole tour from the welcome step: steps 2 to 6 are marked skipped. */
+  /** Skip the whole tour from the welcome step: every later step is marked skipped. */
   skipWholeTour(): void {
     this.store.update((state) => {
       state.wizard = skipWholeTour()
