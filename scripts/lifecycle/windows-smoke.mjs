@@ -16,6 +16,8 @@
  *      (the launcher boots the interactive TUI for every arg — no --help — so
  *      forwarding is proven against a fixture compiled entry, bounded 30s)
  *   6. ConPTY terminal via the extracted node-pty + powershell.exe
+ *      (scripts/lifecycle/windows-conpty-smoke.mjs — separate process so a
+ *      node-pty conout worker can never keep the smoke process alive)
  *   7. enpoi-capabilities policy/rails + enpoi-memory SQLite smoke
  *      (scripts/lifecycle/windows-agent-smoke.mjs)
  *   8. supervisor start -> HTTP healthy -> restart request -> generation
@@ -35,7 +37,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
-import { createRequire } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { findFreePort, httpHealth } from './adapters/net.mjs'
 
@@ -71,6 +72,56 @@ function run(label, command, args, options = {}) {
     throw new Error(`${label} failed (status ${String(result.status)}): ${result.error?.message ?? ''}`)
   }
   return { ok, status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' }
+}
+
+/**
+ * Spawn-based bounded runner for long child trees (install.ps1): on timeout the
+ * whole process tree is killed with taskkill /T /F so a grandchild can never
+ * keep the stdio pipes open and wedge spawnSync.
+ */
+function runAsync(label, command, args, options = {}) {
+  const timeout = options.timeout ?? 600_000
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      cwd: options.cwd,
+      env: options.env ?? process.env,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    let timedOut = false
+    child.stdout.on('data', (chunk) => {
+      const text = String(chunk)
+      stdout += text
+      if (options.echo !== false) process.stdout.write(text)
+    })
+    child.stderr.on('data', (chunk) => {
+      const text = String(chunk)
+      stderr += text
+      if (options.echo !== false) process.stderr.write(text)
+    })
+    const timer = setTimeout(() => {
+      timedOut = true
+      killTree(child.pid)
+    }, timeout)
+    child.on('error', (error) => {
+      clearTimeout(timer)
+      reject(new Error(`${label} failed: ${error.message}`))
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      if (timedOut) {
+        reject(new Error(`${label} timed out after ${String(timeout)}ms`))
+        return
+      }
+      if (code !== 0 && options.allowFailure !== true) {
+        reject(new Error(`${label} failed (status ${String(code)}): ${stderr.slice(-2000)}`))
+        return
+      }
+      resolve({ ok: code === 0, status: code, stdout, stderr })
+    })
+  })
 }
 
 function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)) }
@@ -286,58 +337,16 @@ function tuiLauncherCheck(tree, prefix, env) {
   }
 }
 
-/** Step 6: ConPTY terminal check through the extracted node-pty. */
-async function conptyCheck(tree, arch, env) {
-  const ptyDir = locatePackage(tree, 'node-pty')
-  if (ptyDir === undefined) throw new Error('conpty: node-pty not found in release tree')
-  const require = createRequire(path.join(ptyDir, 'package.json'))
-  const pty = require(ptyDir)
-  if (typeof pty.spawn !== 'function') throw new Error('conpty: node-pty did not export spawn()')
-  const sysRoot = env.SystemRoot ?? 'C:\\Windows'
-  const powershell = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-  const shell = fs.existsSync(powershell) ? powershell : 'pwsh.exe'
-  const result = await new Promise((resolve) => {
-    let output = ''
-    let settled = false
-    let timer
-    let child
-    const finish = (value) => {
-      if (settled) return
-      settled = true
-      if (timer !== undefined) clearTimeout(timer)
-      resolve(value)
-    }
-    try {
-      child = pty.spawn(shell, ['-NoProfile', '-Command', "Write-Output 'PTY_OK'; exit 0"], {
-        name: 'xterm-256color',
-        cols: 100,
-        rows: 30,
-        cwd: tree,
-        env,
-      })
-    } catch (error) {
-      resolve({ error: error instanceof Error ? error.message : String(error) })
-      return
-    }
-    timer = setTimeout(() => {
-      try { child.kill() } catch { /* gone */ }
-      finish({ timedOut: true, output })
-    }, 30_000)
-    child.onData(chunk => { output += chunk })
-    child.onExit(({ exitCode }) => finish({ exitCode, output }))
-  })
-  if (result.error !== undefined) throw new Error(`conpty: node-pty spawn failed: ${result.error}`)
-  if (result.timedOut === true) {
-    throw new Error(`conpty: no exit within 30000ms (shell ${shell}); output: ${JSON.stringify(result.output.slice(-2000))}`)
-  }
-  if (result.exitCode !== 0 || !result.output.includes('PTY_OK')) {
-    throw new Error(`conpty: expected PTY_OK and exit 0, got exit ${String(result.exitCode)}; output: ${JSON.stringify(result.output.slice(-2000))}`)
-  }
-  console.log(`windows-smoke: node-pty ConPTY (${path.basename(shell)}, win32-${arch}) returned PTY_OK`)
+/** Step 6: ConPTY terminal check through the extracted node-pty (child process). */
+function conptyCheck(tree, arch, env) {
+  const helper = fs.existsSync(path.join(tree, 'scripts', 'lifecycle', 'windows-conpty-smoke.mjs'))
+    ? path.join(tree, 'scripts', 'lifecycle', 'windows-conpty-smoke.mjs')
+    : path.join(SCRIPT_DIR, 'windows-conpty-smoke.mjs')
+  run('conpty smoke', process.execPath, [helper, '--tree', tree, '--arch', arch], { env, timeout: 90_000 })
 }
 
 /** Step 11 helper: install.ps1 -DryRun plus a real offline install from the zip. */
-function installPs1Check(tree, zip, expectedVersion, env) {
+async function installPs1Check(tree, zip, expectedVersion, env) {
   const script = path.join(tree, 'scripts', 'install.ps1')
   if (!fs.existsSync(script)) throw new Error(`install.ps1 check: missing ${script}`)
   const scratch2 = path.join(path.dirname(tree), 'dsh-installps1-prefix')
@@ -357,7 +366,7 @@ function installPs1Check(tree, zip, expectedVersion, env) {
 
     const source = zip !== undefined && fs.existsSync(zip) ? zip : tree
     console.log(`windows-smoke: install.ps1 real offline install from ${source}`)
-    const installed = run('install.ps1 real install', 'powershell.exe', [
+    const installed = await runAsync('install.ps1 real install', 'powershell.exe', [
       '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script,
       '-Source', source, '-Prefix', scratch2, '-DshHome', scratch2Home,
       '-NoService', '-NoPath', '-SkipVCRedist',
@@ -531,7 +540,7 @@ async function main() {
 
   // ── 6. ConPTY terminal check (node-pty) ──
   console.log('windows-smoke: 6/12 ConPTY (node-pty)')
-  await conptyCheck(tree, arch, env)
+  conptyCheck(tree, arch, env)
 
   // ── 7. Agent policy/rails + memory SQLite smoke ──
   console.log('windows-smoke: 7/12 capabilities policy + memory SQLite')
@@ -652,7 +661,7 @@ async function main() {
 
   // ── 11. scripts/install.ps1: -DryRun + real offline install from the zip ──
   console.log('windows-smoke: 11/12 install.ps1 (-DryRun + offline real install)')
-  installPs1Check(tree, zip, expectedVersion, env)
+  await installPs1Check(tree, zip, expectedVersion, env)
 
   // ── 12. schtasks create/query/delete round-trip ──
   console.log('windows-smoke: 12/12 schtasks create/query/delete')
@@ -662,7 +671,15 @@ async function main() {
   return 0
 }
 
-main().then(code => { process.exitCode = code }, (error) => {
+main().then(code => {
+  process.exitCode = code
+  // Safety net: never let a lingering detached handle (supervisor, child tree)
+  // keep the smoke process alive after it finished reporting its verdict.
+  const guard = setTimeout(() => { process.exit(code) }, 15_000)
+  guard.unref()
+}, (error) => {
   process.stderr.write(`windows-smoke: FAIL: ${error instanceof Error ? error.message : String(error)}\n`)
   process.exitCode = 1
+  const guard = setTimeout(() => { process.exit(1) }, 15_000)
+  guard.unref()
 })
