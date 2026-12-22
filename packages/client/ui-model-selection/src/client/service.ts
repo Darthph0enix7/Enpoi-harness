@@ -156,7 +156,7 @@ export class ModelDirectoryResolver extends Service {
     const retainedEffort = effort === undefined ? undefined
       : reasoning?.efforts.find(level => level.id === effort)?.name ?? effort
     const groupOnly = selection !== null
-      && (selection.provider === '' || selection.model === '') && selection.chain !== undefined
+      && selection.provider === '' && selection.model === '' && selection.chain !== undefined
     const routable = selection === null
       ? null
       : groupOnly || (catalog.value?.groups.some(group => group.id === selection.provider

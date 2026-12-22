@@ -11,7 +11,8 @@ import { isAbsolute, resolve } from 'node:path'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import type {} from '@deepseek-ai/dsh-spill'
 import { FiberState, type Context } from '@deepseek-ai/cordis'
-import type { Agent, AgentOptions, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
+import { isGroupOnlySelection, type Agent, type AgentOptions, type CreateAgentOptions } from '@deepseek-ai/dsh-agent'
+import { groupHeadResolverFor } from './child-agent.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { type ReasoningEffortId, contentHasImage, createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
@@ -586,6 +587,8 @@ export class SubagentManager {
       const agentProvider = agentOptions.provider
       const agentModel = agentOptions.model
       const agentReasoningEffort = agentOptions.reasoningEffort
+      const agentChain = agentOptions.chain
+      const agentGroupOnly = isGroupOnlySelection(agentOptions)
       const descriptor = snapshotSubagentDescriptor({
         mode: 'continuable',
         provider: spec.provider,
@@ -593,6 +596,8 @@ export class SubagentManager {
         ...agentProvider !== undefined ? { agentProvider } : {},
         ...agentModel !== undefined ? { agentModel } : {},
         ...agentReasoningEffort !== undefined ? { agentReasoningEffort } : {},
+        ...agentChain !== undefined ? { agentChain } : {},
+        ...agentGroupOnly ? { agentGroupOnly: true } : {},
         ...spec.persona !== undefined ? { persona: spec.persona } : {},
         ...spec.toolFilter !== undefined ? { toolFilter: spec.toolFilter } : {},
         ...spec.quiet !== undefined ? { quiet: spec.quiet } : {},
@@ -1109,6 +1114,13 @@ export class SubagentManager {
           if (inputs.composition.agentPreset !== undefined) {
             child.session.append('agent-preset/selected', { agentPreset: inputs.composition.agentPreset })
           }
+          if (isGroupOnlySelection(inputs.agentOptions)) {
+            // The child's durable group intent: every request lets the group
+            // decide, including after cold resume.
+            child.session.append('model/selection', {
+              provider: '', model: '', chain: inputs.agentOptions.chain as string,
+            })
+          }
           child.session.append('subagent/descriptor', create.descriptor)
           appendDelegatedPolicyOverrides(child.session, create.delegatedPolicies)
           const workingDirectory = childCtx.get('workingDirectory')
@@ -1118,6 +1130,18 @@ export class SubagentManager {
           await workingDirectory.set(child, create.cwd, inputs.signal)
         }
         if (inputs.composition.agentPreset === undefined) await applyChildComposition(childCtx, create?.parent, inputs.composition)
+        if (create === undefined && isGroupOnlySelection(inputs.agentOptions)) {
+          let recorded = false
+          for (let seq = 0; seq < child.session.seq; seq += 1) {
+            const type = child.session.eventAt(seq as never)?.type
+            if (type === 'model/selection') { recorded = true; break }
+          }
+          if (!recorded) {
+            child.session.append('model/selection', {
+              provider: '', model: '', chain: inputs.agentOptions.chain as string,
+            })
+          }
+        }
         if (inputs.outputSchema !== undefined) {
           structured = attachStructuredRuntime(childCtx, inputs.outputSchema, () =>
             child.inbox.nextStep.length === 0
@@ -1996,6 +2020,13 @@ export class SubagentManager {
             ...descriptor.agentModel !== undefined ? { model: descriptor.agentModel } : {},
             ...descriptor.agentReasoningEffort !== undefined
               ? { reasoningEffort: brandString<ReasoningEffortId>(descriptor.agentReasoningEffort) }
+              : {},
+            ...descriptor.agentChain !== undefined ? { chain: descriptor.agentChain } : {},
+            ...descriptor.agentGroupOnly === true
+              ? (() => {
+                const resolver = groupHeadResolverFor(root, this.ownerCtx)
+                return resolver === undefined ? {} : { resolveGroupHead: resolver }
+              })()
               : {},
           },
           composition: {

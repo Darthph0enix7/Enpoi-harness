@@ -10,6 +10,7 @@ import type {
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import { isGroupOnlySelection } from '@deepseek-ai/dsh-agent'
 import { resolveGroupRouteHead } from '@deepseek-ai/dsh-util-values'
 import type { SessionInspection } from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
@@ -356,8 +357,21 @@ export class ApiSessionAgentController {
     const ctx = this.ctx
     // A group-only selection resolves its first ready member live on every
     // read, so a session on a group lets the group decide each request.
+    // One shared group rule for a Session selection and for AgentModel: a
+    // live ready member wins; when no member resolves (no group service, cold
+    // catalogue, deleted or disabled group) the live default answers, never a
+    // blank route. The fallback is read on demand and never stored.
+    const fallbackSelection = (): AgentModelSelection => {
+      const fallback = defaultModel.currentSelection()
+      return {
+        provider: fallback.provider,
+        model: fallback.model,
+        ...(fallback.chain === undefined ? {} : { chain: fallback.chain }),
+        ...(fallback.reasoningEffort === undefined ? {} : { reasoningEffort: fallback.reasoningEffort }),
+      }
+    }
     const resolveInstalled = (selection: AgentModelSelection): AgentModelSelection => {
-      if ((selection.provider === '' || selection.model === '') && selection.chain !== undefined) {
+      if (isGroupOnlySelection(selection)) {
         const head = resolveGroupRouteHead(ctx, selection.chain)
         if (head !== undefined) {
           return {
@@ -369,6 +383,8 @@ export class ApiSessionAgentController {
               : { reasoningEffort: selection.reasoningEffort }),
           }
         }
+        const fallback = fallbackSelection()
+        if (fallback.provider !== '' && fallback.model !== '') return fallback
       }
       return selection
     }
@@ -404,7 +420,7 @@ export class ApiSessionAgentController {
         chain?: string,
       ): boolean {
         if (picked === undefined) return false
-        if ((picked.provider === '' || picked.model === '') && picked.chain !== undefined && picked.chain === chain) {
+        if (isGroupOnlySelection(picked) && picked.chain === chain) {
           picked = undefined
           return true
         }
@@ -743,28 +759,33 @@ export class ApiSessionAgentController {
   }
 
   private installSelection(agent: Agent): void {
-    this.seedGroupSelection(agent)
     this.selectionFor(agent)
   }
 
   /**
-   * Record the default group-only intent on a new Session so every request
-   * lets the group decide. An existing Session that already recorded a model
-   * selection or a request keeps its own durable route.
-   * @param agent - live Agent being prepared.
+   * Record the default group-only intent on a blank Session at its first
+   * prompt, before the request header. Opening or resuming a blank Session
+   * writes nothing; an explicit pick already recorded a selection; a Session
+   * with a request header keeps its durable route.
+   * @param agent - live Agent receiving its first prompt.
    */
-  private seedGroupSelection(agent: Agent): void {
-    const defaults = this.ctx.agentDefaultModel as {
+  recordDefaultGroupSelection(agent: Agent): void {
+    const defaults = this.ctx.get('agentDefaultModel') as {
       currentStoredSelection?: () => ModelSelection
-    }
-    const stored = defaults.currentStoredSelection?.()
-    if (stored === undefined || stored.provider !== '' || stored.model !== '' || stored.chain === undefined) return
+    } | undefined
+    const stored = defaults?.currentStoredSelection?.()
+    if (stored === undefined || !isGroupOnlySelection(stored)) return
     const session = agent.session
     for (let seq = 0; seq < session.seq; seq += 1) {
-      if (session.eventAt(seq as never)?.type === 'model/selection') return
+      const type = session.eventAt(seq as never)?.type
+      if (type === 'model/selection' || type === 'request/header') return
     }
-    if (session.requestHeader() !== undefined) return
-    session.append('model/selection', { provider: '', model: '', chain: stored.chain })
+    session.append('model/selection', {
+      provider: '',
+      model: '',
+      chain: stored.chain,
+      ...stored.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(stored.reasoningEffort) },
+    })
   }
 
   /** Live AgentOptions shared by created, resumed, and forked Sessions. */
@@ -779,10 +800,22 @@ export class ApiSessionAgentController {
       get reasoningEffort() { return defaults.currentSelection().reasoningEffort },
       resolveGroupHead: (chain: string) => {
         const head = resolveGroupRouteHead(ctx, chain)
-        return head === undefined ? undefined : {
-          provider: head.provider,
-          model: head.model,
-          ...(head.effort === undefined ? {} : { reasoningEffort: ReasoningEffortId(head.effort) }),
+        if (head !== undefined) {
+          return {
+            provider: head.provider,
+            model: head.model,
+            ...(head.effort === undefined ? {} : { reasoningEffort: ReasoningEffortId(head.effort) }),
+          }
+        }
+        const fallback = defaults.currentSelection()
+        if (fallback.provider === '' || fallback.model === '') return undefined
+        return {
+          provider: fallback.provider,
+          model: fallback.model,
+          ...(fallback.chain === undefined ? {} : { chain: fallback.chain }),
+          ...(fallback.reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: fallback.reasoningEffort }),
         }
       },
     }

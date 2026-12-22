@@ -663,6 +663,56 @@ describe('SubagentRuntime.startActivation', () => {
     expect(childEfforts).toEqual(['max', 'max'])
   })
 
+  it('persists a group-only route and reapplies it on cold resume', async () => {
+    const adapter = new MockAdapter([
+      textResponse('group answer'),
+      textResponse('resumed group answer'),
+    ])
+    const { ctx, parent } = await setupWith(adapter)
+    parkParent(ctx, parent)
+    const resolver = vi.fn(() => ({ provider: 'mock', model: 'mock' }))
+    parent.session.append('model/selection', { provider: '', model: '', chain: 'free' })
+    parent.session.append('request/header', {
+      header: { config: { provider: 'mock', model: 'mock', chain: 'free' } as never },
+      reason: 'initial',
+    })
+    ;(parent.options as { resolveGroupHead?: unknown }).resolveGroupHead = resolver
+    const childOptions: Array<{
+      provider?: string | undefined
+      model?: string | undefined
+      chain?: string | undefined
+      resolver?: unknown
+    }> = []
+    ctx.on('agent/created', ({ agent }) => {
+      if (agent === parent) return
+      childOptions.push({
+        provider: agent.options.provider,
+        model: agent.options.model,
+        chain: agent.options.chain,
+        resolver: agent.options.resolveGroupHead,
+      })
+    })
+
+    const started = await ctx.subagents.startActivation({
+      delivery: 'parent',
+      ...startSpec(parent),
+      prompt: message('group task'),
+      parent,
+    })
+    await waitNoActivation(ctx, started.childId)
+    const loaded = await loadStoredSession(ctx.sessionPersistence, started.childId)
+    expect(loaded.events.find(event => event.type === 'subagent/descriptor')?.data)
+      .toMatchObject({ agentProvider: '', agentModel: '', agentChain: 'free', agentGroupOnly: true })
+    expect(childOptions[0]).toMatchObject({ provider: '', model: '', chain: 'free' })
+    expect(typeof childOptions[0]?.resolver).toBe('function')
+
+    await queuePrompt(ctx, started.childId, message('resume group task'))
+    await waitNoActivation(ctx, started.childId)
+    expect(childOptions).toHaveLength(2)
+    expect(childOptions[1]).toMatchObject({ provider: '', model: '', chain: 'free' })
+    expect(typeof childOptions[1]?.resolver).toBe('function')
+  })
+
   it('rolls the child back completely when the caller signal aborts before acceptance', async () => {
     const { ctx, parent } = await setup([textResponse('unused')])
     const controller = new AbortController()

@@ -3,6 +3,7 @@
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { ModelCatalog, ModelSelection, ModelProviderGroup } from '@deepseek-ai/dsh-api-remotes/client'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
+import { modelGroupById } from './model-groups.ts'
 
 /** Observable lifecycle of the shared model catalog. */
 export interface ModelCatalogState {
@@ -28,7 +29,15 @@ export class ModelCatalogDirectory {
    * @returns reasoning metadata observed during this Host generation.
    */
   reasoningFor(selection: ModelSelection): ModelProviderGroup['models'][number]['reasoning'] {
-    return this.reasoning.get(JSON.stringify([selection.provider, selection.model]))
+    const direct = this.reasoning.get(JSON.stringify([selection.provider, selection.model]))
+    if (direct !== undefined) return direct
+    // A group-only selection names no member; show the effort ladder of the
+    // group's current head so the control does not disappear or go stale.
+    if (selection.provider === '' && selection.model === '' && selection.chain !== undefined) {
+      const head = modelGroupById(selection.chain)?.members[0]
+      if (head !== undefined) return this.reasoning.get(JSON.stringify([head.provider, head.model]))
+    }
+    return undefined
   }
 
   private generation = 0

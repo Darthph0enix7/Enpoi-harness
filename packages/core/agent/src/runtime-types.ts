@@ -53,6 +53,8 @@ export interface AgentOptions {
     provider: string
     model: string
     reasoningEffort?: ReasoningEffortId | undefined
+    /** Route group to record; defaults to the requested group. */
+    chain?: string | undefined
   } | undefined
   /** Maximum output tokens for each conversation-model request. */
   maxTokens?: number

@@ -15,7 +15,7 @@ import { randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { Agent, ModelSelection as AgentModelSelection } from '@deepseek-ai/dsh-agent'
+import { isGroupOnlySelection, type Agent, type ModelSelection as AgentModelSelection } from '@deepseek-ai/dsh-agent'
 import { AttachmentError, canonicalDurablePromptParts } from '@deepseek-ai/dsh-attachment'
 import type {
   AttachmentAdmissionPart, ImageAttachmentRef,
@@ -445,13 +445,29 @@ export class SessionCommandController {
         const chain = request.chain === undefined || request.chain.trim() === ''
           ? undefined
           : request.chain
+        // A half-blank route is neither a concrete model nor a group pick.
+        if ((request.provider === '') !== (request.model === '')) {
+          throw new RemoteError(
+            'gateway/bad-request',
+            'provider and model must both be set, or both be blank with a chain',
+            {},
+          )
+        }
+        const groupOnly = isGroupOnlySelection({ provider: request.provider, model: request.model, chain })
+        if (request.provider === '' && request.model === '' && !groupOnly) {
+          throw new RemoteError(
+            'gateway/bad-request',
+            'a blank provider and model needs a model group chain',
+            {},
+          )
+        }
         // A group-only selection (blank provider/model) resolves its first
         // ready member live; the group id stays carried so the runtime wraps
         // the whole group around the start point.
         let requestProvider = request.provider
         let requestModel = request.model
-        if ((requestProvider === '' || requestModel === '') && chain !== undefined) {
-          const head = resolveChainHead(this.ctx, chain)
+        if (groupOnly) {
+          const head = resolveChainHead(this.ctx, chain as string)
           if (head !== undefined) {
             requestProvider = head.provider
             requestModel = head.model
@@ -466,16 +482,17 @@ export class SessionCommandController {
             : { reasoningEffort: ReasoningEffortId(request.reasoningEffort) }),
         })
         // A group pick is stored group-only: blank provider and model plus the
-        // group id, so the group decides each request. A member pick keeps its
-        // concrete route.
-        const groupOnly = (request.provider === '' || request.model === '') && chain !== undefined
+        // group id, so the group decides each request. It stores no effort
+        // unless the operator chose one; the resolved model's default belongs
+        // to that member, not to the group. A member pick keeps its concrete
+        // route.
         const selected: AgentModelSelection = {
           provider: groupOnly ? '' : resolved.provider,
           model: groupOnly ? '' : resolved.model,
           ...(chain === undefined ? {} : { chain }),
-          ...(resolved.reasoningEffort === undefined
-            ? {}
-            : { reasoningEffort: resolved.reasoningEffort }),
+          ...(groupOnly
+            ? request.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(request.reasoningEffort) }
+            : resolved.reasoningEffort === undefined ? {} : { reasoningEffort: resolved.reasoningEffort }),
         }
         this.agents.selectForNextRequest(agent, selected)
         if (request.persistDefault !== false) {
@@ -757,6 +774,7 @@ export class SessionCommandController {
             liveSession.append('revert/state', { fromSeq: null, cause: 'commit' })
             // Revert commits are queue-only (steer was rejected above by the
             // flow-narrowing guard), so the append always queues.
+            this.agents.recordDefaultGroupSelection(agent)
             agent.followup(message)
           } else {
             const shadowedSeqs = nodes.filter(seq => (seq as number) >= revertFromSeq)
@@ -782,6 +800,7 @@ export class SessionCommandController {
             }
             // Revert commits are queue-only (steer was rejected above by the
             // flow-narrowing guard), so the shadowed append always queues.
+            this.agents.recordDefaultGroupSelection(agent)
             agent.followup(message, intent)
           }
         } else {
@@ -797,8 +816,10 @@ export class SessionCommandController {
                 })
               }
             }
+            this.agents.recordDefaultGroupSelection(agent)
             agent.steer(message)
           } else {
+            this.agents.recordDefaultGroupSelection(agent)
             agent.followup(message)
             // A human send outranks a peer prompt already waiting for the
             // next turn. followup() woke the driver if needed; the synchronous

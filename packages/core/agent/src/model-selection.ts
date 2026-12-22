@@ -74,8 +74,34 @@ function sameModelSelection(left: ModelSelection | null, right: ModelSelection |
     && sameRoute(left, right) && left.reasoningEffort === right.reasoningEffort)
 }
 
+/** Minimal durable session event view used to read the last recorded selection. */
+export interface DurableSelectionSession {
+  /** Current session sequence length. */
+  readonly seq: number
+  /** Read one event by sequence number. */
+  eventAt: (seq: never) => { readonly type: string; readonly data: unknown } | undefined
+}
+
+/**
+ * Read the latest durable `model/selection` event from a session log.
+ * @param session - session exposing its sequence length and event lookup.
+ * @returns the last recorded selection, or undefined when none was recorded.
+ */
+export function lastDurableSelection(session: DurableSelectionSession): ModelSelection | undefined {
+  for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
+    const event = session.eventAt(seq as never)
+    if (event?.type !== 'model/selection') continue
+    const data = event.data as ModelSelection | null | undefined
+    if (data === null || data === undefined || typeof data !== 'object') return undefined
+    return data
+  }
+  return undefined
+}
+
 /** Whether a selection names only a model group: blank provider and model plus a chain. */
-export function isGroupOnlySelection(selection: Pick<ModelSelection, 'provider' | 'model' | 'chain'>): boolean {
+export function isGroupOnlySelection<
+  T extends { readonly provider?: string | undefined; readonly model?: string | undefined; readonly chain?: string | undefined },
+>(selection: T): selection is T & { readonly provider: ''; readonly model: ''; readonly chain: string } {
   return selection.provider === '' && selection.model === '' && selection.chain !== undefined && selection.chain !== ''
 }
 
@@ -159,7 +185,7 @@ export class AgentModel implements Model {
             head.provider,
             head.model,
             recorded.reasoningEffort ?? head.reasoningEffort,
-            recorded.chain,
+            head.chain ?? recorded.chain,
           )
         }
         const { provider, model, reasoningEffort } = this.options
@@ -175,7 +201,7 @@ export class AgentModel implements Model {
     if ((provider === '' || provider === undefined) && (model === '' || model === undefined) && chain !== undefined) {
       const head = this.options.resolveGroupHead?.(chain)
       if (head !== undefined) {
-        return toSelection(head.provider, head.model, reasoningEffort ?? head.reasoningEffort, chain)
+        return toSelection(head.provider, head.model, reasoningEffort ?? head.reasoningEffort, head.chain ?? chain)
       }
     }
     return undefined

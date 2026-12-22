@@ -16,6 +16,7 @@ import type { ModelSelection } from '@deepseek-ai/dsh-agent'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { pruneUnusableChains, type ModelChainRegistry } from '@deepseek-ai/dsh-config-editor'
 import { resolveGroupRouteHead } from '@deepseek-ai/dsh-util-values'
+import { isGroupOnlySelection } from '@deepseek-ai/dsh-agent'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -281,12 +282,14 @@ export class AgentDefaultModelConfig extends Service {
     const baselineMode = this.config.baseline.get()
     if (provider === '' && model === '') {
       const resolvedChain = chain ?? (baselineMode === 'kilo' ? BASELINE_CHAIN : undefined)
-      return selection({
+      const stored = selection({
         provider: '',
         model: '',
         ...resolvedChain === undefined ? {} : { chain: resolvedChain },
         ...reasoningEffort === undefined ? {} : { reasoningEffort },
       })
+      if (isGroupOnlySelection(stored)) return stored
+      return this.currentSelection()
     }
     return this.currentSelection()
   }

@@ -599,7 +599,9 @@ export function HostAdvanced({
           ? seat.defaultLabel ?? 'inherit'
           : selection.chain === undefined
             ? fleetRouteLabel(selection)
-            : `group ${fleet.chains.find(entry => entry.id === selection.chain)?.label ?? selection.chain} · ${fleetRouteLabel(selection)}`
+            : selection.provider === '' && selection.model === ''
+              ? `group ${fleet.chains.find(entry => entry.id === selection.chain)?.label ?? selection.chain}`
+              : `group ${fleet.chains.find(entry => entry.id === selection.chain)?.label ?? selection.chain} · ${fleetRouteLabel(selection)}`
         out.push({
           id: `seat:${seat.id}`,
           label: seat.name,

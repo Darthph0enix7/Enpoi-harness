@@ -209,9 +209,9 @@ export function ModelSelect({
       const head = chain.members[0]
       const route: ModelSelection | undefined = chain.disabled || head === undefined ? undefined : {
         // A group pick is explicit: blank provider and model plus the group id,
-        // so the group decides each request. A member pick stays concrete.
+        // so the group decides each request. It stores no effort unless the
+        // operator chooses one in the effort menu; a member pick stays concrete.
         provider: '', model: '', chain: chain.id,
-        ...head.effort === undefined ? {} : { reasoningEffort: head.effort },
       }
       return [{ key: chain.id, name: chain.label, provider: t('group.groups'), selected: active?.chain === chain.id,
         chain: true, note: chain.warnings.join('\n') || chain.members.map(member => `${member.provider}/${member.model}`).join('\n'),

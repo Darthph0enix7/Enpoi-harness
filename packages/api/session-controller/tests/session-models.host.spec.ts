@@ -729,6 +729,67 @@ describe('Web session model selection', () => {
     await ctx.fiber.dispose()
   })
 
+  it('stores no effort for a group pick and resolves a cooling first member without its default effort', async () => {
+    const { ctx, sessionId } = await harness()
+    // First member advertises reasoning with default high; second has no reasoning.
+    const links = [{ provider: 'deepseek-official', model: 'deepseek-chat' }, { provider: 'duplicate', model: 'same' }]
+    ctx.provide('modelChains', { resolve: (id: string) => id === 'free' ? { id, links } : undefined } as never)
+    const remote = await createSessionTestRemote(ctx, {
+      defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+      cwd: '/tmp',
+    })
+    const selected = expectValue(await remote.selectModel(request({
+      sessionId, provider: '', model: '', chain: 'free',
+    })))
+    expect(selected.selected).toMatchObject({ provider: '', model: '', chain: 'free' })
+    expect(selected.selected.reasoningEffort).toBeUndefined()
+    // First member starts cooling: the group resolves to the second member,
+    // which does not offer the first member's default effort.
+    const health = vi.spyOn(ctx.llm, 'routeHealth').mockReturnValue([
+      { provider: 'deepseek-official', model: 'deepseek-chat', coolingUntil: Date.now() + 60_000 },
+    ] as never)
+    const agent = ctx.agents.get(sessionId)
+    if (agent === undefined) throw new Error('expected live agent')
+    const installed = new ApiSessionAgentController(ctx).selectionFor(agent).current
+    expect(installed).toEqual({ provider: 'duplicate', model: 'same', chain: 'free' })
+    expect(installed.reasoningEffort).toBeUndefined()
+    health.mockRestore()
+    await ctx.fiber.dispose()
+  })
+
+  it('keeps an operator-chosen effort on a group pick', async () => {
+    const { ctx, sessionId } = await harness()
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { id, links: [{ provider: 'deepseek-official', model: 'deepseek-chat' }] }
+        : undefined,
+    } as never)
+    const remote = await createSessionTestRemote(ctx, {
+      defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+      cwd: '/tmp',
+    })
+    const selected = expectValue(await remote.selectModel(request({
+      sessionId, provider: '', model: '', chain: 'free', reasoningEffort: 'max',
+    })))
+    expect(selected.selected).toEqual({ provider: '', model: '', chain: 'free', reasoningEffort: 'max' })
+    await ctx.fiber.dispose()
+  })
+
+  it('rejects half-blank and chainless blank selections clearly', async () => {
+    const { ctx, sessionId } = await harness()
+    const remote = await createSessionTestRemote(ctx, {
+      defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+      cwd: '/tmp',
+    })
+    await expect(remote.selectModel(request({ sessionId, provider: '', model: 'deepseek-chat', chain: 'free' })))
+      .resolves.toMatchObject({ ok: false, error: { code: 'gateway/bad-request' } })
+    await expect(remote.selectModel(request({ sessionId, provider: 'deepseek-official', model: '', chain: 'free' })))
+      .resolves.toMatchObject({ ok: false, error: { code: 'gateway/bad-request' } })
+    await expect(remote.selectModel(request({ sessionId, provider: '', model: '' })))
+      .resolves.toMatchObject({ ok: false, error: { code: 'gateway/bad-request' } })
+    await ctx.fiber.dispose()
+  })
+
   it('stores a group pick group-only and resolves its member live', async () => {
     const { ctx, sessionId } = await harness()
     let links = [{ provider: 'deepseek-official', model: 'deepseek-chat' }, { provider: 'deepseek-official', model: 'deepseek-reasoner' }]

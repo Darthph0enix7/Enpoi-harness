@@ -46,7 +46,7 @@ declare module '@deepseek-ai/dsh-session/types' {
  * Supporting another composition input is a deliberate version change, never
  * an implicit extra field.
  */
-export const SUBAGENT_DESCRIPTOR_VERSION = 3
+export const SUBAGENT_DESCRIPTOR_VERSION = 4
 
 /** Fields shared by every supported `subagent/descriptor` payload. */
 interface SubagentDescriptorBase {
@@ -80,6 +80,10 @@ export interface ContinuableSubagentDescriptorData extends SubagentDescriptorBas
   readonly agentModel?: string
   /** Resolved child `agentOptions.reasoningEffort`, when one was declared. */
   readonly agentReasoningEffort?: ReasoningEffortId
+  /** Resolved child model-group id, when one was declared. */
+  readonly agentChain?: string
+  /** Whether the child's route is group-only (blank provider/model plus chain). */
+  readonly agentGroupOnly?: boolean
   /** Per-child persona that shadows the deployment persona on resume. */
   readonly persona?: string
   /** Child tool scoping reapplied on resume. */
@@ -110,6 +114,8 @@ const CONTINUABLE_DESCRIPTOR_KEYS = new Set([
   'agentProvider',
   'agentModel',
   'agentReasoningEffort',
+  'agentChain',
+  'agentGroupOnly',
   'persona',
   'toolFilter',
   'quiet',
@@ -180,7 +186,7 @@ function parseSubagentDescriptor(value: unknown): SubagentDescriptorData | undef
   if (typeof version !== 'number') {
     throw new Error('persisted subagent descriptor version must be a number')
   }
-  if (version !== SUBAGENT_DESCRIPTOR_VERSION && version !== 2) return undefined
+  if (version !== SUBAGENT_DESCRIPTOR_VERSION && version !== 3 && version !== 2) return undefined
 
   const mode = value['mode']
   if (mode !== 'one-shot' && mode !== 'continuable') {
@@ -211,6 +217,13 @@ function parseSubagentDescriptor(value: unknown): SubagentDescriptorData | undef
   const agentProvider = optionalString(value, 'agentProvider')
   const agentModel = optionalString(value, 'agentModel')
   const agentReasoningEffort = optionalString(value, 'agentReasoningEffort') as ReasoningEffortId | undefined
+  const agentChain = optionalString(value, 'agentChain')
+  const agentGroupOnly = Object.hasOwn(value, 'agentGroupOnly')
+    ? (typeof value['agentGroupOnly'] === 'boolean' ? value['agentGroupOnly'] : undefined)
+    : undefined
+  if (Object.hasOwn(value, 'agentGroupOnly') && typeof value['agentGroupOnly'] !== 'boolean') {
+    throw new Error('persisted subagent descriptor agentGroupOnly must be a boolean')
+  }
   const persona = optionalString(value, 'persona')
   const toolFilter = Object.hasOwn(value, 'toolFilter')
     ? parseToolFilter(value['toolFilter'])
@@ -235,6 +248,8 @@ function parseSubagentDescriptor(value: unknown): SubagentDescriptorData | undef
     ...agentProvider !== undefined ? { agentProvider } : {},
     ...agentModel !== undefined ? { agentModel } : {},
     ...agentReasoningEffort !== undefined ? { agentReasoningEffort } : {},
+    ...agentChain !== undefined ? { agentChain } : {},
+    ...agentGroupOnly !== undefined ? { agentGroupOnly } : {},
     ...persona !== undefined ? { persona } : {},
     ...toolFilter !== undefined ? { toolFilter } : {},
     ...quiet !== undefined ? { quiet } : {},
@@ -259,6 +274,8 @@ export function snapshotSubagentDescriptor(
     ...input.agentProvider !== undefined ? { agentProvider: input.agentProvider } : {},
     ...input.agentModel !== undefined ? { agentModel: input.agentModel } : {},
     ...input.agentReasoningEffort !== undefined ? { agentReasoningEffort: input.agentReasoningEffort } : {},
+    ...input.agentChain !== undefined ? { agentChain: input.agentChain } : {},
+    ...input.agentGroupOnly !== undefined ? { agentGroupOnly: input.agentGroupOnly } : {},
     ...input.persona !== undefined ? { persona: input.persona } : {},
     ...input.toolFilter !== undefined ? { toolFilter: input.toolFilter } : {},
     ...input.quiet !== undefined ? { quiet: input.quiet } : {},
