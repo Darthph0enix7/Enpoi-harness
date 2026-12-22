@@ -43,9 +43,11 @@ export interface FakeScenario {
   /** Milliseconds until the quota window resets. */
   resetAfterMs?: number
   /** Failure mode to inject on the next matching request(s). */
-  failMode?: '429' | '500' | '503' | '529' | 'mid-stream'
+  failMode?: '429' | '500' | '503' | '529' | 'mid-stream' | '401' | '403' | 'hang' | 'empty' | 'cut'
   /** JSON body to return for error modes; defaults to a provider-faithful shape. */
   errorBody?: unknown
+  /** Send a 429 without any Retry-After / rate-limit headers or reset wording. */
+  omitRetryAfter?: boolean
 }
 
 /** Options for {@link createFakeOpenAI}. */
@@ -299,10 +301,64 @@ export async function createFakeOpenAI(options: FakeOpenAIOptions): Promise<Fake
       if (shouldQuota) {
         const resetAfterMs = scenario.resetAfterMs ?? (state.windowStart ? Math.max(0, state.windowStart + windowMs - now) : 60_000)
         const secs = Math.max(1, Math.ceil(resetAfterMs / 1000))
-        const headersOut = quotaHeadersFor(state, resetAfterMs, now)
         record.status = 429
+        if (scenario.omitRetryAfter === true) {
+          const bodyOut = scenario.errorBody ?? { error: { code: 'rate_limit_exceeded', message: 'Too many requests' } }
+          jsonResponse(response, 429, bodyOut)
+          return
+        }
+        const headersOut = quotaHeadersFor(state, resetAfterMs, now)
         const bodyOut = scenario.errorBody ?? { error: { code: 'insufficient_quota', message: `Rate limit exceeded. Resets in ${secs}sec` } }
         jsonResponse(response, 429, bodyOut, headersOut)
+        return
+      }
+      if (scenario.failMode === '401') {
+        record.status = 401
+        jsonResponse(response, 401, scenario.errorBody ?? { error: { code: 'invalid_api_key', message: 'Invalid API key' } })
+        return
+      }
+      if (scenario.failMode === '403') {
+        record.status = 403
+        jsonResponse(response, 403, scenario.errorBody ?? { error: { code: 'permission_denied', message: 'Forbidden' } })
+        return
+      }
+      if (scenario.failMode === 'hang') {
+        // Never write a response; the client's own first-byte deadline must
+        // settle the attempt. The connection closes with the server/socket.
+        record.status = 0
+        request.on('close', () => { /* released by the client abort */ })
+        return
+      }
+      if (scenario.failMode === 'cut') {
+        // Headers + a role-only chunk, then tear the transport down before any
+        // semantic content: a pre-commit STREAM_CLOSED.
+        record.status = 200
+        sseHeaders(response)
+        writeSseEvent(response, { id: `chatcmpl-fake-${Date.now()}`, object: 'chat.completion.chunk', created: Math.floor(now / 1000), model, choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }] })
+        setTimeout(() => {
+          try { response.destroy() } catch { /* ignore */ }
+        }, 10)
+        return
+      }
+      if (scenario.failMode === 'empty') {
+        record.status = 200
+        if (streaming) {
+          sseHeaders(response)
+          const chatId = `chatcmpl-fake-${now}-empty`
+          writeSseEvent(response, { id: chatId, object: 'chat.completion.chunk', created: Math.floor(now / 1000), model, choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: null }] })
+          writeSseEvent(response, { id: chatId, object: 'chat.completion.chunk', created: Math.floor(now / 1000), model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 0, total_tokens: 3 } })
+          writeSseEvent(response, '[DONE]')
+          response.end()
+          return
+        }
+        jsonResponse(response, 200, {
+          id: `chatcmpl-fake-${now}-empty`,
+          object: 'chat.completion',
+          created: Math.floor(now / 1000),
+          model,
+          choices: [{ index: 0, message: { role: 'assistant', content: '' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 3, completion_tokens: 0, total_tokens: 3 },
+        })
         return
       }
       if (scenario.failMode === '500') {

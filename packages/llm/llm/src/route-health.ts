@@ -328,7 +328,7 @@ export class RouteHealthLedger {
       : undefined
     const cooldown = resetAt !== undefined
       ? resetAt - at
-      : failureClass === 'rate_limit' && hint !== undefined
+      : (failureClass === 'rate_limit' || failureClass === 'quota') && hint !== undefined
         ? hint
         : this.cooldownOf(failureClass)
     this.records.set(key, Object.freeze({
@@ -347,7 +347,7 @@ export class RouteHealthLedger {
       case 'empty': return this.policy.emptyResponseCooldownMs ?? DEFAULT_ROUTE_HEALTH_POLICY.emptyResponseCooldownMs
       case 'auth': return this.policy.authCooldownMs ?? DEFAULT_ROUTE_HEALTH_POLICY.authCooldownMs
       case 'subscription': return this.policy.subscriptionCooldownMs ?? DEFAULT_ROUTE_HEALTH_POLICY.subscriptionCooldownMs
-      case 'quota': return this.policy.rateLimitCooldownMs ?? DEFAULT_ROUTE_HEALTH_POLICY.rateLimitCooldownMs
+      case 'quota': return this.policy.subscriptionCooldownMs ?? DEFAULT_ROUTE_HEALTH_POLICY.subscriptionCooldownMs
       case 'rate_limit': return this.policy.rateLimitCooldownMs ?? DEFAULT_ROUTE_HEALTH_POLICY.rateLimitCooldownMs
       case 'timeout': return this.policy.timeoutCooldownMs ?? DEFAULT_ROUTE_HEALTH_POLICY.timeoutCooldownMs
       case 'idle': return this.policy.idleCooldownMs ?? DEFAULT_ROUTE_HEALTH_POLICY.idleCooldownMs

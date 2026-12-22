@@ -921,7 +921,8 @@ export class PoolEngine {
       // key. Generic 429 rate limits (category `rate_limit`) keep the short
       // default even when text mentions a reset; quota exhaustion honors the
       // parsed/header window clamped to [30s, 24h].
-      const hint = options?.resetHintMs ?? (options?.category === 'rate_limit' ? undefined : parseResetMs(message))
+      const rawHint = options?.resetHintMs ?? (options?.category === 'rate_limit' ? undefined : parseResetMs(message))
+      const hint = rawHint !== undefined && Number.isFinite(rawHint) && rawHint > 0 ? rawHint : undefined
       if (options?.category === 'rate_limit') {
         cooldownMs = this.#cooldownOf('QUOTA')
       } else if (hint !== undefined) {

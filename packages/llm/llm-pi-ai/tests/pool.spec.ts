@@ -319,6 +319,23 @@ describe('PoolEngine ordering', () => {
     expect(e.cooldownRemaining('p', 'k', 'm')).toBe(0)
   })
 
+  it('ignores a non-finite quota reset hint instead of poisoning the cooldown clock', () => {
+    const now = 5_000_000
+    const e = engine({ now: () => now })
+    const recorded = e.recordFailure('p', 'k', 'm', 'QUOTA', 'quota exhausted', 429, {
+      category: 'quota',
+      resetHintMs: Number.NaN,
+    })
+    expect(Number.isFinite(recorded.cooldownUntil)).toBe(true)
+    expect(recorded.cooldownUntil).toBe(now + CLASS_COOLDOWN_MS.QUOTA)
+    expect(e.cooldownRemaining('p', 'k', 'm')).toBe(CLASS_COOLDOWN_MS.QUOTA)
+    const infinite = e.recordFailure('p', 'k2', 'm', 'QUOTA', 'quota exhausted', 429, {
+      category: 'quota',
+      resetHintMs: Number.POSITIVE_INFINITY,
+    })
+    expect(infinite.cooldownUntil).toBe(now + CLASS_COOLDOWN_MS.QUOTA)
+  })
+
   it('tracks consecutive failures across records until a success clears them', () => {
     const e = engine()
     e.recordFailure('p', 'k', 'm', 'UPSTREAM', 'terminated')
