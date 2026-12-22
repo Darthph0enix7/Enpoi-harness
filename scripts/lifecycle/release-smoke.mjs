@@ -112,6 +112,9 @@ async function main() {
       throw new Error(`release-smoke: web surface did not answer HTTP (status ${String(rootStatus)})\n${logText}`)
     }
     if (!logText.includes('dsh web: http://127.0.0.1:')) throw new Error('release-smoke: missing web URL evidence line')
+    if (/ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING|entries did not activate|failed to import:/i.test(logText)) {
+      throw new Error(`release-smoke: web booted with plugin activation errors:\n${logText}`)
+    }
   } finally {
     killTree(child.pid)
     await new Promise(resolve => {

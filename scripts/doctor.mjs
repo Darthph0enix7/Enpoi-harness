@@ -679,8 +679,34 @@ async function main() {
       }
       return
     }
+    if (platform() === 'win32') {
+      const supervisorPath = join(home, 'state', 'supervisor.json')
+      const supervisorText = readText(supervisorPath)
+      if (supervisorText === null) {
+        add('Service & HTTP', 'supervisor', 'info', `no supervisor state at ${supervisorPath}`)
+        return
+      }
+      try {
+        const sup = JSON.parse(supervisorText)
+        let alive = false
+        if (Number.isInteger(sup.pid) && sup.pid > 0) {
+          try { process.kill(sup.pid, 0); alive = true } catch { alive = false }
+        }
+        data.service = { unit: 'dsh-supervisor', platform: 'win32', activeState: alive ? 'running' : 'stopped', pid: sup.pid ?? null }
+        if (alive) {
+          add('Service & HTTP', 'supervisor', 'ok', `Windows supervisor running, PID ${sup.pid}, generation ${sup.generation ?? '?'}`)
+        } else {
+          add('Service & HTTP', 'supervisor', 'warn', `Windows supervisor PID ${sup.pid ?? '?'} is not running`, {
+            suggestion: 'start it with: dsh service start',
+          })
+        }
+      } catch (error) {
+        add('Service & HTTP', 'supervisor', 'warn', `could not parse ${supervisorPath}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      return
+    }
     if (platform() !== 'linux') {
-      add('Service & HTTP', 'service', 'skip', `service checks support systemd (Linux) and launchd (macOS) only (running ${platform()})`)
+      add('Service & HTTP', 'service', 'skip', `service checks support systemd (Linux), launchd (macOS), and supervisor (Windows) (running ${platform()})`)
       return
     }
     const show = run('systemctl', [
@@ -826,7 +852,9 @@ async function main() {
     const text = readText(credentialsPath) ?? ''
     credentialRefs = parseCredentialRefs(text)
     data.credentials = { path: credentialsPath, mode: mode.toString(8), refs: credentialRefs }
-    if ((mode & 0o077) !== 0) {
+    if (platform() === 'win32') {
+      add('Host & Environment', 'credentials file', 'ok', `${credentialsPath} (${credentialRefs.length} refs; POSIX mode skipped on Windows)`)
+    } else if ((mode & 0o077) !== 0) {
       add('Host & Environment', 'credentials file', 'warn', `${credentialsPath} is mode ${mode.toString(8)}; secret files must be 0600`, {
         suggestion: `chmod 600 ${credentialsPath} (or: ds heal)`,
       })
@@ -847,7 +875,9 @@ async function main() {
     launchEnv = parseEnvFile(text)
     const mode = statSync(envPath).mode & 0o777
     data.env = { path: envPath, exists: true, mode: mode.toString(8), keys: Object.keys(launchEnv) }
-    if ((mode & 0o077) !== 0) {
+    if (platform() === 'win32') {
+      add('Host & Environment', 'launch .env', 'ok', `${envPath} (${Object.keys(launchEnv).length} keys; POSIX mode skipped on Windows)`)
+    } else if ((mode & 0o077) !== 0) {
       add('Host & Environment', 'launch .env', 'warn', `${envPath} is mode ${mode.toString(8)}; it holds API keys and should be 0600`, {
         suggestion: `chmod 600 ${envPath}`,
       })

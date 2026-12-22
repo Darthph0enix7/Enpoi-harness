@@ -454,14 +454,17 @@ jobs:
           # release version, OS, and architecture only.
           STAGE="$RUNNER_TEMP/dsh-stage"
           if [ "${{ matrix.os }}" = "win32" ]; then
-            # Windows: dereference any remaining workspace links and pack a
-            # symlink-free .zip with a SHA-256 sidecar (pure-Node packer).
+            # Windows: pack into $RUNNER_TEMP (never inside $TREE, or the zip
+            # captures its own .tmp-*.zip file).
             ASSET="dsh-harness-$VERSION-${{ matrix.os }}-${{ matrix.arch }}.zip"
+            ASSET_PATH="$RUNNER_TEMP/$ASSET"
             TREE="${{ steps.stage.outputs.tree }}"
             echo "pack: zipping $(du -sh "$TREE" | cut -f1) tree"
             node "$GITHUB_WORKSPACE/scripts/lifecycle/pack-windows-release.mjs" "$TREE" \
-              --out "$ASSET" --top "$TOP" --sha256 "$ASSET.sha256" --stats "$RUNNER_TEMP/pack-stats.json"
+              --out "$ASSET_PATH" --top "$TOP" --sha256 "$ASSET_PATH.sha256" --stats "$RUNNER_TEMP/pack-stats.json"
             cat "$RUNNER_TEMP/pack-stats.json"
+            ls -lh "$ASSET_PATH" "$ASSET_PATH.sha256"
+            echo "asset=$ASSET_PATH" >> "$GITHUB_OUTPUT"
           else
             ASSET="dsh-harness-$VERSION-${{ matrix.os }}-${{ matrix.arch }}.tar.gz"
             # The stage was pruned and smoke-booted above; pack exactly it.
@@ -471,9 +474,9 @@ jobs:
             else
               shasum -a 256 "$ASSET" > "$ASSET.sha256"
             fi
+            ls -lh "$ASSET" "$ASSET.sha256"
+            echo "asset=$ASSET" >> "$GITHUB_OUTPUT"
           fi
-          ls -lh "$ASSET" "$ASSET.sha256"
-          echo "asset=$ASSET" >> "$GITHUB_OUTPUT"
 
       - name: Upload to the draft release
         shell: bash

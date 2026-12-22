@@ -10,8 +10,7 @@
  * @module
  */
 
-import { foldSurface } from '@deepseek-ai/dsh-session'
-import { MESSAGE_PROJECTION_EVENT_TYPES } from '@deepseek-ai/dsh-session/src/known-event-types.ts'
+import { foldSurface, MESSAGE_PROJECTION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionMessageProjection, SessionSeq } from '@deepseek-ai/dsh-session'
 
 /**

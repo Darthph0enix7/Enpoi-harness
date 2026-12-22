@@ -55,13 +55,25 @@ function Invoke-Download([string]$Url, [string]$Destination) {
   if (-not (Test-Path -LiteralPath $parent)) {
     New-Item -ItemType Directory -Path $parent -Force | Out-Null
   }
+  # Prefer Windows' built-in curl.exe (fast streaming, handles large archives).
+  # PS 5.1 Invoke-WebRequest with default ProgressPreference stalls badly on
+  # multi-hundred-MB downloads, so keep it as fallback with progress silenced.
+  $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+  if ($null -ne $curl) {
+    & $curl.Source -fsSL --retry 3 --connect-timeout 15 --max-time 1800 $Url -o $Destination
+    if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $Destination) -and (Get-Item -LiteralPath $Destination).Length -gt 0) {
+      return
+    }
+    Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+  }
+  $prevProgress = $ProgressPreference
+  $ProgressPreference = 'SilentlyContinue'
   try {
-    Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Destination -TimeoutSec 180
+    Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Destination -TimeoutSec 600
   } catch {
-    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
-    if ($null -eq $curl) { throw "download failed: $Url ($($_.Exception.Message))" }
-    & $curl.Source -fsSL --connect-timeout 15 --max-time 600 $Url -o $Destination
-    if ($LASTEXITCODE -ne 0) { throw "download failed: $Url (curl exit $LASTEXITCODE)" }
+    throw "download failed: $Url ($($_.Exception.Message))"
+  } finally {
+    $ProgressPreference = $prevProgress
   }
   if (-not (Test-Path -LiteralPath $Destination)) { throw "download produced no file: $Url" }
 }
@@ -246,9 +258,11 @@ function Resolve-SourceTree {
       throw "the latest release ($($release.tag_name)) has no win32-$arch .zip asset yet; pass -Source <release.zip> or -Source <tree-dir>"
     }
     $work = Join-Path $env:TEMP ("dsh-release-" + $PID)
+    $script:TempWork = $work
     if (-not (Test-Path -LiteralPath $work)) { New-Item -ItemType Directory -Path $work -Force | Out-Null }
-    $zip = Join-Path $work $asset.name
-    Invoke-Download -Url $asset.browser_download_url -Destination $zip
+  $zip = Join-Path $work $asset.name
+  Write-Host "dsh: downloading $($asset.name)"
+  Invoke-Download -Url $asset.browser_download_url -Destination $zip
     # Verify against the release's .sha256 sidecar when it is present on the asset list.
     $sidecar = $null
     foreach ($candidate in $release.assets) {
@@ -281,6 +295,7 @@ function Resolve-SourceTree {
     return $item.FullName
   }
   $work = Join-Path $env:TEMP ("dsh-source-" + $PID)
+  $script:TempWork = $work
   if (-not (Test-Path -LiteralPath $work)) { New-Item -ItemType Directory -Path $work -Force | Out-Null }
   if ($item.Name -match '\.zip$') {
     Expand-ZipFast -ZipPath $item.FullName -Destination $work
@@ -347,17 +362,24 @@ function Main {
 
   $vcOk = Test-VCRuntime $true
 
+  $script:TempWork = $null
   $tree = Resolve-SourceTree
-  Write-Host "dsh: release tree: $tree"
-  $engine = Join-Path $tree 'scripts\lifecycle\cli.mjs'
-  if (-not (Test-Path -LiteralPath $engine)) {
-    throw "release tree is missing scripts\lifecycle\cli.mjs (not a Windows-capable build): $engine"
+  try {
+    Write-Host "dsh: release tree: $tree"
+    $engine = Join-Path $tree 'scripts\lifecycle\cli.mjs'
+    if (-not (Test-Path -LiteralPath $engine)) {
+      throw "release tree is missing scripts\lifecycle\cli.mjs (not a Windows-capable build): $engine"
+    }
+    $engineArgs = @($engine, 'install', '--prefix', $Prefix, '--dsh-home', $DshHome, '--bin-dir', $BinDir, '--channel', $Channel, '--source', $tree)
+    if ($NoService) { $engineArgs += '--no-service' }
+    if ($NoPath) { $engineArgs += '--no-path' }
+    & $node @engineArgs
+    if ($LASTEXITCODE -ne 0) { throw "dsh lifecycle install failed (exit code $LASTEXITCODE)" }
+  } finally {
+    if (-not [string]::IsNullOrWhiteSpace($script:TempWork) -and (Test-Path -LiteralPath $script:TempWork)) {
+      Remove-Item -LiteralPath $script:TempWork -Recurse -Force -ErrorAction SilentlyContinue
+    }
   }
-  $engineArgs = @($engine, 'install', '--prefix', $Prefix, '--dsh-home', $DshHome, '--bin-dir', $BinDir, '--channel', $Channel, '--source', $tree)
-  if ($NoService) { $engineArgs += '--no-service' }
-  if ($NoPath) { $engineArgs += '--no-path' }
-  & $node @engineArgs
-  if ($LASTEXITCODE -ne 0) { throw "dsh lifecycle install failed (exit code $LASTEXITCODE)" }
 
   if (-not $NoPath) { Ensure-UserPath $BinDir }
 
