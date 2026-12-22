@@ -319,6 +319,23 @@ describe('PoolEngine ordering', () => {
     expect(e.cooldownRemaining('p', 'k', 'm')).toBe(0)
   })
 
+  it('ignores a non-finite quota reset hint instead of poisoning the cooldown clock', () => {
+    const now = 5_000_000
+    const e = engine({ now: () => now })
+    const recorded = e.recordFailure('p', 'k', 'm', 'QUOTA', 'quota exhausted', 429, {
+      category: 'quota',
+      resetHintMs: Number.NaN,
+    })
+    expect(Number.isFinite(recorded.cooldownUntil)).toBe(true)
+    expect(recorded.cooldownUntil).toBe(now + CLASS_COOLDOWN_MS.QUOTA)
+    expect(e.cooldownRemaining('p', 'k', 'm')).toBe(CLASS_COOLDOWN_MS.QUOTA)
+    const infinite = e.recordFailure('p', 'k2', 'm', 'QUOTA', 'quota exhausted', 429, {
+      category: 'quota',
+      resetHintMs: Number.POSITIVE_INFINITY,
+    })
+    expect(infinite.cooldownUntil).toBe(now + CLASS_COOLDOWN_MS.QUOTA)
+  })
+
   it('tracks consecutive failures across records until a success clears them', () => {
     const e = engine()
     e.recordFailure('p', 'k', 'm', 'UPSTREAM', 'terminated')
@@ -643,7 +660,7 @@ describe('pool classifier live wording and structured scope', () => {
     })
   })
 
-  it('distinguishes quota exhaustion with a reset from a generic 429 rate limit', () => {
+  it('honors a parsed reset window for quota and for a generic 429 rate limit, and uses 30s without one', () => {
     const quota = classifyPoolFailure('Quota exhausted for this billing period. Resets in 2hr 30min.')
     expect(quota).toMatchObject({ failureClass: 'QUOTA', category: 'quota', scope: 'key' })
     expect(quota.resetHintMs).toBe((2 * 3600 + 30 * 60) * 1000)
@@ -651,14 +668,19 @@ describe('pool classifier live wording and structured scope', () => {
     const rate = classifyPoolFailure('429 rate limit exceeded. Resets in 46min.')
     expect(rate).toMatchObject({ failureClass: 'QUOTA', category: 'rate_limit', scope: 'key' })
 
-    // A generic 429 keeps the short default cooldown even if the body mentions a reset.
+    // A generic 429 honors its parsed reset window too (clamped to [30s, 24h]).
     const e = engine({ now: () => 1_000 })
     const recorded = e.recordFailure(
       'p', 'k', 'm', 'QUOTA', '429 rate limit exceeded. Resets in 46min.', 429,
       { category: 'rate_limit', ...rate.resetHintMs === undefined ? {} : { resetHintMs: rate.resetHintMs } },
     )
-    expect(recorded.cooldownUntil).toBe(1_000 + CLASS_COOLDOWN_MS.QUOTA)
-    expect(e.cooldownRemaining('p', 'k', 'm')).toBe(CLASS_COOLDOWN_MS.QUOTA)
+    expect(recorded.cooldownUntil).toBe(1_000 + 46 * 60_000)
+    expect(e.cooldownRemaining('p', 'k', 'm')).toBe(46 * 60_000)
+    const plain = e.recordFailure(
+      'p', 'k', 'm', 'QUOTA', '429 too many requests', 429,
+      { category: 'rate_limit' },
+    )
+    expect(plain.cooldownUntil).toBe(1_000 + CLASS_COOLDOWN_MS.QUOTA)
 
     // Quota with a reset honors the parsed window.
     const q = classifyPoolFailure('Quota exhausted. Resets in 3h.')
@@ -668,6 +690,16 @@ describe('pool classifier live wording and structured scope', () => {
       { category: 'quota', ...q.resetHintMs === undefined ? {} : { resetHintMs: q.resetHintMs } },
     )
     expect(qRecorded.cooldownUntil).toBe(2_000 + 3 * 3600_000)
+  })
+
+  it('honors a Retry-After header hint supplied for a 429 rate limit', () => {
+    const e = engine({ now: () => 10_000 })
+    const recorded = e.recordFailure('p', 'k', 'm', 'QUOTA', '429 rate limited', 429, {
+      category: 'rate_limit',
+      resetHintMs: 120_000,
+    })
+    expect(recorded.cooldownUntil).toBe(130_000)
+    expect(e.cooldownRemaining('p', 'k', 'm')).toBe(120_000)
   })
 
   it('classifies a bare connection error as transient transport, never a quota window', () => {

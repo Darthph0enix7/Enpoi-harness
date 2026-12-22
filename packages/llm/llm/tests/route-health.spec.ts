@@ -157,13 +157,25 @@ describe('RouteHealthLedger', () => {
     const entries = new Map(health.snapshot().map(entry => [entry.provider, entry]))
     expect(entries.get('auth-route')).toMatchObject({ class: 'auth', coolingUntil: POLICY.authCooldownMs })
     expect(entries.get('sub-route')).toMatchObject({ class: 'subscription', coolingUntil: POLICY.subscriptionCooldownMs })
-    expect(entries.get('quota-route')).toMatchObject({ class: 'quota', coolingUntil: POLICY.rateLimitCooldownMs })
+    expect(entries.get('quota-route')).toMatchObject({ class: 'quota', coolingUntil: POLICY.subscriptionCooldownMs })
     expect(entries.get('server-route')).toMatchObject({ class: 'provider_5xx', coolingUntil: POLICY.serverCooldownMs })
     expect(entries.has('model-route')).toBe(false)
     // Without a category the legacy rate_limit mapping still applies.
     expect(health.recordFailure('legacy-route', 'm', 'PROVIDER_POOL_EXHAUSTED', 9_000)).toBe(true)
     expect(health.snapshot().find(entry => entry.provider === 'legacy-route'))
       .toMatchObject({ class: 'rate_limit', coolingUntil: 9_000 })
+  })
+
+  it('honors a provider reset hint for quota and uses the subscription cooldown otherwise', () => {
+    const health = ledger(() => 0)
+    health.recordFailure('p', 'm', 'QUOTA', 5_000)
+    expect(health.snapshot()[0]).toMatchObject({
+      provider: 'p', model: 'm', class: 'quota', code: 'QUOTA', coolingUntil: 5_000,
+    })
+    health.recordCategory('q', 'm', 'quota', { code: 'QUOTA' })
+    expect(health.snapshot().find(entry => entry.provider === 'q')).toMatchObject({
+      class: 'quota', coolingUntil: POLICY.subscriptionCooldownMs,
+    })
   })
 
   it('ignores failure codes that carry no cooldown', () => {
@@ -208,7 +220,7 @@ describe('RouteHealthLedger', () => {
 
 describe('route health in the model-group runtime', () => {
   /** A runtime with one mutable group over two routes; every route has its own adapter. */
-  async function mount(scripts: { a: StreamChunk[]; b: StreamChunk[] }): Promise<{
+  async function mount(scripts: { a: StreamChunk[]; b: StreamChunk[] }, runtimeConfig: Record<string, unknown> = {}): Promise<{
     ctx: Context
     a: ScriptedAdapter
     b: ScriptedAdapter
@@ -217,7 +229,7 @@ describe('route health in the model-group runtime', () => {
     writes: string[]
   }> {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmRuntime, runtimeConfig)
     const a = new ScriptedAdapter(scripts.a)
     const b = new ScriptedAdapter(scripts.b)
     ctx.llm.registerAdapter(['chain-a'], a)
@@ -299,7 +311,7 @@ describe('route health in the model-group runtime', () => {
   it('tries every member in declared order while all are cooling', async () => {
     vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
     // Pre-commit failures may still escalate, so one request cools both members.
-    const mounted = await mount({ a: FAIL_SCRIPT, b: FAIL_SCRIPT })
+    const mounted = await mount({ a: FAIL_SCRIPT, b: FAIL_SCRIPT }, { chainRetryBudgetMs: 0 })
     await drain(mounted.ctx.llm.stream(mounted.request()))
     expect(mounted.ctx.llm.routeHealth().map(entry => entry.provider)).toEqual(['chain-a', 'chain-b'])
     // A fully cooling group still attempts them in the group's declared order.

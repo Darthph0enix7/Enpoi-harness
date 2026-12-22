@@ -1842,7 +1842,7 @@ describe('model-group failover', () => {
     expect(answering.calls).toHaveLength(0)
   })
 
-  it('stops after the overall chain budget and names every attempted link', async () => {
+  it('scales the pass budget with member count so a silent member never starves the rest', async () => {
     vi.useFakeTimers()
     const ctx = new Context()
     await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0, firstByteTimeoutMs: 15_000 })
@@ -1866,10 +1866,9 @@ describe('model-group failover', () => {
     const finish = chunks.at(-1)
     if (finish?.type !== 'finish' || finish.reason.kind !== 'error') throw new Error('expected error finish')
     expect(finish.reason.failure.code).toBe(MODEL_CHAIN_EXHAUSTED_CODE)
-    expect(finish.reason.failure.message).toContain('link 4 chain-d/chain-d-model')
-    expect(finish.reason.failure.message).not.toContain('chain-e')
-    expect(finish.reason.failure.message).toContain('failover budget elapsed')
-    expect(hanging.calls.map(call => call.provider)).toEqual(['chain-a', 'chain-b', 'chain-c', 'chain-d'])
+    expect(finish.reason.failure.message).toContain('link 1 chain-a/chain-a-model')
+    expect(finish.reason.failure.message).toContain('link 5 chain-e/chain-e-model')
+    expect(hanging.calls.map(call => call.provider)).toEqual(['chain-a', 'chain-b', 'chain-c', 'chain-d', 'chain-e'])
   })
 
   it('keeps the single-model path with one warning when no chains service is mounted', async () => {
