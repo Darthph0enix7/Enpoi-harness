@@ -344,12 +344,21 @@ export function Onboarding({
   // 每次渲染现读：channel 对象本身不换，按它 memo 会把"挂载时还没解析出来"的
   // 结果冻结在整个引导期间。
   const setupHost = channel.providerSetup?.()
+  /**
+   * The Enpoi attach backend. Its Host owns accounts, providers and the model
+   * catalog, so the DSH-only seams (`providerSetup()`, `describeCredential`,
+   * `balanceInfo`) are absent on that composition: admitting a provider there
+   * opens the Host's Providers page (`Chat`'s onProviderAddProvider) instead
+   * of the `/provider` wizard, and the connectivity check reads the catalog
+   * rather than probing a DeepSeek key the backend never uses.
+   */
+  const enpoiBackend = (channel.backendCapabilities as { backendId?: string } | undefined)?.backendId === 'enpoi'
   // 登录行的可见性与执行走**同一个**接缝：Chat 的 `onboardingSignIn` 取的是
   // `providerSetup()?.oauth`，而 `oauthProviderStatuses()` 只要求 dsh-auth——
   // 只看后者，"有 dsh-auth、没有 /provider 宿主服务"的组合会画出一行点了就报未挂载的死入口。
   const oauthMounted = setupHost?.oauth !== undefined
   const canSignIn = onProviderSignIn !== undefined && oauthMounted && (oauth?.length ?? 0) > 0
-  const canConfigure = onProviderAddProvider !== undefined && setupHost !== undefined
+  const canConfigure = onProviderAddProvider !== undefined && (setupHost !== undefined || enpoiBackend)
   const accessActionIds = React.useMemo<readonly AccessActionId[]>(() => [
     ...(canSignIn ? ['signin' as const] : []),
     ...(canConfigure ? ['add' as const] : []),
@@ -382,12 +391,23 @@ export function Onboarding({
    * 已经有能用的东西了吗（DeepSeek 凭证已配置，或有别的接入）？有就不再往屏幕上
    * 堆"手工设置"的兜底文案——那是"这台机器现在什么都没有"时才需要的出路。
    */
-  const accessReady = credential?.configured === true || otherAccess.length > 0
+  const accessReady = enpoiBackend || credential?.configured === true || otherAccess.length > 0
   React.useEffect(() => {
     let alive = true
     setCredential(undefined)
     setConn({ kind: 'running' })
     void (async () => {
+      if (enpoiBackend) {
+        // The Host owns providers and models: there is no DEEPSEEK_API_KEY
+        // seam and no balance endpoint here, and calling the DSH-only ones
+        // would toast "unavailable" and paint a false failure. The model
+        // catalog is the connectivity check on this backend.
+        const models = await channel.listModels().catch(() => [] as readonly LlmModelInfo[])
+        if (!alive) return
+        setKeyRoutes([])
+        setConn({ kind: 'ok', models: models.length, balance: null })
+        return
+      }
       const status = await channel.describeCredential('DEEPSEEK_API_KEY').catch(() => undefined)
       if (!alive) return
       setCredential(status)
@@ -411,7 +431,7 @@ export function Onboarding({
     return () => {
       alive = false
     }
-  }, [channel, checkNonce])
+  }, [channel, checkNonce, enpoiBackend])
   // 登录状态单独读：重新检查、打开选账号层都会重读；`oauthMounted` 也在依赖里——
   // dsh-auth 晚于首帧组合进来时，登录行不必等用户点"重新检查"才出现。
   React.useEffect(() => {
@@ -449,7 +469,12 @@ export function Onboarding({
     let alive = true
     void (async () => {
       const listed = await channel.listModels().catch(() => [] as readonly LlmModelInfo[])
-      const providerInfos = await channel.listProviders().catch(() => [] as readonly LlmProviderInfo[])
+      // The Enpoi backend has no provider-registration seam: grouping falls
+      // back to the model rows' own provider ids, and asking the DSH-only
+      // listProviders() would only raise an "unavailable" toast.
+      const providerInfos = enpoiBackend
+        ? [] as readonly LlmProviderInfo[]
+        : await channel.listProviders().catch(() => [] as readonly LlmProviderInfo[])
       const { efforts: tiers, defaultEffort } = await channel.listEfforts()
         .catch(() => ({ efforts: [] as readonly EffortOption[], defaultEffort: undefined }))
       if (!alive) return
@@ -463,7 +488,7 @@ export function Onboarding({
     return () => {
       alive = false
     }
-  }, [channel, catalogNonce])
+  }, [channel, catalogNonce, enpoiBackend])
 
   // ── 第四步：招式卡 ──────────────────────────────────────────────────
   const [tried, setTried] = React.useState<ReadonlySet<string>>(() => new Set())
@@ -1120,7 +1145,7 @@ export function Onboarding({
         </Box>
         {/* 子层（选账号 / 接入）把空间让给清单：状态块只在动作层画一次。 */}
         {step === 'access' && accessPhase === 'actions' && (
-          <AccessStatus credential={credential} conn={conn} oauth={oauth} otherAccess={otherAccess} providerLabel={providerLabel} />
+          <AccessStatus credential={credential} conn={conn} oauth={oauth} otherAccess={otherAccess} providerLabel={providerLabel} hostOwned={enpoiBackend} />
         )}
         {step === 'access' && accessPhase === 'actions' && (
           <Box flexDirection="column" marginTop={1}>
@@ -1435,6 +1460,7 @@ function AccessStatus({
   oauth,
   otherAccess,
   providerLabel,
+  hostOwned = false,
 }: {
   credential: CredentialStatus | undefined
   conn: ConnState
@@ -1442,6 +1468,9 @@ function AccessStatus({
   /** DeepSeek 官方 key 之外能用的接入（provider / 路由 id）。 */
   otherAccess: readonly string[]
   providerLabel: (id: string | undefined) => string
+  /** True when the backend's Host owns accounts and providers (Enpoi): the
+   *  DeepSeek-key row and balance line do not apply and are not drawn. */
+  hostOwned?: boolean
 }): React.ReactNode {
   const configured = credential?.configured === true
   const signedIn = (oauth ?? []).filter(row => row.signedIn)
@@ -1449,41 +1478,45 @@ function AccessStatus({
   const others = otherAccess.map(id => providerLabel(id)).join(', ')
   return (
     <Box flexDirection="column">
-      <Box flexDirection="column">
-        <Box>
-          {credential === undefined
-            ? <Text dimColor>{t('onboarding-key-checking')}</Text>
-            : configured
-              ? <Text color="success">{'✓ ' + t('onboarding-key-configured')}</Text>
-              : covered
-                ? <Text dimColor>{'· ' + t('onboarding-key-optional')}</Text>
-                : <Text color="warning">{'✗ ' + t('onboarding-key-missing')}</Text>}
+      {!hostOwned && (
+        <Box flexDirection="column">
+          <Box>
+            {credential === undefined
+              ? <Text dimColor>{t('onboarding-key-checking')}</Text>
+              : configured
+                ? <Text color="success">{'✓ ' + t('onboarding-key-configured')}</Text>
+                : covered
+                  ? <Text dimColor>{'· ' + t('onboarding-key-optional')}</Text>
+                  : <Text color="warning">{'✗ ' + t('onboarding-key-missing')}</Text>}
+          </Box>
+          {credential !== undefined && configured && (
+            <Text dimColor>
+              {'  ' + credentialSourceText(credential.source)}
+            </Text>
+          )}
+          {oauth !== undefined && (
+            signedIn.length > 0
+              ? <Text color="success">
+                  {'✓ ' + t('onboarding-access-oauth-in', { n: signedIn.length, providers: signedIn.map(row => row.provider).join(', ') })}
+                </Text>
+              : <Text dimColor>{'· ' + t('onboarding-access-oauth-none')}</Text>
+          )}
+          {credential !== undefined && !configured && !covered && (
+            <Text dimColor>{'  ' + t('onboarding-key-shape')}</Text>
+          )}
         </Box>
-        {credential !== undefined && configured && (
-          <Text dimColor>
-            {'  ' + credentialSourceText(credential.source)}
-          </Text>
-        )}
-        {oauth !== undefined && (
-          signedIn.length > 0
-            ? <Text color="success">
-                {'✓ ' + t('onboarding-access-oauth-in', { n: signedIn.length, providers: signedIn.map(row => row.provider).join(', ') })}
-              </Text>
-            : <Text dimColor>{'· ' + t('onboarding-access-oauth-none')}</Text>
-        )}
-        {credential !== undefined && !configured && !covered && (
-          <Text dimColor>{'  ' + t('onboarding-key-shape')}</Text>
-        )}
-      </Box>
-      <Box marginTop={1} flexDirection="column">
+      )}
+      <Box marginTop={hostOwned ? 0 : 1} flexDirection="column">
         {conn.kind === 'running' && <LoadingState message={t('onboarding-conn-running')} dimColor />}
         {conn.kind === 'ok' && (
           <Box flexDirection="column">
             <Box><Text color="success">{'✓ ' + t('onboarding-conn-ok')}</Text></Box>
             <Text dimColor>{'  ' + t('onboarding-conn-models', { count: conn.models })}</Text>
-            <Text dimColor>
-              {'  ' + (conn.balance === null ? t('onboarding-conn-balance-none') : t('onboarding-conn-balance', { amount: conn.balance }))}
-            </Text>
+            {!hostOwned && (
+              <Text dimColor>
+                {'  ' + (conn.balance === null ? t('onboarding-conn-balance-none') : t('onboarding-conn-balance', { amount: conn.balance }))}
+              </Text>
+            )}
           </Box>
         )}
         {conn.kind === 'fail' && (conn.reason === 'no-key' && covered

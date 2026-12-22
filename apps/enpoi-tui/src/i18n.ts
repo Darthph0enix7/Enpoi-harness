@@ -928,6 +928,7 @@ const dict = {
   'update-engine-entry-unresolved': { zh: '引擎安装已结束，但无法确认可启动的 dsh JS 入口——为避免执行已删除的旧安装路径，本次不重启。当前 dsh：{{current}}；目标范围：{{range}}。请先修复引擎：\n  {{command}}', en: 'The engine install finished, but a bootable dsh JS entry could not be confirmed — not restarting through a stale install path. Current dsh: {{current}}; target range: {{range}}. Repair the engine first:\n  {{command}}' },
   'update-engine-path-mismatch': { zh: 'dsh 引擎已装到目标前缀，但 PATH 上的 `dsh --version` 仍报告 {{cli}}（期望 {{expected}}）——下一次启动可能仍用旧引擎。请检查 PATH，或手动执行：\n  {{command}}', en: 'The dsh engine landed in the target prefix, but `dsh --version` on PATH still reports {{cli}} (expected {{expected}}) — the next launch may still use the old engine. Check PATH, or run:\n  {{command}}' },
   'update-engine-not-advanced': { zh: 'dsh 引擎更新后版本没有前进（仍为 {{now}}，原为 {{from}}）；请执行 {{command}} 后重试。', en: 'The dsh engine did not advance after the update (still {{now}}, was {{from}}); run {{command}} and retry.' },
+  'update-tui-not-advanced': { zh: 'TUI 更新后版本未变化（仍为 {{now}}，原为 {{from}}）；可能是镜像 registry 未同步，请稍后重试或检查 registry 配置。', en: 'The TUI did not advance after the update (still {{now}}, was {{from}}); the mirror registry may not have synced yet — retry shortly or check the registry config.' },
   'update-suite-incompatible': { zh: 'TUI 已更新，但 dsh {{current}} 不在新 TUI 支持的 {{range}} 内，引擎升级失败——为避免启动失败，本次不重启。请任选其一：\n  {{commands}}', en: 'The TUI was updated, but dsh {{current}} is outside the supported {{range}} of the new TUI and the engine upgrade failed — not restarting to avoid a broken boot. Choose one:\n  {{commands}}' },
   'update-host-pending': { zh: '引擎升级待执行', en: 'engine upgrade pending' },
   'update-host-disabled': { zh: '引擎升级已被 DSH_TUI_UPDATE_ENGINE=0 禁用', en: 'engine upgrades are disabled by DSH_TUI_UPDATE_ENGINE=0' },
@@ -3423,37 +3424,65 @@ export function writeLangPref(lang: Lang, dir: string = PREFS_DIR): boolean {
 }
 
 /**
- * Guess the user's language from the OS locale (`LC_ALL`, `LC_MESSAGES`,
- * `LANG`). Only consulted when nothing else (env var, cordis.yml `lang`,
- * persisted `/lang` choice) pinned a language. `zh*` maps to zh; every
- * other stated locale (en, but also fr/de/ja/…) maps to en — English is
- * the lingua-franca fallback for a locale we don't ship, and a German
- * user must not get a Chinese UI. The POSIX/C locale means "no locale
- * selected" and conventionally maps to English — importantly it is what
- * CI runners (LANG=C.UTF-8) report, so tests asserting English UI copy
- * stay deterministic. Only an ABSENT locale (typical on Windows, where
- * these POSIX vars don't exist and imply nothing about the user) keeps
- * the zh default.
+ * Guess the user's language from the OS locale. Only consulted when nothing
+ * else (env var, cordis.yml `lang`, persisted `/lang` choice) pinned a
+ * language. Sources, in order:
+ *
+ *   1. The POSIX locale vars (`LC_ALL`, `LC_MESSAGES`, `LANG`), when stated.
+ *      `zh*` maps to zh; every other stated locale (en, but also fr/de/ja/…)
+ *      maps to en — English is the lingua-franca fallback for a locale we
+ *      don't ship, and a German user must not get a Chinese UI. The POSIX/C
+ *      locale means "no locale selected" and conventionally maps to English
+ *      — importantly it is what CI runners (LANG=C.UTF-8) report, so tests
+ *      asserting English UI copy stay deterministic.
+ *   2. `Intl.DateTimeFormat().resolvedOptions().locale` when those vars are
+ *      absent or empty — always the case on Windows (Windows has no POSIX
+ *      locale variables, even on en-US) and often on macOS. The platform's
+ *      own locale gives `en-US`, `de-DE`, `zh-CN`, … without spawning a
+ *      process; `zh*` maps to zh and every other locale to en.
+ *   3. When even Intl yields nothing: `en` on Windows (an English Windows
+ *      install must not boot Chinese), else the historical zh default.
+ *
+ * Both inputs are injectable for tests; production reads the process env
+ * and the runtime's own locale.
+ *
+ * @param input - Optional env map, pre-resolved Intl locale and platform.
+ * @returns The guessed UI language.
  */
-export function detectLocaleLang(): Lang {
+export function detectLocaleLang(input: {
+  readonly env?: Record<string, string | undefined>
+  readonly intlLocale?: string | null
+  readonly platform?: NodeJS.Platform
+} = {}): Lang {
+  const env = input.env ?? process.env
   // `||` (not `??`): an EMPTY locale variable means "unset" and must fall
   // through to the next one — runners and shells sometimes export LC_ALL=''.
   const raw =
-    process.env.LC_ALL ||
-    process.env.LC_MESSAGES ||
-    process.env.LANG ||
+    env.LC_ALL ||
+    env.LC_MESSAGES ||
+    env.LANG ||
     ''
   const locale = raw.split('.')[0]?.toLowerCase() ?? ''
-  if (locale === '') return 'zh'
-  return locale.startsWith('zh') ? 'zh' : 'en'
+  if (locale !== '') return locale.startsWith('zh') ? 'zh' : 'en'
+  let intl = input.intlLocale
+  if (intl === undefined) {
+    try {
+      intl = Intl.DateTimeFormat().resolvedOptions().locale
+    } catch {
+      intl = ''
+    }
+  }
+  const intlLocale = (intl ?? '').split(/[-_.]/u)[0]?.toLowerCase() ?? ''
+  if (intlLocale !== '') return intlLocale.startsWith('zh') ? 'zh' : 'en'
+  return (input.platform ?? process.platform) === 'win32' ? 'en' : 'zh'
 }
 
 /**
  * Resolve the startup language: `DSH_TUI_LANG` when it holds a valid value
  * (pinned at process start — the repro/verify scripts rely on this for
  * deterministic UI copy), else the persisted `/lang` choice, else the OS
- * locale guess, else `zh` (the original hard-coded language). The
- * cordis.yml `lang` precedence lives in plugin.apply.
+ * locale guess (see detectLocaleLang). The cordis.yml `lang` precedence
+ * lives in plugin.apply.
  */
 export function resolveStartupLang(): Lang {
   const envLang = process.env.DSH_TUI_LANG

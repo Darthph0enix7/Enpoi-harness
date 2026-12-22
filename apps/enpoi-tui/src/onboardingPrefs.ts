@@ -120,3 +120,24 @@ export function markOnboardingDone(version: number = ONBOARDING_VERSION, dir: st
 export function shouldOfferOnboarding(prefs: OnboardingPrefs = readOnboardingPrefs()): boolean {
   return !prefs.completed || prefs.version < ONBOARDING_VERSION
 }
+
+/**
+ * Whether a boot's backend is one the first-run guide covers.
+ *
+ * The guide walks a fresh installation through wiring up a model backend.
+ * That applies to the in-process DSH kernel (`dshBoot`) and to the Enpoi
+ * attach backend (`backendId === 'enpoi'`), which is this build's default:
+ * the guide already has its access-step wiring for that backend, so gating
+ * it on `dshBoot` alone left Enpoi installs without a first-run guide.
+ * Other kernels keep their own onboarding (or none).
+ *
+ * @param boot - Which kernel opened: whether it is the in-process DSH one,
+ *   and the id of the non-DSH backend that actually opened.
+ * @returns True when the guide applies to this boot's backend.
+ */
+export function onboardingOfferedForBackend(boot: {
+  readonly dshBoot: boolean
+  readonly backendId?: string | undefined
+}): boolean {
+  return boot.dshBoot || boot.backendId === 'enpoi'
+}

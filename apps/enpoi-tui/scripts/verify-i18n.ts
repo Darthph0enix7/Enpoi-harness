@@ -20,7 +20,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { i18nDict, type I18nText } from '../src/i18n.js'
+import { detectLocaleLang, i18nDict, type I18nText } from '../src/i18n.js'
 import { PLATFORM_TEXT, type PlatformTextKey } from '../src/backends/shared/platform-text.js'
 import { SPINNER_VERBS } from '../src/terminal-utils/spinnerVerbs.js'
 
@@ -199,6 +199,34 @@ for (const { module, dict, keys } of PLATFORM_TEXT_CONSUMERS) {
       }
     }
   }
+}
+
+// ── 7：OS locale 识别（Windows 无 POSIX 变量时走 Intl）────────────────────
+// 实机：Windows 11 en-US 上 LC_ALL/LC_MESSAGES/LANG 全空，原实现此时固定回 zh，
+// 每个全新安装都得到中文界面。空 POSIX 时必须问 Intl；显式 POSIX 仍优先。
+const LOCALE_CASES: readonly {
+  readonly name: string
+  readonly env: Record<string, string | undefined>
+  readonly intl: string
+  readonly platform?: 'win32' | 'linux'
+  readonly want: 'zh' | 'en'
+}[] = [
+  { name: '空 POSIX env + Intl en-US → en', env: {}, intl: 'en-US', want: 'en' },
+  { name: '空 POSIX env + Intl zh-CN → zh', env: {}, intl: 'zh-CN', want: 'zh' },
+  { name: '空 POSIX env + Intl zh-Hans-CN → zh', env: {}, intl: 'zh-Hans-CN', want: 'zh' },
+  { name: 'LC_ALL=zh_CN.UTF-8 压过 Intl en-US → zh', env: { LC_ALL: 'zh_CN.UTF-8' }, intl: 'en-US', want: 'zh' },
+  { name: 'LC_ALL="" 落到 Intl de-DE → en', env: { LC_ALL: '', LANG: '' }, intl: 'de-DE', want: 'en' },
+  { name: 'LC_MESSAGES=en_US.UTF-8 压过 Intl zh-CN → en', env: { LC_MESSAGES: 'en_US.UTF-8' }, intl: 'zh-CN', want: 'en' },
+  { name: 'LANG=C.UTF-8（CI）→ en', env: { LANG: 'C.UTF-8' }, intl: 'zh-CN', want: 'en' },
+  { name: 'POSIX 与 Intl 都空、win32 → en', env: {}, intl: '', platform: 'win32', want: 'en' },
+]
+for (const c of LOCALE_CASES) {
+  const got = detectLocaleLang({
+    env: c.env,
+    intlLocale: c.intl,
+    ...(c.platform === undefined ? {} : { platform: c.platform }),
+  })
+  if (got !== c.want) fail(`detectLocaleLang: ${c.name}（得到 ${got}）`)
 }
 
 const total = Object.keys(i18nDict).length
