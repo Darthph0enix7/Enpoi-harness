@@ -66,6 +66,18 @@ export const BASELINE_MODEL = 'baidu/ernie-5.5-flash-preview:free'
 export const BASELINE_CHAIN = 'free'
 
 /**
+ * Whether one model id names a free seat on the shipped keyless route: the
+ * baseline id or any gateway `:free` model the first-run seed can resolve (the
+ * live choice moves as the gateway catalogue changes). A paid or custom model
+ * on the same route is never free.
+ * @param model - candidate model id.
+ * @returns true for a free model id on the baseline route.
+ */
+export function isBaselineFreeModel(model: string): boolean {
+  return model === BASELINE_MODEL || model.endsWith(':free')
+}
+
+/**
  * Resolve a possibly unset provider/model pair against the configured baseline.
  * A blank field is an unset selection, never a route or model id. Under the
  * default `kilo` baseline a deployment that selects nothing still starts every
@@ -272,13 +284,14 @@ export class AgentDefaultModelConfig extends Service {
     }, this.config.baseline.get())
     // The shipped seat names the keyless free pair. A profile write can drop
     // its `chain` (the selector group resolves no links until the catalogue
-    // loads), so a stored baseline pair without an explicit group still reads
-    // as the FREE group whenever that registry is mounted. An explicit group
-    // and a non-baseline route are never second-guessed.
+    // loads), so a stored baseline pair or any live-resolved free model
+    // without an explicit group still reads as the FREE group whenever that
+    // registry is mounted. An explicit group and a non-baseline or paid route
+    // are never second-guessed.
     const implicitFree = chain === undefined
       && baseline.chain === undefined
       && baseline.provider === BASELINE_PROVIDER
-      && baseline.model === BASELINE_MODEL
+      && isBaselineFreeModel(baseline.model)
       && this.ownerContext.get('modelChains') !== undefined
     const resolved = selection({
       ...baseline,

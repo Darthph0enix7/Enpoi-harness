@@ -14,7 +14,7 @@ vi.mock('../src/keyless.ts', () => ({
 import {
   FIRST_RUN_SEED_VERSION, KILO_API, KILO_BASE_URL, KILO_DISPLAY_NAME, KILO_FREE_CHAIN_ID,
   KILO_FREE_SEED_MODELS, KILO_KEY_REF, KILO_MODEL_ID, KILO_PERSONA_IDS, KILO_ROUTE_ID, apply,
-  Config as SeedConfig, kiloPersonaSeeds, kiloRouteValue, seedFirstRun, type SeedSettings,
+  Config as SeedConfig, healDefaultChain, kiloPersonaSeeds, kiloRouteValue, seedFirstRun, type SeedSettings,
 } from '../src/index.ts'
 
 /** Recorded settings writes plus the projection the seed reads. */
@@ -231,7 +231,16 @@ function applyHarness(initial: Record<string, unknown> = {}, marker?: string): {
     describeNamespace: (ns: string) => ({ user: document[ns] }),
     update: async (ns: string, patch: object) => {
       writes.push({ ns, patch })
-      document[ns] = { ...(document[ns] as Record<string, unknown> | undefined), ...patch }
+      const merge = (under: unknown, over: unknown): unknown => {
+        if (under === null || typeof under !== 'object' || Array.isArray(under)
+          || over === null || typeof over !== 'object' || Array.isArray(over)) return over
+        const result: Record<string, unknown> = { ...under as Record<string, unknown> }
+        for (const [key, value] of Object.entries(over as Record<string, unknown>)) {
+          result[key] = Object.hasOwn(result, key) ? merge(result[key], value) : value
+        }
+        return result
+      }
+      document[ns] = merge(document[ns], patch)
     },
   }
   const ctx = new Context()
@@ -302,6 +311,66 @@ describe('first-run seed marker', () => {
     )
     expect(harness.document['first-run']).toEqual({ seedVersion: FIRST_RUN_SEED_VERSION })
     await harness.ctx.fiber.dispose()
+  })
+
+  it('re-attaches the free group the seed marker would otherwise skip', async () => {
+    // A patch row replaces the entry's whole config (no inheritance), so a
+    // seat written without `chain` — pruned while the model-chain service was
+    // absent, or seeded before the chain shipped — shadows the base
+    // composition's chain forever once the marker is set. The boot heal adds
+    // it back for the seed-owned free pair and leaves operator choices alone.
+    const harness = applyHarness({
+      'agent-default-model': { provider: KILO_ROUTE_ID, model: 'particle-ai/particle-1:free' },
+      'enpoi-orchestration': {
+        personas: {
+          keeper: { provider: KILO_ROUTE_ID, model: 'particle-ai/particle-1:free' },
+          compaction: { provider: 'acme', model: 'own', chain: 'paid' },
+        },
+      },
+    }, FIRST_RUN_SEED_VERSION)
+    apply(harness.ctx, harness.config)
+    await vi.waitFor(() => { expect(harness.writes).toHaveLength(2) })
+    expect(harness.document['agent-default-model']).toEqual({
+      provider: KILO_ROUTE_ID,
+      model: 'particle-ai/particle-1:free',
+      chain: KILO_FREE_CHAIN_ID,
+    })
+    expect((harness.document['enpoi-orchestration'] as Record<string, unknown>).personas).toEqual({
+      keeper: { provider: KILO_ROUTE_ID, model: 'particle-ai/particle-1:free', chain: KILO_FREE_CHAIN_ID },
+      compaction: { provider: 'acme', model: 'own', chain: 'paid' },
+    })
+    await harness.ctx.fiber.dispose()
+  })
+
+  it('healDefaultChain touches only seed-owned free rows and respects a blank group', async () => {
+    const writes: Array<{ ns: string; patch: object }> = []
+    let seat: Record<string, unknown> = { provider: 'kilo', model: 'particle-ai/particle-1:free' }
+    let personas: Record<string, unknown> = {
+      keeper: { provider: 'kilo', model: KILO_MODEL_ID },
+      compaction: { provider: 'kilo', model: 'kilo-auto/balanced' },
+    }
+    const settings: SeedSettings = {
+      describeNamespace: ns => ns === 'agent-default-model'
+        ? { user: seat }
+        : ns === 'enpoi-orchestration' ? { user: { personas } } : undefined,
+      update: async (ns, patch) => { writes.push({ ns, patch }) },
+    }
+    await expect(healDefaultChain(settings, { provider: 'kilo', chain: 'free' })).resolves.toBe(true)
+    expect(writes).toEqual([
+      { ns: 'agent-default-model', patch: { chain: 'free' } },
+      { ns: 'enpoi-orchestration', patch: { personas: { keeper: { chain: 'free' } } } },
+    ])
+    // An explicit group, a paid model, or a blank configured group is never patched.
+    writes.length = 0
+    seat = { provider: 'kilo', model: 'particle-ai/particle-1:free', chain: 'stable' }
+    personas = {
+      keeper: { provider: 'kilo', model: KILO_MODEL_ID, chain: 'stable' },
+      compaction: { provider: 'kilo', model: 'kilo-auto/balanced' },
+    }
+    await expect(healDefaultChain(settings, { provider: 'kilo', chain: 'free' })).resolves.toBe(false)
+    seat = { provider: 'kilo', model: 'particle-ai/particle-1:free' }
+    await expect(healDefaultChain(settings, { provider: 'kilo', chain: '' })).resolves.toBe(false)
+    expect(writes).toEqual([])
   })
 
   it('defaults the seed to the measured working free model and the shipped free group', () => {

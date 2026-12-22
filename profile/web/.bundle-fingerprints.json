@@ -225,8 +225,8 @@
       "compiler": "0.25.12"
     },
     "enpoi-update-check": {
-      "sourceInputs": "1b09f2a405176d4cc1df9a79a6ba49e60a3b8bcfcb9d8e9c56b47fc97d652968",
-      "outputSha": "386a9072b29e2a3e843bf9e3677b5b92fb15a941c773a7037041d8c456f90e43",
+      "sourceInputs": "dc9c9e2447f7cb90a4113e45f042d95bb28a03a0be2224262d5a1c01448b3475",
+      "outputSha": "463c936e02c7f12bacb763f7ddd94f6387048a4f4823d17a61573ec9e8b93153",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
       "compiler": "0.25.12"
     },

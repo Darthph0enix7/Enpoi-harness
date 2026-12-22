@@ -694,7 +694,7 @@ var ProgressModel = class {
 
 // src/run-service.ts
 import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync5, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
+import { homedir as homedir2, hostname as osHostname } from "node:os";
 import { dirname as dirname2, join as join5 } from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -1351,6 +1351,30 @@ var RunRefusedError = class extends Error {
   }
 };
 var RUN_START_GRACE_MS = 15e3;
+var UPDATE_LOCK_STALE_MS = 6 * 60 * 60 * 1e3;
+function lockStartedAtMs(owner) {
+  if (typeof owner.startedAtMs === "number" && Number.isFinite(owner.startedAtMs)) return owner.startedAtMs;
+  if (typeof owner.startedAt === "number" && Number.isFinite(owner.startedAt)) return owner.startedAt;
+  if (typeof owner.startedAt === "string") return Date.parse(owner.startedAt);
+  return Number.NaN;
+}
+function isUpdateLockHeld(prefix, host, isAlive, nowMs, staleMs = UPDATE_LOCK_STALE_MS) {
+  let owner;
+  try {
+    const parsed = JSON.parse(readFileSync5(join5(prefix, "harness", ".update.lock"), "utf8"));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
+    owner = parsed;
+  } catch {
+    return false;
+  }
+  const ownerHost = typeof owner.host === "string" ? owner.host : "";
+  if (ownerHost !== "" && host !== "" && ownerHost.toLowerCase() !== host.toLowerCase()) {
+    const startedAt = lockStartedAtMs(owner);
+    return Number.isFinite(startedAt) && nowMs - startedAt < staleMs;
+  }
+  const pid = typeof owner.pid === "number" && Number.isInteger(owner.pid) && owner.pid > 0 ? owner.pid : null;
+  return pid !== null && isAlive(pid);
+}
 function resolvePrefix(home) {
   try {
     const state = JSON.parse(
@@ -1508,9 +1532,10 @@ var UpdateRunController = class {
   }
   /**
    * Whether the engine's own truth names a live run: a live non-terminal,
-   * non-stalled marker, or the mkdir-fallback lock's live owner pid. The
-   * flock file's presence means nothing (flock releases without removing it),
-   * so it is never consulted.
+   * non-stalled marker, the mkdir-fallback lock's live owner pid, or the
+   * cross-platform JSON lock's live owner (same host pid, or a fresh
+   * foreign-host lock). The flock file's presence means nothing (flock
+   * releases without removing it), so it is never consulted.
    */
   engineRunActive() {
     const marker = readRunMarker(this.prefix);
@@ -1518,7 +1543,14 @@ var UpdateRunController = class {
       progressAgeMs: markerProgressAge(marker, this.prefix, this.now().getTime())
     })) return true;
     const lockPid = readRunPid(join5(this.prefix, "harness", ".update.lock.d", "pid"));
-    return lockPid !== null && (this.options.isAlive ?? isProcessLive)(lockPid);
+    if (lockPid !== null && (this.options.isAlive ?? isProcessLive)(lockPid)) return true;
+    return isUpdateLockHeld(
+      this.prefix,
+      this.options.hostname ?? osHostname(),
+      this.options.isAlive ?? isProcessLive,
+      this.now().getTime(),
+      this.options.lockStaleMs
+    );
   }
   /**
    * Auto-heal a stale persisted record: not live by pid, and either the engine

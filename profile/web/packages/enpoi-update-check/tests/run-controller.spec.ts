@@ -17,6 +17,7 @@ import { runLogPath, runPidPath, runRecordPath, stagedApplyPath, type UpdateRunR
 import {
   RunRefusedError,
   UpdateRunController,
+  isUpdateLockHeld,
   type RunTimers,
   type UpdateRunControllerOptions,
 } from '../src/run-service.js'
@@ -98,6 +99,8 @@ function bench(options: {
   removeJob?: (label: string) => boolean
   /** launchd-job listing seam; null (no listing) by default, like off-darwin. */
   listJobs?: () => readonly LaunchdJob[] | null
+  /** Hostname for the cross-platform update lock liveness check. */
+  hostname?: string
 } = {}): Bench {
   const home = options.home ?? scratch()
   const ticks = manualTimers()
@@ -130,6 +133,7 @@ function bench(options: {
     ...(options.cancelEngine === undefined ? {} : { cancelEngine: options.cancelEngine }),
     ...(options.isAlive === undefined ? {} : { isAlive: options.isAlive }),
     ...(options.now === undefined ? {} : { now: options.now }),
+    ...(options.hostname === undefined ? {} : { hostname: options.hostname }),
   })
   return { controller, ticks, launches, removals, home, shim }
 }
@@ -1012,6 +1016,49 @@ describe('UpdateRunController clearStale', () => {
     expect(() => b.controller.clearStale()).toThrowError(expect.objectContaining({ reason: 'already-running' }))
     expect(readFileSync(join(home, 'harness', '.update.lock.d', 'pid'), 'utf8')).toBe(String(process.pid))
     b.controller.dispose()
+  })
+
+  it('refuses while the cross-platform JSON lock has a live same-host owner', () => {
+    const home = scratch()
+    mkdirSync(join(home, 'harness'), { recursive: true })
+    writeFileSync(join(home, 'harness', '.update.lock'), JSON.stringify({
+      pid: 777, host: 'surface', nonce: 'n1', startedAt: '2026-10-13T07:30:00Z', startedAtMs: Date.UTC(2026, 9, 13, 7, 30),
+    }))
+    const b = bench({ home, hostname: 'surface', isAlive: pid => pid === 777 })
+    expect(() => b.controller.clearStale()).toThrowError(expect.objectContaining({ reason: 'already-running' }))
+    b.controller.dispose()
+  })
+
+  it('ignores a cross-platform JSON lock whose same-host pid is dead', () => {
+    const home = scratch()
+    mkdirSync(join(home, 'harness'), { recursive: true })
+    writeFileSync(join(home, 'harness', '.update.lock'), JSON.stringify({
+      pid: 777, host: 'surface', nonce: 'n1', startedAt: '2026-10-13T07:30:00Z', startedAtMs: Date.UTC(2026, 9, 13, 7, 30),
+    }))
+    const b = bench({ home, hostname: 'surface', isAlive: () => false })
+    // Nothing else is live: the dead lock must not gate.
+    expect(b.controller.clearStale()).toBeNull()
+    b.controller.dispose()
+  })
+
+  it('holds a fresh foreign-host JSON lock and ignores a stale one', () => {
+    const home = scratch()
+    mkdirSync(join(home, 'harness'), { recursive: true })
+    const now = Date.UTC(2026, 9, 13, 8, 0)
+    const writeLock = (startedAtMs: number): void => {
+      writeFileSync(join(home, 'harness', '.update.lock'), JSON.stringify({
+        pid: 777, host: 'other-machine', nonce: 'n1', startedAt: new Date(startedAtMs).toISOString(), startedAtMs,
+      }))
+    }
+    writeLock(now - 1_000)
+    expect(isUpdateLockHeld(home, 'surface', () => false, now)).toBe(true)
+    // A blank host is treated as same-host (pid liveness decides).
+    writeFileSync(join(home, 'harness', '.update.lock'), JSON.stringify({ pid: 777, host: '', nonce: 'n1', startedAtMs: now }))
+    expect(isUpdateLockHeld(home, 'surface', pid => pid === 777, now)).toBe(true)
+    expect(isUpdateLockHeld(home, 'surface', () => false, now)).toBe(false)
+    // Older than the 6h stale window: reclaimable, never held.
+    writeLock(now - 7 * 60 * 60 * 1000)
+    expect(isUpdateLockHeld(home, 'surface', () => true, now)).toBe(false)
   })
 
   it('refuses while a live observed run exists', () => {

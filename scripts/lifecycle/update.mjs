@@ -7,7 +7,7 @@
 import fsDefault from 'node:fs'
 import path from 'node:path'
 import { createEnv, userPathPlan } from './adapters/env.mjs'
-import { acquireLock, releaseLock, updateLockPath } from './adapters/lock.mjs'
+import { acquireLock, defaultPidAlive, isOwnerAlive, releaseLock, updateLockPath } from './adapters/lock.mjs'
 import { exists, mkdirp, renameWithRetry, rmWithRetry } from './adapters/fs.mjs'
 import { resolveActiveTree, switchActive, writeActivePointer, updateCompatLink } from './pointer.mjs'
 import { seedOrRefreshProfile } from './profile-seed.mjs'
@@ -90,6 +90,137 @@ function acquireUpdateLock(ctx, options) {
     staleMs: options.staleMs,
   })
   return { lockPath, lock }
+}
+
+/** Default follow poll cadence (ms). */
+export const FOLLOW_POLL_MS = 500
+/** Default follow deadline (ms) before returning a busy timeout. */
+export const FOLLOW_TIMEOUT_MS = 30 * 60 * 1000
+
+/** Marker phases that name a finished run (the lock release confirms it). */
+const TERMINAL_MARKER_PHASES = new Set(['done', 'succeeded', 'prepared', 'failed', 'rolledback', 'cancelled'])
+
+function readUpdateMarker(ctx) {
+  try {
+    const raw = ctx.fs.readFileSync(path.join(ctx.prefix, 'harness', '.update-run.json'), 'utf8')
+    const parsed = JSON.parse(raw)
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function readUpdateLockFile(ctx, lockPath) {
+  try {
+    const parsed = JSON.parse(ctx.fs.readFileSync(lockPath, 'utf8'))
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function sameLockOwner(current, holder) {
+  if (current === undefined || holder === undefined || holder === null) return false
+  if (typeof holder.nonce === 'string' && typeof current.nonce === 'string') return current.nonce === holder.nonce
+  return typeof current.pid === 'number' && current.pid === holder.pid
+}
+
+function defaultFollowSleep(ms) {
+  return new Promise((resolve) => { setTimeout(resolve, ms) })
+}
+
+/**
+ * Tail a live update another terminal/run already owns instead of failing
+ * busy. Polls the run marker (`.update-run.json`) and the cross-platform lock
+ * (`harness/.update.lock`) until the run ends, emitting one progress line per
+ * phase/step change, then returns the attached outcome. Multiple terminals all
+ * subscribe to the single running update.
+ */
+export async function followActiveUpdate(ctx, options, lock, lockPath) {
+  const pollMs = Number.isFinite(options.pollMs) && options.pollMs > 0 ? options.pollMs : FOLLOW_POLL_MS
+  const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs >= 0 ? options.timeoutMs : FOLLOW_TIMEOUT_MS
+  const sleep = typeof options.sleep === 'function' ? options.sleep : defaultFollowSleep
+  const holder = lock.holder
+  const holderPid = typeof holder?.pid === 'number' ? holder.pid : undefined
+  const isPidAlive = ctx.isPidAlive ?? defaultPidAlive
+  const lockAlive = (owner) => isOwnerAlive(owner, {
+    host: ctx.hostname,
+    now: ctx.now(),
+    isPidAlive,
+    ...(options.staleMs === undefined ? {} : { staleMs: options.staleMs }),
+  })
+  let lastKey = ''
+  let elapsed = 0
+  let phase
+  let marker
+  for (;;) {
+    marker = readUpdateMarker(ctx)
+    // Ignore a stale marker from an earlier run: the holder's own process
+    // stamps the marker with its pid before doing any work.
+    if (marker !== undefined && holderPid !== undefined && typeof marker.pid === 'number' && marker.pid !== holderPid) {
+      marker = undefined
+    }
+    phase = marker !== undefined && typeof marker.phase === 'string' ? marker.phase : undefined
+    const step = marker !== undefined && typeof marker.step === 'number' ? marker.step : undefined
+    const steps = marker !== undefined && typeof marker.steps === 'number' && marker.steps > 0 ? marker.steps : undefined
+    const version = marker !== undefined && typeof marker.version === 'string' && marker.version !== ''
+      ? marker.version
+      : marker !== undefined && typeof marker.target === 'string' && marker.target !== ''
+        ? marker.target
+        : undefined
+    if (phase !== undefined) {
+      const key = `${phase}\u0000${String(step ?? '')}`
+      if (key !== lastKey) {
+        lastKey = key
+        const stepText = step !== undefined && step > 0 ? ` step ${String(step)}${steps === undefined ? '' : `/${String(steps)}`}` : ''
+        ctx.log(`dsh update: ${phase}${stepText}${version === undefined ? '' : ` (${version})`}`)
+      }
+    }
+    const currentOwner = readUpdateLockFile(ctx, lockPath)
+    const stillHeld = sameLockOwner(currentOwner, holder) && lockAlive(currentOwner ?? holder)
+    if (phase !== undefined && TERMINAL_MARKER_PHASES.has(phase)) {
+      return attachedOutcome(phase, version, holder)
+    }
+    if (!stillHeld) {
+      // The lock released; the marker's last phase is the outcome when it is
+      // terminal, otherwise the run ended without reporting one.
+      if (phase !== undefined && TERMINAL_MARKER_PHASES.has(phase)) return attachedOutcome(phase, version, holder)
+      return {
+        ok: false,
+        attached: true,
+        ...(phase === undefined ? {} : { phase }),
+        holder,
+        error: `update: the running update exited without reporting a result${phase === undefined ? '' : ` (phase ${phase})`}`,
+      }
+    }
+    if (elapsed >= timeoutMs) {
+      return {
+        ok: false,
+        busy: true,
+        attached: true,
+        timeout: true,
+        ...(phase === undefined ? {} : { phase }),
+        holder,
+        error: `update: another update is still running after ${String(elapsed)}ms`,
+      }
+    }
+    await sleep(pollMs)
+    elapsed += pollMs
+  }
+}
+
+function attachedOutcome(phase, version, holder) {
+  const base = {
+    attached: true,
+    phase,
+    holder,
+    ...(version === undefined ? {} : { version, target: version }),
+  }
+  if (phase === 'done' || phase === 'succeeded') return { ok: true, ...base }
+  if (phase === 'prepared') return { ok: true, prepared: true, ...base }
+  if (phase === 'cancelled') return { ok: false, cancelled: true, ...base, error: 'update: the running update was cancelled' }
+  if (phase === 'rolledback') return { ok: false, rolledBack: true, ...base, error: 'update: the running update rolled back' }
+  return { ok: false, ...base, error: `update: the running update ${phase}` }
 }
 
 /** `dsh update --check`: compare the installed version with the latest known release. */
@@ -465,7 +596,14 @@ export async function runUpdate(ctx, options = {}) {
   const { lock } = options.lockOwned === true
     ? { lock: { ok: true, skippedOwnership: true } }
     : acquireUpdateLock(ctx, options)
-  if (lock.ok !== true) return { ok: false, busy: true, holder: lock.holder, error: lock.error ?? 'update: another update/clean holds the lock' }
+  if (lock.ok !== true) {
+    // A live holder already owns the update: subscribe to it and tail its
+    // marker instead of failing busy (opt-in follow; CLI enables it by default).
+    if (lock.busy === true && options.follow === true && typeof lock.holder === 'object' && lock.holder !== null) {
+      return await followActiveUpdate(ctx, options, lock, lockPath)
+    }
+    return { ok: false, busy: true, holder: lock.holder, error: lock.error ?? 'update: another update/clean holds the lock' }
+  }
   const release = () => { if (!lock.skippedOwnership) releaseLock(lockPath, lock.owner, { fs: ctx.fs }) }
 
   try {

@@ -861,6 +861,103 @@ describe('update lifecycle', () => {
     expect(allowed.ok).toBe(true)
   })
 
+  it('follows a live holder, emits phase progress, and returns its attached outcome', async () => {
+    const root = scratch()
+    const { ctx } = await installedPrefix(root, '1.0.0')
+    const lockPath = lockMod.updateLockPath(ctx.prefix)
+    const held = lockMod.acquireLock(lockPath, { host: ctx.hostname, pid: 777, isPidAlive: (pid: number) => pid === 777 })
+    expect(held.ok).toBe(true)
+    ctx.isPidAlive = (pid: number) => pid === 777
+    const logs: string[] = []
+    ctx.log = (line: string) => { logs.push(line) }
+    const writeMarker = (fields: Record<string, unknown>) => {
+      stateMod.writeUpdateRunMarker(ctx.prefix, {
+        runId: 'run-holder', pid: 777, mode: 'plain', startedAt: '2026-10-13T07:30:00Z',
+        logPath: join(ctx.prefix, 'logs', 'install.log'), version: '2.0.0', target: '2.0.0', ...fields,
+      })
+    }
+    writeMarker({ phase: 'running', step: 1, steps: 6 })
+    let slept = 0
+    const sleep = async () => {
+      slept += 1
+      if (slept === 1) writeMarker({ phase: 'staging', step: 2, steps: 6 })
+      if (slept === 2) {
+        writeMarker({ phase: 'done', step: 6, steps: 6 })
+        rmSync(lockPath, { force: true })
+      }
+    }
+    const source2 = makeTree(join(root, 'release-2.0.0'), '2.0.0')
+    const attached = await updateMod.runUpdate(ctx, {
+      sourceTree: source2, updatePath: false, follow: true, pollMs: 10, timeoutMs: 10_000, sleep,
+    })
+    expect(attached).toMatchObject({ ok: true, attached: true, phase: 'done', version: '2.0.0' })
+    expect(attached.holder.pid).toBe(777)
+    expect(logs[0]).toContain('running')
+    expect(logs.some(line => line.includes('staging') && line.includes('step 2/6'))).toBe(true)
+    expect(logs.some(line => line.includes('done'))).toBe(true)
+    // The follower never started a second update.
+    expect(pointer.readActivePointer(ctx.prefix).version).toBe('1.0.0')
+  })
+
+  it('follow reports a failed/rolled-back holder outcome and ignores a stale marker from an older run', async () => {
+    const root = scratch()
+    const { ctx } = await installedPrefix(root, '1.0.0')
+    const lockPath = lockMod.updateLockPath(ctx.prefix)
+    const held = lockMod.acquireLock(lockPath, { host: ctx.hostname, pid: 777, isPidAlive: (pid: number) => pid === 777 })
+    expect(held.ok).toBe(true)
+    ctx.isPidAlive = (pid: number) => pid === 777
+    const logs: string[] = []
+    ctx.log = (line: string) => { logs.push(line) }
+    // A terminal marker from an earlier run whose pid is not the holder.
+    stateMod.writeUpdateRunMarker(ctx.prefix, { runId: 'old', pid: 555, mode: 'plain', phase: 'done', step: 6, steps: 6 })
+    let slept = 0
+    const sleep = async () => {
+      slept += 1
+      if (slept === 1) {
+        stateMod.writeUpdateRunMarker(ctx.prefix, { runId: 'run-holder', pid: 777, mode: 'plain', phase: 'switching', step: 4, steps: 6 })
+      }
+      if (slept === 2) {
+        stateMod.writeUpdateRunMarker(ctx.prefix, { runId: 'run-holder', pid: 777, mode: 'plain', phase: 'rolledback', step: 6, steps: 6 })
+        rmSync(lockPath, { force: true })
+      }
+    }
+    const attached = await updateMod.runUpdate(ctx, {
+      sourceTree: makeTree(join(root, 'release-2.0.0'), '2.0.0'), updatePath: false, follow: true, pollMs: 10, timeoutMs: 10_000, sleep,
+    })
+    expect(attached).toMatchObject({ ok: false, attached: true, phase: 'rolledback', rolledBack: true })
+    // The stale `done` marker was never logged as this holder's outcome.
+    expect(logs.some(line => line.includes('done'))).toBe(false)
+    expect(logs.some(line => line.includes('switching'))).toBe(true)
+  })
+
+  it('follow times out with busy while the holder stays live and silent', async () => {
+    const root = scratch()
+    const { ctx } = await installedPrefix(root, '1.0.0')
+    const lockPath = lockMod.updateLockPath(ctx.prefix)
+    lockMod.acquireLock(lockPath, { host: ctx.hostname, pid: 777, isPidAlive: (pid: number) => pid === 777 })
+    ctx.isPidAlive = (pid: number) => pid === 777
+    stateMod.writeUpdateRunMarker(ctx.prefix, { runId: 'run-holder', pid: 777, mode: 'plain', phase: 'running', step: 1, steps: 6 })
+    const attached = await updateMod.runUpdate(ctx, {
+      sourceTree: makeTree(join(root, 'release-2.0.0'), '2.0.0'),
+      updatePath: false, follow: true, pollMs: 100, timeoutMs: 250, sleep: async () => {},
+    })
+    expect(attached).toMatchObject({ ok: false, busy: true, attached: true, timeout: true, phase: 'running' })
+    expect(attached.holder.pid).toBe(777)
+  })
+
+  it('without follow a second update still answers busy immediately', async () => {
+    const root = scratch()
+    const { ctx } = await installedPrefix(root, '1.0.0')
+    const lockPath = lockMod.updateLockPath(ctx.prefix)
+    lockMod.acquireLock(lockPath, { host: ctx.hostname, pid: 777, isPidAlive: (pid: number) => pid === 777 })
+    ctx.isPidAlive = (pid: number) => pid === 777
+    const blocked = await updateMod.runUpdate(ctx, {
+      sourceTree: makeTree(join(root, 'release-2.0.0'), '2.0.0'), updatePath: false,
+    })
+    expect(blocked).toMatchObject({ ok: false, busy: true })
+    expect(blocked.attached).toBeUndefined()
+  })
+
   it('cancels a running update and honours --check', async () => {
     const root = scratch()
     const { ctx } = await installedPrefix(root, '1.0.0')

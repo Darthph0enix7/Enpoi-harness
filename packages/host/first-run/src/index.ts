@@ -335,6 +335,67 @@ export async function seedFirstRun(
 }
 
 /**
+ * Whether one stored model id names a free seat on the seeded route: a
+ * configured/seed id, one of the frozen Free members, or any gateway `:free`
+ * model the live resolver can pick. A paid model on the same route is never
+ * seed-owned.
+ * @param model - stored model id.
+ * @param configured - extra ids the seed is configured to write.
+ * @returns true for a seed-owned free model id.
+ */
+function isSeedOwnedFreeModel(model: unknown, configured: readonly string[]): model is string {
+  if (typeof model !== 'string' || model === '') return false
+  return configured.includes(model)
+    || model === KILO_MODEL_ID
+    || KILO_FREE_SEED_MODELS.some(seed => seed.id === model)
+    || model.endsWith(':free')
+}
+
+/**
+ * Re-attach the shipped model group to a seeded default seat/persona row whose
+ * `chain` went missing. A profile patch row replaces the entry's whole config
+ * (no inheritance), so a write whose `chain` was pruned while the model-chain
+ * service was unavailable — or a seed written before the chain shipped — would
+ * otherwise leave the seat on the bare model forever after the marker is set.
+ * Only the seed-owned route/model pair is touched: an operator's route, model,
+ * or explicit group is never changed, and a blank configured group (no
+ * fallback) is respected.
+ * @param settings - live settings service.
+ * @param options - seeded provider, group id, and extra model ids the seed may write.
+ * @returns true when a missing chain was written back.
+ */
+export async function healDefaultChain(
+  settings: SeedSettings,
+  options: { provider: string; chain: string; models?: readonly string[] },
+): Promise<boolean> {
+  if (options.chain === '') return false
+  const configured = options.models ?? []
+  let healed = false
+  const seat = recordOf(settings.describeNamespace('agent-default-model')?.user)
+  if (seat !== undefined && seat.provider === options.provider
+    && isSeedOwnedFreeModel(seat.model, configured) && !filled(seat.chain)) {
+    await settings.update('agent-default-model', { chain: options.chain })
+    healed = true
+  }
+  const personas = recordOf(recordOf(settings.describeNamespace(ORCHESTRATION_NAMESPACE)?.user)?.personas)
+  if (personas !== undefined) {
+    const missing: Record<string, { chain: string }> = {}
+    for (const id of KILO_PERSONA_IDS) {
+      const entry = recordOf(personas[id])
+      if (entry !== undefined && entry.provider === options.provider
+        && isSeedOwnedFreeModel(entry.model, configured) && !filled(entry.chain)) {
+        missing[id] = { chain: options.chain }
+      }
+    }
+    if (Object.keys(missing).length > 0) {
+      await settings.update(ORCHESTRATION_NAMESPACE, { personas: missing })
+      healed = true
+    }
+  }
+  return healed
+}
+
+/**
  * Replace a stored keyless default whose model the live catalogue no longer
  * lists. Only the seed-owned route is touched: a seat or persona naming another
  * provider, or naming a model the listing still carries, is left alone. The
@@ -456,6 +517,14 @@ export function apply(ctx: Context, config: Config): void {
       }
       if (resolved !== undefined) {
         await healKeylessDefault(ctx.settings, config.provider, resolved, ctx.logger)
+      }
+      const healedChain = await healDefaultChain(ctx.settings, {
+        provider: config.provider,
+        chain: config.chain,
+        models: [config.model, ...resolved === undefined ? [] : [resolved.model]],
+      })
+      if (healedChain) {
+        ctx.logger.info('first-run: re-attached model group "%s" to the seeded default seat', config.chain)
       }
     })
     .catch((error: unknown) => {

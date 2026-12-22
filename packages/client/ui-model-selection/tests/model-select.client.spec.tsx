@@ -162,6 +162,21 @@ describe('ModelSelect label slot', () => {
     expect(screen.getByRole('button', { name: '选择模型，当前 deepseek-official/deepseek-v4-flash' })).toBeTruthy()
     expect(renderSlot).not.toHaveBeenCalled()
   })
+
+  it('labels the trigger with the active group id before the group artifact resolves', () => {
+    // Fresh install: the selection already carries chain 'free' while the
+    // resolved-group artifact has not loaded yet (modelGroupById is empty).
+    // The trigger must read the group id, never fall back to a concrete model.
+    const directory = createSnapshotStore(state({
+      current: { provider: 'kilo', model: 'particle-ai/particle-1:free', chain: 'free' },
+      groups: [{ id: 'kilo', name: 'Kilo', models: [{ id: 'particle-ai/particle-1:free', name: 'Particle 1 (free)' }] }],
+    }))
+    render(<ModelSelect locked={false} available directory={directory} load={vi.fn()}
+      resolveText={resolveText} select={vi.fn()} t={t} renderSlot={renderLabel} />)
+    const trigger = screen.getByRole('button', { name: /当前 free/ })
+    expect(trigger.textContent).toContain('free')
+    expect(trigger.textContent).not.toContain('Particle')
+  })
 })
 
 describe('ModelSelect catalog badges', () => {
