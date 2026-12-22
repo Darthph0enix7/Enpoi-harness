@@ -1,7 +1,7 @@
 // src/index.ts
 import { Context } from "@deepseek-ai/cordis";
 import Schema from "@deepseek-ai/schemastery";
-import { createUserMessage as createUserMessage3, deterministicResetHintOf as deterministicResetHintOf2 } from "@deepseek-ai/dsh-llm";
+import { createUserMessage as createUserMessage3, deterministicResetHintOf as deterministicResetHintOf2, MODEL_CHAIN_EXHAUSTED_CODE as MODEL_CHAIN_EXHAUSTED_CODE2 } from "@deepseek-ai/dsh-llm";
 import { readOrchestrationDocument as readOrchestrationDocument3 } from "dsh-enpoi-contracts";
 import { createScope } from "@deepseek-ai/dsh-scope";
 
@@ -1002,9 +1002,9 @@ var DEFAULT_TOOL_OPTIMIZATION_SETTINGS = Object.freeze({
   maxSummaryChars: 3e3,
   maxMessageChars: 500,
   maxOutputTokens: 4096,
-  timeoutMs: 2e4,
-  firstByteTimeoutMs: 1e4,
-  idleTimeoutMs: 1e4,
+  timeoutMs: 24e4,
+  firstByteTimeoutMs: 2e4,
+  idleTimeoutMs: 45e3,
   failoverRounds: 2,
   languages: defaultScriptLanguages(),
   analysisMaxTokens: 8e3,
@@ -1050,7 +1050,7 @@ function readToolOptimizationSettings(document) {
     maxSummaryChars: intField(record, "maxSummaryChars", d.maxSummaryChars, 100, 1e5),
     maxMessageChars: intField(record, "maxMessageChars", d.maxMessageChars, 40, 1e4),
     maxOutputTokens: intField(record, "maxOutputTokens", d.maxOutputTokens, 100, 8e3),
-    timeoutMs: intField(record, "timeoutMs", d.timeoutMs, 1e3, 12e4),
+    timeoutMs: intField(record, "timeoutMs", d.timeoutMs, 1e3, 6e5),
     firstByteTimeoutMs: intField(record, "firstByteTimeoutMs", d.firstByteTimeoutMs, 0, 12e4),
     idleTimeoutMs: intField(record, "idleTimeoutMs", d.idleTimeoutMs, 0, 12e4),
     failoverRounds: intField(record, "failoverRounds", d.failoverRounds, 1, 8),
@@ -1193,9 +1193,13 @@ function validatePlan(plan, context) {
   const mcpConflict = plan.mcpMount.filter((id) => plan.mcpUnmount.includes(id));
   if (mcpConflict.length > 0) throw new PlanRefusal(`MCP server "${mcpConflict[0]}" is in both mcpMount and mcpUnmount`);
   let attached = [...context.attached];
+  const droppedAttach = [];
   for (const groupId of plan.attach) {
     const blocked = context.reattachBlocked?.get(groupId);
-    if (blocked !== void 0) throw new PlanRefusal(blocked);
+    if (blocked !== void 0) {
+      droppedAttach.push(groupId);
+      continue;
+    }
     const decision = planGroupAction(catalog, new Set(attached), "attach", groupId, context.seat);
     if (!decision.ok) throw new PlanRefusal(decision.reason);
     attached = [...decision.attached];
@@ -1339,6 +1343,7 @@ function validatePlan(plan, context) {
     attachedAfter: attached,
     mcpMount: effectiveMcpMount,
     mcpUnmount: effectiveMcpUnmount,
+    droppedAttach,
     nextItems: { skills: nextSkills, scripts: nextScripts },
     changed: parts.length > 0,
     summary: parts.join("; ")
@@ -1350,7 +1355,7 @@ function renderNotice(summary, note) {
 }
 
 // src/prompt.ts
-import { BlockAssembler, createUserMessage, deterministicResetHintOf } from "@deepseek-ai/dsh-llm";
+import { BlockAssembler, createUserMessage, deterministicResetHintOf, MODEL_CHAIN_EXHAUSTED_CODE } from "@deepseek-ai/dsh-llm";
 import { readOrchestrationDocument } from "dsh-enpoi-contracts";
 
 // ../enpoi-capabilities/src/session-authority.ts
@@ -2030,12 +2035,29 @@ function resolvePlannerRoute(_ctx, _agent, settings) {
   return { provider: "", model: "", chain: "free" };
 }
 var PlannerCallError = class extends Error {
-  constructor(message, retryable) {
+  constructor(message, retryable, code) {
     super(message);
     this.retryable = retryable;
+    this.code = code;
     this.name = "PlannerCallError";
   }
 };
+function plannerFailureCodeOf(value) {
+  const seen = /* @__PURE__ */ new Set();
+  let current = value;
+  for (let depth = 0; depth < 6 && current !== null && typeof current === "object" && !seen.has(current); depth += 1) {
+    seen.add(current);
+    const record = current;
+    if (typeof record.code === "string" && record.code !== "") return record.code;
+    current = record.failure ?? record.cause;
+  }
+  return void 0;
+}
+function wrapPlannerError(message, cause, code) {
+  const error = new Error(message, { cause });
+  if (code !== void 0) error.code = code;
+  return error;
+}
 function swallowAbandoned(promise) {
   try {
     void promise?.catch(() => void 0);
@@ -2052,7 +2074,7 @@ async function runPlannerCall(ctx2, input, route, settings, session) {
   });
   swallowAbandoned(timeoutSignal);
   const timer = setTimeout(() => {
-    const error = new PlannerCallError(`planner attempt timeout after ${String(settings.timeoutMs)}ms`, true);
+    const error = new PlannerCallError(`planner attempt timeout after ${String(settings.timeoutMs)}ms`, false, "TIMEOUT");
     controller.abort(error);
     rejectTimeout?.(error);
   }, Math.max(1, settings.timeoutMs));
@@ -2117,7 +2139,8 @@ async function runPlannerCall(ctx2, input, route, settings, session) {
     const code = finish.failure?.code;
     const error = new PlannerCallError(
       code === void 0 ? message : `${message} [${code}]`,
-      code !== "POLICY_REFUSAL" && code !== "INVALID_REQUEST"
+      code !== "POLICY_REFUSAL" && code !== "INVALID_REQUEST" && code !== MODEL_CHAIN_EXHAUSTED_CODE,
+      code
     );
     if (finish.failure?.providerRetryAfterMs !== void 0) {
       error.providerRetryAfterMs = finish.failure.providerRetryAfterMs;
@@ -2127,11 +2150,11 @@ async function runPlannerCall(ctx2, input, route, settings, session) {
     }
     throw error;
   }
-  if (finish?.kind === "max-tokens") throw new PlannerCallError("planner output reached maxTokens", false);
-  if (finish?.kind === "tool-calls") throw new PlannerCallError("planner unexpectedly requested a tool", false);
+  if (finish?.kind === "max-tokens") throw new PlannerCallError("planner output reached maxTokens", false, "MAX_TOKENS");
+  if (finish?.kind === "tool-calls") throw new PlannerCallError("planner unexpectedly requested a tool", false, "TOOL_CALLS");
   const blocks = assembler.blocks();
   const text = blocks.filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text).join("").trim();
-  if (text === "") throw new PlannerCallError("planner returned an empty response", true);
+  if (text === "") throw new PlannerCallError("planner returned an empty response", true, "EMPTY_RESPONSE");
   return text;
 }
 function createLlmPlanner(ctx2, settings, session) {
@@ -2149,13 +2172,21 @@ function createLlmPlanner(ctx2, settings, session) {
         lastError = error;
         const detail = (error instanceof Error ? error.message : String(error)).replace(/\s+/gu, " ").trim();
         reasons.push(`${label}${rounds > 1 ? ` round ${String(round + 1)}` : ""}: ${detail}`);
+        const code = plannerFailureCodeOf(error);
         if (deterministicResetHintOf(error) !== void 0) {
-          throw new Error(`tool-optimization planner route reset: ${detail}`, { cause: error });
+          throw wrapPlannerError(`tool-optimization planner route reset: ${detail}`, error, code);
         }
         if (error instanceof PlannerCallError && !error.retryable) throw error;
+        if (code === MODEL_CHAIN_EXHAUSTED_CODE) {
+          throw wrapPlannerError(`tool-optimization planner chain exhausted: ${detail}`, error, code);
+        }
       }
     }
-    throw new Error(`tool-optimization planner failed on every link: ${reasons.join("; ")}`, { cause: lastError });
+    throw wrapPlannerError(
+      `tool-optimization planner failed on every link: ${reasons.join("; ")}`,
+      lastError,
+      plannerFailureCodeOf(lastError)
+    );
   };
 }
 
@@ -3419,9 +3450,11 @@ function apply(ctx2, _config = {}, seams = {}) {
     const parsed = parsePlan(rawPlan);
     const detachedRows = recentlyDetachedGroupsOf(session, catalog, seat, effectiveSettings.recentDetachMs, now());
     const reattachBlocked = /* @__PURE__ */ new Map();
-    for (const row of detachedRows) {
-      if (row.hasEvidence) continue;
-      reattachBlocked.set(row.id, `group "${row.id}" was detached recently (${String(row.minutesAgo)} min ago); re-attach needs evidence of need (a denied or attempted call to its tools)`);
+    if (options.trigger !== "manual") {
+      for (const row of detachedRows) {
+        if (row.hasEvidence) continue;
+        reattachBlocked.set(row.id, `group "${row.id}" was detached recently (${String(row.minutesAgo)} min ago); re-attach needs evidence of need (a denied or attempted call to its tools)`);
+      }
     }
     const validated = validatePlan(parsed, {
       settings: effectiveSettings,
@@ -3555,7 +3588,8 @@ function apply(ctx2, _config = {}, seams = {}) {
         mcpUnmount: validated.mcpUnmount,
         createSkill: parsed.createSkill.map((item) => item.name),
         createScript: parsed.createScript.map((item) => item.name),
-        remove: parsed.remove
+        remove: parsed.remove,
+        droppedAttach: validated.droppedAttach
       };
       appendTelemetry(session, {
         ok: true,
@@ -3571,6 +3605,7 @@ function apply(ctx2, _config = {}, seams = {}) {
         durationMs: Math.max(0, now() - startedAt),
         permissionPreset: permission.preset,
         actions: telemetryActions,
+        droppedAttach: validated.droppedAttach,
         summary: validated.summary
       });
       return {
@@ -3604,7 +3639,8 @@ function apply(ctx2, _config = {}, seams = {}) {
       afterSchemaChars: after.chars,
       durationMs: Math.max(0, now() - startedAt),
       permissionPreset: permission.preset,
-      actions: { attach: [], detach: [], mcpMount: [], mcpUnmount: [], createSkill: [], createScript: [], remove: [] },
+      actions: { attach: [], detach: [], mcpMount: [], mcpUnmount: [], createSkill: [], createScript: [], remove: [], droppedAttach: validated.droppedAttach },
+      droppedAttach: validated.droppedAttach,
       summary: ""
     });
     return {
@@ -3638,8 +3674,9 @@ function apply(ctx2, _config = {}, seams = {}) {
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       const reset = deterministicResetHintOf2(error);
+      const code = plannerFailureCodeOf(error);
       const freeRoute = attempt.route !== void 0 && isFreeGroupRoute(attempt.route);
-      const freeUnavailable = freeRoute && (reset !== void 0 || /\bfree\b|no ready member|chain[^:]*:.*(?:empty|exhausted|unavailable|no ready|not declared)/iu.test(reason));
+      const freeUnavailable = freeRoute && (reset !== void 0 || code === MODEL_CHAIN_EXHAUSTED_CODE2);
       if (freeUnavailable) {
         const effective = settings();
         const delay = reset?.delayMs ?? effective.freeUnavailableCooldownMs;

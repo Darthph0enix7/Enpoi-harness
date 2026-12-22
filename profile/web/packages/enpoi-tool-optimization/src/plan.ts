@@ -39,7 +39,7 @@ export interface ToolOptimizationSettings {
   readonly maxSummaryChars: number
   readonly maxMessageChars: number
   readonly maxOutputTokens: number
-  /** Per-attempt total wall-clock ceiling for one planner link call. */
+  /** Total wall-clock ceiling for one planner call across the group walk and full answer. */
   readonly timeoutMs: number
   /** Per-attempt first-chunk deadline; 0 disables the separate deadline. */
   readonly firstByteTimeoutMs: number
@@ -87,9 +87,9 @@ export const DEFAULT_TOOL_OPTIMIZATION_SETTINGS: ToolOptimizationSettings = Obje
   maxSummaryChars: 3000,
   maxMessageChars: 500,
   maxOutputTokens: 4096,
-  timeoutMs: 20_000,
-  firstByteTimeoutMs: 10_000,
-  idleTimeoutMs: 10_000,
+  timeoutMs: 240_000,
+  firstByteTimeoutMs: 20_000,
+  idleTimeoutMs: 45_000,
   failoverRounds: 2,
   languages: defaultScriptLanguages(),
   analysisMaxTokens: 8000,
@@ -150,7 +150,7 @@ export function readToolOptimizationSettings(document: SettingsRecord | undefine
     maxSummaryChars: intField(record, 'maxSummaryChars', d.maxSummaryChars, 100, 100_000),
     maxMessageChars: intField(record, 'maxMessageChars', d.maxMessageChars, 40, 10_000),
     maxOutputTokens: intField(record, 'maxOutputTokens', d.maxOutputTokens, 100, 8000),
-    timeoutMs: intField(record, 'timeoutMs', d.timeoutMs, 1000, 120_000),
+    timeoutMs: intField(record, 'timeoutMs', d.timeoutMs, 1000, 600_000),
     firstByteTimeoutMs: intField(record, 'firstByteTimeoutMs', d.firstByteTimeoutMs, 0, 120_000),
     idleTimeoutMs: intField(record, 'idleTimeoutMs', d.idleTimeoutMs, 0, 120_000),
     failoverRounds: intField(record, 'failoverRounds', d.failoverRounds, 1, 8),
@@ -378,6 +378,8 @@ export interface ValidatedPlan {
   readonly attachedAfter: readonly string[]
   readonly mcpMount: readonly string[]
   readonly mcpUnmount: readonly string[]
+  /** Requested attaches dropped because a recently detached group lacks evidence. */
+  readonly droppedAttach: readonly string[]
   readonly nextItems: SessionToolItems
   /** Whether anything in the surface or session items actually changes. */
   readonly changed: boolean
@@ -415,9 +417,13 @@ export function validatePlan(plan: ToolPlan, context: PlanValidationContext): Va
   // Tool groups: planGroupAction refuses unknown/static/disabled/seat-restricted
   // ids, so built-ins and core/static groups are never detachable.
   let attached = [...context.attached]
+  const droppedAttach: string[] = []
   for (const groupId of plan.attach) {
     const blocked = context.reattachBlocked?.get(groupId)
-    if (blocked !== undefined) throw new PlanRefusal(blocked)
+    if (blocked !== undefined) {
+      droppedAttach.push(groupId)
+      continue
+    }
     const decision = planGroupAction(catalog, new Set(attached), 'attach', groupId, context.seat)
     if (!decision.ok) throw new PlanRefusal(decision.reason)
     attached = [...decision.attached]
@@ -572,6 +578,7 @@ export function validatePlan(plan: ToolPlan, context: PlanValidationContext): Va
     attachedAfter: attached,
     mcpMount: effectiveMcpMount,
     mcpUnmount: effectiveMcpUnmount,
+    droppedAttach,
     nextItems: { skills: nextSkills, scripts: nextScripts },
     changed: parts.length > 0,
     summary: parts.join('; '),

@@ -10,7 +10,7 @@
  * @module dsh-enpoi-tool-optimization/prompt
  */
 
-import { BlockAssembler, createUserMessage, deterministicResetHintOf, type GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { BlockAssembler, createUserMessage, deterministicResetHintOf, MODEL_CHAIN_EXHAUSTED_CODE, type GenerateOptions } from '@deepseek-ai/dsh-llm'
 import {
   groupAllowedForSeat,
   groupVisibleTo,
@@ -605,12 +605,31 @@ export function resolvePlannerRoute(
   return { provider: '', model: '', chain: 'free' }
 }
 
-/** Failure from one planner call; `retryable` marks a route-side failure. */
+/** Failure from one planner call; `retryable` marks a route-side failure and `code` carries the structured failure code. */
 class PlannerCallError extends Error {
-  constructor(message: string, readonly retryable: boolean) {
+  constructor(message: string, readonly retryable: boolean, readonly code?: string) {
     super(message)
     this.name = 'PlannerCallError'
   }
+}
+
+/** Read the structured failure code from an error or its failure/cause chain. */
+export function plannerFailureCodeOf(value: unknown): string | undefined {
+  const seen = new Set<unknown>()
+  let current: unknown = value
+  for (let depth = 0; depth < 6 && current !== null && typeof current === 'object' && !seen.has(current); depth += 1) {
+    seen.add(current)
+    const record = current as { readonly code?: unknown; readonly failure?: unknown; readonly cause?: unknown }
+    if (typeof record.code === 'string' && record.code !== '') return record.code
+    current = record.failure ?? record.cause
+  }
+  return undefined
+}
+
+function wrapPlannerError(message: string, cause: unknown, code: string | undefined): Error {
+  const error = new Error(message, { cause }) as Error & { code?: string }
+  if (code !== undefined) error.code = code
+  return error
 }
 
 /** Never let an abandoned stream promise become an unhandled rejection. */
@@ -638,7 +657,7 @@ async function runPlannerCall(
   const timeoutSignal = new Promise<never>((_, reject) => { rejectTimeout = reject })
   swallowAbandoned(timeoutSignal)
   const timer = setTimeout(() => {
-    const error = new PlannerCallError(`planner attempt timeout after ${String(settings.timeoutMs)}ms`, true)
+    const error = new PlannerCallError(`planner attempt timeout after ${String(settings.timeoutMs)}ms`, false, 'TIMEOUT')
     controller.abort(error)
     rejectTimeout?.(error)
   }, Math.max(1, settings.timeoutMs))
@@ -703,7 +722,8 @@ async function runPlannerCall(
     const code = finish.failure?.code
     const error = new PlannerCallError(
       code === undefined ? message : `${message} [${code}]`,
-      code !== 'POLICY_REFUSAL' && code !== 'INVALID_REQUEST',
+      code !== 'POLICY_REFUSAL' && code !== 'INVALID_REQUEST' && code !== MODEL_CHAIN_EXHAUSTED_CODE,
+      code,
     ) as PlannerCallError & { providerRetryAfterMs?: number; providerRetryAfterSource?: string }
     if (finish.failure?.providerRetryAfterMs !== undefined) {
       error.providerRetryAfterMs = finish.failure.providerRetryAfterMs
@@ -713,15 +733,15 @@ async function runPlannerCall(
     }
     throw error
   }
-  if (finish?.kind === 'max-tokens') throw new PlannerCallError('planner output reached maxTokens', false)
-  if (finish?.kind === 'tool-calls') throw new PlannerCallError('planner unexpectedly requested a tool', false)
+  if (finish?.kind === 'max-tokens') throw new PlannerCallError('planner output reached maxTokens', false, 'MAX_TOKENS')
+  if (finish?.kind === 'tool-calls') throw new PlannerCallError('planner unexpectedly requested a tool', false, 'TOOL_CALLS')
   const blocks = assembler.blocks() as readonly { readonly type?: unknown; readonly text?: unknown }[]
   const text = blocks
     .filter((block): block is { type: 'text'; text: string } => block.type === 'text' && typeof block.text === 'string')
     .map(block => block.text)
     .join('')
     .trim()
-  if (text === '') throw new PlannerCallError('planner returned an empty response', true)
+  if (text === '') throw new PlannerCallError('planner returned an empty response', true, 'EMPTY_RESPONSE')
   return text
 }
 
@@ -751,13 +771,21 @@ export function createLlmPlanner(
         lastError = error
         const detail = (error instanceof Error ? error.message : String(error)).replace(/\s+/gu, ' ').trim()
         reasons.push(`${label}${rounds > 1 ? ` round ${String(round + 1)}` : ''}: ${detail}`)
+        const code = plannerFailureCodeOf(error)
         if (deterministicResetHintOf(error) !== undefined) {
-          throw new Error(`tool-optimization planner route reset: ${detail}`, { cause: error })
+          throw wrapPlannerError(`tool-optimization planner route reset: ${detail}`, error, code)
         }
         if (error instanceof PlannerCallError && !error.retryable) throw error
+        if (code === MODEL_CHAIN_EXHAUSTED_CODE) {
+          throw wrapPlannerError(`tool-optimization planner chain exhausted: ${detail}`, error, code)
+        }
       }
     }
-    throw new Error(`tool-optimization planner failed on every link: ${reasons.join('; ')}`, { cause: lastError })
+    throw wrapPlannerError(
+      `tool-optimization planner failed on every link: ${reasons.join('; ')}`,
+      lastError,
+      plannerFailureCodeOf(lastError),
+    )
   }
 }
 

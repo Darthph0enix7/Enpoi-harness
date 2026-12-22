@@ -18,7 +18,7 @@
 
 import { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
-import { createUserMessage, deterministicResetHintOf } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, deterministicResetHintOf, MODEL_CHAIN_EXHAUSTED_CODE } from '@deepseek-ai/dsh-llm'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-tools'
 import { readOrchestrationDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
@@ -46,6 +46,7 @@ import {
   buildPlannerInput,
   createLlmPlanner,
   isFreeGroupRoute,
+  plannerFailureCodeOf,
   readPermissionMode,
   readRecentToolCalls,
   recentlyDetachedGroupsOf,
@@ -858,9 +859,13 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
     const parsed = parsePlan(rawPlan)
     const detachedRows = recentlyDetachedGroupsOf(session, catalog, seat, effectiveSettings.recentDetachMs, now())
     const reattachBlocked = new Map<string, string>()
-    for (const row of detachedRows) {
-      if (row.hasEvidence) continue
-      reattachBlocked.set(row.id, `group "${row.id}" was detached recently (${String(row.minutesAgo)} min ago); re-attach needs evidence of need (a denied or attempted call to its tools)`)
+    // Manual optimize_tools requests are explicit evidence of need; only
+    // automatic runs need a denied/attempted call before re-attaching.
+    if (options.trigger !== 'manual') {
+      for (const row of detachedRows) {
+        if (row.hasEvidence) continue
+        reattachBlocked.set(row.id, `group "${row.id}" was detached recently (${String(row.minutesAgo)} min ago); re-attach needs evidence of need (a denied or attempted call to its tools)`)
+      }
     }
     const validated = validatePlan(parsed, {
       settings: effectiveSettings,
@@ -996,6 +1001,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
         createSkill: parsed.createSkill.map(item => item.name),
         createScript: parsed.createScript.map(item => item.name),
         remove: parsed.remove,
+        droppedAttach: validated.droppedAttach,
       }
       appendTelemetry(session, {
         ok: true,
@@ -1011,6 +1017,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
         durationMs: Math.max(0, now() - startedAt),
         permissionPreset: permission.preset,
         actions: telemetryActions,
+        droppedAttach: validated.droppedAttach,
         summary: validated.summary,
       })
       return {
@@ -1044,7 +1051,8 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
       afterSchemaChars: after.chars,
       durationMs: Math.max(0, now() - startedAt),
       permissionPreset: permission.preset,
-      actions: { attach: [], detach: [], mcpMount: [], mcpUnmount: [], createSkill: [], createScript: [], remove: [] },
+      actions: { attach: [], detach: [], mcpMount: [], mcpUnmount: [], createSkill: [], createScript: [], remove: [], droppedAttach: validated.droppedAttach },
+      droppedAttach: validated.droppedAttach,
       summary: '',
     })
     return {
@@ -1082,9 +1090,9 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : String(error)
       const reset = deterministicResetHintOf(error)
+      const code = plannerFailureCodeOf(error)
       const freeRoute = attempt.route !== undefined && isFreeGroupRoute(attempt.route)
-      const freeUnavailable = freeRoute && (reset !== undefined
-        || /\bfree\b|no ready member|chain[^:]*:.*(?:empty|exhausted|unavailable|no ready|not declared)/iu.test(reason))
+      const freeUnavailable = freeRoute && (reset !== undefined || code === MODEL_CHAIN_EXHAUSTED_CODE)
       if (freeUnavailable) {
         const effective = settings()
         const delay = reset?.delayMs ?? effective.freeUnavailableCooldownMs

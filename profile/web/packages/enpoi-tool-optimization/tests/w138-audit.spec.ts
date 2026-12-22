@@ -5,9 +5,9 @@
  * visibility/listing and post-run usage marking, non-advertised analyze_tools,
  * automatic seat eligibility, transactional MCP apply, and failure telemetry.
  */
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { deterministicResetHintOf } from '@deepseek-ai/dsh-llm'
+import { deterministicResetHintOf, LlmAdapter, MODEL_CHAIN_EXHAUSTED_CODE } from '@deepseek-ai/dsh-llm'
 import {
   ANALYZE_TOOLS_TOOL,
 } from '../src/analyze.ts'
@@ -282,6 +282,10 @@ async function mount(options: MountOptions = {}) {
   }
 }
 
+afterEach(() => {
+  vi.useRealTimers()
+})
+
 function rootSession(id = 'root-w138', preset = 'orchestrator', clock?: { now: number }) {
   return fakeSession(id, { agentPreset: preset }, clock)
 }
@@ -444,7 +448,7 @@ describe('W138 item 2: free group default route', () => {
       document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0, freeUnavailableCooldownMs: 5_000 } },
       planner: async () => {
         calls += 1
-        throw new Error('free group unavailable')
+        throw Object.assign(new Error('all route links failed'), { code: MODEL_CHAIN_EXHAUSTED_CODE })
       },
     })
     const root = rootSession('r-nohint', 'orchestrator', h.clock)
@@ -523,28 +527,65 @@ describe('W138 item 3b: skipped-quota path and reset cooldown', () => {
 })
 
 describe('W138 item 4: detach churn guard and planner history', () => {
-  it('refuses to re-attach a recently detached group without evidence', async () => {
+  it('attaches a recently detached group at once for a manual request', async () => {
     const h = await mount({
       document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
     })
-    const root = rootSession('c-churn', 'orchestrator', h.clock)
+    const root = rootSession('c-churn-manual', 'orchestrator', h.clock)
     const agent = h.addAgent(root)
     // Detach happened 5 minutes ago (recent).
     root.append('tool-groups/change', { attached: ['debug'] }, { ignorable: true })
     h.clock.now += 300_000
     root.append('tool-groups/change', { attached: [] }, { ignorable: true })
 
-    const refused = await h.service().optimize(agent, { trigger: 'manual', plan: { attach: ['debug'] } })
-    expect(refused.ok).toBe(false)
-    expect(refused.reason).toMatch(/detached recently|evidence of need/i)
-    expect(h.attachedRef.attached).toEqual([])
-
-    // A denied/attempted call to a debug member after the detach is real evidence.
-    root.append('tool/call', { name: 'diagnostics_report' }, { ignorable: true })
     const attached = await h.service().optimize(agent, { trigger: 'manual', plan: { attach: ['debug'] } })
     expect(attached.ok).toBe(true)
     expect(attached.changed).toBe(true)
     expect(h.attachedRef.attached).toEqual(['debug'])
+  })
+
+  it('drops only the blocked attach from an automatic plan, applies the rest and records the dropped group', async () => {
+    const h = await mount({
+      document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
+      planner: async () => JSON.stringify({ attach: ['debug'], detach: ['peer'], note: 'drop debug keep detach' }),
+    })
+    const root = rootSession('c-churn-partial', 'orchestrator', h.clock)
+    h.addAgent(root)
+    h.attachedRef.attached = ['peer']
+    root.append('tool-groups/change', { attached: ['peer', 'debug'] }, { ignorable: true })
+    h.clock.now += 300_000
+    root.append('tool-groups/change', { attached: ['peer'] }, { ignorable: true })
+    h.emit(root, 'compaction/end', { compactionId: 'f1' })
+    await h.flush()
+    expect(h.plannerCalls).toHaveLength(1)
+    expect(h.groupCalls).toEqual([{ detach: ['peer'], rebuildPresentation: true }])
+    expect(h.attachedRef.attached).toEqual([])
+    const telemetry = root.events.find((event: FakeEvent) => event.type === 'tool-optimization/telemetry')
+    expect(telemetry?.data).toMatchObject({ ok: true, changed: true })
+    expect((telemetry?.data as any).actions).toMatchObject({
+      attach: [],
+      detach: ['peer'],
+      droppedAttach: ['debug'],
+    })
+  })
+
+  it('attaches an automatic re-request at once when a call showed real evidence', async () => {
+    const h = await mount({
+      document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
+      planner: async () => JSON.stringify({ attach: ['debug'], note: 'needed' }),
+    })
+    const root = rootSession('c-churn-evidence', 'orchestrator', h.clock)
+    h.addAgent(root)
+    root.append('tool-groups/change', { attached: ['debug'] }, { ignorable: true })
+    h.clock.now += 300_000
+    root.append('tool-groups/change', { attached: [] }, { ignorable: true })
+    root.append('tool/call', { name: 'diagnostics_report' }, { ignorable: true })
+    h.emit(root, 'compaction/end', { compactionId: 'f1' })
+    await h.flush()
+    expect(h.plannerCalls).toHaveLength(1)
+    expect(h.attachedRef.attached).toEqual(['debug'])
+    const telemetry = root.events.find((event: FakeEvent) => event.type === 'tool-optimization/telemetry')
+    expect((telemetry?.data as any).actions.droppedAttach).toEqual([])
   })
 
   it('shows the planner its own earlier decisions and recently detached groups', async () => {
@@ -576,6 +617,153 @@ describe('W138 item 4: detach churn guard and planner history', () => {
     const second = h.plannerCalls[1]!.input as any
     expect(second.recentDecisions.length).toBeGreaterThanOrEqual(1)
     expect(second.recentDecisions[0]).toMatchObject({ trigger: 'after-fold', changed: false })
+  })
+})
+
+describe('W138 follow-up 1: planner time limits cover group walk and full answer', () => {
+  it('succeeds through two silent group members then a healthy one with the default budget', async () => {
+    const { default: LlmRuntime } = await import('@deepseek-ai/dsh-llm')
+    const calls: string[] = []
+    const liveChunks = [
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'block-end', index: 0, block: { type: 'text', text: '{"note":"ok"}' } },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ]
+    class GroupAdapter extends LlmAdapter {
+      stream(options: { provider: string; signal?: AbortSignal }) {
+        calls.push(options.provider)
+        if (options.provider === 'silent1' || options.provider === 'silent2') {
+          const signal = options.signal
+          return (async function* () {
+            await new Promise<never>((_, reject) => {
+              const stop = (): void => { reject(signal?.reason ?? new Error('aborted')) }
+              if (signal?.aborted === true) { stop(); return }
+              signal?.addEventListener('abort', stop, { once: true })
+            })
+          })()
+        }
+        return (async function* () { yield* liveChunks as never })()
+      }
+    }
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    ctx.llm.registerAdapter(['silent1', 'silent2', 'healthy'], new GroupAdapter())
+    ctx.provide('modelChains', {
+      declared: (id: string) => id === 'free',
+      resolve: (id: string) => id === 'free'
+        ? {
+          id,
+          links: [
+            { provider: 'silent1', model: 'a' },
+            { provider: 'silent2', model: 'b' },
+            { provider: 'healthy', model: 'c' },
+          ],
+        }
+        : undefined,
+    } as never)
+    const settings = readToolOptimizationSettings({})
+    expect(settings.timeoutMs).toBeGreaterThanOrEqual(settings.firstByteTimeoutMs * 4 + 60_000)
+    expect(settings.idleTimeoutMs).toBeGreaterThanOrEqual(30_000)
+    const planner = createLlmPlanner(ctx as never, settings)
+    vi.useFakeTimers()
+    try {
+      const pending = planner({} as PlannerInput, { provider: 'silent1', model: 'a', chain: 'free' })
+        .then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error }))
+      await vi.advanceTimersByTimeAsync(41_000)
+      const outcome = await pending
+      expect(outcome.ok).toBe(true)
+      if (outcome.ok) expect(outcome.value).toBe('{"note":"ok"}')
+      expect(calls).toEqual(['silent1', 'silent2', 'healthy'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('W138 follow-up 2: structured failure classification', () => {
+  it('keeps a normal diagnostic for a non-chain failure whose message mentions chain:free', async () => {
+    let calls = 0
+    const h = await mount({
+      document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
+      planner: async () => {
+        calls += 1
+        throw Object.assign(new Error('tool-optimization planner failed on every link: chain:free round 1: timeout'), { code: 'TIMEOUT' })
+      },
+    })
+    const root = rootSession('f-timeout', 'orchestrator', h.clock)
+    h.addAgent(root)
+    h.emit(root, 'compaction/end', { compactionId: 'f1' })
+    await h.flush()
+    expect(calls).toBe(1)
+    expect(h.ctx.diagnostics.some((entry: { kind?: string }) => entry.kind === 'tool-optimization/failed')).toBe(true)
+    const telemetry = root.events.find((event: FakeEvent) => event.type === 'tool-optimization/telemetry')
+    expect(telemetry?.data).toMatchObject({ ok: false, modelCall: true })
+    expect((telemetry?.data as any).resetAt).toBeUndefined()
+    // Not blocked for 15 minutes: a changed surface retries immediately.
+    h.clock.now += 1_000
+    h.attachedRef.attached = ['fleet']
+    h.emit(root, 'tool-groups/change', { attached: ['fleet'] })
+    h.emit(root, 'compaction/end', { compactionId: 'f2' })
+    await h.flush()
+    expect(calls).toBe(2)
+  })
+
+  it('treats MODEL_CHAIN_EXHAUSTED as free-unavailable without relying on message words', async () => {
+    const h = await mount({
+      document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
+      planner: async () => {
+        throw Object.assign(new Error('all route links failed'), { code: MODEL_CHAIN_EXHAUSTED_CODE })
+      },
+    })
+    const root = rootSession('f-exhausted', 'orchestrator', h.clock)
+    h.addAgent(root)
+    h.emit(root, 'compaction/end', { compactionId: 'f1' })
+    await h.flush()
+    expect(h.ctx.diagnostics).toHaveLength(0)
+    const telemetry = root.events.find((event: FakeEvent) => event.type === 'tool-optimization/telemetry')
+    expect(telemetry?.data).toMatchObject({
+      ok: false,
+      route: 'chain:free',
+      resetAt: h.clock.now + DEFAULT_TOOL_OPTIMIZATION_SETTINGS.freeUnavailableCooldownMs,
+    })
+  })
+
+  it('carries the structured failure code on the planner error and does not retry an exhausted chain', async () => {
+    let calls = 0
+    const ctx: any = {
+      get: (name: string) => name === 'llm' ? {
+        stream() {
+          calls += 1
+          let emitted = false
+          return {
+            [Symbol.asyncIterator]() {
+              return {
+                async next() {
+                  if (emitted) return { done: true as const, value: undefined }
+                  emitted = true
+                  return {
+                    done: false as const,
+                    value: {
+                      type: 'finish',
+                      reason: {
+                        kind: 'error',
+                        failure: { message: 'all route links failed', code: MODEL_CHAIN_EXHAUSTED_CODE },
+                      },
+                    },
+                  }
+                },
+              }
+            },
+          }
+        },
+      } : undefined,
+    }
+    const planner = createLlmPlanner(ctx, readToolOptimizationSettings({}))
+    const error = await planner({} as PlannerInput, { provider: '', model: '', chain: 'free' })
+      .catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(Error)
+    expect(calls).toBe(1)
+    expect((error as { code?: string }).code).toBe(MODEL_CHAIN_EXHAUSTED_CODE)
   })
 })
 
