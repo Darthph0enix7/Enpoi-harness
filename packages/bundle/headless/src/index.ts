@@ -16,7 +16,7 @@ import z from '@deepseek-ai/schemastery'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
-import { installModelSelection } from '@deepseek-ai/dsh-agent'
+import { installModelSelection, liveDefaultModelOptions, type DefaultModelSelectionSource } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-fs'
 import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -361,20 +361,10 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
   }
 
   const selection = defaultModel.currentSelection()
-  const stored = (defaultModel as { currentStoredSelection?: () => typeof selection }).currentStoredSelection?.()
-  const agentOptions: AgentOptions = {
-    ...selection,
-    ...stored !== undefined && stored.provider === '' && stored.model === '' && stored.chain !== undefined
-      ? {
-        groupIntent: () => ({
-          provider: '',
-          model: '',
-          chain: stored.chain as string,
-          ...stored.reasoningEffort === undefined ? {} : { reasoningEffort: stored.reasoningEffort },
-        }),
-      }
-      : {},
-  }
+  const agentOptions: AgentOptions = liveDefaultModelOptions(
+    ctx,
+    defaultModel as unknown as DefaultModelSelectionSource,
+  )
   // This bundle composes no preset roster, so the model-facing rows sit in the
   // host plane and the agent reads them from the global layer. A deployment
   // that DOES configure one has to join it here first
@@ -383,7 +373,15 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
     // A resumed Session continues with this run's configured model.
     if (config.sessionId !== undefined) {
       const previous = agent.model.current()
-      const configured = { ...selection }
+      const intent = agentOptions.groupIntent?.()
+      const configured = intent === undefined || intent === null
+        ? { ...selection }
+        : {
+          provider: '',
+          model: '',
+          chain: intent.chain as string,
+          ...intent.reasoningEffort === undefined ? {} : { reasoningEffort: intent.reasoningEffort },
+        }
       if (configured.reasoningEffort === undefined && previous !== undefined
         && previous.provider === configured.provider && previous.model === configured.model
         && previous.reasoningEffort !== undefined) {

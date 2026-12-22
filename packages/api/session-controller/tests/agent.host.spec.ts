@@ -318,6 +318,29 @@ describe('ApiSession model selection', () => {
     expect(agents.selectionFor(deleted).current).toEqual({ provider: 'fixture', model: 'fixture-model' })
   })
 
+  it('builds live default options with a cooling-aware resolver', async () => {
+    const { ctx, agents } = await harness()
+    let cooling = false
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { id, links: [{ provider: 'kilo', model: 'alpha' }, { provider: 'kilo', model: 'beta' }] }
+        : undefined,
+    } as never)
+    ctx.provide('llm', {
+      listProviders: () => [],
+      routeHealth: () => cooling ? [{ provider: 'kilo', model: 'alpha', coolingUntil: Date.now() + 60_000 }] : [],
+    } as never)
+    Object.assign(ctx.agentDefaultModel, {
+      currentSelection: () => ({ provider: 'kilo', model: 'alpha', chain: 'free' }),
+      currentStoredSelection: () => ({ provider: '', model: '', chain: 'free' }),
+    })
+    const options = agents.agentOptions()
+    expect(options.resolveGroupHead?.('free')).toEqual({ provider: 'kilo', model: 'alpha' })
+    cooling = true
+    expect(options.resolveGroupHead?.('free')).toEqual({ provider: 'kilo', model: 'beta' })
+    expect(options.groupIntent?.()).toEqual({ provider: '', model: '', chain: 'free' })
+  })
+
   it('supplies the stored group intent to the agent loop only for a group-only default', async () => {
     const { ctx, agents } = await harness()
     let stored: { provider: string; model: string; chain?: string; reasoningEffort?: string } = {

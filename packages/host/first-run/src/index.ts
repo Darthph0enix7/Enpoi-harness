@@ -84,7 +84,7 @@ export const ORCHESTRATION_NAMESPACE = 'enpoi-orchestration'
  * existing install carrying an older marker runs the migration and records the
  * new value, so a later operator pick is never rewritten on a subsequent boot.
  */
-export const FIRST_RUN_SEED_VERSION = '2026-12-22.1'
+export const FIRST_RUN_SEED_VERSION = '2026-12-22.2'
 
 /** Plugin config: the seeded route, and the marker read back on later boots. */
 export interface Config {
@@ -377,10 +377,12 @@ function isSeedOwnedFreeModel(model: unknown, configured: readonly string[]): mo
 /**
  * Rewrite seed-owned default rows to group-only. A row is seed-owned only when
  * it names the seeded keyless provider, a free model, and the shipped free
- * group; it then keeps only the group id. An operator's provider, paid model,
- * another group, or a deliberate single-model pick is left untouched. A
- * seed-owned free row whose `chain` is missing cannot be told apart from a
- * deliberate single free pick, so it is left alone and reported.
+ * group; it then keeps only the group id. The default seat also rewrites a
+ * chainless free kilo row because older builds treated that exact row as the
+ * Free group (`implicitFree`), keeping any reasoning effort. An operator's
+ * provider, paid model, another group, or a deliberate single-model pick made
+ * after this migration is left untouched. A chainless free persona row is
+ * still left alone and reported.
  * @param settings - live settings service.
  * @param options - seeded provider, group id, extra model ids, and logger.
  * @returns true when at least one row was rewritten.
@@ -407,7 +409,13 @@ export async function migrateGroupOnlyDefaults(
         await settings.update('agent-default-model', { provider: '', model: '', chain: options.chain })
         wrote = true
       }
-    } else if (!filled(seat.chain)) ambiguous.push('agent-default-model')
+    } else if (!filled(seat.chain)) {
+      // Older builds' implicitFree treated this exact chainless free kilo row
+      // as the Free group, so it migrates to the group-only form; the partial
+      // patch keeps any operator-chosen reasoningEffort.
+      await settings.update('agent-default-model', { provider: '', model: '', chain: options.chain })
+      wrote = true
+    }
   }
   const personas = recordOf(recordOf(settings.describeNamespace(ORCHESTRATION_NAMESPACE)?.user)?.personas)
   if (personas !== undefined) {

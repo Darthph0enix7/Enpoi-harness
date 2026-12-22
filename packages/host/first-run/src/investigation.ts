@@ -16,7 +16,7 @@ import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
+import { liveDefaultModelOptions, type Agent, type AgentHandle, type DefaultModelSelectionSource } from '@deepseek-ai/dsh-agent'
 // Empty type imports carry the `agents`, `agentPresets`, `sessionTitle`, and
 // `session/event` merges read below.
 import type {} from '@deepseek-ai/dsh-agent'
@@ -266,6 +266,29 @@ function investigationRoute(
   }
 }
 
+/**
+ * Build the live Agent options for one investigation session. A blank
+ * provider/model with a chain follows the group's first ready member on every
+ * request and records the group intent; an explicit route stays concrete.
+ * @param ctx - context exposing the optional group/health services.
+ * @param options - investigation route options.
+ * @returns live Agent options.
+ */
+export function investigationAgentOptions(
+  ctx: Context,
+  options: { provider: string; model: string; chain?: string | undefined },
+): ReturnType<typeof liveDefaultModelOptions> {
+  const groupOnly = options.provider === '' && options.model === '' && options.chain !== undefined
+  const current = () => investigationRoute(ctx, options.provider, options.model, options.chain)
+  const source: DefaultModelSelectionSource = {
+    currentSelection: () => ({ ...current() }),
+    currentStoredSelection: () => groupOnly
+      ? { provider: '', model: '', chain: options.chain as string }
+      : { ...current() },
+  }
+  return liveDefaultModelOptions(ctx, source)
+}
+
 /** Normalize an abort reason into an Error without replacing a real one. */
 function abortError(reason: unknown): Error {
   return reason instanceof Error ? reason : new Error(String(reason))
@@ -397,12 +420,7 @@ export async function runSystemInvestigation(
       sessionId,
       signal,
       meta: { cwd: options.workspace, agentPreset: preset.id },
-      agentOptions: {
-        ...investigationRoute(options.ctx, options.provider, options.model, options.chain),
-        ...options.provider === '' && options.model === '' && options.chain !== undefined
-          ? { groupIntent: () => ({ provider: '', model: '', chain: options.chain as string }) }
-          : {},
-      },
+      agentOptions: investigationAgentOptions(options.ctx, options),
       setup: async (agentCtx) => {
         await presets.mount(agentCtx, preset.id)
       },

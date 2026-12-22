@@ -474,6 +474,7 @@ describe('runSystemInvestigation', () => {
 describe('runSystemInvestigation group-only route', () => {
   it('resolves the free group head live and skips cooling members', async () => {
     const test = run({ writeOnAttempt: () => true })
+    let cooling = true
     test.ctx.provide('modelChains', {
       resolve: (id: string) => id === 'free'
         ? { id, links: [
@@ -483,7 +484,10 @@ describe('runSystemInvestigation group-only route', () => {
         : undefined,
     } as never)
     test.ctx.provide('llm', {
-      routeHealth: () => [{ provider: 'kilo', model: 'cooling/free', coolingUntil: Date.now() + 60_000 }],
+      listProviders: () => [],
+      routeHealth: () => cooling
+        ? [{ provider: 'kilo', model: 'cooling/free', coolingUntil: Date.now() + 60_000 }]
+        : [],
     } as never)
     await runSystemInvestigation({
       ctx: test.ctx,
@@ -501,8 +505,14 @@ describe('runSystemInvestigation group-only route', () => {
       model: 'ready/free',
       chain: 'free',
     })
-    expect((createOptions['agentOptions'] as { groupIntent?: () => unknown }).groupIntent?.())
-      .toEqual({ provider: '', model: '', chain: 'free' })
+    const agentOptions = createOptions['agentOptions'] as {
+      groupIntent?: () => unknown
+      resolveGroupHead?: (chain: string) => unknown
+    }
+    expect(agentOptions.groupIntent?.()).toEqual({ provider: '', model: '', chain: 'free' })
+    expect(agentOptions.resolveGroupHead?.('free')).toEqual({ provider: 'kilo', model: 'ready/free' })
+    cooling = false
+    expect(agentOptions.resolveGroupHead?.('free')).toEqual({ provider: 'kilo', model: 'cooling/free' })
     await test.ctx.fiber.dispose()
   })
 })

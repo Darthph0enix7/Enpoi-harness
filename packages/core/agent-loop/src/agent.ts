@@ -20,7 +20,7 @@ import type {
   PreStepDecision,
   RequestErrorAction,
 } from '@deepseek-ai/dsh-agent'
-import { AgentModel, agentEvents, assembleContextFor } from '@deepseek-ai/dsh-agent'
+import { AgentModel, agentEvents, assembleContextFor, isGroupOnlySelection } from '@deepseek-ai/dsh-agent'
 import type {
   AnsweringLink, GenerateOptions, LlmCallConfig, Message, ModelChainLink, ModelChainResolver, PreparedLlmCall,
   ResolvedRetryPolicy,
@@ -1199,6 +1199,33 @@ export class ReactLoopAgent implements Agent {
     config: LlmCallConfig,
     preparedCall: PreparedLlmCall,
   ): void {
+    const durable = this.model.recordedSelection()
+    // A group-only selection is never replaced by the member that happened to
+    // answer or by the link this step fell back to. While the group still has
+    // members the durable intent stays group-only; only a group that is gone
+    // or empty records the concrete fallback route (without the dead chain).
+    if (durable !== null && isGroupOnlySelection(durable)) {
+      let hasMembers = false
+      try {
+        const service = this.ctx.get('modelChains') as ModelChainResolver | undefined
+        const resolved = service?.resolve?.(durable.chain)
+        hasMembers = (resolved?.links?.length ?? 0) > 0
+      } catch {
+        hasMembers = false
+      }
+      if (hasMembers) return
+      if (config.provider === '' || config.model === '') return
+      const fallbackEffort = preparedCall.adapterDefaults.reasoningEffort === true
+        ? undefined
+        : config.reasoningEffort
+      const healed: ModelSelection = {
+        provider: config.provider,
+        model: config.model,
+        ...fallbackEffort === undefined ? {} : { reasoningEffort: fallbackEffort },
+      }
+      this.model.select(healed)
+      return
+    }
     const recorded = this.model.current()
     if (recorded === undefined
       || recorded.provider !== selection.provider || recorded.model !== selection.model

@@ -4,7 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { AgentOptions } from '@deepseek-ai/dsh-agent'
+import { liveDefaultModelOptions, type AgentOptions, type DefaultModelSelectionSource } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import { boundContextSummary, createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
@@ -55,23 +55,10 @@ function resolveRequest(ctx: Context, input: WebhookSessionRequest): ResolvedWeb
   }
   let agentOptions: AgentOptions
   if (model === undefined) {
-    const selection = ctx.agentDefaultModel.currentSelection()
-    const stored = (ctx.agentDefaultModel as {
-      currentStoredSelection?: () => typeof selection
-    }).currentStoredSelection?.()
-    agentOptions = {
-      ...selection,
-      ...stored !== undefined && stored.provider === '' && stored.model === '' && stored.chain !== undefined
-        ? {
-          groupIntent: () => ({
-            provider: '',
-            model: '',
-            chain: stored.chain as string,
-            ...stored.reasoningEffort === undefined ? {} : { reasoningEffort: stored.reasoningEffort },
-          }),
-        }
-        : {},
-    }
+    agentOptions = liveDefaultModelOptions(
+      ctx,
+      ctx.agentDefaultModel as unknown as DefaultModelSelectionSource,
+    )
   } else {
     const modelRecord = model as Record<string, unknown>
     const provider = requiredString(modelRecord, 'provider')

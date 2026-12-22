@@ -6,7 +6,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import AgentRegistry from '@deepseek-ai/dsh-agent'
+import AgentRegistry, { liveDefaultModelOptions } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import LlmRuntime, { LLM_CHAIN_SWITCHED_EVENT, MODEL_CHAIN_EXHAUSTED_CODE, createUserMessage, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
@@ -512,5 +512,92 @@ describe('group effort header match', () => {
     expect(header?.type === 'request/header' && header.data.header.config.reasoningEffort).toBe('high')
     expect(header?.type === 'request/header' && header.data.header.adapterDefaults?.reasoningEffort).toBe(true)
     expect(adapter.requests[0]?.reasoningEffort).toBe('high')
+  })
+})
+
+describe('group-only selection rescue', () => {
+  it('keeps the group-only selection when an unusable head falls back to another member', async () => {
+    const adapter = new DeadRouteAdapter([textResponse('ok')], new Set(['alpha']))
+    const ctx = await harness(adapter)
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { id, links: [{ provider: 'mock', model: 'alpha' }, { provider: 'mock', model: 'beta' }] }
+        : undefined,
+    } satisfies ModelChainResolver)
+    const agent = await ctx.agentLoop.create(SessionId('group-rescue-members'), {
+      provider: 'mock',
+      model: 'alpha',
+      chain: 'free',
+      groupIntent: () => ({ provider: '', model: '', chain: 'free' }),
+      resolveGroupHead: () => ({ provider: 'mock', model: 'beta' }),
+    })
+    send(agent)
+    await agent.whenIdle()
+    const events = agent.session.snapshotEvents()
+    const selections = events.filter(event => event.type === 'model/selection')
+    expect(selections).toHaveLength(1)
+    expect(selections[0]?.data).toEqual({ provider: '', model: '', chain: 'free' })
+    expect(events.find(event => event.type === 'request/header')).toMatchObject({
+      data: { header: { config: { provider: 'mock', model: 'beta', chain: 'free' } } },
+    })
+    expect(agent.model.current()).toMatchObject({ provider: 'mock', model: 'beta', chain: 'free' })
+  })
+
+  it('records the concrete fallback route when the group itself is empty', async () => {
+    const adapter = new DeadRouteAdapter([textResponse('ok')], new Set(['alpha']))
+    const ctx = await harness(adapter)
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'ghost' ? { id, links: [] } : undefined,
+    } satisfies ModelChainResolver)
+    const { agent } = await ctx.agents.create({
+      sessionId: SessionId('group-rescue-empty'),
+      agentOptions: {
+        provider: 'mock',
+        model: 'beta',
+        chain: 'ghost',
+        resolveGroupHead: (chain: string) => chain === 'ghost'
+          ? { provider: 'mock', model: 'alpha' }
+          : undefined,
+      },
+      setup: (_ctx, created) => {
+        created.model.select({ provider: '', model: '', chain: 'ghost' })
+      },
+    })
+    send(agent)
+    await agent.whenIdle()
+    const selections = agent.session.snapshotEvents().filter(event => event.type === 'model/selection')
+    expect(selections.at(-1)?.data).toEqual({ provider: 'mock', model: 'beta' })
+  })
+})
+
+describe('live default model options', () => {
+  it('starts the second request at another member once the first is cooling', async () => {
+    const adapter = new MockAdapter([textResponse('first'), textResponse('second')])
+    const ctx = await harness(adapter)
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { id, links: [{ provider: 'mock', model: 'alpha' }, { provider: 'mock', model: 'beta' }] }
+        : undefined,
+    } satisfies ModelChainResolver)
+    const source = {
+      currentSelection: () => ({ provider: 'mock', model: 'alpha', chain: 'free' }),
+      currentStoredSelection: () => ({ provider: '', model: '', chain: 'free' }),
+    }
+    const options = liveDefaultModelOptions(ctx, source)
+    const agent = await ctx.agentLoop.create(SessionId('live-group-options'), options)
+    send(agent)
+    await agent.whenIdle()
+    expect(adapter.requests.map(request => request.model)).toEqual(['alpha'])
+    vi.spyOn(ctx.llm, 'routeHealth').mockReturnValue([
+      { provider: 'mock', model: 'alpha', coolingUntil: Date.now() + 60_000 },
+    ] as never)
+    send(agent)
+    await agent.whenIdle()
+    expect(adapter.requests.map(request => request.model)).toEqual(['alpha', 'beta'])
+    expect(agent.session.snapshotEvents().find(event => event.type === 'request/header')).toMatchObject({
+      data: { header: { config: { provider: 'mock', model: 'alpha', chain: 'free' } } },
+    })
+    expect(agent.session.snapshotEvents().filter(event => event.type === 'model/selection'))
+      .toHaveLength(1)
   })
 })

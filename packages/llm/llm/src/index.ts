@@ -461,6 +461,20 @@ const CHAIN_TERMINAL_CODES: ReadonlySet<string> = new Set([POLICY_REFUSAL_CODE])
  * `PROVIDER_POOL_EXHAUSTED` joins `RATE_LIMIT` because a credential pool also
  * refuels over time.
  */
+const CHAIN_TRANSIENT_CODES: ReadonlySet<string> = new Set([
+  'RATE_LIMIT',
+  'QUOTA',
+  ACCOUNT_QUOTA_EXCEEDED_CODE,
+  'SERVER',
+  'TIMEOUT',
+  'TRANSPORT',
+  'PROVIDER_POOL_EXHAUSTED',
+  'PROVIDER_MODEL_OUTAGE',
+  STREAM_CLOSED_CODE,
+  STREAM_CUT_CODE,
+  EMPTY_RESPONSE_CODE,
+])
+
 /**
  * Choose one member's effort under the group rule: the operator's chosen
  * effort when this model offers it, otherwise the group link's own effort when
@@ -481,20 +495,6 @@ function chooseMemberEffort(
   if (linkEffort !== undefined && offers(linkEffort)) return linkEffort
   return undefined
 }
-
-const CHAIN_TRANSIENT_CODES: ReadonlySet<string> = new Set([
-  'RATE_LIMIT',
-  'QUOTA',
-  ACCOUNT_QUOTA_EXCEEDED_CODE,
-  'SERVER',
-  'TIMEOUT',
-  'TRANSPORT',
-  'PROVIDER_POOL_EXHAUSTED',
-  'PROVIDER_MODEL_OUTAGE',
-  STREAM_CLOSED_CODE,
-  STREAM_CUT_CODE,
-  EMPTY_RESPONSE_CODE,
-])
 
 /** Failures whose repeated appearance across one provider's members is a provider-wide gate. */
 const CHAIN_PROVIDER_WIDE_CODES: ReadonlySet<string> = new Set([
@@ -2069,29 +2069,25 @@ export class LlmRuntime extends TypertRemoteService {
     const chainId = (proposed as LlmCallConfig & { chain?: string }).chain
     let proposedForResolve: LlmCallConfig = proposed
     let chainEffortFromOperator = false
+    let resolvedChain: ResolvedModelChain | undefined
     if (chainId !== undefined) {
-      // A group request never fails because of an effort: apply the member
-      // rule to the start member too, so the logged header matches what this
-      // member is sent and an unsupported operator effort falls back instead
-      // of ending the turn before the group is tried.
-      let linkEffort: ReasoningEffortId | undefined
-      let groupResolved = false
-      try {
-        const resolvedChain = await this.resolveChain(chainId, signal)
-        if (resolvedChain !== undefined && resolvedChain.links.length > 0) {
-          groupResolved = true
-          const link = resolvedChain.links.find(candidate => candidate.provider === provider && candidate.model === model)
-          linkEffort = link?.effort === undefined ? undefined : ReasoningEffortId(link.effort)
-        }
-      } catch {
-        groupResolved = false
-      }
-      if (groupResolved) {
-        const chosen = chooseMemberEffort(proposed.reasoningEffort, linkEffort, modelInfo.reasoning)
-        const { reasoningEffort: _proposedEffort, ...withoutEffort } = proposed
-        proposedForResolve = chosen === undefined ? withoutEffort : { ...withoutEffort, reasoningEffort: chosen }
-        chainEffortFromOperator = proposed.reasoningEffort !== undefined && chosen === proposed.reasoningEffort
-      }
+      // Resolve the group once for this prepare/stream pair. Any request
+      // carrying a chain never fails because of an effort: an unsupported
+      // operator effort falls back to the member default, and an unresolved
+      // group (cold start, deleted or empty) also uses the member default.
+      resolvedChain = await this.resolveChain(chainId, signal)
+      const linkEffort = resolvedChain?.links.find(candidate =>
+        candidate.provider === provider && candidate.model === model)?.effort
+      const chosen = resolvedChain === undefined
+        ? undefined
+        : chooseMemberEffort(
+          proposed.reasoningEffort,
+          linkEffort === undefined ? undefined : ReasoningEffortId(linkEffort),
+          modelInfo.reasoning,
+        )
+      const { reasoningEffort: _proposedEffort, ...withoutEffort } = proposed
+      proposedForResolve = chosen === undefined ? withoutEffort : { ...withoutEffort, reasoningEffort: chosen }
+      chainEffortFromOperator = proposed.reasoningEffort !== undefined && chosen === proposed.reasoningEffort
     }
     const resolved = this.resolveCallWithInfo(proposedForResolve, modelInfo)
     const resolvedConfig = deepFreeze(structuredClone(resolved.config))
@@ -2145,6 +2141,7 @@ export class LlmRuntime extends TypertRemoteService {
           config: resolvedConfig,
           modelInfo,
           dispatch: options => adapterCall.stream(options),
+          ...chainId === undefined ? {} : { chainId, chain: resolvedChain },
         })
       },
     })
@@ -2737,7 +2734,11 @@ export class LlmRuntime extends TypertRemoteService {
     prepared?: PreparedDispatch,
   ): AsyncGenerator<StreamChunk> {
     const blankSelection = (options.provider ?? '').length === 0 && (options.model ?? '').length === 0
-    const chain = options.chain === undefined ? undefined : await this.resolveChain(options.chain, options.signal)
+    const chain = options.chain === undefined
+      ? undefined
+      : prepared?.chainId === options.chain
+        ? prepared.chain
+        : await this.resolveChain(options.chain, options.signal)
     if (chain === undefined) {
       if (blankSelection) {
         // A group-only selection has no route of its own to fall back to, and
@@ -3390,7 +3391,39 @@ export class LlmRuntime extends TypertRemoteService {
     arm()
     if (caller?.aborted === true) controller.abort(caller.reason)
     else caller?.addEventListener('abort', abortFromCaller, { once: true })
-    const effort = await this.selectLinkEffort(options, link, controller.signal)
+    let effort: ReasoningEffortId | undefined
+    try {
+      effort = await Promise.race([
+        this.selectLinkEffort(options, link, controller.signal),
+        stallPromise,
+        new Promise<never>((_, reject) => {
+          if (controller.signal.aborted) reject(controller.signal.reason)
+          else controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true })
+        }),
+      ])
+    } catch (error: unknown) {
+      disarm()
+      if (stalled !== undefined) {
+        return {
+          kind: 'failed',
+          failure: { message: stalled.message, code: stalled.code },
+          retryable: caller?.aborted !== true,
+        }
+      }
+      return {
+        kind: 'failed',
+        failure: normalizeLlmFailure(caller?.aborted === true ? caller.reason : error),
+        retryable: false,
+      }
+    }
+    // The start member's prepared config carries the model default that the
+    // group rule also selected when no operator/link effort applies; reuse it
+    // so the registration-bound prepared dispatch stays valid and what is sent
+    // matches the logged header.
+    if (effort === undefined && prepared !== undefined
+      && prepared.config.provider === link.provider && prepared.config.model === link.model) {
+      effort = prepared.config.reasoningEffort
+    }
     const linkRequest = this.linkRequest(options, link, effort, controller.signal, { firstByteMs, idleMs })
     // A prepared dispatch serves only the exact config it prepared. A link can
     // change effort or sampling, so any mismatch dispatches fresh.
@@ -3681,6 +3714,10 @@ interface PreparedDispatch {
   readonly config: LlmCallConfig
   readonly modelInfo: LlmResolvedModelInfo
   readonly dispatch: (options: GenerateOptions) => AsyncIterable<StreamChunk>
+  /** Group id resolved during prepare, when the prepared config carried one. */
+  readonly chainId?: string
+  /** Resolution of {@link chainId}; undefined means it resolved no usable links. */
+  readonly chain?: ResolvedModelChain | undefined
 }
 
 export default LlmRuntime

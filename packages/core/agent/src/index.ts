@@ -21,8 +21,9 @@ import { turnBoundaryProjectionDefinition } from './projection.ts'
 export * from './runtime-types.ts'
 export * from './types.ts'
 export {
-  AgentModel, isGroupOnlySelection, modelSelectionProjectionDefinition, installModelSelection,
+  AgentModel, isGroupOnlySelection, liveDefaultModelOptions, modelSelectionProjectionDefinition, installModelSelection,
 } from './model-selection.ts'
+export type { DefaultModelSelectionSource, LiveModelOptionsContext } from './model-selection.ts'
 export type { ModelSelectionProjectionState, ModelSelectionRef } from './model-selection.ts'
 export type * from './projection.ts'
 export * from './consumed-work.ts'

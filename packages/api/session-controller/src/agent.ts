@@ -10,7 +10,7 @@ import type {
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
-import { isGroupOnlySelection } from '@deepseek-ai/dsh-agent'
+import { isGroupOnlySelection, liveDefaultModelOptions, type DefaultModelSelectionSource } from '@deepseek-ai/dsh-agent'
 import { resolveGroupRouteHead } from '@deepseek-ai/dsh-util-values'
 import type { SessionInspection } from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
@@ -764,47 +764,10 @@ export class ApiSessionAgentController {
 
   /** Live AgentOptions shared by created, resumed, and forked Sessions. */
   agentOptions(): AgentOptions {
-    const defaults = this.ctx.agentDefaultModel
-    const ctx = this.ctx
-    // A Session that records no selection or request follows default changes.
-    return {
-      get provider() { return defaults.currentSelection().provider },
-      get model() { return defaults.currentSelection().model },
-      get chain() { return defaults.currentSelection().chain },
-      get reasoningEffort() { return defaults.currentSelection().reasoningEffort },
-      groupIntent: () => {
-        const stored = (defaults as { currentStoredSelection?: () => ModelSelection }).currentStoredSelection?.()
-        if (stored === undefined || !isGroupOnlySelection(stored)) return null
-        return {
-          provider: '',
-          model: '',
-          chain: stored.chain,
-          ...stored.reasoningEffort === undefined
-            ? {}
-            : { reasoningEffort: ReasoningEffortId(stored.reasoningEffort) },
-        }
-      },
-      resolveGroupHead: (chain: string) => {
-        const head = resolveGroupRouteHead(ctx, chain)
-        if (head !== undefined) {
-          return {
-            provider: head.provider,
-            model: head.model,
-            ...(head.effort === undefined ? {} : { reasoningEffort: ReasoningEffortId(head.effort) }),
-          }
-        }
-        const fallback = defaults.currentSelection()
-        if (fallback.provider === '' || fallback.model === '') return undefined
-        return {
-          provider: fallback.provider,
-          model: fallback.model,
-          ...(fallback.chain === undefined ? {} : { chain: fallback.chain }),
-          ...(fallback.reasoningEffort === undefined
-            ? {}
-            : { reasoningEffort: fallback.reasoningEffort }),
-        }
-      },
-    }
+    return liveDefaultModelOptions(
+      this.ctx,
+      this.ctx.agentDefaultModel as unknown as DefaultModelSelectionSource,
+    )
   }
 
   /**

@@ -164,6 +164,31 @@ class DefaultOnlyAdapter extends ScriptedAdapter {
   }
 }
 
+/** {@link DefaultOnlyAdapter} that counts adapter preparation generations. */
+class CountingDefaultOnlyAdapter extends DefaultOnlyAdapter {
+  prepares = 0
+
+  override async prepareCall(provider: string, model: string, signal?: AbortSignal) {
+    this.prepares += 1
+    return super.prepareCall(provider, model, signal)
+  }
+}
+
+/** Adapter whose second metadata lookup never settles, to prove deadline failover. */
+class HangingMetadataAdapter extends LlmAdapter {
+  calls = 0
+
+  override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    this.calls += 1
+    if (this.calls > 1) return new Promise(() => {})
+    return Promise.resolve({ provider, id: model, name: model })
+  }
+
+  override async * stream(_options: GenerateOptions): AsyncIterable<StreamChunk> {
+    throw new Error('hanging metadata adapter must not be streamed')
+  }
+}
+
 /** {@link FailingAdapter} advertising only its own "standard" level. */
 class DefaultOnlyFailingAdapter extends FailingAdapter {
   override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
@@ -3348,5 +3373,111 @@ describe('shared chain deadlines, classification, and ledger (w106)', () => {
     }])
     ctx.llm.reportRouteSuccess('keeper-route', 'keeper-model')
     expect(ctx.llm.routeHealth()).toEqual([])
+  })
+})
+
+describe('prepared group effort and unresolved group', () => {
+  it('reuses the prepared start dispatch when the rule selects the model default', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const adapter = new CountingDefaultOnlyAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], adapter)
+    provideChains(ctx, id => id === 'prepared-default' ? {
+      id,
+      links: [{ provider: 'chain-a', model: 'm-a' }],
+    } : undefined)
+    captureStderr()
+    const prepared = await ctx.llm.prepareCall({
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'prepared-default',
+    } as never)
+    expect(prepared.config.reasoningEffort).toBe('standard')
+    expect(prepared.adapterDefaults.reasoningEffort).toBe(true)
+    const chunks = await collect(prepared.stream({
+      ...prepared.config,
+      chain: 'prepared-default',
+      messages: [],
+    }))
+    expect(chunks).toStrictEqual(SCRIPT)
+    expect(adapter.calls).toHaveLength(1)
+    expect(adapter.calls[0]?.reasoningEffort).toBe('standard')
+    // prepareCall resolved once and the chain reused that prepared dispatch.
+    expect(adapter.prepares).toBe(1)
+  })
+
+  it('bounds a hanging metadata lookup by the member deadline and fails over', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { firstByteTimeoutMs: 30, chainRetryBudgetMs: 0 })
+    const slow = new HangingMetadataAdapter()
+    const answering = new EffortScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], slow)
+    ctx.llm.registerAdapter(['chain-b'], answering)
+    provideChains(ctx, id => id === 'slow-metadata' ? {
+      id,
+      links: [
+        { provider: 'chain-a', model: 'm-a' },
+        { provider: 'chain-b', model: 'm-b' },
+      ],
+    } : undefined)
+    captureStderr()
+    const started = Date.now()
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'slow-metadata',
+      reasoningEffort: ReasoningEffortId('low'),
+      messages: [],
+    }))
+    expect(Date.now() - started).toBeLessThan(2_000)
+    expect(chunks).toEqual(answeredBy('chain-b', 'm-b'))
+    expect(answering.calls[0]?.reasoningEffort).toBe('low')
+  })
+
+  it('falls back to the member default when a chain cannot be resolved and resolves the group once', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const adapter = new CountingDefaultOnlyAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], adapter)
+    captureStderr()
+    const unresolved = await ctx.llm.prepareCall({
+      provider: 'chain-a',
+      model: 'm-a',
+      reasoningEffort: ReasoningEffortId('low'),
+      chain: 'missing-group',
+    } as never)
+    expect(unresolved.config.reasoningEffort).toBe('standard')
+    expect(unresolved.adapterDefaults.reasoningEffort).toBe(true)
+    // A concrete single model without a chain still rejects clearly.
+    await expect(ctx.llm.prepareCall({
+      provider: 'chain-a',
+      model: 'm-a',
+      reasoningEffort: ReasoningEffortId('low'),
+    })).rejects.toMatchObject({ code: 'UNSUPPORTED_REASONING_EFFORT' })
+
+    const ready = new CountingDefaultOnlyAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-r'], ready)
+    let resolves = 0
+    ctx.provide('modelChains', {
+      resolve: () => undefined,
+      resolveWhenReady: async (id: string) => {
+        resolves += 1
+        return id === 'ready-group'
+          ? { id, links: [{ provider: 'chain-r', model: 'm-r' }] }
+          : undefined
+      },
+    })
+    const prepared = await ctx.llm.prepareCall({
+      provider: 'chain-r',
+      model: 'm-r',
+      chain: 'ready-group',
+    } as never)
+    const chunks = await collect(prepared.stream({
+      ...prepared.config,
+      chain: 'ready-group',
+      messages: [],
+    }))
+    expect(chunks).toStrictEqual(SCRIPT)
+    expect(resolves).toBe(1)
   })
 })

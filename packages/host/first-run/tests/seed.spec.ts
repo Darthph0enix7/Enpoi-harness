@@ -343,6 +343,76 @@ describe('first-run seed marker', () => {
     await harness.ctx.fiber.dispose()
   })
 
+  it('migrates an old-marker chainless free kilo seat to the group and keeps its effort', async () => {
+    const harness = applyHarness({
+      'agent-default-model': {
+        provider: KILO_ROUTE_ID,
+        model: 'particle-ai/particle-1:free',
+        reasoningEffort: 'high',
+      },
+      'first-run': { seedVersion: '2026-12-22.1' },
+    }, '2026-12-22.1')
+    apply(harness.ctx, harness.config)
+    await vi.waitFor(() => { expect(harness.writes).toHaveLength(2) })
+    expect(harness.document['agent-default-model']).toEqual({
+      provider: '', model: '', chain: KILO_FREE_CHAIN_ID, reasoningEffort: 'high',
+    })
+    expect(harness.document['first-run']).toEqual({ seedVersion: FIRST_RUN_SEED_VERSION })
+    // A second boot with the new marker changes nothing.
+    const second = applyHarness({ ...harness.document }, FIRST_RUN_SEED_VERSION)
+    apply(second.ctx, second.config)
+    await settle()
+    expect(second.writes).toEqual([])
+    expect(second.document['agent-default-model']).toEqual({
+      provider: '', model: '', chain: KILO_FREE_CHAIN_ID, reasoningEffort: 'high',
+    })
+    await harness.ctx.fiber.dispose()
+    await second.ctx.fiber.dispose()
+  })
+
+  it('keeps a chainless free seat as a single model when the marker is current', async () => {
+    const harness = applyHarness({
+      'agent-default-model': {
+        provider: KILO_ROUTE_ID,
+        model: 'particle-ai/particle-1:free',
+        reasoningEffort: 'high',
+      },
+      'first-run': { seedVersion: FIRST_RUN_SEED_VERSION },
+    }, FIRST_RUN_SEED_VERSION)
+    apply(harness.ctx, harness.config)
+    await settle()
+    expect(harness.writes).toEqual([])
+    expect(harness.document['agent-default-model']).toEqual({
+      provider: KILO_ROUTE_ID,
+      model: 'particle-ai/particle-1:free',
+      reasoningEffort: 'high',
+    })
+    await harness.ctx.fiber.dispose()
+  })
+
+  it('never migrates paid or non-kilo chainless free rows', async () => {
+    const harness = applyHarness({
+      'agent-default-model': { provider: 'acme', model: 'particle-ai/particle-1:free' },
+      'first-run': { seedVersion: '2026-12-22.1' },
+    }, '2026-12-22.1')
+    apply(harness.ctx, harness.config)
+    await vi.waitFor(() => { expect(harness.writes).toHaveLength(1) })
+    expect(harness.document['agent-default-model']).toEqual({
+      provider: 'acme', model: 'particle-ai/particle-1:free',
+    })
+    const paid = applyHarness({
+      'agent-default-model': { provider: KILO_ROUTE_ID, model: 'kilo-auto/balanced' },
+      'first-run': { seedVersion: '2026-12-22.1' },
+    }, '2026-12-22.1')
+    apply(paid.ctx, paid.config)
+    await vi.waitFor(() => { expect(paid.writes).toHaveLength(1) })
+    expect(paid.document['agent-default-model']).toEqual({
+      provider: KILO_ROUTE_ID, model: 'kilo-auto/balanced',
+    })
+    await harness.ctx.fiber.dispose()
+    await paid.ctx.fiber.dispose()
+  })
+
   it('runs the group-only migration once and never touches a later member pick', async () => {
     // An existing install carries the old marker and a seeded row.
     const harness = applyHarness({
@@ -394,6 +464,15 @@ describe('first-run seed marker', () => {
       { ns: 'enpoi-orchestration', patch: { personas: {
         keeper: { provider: '', model: '', chain: 'free', reasoningEffort: 'low' },
       } } },
+    ])
+    // A chainless free kilo seat is the old implicitFree row: it migrates to
+    // the group and keeps its effort.
+    writes.length = 0
+    seat = { provider: 'kilo', model: 'particle-ai/particle-1:free', reasoningEffort: 'low' }
+    personas = {}
+    await expect(migrateGroupOnlyDefaults(settings, { provider: 'kilo', chain: 'free', logger })).resolves.toBe(true)
+    expect(writes).toEqual([
+      { ns: 'agent-default-model', patch: { provider: '', model: '', chain: 'free' } },
     ])
     // A paid model, another provider, another group, or a single-model pick
     // with no chain is never rewritten.

@@ -6,6 +6,7 @@ import type { LlmCallConfig } from '@deepseek-ai/dsh-llm'
 import type { Model, AgentOptions } from './runtime-types.ts'
 import type { ModelSelection } from './types.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { resolveGroupRouteHead } from '@deepseek-ai/dsh-util-values'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm/types'
 import type { Session, EpochHeader } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
@@ -136,6 +137,74 @@ export const modelSelectionProjectionDefinition: Required<ProjectionDefinition<'
     viewSchema: z.object({ lastUsed: selectionSchema, next: selectionSchema }),
     view: state => ({ lastUsed: state.lastUsed, next: state.pending ?? state.lastUsed }),
   },
+}
+
+/** A default-model service exposing the live selection and its stored form. */
+export interface DefaultModelSelectionSource {
+  /** Resolve the live default selection (current head, group id, effort). */
+  currentSelection(): ModelSelection
+  /** Read the stored default selection without resolving a group member. */
+  currentStoredSelection?(): ModelSelection
+}
+
+/** Minimal context exposing optional services for the live group resolver. */
+export interface LiveModelOptionsContext {
+  /** Read one service by name. */
+  get: (name: string) => unknown
+}
+
+/**
+ * Build live Agent options from a default-model source. The returned getters
+ * follow the source on every read, a stored group-only default supplies the
+ * durable group intent recorded at the first request, and the resolver picks
+ * the group's first ready member (skipping cooling routes) with the live
+ * default as fallback. Entry points use this one helper instead of spreading a
+ * selection resolved once.
+ * @param ctx - context exposing the optional `modelChains` and `llm` services.
+ * @param source - default-model service (or an equivalent live source).
+ * @returns AgentOptions with live route getters, group intent, and resolver.
+ */
+export function liveDefaultModelOptions(
+  ctx: LiveModelOptionsContext,
+  source: DefaultModelSelectionSource,
+): AgentOptions {
+  // Read once at construction so the default route is validated immediately;
+  // the getters stay live for later reads.
+  void source.currentSelection()
+  return {
+    get provider() { return source.currentSelection().provider },
+    get model() { return source.currentSelection().model },
+    get chain() { return source.currentSelection().chain },
+    get reasoningEffort() { return source.currentSelection().reasoningEffort },
+    groupIntent: () => {
+      const stored = source.currentStoredSelection?.()
+      if (stored === undefined || !isGroupOnlySelection(stored)) return null
+      return {
+        provider: '',
+        model: '',
+        chain: stored.chain,
+        ...stored.reasoningEffort === undefined ? {} : { reasoningEffort: stored.reasoningEffort },
+      }
+    },
+    resolveGroupHead: (chain: string) => {
+      const head = resolveGroupRouteHead(ctx, chain)
+      if (head !== undefined) {
+        return {
+          provider: head.provider,
+          model: head.model,
+          ...head.effort === undefined ? {} : { reasoningEffort: brandString<ReasoningEffortId>(head.effort) },
+        }
+      }
+      const fallback = source.currentSelection()
+      if (fallback.provider === '' || fallback.model === '') return undefined
+      return {
+        provider: fallback.provider,
+        model: fallback.model,
+        ...fallback.chain === undefined ? {} : { chain: fallback.chain },
+        ...fallback.reasoningEffort === undefined ? {} : { reasoningEffort: fallback.reasoningEffort },
+      }
+    },
+  }
 }
 
 /**

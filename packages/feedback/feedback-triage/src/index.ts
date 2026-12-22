@@ -16,7 +16,7 @@ import { mkdirSync, rmSync } from 'node:fs'
 import { Service } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
-import type { AgentHandle } from '@deepseek-ai/dsh-agent'
+import { liveDefaultModelOptions, type AgentHandle, type DefaultModelSelectionSource } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type {} from '@deepseek-ai/dsh-session'
@@ -225,12 +225,7 @@ export async function runFeedbackTriage(
       sessionId,
       signal: bound,
       meta: { cwd: options.workspace, agentPreset: preset.id },
-      agentOptions: {
-        ...resolveTriageRoute(ctx, options.provider, options.model, options.chain),
-        ...options.provider === '' && options.model === '' && options.chain !== undefined
-          ? { groupIntent: () => ({ provider: '', model: '', chain: options.chain as string }) }
-          : {},
-      },
+      agentOptions: triageAgentOptions(ctx, options),
       setup: async (agentCtx) => {
         await presets.mount(agentCtx, preset.id)
       },
@@ -363,6 +358,29 @@ export function resolveTriageRoute(
     model: model === '' ? FALLBACK_TRIAGE_ROUTE.model : model,
     ...chain === undefined ? {} : { chain },
   }
+}
+
+/**
+ * Build the live Agent options for one triage session. A blank provider/model
+ * with a chain follows the group's first ready member on every request and
+ * records the group intent; an explicit route stays concrete.
+ * @param ctx - context exposing the optional group/health services.
+ * @param options - triage route options.
+ * @returns live Agent options.
+ */
+export function triageAgentOptions(
+  ctx: Context,
+  options: Pick<TriageOptions, 'provider' | 'model' | 'chain'>,
+): ReturnType<typeof liveDefaultModelOptions> {
+  const groupOnly = options.provider === '' && options.model === '' && options.chain !== undefined
+  const current = () => resolveTriageRoute(ctx, options.provider, options.model, options.chain)
+  const source: DefaultModelSelectionSource = {
+    currentSelection: () => ({ ...current() }),
+    currentStoredSelection: () => groupOnly
+      ? { provider: '', model: '', chain: options.chain as string }
+      : { ...current() },
+  }
+  return liveDefaultModelOptions(ctx, source)
 }
 
 /** Config schema with the first-run system-analysis defaults. */

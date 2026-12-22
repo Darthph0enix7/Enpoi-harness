@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { buildTriagePrompt, Config, DEFAULT_TRIAGE_ROUTE, FeedbackTriageSession, parseTriage, resolveTriageRoute, TRIAGE_CATEGORIES } from '../src/index.ts'
+import { buildTriagePrompt, Config, DEFAULT_TRIAGE_ROUTE, FeedbackTriageSession, parseTriage, resolveTriageRoute, TRIAGE_CATEGORIES, triageAgentOptions } from '../src/index.ts'
 
 describe('buildTriagePrompt', () => {
   it('embeds the message, category, and sections and pins the contract', () => {
@@ -90,5 +90,29 @@ describe('resolveTriageRoute', () => {
     })
     // An explicit operator route stays concrete and configurable.
     expect(resolveTriageRoute(ctx, 'acme', 'paid', 'free')).toEqual({ provider: 'acme', model: 'paid', chain: 'free' })
+  })
+})
+
+describe('triageAgentOptions', () => {
+  it('builds live group options whose resolver moves to another member when the head is cooling', () => {
+    const ctx = new Context()
+    let cooling = false
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { id, links: [{ provider: 'kilo', model: 'alpha' }, { provider: 'kilo', model: 'beta' }] }
+        : undefined,
+    } as never)
+    ctx.provide('llm', {
+      listProviders: () => [],
+      routeHealth: () => cooling ? [{ provider: 'kilo', model: 'alpha', coolingUntil: Date.now() + 60_000 }] : [],
+    } as never)
+    const options = triageAgentOptions(ctx, { provider: '', model: '', chain: 'free' })
+    expect(options.provider).toBe('kilo')
+    expect(options.model).toBe('alpha')
+    expect(options.groupIntent?.()).toEqual({ provider: '', model: '', chain: 'free' })
+    cooling = true
+    expect(options.provider).toBe('kilo')
+    expect(options.model).toBe('beta')
+    expect(options.resolveGroupHead?.('free')).toEqual({ provider: 'kilo', model: 'beta' })
   })
 })
