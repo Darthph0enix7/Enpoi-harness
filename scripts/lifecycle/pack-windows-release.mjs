@@ -73,8 +73,52 @@ export function dereferenceLink(linkPath, options = {}) {
   return 'copied'
 }
 
+/**
+ * Build a map of `realpath(target) -> packageName` for every `@deepseek-ai/*`
+ * link sitting directly under `<root>/node_modules/@deepseek-ai/`. Any nested
+ * `.../node_modules/@deepseek-ai/<name>` symlink resolving to the exact same
+ * real target is redundant under Node's upward module resolution (the root
+ * copy is dereferenced once instead of duplicating every workspace package
+ * 10-15x across the tree).
+ */
+function rootWorkspaceLinkTargets(root, fsImpl) {
+  const targets = new Map()
+  const scopeDir = path.join(root, 'node_modules', '@deepseek-ai')
+  let names = []
+  try { names = fsImpl.readdirSync(scopeDir) } catch { return targets }
+  for (const name of names) {
+    const full = path.join(scopeDir, name)
+    let real
+    try { real = fsImpl.realpathSync(full) } catch { continue }
+    targets.set(`@deepseek-ai/${name}`, real)
+  }
+  return targets
+}
+
+/** Whether `linkPath` is a nested `node_modules/@deepseek-ai/<pkg>` link duplicated by root `node_modules/`. */
+function isRedundantNestedWorkspaceLink(root, linkPath, rootTargets, fsImpl) {
+  const rel = path.relative(root, linkPath).split(path.sep)
+  // Keep root `node_modules/@deepseek-ai/<pkg>` and the standalone TUI closure.
+  if (rel[0] === 'node_modules') return false
+  if (rel[0] === 'apps' && rel[1] === 'enpoi-tui') return false
+  if (rel.length < 4) return false
+  const pkg = rel[rel.length - 1]
+  const scope = rel[rel.length - 2]
+  const nm = rel[rel.length - 3]
+  if (nm !== 'node_modules' || !scope.startsWith('@')) return false
+  const rootReal = rootTargets.get(`${scope}/${pkg}`)
+  if (rootReal === undefined) return false
+  let linkReal
+  try { linkReal = fsImpl.realpathSync(linkPath) } catch { return false }
+  return linkReal === rootReal
+}
+
 /** Dereference every symlink under `root`; returns counts. */
 export function dereferenceTree(root, options = {}) {
+  const fsImpl = options.fs ?? fs
+  const rootTargets = options.dedupNestedWorkspaceLinks === false
+    ? new Map()
+    : rootWorkspaceLinkTargets(root, fsImpl)
   const before = findLinks(root)
   const buckets = new Map()
   for (const link of before) {
@@ -85,13 +129,25 @@ export function dereferenceTree(root, options = {}) {
   const topBuckets = [...buckets.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10)
   let copied = 0
   let brokenSkipped = 0
+  let deduped = 0
+  // Remove redundant nested workspace links BEFORE dereferencing root links,
+  // because once a root link is replaced by a real copy its realpath changes.
+  const toCopy = []
   for (const link of before) {
+    if (isRedundantNestedWorkspaceLink(root, link, rootTargets, fsImpl)) {
+      try { fsImpl.unlinkSync(link) } catch { fsImpl.rmSync(link, { force: true, recursive: false }) }
+      deduped += 1
+      continue
+    }
+    toCopy.push(link)
+  }
+  for (const link of toCopy) {
     const result = dereferenceLink(link, options)
     if (result === 'copied') copied += 1
     else brokenSkipped += 1
   }
   const remaining = findLinks(root)
-  return { linksFound: before.length, copied, brokenSkipped, remaining: remaining.length, remainingLinks: remaining, topBuckets }
+  return { linksFound: before.length, copied, deduped, brokenSkipped, remaining: remaining.length, remainingLinks: remaining, topBuckets }
 }
 
 /** Collect every regular file under `root` as zip entry descriptors. */
