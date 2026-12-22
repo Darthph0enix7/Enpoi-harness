@@ -31,11 +31,18 @@ fi
 
 cd "$APP"
 
+# Symlink-free copy mode also asks pnpm for a hoisted flat node_modules (no
+# junctions) so the Windows zip carries no links and packing stays linear.
+LINKER_FLAGS=()
+if [ "$COPY_LINKS" = 1 ]; then
+  LINKER_FLAGS=(--config.node-linker=hoisted)
+fi
+
 # 1. Full install for the compiler (tsx/typescript/tsdown); the 664 MB dev tree
 #    is transient and never shipped. Start clean: a previous --prod prune leaves
 #    pnpm's install state thinking the dev tree is present.
 rm -rf node_modules
-pnpm install --frozen-lockfile --ignore-scripts
+pnpm install --frozen-lockfile --ignore-scripts ${LINKER_FLAGS[@]+"${LINKER_FLAGS[@]}"}
 
 if [ "$COMPILE" = 1 ]; then
   pnpm run compile
@@ -43,7 +50,7 @@ fi
 
 # 2. Drop the dev tree: the shipped closure is the runtime dependencies only.
 rm -rf node_modules
-pnpm install --prod --frozen-lockfile --ignore-scripts
+pnpm install --prod --frozen-lockfile --ignore-scripts ${LINKER_FLAGS[@]+"${LINKER_FLAGS[@]}"}
 
 # 3. Link the harness workspace packages the compiled client imports statically.
 #    Relative links survive the release tarball; the packages resolve their own
