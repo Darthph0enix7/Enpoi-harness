@@ -554,79 +554,31 @@ function simulateWindow(
   /** One fold decision at the current checkpoint. */
   const decide = (kind: 'step' | 'turnEnd', currentTurn: number): void => {
     let measured = refreshProvider()
-    const hard = measured >= budget.hard
-    if (!hard && (kind !== 'turnEnd' || measured < budget.soft)) return
-    if (hard) {
-      const reliefChanged = applyStubRelief()
-      measured = refreshProvider()
-      if (reliefChanged && measured < budget.soft) return
-    }
-    let planSpans: {
-      seqs: number[]
-      compartmentRaw: number
-      rawProvider: number
-      projectedProvider: number
-      fromTurn: number
-      toTurn: number
-    }[] = []
-    let target = budget.target
-    let soft = budget.soft
-    let plannedFreed = 0
-    let protectedTail = 0
-    let tailAnalysis: ReturnType<typeof analyzeTail> | undefined
-    if (mode === 'old') {
-      const rawSurface = spanTokens(surface)
-      const basis = rawSurface + 10_000
-      const rawScale = basis > 0 && measured > 0 ? measured / basis : 1
-      const scale = Number.isFinite(rawScale) && rawScale >= 0.5 && rawScale <= 4 ? rawScale : 1
-      const scaledSurface = scaleSurface(surface, scale)
-      const fixedScaledOld = Math.max(0, measured - spanTokens(scaledSurface))
-      const effective = oldRaise(budget, fixedScaledOld, settings.budget.minWorkingTokens)
-      if (measured < effective.soft) return
-      target = effective.target
-      soft = effective.soft
-      if (!hard) {
-        if (lastFoldTurn !== undefined && currentTurn - lastFoldTurn < Math.max(1, settings.budget.minFoldIntervalTurns)) return
-        if (fixedScaledOld + budget.tail >= effective.soft) return
+    const computePolicy = (m: number) => {
+      if (mode === 'old') {
+        const rawSurface = spanTokens(surface)
+        const basis = rawSurface + 10_000
+        const rawScale = basis > 0 && m > 0 ? m / basis : 1
+        const scale = Number.isFinite(rawScale) && rawScale >= 0.5 && rawScale <= 4 ? rawScale : 1
+        const scaledSurface = scaleSurface(surface, scale)
+        const fixed = Math.max(0, m - spanTokens(scaledSurface))
+        const effective = oldRaise(budget, fixed, settings.budget.minWorkingTokens)
+        return {
+          hard: m >= effective.hard,
+          soft: effective.soft,
+          target: effective.target,
+          scaledSurface,
+          fixed,
+          planTail: budget.tail,
+          tailAnalysis: undefined as ReturnType<typeof analyzeTail> | undefined,
+          oldEffective: effective,
+        }
       }
-      const plan = oldPlanFold(scaledSurface, {
-        target: effective.target,
-        tail: budget.tail,
-        overheadTokens: fixedScaledOld,
-        detReportChars: options.detReportChars,
-        pasteKeepChars: options.pasteKeepChars,
-      })
-      if (plan === undefined) return
-      const protectedTailRaw = spanTokens(surface.slice(oldTailStartIndex(surface, budget.tail)))
-      protectedTail = protectedTailRaw
-      metrics.maxProtectedTail = Math.max(metrics.maxProtectedTail, protectedTailRaw)
-      const rawTurns = rawTurnForSeqs(plan.seqs)
-      const projectedRaw = oldEstimate(rawTurns, options)
-      const planRawScaled = plan.rawTokens
-      plannedFreed = Math.max(0, planRawScaled - projectedRaw)
-      const projectedAfter = measured - plannedFreed
-      const minReclaim = Math.max(1, Math.round(effective.soft * settings.budget.minFoldReclaimRatio))
-      const softCeiling = effective.soft * (1 - settings.budget.minFoldReclaimRatio)
-      const shallow = (measured - plannedFreed > effective.target && plannedFreed < minReclaim) || projectedAfter > softCeiling
-      if (!hard && shallow) return
-      const compRaw = estimateCompartmentTokens(rawTurns, exactOptions)
-      planSpans = [{
-        seqs: plan.seqs,
-        compartmentRaw: compRaw,
-        rawProvider: planRawScaled,
-        projectedProvider: Math.round(projectedRaw * ratio),
-        fromTurn: rawTurns[0]?.turn ?? currentTurn,
-        toTurn: rawTurns[rawTurns.length - 1]?.turn ?? currentTurn,
-      }]
-    } else {
       const scaledSurface = scaleSurface(surface, ratio)
-      const fixedNew = Math.max(0, measured - spanTokens(scaledSurface))
-      const tailAnalysisNow = analyzeTail(scaledSurface, budget.tail)
-      tailAnalysis = tailAnalysisNow
-      protectedTail = Math.round(tailAnalysisNow.protectedTokens / ratio)
-      metrics.maxProtectedTail = Math.max(metrics.maxProtectedTail, protectedTail)
+      const fixed = Math.max(0, m - spanTokens(scaledSurface))
+      const tailAnalysis = analyzeTail(scaledSurface, budget.tail)
       const effective = raiseBudgetForFixedLayers(
-        budget, fixedNew, settings.budget.minWorkingTokens, tailAnalysisNow.protectedTokens,
+        budget, fixed, settings.budget.minWorkingTokens, tailAnalysis.protectedTokens,
       )
       let planTail = effective.budget.tail
       if (effective.shrunkTailTokens > 0) {
@@ -644,53 +596,130 @@ function simulateWindow(
         }
         planTail = best
       }
-      if (measured < effective.budget.soft) return
-      target = effective.budget.target
-      soft = effective.budget.soft
-      if (!hard) {
-        if (skipBelow !== undefined && measured < skipBelow) return
-        if (lastFoldTurn !== undefined && currentTurn - lastFoldTurn < Math.max(1, settings.budget.minFoldIntervalTurns)) return
-      }
-      const plan = planFold(scaledSurface, {
+      return {
+        hard: m >= effective.budget.hard,
+        soft: effective.budget.soft,
         target: effective.budget.target,
-        tail: planTail,
-        overheadTokens: fixedNew,
-        detReportChars: options.detReportChars,
-        pasteKeepChars: options.pasteKeepChars,
-        factsTokens: options.factsTokens,
-        tokenScale: ratio,
-      })
-      const plans = plan.spans ?? (plan.span === undefined ? [] : [plan.span])
-      if (plans.length === 0) return
-      const minReclaim = Math.max(1, Math.round(effective.budget.soft * settings.budget.minFoldReclaimRatio))
-      const softCeiling = effective.budget.soft * (1 - settings.budget.minFoldReclaimRatio)
-      plannedFreed = Math.max(0, plan.rawTokens - plan.compartmentTokens)
-      const shallow = plannedFreed < minReclaim || measured - plannedFreed > softCeiling
-      if (!hard && shallow) {
-        skipBelow = Math.max(measured + minReclaim, effective.budget.soft + minReclaim)
-        return
-      }
-      for (const span of plans) {
-        const rawTurns = rawTurnForSeqs(span.seqs)
-        const compRaw = estimateCompartmentTokens(rawTurns, exactOptions)
-        planSpans.push({
-          seqs: span.seqs.map(Number),
-          compartmentRaw: compRaw,
-          rawProvider: span.rawTokens,
-          projectedProvider: Math.max(1, Math.round(compRaw * ratio)),
-          fromTurn: span.fromTurn,
-          toTurn: span.toTurn,
-        })
+        scaledSurface,
+        fixed,
+        planTail,
+        tailAnalysis,
+        oldEffective: undefined as ReturnType<typeof oldRaise> | undefined,
       }
     }
-    if (planSpans.length === 0) return
-    if (tailAnalysis !== undefined) recordTail(tailAnalysis)
-    const beforeApply = providerTokens
-    applyPlan(planSpans)
-    lastFoldTurn = currentTurn
-    skipBelow = undefined
-    const after = refreshProvider()
-    recordFold(hard, plannedFreed, beforeApply - after, target, soft, protectedTail)
+    let policy = computePolicy(measured)
+    const enteredHard = policy.hard
+    if (!enteredHard && (kind !== 'turnEnd' || measured < policy.soft)) return
+    if (enteredHard) {
+      const reliefChanged = applyStubRelief()
+      if (reliefChanged) {
+        measured = refreshProvider()
+        if (measured < policy.soft) return
+        policy = computePolicy(measured)
+      }
+    }
+    // Once the hard branch was entered, the pressure apply still proceeds even
+    // if relief brought the surface just above soft (matching runContextV2).
+    const hard = enteredHard
+    if (hard && measured < budget.soft && !enteredHard) return
+    const runPlan = (): void => {
+      let planSpans: {
+        seqs: number[]
+        compartmentRaw: number
+        rawProvider: number
+        projectedProvider: number
+        fromTurn: number
+        toTurn: number
+      }[] = []
+      let plannedFreed = 0
+      let protectedTail = 0
+      if (mode === 'old') {
+        const effective = policy.oldEffective
+        if (effective === undefined) return
+        if (!hard) {
+          if (lastFoldTurn !== undefined && currentTurn - lastFoldTurn < Math.max(1, settings.budget.minFoldIntervalTurns)) return
+          if (policy.fixed + budget.tail >= effective.soft) return
+        }
+        const plan = oldPlanFold(policy.scaledSurface, {
+          target: effective.target,
+          tail: budget.tail,
+          overheadTokens: policy.fixed,
+          detReportChars: options.detReportChars,
+          pasteKeepChars: options.pasteKeepChars,
+        })
+        if (plan === undefined) return
+        const protectedTailRaw = spanTokens(surface.slice(oldTailStartIndex(surface, budget.tail)))
+        protectedTail = protectedTailRaw
+        metrics.maxProtectedTail = Math.max(metrics.maxProtectedTail, protectedTailRaw)
+        const rawTurns = rawTurnForSeqs(plan.seqs)
+        const projectedRaw = oldEstimate(rawTurns, options)
+        plannedFreed = Math.max(0, plan.rawTokens - projectedRaw)
+        const projectedAfter = measured - plannedFreed
+        const minReclaim = Math.max(1, Math.round(effective.soft * settings.budget.minFoldReclaimRatio))
+        const softCeiling = effective.soft * (1 - settings.budget.minFoldReclaimRatio)
+        const shallow = (measured - plannedFreed > effective.target && plannedFreed < minReclaim) || projectedAfter > softCeiling
+        if (!hard && shallow) return
+        const compRaw = estimateCompartmentTokens(rawTurns, exactOptions)
+        planSpans = [{
+          seqs: plan.seqs,
+          compartmentRaw: compRaw,
+          rawProvider: plan.rawTokens,
+          projectedProvider: Math.max(1, Math.round(projectedRaw * ratio)),
+          fromTurn: rawTurns[0]?.turn ?? currentTurn,
+          toTurn: rawTurns[rawTurns.length - 1]?.turn ?? currentTurn,
+        }]
+      } else {
+        const tailAnalysis = policy.tailAnalysis
+        if (tailAnalysis !== undefined) {
+          protectedTail = Math.round(tailAnalysis.protectedTokens / ratio)
+          metrics.maxProtectedTail = Math.max(metrics.maxProtectedTail, protectedTail)
+        }
+        if (!hard) {
+          if (skipBelow !== undefined && measured < skipBelow) return
+          if (lastFoldTurn !== undefined && currentTurn - lastFoldTurn < Math.max(1, settings.budget.minFoldIntervalTurns)) return
+        }
+        const plan = planFold(policy.scaledSurface, {
+          target: policy.target,
+          tail: policy.planTail,
+          overheadTokens: policy.fixed,
+          detReportChars: options.detReportChars,
+          pasteKeepChars: options.pasteKeepChars,
+          factsTokens: options.factsTokens,
+          tokenScale: ratio,
+        })
+        const plans = plan.spans ?? (plan.span === undefined ? [] : [plan.span])
+        if (plans.length === 0) return
+        const minReclaim = Math.max(1, Math.round(policy.soft * settings.budget.minFoldReclaimRatio))
+        const softCeiling = policy.soft * (1 - settings.budget.minFoldReclaimRatio)
+        plannedFreed = Math.max(0, plan.rawTokens - plan.compartmentTokens)
+        const shallow = plannedFreed < minReclaim || measured - plannedFreed > softCeiling
+        if (!hard && shallow) {
+          skipBelow = Math.max(measured + minReclaim, policy.soft + minReclaim)
+          return
+        }
+        for (const span of plans) {
+          const rawTurns = rawTurnForSeqs(span.seqs)
+          const compRaw = estimateCompartmentTokens(rawTurns, exactOptions)
+          planSpans.push({
+            seqs: span.seqs.map(Number),
+            compartmentRaw: compRaw,
+            rawProvider: span.rawTokens,
+            projectedProvider: Math.max(1, Math.round(compRaw * ratio)),
+            fromTurn: span.fromTurn,
+            toTurn: span.toTurn,
+          })
+        }
+      }
+      if (planSpans.length === 0) return
+      if (policy.tailAnalysis !== undefined) recordTail(policy.tailAnalysis)
+      const beforeApply = providerTokens
+      applyPlan(planSpans)
+      lastFoldTurn = currentTurn
+      skipBelow = undefined
+      const after = refreshProvider()
+      recordFold(hard, plannedFreed, beforeApply - after, policy.target, policy.soft, protectedTail)
+    }
+    runPlan()
   }
 
   for (const inputTurn of original) {
