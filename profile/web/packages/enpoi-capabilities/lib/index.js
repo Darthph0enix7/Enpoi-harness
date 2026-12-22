@@ -24797,9 +24797,19 @@ var CapabilitiesSchema = Schema.object({
 var CompactionParametersSchema = Schema.object({
   mode: Schema.union(["llm", "mechanical"]).default("llm")
 });
-var ParametersSchema = Schema.object({
-  compaction: CompactionParametersSchema.default({ mode: "llm" })
-});
+function parameterRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : void 0;
+}
+function normalizeParameters(value) {
+  const record2 = parameterRecord(value) ?? {};
+  const compaction = parameterRecord(record2["compaction"]) ?? {};
+  const mode = compaction["mode"] === "mechanical" ? "mechanical" : "llm";
+  return { ...record2, compaction: { ...compaction, mode } };
+}
+var ParametersSchema = Schema.transform(
+  Schema.dict(Schema.any()).default({}),
+  (value) => normalizeParameters(value)
+);
 var OrchestrationSettingsSchema = Schema.object({
   capabilities: live(CapabilitiesSchema.default({})),
   mcpServers: live(Schema.dict(Schema.any()).default({})),
@@ -26257,5 +26267,6 @@ export {
   initialCapabilitiesState,
   inject,
   name,
+  normalizeParameters,
   pruneRemovedMcpPolicyRows
 };

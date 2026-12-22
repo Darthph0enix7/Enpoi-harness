@@ -49,6 +49,7 @@ import {
   migrateLegacyWhiteboard,
   normalizeBoardStore,
   readBoardRecord,
+  orchestrationContextOf,
   renderBoardInjection,
   resolveBoardBudgetTokens,
   writeBoardRecord,
@@ -594,7 +595,7 @@ function budgetFor(
   if (window !== undefined) {
     // Same resolver the compaction engine uses, so the board block is a true
     // slice of the session soft budget (D3 §3), not a local approximation.
-    const contextSettings = resolveContextSettings(document?.context)
+    const contextSettings = resolveContextSettings(orchestrationContextOf(document))
     return resolveBudget({ window, settings: contextSettings }).board
   }
   return resolveBoardBudgetTokens(undefined, settings)
@@ -1024,7 +1025,7 @@ export function boardEnabled(document: Record<string, unknown> | undefined): boo
 
 /** Effective `context.subagents.*` briefing knobs. */
 function briefingSettings(document: Record<string, unknown> | undefined): BriefingSettings {
-  const context = isObjectRecord(document?.context) ? document.context : undefined
+  const context = orchestrationContextOf(document)
   const subagents = isObjectRecord(context?.subagents) ? context.subagents : {}
   const tokens = subagents.briefingTokens
   const roles = Array.isArray(subagents.briefingRoles)

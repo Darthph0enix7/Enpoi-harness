@@ -105,7 +105,6 @@ export function WelcomeWizard(props: WelcomeWizardProps): ReactNode {
   const [sandboxStored, setSandboxStored] = useState<SandboxMode | undefined>(undefined)
   const [choice, setChoice] = useState<IntelligenceChoice>({ compaction: true, keeper: true, whiteboard: true })
   const [helperStored, setHelperStored] = useState<StoredHelperState>(() => helperStateFromOrchestration(undefined))
-  const [compactionLlm, setCompactionLlm] = useState(true)
   const [writeBusy, setWriteBusy] = useState(false)
   const writeBusyRef = useRef(false)
   const storedLoadedRef = useRef(false)
@@ -155,7 +154,6 @@ export function WelcomeWizard(props: WelcomeWizardProps): ReactNode {
     }
     const storedHelpers = helperStateFromOrchestration(models.namespaces.get(ORCHESTRATION_NS)?.value)
     setHelperStored(storedHelpers)
-    setCompactionLlm(storedHelpers.compaction)
     setChoice({
       compaction: storedHelpers.compaction,
       keeper: storedHelpers.keeper,
@@ -320,7 +318,7 @@ export function WelcomeWizard(props: WelcomeWizardProps): ReactNode {
     persistAndContinue(writes, 'security', () => { setSandboxStored(sandbox) })
   }
   const intelligenceContinue = (): void => {
-    const effective: IntelligenceChoice = { ...choice, compaction: choice.compaction && compactionLlm }
+    const effective: IntelligenceChoice = { ...choice }
     const writes = intelligenceWrites(effective, helperStored)
     persistAndContinue(writes, 'intelligence', () => {
       setHelperStored({
@@ -453,8 +451,6 @@ export function WelcomeWizard(props: WelcomeWizardProps): ReactNode {
               helperRoute={helperRoute}
               choice={choice}
               onChoice={setChoice}
-              compactionLlm={compactionLlm}
-              onCompactionLlm={setCompactionLlm}
               onContinue={intelligenceContinue}
               onSkip={() => { store.dispatch({ type: 'skip' }) }}
               onBack={() => { store.dispatch({ type: 'goto', step: 'web' }) }}
@@ -667,14 +663,12 @@ function ProviderStep({ t, route, defaultGroup, providers, installed, configured
   )
 }
 
-function IntelligenceStep({ t, helperRoute, choice, onChoice, compactionLlm, onCompactionLlm, onContinue, onSkip, onBack }: {
+function IntelligenceStep({ t, helperRoute, choice, onChoice, onContinue, onSkip, onBack }: {
   t: T
   /** The seat route the helper writes point at, as data. */
   helperRoute: string
   choice: IntelligenceChoice
   onChoice: (choice: IntelligenceChoice) => void
-  compactionLlm: boolean
-  onCompactionLlm: (value: boolean) => void
   onContinue: () => void
   onSkip: () => void
   onBack: () => void
@@ -689,21 +683,10 @@ function IntelligenceStep({ t, helperRoute, choice, onChoice, compactionLlm, onC
           title={t('wizCompactionTitle')}
           sub={t('wizCompactionSub')}
           on={choice.compaction}
-          onToggle={() => {
-            const next = !choice.compaction
-            onChoice({ ...choice, compaction: next })
-            // Turning the summarizer on returns to the default LLM mode; the
-            // Mechanical only segment stays one click away while it is on.
-            if (next) onCompactionLlm(true)
-          }}
-          chip={compactionLlm ? t('wizCompactionChipLlm', { route: helperRoute }) : t('wizCompactionChipMechanical')}
-          tone={compactionLlm ? 'llm' : 'off'}
-        >
-          <div className={styles.segments} role="radiogroup" aria-label={t('wizCompactionTitle')}>
-            <button type="button" role="radio" aria-checked={compactionLlm} data-active={compactionLlm} onClick={() => { onCompactionLlm(true) }}>{t('wizCompactionLlm')}</button>
-            <button type="button" role="radio" aria-checked={!compactionLlm} data-active={!compactionLlm} onClick={() => { onCompactionLlm(false) }}>{t('wizCompactionMechanical')}</button>
-          </div>
-        </Toggle>
+          onToggle={() => { onChoice({ ...choice, compaction: !choice.compaction }) }}
+          chip={choice.compaction ? t('wizCompactionChipLlm', { route: helperRoute }) : t('wizCompactionChipMechanical')}
+          tone={choice.compaction ? 'llm' : 'off'}
+        />
         <Toggle
           title={t('wizKeeperTitle')}
           sub={t('wizKeeperSub')}
@@ -731,7 +714,7 @@ function IntelligenceStep({ t, helperRoute, choice, onChoice, compactionLlm, onC
   )
 }
 
-function Toggle({ title, sub, on, onToggle, chip, tone, children }: {
+function Toggle({ title, sub, on, onToggle, chip, tone }: {
   title: string
   sub: string
   on: boolean
@@ -739,7 +722,6 @@ function Toggle({ title, sub, on, onToggle, chip, tone, children }: {
   chip: string
   /** Chip emphasis: 'llm' is the amber model-call note, 'off' the green no-call note. */
   tone: 'llm' | 'off'
-  children?: ReactNode
 }): ReactNode {
   return (
     <div className={styles.toggle} data-on={on}>
@@ -751,7 +733,6 @@ function Toggle({ title, sub, on, onToggle, chip, tone, children }: {
       </div>
       <p>{sub}</p>
       <span className={styles.chip} data-tone={tone}>{chip}</span>
-      {on && children !== undefined ? children : null}
     </div>
   )
 }

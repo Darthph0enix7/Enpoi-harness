@@ -80,8 +80,18 @@ export declare function boardChars(text: string): number;
 /** Conservative token estimate (4 chars/token, ceiling-rounded). */
 export declare function estimateTokens(text: string): number;
 /**
- * Read `context.board.*` from the orchestration document, applying shipped
- * defaults. Every knob is data; an invalid value falls back to its default.
+ * The live Context System settings object in one orchestration document.
+ * Settings → Context writes `parameters.context.*`; the legacy top-level
+ * `context` key is still read as a fallback when `parameters.context` is
+ * absent (older documents/tests). Unknown shapes fall through to undefined.
+ * @param document - the live `enpoi-orchestration` document.
+ * @returns the effective context settings record, if any.
+ */
+export declare function orchestrationContextOf(document: Record<string, unknown> | undefined): Record<string, unknown> | undefined;
+/**
+ * Read `parameters.context.board.*` (legacy `context.board.*` fallback) from
+ * the orchestration document, applying shipped defaults. Every knob is data;
+ * an invalid value falls back to its default.
  * @param document - the live `enpoi-orchestration` document, if readable.
  * @returns the normalized budget/authoring settings.
  */

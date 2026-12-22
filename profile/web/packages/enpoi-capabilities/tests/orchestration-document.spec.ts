@@ -37,5 +37,7 @@ it('validates parameters.compaction.mode and defaults it to llm', () => {
   expect((defaulted.parameters.get() as { compaction?: { mode?: string } }).compaction?.mode).toBe('llm')
   const mechanical = OrchestrationSettingsSchema({ parameters: { compaction: { mode: 'mechanical' } } })
   expect((mechanical.parameters.get() as { compaction?: { mode?: string } }).compaction?.mode).toBe('mechanical')
-  expect(() => OrchestrationSettingsSchema({ parameters: { compaction: { mode: 'off' } } })).toThrow()
+  // An invalid mode is treated as the default LLM mode, not a boot failure.
+  const invalid = OrchestrationSettingsSchema({ parameters: { compaction: { mode: 'off' } } })
+  expect((invalid.parameters.get() as { compaction?: { mode?: string } }).compaction?.mode).toBe('llm')
 })

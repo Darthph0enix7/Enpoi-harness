@@ -19,6 +19,9 @@ import {
 import { onboardingOfferBlocked } from '../src/onboardingOffer.js'
 import { translateJournalEvent } from '../src/backends/enpoi/translate.js'
 import { createProjectorHarness } from './lib/projector-harness.js'
+import { boardEnabled } from '../../../profile/web/packages/enpoi-whiteboard/src/index.js'
+import { resolveToolGroups } from '../../../profile/web/packages/enpoi-tool-groups/src/catalog.js'
+import { helperStateFromOrchestration as webHelperStateFromOrchestration } from '../../../packages/client/ui-settings-models/src/client/welcome-wizard.js'
 
 let failed = 0
 function check(name: string, ok: boolean, detail = ''): void {
@@ -235,6 +238,28 @@ const pick = { provider: 'kilo', model: 'b:free' }
   check('R5.1 an idle first frame is not blocked', onboardingOfferBlocked(idle) === false)
   for (const key of ['typed', 'sent', 'working', 'dialogOpen', 'screenOpen', 'resumed', 'pending'] as const) {
     check(`R5.2 ${key} blocks the blocking guide offer`, onboardingOfferBlocked({ ...idle, [key]: true }) === true)
+  }
+}
+
+// ── point 4: boardEnabled agrees across whiteboard, tool-groups, TUI and web ──
+{
+  const cases: Array<{ name: string; doc: Record<string, unknown>; expected: boolean }> = [
+    { name: 'board only off', doc: { toolGroups: { groups: { board: { enabled: false } } } }, expected: false },
+    { name: 'legacy only off', doc: { toolGroups: { groups: { whiteboard: { enabled: false } } } }, expected: false },
+    { name: 'both, board wins on', doc: { toolGroups: { groups: { board: { enabled: true }, whiteboard: { enabled: false } } } }, expected: true },
+    { name: 'both, board wins off', doc: { toolGroups: { groups: { board: { enabled: false }, whiteboard: { enabled: true } } } }, expected: false },
+    { name: 'board entry without enabled + legacy off', doc: { toolGroups: { groups: { board: {}, whiteboard: { enabled: false } } } }, expected: true },
+    { name: 'legacy entry without enabled', doc: { toolGroups: { groups: { whiteboard: {} } } }, expected: true },
+    { name: 'nothing stored defaults on', doc: {}, expected: true },
+  ]
+  for (const row of cases) {
+    const whiteboard = boardEnabled(row.doc)
+    const tool = resolveToolGroups(row.doc).byId.get('board')?.enabled
+    const tui = helperStateFromOrchestration(row.doc).whiteboard
+    const web = webHelperStateFromOrchestration(row.doc).whiteboard
+    check(`P4 ${row.name}: whiteboard/tool-groups/TUI/web all ${String(row.expected)}`,
+      whiteboard === row.expected && tool === row.expected && tui === row.expected && web === row.expected,
+      JSON.stringify({ whiteboard, tool, tui, web, expected: row.expected }))
   }
 }
 

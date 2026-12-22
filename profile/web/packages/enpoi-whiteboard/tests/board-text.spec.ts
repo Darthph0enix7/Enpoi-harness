@@ -341,6 +341,40 @@ describe('board tools', () => {
     expect(provider!({ session: root, role: 'fixer' })).toBe('')
   })
 
+  it('reads board and briefing settings from parameters.context with document.context as fallback', () => {
+    const fromParameters = boardBudgetSettings({
+      parameters: {
+        context: {
+          board: { ratio: 0.1, min: 1000, max: 4000, softTokens: 12_000, subagentsWrite: true },
+          budget: { softRatio: 0.25 },
+        },
+      },
+    })
+    expect(fromParameters).toMatchObject({ ratio: 0.1, min: 1000, max: 4000, softTokens: 12_000, subagentsWrite: true, softRatio: 0.25 })
+    // The legacy top-level location still works when parameters.context is absent.
+    expect(boardBudgetSettings({ context: { board: { ratio: 0.2 }, budget: { softRatio: 0.4 } } }))
+      .toMatchObject({ ratio: 0.2, softRatio: 0.4 })
+
+    let provider: ((request: { session?: unknown; role?: string }) => string) | undefined
+    const subagents = { setBriefingProvider: (fn: typeof provider) => { provider = fn; return () => { provider = undefined } } }
+    const settings = makeSettings({
+      board: { version: 1, boards: { 'proj-1': { version: 2, text: '# Briefing\nVision: one hub', updatedAt: 1 } } },
+      parameters: { context: { subagents: { briefingRoles: ['fixer'], briefingTokens: 2048 } } },
+    })
+    const root = { id: 'sess-root', header: { cwd: '/p' }, append: vi.fn() }
+    const registry = { list: () => [{ id: 'proj-1', path: '/p' }] }
+    const { ctx } = makeCtx(settings, { 'sess-root': root }, false, 64_000, registry, subagents)
+    applyBoard(ctx as never, {})
+    expect(provider!({ session: root, role: 'explorer' })).toBe('')
+    expect(provider!({ session: root, role: 'fixer' })).toContain('Vision: one hub')
+
+    settings.document = {
+      ...settings.document,
+      parameters: { context: { subagents: { briefing: false } } },
+    }
+    expect(provider!({ session: root, role: 'fixer' })).toBe('')
+  })
+
   it('suppresses root injection and child briefing live when the board group is disabled', () => {
     let provider: ((request: { session?: unknown; role?: string }) => string) | undefined
     const subagents = { setBriefingProvider: (fn: typeof provider) => { provider = fn; return () => { provider = undefined } } }

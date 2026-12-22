@@ -294,9 +294,9 @@ describe('WelcomeWizard', () => {
     await screen.findByRole('dialog', { name: zh.wizTitle })
     fireEvent.click(screen.getByRole('button', { name: zh.wizNameIntelligence }))
     expect(screen.getByRole('switch', { name: zh.wizCompactionTitle }).getAttribute('aria-checked')).toBe('false')
+    expect(screen.queryByRole('radio', { name: /LLM summary|Mechanical only/u })).toBeNull()
     fireEvent.click(screen.getByRole('switch', { name: zh.wizCompactionTitle }))
-    // Turning the summarizer on returns to the default LLM mode.
-    expect(screen.getByRole('radio', { name: zh.wizCompactionLlm }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('switch', { name: zh.wizCompactionTitle }).getAttribute('aria-checked')).toBe('true')
     fireEvent.click(screen.getByRole('button', { name: zh.wizContinue }))
     await screen.findByText(zh.wizTourHeading)
     expect(h.operations).toHaveBeenCalledWith('enpoi-orchestration', [

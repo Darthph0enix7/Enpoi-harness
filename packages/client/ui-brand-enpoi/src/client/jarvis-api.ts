@@ -212,6 +212,43 @@ export async function jarvisRpc<T>(method: string, args: Record<string, unknown>
   }
 }
 
+/** Namespace ids the opt-in Jarvis plugin registers when it is mounted. */
+const JARVIS_NAMESPACES = new Set(['enpoi-jarvis', 'jarvis', 'dsh-enpoi-jarvis'])
+
+/**
+ * Whether the opt-in Jarvis plugin is mounted in this Host. Reads the always
+ * available `settings.describe` endpoint (HTTP 200 even when Jarvis is absent)
+ * instead of probing `enpoiJarvis.status`, whose unmounted namespace answers
+ * 404 and would log a failed request / console error on every poll.
+ * @returns true only when a jarvis settings namespace is described.
+ */
+export async function jarvisMounted(): Promise<boolean> {
+  rpcSeq += 1
+  const rpcId = `jarvis-mount-${rpcSeq}`
+  try {
+    const res = await fetch('/api/settings.describe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'client-request',
+        method: 'settings.describe',
+        rpcId,
+        payload: { args: {} },
+      }),
+    })
+    if (!res.ok) return false
+    const json = await res.json() as {
+      result?: { ok?: boolean; value?: { namespaces?: Array<{ ns?: unknown }> } }
+    }
+    if (json.result?.ok !== true) return false
+    const namespaces = json.result.value?.namespaces
+    if (!Array.isArray(namespaces)) return false
+    return namespaces.some(row => typeof row?.ns === 'string' && JARVIS_NAMESPACES.has(row.ns))
+  } catch {
+    return false
+  }
+}
+
 /**
  * Apply path ops to one settings value (optimistic local mirror).
  * @param value - current namespace value.

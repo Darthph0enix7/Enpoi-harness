@@ -101,14 +101,46 @@ export const CapabilitiesSchema = Schema.object({
 })
 
 /** Summarizer mode: `llm` (default) calls the summarizer model; `mechanical` means no summarizer model call in either engine. */
+export type CompactionMode = 'llm' | 'mechanical'
+
+/** Summarizer mode schema, used for validation of the one typed parameter leaf. */
 export const CompactionParametersSchema = Schema.object({
   mode: Schema.union(['llm', 'mechanical'] as const).default('llm'),
 })
 
-/** Orchestration parameters schema: the typed `compaction.mode` switch plus opaque sibling keys. */
-export const ParametersSchema = Schema.object({
-  compaction: CompactionParametersSchema.default({ mode: 'llm' }),
-})
+/** Whether a value is a plain record (not null, not an array). */
+function parameterRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
+/**
+ * Normalize one orchestration parameters record: validate `compaction.mode`
+ * and treat any invalid or missing value as `'llm'`, while preserving every
+ * other key (context, council, keeper, budgets, custom plugin parameters) so
+ * the settings form projection never closes the record.
+ * @param value - the raw parameters record.
+ * @returns the parameters with `compaction.mode` normalized.
+ */
+export function normalizeParameters(value: unknown): Record<string, unknown> {
+  const record = parameterRecord(value) ?? {}
+  const compaction = parameterRecord(record['compaction']) ?? {}
+  const mode = compaction['mode'] === 'mechanical' ? 'mechanical' : 'llm'
+  return { ...record, compaction: { ...compaction, mode } }
+}
+
+/**
+ * Orchestration parameters schema: an **open** record whose `compaction.mode`
+ * is validated (`'llm'` | `'mechanical'`; anything else becomes `'llm'`).
+ * Staying a dict is deliberate: the settings form projection keeps only
+ * declared keys of object schemas, so an object schema here would hide every
+ * sibling parameter from readers and writes.
+ */
+export const ParametersSchema = Schema.transform(
+  Schema.dict(Schema.any()).default({}),
+  (value: unknown) => normalizeParameters(value),
+)
 
 /** One MCP server catalog entry (`enpoi-orchestration.mcpServers.<id>`). */
 export interface OrchestrationMcpServer {

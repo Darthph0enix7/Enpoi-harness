@@ -370,8 +370,13 @@ function boardChars(text) {
 function estimateTokens(text) {
   return Math.ceil(boardChars(text) / CHARS_PER_TOKEN);
 }
+function orchestrationContextOf(document) {
+  const parameters = isRecord2(document?.parameters) ? document.parameters : void 0;
+  if (isRecord2(parameters?.context)) return parameters.context;
+  return isRecord2(document?.context) ? document.context : void 0;
+}
 function boardBudgetSettings(document) {
-  const context = isRecord2(document?.context) ? document.context : void 0;
+  const context = orchestrationContextOf(document);
   const board = isRecord2(context?.board) ? context.board : void 0;
   const budget = isRecord2(context?.budget) ? context.budget : void 0;
   const number = (value2, fallback, floor) => typeof value2 === "number" && Number.isFinite(value2) && value2 >= floor ? value2 : fallback;
@@ -855,7 +860,7 @@ function budgetFor(ctx, exec, identity, config, document, settings) {
   if (settings.softTokens !== void 0) return resolveBoardBudgetTokens(settings.softTokens, settings);
   const window = contextWindowFor(ctx, exec);
   if (window !== void 0) {
-    const contextSettings = resolveContextSettings(document?.context);
+    const contextSettings = resolveContextSettings(orchestrationContextOf(document));
     return resolveBudget({ window, settings: contextSettings }).board;
   }
   return resolveBoardBudgetTokens(void 0, settings);
@@ -1183,7 +1188,7 @@ function boardEnabled(document) {
   return legacy !== void 0 && typeof legacy.enabled === "boolean" ? legacy.enabled : true;
 }
 function briefingSettings(document) {
-  const context = isObjectRecord(document?.context) ? document.context : void 0;
+  const context = orchestrationContextOf(document);
   const subagents = isObjectRecord(context?.subagents) ? context.subagents : {};
   const tokens = subagents.briefingTokens;
   const roles = Array.isArray(subagents.briefingRoles) ? subagents.briefingRoles.filter((role) => typeof role === "string" && role.length > 0) : void 0;
