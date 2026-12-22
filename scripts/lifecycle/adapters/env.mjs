@@ -19,7 +19,7 @@ export function isWindows(platform = process.platform) {
 
 /** Join parts with the path separator the target platform uses in plans/content. */
 export function platformJoin(platform, ...parts) {
-  return normalizePlatform(platform) === 'win32' ? path.win32.join(...parts) : path.join(...parts)
+  return normalizePlatform(platform) === 'win32' ? path.win32.join(...parts) : path.posix.join(...parts)
 }
 
 /**
@@ -46,9 +46,9 @@ export function resolveDefaultPaths(options = {}) {
   const home = env.HOME || homedir
   return {
     platform,
-    prefix: path.join(home, '.dsh'),
-    dshHome: env.DSH_HOME && env.DSH_HOME.trim() !== '' ? env.DSH_HOME : path.join(home, '.dsh'),
-    binDir: path.join(home, '.local', 'bin'),
+    prefix: platformJoin('posix', home, '.dsh'),
+    dshHome: env.DSH_HOME && env.DSH_HOME.trim() !== '' ? env.DSH_HOME : platformJoin('posix', home, '.dsh'),
+    binDir: platformJoin('posix', home, '.local', 'bin'),
   }
 }
 
@@ -56,19 +56,19 @@ export function resolveDefaultPaths(options = {}) {
 export function runtimeNodePath(prefix, version, platform = process.platform) {
   return isWindows(platform)
     ? path.win32.join(prefix, 'runtime', 'node', version, 'node.exe')
-    : path.join(prefix, 'runtime', 'node', version, 'bin', 'node')
+    : path.posix.join(prefix, 'runtime', 'node', version, 'bin', 'node')
 }
 
 /** Symlink-free compatibility path (`runtime/node/current`). */
 export function runtimeCurrentNodePath(prefix, platform = process.platform) {
   return isWindows(platform)
     ? path.win32.join(prefix, 'runtime', 'node', 'current', 'node.exe')
-    : path.join(prefix, 'runtime', 'node', 'current', 'bin', 'node')
+    : path.posix.join(prefix, 'runtime', 'node', 'current', 'bin', 'node')
 }
 
 /** Where the version's tree lives under the harness directory. */
-export function harnessTreePath(prefix, version, dir) {
-  return path.join(prefix, 'harness', dir ?? version)
+export function harnessTreePath(prefix, version, dir, platform = process.platform) {
+  return platformJoin(platform, prefix, 'harness', dir ?? version)
 }
 
 /** Quote a value for a PowerShell single-quoted string literal. */
@@ -133,7 +133,7 @@ export function createEnv(options = {}) {
     defaults,
     runtimeNodePath: (prefix, version) => runtimeNodePath(prefix, version, platform),
     runtimeCurrentNodePath: (prefix) => runtimeCurrentNodePath(prefix, platform),
-    harnessTreePath: (prefix, version, dir) => harnessTreePath(prefix, version, dir),
+    harnessTreePath: (prefix, version, dir) => harnessTreePath(prefix, version, dir, platform),
     userPathPlan: (action, entry) => userPathPlan(action, entry, { platform }),
   }
 }
