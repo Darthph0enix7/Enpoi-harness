@@ -2571,7 +2571,7 @@ function modelsDevProviderModelIds(providerKey) {
   if (provider?.models === void 0) return void 0;
   return new Set(Object.keys(provider.models));
 }
-function referencedRouteModels(defaultModel, orchestration, route, subagentSelections = void 0) {
+function referencedRouteModels(defaultModel, orchestration, route, subagentSelections = void 0, resolvedGroups = void 0) {
   const found = [];
   const pushRoute = (entry, providerKey, modelKey, reason) => {
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return;
@@ -2582,6 +2582,25 @@ function referencedRouteModels(defaultModel, orchestration, route, subagentSelec
     }
   };
   pushRoute(defaultModel, "provider", "model", "agent-default-model");
+  if (resolvedGroups !== null && typeof resolvedGroups === "object" && !Array.isArray(resolvedGroups)) {
+    for (const [groupId, raw] of Object.entries(resolvedGroups)) {
+      if (raw === null || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const group = raw;
+      for (const link of Array.isArray(group.members) ? group.members : []) {
+        pushRoute(link, "provider", "model", `group:${groupId}`);
+      }
+      for (const link of Array.isArray(group.links) ? group.links : []) {
+        pushRoute(link, "provider", "model", `group:${groupId}`);
+      }
+      for (const match of Array.isArray(group.selectorMatches) ? group.selectorMatches : []) {
+        if (match === null || typeof match !== "object" || Array.isArray(match)) continue;
+        const links = match.links;
+        for (const link of Array.isArray(links) ? links : []) {
+          pushRoute(link, "provider", "model", `group:${groupId}`);
+        }
+      }
+    }
+  }
   if (orchestration !== null && typeof orchestration === "object" && !Array.isArray(orchestration)) {
     const document = orchestration;
     const chains = document.chains;
@@ -3029,11 +3048,19 @@ function apply(ctx, config) {
     return settings.describe().find((entry) => entry.ns === ns)?.revision;
   }
   function routeReferences(settings, route) {
+    const groups = (() => {
+      try {
+        return settings.readArtifact?.("modelChains.resolved")?.value;
+      } catch {
+        return void 0;
+      }
+    })();
     return referencedRouteModels(
       readSettingsDocument(settings, AGENT_DEFAULT_MODEL_NS),
       readSettingsDocument(settings, ORCHESTRATION_NAMESPACE),
       route,
-      SUBAGENT_MODEL_SELECTION_NAMESPACES.map((ns) => readSettingsDocument(settings, ns)).filter((document) => document !== void 0)
+      SUBAGENT_MODEL_SELECTION_NAMESPACES.map((ns) => readSettingsDocument(settings, ns)).filter((document) => document !== void 0),
+      groups
     );
   }
   function authorityLabel(report) {

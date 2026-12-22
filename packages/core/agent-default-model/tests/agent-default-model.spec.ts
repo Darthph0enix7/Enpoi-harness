@@ -355,7 +355,7 @@ it('keeps an operator single-model or other-group choice across reads', async ()
   expect(ctx.agentDefaultModel.currentSelection()).toEqual({ provider: 'acme', model: 'paid', chain: 'stable' })
 })
 
-it('stores a group pick group-only and keeps a single model pick concrete', async () => {
+it('stores a group pick group-only and keeps a member pick concrete', async () => {
   const { configurationFixture } = await import('../../../settings/settings/tests/configuration-fixture.ts')
   const { ctx, profile } = await configurationFixture({ hmr: false })
   ctx.provide('modelChains', {
@@ -364,13 +364,20 @@ it('stores a group pick group-only and keeps a single model pick concrete', asyn
       : undefined,
     declared: () => true,
   })
-  // The picker submits the group's head member plus the group id; the stored
-  // row names only the group.
-  await ctx.agentDefaultModel.saveSelection({ provider: 'kilo', model: 'head/free', chain: 'free' })
+  // A group pick is sent as blank provider and model plus the group id.
+  await ctx.agentDefaultModel.saveSelection({ provider: '', model: '', chain: 'free' })
   expect(readFileSync(profile.patchPath, 'utf8')).toMatch(/provider: (?:''|"")/)
   expect(readFileSync(profile.patchPath, 'utf8')).toMatch(/model: (?:''|"")/)
   expect(readFileSync(profile.patchPath, 'utf8')).toContain('chain: free')
   expect(ctx.agentDefaultModel.currentSelection()).toEqual({ provider: 'kilo', model: 'head/free', chain: 'free' })
+  expect(ctx.agentDefaultModel.currentStoredSelection()).toEqual({ provider: '', model: '', chain: 'free' })
+  // A member pick equal to the group's head stays concrete: the owner asked
+  // for that member, not the group.
+  await ctx.agentDefaultModel.saveSelection({ provider: 'kilo', model: 'head/free', chain: 'free' })
+  expect(ctx.agentDefaultModel.currentSelection()).toEqual({ provider: 'kilo', model: 'head/free', chain: 'free' })
+  expect(ctx.agentDefaultModel.currentStoredSelection()).toEqual({ provider: 'kilo', model: 'head/free', chain: 'free' })
+  expect(readFileSync(profile.patchPath, 'utf8')).toContain('provider: kilo')
+  expect(readFileSync(profile.patchPath, 'utf8')).toContain('model: head/free')
   // A deliberate single model stays concrete and carries no group.
   await ctx.agentDefaultModel.saveSelection({ provider: 'acme', model: 'paid' })
   expect(ctx.agentDefaultModel.currentSelection()).toEqual({ provider: 'acme', model: 'paid' })

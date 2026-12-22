@@ -10,6 +10,7 @@ import type {
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import { resolveGroupRouteHead } from '@deepseek-ai/dsh-util-values'
 import type { SessionInspection } from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -352,14 +353,36 @@ export class ApiSessionAgentController {
       ? undefined
       : agentModelSelection(projectionState.pending)
     const defaultModel = this.ctx.agentDefaultModel
+    const ctx = this.ctx
+    // A group-only selection resolves its first ready member live on every
+    // read, so a session on a group lets the group decide each request.
+    const resolveInstalled = (selection: AgentModelSelection): AgentModelSelection => {
+      if ((selection.provider === '' || selection.model === '') && selection.chain !== undefined) {
+        const head = resolveGroupRouteHead(ctx, selection.chain)
+        if (head !== undefined) {
+          return {
+            provider: head.provider,
+            model: head.model,
+            chain: selection.chain,
+            ...(selection.reasoningEffort === undefined
+              ? head.effort === undefined ? {} : { reasoningEffort: ReasoningEffortId(head.effort) }
+              : { reasoningEffort: selection.reasoningEffort }),
+          }
+        }
+      }
+      return selection
+    }
     const selection: InstalledSelection = {
       get current(): AgentModelSelection {
-        if (picked !== undefined) return picked
+        if (picked !== undefined) return resolveInstalled(picked)
+        const state = ctx.sessionProjections.stateOf(agent.session, 'modelSelection') as ModelSelectionProjectionState | undefined
+        const durable = state?.lastUsed
+        if (durable !== undefined && durable !== null) return resolveInstalled(agentModelSelection(durable))
         const loggedHeader = agent.session.requestHeader()
         if (loggedHeader === undefined) return defaultModel.currentSelection()
         const logged = loggedHeader.config
         const chain = chainOfRequestConfig(logged)
-        return {
+        return resolveInstalled({
           provider: logged.provider,
           model: logged.model,
           ...chain === undefined ? {} : { chain },
@@ -369,7 +392,7 @@ export class ApiSessionAgentController {
             || loggedHeader.adapterDefaults?.reasoningEffort === true
             ? {}
             : { reasoningEffort: logged.reasoningEffort }),
-        }
+        })
       },
       set current(next: AgentModelSelection) {
         picked = next
@@ -380,7 +403,12 @@ export class ApiSessionAgentController {
         reasoningEffort: string | undefined,
         chain?: string,
       ): boolean {
-        if (picked?.provider !== provider
+        if (picked === undefined) return false
+        if ((picked.provider === '' || picked.model === '') && picked.chain !== undefined && picked.chain === chain) {
+          picked = undefined
+          return true
+        }
+        if (picked.provider !== provider
           || picked.model !== model
           || picked.reasoningEffort !== reasoningEffort
           || picked.chain !== chain) return false
@@ -715,17 +743,48 @@ export class ApiSessionAgentController {
   }
 
   private installSelection(agent: Agent): void {
+    this.seedGroupSelection(agent)
     this.selectionFor(agent)
   }
 
-  private agentOptions(): AgentOptions {
+  /**
+   * Record the default group-only intent on a new Session so every request
+   * lets the group decide. An existing Session that already recorded a model
+   * selection or a request keeps its own durable route.
+   * @param agent - live Agent being prepared.
+   */
+  private seedGroupSelection(agent: Agent): void {
+    const defaults = this.ctx.agentDefaultModel as {
+      currentStoredSelection?: () => ModelSelection
+    }
+    const stored = defaults.currentStoredSelection?.()
+    if (stored === undefined || stored.provider !== '' || stored.model !== '' || stored.chain === undefined) return
+    const session = agent.session
+    for (let seq = 0; seq < session.seq; seq += 1) {
+      if (session.eventAt(seq as never)?.type === 'model/selection') return
+    }
+    if (session.requestHeader() !== undefined) return
+    session.append('model/selection', { provider: '', model: '', chain: stored.chain })
+  }
+
+  /** Live AgentOptions shared by created, resumed, and forked Sessions. */
+  agentOptions(): AgentOptions {
     const defaults = this.ctx.agentDefaultModel
+    const ctx = this.ctx
     // A Session that records no selection or request follows default changes.
     return {
       get provider() { return defaults.currentSelection().provider },
       get model() { return defaults.currentSelection().model },
       get chain() { return defaults.currentSelection().chain },
       get reasoningEffort() { return defaults.currentSelection().reasoningEffort },
+      resolveGroupHead: (chain: string) => {
+        const head = resolveGroupRouteHead(ctx, chain)
+        return head === undefined ? undefined : {
+          provider: head.provider,
+          model: head.model,
+          ...(head.effort === undefined ? {} : { reasoningEffort: ReasoningEffortId(head.effort) }),
+        }
+      },
     }
   }
 

@@ -440,6 +440,15 @@ describe('in-use protection and migration backfill', () => {
       'verity',
       { enabled: true, allowedModels: [{ provider: 'other', model: 'y' }] },
     )).toEqual([])
+    // A group-only default/persona names no member; the resolved group's
+    // members on this route stay protected from a normal sync prune.
+    expect(referencedRouteModels(
+      { provider: '', model: '', chain: 'free' },
+      undefined,
+      'verity',
+      undefined,
+      { free: { members: [{ provider: 'verity', model: 'free/seed' }, { provider: 'other', model: 'x' }] } },
+    )).toEqual([{ id: 'free/seed', reason: 'group:free' }])
   })
 
   it('keeps persona- and subagent-referenced ids the endpoint no longer advertises, marked deprecated', async () => {

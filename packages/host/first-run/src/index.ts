@@ -78,7 +78,13 @@ export const KILO_PERSONA_IDS: readonly string[] = ['keeper', 'compaction']
 /** Settings namespace owning the fleet document the personas live in. */
 export const ORCHESTRATION_NAMESPACE = 'enpoi-orchestration'
 /** Marker value written after a successful seed. */
-export const FIRST_RUN_SEED_VERSION = '2026-09-28.1'
+/**
+ * Marker value written after a successful seed or group-only migration. The
+ * value is bumped when a one-time migration must run once per profile: an
+ * existing install carrying an older marker runs the migration and records the
+ * new value, so a later operator pick is never rewritten on a subsequent boot.
+ */
+export const FIRST_RUN_SEED_VERSION = '2026-12-22.1'
 
 /** Plugin config: the seeded route, and the marker read back on later boots. */
 export interface Config {
@@ -430,50 +436,6 @@ export async function migrateGroupOnlyDefaults(
 }
 
 /**
- * Re-attach the shipped model group to a seeded default seat/persona row whose
- * `chain` went missing. A profile patch row replaces the entry's whole config
- * (no inheritance), so a write whose `chain` was pruned while the model-chain
- * service was unavailable — or a seed written before the chain shipped — would
- * otherwise leave the seat on the bare model forever after the marker is set.
- * Only the seed-owned route/model pair is touched: an operator's route, model,
- * or explicit group is never changed, and a blank configured group (no
- * fallback) is respected.
- * @param settings - live settings service.
- * @param options - seeded provider, group id, and extra model ids the seed may write.
- * @returns true when a missing chain was written back.
- */
-export async function healDefaultChain(
-  settings: SeedSettings,
-  options: { provider: string; chain: string; models?: readonly string[] },
-): Promise<boolean> {
-  if (options.chain === '') return false
-  const configured = options.models ?? []
-  let healed = false
-  const seat = recordOf(settings.describeNamespace('agent-default-model')?.user)
-  if (seat !== undefined && seat.provider === options.provider
-    && isSeedOwnedFreeModel(seat.model, configured) && !filled(seat.chain)) {
-    await settings.update('agent-default-model', { chain: options.chain })
-    healed = true
-  }
-  const personas = recordOf(recordOf(settings.describeNamespace(ORCHESTRATION_NAMESPACE)?.user)?.personas)
-  if (personas !== undefined) {
-    const missing: Record<string, { chain: string }> = {}
-    for (const id of KILO_PERSONA_IDS) {
-      const entry = recordOf(personas[id])
-      if (entry !== undefined && entry.provider === options.provider
-        && isSeedOwnedFreeModel(entry.model, configured) && !filled(entry.chain)) {
-        missing[id] = { chain: options.chain }
-      }
-    }
-    if (Object.keys(missing).length > 0) {
-      await settings.update(ORCHESTRATION_NAMESPACE, { personas: missing })
-      healed = true
-    }
-  }
-  return healed
-}
-
-/**
  * Replace a stored keyless default whose model the live catalogue no longer
  * lists. Only the seed-owned route is touched: a seat or persona naming another
  * provider, or naming a model the listing still carries, is left alone. The
@@ -553,7 +515,8 @@ export function apply(ctx: Context, config: Config): void {
   // The marker is an internal fact, not a user-editable setting.
   ctx.effect(() => ctx.settings.configure({ auto: false }, ctx.fiber), 'first-run: hide the seed marker')
   if (!config.enabled) return
-  const seedPending = (config.seedVersion.get() ?? '') === ''
+  const storedMarker = config.seedVersion.get() ?? ''
+  const seedPending = storedMarker === ''
   void ctx[Context.root].loader.await()
     .then(async () => {
       // The provider's free catalogue moves; resolve the shipped keyless
@@ -596,12 +559,16 @@ export function apply(ctx: Context, config: Config): void {
       if (resolved !== undefined) {
         await healKeylessDefault(ctx.settings, config.provider, resolved, ctx.logger)
       }
+      // The group-only migration runs once per profile, recorded by the seed
+      // marker. A pick the operator makes afterwards is never rewritten.
+      if (storedMarker === FIRST_RUN_SEED_VERSION) return
       const migrated = await migrateGroupOnlyDefaults(ctx.settings, {
         provider: config.provider,
         chain: config.chain,
         models: [config.model, ...resolved === undefined ? [] : [resolved.model]],
         logger: ctx.logger,
       })
+      await ctx.settings.update('first-run', { seedVersion: FIRST_RUN_SEED_VERSION })
       if (migrated) {
         ctx.logger.info('first-run: rewrote seed-owned default rows to the "%s" model group', config.chain)
       }

@@ -181,9 +181,10 @@ export function buildAgentDefaultModelOps(
     { op: 'set', path: ['provider'], value: '' },
     { op: 'set', path: ['model'], value: '' },
   )
-  // The default resets to the group, never a pinned member; a dropped group
-  // cannot be referenced.
-  if (baseline === 'kilo' && chain !== 'free' && !droppedChains.has('free')) {
+  // Keep a live group the owner named; only a missing or dropped group resets
+  // to the shipped free group under the default baseline.
+  const chainDropped = chain !== undefined && droppedChains.has(chain)
+  if (baseline === 'kilo' && (chain === undefined || chainDropped) && !droppedChains.has('free')) {
     ops.push({ op: 'set', path: ['chain'], value: 'free' })
   }
   return ops

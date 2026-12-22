@@ -286,6 +286,20 @@ describe('ApiSession model selection', () => {
     const untouched = agent(ctx, header('uninstalled-model'))
     expect(agents.consumeSelection(untouched, 'fixture', 'fixture-model', undefined)).toBe(false)
   })
+
+  it('resolves a group-only pending selection live on every read and consumes it by chain', async () => {
+    const { ctx, agents } = await harness()
+    let links = [{ provider: 'kilo', model: 'first/free' }, { provider: 'kilo', model: 'second/free' }]
+    ctx.provide('modelChains', { resolve: (id: string) => id === 'free' ? { id, links } : undefined } as never)
+    const grouped = agent(ctx, header('group-only-selection'))
+    const selection = agents.selectionFor(grouped)
+    agents.selectForNextRequest(grouped, { provider: '', model: '', chain: 'free' })
+    expect(selection.current).toEqual({ provider: 'kilo', model: 'first/free', chain: 'free' })
+    // The higher-priority member recovered: the same group selection reads it.
+    links = [{ provider: 'kilo', model: 'recovered/free' }, { provider: 'kilo', model: 'first/free' }]
+    expect(selection.current).toEqual({ provider: 'kilo', model: 'recovered/free', chain: 'free' })
+    expect(agents.consumeSelection(grouped, 'kilo', 'recovered/free', undefined, 'free')).toBe(true)
+  })
 })
 
 describe('ApiSession create or adoption', () => {

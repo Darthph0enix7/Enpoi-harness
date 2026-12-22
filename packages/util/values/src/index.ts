@@ -291,3 +291,11 @@ export class WeakMapWithValues<Key extends object, Value> {
 }
 
 export { PartialArguments, type LengthReadOptions } from './partial-json.ts'
+
+export {
+  coolingRouteKeys, coolingRouteKeysOf, normalizeGroupRouteLink, orderGroupRouteLinks,
+  resolveGroupRouteHead, selectGroupRouteLink,
+} from './group-route.ts'
+export type {
+  GroupRouteContextLike, GroupRouteHealthLike, GroupRouteLink, GroupRouteRegistryLike,
+} from './group-route.ts'

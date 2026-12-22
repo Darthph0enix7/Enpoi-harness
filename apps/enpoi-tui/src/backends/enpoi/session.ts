@@ -973,11 +973,13 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
         // only safe target for the group it names. `selectModel` still carries
         // the chain id, so the Host can resolve the real member itself.
         const fallback = modelCatalog?.default
-        return fallback?.chain === groupId ? { ...fallback } : undefined
+        return fallback?.chain === groupId ? { provider: '', model: '', chain: groupId } : undefined
       }
       const link = group.members.find(candidate => candidate.model === ref.model) ?? group.members[0] ?? group.links[0]
       if (link === undefined) return undefined
-      return { provider: link.provider, model: link.model, chain: group.id, ...(link.reasoningEffort === undefined ? {} : { reasoningEffort: link.reasoningEffort }) }
+      // A group row is an explicit group pick: blank provider and model plus
+      // the group id. Member rows below it stay concrete picks.
+      return { provider: '', model: '', chain: group.id, ...(link.reasoningEffort === undefined ? {} : { reasoningEffort: link.reasoningEffort }) }
     }
     // A concrete provider/model row is an explicit single-model route. Only a
     // group head (`chain:<id>`) selects the chain itself, matching the Web's

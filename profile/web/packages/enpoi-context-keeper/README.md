@@ -49,6 +49,8 @@ Every field is a live-editable `.volatile()` value; `enpoi-orchestration.paramet
 | `checkpointStaleHours` | 24 | Hours before a staleness-floor refresh |
 | `checkpointMaxChars` | 2400 | Complete emitted checkpoint block bound, validated 256–12000 |
 
+An owner-named member starts the pass (its `reasoningEffort`, when set, applies) and the group's remaining links wrap around it. A group-only row starts at the group's first ready member and still applies any `reasoningEffort` set on the row.
+
 The keeper can be disabled through `enpoi-orchestration.capabilities.tools.keeper`; when disabled, prose distillation, claims extraction, and checkpoint refreshes are skipped.
 
 ## Known limitations

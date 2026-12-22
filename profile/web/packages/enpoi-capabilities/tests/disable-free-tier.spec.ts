@@ -224,11 +224,31 @@ describe('disable-free-tier boot guard', () => {
     expect(first.stdout).toContain('applied 1 fix')
     const repaired = readFileSync(path, 'utf8')
     expect(repaired).toContain('- id: agent-default-model')
-    expect(repaired).toContain('    provider: kilo\n    model: baidu/ernie-5.5-flash-preview:free\n')
+    expect(repaired).toContain('    provider: ""\n    model: ""\n    chain: free\n')
     const second = run(path)
     expect(second.status).toBe(0)
     expect(second.stdout).toContain('already clean')
     expect(readFileSync(path, 'utf8')).toBe(repaired)
+  })
+
+  it('fails a blank provider and model without a chain as no resolvable target', () => {
+    const path = writeFixture(fixture({
+      seat: '    provider: ""\n    model: ""\n',
+    }))
+    const result = run(path)
+    expect(result.status).toBe(0)
+    expect(result.stderr).toContain('agent-default-model names no resolvable target')
+  })
+
+  it('accepts a group-only seat with blank provider and model plus chain free', () => {
+    const path = writeFixture(fixture({
+      seat: '    provider: ""\n    model: ""\n    chain: free\n',
+    }))
+    const before = readFileSync(path, 'utf8')
+    const result = run(path)
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout).toContain('already clean')
+    expect(readFileSync(path, 'utf8')).toBe(before)
   })
 
   it('changes nothing on a second run over an already valid document', () => {

@@ -12,6 +12,7 @@ import { homedir, tmpdir } from "node:os";
 import { openMemoryDb } from "dsh-enpoi-memory";
 import { makePipeline } from "dsh-enpoi-memory";
 import { readCatalogRouteState, readOrchestrationDocument } from "dsh-enpoi-contracts";
+import { coolingRouteKeysOf, orderGroupRouteLinks } from "@deepseek-ai/dsh-util-values";
 import { join } from "node:path";
 import Schema from "@deepseek-ai/schemastery";
 
@@ -4913,23 +4914,11 @@ function reportStaleKeeperRoute(ctx, message) {
   }
 }
 function chainLinksOrdered(ctx, links) {
-  const cooling = /* @__PURE__ */ new Set();
-  try {
-    const llm = ctx.get("llm") ?? ctx.llm;
-    const now = Date.now();
-    for (const raw of llm?.routeHealth?.() ?? []) {
-      if (raw === null || typeof raw !== "object") continue;
-      const entry = raw;
-      if (typeof entry.provider !== "string" || typeof entry.model !== "string") continue;
-      if (typeof entry.coolingUntil !== "number" || entry.coolingUntil <= now) continue;
-      cooling.add(`${entry.provider}/${entry.model}`);
-    }
-  } catch {
-  }
-  if (cooling.size === 0) return [...links];
-  const ready = links.filter((link) => !cooling.has(`${link.provider}/${link.model}`));
-  const held = links.filter((link) => cooling.has(`${link.provider}/${link.model}`));
-  return [...ready, ...held];
+  return orderGroupRouteLinks(links, coolingRouteKeysOf(ctx)).map((link) => ({
+    provider: link.provider,
+    model: link.model,
+    ...link.effort === void 0 ? {} : { effort: link.effort }
+  }));
 }
 function resolveKeeperRoute(ctx, config) {
   config = plainConfig(config);
@@ -4940,8 +4929,32 @@ function resolveKeeperRoute(ctx, config) {
     const entry = doc?.personas?.["keeper"];
     const chain = resolveChainSnapshot(ctx, entry?.chain);
     if (chain !== void 0) {
-      const links = chainLinksOrdered(ctx, chain.links);
-      const active = links[0];
+      const ordered = chainLinksOrdered(ctx, chain.links);
+      let active;
+      if (entry !== void 0 && entry.provider && entry.model) {
+        const linkEffort = ordered.find((link) => link.provider === entry.provider && link.model === entry.model)?.effort;
+        const effort = entry.reasoningEffort ?? linkEffort;
+        active = {
+          provider: entry.provider,
+          model: entry.model,
+          ...effort !== void 0 ? { effort } : {}
+        };
+        const activeState = readCatalogRouteState(settings, entry.provider, entry.model);
+        if (activeState === "missing" || activeState === "deprecated") {
+          const next = ordered[0];
+          if (next !== void 0) {
+            reportStaleKeeperRoute(ctx, `keeper route "${active.provider}/${active.model}" is stale (${activeState === "deprecated" ? "deprecated in the live catalogue" : "not in the live catalogue"}); falling through to chain "${chain.id}" member "${next.provider}/${next.model}"`);
+            active = { ...next };
+          }
+        }
+      } else {
+        const head = ordered[0];
+        active = entry?.reasoningEffort !== void 0 ? { ...head, effort: entry.reasoningEffort } : head;
+      }
+      const links = [
+        active,
+        ...ordered.filter((link) => !(link.provider === active.provider && link.model === active.model))
+      ];
       return {
         provider: active.provider,
         model: active.model,
@@ -4967,8 +4980,19 @@ function resolveKeeperRoute(ctx, config) {
   }
   const configChain = resolveChainSnapshot(ctx, config.chain);
   if (configChain !== void 0) {
-    const links = chainLinksOrdered(ctx, configChain.links);
-    const active = links[0];
+    const ordered = chainLinksOrdered(ctx, configChain.links);
+    const head = ordered[0];
+    const configLink = config.provider !== void 0 && config.provider !== "" && config.model !== void 0 && config.model !== "" ? ordered.find((link) => link.provider === config.provider && link.model === config.model) : void 0;
+    const configEffort = configLink?.effort ?? head.effort;
+    const active = config.provider !== void 0 && config.provider !== "" && config.model !== void 0 && config.model !== "" ? {
+      provider: config.provider,
+      model: config.model,
+      ...configEffort === void 0 ? {} : { effort: configEffort }
+    } : head;
+    const links = [
+      active,
+      ...ordered.filter((link) => !(link.provider === active.provider && link.model === active.model))
+    ];
     return {
       provider: active.provider,
       model: active.model,

@@ -74,6 +74,11 @@ function sameModelSelection(left: ModelSelection | null, right: ModelSelection |
     && sameRoute(left, right) && left.reasoningEffort === right.reasoningEffort)
 }
 
+/** Whether a selection names only a model group: blank provider and model plus a chain. */
+export function isGroupOnlySelection(selection: Pick<ModelSelection, 'provider' | 'model' | 'chain'>): boolean {
+  return selection.provider === '' && selection.model === '' && selection.chain !== undefined && selection.chain !== ''
+}
+
 /** Selection a recorded request used, omitting an effort the adapter defaulted. */
 function selectionOfHeader({ config, adapterDefaults }: EpochHeader): ModelSelection {
   const chain = (config as LlmCallConfig & { chain?: string }).chain
@@ -86,11 +91,14 @@ function selectionOfHeader({ config, adapterDefaults }: EpochHeader): ModelSelec
 }
 
 const selectionSchema = z.object({
-  provider: z.string().min(1),
-  model: z.string().min(1),
+  provider: z.string(),
+  model: z.string(),
   chain: z.string().min(1).exactOptional(),
   reasoningEffort: z.string().min(1).transform(brandString<ReasoningEffortId>).exactOptional(),
-}).nullable()
+}).refine(
+  value => (value.provider !== '' && value.model !== '') || (value.provider === '' && value.model === '' && value.chain !== undefined),
+  { message: 'provider and model must both be non-empty, or both blank with a chain' },
+).nullable()
 
 /**
  * Session selection fold: recorded selections become
@@ -107,6 +115,18 @@ export const modelSelectionProjectionDefinition: Required<ProjectionDefinition<'
     }
     if (event.type !== 'request/header') return state
     const lastUsed = selectionOfHeader(event.data.header)
+    // A group-only pending selection is satisfied by any request header that
+    // carries its chain; the group intent stays recorded instead of pinning
+    // the member that happened to answer.
+    if (state.pending !== null && isGroupOnlySelection(state.pending)
+      && lastUsed.chain === state.pending.chain) {
+      return { lastUsed: state.pending, pending: null }
+    }
+    // A session already on a group keeps that intent across every later header.
+    if (state.pending === null && state.lastUsed !== null && isGroupOnlySelection(state.lastUsed)
+      && lastUsed.chain === state.lastUsed.chain) {
+      return state
+    }
     const pending = sameModelSelection(state.pending, lastUsed) ? null : state.pending
     return sameModelSelection(state.lastUsed, lastUsed) && pending === state.pending ? state : { lastUsed, pending }
   },
@@ -131,9 +151,34 @@ export class AgentModel implements Model {
 
   current(): Readonly<ModelSelection> | undefined {
     const recorded = this.recordedSelection()
-    if (recorded !== null) return { ...recorded }
+    if (recorded !== null) {
+      if (isGroupOnlySelection(recorded)) {
+        const head = this.options.resolveGroupHead?.(recorded.chain as string)
+        if (head !== undefined) {
+          return toSelection(
+            head.provider,
+            head.model,
+            recorded.reasoningEffort ?? head.reasoningEffort,
+            recorded.chain,
+          )
+        }
+        const { provider, model, reasoningEffort } = this.options
+        if (provider && model) {
+          return toSelection(provider, model, recorded.reasoningEffort ?? reasoningEffort, recorded.chain)
+        }
+        return undefined
+      }
+      return { ...recorded }
+    }
     const { provider, model, reasoningEffort, chain } = this.options
-    return provider && model ? toSelection(provider, model, reasoningEffort, chain) : undefined
+    if (provider && model) return toSelection(provider, model, reasoningEffort, chain)
+    if ((provider === '' || provider === undefined) && (model === '' || model === undefined) && chain !== undefined) {
+      const head = this.options.resolveGroupHead?.(chain)
+      if (head !== undefined) {
+        return toSelection(head.provider, head.model, reasoningEffort ?? head.reasoningEffort, chain)
+      }
+    }
+    return undefined
   }
 
   select(selection: Readonly<ModelSelection>): void {

@@ -15,6 +15,7 @@ import z from '@deepseek-ai/schemastery'
 import type { ModelSelection } from '@deepseek-ai/dsh-agent'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { pruneUnusableChains, type ModelChainRegistry } from '@deepseek-ai/dsh-config-editor'
+import { resolveGroupRouteHead } from '@deepseek-ai/dsh-util-values'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -230,50 +231,18 @@ export class AgentDefaultModelConfig extends Service {
     )
   }
 
-  /** Routes currently cooling in the live LLM runtime, as `provider/model` keys. */
-  private coolingKeys(): Set<string> {
-    const keys = new Set<string>()
-    try {
-      const llm = this.ownerContext.get('llm') as { routeHealth?: () => readonly unknown[] } | undefined
-      const now = Date.now()
-      for (const raw of llm?.routeHealth?.() ?? []) {
-        if (raw === null || typeof raw !== 'object') continue
-        const entry = raw as { provider?: unknown; model?: unknown; coolingUntil?: unknown }
-        if (typeof entry.provider !== 'string' || typeof entry.model !== 'string') continue
-        if (typeof entry.coolingUntil !== 'number' || entry.coolingUntil <= now) continue
-        keys.add(`${entry.provider}/${entry.model}`)
-      }
-    } catch {
-      // Route health is advisory; a broken view never blocks selection.
-    }
-    return keys
-  }
-
   /**
    * First usable link of a chain through the live `modelChains` registry,
    * preferring a member that is not currently cooling.
    */
   private firstChainLink(chainId: string | undefined): { provider: string; model: string; effort?: string } | undefined {
-    if (chainId === undefined) return undefined
-    try {
-      const registry = this.ownerContext.get('modelChains') as ChainRegistryLike | undefined
-      const group = registry?.resolve?.(chainId)
-      const cooling = this.coolingKeys()
-      let first: { provider: string; model: string; effort?: string } | undefined
-      for (const link of group?.links ?? []) {
-        const provider = typeof link.provider === 'string' ? link.provider.trim() : ''
-        const model = typeof link.model === 'string' ? link.model.trim() : ''
-        if (provider === '' || model === '') continue
-        const effort = typeof link.effort === 'string' && link.effort.trim() !== '' ? link.effort.trim() : undefined
-        const candidate = { provider, model, ...effort === undefined ? {} : { effort } }
-        first ??= candidate
-        if (!cooling.has(`${provider}/${model}`)) return candidate
-      }
-      return first
-    } catch {
-      // A broken registry fails open to the baseline/default.
+    const head = resolveGroupRouteHead(this.ownerContext, chainId)
+    if (head === undefined) return undefined
+    return {
+      provider: head.provider,
+      model: head.model,
+      ...head.effort === undefined ? {} : { effort: head.effort },
     }
-    return undefined
   }
 
   /**
@@ -296,6 +265,30 @@ export class AgentDefaultModelConfig extends Service {
     } catch {
       // Diagnostics are observability only.
     }
+  }
+
+  /**
+   * Read the stored default selection without resolving a live group member.
+   * A group-only default keeps its blank provider and model plus the group id;
+   * an explicit operator selection is returned as resolved.
+   * @returns a detached stored-shaped selection.
+   */
+  currentStoredSelection(): ModelSelection {
+    const reasoningEffort = this.config.reasoningEffort.get()
+    const provider = this.config.provider.get()
+    const model = this.config.model.get()
+    const chain = this.config.chain?.get()
+    const baselineMode = this.config.baseline.get()
+    if (provider === '' && model === '') {
+      const resolvedChain = chain ?? (baselineMode === 'kilo' ? BASELINE_CHAIN : undefined)
+      return selection({
+        provider: '',
+        model: '',
+        ...resolvedChain === undefined ? {} : { chain: resolvedChain },
+        ...reasoningEffort === undefined ? {} : { reasoningEffort },
+      })
+    }
+    return this.currentSelection()
   }
 
   /**
@@ -420,25 +413,8 @@ export class AgentDefaultModelConfig extends Service {
     if (entry === undefined) return
     const editor = this.ctx.get('configEditor')
     if (editor === undefined) return
-    // A selection that names a group (with or without its head member) is
-    // stored group-only: the group decides which member serves each request.
-    let nextProvider = next.provider
-    let nextModel = next.model
-    if (next.chain !== undefined) {
-      const chainId = next.chain
-      const chainRegistry = this.ctx.get('modelChains') as ChainRegistryLike | undefined
-      const group = (() => { try { return chainRegistry?.resolve?.(chainId) } catch { return undefined } })()
-      const first = group?.links?.find(link => typeof link.provider === 'string' && link.provider.trim() !== ''
-        && typeof link.model === 'string' && link.model.trim() !== '')
-      const matchesHead = first !== undefined
-        && first.provider === nextProvider && first.model === nextModel
-      if ((nextProvider === '' && nextModel === '') || matchesHead) {
-        nextProvider = ''
-        nextModel = ''
-      }
-    }
     const fields = {
-      provider: nextProvider, model: nextModel,
+      provider: next.provider, model: next.model,
       ...next.chain === undefined ? {} : { chain: next.chain },
       ...next.reasoningEffort === undefined ? {} : { reasoningEffort: String(next.reasoningEffort) },
     }
@@ -462,8 +438,8 @@ export class AgentDefaultModelConfig extends Service {
       // re-validate against the live registry so the write cannot resurrect a
       // dangling default. An absent registry leaves nothing to check.
       const registry = this.ownerContext.get('llm') as ProviderRouteRegistry | undefined
-      const dangling = nextProvider !== '' && registry !== undefined
-        && !registry.listProviders().some(candidate => candidate.id === nextProvider)
+      const dangling = next.provider !== '' && registry !== undefined
+        && !registry.listProviders().some(candidate => candidate.id === next.provider)
       return {
         ...config,
         ...dangling

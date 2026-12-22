@@ -137,8 +137,8 @@ describe('ModelSelect groups section', () => {
 
     await waitFor(() => {
       expect(select).toHaveBeenCalledWith({
-        provider: 'antigravity',
-        model: 'gemini-3.8-flash-tiered',
+        provider: '',
+        model: '',
         chain: 'stable',
       })
     })
@@ -166,7 +166,7 @@ describe('ModelSelect groups section', () => {
     fireEvent.click(trigger())
     expect(concreteRow().closest('[data-model-selected]')).not.toBeNull()
     fireEvent.click(screen.getByRole('button', { name: stable }))
-    expect(select).toHaveBeenLastCalledWith({ ...concrete, chain: 'stable' })
+    expect(select).toHaveBeenLastCalledWith({ provider: '', model: '', chain: 'stable' })
 
     fireEvent.click(trigger())
     expect(row(stable).hasAttribute('data-model-selected')).toBe(true)
@@ -176,7 +176,7 @@ describe('ModelSelect groups section', () => {
 
     fireEvent.click(trigger())
     fireEvent.click(screen.getByRole('button', { name: backup }))
-    expect(select).toHaveBeenLastCalledWith({ ...concrete, chain: 'backup' })
+    expect(select).toHaveBeenLastCalledWith({ provider: '', model: '', chain: 'backup' })
 
     fireEvent.click(trigger())
     expect(row(backup).hasAttribute('data-model-selected')).toBe(true)
@@ -248,8 +248,8 @@ describe('ModelSelect groups section', () => {
     // selection must name it so the logged request header matches.
     await waitFor(() => {
       expect(select).toHaveBeenCalledWith({
-        provider: 'antigravity',
-        model: 'gemini-3.8-flash-tiered',
+        provider: '',
+        model: '',
         reasoningEffort: 'high',
         chain: 'boosted',
       })
@@ -298,7 +298,7 @@ describe('ModelSelect groups section', () => {
     fireEvent.click(row)
 
     await waitFor(() => {
-      expect(select).toHaveBeenCalledWith({ provider: 'groq', model: 'free-tool', chain: 'free' })
+      expect(select).toHaveBeenCalledWith({ provider: '', model: '', chain: 'free' })
     })
   })
 

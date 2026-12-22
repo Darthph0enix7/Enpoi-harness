@@ -271,11 +271,12 @@ function resolvePersonaChain(ctx, persona) {
       model: link.model,
       ...link.effort !== void 0 ? { reasoningEffort: link.effort } : {}
     });
+    const chainHead = toModel(snapshot.links[0]);
     const active = entry !== void 0 && entry.provider && entry.model ? {
       provider: entry.provider,
       model: entry.model,
       ...entry.reasoningEffort ? { reasoningEffort: entry.reasoningEffort } : {}
-    } : toModel(snapshot.links[0]);
+    } : entry?.reasoningEffort ? { ...chainHead, reasoningEffort: entry.reasoningEffort } : chainHead;
     const links = [
       active,
       ...snapshot.links.map(toModel).filter((link) => !(link.provider === active.provider && link.model === active.model))

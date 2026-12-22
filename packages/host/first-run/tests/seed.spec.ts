@@ -14,7 +14,7 @@ vi.mock('../src/keyless.ts', () => ({
 import {
   FIRST_RUN_SEED_VERSION, KILO_API, KILO_BASE_URL, KILO_DISPLAY_NAME, KILO_FREE_CHAIN_ID,
   KILO_FREE_SEED_MODELS, KILO_KEY_REF, KILO_MODEL_ID, KILO_PERSONA_IDS, KILO_ROUTE_ID, apply,
-  Config as SeedConfig, healDefaultChain, kiloPersonaSeeds, kiloRouteValue, migrateGroupOnlyDefaults,
+  Config as SeedConfig, kiloPersonaSeeds, kiloRouteValue, migrateGroupOnlyDefaults,
   seedFirstRun, type SeedSettings,
 } from '../src/index.ts'
 
@@ -324,9 +324,9 @@ describe('first-run seed marker', () => {
           oracle: { provider: KILO_ROUTE_ID, model: KILO_MODEL_ID },
         },
       },
-    }, FIRST_RUN_SEED_VERSION)
+    }, '2026-09-28.1')
     apply(harness.ctx, harness.config)
-    await vi.waitFor(() => { expect(harness.writes).toHaveLength(2) })
+    await vi.waitFor(() => { expect(harness.writes).toHaveLength(3) })
     expect(harness.document['agent-default-model']).toEqual({
       provider: '',
       model: '',
@@ -339,38 +339,37 @@ describe('first-run seed marker', () => {
       // single free pick, so it stays exactly as stored.
       oracle: { provider: KILO_ROUTE_ID, model: KILO_MODEL_ID },
     })
+    expect(harness.document['first-run']).toEqual({ seedVersion: FIRST_RUN_SEED_VERSION })
     await harness.ctx.fiber.dispose()
   })
 
-  it('healDefaultChain touches only seed-owned free rows and respects a blank group', async () => {
-    const writes: Array<{ ns: string; patch: object }> = []
-    let seat: Record<string, unknown> = { provider: 'kilo', model: 'particle-ai/particle-1:free' }
-    let personas: Record<string, unknown> = {
-      keeper: { provider: 'kilo', model: KILO_MODEL_ID },
-      compaction: { provider: 'kilo', model: 'kilo-auto/balanced' },
+  it('runs the group-only migration once and never touches a later member pick', async () => {
+    // An existing install carries the old marker and a seeded row.
+    const harness = applyHarness({
+      'agent-default-model': { provider: KILO_ROUTE_ID, model: KILO_MODEL_ID, chain: KILO_FREE_CHAIN_ID },
+      'first-run': { seedVersion: '2026-09-28.1' },
+    }, '2026-09-28.1')
+    apply(harness.ctx, harness.config)
+    await vi.waitFor(() => { expect(harness.writes).toHaveLength(2) })
+    expect(harness.document['agent-default-model']).toEqual({
+      provider: '', model: '', chain: KILO_FREE_CHAIN_ID,
+    })
+    expect(harness.document['first-run']).toEqual({ seedVersion: FIRST_RUN_SEED_VERSION })
+    await harness.ctx.fiber.dispose()
+
+    // The owner then deliberately picks one member inside the group.
+    const picked = {
+      'agent-default-model': { provider: KILO_ROUTE_ID, model: 'nvidia/nemotron-3-ultra-550b-a55b:free', chain: KILO_FREE_CHAIN_ID },
+      'enpoi-orchestration': { personas: { keeper: { provider: KILO_ROUTE_ID, model: 'nvidia/nemotron-3.5-lightning:free', chain: KILO_FREE_CHAIN_ID } } },
+      'first-run': { seedVersion: FIRST_RUN_SEED_VERSION },
     }
-    const settings: SeedSettings = {
-      describeNamespace: ns => ns === 'agent-default-model'
-        ? { user: seat }
-        : ns === 'enpoi-orchestration' ? { user: { personas } } : undefined,
-      update: async (ns, patch) => { writes.push({ ns, patch }) },
-    }
-    await expect(healDefaultChain(settings, { provider: 'kilo', chain: 'free' })).resolves.toBe(true)
-    expect(writes).toEqual([
-      { ns: 'agent-default-model', patch: { chain: 'free' } },
-      { ns: 'enpoi-orchestration', patch: { personas: { keeper: { chain: 'free' } } } },
-    ])
-    // An explicit group, a paid model, or a blank configured group is never patched.
-    writes.length = 0
-    seat = { provider: 'kilo', model: 'particle-ai/particle-1:free', chain: 'stable' }
-    personas = {
-      keeper: { provider: 'kilo', model: KILO_MODEL_ID, chain: 'stable' },
-      compaction: { provider: 'kilo', model: 'kilo-auto/balanced' },
-    }
-    await expect(healDefaultChain(settings, { provider: 'kilo', chain: 'free' })).resolves.toBe(false)
-    seat = { provider: 'kilo', model: 'particle-ai/particle-1:free' }
-    await expect(healDefaultChain(settings, { provider: 'kilo', chain: '' })).resolves.toBe(false)
-    expect(writes).toEqual([])
+    const later = applyHarness(picked, FIRST_RUN_SEED_VERSION)
+    apply(later.ctx, later.config)
+    await settle()
+    expect(later.writes).toEqual([])
+    expect(later.document['agent-default-model']).toEqual(picked['agent-default-model'])
+    expect(later.document['enpoi-orchestration']).toEqual(picked['enpoi-orchestration'])
+    await later.ctx.fiber.dispose()
   })
 
   it('migrates only seed-owned rows and leaves operator choices untouched', async () => {

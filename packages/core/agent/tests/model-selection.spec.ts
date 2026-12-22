@@ -3,6 +3,7 @@ import { Context } from '@deepseek-ai/cordis'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import {
+  AgentModel,
   agentEvents,
   installModelSelection,
   modelSelectionProjectionDefinition,
@@ -274,3 +275,58 @@ describe('modelSelectionProjectionDefinition', () => {
     })
   })
 })
+
+describe('group-only selection intent', () => {
+  const empty: ModelSelectionProjectionState = { lastUsed: null, pending: null }
+  const header = (provider: string, model: string, chain: string): SessionEvent => ({
+    type: 'request/header',
+    data: { header: { config: { provider, model, chain } } },
+  } as unknown as SessionEvent)
+
+  it('keeps the group-only selection across every request header on the chain', () => {
+    const pending = modelSelectionProjectionDefinition.apply(empty, {
+      type: 'model/selection',
+      data: { provider: '', model: '', chain: 'free' },
+    } as unknown as SessionEvent)
+    expect(pending.pending).toEqual({ provider: '', model: '', chain: 'free' })
+    const first = modelSelectionProjectionDefinition.apply(pending, header('kilo', 'first/free', 'free'))
+    expect(first).toEqual({ lastUsed: { provider: '', model: '', chain: 'free' }, pending: null })
+    // A later request on another member of the same group keeps the intent.
+    const second = modelSelectionProjectionDefinition.apply(first, header('kilo', 'second/free', 'free'))
+    expect(second).toEqual(first)
+  })
+
+  it('resolves a group-only recorded selection live on every read', async () => {
+    let head = { provider: 'kilo', model: 'first/free' }
+    const session = Session.create(SessionId('group-model'))
+    const projection = await ctxProjection()
+    const model = new AgentModel(
+      () => projection.stateOf(session),
+      session,
+      { resolveGroupHead: () => head },
+    )
+    model.select({ provider: '', model: '', chain: 'free' })
+    expect(model.current()).toEqual({ provider: 'kilo', model: 'first/free', chain: 'free' })
+    head = { provider: 'kilo', model: 'second/free' }
+    expect(model.current()).toEqual({ provider: 'kilo', model: 'second/free', chain: 'free' })
+  })
+
+  it('keeps an explicit member pick inside a group as that member', () => {
+    const pending = modelSelectionProjectionDefinition.apply(empty, {
+      type: 'model/selection',
+      data: { provider: 'kilo', model: 'first/free', chain: 'free' },
+    } as unknown as SessionEvent)
+    const used = modelSelectionProjectionDefinition.apply(pending, header('kilo', 'first/free', 'free'))
+    expect(used).toEqual({
+      lastUsed: { provider: 'kilo', model: 'first/free', chain: 'free' },
+      pending: null,
+    })
+  })
+})
+
+async function ctxProjection() {
+  const ctx = new Context()
+  await ctx.plugin(SessionProjectionRegistry)
+  const projection = await ctx.sessionProjections.register(modelSelectionProjectionDefinition)
+  return projection
+}

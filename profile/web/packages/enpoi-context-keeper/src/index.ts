@@ -67,6 +67,7 @@ import { homedir, tmpdir } from 'node:os'
 import { openMemoryDb } from 'dsh-enpoi-memory'
 import { makePipeline } from 'dsh-enpoi-memory'
 import { readCatalogRouteState, readOrchestrationDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
+import { coolingRouteKeysOf, orderGroupRouteLinks } from '@deepseek-ai/dsh-util-values'
 import { join } from 'node:path'
 import Schema from '@deepseek-ai/schemastery'
 import {
@@ -582,25 +583,11 @@ function reportStaleKeeperRoute(ctx: Context, message: string): void {
 
 /** Put non-cooling links first while preserving group priority order. */
 function chainLinksOrdered(ctx: Context, links: readonly RouteChainLink[]): RouteChainLink[] {
-  const cooling = new Set<string>()
-  try {
-    const llm = (ctx.get('llm') ?? (ctx as unknown as { llm?: unknown }).llm) as
-      { routeHealth?: () => readonly unknown[] } | undefined
-    const now = Date.now()
-    for (const raw of llm?.routeHealth?.() ?? []) {
-      if (raw === null || typeof raw !== 'object') continue
-      const entry = raw as { provider?: unknown; model?: unknown; coolingUntil?: unknown }
-      if (typeof entry.provider !== 'string' || typeof entry.model !== 'string') continue
-      if (typeof entry.coolingUntil !== 'number' || entry.coolingUntil <= now) continue
-      cooling.add(`${entry.provider}/${entry.model}`)
-    }
-  } catch {
-    // Route health is advisory.
-  }
-  if (cooling.size === 0) return [...links]
-  const ready = links.filter(link => !cooling.has(`${link.provider}/${link.model}`))
-  const held = links.filter(link => cooling.has(`${link.provider}/${link.model}`))
-  return [...ready, ...held]
+  return orderGroupRouteLinks(links, coolingRouteKeysOf(ctx)).map(link => ({
+    provider: link.provider,
+    model: link.model,
+    ...(link.effort === undefined ? {} : { effort: link.effort }),
+  }))
 }
 
 export function resolveKeeperRoute(ctx: Context, config: Config): ResolvedRoute {
@@ -617,8 +604,36 @@ export function resolveKeeperRoute(ctx: Context, config: Config): ResolvedRoute 
     // a member pinned beside the group is not moved in front of it.
     const chain = resolveChainSnapshot(ctx, entry?.chain)
     if (chain !== undefined) {
-      const links = chainLinksOrdered(ctx, chain.links)
-      const active = links[0]!
+      const ordered = chainLinksOrdered(ctx, chain.links)
+      let active: RouteChainLink
+      if (entry !== undefined && entry.provider && entry.model) {
+        // An owner's named member starts the pass, as in the runtime contract;
+        // the group's remaining links follow and wrap around it.
+        const linkEffort = ordered.find(link => link.provider === entry.provider && link.model === entry.model)?.effort
+        const effort = entry.reasoningEffort ?? linkEffort
+        active = {
+          provider: entry.provider,
+          model: entry.model,
+          ...(effort !== undefined ? { effort } : {}),
+        }
+        const activeState = readCatalogRouteState(settings, entry.provider, entry.model)
+        if (activeState === 'missing' || activeState === 'deprecated') {
+          const next = ordered[0]
+          if (next !== undefined) {
+            reportStaleKeeperRoute(ctx, `keeper route "${active.provider}/${active.model}" is stale (${activeState === 'deprecated' ? 'deprecated in the live catalogue' : 'not in the live catalogue'}); falling through to chain "${chain.id}" member "${next.provider}/${next.model}"`)
+            active = { ...next }
+          }
+        }
+      } else {
+        const head = ordered[0]!
+        active = entry?.reasoningEffort !== undefined
+          ? { ...head, effort: entry.reasoningEffort }
+          : head
+      }
+      const links: RouteChainLink[] = [
+        active,
+        ...ordered.filter(link => !(link.provider === active.provider && link.model === active.model)),
+      ]
       return {
         provider: active.provider,
         model: active.model,
@@ -650,8 +665,25 @@ export function resolveKeeperRoute(ctx: Context, config: Config): ResolvedRoute 
   // upstream member.
   const configChain = resolveChainSnapshot(ctx, config.chain)
   if (configChain !== undefined) {
-    const links = chainLinksOrdered(ctx, configChain.links)
-    const active = links[0]!
+    const ordered = chainLinksOrdered(ctx, configChain.links)
+    const head = ordered[0]!
+    const configLink = config.provider !== undefined && config.provider !== ''
+      && config.model !== undefined && config.model !== ''
+      ? ordered.find(link => link.provider === config.provider && link.model === config.model)
+      : undefined
+    const configEffort = configLink?.effort ?? head.effort
+    const active: RouteChainLink = config.provider !== undefined && config.provider !== ''
+      && config.model !== undefined && config.model !== ''
+      ? {
+          provider: config.provider,
+          model: config.model,
+          ...(configEffort === undefined ? {} : { effort: configEffort }),
+        }
+      : head
+    const links: RouteChainLink[] = [
+      active,
+      ...ordered.filter(link => !(link.provider === active.provider && link.model === active.model)),
+    ]
     return {
       provider: active.provider,
       model: active.model,

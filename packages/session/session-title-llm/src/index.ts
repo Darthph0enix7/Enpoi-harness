@@ -32,7 +32,7 @@ import type {
   ReasoningEffortId,
 } from '@deepseek-ai/dsh-llm'
 import { deadline, MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
-import { assertNever, deepFreeze } from '@deepseek-ai/dsh-util-values'
+import { assertNever, deepFreeze, resolveGroupRouteHead } from '@deepseek-ai/dsh-util-values'
 import type { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionTitleProviderId } from '@deepseek-ai/dsh-session-title/types'
 import type {
@@ -203,34 +203,7 @@ function groupHead(
   ctx: Context,
   chain: string,
 ): { provider: string; model: string; effort?: string } | undefined {
-  try {
-    const registry = ctx.get('modelChains') as {
-      resolve?: (id: string) => { links?: ReadonlyArray<{ provider?: unknown; model?: unknown; effort?: unknown }> } | undefined
-    } | undefined
-    const links = registry?.resolve?.(chain)?.links ?? []
-    const cooling = new Set<string>()
-    const llm = ctx.get('llm') as { routeHealth?: () => readonly unknown[] } | undefined
-    const now = Date.now()
-    for (const raw of llm?.routeHealth?.() ?? []) {
-      if (raw === null || typeof raw !== 'object') continue
-      const entry = raw as { provider?: unknown; model?: unknown; coolingUntil?: unknown }
-      if (typeof entry.provider !== 'string' || typeof entry.model !== 'string') continue
-      if (typeof entry.coolingUntil !== 'number' || entry.coolingUntil <= now) continue
-      cooling.add(`${entry.provider}/${entry.model}`)
-    }
-    const usable = links.filter(link => typeof link.provider === 'string' && link.provider !== ''
-      && typeof link.model === 'string' && link.model !== '')
-    const pick = usable.find(link => !cooling.has(`${String(link.provider)}/${String(link.model)}`)) ?? usable[0]
-    if (pick === undefined) return undefined
-    const effort = typeof pick.effort === 'string' && pick.effort.trim() !== '' ? pick.effort.trim() : undefined
-    return {
-      provider: String(pick.provider),
-      model: String(pick.model),
-      ...effort === undefined ? {} : { effort },
-    }
-  } catch {
-    return undefined
-  }
+  return resolveGroupRouteHead(ctx, chain)
 }
 
 /**

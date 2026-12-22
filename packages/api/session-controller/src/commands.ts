@@ -4,34 +4,11 @@ import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { continuationProjectionDefinition, type ContinuationState } from './continuation.ts'
 
 import { modelAvailable } from './catalog.ts'
+import { resolveGroupRouteHead } from '@deepseek-ai/dsh-util-values'
 
-/** First ready member of a model group, skipping cooling routes. */
-function resolveChainHead(
-  ctx: Context,
-  chain: string,
-): { provider: string; model: string } | undefined {
-  try {
-    const registry = ctx.get('modelChains') as {
-      resolve?: (id: string) => { links?: ReadonlyArray<{ provider?: unknown; model?: unknown }> } | undefined
-    } | undefined
-    const links = registry?.resolve?.(chain)?.links ?? []
-    const cooling = new Set<string>()
-    const llm = ctx.get('llm') as { routeHealth?: () => readonly unknown[] } | undefined
-    const now = Date.now()
-    for (const raw of llm?.routeHealth?.() ?? []) {
-      if (raw === null || typeof raw !== 'object') continue
-      const entry = raw as { provider?: unknown; model?: unknown; coolingUntil?: unknown }
-      if (typeof entry.provider !== 'string' || typeof entry.model !== 'string') continue
-      if (typeof entry.coolingUntil !== 'number' || entry.coolingUntil <= now) continue
-      cooling.add(`${entry.provider}/${entry.model}`)
-    }
-    const usable = links.filter(link => typeof link.provider === 'string' && link.provider !== ''
-      && typeof link.model === 'string' && link.model !== '')
-    const pick = usable.find(link => !cooling.has(`${String(link.provider)}/${String(link.model)}`)) ?? usable[0]
-    return pick === undefined ? undefined : { provider: String(pick.provider), model: String(pick.model) }
-  } catch {
-    return undefined
-  }
+const resolveChainHead = (ctx: Context, chain: string): { provider: string; model: string } | undefined => {
+  const head = resolveGroupRouteHead(ctx, chain)
+  return head === undefined ? undefined : { provider: head.provider, model: head.model }
 }
 
 import { randomUUID } from 'node:crypto'
@@ -488,9 +465,13 @@ export class SessionCommandController {
             ? {}
             : { reasoningEffort: ReasoningEffortId(request.reasoningEffort) }),
         })
+        // A group pick is stored group-only: blank provider and model plus the
+        // group id, so the group decides each request. A member pick keeps its
+        // concrete route.
+        const groupOnly = (request.provider === '' || request.model === '') && chain !== undefined
         const selected: AgentModelSelection = {
-          provider: resolved.provider,
-          model: resolved.model,
+          provider: groupOnly ? '' : resolved.provider,
+          model: groupOnly ? '' : resolved.model,
           ...(chain === undefined ? {} : { chain }),
           ...(resolved.reasoningEffort === undefined
             ? {}
@@ -598,7 +579,6 @@ export class SessionCommandController {
     const childId = brandString<SessionId>(`session-${randomUUID()}`)
     const composition = await this.agents.composeAgent(this.agents.presetForObservation(source))
     try {
-      const { provider, model, chain } = this.ctx.agentDefaultModel.currentSelection()
       await this.ctx.agents.create({
         sessionId: childId,
         seed,
@@ -611,7 +591,7 @@ export class SessionCommandController {
             ? {}
             : { agentPreset: composition.agentPreset }),
         },
-        agentOptions: { provider, model, ...chain === undefined ? {} : { chain } },
+        agentOptions: this.agents.agentOptions(),
         setup: composition.setup,
       })
     } catch (error) {

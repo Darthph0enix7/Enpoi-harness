@@ -253,7 +253,7 @@ const GROUP_ORDER = ['supervision', 'specialists', 'council', 'custom'] as const
 const GROUP_TITLES: Record<string, string> = {
   supervision: 'Supervision', specialists: 'Specialists', council: 'Council', custom: 'Custom',
 }
-const KEEPER_ROUTE = 'kilo/baidu/ernie-5.5-flash-preview:free'
+const KEEPER_ROUTE = 'Free'
 
 function normalizeId(id: string): string {
   return id.trim().toLowerCase().replace(/^the\s+/u, '')
@@ -371,7 +371,9 @@ export function buildFleetCategories(data: FleetData): FleetCategory[] {
 /** `provider/model` display for one assignment. */
 export function fleetRouteLabel(selection: FleetModelSelection | null | undefined): string {
   if (selection === null || selection === undefined) return ''
-  const base = `${selection.provider}/${selection.model}`
+  const base = selection.provider === '' && selection.model === '' && selection.chain !== undefined
+    ? `group ${selection.chain}`
+    : `${selection.provider}/${selection.model}`
   return selection.reasoningEffort === undefined ? base : `${base} · ${selection.reasoningEffort}`
 }
 
@@ -727,8 +729,9 @@ export function buildFleetRouteRows(data: FleetData, query = '', options: { favo
           label: `Use group · ${chain.label}`,
           detail: `selects the chain itself · ${chain.members.length} members`,
           chain: chain.id,
-          provider: head.provider,
-          model: head.model,
+          // Explicit group pick: blank provider and model plus the group id.
+          provider: '',
+          model: '',
         })
       }
       for (const link of chain.members) {

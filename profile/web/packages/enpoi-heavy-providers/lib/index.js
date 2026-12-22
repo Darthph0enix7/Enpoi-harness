@@ -2768,7 +2768,8 @@ function planDefaultModelCleanup(document, id, droppedChains) {
     { op: "set", path: ["provider"], value: "" },
     { op: "set", path: ["model"], value: "" }
   );
-  if (baseline === "kilo" && chain !== "free" && !droppedChains.has("free")) {
+  const chainDropped = chain !== void 0 && droppedChains.has(chain);
+  if (baseline === "kilo" && (chain === void 0 || chainDropped) && !droppedChains.has("free")) {
     ops.push({ op: "set", path: ["chain"], value: "free" });
   }
   rewritten.push("agent-default-model: reset to the free model group");

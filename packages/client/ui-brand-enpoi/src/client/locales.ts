@@ -71,8 +71,8 @@ export const en = {
   agentResetTitle: 'Reset {name} to {label} (no explicit model)',
   agentNoSession: 'no session',
   agentFleetHint: 'Global model assignments for every session.',
-  agentFootHint: 'Inherit follows the dispatcher; keeper default: {route}.',
-  agentFootHintFull: 'Inherit follows the dispatching agent\'s model. The keeper has no conversation to inherit from, so it uses its built-in default: {route}. The context summarizer should stay on the session model: a different route loses the prefix cache and pays full input price for the region.',
+  agentFootHint: 'Inherit follows the dispatcher; keeper default: the {route} model group.',
+  agentFootHintFull: 'Inherit follows the dispatching agent\'s model. The keeper has no conversation to inherit from, so it uses its built-in default: the {route} model group. The context summarizer should stay on the session model: a different route loses the prefix cache and pays full input price for the region.',
   agentHelpTitle: 'Why the summarizer route matters',
   agentCapabilities: 'Capabilities',
 
@@ -753,8 +753,8 @@ export const zh: { [Key in keyof typeof en]: string } = {
   agentResetTitle: '将 {name} 重置为 {label}（无显式模型）',
   agentNoSession: '无会话',
   agentFleetHint: '全局模型分配，适用于所有会话。',
-  agentFootHint: '「继承」跟随派发者；守护默认：{route}。',
-  agentFootHintFull: '「继承」会跟随发起派发的智能体模型。守护没有可继承的对话，因此使用其内置默认值：{route}。上下文摘要器应保持使用会话模型：其他路由会丢失前缀缓存，并为该区域支付全额输入费用。',
+  agentFootHint: '「继承」跟随派发者；守护默认：{route} 模型组。',
+  agentFootHintFull: '「继承」会跟随发起派发的智能体模型。守护没有可继承的对话，因此使用其内置默认值：{route} 模型组。上下文摘要器应保持使用会话模型：其他路由会丢失前缀缓存，并为该区域支付全额输入费用。',
   agentHelpTitle: '为什么摘要器路由很重要',
   agentCapabilities: '能力',
 

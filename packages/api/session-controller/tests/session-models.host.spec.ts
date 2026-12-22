@@ -729,6 +729,33 @@ describe('Web session model selection', () => {
     await ctx.fiber.dispose()
   })
 
+  it('stores a group pick group-only and resolves its member live', async () => {
+    const { ctx, sessionId } = await harness()
+    let links = [{ provider: 'deepseek-official', model: 'deepseek-chat' }, { provider: 'deepseek-official', model: 'deepseek-reasoner' }]
+    ctx.provide('modelChains', { resolve: (id: string) => id === 'free' ? { id, links } : undefined } as never)
+    const remote = await createSessionTestRemote(ctx, {
+      defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
+      cwd: '/tmp',
+    })
+    const selected = expectValue(await remote.selectModel(request({
+      sessionId,
+      provider: '',
+      model: '',
+      chain: 'free',
+    })))
+    expect(selected.selected).toMatchObject({ provider: '', model: '', chain: 'free' })
+    expect(currentSelection(ctx, sessionId)).toMatchObject({ provider: '', model: '', chain: 'free' })
+    const agent = ctx.agents.get(sessionId)
+    if (agent === undefined) throw new Error('expected live agent')
+    const installed = new ApiSessionAgentController(ctx).selectionFor(agent).current
+    expect(installed).toMatchObject({ provider: 'deepseek-official', model: 'deepseek-chat', chain: 'free' })
+    // A higher-priority member recovered: the same group selection reads it.
+    links = [{ provider: 'deepseek-official', model: 'deepseek-reasoner' }, { provider: 'deepseek-official', model: 'deepseek-chat' }]
+    expect(new ApiSessionAgentController(ctx).selectionFor(agent).current)
+      .toMatchObject({ provider: 'deepseek-official', model: 'deepseek-reasoner', chain: 'free' })
+    await ctx.fiber.dispose()
+  })
+
   it('reads the Agent default live for a session whose log names no selection', async () => {
     const { ctx, sessionId } = await harness()
     let stored = { provider: 'deepseek-official', model: 'deepseek-chat' }

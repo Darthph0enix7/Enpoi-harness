@@ -307,6 +307,11 @@ describe('route reference builders', () => {
       { op: 'set', path: ['chain'], value: 'free' },
     ])
     expect(buildAgentDefaultModelOps({ provider: 'kept', chain: 'kept' }, 'gone', new Set())).toEqual([])
+    // A live group the owner named is kept; only provider/model blank.
+    expect(buildAgentDefaultModelOps({ provider: 'gone', model: 'm', chain: 'stable' }, 'gone', new Set())).toEqual([
+      { op: 'set', path: ['provider'], value: '' },
+      { op: 'set', path: ['model'], value: '' },
+    ])
     expect(buildSubagentSelectionOps(null, 'gone')).toEqual([])
     expect(buildSubagentSelectionOps({ allowedModels: [{ provider: 'kept', model: 'k' }] }, 'gone')).toEqual([])
     expect(buildSubagentSelectionOps({ enabled: false, allowedModels: [{ provider: 'gone', model: 'm' }] }, 'gone')).toEqual([

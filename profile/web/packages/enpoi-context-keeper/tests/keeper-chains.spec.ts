@@ -102,18 +102,30 @@ describe('keeper chain route resolution', () => {
     ])
   })
 
-  it('lets the group decide even when a persona member is pinned beside it', () => {
+  it('starts at an owner-named member, keeps its effort, and wraps the group after it', () => {
     const ctx = makeCtx({
       personas: { keeper: { chain: 'stable', provider: 'p2', model: 'm2', reasoningEffort: 'low' } },
     })
     const route = resolveKeeperRoute(ctx as never, baseConfig)
-    // The group's order is authoritative: the pinned member is not moved in
-    // front of the group's head.
+    expect(route.provider).toBe('p2')
+    expect(route.model).toBe('m2')
+    expect(route.reasoningEffort).toBe('low')
+    expect(route.chainLinks).toEqual([
+      { provider: 'p2', model: 'm2', effort: 'low' },
+      { provider: 'p1', model: 'm1' },
+    ])
+  })
+
+  it('applies a persona effort to a group-only row', () => {
+    const ctx = makeCtx({
+      personas: { keeper: { chain: 'stable', provider: '', model: '', reasoningEffort: 'low' } },
+    })
+    const route = resolveKeeperRoute(ctx as never, baseConfig)
     expect(route.provider).toBe('p1')
     expect(route.model).toBe('m1')
-    expect(route.reasoningEffort).toBeUndefined()
+    expect(route.reasoningEffort).toBe('low')
     expect(route.chainLinks).toEqual([
-      { provider: 'p1', model: 'm1' },
+      { provider: 'p1', model: 'm1', effort: 'low' },
       { provider: 'p2', model: 'm2', effort: 'high' },
     ])
   })

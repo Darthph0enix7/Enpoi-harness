@@ -59,15 +59,11 @@ export const ROLE_GROUP_LABEL_KEYS: Record<RoleGroup, BrandEnpoiKey> = {
 export const ROLE_GROUP_ORDER: readonly RoleGroup[] = ['supervision', 'specialists', 'council', 'custom']
 
 /**
- * The keeper's plugin Config route — shown as the "Default" sublabel. The
- * keyless kilo seed (`kilo/baidu/ernie-5.5-flash-preview:free`, written by first-run)
- * is the route a fresh install can actually reach; the keeper has no parent
- * turn to inherit from, so its own route is always used. Measured against the
- * live gateway on 2026-11-28: this id answered with tools and structured
- * output, while the retired `poolside/laguna-s-2.1:free` returns 404. Must
- * match `$PROFILE/packages/enpoi-context-keeper/src/index.ts` Config defaults.
+ * The keeper's built-in default: the shipped `free` model group's display
+ * label, so no single model is presented as the default. The group decides
+ * which member serves each keeper wake.
  */
-export const KEEPER_DEFAULT_ROUTE = 'kilo/baidu/ernie-5.5-flash-preview:free'
+export const KEEPER_DEFAULT_ROUTE = 'Free'
 
 /** One fleet seat resolved for rendering. */
 export interface FleetSeat {

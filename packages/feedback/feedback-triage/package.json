@@ -36,5 +36,8 @@
     "@deepseek-ai/cordis": "workspace:~",
     "@deepseek-ai/dsh-feedback-collect": "workspace:*",
     "@deepseek-ai/schemastery": "workspace:~"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-util-values": "workspace:*"
   }
 }
