@@ -24,7 +24,7 @@
  * @module @deepseek-ai/dsh/restart-after-turn
  */
 
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -59,6 +59,35 @@ export function recordedServiceUnit(): string | undefined {
     return typeof unit === 'string' && unit !== '' ? unit : undefined
   } catch {
     return undefined
+  }
+}
+
+function recordedInstallPrefix(): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(HARNESS_ROOT, '..', 'install-state.json'), 'utf8'))
+    if (typeof parsed !== 'object' || parsed === null) return undefined
+    const prefix = (parsed as { prefix?: unknown }).prefix
+    return typeof prefix === 'string' && prefix !== '' ? prefix : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Run the Windows lifecycle service restart synchronously and return its outcome. */
+function defaultRunServiceRestart(home: string, _unit: string): { code: number; stdout: string; stderr: string } {
+  const args = [LIFECYCLE_CLI, 'service', 'restart', '--dsh-home', home]
+  const prefix = recordedInstallPrefix()
+  if (prefix !== undefined) args.push('--prefix', prefix)
+  const result = spawnSync(process.execPath, args, {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 120_000,
+    env: { ...process.env, DSH_HOME: home },
+  })
+  return {
+    code: result.error !== undefined ? 1 : result.status ?? 1,
+    stdout: result.stdout ?? '',
+    stderr: result.stderr ?? (result.error?.message ?? ''),
   }
 }
 
@@ -265,13 +294,12 @@ export function detachedRestartPlan(
     case 'darwin':
       return { via: 'launchctl', command: 'launchctl', args: ['kickstart', '-k', `gui/${String(uid)}/${unit}`] }
     case 'win32':
-      // No Windows service exists under that name: ask the lifecycle engine's
-      // hidden supervisor to restart its child (scripts/lifecycle/cli.mjs
-      // writes state/restart.request; supervisor.mjs bumps its generation).
+      // The lifecycle service command verifies the supervisor, starts it when
+      // dead, waits for a generation/pid change, and exits nonzero otherwise.
       return {
         via: 'supervisor',
         command: process.execPath,
-        args: [LIFECYCLE_CLI, 'restart-request'],
+        args: [LIFECYCLE_CLI, 'service', 'restart'],
       }
     default:
       throw new Error(`dsh restart: no detached restart mechanism for platform ${JSON.stringify(platform)}`)
@@ -576,8 +604,12 @@ export interface RestartCliDeps {
   env?: Record<string, string | undefined>
   /** Clock override. */
   now?: () => number
+  /** Platform override for tests. */
+  platform?: NodeJS.Platform
   /** Detached-fire override (tests record the unit without restarting). */
   fire?: (unit: string) => DetachedRestartPlan
+  /** Windows service-restart override (tests); returns the lifecycle CLI outcome. */
+  runServiceRestart?: (unit: string, home: string) => { code: number; stdout: string; stderr: string }
 }
 
 /**
@@ -614,9 +646,28 @@ export function runRestart(
     return 0
   }
   if (request.action === 'now') {
-    const fire = deps.fire ?? ((unit: string): DetachedRestartPlan => fireDetachedRestart(unit, {
+    if (deps.fire !== undefined) {
+      const plan = deps.fire(request.unit)
+      if (request.json) io.stdout(JSON.stringify({ restarted: true, unit: request.unit, via: plan.via }))
+      else io.stdout(`restart-after-turn: restarting ${request.unit} now via ${plan.via} (detached)`)
+      return 0
+    }
+    if ((deps.platform ?? process.platform) === 'win32') {
+      const runRestart = deps.runServiceRestart ?? ((unit: string, homeArg: string) => defaultRunServiceRestart(homeArg, unit))
+      const result = runRestart(request.unit, home)
+      if (result.stdout.trim() !== '') io.stdout(result.stdout.trimEnd())
+      if (result.stderr.trim() !== '') io.stderr(result.stderr.trimEnd())
+      if (result.code !== 0) {
+        io.stderr(`dsh restart: restart of ${request.unit} was not confirmed`)
+        return result.code === 0 ? 1 : result.code
+      }
+      if (request.json) io.stdout(JSON.stringify({ restarted: true, unit: request.unit, via: 'supervisor' }))
+      else io.stdout(`restart-after-turn: restarting ${request.unit} now via supervisor (detached)`)
+      return 0
+    }
+    const fire = (unit: string): DetachedRestartPlan => fireDetachedRestart(unit, {
       onError: (error) => { io.stderr(`restart-after-turn: ${error.message}`) },
-    }))
+    })
     const plan = fire(request.unit)
     if (request.json) io.stdout(JSON.stringify({ restarted: true, unit: request.unit, via: plan.via }))
     else io.stdout(`restart-after-turn: restarting ${request.unit} now via ${plan.via} (detached)`)

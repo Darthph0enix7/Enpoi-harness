@@ -337,9 +337,13 @@ describe('launchPlan', () => {
     const { plan } = planFor(root, { platform: 'win32', hasCommand: () => true })
     expect(plan.map(step => step.rung)).toEqual(['node-engine'])
     const step = plan[0]!
+    const lifecycleDir = join(root, 'prefix', 'harness', '2.0.0', 'scripts', 'lifecycle')
     expect(step.command).toBe(join(root, 'prefix', 'runtime', 'node', 'current', 'node.exe'))
     expect(step.args).toEqual([
-      join(root, 'prefix', 'harness', '2.0.0', 'scripts', 'lifecycle', 'cli.mjs'),
+      join(lifecycleDir, 'launch-detached.mjs'),
+      input(root).pidFile,
+      input(root).logPath,
+      join(lifecycleDir, 'cli.mjs'),
       'update', '--channel', 'stable', '--prepare',
     ])
   })
@@ -348,8 +352,12 @@ describe('launchPlan', () => {
     const root = scratch()
     const { plan } = planFor(root, { platform: 'win32', flag: '--apply', hasCommand: () => true })
     const step = plan[0]!
+    const lifecycleDir = join(root, 'prefix', 'harness', 'current', 'scripts', 'lifecycle')
     expect(step.args).toEqual([
-      join(root, 'prefix', 'harness', 'current', 'scripts', 'lifecycle', 'cli.mjs'),
+      join(lifecycleDir, 'launch-detached.mjs'),
+      input(root).pidFile,
+      input(root).logPath,
+      join(lifecycleDir, 'cli.mjs'),
       'update', '--apply',
     ])
   })
@@ -492,9 +500,16 @@ describe('launchUpdater', () => {
     expect(outcome).toEqual({ rung: 'node-engine', pid: 4321 })
     expect(spawn).toHaveBeenCalledTimes(1)
     const [command, args, options] = spawn.mock.calls[0]!
+    const lifecycleDir = join(root, 'prefix', 'harness', 'current', 'scripts', 'lifecycle')
     expect(command).toBe(nodeExe)
-    expect(args[0]).toBe(join(root, 'prefix', 'harness', 'current', 'scripts', 'lifecycle', 'cli.mjs'))
-    expect(args.slice(1)).toEqual(['update', '--channel', 'stable', '--prepare'])
+    expect(args).toEqual([
+      join(lifecycleDir, 'launch-detached.mjs'),
+      join(root, 'home', 'update-check', 'run.pid'),
+      join(root, 'home', 'update-check', 'run.log'),
+      join(lifecycleDir, 'cli.mjs'),
+      'update', '--channel', 'stable', '--prepare',
+    ])
+    expect(options).toMatchObject({ detached: true, stdio: 'ignore', windowsHide: true })
     const env = options.env as Record<string, string>
     expect(env[RUN_HOME_ENV]).toBe(join(root, 'home'))
     expect(env.PREFIX).toBe(join(root, 'prefix'))

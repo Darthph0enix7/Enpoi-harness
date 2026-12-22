@@ -18,7 +18,7 @@ import {
   writeFileAtomic,
   writeJsonAtomic,
 } from './adapters/fs.mjs'
-import { httpHealth } from './adapters/net.mjs'
+import { httpHealth, httpReachable } from './adapters/net.mjs'
 import { createServiceAdapter } from './adapters/service.mjs'
 import { resolveActiveTree } from './pointer.mjs'
 import { INSTALL_COMPLETE_MARKER, harnessDir, readInstallState, writeInstallState } from './state.mjs'
@@ -199,6 +199,25 @@ export async function defaultHealthProof(ctx, options = {}) {
   return { ok: true, checks }
 }
 
+
+/** Poll a URL until it answers (any status below 500, so 401 counts alive) or the bound elapses. */
+export async function waitForHttpAlive(url, options = {}) {
+  const timeoutMs = options.timeoutMs ?? 120_000
+  const pollMs = options.pollMs ?? 1000
+  const now = options.now ?? Date.now
+  const sleep = options.sleep ?? ((ms) => new Promise((resolve) => { setTimeout(resolve, ms) }))
+  const probe = options.probe ?? ((target) => httpReachable(target, {
+    timeoutMs: options.probeTimeoutMs ?? 1500,
+    fetchImpl: options.fetchImpl,
+  }))
+  const deadline = now() + Math.max(0, timeoutMs)
+  for (;;) {
+    if (await probe(url)) return true
+    const remaining = deadline - now()
+    if (remaining <= 0) return false
+    await sleep(Math.min(pollMs, remaining))
+  }
+}
 /** Summarize an install/update state transition. */
 export function treeStats(treeDir, options = {}) {
   const fsImpl = options.fs ?? fsDefault

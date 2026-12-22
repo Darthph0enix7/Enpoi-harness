@@ -1,7 +1,7 @@
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
@@ -695,15 +695,16 @@ var ProgressModel = class {
 // src/run-service.ts
 import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync5, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { homedir as homedir2, hostname as osHostname } from "node:os";
-import { dirname as dirname2, join as join5 } from "node:path";
+import { dirname as dirname3, join as join5 } from "node:path";
 import { randomUUID } from "node:crypto";
 
 // src/launcher.ts
 import { execFileSync, spawn as nodeSpawn } from "node:child_process";
 import { accessSync, constants, readFileSync as readFileSync3, readdirSync } from "node:fs";
-import { join as join3 } from "node:path";
+import { dirname as dirname2, join as join3 } from "node:path";
 import { homedir } from "node:os";
 var UPDATE_JOB_LABEL_PREFIX = "com.dsh.update.";
+var DETACHED_LAUNCHER = "launch-detached.mjs";
 function updateJobLabel(runId) {
   return `${UPDATE_JOB_LABEL_PREFIX}${runId}`;
 }
@@ -921,10 +922,11 @@ function lifecycleCliPath(prefix) {
 function launchPlan(input, environment) {
   const platform = input.platform ?? process.platform;
   if (platform === "win32") {
+    const cli = lifecycleCliPath(input.prefix);
     return [{
       rung: "node-engine",
       command: environment.nodePath ?? "node",
-      args: [lifecycleCliPath(input.prefix), "update", ...engineArgs(input)]
+      args: [join3(dirname2(cli), DETACHED_LAUNCHER), input.pidFile, input.logPath, cli, "update", ...engineArgs(input)]
     }];
   }
   const has = input.hasCommand ?? ((command) => commandOnPath(command, process.env.PATH));
@@ -1915,7 +1917,7 @@ var UpdateRunController = class {
       logTail: []
     };
     try {
-      mkdirSync2(dirname2(logPath), { recursive: true });
+      mkdirSync2(dirname3(logPath), { recursive: true });
       writeFileSync2(logPath, "");
       rmSync(pidFile, { force: true });
     } catch {
@@ -2535,7 +2537,7 @@ function startUpdateCheckSchedule(options) {
 
 // src/store.ts
 import { mkdirSync as mkdirSync3, readFileSync as readFileSync6, renameSync as renameSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import { dirname as dirname3 } from "node:path";
+import { dirname as dirname4 } from "node:path";
 function readDismissedVersion(file) {
   try {
     const record = JSON.parse(readFileSync6(file, "utf8"));
@@ -2546,7 +2548,7 @@ function readDismissedVersion(file) {
 }
 function writeDismissedVersion(file, version, now = () => /* @__PURE__ */ new Date()) {
   try {
-    mkdirSync3(dirname3(file), { recursive: true });
+    mkdirSync3(dirname4(file), { recursive: true });
     const temporary = `${file}.tmp.${process.pid}`;
     writeFileSync3(temporary, `${JSON.stringify({ version, at: now().toISOString() }, null, 2)}
 `);

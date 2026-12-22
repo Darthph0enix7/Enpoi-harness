@@ -10,8 +10,8 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { spawnSync } from 'node:child_process'
-import { mkdirp, writeJsonAtomic, readJson } from './fs.mjs'
+import { spawn as nodeSpawn, spawnSync } from 'node:child_process'
+import { mkdirp, readJson, sleepSync, writeJsonAtomic } from './fs.mjs'
 import { normalizePlatform, quoteWindowsArg } from './env.mjs'
 import { SUPERVISOR_VBS } from '../shims.mjs'
 
@@ -126,6 +126,139 @@ export function writeRestartRequest(dshHome, options = {}) {
   return payload
 }
 
+
+export const SUPERVISOR_STOP_TIMEOUT_MS = 25_000
+export const SUPERVISOR_START_TIMEOUT_MS = 20_000
+export const SUPERVISOR_RESTART_TIMEOUT_MS = 25_000
+export const SUPERVISOR_POLL_MS = 200
+
+export function supervisorLockPath(dshHome) {
+  return path.join(dshHome, 'state', 'supervisor.lock')
+}
+
+function defaultIsPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
+
+/** Read a process command line (used to verify a recorded pid is our supervisor). */
+export function defaultReadCommandLine(pid, platform = process.platform) {
+  if (!Number.isInteger(pid) || pid <= 0) return undefined
+  if (normalizePlatform(platform) === 'win32') {
+    const powershell = spawnSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      `(Get-CimInstance Win32_Process -Filter "ProcessId=${String(pid)}" | Select-Object -ExpandProperty CommandLine)`,
+    ], { windowsHide: true, encoding: 'utf8', timeout: 5000 })
+    if (!powershell.error && powershell.status === 0) {
+      const line = String(powershell.stdout ?? '').trim()
+      if (line !== '') return line
+    }
+    return undefined
+  }
+  try {
+    const raw = fs.readFileSync(`/proc/${String(pid)}/cmdline`, 'utf8')
+    const line = raw.replaceAll('\0', ' ').trim()
+    return line === '' ? undefined : line
+  } catch {
+    return undefined
+  }
+}
+
+function normalizeMatchPath(value) {
+  return String(value).toLowerCase().replaceAll('\\', '/').replace(/\/+/gu, '/').replace(/\/$/u, '')
+}
+
+/** Whether a command line names this install's supervisor (never kill a reused pid). */
+export function isSupervisorCommandLine(commandLine, options = {}) {
+  if (typeof commandLine !== 'string' || commandLine.trim() === '') return false
+  const command = normalizeMatchPath(commandLine)
+  const supervisorToken = command.includes('dsh-supervisor')
+    || /(?:^|[/\s"'])supervisor\.mjs(?:$|[\s"'])/u.test(command)
+    || (command.includes('cli.mjs') && /(?:^|\s)supervisor(?:\s|$)/u.test(command))
+  if (!supervisorToken) return false
+  const paths = [options.prefix, options.dshHome].filter(value => typeof value === 'string' && value !== '').map(normalizeMatchPath)
+  if (paths.length > 0) return paths.every(value => command.includes(value))
+  if (typeof options.supervisorScript === 'string' && options.supervisorScript !== '') {
+    return command.includes(normalizeMatchPath(options.supervisorScript))
+  }
+  return true
+}
+
+function optionClock(options) {
+  if (typeof options.now === 'function') return options.now()
+  if (typeof options.now === 'number') return options.now
+  return Date.now()
+}
+
+function waitUntil(predicate, timeoutMs, options = {}) {
+  const now = () => optionClock(options)
+  const sleep = options.sleep ?? sleepSync
+  const deadline = now() + Math.max(0, timeoutMs)
+  for (;;) {
+    if (predicate()) return true
+    const remaining = deadline - now()
+    if (remaining <= 0) return false
+    sleep(Math.min(SUPERVISOR_POLL_MS, remaining))
+  }
+}
+
+function removeControlFiles(dshHome) {
+  for (const file of [stopRequestPath(dshHome), restartRequestPath(dshHome), drainRequestPath(dshHome), drainDonePath(dshHome)]) {
+    try { fs.rmSync(file, { force: true }) } catch { /* absent */ }
+  }
+}
+
+function markSupervisorStopped(dshHome, nowMs) {
+  const state = readSupervisorState(dshHome)
+  if (!state || typeof state !== 'object') return
+  const iso = new Date(nowMs).toISOString()
+  try {
+    writeJsonAtomic(supervisorStatePath(dshHome), {
+      ...state,
+      status: 'stopped',
+      childPid: null,
+      children: [],
+      updatedAt: iso,
+      stoppedAt: iso,
+    })
+  } catch { /* best effort */ }
+}
+
+function inspectSupervisor(options) {
+  const state = readSupervisorState(options.dshHome)
+  const pid = state && typeof state.pid === 'number' ? state.pid : undefined
+  const alive = pid !== undefined && (options.isPidAlive ?? defaultIsPidAlive)(pid)
+  let ours = false
+  if (alive) {
+    let commandLine
+    try {
+      commandLine = options.readCommandLine
+        ? options.readCommandLine(pid)
+        : defaultReadCommandLine(pid, options.platform)
+    } catch { commandLine = undefined }
+    ours = isSupervisorCommandLine(commandLine, {
+      prefix: state?.prefix ?? options.prefix,
+      dshHome: state?.dshHome ?? options.dshHome,
+      supervisorScript: options.supervisorScript,
+    })
+  }
+  const live = alive && ours
+  return {
+    state,
+    pid,
+    alive,
+    ours,
+    live,
+    running: live && state?.status === 'running',
+    stale: Boolean(state && state.status === 'running' && !live),
+  }
+}
+
 export function writeStopRequest(dshHome, options = {}) {
   const file = stopRequestPath(dshHome)
   mkdirp(path.dirname(file))
@@ -175,6 +308,7 @@ export function createWindowsService(options = {}) {
   const platform = normalizePlatform(options.platform ?? 'win32')
   if (platform !== 'win32') return createPosixServiceStub(platform)
   const run = options.run ?? ((plan) => defaultRun(plan.command, plan.args, options.spawnOptions))
+  const spawnImpl = options.spawnImpl ?? ((command, args, spawnOptions) => nodeSpawn(command, args, spawnOptions))
   const node = options.node ?? process.execPath
   const prefix = options.prefix
   const dshHome = options.dshHome
@@ -183,9 +317,67 @@ export function createWindowsService(options = {}) {
   const port = options.port
   const profile = options.profile ?? 'web'
   const commandOptions = { node, supervisorScript, prefix, dshHome, port, profile, task }
+  const clock = () => optionClock(options)
+  const isPidAlive = options.isPidAlive ?? defaultIsPidAlive
+  const stopTimeoutMs = options.stopTimeoutMs ?? SUPERVISOR_STOP_TIMEOUT_MS
+  const startTimeoutMs = options.startTimeoutMs ?? SUPERVISOR_START_TIMEOUT_MS
+  const restartTimeoutMs = options.restartTimeoutMs ?? SUPERVISOR_RESTART_TIMEOUT_MS
   const execPlan = (plan, extra = {}) => {
     const result = run(plan, extra)
     return { ok: result?.ok !== false && (result?.status ?? 0) === 0, status: result?.status ?? (result?.ok ? 0 : 1), plan, stdout: result?.stdout ?? '', stderr: result?.stderr ?? '' }
+  }
+  const inspect = () => inspectSupervisor({
+    ...options,
+    platform,
+    prefix,
+    dshHome,
+    supervisorScript,
+    isPidAlive,
+  })
+  const startTaskOrSpawn = () => {
+    const query = execPlan(queryTaskPlan(task))
+    if (query.ok) {
+      const started = execPlan(runTaskPlan(task))
+      return { ...started, plans: [queryTaskPlan(task), runTaskPlan(task)], via: 'task' }
+    }
+    const spawnPlan = hiddenSupervisorSpawn(commandOptions)
+    try {
+      const child = spawnImpl(spawnPlan.command, spawnPlan.args, spawnPlan.options)
+      if (child && typeof child.unref === 'function') child.unref()
+      return { ok: true, status: 0, plans: [queryTaskPlan(task), spawnPlan], via: 'spawn', pid: child?.pid }
+    } catch (error) {
+      return {
+        ok: false,
+        status: 1,
+        error: error instanceof Error ? error.message : String(error),
+        plans: [queryTaskPlan(task), spawnPlan],
+        via: 'spawn',
+      }
+    }
+  }
+  const performStop = () => {
+    const status = inspect()
+    const plans = []
+    if (status.live && status.pid !== undefined) {
+      writeStopRequest(dshHome, { now: clock(), reason: options.stopReason ?? 'service stop' })
+      plans.push(stopRequestPath(dshHome))
+      const exited = waitUntil(() => !isPidAlive(status.pid), stopTimeoutMs, options)
+      if (!exited) {
+        const recheck = inspect()
+        if (recheck.live && recheck.pid === status.pid) {
+          const killPlan = stopTreePlan(status.pid)
+          execPlan(killPlan)
+          plans.push(killPlan)
+          waitUntil(() => !isPidAlive(status.pid), options.killTimeoutMs ?? 3000, options)
+        }
+      }
+      removeControlFiles(dshHome)
+      markSupervisorStopped(dshHome, clock())
+      return { ok: true, status: 0, plans, stopped: true }
+    }
+    removeControlFiles(dshHome)
+    markSupervisorStopped(dshHome, clock())
+    return { ok: true, status: 0, plans, stopped: true, alreadyStopped: true }
   }
   return {
     platform,
@@ -197,46 +389,96 @@ export function createWindowsService(options = {}) {
       const created = execPlan(plan)
       if (!created.ok && !opts.ignoreFailure) return created
       if (opts.noStart !== true) {
+        removeControlFiles(dshHome)
         const started = execPlan(runTaskPlan(task))
         return { ...created, started: started.ok, plans: [plan, runTaskPlan(task)] }
       }
       return { ...created, plans: [plan] }
     },
     start: () => {
-      // Clear any leftover supervisor.stop from an immediately preceding `stop`
-      // so the newly launched supervisor doesn't exit right after starting.
-      try { fs.rmSync(stopRequestPath(dshHome), { force: true }) } catch { /* absent */ }
-      return execPlan(runTaskPlan(task))
-    },
-    stop: () => {
-      const state = readSupervisorState(dshHome)
-      writeStopRequest(dshHome, { now: options.now })
-      const plans = [stopRequestPath(dshHome)]
-      if (state && typeof state.pid === 'number') {
-        const killPlan = stopTreePlan(state.pid)
-        execPlan(killPlan)
-        plans.push(killPlan)
+      removeControlFiles(dshHome)
+      const started = startTaskOrSpawn()
+      if (!started.ok) return started
+      const confirmed = waitUntil(() => inspect().running, startTimeoutMs, options)
+      if (!confirmed) {
+        return {
+          ...started,
+          ok: false,
+          status: 1,
+          error: `dsh service: start of ${task} was not confirmed (no live supervisor for ${dshHome})`,
+          message: `dsh service: ${task} start was not confirmed`,
+        }
       }
-      return { ok: true, status: 0, plans }
+      return { ...started, ok: true, status: 0, started: true, message: `dsh service: ${task} started` }
     },
+    stop: () => performStop(),
     restart: () => {
-      const state = readSupervisorState(dshHome)
-      if (state && typeof state.pid === 'number') {
-        writeRestartRequest(dshHome, { now: options.now, reason: 'service restart' })
-        return { ok: true, status: 0, plans: [restartRequestPath(dshHome)] }
+      const status = inspect()
+      if (status.live && status.pid !== undefined && status.state?.status !== 'stopped') {
+        const baseline = {
+          pid: status.state.pid,
+          generation: status.state.generation,
+          childPid: status.state.childPid,
+        }
+        writeRestartRequest(dshHome, { now: clock(), reason: 'service restart' })
+        const plans = [restartRequestPath(dshHome)]
+        const confirmed = waitUntil(() => {
+          const current = readSupervisorState(dshHome)
+          if (!current || current.status !== 'running') return false
+          if (current.generation !== baseline.generation) return true
+          if (current.pid !== baseline.pid) return true
+          if (current.childPid !== baseline.childPid) return true
+          return false
+        }, restartTimeoutMs, options)
+        if (!confirmed) {
+          const error = `dsh service: restart of ${task} was not confirmed (supervisor pid ${String(status.pid)} did not change generation)`
+          return { ok: false, status: 1, plans, error, message: error }
+        }
+        try { fs.rmSync(restartRequestPath(dshHome), { force: true }) } catch { /* consumed */ }
+        return { ok: true, status: 0, plans, restarted: true, message: `dsh service: ${task} restarted` }
       }
-      return execPlan(runTaskPlan(task))
+      if (status.live && status.pid !== undefined) {
+        const killPlan = stopTreePlan(status.pid)
+        execPlan(killPlan)
+        waitUntil(() => !isPidAlive(status.pid), options.killTimeoutMs ?? 3000, options)
+      }
+      removeControlFiles(dshHome)
+      markSupervisorStopped(dshHome, clock())
+      const started = startTaskOrSpawn()
+      const plans = [...started.plans]
+      if (!started.ok) {
+        const error = `dsh service: could not start ${task}: ${started.error ?? 'start failed'}`
+        return { ok: false, status: started.status ?? 1, plans, error, message: error }
+      }
+      const confirmed = waitUntil(() => inspect().running, startTimeoutMs, options)
+      if (!confirmed) {
+        const error = `dsh service: restart of ${task} was not confirmed (no live supervisor for ${dshHome})`
+        return { ok: false, status: 1, plans, error, message: error }
+      }
+      return { ok: true, status: 0, plans, restarted: true, message: `dsh service: ${task} restarted` }
     },
     status: () => {
-      const state = readSupervisorState(dshHome)
+      const status = inspect()
       const query = execPlan(queryTaskPlan(task))
+      const running = status.running
+      let stdout = ''
+      if (status.state) {
+        if (running) {
+          stdout = `dsh service: supervisor pid ${String(status.pid)} generation ${String(status.state.generation ?? 0)} (running)\n`
+        } else if (status.stale) {
+          stdout = `dsh service: supervisor pid ${String(status.pid)} is not running (stale state; supervisor stopped or pid reused)\n`
+        } else {
+          stdout = `dsh service: supervisor pid ${String(status.pid)} generation ${String(status.state.generation ?? 0)} (${String(status.state.status ?? 'stopped')})\n`
+        }
+      }
       return {
-        ok: query.ok,
+        ok: query.ok && !status.stale,
         task,
         taskOutput: query.stdout,
-        supervisor: state,
-        running: Boolean(state && state.status === 'running'),
-        stdout: state ? `dsh service: supervisor pid ${String(state.pid)} generation ${String(state.generation ?? 0)} (${String(state.status ?? 'unknown')})\n` : '',
+        supervisor: status.state,
+        running,
+        stale: status.stale,
+        stdout,
       }
     },
     logs: (opts = {}) => {
@@ -247,16 +489,10 @@ export function createWindowsService(options = {}) {
       return { ok: true, status: 0, stdout: text.split('\n').slice(-(lines + 1)).join('\n') }
     },
     uninstall: () => {
-      const stopPlans = []
-      const state = readSupervisorState(dshHome)
-      writeStopRequest(dshHome, { now: options.now })
-      stopPlans.push(stopRequestPath(dshHome))
-      if (state && typeof state.pid === 'number') {
-        execPlan(stopTreePlan(state.pid))
-        stopPlans.push(stopTreePlan(state.pid))
-      }
-      const deleted = execPlan(deleteTaskPlan(task))
-      return { ...deleted, plans: [...stopPlans, deleteTaskPlan(task)] }
+      const stopResult = performStop()
+      const deletePlan = deleteTaskPlan(task)
+      const deleted = execPlan(deletePlan)
+      return { ...deleted, plans: [...stopResult.plans, deletePlan] }
     },
   }
 }

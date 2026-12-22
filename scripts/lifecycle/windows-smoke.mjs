@@ -277,6 +277,152 @@ async function waitForWeb(port, timeoutMs = 180_000) {
   throw new Error(`windows-smoke: web did not answer on port ${String(port)} within ${String(timeoutMs)}ms (${last})`)
 }
 
+async function waitForSupervisorRunning(stateFile, timeoutMs, label) {
+  const deadline = Date.now() + timeoutMs
+  let last
+  while (Date.now() < deadline) {
+    last = readJsonFile(stateFile)
+    if (last && last.status === 'running' && Number.isInteger(last.pid) && last.childPid) return last
+    await sleep(500)
+  }
+  throw new Error(`windows-smoke: ${label}: supervisor did not reach running (state=${JSON.stringify(last)})`)
+}
+
+const CONTROL_FILES = ['supervisor.stop', 'restart.request', 'drain.request', 'drain.done']
+
+function assertNoControlFiles(home, label) {
+  for (const name of CONTROL_FILES) {
+    const file = path.join(home, 'state', name)
+    if (fs.existsSync(file)) throw new Error(`windows-smoke: ${label}: control file left behind: ${file}`)
+  }
+}
+
+function supervisorProcessIds(prefix) {
+  const script = [
+    'Get-CimInstance Win32_Process -Filter "Name=\'node.exe\'"',
+    '| Where-Object { $_.CommandLine -and $_.CommandLine.ToLower().Contains($env:DSH_SMOKE_PREFIX.ToLower()) -and $_.CommandLine.ToLower().Contains(\'supervisor\') }',
+    '| ForEach-Object { $_.ProcessId }',
+  ].join(' ')
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8', windowsHide: true, timeout: 30_000,
+    env: { ...process.env, DSH_SMOKE_PREFIX: prefix },
+  })
+  if (result.error !== undefined || result.status !== 0) {
+    throw new Error(`windows-smoke: could not list supervisor processes: ${result.error?.message ?? result.stderr}`)
+  }
+  return String(result.stdout ?? '').split(/\r?\n/u).map(line => line.trim()).filter(line => /^\d+$/u.test(line)).map(Number)
+}
+
+async function assertSingleSupervisor(prefix, label) {
+  let ids = []
+  const deadline = Date.now() + 15_000
+  while (Date.now() < deadline) {
+    ids = supervisorProcessIds(prefix)
+    if (ids.length === 1) {
+      await sleep(1200)
+      const settled = supervisorProcessIds(prefix)
+      if (settled.length === 1 && settled[0] === ids[0]) return ids[0]
+      ids = settled
+    }
+    await sleep(500)
+  }
+  throw new Error(`windows-smoke: ${label}: expected exactly one supervisor for ${prefix}, found ${ids.length} (${ids.join(', ')})`)
+}
+
+async function startServiceForSmoke(prefix, home, port, env, node, engine, tree) {
+  const statePath = path.join(prefix, 'harness', 'install-state.json')
+  const state = readJsonFile(statePath)
+  if (!state) throw new Error(`windows-smoke: service start: missing ${statePath}`)
+  fs.writeFileSync(statePath, JSON.stringify({ ...state, webPort: port }, null, 2))
+  const stateFile = path.join(home, 'state', 'supervisor.json')
+  const installed = run('service install', node, [engine, 'service', 'install', '--prefix', prefix, '--dsh-home', home], {
+    env, allowFailure: true, echo: true, timeout: 120_000,
+  })
+  if (installed.status === 0) {
+    try {
+      await waitForSupervisorRunning(stateFile, 60_000, 'task service start')
+      await waitForWeb(port)
+      return { mode: 'task' }
+    } catch (error) {
+      console.warn(`windows-smoke: Scheduled Task start did not bring the service up (${error instanceof Error ? error.message : String(error)}); falling back to a hidden supervisor spawn`)
+    }
+  }
+  run('service uninstall', node, [engine, 'service', 'uninstall', '--prefix', prefix, '--dsh-home', home], {
+    env, allowFailure: true, echo: false, timeout: 120_000,
+  })
+  const supervisor = spawn(node, [engine, 'supervisor', '--prefix', prefix, '--dsh-home', home, '--port', String(port)], {
+    cwd: tree, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: true,
+  })
+  supervisor.unref()
+  await waitForSupervisorRunning(stateFile, 60_000, 'direct service start')
+  await waitForWeb(port)
+  return { mode: 'direct', pid: supervisor.pid }
+}
+
+function writeChildWebLauncher(prefix, label, launcherModule) {
+  const file = path.join(prefix, `.child-web-${label}.mjs`)
+  const lines = [
+    "import { launchUpdater } from " + JSON.stringify(pathToFileURL(launcherModule).href),
+    'const config = JSON.parse(process.argv[2])',
+    'const outcome = launchUpdater({',
+    '  home: config.home, prefix: config.prefix, shim: config.shim,',
+    "  flag: '--apply', runId: config.runId, logPath: config.logPath, pidFile: config.pidFile, platform: 'win32',",
+    '})',
+    "process.stdout.write(JSON.stringify(outcome) + '\\n')",
+    'if (config.stayAlive) setInterval(() => {}, 1000)',
+    'else process.exit(0)',
+    '',
+  ]
+  fs.writeFileSync(file, lines.join('\n'))
+  return file
+}
+
+async function runChildWebUpdate(label, options) {
+  const { prefix, home, port, env, node, engine, tree, expectedVersion, launcherModule, stayAlive, killParent } = options
+  const target = `${expectedVersion}-web-${label}`
+  const logPath = path.join(home, 'update-check', `child-${label}.log`)
+  const pidFile = path.join(home, 'update-check', `child-${label}.pid`)
+  fs.mkdirSync(path.dirname(logPath), { recursive: true })
+  fs.rmSync(pidFile, { force: true })
+  run(`prepare child-web ${label}`, node, [
+    engine, 'update', '--prefix', prefix, '--dsh-home', home, '--source', tree,
+    '--target-version', target, '--prepare', '--no-path', '--keep-versions', '1', '--keep-failed', '0',
+  ], { env, timeout: 600_000 })
+  const script = writeChildWebLauncher(prefix, label, launcherModule)
+  const config = {
+    home, prefix, shim: path.join(prefix, 'bin', 'dsh.cmd'), runId: `smoke${label}`,
+    logPath, pidFile, stayAlive,
+  }
+  const parent = spawn(node, [script, JSON.stringify(config)], {
+    cwd: tree, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  })
+  let parentOutput = ''
+  parent.stdout.on('data', chunk => { parentOutput += String(chunk) })
+  parent.stderr.on('data', chunk => { parentOutput += String(chunk) })
+  const pidDeadline = Date.now() + 30_000
+  while (Date.now() < pidDeadline && !fs.existsSync(pidFile)) await sleep(200)
+  if (!fs.existsSync(pidFile)) throw new Error(`windows-smoke: child-web ${label}: updater pid file never appeared (${parentOutput})`)
+  const updaterPid = Number(fs.readFileSync(pidFile, 'utf8').trim())
+  if (!Number.isInteger(updaterPid) || updaterPid <= 0) throw new Error(`windows-smoke: child-web ${label}: invalid updater pid ${String(updaterPid)}`)
+  if (killParent) {
+    killTree(parent.pid)
+    await Promise.race([new Promise(resolve => parent.once('exit', resolve)), sleep(5000)])
+  } else {
+    await Promise.race([new Promise(resolve => parent.once('exit', resolve)), sleep(5000)])
+  }
+  const deadline = Date.now() + 300_000
+  while (Date.now() < deadline) {
+    if (activeVersion(prefix) === target) break
+    await sleep(1000)
+  }
+  if (activeVersion(prefix) !== target) throw new Error(`windows-smoke: child-web ${label}: update did not switch to ${target} (active ${String(activeVersion(prefix))})`)
+  await waitForWeb(port)
+  assertNoControlFiles(home, `child-web ${label}`)
+  await assertSingleSupervisor(prefix, `child-web ${label}`)
+  console.log(`windows-smoke: child-web ${label} updater (pid ${String(updaterPid)}) survived ${killParent ? 'taskkill /T /F of its web parent' : 'its web parent exiting'} and switched to ${target}`)
+  fs.rmSync(script, { force: true })
+}
+
 /** Step 3: target-arch native layout assertions (prune contract for win32-<arch>). */
 function verifyArchLayout(tree, arch) {
   const otherArch = arch === 'x64' ? 'arm64' : 'x64'
@@ -748,6 +894,86 @@ async function main() {
   }
   verifySeededProfile(home, 'post-update refresh')
   console.log(`windows-smoke: update switched ${version} -> ${target2}; K=1 pruned previous; shims resolve active.json; profile refresh kept operator edits`)
+
+  // ── 9b. Service update lifecycle (real supervisor / Scheduled Task) ──
+  console.log('windows-smoke: 9b/12 service update lifecycle (real supervisor)')
+  const servicePort = await findFreePort()
+  const serviceStarted = await startServiceForSmoke(prefix, home, servicePort, env, node, engine, tree)
+  const serviceStateFile = path.join(home, 'state', 'supervisor.json')
+  let serviceBefore = await waitForSupervisorRunning(serviceStateFile, 60_000, 'service start')
+  await waitForWeb(servicePort)
+  assertNoControlFiles(home, 'service start')
+  await assertSingleSupervisor(prefix, 'service start')
+  console.log(`windows-smoke: service started via ${serviceStarted.mode} (gen ${String(serviceBefore.generation)}) on :${String(servicePort)}`)
+
+  const serviceUpdateTarget = `${expectedVersion}-svc.1`
+  run('service update', node, [
+    engine, 'update', '--prefix', prefix, '--dsh-home', home, '--source', tree,
+    '--target-version', serviceUpdateTarget, '--no-path', '--keep-versions', '1', '--keep-failed', '0',
+  ], { env, timeout: 600_000 })
+  if (activeVersion(prefix) !== serviceUpdateTarget) {
+    throw new Error(`windows-smoke: service update did not switch active.json to ${serviceUpdateTarget}`)
+  }
+  await waitForWeb(servicePort)
+  const serviceAfter = await waitForSupervisorRunning(serviceStateFile, 60_000, 'service update')
+  assertNoControlFiles(home, 'service update')
+  await assertSingleSupervisor(prefix, 'service update')
+  console.log(`windows-smoke: service update switched to ${serviceUpdateTarget} without manual help; new version answers on :${String(servicePort)}`)
+
+  const generationBeforeRestart = serviceAfter.generation
+  const installedCliBin = path.join(prefix, 'harness', serviceUpdateTarget, 'apps', 'cli', 'lib', 'bin.js')
+  run('dsh restart --now', node, [installedCliBin, 'restart', '--now'], {
+    env: { ...env, DSH_HOME: home }, timeout: 120_000,
+  })
+  let restartedState
+  const restartDeadline = Date.now() + 60_000
+  while (Date.now() < restartDeadline) {
+    restartedState = readJsonFile(serviceStateFile)
+    if (restartedState && restartedState.status === 'running' && restartedState.generation !== generationBeforeRestart && restartedState.childPid) break
+    await sleep(500)
+  }
+  if (!restartedState || restartedState.generation === generationBeforeRestart) {
+    throw new Error(`windows-smoke: dsh restart --now did not change supervisor generation (was ${String(generationBeforeRestart)}, now ${String(restartedState?.generation)})`)
+  }
+  await waitForWeb(servicePort)
+  assertNoControlFiles(home, 'restart --now')
+  await assertSingleSupervisor(prefix, 'restart --now')
+  console.log(`windows-smoke: dsh restart --now confirmed generation ${String(generationBeforeRestart)} -> ${String(restartedState.generation)}`)
+
+  const launcherModule = path.join(home, 'profiles', 'web', 'packages', 'enpoi-update-check', 'lib', 'index.js')
+  if (!fs.existsSync(launcherModule)) throw new Error(`windows-smoke: child-web update: missing ${launcherModule}`)
+  await runChildWebUpdate('graceful', {
+    prefix, home, port: servicePort, env, node, engine, tree, expectedVersion, launcherModule,
+    stayAlive: false, killParent: false,
+  })
+  await runChildWebUpdate('kill', {
+    prefix, home, port: servicePort, env, node, engine, tree, expectedVersion, launcherModule,
+    stayAlive: true, killParent: true,
+  })
+
+  // New version fails to start: rollback must restore the old version and bring it back up.
+  const rollbackBase = activeVersion(prefix)
+  const failingTarget = `${expectedVersion}-failsvc.1`
+  run('prepare failing service update', node, [
+    engine, 'update', '--prefix', prefix, '--dsh-home', home, '--source', tree,
+    '--target-version', failingTarget, '--prepare', '--no-path', '--keep-versions', '1', '--keep-failed', '0',
+  ], { env, timeout: 600_000 })
+  const failingBin = path.join(harness, `.staging-${failingTarget}`, 'apps', 'cli', 'lib', 'bin.js')
+  if (!fs.existsSync(failingBin)) throw new Error(`windows-smoke: failing service update: missing ${failingBin}`)
+  fs.writeFileSync(failingBin, 'process.stderr.write("smoke: failing new version\\n"); process.exit(1)\n')
+  const failedServiceUpdate = run('failing service apply', node, [
+    engine, 'update', '--prefix', prefix, '--dsh-home', home, '--apply',
+    '--health-timeout', '30000', '--no-path', '--keep-versions', '1', '--keep-failed', '0',
+  ], { env, allowFailure: true, timeout: 240_000 })
+  if (failedServiceUpdate.status === 0) throw new Error('windows-smoke: failing-service update unexpectedly succeeded')
+  if (activeVersion(prefix) !== rollbackBase) {
+    throw new Error(`windows-smoke: failed-service update did not roll back to ${rollbackBase} (active ${String(activeVersion(prefix))})`)
+  }
+  await waitForWeb(servicePort)
+  assertNoControlFiles(home, 'failed-service rollback')
+  await assertSingleSupervisor(prefix, 'failed-service rollback')
+  if (failedTreeNames(harness).length !== 0) throw new Error(`windows-smoke: failed-service rollback left failed trees: ${failedTreeNames(harness).join(', ')}`)
+  console.log(`windows-smoke: failed new version rolled back; old ${rollbackBase} answers on :${String(servicePort)} again`)
 
   // ── 10. Clean uninstall (keep user data) — frees disk before install.ps1 ──
   console.log('windows-smoke: 10/12 clean uninstall (--keep-data)')

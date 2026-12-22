@@ -21,6 +21,22 @@ export async function httpHealth(url, options = {}) {
   }
 }
 
+
+/** Probe a URL; true when the server answers any HTTP status below 500 (401 counts as alive). */
+export async function httpReachable(url, options = {}) {
+  const timeoutMs = options.timeoutMs ?? 1500
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch
+  if (typeof fetchImpl !== 'function') return false
+  try {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    const response = await fetchImpl(url, { signal: controller.signal, redirect: 'manual' })
+    clearTimeout(timer)
+    return typeof response?.status === 'number' && response.status > 0 && response.status < 500
+  } catch {
+    return false
+  }
+}
 /** Find a free TCP port on the loopback interface (injected server for tests). */
 export async function findFreePort(options = {}) {
   const host = options.host ?? '127.0.0.1'

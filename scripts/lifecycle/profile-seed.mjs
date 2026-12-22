@@ -404,7 +404,12 @@ function seedProfileHome(fsImpl, shippedDir, dshHome, options) {
     stats.homeSeeded.push(destination)
     options.log(`seeded ${destination}`)
   }
-  seedFileOnce(path.join(shippedDir, 'fresh-settings.yaml'), path.join(dshHome, 'settings.yaml'))
+  const settingsTarget = path.join(dshHome, 'settings.yaml')
+  const settingsImported = `${settingsTarget}.imported`
+  const settingsAlreadyHandled = exists(settingsImported, { fs: fsImpl })
+  if (options.mode !== 'refresh' && !settingsAlreadyHandled) {
+    seedFileOnce(path.join(shippedDir, 'fresh-settings.yaml'), settingsTarget)
+  }
   const shippedSkins = path.join(shippedDir, 'skins')
   if (isDirectory(fsImpl, shippedSkins)) {
     walkDeref(fsImpl, shippedSkins, (entry) => {
@@ -546,7 +551,7 @@ export function seedOrRefreshProfile(options = {}) {
         if (merge.bundlesNote !== '') result.bundlesNote = merge.bundlesNote
       }
     }
-    Object.assign(result, seedProfileHome(fsImpl, shippedDir, dshHome, context))
+    Object.assign(result, seedProfileHome(fsImpl, shippedDir, dshHome, { ...context, mode }))
     Object.assign(result, syncNodeModules(fsImpl, liveDir, shippedDir, mode, context))
     return result
   } catch (error) {

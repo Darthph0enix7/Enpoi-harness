@@ -7,6 +7,7 @@
  * archiver (`System32\tar.exe` ZIP64 on Windows). All network and download
  * calls go through injectable seams so unit tests stay offline.
  */
+import crypto from 'node:crypto'
 import fsDefault from 'node:fs'
 import path from 'node:path'
 import { extractArchive, verifySha256 } from './adapters/archive.mjs'
@@ -119,18 +120,65 @@ export function parseReleaseSidecar(text) {
   return token.toLowerCase()
 }
 
-function defaultDownload(url, destination, options = {}) {
+async function* responseChunks(response) {
+  const body = response?.body
+  if (body && typeof body.getReader === 'function') {
+    const reader = body.getReader()
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) return
+        if (value !== undefined) yield Buffer.from(value)
+      }
+    } finally {
+      try { reader.releaseLock() } catch { /* best effort */ }
+    }
+  }
+  if (body && typeof body[Symbol.asyncIterator] === 'function') {
+    for await (const chunk of body) yield Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    return
+  }
+  if (typeof response?.arrayBuffer === 'function') {
+    yield Buffer.from(await response.arrayBuffer())
+    return
+  }
+  yield Buffer.from(await responseText(response), 'utf8')
+}
+
+/** Stream a release asset to disk while hashing it (no whole-archive buffer in memory). */
+export function defaultDownload(url, destination, options = {}) {
   const fetchImpl = options.fetchImpl ?? globalThis.fetch
   if (typeof fetchImpl !== 'function') throw new Error('no fetch implementation is available to download the release asset')
+  const fsImpl = options.fs ?? fsDefault
+  const cryptoImpl = options.crypto ?? crypto
   return (async () => {
     const response = await fetchImpl(url, { headers: { 'User-Agent': RELEASE_USER_AGENT } })
     if (!response || response.ok === false) {
       throw new Error(`download failed: HTTP ${String(response?.status ?? 'unknown')} for ${url}`)
     }
-    const buffer = typeof response.arrayBuffer === 'function'
-      ? Buffer.from(await response.arrayBuffer())
-      : Buffer.from(await responseText(response), 'utf8')
-    writeFileAtomic(destination, buffer, { fs: options.fs ?? fsDefault })
+    mkdirp(path.dirname(destination), { fs: fsImpl })
+    const hash = cryptoImpl.createHash('sha256')
+    let fd
+    let bytes = 0
+    try {
+      fd = fsImpl.openSync(destination, 'w')
+      for await (const chunk of responseChunks(response)) {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        hash.update(buffer)
+        bytes += buffer.length
+        let offset = 0
+        while (offset < buffer.length) {
+          offset += fsImpl.writeSync(fd, buffer, offset, buffer.length - offset)
+        }
+      }
+    } catch (error) {
+      if (fd !== undefined) { try { fsImpl.closeSync(fd) } catch { /* best effort */ } fd = undefined }
+      try { fsImpl.rmSync(destination, { force: true }) } catch { /* best effort */ }
+      throw error
+    } finally {
+      if (fd !== undefined) { try { fsImpl.closeSync(fd) } catch { /* best effort */ } }
+    }
+    return { sha256: hash.digest('hex'), bytes }
   })()
 }
 
@@ -207,13 +255,17 @@ export async function resolveReleaseSource(ctx, options = {}) {
       fetchImpl,
       fs: fsImpl,
     }))
+    let downloadResult
     try {
-      await downloadImpl(url, temporary, { fetchImpl, fs: fsImpl })
+      downloadResult = await downloadImpl(url, temporary, { fetchImpl, fs: fsImpl })
     } catch (error) {
       try { fsImpl.rmSync(temporary, { force: true }) } catch { /* best effort */ }
       return { ok: false, error: `update: could not download ${asset}: ${error instanceof Error ? error.message : String(error)}` }
     }
-    const verifiedDownload = verifySha256(temporary, expected, { fs: fsImpl })
+    const streamedSha = typeof downloadResult?.sha256 === 'string' ? downloadResult.sha256.toLowerCase() : undefined
+    const verifiedDownload = streamedSha !== undefined
+      ? { ok: streamedSha === expected.toLowerCase(), expected, actual: streamedSha }
+      : verifySha256(temporary, expected, { fs: fsImpl })
     if (!verifiedDownload.ok) {
       try { fsImpl.rmSync(temporary, { force: true }) } catch { /* best effort */ }
       return { ok: false, error: `update: checksum mismatch for ${asset} (expected ${expected}, got ${verifiedDownload.actual ?? 'unreadable'}); refusing unverified archive` }

@@ -269,6 +269,50 @@ do_repair
   })
 })
 
+describe.skipIf(win32)('settings seed once per home', () => {
+  it('seeds fresh settings only on a fresh home and never on update or after import', () => {
+    const root = scratch()
+    const stage = join(root, 'stage')
+    write(stage, 'fresh-settings.yaml', 'ui-theme:\n  preference: dark\n')
+    const env = { STAGE_DIR: stage, XDG_CONFIG_HOME: join(root, 'no-fish') }
+
+    const freshHome = join(root, 'fresh-home')
+    const fresh = runLib(`
+DSH_HOME="$HOME_DIR"
+seed_profile_home "$STAGE_DIR" seed
+printf 'CREATED=%s\\n' "$([ -f "$DSH_HOME/settings.yaml" ] && echo yes || echo no)"
+`, { ...env, HOME_DIR: freshHome })
+    expect(fresh.stdout).toContain('CREATED=yes')
+
+    const importedHome = join(root, 'imported-home')
+    write(importedHome, 'settings.yaml.imported', 'ui-theme:\n  preference: light\n')
+    const updated = runLib(`
+DSH_HOME="$HOME_DIR"
+seed_profile_home "$STAGE_DIR" refresh
+printf 'CREATED=%s\\n' "$([ -f "$DSH_HOME/settings.yaml" ] && echo yes || echo no)"
+`, { ...env, HOME_DIR: importedHome })
+    expect(updated.stdout).toContain('CREATED=no')
+    expect(readFileSync(join(importedHome, 'settings.yaml.imported'), 'utf8')).toContain('preference: light')
+
+    const reseeded = runLib(`
+DSH_HOME="$HOME_DIR"
+seed_profile_home "$STAGE_DIR" seed
+printf 'CREATED=%s\\n' "$([ -f "$DSH_HOME/settings.yaml" ] && echo yes || echo no)"
+`, { ...env, HOME_DIR: importedHome })
+    expect(reseeded.stdout).toContain('CREATED=no')
+
+    const editedHome = join(root, 'edited-home')
+    write(editedHome, 'settings.yaml', 'ui-theme:\n  preference: light\n')
+    const kept = runLib(`
+DSH_HOME="$HOME_DIR"
+seed_profile_home "$STAGE_DIR" refresh
+cat "$DSH_HOME/settings.yaml"
+`, { ...env, HOME_DIR: editedHome })
+    expect(kept.stdout).toContain('preference: light')
+    expect(kept.stdout).not.toContain('preference: dark')
+  })
+})
+
 describe.skipIf(win32)('pnpm store and pin', () => {
   it('resolves the pin from the profile first, then the harness', () => {
     const root = scratch()

@@ -294,17 +294,6 @@ describe('adapters/service', () => {
     expect(installed.ok).toBe(true)
     expect(calls[0]!.args).toContain('/Create')
     expect(calls[1]!.args).toEqual(['/Run', '/TN', adapter.task])
-    adapter.restart()
-    // No supervisor state yet -> task run plan.
-    expect(calls.at(-1)!.args?.[0]).toBe('/Run')
-    writeFileSync(join(root, 'x'), 'x')
-    mkdirSync(join(home, 'state'), { recursive: true })
-    writeFileSync(serviceAdapter.supervisorStatePath(home), JSON.stringify({ pid: 99, status: 'running', generation: 1 }))
-    adapter.restart()
-    expect(existsSync(serviceAdapter.restartRequestPath(home))).toBe(true)
-    adapter.stop()
-    expect(existsSync(serviceAdapter.stopRequestPath(home))).toBe(true)
-    expect(calls.some(plan => plan.command === 'taskkill.exe')).toBe(true)
     adapter.uninstall()
     expect(calls.at(-1)!.args).toEqual(['/Delete', '/TN', adapter.task, '/F'])
   })
@@ -315,6 +304,238 @@ describe('adapters/service', () => {
     expect(stub.manager).toBe('systemd')
     expect(stub.start()).toMatchObject({ ok: false, delegated: true, via: 'systemd' })
     expect(serviceAdapter.createServiceAdapter({ platform: 'darwin' }).manager).toBe('launchd')
+  })
+
+  it('stop waits for the supervisor to drain and exit, then cleans the stop file and state', () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const home = join(root, 'home')
+    mkdirSync(join(home, 'state'), { recursive: true })
+    const statePath = serviceAdapter.supervisorStatePath(home)
+    const writeState = (fields: Record<string, unknown> = {}) => writeFileSync(statePath, JSON.stringify({
+      schema: 1, pid: 77, status: 'running', generation: 3, childPid: 88,
+      prefix, dshHome: home, startedAt: '2026-01-01T00:00:00.000Z', ...fields,
+    }))
+    writeState()
+    let clock = 1_000_000
+    const alive = new Set([77])
+    const calls: Array<{ command?: string; args?: readonly string[] }> = []
+    const adapter = serviceAdapter.createWindowsService({
+      platform: 'win32', node: 'node', prefix, dshHome: home, port: 3080,
+      supervisorScript: join(prefix, 'bin', 'dsh-supervisor.mjs'),
+      now: () => clock,
+      sleep: (ms: number) => {
+        clock += ms
+        if (clock >= 1_002_000) { alive.delete(77); writeState({ status: 'stopped', childPid: null }) }
+      },
+      isPidAlive: (pid: number) => alive.has(pid),
+      readCommandLine: (pid: number) => pid === 77
+        ? `node ${join(prefix, 'bin', 'dsh-supervisor.mjs')} --prefix ${prefix} --dsh-home ${home}`
+        : undefined,
+      run: (plan: { command?: string; args?: readonly string[] }) => { calls.push(plan); return { ok: true, status: 0, stdout: '', stderr: '' } },
+    })
+    const result = adapter.stop()
+    expect(result.ok).toBe(true)
+    expect(existsSync(serviceAdapter.stopRequestPath(home))).toBe(false)
+    expect(JSON.parse(readFileSync(statePath, 'utf8')).status).toBe('stopped')
+    expect(calls.some(plan => plan.command === 'taskkill.exe')).toBe(false)
+  })
+
+  it('stop waits past the 15s drain bound before the tree-kill fallback', () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const home = join(root, 'home')
+    mkdirSync(join(home, 'state'), { recursive: true })
+    const statePath = serviceAdapter.supervisorStatePath(home)
+    writeFileSync(statePath, JSON.stringify({
+      schema: 1, pid: 77, status: 'running', generation: 1, childPid: 88, prefix, dshHome: home,
+    }))
+    let clock = 1_000_000
+    const calls: Array<{ command?: string; args?: readonly string[] }> = []
+    const adapter = serviceAdapter.createWindowsService({
+      platform: 'win32', node: 'node', prefix, dshHome: home, port: 3080,
+      supervisorScript: join(prefix, 'bin', 'dsh-supervisor.mjs'),
+      now: () => clock,
+      sleep: (ms: number) => { clock += ms },
+      isPidAlive: () => true,
+      readCommandLine: () => `node ${join(prefix, 'bin', 'dsh-supervisor.mjs')} --prefix ${prefix} --dsh-home ${home}`,
+      run: (plan: { command?: string; args?: readonly string[] }) => { calls.push(plan); return { ok: true, status: 0, stdout: '', stderr: '' } },
+    })
+    const result = adapter.stop()
+    expect(result.ok).toBe(true)
+    expect(clock - 1_000_000).toBeGreaterThanOrEqual(20_000)
+    expect(calls.filter(plan => plan.command === 'taskkill.exe')).toHaveLength(1)
+    expect(existsSync(serviceAdapter.stopRequestPath(home))).toBe(false)
+    expect(JSON.parse(readFileSync(statePath, 'utf8')).status).toBe('stopped')
+  })
+
+  it('stop never kills a live pid whose command line is not our supervisor', () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const home = join(root, 'home')
+    mkdirSync(join(home, 'state'), { recursive: true })
+    const statePath = serviceAdapter.supervisorStatePath(home)
+    writeFileSync(statePath, JSON.stringify({
+      schema: 1, pid: 77, status: 'running', generation: 1, childPid: 88, prefix, dshHome: home,
+    }))
+    const calls: Array<{ command?: string; args?: readonly string[] }> = []
+    const adapter = serviceAdapter.createWindowsService({
+      platform: 'win32', node: 'node', prefix, dshHome: home, port: 3080,
+      supervisorScript: join(prefix, 'bin', 'dsh-supervisor.mjs'),
+      isPidAlive: () => true,
+      readCommandLine: () => 'node C:\\other\\server.js',
+      run: (plan: { command?: string; args?: readonly string[] }) => { calls.push(plan); return { ok: true, status: 0, stdout: '', stderr: '' } },
+    })
+    const result = adapter.stop()
+    expect(result.ok).toBe(true)
+    expect(calls.some(plan => plan.command === 'taskkill.exe')).toBe(false)
+    expect(existsSync(serviceAdapter.stopRequestPath(home))).toBe(false)
+    expect(JSON.parse(readFileSync(statePath, 'utf8')).status).toBe('stopped')
+  })
+
+  it('restart clears stale control files and starts the task when the recorded pid is dead', () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const home = join(root, 'home')
+    mkdirSync(join(home, 'state'), { recursive: true })
+    const statePath = serviceAdapter.supervisorStatePath(home)
+    writeFileSync(statePath, JSON.stringify({
+      schema: 1, pid: 99, status: 'running', generation: 1, childPid: 100, prefix, dshHome: home,
+    }))
+    writeFileSync(serviceAdapter.stopRequestPath(home), '{}')
+    writeFileSync(serviceAdapter.restartRequestPath(home), '{}')
+    writeFileSync(serviceAdapter.drainRequestPath(home), '{}')
+    writeFileSync(serviceAdapter.drainDonePath(home), '{}')
+    let clock = 1_000_000
+    const alive = new Set<number>([500])
+    const calls: Array<{ command?: string; args?: readonly string[] }> = []
+    const adapter = serviceAdapter.createWindowsService({
+      platform: 'win32', node: 'node', prefix, dshHome: home, port: 3080,
+      supervisorScript: join(prefix, 'bin', 'dsh-supervisor.mjs'),
+      now: () => clock,
+      sleep: (ms: number) => { clock += ms },
+      isPidAlive: (pid: number) => alive.has(pid),
+      readCommandLine: (pid: number) => pid === 500
+        ? `node ${join(prefix, 'bin', 'dsh-supervisor.mjs')} --prefix ${prefix} --dsh-home ${home}`
+        : undefined,
+      run: (plan: { command?: string; args?: readonly string[] }) => {
+        calls.push(plan)
+        if (plan.args?.[0] === '/Query') return { ok: true, status: 0, stdout: 'TASK', stderr: '' }
+        if (plan.args?.[0] === '/Run') {
+          writeFileSync(statePath, JSON.stringify({ schema: 1, pid: 500, status: 'running', generation: 1, childPid: 600, prefix, dshHome: home }))
+        }
+        return { ok: true, status: 0, stdout: '', stderr: '' }
+      },
+    })
+    const result = adapter.restart()
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(calls.some(plan => plan.command === 'schtasks.exe' && plan.args?.[0] === '/Run')).toBe(true)
+    for (const file of [
+      serviceAdapter.stopRequestPath(home), serviceAdapter.restartRequestPath(home),
+      serviceAdapter.drainRequestPath(home), serviceAdapter.drainDonePath(home),
+    ]) expect(existsSync(file), file).toBe(false)
+    expect(JSON.parse(readFileSync(statePath, 'utf8')).pid).toBe(500)
+  })
+
+  it('restart uses the hidden supervisor spawn when no Scheduled Task exists', () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const home = join(root, 'home')
+    mkdirSync(join(home, 'state'), { recursive: true })
+    const statePath = serviceAdapter.supervisorStatePath(home)
+    const spawned: Array<{ command?: string; args?: readonly string[] }> = []
+    const alive = new Set<number>([700])
+    const adapter = serviceAdapter.createWindowsService({
+      platform: 'win32', node: 'node', prefix, dshHome: home, port: 3080,
+      supervisorScript: join(prefix, 'bin', 'dsh-supervisor.mjs'),
+      sleep: () => {},
+      isPidAlive: (pid: number) => alive.has(pid),
+      readCommandLine: (pid: number) => pid === 700
+        ? `node ${join(prefix, 'bin', 'dsh-supervisor.mjs')} --prefix ${prefix} --dsh-home ${home}`
+        : undefined,
+      run: (plan: { command?: string; args?: readonly string[] }) => {
+        if (plan.args?.[0] === '/Query') return { ok: false, status: 1, stdout: '', stderr: 'not found' }
+        return { ok: true, status: 0, stdout: '', stderr: '' }
+      },
+      spawnImpl: (command: string, args: readonly string[]) => {
+        spawned.push({ command, args })
+        writeFileSync(statePath, JSON.stringify({ schema: 1, pid: 700, status: 'running', generation: 1, childPid: 701, prefix, dshHome: home }))
+        return { pid: 700, unref: () => {} }
+      },
+    })
+    const result = adapter.restart()
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(spawned).toHaveLength(1)
+    expect(spawned[0]!.args).toContain('--prefix')
+    expect(spawned[0]!.args).toContain(prefix)
+    expect(JSON.parse(readFileSync(statePath, 'utf8')).pid).toBe(700)
+  })
+
+  it('restart confirms a live supervisor restart and fails clearly when it is not confirmed', () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const home = join(root, 'home')
+    mkdirSync(join(home, 'state'), { recursive: true })
+    const statePath = serviceAdapter.supervisorStatePath(home)
+    writeFileSync(statePath, JSON.stringify({
+      schema: 1, pid: 200, status: 'running', generation: 1, childPid: 201, prefix, dshHome: home,
+    }))
+    let clock = 1_000_000
+    let bump = true
+    const adapter = serviceAdapter.createWindowsService({
+      platform: 'win32', node: 'node', prefix, dshHome: home, port: 3080,
+      supervisorScript: join(prefix, 'bin', 'dsh-supervisor.mjs'),
+      now: () => clock,
+      sleep: (ms: number) => {
+        clock += ms
+        if (bump) {
+          rmSync(serviceAdapter.restartRequestPath(home), { force: true })
+          writeFileSync(statePath, JSON.stringify({ schema: 1, pid: 200, status: 'running', generation: 2, childPid: 202, prefix, dshHome: home }))
+        }
+      },
+      isPidAlive: () => true,
+      readCommandLine: () => `node ${join(prefix, 'bin', 'dsh-supervisor.mjs')} --prefix ${prefix} --dsh-home ${home}`,
+      run: () => ({ ok: true, status: 0, stdout: '', stderr: '' }),
+    })
+    const confirmed = adapter.restart()
+    expect(confirmed.ok).toBe(true)
+    expect(existsSync(serviceAdapter.restartRequestPath(home))).toBe(false)
+    writeFileSync(statePath, JSON.stringify({ schema: 1, pid: 200, status: 'running', generation: 2, childPid: 202, prefix, dshHome: home }))
+    bump = false
+    const unconfirmed = adapter.restart()
+    expect(unconfirmed.ok).toBe(false)
+    expect(String(unconfirmed.error ?? unconfirmed.message)).toMatch(/not confirmed/i)
+  })
+
+  it('status reports a dead or foreign recorded pid as not running', () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const home = join(root, 'home')
+    mkdirSync(join(home, 'state'), { recursive: true })
+    const statePath = serviceAdapter.supervisorStatePath(home)
+    const alive = new Set<number>()
+    const adapter = serviceAdapter.createWindowsService({
+      platform: 'win32', node: 'node', prefix, dshHome: home, port: 3080,
+      supervisorScript: join(prefix, 'bin', 'dsh-supervisor.mjs'),
+      isPidAlive: (pid: number) => alive.has(pid),
+      readCommandLine: (pid: number) => pid === 300
+        ? `node ${join(prefix, 'bin', 'dsh-supervisor.mjs')} --prefix ${prefix} --dsh-home ${home}`
+        : 'node C:\\foreign\\other.js',
+      run: () => ({ ok: true, status: 0, stdout: 'TASK', stderr: '' }),
+    })
+    writeFileSync(statePath, JSON.stringify({ schema: 1, pid: 99, status: 'running', generation: 1, childPid: 100, prefix, dshHome: home }))
+    const dead = adapter.status()
+    expect(dead.running).toBe(false)
+    expect(dead.ok).toBe(false)
+    expect(dead.stdout).toMatch(/not running|stale/i)
+    alive.add(98)
+    writeFileSync(statePath, JSON.stringify({ schema: 1, pid: 98, status: 'running', generation: 1, childPid: 100, prefix, dshHome: home }))
+    expect(adapter.status().running).toBe(false)
+    alive.add(300)
+    writeFileSync(statePath, JSON.stringify({ schema: 1, pid: 300, status: 'running', generation: 2, childPid: 301, prefix, dshHome: home }))
+    const live = adapter.status()
+    expect(live.running).toBe(true)
+    expect(live.ok).toBe(true)
   })
 })
 
@@ -608,6 +829,84 @@ describe('supervisor', () => {
     expect(existsSync(`${file}.1`)).toBe(true)
     expect(readFileSync(file, 'utf8')).toContain('third')
   })
+
+  it('discards control files written before it started, but honors a stop issued during startup', () => {
+    const root = scratch()
+    const home = join(root, 'home')
+    mkdirSync(join(home, 'state'), { recursive: true })
+    const startedAt = 10_000
+    let clock = startedAt
+    const supervisor = new supervisorMod.Supervisor({
+      prefix: join(root, 'prefix'),
+      home,
+      node: 'node',
+      childSpecs: [{ name: 'web', args: ['--profile', 'web'], env: {} }],
+      platform: 'win32',
+      now: () => clock,
+      spawnImpl: () => ({ pid: 500 }),
+      killImpl: () => {},
+      requestDrain: () => {},
+      waitForExit: () => true,
+      log: () => {},
+    })
+    supervisor.start()
+    serviceAdapter.writeStopRequest(home, { now: startedAt - 5000 })
+    serviceAdapter.writeRestartRequest(home, { now: startedAt - 4000 })
+    expect(supervisor.tick()).toBe('idle')
+    expect(existsSync(serviceAdapter.stopRequestPath(home))).toBe(false)
+    expect(existsSync(serviceAdapter.restartRequestPath(home))).toBe(false)
+    serviceAdapter.writeStopRequest(home, { now: startedAt + 500 })
+    clock = startedAt + 500
+    expect(supervisor.tick()).toBe('stopped')
+    expect(supervisor.status).toBe('stopped')
+  })
+
+  it('clears the polling interval and calls onStopped after a clean stop', async () => {
+    const root = scratch()
+    const home = join(root, 'home')
+    mkdirSync(join(home, 'state'), { recursive: true })
+    const clock = 1_000_000
+    let resolveStopped: (() => void) | undefined
+    const stopped = new Promise<void>((resolve) => { resolveStopped = resolve })
+    const supervisor = new supervisorMod.Supervisor({
+      prefix: join(root, 'prefix'),
+      home,
+      node: 'node',
+      childSpecs: [{ name: 'web', args: ['--profile', 'web'], env: {} }],
+      platform: 'win32',
+      now: () => clock,
+      spawnImpl: () => ({ pid: 500 }),
+      killImpl: () => {},
+      requestDrain: () => {},
+      waitForExit: () => true,
+      pollMs: 10,
+      log: () => {},
+      onStopped: () => { resolveStopped?.() },
+    })
+    const handle = supervisor.run()
+    serviceAdapter.writeStopRequest(home, { now: 1_001_000 })
+    await Promise.race([
+      stopped,
+      new Promise<void>((_, reject) => { setTimeout(() => reject(new Error('supervisor polling loop did not stop')), 2000) }),
+    ])
+    expect(supervisor.status).toBe('stopped')
+    expect(supervisor.timer).toBeUndefined()
+    handle.stop()
+  })
+
+  it('allows only one supervisor instance per home', () => {
+    const root = scratch()
+    const home = join(root, 'home')
+    const first = supervisorMod.acquireSupervisorInstance(home, { pid: 4242, host: 'test-host', isPidAlive: () => true })
+    expect(first.ok).toBe(true)
+    const second = supervisorMod.acquireSupervisorInstance(home, { pid: 4243, host: 'test-host', isPidAlive: (pid: number) => pid === 4242 })
+    expect(second.ok).toBe(false)
+    expect(second.busy).toBe(true)
+    supervisorMod.releaseSupervisorInstance(first)
+    const third = supervisorMod.acquireSupervisorInstance(home, { pid: 4244, host: 'test-host', isPidAlive: () => false })
+    expect(third.ok).toBe(true)
+    supervisorMod.releaseSupervisorInstance(third)
+  })
 })
 
 describe('install lifecycle', () => {
@@ -739,6 +1038,23 @@ describe('update lifecycle', () => {
     expect(stateMod.readStagedApplyBackup(ctx.prefix)).toBeUndefined()
     // Shims updated, lock released.
     expect(existsSync(join(ctx.prefix, 'harness', '.update.lock'))).toBe(false)
+  })
+
+  it('writes the update run log the marker logPath names', async () => {
+    const root = scratch()
+    const { ctx } = await installedPrefix(root, '1.0.0')
+    const result = await updateMod.runUpdate(ctx, {
+      sourceTree: makeTree(join(root, 'release-2.0.0'), '2.0.0'),
+      updatePath: false,
+    })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    const marker = stateMod.readUpdateRunMarker(ctx.prefix)
+    expect(marker.phase).toBe('done')
+    expect(marker.logPath).toBe(join(ctx.prefix, 'logs', 'install.log'))
+    expect(existsSync(marker.logPath)).toBe(true)
+    const log = readFileSync(marker.logPath, 'utf8')
+    expect(log).toContain('verifying')
+    expect(log).toContain('done')
   })
 
   it('keeps the previous tree when K=2 and removes failed trees per DSH_KEEP_FAILED', async () => {
@@ -984,15 +1300,136 @@ describe('update lifecycle', () => {
       supported: true,
       task: 'dsh-web-test',
       manager: 'schtasks',
+      status: () => ({ ok: true, running: true }),
       stop: () => { events.push('stop'); return { ok: true } },
       restart: () => { events.push('restart'); return { ok: true } },
       start: () => { events.push('start'); return { ok: true } },
       uninstall: () => ({ ok: true }),
     }
     const source2 = makeTree(join(root, 'release-2.0.0'), '2.0.0')
-    const result = await updateMod.runUpdate(ctx, { sourceTree: source2, updatePath: false })
+    const result = await updateMod.runUpdate(ctx, {
+      sourceTree: source2, updatePath: false, serviceHealthProof: () => true,
+    })
     expect(result.ok).toBe(true)
     expect(events).toEqual(['stop', 'restart'])
+  })
+
+  it('starts a previously running service and waits for the new version to answer before pruning', async () => {
+    const root = scratch()
+    const { ctx } = await installedPrefix(root, '1.0.0')
+    const events: string[] = []
+    let proofCheckedOldStillPresent = false
+    const oldTree = join(ctx.prefix, 'harness', '1.0.0')
+    ctx.service = {
+      supported: true,
+      task: 'dsh-web-test',
+      manager: 'schtasks',
+      status: () => ({ ok: true, running: true }),
+      stop: () => { events.push('stop'); return { ok: true } },
+      restart: () => { events.push('restart'); return { ok: true } },
+      start: () => { events.push('start'); return { ok: true } },
+      uninstall: () => ({ ok: true }),
+    }
+    const source2 = makeTree(join(root, 'release-2.0.0'), '2.0.0')
+    const result = await updateMod.runUpdate(ctx, {
+      sourceTree: source2,
+      updatePath: false,
+      keepVersions: 1,
+      serviceHealthProof: (url: string) => {
+        events.push(`proof:${url}`)
+        proofCheckedOldStillPresent = existsSync(oldTree)
+        return true
+      },
+    })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(events[0]).toBe('stop')
+    expect(events[1]).toBe('restart')
+    expect(events.some(event => event.startsWith('proof:') && event.includes('3080'))).toBe(true)
+    expect(proofCheckedOldStillPresent).toBe(true)
+    expect(existsSync(oldTree)).toBe(false)
+  })
+
+  it('treats a 401 from the new version port as alive without an explicit healthUrl', async () => {
+    const { createServer } = await import('node:http')
+    const server = createServer((_request, response) => { response.statusCode = 401; response.end('auth') })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address() as { port: number }
+    try {
+      const root = scratch()
+      const { ctx } = await installedPrefix(root, '1.0.0')
+      const state = stateMod.readInstallState(ctx.prefix)!
+      stateMod.writeInstallState(ctx.prefix, { ...state, webPort: address.port })
+      ctx.service = {
+        supported: true,
+        task: 'dsh-web-test',
+        manager: 'schtasks',
+        status: () => ({ ok: true, running: true }),
+        stop: () => ({ ok: true }),
+        restart: () => ({ ok: true }),
+        start: () => ({ ok: true }),
+        uninstall: () => ({ ok: true }),
+      }
+      const result = await updateMod.runUpdate(ctx, {
+        sourceTree: makeTree(join(root, 'release-2.0.0'), '2.0.0'),
+        updatePath: false,
+        healthTimeoutMs: 5000,
+        serviceHealthPollMs: 20,
+      })
+      expect(result.ok, JSON.stringify(result)).toBe(true)
+      expect(result.health.checks.serviceAlive).toBe(true)
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('rolls back and brings the old version back up when the new service does not answer', async () => {
+    const root = scratch()
+    const { ctx } = await installedPrefix(root, '1.0.0')
+    const events: string[] = []
+    ctx.service = {
+      supported: true,
+      task: 'dsh-web-test',
+      manager: 'schtasks',
+      status: () => ({ ok: true, running: true }),
+      stop: () => { events.push('stop'); return { ok: true } },
+      restart: () => { events.push('restart'); return { ok: true } },
+      start: () => { events.push('start'); return { ok: true } },
+      uninstall: () => ({ ok: true }),
+    }
+    const result = await updateMod.runUpdate(ctx, {
+      sourceTree: makeTree(join(root, 'release-2.0.0'), '2.0.0'),
+      updatePath: false,
+      keepVersions: 1,
+      serviceHealthProof: (_url: string) => pointer.readActivePointer(ctx.prefix)?.version === '1.0.0',
+    })
+    expect(result.ok).toBe(false)
+    expect(result.rolledBack).toBe(true)
+    expect(pointer.readActivePointer(ctx.prefix).version).toBe('1.0.0')
+    expect(existsSync(join(ctx.prefix, 'harness', '1.0.0'))).toBe(true)
+    expect(events.filter(event => event === 'restart')).toHaveLength(2)
+  })
+
+  it('leaves a previously stopped service stopped', async () => {
+    const root = scratch()
+    const { ctx } = await installedPrefix(root, '1.0.0')
+    const events: string[] = []
+    ctx.service = {
+      supported: true,
+      task: 'dsh-web-test',
+      manager: 'schtasks',
+      status: () => ({ ok: true, running: false }),
+      stop: () => { events.push('stop'); return { ok: true } },
+      restart: () => { events.push('restart'); return { ok: true } },
+      start: () => { events.push('start'); return { ok: true } },
+      uninstall: () => ({ ok: true }),
+    }
+    const result = await updateMod.runUpdate(ctx, {
+      sourceTree: makeTree(join(root, 'release-2.0.0'), '2.0.0'),
+      updatePath: false,
+    })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(events).toEqual(['stop'])
+    expect(pointer.readActivePointer(ctx.prefix).version).toBe('2.0.0')
   })
 })
 
@@ -1102,6 +1539,29 @@ describe('self-contained release update', () => {
     expect(mismatch.ok).toBe(false)
     expect(mismatch.error).toContain('checksum mismatch')
     expect(pointer.readActivePointer(ctx.prefix).version).toBe('1.0.0')
+  })
+
+  it('streams the release archive to disk and hashes it while streaming', async () => {
+    const fetchMod = await load('release-fetch.mjs')
+    const root = scratch()
+    const destination = join(root, 'release.zip')
+    const payload = Buffer.alloc(2 * 1024 * 1024, 7)
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(payload.subarray(0, 1024 * 1024)))
+        controller.enqueue(new Uint8Array(payload.subarray(1024 * 1024)))
+        controller.close()
+      },
+    })
+    const response = { ok: true, status: 200, headers: { get: () => null }, body }
+    const result = await fetchMod.defaultDownload('https://example.test/release.zip', destination, {
+      fetchImpl: async (url: string) => {
+        expect(url).toBe('https://example.test/release.zip')
+        return response
+      },
+    })
+    expect(result.sha256).toBe(createHash('sha256').update(payload).digest('hex'))
+    expect(readFileSync(destination).equals(payload)).toBe(true)
   })
 
   it('checkUpdate fetches the latest release tag only when requested and not injected', async () => {
@@ -1506,6 +1966,36 @@ describe('profile seed/refresh', () => {
     expect(readFileSync(join(home, 'settings.yaml'), 'utf8')).toBe('# operator home settings\n')
     expect(readFileSync(join(home, 'skins/summer/skin.css'), 'utf8')).toBe('body{color:red}\n')
     expect(readFileSync(join(home, 'skin-center-active.json'), 'utf8')).toBe('{"active":"summer"}\n')
+  })
+
+  it('seeds shipped settings once per home and never re-seeds them on update', () => {
+    const root = scratch()
+    const { shipped } = shippedProfile(root)
+    const home = join(root, 'home')
+    const seeded = profileSeed.seedOrRefreshProfile({ shippedDir: shipped, dshHome: home, now: 1766400000000 })
+    expect(seeded.ok, JSON.stringify(seeded)).toBe(true)
+    expect(readFileSync(join(home, 'settings.yaml'), 'utf8')).toBe('ui-theme:\n  preference: dark\n')
+    // First boot imports the seeded file and renames it; the operator then
+    // changes the theme (represented by the imported archive and profile patch).
+    const imported = join(home, 'settings.yaml.imported')
+    writeFileSync(imported, 'ui-theme:\n  preference: light\n')
+    rmSync(join(home, 'settings.yaml'))
+    writeFileSync(join(home, 'profiles', 'web', 'cordis.patch.yml'), '- id: ui-theme\n  config:\n    preference: light\n')
+    const refreshed = profileSeed.seedOrRefreshProfile({ shippedDir: shipped, dshHome: home, now: 1766403600000 })
+    expect(refreshed.ok, JSON.stringify(refreshed)).toBe(true)
+    expect(refreshed.mode).toBe('refresh')
+    expect(existsSync(join(home, 'settings.yaml'))).toBe(false)
+    expect(readFileSync(imported, 'utf8')).toBe('ui-theme:\n  preference: light\n')
+    expect(readFileSync(join(home, 'profiles', 'web', 'cordis.patch.yml'), 'utf8')).toContain('preference: light')
+    // A fresh seed over a kept home whose settings were already imported must
+    // not seed either (the shipped settings are imported once per home).
+    const kept = join(root, 'kept-home')
+    mkdirSync(kept, { recursive: true })
+    writeFileSync(join(kept, 'settings.yaml.imported'), 'ui-theme:\n  preference: light\n')
+    const keptSeed = profileSeed.seedOrRefreshProfile({ shippedDir: shipped, dshHome: kept, now: 1766403600000 })
+    expect(keptSeed.ok, JSON.stringify(keptSeed)).toBe(true)
+    expect(keptSeed.mode).toBe('seed')
+    expect(existsSync(join(kept, 'settings.yaml'))).toBe(false)
   })
 
   it('opens the package manifest additively and adopts bundles when the live list is absent', () => {

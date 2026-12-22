@@ -3541,9 +3541,14 @@ refresh_seeded_fish() { # src dst rel(relative to the profile root)
   return 0
 }
 
-seed_profile_home() { # stage
-  local stage="$1" fish_dir="${XDG_CONFIG_HOME:-$HOME/.config}/fish"
-  seed_file_once "$stage/fresh-settings.yaml" "$DSH_HOME/settings.yaml"
+seed_profile_home() { # stage [mode]
+  local stage="$1" mode="${2:-seed}" fish_dir="${XDG_CONFIG_HOME:-$HOME/.config}/fish"
+  # Shipped fresh settings are imported once per home (the Host renames
+  # settings.yaml to settings.yaml.imported), so never seed them on update or
+  # over a home whose settings were already imported.
+  if [ "$mode" != refresh ] && [ ! -f "$DSH_HOME/settings.yaml" ] && [ ! -f "$DSH_HOME/settings.yaml.imported" ]; then
+    seed_file_once "$stage/fresh-settings.yaml" "$DSH_HOME/settings.yaml"
+  fi
   # The legacy directory presets ($DSH_HOME/.agent-presets) are retired: agent
   # presets are declarative bundles now and the shipped profile's presets/ tree
   # is not read at runtime, so nothing is seeded there.
@@ -4901,7 +4906,7 @@ prepare_profile() {
   if [ "$mode" = refresh ]; then
     quarantine_profile_package_strays "$PROFILE_STAGE" "$PROFILE_DIR"
   fi
-  seed_profile_home "$PROFILE_STAGE"
+  seed_profile_home "$PROFILE_STAGE" "$mode"
   if [ "$mode" = refresh ]; then
     # The just-staged shipped tree is the merge source: additive patch rows and
     # the dependency union run before profile deps install and plugin build.
