@@ -324,9 +324,7 @@ export class AgentDefaultModelConfig extends Service {
           provider: head.provider,
           model: head.model,
           ...chain === undefined ? {} : { chain },
-          ...reasoningEffort === undefined
-            ? head.effort === undefined ? {} : { reasoningEffort: head.effort }
-            : { reasoningEffort },
+          ...reasoningEffort === undefined ? {} : { reasoningEffort },
         })
         this.diagnoseMissingRoute(resolved.provider)
         return resolved
@@ -347,22 +345,11 @@ export class AgentDefaultModelConfig extends Service {
       provider: configuredProvider,
       model: configuredModel,
     }, baselineMode)
-    // The shipped seat names the keyless free pair. A profile write can drop
-    // its `chain` (the selector group resolves no links until the catalogue
-    // loads), so a stored baseline pair or any live-resolved free model
-    // without an explicit group still reads as the FREE group whenever that
-    // registry is mounted. An explicit group and a non-baseline or paid route
-    // are never second-guessed.
-    const implicitFree = chain === undefined
-      && baseline.chain === undefined
-      && baseline.provider === BASELINE_PROVIDER
-      && isBaselineFreeModel(baseline.model)
-      && registry !== undefined
+    // Only a blank provider and model with a chain names a group; a named
+    // model without a chain stays that exact model even when it is a free one.
     const resolved = selection({
       ...baseline,
-      ...chain !== undefined
-        ? { chain }
-        : implicitFree ? { chain: BASELINE_CHAIN } : {},
+      ...chain === undefined ? {} : { chain },
       ...reasoningEffort === undefined ? {} : { reasoningEffort },
     })
     const state = catalogRouteState(this.ownerContext.get('settings') as SettingsReaderLike | undefined, resolved.provider, resolved.model)
@@ -376,7 +363,6 @@ export class AgentDefaultModelConfig extends Service {
           provider: rescued.provider,
           model: rescued.model,
           ...resolved.chain === undefined ? {} : { chain: resolved.chain },
-          ...rescued.effort === undefined ? {} : { reasoningEffort: rescued.effort },
         })
         this.diagnoseMissingRoute(fallback.provider)
         return fallback
@@ -386,7 +372,6 @@ export class AgentDefaultModelConfig extends Service {
       const fallback = selection({
         provider: baselineLink?.provider ?? baselineFallback.provider,
         model: baselineLink?.model ?? baselineFallback.model,
-        ...baselineLink?.effort !== undefined ? { reasoningEffort: baselineLink.effort } : {},
         ...baselineFallback.chain === undefined ? {} : { chain: baselineFallback.chain },
       })
       this.diagnoseMissingRoute(fallback.provider)

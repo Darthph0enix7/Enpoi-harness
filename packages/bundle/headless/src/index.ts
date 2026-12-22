@@ -361,7 +361,20 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
   }
 
   const selection = defaultModel.currentSelection()
-  const agentOptions: AgentOptions = { ...selection }
+  const stored = (defaultModel as { currentStoredSelection?: () => typeof selection }).currentStoredSelection?.()
+  const agentOptions: AgentOptions = {
+    ...selection,
+    ...stored !== undefined && stored.provider === '' && stored.model === '' && stored.chain !== undefined
+      ? {
+        groupIntent: () => ({
+          provider: '',
+          model: '',
+          chain: stored.chain as string,
+          ...stored.reasoningEffort === undefined ? {} : { reasoningEffort: stored.reasoningEffort },
+        }),
+      }
+      : {},
+  }
   // This bundle composes no preset roster, so the model-facing rows sit in the
   // host plane and the agent reads them from the global layer. A deployment
   // that DOES configure one has to join it here first

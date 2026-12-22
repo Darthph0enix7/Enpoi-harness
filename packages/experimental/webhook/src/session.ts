@@ -55,7 +55,23 @@ function resolveRequest(ctx: Context, input: WebhookSessionRequest): ResolvedWeb
   }
   let agentOptions: AgentOptions
   if (model === undefined) {
-    agentOptions = { ...ctx.agentDefaultModel.currentSelection() }
+    const selection = ctx.agentDefaultModel.currentSelection()
+    const stored = (ctx.agentDefaultModel as {
+      currentStoredSelection?: () => typeof selection
+    }).currentStoredSelection?.()
+    agentOptions = {
+      ...selection,
+      ...stored !== undefined && stored.provider === '' && stored.model === '' && stored.chain !== undefined
+        ? {
+          groupIntent: () => ({
+            provider: '',
+            model: '',
+            chain: stored.chain as string,
+            ...stored.reasoningEffort === undefined ? {} : { reasoningEffort: stored.reasoningEffort },
+          }),
+        }
+        : {},
+    }
   } else {
     const modelRecord = model as Record<string, unknown>
     const provider = requiredString(modelRecord, 'provider')

@@ -35,17 +35,16 @@ it('resolves the keyless Kilo baseline when no provider or model is selected', a
   expect(half.agentDefaultModel.currentSelection()).toEqual({ provider: 'acme', model: 'baidu/ernie-5.5-flash-preview:free', chain: 'free' })
 })
 
-it('re-attaches the shipped free group to a stored baseline pair when the registry is mounted', async () => {
+it('keeps a named free model without a chain as that single model even with the registry mounted', async () => {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   ctx.provide('modelChains', { resolve: () => undefined, declared: () => true })
-  // The persisted seat lost its `chain` because the selector group resolved
-  // no links at write time; the live selection still names the FREE group.
+  // A named model without a chain stays that model: only a blank provider
+  // and model with a chain means a group.
   await ctx.plugin(DefaultModel, { provider: 'kilo', model: 'baidu/ernie-5.5-flash-preview:free' })
   expect(ctx.agentDefaultModel.currentSelection()).toEqual({
     provider: 'kilo',
     model: 'baidu/ernie-5.5-flash-preview:free',
-    chain: 'free',
   })
 
   // An explicit group and a non-baseline route keep their own meaning.
@@ -62,7 +61,7 @@ it('re-attaches the shipped free group to a stored baseline pair when the regist
   expect(other.agentDefaultModel.currentSelection()).toEqual({ provider: 'acme', model: 'fast' })
 })
 
-it('re-attaches the shipped free group to a live-resolved free seat without one', async () => {
+it('keeps a live-resolved free seat without a group as that single model', async () => {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   ctx.provide('modelChains', { resolve: () => undefined, declared: () => true })
@@ -70,7 +69,6 @@ it('re-attaches the shipped free group to a live-resolved free seat without one'
   expect(ctx.agentDefaultModel.currentSelection()).toEqual({
     provider: 'kilo',
     model: 'particle-ai/particle-1:free',
-    chain: 'free',
   })
   // A paid model on the same route stays an explicit operator selection.
   const paid = new Context()
@@ -381,4 +379,42 @@ it('stores a group pick group-only and keeps a member pick concrete', async () =
   // A deliberate single model stays concrete and carries no group.
   await ctx.agentDefaultModel.saveSelection({ provider: 'acme', model: 'paid' })
   expect(ctx.agentDefaultModel.currentSelection()).toEqual({ provider: 'acme', model: 'paid' })
+})
+
+it('keeps a named free model without a chain as that single model', async () => {
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  ctx.provide('modelChains', {
+    resolve: (id: string) => id === 'free'
+      ? { id, links: [{ provider: 'kilo', model: 'particle-ai/particle-1:free' }] }
+      : undefined,
+    declared: () => true,
+  })
+  await ctx.plugin(DefaultModel, {
+    provider: 'kilo',
+    model: 'particle-ai/particle-1:free',
+    reasoningEffort: 'high',
+  })
+  expect(ctx.agentDefaultModel.currentSelection()).toEqual({
+    provider: 'kilo',
+    model: 'particle-ai/particle-1:free',
+    reasoningEffort: 'high',
+  })
+  expect(ctx.agentDefaultModel.currentStoredSelection()).toEqual({
+    provider: 'kilo',
+    model: 'particle-ai/particle-1:free',
+    reasoningEffort: 'high',
+  })
+})
+
+it('still resolves the shipped group-only default before the catalogue loads', async () => {
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  // No modelChains service yet: cold start before the catalogue resolves.
+  await ctx.plugin(DefaultModel, { provider: '', model: '', chain: 'free' })
+  expect(ctx.agentDefaultModel.currentSelection()).toEqual({
+    provider: 'kilo',
+    model: 'baidu/ernie-5.5-flash-preview:free',
+    chain: 'free',
+  })
 })

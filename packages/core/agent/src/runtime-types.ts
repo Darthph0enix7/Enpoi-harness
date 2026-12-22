@@ -56,6 +56,19 @@ export interface AgentOptions {
     /** Route group to record; defaults to the requested group. */
     chain?: string | undefined
   } | undefined
+  /**
+   * Stored default selection when it names only a model group (blank provider
+   * and model plus a chain). The agent loop records it once at the first
+   * request so every entry point keeps the group intent without writing on
+   * open or resume.
+   * @returns the group-only selection, or null when the default is concrete.
+   */
+  groupIntent?: () => {
+    readonly provider: string
+    readonly model: string
+    readonly chain?: string | undefined
+    readonly reasoningEffort?: ReasoningEffortId | undefined
+  } | null
   /** Maximum output tokens for each conversation-model request. */
   maxTokens?: number
 }

@@ -47,7 +47,8 @@ import { freezeMessage } from './message.ts'
 import { MODEL_CHAIN_EXHAUSTED_CODE, POLICY_REFUSAL_CODE, resolveRetryPolicy } from './retry-policy.ts'
 import type { ResolvedRetryPolicy } from './retry-policy.ts'
 import { onAttemptActivity } from './attempt-activity.ts'
-import type { ProviderRequestId, ReasoningEffortId } from './brand.ts'
+import type { ProviderRequestId } from './brand.ts'
+import { ReasoningEffortId } from './brand.ts'
 import { callConfigEquals, isAgentLoopRequest, markAgentLoopRequest } from './call-config.ts'
 import type { ConfigureCall, LlmCallConfig, LlmCallConfigAdapterDefaults } from './call-config.ts'
 import {
@@ -460,6 +461,27 @@ const CHAIN_TERMINAL_CODES: ReadonlySet<string> = new Set([POLICY_REFUSAL_CODE])
  * `PROVIDER_POOL_EXHAUSTED` joins `RATE_LIMIT` because a credential pool also
  * refuels over time.
  */
+/**
+ * Choose one member's effort under the group rule: the operator's chosen
+ * effort when this model offers it, otherwise the group link's own effort when
+ * offered, otherwise undefined so the model's default applies.
+ * @param operator - operator-chosen effort, when any.
+ * @param linkEffort - the group link's declared effort, when any.
+ * @param reasoning - exact model reasoning metadata, when advertised.
+ * @returns the effort to send to this member, or undefined for its default.
+ */
+function chooseMemberEffort(
+  operator: ReasoningEffortId | undefined,
+  linkEffort: ReasoningEffortId | undefined,
+  reasoning: LlmResolvedModelInfo['reasoning'],
+): ReasoningEffortId | undefined {
+  const offers = (effort: ReasoningEffortId): boolean =>
+    reasoning !== undefined && reasoning.efforts.some(candidate => candidate.id === effort)
+  if (operator !== undefined && offers(operator)) return operator
+  if (linkEffort !== undefined && offers(linkEffort)) return linkEffort
+  return undefined
+}
+
 const CHAIN_TRANSIENT_CODES: ReadonlySet<string> = new Set([
   'RATE_LIMIT',
   'QUOTA',
@@ -2044,15 +2066,43 @@ export class LlmRuntime extends TypertRemoteService {
       ? config
       : { ...configure(deepFreeze(structuredClone(controls)), deepFreeze(modelInfo)), provider, model }
     signal?.throwIfAborted()
-    const resolved = this.resolveCallWithInfo(proposed, modelInfo)
+    const chainId = (proposed as LlmCallConfig & { chain?: string }).chain
+    let proposedForResolve: LlmCallConfig = proposed
+    let chainEffortFromOperator = false
+    if (chainId !== undefined) {
+      // A group request never fails because of an effort: apply the member
+      // rule to the start member too, so the logged header matches what this
+      // member is sent and an unsupported operator effort falls back instead
+      // of ending the turn before the group is tried.
+      let linkEffort: ReasoningEffortId | undefined
+      let groupResolved = false
+      try {
+        const resolvedChain = await this.resolveChain(chainId, signal)
+        if (resolvedChain !== undefined && resolvedChain.links.length > 0) {
+          groupResolved = true
+          const link = resolvedChain.links.find(candidate => candidate.provider === provider && candidate.model === model)
+          linkEffort = link?.effort === undefined ? undefined : ReasoningEffortId(link.effort)
+        }
+      } catch {
+        groupResolved = false
+      }
+      if (groupResolved) {
+        const chosen = chooseMemberEffort(proposed.reasoningEffort, linkEffort, modelInfo.reasoning)
+        const { reasoningEffort: _proposedEffort, ...withoutEffort } = proposed
+        proposedForResolve = chosen === undefined ? withoutEffort : { ...withoutEffort, reasoningEffort: chosen }
+        chainEffortFromOperator = proposed.reasoningEffort !== undefined && chosen === proposed.reasoningEffort
+      }
+    }
+    const resolved = this.resolveCallWithInfo(proposedForResolve, modelInfo)
     const resolvedConfig = deepFreeze(structuredClone(resolved.config))
     const context = resolved.context === undefined
       ? undefined
       : deepFreeze(structuredClone(resolved.context))
+    const effortIsAdapterDefault = chainId !== undefined && proposedForResolve !== proposed
+      ? resolvedConfig.reasoningEffort !== undefined && !chainEffortFromOperator
+      : proposed.reasoningEffort === undefined && resolvedConfig.reasoningEffort !== undefined
     const adapterDefaults = deepFreeze<LlmCallConfigAdapterDefaults>({
-      ...proposed.reasoningEffort === undefined && resolvedConfig.reasoningEffort !== undefined
-        ? { reasoningEffort: true }
-        : {},
+      ...effortIsAdapterDefault ? { reasoningEffort: true } : {},
       ...proposed.maxTokens === undefined && resolvedConfig.maxTokens !== undefined
         ? { maxTokens: true }
         : {},
@@ -3340,7 +3390,8 @@ export class LlmRuntime extends TypertRemoteService {
     arm()
     if (caller?.aborted === true) controller.abort(caller.reason)
     else caller?.addEventListener('abort', abortFromCaller, { once: true })
-    const linkRequest = this.linkRequest(options, link, controller.signal, { firstByteMs, idleMs })
+    const effort = await this.selectLinkEffort(options, link, controller.signal)
+    const linkRequest = this.linkRequest(options, link, effort, controller.signal, { firstByteMs, idleMs })
     // A prepared dispatch serves only the exact config it prepared. A link can
     // change effort or sampling, so any mismatch dispatches fresh.
     const usePrepared = prepared !== undefined && callConfigEquals(linkRequest, prepared.config)
@@ -3515,6 +3566,30 @@ export class LlmRuntime extends TypertRemoteService {
   }
 
   /**
+   * Pick the effort one group member is sent under the group rule: the
+   * operator's chosen effort when the member offers it, otherwise the link's
+   * own effort when offered, otherwise the member's default. A metadata
+   * failure never fails the request; the member falls back to its default.
+   */
+  private async selectLinkEffort(
+    options: GenerateOptions,
+    link: ModelChainLink,
+    signal: AbortSignal,
+  ): Promise<ReasoningEffortId | undefined> {
+    const operator = options.operatorReasoningEffort !== undefined
+      ? options.operatorReasoningEffort ?? undefined
+      : options.reasoningEffort
+    const linkEffort = link.effort === undefined ? undefined : ReasoningEffortId(link.effort)
+    if (operator === undefined && linkEffort === undefined) return undefined
+    try {
+      const info = await this.resolveModelInfo(link.provider, link.model, signal)
+      return chooseMemberEffort(operator, linkEffort, info.reasoning)
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
    * Build one link's request: the link's route/effort swap over the original
    * request, the link-scoped abort signal, and the loop-request identity kept
    * when the caller's request carried it.
@@ -3522,18 +3597,13 @@ export class LlmRuntime extends TypertRemoteService {
   private linkRequest(
     options: GenerateOptions,
     link: ModelChainLink,
+    effort: ReasoningEffortId | undefined,
     signal: AbortSignal,
     deadlines?: { readonly firstByteMs?: number; readonly idleMs?: number },
   ): GenerateOptions {
-    const onRequestLink = link.provider === options.provider && link.model === options.model
-    const effort = link.effort !== undefined
-      ? link.effort as ReasoningEffortId
-      : onRequestLink ? options.reasoningEffort : undefined
-    // The caller's effort belongs to the caller's own route: a link that
-    // declares none and is not that route resolves its model's own default
-    // rather than inheriting an id its adapter may not advertise.
     const base = { ...options }
     delete base.reasoningEffort
+    delete base.operatorReasoningEffort
     // Share the chain runtime's per-member budgets with a pooled adapter so
     // the pool and the chain run on the same clock instead of fighting with
     // separate timers.

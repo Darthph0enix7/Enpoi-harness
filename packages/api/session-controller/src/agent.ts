@@ -762,32 +762,6 @@ export class ApiSessionAgentController {
     this.selectionFor(agent)
   }
 
-  /**
-   * Record the default group-only intent on a blank Session at its first
-   * prompt, before the request header. Opening or resuming a blank Session
-   * writes nothing; an explicit pick already recorded a selection; a Session
-   * with a request header keeps its durable route.
-   * @param agent - live Agent receiving its first prompt.
-   */
-  recordDefaultGroupSelection(agent: Agent): void {
-    const defaults = this.ctx.get('agentDefaultModel') as {
-      currentStoredSelection?: () => ModelSelection
-    } | undefined
-    const stored = defaults?.currentStoredSelection?.()
-    if (stored === undefined || !isGroupOnlySelection(stored)) return
-    const session = agent.session
-    for (let seq = 0; seq < session.seq; seq += 1) {
-      const type = session.eventAt(seq as never)?.type
-      if (type === 'model/selection' || type === 'request/header') return
-    }
-    session.append('model/selection', {
-      provider: '',
-      model: '',
-      chain: stored.chain,
-      ...stored.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(stored.reasoningEffort) },
-    })
-  }
-
   /** Live AgentOptions shared by created, resumed, and forked Sessions. */
   agentOptions(): AgentOptions {
     const defaults = this.ctx.agentDefaultModel
@@ -798,6 +772,18 @@ export class ApiSessionAgentController {
       get model() { return defaults.currentSelection().model },
       get chain() { return defaults.currentSelection().chain },
       get reasoningEffort() { return defaults.currentSelection().reasoningEffort },
+      groupIntent: () => {
+        const stored = (defaults as { currentStoredSelection?: () => ModelSelection }).currentStoredSelection?.()
+        if (stored === undefined || !isGroupOnlySelection(stored)) return null
+        return {
+          provider: '',
+          model: '',
+          chain: stored.chain,
+          ...stored.reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: ReasoningEffortId(stored.reasoningEffort) },
+        }
+      },
       resolveGroupHead: (chain: string) => {
         const head = resolveGroupRouteHead(ctx, chain)
         if (head !== undefined) {

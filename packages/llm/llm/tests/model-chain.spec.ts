@@ -146,21 +146,28 @@ class EffortFailingAdapter extends FailingAdapter {
   }
 }
 
+/** Reasoning metadata offering only the adapter's own "standard" level. */
+function defaultOnlyReasoning(): NonNullable<LlmResolvedModelInfo['reasoning']> {
+  return {
+    efforts: [{ id: ReasoningEffortId('standard'), name: 'Standard' }],
+    defaultEffort: ReasoningEffortId('standard'),
+  }
+}
+
 /**
  * {@link ScriptedAdapter} advertising one level of its own and no other: a
  * request carrying any foreign effort id is rejected before provider I/O.
  */
 class DefaultOnlyAdapter extends ScriptedAdapter {
   override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
-    return Promise.resolve({
-      provider,
-      id: model,
-      name: model,
-      reasoning: {
-        efforts: [{ id: ReasoningEffortId('standard'), name: 'Standard' }],
-        defaultEffort: ReasoningEffortId('standard'),
-      },
-    })
+    return Promise.resolve({ provider, id: model, name: model, reasoning: defaultOnlyReasoning() })
+  }
+}
+
+/** {@link FailingAdapter} advertising only its own "standard" level. */
+class DefaultOnlyFailingAdapter extends FailingAdapter {
+  override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    return Promise.resolve({ provider, id: model, name: model, reasoning: defaultOnlyReasoning() })
   }
 }
 
@@ -764,7 +771,7 @@ describe('model-group failover', () => {
     )
   })
 
-  it('dispatches a link with its declared effort over the request effort', async () => {
+  it('prefers the operator effort over a link effort when the member offers it', async () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const failing = new EffortFailingAdapter(new LlmError('link a is down', 'RATE_LIMIT'))
@@ -789,10 +796,10 @@ describe('model-group failover', () => {
     }))
 
     expect(chunks).toEqual(answeredBy('chain-b', 'm-b'))
-    // The running link's own effort wins over the request's; the fallback link
-    // carries its declared effort too.
-    expect(failing.calls[0]?.reasoningEffort).toBe('high')
-    expect(answering.calls[0]?.reasoningEffort).toBe('max')
+    // The operator chose low and both members offer it, so both receive low
+    // even though the links declare their own efforts.
+    expect(failing.calls[0]?.reasoningEffort).toBe('low')
+    expect(answering.calls[0]?.reasoningEffort).toBe('low')
   })
 
   it('dispatches a chain link fresh when a prepared call config differs', async () => {
@@ -806,12 +813,12 @@ describe('model-group failover', () => {
     } : undefined)
     captureStderr()
 
-    // Preparation proposed "low"; the link declares "high". The prepared
-    // dispatch must not serve the link under the wrong effort.
+    // Preparation without a group effort leaves the model's default absent;
+    // the group link declares "high", so the prepared dispatch must not serve
+    // the link under the wrong effort.
     const prepared = await ctx.llm.prepareCall({
       provider: 'chain-a',
       model: 'm-a',
-      reasoningEffort: ReasoningEffortId('low'),
     })
     const chunks = await collect(prepared.stream({
       ...prepared.config,
@@ -904,13 +911,14 @@ describe('model-group failover', () => {
       messages: [],
     }))
 
-    // The active link keeps inheriting the request's effort; the fallback
-    // link carries its own declared effort.
+    // The operator effort is offered by both members, so both receive it;
+    // the fallback's declared link effort applies only when the operator's
+    // choice is not offered there.
     expect(failing.calls[0]?.reasoningEffort).toBe('low')
-    expect(answering.calls[0]?.reasoningEffort).toBe('max')
+    expect(answering.calls[0]?.reasoningEffort).toBe('low')
   })
 
-  it('rejects a link effort the link model does not advertise before provider I/O', async () => {
+  it('ignores a link effort the link model does not advertise and uses the model default', async () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const named = new EffortScriptedAdapter(SCRIPT)
@@ -933,23 +941,115 @@ describe('model-group failover', () => {
       messages: [],
     }))
 
-    // The exact-model check is the same one a seat's effort passes: an
-    // unadvertised level fails before provider I/O instead of clamping,
-    // and it is not a failover class.
-    expect(chunks.at(-1)).toEqual({
-      type: 'finish',
-      reason: {
-        kind: 'error',
-        failure: {
-          message: 'provider "chain-a" model "m-a" does not support reasoning effort "ultra"',
-          code: 'UNSUPPORTED_REASONING_EFFORT',
-          provider: 'chain-a',
-          model: 'm-a',
-        },
-      },
-    })
-    expect(named.calls).toHaveLength(0)
+    // A group request never fails because of an effort: an unadvertised link
+    // level is ignored and the member runs on its own default.
+    expect(chunks).toStrictEqual(SCRIPT)
+    expect(named.calls).toHaveLength(1)
+    expect(named.calls[0]?.reasoningEffort).toBeUndefined()
     expect(fallback.calls).toHaveLength(0)
+  })
+
+  it('applies the operator effort only to members that offer it and uses the link or model default otherwise', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const start = new DefaultOnlyFailingAdapter(new LlmError('link a is down', 'RATE_LIMIT'))
+    const fallback = new EffortScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], start)
+    ctx.llm.registerAdapter(['chain-b'], fallback)
+    provideChains(ctx, id => id === 'mixed-effort' ? {
+      id: 'mixed-effort',
+      links: [
+        { provider: 'chain-a', model: 'm-a' },
+        { provider: 'chain-b', model: 'm-b' },
+      ],
+    } : undefined)
+    captureStderr()
+
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'mixed-effort',
+      reasoningEffort: ReasoningEffortId('low'),
+      messages: [],
+    }))
+
+    // Start member does not offer "low": it uses its model default. The
+    // fallback member offers "low": the operator's choice reaches it.
+    expect(chunks).toEqual(answeredBy('chain-b', 'm-b'))
+    expect(start.calls[0]?.reasoningEffort).toBe('standard')
+    expect(fallback.calls[0]?.reasoningEffort).toBe('low')
+  })
+
+  it('uses a link effort when the member does not offer the operator effort', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const adapter = new DefaultOnlyAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], adapter)
+    provideChains(ctx, id => id === 'link-fallback' ? {
+      id: 'link-fallback',
+      links: [{ provider: 'chain-a', model: 'm-a', effort: 'standard' }],
+    } : undefined)
+    captureStderr()
+
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'link-fallback',
+      reasoningEffort: ReasoningEffortId('low'),
+      messages: [],
+    }))
+
+    expect(chunks).toStrictEqual(SCRIPT)
+    expect(adapter.calls[0]?.reasoningEffort).toBe('standard')
+  })
+
+  it('keeps the clear unsupported-effort error for a concrete single model without a group', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const adapter = new DefaultOnlyAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], adapter)
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'chain-a',
+      model: 'm-a',
+      reasoningEffort: ReasoningEffortId('low'),
+      messages: [],
+    }))
+    expect(chunks.at(-1)).toMatchObject({
+      type: 'finish',
+      reason: { kind: 'error', failure: { code: 'UNSUPPORTED_REASONING_EFFORT' } },
+    })
+    expect(adapter.calls).toHaveLength(0)
+  })
+
+  it('prepares a group start member with the same effort rule and marks non-operator effort as an adapter default', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const adapter = new DefaultOnlyAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], adapter)
+    provideChains(ctx, id => id === 'prepared-rule' ? {
+      id: 'prepared-rule',
+      links: [{ provider: 'chain-a', model: 'm-a' }],
+    } : undefined)
+    captureStderr()
+    // Operator effort unsupported by the start member: prepared config uses
+    // the member default and marks it as an adapter default, not an operator choice.
+    const unsupported = await ctx.llm.prepareCall({
+      provider: 'chain-a',
+      model: 'm-a',
+      reasoningEffort: ReasoningEffortId('low'),
+      chain: 'prepared-rule',
+    } as never)
+    expect(unsupported.config.reasoningEffort).toBe('standard')
+    expect(unsupported.adapterDefaults.reasoningEffort).toBe(true)
+    // Operator effort offered by the start member stays the operator's choice.
+    const supported = await ctx.llm.prepareCall({
+      provider: 'chain-a',
+      model: 'm-a',
+      reasoningEffort: ReasoningEffortId('standard'),
+      chain: 'prepared-rule',
+    } as never)
+    expect(supported.config.reasoningEffort).toBe('standard')
+    expect(supported.adapterDefaults.reasoningEffort).toBeUndefined()
   })
 
   it('does not report an answering link when the request route answered its own link', async () => {

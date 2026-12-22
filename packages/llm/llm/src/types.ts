@@ -1226,6 +1226,14 @@ export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {
   /** Adapter-owned reasoning effort selected for this exact model. */
   reasoningEffort?: ReasoningEffortId
   /**
+   * Operator-chosen reasoning effort carried across a model group. When
+   * present (including `null` for "none"), the group runtime treats it as the
+   * operator's choice instead of reading {@link reasoningEffort}, which may
+   * already be a start-member default or link effort. Absent means direct
+   * callers treat {@link reasoningEffort} as the operator's choice.
+   */
+  operatorReasoningEffort?: ReasoningEffortId | null
+  /**
    * Ordered conversation messages, exactly as the provider sees them. A
    * loop-built request passes the derived history (dsh-agent-loop), whose
    * leading system-role message carries the system prompt; a hand-built

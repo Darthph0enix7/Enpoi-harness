@@ -150,9 +150,10 @@ async function harness(
   policies: Readonly<Record<string, RetryPolicyConfig | undefined>> = { mock: normalConfig() },
   beforeRetry?: (ctx: Context) => void,
   internals: retryRetryInternals = {},
+  runtimeConfig: Record<string, unknown> = {},
 ): Promise<{ ctx: Context; retryFiber: Fiber; disposeAdapter: () => void }> {
   const ctx = new Context()
-  await ctx.plugin(LlmRuntime)
+  await ctx.plugin(LlmRuntime, runtimeConfig)
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
@@ -1905,7 +1906,7 @@ describe('quota-safe retry guard', () => {
       new LlmError('route beta busy', 'SERVER'),
       textResponse('must not run'),
     ])
-    ;({ ctx: context } = await harness(adapter, { mock: policy }))
+    ;({ ctx: context } = await harness(adapter, { mock: policy }, undefined, {}, { chainRounds: 1 }))
     context.provide('modelChains', {
       resolve: (id: string) => id === 'exhaust-chain'
         ? {

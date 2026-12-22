@@ -241,7 +241,7 @@ describe('runSystemInvestigation', () => {
     expect(result).toEqual({ profile: PROFILE, document: DOCUMENT })
     const createOptions = test.agents.create.mock.calls[0]?.[0] as Record<string, unknown>
     expect(createOptions['meta']).toMatchObject({ cwd: test.workspace, agentPreset: 'sysadmin' })
-    expect(createOptions['agentOptions']).toEqual({
+    expect(createOptions['agentOptions']).toMatchObject({
       provider: 'kilo',
       model: 'baidu/ernie-5.5-flash-preview:free',
       chain: 'free',
@@ -496,11 +496,13 @@ describe('runSystemInvestigation group-only route', () => {
       signal: new AbortController().signal,
     })
     const createOptions = test.agents.create.mock.calls[0]?.[0] as Record<string, unknown>
-    expect(createOptions['agentOptions']).toEqual({
+    expect(createOptions['agentOptions']).toMatchObject({
       provider: 'kilo',
       model: 'ready/free',
       chain: 'free',
     })
+    expect((createOptions['agentOptions'] as { groupIntent?: () => unknown }).groupIntent?.())
+      .toEqual({ provider: '', model: '', chain: 'free' })
     await test.ctx.fiber.dispose()
   })
 })

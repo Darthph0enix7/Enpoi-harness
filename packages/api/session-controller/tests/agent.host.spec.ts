@@ -8,7 +8,6 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { agentPresetProjectionDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
 import SessionStore, { SESSION_FORMAT_VERSION, type SessionEvent, type SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionHeader } from '@deepseek-ai/dsh-session'
-import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
@@ -319,45 +318,19 @@ describe('ApiSession model selection', () => {
     expect(agents.selectionFor(deleted).current).toEqual({ provider: 'fixture', model: 'fixture-model' })
   })
 
-  it('records default group intent only at the first prompt, never on open or resume', async () => {
+  it('supplies the stored group intent to the agent loop only for a group-only default', async () => {
     const { ctx, agents } = await harness()
-    let stored: { provider: string; model: string; chain: string; reasoningEffort?: string } = { provider: '', model: '', chain: 'free' }
-    Object.assign(ctx.agentDefaultModel, {
-      currentSelection: () => ({ provider: 'fixture', model: 'fixture-model', chain: 'free' }),
-      currentStoredSelection: () => stored,
+    let stored: { provider: string; model: string; chain?: string; reasoningEffort?: string } = {
+      provider: '', model: '', chain: 'stable', reasoningEffort: 'high',
+    }
+    Object.assign(ctx.agentDefaultModel, { currentStoredSelection: () => stored })
+    expect(agents.agentOptions().groupIntent?.()).toEqual({
+      provider: '', model: '', chain: 'stable', reasoningEffort: 'high',
     })
-    const blank = agent(ctx, header('blank-chat'))
-    const selection = agents.selectionFor(blank)
-    // Opening a blank chat reads the default without writing to its log.
-    expect(selection.current).toEqual({ provider: 'fixture', model: 'fixture-model', chain: 'free' })
-    expect(blank.session.seq).toBe(0)
-    // The default changes before the first prompt: the send records the new group.
-    stored = { provider: '', model: '', chain: 'stable' }
-    agents.recordDefaultGroupSelection(blank)
-    expect(blank.session.seq).toBe(1)
-    expect(blank.session.eventAt(0 as never)?.type).toBe('model/selection')
-    expect(blank.session.eventAt(0 as never)?.data).toEqual({ provider: '', model: '', chain: 'stable' })
-    // A later default change does not rewrite the durable group intent.
-    stored = { provider: '', model: '', chain: 'free' }
-    agents.recordDefaultGroupSelection(blank)
-    expect(blank.session.seq).toBe(1)
-    expect(blank.session.eventAt(0 as never)?.data).toEqual({ provider: '', model: '', chain: 'stable' })
-    // An explicit pick already recorded is never replaced.
-    const picked = agent(ctx, header('picked-chat'))
-    picked.session.append('model/selection', { provider: 'kilo', model: 'member/free', chain: 'free' })
-    agents.recordDefaultGroupSelection(picked)
-    expect(picked.session.seq).toBe(1)
-    expect(picked.session.eventAt(0 as never)?.data).toEqual({ provider: 'kilo', model: 'member/free', chain: 'free' })
-    // A resumed old blank chat is read without writing to its log.
-    const resumed = agent(ctx, header('resumed-blank'))
-    agents.selectionFor(resumed)
-    expect(resumed.session.seq).toBe(0)
-    // A stored default effort the operator chose travels with the group intent.
-    stored = { provider: '', model: '', chain: 'free', reasoningEffort: ReasoningEffortId('high') }
-    const effortChat = agent(ctx, header('effort-chat'))
-    agents.recordDefaultGroupSelection(effortChat)
-    expect(effortChat.session.eventAt(0 as never)?.data)
-      .toEqual({ provider: '', model: '', chain: 'free', reasoningEffort: 'high' })
+    stored = { provider: 'kilo', model: 'member/free' }
+    expect(agents.agentOptions().groupIntent?.()).toBeNull()
+    stored = { provider: 'kilo', model: 'member/free', chain: 'free' }
+    expect(agents.agentOptions().groupIntent?.()).toBeNull()
   })
 })
 

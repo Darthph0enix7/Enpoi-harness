@@ -220,6 +220,17 @@ describe('webhook Session creation', () => {
     })
   })
 
+  it('passes the stored group-only intent when the default names a model group', async () => {
+    const test = harness()
+    Object.assign(test.ctx.agentDefaultModel as object, {
+      currentStoredSelection: () => ({ provider: '', model: '', chain: 'free', reasoningEffort: 'high' }),
+    })
+    await create(test)
+    expect(test.agentOptions?.groupIntent?.()).toEqual({
+      provider: '', model: '', chain: 'free', reasoningEffort: 'high',
+    })
+  })
+
   it.each([
     [null, /must be null or a Session request object/],
     [{}, /workspacePath/],

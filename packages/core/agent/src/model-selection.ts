@@ -74,30 +74,6 @@ function sameModelSelection(left: ModelSelection | null, right: ModelSelection |
     && sameRoute(left, right) && left.reasoningEffort === right.reasoningEffort)
 }
 
-/** Minimal durable session event view used to read the last recorded selection. */
-export interface DurableSelectionSession {
-  /** Current session sequence length. */
-  readonly seq: number
-  /** Read one event by sequence number. */
-  eventAt: (seq: never) => { readonly type: string; readonly data: unknown } | undefined
-}
-
-/**
- * Read the latest durable `model/selection` event from a session log.
- * @param session - session exposing its sequence length and event lookup.
- * @returns the last recorded selection, or undefined when none was recorded.
- */
-export function lastDurableSelection(session: DurableSelectionSession): ModelSelection | undefined {
-  for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
-    const event = session.eventAt(seq as never)
-    if (event?.type !== 'model/selection') continue
-    const data = event.data as ModelSelection | null | undefined
-    if (data === null || data === undefined || typeof data !== 'object') return undefined
-    return data
-  }
-  return undefined
-}
-
 /** Whether a selection names only a model group: blank provider and model plus a chain. */
 export function isGroupOnlySelection<
   T extends { readonly provider?: string | undefined; readonly model?: string | undefined; readonly chain?: string | undefined },
@@ -184,7 +160,7 @@ export class AgentModel implements Model {
           return toSelection(
             head.provider,
             head.model,
-            recorded.reasoningEffort ?? head.reasoningEffort,
+            recorded.reasoningEffort,
             head.chain ?? recorded.chain,
           )
         }
@@ -201,7 +177,7 @@ export class AgentModel implements Model {
     if ((provider === '' || provider === undefined) && (model === '' || model === undefined) && chain !== undefined) {
       const head = this.options.resolveGroupHead?.(chain)
       if (head !== undefined) {
-        return toSelection(head.provider, head.model, reasoningEffort ?? head.reasoningEffort, head.chain ?? chain)
+        return toSelection(head.provider, head.model, reasoningEffort, head.chain ?? chain)
       }
     }
     return undefined
@@ -215,9 +191,33 @@ export class AgentModel implements Model {
     )
   }
 
-  private recordedSelection(): ModelSelection | null {
+  /**
+   * Read the durable recorded selection (pending or last used) from the
+   * model-selection projection, without resolving a group member.
+   * @returns the recorded selection, or null when none exists.
+   */
+  recordedSelection(): ModelSelection | null {
     const state = this.readState()
     return state.pending ?? state.lastUsed
+  }
+
+  /**
+   * Read the durable group-only intent for this Agent: a recorded group-only
+   * selection, or the stored default group intent supplied by the entry point
+   * before any selection is recorded. A named member pick returns null.
+   * @returns the group-only selection to record at the first request, or null.
+   */
+  groupSelection(): ModelSelection | null {
+    const recorded = this.recordedSelection()
+    if (recorded !== null) return isGroupOnlySelection(recorded) ? recorded : null
+    const intent = this.options.groupIntent?.()
+    if (intent === undefined || intent === null || !isGroupOnlySelection(intent)) return null
+    return {
+      provider: '',
+      model: '',
+      chain: intent.chain,
+      ...intent.reasoningEffort === undefined ? {} : { reasoningEffort: intent.reasoningEffort },
+    }
   }
 }
 

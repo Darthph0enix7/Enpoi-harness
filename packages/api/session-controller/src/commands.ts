@@ -474,10 +474,15 @@ export class SessionCommandController {
           }
         }
         await this.requireModel({ provider: requestProvider, model: requestModel })
+        if (groupOnly && request.reasoningEffort !== undefined) {
+          await this.requireGroupEffort(chain as string, ReasoningEffortId(request.reasoningEffort))
+        }
         const resolved = await this.ctx.llm.resolveCallConfig({
           provider: requestProvider,
           model: requestModel,
-          ...(request.reasoningEffort === undefined
+          // A group pick's effort is validated across every member; the start
+          // member's own default is not stored or used to reject the pick.
+          ...(request.reasoningEffort === undefined || groupOnly
             ? {}
             : { reasoningEffort: ReasoningEffortId(request.reasoningEffort) }),
         })
@@ -774,7 +779,6 @@ export class SessionCommandController {
             liveSession.append('revert/state', { fromSeq: null, cause: 'commit' })
             // Revert commits are queue-only (steer was rejected above by the
             // flow-narrowing guard), so the append always queues.
-            this.agents.recordDefaultGroupSelection(agent)
             agent.followup(message)
           } else {
             const shadowedSeqs = nodes.filter(seq => (seq as number) >= revertFromSeq)
@@ -800,7 +804,6 @@ export class SessionCommandController {
             }
             // Revert commits are queue-only (steer was rejected above by the
             // flow-narrowing guard), so the shadowed append always queues.
-            this.agents.recordDefaultGroupSelection(agent)
             agent.followup(message, intent)
           }
         } else {
@@ -816,10 +819,8 @@ export class SessionCommandController {
                 })
               }
             }
-            this.agents.recordDefaultGroupSelection(agent)
             agent.steer(message)
           } else {
-            this.agents.recordDefaultGroupSelection(agent)
             agent.followup(message)
             // A human send outranks a peer prompt already waiting for the
             // next turn. followup() woke the driver if needed; the synchronous
@@ -839,6 +840,34 @@ export class SessionCommandController {
       return { accepted: true }
     }
     return hasImage ? this.agents.serializeImageAdmission(agent, admit) : admit()
+  }
+
+  /**
+   * Accept an operator-chosen effort when any member of the model group
+   * offers it; reject clearly when no member does.
+   * @param chain - model-group id.
+   * @param effort - operator-chosen reasoning effort.
+   */
+  private async requireGroupEffort(chain: string, effort: ReasoningEffortId): Promise<void> {
+    const registry = this.ctx.get('modelChains') as {
+      resolve?: (id: string) => { links?: ReadonlyArray<{ provider?: unknown; model?: unknown }> } | undefined
+    } | undefined
+    const links = registry?.resolve?.(chain)?.links ?? []
+    for (const link of links) {
+      if (typeof link.provider !== 'string' || link.provider === ''
+        || typeof link.model !== 'string' || link.model === '') continue
+      try {
+        const info = await this.ctx.llm.resolveModelInfo(link.provider, link.model)
+        if (info.reasoning?.efforts.some(level => level.id === effort) === true) return
+      } catch {
+        // A member whose metadata is unavailable cannot be confirmed; others may.
+      }
+    }
+    throw new RemoteError(
+      'session/model-unavailable',
+      `no member of model group "${chain}" offers reasoning effort "${effort}"`,
+      { provider: '', model: '' },
+    )
   }
 
   private async requireModel(selection: Pick<AgentModelSelection, 'provider' | 'model'>): Promise<void> {

@@ -757,6 +757,35 @@ describe('Web session model selection', () => {
     await ctx.fiber.dispose()
   })
 
+  it('accepts a group effort when any member offers it, not only the first', async () => {
+    const { ctx, sessionId } = await harness()
+    ctx.llm.registerAdapter(['plain'], new CatalogAdapter('Plain', [
+      { provider: 'plain', id: 'plain-model', name: 'Plain Model' },
+    ]))
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { id, links: [
+          { provider: 'plain', model: 'plain-model' },
+          { provider: 'deepseek-official', model: 'deepseek-chat' },
+        ] }
+        : undefined,
+    } as never)
+    const remote = await createSessionTestRemote(ctx, {
+      defaultModelSelection: () => ({ provider: 'plain', model: 'plain-model' }),
+      cwd: '/tmp',
+    })
+    // First member (plain) advertises no reasoning; second offers max.
+    const selected = expectValue(await remote.selectModel(request({
+      sessionId, provider: '', model: '', chain: 'free', reasoningEffort: 'max',
+    })))
+    expect(selected.selected).toEqual({ provider: '', model: '', chain: 'free', reasoningEffort: 'max' })
+    // No member offers "off": clear rejection.
+    await expect(remote.selectModel(request({
+      sessionId, provider: '', model: '', chain: 'free', reasoningEffort: 'ultra',
+    }))).resolves.toMatchObject({ ok: false, error: { code: 'session/model-unavailable' } })
+    await ctx.fiber.dispose()
+  })
+
   it('keeps an operator-chosen effort on a group pick', async () => {
     const { ctx, sessionId } = await harness()
     ctx.provide('modelChains', {
@@ -768,9 +797,11 @@ describe('Web session model selection', () => {
       defaultModelSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-chat' }),
       cwd: '/tmp',
     })
-    const selected = expectValue(await remote.selectModel(request({
+    const raw = await remote.selectModel(request({
       sessionId, provider: '', model: '', chain: 'free', reasoningEffort: 'max',
-    })))
+    }))
+    console.log('RESULT', JSON.stringify(raw))
+    const selected = expectValue(raw)
     expect(selected.selected).toEqual({ provider: '', model: '', chain: 'free', reasoningEffort: 'max' })
     await ctx.fiber.dispose()
   })

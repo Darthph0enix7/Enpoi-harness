@@ -7,7 +7,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { isGroupOnlySelection, lastDurableSelection, type Agent, type AgentOptions, type CreateAgentOptions } from '@deepseek-ai/dsh-agent'
+import { isGroupOnlySelection, type Agent, type AgentOptions, type CreateAgentOptions, type ModelSelection } from '@deepseek-ai/dsh-agent'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm/types'
 import { resolveGroupRouteHead } from '@deepseek-ai/dsh-util-values'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
@@ -112,7 +112,11 @@ export function parentAgentOptionsForDelegation(parent: Agent): AgentOptions {
   const parentResolver = groupHeadResolverFor(parent)
   const { resolveGroupHead: _parentResolver, ...parentOptionFields } = parent.options
   const requestConfig = parent.session.requestHeader()?.config
-  const lastSelection = lastDurableSelection(parent.session)
+  // Read the existing modelSelection projection instead of scanning the event
+  // log: long Sessions can hold over 100k events.
+  const lastSelection = (parent as unknown as {
+    model?: { recordedSelection?: () => ModelSelection | null }
+  }).model?.recordedSelection?.() ?? undefined
   // A parent on a group-only selection (blank provider/model plus chain)
   // passes the group itself to the child, so the child's requests also let
   // the group decide. A member pick inside a group passes that member.
@@ -196,6 +200,23 @@ export function resolveChildAgentOptions(
     ...parentMaxTokens !== undefined ? { maxTokens: parentMaxTokens } : {},
     ...requestedFields,
     subagentDepth: childDepth,
+  }
+  // A group-only parent has no concrete provider/model side to inherit. If the
+  // caller overrides only one side of the pair, complete it from the parent's
+  // live group head so the child never starts on a half-blank route.
+  const parentGroupOnly = isGroupOnlySelection(parentOptions)
+  const providerMissing = requestedFields.provider === undefined || requestedFields.provider === ''
+  const modelMissing = requestedFields.model === undefined || requestedFields.model === ''
+  if (parentGroupOnly && providerMissing !== modelMissing) {
+    const head = parentResolver?.(parentOptions.chain as string)
+    if (head === undefined) {
+      throw new SubagentError(
+        'child route override must name both provider and model: the group-only parent has no resolvable member for the missing side',
+        'INVALID_CHILD_ROUTE',
+      )
+    }
+    if (providerMissing) resolved.provider = head.provider
+    else resolved.model = head.model
   }
   const routeChanged = resolved.provider !== parentProvider || resolved.model !== parentModel
   if (routeChanged && requestedFields.reasoningEffort === undefined) delete resolved.reasoningEffort

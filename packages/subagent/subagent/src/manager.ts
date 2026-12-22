@@ -1116,9 +1116,15 @@ export class SubagentManager {
           }
           if (isGroupOnlySelection(inputs.agentOptions)) {
             // The child's durable group intent: every request lets the group
-            // decide, including after cold resume.
+            // decide, including after cold resume. A chosen effort travels
+            // with the group intent.
             child.session.append('model/selection', {
-              provider: '', model: '', chain: inputs.agentOptions.chain as string,
+              provider: '',
+              model: '',
+              chain: inputs.agentOptions.chain,
+              ...inputs.agentOptions.reasoningEffort === undefined
+                ? {}
+                : { reasoningEffort: inputs.agentOptions.reasoningEffort },
             })
           }
           child.session.append('subagent/descriptor', create.descriptor)
@@ -1138,7 +1144,12 @@ export class SubagentManager {
           }
           if (!recorded) {
             child.session.append('model/selection', {
-              provider: '', model: '', chain: inputs.agentOptions.chain as string,
+              provider: '',
+              model: '',
+              chain: inputs.agentOptions.chain as string,
+              ...inputs.agentOptions.reasoningEffort === undefined
+                ? {}
+                : { reasoningEffort: inputs.agentOptions.reasoningEffort },
             })
           }
         }

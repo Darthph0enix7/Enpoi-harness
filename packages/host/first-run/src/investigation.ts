@@ -397,7 +397,12 @@ export async function runSystemInvestigation(
       sessionId,
       signal,
       meta: { cwd: options.workspace, agentPreset: preset.id },
-      agentOptions: investigationRoute(options.ctx, options.provider, options.model, options.chain),
+      agentOptions: {
+        ...investigationRoute(options.ctx, options.provider, options.model, options.chain),
+        ...options.provider === '' && options.model === '' && options.chain !== undefined
+          ? { groupIntent: () => ({ provider: '', model: '', chain: options.chain as string }) }
+          : {},
+      },
       setup: async (agentCtx) => {
         await presets.mount(agentCtx, preset.id)
       },
