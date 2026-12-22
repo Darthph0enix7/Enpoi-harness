@@ -17,8 +17,18 @@ import { planGroupAction, type ResolvedToolGroups } from '../../enpoi-tool-group
 export interface ToolOptimizationSettings {
   readonly enabled: boolean
   readonly trigger: 'after-fold' | 'next-turn'
-  /** `provider/model` override; empty means the session's own main model. */
+  /** Explicit `provider/model` override; empty uses the free model group. */
   readonly route: string
+  /** Minimum wall-clock gap between automatic optimizer model calls (0 disables). */
+  readonly cooldownMs: number
+  /** Minimum projected schema characters before an automatic run is worthwhile (0 disables). */
+  readonly minSchemaChars: number
+  /** A group detached within this window needs evidence before re-attach (0 disables). */
+  readonly recentDetachMs: number
+  /** Skip window after the free group is unavailable without a provider reset hint. */
+  readonly freeUnavailableCooldownMs: number
+  /** Earlier optimizer decisions shown to the planner. */
+  readonly historyLimit: number
   readonly maxItems: number
   readonly maxDescriptionChars: number
   readonly maxSkillBodyChars: number
@@ -62,6 +72,11 @@ export const DEFAULT_TOOL_OPTIMIZATION_SETTINGS: ToolOptimizationSettings = Obje
   enabled: true,
   trigger: 'after-fold',
   route: '',
+  cooldownMs: 300_000,
+  minSchemaChars: 16_000,
+  recentDetachMs: 86_400_000,
+  freeUnavailableCooldownMs: 900_000,
+  historyLimit: 8,
   maxItems: 5,
   maxDescriptionChars: 200,
   maxSkillBodyChars: 4000,
@@ -71,7 +86,7 @@ export const DEFAULT_TOOL_OPTIMIZATION_SETTINGS: ToolOptimizationSettings = Obje
   recentMessages: 6,
   maxSummaryChars: 3000,
   maxMessageChars: 500,
-  maxOutputTokens: 800,
+  maxOutputTokens: 4096,
   timeoutMs: 20_000,
   firstByteTimeoutMs: 10_000,
   idleTimeoutMs: 10_000,
@@ -120,6 +135,11 @@ export function readToolOptimizationSettings(document: SettingsRecord | undefine
     enabled: boolField(record, 'enabled', d.enabled),
     trigger,
     route,
+    cooldownMs: intField(record, 'cooldownMs', d.cooldownMs, 0, 86_400_000),
+    minSchemaChars: intField(record, 'minSchemaChars', d.minSchemaChars, 0, 1_000_000),
+    recentDetachMs: intField(record, 'recentDetachMs', d.recentDetachMs, 0, 30 * 86_400_000),
+    freeUnavailableCooldownMs: intField(record, 'freeUnavailableCooldownMs', d.freeUnavailableCooldownMs, 0, 7 * 86_400_000),
+    historyLimit: intField(record, 'historyLimit', d.historyLimit, 0, 100),
     maxItems: intField(record, 'maxItems', d.maxItems, 1, 50),
     maxDescriptionChars: intField(record, 'maxDescriptionChars', d.maxDescriptionChars, 20, 2000),
     maxSkillBodyChars: intField(record, 'maxSkillBodyChars', d.maxSkillBodyChars, 100, 100_000),
@@ -161,7 +181,6 @@ export interface SessionScriptItem {
   readonly description: string
   readonly language: string
   readonly body: string
-  readonly readOnly: boolean
   readonly createdFold: number
   readonly lastUsedFold: number
 }
@@ -193,7 +212,6 @@ export interface PlanCreateScript {
   readonly description: string
   readonly language: string
   readonly body: string
-  readonly readOnly: boolean
 }
 
 /** Normalized plan. */
@@ -308,7 +326,7 @@ export function parsePlan(raw: unknown): ToolPlan {
   for (const [index, entry] of (createScriptRaw as unknown[] | undefined ?? []).entries()) {
     const item = asRecord(entry, `createScript[${String(index)}]`)
     for (const key of Object.keys(item)) {
-      if (key !== 'name' && key !== 'description' && key !== 'language' && key !== 'body' && key !== 'readOnly') {
+      if (key !== 'name' && key !== 'description' && key !== 'language' && key !== 'body') {
         throw new PlanRefusal(`createScript[${String(index)}] contains unknown field "${key}"`)
       }
     }
@@ -316,15 +334,11 @@ export function parsePlan(raw: unknown): ToolPlan {
       || typeof item['language'] !== 'string' || typeof item['body'] !== 'string') {
       throw new PlanRefusal(`createScript[${String(index)}] requires string name, description, language and body`)
     }
-    if (item['readOnly'] !== undefined && typeof item['readOnly'] !== 'boolean') {
-      throw new PlanRefusal(`createScript[${String(index)}].readOnly must be a boolean`)
-    }
     createScript.push({
       name: item['name'].trim(),
       description: item['description'].trim(),
       language: item['language'].trim().toLowerCase(),
       body: item['body'],
-      readOnly: item['readOnly'] === undefined ? true : item['readOnly'],
     })
   }
 
@@ -353,6 +367,8 @@ export interface PlanValidationContext {
   readonly restrictive: boolean
   readonly permissionMode: string
   readonly currentFold: number
+  /** Recently detached groups that need evidence before re-attach (group id -> refusal reason). */
+  readonly reattachBlocked?: ReadonlyMap<string, string>
 }
 
 /** Validated plan ready to apply. */
@@ -400,6 +416,8 @@ export function validatePlan(plan: ToolPlan, context: PlanValidationContext): Va
   // ids, so built-ins and core/static groups are never detachable.
   let attached = [...context.attached]
   for (const groupId of plan.attach) {
+    const blocked = context.reattachBlocked?.get(groupId)
+    if (blocked !== undefined) throw new PlanRefusal(blocked)
     const decision = planGroupAction(catalog, new Set(attached), 'attach', groupId, context.seat)
     if (!decision.ok) throw new PlanRefusal(decision.reason)
     attached = [...decision.attached]
@@ -522,7 +540,6 @@ export function validatePlan(plan: ToolPlan, context: PlanValidationContext): Va
       description: entry.description,
       language: entry.language,
       body: entry.body,
-      readOnly: entry.readOnly,
       createdFold: context.currentFold,
       lastUsedFold: context.currentFold,
     })

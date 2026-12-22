@@ -221,7 +221,6 @@ function readItemsFromPayload(data: unknown): SessionToolItems {
         description: row['description'],
         language: row['language'],
         body: row['body'],
-        readOnly: row['readOnly'] !== false,
         createdFold,
         lastUsedFold,
       })
