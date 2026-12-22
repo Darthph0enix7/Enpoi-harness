@@ -1007,20 +1007,22 @@ describe('pack-windows-release', () => {
     expect(readFileSync(join(dest, 'top', 'apps', 'enpoi-tui', 'node_modules', '@deepseek-ai', 'dsh-web', 'index.js'), 'utf8')).toContain('x = 1')
   })
 
-  it('fails on a broken symlink unless allowed', () => {
+  it('drops broken symlinks by default and fails only with strict links', () => {
     if (isWin) return
     const root = scratch()
     const tree = join(root, 'tree')
     makeTree(tree, '1.0.0')
     symlinkSync(join(root, 'missing-target'), join(tree, 'broken-link'), 'file')
-    expect(() => packMod.packWindowsRelease(tree, join(root, 'a.zip'))).toThrow(/broken symlink/)
-    // With --allow-broken-links the dead link is dropped and packing succeeds.
+    // Pruned packages can leave broken links; the packer removes them and counts.
+    const stats = packMod.packWindowsRelease(tree, join(root, 'a.zip'))
+    expect(stats.ok).toBe(true)
+    expect(stats.dereferenced.brokenSkipped).toBe(1)
+    expect(stats.remainingSymlinks).toBe(0)
+    // --strict-links turns a broken link into a hard failure.
     const tree2 = join(root, 'tree2')
     makeTree(tree2, '1.0.0')
     symlinkSync(join(root, 'missing-target'), join(tree2, 'broken-link'), 'file')
-    const stats = packMod.packWindowsRelease(tree2, join(root, 'b.zip'), { allowBrokenLinks: true })
-    expect(stats.ok).toBe(true)
-    expect(stats.dereferenced.brokenSkipped).toBe(1)
+    expect(() => packMod.packWindowsRelease(tree2, join(root, 'b.zip'), { allowBrokenLinks: false })).toThrow(/broken symlink/)
   })
 })
 

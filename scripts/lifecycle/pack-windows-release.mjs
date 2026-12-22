@@ -11,7 +11,7 @@
  *
  * Usage: node scripts/lifecycle/pack-windows-release.mjs <tree> --out <zip>
  *        [--top <directory-name>] [--sha256 <file>] [--stats <file>]
- *        [--allow-broken-links] [--no-dereference] [--json]
+ *        [--strict-links] [--no-dereference] [--json]
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -61,9 +61,11 @@ export function dereferenceLink(linkPath, options = {}) {
   try { fsImpl.unlinkSync(linkPath) } catch { fsImpl.rmSync(linkPath, { force: true, recursive: false }) }
   if (stat.isDirectory()) {
     // Cycle-safe copy: pnpm workspace links can point back to an ancestor
-    // (vendor/cordis node_modules/@deepseek-ai/cordis -> vendor/cordis). A
-    // naive dereferencing copy recurses forever; cyclic links are skipped.
-    dereferenceCopy(real, linkPath, { fs: fsImpl })
+    // (vendor/cordis node_modules/@deepseek-ai/cordis -> vendor/cordis), and
+    // following nested node_modules links duplicates the whole store
+    // (exponential). Skip nested node_modules: the hoisted release tree
+    // resolves those packages upward from node_modules/.
+    dereferenceCopy(real, linkPath, { fs: fsImpl, skipNodeModules: true })
   } else {
     fsImpl.mkdirSync(path.dirname(linkPath), { recursive: true })
     fsImpl.copyFileSync(real, linkPath)
@@ -114,7 +116,9 @@ export function packWindowsRelease(tree, outFile, options = {}) {
   if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) throw new Error(`pack: not a directory: ${tree}`)
   let dereference = { linksFound: 0, copied: 0, remaining: 0, remainingLinks: [] }
   if (options.dereference !== false) {
-    dereference = dereferenceTree(root, { allowBroken: options.allowBrokenLinks === true })
+    // Broken links left by pruned packages (e.g. apps/desktop-publisher) are
+    // removed and counted; --strict-links turns one into a hard failure.
+    dereference = dereferenceTree(root, { allowBroken: options.allowBrokenLinks !== false })
     if (dereference.remaining > 0) {
       throw new Error(`pack: ${String(dereference.remaining)} symlink(s) remain after dereference (e.g. ${dereference.remainingLinks[0]})`)
     }
@@ -160,6 +164,7 @@ export function parsePackArgs(argv) {
     }
     if (token === '--no-dereference') { options.dereference = false; continue }
     if (token === '--allow-broken-links') { options.allowBrokenLinks = true; continue }
+    if (token === '--strict-links') { options.allowBrokenLinks = false; continue }
     if (token === '--json') { options.json = true; continue }
     if (token === '-h' || token === '--help') { options.help = true; continue }
     positionals.push(token)
