@@ -2064,7 +2064,7 @@ function swallowAbandoned(promise) {
   } catch {
   }
 }
-async function runPlannerCall(ctx2, input, route, settings, session) {
+async function runPlannerCall(ctx2, input, route, settings, session, timeoutMs = settings.timeoutMs) {
   const llm = ctx2.get("llm");
   if (typeof llm?.stream !== "function") throw new Error("llm service is unavailable");
   const controller = new AbortController();
@@ -2074,10 +2074,10 @@ async function runPlannerCall(ctx2, input, route, settings, session) {
   });
   swallowAbandoned(timeoutSignal);
   const timer = setTimeout(() => {
-    const error = new PlannerCallError(`planner attempt timeout after ${String(settings.timeoutMs)}ms`, false, "TIMEOUT");
+    const error = new PlannerCallError(`planner attempt timeout after ${String(timeoutMs)}ms`, false, "TIMEOUT");
     controller.abort(error);
     rejectTimeout?.(error);
-  }, Math.max(1, settings.timeoutMs));
+  }, Math.max(1, timeoutMs));
   const options = {
     provider: route.provider,
     model: route.model,
@@ -2165,9 +2165,18 @@ function createLlmPlanner(ctx2, settings, session) {
     const reasons = [];
     let lastError;
     const label = routeLabelOf(route) || `${route.provider}/${route.model}`;
+    const deadline = Date.now() + Math.max(1, settings.timeoutMs);
     for (let round = 0; round < rounds; round += 1) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw wrapPlannerError(
+          `tool-optimization planner call exceeded its ${String(settings.timeoutMs)}ms total budget`,
+          lastError,
+          "TIMEOUT"
+        );
+      }
       try {
-        return await runPlannerCall(ctx2, input, route, settings, session);
+        return await runPlannerCall(ctx2, input, route, settings, session, remaining);
       } catch (error) {
         lastError = error;
         const detail = (error instanceof Error ? error.message : String(error)).replace(/\s+/gu, " ").trim();
@@ -3118,6 +3127,10 @@ function apply(ctx2, _config = {}, seams = {}) {
     return candidate;
   };
   const blockedUntil = /* @__PURE__ */ new Map();
+  const automaticInFlight = /* @__PURE__ */ new Map();
+  const disposedSessions = /* @__PURE__ */ new WeakSet();
+  const disposedSessionIds = /* @__PURE__ */ new Set();
+  const isDisposed = (session) => disposedSessions.has(session) || disposedSessionIds.has(session.id);
   const appendTelemetry = (session, payload) => {
     try {
       session.append(TELEMETRY_EVENT, { version: 1, at: now(), ...payload }, { ignorable: true });
@@ -3356,7 +3369,7 @@ function apply(ctx2, _config = {}, seams = {}) {
     const startedAt = now();
     attempt.startedAt = startedAt;
     const session = agent.session;
-    const effectiveSettings = settings();
+    let effectiveSettings = settings();
     if (!effectiveSettings.enabled) {
       return { ok: false, changed: false, summary: "", reason: "tool optimization is disabled", notice: "" };
     }
@@ -3368,9 +3381,9 @@ function apply(ctx2, _config = {}, seams = {}) {
     }
     const before = await schemaStats(storeCtx, agent);
     attempt.before = before;
-    const document = readOrchestrationDocument3(storeCtx.get("settings"));
-    const catalog = resolveToolGroups(document);
-    const seat = seatOfAgent(agent);
+    let document = readOrchestrationDocument3(storeCtx.get("settings"));
+    let catalog = resolveToolGroups(document);
+    let seat = seatOfAgent(agent);
     let attached;
     try {
       const projections = storeCtx.get("sessionProjections");
@@ -3379,10 +3392,10 @@ function apply(ctx2, _config = {}, seams = {}) {
     } catch {
       attached = preAttachFor(catalog, seat);
     }
-    const existing = store.readItems(session);
-    const currentFold = store.currentFold(session);
-    const permission = readPermissionMode(storeCtx, session);
-    const mcpRows = mcpRowsOf2(session);
+    let existing = store.readItems(session);
+    let currentFold = store.currentFold(session);
+    let permission = readPermissionMode(storeCtx, session);
+    let mcpRows = mcpRowsOf2(session);
     const surfaceKey = surfaceKeyOf(attached, mcpRows, existing, before);
     const skipAutomatic = (reason) => {
       appendTelemetry(session, {
@@ -3429,8 +3442,6 @@ function apply(ctx2, _config = {}, seams = {}) {
         return skipAutomatic("no-plausible-gain");
       }
     }
-    const globalSkillNames = await globalSkillNamesOf2(agent, new Set(existing.skills.map((item) => item.name)));
-    const builtinToolNames = builtinToolNamesOf2();
     let rawPlan;
     let routeUsed;
     if (options.plan !== void 0) {
@@ -3447,7 +3458,32 @@ function apply(ctx2, _config = {}, seams = {}) {
       const planner = seams.planner ?? createLlmPlanner(storeCtx, effectiveSettings, session);
       rawPlan = await planner(input, routeUsed);
     }
+    if (isDisposed(session)) {
+      return { ok: false, changed: false, summary: "", reason: "session was disposed during tool optimization", notice: "" };
+    }
+    effectiveSettings = settings();
+    if (!effectiveSettings.enabled) {
+      return { ok: false, changed: false, summary: "", reason: "tool optimization is disabled", notice: "" };
+    }
     const parsed = parsePlan(rawPlan);
+    const preExisting = store.readItems(session);
+    const globalSkillNames = await globalSkillNamesOf2(agent, new Set(preExisting.skills.map((item) => item.name)));
+    if (isDisposed(session)) {
+      return { ok: false, changed: false, summary: "", reason: "session was disposed during tool optimization", notice: "" };
+    }
+    effectiveSettings = settings();
+    if (!effectiveSettings.enabled) {
+      return { ok: false, changed: false, summary: "", reason: "tool optimization is disabled", notice: "" };
+    }
+    document = readOrchestrationDocument3(storeCtx.get("settings"));
+    catalog = resolveToolGroups(document);
+    seat = seatOfAgent(agent);
+    attached = attachedGroupsOf(storeCtx, agent, catalog);
+    existing = store.readItems(session);
+    currentFold = store.currentFold(session);
+    permission = readPermissionMode(storeCtx, session);
+    mcpRows = mcpRowsOf2(session);
+    const builtinToolNames = builtinToolNamesOf2();
     const detachedRows = recentlyDetachedGroupsOf(session, catalog, seat, effectiveSettings.recentDetachMs, now());
     const reattachBlocked = /* @__PURE__ */ new Map();
     if (options.trigger !== "manual") {
@@ -3488,6 +3524,11 @@ function apply(ctx2, _config = {}, seams = {}) {
         }
       };
     }
+    const assertActive = () => {
+      if (isDisposed(session)) throw new PlanRefusal("session was disposed during tool optimization");
+      if (!settings().enabled) throw new PlanRefusal("tool optimization was disabled during tool optimization");
+    };
+    let appliedNextItems = validated.nextItems;
     let after = before;
     if (validated.changed) {
       const sessionValue = asSession(session);
@@ -3515,6 +3556,7 @@ function apply(ctx2, _config = {}, seams = {}) {
         }
       };
       try {
+        assertActive();
         for (const id of validated.mcpMount) {
           if (typeof mcpService?.mount !== "function") throw new PlanRefusal("MCP mount service is unavailable");
           const outcome = await mcpService.mount(sessionValue, id);
@@ -3535,6 +3577,7 @@ function apply(ctx2, _config = {}, seams = {}) {
             if (undo?.ok !== true) throw new Error(`MCP mount rollback "${id}" failed`);
           });
         }
+        assertActive();
         if (handler !== void 0) {
           const applied = await handler(agent, {
             ...attachIds.length > 0 ? { attach: attachIds } : {},
@@ -3553,11 +3596,32 @@ function apply(ctx2, _config = {}, seams = {}) {
             });
           });
         }
-        const itemsChanged = validated.nextItems.skills.length !== existing.skills.length || validated.nextItems.scripts.length !== existing.scripts.length || JSON.stringify(validated.nextItems) !== JSON.stringify(existing);
+        assertActive();
+        const latestPermission = readPermissionMode(storeCtx, session);
+        const latestSettings = settings();
+        if (!latestSettings.enabled) throw new PlanRefusal("tool optimization was disabled during tool optimization");
+        const latestItems = store.readItems(session);
+        const latestFold = store.currentFold(session);
+        const itemOnlyPlan = { ...parsed, attach: [], detach: [], mcpMount: [], mcpUnmount: [] };
+        const itemValidated = validatePlan(itemOnlyPlan, {
+          settings: latestSettings,
+          catalog,
+          seat,
+          attached: validated.attachedAfter,
+          mcpRows: mcpRowsOf2(session),
+          existing: latestItems,
+          globalSkillNames,
+          builtinToolNames: builtinToolNamesOf2(),
+          restrictive: latestPermission.restrictive,
+          permissionMode: latestPermission.preset || latestPermission.sandbox || "restrictive",
+          currentFold: latestFold
+        });
+        appliedNextItems = itemValidated.nextItems;
+        const itemsChanged = itemValidated.nextItems.skills.length !== latestItems.skills.length || itemValidated.nextItems.scripts.length !== latestItems.scripts.length || JSON.stringify(itemValidated.nextItems) !== JSON.stringify(latestItems);
         if (itemsChanged) {
-          store.appendItems(session, validated.nextItems);
+          store.appendItems(session, itemValidated.nextItems);
           rollbacks.push(() => {
-            store.appendItems(session, existing);
+            store.appendItems(session, latestItems);
           });
           try {
             invalidateSkills?.();
@@ -3597,7 +3661,7 @@ function apply(ctx2, _config = {}, seams = {}) {
         changed: true,
         route: routeLabel,
         modelCall: options.plan === void 0,
-        surfaceKey: surfaceKeyOf(validated.attachedAfter, mcpRowsAfter, validated.nextItems, after),
+        surfaceKey: surfaceKeyOf(validated.attachedAfter, mcpRowsAfter, appliedNextItems, after),
         beforeTools: before.count,
         afterTools: after.count,
         beforeSchemaChars: before.chars,
@@ -3669,6 +3733,45 @@ function apply(ctx2, _config = {}, seams = {}) {
       modelCall: false,
       startedAt: now()
     };
+    const automatic = options.plan === void 0 && (options.trigger === "after-fold" || options.trigger === "next-turn");
+    let automaticToken;
+    if (automatic) {
+      const session = agent.session;
+      if (automaticInFlight.has(session.id)) {
+        const before = await schemaStats(storeCtx, agent);
+        appendTelemetry(session, {
+          ok: true,
+          trigger: options.trigger,
+          changed: false,
+          skipped: "run-in-flight",
+          modelCall: false,
+          route: "",
+          beforeTools: before.count,
+          afterTools: before.count,
+          beforeSchemaChars: before.chars,
+          afterSchemaChars: before.chars,
+          durationMs: Math.max(0, now() - attempt.startedAt),
+          permissionPreset: readPermissionMode(storeCtx, session).preset,
+          actions: { attach: [], detach: [], mcpMount: [], mcpUnmount: [], createSkill: [], createScript: [], remove: [] },
+          summary: ""
+        });
+        return {
+          ok: true,
+          changed: false,
+          summary: "",
+          reason: "",
+          notice: "",
+          metrics: {
+            beforeTools: before.count,
+            afterTools: before.count,
+            beforeSchemaChars: before.chars,
+            afterSchemaChars: before.chars
+          }
+        };
+      }
+      automaticToken = Symbol("tool-optimization-automatic-run");
+      automaticInFlight.set(session.id, automaticToken);
+    }
     try {
       return await runOptimization(agent, options, attempt);
     } catch (error) {
@@ -3705,6 +3808,10 @@ function apply(ctx2, _config = {}, seams = {}) {
       }
       reportFailure("failed", reason, agent.session, attempt);
       return { ok: false, changed: false, summary: "", reason, notice: "" };
+    } finally {
+      if (automaticToken !== void 0 && automaticInFlight.get(agent.session.id) === automaticToken) {
+        automaticInFlight.delete(agent.session.id);
+      }
     }
   };
   const runAnalysisSafe = async (agent, input) => {
@@ -4041,6 +4148,15 @@ function apply(ctx2, _config = {}, seams = {}) {
   }
   syncAllAgents();
   let pendingRetry = 0;
+  const startAutomatic = (sessionId, agent, trigger) => {
+    schedule(() => {
+      if (pendingRetry > 100) return;
+      pendingRetry += 1;
+      void runOptimizationSafe(agentOf(sessionId) ?? agent, { trigger }).finally(() => {
+        pendingRetry = Math.max(0, pendingRetry - 1);
+      });
+    });
+  };
   try {
     ctx2.on("session/event", ((sessionLike, event) => {
       const type = typeof event?.type === "string" ? event.type : "";
@@ -4062,25 +4178,22 @@ function apply(ctx2, _config = {}, seams = {}) {
         pendingNextTurn.add(sessionLike.id);
         return;
       }
-      schedule(() => {
-        if (pendingRetry > 100) return;
-        pendingRetry += 1;
-        void runOptimizationSafe(agentOf(sessionLike.id) ?? agent, { trigger: "after-fold" }).finally(() => {
-          pendingRetry = Math.max(0, pendingRetry - 1);
-        });
-      });
+      startAutomatic(sessionLike.id, agent, "after-fold");
     }));
     ctx2.on("agent/pre-step", (async (payload, next) => {
       const agent = noteAgent(payload?.agent);
       if (agent !== void 0 && pendingNextTurn.has(agent.session.id)) {
         pendingNextTurn.delete(agent.session.id);
-        await runOptimizationSafe(agent, { trigger: "next-turn" });
+        startAutomatic(agent.session.id, agent, "next-turn");
       }
       return next();
     }));
     ctx2.on("session/disposed", ((session) => {
+      if (session !== null && typeof session === "object") disposedSessions.add(session);
       if (typeof session?.id === "string") {
         pendingNextTurn.delete(session.id);
+        automaticInFlight.delete(session.id);
+        disposedSessionIds.add(session.id);
         store.forgetSession(session.id);
         liveAgents.delete(session.id);
         releaseOptimizeRestriction(session.id);

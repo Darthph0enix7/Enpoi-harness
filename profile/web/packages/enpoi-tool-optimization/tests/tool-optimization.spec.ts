@@ -348,11 +348,13 @@ describe('tool optimization triggers', () => {
     expect(h.plannerCalls).toHaveLength(0)
 
     await h.ctx.gate('agent/pre-step', { agent: h.agents.get(root.id) })
+    await h.flush()
     expect(h.plannerCalls).toHaveLength(1)
     expect(root.events.some((event: FakeEvent) => event.type === 'tool-optimization/state')).toBe(true)
 
     // Pending marker was consumed: a second pre-step does not plan again.
     await h.ctx.gate('agent/pre-step', { agent: h.agents.get(root.id) })
+    await h.flush()
     expect(h.plannerCalls).toHaveLength(1)
   })
 })

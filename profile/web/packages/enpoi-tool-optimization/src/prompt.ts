@@ -649,6 +649,7 @@ async function runPlannerCall(
   route: PlannerRoute,
   settings: ToolOptimizationSettings,
   session?: SessionLike,
+  timeoutMs: number = settings.timeoutMs,
 ): Promise<string> {
   const llm = ctx.get('llm') as { stream?: (options: GenerateOptions) => AsyncIterable<unknown> } | undefined
   if (typeof llm?.stream !== 'function') throw new Error('llm service is unavailable')
@@ -657,10 +658,10 @@ async function runPlannerCall(
   const timeoutSignal = new Promise<never>((_, reject) => { rejectTimeout = reject })
   swallowAbandoned(timeoutSignal)
   const timer = setTimeout(() => {
-    const error = new PlannerCallError(`planner attempt timeout after ${String(settings.timeoutMs)}ms`, false, 'TIMEOUT')
+    const error = new PlannerCallError(`planner attempt timeout after ${String(timeoutMs)}ms`, false, 'TIMEOUT')
     controller.abort(error)
     rejectTimeout?.(error)
-  }, Math.max(1, settings.timeoutMs))
+  }, Math.max(1, timeoutMs))
   const options: GenerateOptions = {
     provider: route.provider,
     model: route.model,
@@ -764,9 +765,20 @@ export function createLlmPlanner(
     const reasons: string[] = []
     let lastError: unknown
     const label = routeLabelOf(route) || `${route.provider}/${route.model}`
+    // One total deadline spans every outer retry round; a retry gets only the
+    // remaining budget, never a fresh timeoutMs.
+    const deadline = Date.now() + Math.max(1, settings.timeoutMs)
     for (let round = 0; round < rounds; round += 1) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) {
+        throw wrapPlannerError(
+          `tool-optimization planner call exceeded its ${String(settings.timeoutMs)}ms total budget`,
+          lastError,
+          'TIMEOUT',
+        )
+      }
       try {
-        return await runPlannerCall(ctx, input, route, settings, session)
+        return await runPlannerCall(ctx, input, route, settings, session, remaining)
       } catch (error: unknown) {
         lastError = error
         const detail = (error instanceof Error ? error.message : String(error)).replace(/\s+/gu, ' ').trim()

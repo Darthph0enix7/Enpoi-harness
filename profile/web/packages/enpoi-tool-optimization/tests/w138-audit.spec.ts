@@ -136,6 +136,7 @@ interface MountOptions {
   mcpRows?: { id: string; state: string; mode: string; enabled: boolean; toolCount: number }[]
   failMountIds?: readonly string[]
   throwGroupControl?: boolean
+  onMcpMount?: (id: string) => void | Promise<void>
 }
 
 async function mount(options: MountOptions = {}) {
@@ -202,6 +203,7 @@ async function mount(options: MountOptions = {}) {
     list: () => mcpRows,
     mount: async (_session: unknown, id: string) => {
       mcpCalls.push({ op: 'mount', id })
+      if (options.onMcpMount !== undefined) await options.onMcpMount(id)
       if (options.failMountIds?.includes(id) === true) return { ok: false, reason: 'boom' }
       const row = mcpRows.find(candidate => candidate.id === id)
       if (row !== undefined) row.state = 'mounted'
@@ -982,5 +984,277 @@ describe('W138 item 11: failed runs record route and size telemetry', () => {
       beforeSchemaChars: expect.any(Number),
       afterSchemaChars: expect.any(Number),
     })
+  })
+})
+
+describe('W138 follow-up 3: automatic triggers do not block the user turn', () => {
+  it('next-turn pre-step returns while the background planner is still running', async () => {
+    let release: ((value: unknown) => void) | undefined
+    const h = await mount({
+      document: { toolOptimization: { trigger: 'next-turn', minSchemaChars: 0, cooldownMs: 0 } },
+      planner: async () => await new Promise(resolve => { release = resolve }),
+    })
+    const root = rootSession('nt-bg', 'orchestrator', h.clock)
+    const agent = h.addAgent(root)
+    h.emit(root, 'compaction/end', { compactionId: 'fold-nt' })
+    const gate = h.ctx.gate('agent/pre-step', { agent })
+    const outcome = await Promise.race([
+      gate.then(() => 'returned'),
+      new Promise<string>(resolve => { setTimeout(() => resolve('blocked'), 25) }),
+    ])
+    try {
+      expect(outcome).toBe('returned')
+      expect(h.plannerCalls).toHaveLength(0)
+      await h.flush()
+      expect(h.plannerCalls).toHaveLength(1)
+      expect(release).toBeDefined()
+    } finally {
+      release?.(JSON.stringify({ note: 'ok' }))
+      await gate
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }
+  })
+})
+
+describe('W138 follow-up 4: one automatic run in flight per session', () => {
+  it('skips a second automatic trigger with telemetry while the first planner call is pending', async () => {
+    const pending: Array<(value: unknown) => void> = []
+    const h = await mount({
+      document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
+      planner: async () => await new Promise(resolve => { pending.push(resolve) }),
+    })
+    const root = rootSession('overlap', 'orchestrator', h.clock)
+    const agent = h.addAgent(root)
+    h.emit(root, 'compaction/end', { compactionId: 'f1' })
+    await h.flush()
+    expect(h.plannerCalls).toHaveLength(1)
+
+    h.emit(root, 'compaction/end', { compactionId: 'f2' })
+    await h.flush()
+    expect(h.plannerCalls).toHaveLength(1)
+    const skipped = root.events.filter((event: FakeEvent) => event.type === 'tool-optimization/telemetry')
+      .find((event: FakeEvent) => (event.data as any).skipped === 'run-in-flight')
+    expect(skipped?.data).toMatchObject({ ok: true, changed: false, skipped: 'run-in-flight', modelCall: false })
+
+    // Manual optimize_tools is not blocked by the running automatic call.
+    const manual = await h.service().optimize(agent, { trigger: 'manual', plan: { attach: ['fleet'] } })
+    expect(manual.ok).toBe(true)
+    expect(manual.changed).toBe(true)
+    expect(h.attachedRef.attached).toEqual(['fleet'])
+
+    pending.shift()!(JSON.stringify({ note: 'none' }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    h.clock.now += 1_000
+    h.attachedRef.attached = ['fleet', 'peer']
+    h.emit(root, 'tool-groups/change', { attached: ['fleet', 'peer'] })
+    h.emit(root, 'compaction/end', { compactionId: 'f3' })
+    await h.flush()
+    expect(h.plannerCalls).toHaveLength(2)
+    pending.shift()!(JSON.stringify({ note: 'none' }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+
+  it('releases the in-flight slot after a failure and after session disposal', async () => {
+    let calls = 0
+    const pending: Array<(value: unknown) => void> = []
+    const h = await mount({
+      document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
+      planner: async () => {
+        calls += 1
+        if (calls === 1) throw new Error('planner exploded')
+        return await new Promise(resolve => { pending.push(resolve) })
+      },
+    })
+    const root = rootSession('release', 'orchestrator', h.clock)
+    const agent = h.addAgent(root)
+    h.emit(root, 'compaction/end', { compactionId: 'f1' })
+    await h.flush()
+    expect(calls).toBe(1)
+    h.clock.now += 1_000
+    h.attachedRef.attached = ['fleet']
+    h.emit(root, 'tool-groups/change', { attached: ['fleet'] })
+    h.emit(root, 'compaction/end', { compactionId: 'f2' })
+    await h.flush()
+    expect(calls).toBe(2)
+
+    // Disposing while the second run is pending releases the slot.
+    h.ctx.fire('session/disposed', root)
+    pending.shift()!(JSON.stringify({ note: 'none' }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    h.clock.now += 1_000
+    h.emit(root, 'compaction/end', { compactionId: 'f3' })
+    await h.flush()
+    expect(calls).toBe(3)
+    pending.shift()!(JSON.stringify({ note: 'none' }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+  })
+})
+
+describe('W138 follow-up 5: validate and apply against fresh state after planning', () => {
+  it('keeps a manual attach and a manual script creation made during a running automatic call', async () => {
+    const pending: Array<(value: unknown) => void> = []
+    const h = await mount({
+      document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
+      planner: async () => await new Promise(resolve => { pending.push(resolve) }),
+    })
+    const root = rootSession('fresh-manual', 'orchestrator', h.clock)
+    const agent = h.addAgent(root)
+    h.emit(root, 'compaction/end', { compactionId: 'f1' })
+    await h.flush()
+    expect(h.plannerCalls).toHaveLength(1)
+
+    const manual = await h.service().optimize(agent, {
+      trigger: 'manual',
+      plan: {
+        attach: ['fleet'],
+        createScript: [{ name: 'manual-script', description: 'Manual', language: 'bash', body: 'echo manual' }],
+      },
+    })
+    expect(manual.ok).toBe(true)
+    expect(h.attachedRef.attached).toEqual(['fleet'])
+    expect(h.service().state(root).scripts.map((item: any) => item.name)).toEqual(['manual-script'])
+
+    pending.shift()!(JSON.stringify({
+      attach: ['peer'],
+      createSkill: [{ name: 'auto-skill', description: 'Auto', body: 'auto body' }],
+      note: 'auto',
+    }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(h.attachedRef.attached.slice().sort()).toEqual(['fleet', 'peer'])
+    const state = h.service().state(root)
+    expect(state.skills.map((item: any) => item.name)).toEqual(['auto-skill'])
+    expect(state.scripts.map((item: any) => item.name)).toEqual(['manual-script'])
+  })
+
+  it('applies nothing when the optimizer is disabled during the call', async () => {
+    const pending: Array<(value: unknown) => void> = []
+    const h = await mount({
+      document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
+      planner: async () => await new Promise(resolve => { pending.push(resolve) }),
+    })
+    const root = rootSession('fresh-disabled', 'orchestrator', h.clock)
+    h.addAgent(root)
+    h.emit(root, 'compaction/end', { compactionId: 'f1' })
+    await h.flush()
+    expect(h.plannerCalls).toHaveLength(1)
+    h.document.toolOptimization = { minSchemaChars: 0, cooldownMs: 0, enabled: false }
+
+    pending.shift()!(JSON.stringify({
+      attach: ['peer'],
+      createSkill: [{ name: 'auto-skill', description: 'Auto', body: 'auto body' }],
+    }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(h.groupCalls).toHaveLength(0)
+    expect(h.attachedRef.attached).toEqual([])
+    expect(h.service().state(root).skills).toEqual([])
+    expect(root.events.some((event: FakeEvent) => event.type === 'user/message')).toBe(false)
+  })
+
+  it('applies nothing when the session is disposed during the call', async () => {
+    const pending: Array<(value: unknown) => void> = []
+    const h = await mount({
+      document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
+      planner: async () => await new Promise(resolve => { pending.push(resolve) }),
+    })
+    const root = rootSession('fresh-disposed', 'orchestrator', h.clock)
+    h.addAgent(root)
+    h.emit(root, 'compaction/end', { compactionId: 'f1' })
+    await h.flush()
+    expect(h.plannerCalls).toHaveLength(1)
+    h.ctx.fire('session/disposed', root)
+
+    pending.shift()!(JSON.stringify({
+      attach: ['peer'],
+      createSkill: [{ name: 'auto-skill', description: 'Auto', body: 'auto body' }],
+    }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(h.groupCalls).toHaveLength(0)
+    expect(h.attachedRef.attached).toEqual([])
+    expect(h.service().state(root).skills).toEqual([])
+    expect(root.events.some((event: FakeEvent) => event.type === 'user/message')).toBe(false)
+  })
+
+  it('keeps a manual script written during an apply await (fresh re-read right before the item write)', async () => {
+    const baseDocument = { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } }
+    let root: any
+    const h = await mount({
+      document: baseDocument,
+      mcpRows: [{ id: 'hub', state: 'available', mode: 'on-demand', enabled: true, toolCount: 2 }],
+      onMcpMount: async () => {
+        root.append('tool-optimization/state', {
+          version: 1,
+          skills: [],
+          scripts: [{ name: 'race-script', description: 'Race', language: 'bash', body: 'echo race', createdFold: 0, lastUsedFold: 0 }],
+        }, { ignorable: true })
+      },
+      planner: async () => JSON.stringify({
+        mcpMount: ['hub'],
+        createSkill: [{ name: 'auto-skill', description: 'Auto', body: 'auto body' }],
+      }),
+    })
+    root = rootSession('fresh-await', 'orchestrator', h.clock)
+    h.addAgent(root)
+    h.emit(root, 'compaction/end', { compactionId: 'f1' })
+    await h.flush()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(h.mcpCalls).toEqual([{ op: 'mount', id: 'hub' }])
+    const state = h.service().state(root)
+    expect(state.skills.map((item: any) => item.name)).toEqual(['auto-skill'])
+    expect(state.scripts.map((item: any) => item.name)).toEqual(['race-script'])
+  })
+})
+
+describe('W138 follow-up 6: one total deadline across all outer planner rounds', () => {
+  it('does not reset timeoutMs for each retry round', async () => {
+    let calls = 0
+    const ctx: any = {
+      get: (name: string) => name === 'llm' ? {
+        stream() {
+          calls += 1
+          const myCall = calls
+          return {
+            [Symbol.asyncIterator]() {
+              let emitted = false
+              return {
+                async next() {
+                  if (myCall === 1) {
+                    if (emitted) return { done: true as const, value: undefined }
+                    emitted = true
+                    await new Promise(resolve => setTimeout(resolve, 800))
+                    return { done: false as const, value: { type: 'finish', reason: { kind: 'stop' } } }
+                  }
+                  return await new Promise<never>(() => {})
+                },
+                async return() { return { done: true as const, value: undefined } },
+              }
+            },
+          }
+        },
+      } : undefined,
+    }
+    const settings = readToolOptimizationSettings({ toolOptimization: { timeoutMs: 1_000, failoverRounds: 2 } })
+    const planner = createLlmPlanner(ctx, settings)
+    vi.useFakeTimers()
+    try {
+      let outcome: { ok: boolean; error?: unknown } | undefined
+      const pending = planner({} as PlannerInput, { provider: '', model: '', chain: 'free' })
+        .then(value => { outcome = { ok: true, error: value }; return outcome }, error => { outcome = { ok: false, error }; return outcome })
+      await vi.advanceTimersByTimeAsync(1_050)
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(outcome).toBeDefined()
+      expect(outcome?.ok).toBe(false)
+      expect((outcome?.error as { code?: string }).code).toBe('TIMEOUT')
+      await vi.advanceTimersByTimeAsync(2_000)
+      await pending
+      expect(calls).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

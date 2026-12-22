@@ -43,6 +43,7 @@ import {
   type ToolPlan,
 } from './plan.ts'
 import {
+  attachedGroupsOf,
   buildPlannerInput,
   createLlmPlanner,
   isFreeGroupRoute,
@@ -473,6 +474,11 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
   }
 
   const blockedUntil = new Map<string, number>()
+  const automaticInFlight = new Map<string, symbol>()
+  const disposedSessions = new WeakSet<object>()
+  const disposedSessionIds = new Set<string>()
+  const isDisposed = (session: SessionLike): boolean =>
+    disposedSessions.has(session) || disposedSessionIds.has(session.id)
 
   const appendTelemetry = (session: SessionLike, payload: Record<string, unknown>): void => {
     try {
@@ -760,7 +766,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
     const startedAt = now()
     attempt.startedAt = startedAt
     const session = agent.session
-    const effectiveSettings = settings()
+    let effectiveSettings = settings()
     if (!effectiveSettings.enabled) {
       return { ok: false, changed: false, summary: '', reason: 'tool optimization is disabled', notice: '' }
     }
@@ -772,9 +778,9 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
     }
     const before = await schemaStats(storeCtx, agent)
     attempt.before = before
-    const document = readOrchestrationDocument(storeCtx.get('settings') as SettingsDocumentReader | undefined)
-    const catalog: ResolvedToolGroups = resolveToolGroups(document)
-    const seat = seatOfAgent(agent)
+    let document = readOrchestrationDocument(storeCtx.get('settings') as SettingsDocumentReader | undefined)
+    let catalog: ResolvedToolGroups = resolveToolGroups(document)
+    let seat = seatOfAgent(agent)
     let attached: readonly string[]
     try {
       const projections = storeCtx.get('sessionProjections') as
@@ -785,10 +791,10 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
     } catch {
       attached = preAttachFor(catalog, seat)
     }
-    const existing = store.readItems(session)
-    const currentFold = store.currentFold(session)
-    const permission = readPermissionMode(storeCtx, session)
-    const mcpRows = mcpRowsOf(session)
+    let existing = store.readItems(session)
+    let currentFold = store.currentFold(session)
+    let permission = readPermissionMode(storeCtx, session)
+    let mcpRows = mcpRowsOf(session)
     const surfaceKey = surfaceKeyOf(attached, mcpRows, existing, before)
     const skipAutomatic = (reason: string): OptimizationResult => {
       appendTelemetry(session, {
@@ -835,9 +841,6 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
         return skipAutomatic('no-plausible-gain')
       }
     }
-    const globalSkillNames = await globalSkillNamesOf(agent, new Set(existing.skills.map(item => item.name)))
-    const builtinToolNames = builtinToolNamesOf()
-
     let rawPlan: unknown
     let routeUsed: PlannerRoute | undefined
     if (options.plan !== undefined) {
@@ -856,7 +859,34 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
       const planner = seams.planner ?? createLlmPlanner(storeCtx, effectiveSettings, session)
       rawPlan = await planner(input, routeUsed)
     }
+    if (isDisposed(session)) {
+      return { ok: false, changed: false, summary: '', reason: 'session was disposed during tool optimization', notice: '' }
+    }
+    effectiveSettings = settings()
+    if (!effectiveSettings.enabled) {
+      return { ok: false, changed: false, summary: '', reason: 'tool optimization is disabled', notice: '' }
+    }
     const parsed = parsePlan(rawPlan)
+    const preExisting = store.readItems(session)
+    const globalSkillNames = await globalSkillNamesOf(agent, new Set(preExisting.skills.map(item => item.name)))
+    // Re-read every live fact after the awaits so validation and apply act on
+    // the current session state, not the snapshot taken before the model call.
+    if (isDisposed(session)) {
+      return { ok: false, changed: false, summary: '', reason: 'session was disposed during tool optimization', notice: '' }
+    }
+    effectiveSettings = settings()
+    if (!effectiveSettings.enabled) {
+      return { ok: false, changed: false, summary: '', reason: 'tool optimization is disabled', notice: '' }
+    }
+    document = readOrchestrationDocument(storeCtx.get('settings') as SettingsDocumentReader | undefined)
+    catalog = resolveToolGroups(document)
+    seat = seatOfAgent(agent)
+    attached = attachedGroupsOf(storeCtx, agent, catalog)
+    existing = store.readItems(session)
+    currentFold = store.currentFold(session)
+    permission = readPermissionMode(storeCtx, session)
+    mcpRows = mcpRowsOf(session)
+    const builtinToolNames = builtinToolNamesOf()
     const detachedRows = recentlyDetachedGroupsOf(session, catalog, seat, effectiveSettings.recentDetachMs, now())
     const reattachBlocked = new Map<string, string>()
     // Manual optimize_tools requests are explicit evidence of need; only
@@ -900,6 +930,11 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
       }
     }
 
+    const assertActive = (): void => {
+      if (isDisposed(session)) throw new PlanRefusal('session was disposed during tool optimization')
+      if (!settings().enabled) throw new PlanRefusal('tool optimization was disabled during tool optimization')
+    }
+    let appliedNextItems: SessionToolItems = validated.nextItems
     let after = before
     if (validated.changed) {
       const sessionValue = asSession(session)
@@ -930,6 +965,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
         }
       }
       try {
+        assertActive()
         for (const id of validated.mcpMount) {
           if (typeof mcpService?.mount !== 'function') throw new PlanRefusal('MCP mount service is unavailable')
           const outcome = await mcpService.mount(sessionValue, id)
@@ -950,6 +986,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
             if (undo?.ok !== true) throw new Error(`MCP mount rollback "${id}" failed`)
           })
         }
+        assertActive()
         if (handler !== undefined) {
           const applied = await handler(agent as unknown as Agent, {
             ...attachIds.length > 0 ? { attach: attachIds } : {},
@@ -968,12 +1005,33 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
             })
           })
         }
-        const itemsChanged = validated.nextItems.skills.length !== existing.skills.length
-          || validated.nextItems.scripts.length !== existing.scripts.length
-          || JSON.stringify(validated.nextItems) !== JSON.stringify(existing)
+        assertActive()
+        const latestPermission = readPermissionMode(storeCtx, session)
+        const latestSettings = settings()
+        if (!latestSettings.enabled) throw new PlanRefusal('tool optimization was disabled during tool optimization')
+        const latestItems = store.readItems(session)
+        const latestFold = store.currentFold(session)
+        const itemOnlyPlan: ToolPlan = { ...parsed, attach: [], detach: [], mcpMount: [], mcpUnmount: [] }
+        const itemValidated = validatePlan(itemOnlyPlan, {
+          settings: latestSettings,
+          catalog,
+          seat,
+          attached: validated.attachedAfter,
+          mcpRows: mcpRowsOf(session),
+          existing: latestItems,
+          globalSkillNames,
+          builtinToolNames: builtinToolNamesOf(),
+          restrictive: latestPermission.restrictive,
+          permissionMode: latestPermission.preset || latestPermission.sandbox || 'restrictive',
+          currentFold: latestFold,
+        })
+        appliedNextItems = itemValidated.nextItems
+        const itemsChanged = itemValidated.nextItems.skills.length !== latestItems.skills.length
+          || itemValidated.nextItems.scripts.length !== latestItems.scripts.length
+          || JSON.stringify(itemValidated.nextItems) !== JSON.stringify(latestItems)
         if (itemsChanged) {
-          store.appendItems(session, validated.nextItems)
-          rollbacks.push(() => { store.appendItems(session, existing) })
+          store.appendItems(session, itemValidated.nextItems)
+          rollbacks.push(() => { store.appendItems(session, latestItems) })
           try { invalidateSkills?.() } catch { /* invalidation is best-effort */ }
         }
       } catch (error: unknown) {
@@ -1009,7 +1067,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
         changed: true,
         route: routeLabel,
         modelCall: options.plan === undefined,
-        surfaceKey: surfaceKeyOf(validated.attachedAfter, mcpRowsAfter, validated.nextItems, after),
+        surfaceKey: surfaceKeyOf(validated.attachedAfter, mcpRowsAfter, appliedNextItems, after),
         beforeTools: before.count,
         afterTools: after.count,
         beforeSchemaChars: before.chars,
@@ -1085,6 +1143,45 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
       modelCall: false,
       startedAt: now(),
     }
+    const automatic = options.plan === undefined && (options.trigger === 'after-fold' || options.trigger === 'next-turn')
+    let automaticToken: symbol | undefined
+    if (automatic) {
+      const session = agent.session
+      if (automaticInFlight.has(session.id)) {
+        const before = await schemaStats(storeCtx, agent)
+        appendTelemetry(session, {
+          ok: true,
+          trigger: options.trigger,
+          changed: false,
+          skipped: 'run-in-flight',
+          modelCall: false,
+          route: '',
+          beforeTools: before.count,
+          afterTools: before.count,
+          beforeSchemaChars: before.chars,
+          afterSchemaChars: before.chars,
+          durationMs: Math.max(0, now() - attempt.startedAt),
+          permissionPreset: readPermissionMode(storeCtx, session).preset,
+          actions: { attach: [], detach: [], mcpMount: [], mcpUnmount: [], createSkill: [], createScript: [], remove: [] },
+          summary: '',
+        })
+        return {
+          ok: true,
+          changed: false,
+          summary: '',
+          reason: '',
+          notice: '',
+          metrics: {
+            beforeTools: before.count,
+            afterTools: before.count,
+            beforeSchemaChars: before.chars,
+            afterSchemaChars: before.chars,
+          },
+        }
+      }
+      automaticToken = Symbol('tool-optimization-automatic-run')
+      automaticInFlight.set(session.id, automaticToken)
+    }
     try {
       return await runOptimization(agent, options, attempt)
     } catch (error: unknown) {
@@ -1121,6 +1218,10 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
       }
       reportFailure('failed', reason, agent.session, attempt)
       return { ok: false, changed: false, summary: '', reason, notice: '' }
+    } finally {
+      if (automaticToken !== undefined && automaticInFlight.get(agent.session.id) === automaticToken) {
+        automaticInFlight.delete(agent.session.id)
+      }
     }
   }
 
@@ -1484,6 +1585,16 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
 
   // ── automatic triggers ─────────────────────────────────────────────────────
   let pendingRetry = 0
+  const startAutomatic = (sessionId: string, agent: AgentLike, trigger: string): void => {
+    // Run outside the triggering hook/publication; the caller never awaits a
+    // model call. Results apply through the normal validated transaction.
+    schedule(() => {
+      if (pendingRetry > 100) return
+      pendingRetry += 1
+      void runOptimizationSafe(agentOf(sessionId) ?? agent, { trigger })
+        .finally(() => { pendingRetry = Math.max(0, pendingRetry - 1) })
+    })
+  }
   try {
     ctx.on('session/event', ((sessionLike: SessionLike, event: { readonly type?: string; readonly data?: unknown; readonly seq?: number }) => {
       const type = typeof event?.type === 'string' ? event.type : ''
@@ -1507,24 +1618,24 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
         return
       }
       // after-fold: run after the append publication unwinds; never blocks it.
-      schedule(() => {
-        if (pendingRetry > 100) return
-        pendingRetry += 1
-        void runOptimizationSafe(agentOf(sessionLike.id) ?? agent, { trigger: 'after-fold' })
-          .finally(() => { pendingRetry = Math.max(0, pendingRetry - 1) })
-      })
+      startAutomatic(sessionLike.id, agent, 'after-fold')
     }) as never)
     ctx.on('agent/pre-step', (async (payload: { readonly agent?: AgentLike }, next: () => Promise<unknown>) => {
       const agent = noteAgent(payload?.agent)
       if (agent !== undefined && pendingNextTurn.has(agent.session.id)) {
         pendingNextTurn.delete(agent.session.id)
-        await runOptimizationSafe(agent, { trigger: 'next-turn' })
+        // Never hold the user's turn for a model call; start it in the
+        // background exactly like after-fold.
+        startAutomatic(agent.session.id, agent, 'next-turn')
       }
       return next()
     }) as never)
     ctx.on('session/disposed', ((session: { readonly id?: string }) => {
+      if (session !== null && typeof session === 'object') disposedSessions.add(session as object)
       if (typeof session?.id === 'string') {
         pendingNextTurn.delete(session.id)
+        automaticInFlight.delete(session.id)
+        disposedSessionIds.add(session.id)
         store.forgetSession(session.id)
         liveAgents.delete(session.id)
         releaseOptimizeRestriction(session.id)
