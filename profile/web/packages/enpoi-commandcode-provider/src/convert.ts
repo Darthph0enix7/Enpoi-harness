@@ -26,8 +26,8 @@
  * @module dsh-enpoi-commandcode-provider/convert
  */
 
-import { placeToolBatchExtras } from '@deepseek-ai/dsh-llm/src/tool-batch.ts'
-import type { ToolBatchEntry } from '@deepseek-ai/dsh-llm/src/tool-batch.ts'
+import { placeToolBatchExtras } from '@deepseek-ai/dsh-llm'
+import type { ToolBatchEntry } from '@deepseek-ai/dsh-llm'
 import { sanitizeText } from './sanitize.js'
 
 /** One part-like object accepted from a caller (AI-SDK-shaped or harness-built). */

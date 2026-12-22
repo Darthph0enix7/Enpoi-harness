@@ -202,7 +202,12 @@ export function createWindowsService(options = {}) {
       }
       return { ...created, plans: [plan] }
     },
-    start: () => execPlan(runTaskPlan(task)),
+    start: () => {
+      // Clear any leftover supervisor.stop from an immediately preceding `stop`
+      // so the newly launched supervisor doesn't exit right after starting.
+      try { fs.rmSync(stopRequestPath(dshHome), { force: true }) } catch { /* absent */ }
+      return execPlan(runTaskPlan(task))
+    },
     stop: () => {
       const state = readSupervisorState(dshHome)
       writeStopRequest(dshHome, { now: options.now })

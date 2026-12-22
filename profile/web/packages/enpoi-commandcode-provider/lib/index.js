@@ -78,6 +78,7 @@ var CatalogStore = class {
   constructor(options) {
     this.options = options;
   }
+  options;
   pending;
   resolved;
   origin = "snapshot";
@@ -184,7 +185,7 @@ import {
 import { parseQuotaHeaders, ROTATING_CLASSES } from "@deepseek-ai/dsh-llm-pi-ai";
 
 // src/convert.ts
-import { placeToolBatchExtras } from "@deepseek-ai/dsh-llm/src/tool-batch.ts";
+import { placeToolBatchExtras } from "@deepseek-ai/dsh-llm";
 
 // src/sanitize.ts
 var MAX_INLINE_TOOL_TEXT_CHARS = 2e5;
@@ -1009,6 +1010,7 @@ var CommandCodeAdapter = class extends LlmAdapter {
     super();
     this.options = options;
   }
+  options;
   profileOf(provider) {
     const profile = this.options.profiles().get(provider);
     if (profile === void 0) throw new LlmError2(`Command Code adapter does not own provider "${provider}"`, "NO_ADAPTER");

@@ -3241,7 +3241,7 @@ const dict = {
   },
   'onboarding-access-adopt-hint': { zh: '**↑/↓** 移动 · **Enter** 设为默认 · **Esc** 保持当前模型', en: '**↑/↓** moves · **Enter** sets the default · **Esc** keeps the current model' },
   'onboarding-access-adopt-cancelled': { zh: '已保持当前模型；新模型都已可用，随时可在 /model 里切换', en: 'Kept the current model; the new models are all available and can be switched in /model anytime' },
-  'onboarding-conn-running': { zh: '正在连接 DeepSeek…', en: 'Connecting to DeepSeek…' },
+  'onboarding-conn-running': { zh: '正在连接…', en: 'Connecting…' },
   'onboarding-conn-ok': { zh: '连通正常', en: 'Connected' },
   'onboarding-conn-models': { zh: '{{count}} 个可用模型', en: '{{count}} models available' },
   'onboarding-conn-balance': { zh: '余额 {{amount}}', en: 'Balance {{amount}}' },

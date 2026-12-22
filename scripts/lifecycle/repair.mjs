@@ -10,6 +10,7 @@ import { emitShims, SUPERVISOR_LAUNCHER } from './shims.mjs'
 import { readInstallState, writeInstallState } from './state.mjs'
 import { normalizeContext } from './install.mjs'
 import { readTreeVersion, runCommandPlan, serviceFor, validateTree, writeStateRecord } from './core.mjs'
+import { seedOrRefreshProfile } from './profile-seed.mjs'
 
 export async function runRepair(ctx, options = {}) {
   ctx = normalizeContext(ctx)
@@ -38,9 +39,10 @@ export async function runRepair(ctx, options = {}) {
   }
   const linkCheck = updateCompatLink(ctx.prefix, active.dir, { fs: fsImpl, platform: ctx.platform, now: ctx.now() })
   if (linkCheck.updated) fixed.push('repaired harness/current compatibility link')
-  // 2. State identity fields follow the active pointer.
+  // 2. State identity fields follow the active pointer (prefer the release tag
+  //    recorded in active.json over package.json's unbumped base version).
   const treeVersion = readTreeVersion(active.treePath)
-  const expectedVersion = treeVersion ?? active.version
+  const expectedVersion = active.version ?? treeVersion
   const updates = {}
   if (state.version !== expectedVersion) updates.version = expectedVersion
   if (state.harnessDir !== active.dir) updates.harnessDir = active.dir
@@ -50,6 +52,27 @@ export async function runRepair(ctx, options = {}) {
   if (Object.keys(updates).length > 0) {
     writeStateRecord(ctx, updates)
     fixed.push(`updated install-state.json (${Object.keys(updates).join(', ')})`)
+  }
+  // 2b. Seed/refresh the live profile when a shipped profile tree exists
+  //     (repairs pre-W134 Windows installs that upgraded from a bare template).
+  const profileName = state.profile ?? 'web'
+  const shippedProfileDir = path.join(active.treePath, 'profile', profileName)
+  if (options.skipProfileSeed !== true && exists(path.join(shippedProfileDir, 'package.json'), { fs: fsImpl })) {
+    const profileResult = seedOrRefreshProfile({
+      shippedDir: shippedProfileDir,
+      dshHome: ctx.dshHome,
+      liveDir: path.join(ctx.dshHome, 'profiles', profileName),
+      fs: fsImpl,
+      now: ctx.now(),
+      pid: ctx.pid,
+      log: () => {},
+      warn: (msg) => warnings.push(msg),
+    })
+    if (profileResult.ok && !profileResult.skipped) {
+      fixed.push(`profile ${profileResult.mode}: ${profileName}`)
+    } else if (!profileResult.ok && profileResult.error) {
+      warnings.push(profileResult.error)
+    }
   }
   // 3. Shims (always regenerated; they resolve active.json dynamically).
   const shims = emitShims(ctx.binDir, ctx.prefix, { fs: fsImpl, pid: ctx.pid })

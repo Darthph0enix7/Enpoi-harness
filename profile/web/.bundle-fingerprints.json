@@ -26,10 +26,9 @@
       "compiler": "0.25.12"
     },
     "enpoi-commandcode-provider": {
-      "sourceInputs": "3954aaeac7fe129b6adb4289611773a63bce735410a686010cfb6111bc3e3d5d",
-      "outputSha": "29a1029e8290f42e6bd1e9de33e584569c79e7b219c1fdd238d87b45f298a7b5",
-      "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.25.12"
+      "sourceInputs": "b9169e73ec3f835cf62f3655f96dce05239aa5412ce1079d1de95670b334d070",
+      "outputSha": "b55cac9f10227d4f40cf77f91210e3aeeab2bfb1141fb1dd9bf19d8c7dff5233",
+      "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
     },
     "enpoi-connections": {
       "sourceInputs": "ee3b12046c4557d88a368241390e1de151afcd5f9bfc513b24ee9bfc5e791792",

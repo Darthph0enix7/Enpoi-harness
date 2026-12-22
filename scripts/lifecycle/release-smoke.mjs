@@ -15,6 +15,7 @@ import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { httpHealth } from './adapters/net.mjs'
+import { seedOrRefreshProfile } from './profile-seed.mjs'
 
 function killTree(pid) {
   if (!Number.isInteger(pid)) return
@@ -80,6 +81,15 @@ async function main() {
 
   if (requireOnnx) {
     run('smoke onnx-probe', process.execPath, [fileURLToPath(new URL('./onnx-probe.mjs', import.meta.url)), tree], { cwd: tree, env, echo: true })
+  }
+
+  // Seed the shipped web profile when present so the boot check verifies every
+  // bundled plugin (e.g. dsh-enpoi-*, otel) imports cleanly in the pruned tree.
+  const shippedProfile = path.join(tree, 'profile', 'web')
+  if (fs.existsSync(path.join(shippedProfile, 'package.json'))) {
+    const seeded = seedOrRefreshProfile({ shippedDir: shippedProfile, dshHome: home })
+    if (!seeded.ok) throw new Error(`release-smoke: profile seed failed: ${seeded.error ?? 'unknown'}`)
+    process.stdout.write(`release-smoke: profile seeded (${String(seeded.mode)})\n`)
   }
 
   // Boot `dsh web --port 0 --no-open` and wait for the served URL + HTTP 200.
