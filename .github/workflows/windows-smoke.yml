@@ -1,0 +1,135 @@
+# Real Windows smoke for the cross-platform lifecycle engine and Windows release.
+#
+# Runs on a GitHub-hosted windows-latest (win32-x64) runner with NO Developer
+# Mode symlink assumption: the release tree is built symlink-free (hoisted
+# node_modules, copied TUI workspace packages), pruned for win32 (DirectML /
+# dxcompiler / dxil stripped), packed into a .zip by the pure-Node packer, and
+# extracted with the pure-Node zip extractor. The smoke then proves:
+#   - lifecycle install + active.json + .cmd/.ps1 shims + dsh.cmd --version/doctor
+#   - onnxruntime-node CPU inference (VC++ runtime + CPU-only onnxruntime.dll)
+#   - apps/enpoi-tui/lib/types/index.js import
+#   - supervisor start -> HTTP -> restart request -> generation bump -> stop
+#   - update rollback on failed health, K=1 prune, KEEP_FAILED=0, .cache cleanup
+#   - clean uninstall (prefix removed, DSH_HOME preserved)
+# It also runs scripts/lifecycle/lifecycle.spec.ts (platform:'win32' fakes)
+# on real Windows.
+
+name: Windows Smoke
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - enpoi/w131
+      - enpoi/win-int
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-smoke:
+    name: windows-smoke (win32-x64)
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      DSH_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+
+      - name: Enable corepack (pnpm from the packageManager pin)
+        run: corepack enable
+
+      - name: Install dependencies (hoisted, symlink-free node_modules)
+        run: pnpm install --frozen-lockfile --config.node-linker=hoisted
+
+      - name: Lifecycle engine unit tests on Windows
+        run: pnpm exec vitest run scripts/lifecycle/lifecycle.spec.ts
+
+      - name: Build official harness (includes build:web)
+        env:
+          DSH_CLIENT_VERSION: 0.0.0-win-smoke
+          DSH_CLIENT_COMMIT_HASH: ${{ github.sha }}
+        run: pnpm run build:official
+
+      - name: Build the vendored ENPOI TUI (copy workspace packages)
+        shell: bash
+        env:
+          DSH_TUI_COPY_LINKS: "1"
+          npm_config_node_linker: hoisted
+        run: bash scripts/build-enpoi-tui.sh
+
+      - name: Stage, prune and pack the symlink-free Windows release zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          TOP="dsh-harness-0.0.0-win32-x64"
+          STAGE="$RUNNER_TEMP/dsh-stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp -a "$GITHUB_WORKSPACE" "$STAGE/$TOP"
+
+          bash "$GITHUB_WORKSPACE/scripts/prune-release-tree.sh" "$STAGE/$TOP" --os win32 --arch x64
+
+          # A no-op or partial prune must fail the smoke: DirectML/dx stripped,
+          # docs/source maps gone, TUI runtime present.
+          if find "$STAGE/$TOP" -iname '*DirectML*' -o -iname '*dxcompiler*' -o -iname '*dxil*' | grep -q .; then
+            echo "DirectML/dx artifacts remain in the win32 tree" >&2
+            exit 1
+          fi
+          test ! -e "$STAGE/$TOP/.agents/notes"
+          test -z "$(find "$STAGE/$TOP" -name '*.map' -print -quit)"
+          test ! -e "$STAGE/$TOP/apps/desktop-publisher"
+          test ! -e "$STAGE/$TOP/apps/enpoi-tui/src"
+          test -f "$STAGE/$TOP/apps/enpoi-tui/lib/types/dsh-adapter/host-entry.js"
+          test -f "$STAGE/$TOP/apps/enpoi-tui/lib/types/index.js"
+          # The TUI workspace packages are real copies, not symlinks.
+          if [ -L "$STAGE/$TOP/apps/enpoi-tui/node_modules/@deepseek-ai/dsh-web" ]; then
+            echo "TUI workspace package is still a symlink" >&2
+            exit 1
+          fi
+          test -d "$STAGE/$TOP/node_modules"
+
+          OUT="$RUNNER_TEMP/dsh-harness-win32-x64.zip"
+          node "$GITHUB_WORKSPACE/scripts/lifecycle/pack-windows-release.mjs" "$STAGE/$TOP" \
+            --out "$OUT" --top "$TOP" --sha256 "$OUT.sha256" --stats "$RUNNER_TEMP/pack-stats.json" --json
+          cat "$RUNNER_TEMP/pack-stats.json"
+          ls -lh "$OUT"
+
+      - name: Extract the zip with the pure-Node extractor and verify zero symlinks
+        shell: pwsh
+        run: |
+          $Zip = Join-Path $env:RUNNER_TEMP 'dsh-harness-win32-x64.zip'
+          $ExtractRoot = Join-Path $env:RUNNER_TEMP 'dsh-extract'
+          if (Test-Path $ExtractRoot) { Remove-Item -Recurse -Force $ExtractRoot }
+          node --input-type=module -e "import { extractZip } from './scripts/lifecycle/adapters/archive.mjs'; extractZip(process.argv[1], process.argv[2]);" $Zip $ExtractRoot
+          if ($LASTEXITCODE -ne 0) { throw 'pure-Node zip extraction failed' }
+          $Top = Get-ChildItem -LiteralPath $ExtractRoot -Directory | Select-Object -First 1
+          if (-not $Top) { throw 'extracted zip has no top directory' }
+          $links = Get-ChildItem -LiteralPath $Top.FullName -Recurse -Force | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }
+          if ($links) {
+            $links | ForEach-Object { Write-Host "symlink left in extract: $($_.FullName)" }
+            throw 'extracted release contains symlinks/reparse points'
+          }
+          $stats = Get-Content (Join-Path $env:RUNNER_TEMP 'pack-stats.json') -Raw | ConvertFrom-Json
+          Write-Host ("release: {0} entries, {1:N1} MiB uncompressed, {2:N1} MiB zip" -f $stats.entries, ($stats.uncompressedBytes / 1MB), ($stats.zipBytes / 1MB))
+          "EXTRACTED_TREE=$($Top.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Run the Windows lifecycle end-to-end smoke
+        shell: pwsh
+        run: |
+          $Prefix = Join-Path $env:RUNNER_TEMP 'dsh-smoke-prefix'
+          $HomeDir = Join-Path $env:RUNNER_TEMP 'dsh-smoke-home'
+          node scripts/lifecycle/windows-smoke.mjs --tree $env:EXTRACTED_TREE --prefix $Prefix --home $HomeDir
+          if ($LASTEXITCODE -ne 0) { throw "windows smoke failed (exit $LASTEXITCODE)" }

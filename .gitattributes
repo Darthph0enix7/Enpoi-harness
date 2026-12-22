@@ -5,6 +5,8 @@
 # override after the default keeps the in-repo form normalized as text.
 * text=auto eol=lf
 *.cmd text eol=crlf
+# PowerShell 5.1 parses UTF-8 without a BOM; CRLF matches Windows tooling.
+*.ps1 text eol=crlf
 
 *.pdf binary
 *.patch -whitespace

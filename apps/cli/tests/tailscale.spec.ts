@@ -226,6 +226,59 @@ describe('tailscale commands', () => {
     expect(readFileSync(fake.log, 'utf8')).toContain('serve --https=8447 off')
   })
 
+  it('on Windows records trusted hosts in install-state and never writes a systemd unit', async () => {
+    const root = tempDir()
+    const { home, statePath } = fixture(root, { enabled: false, httpsPort: 8443, trustedHosts: [] })
+    const unitPath = join(home, '.config', 'systemd', 'user', 'dsh-web.service')
+    const unitBefore = readFileSync(unitPath, 'utf8')
+    const calls: string[][] = []
+    const binary = join(root, 'Tailscale', 'tailscale.exe')
+    const code = await runTailscale(['serve'], {
+      env: { PATH: '', ProgramFiles: root, DSH_TAILNET_PORT: '8443' },
+      platform: 'win32',
+      home,
+      statePath,
+      locate: () => binary,
+      capture: (_command, args) => {
+        if (args[0] === 'status') return JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'box.tail1234.ts.net.', TailscaleIPs: ['100.101.102.103'] } })
+        if (args[0] === 'ip') return '100.101.102.103\n'
+        if (args[0] === 'serve' && args[1] === 'status') return ''
+        return ''
+      },
+      run: (command, args) => { calls.push([command, ...args]); return 0 },
+      service: () => 0,
+      probe: async () => true,
+      stdout: sink(),
+      stderr: sink(),
+    })
+    expect(code).toBe(0)
+    // The generated systemd unit is byte-identical: Windows never rewrites it.
+    expect(readFileSync(unitPath, 'utf8')).toBe(unitBefore)
+    expect(existsSync(join(home, '.config', 'systemd', 'user', 'dsh-web.service.5'))).toBe(false)
+    const state = JSON.parse(readFileSync(statePath, 'utf8')) as { tailnet: { enabled: boolean; trustedHosts: string[] } }
+    expect(state.tailnet.enabled).toBe(true)
+    expect(state.tailnet.trustedHosts).toContain('100.101.102.103')
+    expect(state.tailnet.trustedHosts).toContain('box.tail1234.ts.net:8443')
+    expect(calls.some(call => call.includes('serve') && call.includes('--bg') && call.includes('http://127.0.0.1:3080'))).toBe(true)
+    // Stop clears the trusted hosts the Windows supervisor reads.
+    const stopCode = await runTailscale(['stop'], {
+      env: { PATH: '', ProgramFiles: root },
+      platform: 'win32',
+      home,
+      statePath,
+      locate: () => binary,
+      capture: () => '',
+      run: () => 0,
+      service: () => 0,
+      stdout: sink(),
+      stderr: sink(),
+    })
+    expect(stopCode).toBe(0)
+    const stopped = JSON.parse(readFileSync(statePath, 'utf8')) as { tailnet: { enabled: boolean; trustedHosts: string[] } }
+    expect(stopped.tailnet.enabled).toBe(false)
+    expect(stopped.tailnet.trustedHosts).toEqual([])
+  })
+
   it('url prints the recorded URL only when enabled', async () => {
     const root = tempDir()
     const { home, statePath } = fixture(root, { enabled: true, url: 'https://box.tail1234.ts.net:8443' })

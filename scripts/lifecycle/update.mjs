@@ -1,0 +1,467 @@
+/**
+ * Cross-platform update engine with the same safety model as install.sh:
+ * exclusive update lock, run marker, staging + backup, `--prepare`/`--apply`,
+ * `--cancel`, health-proof-gated switch with rollback, and retention
+ * (`DSH_KEEP_VERSIONS`, `DSH_KEEP_FAILED`, `.cache` cleanup, backup pruning).
+ */
+import fsDefault from 'node:fs'
+import path from 'node:path'
+import { createEnv, userPathPlan } from './adapters/env.mjs'
+import { acquireLock, releaseLock, updateLockPath } from './adapters/lock.mjs'
+import { exists, mkdirp, renameWithRetry, rmWithRetry } from './adapters/fs.mjs'
+import { resolveActiveTree, switchActive, writeActivePointer, updateCompatLink } from './pointer.mjs'
+import { emitShims, SUPERVISOR_LAUNCHER } from './shims.mjs'
+import {
+  clearStagedApply,
+  clearUpdateCancel,
+  clearUpdateRunMarker,
+  envKeepFailed,
+  envKeepVersions,
+  isUpdateCancelRequested,
+  readInstallState,
+  readStagedApply,
+  readStagedApplyBackup,
+  requestUpdateCancel,
+  writeInstallState,
+  writeStagedApply,
+  writeStagedApplyBackup,
+  writeStagedApplyRollback,
+  clearStagedApplyRollback,
+  writeUpdateRunMarker,
+  stagedApplyBackupPath,
+} from './state.mjs'
+import { normalizeContext } from './install.mjs'
+import {
+  createBackup,
+  defaultHealthProof,
+  readTreeVersion,
+  restoreBackup,
+  runCommandPlan,
+  serviceFor,
+  stageTree,
+  timestampCompact,
+  uniquePath,
+  validateTree,
+  writeStateRecord,
+} from './core.mjs'
+import {
+  cleanupStaging,
+  pruneBackups,
+  pruneCache,
+  pruneFailedVersions,
+  pruneOldVersions,
+} from './retention.mjs'
+
+export function nowIso(now = Date.now()) {
+  return new Date(now).toISOString()
+}
+
+function runMarkerFields(ctx, extra) {
+  return {
+    runId: `${String(Math.floor(ctx.now() / 1000))}-${String(ctx.pid)}`,
+    pid: ctx.pid,
+    step: 0,
+    steps: 6,
+    phase: 'running',
+    startedAt: nowIso(ctx.now()),
+    logPath: path.join(ctx.prefix, 'logs', 'install.log'),
+    version: '',
+    target: '',
+    ...extra,
+  }
+}
+
+function setPhase(ctx, phase, extra = {}) {
+  try {
+    writeUpdateRunMarker(ctx.prefix, { phase, ...extra }, { fs: ctx.fs, now: ctx.now() })
+  } catch { /* the marker is diagnostic */ }
+}
+
+function acquireUpdateLock(ctx, options) {
+  const lockPath = updateLockPath(ctx.prefix)
+  const lock = acquireLock(lockPath, {
+    fs: ctx.fs,
+    pid: ctx.pid,
+    host: ctx.hostname,
+    now: ctx.now(),
+    isPidAlive: ctx.isPidAlive,
+    staleMs: options.staleMs,
+  })
+  return { lockPath, lock }
+}
+
+/** `dsh update --check`: compare the installed version with the latest known release. */
+export function checkUpdate(ctx, options = {}) {
+  ctx = normalizeContext(ctx)
+  const state = readInstallState(ctx.prefix, { fs: ctx.fs })
+  const current = typeof state?.version === 'string' ? state.version : null
+  const latest = options.latestVersion ?? options.latest ?? null
+  return {
+    ok: true,
+    current,
+    latest: latest ?? current,
+    available: Boolean(latest && current !== null && current !== latest),
+  }
+}
+
+/** `dsh update --cancel`: request cancellation of a live run (or report none). */
+export function cancelUpdate(ctx, options = {}) {
+  ctx = normalizeContext(ctx)
+  const marker = (() => {
+    try { return JSON.parse(ctx.fs.readFileSync(path.join(ctx.prefix, 'harness', '.update-run.json'), 'utf8')) } catch { return undefined }
+  })()
+  const alive = typeof marker?.pid === 'number' && (options.isPidAlive ?? ctx.isPidAlive ?? ((pid) => { try { process.kill(pid, 0); return true } catch { return false } }))(marker.pid)
+  if (marker !== undefined && alive && marker.pid !== ctx.pid) {
+    const payload = requestUpdateCancel(ctx.prefix, { fs: ctx.fs, pid: ctx.pid, now: ctx.now() })
+    return { ok: true, requested: true, cancelled: false, pid: marker.pid, request: payload }
+  }
+  clearUpdateCancel(ctx.prefix, { fs: ctx.fs })
+  return { ok: true, requested: false, cancelled: false, reason: marker === undefined ? 'no running update' : 'the recorded run is no longer alive' }
+}
+
+/**
+ * Stage the new tree and write `.staged-apply.json` + `.staged-apply-backup.json`.
+ * Runs under the caller's lock. Does not switch the pointer.
+ */
+async function produceStaged(ctx, options) {
+  const fsImpl = ctx.fs
+  const state = readInstallState(ctx.prefix, { fs: fsImpl })
+  if (state === undefined) return { ok: false, error: 'update: no managed install (no install-state.json)' }
+  const active = resolveActiveTree(ctx.prefix, { fs: fsImpl, platform: ctx.platform })
+  const previousVersion = active?.version ?? (typeof state.version === 'string' ? state.version : undefined)
+  if (previousVersion === undefined) return { ok: false, error: 'update: no active version could be resolved' }
+  if (isUpdateCancelRequested(ctx.prefix, { fs: fsImpl })) {
+    clearUpdateCancel(ctx.prefix, { fs: fsImpl })
+    setPhase(ctx, 'cancelled')
+    return { ok: false, cancelled: true, error: 'update cancelled before staging' }
+  }
+  const sourceTree = options.sourceTree ?? options.source
+  if (!sourceTree) return { ok: false, error: 'update: a source tree (--source) is required for this engine build' }
+  const valid = validateTree(sourceTree, { fs: fsImpl, requireMarker: false })
+  if (!valid.ok) return { ok: false, error: `update: source tree is incomplete (${Object.entries(valid.checks).filter(([, ok]) => !ok).map(([name]) => name).join(', ')})` }
+  const version = options.targetVersion ?? options.version ?? readTreeVersion(sourceTree)
+  if (typeof version !== 'string' || version === '' || version.includes('/') || version.includes('\\') || version.startsWith('.')) {
+    return { ok: false, error: 'update: invalid target version' }
+  }
+  const channel = options.channel ?? state.channel ?? 'stable'
+  const harness = path.join(ctx.prefix, 'harness')
+  mkdirp(harness, { fs: fsImpl })
+  setPhase(ctx, 'staging', { version, target: version, step: 1 })
+
+  const stageName = `.staging-${version}`
+  const stageDir = path.join(harness, stageName)
+  try {
+    fsImpl.writeFileSync(`${stageDir}.owner`, `${JSON.stringify({ pid: ctx.pid, host: ctx.hostname, version, startedAt: nowIso(ctx.now()) })}\n`)
+  } catch { /* advisory */ }
+  const staged = stageTree(sourceTree, stageDir, { fs: fsImpl, now: ctx.now() })
+  if (!staged.ok) return { ok: false, error: `update: ${staged.error}` }
+
+  setPhase(ctx, 'backup', { version, target: version, step: 2 })
+  const backupRecord = createBackup(ctx, {
+    version,
+    treeDirName: version,
+    now: ctx.now(),
+    stamp: timestampCompact(ctx.now()),
+  })
+  writeStagedApplyBackup(ctx.prefix, backupRecord, { fs: fsImpl, now: ctx.now() })
+  const record = writeStagedApply(ctx.prefix, {
+    version,
+    treeDirName: version,
+    channel,
+    releaseCommit: options.commit ?? state.commit ?? null,
+    prebuilt: options.prebuilt !== false,
+  }, { fs: fsImpl, now: ctx.now() })
+  setPhase(ctx, 'staged', { version, target: version, step: 3 })
+  return {
+    ok: true,
+    version,
+    previousVersion,
+    channel,
+    record,
+    backupRecord,
+    stageDir,
+    stageName,
+  }
+}
+
+/**
+ * Apply a prepared staged update. Switches only after staging, stops the
+ * service, then proves health; on a failed proof the pointer, state, backup
+ * and service are rolled back and the failed tree is retained per
+ * `DSH_KEEP_FAILED` (default 0 -> removed).
+ */
+export async function applyStagedUpdate(ctx, options = {}) {
+  ctx = normalizeContext(ctx)
+  const fsImpl = ctx.fs
+  const lockPath = updateLockPath(ctx.prefix)
+  let lock
+  if (options.lockOwned !== true) {
+    const acquired = acquireLock(lockPath, {
+      fs: fsImpl,
+      pid: ctx.pid,
+      host: ctx.hostname,
+      now: ctx.now(),
+      isPidAlive: ctx.isPidAlive,
+      staleMs: options.staleMs,
+    })
+    if (!acquired.ok) return { ok: false, busy: true, holder: acquired.holder, error: 'update: another update/clean holds the lock' }
+    lock = acquired
+  }
+  const release = () => { if (lock?.ok) releaseLock(lockPath, lock.owner, { fs: fsImpl }) }
+
+  try {
+    const record = options.record ?? readStagedApply(ctx.prefix, { fs: fsImpl })
+    if (record === undefined || typeof record.version !== 'string' || typeof record.treeDirName !== 'string') {
+      return { ok: false, error: 'update --apply: no prepared update (.staged-apply.json absent)' }
+    }
+    const version = record.version
+    const treeDirName = record.treeDirName
+    const harness = path.join(ctx.prefix, 'harness')
+    const stageDir = path.join(harness, `.staging-${treeDirName}`)
+    const stagedValid = validateTree(stageDir, { fs: fsImpl })
+    if (!stagedValid.ok) {
+      return { ok: false, error: `update --apply: staged tree ${stageDir} is incomplete (${JSON.stringify(stagedValid.checks)})` }
+    }
+    if (isUpdateCancelRequested(ctx.prefix, { fs: fsImpl })) {
+      clearUpdateCancel(ctx.prefix, { fs: fsImpl })
+      setPhase(ctx, 'cancelled', { version, target: version })
+      return { ok: false, cancelled: true, error: 'update cancelled before the switch' }
+    }
+    const state = readInstallState(ctx.prefix, { fs: fsImpl })
+    if (state === undefined) return { ok: false, error: 'update --apply: no install-state.json' }
+    const backupRecord = options.backupRecord ?? readStagedApplyBackup(ctx.prefix, { fs: fsImpl })
+    const previous = resolveActiveTree(ctx.prefix, { fs: fsImpl, platform: ctx.platform })
+    const previousVersion = previous?.version ?? (typeof state.version === 'string' ? state.version : undefined)
+    const previousStateRaw = (() => { try { return JSON.parse(fsImpl.readFileSync(path.join(harness, 'install-state.json'), 'utf8')) } catch { return undefined } })()
+    const keepVersions = options.keepVersions ?? envKeepVersions(ctx.env)
+    const keepFailed = options.keepFailed ?? envKeepFailed(ctx.env)
+    const port = Number.isInteger(state.webPort) ? state.webPort : 3080
+    const adapter = serviceFor(ctx, { supervisorScript: path.join(ctx.binDir, SUPERVISOR_LAUNCHER), port })
+
+    setPhase(ctx, 'switching', { version, target: version, step: 4 })
+
+    // Stop the old service before any tree rename (Windows open-file locks).
+    if (adapter.supported && typeof adapter.stop === 'function') {
+      try { adapter.stop() } catch { /* best effort before the switch */ }
+    }
+
+    const targetDir = path.join(harness, treeDirName)
+    const displaced = []
+    try {
+      if (exists(targetDir, { fs: fsImpl })) {
+        const aside = uniquePath(path.join(harness, `${treeDirName}.replaced-${timestampCompact(ctx.now())}`))
+        renameWithRetry(targetDir, aside, { fs: fsImpl, ...(ctx.retry ?? {}) })
+        displaced.push(aside)
+      }
+      renameWithRetry(stageDir, targetDir, { fs: fsImpl, ...(ctx.retry ?? {}) })
+    } catch (error) {
+      return { ok: false, error: `update: could not move the staged tree into place: ${error instanceof Error ? error.message : String(error)}` }
+    }
+    try { fsImpl.rmSync(`${stageDir}.owner`, { force: true }) } catch { /* best effort */ }
+    for (const aside of displaced) {
+      try { rmWithRetry(aside, { fs: fsImpl, ...(ctx.retry ?? {}) }) } catch { /* pruned later */ }
+    }
+
+    const switched = switchActive(ctx.prefix, { version, dir: treeDirName }, {
+      fs: fsImpl,
+      platform: ctx.platform,
+      now: ctx.now(),
+      previousVersion,
+      skipCompatLink: options.skipCompatLink === true,
+    })
+    emitShims(ctx.binDir, ctx.prefix, { fs: fsImpl, pid: ctx.pid })
+    if (ctx.platform === 'win32' && options.updatePath !== false && options.noPath !== true) {
+      runCommandPlan(ctx, userPathPlan('add', ctx.binDir, { platform: ctx.platform }))
+    }
+    writeStateRecord(ctx, {
+      version,
+      harnessDir: treeDirName,
+      commit: typeof record.releaseCommit === 'string' ? record.releaseCommit : '',
+      channel: record.channel ?? state.channel ?? 'stable',
+      ref: record.channel ?? state.channel ?? 'stable',
+      prebuilt: record.prebuilt !== false,
+      platform: ctx.platform,
+      arch: ctx.arch,
+    })
+
+    setPhase(ctx, 'verifying', { version, target: version, step: 5 })
+    const health = await defaultHealthProof(ctx, {
+      healthUrl: options.healthUrl,
+      healthProof: typeof options.healthProof === 'function' ? options.healthProof : undefined,
+      timeoutMs: options.healthTimeoutMs,
+      fetchImpl: options.fetchImpl,
+    })
+
+    if (!health.ok) {
+      // ── Rollback on failed health proof ─────────────────────────────────
+      setPhase(ctx, 'rolling-back', { version, target: version })
+      let failedTree
+      let rollbackIncomplete = false
+      try {
+        const aside = uniquePath(path.join(harness, `${treeDirName}.failed-${timestampCompact(ctx.now())}`))
+        renameWithRetry(targetDir, aside, { fs: fsImpl, ...(ctx.retry ?? {}) })
+        failedTree = aside
+      } catch (error) {
+        failedTree = targetDir
+        rollbackIncomplete = true
+        writeStagedApplyRollback(ctx.prefix, {
+          version,
+          previousVersion,
+          reason: health.reason,
+          failedTree,
+          error: error instanceof Error ? error.message : String(error),
+          at: nowIso(ctx.now()),
+        }, { fs: fsImpl })
+      }
+      if (backupRecord !== undefined) {
+        const restored = restoreBackup(ctx.prefix, backupRecord, { fs: fsImpl })
+        if (restored.failed.length > 0) {
+          rollbackIncomplete = true
+          writeStagedApplyRollback(ctx.prefix, {
+            version,
+            previousVersion,
+            reason: health.reason,
+            failedTree,
+            restoreFailed: restored.failed,
+            at: nowIso(ctx.now()),
+          }, { fs: fsImpl })
+        }
+      }
+      if (previous !== undefined) {
+        writeActivePointer(ctx.prefix, { version: previous.version, dir: previous.dir }, { fs: fsImpl, now: ctx.now() })
+        updateCompatLink(ctx.prefix, previous.dir, { fs: fsImpl, platform: ctx.platform, now: ctx.now(), skipCompatLink: options.skipCompatLink === true })
+      }
+      // restoreBackup already restored install-state.json/active.json byte-for-byte
+      // when they were backed up; if the backup lacked the state, write the snapshot.
+      const stateRestored = backupRecord !== undefined
+        && exists(path.join(backupRecord.backupDir ?? '', 'root', 'harness', 'install-state.json'), { fs: fsImpl })
+      if (previousStateRaw !== undefined && !stateRestored) {
+        writeInstallState(ctx.prefix, previousStateRaw, { fs: fsImpl, now: ctx.now() })
+      }
+      try { foldStagedCleanup(ctx, { ...options, clearRollback: !rollbackIncomplete }) } catch { /* best effort */ }
+      if (adapter.supported && previous !== undefined) {
+        try {
+          if (typeof adapter.restart === 'function') adapter.restart()
+          else if (typeof adapter.start === 'function') adapter.start()
+        } catch { /* best effort restart of the old version */ }
+      }
+      const failedPruned = pruneFailedVersions(ctx, { keep: keepFailed })
+      const cache = pruneCache(ctx)
+      setPhase(ctx, 'rolledback', { version, target: version, step: 6 })
+      return {
+        ok: false,
+        rolledBack: true,
+        version,
+        previousVersion,
+        reason: health.reason,
+        health,
+        failedTree,
+        pruned: { failed: failedPruned, cache, versions: pruneOldVersions(ctx, { keep: keepVersions, active: previousVersion }) },
+      }
+    }
+
+    // ── Success ─────────────────────────────────────────────────────────
+    clearStagedApplyRollback(ctx.prefix, { fs: fsImpl })
+    clearStagedApply(ctx.prefix, { fs: fsImpl })
+    if (adapter.supported && typeof adapter.restart === 'function') {
+      try { adapter.restart() } catch { /* warning only; health already proved the tree */ }
+    } else if (adapter.supported && typeof adapter.start === 'function') {
+      try { adapter.start() } catch { /* ignore */ }
+    }
+
+    const pruned = {
+      versions: pruneOldVersions(ctx, { keep: keepVersions, active: version, previous: previousVersion }),
+      failed: pruneFailedVersions(ctx, { keep: keepFailed }),
+      cache: pruneCache(ctx),
+      backups: pruneBackups(ctx),
+      staging: cleanupStaging(ctx, { now: ctx.now(), isPidAlive: ctx.isPidAlive }),
+    }
+    setPhase(ctx, 'done', { version, target: version, step: 6 })
+    return {
+      ok: true,
+      version,
+      previousVersion,
+      activePointer: switched.pointer,
+      compatLink: switched.link,
+      health,
+      pruned,
+    }
+  } catch (error) {
+    setPhase(ctx, 'failed', { step: 0 })
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  } finally {
+    release()
+  }
+}
+
+function foldStagedCleanup(ctx, options = {}) {
+  clearStagedApply(ctx.prefix, { fs: ctx.fs })
+  // Keep an incomplete-rollback marker for repair/diagnostics.
+  if (options.clearRollback !== false) clearStagedApplyRollback(ctx.prefix, { fs: ctx.fs })
+  clearUpdateCancel(ctx.prefix, { fs: ctx.fs })
+  if (options.keepStaged !== true) {
+    const backupPath = stagedApplyBackupPath(ctx.prefix)
+    try { ctx.fs.rmSync(backupPath, { force: true }) } catch { /* absent */ }
+  }
+}
+
+/**
+ * Update entrypoint: plain, `--prepare`, `--apply`, `--check`, `--cancel`.
+ */
+export async function runUpdate(ctx, options = {}) {
+  ctx = normalizeContext(ctx)
+  if (options.check === true) return checkUpdate(ctx, options)
+  if (options.cancel === true) return cancelUpdate(ctx, options)
+
+  const lockPath = updateLockPath(ctx.prefix)
+  const { lock } = options.lockOwned === true
+    ? { lock: { ok: true, skippedOwnership: true } }
+    : acquireUpdateLock(ctx, options)
+  if (lock.ok !== true) return { ok: false, busy: true, holder: lock.holder, error: lock.error ?? 'update: another update/clean holds the lock' }
+  const release = () => { if (!lock.skippedOwnership) releaseLock(lockPath, lock.owner, { fs: ctx.fs }) }
+
+  try {
+    if (options.apply === true) {
+      return await applyStagedUpdate(ctx, { ...options, lockOwned: true })
+    }
+    const harness = path.join(ctx.prefix, 'harness')
+    mkdirp(harness, { fs: ctx.fs })
+    const mode = options.prepare === true ? 'prepare' : 'plain'
+    try {
+      writeUpdateRunMarker(ctx.prefix, runMarkerFields(ctx, { mode }), { fs: ctx.fs, now: ctx.now() })
+    } catch { /* marker is diagnostic */ }
+    const staged = await produceStaged(ctx, options)
+    if (!staged.ok) {
+      if (!staged.cancelled) setPhase(ctx, 'failed')
+      return staged
+    }
+    if (options.prepare === true) {
+      setPhase(ctx, 'prepared', { version: staged.version, target: staged.version, step: 3 })
+      return {
+        ok: true,
+        prepared: true,
+        version: staged.version,
+        previousVersion: staged.previousVersion,
+        record: staged.record,
+        backupRecord: staged.backupRecord,
+        stagedDir: staged.stageDir,
+      }
+    }
+    return await applyStagedUpdate(ctx, {
+      ...options,
+      lockOwned: true,
+      record: staged.record,
+      backupRecord: staged.backupRecord,
+    })
+  } catch (error) {
+    setPhase(ctx, 'failed')
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  } finally {
+    release()
+  }
+}
+
+export const prepareUpdate = (ctx, options = {}) => runUpdate(ctx, { ...options, prepare: true })
+export const applyUpdate = (ctx, options = {}) => runUpdate(ctx, { ...options, apply: true })
+
+export { clearUpdateRunMarker, fsDefault, createEnv }

@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, sep } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getDshRuntimeVersion, loadLayeredEnv, StartupError } from '@deepseek-ai/dsh-app-boot'
 import { resolveCliHome } from './version-identity.ts'
@@ -43,6 +43,41 @@ async function runDoctor(args: readonly string[]): Promise<never> {
   process.exit(code ?? 1)
 }
 
+/** Windows lifecycle commands routed to the Node lifecycle engine. */
+export const WIN32_LIFECYCLE_COMMANDS: ReadonlySet<string> = new Set(['update', 'repair', 'uninstall', 'clean'])
+
+/** Whether `command` must be delegated to `scripts/lifecycle/cli.mjs` on this platform. */
+export function shouldDelegateLifecycle(command: string | undefined, platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32' && command !== undefined && WIN32_LIFECYCLE_COMMANDS.has(command)
+}
+
+/** Canonicalize a path for containment comparison (case-insensitive on win32). */
+function comparablePath(value: string, platform: NodeJS.Platform = process.platform): string {
+  const canonical = value.replaceAll('\\', '/').replace(/\/+$/, '')
+  return platform === 'win32' ? canonical.toLowerCase() : canonical
+}
+
+/**
+ * Whether one directory contains `file` (case-insensitive on win32, separator
+ * agnostic so a `C:\...` vs `C:/...` spelling still matches).
+ */
+function isWithinHarness(file: string, harnessRoot: string, platform: NodeJS.Platform = process.platform): boolean {
+  const root = comparablePath(harnessRoot, platform)
+  const candidate = comparablePath(file, platform)
+  return candidate === root || candidate.startsWith(`${root}/`)
+}
+
+/** Run `scripts/lifecycle/cli.mjs <command> ...args` and exit with its status. */
+async function runLifecycle(command: string, args: readonly string[]): Promise<never> {
+  const script = fileURLToPath(new URL('../../../scripts/lifecycle/cli.mjs', import.meta.url))
+  const child = spawn(process.execPath, [script, command, ...args], { stdio: 'inherit' })
+  const code = await new Promise<number | null>((resolveExit, rejectExit) => {
+    child.once('error', rejectExit)
+    child.once('close', (exitCode) => { resolveExit(exitCode) })
+  })
+  process.exit(code ?? 1)
+}
+
 /**
  * Refuse to let a source/scratch build silently adopt this machine's managed
  * `$HOME/.dsh` when `DSH_HOME` was not exported.
@@ -52,7 +87,9 @@ async function runDoctor(args: readonly string[]): Promise<never> {
  * a workstation is the *live* home: it then writes settings, sessions and
  * diagnostics the operator never asked for. The managed release runs from
  * `$HOME/.dsh/harness/...`, so that location stays allowed; anything else must
- * name its own scratch home. `DSH_ALLOW_LIVE_HOME=1` is the explicit override.
+ * name its own scratch home. The live home is detected through
+ * `harness/active.json` (the authoritative pointer) OR the legacy
+ * `harness/current` link. `DSH_ALLOW_LIVE_HOME=1` is the explicit override.
  * @param moduleUrl - running CLI module URL (tests may point it elsewhere).
  * @throws StartupError when a non-installed build would use the live home.
  */
@@ -60,16 +97,22 @@ export function assertSafeHome(moduleUrl: string | URL = import.meta.url): void 
   if ((process.env.DSH_HOME ?? '').trim() !== '') return
   if (process.env.DSH_ALLOW_LIVE_HOME === '1') return
   const home = join(homedir(), '.dsh')
+  const harnessRoot = join(home, 'harness')
+  const hasPointer = existsSync(join(harnessRoot, 'active.json')) || existsSync(join(harnessRoot, 'current'))
   // Only an *existing* managed install is the live home; a fresh dev tree is fine.
-  if (!existsSync(join(home, 'harness', 'current')) || !existsSync(join(home, 'profiles', 'web'))) return
+  if (!hasPointer || !existsSync(join(home, 'profiles', 'web'))) return
   let moduleFile: string
   try {
-    moduleFile = realpathSync(fileURLToPath(moduleUrl))
+    // `realpathSync.native` resolves Windows 8.3 short paths and junctions.
+    moduleFile = process.platform === 'win32' ? realpathSync.native(fileURLToPath(moduleUrl)) : realpathSync(fileURLToPath(moduleUrl))
   } catch {
     moduleFile = fileURLToPath(moduleUrl)
   }
-  const harnessRoot = join(home, 'harness')
-  if (moduleFile === harnessRoot || moduleFile.startsWith(`${harnessRoot}${sep}`)) return
+  let canonicalRoot = harnessRoot
+  try {
+    canonicalRoot = process.platform === 'win32' ? realpathSync.native(harnessRoot) : realpathSync(harnessRoot)
+  } catch { /* a missing harness root compares by spelling */ }
+  if (isWithinHarness(moduleFile, canonicalRoot) || isWithinHarness(moduleFile, harnessRoot)) return
   throw new StartupError(
     'DSH_HOME is not set and this is not the installed harness, so it would use the live home '
     + `(${home}). Export DSH_HOME=/tmp/<scratch-home> for a probe or test build, `
@@ -87,6 +130,10 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
   assertSafeHome()
   const [command, ...commandArgs] = process.argv.slice(2)
   if (command === 'doctor') await runDoctor(commandArgs)
+  // Windows has no bash `dsh` shim: route the lifecycle verbs to the
+  // cross-platform Node engine directly. POSIX keeps update.sh (the shim owns
+  // that delegation) so existing Unix installs/tests behave identically.
+  if (shouldDelegateLifecycle(command)) await runLifecycle(command as string, commandArgs)
   // A bare `dsh` opens the TUI on an interactive terminal; a pipe or
   // non-interactive context gets the command overview instead of hanging.
   if (command === undefined && !process.stdout.isTTY) {

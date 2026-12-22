@@ -34,7 +34,12 @@
  * | linux    | `systemd-run`  | `setsid`| `spawn` |
  * | darwin   | `launchctl`    | `setsid`| `spawn` |
  * | other    | `setsid`       | `spawn` | —      |
- * | win32    | refused (no POSIX `sh`; `launchPlan` is empty) | — | — |
+ * | win32    | `node-engine`  | —       | —      |
+ *
+ * On Windows there is no POSIX `sh` wrapper: the single `node-engine` rung
+ * spawns the recorded `node.exe` directly with
+ * `scripts/lifecycle/cli.mjs update ...`, so the cross-platform Node engine
+ * owns prepare/apply and the hidden supervisor restart.
  *
  * `systemd-run --user --wait` keeps the launcher client alive for the whole
  * unit lifetime, so its pid is a usable liveness anchor until the wrapper's
@@ -50,12 +55,12 @@
  */
 
 import { execFileSync, spawn as nodeSpawn, type SpawnOptions } from 'node:child_process'
-import { accessSync, constants, readdirSync } from 'node:fs'
-import { delimiter, join } from 'node:path'
+import { accessSync, constants, readFileSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { homedir } from 'node:os'
 
 /** Launch rungs, in ladder order per platform. */
-export type LaunchRung = 'systemd-run' | 'launchctl' | 'setsid' | 'spawn'
+export type LaunchRung = 'systemd-run' | 'launchctl' | 'setsid' | 'spawn' | 'node-engine'
 
 /** Every launchd label this plugin submits starts with this prefix. */
 export const UPDATE_JOB_LABEL_PREFIX = 'com.dsh.update.'
@@ -182,9 +187,15 @@ export class LaunchEnvironmentError extends Error {
 
 /** Standard directories appended to every composed PATH. */
 export function systemBinDirs(platform: NodeJS.Platform = process.platform): string[] {
+  if (platform === 'win32') return []
   return platform === 'darwin'
     ? ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin']
     : ['/usr/local/bin', '/usr/bin', '/bin']
+}
+
+/** PATH delimiter for the target platform (Windows uses `;`). */
+export function pathDelimiter(platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? ';' : ':'
 }
 
 /** Whether `file` exists and is executable. */
@@ -198,11 +209,14 @@ function isExecutable(file: string): boolean {
 }
 
 /** Whether `command` resolves on `pathSpec`. */
-export function commandOnPath(command: string, pathSpec: string | undefined): boolean {
+export function commandOnPath(command: string, pathSpec: string | undefined, platform: NodeJS.Platform = process.platform): boolean {
   if (pathSpec === undefined || pathSpec === '') return false
-  for (const dir of pathSpec.split(delimiter)) {
+  const names = platform === 'win32' && !/\.exe$/i.test(command) ? [command, `${command}.exe`] : [command]
+  for (const dir of pathSpec.split(pathDelimiter(platform))) {
     if (dir === '') continue
-    if (isExecutable(join(dir, command))) return true
+    for (const name of names) {
+      if (isExecutable(join(dir, name))) return true
+    }
   }
   return false
 }
@@ -246,6 +260,31 @@ export function resolveRuntime(input: {
   const platform = input.platform ?? process.platform
   const baseEnv = input.baseEnv ?? process.env
   const probed: string[] = []
+
+  if (platform === 'win32') {
+    // Windows runtime layout is `runtime\node\<ver>\node.exe` (flattened
+    // official zip), with `runtime\node\current` as the compatibility link.
+    const currentDir = join(input.prefix, 'runtime', 'node', 'current')
+    probed.push(currentDir)
+    if (isExecutable(join(currentDir, 'node.exe'))) {
+      return { probe: { binDir: currentDir, source: 'prefix-runtime' }, probed }
+    }
+    try {
+      const root = join(input.prefix, 'runtime', 'node')
+      for (const name of readdirSync(root)) {
+        const dir = join(root, name)
+        if (isExecutable(join(dir, 'node.exe'))) {
+          probed.push(dir)
+          return { probe: { binDir: dir, source: 'prefix-runtime' }, probed }
+        }
+      }
+    } catch { /* no runtime directory yet */ }
+    if (commandOnPath('node', baseEnv.PATH, 'win32')) {
+      return { probe: { binDir: '', source: 'path' }, probed }
+    }
+    probed.push('PATH')
+    return { probe: null, probed }
+  }
 
   const prefixRuntime = join(input.prefix, 'runtime', 'node', 'current', 'bin')
   probed.push(prefixRuntime)
@@ -299,12 +338,14 @@ export function resolveRuntimePath(input: {
   readonly platform?: NodeJS.Platform
 }): { readonly path: string | null; readonly probe: RuntimeProbe | null; readonly probed: readonly string[] } {
   const baseEnv = input.baseEnv ?? process.env
+  const platform = input.platform ?? process.platform
   const { probe, probed } = resolveRuntime(input)
   if (probe === null) return { path: null, probe: null, probed }
-  const segments = [probe.binDir, baseEnv.PATH ?? '', ...systemBinDirs(input.platform)]
-    .flatMap(value => value.split(delimiter))
+  const sep = pathDelimiter(platform)
+  const segments = [probe.binDir, baseEnv.PATH ?? '', ...systemBinDirs(platform)]
+    .flatMap(value => value.split(sep))
     .filter(segment => segment !== '')
-  return { path: [...new Set(segments)].join(delimiter), probe, probed }
+  return { path: [...new Set(segments)].join(sep), probe, probed }
 }
 
 /**
@@ -337,8 +378,9 @@ export function resolveLaunchEnvironment(input: LaunchPlanInput): LaunchEnvironm
     // detached restart (the Host drains to a step boundary and resumes).
     [UPDATE_DEFER_RESTART_ENV]: '1',
   }
+  const platform = input.platform ?? process.platform
   return {
-    nodePath: resolved.probe.binDir === '' ? null : join(resolved.probe.binDir, 'node'),
+    nodePath: resolved.probe.binDir === '' ? null : join(resolved.probe.binDir, platform === 'win32' ? 'node.exe' : 'node'),
     source: resolved.probe.source,
     path: resolved.path,
     env,
@@ -400,12 +442,43 @@ export function wrapperArgs(input: LaunchPlanInput, environment: LaunchEnvironme
  * @param environment - the composed launch environment (from {@link resolveLaunchEnvironment}).
  * @returns the candidates in preference order; the last one always spawns.
  */
+/** Engine argv for one updater run (prepare/apply flags, no POSIX sh wrapper). */
+export function engineArgs(input: LaunchPlanInput): string[] {
+  return input.flag === '--apply'
+    ? ['--apply']
+    : ['--channel', input.channel ?? 'stable', ...(input.flag === '--prepare' ? ['--prepare'] : [])]
+}
+
+/**
+ * Resolve the active version directory for a prefix from `harness/active.json`
+ * (falling back to the legacy `harness/current` link).
+ */
+export function activeHarnessDir(prefix: string): string {
+  try {
+    const parsed = JSON.parse(readFileSync(join(prefix, 'harness', 'active.json'), 'utf8')) as { dir?: unknown; version?: unknown }
+    const dir = typeof parsed.dir === 'string' ? parsed.dir : parsed.version
+    if (typeof dir === 'string' && dir !== '' && dir !== '.' && dir !== '..' && !dir.startsWith('.')
+      && !dir.includes('/') && !dir.includes('\\')) return dir
+  } catch { /* fall back to the compatibility link */ }
+  return 'current'
+}
+
+/** Absolute path of the cross-platform lifecycle CLI for one install prefix. */
+export function lifecycleCliPath(prefix: string): string {
+  return join(prefix, 'harness', activeHarnessDir(prefix), 'scripts', 'lifecycle', 'cli.mjs')
+}
+
 export function launchPlan(input: LaunchPlanInput, environment: LaunchEnvironment): LaunchPlanStep[] {
   const platform = input.platform ?? process.platform
-  // Every rung ultimately executes the POSIX `sh` wrapper. Native Windows has
-  // no `sh` (and the `dsh` shim is a bash script), so there is no plan to run:
-  // launchUpdater refuses with an explicit message instead of spawning ENOENT.
-  if (platform === 'win32') return []
+  if (platform === 'win32') {
+    // Windows has no POSIX `sh` wrapper: run the Node lifecycle engine directly
+    // (`node.exe scripts/lifecycle/cli.mjs update ...`), detached and hidden.
+    return [{
+      rung: 'node-engine',
+      command: environment.nodePath ?? 'node',
+      args: [lifecycleCliPath(input.prefix), 'update', ...engineArgs(input)],
+    }]
+  }
   const has = input.hasCommand ?? ((command: string) => commandOnPath(command, process.env.PATH))
   const args = wrapperArgs(input, environment)
   const envArgs = [
@@ -508,13 +581,7 @@ export interface LaunchOutcome {
  * @throws Error when even the final rung cannot spawn.
  */
 export function launchUpdater(input: LaunchUpdaterInput): LaunchOutcome {
-  if ((input.platform ?? process.platform) === 'win32') {
-    throw new Error(
-      'enpoi-update-check: launching the updater is unsupported on this OS.'
-      + ' The launch ladder executes a POSIX sh wrapper and the dsh shim is a bash script;'
-      + ' run `dsh update` manually inside WSL 2 (or a native PowerShell update).',
-    )
-  }
+  const platform = input.platform ?? process.platform
   const environment = resolveLaunchEnvironment(input)
   const spawn = input.spawn ?? ((command, args, options) => nodeSpawn(command, [...args], options))
   const plan = launchPlan(input, environment)
@@ -524,6 +591,7 @@ export function launchUpdater(input: LaunchUpdaterInput): LaunchOutcome {
       const child = spawn(step.command, step.args, {
         detached: true,
         stdio: 'ignore',
+        windowsHide: true,
         env: environment.env,
       })
       // Detach so the web service's own restart cannot take the launcher with

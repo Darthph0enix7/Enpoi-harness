@@ -8,7 +8,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { existingTrustedHosts, probeManagedService, readInstallState, parseTailnetExposure, renderLaunchdPlist, renderSystemdUnit, resolveManagedPort, resolveUnit, runService, tailnetHttpsPort, type InstallState, type ServiceDeps, type UnitSpec } from '../src/service.ts'
+import { existingTrustedHosts, lifecycleCliPath, probeManagedService, readInstallState, parseTailnetExposure, renderLaunchdPlist, renderSystemdUnit, resolveManagedPort, resolveUnit, runService, tailnetHttpsPort, windowsTaskName, type InstallState, type ServiceDeps, type UnitSpec } from '../src/service.ts'
 
 const dirs: string[] = []
 
@@ -368,20 +368,58 @@ describe('runService', () => {
     expect(out.text()).toContain('install [--force] [--no-start]')
   })
 
-  it('rejects unsupported platforms and missing installs', async () => {
-    const err = sink()
-    expect(await runService(['status'], { platform: 'win32', stderr: err })).toBe(1)
-    expect(err.text()).toContain('WSL 2')
+  it('reports a missing install on POSIX', async () => {
     const missing = sink()
     expect(await runService(['status'], { platform: 'linux', stderr: missing, statePath: join(tempDir(), 'absent.json') })).toBe(1)
     expect(missing.text()).toContain('no managed install')
   })
 
-  it('refuses every service command on Windows, including help', async () => {
-    const err = sink()
-    expect(await runService(['help'], { platform: 'win32', stderr: err, stdout: sink() })).toBe(1)
-    expect(err.text()).toContain('Windows is not supported')
-    expect(err.text()).toContain('wsl --install')
+  it('prints usage for help on Windows too (no platform refusal)', async () => {
+    const out = sink()
+    expect(await runService(['help'], { platform: 'win32', stdout: out, stderr: sink() })).toBe(0)
+    expect(out.text()).toContain('Usage: dsh service')
+  })
+
+  it('delegates every Windows service verb to scripts/lifecycle/cli.mjs', async () => {
+    const home = tempDir()
+    const statePath = join(home, 'install-state.json')
+    writeFileSync(statePath, JSON.stringify({ prefix: 'C:\\dsh', dshHome: 'C:\\Users\\a\\.dsh', serviceUnit: 'dsh-web-abc', serviceInstall: true }))
+    for (const verb of ['install', 'start', 'stop', 'restart', 'status', 'uninstall', 'logs']) {
+      const { calls, run } = recorder()
+      expect(await runService([verb], { platform: 'win32', home, statePath, run, stdout: sink(), stderr: sink() })).toBe(0)
+      expect(calls).toHaveLength(1)
+      expect(calls[0]!.command).toBe(process.execPath)
+      expect(calls[0]!.args[0]).toBe(lifecycleCliPath())
+      expect(calls[0]!.args.slice(1, 3)).toEqual(['service', verb])
+      expect(calls[0]!.args).toContain('--prefix')
+      expect(calls[0]!.args).toContain('C:\\dsh')
+      expect(calls[0]!.args).toContain('--dsh-home')
+    }
+  })
+
+  it('delegates Windows even without a readable state file (the engine reports)', async () => {
+    const home = tempDir()
+    const { calls, run } = recorder(() => 1)
+    expect(await runService(['status'], { platform: 'win32', home, statePath: join(home, 'absent.json'), run, stdout: sink(), stderr: sink() })).toBe(1)
+    expect(calls[0]!.args.slice(1, 3)).toEqual(['service', 'status'])
+  })
+
+  it('resolves the Windows Scheduled Task identity and probes supervisor.json', () => {
+    const home = tempDir()
+    const dshHome = join(home, '.dsh')
+    const unit = resolveUnit({ prefix: 'C:\\dsh', dshHome, binDir: 'C:\\dsh\\bin' }, { platform: 'win32', home })
+    expect(unit.kind).toBe('task')
+    expect(unit.unit).toBe(windowsTaskName('C:\\dsh'))
+    expect(unit.path).toBe(join(dshHome, 'state', 'supervisor.json'))
+    const statePath = join(home, 'install-state.json')
+    writeFileSync(statePath, JSON.stringify({ prefix: 'C:\\dsh', dshHome, binDir: 'C:\\dsh\\bin' }))
+    // No supervisor snapshot yet -> missing unit file.
+    expect(probeManagedService({ platform: 'win32', home, statePath })).toEqual({ kind: 'missing', unit: unit.unit })
+    mkdirSync(dirname(unit.path), { recursive: true })
+    writeFileSync(unit.path, JSON.stringify({ pid: process.pid, status: 'running', childPid: 5, generation: 2 }))
+    expect(probeManagedService({ platform: 'win32', home, statePath })).toEqual({ kind: 'active', unit: unit.unit })
+    writeFileSync(unit.path, JSON.stringify({ pid: process.pid, status: 'stopped', childPid: null, generation: 2 }))
+    expect(probeManagedService({ platform: 'win32', home, statePath })).toEqual({ kind: 'stopped', unit: unit.unit })
   })
 
   it('installs, enables, starts, and records the unit on Linux', async () => {

@@ -20,7 +20,13 @@
 #   dsh-harness-<version>-linux-x64.tar.gz        + .sha256
 #   dsh-harness-<version>-darwin-arm64.tar.gz     + .sha256
 #   dsh-harness-<version>-darwin-x64.tar.gz       + .sha256
+#   dsh-harness-<version>-win32-x64.zip           + .sha256  (symlink-free)
 #   SHA256SUMS
+#
+# The Windows asset is a .zip packed by scripts/lifecycle/pack-windows-release.mjs
+# (workspace links dereferenced, DirectML stripped by prune-release-tree.sh).
+# The publish job asserts the sidecar count from DSH_RELEASE_SIDECARS below so
+# the matrix and the assertion cannot drift.
 #
 # The retired delta updater published per-platform manifests and consecutive
 # diffs here; the default updater (full prebuilt tarball) needs none of them.
@@ -53,6 +59,11 @@
 # smoke-boots that pruned tree and tars exactly it.
 
 name: Harness Release
+
+env:
+  # Number of platform .sha256 sidecars the build matrix publishes
+  # (linux-x64, darwin-arm64, darwin-x64, win32-x64).
+  DSH_RELEASE_SIDECARS: "4"
 
 on:
   workflow_dispatch:
@@ -176,12 +187,21 @@ jobs:
           - runner: ubuntu-24.04
             os: linux
             arch: x64
+            pnpm_linker: ''
           - runner: macos-15
             os: darwin
             arch: arm64
+            pnpm_linker: ''
           - runner: macos-15-intel
             os: darwin
             arch: x64
+            pnpm_linker: ''
+          # Windows release is packed symlink-free: hoisted node_modules and
+          # copied TUI workspace packages (no Developer Mode requirement).
+          - runner: windows-2025
+            os: win32
+            arch: x64
+            pnpm_linker: '--config.node-linker=hoisted'
     env:
       GH_TOKEN: ${{ github.token }}
       COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
@@ -201,7 +221,7 @@ jobs:
         run: corepack enable
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile ${{ matrix.pnpm_linker }}
 
       # `build:official` resolves the official client environment through
       # scripts/build.ts: DSH_CLIENT_VERSION is the full release version
@@ -240,6 +260,11 @@ jobs:
       # against the just-built harness packages and ship only its runtime
       # closure (the 664 MB dev tree is discarded before staging).
       - name: Build the vendored ENPOI TUI
+        shell: bash
+        env:
+          # Windows release: copy workspace packages instead of symlinking.
+          DSH_TUI_COPY_LINKS: ${{ matrix.os == 'win32' && '1' || '' }}
+          npm_config_node_linker: ${{ matrix.os == 'win32' && 'hoisted' || '' }}
         run: bash scripts/build-enpoi-tui.sh
 
       # Every workspace package a shipped composition mounts by name must be in
@@ -258,6 +283,7 @@ jobs:
         run: pnpm run verify-profile-bundles
 
       - name: Ensure profile plugin bundles
+        shell: bash
         env:
           HARNESS_ROOT: ${{ github.workspace }}
         run: bash profile/web/build-plugins.sh profile/web
@@ -283,12 +309,18 @@ jobs:
           rm -rf "$STAGE"
           mkdir -p "$STAGE"
 
-          # Hardlinks keep the stage near-zero extra disk on the runner; fall
-          # back to a full copy when the filesystem cannot link ($RUNNER_TEMP
-          # and the workspace share one volume on GitHub-hosted runners).
-          if ! cp -al "$GITHUB_WORKSPACE" "$STAGE/$TOP"; then
-            rm -rf "$STAGE/$TOP"
+          if [ "${{ matrix.os }}" = "win32" ]; then
+            # Windows: real copies (hoisted layout, copied TUI packages); no
+            # hardlink/symlink privileges assumed.
             cp -a "$GITHUB_WORKSPACE" "$STAGE/$TOP"
+          else
+            # Hardlinks keep the stage near-zero extra disk on the runner; fall
+            # back to a full copy when the filesystem cannot link ($RUNNER_TEMP
+            # and the workspace share one volume on GitHub-hosted runners).
+            if ! cp -al "$GITHUB_WORKSPACE" "$STAGE/$TOP"; then
+              rm -rf "$STAGE/$TOP"
+              cp -a "$GITHUB_WORKSPACE" "$STAGE/$TOP"
+            fi
           fi
 
           bash "$GITHUB_WORKSPACE/scripts/prune-release-tree.sh" "$STAGE/$TOP" \
@@ -303,6 +335,7 @@ jobs:
           echo "tree=$STAGE/$TOP" >> "$GITHUB_OUTPUT"
 
       - name: Smoke test (CLI + web surface, pruned tree)
+        if: matrix.os != 'win32'
         shell: bash
         run: |
           set -euo pipefail
@@ -379,6 +412,13 @@ jobs:
           if [ "$boot_ok" -ne 0 ]; then cat "$SCRATCH/web-boot.log"; fi
           test "$boot_ok" -eq 0
 
+      - name: Windows release smoke (Node)
+        if: matrix.os == 'win32'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node "$GITHUB_WORKSPACE/scripts/lifecycle/release-smoke.mjs" "${{ steps.stage.outputs.tree }}" --require-onnx
+
       - name: Pack artifact
         id: pack
         shell: bash
@@ -390,15 +430,23 @@ jobs:
           TOP="dsh-harness-$VERSION"
           # SHA-free: the release tag names the build, so the asset carries the
           # release version, OS, and architecture only.
-          ASSET="dsh-harness-$VERSION-${{ matrix.os }}-${{ matrix.arch }}.tar.gz"
-          # The stage was pruned and smoke-booted above; pack exactly it.
           STAGE="$RUNNER_TEMP/dsh-stage"
-
-          tar -czf "$ASSET" -C "$STAGE" "$TOP"
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "$ASSET" > "$ASSET.sha256"
+          if [ "${{ matrix.os }}" = "win32" ]; then
+            # Windows: dereference any remaining workspace links and pack a
+            # symlink-free .zip with a SHA-256 sidecar (pure-Node packer).
+            ASSET="dsh-harness-$VERSION-${{ matrix.os }}-${{ matrix.arch }}.zip"
+            node "$GITHUB_WORKSPACE/scripts/lifecycle/pack-windows-release.mjs" "$STAGE/$TOP" \
+              --out "$ASSET" --top "$TOP" --sha256 "$ASSET.sha256" --stats "$RUNNER_TEMP/pack-stats.json"
+            cat "$RUNNER_TEMP/pack-stats.json"
           else
-            shasum -a 256 "$ASSET" > "$ASSET.sha256"
+            ASSET="dsh-harness-$VERSION-${{ matrix.os }}-${{ matrix.arch }}.tar.gz"
+            # The stage was pruned and smoke-booted above; pack exactly it.
+            tar -czf "$ASSET" -C "$STAGE" "$TOP"
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$ASSET" > "$ASSET.sha256"
+            else
+              shasum -a 256 "$ASSET" > "$ASSET.sha256"
+            fi
           fi
           ls -lh "$ASSET" "$ASSET.sha256"
           echo "asset=$ASSET" >> "$GITHUB_OUTPUT"
@@ -448,8 +496,10 @@ jobs:
           # file.
           gh release download "$TAG" --pattern '*.sha256' --dir "$SUMS"
           SIDECARS="$(ls -1 "$SUMS"/*.sha256 2>/dev/null | wc -l | tr -d ' ')"
-          if [ "$SIDECARS" != "3" ]; then
-            echo "publish: expected exactly 3 platform .sha256 sidecars, found $SIDECARS" >&2
+          # Dynamic count from the workflow env (must match the build matrix).
+          EXPECTED_SIDECARS="${DSH_RELEASE_SIDECARS:-4}"
+          if [ "$SIDECARS" != "$EXPECTED_SIDECARS" ]; then
+            echo "publish: expected $EXPECTED_SIDECARS platform .sha256 sidecars, found $SIDECARS" >&2
             ls -la "$SUMS" >&2
             exit 1
           fi

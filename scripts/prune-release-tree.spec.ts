@@ -367,9 +367,12 @@ describe('prune-release-tree.sh', () => {
     const notDirectory = spawnSync('bash', [script, join(root, 'does-not-exist')], { encoding: 'utf8' })
     expect(notDirectory.status).toBe(2)
     expect(notDirectory.stderr).toContain('not a directory')
-    const badOs = spawnSync('bash', [script, tree, '--os', 'win32'], { encoding: 'utf8' })
+    const badOs = spawnSync('bash', [script, tree, '--os', 'freebsd'], { encoding: 'utf8' })
     expect(badOs.status).toBe(2)
     expect(badOs.stderr).toContain('unsupported target os')
+    // win32 is now an accepted target (previously rejected).
+    const winOk = spawnSync('bash', [script, tree, '--os', 'win32', '--arch', 'x64'], { encoding: 'utf8' })
+    expect(winOk.status, winOk.stderr).toBe(0)
     const badArch = spawnSync('bash', [script, tree, '--arch', 'riscv'], { encoding: 'utf8' })
     expect(badArch.status).toBe(2)
     expect(badArch.stderr).toContain('unsupported target arch')
@@ -380,6 +383,9 @@ describe('prune-release-tree.sh', () => {
     ['linux', 'arm64', 'linux/arm64', 'libonnxruntime.so.1', 'tmeet-Linux-ARM64', 'linux-arm64'],
     ['darwin', 'arm64', 'darwin/arm64', 'libonnxruntime.1.23.2.dylib', 'tmeet-macOS-AppleSilicon', 'darwin-arm64'],
     ['darwin', 'x64', 'darwin/x64', 'libonnxruntime.1.23.2.dylib', 'tmeet-macOS-Intel', 'darwin-x64'],
+    ['win32', 'x64', 'win32/x64', 'onnxruntime.dll', 'tmeet-Windows-x86_64.exe', 'win32-x64'],
+    // Windows ARM64 has no tmeet binary: every tmeet binary is dropped cleanly.
+    ['win32', 'arm64', 'win32/arm64', 'onnxruntime.dll', null, 'win32-arm64'],
   ] as const)('strips foreign native binaries for --os %s --arch %s', (os, arch, keepDir, keepLib, keepTmeet, ptyKeep) => {
     const platformRoot = mkdtempSync(join(tmpdir(), 'dsh-prune-platform-'))
     try {
@@ -396,9 +402,16 @@ describe('prune-release-tree.sh', () => {
         ['darwin/arm64', 'libonnxruntime.1.23.2.dylib'],
         ['darwin/x64', 'libonnxruntime.1.23.2.dylib'],
         ['win32/x64', 'onnxruntime.dll'],
+        ['win32/arm64', 'onnxruntime.dll'],
       ] as const) {
         put(`${onnx}/${key}/onnxruntime_binding.node`, 'binding')
         put(`${onnx}/${key}/${lib}`, 'lib')
+      }
+      // Windows DirectML + DirectX shader compilers: CPU-only embeddings strip them.
+      for (const key of ['win32/x64', 'win32/arm64']) {
+        put(`${onnx}/${key}/DirectML.dll`, 'dml')
+        put(`${onnx}/${key}/dxcompiler.dll`, 'dxc')
+        put(`${onnx}/${key}/dxil.dll`, 'dxil')
       }
       put(`${onnx}/linux/x64/libonnxruntime_providers_cuda.so`, 'cuda')
       put(`${onnx}/linux/x64/libonnxruntime_providers_tensorrt.so`, 'tensorrt')
@@ -408,11 +421,11 @@ describe('prune-release-tree.sh', () => {
         put(`${tmeet}/${bin}`, 'bin')
       }
       const pty = 'node_modules/.pnpm/node-pty@1.2.0/node_modules/node-pty/prebuilds'
-      for (const key of ['linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64', 'win32-x64']) {
+      for (const key of ['linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64', 'win32-x64', 'win32-arm64']) {
         put(`${pty}/${key}/pty.node`, 'native')
       }
       put(`${pty}/win32-x64/conpty.pdb`, 'debug')
-      for (const key of ['linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64']) {
+      for (const key of ['linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64', 'win32-x64', 'win32-arm64']) {
         put(`node_modules/.pnpm/@img+sharp-libvips-${key}@1.3.4/node_modules/@img/sharp-libvips-${key}/lib/libvips`, 'lib')
       }
 
@@ -425,12 +438,18 @@ describe('prune-release-tree.sh', () => {
       expect(existsSync(join(keptOnnx, 'onnxruntime_binding.node'))).toBe(true)
       expect(existsSync(join(keptOnnx, 'libonnxruntime_providers_cuda.so'))).toBe(false)
       expect(existsSync(join(keptOnnx, 'libonnxruntime_providers_tensorrt.so'))).toBe(false)
-      for (const other of ['linux/x64', 'linux/arm64', 'darwin/arm64', 'darwin/x64', 'win32/x64']) {
+      if (os === 'win32') {
+        // CPU-only embeddings: DirectML + DirectX shader compilers are stripped.
+        for (const stripped of ['DirectML.dll', 'dxcompiler.dll', 'dxil.dll']) {
+          expect(existsSync(join(keptOnnx, stripped)), stripped).toBe(false)
+        }
+      }
+      for (const other of ['linux/x64', 'linux/arm64', 'darwin/arm64', 'darwin/x64', 'win32/x64', 'win32/arm64']) {
         if (other === keepDir) continue
         expect(existsSync(join(onnxBase, other)), other).toBe(false)
       }
       const tmeetBase = join(platformTree, tmeet)
-      expect(existsSync(join(tmeetBase, keepTmeet)), keepTmeet).toBe(true)
+      if (keepTmeet !== null) expect(existsSync(join(tmeetBase, keepTmeet)), keepTmeet).toBe(true)
       for (const bin of ['tmeet-Linux-x86_64', 'tmeet-Linux-ARM64', 'tmeet-macOS-AppleSilicon', 'tmeet-macOS-Intel', 'tmeet-Windows-x86_64.exe']) {
         if (bin === keepTmeet) continue
         expect(existsSync(join(tmeetBase, bin)), bin).toBe(false)
@@ -438,7 +457,7 @@ describe('prune-release-tree.sh', () => {
 
       const ptyBase = join(platformTree, pty)
       expect(existsSync(join(ptyBase, ptyKeep, 'pty.node')), ptyKeep).toBe(true)
-      for (const key of ['linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64', 'win32-x64']) {
+      for (const key of ['linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64', 'win32-x64', 'win32-arm64']) {
         if (key === ptyKeep) continue
         expect(existsSync(join(ptyBase, key)), key).toBe(false)
       }
@@ -446,7 +465,7 @@ describe('prune-release-tree.sh', () => {
 
       const sharpKeep = `@img+sharp-libvips-${os}-${arch}@1.3.4`
       expect(existsSync(join(platformTree, 'node_modules/.pnpm', sharpKeep))).toBe(true)
-      for (const key of ['linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64']) {
+      for (const key of ['linux-x64', 'linux-arm64', 'darwin-arm64', 'darwin-x64', 'win32-x64', 'win32-arm64']) {
         if (key === `${os}-${arch}`) continue
         expect(existsSync(join(platformTree, `node_modules/.pnpm/@img+sharp-libvips-${key}@1.3.4`)), key).toBe(false)
       }

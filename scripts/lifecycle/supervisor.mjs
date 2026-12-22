@@ -1,0 +1,455 @@
+/**
+ * Lightweight cross-platform supervisor for the Windows harness (`dsh-web`
+ * and optional `dsh-worker-*`). Crash restarts use exponential backoff; a
+ * restart request is honoured from `state/restart.request`, clean shutdown
+ * from `state/supervisor.stop` (no POSIX SIGTERM reliance). Every child spawn
+ * bumps a generation counter recorded in `state/supervisor.json` together with
+ * the supervisor PID, so post-restart confirmation is real.
+ */
+import { spawn as nodeSpawn, spawnSync } from 'node:child_process'
+import fsDefault from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { mkdirp, readJson, rmWithRetry, writeJsonAtomic } from './adapters/fs.mjs'
+import {
+  readSupervisorState,
+  restartRequestPath,
+  stopRequestPath,
+  supervisorStatePath,
+} from './adapters/service.mjs'
+
+export const SUPERVISOR_STATE_SCHEMA = 1
+
+/** Rotating file log (size-based; keeps `keep` older files). */
+export class RotatingLog {
+  constructor(file, options = {}) {
+    this.file = file
+    this.maxBytes = options.maxBytes ?? 5 * 1024 * 1024
+    this.keep = options.keep ?? 3
+    this.fs = options.fs ?? fsDefault
+    this.bytes = this._size()
+  }
+
+  _size() {
+    try { return this.fs.statSync(this.file).size } catch { return 0 }
+  }
+
+  _rotate() {
+    for (let index = this.keep - 1; index >= 1; index -= 1) {
+      const from = `${this.file}.${index}`
+      const to = `${this.file}.${index + 1}`
+      try {
+        if (this.fs.existsSync(from)) this.fs.renameSync(from, to)
+      } catch { /* best effort */ }
+    }
+    try {
+      if (this.fs.existsSync(`${this.file}.${this.keep}`)) this.fs.rmSync(`${this.file}.${this.keep}`, { force: true })
+      if (this.fs.existsSync(this.file)) this.fs.renameSync(this.file, `${this.file}.1`)
+    } catch { /* best effort */ }
+    this.bytes = 0
+  }
+
+  write(chunk) {
+    const text = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8')
+    mkdirp(path.dirname(this.file), { fs: this.fs })
+    if (this.bytes + text.length > this.maxBytes && this.bytes > 0) this._rotate()
+    try {
+      this.fs.appendFileSync(this.file, text)
+      this.bytes += text.length
+    } catch { /* logging must never crash the supervisor */ }
+  }
+}
+
+export function readRestartRequest(dshHome, options = {}) {
+  return readJson(restartRequestPath(dshHome), options)
+}
+
+export function consumeControl(dshHome, options = {}) {
+  const fsImpl = options.fs ?? fsDefault
+  const state = { stop: false, restart: undefined }
+  if (fsImpl.existsSync(stopRequestPath(dshHome))) {
+    try { fsImpl.rmSync(stopRequestPath(dshHome), { force: true }) } catch { /* best effort */ }
+    state.stop = true
+  }
+  if (fsImpl.existsSync(restartRequestPath(dshHome))) {
+    state.restart = readRestartRequest(dshHome, { fs: fsImpl }) ?? { requestedAt: new Date(options.now ?? Date.now()).toISOString() }
+    try { fsImpl.rmSync(restartRequestPath(dshHome), { force: true }) } catch { /* best effort */ }
+  }
+  return state
+}
+
+/** Default child-tree kill: taskkill /T /F on Windows, process-group TERM elsewhere. */
+export function defaultKillTree(pid, platform = process.platform) {
+  if (!Number.isInteger(pid)) return
+  if (platform === 'win32') {
+    try { spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }) } catch { /* gone */ }
+    return
+  }
+  try { process.kill(-pid, 'SIGTERM') } catch {
+    try { process.kill(pid, 'SIGTERM') } catch { /* gone */ }
+  }
+}
+
+/** Build the web child args for one install's active tree. */
+export function webChildArgs(options) {
+  const trusted = Array.isArray(options.trustedHosts) ? options.trustedHosts : []
+  return [
+    options.bin,
+    '--profile', options.profile ?? 'web',
+    '--foreground',
+    '--host', '127.0.0.1',
+    '--port', String(options.port ?? 3080),
+    '--no-open',
+    ...trusted.flatMap(host => ['--trusted-host', host]),
+  ]
+}
+
+/** Resolve the child specs for an install (web + recorded workers). */
+export function resolveChildSpecs(options) {
+  const specs = [{
+    name: 'web',
+    args: webChildArgs(options),
+    env: { ...(options.env ?? process.env), ...(options.childEnv ?? {}) },
+  }]
+  for (const worker of options.workers ?? []) {
+    if (!worker || typeof worker !== 'object') continue
+    specs.push({
+      name: `worker:${worker.unit ?? worker.home ?? 'worker'}`,
+      args: [
+        options.bin,
+        '--profile', 'worker',
+        '--patch', path.join(worker.home, 'worker.overlay.yml'),
+        '--peer-port', String(worker.port ?? 3290),
+      ],
+      env: {
+        ...(options.env ?? process.env),
+        ...(options.childEnv ?? {}),
+        DSH_HOME: worker.home,
+        DSH_WORKER_HOME: worker.home,
+      },
+    })
+  }
+  return specs
+}
+
+/**
+ * The supervisor state machine. `tick()` is deterministic (injected clock and
+ * spawn), which is what the unit tests drive.
+ */
+export class Supervisor {
+  constructor(options = {}) {
+    this.prefix = options.prefix
+    this.home = options.home
+    this.node = options.node ?? process.execPath
+    this.childSpecs = options.childSpecs ?? (() => [{ name: 'web', args: options.childArgs ?? [], env: options.env ?? process.env }])
+    this.spawnImpl = options.spawnImpl ?? ((command, args, spawnOptions) => nodeSpawn(command, args, spawnOptions))
+    this.killImpl = options.killImpl ?? ((pid) => defaultKillTree(pid, options.platform ?? process.platform))
+    this.now = options.now ?? Date.now
+    this.fs = options.fs ?? fsDefault
+    this.platform = options.platform ?? process.platform
+    this.pollMs = options.pollMs ?? 1000
+    this.backoffMs = options.backoffMs ?? 2000
+    this.maxBackoffMs = options.maxBackoffMs ?? 60_000
+    this.logger = options.log ?? (() => {})
+    this.port = options.port
+    this.profile = options.profile ?? 'web'
+    this.generation = options.initialGeneration ?? 0
+    this.status = 'stopped'
+    this.children = []
+    this.backoffLevel = 0
+    this.nextRestartAt = 0
+    this.stopping = false
+    this.startedAt = new Date(this.now()).toISOString()
+    this.timer = undefined
+    this.tickCount = 0
+  }
+
+  stateFile() {
+    return supervisorStatePath(this.home)
+  }
+
+  snapshot() {
+    return {
+      schema: SUPERVISOR_STATE_SCHEMA,
+      pid: optionsPid(this),
+      host: optionsHost(this),
+      startedAt: this.startedAt,
+      updatedAt: new Date(this.now()).toISOString(),
+      generation: this.generation,
+      status: this.status,
+      childPid: this.children[0]?.pid ?? null,
+      children: this.children.map(child => ({ name: child.name, pid: child.pid })),
+      port: this.port,
+      profile: this.profile,
+      prefix: this.prefix,
+      dshHome: this.home,
+      backoffLevel: this.backoffLevel,
+    }
+  }
+
+  writeState() {
+    try {
+      writeJsonAtomic(this.stateFile(), this.snapshot(), { fs: this.fs })
+    } catch (error) {
+      this.logger(`supervisor: could not write state: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  logEvent(message) {
+    this.logger(`[${new Date(this.now()).toISOString()}] ${message}`)
+  }
+
+  spawnCycle(reason) {
+    this.generation += 1
+    const specs = typeof this.childSpecs === 'function' ? this.childSpecs() : this.childSpecs
+    const started = []
+    for (const spec of specs) {
+      try {
+        const child = this.spawnImpl(this.node, spec.args, {
+          env: spec.env,
+          windowsHide: true,
+          stdio: spec.stdio ?? ['ignore', 'pipe', 'pipe'],
+        })
+        const record = { name: spec.name, pid: child.pid, child }
+        started.push(record)
+        if (typeof child.on === 'function') {
+          child.once('exit', (code, signal) => { this.handleChildExit(record, code, signal) })
+          child.once('error', (error) => { this.logEvent(`child ${spec.name} error: ${error.message}`) })
+        }
+        if (child.stdout && typeof child.stdout.on === 'function' && spec.onData) child.stdout.on('data', spec.onData)
+        if (child.stderr && typeof child.stderr.on === 'function' && spec.onData) child.stderr.on('data', spec.onData)
+      } catch (error) {
+        this.logEvent(`spawn ${spec.name} failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    this.children = started
+    this.status = 'running'
+    this.stopping = false
+    this.logEvent(`started generation ${this.generation} (${reason}): ${started.map(child => `${child.name}=${String(child.pid)}`).join(', ') || 'no children'}`)
+    this.writeState()
+    return started
+  }
+
+  /** Kill the current children (tree kill) and start a fresh generation. */
+  restartChild(reason = 'restart request') {
+    const previous = this.children
+    this.children = []
+    for (const record of previous) {
+      if (typeof record.pid === 'number') {
+        try { this.killImpl(record.pid) } catch { /* gone */ }
+      }
+      if (record.child && typeof record.child.kill === 'function') {
+        try { record.child.kill() } catch { /* gone */ }
+      }
+    }
+    this.backoffLevel = 0
+    this.nextRestartAt = 0
+    this.status = 'restarting'
+    return this.spawnCycle(reason)
+  }
+
+  handleChildExit(record, code, signal) {
+    if (this.stopping) return
+    // A child from an older generation (we already restarted or stopped) is ignored.
+    if (!this.children.includes(record)) return
+    this.logEvent(`child ${record.name} (pid ${String(record.pid)}) exited code=${String(code)} signal=${String(signal)}`)
+    this.children = this.children.filter(child => child !== record)
+    for (const other of this.children) {
+      if (typeof other.pid === 'number') {
+        try { this.killImpl(other.pid) } catch { /* gone */ }
+      }
+    }
+    this.children = []
+    this.status = 'restarting'
+    this.backoffLevel = Math.min(this.backoffLevel + 1, 10)
+    const delay = Math.min(this.backoffMs * 2 ** (this.backoffLevel - 1), this.maxBackoffMs)
+    this.nextRestartAt = this.now() + delay
+    this.logEvent(`child exit: scheduling restart in ${delay}ms (backoff level ${this.backoffLevel})`)
+    this.writeState()
+  }
+
+  /** Run one deterministic control/backoff step. */
+  tick() {
+    this.tickCount += 1
+    if (this.stopping) return 'stopped'
+    const control = consumeControl(this.home, { fs: this.fs, now: this.now() })
+    if (control.stop) {
+      this.stop()
+      return 'stopped'
+    }
+    if (control.restart !== undefined) {
+      this.restartChild('restart.request')
+      return 'restarted'
+    }
+    if (this.children.length === 0 && this.status !== 'stopped' && this.now() >= this.nextRestartAt) {
+      this.spawnCycle(this.backoffLevel > 0 ? 'crash-restart' : 'start')
+      return 'started'
+    }
+    return 'idle'
+  }
+
+  start() {
+    this.stopping = false
+    if (this.children.length === 0) this.spawnCycle('start')
+    return this
+  }
+
+  stop() {
+    if (this.stopping && this.status === 'stopped' && this.children.length === 0) return
+    this.stopping = true
+    const current = this.children
+    this.children = []
+    for (const record of current) {
+      if (typeof record.pid === 'number') {
+        try { this.killImpl(record.pid) } catch { /* gone */ }
+      }
+      if (record.child && typeof record.child.kill === 'function') {
+        try { record.child.kill() } catch { /* gone */ }
+      }
+    }
+    this.status = 'stopped'
+    this.logEvent('stopped')
+    this.writeState()
+  }
+
+  /** Start the polling loop (production). */
+  run() {
+    this.start()
+    this.timer = setInterval(() => { this.tick() }, this.pollMs)
+    if (typeof this.timer.unref === 'function') this.timer.ref()
+    return {
+      stop: () => {
+        if (this.timer !== undefined) clearInterval(this.timer)
+        this.stop()
+      },
+    }
+  }
+}
+
+// Identity helpers read process values lazily so tests can inject unchanged.
+function optionsPid(supervisor) {
+  return supervisor.pidOverride ?? process.pid
+}
+function optionsHost(supervisor) {
+  return supervisor.hostOverride ?? process.env.COMPUTERNAME ?? process.env.HOSTNAME ?? ''
+}
+
+/**
+ * Entrypoint for the supervisor process (`cli.mjs supervisor`).
+ * Reads the active tree, install state trusted hosts and recorded workers,
+ * then runs until the stop control file, stdin close, or a signal.
+ */
+export function runSupervisor(argv = process.argv.slice(2), options = {}) {
+  const args = parseSupervisorArgs(argv)
+  const dshHome = args['dsh-home'] ?? path.join(args.prefix ?? path.join(process.env.LOCALAPPDATA ?? '', 'dsh'), 'home')
+  const prefix = args.prefix
+  const statePath = path.join(prefix, 'harness', 'install-state.json')
+  const state = readJson(statePath) ?? {}
+  const home = dshHome || state.dshHome
+  const active = readJson(path.join(prefix, 'harness', 'active.json'))
+  const versionDir = active?.dir ?? active?.version ?? 'current'
+  const tree = path.join(prefix, 'harness', versionDir)
+  const port = Number(args.port ?? state.webPort ?? 3080)
+  const trustedHosts = state.tailnet?.enabled === true ? (state.tailnet.trustedHosts ?? []) : []
+  const logsDir = path.join(home, 'logs')
+  mkdirp(logsDir)
+  const supervisorLog = new RotatingLog(path.join(logsDir, 'supervisor.log'), { maxBytes: options.maxLogBytes ?? 5 * 1024 * 1024 })
+  const webLog = new RotatingLog(path.join(logsDir, 'web.log'), { maxBytes: options.maxLogBytes ?? 10 * 1024 * 1024 })
+  const childEnv = {
+    ...process.env,
+    DSH_HOME: home,
+    PATH: `${path.dirname(process.execPath)}${path.delimiter}${path.join(prefix, 'bin')}${path.delimiter}${process.env.PATH ?? ''}`,
+  }
+  const binPath = path.join(tree, 'apps', 'cli', 'lib', 'bin.js')
+  const specs = args.worker === true
+    ? [{
+        name: 'worker',
+        args: [binPath, '--profile', 'worker', '--patch', path.join(home, 'worker.overlay.yml'), '--peer-port', String(port)],
+        env: {
+          ...childEnv,
+          DSH_HOME: home,
+          DSH_WORKER_HOME: home,
+          DSH_WORKER_SOURCE_HOME: state.dshHome ? path.join(state.dshHome, 'profiles', 'web') : '',
+          DSH_PERMISSION_MODE: 'workspace-write',
+        },
+      }]
+    : resolveChildSpecs({
+        bin: binPath,
+        port,
+        profile: args.profile ?? 'web',
+        trustedHosts,
+        env: childEnv,
+        childEnv: { DSH_HOME: home },
+        workers: state.workers ?? [],
+      })
+  for (const spec of specs) {
+    spec.onData = (chunk) => webLog.write(chunk)
+    spec.stdio = ['ignore', 'pipe', 'pipe']
+  }
+  const supervisor = new Supervisor({
+    prefix,
+    home,
+    port,
+    profile: args.profile ?? 'web',
+    childSpecs: specs,
+    log: (line) => supervisorLog.write(`${line}\n`),
+  })
+  supervisor.writeState()
+  const handle = supervisor.run()
+  const finish = (code = 0) => {
+    handle.stop()
+    process.exit(code)
+  }
+  try {
+    process.stdin.resume()
+    process.stdin.on('end', () => finish(0))
+    process.stdin.on('close', () => finish(0))
+    if (process.stdin.isTTY === false) {
+      // Detached tasks have no stdin; do not exit on an immediate end.
+      process.stdin.removeAllListeners('end')
+      process.stdin.removeAllListeners('close')
+      process.stdin.pause()
+    }
+  } catch { /* no stdin */ }
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    try { process.on(signal, () => finish(0)) } catch { /* unsupported */ }
+  }
+  return supervisor
+}
+
+export function parseSupervisorArgs(argv) {
+  const parsed = {}
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index]
+    if (token === '--prefix') { parsed.prefix = argv[index + 1]; index += 1 } else if (token === '--dsh-home') { parsed['dsh-home'] = argv[index + 1]; index += 1 } else if (token === '--port') { parsed.port = argv[index + 1]; index += 1 } else if (token === '--profile') { parsed.profile = argv[index + 1]; index += 1 } else if (token === '--worker') { parsed.worker = true }
+  }
+  return parsed
+}
+
+/** Whether two snapshots prove a restart happened (PID or generation moved). */
+export function restartConfirmed(baseline, current) {
+  if (!baseline || !current) return false
+  if (typeof baseline.generation === 'number' && typeof current.generation === 'number' && current.generation !== baseline.generation) return true
+  if (baseline.pid !== undefined && current.pid !== undefined && baseline.pid !== current.pid) return true
+  if (baseline.childPid !== undefined && current.childPid !== undefined && baseline.childPid !== current.childPid) return true
+  return false
+}
+
+export function supervisorIdentity(dshHome, options = {}) {
+  const state = readSupervisorState(dshHome)
+  if (!state || typeof state !== 'object') return undefined
+  return {
+    pid: state.pid,
+    generation: state.generation,
+    childPid: state.childPid ?? null,
+    status: state.status,
+    startedAt: state.startedAt,
+  }
+}
+
+const isMain = process.argv[1] !== undefined && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+if (isMain && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  runSupervisor()
+}
+
+export { rmWithRetry }

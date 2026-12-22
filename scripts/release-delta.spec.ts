@@ -334,7 +334,10 @@ describe('harness-release.yml wiring', () => {
     const workflow = yaml.load(readFileSync(join(root, '.github/workflows/harness-release.yml'), 'utf8')) as { jobs: Record<string, { steps: Record<string, unknown>[] }> }
     const publishRun = String(workflow.jobs['publish']!.steps.find(step => String(step.name).includes('SHA256SUMS'))?.run)
     expect(publishRun).toContain("--pattern '*.sha256'")
-    expect(publishRun).toContain('expected exactly 3 platform .sha256 sidecars')
+    // The publish assertion derives its expected count from DSH_RELEASE_SIDECARS
+    // so adding the win32-x64 matrix cell cannot leave a stale hardcoded 3.
+    expect(publishRun).toContain('EXPECTED_SIDECARS="${DSH_RELEASE_SIDECARS:-4}"')
+    expect(publishRun).toContain('expected $EXPECTED_SIDECARS platform .sha256 sidecars')
   })
 
   it('creates the draft release idempotently across re-runs and keeps interpolations in env', () => {

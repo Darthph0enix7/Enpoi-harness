@@ -164,6 +164,25 @@ function readCurrentTarget(home: string): string | undefined {
   }
 }
 
+/**
+ * Read the authoritative `harness/active.json` pointer's version/tree name.
+ * Windows installs have no `harness/current` symlink by default, so this is
+ * the primary fallback there and a peer of `harness/current` everywhere else.
+ */
+function readActivePointerVersion(root: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(root, 'harness', 'active.json'), 'utf8'))
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
+    const record = parsed as Record<string, unknown>
+    const candidate = stringField(record.version) ?? stringField(record.dir)
+    if (candidate === undefined || candidate.includes('/') || candidate.includes('\\') || candidate.startsWith('.')) return undefined
+    return candidate
+  } catch {
+    // No pointer (legacy install or source checkout): fall back to `current`.
+    return undefined
+  }
+}
+
 /** Read the version-named target of `<prefix>/harness/current`. */
 function readCurrentTargetFromPrefix(prefix: string): string | undefined {
   return readCurrentTarget(prefix)
@@ -194,7 +213,10 @@ export function resolveDshVersionLine(options: DshVersionLineOptions): string {
   const managed = resolveManagedInstall(options.moduleUrl)
   if (managed !== null) {
     const release = managed.release
-    const version = release.version ?? readCurrentTargetFromPrefix(managed.prefix) ?? options.packageVersion
+    const version = release.version
+      ?? readActivePointerVersion(managed.prefix)
+      ?? readCurrentTargetFromPrefix(managed.prefix)
+      ?? options.packageVersion
     const qualifiers = [
       ...release.channel === undefined ? [] : [release.channel],
       ...release.commit === undefined ? [] : [`commit ${release.commit.slice(0, SHORT_COMMIT_LENGTH)}`],
@@ -209,7 +231,10 @@ export function resolveDshVersionLine(options: DshVersionLineOptions): string {
       : `${options.packageVersion} (source checkout, commit ${commit})`
   }
   const release = readInstallState(home)
-  const version = release.version ?? readCurrentTarget(home) ?? options.packageVersion
+  const version = release.version
+    ?? readActivePointerVersion(home)
+    ?? readCurrentTarget(home)
+    ?? options.packageVersion
   const qualifiers = [
     ...release.channel === undefined ? [] : [release.channel],
     ...release.commit === undefined ? [] : [`commit ${release.commit.slice(0, SHORT_COMMIT_LENGTH)}`],

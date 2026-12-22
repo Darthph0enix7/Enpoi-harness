@@ -1,7 +1,7 @@
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
@@ -693,15 +693,15 @@ var ProgressModel = class {
 };
 
 // src/run-service.ts
-import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync4, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync5, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { dirname as dirname2, join as join5 } from "node:path";
 import { randomUUID } from "node:crypto";
 
 // src/launcher.ts
 import { execFileSync, spawn as nodeSpawn } from "node:child_process";
-import { accessSync, constants, readdirSync } from "node:fs";
-import { delimiter, join as join3 } from "node:path";
+import { accessSync, constants, readFileSync as readFileSync3, readdirSync } from "node:fs";
+import { join as join3 } from "node:path";
 import { homedir } from "node:os";
 var UPDATE_JOB_LABEL_PREFIX = "com.dsh.update.";
 function updateJobLabel(runId) {
@@ -726,7 +726,11 @@ var LaunchEnvironmentError = class extends Error {
   }
 };
 function systemBinDirs(platform = process.platform) {
+  if (platform === "win32") return [];
   return platform === "darwin" ? ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] : ["/usr/local/bin", "/usr/bin", "/bin"];
+}
+function pathDelimiter(platform = process.platform) {
+  return platform === "win32" ? ";" : ":";
 }
 function isExecutable(file) {
   try {
@@ -736,11 +740,14 @@ function isExecutable(file) {
     return false;
   }
 }
-function commandOnPath(command, pathSpec) {
+function commandOnPath(command, pathSpec, platform = process.platform) {
   if (pathSpec === void 0 || pathSpec === "") return false;
-  for (const dir of pathSpec.split(delimiter)) {
+  const names = platform === "win32" && !/\.exe$/i.test(command) ? [command, `${command}.exe`] : [command];
+  for (const dir of pathSpec.split(pathDelimiter(platform))) {
     if (dir === "") continue;
-    if (isExecutable(join3(dir, command))) return true;
+    for (const name2 of names) {
+      if (isExecutable(join3(dir, name2))) return true;
+    }
   }
   return false;
 }
@@ -768,6 +775,29 @@ function resolveRuntime(input) {
   const platform = input.platform ?? process.platform;
   const baseEnv = input.baseEnv ?? process.env;
   const probed = [];
+  if (platform === "win32") {
+    const currentDir = join3(input.prefix, "runtime", "node", "current");
+    probed.push(currentDir);
+    if (isExecutable(join3(currentDir, "node.exe"))) {
+      return { probe: { binDir: currentDir, source: "prefix-runtime" }, probed };
+    }
+    try {
+      const root = join3(input.prefix, "runtime", "node");
+      for (const name2 of readdirSync(root)) {
+        const dir = join3(root, name2);
+        if (isExecutable(join3(dir, "node.exe"))) {
+          probed.push(dir);
+          return { probe: { binDir: dir, source: "prefix-runtime" }, probed };
+        }
+      }
+    } catch {
+    }
+    if (commandOnPath("node", baseEnv.PATH, "win32")) {
+      return { probe: { binDir: "", source: "path" }, probed };
+    }
+    probed.push("PATH");
+    return { probe: null, probed };
+  }
   const prefixRuntime = join3(input.prefix, "runtime", "node", "current", "bin");
   probed.push(prefixRuntime);
   if (isExecutable(join3(prefixRuntime, "node"))) {
@@ -802,10 +832,12 @@ function resolveRuntime(input) {
 }
 function resolveRuntimePath(input) {
   const baseEnv = input.baseEnv ?? process.env;
+  const platform = input.platform ?? process.platform;
   const { probe, probed } = resolveRuntime(input);
   if (probe === null) return { path: null, probe: null, probed };
-  const segments = [probe.binDir, baseEnv.PATH ?? "", ...systemBinDirs(input.platform)].flatMap((value) => value.split(delimiter)).filter((segment) => segment !== "");
-  return { path: [...new Set(segments)].join(delimiter), probe, probed };
+  const sep = pathDelimiter(platform);
+  const segments = [probe.binDir, baseEnv.PATH ?? "", ...systemBinDirs(platform)].flatMap((value) => value.split(sep)).filter((segment) => segment !== "");
+  return { path: [...new Set(segments)].join(sep), probe, probed };
 }
 function resolveLaunchEnvironment(input) {
   const baseEnv = input.baseEnv ?? process.env;
@@ -829,8 +861,9 @@ function resolveLaunchEnvironment(input) {
     // detached restart (the Host drains to a step boundary and resumes).
     [UPDATE_DEFER_RESTART_ENV]: "1"
   };
+  const platform = input.platform ?? process.platform;
   return {
-    nodePath: resolved.probe.binDir === "" ? null : join3(resolved.probe.binDir, "node"),
+    nodePath: resolved.probe.binDir === "" ? null : join3(resolved.probe.binDir, platform === "win32" ? "node.exe" : "node"),
     source: resolved.probe.source,
     path: resolved.path,
     env,
@@ -858,7 +891,7 @@ function launchWrapper(environment) {
   return parts.join("; ");
 }
 function wrapperArgs(input, environment) {
-  const engineArgs = input.flag === "--apply" ? ["--apply"] : ["--channel", input.channel ?? "stable", ...input.flag === "--prepare" ? ["--prepare"] : []];
+  const engineArgs2 = input.flag === "--apply" ? ["--apply"] : ["--channel", input.channel ?? "stable", ...input.flag === "--prepare" ? ["--prepare"] : []];
   return [
     "-c",
     launchWrapper(environment),
@@ -867,12 +900,33 @@ function wrapperArgs(input, environment) {
     input.pidFile,
     input.shim,
     "update",
-    ...engineArgs
+    ...engineArgs2
   ];
+}
+function engineArgs(input) {
+  return input.flag === "--apply" ? ["--apply"] : ["--channel", input.channel ?? "stable", ...input.flag === "--prepare" ? ["--prepare"] : []];
+}
+function activeHarnessDir(prefix) {
+  try {
+    const parsed = JSON.parse(readFileSync3(join3(prefix, "harness", "active.json"), "utf8"));
+    const dir = typeof parsed.dir === "string" ? parsed.dir : parsed.version;
+    if (typeof dir === "string" && dir !== "" && dir !== "." && dir !== ".." && !dir.startsWith(".") && !dir.includes("/") && !dir.includes("\\")) return dir;
+  } catch {
+  }
+  return "current";
+}
+function lifecycleCliPath(prefix) {
+  return join3(prefix, "harness", activeHarnessDir(prefix), "scripts", "lifecycle", "cli.mjs");
 }
 function launchPlan(input, environment) {
   const platform = input.platform ?? process.platform;
-  if (platform === "win32") return [];
+  if (platform === "win32") {
+    return [{
+      rung: "node-engine",
+      command: environment.nodePath ?? "node",
+      args: [lifecycleCliPath(input.prefix), "update", ...engineArgs(input)]
+    }];
+  }
   const has = input.hasCommand ?? ((command) => commandOnPath(command, process.env.PATH));
   const args = wrapperArgs(input, environment);
   const envArgs = [
@@ -934,11 +988,7 @@ function launchPlan(input, environment) {
   return steps;
 }
 function launchUpdater(input) {
-  if ((input.platform ?? process.platform) === "win32") {
-    throw new Error(
-      "enpoi-update-check: launching the updater is unsupported on this OS. The launch ladder executes a POSIX sh wrapper and the dsh shim is a bash script; run `dsh update` manually inside WSL 2 (or a native PowerShell update)."
-    );
-  }
+  const platform = input.platform ?? process.platform;
   const environment = resolveLaunchEnvironment(input);
   const spawn3 = input.spawn ?? ((command, args, options) => nodeSpawn(command, [...args], options));
   const plan = launchPlan(input, environment);
@@ -948,6 +998,7 @@ function launchUpdater(input) {
       const child = spawn3(step.command, step.args, {
         detached: true,
         stdio: "ignore",
+        windowsHide: true,
         env: environment.env
       });
       child.unref?.();
@@ -1104,7 +1155,7 @@ function cancelEngineRun(input) {
 
 // src/marker.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
-import { readFileSync as readFileSync3 } from "node:fs";
+import { readFileSync as readFileSync4 } from "node:fs";
 import { join as join4 } from "node:path";
 var RUN_MARKER_FILE = ".update-run.json";
 function runMarkerPath(prefix) {
@@ -1120,7 +1171,7 @@ function isMarkerPhase(value) {
 }
 function readRunMarker(prefix) {
   try {
-    const parsed = JSON.parse(readFileSync3(runMarkerPath(prefix), "utf8"));
+    const parsed = JSON.parse(readFileSync4(runMarkerPath(prefix), "utf8"));
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
     const raw = parsed;
     if (typeof raw.runId !== "string" || typeof raw.pid !== "number" || !Number.isFinite(raw.pid)) return null;
@@ -1149,7 +1200,7 @@ function isProcessLive(pid, platform = process.platform) {
   }
   if (platform === "linux") {
     try {
-      const stat = readFileSync3(`/proc/${String(pid)}/stat`, "utf8");
+      const stat = readFileSync4(`/proc/${String(pid)}/stat`, "utf8");
       const state = stat.slice(stat.lastIndexOf(")") + 1).trim().split(/\s+/)[0];
       return state !== void 0 && !state.startsWith("Z") && state !== "X";
     } catch {
@@ -1303,7 +1354,7 @@ var RUN_START_GRACE_MS = 15e3;
 function resolvePrefix(home) {
   try {
     const state = JSON.parse(
-      readFileSync4(join5(home, "harness", "install-state.json"), "utf8")
+      readFileSync5(join5(home, "harness", "install-state.json"), "utf8")
     );
     return typeof state.prefix === "string" && state.prefix !== "" ? state.prefix : home;
   } catch {
@@ -1314,7 +1365,7 @@ function resolveShimPath(home) {
   let binDir = "";
   try {
     const state = JSON.parse(
-      readFileSync4(join5(home, "harness", "install-state.json"), "utf8")
+      readFileSync5(join5(home, "harness", "install-state.json"), "utf8")
     );
     binDir = typeof state.binDir === "string" ? state.binDir : "";
   } catch {
@@ -2451,11 +2502,11 @@ function startUpdateCheckSchedule(options) {
 }
 
 // src/store.ts
-import { mkdirSync as mkdirSync3, readFileSync as readFileSync5, renameSync as renameSync2, writeFileSync as writeFileSync3 } from "node:fs";
+import { mkdirSync as mkdirSync3, readFileSync as readFileSync6, renameSync as renameSync2, writeFileSync as writeFileSync3 } from "node:fs";
 import { dirname as dirname3 } from "node:path";
 function readDismissedVersion(file) {
   try {
-    const record = JSON.parse(readFileSync5(file, "utf8"));
+    const record = JSON.parse(readFileSync6(file, "utf8"));
     return typeof record.version === "string" && record.version !== "" ? record.version : null;
   } catch {
     return null;
