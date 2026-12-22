@@ -1,8 +1,46 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-21T23:40:15.066Z",
+  "generatedAt": "2026-12-22T13:55:35.158Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.68",
+      "commit": "395527d",
+      "releasedAt": "2026-12-22T13:22:50.000Z",
+      "notes": [
+        "fix(release): pass --repo to gh release upload so Windows in-place prune doesn't break upload",
+        "fix(win): resolve hoisted ws in worker-release-links and use platform-independent path checks in profile-release-links",
+        "feat(win): add win32-arm64 release matrix, fix node-pty ConPTY worker leak, use .NET SHA-256 in install.ps1",
+        "fix(install.ps1): anchor win-* SHA-256 regexes so install.sh's darwin-* pins cannot match (win installs failed hash verification)",
+        "fix(win-smoke): drop inherited pwsh 7 PSModulePath so Windows PowerShell 5.1 resolves Get-FileHash in install.ps1",
+        "fix(win-smoke): run ConPTY check in its own process (node-pty conout worker kept the smoke alive); bound install.ps1 child tree",
+        "fix(win): avoid VBScript reserved keyword sub and escape trailing backslashes in dsh-supervisor.vbs",
+        "fix(win-release): use pathToFileURL for dynamic imports; run verify-profile-bundles under Git Bash",
+        "feat(win): close remaining Windows runtime gaps (release update, drain, hidden task, win32 teardown)",
+        "test(win-smoke): exercise ConPTY, TUI launcher, agent policy/memory SQLite, install.ps1, schtasks; add win32-arm64 matrix",
+        "perf(win-pack): deduplicate redundant nested workspace symlinks before dereferencing; update creator docs 02 for native Windows",
+        "fix(win): never kill detached supervisor on stdin EOF (isTTY is undefined); log link buckets & supervisor logs on smoke fail",
+        "fix(win-ci): keep pnpm 11 hoisted across all steps, prune hoisted dev deps, fix cmd trampoline probe outer quotes",
+        "fix(win): review fixes — bsdtar ZIP64 pack/extract, pwsh policy precision, netsh route parse, cmd trampoline quoting, install.ps1 fast unzip & msvcp140_1",
+        "feat(prune): Node prune path for the Windows CI cells (junction-safe, fast)",
+        "perf(ci): prune and pack Windows release in place (no multi-GB stage copy)",
+        "perf(ci): hardlink Windows stage, faster zip level for large tree",
+        "fix(pack): skip nested node_modules when dereferencing links; drop broken links by default",
+        "fix(ci): bound robocopy retries (no 1e6 x 30s spin on a locked file)",
+        "fix(tui): use hoisted pnpm node_modules explicitly in copy-links mode",
+        "fix(pack): cycle-safe dereference of Windows workspace links (pnpm loops)",
+        "fix(ci): disable MSYS path conversion for robocopy flags",
+        "perf(ci): stage Windows release tree with native robocopy /MT",
+        "ci(windows): stage the workspace with the native dereference copier (faster than MSYS cp -a)",
+        "perf(tui): skip nested node_modules in copy-links mode (harness tree resolves deps)",
+        "fix(tui): dereference-copy workspace packages with cycle-safe copier for Windows",
+        "fix(lifecycle): make env path helpers platform-explicit for POSIX on Windows hosts",
+        "feat(release): W131 cross-platform Node lifecycle engine + Windows packaging/CI",
+        "fix(w129): Windows P0 shell policy, pwsh parity, crash fixes, and peer/network portability",
+        "fix(release): W130 probe Windows FMA via pwsh intrinsics when AVX2 detected",
+        "feat(release): W130 Windows runtime portability"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.64",
       "commit": "adbd03b",
@@ -591,27 +629,6 @@
         "test(sync): replicated-setting toggles, live-evidence heal, vector stability",
         "fix(sync): three-way base merge; only genuine concurrent edits conflict",
         "fix(sync): heal base-resolvable conflicts on load and skip no-op writes"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.21",
-      "commit": "6811158",
-      "releasedAt": "2026-12-07T20:46:03.000Z",
-      "notes": [
-        "fix(release): rebuild the provider-sync bundle and find esbuild in the hoisted store",
-        "perf(settings): parallel credential batches, delayed spinner, perf log",
-        "perf(picker): selection is instant; no loading row behind a live selection",
-        "fix(pool): durable key-pool actions; sync apply can no longer revert them",
-        "test(models): align key-truth and welcome tests with the shared usable/notice state",
-        "fix(sync): keep provider-key references off v1 peers",
-        "fix(ui): stabilise polled surfaces and route release identity through one source",
-        "fix(sync): carry referenced API-key refs with provider-keys",
-        "docs(maintenance): record the 2026-12 cleanup wave",
-        "chore(catalog): regenerate stale client slot catalog",
-        "chore(install): drop dead elapsed_human and parse tailscale status with node",
-        "chore(remote-connection): drop unused locale keys and page CSS",
-        "chore(connections-contract): drop unused Remote surface types and setup labels",
-        "fix(sync): keep device-local provider state on apply and refresh runtime"
       ]
     }
   ]
