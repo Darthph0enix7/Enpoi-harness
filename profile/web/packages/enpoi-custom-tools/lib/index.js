@@ -9,6 +9,9 @@ var MAX_COMMAND_CHARS = 8192;
 var MAX_PARAMS = 16;
 var MAX_DESCRIPTION_CHARS = 2e3;
 var MAX_NAME_CHARS = 64;
+function defaultCustomToolDialect(platform = process.platform) {
+  return platform === "win32" ? "pwsh" : "bash";
+}
 function isCustomToolId(value) {
   return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
 }
@@ -60,10 +63,15 @@ function parseCustomToolRecord(value) {
     });
   }
   if (params.length > MAX_PARAMS) return { error: `more than ${MAX_PARAMS} params` };
-  return { record: { id, name: name2, description, params, command } };
+  let dialect;
+  if (value.dialect !== void 0) {
+    if (value.dialect !== "bash" && value.dialect !== "pwsh") return { error: `unsupported dialect ${JSON.stringify(value.dialect)}` };
+    dialect = value.dialect;
+  }
+  return { record: { id, name: name2, description, params, command, ...dialect === void 0 ? {} : { dialect } } };
 }
-function shellQuote(value) {
-  return `'${value.replaceAll("'", "'\\''")}'`;
+function shellQuote(value, dialect = defaultCustomToolDialect()) {
+  return dialect === "pwsh" ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\\''")}'`;
 }
 function coerceParam(param, value) {
   if (value === void 0 || value === null) {
@@ -81,7 +89,9 @@ function coerceParam(param, value) {
   if (typeof value !== "boolean") return { error: `parameter "${param.name}" must be a boolean` };
   return { text: value ? "true" : "false" };
 }
-function renderCommand(record, args) {
+function renderCommand(record, args, dialect) {
+  const requested = typeof dialect === "string" ? dialect : dialect?.dialect;
+  const effective = requested ?? record.dialect ?? defaultCustomToolDialect();
   const values = isRecord(args) ? args : {};
   const byName = new Map(record.params.map((param) => [param.name, param]));
   const rendered = record.command.replace(/\{\{([a-z0-9-]+)\}\}/g, (_match, name2) => {
@@ -89,7 +99,7 @@ function renderCommand(record, args) {
     if (param === void 0) return `\0unknown:${name2}\0`;
     const coerced = coerceParam(param, values[name2]);
     if (coerced.error !== void 0) return `\0error:${coerced.error}\0`;
-    return shellQuote(coerced.text ?? "");
+    return shellQuote(coerced.text ?? "", effective);
   });
   const unknown = rendered.match(/\u0000unknown:([a-z0-9-]+)\u0000/);
   if (unknown !== null) return { error: `command references unknown parameter "${unknown[1]}"` };

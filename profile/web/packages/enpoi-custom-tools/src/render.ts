@@ -35,6 +35,9 @@ export interface CustomToolParam {
   description: string
 }
 
+/** Shell dialect a custom-tool command template targets. */
+export type CustomToolDialect = 'bash' | 'pwsh'
+
 /** One operator-authored tool record. */
 export interface CustomToolRecord {
   id: string
@@ -42,6 +45,13 @@ export interface CustomToolRecord {
   description: string
   params: CustomToolParam[]
   command: string
+  /** Optional target shell dialect; defaults from the host platform. */
+  dialect?: CustomToolDialect
+}
+
+/** Default shell dialect for the active platform (`pwsh` on Windows, `bash` elsewhere). */
+export function defaultCustomToolDialect(platform: NodeJS.Platform = process.platform): CustomToolDialect {
+  return platform === 'win32' ? 'pwsh' : 'bash'
 }
 
 /** Kebab-case tool id (`[a-z0-9]+(-[a-z0-9]+)*`). */
@@ -109,12 +119,22 @@ export function parseCustomToolRecord(value: unknown): { record?: CustomToolReco
     })
   }
   if (params.length > MAX_PARAMS) return { error: `more than ${MAX_PARAMS} params` }
-  return { record: { id, name, description, params, command } }
+  let dialect: CustomToolDialect | undefined
+  if (value.dialect !== undefined) {
+    if (value.dialect !== 'bash' && value.dialect !== 'pwsh') return { error: `unsupported dialect ${JSON.stringify(value.dialect)}` }
+    dialect = value.dialect
+  }
+  return { record: { id, name, description, params, command, ...dialect === undefined ? {} : { dialect } } }
 }
 
-/** POSIX single-quote one value: the only quoting this renderer emits. */
-export function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`
+/**
+ * Single-quote one value for the target shell dialect: POSIX `'\''` escaping
+ * for bash, PowerShell `''` escaping for pwsh.
+ */
+export function shellQuote(value: string, dialect: CustomToolDialect = defaultCustomToolDialect()): string {
+  return dialect === 'pwsh'
+    ? `'${value.replaceAll("'", "''")}'`
+    : `'${value.replaceAll("'", "'\\''")}'`
 }
 
 /** One parameter value coerced to its declared type, or the failure. */
@@ -135,13 +155,25 @@ function coerceParam(param: CustomToolParam, value: unknown): { text?: string; e
   return { text: value ? 'true' : 'false' }
 }
 
+/** Options accepted by {@link renderCommand}. */
+export interface RenderCommandOptions {
+  dialect?: CustomToolDialect
+}
+
 /**
  * Render one command template with shell-quoted parameter values.
  * @param record - the tool record.
  * @param args - validated model arguments.
+ * @param dialect - explicit dialect or `{ dialect }` (defaults to the record's dialect, then the platform default).
  * @returns the rendered command, or the first problem.
  */
-export function renderCommand(record: CustomToolRecord, args: unknown): { command?: string; error?: string } {
+export function renderCommand(
+  record: CustomToolRecord,
+  args: unknown,
+  dialect?: CustomToolDialect | RenderCommandOptions,
+): { command?: string; error?: string } {
+  const requested = typeof dialect === 'string' ? dialect : dialect?.dialect
+  const effective = requested ?? record.dialect ?? defaultCustomToolDialect()
   const values = isRecord(args) ? args : {}
   const byName = new Map(record.params.map(param => [param.name, param]))
   const rendered = record.command.replace(/\{\{([a-z0-9-]+)\}\}/g, (_match, name: string) => {
@@ -149,7 +181,7 @@ export function renderCommand(record: CustomToolRecord, args: unknown): { comman
     if (param === undefined) return `\u0000unknown:${name}\u0000`
     const coerced = coerceParam(param, values[name])
     if (coerced.error !== undefined) return `\u0000error:${coerced.error}\u0000`
-    return shellQuote(coerced.text ?? '')
+    return shellQuote(coerced.text ?? '', effective)
   })
   const unknown = rendered.match(/\u0000unknown:([a-z0-9-]+)\u0000/)
   if (unknown !== null) return { error: `command references unknown parameter "${unknown[1]}"` }

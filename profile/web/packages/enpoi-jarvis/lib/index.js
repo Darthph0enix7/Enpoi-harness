@@ -395,6 +395,66 @@ var DEFAULT_READ_ONLY_COMMANDS = [
   "basename",
   "dirname"
 ];
+var DEFAULT_PWSH_READ_ONLY_COMMANDS = [
+  ...DEFAULT_READ_ONLY_COMMANDS,
+  "Get-ChildItem",
+  "Get-Content",
+  "Get-Item",
+  "Get-ItemProperty",
+  "Get-Location",
+  "Get-Process",
+  "Get-Date",
+  "Get-Command",
+  "Get-Help",
+  "Get-Member",
+  "Get-FileHash",
+  "Get-Acl",
+  "Get-PSDrive",
+  "Get-Volume",
+  "Get-ComputerInfo",
+  "Get-CimInstance",
+  "Get-WmiObject",
+  "Select-String",
+  "Select-Object",
+  "Where-Object",
+  "Sort-Object",
+  "Measure-Object",
+  "Format-Table",
+  "Format-List",
+  "Format-Wide",
+  "Out-String",
+  "Out-Host",
+  "Out-Default",
+  "Test-Path",
+  "Resolve-Path",
+  "Split-Path",
+  "Join-Path",
+  "ConvertFrom-Json",
+  "ConvertTo-Json",
+  "Write-Output",
+  "Write-Host",
+  "Write-Verbose",
+  "Get-Unique",
+  "Group-Object",
+  "Compare-Object",
+  // Common Windows command/alias spellings (read-only).
+  "dir",
+  "type",
+  "findstr",
+  "where",
+  "gci",
+  "gc",
+  "gi",
+  "gps",
+  "ls",
+  "cat",
+  "select",
+  "sort",
+  "measure",
+  "ft",
+  "fl",
+  "sls"
+];
 var SHELL_TOOLS = /* @__PURE__ */ new Set(["bash", "pwsh", "shell", "run_shell"]);
 var WRITE_CLASS_TOOLS = [
   "edit",
@@ -461,10 +521,11 @@ function parseRedirect(command, index) {
 function parseRedirectTarget(command, cursor) {
   while (command[cursor] === " " || command[cursor] === "	") cursor += 1;
   const rest = command.slice(cursor);
-  if (rest.startsWith("/dev/null")) {
-    const after = command[cursor + "/dev/null".length];
-    if (after === void 0 || /[\s;|&)]/u.test(after)) {
-      return { next: cursor + "/dev/null".length };
+  for (const target of ["/dev/null", "$null"]) {
+    if (rest.slice(0, target.length).toLowerCase() !== target) continue;
+    const after = command[cursor + target.length];
+    if (after === void 0 || /[\s;|&)\r\n]/u.test(after)) {
+      return { next: cursor + target.length };
     }
   }
   return { next: cursor, problem: "shell redirect" };
@@ -586,7 +647,10 @@ function splitShellSegments(command) {
   void tokenQuoted;
   return { segments };
 }
-function segmentProblem(tokens, command, args, allowed, depth = 0) {
+function isAllowlisted(raw, allowed, dialect) {
+  return allowed.has(dialect === "pwsh" ? raw.toLowerCase() : raw);
+}
+function segmentProblem(tokens, command, args, allowed, dialect = "posix", depth = 0) {
   if (depth > 4) return "nested command depth exceeded";
   if (command === "tee") return "tee writes files";
   if (command === "find") {
@@ -705,8 +769,8 @@ function segmentProblem(tokens, command, args, allowed, depth = 0) {
     if (child === void 0) return void 0;
     const childArgs = args.slice(cursor + 1);
     const raw = child.includes("/") ? child.slice(child.lastIndexOf("/") + 1) : child;
-    if (!allowed.has(raw)) return `unknown command ${raw}`;
-    return segmentProblem(tokens, raw, childArgs, allowed, depth + 1);
+    if (!isAllowlisted(raw, allowed, dialect)) return `unknown command ${raw}`;
+    return segmentProblem(tokens, dialect === "pwsh" ? raw.toLowerCase() : raw, childArgs, allowed, dialect, depth + 1);
   }
   if (command === "xargs") {
     let cursor = 0;
@@ -738,19 +802,21 @@ function segmentProblem(tokens, command, args, allowed, depth = 0) {
     const child = args[cursor] ?? "echo";
     const childArgs = args.slice(cursor + 1);
     const raw = child.includes("/") ? child.slice(child.lastIndexOf("/") + 1) : child;
-    if (!allowed.has(raw)) return `unknown command ${raw}`;
-    return segmentProblem(tokens, raw, childArgs, allowed, depth + 1);
+    if (!isAllowlisted(raw, allowed, dialect)) return `unknown command ${raw}`;
+    return segmentProblem(tokens, dialect === "pwsh" ? raw.toLowerCase() : raw, childArgs, allowed, dialect, depth + 1);
   }
   void tokens;
   return void 0;
 }
-function classifyShellCommand(command, allowedCommands = DEFAULT_READ_ONLY_COMMANDS) {
+function classifyShellCommand(command, allowedCommands = DEFAULT_READ_ONLY_COMMANDS, dialect = "posix") {
   const trimmed = command.trim();
   if (trimmed === "") return { readOnly: false, reason: "empty shell command" };
   const split = splitShellSegments(trimmed);
   if (split.problem !== void 0) return { readOnly: false, reason: split.problem };
   if (split.segments.length === 0) return { readOnly: false, reason: "no command" };
-  const allowed = new Set(allowedCommands.map((name2) => name2.trim()).filter((name2) => name2 !== ""));
+  const usePwshRules = dialect === "pwsh";
+  const source = usePwshRules || allowedCommands === DEFAULT_READ_ONLY_COMMANDS ? [...DEFAULT_PWSH_READ_ONLY_COMMANDS, ...allowedCommands] : allowedCommands;
+  const allowed = new Set(source.map((name2) => dialect === "pwsh" ? name2.trim().toLowerCase() : name2.trim()).filter((name2) => name2 !== ""));
   for (const segment of split.segments) {
     let cursor = 0;
     while (cursor < segment.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(segment[cursor] ?? "")) cursor += 1;
@@ -758,8 +824,9 @@ function classifyShellCommand(command, allowedCommands = DEFAULT_READ_ONLY_COMMA
     if (first === void 0) return { readOnly: false, reason: "assignment-only command" };
     const rawCommand = first.includes("/") ? first.slice(first.lastIndexOf("/") + 1) : first;
     const args = segment.slice(cursor + 1);
-    if (!allowed.has(rawCommand)) return { readOnly: false, reason: `unknown command ${rawCommand}` };
-    const problem = segmentProblem(segment, rawCommand, args, allowed);
+    if (!isAllowlisted(rawCommand, allowed, dialect)) return { readOnly: false, reason: `unknown command ${rawCommand}` };
+    const commandName = dialect === "pwsh" ? rawCommand.toLowerCase() : rawCommand;
+    const problem = segmentProblem(segment, commandName, args, allowed, dialect);
     if (problem !== void 0) return { readOnly: false, reason: problem };
   }
   return { readOnly: true, reason: "read-only command chain" };
@@ -793,7 +860,8 @@ function classifyToolCall(call, settings = {}) {
   if (SHELL_TOOLS.has(name2)) {
     const command = shellCommandOf(call.arguments);
     if (command === void 0) return { writeClass: true, reason: "shell call without a readable command" };
-    const parsed = classifyShellCommand(command, settings.readOnlyCommands ?? DEFAULT_READ_ONLY_COMMANDS);
+    const dialect = name2 === "pwsh" ? "pwsh" : "posix";
+    const parsed = classifyShellCommand(command, settings.readOnlyCommands ?? DEFAULT_READ_ONLY_COMMANDS, dialect);
     return { writeClass: !parsed.readOnly, reason: `shell: ${parsed.reason}` };
   }
   if (WRITE_CLASS_SET.has(name2)) return { writeClass: true, reason: "write-class tool" };
@@ -4910,7 +4978,7 @@ import { join as join5, resolve as resolve2 } from "node:path";
 // src/preset.ts
 import { existsSync as existsSync5, mkdirSync as mkdirSync4, readFileSync as readFileSync3, renameSync as renameSync3, watch, writeFileSync as writeFileSync3 } from "node:fs";
 import { homedir } from "node:os";
-import { join as join4, resolve } from "node:path";
+import { join as join4, posix, resolve, win32 } from "node:path";
 
 // src/memory.ts
 import { createHash as createHash3, randomUUID as randomUUID3 } from "node:crypto";
@@ -6974,8 +7042,34 @@ function rawResult(raw) {
 // src/preset.ts
 function expandHomePath(path) {
   if (path === "~") return homedir();
-  if (path.startsWith("~/")) return join4(homedir(), path.slice(2));
+  if (path.startsWith("~/") || path.startsWith("~\\")) return join4(homedir(), path.slice(2));
   return path;
+}
+function jarvisShellDialect(command, platform = process.platform) {
+  const base = command.trim().toLowerCase().replace(/\\/gu, "/").split("/").pop()?.replace(/\.exe$/u, "") ?? "";
+  if (base === "pwsh" || base === "powershell") return "pwsh";
+  if (base === "bash" || base === "sh") return "bash";
+  return platform === "win32" ? "pwsh" : "bash";
+}
+function quoteShellValue(value, dialect) {
+  return dialect === "pwsh" ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\\''")}'`;
+}
+function renderJarvisTemplate(template, args, dialect = process.platform === "win32" ? "pwsh" : "bash") {
+  return template.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/gu, (match, key) => {
+    if (!(key in args)) return match;
+    return quoteShellValue(String(args[key] ?? ""), dialect);
+  });
+}
+function isPathWithin(root, candidate, platform = process.platform) {
+  const api = platform === "win32" ? win32 : posix;
+  const normalizedRoot = platform === "win32" ? root.toLowerCase() : root;
+  const normalizedCandidate = platform === "win32" ? candidate.toLowerCase() : candidate;
+  const rel = api.relative(normalizedRoot, normalizedCandidate);
+  if (rel === "" || api.isAbsolute(rel)) return false;
+  return rel !== ".." && !rel.startsWith(`..${api.sep}`);
+}
+function defaultJarvisToolCommand(platform = process.platform) {
+  return platform === "win32" ? "pwsh" : "bash";
 }
 function dshHomePath() {
   return process.env.DSH_HOME ?? join4(homedir(), ".dsh");
@@ -7328,7 +7422,7 @@ function registerPresetSkillTool(ctx, skillsDir) {
       if (description.length === 0) throw new Error("skill description must not be empty");
       const raw = String(args.content ?? "");
       const dir = resolve(skillsDir, name2);
-      if (!dir.startsWith(`${resolve(skillsDir)}/`) && dir !== resolve(skillsDir)) throw new Error("skill path escapes the skills directory");
+      if (!isPathWithin(resolve(skillsDir), dir)) throw new Error("skill path escapes the skills directory");
       mkdirSync4(dir, { recursive: true });
       const body = raw.trimStart().startsWith("---\n") ? raw : `---
 name: ${name2}
@@ -7347,15 +7441,6 @@ ${raw}`;
       }
       return { path: file, name: name2 };
     }
-  });
-}
-function quotePosix(value) {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
-function renderTemplate(template, args) {
-  return template.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/gu, (match, key) => {
-    if (!(key in args)) return match;
-    return quotePosix(String(args[key] ?? ""));
   });
 }
 function readToolManifest(toolsDir) {
@@ -7397,6 +7482,11 @@ function readToolManifest(toolsDir) {
       }
       seen.add(toolName);
       const args = Array.isArray(r.args) ? r.args.map(String) : [];
+      const rawDialect = typeof r.dialect === "string" ? r.dialect.trim().toLowerCase() : "";
+      if (rawDialect !== "" && rawDialect !== "bash" && rawDialect !== "pwsh") {
+        errors.push(`${id}: unsupported dialect ${String(r.dialect)}`);
+        continue;
+      }
       const params = {};
       if (typeof r.params === "object" && r.params !== null && !Array.isArray(r.params)) {
         for (const [key, value] of Object.entries(r.params)) {
@@ -7411,7 +7501,17 @@ function readToolManifest(toolsDir) {
         }
       }
       const timeoutMs = typeof r.timeoutMs === "number" && Number.isFinite(r.timeoutMs) && r.timeoutMs > 0 ? Math.min(r.timeoutMs, 6e5) : 6e4;
-      tools.push({ id, name: toolName, description, command, args, params, timeoutMs, readOnly: r.readOnly === true });
+      tools.push({
+        id,
+        name: toolName,
+        description,
+        command,
+        args,
+        params,
+        timeoutMs,
+        readOnly: r.readOnly === true,
+        ...rawDialect === "" ? {} : { dialect: rawDialect }
+      });
     }
     return { tools, errors };
   } catch (error) {
@@ -7484,7 +7584,8 @@ ${v.stderr.trimEnd()}`);
       },
       isConcurrencySafe: () => true,
       async execute(args, exec) {
-        const command = [tool.command, ...tool.args ?? []].map((part) => renderTemplate(part, args)).join(" ");
+        const dialect = tool.dialect ?? jarvisShellDialect(tool.command);
+        const command = [tool.command, ...tool.args ?? []].map((part) => renderJarvisTemplate(part, args, dialect)).join(" ");
         const value = { command, exitCode: null, signal: null, timedOut: false, stdout: "", stderr: "", error: "" };
         const executor = shell();
         if (executor === void 0) {
@@ -8111,9 +8212,9 @@ function skillFileIn(dir, name2) {
   const root = resolve2(dir);
   const dirCandidate = resolve2(root, safe);
   const dirFile = join5(dirCandidate, "SKILL.md");
-  if (dirFile.startsWith(`${root}/`) && existsSync6(dirFile)) return dirFile;
+  if (isPathWithin(root, dirFile) && existsSync6(dirFile)) return dirFile;
   const flat = resolve2(root, `${safe}.md`);
-  if (flat.startsWith(`${root}/`) && existsSync6(flat)) return flat;
+  if (isPathWithin(root, flat) && existsSync6(flat)) return flat;
   return void 0;
 }
 function emitFsObserved(ctx, file) {
@@ -8411,7 +8512,7 @@ var JarvisAdmin = class {
     const raw = typeof request.content === "string" ? request.content : "";
     const root = resolve2(this.deps.skillsDir);
     const dir = resolve2(root, name2);
-    if (!dir.startsWith(`${root}/`)) return { ok: false, reason: "skill path escapes the skills directory" };
+    if (!isPathWithin(root, dir)) return { ok: false, reason: "skill path escapes the skills directory" };
     try {
       mkdirSync5(dir, { recursive: true });
       const body = raw.trimStart().startsWith("---\n") ? raw : `---
@@ -8439,8 +8540,8 @@ ${raw}`;
     const dir = resolve2(root, safe);
     const flat = resolve2(root, `${safe}.md`);
     let target;
-    if (dir.startsWith(`${root}/`) && existsSync6(join5(dir, "SKILL.md"))) target = dir;
-    else if (flat.startsWith(`${root}/`) && existsSync6(flat)) target = flat;
+    if (isPathWithin(root, dir) && existsSync6(join5(dir, "SKILL.md"))) target = dir;
+    else if (isPathWithin(root, flat) && existsSync6(flat)) target = flat;
     if (target === void 0) return { ok: false, reason: `no skill named "${safe}"` };
     try {
       rmSync(target, { recursive: true, force: true });
@@ -8534,7 +8635,7 @@ ${raw}`;
     if (scriptName !== "" && typeof request.script === "string") {
       const dir = resolve2(this.deps.toolsDir);
       const scriptPath = resolve2(dir, scriptName);
-      if (!scriptPath.startsWith(`${dir}/`)) return { ok: false, reason: "script path escapes the tools directory" };
+      if (!isPathWithin(dir, scriptPath)) return { ok: false, reason: "script path escapes the tools directory" };
       try {
         mkdirSync5(dir, { recursive: true });
         writeFileSync4(scriptPath, request.script, { mode: 493 });
@@ -8544,9 +8645,12 @@ ${raw}`;
       }
     }
     const args = Array.isArray(request.args) ? request.args.map(String) : [];
-    const command = (typeof request.command === "string" ? request.command.trim() : "") || (scriptName !== "" ? "bash" : "");
+    const defaultCommand = defaultJarvisToolCommand();
+    const command = (typeof request.command === "string" ? request.command.trim() : "") || (scriptName !== "" ? defaultCommand : "");
     if (command === "") return { ok: false, reason: "a tool needs a command (or a script file)" };
-    const finalArgs = command === "bash" && scriptName !== "" && args.length === 0 ? [scriptName] : args;
+    const shellCommand = command.toLowerCase().replace(/\.exe$/u, "");
+    const isShellCommand = shellCommand === "bash" || shellCommand === "pwsh" || shellCommand === "powershell";
+    const finalArgs = isShellCommand && scriptName !== "" && args.length === 0 ? [scriptName] : args;
     const params = {};
     if (request.params !== null && typeof request.params === "object" && !Array.isArray(request.params)) {
       for (const [key, value] of Object.entries(request.params)) {
@@ -12087,7 +12191,7 @@ function defaultPeerPairingsPath(env = process.env) {
 function expandWorkspace(value, home) {
   const trimmed = value.trim();
   if (trimmed === "~") return normalize2(home);
-  if (trimmed.startsWith("~/")) return normalize2(resolve3(home, trimmed.slice(2)));
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) return normalize2(resolve3(home, trimmed.slice(2)));
   return isAbsolute2(trimmed) ? normalize2(trimmed) : normalize2(resolve3(home, trimmed));
 }
 function resolvePeerPolicy(settings, options = {}) {
@@ -12503,7 +12607,7 @@ var Config = Schema.object({
 });
 function expandHome(path) {
   if (path === "~") return homedir4();
-  if (path.startsWith("~/")) return join8(homedir4(), path.slice(2));
+  if (path.startsWith("~/") || path.startsWith("~\\")) return join8(homedir4(), path.slice(2));
   return path;
 }
 function dshHome() {

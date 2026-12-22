@@ -124,6 +124,76 @@ function defaultSpawn(entry: string, env: NodeJS.ProcessEnv): EmbedderChild {
   return child as unknown as EmbedderChild
 }
 
+/** Timeout bound for the Windows PowerShell RSS probe. */
+export const WINDOWS_RSS_TIMEOUT_MS = 5000
+/** Minimum interval between per-PID PowerShell RSS probes (watchdog ticks are 1 s). */
+export const WINDOWS_RSS_MIN_INTERVAL_MS = 5000
+
+/** External command runner used by {@link createWindowsRssProbe}. */
+export type ProbeExec = (file: string, args: readonly string[]) => Promise<string>
+
+/** Options for {@link createWindowsRssProbe}. */
+export interface WindowsRssProbeOptions {
+  timeoutMs?: number
+  minIntervalMs?: number
+  now?: () => number
+}
+
+/**
+ * Build a cached, timeout-bound Windows sidecar RSS probe. A watchdog tick
+ * faster than `minIntervalMs` reuses the in-flight/last result instead of
+ * spawning PowerShell again, and a hung probe resolves `undefined` at the
+ * timeout so it can never wedge the watchdog.
+ */
+export function createWindowsRssProbe(
+  exec: ProbeExec,
+  options: WindowsRssProbeOptions = {},
+): (pid: number) => Promise<number | undefined> {
+  const timeoutMs = options.timeoutMs ?? WINDOWS_RSS_TIMEOUT_MS
+  const minIntervalMs = options.minIntervalMs ?? WINDOWS_RSS_MIN_INTERVAL_MS
+  const now = options.now ?? Date.now
+  const cache = new Map<number, { at: number; value: Promise<number | undefined> }>()
+  return (pid: number): Promise<number | undefined> => {
+    const at = now()
+    const cached = cache.get(pid)
+    if (cached !== undefined && at >= cached.at && at - cached.at < minIntervalMs) return cached.value
+    if (cache.size > 16) {
+      for (const [key, entry] of cache) {
+        if (key !== pid && Math.abs(at - entry.at) >= minIntervalMs) cache.delete(key)
+      }
+    }
+    const value = new Promise<number | undefined>((resolve) => {
+      let settled = false
+      const finish = (rss: number | undefined): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(rss)
+      }
+      const timer = setTimeout(() => { finish(undefined) }, timeoutMs)
+      timer.unref?.()
+      Promise.resolve()
+        .then(() => exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).WorkingSet64`]))
+        .then(
+          (out) => {
+            const bytes = Number(out.trim())
+            finish(Number.isFinite(bytes) ? bytes / 1024 / 1024 : undefined)
+          },
+          () => { finish(undefined) },
+        )
+    })
+    cache.set(pid, { at, value })
+    return value
+  }
+}
+
+const defaultWindowsRssProbe = createWindowsRssProbe((file, args) => new Promise<string>((resolve, reject) => {
+  execFile(file, [...args], { timeout: WINDOWS_RSS_TIMEOUT_MS, windowsHide: true }, (error, stdout) => {
+    if (error === null) resolve(stdout)
+    else reject(error instanceof Error ? error : new Error('sidecar process error'))
+  })
+}))
+
 async function defaultReadRss(pid: number): Promise<number | undefined> {
   try {
     if (process.platform === 'linux') {
@@ -132,13 +202,11 @@ async function defaultReadRss(pid: number): Promise<number | undefined> {
       return match?.[1] === undefined ? undefined : Number(match[1]) / 1024
     }
     if (process.platform === 'darwin') {
-      const out = await new Promise<string>((resolve, reject) => execFile('ps', ['-o', 'rss=', '-p', String(pid)], (error, stdout) => { if (error === null) resolve(stdout); else reject(error instanceof Error ? error : new Error('sidecar process error')) }))
+      const out = await new Promise<string>((resolve, reject) => execFile('ps', ['-o', 'rss=', '-p', String(pid)], { timeout: 5000 }, (error, stdout) => { if (error === null) resolve(stdout); else reject(error instanceof Error ? error : new Error('sidecar process error')) }))
       const kb = Number(out.trim())
       return Number.isFinite(kb) ? kb / 1024 : undefined
     }
-    const out = await new Promise<string>((resolve, reject) => execFile('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).WorkingSet64`], (error, stdout) => { if (error === null) resolve(stdout); else reject(error instanceof Error ? error : new Error('sidecar process error')) }))
-    const bytes = Number(out.trim())
-    return Number.isFinite(bytes) ? bytes / 1024 / 1024 : undefined
+    return await defaultWindowsRssProbe(pid)
   } catch {
     return undefined
   }

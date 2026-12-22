@@ -3,11 +3,22 @@
  * application, crash recovery. Never seals on unexpected error.
  */
 
-import { mkdir, readFile, appendFile, writeFile, rename } from 'node:fs/promises'
-import { join, dirname } from 'node:path'
+import { mkdir, readFile, appendFile, writeFile, rename, cp, rm } from 'node:fs/promises'
+import { join, dirname, basename } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { sha256Of } from './blob-store'
 import type { BlobStore } from './blob-store'
+
+/** Move a file across volumes with a copy+unlink fallback (`rename` raises EXDEV). */
+async function movePath(from: string, to: string): Promise<void> {
+  try {
+    await rename(from, to)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== 'EXDEV') throw error
+    await cp(from, to, { recursive: true, force: true })
+    await rm(from, { recursive: true, force: true })
+  }
+}
 
 export interface WalIntent {
   kind: 'intent'
@@ -84,15 +95,15 @@ export class RevertExecutor {
     await mkdir(dir, { recursive: true })
     const tmp = join(dir, `.fr-tmp-${randomUUID()}`)
     await writeFile(tmp, bytes)
-    await rename(tmp, targetPath)
+    await movePath(tmp, targetPath)
   }
 
   /** Move a file to the trash staging area; unique dest (uuid) prevents collisions. */
   async trash(targetPath: string, sessionId: string): Promise<string> {
     const destDir = join(this.opts.trashRoot, sessionId, String(Date.now()))
     await mkdir(destDir, { recursive: true })
-    const dest = join(destDir, `${randomUUID()}-${targetPath.split('/').pop() ?? 'file'}`)
-    await rename(targetPath, dest)
+    const dest = join(destDir, `${randomUUID()}-${basename(targetPath) || 'file'}`)
+    await movePath(targetPath, dest)
     return dest
   }
 

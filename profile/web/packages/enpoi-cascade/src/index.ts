@@ -39,9 +39,10 @@ export const name = 'enpoi-cascade'
 // Minimal file diagnostics — the Cordis logger only buffers (no console sink).
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { homedir } from 'node:os'
 function diag(line: string): void {
   try {
-    const home = process.env.DSH_HOME ?? process.env.HOME ?? '/tmp'
+    const home = process.env.DSH_HOME ?? homedir()
     const dir = home.endsWith('.dsh') ? home : join(home, '.dsh')
     mkdirSync(join(dir, 'logs'), { recursive: true })
     appendFileSync(join(dir, 'logs', 'enpoi-cascade.log'), `${new Date().toISOString()} ${line}\n`)

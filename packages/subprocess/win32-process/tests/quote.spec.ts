@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildCommandLine, quoteArg } from '../src/process.ts'
+import { buildBatchCommandLine, buildCommandLine, isWindowsBatchFile, quoteArg, quoteBatchArgument } from '../src/process.ts'
 
 const isWin32 = process.platform === 'win32'
 
@@ -61,5 +61,34 @@ describe.skipIf(!isWin32)('CommandLineToArgvW round-trip', () => {
     }
     const argv = ['', 'a', 'a b', 'a"b', 'a\\b', 'a b\\', 'a b\\\\', 'a\\\\"b']
     expect(parse(buildCommandLine('prog.exe', argv))).toEqual(['prog.exe', ...argv])
+  })
+})
+
+describe('Windows batch trampoline quoting', () => {
+  it('detects .cmd/.bat case-insensitively', () => {
+    expect(isWindowsBatchFile('C:\\tools\\npx.CMD')).toBe(true)
+    expect(isWindowsBatchFile('run.Bat')).toBe(true)
+    expect(isWindowsBatchFile('tool.exe')).toBe(false)
+    expect(isWindowsBatchFile('cmd')).toBe(false)
+  })
+
+  it('escapes cmd.exe metacharacters and percent expansion', () => {
+    expect(quoteBatchArgument('plain')).toBe('"plain"')
+    expect(quoteBatchArgument('a b')).toBe('"a b"')
+    expect(quoteBatchArgument('a&b|c<d>e')).toBe('"a^&b^|c^<d^>e"')
+    expect(quoteBatchArgument('(x)!y^z')).toBe('"^(x^)^!y^^z"')
+    expect(quoteBatchArgument('100%PATH%')).toBe('"100%%PATH%%"')
+    expect(quoteBatchArgument('say "hi"')).toBe('"say \\"hi\\""')
+    expect(quoteBatchArgument('trail\\')).toBe('"trail\\\\"')
+  })
+
+  it('builds a safe cmd.exe /d /s /c command line', () => {
+    const line = buildBatchCommandLine('C:\\Program Files\\tool.cmd', ['a b', 'x&y'], 'C:\\Windows\\System32\\cmd.exe')
+    expect(line).toBe(
+      'C:\\Windows\\System32\\cmd.exe /d /s /c ""C:\\Program Files\\tool.cmd" "a b" "x^&y""',
+    )
+    expect(buildCommandLine('C:\\tool\\run.bat', ['x'])).toBe(
+      'cmd.exe /d /s /c ""C:\\tool\\run.bat" "x""',
+    )
   })
 })

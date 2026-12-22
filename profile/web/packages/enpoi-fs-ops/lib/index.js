@@ -134,12 +134,28 @@ init_errors();
 import Schema from "@deepseek-ai/schemastery";
 import { join, dirname, basename, resolve, isAbsolute, relative } from "node:path";
 import { homedir } from "node:os";
-import { mkdir, rename, stat, writeFile, rm, open, readFile, readdir, access } from "node:fs/promises";
+import { mkdir, rename, stat, writeFile, rm, open, readFile, readdir, access, cp } from "node:fs/promises";
 import { randomUUID, createHash } from "node:crypto";
 import { dshHomePath } from "@deepseek-ai/dsh-home-paths";
 import { isSkillName } from "@deepseek-ai/dsh-skill";
 var name = "enpoi-fs-ops";
 var inject = ["webServer", "sessions"];
+var WINDOWS_RESERVED_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/iu;
+function isWindowsReservedName(name2) {
+  return WINDOWS_RESERVED_NAME.test(name2.trim());
+}
+function normalizePathSeparators(path, platform = process.platform) {
+  return platform === "win32" ? path.replace(/\//gu, "\\") : path.replace(/\\/gu, "/");
+}
+async function movePath(from, to) {
+  try {
+    await rename(from, to);
+  } catch (error) {
+    if (error?.code !== "EXDEV") throw error;
+    await cp(from, to, { recursive: true, force: true });
+    await rm(from, { recursive: true, force: true });
+  }
+}
 function trashRoot() {
   return dshHomePath("trash", "sidebar");
 }
@@ -172,7 +188,7 @@ async function writeFileAtomic(target, bytes, mode) {
     await handle.sync();
     await handle.close();
     handle = void 0;
-    await rename(tmp, target);
+    await movePath(tmp, target);
   } catch (error) {
     if (handle !== void 0) await handle.close().catch(() => {
     });
@@ -227,7 +243,7 @@ async function directoryExists(path) {
 }
 function requireSkillName(payload) {
   const name2 = requireString(payload, "name");
-  if (!isSkillName(name2)) {
+  if (!isSkillName(name2) || isWindowsReservedName(name2)) {
     throw new FsOpsError("bad-request", `invalid skill name "${name2}": expected kebab-case ([a-z0-9]+(-[a-z0-9]+)*)`, 400);
   }
   return name2;
@@ -616,7 +632,7 @@ async function trashSkill(entry) {
   const dest = join(dshHomePath("trash", "skills"), `${Date.now()}-${randomUUID()}-${basename(entry.rootPath)}`);
   try {
     await mkdir(dirname(dest), { recursive: true });
-    await rename(entry.rootPath, dest);
+    await movePath(entry.rootPath, dest);
   } catch (error) {
     throw new FsOpsError("fs-error", `cannot delete skill "${entry.name}": ${error instanceof Error ? error.message : String(error)}`, 400);
   }
@@ -670,10 +686,11 @@ function requireString(payload, key) {
   return value;
 }
 function requireAbsolute(path) {
-  if (!isAbsolute(path)) {
+  const normalized = normalizePathSeparators(path);
+  if (!isAbsolute(normalized)) {
     throw new FsOpsError("fs-error", `"${path}" is not an absolute path`, 400);
   }
-  return resolve(path);
+  return resolve(normalized);
 }
 function settingsDocument(ctx) {
   const path = ctx.get("settings")?.documentPath;
@@ -687,7 +704,7 @@ function insideSettingsRoot(document, path) {
 }
 var MAX_LIST_ENTRIES = 2e3;
 function requireWorkspacePath(payload, sessions, key = "path") {
-  const raw = requireString(payload, key);
+  const raw = normalizePathSeparators(requireString(payload, key));
   if (isAbsolute(raw)) return resolve(raw);
   return resolve(cwdOf(payload, sessions), raw);
 }
@@ -698,7 +715,7 @@ function optionalWorkspacePath(payload, sessions, key = "path") {
   return requireWorkspacePath(payload, sessions, key);
 }
 function requireValidName(name2) {
-  if (name2 === "" || name2 === "." || name2 === ".." || name2.includes("/") || name2.includes("\\")) {
+  if (name2 === "" || name2 === "." || name2 === ".." || name2.includes("/") || name2.includes("\\") || name2.includes(":") || /[. ]$/u.test(name2) || isWindowsReservedName(name2)) {
     throw new FsOpsError("bad-request", `invalid name "${name2}"`, 400);
   }
   return name2;
@@ -783,7 +800,7 @@ function apply(ctx, config) {
       }
       try {
         await mkdir(dirname(to), { recursive: true });
-        await rename(from, to);
+        await movePath(from, to);
       } catch (error) {
         throw new FsOpsError("fs-error", `cannot rename "${from}" \u2192 "${to}": ${error instanceof Error ? error.message : String(error)}`, 400);
       }
@@ -798,7 +815,7 @@ function apply(ctx, config) {
       const destDir = join(trashRoot(), `${Date.now()}-${randomUUID()}-${basename(path)}`);
       try {
         await mkdir(dirname(destDir), { recursive: true });
-        await rename(path, destDir);
+        await movePath(path, destDir);
       } catch (error) {
         throw new FsOpsError("fs-error", `cannot delete "${path}": ${error instanceof Error ? error.message : String(error)}`, 400);
       }
@@ -1223,5 +1240,7 @@ export {
   FsOpsError,
   apply,
   inject,
-  name
+  isWindowsReservedName,
+  name,
+  normalizePathSeparators
 };

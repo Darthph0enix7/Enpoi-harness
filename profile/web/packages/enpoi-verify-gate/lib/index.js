@@ -19,7 +19,7 @@ var CONTROL_PLANE_TOOLS = /* @__PURE__ */ new Set([
   "wait_agent"
 ]);
 var PREVIEW_CHARS = 200;
-var FAILURE_TEXT_PATTERN = /\[exit code:\s*[1-9][0-9]*\]|\bFAILED\b|AssertionError|Traceback \(most recent call last\)|\b(?:npm|pnpm|yarn) ERR!|\bcommand not found\b|^\s*Error:/;
+var FAILURE_TEXT_PATTERN = /\[exit code:\s*[1-9][0-9]*\]|\bFAILED\b|AssertionError|Traceback \(most recent call last\)|\b(?:npm|pnpm|yarn) ERR!|\bcommand not found\b|^\s*Error:|\b(?:CategoryInfo|FullyQualifiedErrorId|CommandNotFoundException|NativeCommandError|RemoteException|ParserError)\b|is not recognized as (?:the name of )?a cmdlet|At line:\d+ char:\d+|(?:Get|Set|Remove|New|Invoke|Start|Stop|Test|Out|Select|Where|Format|Write|Add|Clear|Copy|Move|Rename)-[A-Za-z]+\s*:\s|You cannot call a method on a null-valued expression/m;
 var ANSI_PATTERN = /\u001b\[[0-9;]*m/g;
 function asRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : void 0;

@@ -6,6 +6,7 @@
  * @module
  */
 
+import { execFile } from 'node:child_process'
 import type { AuthProvider, FetchLike, Transport } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
@@ -126,6 +127,73 @@ function buildChildEnv(extra: Record<string, string>): Record<string, string> {
   return { ...scrubbedParentEnv(), ...extra }
 }
 
+/** External runner used by the Windows process-tree terminator (injectable for tests). */
+export type TreeKillExec = (file: string, args: readonly string[]) => Promise<unknown>
+
+/** Options for {@link terminateWindowsTree}. */
+export interface TerminateWindowsTreeOptions {
+  platform?: NodeJS.Platform
+  exec?: TreeKillExec
+}
+
+function defaultTreeKillExec(file: string, args: readonly string[]): Promise<unknown> {
+  return new Promise((resolve) => {
+    execFile(file, [...args], { timeout: 5000, windowsHide: true }, (error, stdout, stderr) => {
+      resolve({ error, stdout, stderr })
+    })
+  })
+}
+
+/**
+ * Terminate a Windows process tree rooted at `pid` with `taskkill /PID <pid>
+ * /T /F`. The SDK's `StdioClientTransport.close()` only signals the direct
+ * child, which leaves grandchildren (npx/node servers) running; this is
+ * invoked alongside close and never throws (a vanished process or missing
+ * taskkill fails open).
+ * @returns whether taskkill was invoked successfully.
+ */
+export async function terminateWindowsTree(
+  pid: number,
+  options: TerminateWindowsTreeOptions = {},
+): Promise<boolean> {
+  if ((options.platform ?? process.platform) !== 'win32') return false
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    await (options.exec ?? defaultTreeKillExec)('taskkill', ['/PID', String(pid), '/T', '/F'])
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Run a transport close alongside the Windows tree kill. Both settle before
+ * returning; a tree-kill failure is swallowed so transport teardown still
+ * completes.
+ */
+export async function closeWithWindowsTreeKill(
+  close: () => Promise<void>,
+  pid: number | null,
+  options: TerminateWindowsTreeOptions & { killTree?: (pid: number) => Promise<boolean> } = {},
+): Promise<void> {
+  const platform = options.platform ?? process.platform
+  const kill = platform === 'win32' && pid !== null
+    ? (options.killTree ?? ((target: number) => terminateWindowsTree(target, options)))(pid)
+      .then(ok => ok, () => false)
+    : Promise.resolve(false)
+  await Promise.all([close(), kill])
+}
+
+/**
+ * Stdio transport that adds Windows grandchild cleanup to close. Spawning
+ * itself is unchanged (the SDK uses cross-spawn, which handles `.cmd` shims).
+ */
+export class TreeKillStdioClientTransport extends StdioClientTransport {
+  override async close(): Promise<void> {
+    await closeWithWindowsTreeKill(() => super.close(), this.pid)
+  }
+}
+
 /**
  * Create an MCP transport from the resolved plugin config.
  *
@@ -140,7 +208,7 @@ function buildChildEnv(extra: Record<string, string>): Record<string, string> {
 export function createTransport(config: Config, options: CreateTransportOptions = {}): Transport {
   switch (config.transport) {
     case 'stdio':
-      return new StdioClientTransport({
+      return new TreeKillStdioClientTransport({
         command: config.command,
         args: config.args,
         env: buildChildEnv(config.env),

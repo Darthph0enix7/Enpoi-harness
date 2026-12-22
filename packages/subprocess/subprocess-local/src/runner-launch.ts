@@ -236,6 +236,9 @@ function windowsExecutableNames(command: string, name: string): string[] {
     ...hasExtension ? [command] : [],
     `${command}${separator}com`,
     `${command}${separator}exe`,
+    // npm-installed CLIs and many dev tools are .bat/.cmd shims (PATHEXT).
+    `${command}${separator}bat`,
+    `${command}${separator}cmd`,
   ]
 }
 

@@ -61,6 +61,8 @@ export type ResolvedConfig = Omit<Required<Config>, 'shellDialect' | 'shellPath'
 
 /** Bash dialect default executable. */
 export const DEFAULT_BASH_SHELL = '/bin/bash'
+/** Interactive shell dialect default for the running platform. */
+export const DEFAULT_SHELL_DIALECT: ShellDialect = process.platform === 'win32' ? 'pwsh' : 'bash'
 /** Bash dialect default arguments (interactive, profile-free). */
 export const DEFAULT_BASH_ARGS = ['--noprofile', '--norc', '-i']
 /** Pwsh dialect default arguments (interactive host, profile-free). */
@@ -75,14 +77,17 @@ export const DEFAULT_PWSH_ARGS = ['-NoLogo', '-NoProfile']
  * @param config - Schemastery-resolved plugin configuration.
  * @returns the fully resolved configuration.
  */
-export function resolveConfig(config: Config): ResolvedConfig {
-  const shellDialect = config.shellDialect ?? 'bash'
+export function resolveConfig(config: Config, platform: NodeJS.Platform = process.platform): ResolvedConfig {
+  const shellDialect = config.shellDialect ?? (platform === 'win32' ? 'pwsh' : 'bash')
+  const defaultPath = shellDialect === 'pwsh'
+    ? resolvePwshPath(undefined, process.env, platform)
+    : (platform === 'win32' ? 'powershell.exe' : DEFAULT_BASH_SHELL)
   return {
     ...(config as Required<Config>),
     shellDialect,
     shellPath: config.shellPath !== undefined && config.shellPath.length > 0
       ? config.shellPath
-      : (shellDialect === 'pwsh' ? resolvePwshPath() : DEFAULT_BASH_SHELL),
+      : defaultPath,
     shellArgs: config.shellArgs !== undefined && config.shellArgs.length > 0
       ? config.shellArgs
       : (shellDialect === 'pwsh' ? DEFAULT_PWSH_ARGS : DEFAULT_BASH_ARGS),
@@ -92,7 +97,7 @@ export function resolveConfig(config: Config): ResolvedConfig {
 /** Schemastery config exposed by the plugin. */
 export const Config: z<Config> = z.object({
   backendType: z.string().default('shell'),
-  shellDialect: z.union(['bash', 'pwsh'] as const).default('bash'),
+  shellDialect: z.union(['bash', 'pwsh'] as const).default(DEFAULT_SHELL_DIALECT),
   shellPath: z.string().required(false),
   shellArgs: z.array(z.string()).required(false),
   rows: z.number().default(40),

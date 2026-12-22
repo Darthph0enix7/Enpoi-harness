@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Config, McpServerConfig } from './index.ts'
 import type { JarvisMemory, MemoryFact } from './memory.ts'
-import { canonicalJarvisToolName, readToolManifest } from './preset.ts'
+import { canonicalJarvisToolName, defaultJarvisToolCommand, isPathWithin, readToolManifest } from './preset.ts'
 import { DEFAULT_JARVIS_PROMPT, JARVIS_ROLES } from './prompt.ts'
 import type { WorkerCore } from './core.ts'
 import {
@@ -244,9 +244,9 @@ function skillFileIn(dir: string, name: string): string | undefined {
   const root = resolve(dir)
   const dirCandidate = resolve(root, safe)
   const dirFile = join(dirCandidate, 'SKILL.md')
-  if (dirFile.startsWith(`${root}/`) && existsSync(dirFile)) return dirFile
+  if (isPathWithin(root, dirFile) && existsSync(dirFile)) return dirFile
   const flat = resolve(root, `${safe}.md`)
-  if (flat.startsWith(`${root}/`) && existsSync(flat)) return flat
+  if (isPathWithin(root, flat) && existsSync(flat)) return flat
   return undefined
 }
 
@@ -577,7 +577,7 @@ export class JarvisAdmin {
     const raw = typeof request.content === 'string' ? request.content : ''
     const root = resolve(this.deps.skillsDir)
     const dir = resolve(root, name)
-    if (!dir.startsWith(`${root}/`)) return { ok: false, reason: 'skill path escapes the skills directory' }
+    if (!isPathWithin(root, dir)) return { ok: false, reason: 'skill path escapes the skills directory' }
     try {
       mkdirSync(dir, { recursive: true })
       const body = raw.trimStart().startsWith('---\n') ? raw : `---\nname: ${name}\ndescription: ${JSON.stringify(description === '' ? name : description)}\n---\n\n${raw}`
@@ -601,8 +601,8 @@ export class JarvisAdmin {
     const dir = resolve(root, safe)
     const flat = resolve(root, `${safe}.md`)
     let target: string | undefined
-    if (dir.startsWith(`${root}/`) && existsSync(join(dir, 'SKILL.md'))) target = dir
-    else if (flat.startsWith(`${root}/`) && existsSync(flat)) target = flat
+    if (isPathWithin(root, dir) && existsSync(join(dir, 'SKILL.md'))) target = dir
+    else if (isPathWithin(root, flat) && existsSync(flat)) target = flat
     if (target === undefined) return { ok: false, reason: `no skill named "${safe}"` }
     try {
       rmSync(target, { recursive: true, force: true })
@@ -712,7 +712,7 @@ export class JarvisAdmin {
     if (scriptName !== '' && typeof request.script === 'string') {
       const dir = resolve(this.deps.toolsDir)
       const scriptPath = resolve(dir, scriptName)
-      if (!scriptPath.startsWith(`${dir}/`)) return { ok: false, reason: 'script path escapes the tools directory' }
+      if (!isPathWithin(dir, scriptPath)) return { ok: false, reason: 'script path escapes the tools directory' }
       try {
         mkdirSync(dir, { recursive: true })
         writeFileSync(scriptPath, request.script, { mode: 0o755 })
@@ -722,9 +722,12 @@ export class JarvisAdmin {
       }
     }
     const args = Array.isArray(request.args) ? request.args.map(String) : []
-    const command = (typeof request.command === 'string' ? request.command.trim() : '') || (scriptName !== '' ? 'bash' : '')
+    const defaultCommand = defaultJarvisToolCommand()
+    const command = (typeof request.command === 'string' ? request.command.trim() : '') || (scriptName !== '' ? defaultCommand : '')
     if (command === '') return { ok: false, reason: 'a tool needs a command (or a script file)' }
-    const finalArgs = command === 'bash' && scriptName !== '' && args.length === 0 ? [scriptName] : args
+    const shellCommand = command.toLowerCase().replace(/\.exe$/u, '')
+    const isShellCommand = shellCommand === 'bash' || shellCommand === 'pwsh' || shellCommand === 'powershell'
+    const finalArgs = isShellCommand && scriptName !== '' && args.length === 0 ? [scriptName] : args
     const params: Record<string, { type: string; description?: string; required?: boolean }> = {}
     if (request.params !== null && typeof request.params === 'object' && !Array.isArray(request.params)) {
       for (const [key, value] of Object.entries(request.params)) {

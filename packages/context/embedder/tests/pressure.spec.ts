@@ -110,3 +110,49 @@ describe('readHostPressure', () => {
     await expect(readHostPressure(io)).resolves.toMatchObject({ cores: 4 })
   })
 })
+
+describe('Windows pressure probes (no per-tick PowerShell churn)', () => {
+  it('uses in-process freemem and caches the battery probe', async () => {
+    let calls = 0
+    let now = 1000
+    const io: PressureIo = {
+      platform: 'win32',
+      readFile: async () => { throw new Error('unused') },
+      readdir: async () => [],
+      loadavg: () => [0, 0, 0],
+      cpuCount: () => 8,
+      freemem: () => 4 * 1024 * 1024 * 1024,
+      now: () => now,
+      powerShellIntervalMs: 10_000,
+      exec: async () => {
+        calls += 1
+        return '1'
+      },
+    }
+    await expect(readHostPressure(io)).resolves.toMatchObject({ availableMB: 4096, onBattery: true })
+    await expect(readHostPressure(io)).resolves.toMatchObject({ availableMB: 4096, onBattery: true })
+    expect(calls).toBe(1)
+    now += 10_000
+    await expect(readHostPressure(io)).resolves.toMatchObject({ availableMB: 4096, onBattery: true })
+    expect(calls).toBe(2)
+  })
+
+  it('times out a hung PowerShell probe instead of hanging the caller', async () => {
+    const io: PressureIo = {
+      platform: 'win32',
+      readFile: async () => { throw new Error('unused') },
+      readdir: async () => [],
+      loadavg: () => [0, 0, 0],
+      cpuCount: () => 8,
+      freemem: () => 2 * 1024 * 1024 * 1024,
+      powerShellTimeoutMs: 15,
+      powerShellIntervalMs: 1000,
+      exec: () => new Promise<string>(() => {}),
+    }
+    const started = Date.now()
+    const pressure = await readHostPressure(io)
+    expect(pressure.availableMB).toBe(2048)
+    expect(pressure.onBattery).toBeUndefined()
+    expect(Date.now() - started).toBeLessThan(1000)
+  })
+})

@@ -16,6 +16,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { execFile } from 'node:child_process'
 import { appendFileSync, mkdirSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 
 export const name = 'enpoi-git'
@@ -36,7 +37,7 @@ const LOG_MAX_LIMIT = 100
 /** File diagnostics — the Cordis logger only buffers (no console sink). */
 function diag(line: string): void {
   try {
-    const home = process.env.DSH_HOME ?? process.env.HOME ?? '/tmp'
+    const home = process.env.DSH_HOME ?? homedir()
     const dir = join(home.endsWith('.dsh') ? home : join(home, '.dsh'), 'logs')
     mkdirSync(dir, { recursive: true })
     appendFileSync(join(dir, 'enpoi-git.log'), `${new Date().toISOString()} ${line}\n`)

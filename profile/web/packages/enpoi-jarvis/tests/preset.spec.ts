@@ -192,3 +192,46 @@ describe('Jarvis assistant-authored tools directory', () => {
     expect(tools.has('jarvis_user_echo')).toBe(false)
   })
 })
+
+describe('Jarvis Windows path and dialect helpers', () => {
+  it('expands ~\\ home paths and checks win32 containment case-insensitively', async () => {
+    const { expandHomePath, isPathWithin, jarvisShellDialect, quoteShellValue, renderJarvisTemplate, defaultJarvisToolCommand } = await import('../src/preset.ts')
+    const { homedir } = await import('node:os')
+    const { join } = await import('node:path')
+    expect(expandHomePath('~/a')).toBe(join(homedir(), 'a'))
+    expect(expandHomePath('~\\a')).toBe(join(homedir(), 'a'))
+    expect(isPathWithin('C:\\work\\root', 'C:\\Work\\ROOT\\sub\\file.txt', 'win32')).toBe(true)
+    expect(isPathWithin('C:\\work\\root', 'C:\\work\\root2\\file.txt', 'win32')).toBe(false)
+    expect(isPathWithin('/srv/app', '/srv/app2/x', 'linux')).toBe(false)
+    expect(isPathWithin('/srv/app', '/srv/app/sub/x', 'linux')).toBe(true)
+    expect(jarvisShellDialect('pwsh')).toBe('pwsh')
+    expect(jarvisShellDialect('powershell.exe')).toBe('pwsh')
+    expect(jarvisShellDialect('bash')).toBe('bash')
+    expect(jarvisShellDialect('git', 'win32')).toBe('pwsh')
+    expect(quoteShellValue("it's", 'pwsh')).toBe("'it''s'")
+    expect(quoteShellValue("it's", 'bash')).toBe("'it'\\''s'")
+    expect(renderJarvisTemplate('Write-Output {who}', { who: "it's" }, 'pwsh')).toBe("Write-Output 'it''s'")
+    expect(defaultJarvisToolCommand('win32')).toBe('pwsh')
+    expect(defaultJarvisToolCommand('linux')).toBe('bash')
+  })
+
+  it('uses pwsh template quoting when a manifest tool targets pwsh', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'jarvis-preset-pwsh-'))
+    roots.push(root)
+    const toolsDir = join(root, 'tools')
+    mkdirSync(toolsDir, { recursive: true })
+    writeFileSync(join(toolsDir, 'manifest.json'), JSON.stringify([{
+      id: 'echo_ps', description: 'Echo via pwsh', command: 'pwsh',
+      args: ['-NoProfile', '-Command', 'Write-Output {who}'],
+      params: { who: { type: 'string', required: true } },
+    }]))
+    const { ctx, tools } = fakePresetContext('out\n')
+    const dir = registerPresetToolsDir(ctx, toolsDir)
+    expect(dir.list().map(row => row.name)).toEqual(['jarvis_user_echo_ps'])
+    const value = await tools.get('jarvis_user_echo_ps')!.execute({ who: "it's me" }) as { command: string; error: string }
+    expect(value.error).toBe('')
+    expect(value.command).toContain("Write-Output 'it''s me'")
+    expect(value.command).not.toContain("'\\''")
+    dir.dispose()
+  })
+})

@@ -28,16 +28,22 @@ function appendBounded(chunks: Buffer[], chunk: Buffer, total: { value: number }
 }
 
 /** Quote one argument for the Windows command interpreter without flattening
- * the caller's argv into an unquoted shell command. */
-function quoteWindowsArg(value: string): string {
+ * the caller's argv into an unquoted shell command. `%` becomes `%%` so
+ * cmd.exe never expands an argument as an environment variable. */
+export function quoteWindowsArg(value: string): string {
   const escaped = value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/g, '$1$1')
   return `"${escaped.replace(/%/g, '%%')}"`
+}
+
+/** Build the raw cmd.exe `/d /s /c` command line for a `.cmd`/`.bat` target. */
+export function buildWindowsScriptCommand(file: string, args: readonly string[]): string {
+  return `"${[file, ...args].map(quoteWindowsArg).join(' ')}"`
 }
 
 function spawnCommand(file: string, args: readonly string[], options?: ExecFileNoThrowOptions) {
   const isWindowsScript = process.platform === 'win32' && /\.(?:cmd|bat)$/iu.test(extname(file))
   if (!isWindowsScript) return spawn(file, args, { timeout: options?.timeout, cwd: options?.cwd })
-  const command = `"${[file, ...args].map(quoteWindowsArg).join(' ')}"`
+  const command = buildWindowsScriptCommand(file, args)
   return spawn(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', command], {
     timeout: options?.timeout,
     cwd: options?.cwd,

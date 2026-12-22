@@ -174,6 +174,30 @@ function serializeContext(context) {
     return "{}";
   }
 }
+function isWalFallbackError(error) {
+  const record = error;
+  const text2 = [record?.errstr, record?.message].filter((value) => typeof value === "string").join(" ").toLowerCase();
+  if (/sqlite_ioerr|sqlite_protocol|disk i\/o error|locking protocol|unable to open database file/u.test(text2)) return true;
+  if (typeof record?.code === "string" && /sqlite_(?:ioerr|protocol)/iu.test(record.code)) return true;
+  if (typeof record?.errcode === "number") {
+    const primary = record.errcode & 255;
+    if (primary === 10 || primary === 15) return true;
+  }
+  return false;
+}
+function configureJournalMode(db, preferred = "WAL") {
+  try {
+    db.exec(`PRAGMA journal_mode=${preferred};`);
+    return preferred;
+  } catch (error) {
+    if (!isWalFallbackError(error)) throw error;
+    try {
+      db.exec("PRAGMA journal_mode=DELETE;");
+    } catch {
+    }
+    return "DELETE";
+  }
+}
 var IncidentStore = class {
   /** Resolved database path (the surface reports it verbatim). */
   path;
@@ -205,7 +229,7 @@ var IncidentStore = class {
     this.now = options.now ?? Date.now;
     mkdirSync(dirname(path), { recursive: true, mode: 448 });
     this.db = new DatabaseSync(path);
-    this.db.exec("PRAGMA journal_mode=WAL;");
+    configureJournalMode(this.db);
     this.db.exec("PRAGMA synchronous=NORMAL;");
     this.db.exec("PRAGMA busy_timeout=3000;");
     this.db.exec(SCHEMA);

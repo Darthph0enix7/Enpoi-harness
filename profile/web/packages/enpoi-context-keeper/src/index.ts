@@ -123,7 +123,7 @@ function diag(line: string): void {
     // journal; an explicit DSH_HOME still wins (the prefetch spec asserts its
     // own redirected log).
     const home = process.env.DSH_HOME
-      ?? (process.env.VITEST === 'true' ? join(tmpdir(), 'dsh-keeper-vitest') : process.env.HOME ?? '/tmp')
+      ?? (process.env.VITEST === 'true' ? join(tmpdir(), 'dsh-keeper-vitest') : homedir())
     const dir = join(home.endsWith('.dsh') ? home : join(home, '.dsh'), 'logs')
     mkdirSync(dir, { recursive: true })
     appendFileSync(join(dir, 'enpoi-keeper.log'), `${new Date().toISOString()} ${line}\n`)

@@ -279,6 +279,41 @@ function serializeContext(context: Record<string, unknown> | undefined): string 
   }
 }
 
+/** Whether a SQLite error means WAL journaling is unsupported/unreliable on this filesystem. */
+export function isWalFallbackError(error: unknown): boolean {
+  const record = error as { code?: unknown; errcode?: unknown; errstr?: unknown; message?: unknown } | null
+  const text = [record?.errstr, record?.message]
+    .filter((value): value is string => typeof value === 'string')
+    .join(' ')
+    .toLowerCase()
+  if (/sqlite_ioerr|sqlite_protocol|disk i\/o error|locking protocol|unable to open database file/u.test(text)) return true
+  if (typeof record?.code === 'string' && /sqlite_(?:ioerr|protocol)/iu.test(record.code)) return true
+  if (typeof record?.errcode === 'number') {
+    const primary = record.errcode & 0xff
+    if (primary === 10 || primary === 15) return true
+  }
+  return false
+}
+
+/**
+ * Enable WAL journaling, falling back to DELETE on filesystems whose SQLite
+ * I/O or locking protocol rejects WAL (network/removable drives).
+ */
+export function configureJournalMode(db: { exec(sql: string): unknown }, preferred: 'WAL' | 'DELETE' = 'WAL'): 'WAL' | 'DELETE' {
+  try {
+    db.exec(`PRAGMA journal_mode=${preferred};`)
+    return preferred
+  } catch (error) {
+    if (!isWalFallbackError(error)) throw error
+    try {
+      db.exec('PRAGMA journal_mode=DELETE;')
+    } catch {
+      // Best effort: later schema writes surface any persistent I/O failure.
+    }
+    return 'DELETE'
+  }
+}
+
 /**
  * The incident store. One instance owns one SQLite file and one synchronous
  * connection; every writer in the process goes through it.
@@ -316,7 +351,7 @@ export class IncidentStore {
     this.now = options.now ?? Date.now
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
     this.db = new DatabaseSync(path)
-    this.db.exec('PRAGMA journal_mode=WAL;')
+    configureJournalMode(this.db)
     // Advisory capture store: WAL with NORMAL keeps commits off the fsync path
     // (a boot log burst would otherwise block for seconds on slow disks), while
     // checkpoints still write durable database pages.

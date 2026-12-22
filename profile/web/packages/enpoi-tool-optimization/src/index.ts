@@ -166,23 +166,52 @@ function schemaStats(ctx: StoreContext, agent: AgentLike): { count: number; char
   }
 }
 
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`
+/** Shell dialect used for session scripts on the current platform. */
+export type ScriptShellDialect = 'bash' | 'pwsh'
+
+/** Shell tool name for one platform (`pwsh` on Windows, `bash` elsewhere). */
+export function scriptShellDialect(platform: NodeJS.Platform = process.platform): ScriptShellDialect {
+  return platform === 'win32' ? 'pwsh' : 'bash'
 }
 
-function scriptCommand(language: string, body: string): { command: string } | { error: string } {
+/** Shell tool name matching {@link scriptShellDialect}. */
+export function scriptToolName(platform: NodeJS.Platform = process.platform): 'bash' | 'pwsh' {
+  return scriptShellDialect(platform)
+}
+
+/**
+ * Quote one value for the given shell dialect. POSIX uses `'\''`; PowerShell
+ * single-quoted strings double an embedded single quote (`''`).
+ */
+export function shellQuote(value: string, dialect: ScriptShellDialect = scriptShellDialect()): string {
+  return dialect === 'pwsh'
+    ? `'${value.replaceAll("'", "''")}'`
+    : `'${value.replaceAll("'", "'\\''")}'`
+}
+
+/** Build the shell command for one session script language. */
+export function scriptCommand(
+  language: string,
+  body: string,
+  platform: NodeJS.Platform = process.platform,
+): { command: string } | { error: string } {
+  const dialect = scriptShellDialect(platform)
+  const quote = (value: string): string => shellQuote(value, dialect)
   switch (language.toLowerCase()) {
     case 'bash':
     case 'sh':
     case 'shell':
       return { command: body }
+    case 'pwsh':
+    case 'powershell':
+      return { command: body }
     case 'node':
     case 'javascript':
     case 'js':
-      return { command: `node --input-type=module -e ${shellQuote(body)}` }
+      return { command: `node --input-type=module -e ${quote(body)}` }
     case 'python':
     case 'python3':
-      return { command: `python3 -c ${shellQuote(body)}` }
+      return { command: `${platform === 'win32' ? 'py -3' : 'python3'} -c ${quote(body)}` }
     default:
       return { error: `unsupported script language "${language}"` }
   }
@@ -1012,6 +1041,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
       if (script === undefined) return { ok: false, name, text: '', reason: `session script "${name}" not found` }
       store.markScriptUsed(agent, name)
       const built = scriptCommand(script.language, script.body)
+      const toolName = scriptToolName()
       if ('error' in built) return { ok: false, name, text: '', reason: built.error }
       const toolsService = storeCtx.get('tools') as
         | { execute?: (input: Record<string, unknown>) => Promise<{ results?: readonly { result?: unknown }[] }> }
@@ -1021,7 +1051,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
         const batch = await toolsService.execute({
           calls: [{
             id: `script-${String(now())}-${Math.random().toString(36).slice(2)}`,
-            name: 'bash',
+            name: toolName,
             arguments: JSON.stringify({ command: built.command }),
           }],
           signal: exec?.signal ?? new AbortController().signal,

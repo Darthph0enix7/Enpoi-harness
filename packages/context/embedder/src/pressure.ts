@@ -12,7 +12,7 @@
 
 import { execFile } from 'node:child_process'
 import { readFile, readdir } from 'node:fs/promises'
-import { cpus, loadavg } from 'node:os'
+import { cpus, freemem, loadavg } from 'node:os'
 import { join } from 'node:path'
 
 /** Facts a pressure decision needs. Absent values mean "unknown". */
@@ -37,20 +37,78 @@ export interface PressureIo {
   exec: (file: string, args: readonly string[]) => Promise<string>
   loadavg: () => number[]
   cpuCount: () => number
+  /** In-process free physical memory in bytes (Windows memory pressure; never spawns a shell). */
+  freemem?: () => number
+  /** Clock override for the cached Windows battery probe (tests). */
+  now?: () => number
+  /** Timeout bound for an external PowerShell probe (default 5 s). */
+  powerShellTimeoutMs?: number
+  /** Minimum interval between external PowerShell probes (default 10 s). */
+  powerShellIntervalMs?: number
 }
+
+/** Timeout bound for an external Windows PowerShell probe. */
+export const WINDOWS_PROBE_TIMEOUT_MS = 5000
+/** Minimum interval between repeated Windows PowerShell probes (battery/fallback). */
+export const WINDOWS_PROBE_INTERVAL_MS = 10_000
 
 const DEFAULT_IO: PressureIo = {
   platform: process.platform,
   readFile: path => readFile(path, 'utf8'),
   readdir: path => readdir(path),
   exec: (file, args) => new Promise((resolve, reject) => {
-    execFile(file, [...args], { timeout: 3000, windowsHide: true }, (error, stdout) => {
+    execFile(file, [...args], { timeout: WINDOWS_PROBE_TIMEOUT_MS, windowsHide: true }, (error, stdout) => {
       if (error !== null) reject(error instanceof Error ? error : new Error('pressure probe failed'))
       else resolve(stdout)
     })
   }),
   loadavg: () => loadavg(),
   cpuCount: () => cpus().length,
+  freemem: () => freemem(),
+  now: () => Date.now(),
+}
+
+/** Resolve with the task's result, or undefined after `timeoutMs` (never rejects, never hangs). */
+export function withProbeTimeout<T>(task: () => Promise<T>, timeoutMs: number): Promise<T | undefined> {
+  return new Promise<T | undefined>((resolve) => {
+    let settled = false
+    const finish = (value: T | undefined): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(value)
+    }
+    const timer = setTimeout(() => { finish(undefined) }, timeoutMs)
+    timer.unref?.()
+    Promise.resolve().then(task).then(
+      (value) => { finish(value) },
+      () => { finish(undefined) },
+    )
+  })
+}
+
+const windowsProbeCache = new WeakMap<PressureIo, Map<string, { at: number; value: Promise<string | undefined> }>>()
+
+/**
+ * Cache and timeout-bound one external Windows PowerShell probe per `PressureIo`
+ * instance so a fast poll loop can never spawn PowerShell repeatedly or hang.
+ */
+function cachedWindowsProbe(io: PressureIo, key: string, args: readonly string[]): Promise<string | undefined> {
+  const now = (io.now ?? Date.now)()
+  const interval = io.powerShellIntervalMs ?? WINDOWS_PROBE_INTERVAL_MS
+  let entries = windowsProbeCache.get(io)
+  if (entries === undefined) {
+    entries = new Map()
+    windowsProbeCache.set(io, entries)
+  }
+  const cached = entries.get(key)
+  if (cached !== undefined && now >= cached.at && now - cached.at < interval) return cached.value
+  const value = withProbeTimeout(
+    () => io.exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', ...args]),
+    io.powerShellTimeoutMs ?? WINDOWS_PROBE_TIMEOUT_MS,
+  )
+  entries.set(key, { at: now, value })
+  return value
 }
 
 /** Parse Linux `/proc/meminfo` into available megabytes. */
@@ -141,15 +199,21 @@ export async function readHostPressure(io: PressureIo = DEFAULT_IO): Promise<Hos
     const pmset = await safe(() => io.exec('pmset', ['-g', 'batt']))
     if (pmset !== undefined) Object.assign(pressure, parseDarwinPower(pmset))
   } else if (io.platform === 'win32') {
-    const free = await safe(() => io.exec('powershell', [
-      '-NoProfile', '-NonInteractive', '-Command',
-      '(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory',
-    ]))
-    if (free !== undefined) pressure.availableMB = parseWindowsFreeMemory(free)
-    const battery = await safe(() => io.exec('powershell', [
-      '-NoProfile', '-NonInteractive', '-Command',
+    // Host memory pressure comes from the in-process OS counters, so the
+    // watchdog tick never spawns PowerShell for RAM. Only the fallback (a
+    // fixture without freemem) and battery state use a cached, timeout-bounded
+    // PowerShell probe.
+    if (io.freemem !== undefined) {
+      pressure.availableMB = Math.round(io.freemem() / 1024 / 1024)
+    } else {
+      const free = await cachedWindowsProbe(io, 'free-memory', [
+        '(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory',
+      ])
+      if (free !== undefined) pressure.availableMB = parseWindowsFreeMemory(free)
+    }
+    const battery = await cachedWindowsProbe(io, 'battery', [
       '(Get-CimInstance Win32_Battery).BatteryStatus',
-    ]))
+    ])
     if (battery !== undefined) Object.assign(pressure, parseWindowsBattery(battery))
   }
   return pressure

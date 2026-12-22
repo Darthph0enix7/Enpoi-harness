@@ -109,3 +109,35 @@ describe('renderCommand', () => {
     expect(renderCommand({ ...RECORD, command: 'echo {{message}} {{times}}' }, { message: 'x' }).command).toBe("echo 'x' ''")
   })
 })
+
+describe('pwsh dialect templates', () => {
+  it('quotes PowerShell values with doubled single quotes', async () => {
+    const { defaultCustomToolDialect } = await import('../src/render.js')
+    expect(shellQuote("it's", 'bash')).toBe("'it'\\''s'")
+    expect(shellQuote("it's", 'pwsh')).toBe("'it''s'")
+    expect(shellQuote('$(Get-Process)', 'pwsh')).toBe("'$(Get-Process)'")
+    expect(defaultCustomToolDialect('linux')).toBe('bash')
+    expect(defaultCustomToolDialect('win32')).toBe('pwsh')
+  })
+
+  it('renders records with an explicit pwsh dialect or override', () => {
+    const record: CustomToolRecord = { ...RECORD, dialect: 'pwsh', command: 'Write-Output {{message}}' }
+    expect(renderCommand(record, { message: "it's ok" }).command).toBe("Write-Output 'it''s ok'")
+    expect(renderCommand(RECORD, { message: "it's" }, 'pwsh').command).toBe("echo 'it''s'")
+    expect(renderCommand(RECORD, { message: "it's" }, { dialect: 'bash' }).command).toBe("echo 'it'\\''s'")
+  })
+
+  it('parses and validates an optional dialect field', () => {
+    const parsed = parseCustomToolRecord({
+      id: 'list-files',
+      description: 'List files',
+      command: 'Get-ChildItem {{path}}',
+      dialect: 'pwsh',
+      params: [{ name: 'path', type: 'string', required: true }],
+    })
+    expect(parsed.record?.dialect).toBe('pwsh')
+    expect(parseCustomToolRecord({
+      id: 'bad', description: 'd', command: 'c', dialect: 'fish',
+    }).error).toContain('unsupported dialect')
+  })
+})

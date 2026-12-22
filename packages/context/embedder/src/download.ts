@@ -62,6 +62,44 @@ export interface DownloadResult {
 const DEFAULT_RETRIES = 3
 const DEFAULT_BACKOFF_MS = 500
 
+const WINDOWS_TRANSIENT_RENAME_ERRORS: ReadonlySet<string> = new Set(['EACCES', 'EBUSY', 'EPERM'])
+const WINDOWS_RENAME_RETRIES = 8
+const WINDOWS_RENAME_INITIAL_MS = 20
+const WINDOWS_RENAME_MAX_MS = 200
+
+/** Options for {@link renameWithRetry} (injectable for tests). */
+export interface RenameRetryOptions {
+  platform?: NodeJS.Platform
+  renameImpl?: (from: string, to: string) => Promise<void>
+  retries?: number
+  initialDelayMs?: number
+  maxDelayMs?: number
+}
+
+/**
+ * Rename `from` to `to`, retrying transient Windows interference (a scanner,
+ * indexer or open handle briefly refusing the replace with `EPERM`, `EBUSY`
+ * or `EACCES`) with bounded exponential backoff. Non-Windows hosts and
+ * non-transient errors fail immediately.
+ */
+export async function renameWithRetry(from: string, to: string, options: RenameRetryOptions = {}): Promise<void> {
+  const platform = options.platform ?? process.platform
+  const renameImpl = options.renameImpl ?? (async (source: string, target: string) => { await rename(source, target) })
+  const retries = options.retries ?? WINDOWS_RENAME_RETRIES
+  let delay = options.initialDelayMs ?? WINDOWS_RENAME_INITIAL_MS
+  const maxDelay = options.maxDelayMs ?? WINDOWS_RENAME_MAX_MS
+  for (let attempt = 0;; attempt += 1) {
+    try {
+      await renameImpl(from, to)
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code ?? ''
+      if (platform !== 'win32' || !WINDOWS_TRANSIENT_RENAME_ERRORS.has(code) || attempt >= retries) throw error
+    }
+    await defaultSleep(delay)
+    delay = Math.min(delay * 2, maxDelay)
+  }
+}
 /** Absolute model directory for one manifest + artifact. */
 export function modelDirectory(root: string, manifest: Pick<ModelManifest, 'id' | 'revision'>, variant: Pick<ArtifactVariant, 'quant'>): string {
   return join(root, modelDirectoryName(manifest, variant))
@@ -108,7 +146,7 @@ async function attemptFile(options: DownloadOptions, spec: ModelFile, fetchImpl:
   if (await verifyModelFile(part, spec)) {
     await fsync(part)
     await rm(target, { force: true })
-    await rename(part, target)
+    await renameWithRetry(part, target)
     return 'downloaded'
   }
 
@@ -137,7 +175,7 @@ async function attemptFile(options: DownloadOptions, spec: ModelFile, fetchImpl:
   if (response.status === 416 && start > 0) {
     if (await verifyModelFile(part, spec)) {
       await rm(target, { force: true })
-      await rename(part, target)
+      await renameWithRetry(part, target)
       return 'downloaded'
     }
     await rm(part, { force: true })
@@ -177,7 +215,7 @@ async function attemptFile(options: DownloadOptions, spec: ModelFile, fetchImpl:
     throw new DownloadError('DOWNLOAD_HASH', `${spec.path}: sha256 mismatch; refusing the file`)
   }
   await rm(target, { force: true })
-  await rename(part, target)
+  await renameWithRetry(part, target)
   return 'downloaded'
 }
 

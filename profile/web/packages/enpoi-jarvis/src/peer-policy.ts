@@ -81,7 +81,7 @@ export function defaultPeerPairingsPath(env: NodeJS.ProcessEnv = process.env): s
 function expandWorkspace(value: string, home: string): string {
   const trimmed = value.trim()
   if (trimmed === '~') return normalize(home)
-  if (trimmed.startsWith('~/')) return normalize(resolve(home, trimmed.slice(2)))
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) return normalize(resolve(home, trimmed.slice(2)))
   return isAbsolute(trimmed) ? normalize(trimmed) : normalize(resolve(home, trimmed))
 }
 

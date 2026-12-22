@@ -3,8 +3,10 @@
 import { SUBPROCESS_CONTROL_FD } from '@deepseek-ai/dsh-subprocess/control'
 import { closeSync } from 'node:fs'
 import {
+  buildBatchCommandLine,
   closeHandleChecked,
   isJobEmpty,
+  isWindowsBatchFile,
   loadWin32ProcessBindings,
   pollProcessExit,
   spawnCurrentTokenJobProcess,
@@ -118,6 +120,17 @@ function windowsStartCancelledError(): SerializedRunnerError {
     name: 'Error',
     message: 'subprocess target start was cancelled',
   }
+}
+
+/** Resolve the Windows command interpreter from the target environment. */
+function windowsCommandInterpreter(env: Readonly<Record<string, string>>): string {
+  let systemRoot = ''
+  for (const [key, value] of Object.entries(env)) {
+    const folded = key.toUpperCase()
+    if (folded === 'COMSPEC' && value.trim() !== '') return value.trim()
+    if (folded === 'SYSTEMROOT' && value.trim() !== '') systemRoot = value.trim()
+  }
+  return systemRoot === '' ? 'cmd.exe' : `${systemRoot.replace(/[\\/]+$/u, '')}\\System32\\cmd.exe`
 }
 
 function linuxPathNotFoundError(program: string): NodeJS.ErrnoException {
@@ -282,32 +295,51 @@ class WindowsJobRunner {
     await new Promise<void>((resolveImmediate) => { setImmediate(resolveImmediate) })
     if (this.finished) return
     // IPC may set this field while start() is suspended above.
-    // oxlint-disable-next-line typescript/no-unnecessary-condition
     if (this.terminateRequested) {
       await this.publishTerminalResult({ type: 'error', error: windowsStartCancelledError() }, 0)
       return
     }
     try {
       const [command, ...args] = this.argv
-      const applicationName = this.internals.resolveWindowsExecutable(
+      const resolved = this.internals.resolveWindowsExecutable(
         command as string,
         request.cwd,
         request.env,
         undefined,
         { ...this.host.env },
       )
-      if (applicationName === undefined) {
+      if (resolved === undefined) {
         await this.publishTerminalResult({
           type: 'error',
           error: windowsPathNotFoundError(command as string),
         }, 0)
         return
       }
+      // `.cmd`/`.bat` shims cannot be executed by CreateProcess directly; route
+      // them through a CVE-2024-27980-safe `cmd.exe /d /s /c` trampoline.
+      let applicationName = resolved
+      let launchCommand = command as string
+      let launchArgs: readonly string[] = args
+      let commandLine: string | undefined
+      if (isWindowsBatchFile(resolved)) {
+        const interpreter = windowsCommandInterpreter(request.env)
+        applicationName = this.internals.resolveWindowsExecutable(
+          interpreter,
+          request.cwd,
+          request.env,
+          undefined,
+          { ...this.host.env },
+        ) ?? interpreter
+        launchCommand = applicationName
+        launchArgs = []
+        commandLine = buildBatchCommandLine(resolved, args, applicationName)
+      }
       this.api = this.internals.loadWin32ProcessBindings()
       const spawned = this.internals.spawnCurrentTokenJobProcess(this.api, {
-        command: command as string,
+        command: launchCommand,
         applicationName,
-        args,
+        args: launchArgs,
+        ...commandLine === undefined ? {} : { commandLine },
         cwd: request.cwd,
         env: request.env,
         stdio: { stdin: 4, stdout: 5, stderr: 6, ...request.control === 'pipe' ? { control: SUBPROCESS_CONTROL_FD } : {} },

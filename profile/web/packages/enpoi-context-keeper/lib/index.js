@@ -4648,7 +4648,7 @@ function plainConfig(config) {
 var inject = ["llm"];
 function diag(line) {
   try {
-    const home = process.env.DSH_HOME ?? (process.env.VITEST === "true" ? join(tmpdir(), "dsh-keeper-vitest") : process.env.HOME ?? "/tmp");
+    const home = process.env.DSH_HOME ?? (process.env.VITEST === "true" ? join(tmpdir(), "dsh-keeper-vitest") : homedir());
     const dir = join(home.endsWith(".dsh") ? home : join(home, ".dsh"), "logs");
     mkdirSync(dir, { recursive: true });
     appendFileSync(join(dir, "enpoi-keeper.log"), `${(/* @__PURE__ */ new Date()).toISOString()} ${line}

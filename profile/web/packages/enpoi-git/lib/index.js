@@ -50,6 +50,7 @@ var __privateMethod = (obj, member, method) => (__accessCheck(obj, member, "acce
 import { Remote, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { execFile } from "node:child_process";
 import { appendFileSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 var name = "enpoi-git";
 var inject = [];
@@ -60,7 +61,7 @@ var LOG_DEFAULT_LIMIT = 20;
 var LOG_MAX_LIMIT = 100;
 function diag(line) {
   try {
-    const home = process.env.DSH_HOME ?? process.env.HOME ?? "/tmp";
+    const home = process.env.DSH_HOME ?? homedir();
     const dir = join(home.endsWith(".dsh") ? home : join(home, ".dsh"), "logs");
     mkdirSync(dir, { recursive: true });
     appendFileSync(join(dir, "enpoi-git.log"), `${(/* @__PURE__ */ new Date()).toISOString()} ${line}

@@ -55,3 +55,25 @@ describe('enpoi-terminal config', () => {
     expect(registry.open({ key: 'other:one', sessionId: 'other' }).spawned).toBe(true)
   })
 })
+
+describe('Windows default shell resolution', () => {
+  it('prefers pwsh.exe, then powershell.exe, then cmd.exe', async () => {
+    const { resolveDefaultShell, resolveWindowsDefaultShell } = await import('../src/pty.ts')
+    expect(resolveWindowsDefaultShell(
+      { ProgramFiles: 'C:\\Program Files', Path: 'C:\\bin', SystemRoot: 'C:\\Windows' },
+      candidate => candidate === 'C:\\Program Files\\PowerShell\\7\\pwsh.exe',
+    )).toBe('C:\\Program Files\\PowerShell\\7\\pwsh.exe')
+
+    expect(resolveWindowsDefaultShell(
+      { Path: 'C:\\bin', SystemRoot: 'C:\\Windows' },
+      candidate => candidate === 'C:\\bin\\powershell.exe' || candidate === 'C:\\Windows\\System32\\cmd.exe',
+    )).toBe('C:\\bin\\powershell.exe')
+
+    expect(resolveWindowsDefaultShell(
+      { SystemRoot: 'C:\\Windows' },
+      candidate => candidate === 'C:\\Windows\\System32\\cmd.exe',
+    )).toBe('C:\\Windows\\System32\\cmd.exe')
+    expect(resolveDefaultShell('win32', { SystemRoot: 'C:\\Windows' }, () => false)).toBe('cmd.exe')
+    expect(resolveDefaultShell('linux', { SHELL: '/bin/zsh' }, () => false)).toBe('/bin/zsh')
+  })
+})

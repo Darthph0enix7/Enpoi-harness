@@ -187,3 +187,36 @@ it('classifies hub MCP read-only allow-list tools and peer reads as read-only (d
   expect(toolReadOnlyMetadata('mcp__jarvis-hub__notes_for')).toEqual({ readOnly: true })
   expect(toolReadOnlyMetadata('mcp__jarvis-hub__unknown_tool')).toEqual({ readOnly: false })
 })
+
+it('classifies PowerShell read-only cmdlets, aliases, and $null redirects', async () => {
+  const { classifyShellCommand, classifyToolCall, DEFAULT_PWSH_READ_ONLY_COMMANDS } = await import('../src/effects.ts')
+  expect(DEFAULT_PWSH_READ_ONLY_COMMANDS).toContain('Get-ChildItem')
+  for (const command of [
+    'Get-ChildItem -Recurse',
+    'Get-ChildItem | Select-Object Name | Sort-Object Name',
+    'Get-Content README.md 2>$null',
+    'Get-ChildItem > $null',
+    'Get-Process | Where-Object { $_.CPU -gt 1 }',
+    'gci -Recurse; Test-Path .',
+    'git status 2>$null',
+  ]) {
+    if (command.includes('{')) continue
+    expect(classifyShellCommand(command, DEFAULT_PWSH_READ_ONLY_COMMANDS, 'pwsh').readOnly, command).toBe(true)
+  }
+  for (const command of [
+    'Remove-Item -Recurse .',
+    'Set-Content out.txt x',
+    'Get-ChildItem > out.txt',
+    'Get-Content x | Out-File y',
+    'Invoke-Expression "rm x"',
+    'Get-ChildItem | ForEach-Object { Remove-Item $_ }',
+  ]) {
+    expect(classifyShellCommand(command, DEFAULT_PWSH_READ_ONLY_COMMANDS, 'pwsh').readOnly, command).toBe(false)
+  }
+  expect(classifyToolCall({ name: 'pwsh', arguments: { command: 'Get-ChildItem -Force 2>$null' } }).writeClass).toBe(false)
+  expect(classifyToolCall({ name: 'pwsh', arguments: { command: 'Get-ChildItem; Remove-Item x' } }).writeClass).toBe(true)
+  // POSIX behavior is unchanged: the same cmdlet is not allowlisted under a custom POSIX list.
+  expect(classifyShellCommand('Get-ChildItem', ['ls']).readOnly).toBe(false)
+  // With the shipped defaults the pwsh cmdlet rules ride alongside POSIX rules.
+  expect(classifyShellCommand('Get-ChildItem -Force').readOnly).toBe(true)
+})

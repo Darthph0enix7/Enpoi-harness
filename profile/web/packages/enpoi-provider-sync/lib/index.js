@@ -2054,7 +2054,7 @@ var DISCOVERED_CACHE_VERSION = 1;
 function resolveDshHome(env = process.env, platform = process.platform) {
   const explicit = firstNonEmpty(env.DSH_HOME);
   if (explicit !== void 0) return explicit;
-  const home = firstNonEmpty(env.HOME, platform === "win32" ? env.USERPROFILE : void 0, homedir());
+  const home = platform === "win32" ? firstNonEmpty(env.USERPROFILE, env.HOME, homedir()) : firstNonEmpty(env.HOME, homedir());
   if (home === void 0) {
     throw new Error("dsh-enpoi-provider-sync: no home directory resolved (set HOME, USERPROFILE, or DSH_HOME) \u2014 cannot locate the discovered-models cache");
   }

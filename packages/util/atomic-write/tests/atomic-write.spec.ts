@@ -13,6 +13,8 @@ const state = vi.hoisted(() => ({
   claimRemovalFails: false,
   lockRemovalFails: false,
   lockPermissionFailures: 0,
+  lockLinkFailures: [] as string[],
+  exclusiveCreateFailures: 0,
   releaseLockBeforeProbe: false,
   renameAttempts: 0,
   renameFailures: [] as string[],
@@ -59,8 +61,19 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         if (state.releaseLockBeforeProbe) await actual.rm(String(path))
         throw Object.assign(new Error('EPERM: injected link failure'), { code: 'EPERM' })
       }
+      if (state.lockLinkFailures.length > 0 && String(path).endsWith('.lock')) {
+        const code = state.lockLinkFailures.shift() as string
+        throw Object.assign(new Error(`${code}: injected link failure`), { code })
+      }
       return actual.link(existing as string, path as string)
     }) as typeof actual.link,
+    open: (async (path: unknown, ...rest: never[]) => {
+      if (state.exclusiveCreateFailures > 0 && String(path).endsWith('.lock')) {
+        state.exclusiveCreateFailures -= 1
+        throw Object.assign(new Error('EPERM: injected exclusive-create failure'), { code: 'EPERM' })
+      }
+      return (actual.open as (path: unknown, ...args: never[]) => Promise<unknown>)(path, ...rest)
+    }) as typeof actual.open,
   }
 })
 
@@ -74,6 +87,8 @@ afterEach(async () => {
   state.claimRemovalFails = false
   state.lockRemovalFails = false
   state.lockPermissionFailures = 0
+  state.lockLinkFailures.length = 0
+  state.exclusiveCreateFailures = 0
   state.releaseLockBeforeProbe = false
   state.renameAttempts = 0
   state.renameFailures.length = 0
@@ -272,9 +287,52 @@ describe('withFileLock', () => {
     const dir = await scratch()
     const operation = vi.fn(async () => {})
     state.lockPermissionFailures = 2
+    state.exclusiveCreateFailures = 2
 
     await expect(withFileLock(join(dir, 'document'), operation)).rejects.toMatchObject({ code: 'EPERM' })
     expect(operation).not.toHaveBeenCalled()
+  })
+
+  it.each(['EPERM', 'ENOSYS', 'EXDEV', 'ENOTSUP'] as const)('falls back to exclusive create when link fails with %s', async (code) => {
+    const dir = await scratch()
+    const target = join(dir, 'document')
+    state.lockLinkFailures = [code]
+    const result = await withFileLock(target, async () => {
+      const body = await readFile(`${target}.lock`, 'utf8')
+      expect(body).toMatch(selfRecord())
+      return 'acquired'
+    }, { waitMs: 0 })
+    expect(result).toBe('acquired')
+    expect(await readdir(dir)).toEqual([])
+  })
+
+  it('preserves contention and stale reclaim through the exclusive-create fallback', async () => {
+    probeExited()
+    const dir = await scratch()
+    const target = join(dir, 'document')
+    const lockPath = `${target}.lock`
+    await writeFile(lockPath, record(EXITED_PID))
+    state.lockLinkFailures = ['ENOSYS', 'ENOSYS']
+    await expect(withFileLock(target, async () => 'reclaimed', { waitMs: 0 })).resolves.toBe('reclaimed')
+
+    // A live holder under fallback is still contention (EEXIST from wx).
+    const holder = withFileLock(target, () => new Promise<void>((resolve) => {
+      setTimeout(resolve, 30)
+    }), { waitMs: 0 })
+    // Wait for the holder's lock file, then contend with fallback active.
+    const deadline = Date.now() + 1000
+    for (;;) {
+      try {
+        await stat(lockPath)
+        break
+      } catch {
+        if (Date.now() >= deadline) throw new Error('holder lock never appeared')
+        await new Promise(resolve => setTimeout(resolve, 5))
+      }
+    }
+    state.lockLinkFailures = ['ENOSYS']
+    await expect(withFileLock(target, async () => 'no', { waitMs: 0 })).rejects.toBeInstanceOf(FileLockError)
+    await expect(holder).resolves.toBeUndefined()
   })
 
   it('acquires the Windows lock when its holder releases before the contention probe', async () => {

@@ -48,6 +48,24 @@ export const DEFAULT_READ_ONLY_COMMANDS: readonly string[] = [
   'env', 'printenv', 'realpath', 'basename', 'dirname',
 ]
 
+/** Shipped PowerShell read-only cmdlets/aliases (used alongside POSIX rules on win32). */
+export const DEFAULT_PWSH_READ_ONLY_COMMANDS: readonly string[] = [
+  ...DEFAULT_READ_ONLY_COMMANDS,
+  'Get-ChildItem', 'Get-Content', 'Get-Item', 'Get-ItemProperty', 'Get-Location',
+  'Get-Process', 'Get-Date', 'Get-Command', 'Get-Help', 'Get-Member', 'Get-FileHash',
+  'Get-Acl', 'Get-PSDrive', 'Get-Volume', 'Get-ComputerInfo', 'Get-CimInstance', 'Get-WmiObject',
+  'Select-String', 'Select-Object', 'Where-Object', 'Sort-Object', 'Measure-Object',
+  'Format-Table', 'Format-List', 'Format-Wide', 'Out-String', 'Out-Host', 'Out-Default',
+  'Test-Path', 'Resolve-Path', 'Split-Path', 'Join-Path', 'ConvertFrom-Json', 'ConvertTo-Json',
+  'Write-Output', 'Write-Host', 'Write-Verbose', 'Get-Unique', 'Group-Object', 'Compare-Object',
+  // Common Windows command/alias spellings (read-only).
+  'dir', 'type', 'findstr', 'where', 'gci', 'gc', 'gi', 'gps', 'ls', 'cat', 'select', 'sort',
+  'measure', 'ft', 'fl', 'sls',
+]
+
+/** Shell grammar dialect used to classify a command string. */
+export type ShellCommandDialect = 'posix' | 'pwsh'
+
 /** Shell tool names whose command argument goes through the command parser. */
 const SHELL_TOOLS: ReadonlySet<string> = new Set(['bash', 'pwsh', 'shell', 'run_shell'])
 
@@ -119,10 +137,13 @@ function parseRedirect(command: string, index: number): { next: number; problem?
 function parseRedirectTarget(command: string, cursor: number): { next: number; problem?: string } {
   while (command[cursor] === ' ' || command[cursor] === '\t') cursor += 1
   const rest = command.slice(cursor)
-  if (rest.startsWith('/dev/null')) {
-    const after = command[cursor + '/dev/null'.length]
-    if (after === undefined || /[\s;|&)]/u.test(after)) {
-      return { next: cursor + '/dev/null'.length }
+  // POSIX `/dev/null` and PowerShell `$null` (e.g. `2>$null`) are both
+  // non-writing sinks; every other target remains a write-class redirect.
+  for (const target of ['/dev/null', '$null']) {
+    if (rest.slice(0, target.length).toLowerCase() !== target) continue
+    const after = command[cursor + target.length]
+    if (after === undefined || /[\s;|&)\r\n]/u.test(after)) {
+      return { next: cursor + target.length }
     }
   }
   return { next: cursor, problem: 'shell redirect' }
@@ -245,8 +266,12 @@ function splitShellSegments(command: string): { segments: string[][]; problem?: 
   return { segments }
 }
 
+function isAllowlisted(raw: string, allowed: ReadonlySet<string>, dialect: ShellCommandDialect): boolean {
+  return allowed.has(dialect === 'pwsh' ? raw.toLowerCase() : raw)
+}
+
 /** Commands with write-capable flags checked even when the command is allowlisted. */
-function segmentProblem(tokens: readonly string[], command: string, args: readonly string[], allowed: ReadonlySet<string>, depth = 0): string | undefined {
+function segmentProblem(tokens: readonly string[], command: string, args: readonly string[], allowed: ReadonlySet<string>, dialect: ShellCommandDialect = 'posix', depth = 0): string | undefined {
   if (depth > 4) return 'nested command depth exceeded'
   if (command === 'tee') return 'tee writes files'
   if (command === 'find') {
@@ -332,8 +357,8 @@ function segmentProblem(tokens: readonly string[], command: string, args: readon
     if (child === undefined) return undefined
     const childArgs = args.slice(cursor + 1)
     const raw = child.includes('/') ? child.slice(child.lastIndexOf('/') + 1) : child
-    if (!allowed.has(raw)) return `unknown command ${raw}`
-    return segmentProblem(tokens, raw, childArgs, allowed, depth + 1)
+    if (!isAllowlisted(raw, allowed, dialect)) return `unknown command ${raw}`
+    return segmentProblem(tokens, dialect === 'pwsh' ? raw.toLowerCase() : raw, childArgs, allowed, dialect, depth + 1)
   }
   if (command === 'xargs') {
     let cursor = 0
@@ -350,8 +375,8 @@ function segmentProblem(tokens: readonly string[], command: string, args: readon
     const child = args[cursor] ?? 'echo'
     const childArgs = args.slice(cursor + 1)
     const raw = child.includes('/') ? child.slice(child.lastIndexOf('/') + 1) : child
-    if (!allowed.has(raw)) return `unknown command ${raw}`
-    return segmentProblem(tokens, raw, childArgs, allowed, depth + 1)
+    if (!isAllowlisted(raw, allowed, dialect)) return `unknown command ${raw}`
+    return segmentProblem(tokens, dialect === 'pwsh' ? raw.toLowerCase() : raw, childArgs, allowed, dialect, depth + 1)
   }
   void tokens
   return undefined
@@ -369,13 +394,20 @@ function segmentProblem(tokens: readonly string[], command: string, args: readon
 export function classifyShellCommand(
   command: string,
   allowedCommands: readonly string[] = DEFAULT_READ_ONLY_COMMANDS,
+  dialect: ShellCommandDialect = 'posix',
 ): ShellCommandClassification {
   const trimmed = command.trim()
   if (trimmed === '') return { readOnly: false, reason: 'empty shell command' }
   const split = splitShellSegments(trimmed)
   if (split.problem !== undefined) return { readOnly: false, reason: split.problem }
   if (split.segments.length === 0) return { readOnly: false, reason: 'no command' }
-  const allowed = new Set(allowedCommands.map(name => name.trim()).filter(name => name !== ''))
+  const usePwshRules = dialect === 'pwsh'
+  const source = usePwshRules || allowedCommands === DEFAULT_READ_ONLY_COMMANDS
+    ? [...DEFAULT_PWSH_READ_ONLY_COMMANDS, ...allowedCommands]
+    : allowedCommands
+  const allowed = new Set(source
+    .map(name => dialect === 'pwsh' ? name.trim().toLowerCase() : name.trim())
+    .filter(name => name !== ''))
   for (const segment of split.segments) {
     let cursor = 0
     while (cursor < segment.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(segment[cursor] ?? '')) cursor += 1
@@ -383,8 +415,9 @@ export function classifyShellCommand(
     if (first === undefined) return { readOnly: false, reason: 'assignment-only command' }
     const rawCommand = first.includes('/') ? first.slice(first.lastIndexOf('/') + 1) : first
     const args = segment.slice(cursor + 1)
-    if (!allowed.has(rawCommand)) return { readOnly: false, reason: `unknown command ${rawCommand}` }
-    const problem = segmentProblem(segment, rawCommand, args, allowed)
+    if (!isAllowlisted(rawCommand, allowed, dialect)) return { readOnly: false, reason: `unknown command ${rawCommand}` }
+    const commandName = dialect === 'pwsh' ? rawCommand.toLowerCase() : rawCommand
+    const problem = segmentProblem(segment, commandName, args, allowed, dialect)
     if (problem !== undefined) return { readOnly: false, reason: problem }
   }
   return { readOnly: true, reason: 'read-only command chain' }
@@ -442,7 +475,8 @@ export function classifyToolCall(call: EffectToolCall, settings: EffectClassifie
   if (SHELL_TOOLS.has(name)) {
     const command = shellCommandOf(call.arguments)
     if (command === undefined) return { writeClass: true, reason: 'shell call without a readable command' }
-    const parsed = classifyShellCommand(command, settings.readOnlyCommands ?? DEFAULT_READ_ONLY_COMMANDS)
+    const dialect: ShellCommandDialect = name === 'pwsh' ? 'pwsh' : 'posix'
+    const parsed = classifyShellCommand(command, settings.readOnlyCommands ?? DEFAULT_READ_ONLY_COMMANDS, dialect)
     return { writeClass: !parsed.readOnly, reason: `shell: ${parsed.reason}` }
   }
   if (WRITE_CLASS_SET.has(name)) return { writeClass: true, reason: 'write-class tool' }
