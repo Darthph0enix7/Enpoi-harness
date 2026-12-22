@@ -18,6 +18,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createZip, sha256Bytes } from './adapters/archive.mjs'
 import { listDir } from './adapters/fs.mjs'
+import { dereferenceCopy } from './deref-copy.mjs'
 
 /** Walk a tree and return every symlink/junction path. */
 export function findLinks(root) {
@@ -59,7 +60,10 @@ export function dereferenceLink(linkPath, options = {}) {
   // Remove the link itself (never recurse through it).
   try { fsImpl.unlinkSync(linkPath) } catch { fsImpl.rmSync(linkPath, { force: true, recursive: false }) }
   if (stat.isDirectory()) {
-    fsImpl.cpSync(real, linkPath, { recursive: true, dereference: true })
+    // Cycle-safe copy: pnpm workspace links can point back to an ancestor
+    // (vendor/cordis node_modules/@deepseek-ai/cordis -> vendor/cordis). A
+    // naive dereferencing copy recurses forever; cyclic links are skipped.
+    dereferenceCopy(real, linkPath, { fs: fsImpl })
   } else {
     fsImpl.mkdirSync(path.dirname(linkPath), { recursive: true })
     fsImpl.copyFileSync(real, linkPath)
