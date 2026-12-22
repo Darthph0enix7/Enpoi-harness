@@ -78,7 +78,7 @@ jobs:
           TREE="$GITHUB_WORKSPACE"
 
           echo "stage: pruning workspace in place"
-          bash "$GITHUB_WORKSPACE/scripts/prune-release-tree.sh" "$TREE" --os win32 --arch x64
+          node "$GITHUB_WORKSPACE/scripts/lifecycle/prune-windows-release.mjs" "$TREE" --os win32 --arch x64
 
           # A no-op or partial prune must fail the smoke: DirectML/dx stripped,
           # docs/source maps gone, TUI runtime present.

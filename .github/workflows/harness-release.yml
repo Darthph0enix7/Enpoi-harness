@@ -312,7 +312,7 @@ jobs:
             # it directly (no multi-GB stage copy; far faster on NTFS).
             TREE="$GITHUB_WORKSPACE"
             echo "stage: pruning workspace in place"
-            bash "$GITHUB_WORKSPACE/scripts/prune-release-tree.sh" "$TREE" --os win32 --arch x64
+            node "$GITHUB_WORKSPACE/scripts/lifecycle/prune-windows-release.mjs" "$TREE" --os win32 --arch x64
             if find "$TREE" -iname '*DirectML*' -print -quit | grep -q .; then echo "DirectML left in tree" >&2; exit 1; fi
             test ! -e "$TREE/.agents/notes"
             test -z "$(find "$TREE" -name '*.map' -print -quit)"
