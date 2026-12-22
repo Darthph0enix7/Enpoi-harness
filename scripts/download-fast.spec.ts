@@ -236,6 +236,6 @@ describe('embedded copy parity', () => {
     ].join('\n'))
     expect(source).toMatch(/catch \(err\) \{\n    \/\/ A part set that fails[\s\S]{0,200}cleanupChunkState\(\)\n    throw err/u)
     expect(source).toMatch(/rmSync\(downloadFile, \{ force: true \}\)\n      cleanupChunkState\(\)/u)
-    expect(source).toMatch(/renameSync\(downloadFile, outputFile\)\n  cleanupChunkState\(\)/u)
+    expect(source).toMatch(/renameReplaceSync\(downloadFile, outputFile\)\n  cleanupChunkState\(\)/u)
   })
 })

@@ -1,0 +1,1079 @@
+import { describe, it, expect, afterEach } from 'vitest'
+import { createHash, randomUUID } from 'node:crypto'
+import {
+  existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync, readlinkSync, lstatSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
+
+// Untyped JS modules: dynamic import by computed URL keeps TS from requiring .d.ts files.
+// oxlint-disable-next-line typescript/no-explicit-any -- dynamically imported untyped .mjs modules
+const load = (name: string): Promise<any> => import(new URL(`../lifecycle/${name}`, import.meta.url).href)
+// oxlint-disable-next-line typescript/no-explicit-any -- dynamically imported untyped .mjs modules
+const loadAdapter = (name: string): Promise<any> => import(new URL(`../lifecycle/adapters/${name}`, import.meta.url).href)
+
+const envMod = await loadAdapter('env.mjs')
+const fsMod = await loadAdapter('fs.mjs')
+const archiveMod = await loadAdapter('archive.mjs')
+const lockMod = await loadAdapter('lock.mjs')
+const serviceAdapter = await loadAdapter('service.mjs')
+const netMod = await loadAdapter('net.mjs')
+const pointer = await load('pointer.mjs')
+const stateMod = await load('state.mjs')
+const shims = await load('shims.mjs')
+const supervisorMod = await load('supervisor.mjs')
+const tailscale = await load('tailscale.mjs')
+const core = await load('core.mjs')
+const retention = await load('retention.mjs')
+const installMod = await load('install.mjs')
+const updateMod = await load('update.mjs')
+const repairMod = await load('repair.mjs')
+const cleanMod = await load('clean.mjs')
+const uninstallMod = await load('uninstall.mjs')
+const workerMod = await load('worker.mjs')
+const packMod = await load('pack-windows-release.mjs')
+
+const isWin = process.platform === 'win32'
+
+function tempDir(label = 'dsh-lifecycle-'): string {
+  return mkdtempSync(join(tmpdir(), label))
+}
+
+/** Create a minimal release tree (package.json + CLI bin + engine scripts). */
+function makeTree(root: string, version: string, extra: Record<string, string> = {}): string {
+  mkdirSync(join(root, 'apps', 'cli', 'lib'), { recursive: true })
+  mkdirSync(join(root, 'scripts'), { recursive: true })
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'dsh-harness', version }))
+  writeFileSync(join(root, 'apps', 'cli', 'lib', 'bin.js'), `console.log("candidate:${version}")\n`)
+  for (const [relative, content] of Object.entries(extra)) {
+    const full = join(root, ...relative.split('/'))
+    mkdirSync(dirname(full), { recursive: true })
+    writeFileSync(full, content)
+  }
+  return root
+}
+
+interface TestCtx {
+  platform: string
+  arch: string
+  prefix: string
+  dshHome: string
+  binDir: string
+  env: Record<string, string | undefined>
+  runPlan: (plan: { command: string; args?: string[] }) => { ok: boolean; status: number }
+  run: (command: string, args?: readonly string[]) => number
+  isPidAlive: (pid: number) => boolean
+  plans: Array<{ command: string; args?: string[] | undefined }>
+  alive: Set<number>
+  [key: string]: unknown
+}
+
+/** A thrown filesystem-style error with a Node errno code. */
+function fsError(code: string, message: string): Error & { code: string } {
+  const error = new Error(message) as Error & { code: string }
+  error.code = code
+  return error
+}
+
+let roots: string[] = []
+function scratch(): string {
+  const dir = tempDir()
+  roots.push(dir)
+  return dir
+}
+
+function makeCtx(root: string, overrides: Partial<TestCtx> & Record<string, unknown> = {}): TestCtx {
+  const prefix = join(root, 'prefix')
+  const dshHome = join(root, 'home')
+  const plans: Array<{ command: string; args?: string[] | undefined }> = []
+  const alive = new Set<number>()
+  const ctx: TestCtx = {
+    platform: 'win32',
+    arch: 'x64',
+    prefix,
+    dshHome,
+    binDir: join(prefix, 'bin'),
+    env: {},
+    hostname: 'test-host',
+    pid: 4242,
+    runPlan: (plan) => {
+      plans.push(plan.args === undefined ? { command: plan.command } : { command: plan.command, args: plan.args })
+      return { ok: true, status: 0 }
+    },
+    run: (command, args) => {
+      plans.push({ command, args: args === undefined ? undefined : [...args] })
+      return 0
+    },
+    isPidAlive: (pid: number) => alive.has(pid) || pid === 4242,
+    service: { supported: false, manager: 'test-stub', task: 'dsh-web-test-stub' },
+    plans,
+    alive,
+    ...overrides,
+  }
+  return ctx
+}
+
+afterEach(() => {
+  for (const dir of roots) {
+    try { rmSync(dir, { recursive: true, force: true }) } catch { /* best effort */ }
+  }
+  roots = []
+})
+
+describe('adapters/env', () => {
+  it('resolves Windows defaults from LOCALAPPDATA/USERPROFILE and POSIX from HOME', () => {
+    const win = envMod.resolveDefaultPaths({ platform: 'win32', env: { LOCALAPPDATA: 'C:\\Users\\a\\AppData\\Local', USERPROFILE: 'C:\\Users\\a' }, homedir: 'C:\\Users\\a' })
+    expect(win.prefix).toBe('C:\\Users\\a\\AppData\\Local\\dsh')
+    expect(win.dshHome).toBe('C:\\Users\\a\\.dsh')
+    expect(win.binDir).toBe('C:\\Users\\a\\AppData\\Local\\dsh\\bin')
+    const posix = envMod.resolveDefaultPaths({ platform: 'linux', env: {}, homedir: '/home/a' })
+    expect(posix.prefix).toBe('/home/a/.dsh')
+    expect(posix.dshHome).toBe('/home/a/.dsh')
+    expect(posix.binDir).toBe('/home/a/.local/bin')
+    const winEnv = envMod.resolveDefaultPaths({ platform: 'win32', env: { LOCALAPPDATA: 'C:\\LA', USERPROFILE: 'C:\\U', DSH_HOME: 'D:\\dshdata' }, homedir: 'C:\\U' })
+    expect(winEnv.dshHome).toBe('D:\\dshdata')
+  })
+
+  it('builds a PowerShell User PATH plan for add/remove and never setx', () => {
+    const add = envMod.userPathPlan('add', 'C:\\Users\\a\\AppData\\Local\\dsh\\bin', { platform: 'win32' })
+    expect(add.via).toBe('powershell')
+    expect(add.command).toBe('powershell.exe')
+    const script = add.args.join(' ')
+    expect(script).toContain('[Environment]::GetEnvironmentVariable("Path", "User")')
+    expect(script).toContain('[Environment]::SetEnvironmentVariable("Path", $next, "User")')
+    expect(script).not.toMatch(/setx/i)
+    expect(add.args[add.args.length - 1]).toContain("$entry = 'C:\\Users\\a\\AppData\\Local\\dsh\\bin'")
+    const remove = envMod.userPathPlan('remove', 'D:\\x')
+    expect(remove.args[remove.args.length - 1]).toContain('Remove')
+    expect(envMod.userPathPlan('add', 'C:\\x', { platform: 'linux' })).toBeNull()
+  })
+
+  it('resolves runtime node layout per platform and quotes Windows args', () => {
+    expect(envMod.runtimeNodePath('C:\\dsh', '24.22.3', 'win32')).toBe('C:\\dsh\\runtime\\node\\24.22.3\\node.exe')
+    expect(envMod.runtimeNodePath('/dsh', '24.22.3', 'linux')).toBe('/dsh/runtime/node/24.22.3/bin/node')
+    expect(envMod.quoteWindowsArg('C:\\Program Files\\dsh')).toBe('"C:\\Program Files\\dsh"')
+    expect(envMod.quoteWindowsArg('plain')).toBe('plain')
+  })
+})
+
+describe('adapters/fs', () => {
+  it('retries transient Windows rename errors and gives up on others', () => {
+    let calls = 0
+    const fakeFs = {
+      renameSync: () => {
+        calls += 1
+        if (calls < 3) throw fsError(calls === 1 ? 'EPERM' : 'EBUSY', 'locked')
+        return undefined
+      },
+    }
+    fsMod.renameWithRetry('a', 'b', { fs: fakeFs, sleep: () => {}, attempts: 5, delayMs: 1 })
+    expect(calls).toBe(3)
+    let otherCalls = 0
+    expect(() => fsMod.renameWithRetry('a', 'b', {
+      fs: { renameSync: () => { otherCalls += 1; throw fsError('ENOENT', 'nope') } },
+      sleep: () => {},
+    })).toThrow('nope')
+    expect(otherCalls).toBe(1)
+    expect(fsMod.isRetryableFsError({ code: 'EBUSY' })).toBe(true)
+    expect(fsMod.isRetryableFsError({ code: 'ENOENT' })).toBe(false)
+  })
+
+  it('prefixes long Windows paths with \\\\?\\ and leaves POSIX untouched', () => {
+    expect(fsMod.longPath('C:\\Users\\a\\very long path\\file.txt', 'win32', 10)).toBe('\\\\?\\C:\\Users\\a\\very long path\\file.txt')
+    expect(fsMod.longPath('\\\\server\\share\\file.txt', 'win32', 5)).toBe('\\\\?\\UNC\\server\\share\\file.txt')
+    expect(fsMod.longPath('C:\\short', 'win32', 240)).toBe('C:\\short')
+    expect(fsMod.longPath('/tmp/very long path', 'linux', 5)).toBe('/tmp/very long path')
+  })
+
+  it('writes JSON atomically and copies trees', () => {
+    const root = scratch()
+    const file = join(root, 'a', 'state.json')
+    fsMod.writeJsonAtomic(file, { ok: true })
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ ok: true })
+    const source = join(root, 'src')
+    mkdirSync(join(source, 'nested'), { recursive: true })
+    writeFileSync(join(source, 'nested', 'x.txt'), 'hello')
+    fsMod.copyTree(source, join(root, 'dst'), { dereference: true })
+    expect(readFileSync(join(root, 'dst', 'nested', 'x.txt'), 'utf8')).toBe('hello')
+    expect(fsMod.dirSize(join(root, 'dst'))).toBe(5)
+  })
+})
+
+describe('adapters/archive', () => {
+  it('round-trips a zip with deflate and verifies SHA-256', () => {
+    const root = scratch()
+    const zip = join(root, 'out.zip')
+    archiveMod.createZip([
+      { name: 'top/hello.txt', data: Buffer.from('hello zip') },
+      { name: 'top/nested/deep.txt', data: Buffer.from('deep') },
+    ], zip)
+    const digest = archiveMod.sha256File(zip)
+    expect(archiveMod.verifySha256(zip, digest).ok).toBe(true)
+    expect(archiveMod.verifySha256(zip, '0'.repeat(64)).ok).toBe(false)
+    const dest = join(root, 'extract')
+    const result = archiveMod.extractZip(zip, dest)
+    expect(result.count).toBe(2)
+    expect(readFileSync(join(dest, 'top', 'hello.txt'), 'utf8')).toBe('hello zip')
+    expect(readFileSync(join(dest, 'top', 'nested', 'deep.txt'), 'utf8')).toBe('deep')
+    expect(archiveMod.safeEntryName('a/./b.txt')).toBe('a/b.txt')
+    expect(() => archiveMod.safeEntryName('../evil')).toThrow(/escapes/)
+    expect(() => archiveMod.safeEntryName('/abs')).toThrow(/absolute/)
+  })
+})
+
+describe('adapters/lock', () => {
+  it('excludes a live holder, reclaims a stale lock, and matches nonce on release', () => {
+    const root = scratch()
+    const lockPath = join(root, '.update.lock')
+    const first = lockMod.acquireLock(lockPath, { host: 'h', pid: 10, now: 1000, isPidAlive: (pid: number) => pid === 10 })
+    expect(first.ok).toBe(true)
+    expect(first.owner).toMatchObject({ pid: 10, host: 'h' })
+    expect(typeof first.owner.nonce).toBe('string')
+    expect(typeof first.owner.startedAt).toBe('string')
+    const second = lockMod.acquireLock(lockPath, { host: 'h', pid: 11, now: 1001, isPidAlive: (pid: number) => pid === 10 })
+    expect(second.ok).toBe(false)
+    expect(second.busy).toBe(true)
+    expect(second.holder.pid).toBe(10)
+    // Owner died: reclaim succeeds and reports reclaimed.
+    const third = lockMod.acquireLock(lockPath, { host: 'h', pid: 11, now: 1002, isPidAlive: () => false })
+    expect(third.ok).toBe(true)
+    expect(third.reclaimed).toBe(true)
+    // Releasing with the stale owner's nonce must not remove the new lock.
+    expect(lockMod.releaseLock(lockPath, first.owner)).toBe(false)
+    expect(lockMod.releaseLock(lockPath, third.owner)).toBe(true)
+    expect(existsSync(lockPath)).toBe(false)
+  })
+})
+
+describe('adapters/service', () => {
+  it('builds deterministic Windows Scheduled Task plans and stop/tree-kill plans', () => {
+    const task = serviceAdapter.defaultTaskName('C:\\Users\\A\\AppData\\Local\\dsh')
+    expect(task).toBe(serviceAdapter.defaultTaskName('c:/users/a/appdata/local/dsh/'))
+    expect(task.startsWith('dsh-web-')).toBe(true)
+    const plan = serviceAdapter.installTaskPlan({
+      node: 'C:\\dsh\\runtime\\node\\24.22.3\\node.exe',
+      supervisorScript: 'C:\\dsh\\bin\\dsh-supervisor.mjs',
+      prefix: 'C:\\dsh',
+      dshHome: 'C:\\Users\\a\\.dsh',
+      port: 3080,
+      task,
+    })
+    expect(plan.command).toBe('schtasks.exe')
+    expect(plan.args).toContain('/Create')
+    expect(plan.args).toContain('/SC')
+    expect(plan.args).toContain('ONLOGON')
+    expect(plan.args).toContain(task)
+    const tr = plan.args[plan.args.indexOf('/TR') + 1]
+    expect(tr).toContain('dsh-supervisor.mjs')
+    expect(tr).toContain('--prefix')
+    expect(serviceAdapter.stopTreePlan(77)).toMatchObject({ command: 'taskkill.exe', args: ['/PID', '77', '/T', '/F'] })
+    expect(serviceAdapter.deleteTaskPlan(task).args).toEqual(['/Delete', '/TN', task, '/F'])
+  })
+
+  it('creates, starts, stops and uninstalls the Windows Scheduled Task via injected run', () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const home = join(root, 'home')
+    const calls: Array<{ command?: string; args?: readonly string[] }> = []
+    const adapter = serviceAdapter.createWindowsService({
+      platform: 'win32',
+      node: 'C:\\node\\node.exe',
+      prefix,
+      dshHome: home,
+      port: 3080,
+      supervisorScript: 'C:\\prefix\\bin\\dsh-supervisor.mjs',
+      run: (plan: { command?: string; args?: readonly string[] }) => { calls.push(plan); return { ok: true, status: 0, stdout: 'TASK', stderr: '' } },
+    })
+    const installed = adapter.install()
+    expect(installed.ok).toBe(true)
+    expect(calls[0]!.args).toContain('/Create')
+    expect(calls[1]!.args).toEqual(['/Run', '/TN', adapter.task])
+    adapter.restart()
+    // No supervisor state yet -> task run plan.
+    expect(calls.at(-1)!.args?.[0]).toBe('/Run')
+    writeFileSync(join(root, 'x'), 'x')
+    mkdirSync(join(home, 'state'), { recursive: true })
+    writeFileSync(serviceAdapter.supervisorStatePath(home), JSON.stringify({ pid: 99, status: 'running', generation: 1 }))
+    adapter.restart()
+    expect(existsSync(serviceAdapter.restartRequestPath(home))).toBe(true)
+    adapter.stop()
+    expect(existsSync(serviceAdapter.stopRequestPath(home))).toBe(true)
+    expect(calls.some(plan => plan.command === 'taskkill.exe')).toBe(true)
+    adapter.uninstall()
+    expect(calls.at(-1)!.args).toEqual(['/Delete', '/TN', adapter.task, '/F'])
+  })
+
+  it('provides Linux/macOS delegation stubs', () => {
+    const stub = serviceAdapter.createServiceAdapter({ platform: 'linux' })
+    expect(stub.supported).toBe(false)
+    expect(stub.manager).toBe('systemd')
+    expect(stub.start()).toMatchObject({ ok: false, delegated: true, via: 'systemd' })
+    expect(serviceAdapter.createServiceAdapter({ platform: 'darwin' }).manager).toBe('launchd')
+  })
+})
+
+describe('adapters/net', () => {
+  it('probes a real local HTTP server and builds firewall plans', async () => {
+    const { createServer } = await import('node:http')
+    const server = createServer((request, response) => {
+      response.statusCode = request.url === '/health' ? 200 : 500
+      response.end('ok')
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address() as { port: number }
+    try {
+      expect(await netMod.httpHealth(`http://127.0.0.1:${address.port}/health`)).toBe(true)
+      expect(await netMod.httpHealth(`http://127.0.0.1:${address.port}/other`)).toBe(false)
+      expect(await netMod.isPortFree(address.port)).toBe(false)
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+    const add = netMod.firewallRulePlan('add', { port: 3080 })
+    expect(add.command).toBe('netsh.exe')
+    expect(add.args).toContain('localport=3080')
+    expect(netMod.firewallRulePlan('add', { port: 3080, platform: 'linux' })).toBeNull()
+  })
+})
+
+describe('pointer', () => {
+  it('writes active.json as truth and keeps a non-fatal compatibility link', () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    mkdirSync(join(prefix, 'harness', '1.0.0'), { recursive: true })
+    mkdirSync(join(prefix, 'harness', '2.0.0'), { recursive: true })
+    const switched = pointer.switchActive(prefix, { version: '2.0.0', dir: '2.0.0' }, { platform: process.platform, previousVersion: '1.0.0' })
+    expect(switched.pointer).toMatchObject({ schema: 1, version: '2.0.0', dir: '2.0.0' })
+    expect(switched.pointer.previous).toMatchObject({ version: '1.0.0' })
+    expect(pointer.readActivePointer(prefix).version).toBe('2.0.0')
+    expect(pointer.resolveActiveTree(prefix)).toMatchObject({ version: '2.0.0', source: 'active.json' })
+    if (!isWin) expect(readlinkSync(join(prefix, 'harness', 'current'))).toBe('2.0.0')
+    // Link failure is never fatal; active.json remains authoritative.
+    const failed = pointer.switchActive(prefix, { version: '1.0.0', dir: '1.0.0' }, {
+      platform: 'win32',
+      fs: { ...fsMod.fs, symlinkSync: () => { throw new Error('EPERM') }, rmSync: fsMod.fs.rmSync, renameSync: fsMod.fs.renameSync, mkdirSync: fsMod.fs.mkdirSync },
+    })
+    expect(failed.link.updated).toBe(false)
+    expect(pointer.readActivePointer(prefix).version).toBe('1.0.0')
+  })
+
+  it('falls back to the legacy harness/current link and migrates it', () => {
+    if (isWin) return // creating symlinks/junctions is exercised by the Windows CI lane's install
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    mkdirSync(join(prefix, 'harness', '0.9.0'), { recursive: true })
+    symlinkSync('0.9.0', join(prefix, 'harness', 'current'), 'dir')
+    const resolved = pointer.resolveActiveTree(prefix)
+    expect(resolved).toMatchObject({ version: '0.9.0', source: 'current' })
+    const migrated = pointer.migrateLegacyPointer(prefix)
+    expect(migrated.version).toBe('0.9.0')
+    expect(pointer.resolveActiveTree(prefix).source).toBe('active.json')
+  })
+})
+
+describe('shims', () => {
+  it('emits dsh.cmd/dsh.ps1/enpoi.cmd/dsh-peer.cmd plus a dynamic launcher', () => {
+    const root = scratch()
+    const binDir = join(root, 'bin')
+    const prefix = join(root, 'prefix')
+    const emitted = shims.emitShims(binDir, prefix)
+    expect(emitted.files.map((file: string) => file.split(/[\\/]/).pop()).sort()).toEqual([
+      'dsh-launch.mjs', 'dsh-peer.cmd', 'dsh-supervisor.mjs', 'dsh.cmd', 'dsh.ps1', 'enpoi.cmd',
+    ])
+    const cmd = readFileSync(join(binDir, 'dsh.cmd'), 'utf8')
+    expect(cmd).toContain('\r\n')
+    expect(cmd).toContain('dsh-launch.mjs')
+    expect(cmd).toContain('runtime\\node\\current\\node.exe')
+    expect(cmd).toContain('if not defined DSH_NODE set "DSH_NODE=node"')
+    const ps1 = readFileSync(join(binDir, 'dsh.ps1'), 'utf8')
+    expect(ps1).toContain('& $node $launcher @args')
+    expect(ps1).toContain('exit $LASTEXITCODE')
+    expect(ps1).not.toContain('??')
+    expect(readFileSync(join(binDir, 'enpoi.cmd'), 'utf8')).toContain(' tui')
+    expect(readFileSync(join(binDir, 'dsh-peer.cmd'), 'utf8')).toContain(' --peer')
+    const launcher = readFileSync(join(binDir, 'dsh-launch.mjs'), 'utf8')
+    expect(launcher).toContain('active.json')
+    expect(launcher).toContain('scripts", "lifecycle", "cli.mjs')
+    // No version is hardcoded in any shim: switching versions cannot break them.
+    expect(cmd).not.toMatch(/\d+\.\d+\.\d+-enpoi/)
+    expect(launcher).not.toMatch(/\d+\.\d+\.\d+-enpoi/)
+  })
+
+  it('resolves the active tree dynamically at invocation time', () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const binDir = join(prefix, 'bin')
+    makeTree(join(prefix, 'harness', '1.0.0'), '1.0.0')
+    makeTree(join(prefix, 'harness', '2.0.0'), '2.0.0')
+    shims.emitShims(binDir, prefix)
+    pointer.writeActivePointer(prefix, { version: '1.0.0', dir: '1.0.0' })
+    const run = () => spawnSync(process.execPath, [join(binDir, 'dsh-launch.mjs'), '--version'], { encoding: 'utf8' })
+    expect(run().stdout.trim()).toBe('candidate:1.0.0')
+    pointer.writeActivePointer(prefix, { version: '2.0.0', dir: '2.0.0' })
+    expect(run().stdout.trim()).toBe('candidate:2.0.0')
+    // Lifecycle commands resolve the active tree's lifecycle cli.
+    mkdirSync(join(prefix, 'harness', '2.0.0', 'scripts', 'lifecycle'), { recursive: true })
+    writeFileSync(join(prefix, 'harness', '2.0.0', 'scripts', 'lifecycle', 'cli.mjs'), 'console.log("lifecycle-2")\n')
+    expect(spawnSync(process.execPath, [join(binDir, 'dsh-launch.mjs'), 'update', '--check'], { encoding: 'utf8' }).stdout.trim()).toBe('lifecycle-2')
+  })
+})
+
+describe('tailscale', () => {
+  it('discovers tailscale.exe in Program Files, LocalAppData and PATH', () => {
+    const env = { ProgramFiles: 'C:\\Program Files', LOCALAPPDATA: 'C:\\Users\\a\\AppData\\Local', PATH: 'C:\\Tools' }
+    const candidates = tailscale.tailscaleExeCandidates({ platform: 'win32', env })
+    expect(candidates).toContain('C:\\Program Files\\Tailscale\\tailscale.exe')
+    expect(candidates).toContain('C:\\Users\\a\\AppData\\Local\\Tailscale\\tailscale.exe')
+    expect(candidates).toContain('C:\\Tools\\tailscale.exe')
+    const found = tailscale.locateTailscaleBinary({
+      platform: 'win32',
+      env,
+      exists: (candidate: string) => candidate === 'C:\\Program Files\\Tailscale\\tailscale.exe',
+    })
+    expect(found).toBe('C:\\Program Files\\Tailscale\\tailscale.exe')
+    const fallback = tailscale.locateTailscaleBinary({
+      platform: 'win32',
+      env,
+      exists: (candidate: string) => candidate === 'C:\\Tools\\tailscale.exe',
+    })
+    expect(fallback).toBe('C:\\Tools\\tailscale.exe')
+    const byEnv = tailscale.locateTailscaleBinary({ platform: 'win32', env: { DSH_TAILSCALE_BIN: 'D:\\ts\\tailscale.exe' }, exists: () => false })
+    expect(byEnv).toBe('D:\\ts\\tailscale.exe')
+    expect(tailscale.locateTailscaleBinary({ platform: 'win32', env: {}, exists: () => false })).toBeUndefined()
+  })
+
+  it('constructs tailscale serve/off commands against the configured web port (no socat)', () => {
+    const args = tailscale.serveArgs({ httpsPort: 8443, webPort: 4567 })
+    expect(args).toEqual(['serve', '--bg', '--https=8443', 'http://127.0.0.1:4567'])
+    expect(tailscale.serveArgs({ webPort: 3080 })).toEqual(['serve', '--bg', 'http://127.0.0.1:3080'])
+    expect(tailscale.offArgs({ httpsPort: 8443 })).toEqual(['serve', '--https=8443', 'off'])
+    const plan = tailscale.servePlan({ binary: 'C:\\Tailscale\\tailscale.exe', httpsPort: 8443, webPort: 4567 })
+    expect(plan.command).toBe('C:\\Tailscale\\tailscale.exe')
+    expect(plan.args.join(' ')).not.toContain('socat')
+    expect(tailscale.configuredWebPort({ webPort: 4000 }, { DSH_WEB_PORT: '4999' })).toBe(4999)
+    expect(tailscale.configuredWebPort({ webPort: 4000 }, {})).toBe(4000)
+    expect(tailscale.configuredWebPort(undefined, {})).toBe(3080)
+    expect(tailscale.trustedHostsFor({ ip: '100.64.0.1', dnsName: 'box.ts.net', httpsPort: 8443, webPort: 4567, shortHost: 'box' }))
+      .toContain('box.ts.net:8443')
+  })
+})
+
+describe('supervisor', () => {
+  function supervisorHarness() {
+    const root = scratch()
+    const home = join(root, 'home')
+    mkdirSync(join(home, 'state'), { recursive: true })
+    let clock = 1_000_000
+    let nextPid = 500
+    const killed: number[] = []
+    const specs = [{ name: 'web', args: ['--profile', 'web'], env: {} }]
+    const supervisor = new supervisorMod.Supervisor({
+      prefix: join(root, 'prefix'),
+      home,
+      node: 'node',
+      childSpecs: specs,
+      platform: 'win32',
+      now: () => clock,
+      spawnImpl: () => ({ pid: nextPid++ }),
+      killImpl: (pid: number) => { killed.push(pid) },
+      log: () => {},
+    })
+    return { home, supervisor, advance: (ms: number) => { clock += ms }, killed, getClock: () => clock }
+  }
+
+  it('starts generation 1, restarts on restart.request bumping generation, and confirms via identity', () => {
+    const { home, supervisor, killed } = supervisorHarness()
+    supervisor.start()
+    const baseline = supervisorMod.supervisorIdentity(home)
+    expect(baseline.generation).toBe(1)
+    expect(baseline.status).toBe('running')
+    expect(baseline.childPid).toBe(500)
+    expect(existsSync(join(supervisor.home, 'state', 'supervisor.json'))).toBe(true)
+    serviceAdapter.writeRestartRequest(home, { reason: 'test' })
+    expect(supervisor.tick()).toBe('restarted')
+    const after = supervisorMod.supervisorIdentity(home)
+    expect(after.generation).toBe(2)
+    expect(after.childPid).toBe(501)
+    expect(killed).toEqual([500])
+    expect(supervisorMod.restartConfirmed(baseline, after)).toBe(true)
+    expect(supervisorMod.restartConfirmed(baseline, { ...baseline })).toBe(false)
+  })
+
+  it('restarts a crashed child with exponential backoff and stops cleanly via the stop control file', () => {
+    const { home, supervisor, advance } = supervisorHarness()
+    supervisor.start()
+    const firstChild = supervisor.children[0]
+    supervisor.handleChildExit(firstChild, 1, null)
+    expect(supervisor.status).toBe('restarting')
+    expect(supervisor.generation).toBe(1)
+    expect(supervisor.tick()).toBe('idle') // backoff has not elapsed
+    advance(2000)
+    expect(supervisor.tick()).toBe('started')
+    expect(supervisor.generation).toBe(2)
+    expect(supervisorMod.supervisorIdentity(home).generation).toBe(2)
+    // Second crash waits twice as long.
+    supervisor.handleChildExit(supervisor.children[0], 1, null)
+    advance(2000)
+    expect(supervisor.tick()).toBe('idle')
+    advance(2000)
+    expect(supervisor.tick()).toBe('started')
+    expect(supervisor.generation).toBe(3)
+    serviceAdapter.writeStopRequest(home)
+    expect(supervisor.tick()).toBe('stopped')
+    expect(supervisor.children).toEqual([])
+    expect(supervisorMod.supervisorIdentity(home).status).toBe('stopped')
+  })
+
+  it('rotates logs by size', () => {
+    const root = scratch()
+    const file = join(root, 'logs', 'web.log')
+    const log = new supervisorMod.RotatingLog(file, { maxBytes: 20, keep: 2 })
+    log.write('first line is long')
+    log.write('second line is long')
+    log.write('third')
+    expect(existsSync(file)).toBe(true)
+    expect(existsSync(`${file}.1`)).toBe(true)
+    expect(readFileSync(file, 'utf8')).toContain('third')
+  })
+})
+
+describe('install lifecycle', () => {
+  it('installs a tree on win32: active.json, state, shims, PATH plan, retention', async () => {
+    const root = scratch()
+    const ctx = makeCtx(root)
+    const source = makeTree(join(root, 'release'), '0.2.3-enpoi.2.9')
+    const result = await installMod.runInstall(ctx, {
+      sourceTree: source,
+      channel: 'stable',
+      commit: 'abc1234',
+      noService: true,
+      updatePath: true,
+      keepVersions: 1,
+      keepFailed: 0,
+    })
+    expect(result.ok).toBe(true)
+    expect(result.version).toBe('0.2.3-enpoi.2.9')
+    expect(existsSync(join(ctx.prefix, 'harness', '.staging-4242'))).toBe(false)
+    expect(pointer.readActivePointer(ctx.prefix).version).toBe('0.2.3-enpoi.2.9')
+    expect(existsSync(join(ctx.prefix, 'harness', '0.2.3-enpoi.2.9', '.dsh-install-complete'))).toBe(true)
+    const state = stateMod.readInstallState(ctx.prefix)
+    expect(state).toMatchObject({
+      schema: 1,
+      version: '0.2.3-enpoi.2.9',
+      harnessDir: '0.2.3-enpoi.2.9',
+      commit: 'abc1234',
+      channel: 'stable',
+      prefix: ctx.prefix,
+      dshHome: ctx.dshHome,
+      binDir: ctx.binDir,
+      serviceInstall: false,
+      platform: 'win32',
+      webPort: 3080,
+    })
+    const plans = ctx.plans as Array<{ command: string; args: string[] }>
+    expect(plans.length).toBeGreaterThanOrEqual(1)
+    const pathPlan = plans[0]!
+    expect(pathPlan.command).toBe('powershell.exe')
+    expect(pathPlan.args.join(' ')).toContain(ctx.binDir)
+    for (const name of ['dsh.cmd', 'dsh.ps1', 'enpoi.cmd', 'dsh-peer.cmd', 'dsh-launch.mjs']) {
+      expect(existsSync(join(ctx.binDir, name)), name).toBe(true)
+    }
+    expect(result.service).toMatchObject({ ok: true, skipped: true })
+  })
+
+  it('installs the Scheduled Task service adapter when not --no-service', async () => {
+    const root = scratch()
+    const ctx = makeCtx(root, { updatePath: false })
+    const calls: Array<{ noStart?: boolean }> = []
+    const fakeService = {
+      supported: true,
+      task: 'dsh-web-testtask',
+      manager: 'schtasks',
+      install: (opts: { noStart?: boolean }) => { calls.push(opts); return { ok: true, task: 'dsh-web-testtask' } },
+      stop: () => ({ ok: true }),
+      restart: () => ({ ok: true }),
+      status: () => ({ ok: true }),
+      uninstall: () => ({ ok: true }),
+    }
+    ctx.service = fakeService
+    const source = makeTree(join(root, 'release'), '0.2.3-enpoi.2.10')
+    const result = await installMod.runInstall(ctx, { sourceTree: source, noService: false, noPath: true })
+    expect(result.ok).toBe(true)
+    expect(calls).toEqual([{ noStart: false }])
+    const state = stateMod.readInstallState(ctx.prefix)
+    expect(state.serviceUnit).toBe('dsh-web-testtask')
+    expect(state.serviceInstall).toBe(true)
+  })
+
+  it('--dry-run writes nothing', async () => {
+    const root = scratch()
+    const ctx = makeCtx(root, { dryRun: true })
+    const source = makeTree(join(root, 'release'), '0.2.3-enpoi.2.11')
+    const result = await installMod.runInstall(ctx, { sourceTree: source, noService: true })
+    expect(result.ok).toBe(true)
+    expect(result.dryRun).toBe(true)
+    expect(result.plan.length).toBeGreaterThan(3)
+    expect(existsSync(join(ctx.prefix, 'harness'))).toBe(false)
+  })
+})
+
+describe('update lifecycle', () => {
+  async function installedPrefix(root: string, version = '1.0.0') {
+    const ctx = makeCtx(root, { updatePath: false, noPath: true })
+    const source = makeTree(join(root, `release-${version}`), version)
+    const installed = await installMod.runInstall(ctx, {
+      sourceTree: source,
+      noService: true,
+      updatePath: false,
+      keepVersions: 1,
+      keepFailed: 0,
+    })
+    expect(installed.ok).toBe(true)
+    return { ctx, source }
+  }
+
+  it('switches active.json, prunes old versions at K=1, cleans .cache and failed trees at KEEP_FAILED=0', async () => {
+    const root = scratch()
+    const { ctx } = await installedPrefix(root, '1.0.0')
+    // Seed stale cache + failed tree from an earlier run.
+    mkdirSync(join(ctx.prefix, 'harness', '.cache'), { recursive: true })
+    writeFileSync(join(ctx.prefix, 'harness', '.cache', 'dsh-harness-0.9.0-linux-x64.tar.gz'), 'stale')
+    mkdirSync(join(ctx.prefix, 'harness', '0.8.0.failed-20260101'), { recursive: true })
+    const source2 = makeTree(join(root, 'release-2.0.0'), '2.0.0')
+    const result = await updateMod.runUpdate(ctx, {
+      sourceTree: source2,
+      channel: 'stable',
+      updatePath: false,
+      noPath: true,
+      keepVersions: 1,
+      keepFailed: 0,
+    })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(result.version).toBe('2.0.0')
+    expect(pointer.readActivePointer(ctx.prefix).version).toBe('2.0.0')
+    expect(pointer.readActivePointer(ctx.prefix).previous).toMatchObject({ version: '1.0.0' })
+    expect(stateMod.readInstallState(ctx.prefix).version).toBe('2.0.0')
+    // K=1 keeps only the active tree; the previous version is pruned post-health.
+    expect(existsSync(join(ctx.prefix, 'harness', '1.0.0'))).toBe(false)
+    expect(existsSync(join(ctx.prefix, 'harness', '2.0.0'))).toBe(true)
+    expect(result.pruned.versions.removed).toContain('1.0.0')
+    // .cache and KEEP_FAILED=0 cleanup.
+    expect(existsSync(join(ctx.prefix, 'harness', '.cache', 'dsh-harness-0.9.0-linux-x64.tar.gz'))).toBe(false)
+    expect(existsSync(join(ctx.prefix, 'harness', '0.8.0.failed-20260101'))).toBe(false)
+    // Run marker terminal phase + staged records cleared.
+    expect(stateMod.readUpdateRunMarker(ctx.prefix).phase).toBe('done')
+    expect(stateMod.readStagedApply(ctx.prefix)).toBeUndefined()
+    expect(stateMod.readStagedApplyBackup(ctx.prefix)).toBeUndefined()
+    // Shims updated, lock released.
+    expect(existsSync(join(ctx.prefix, 'harness', '.update.lock'))).toBe(false)
+  })
+
+  it('keeps the previous tree when K=2 and removes failed trees per DSH_KEEP_FAILED', async () => {
+    const root = scratch()
+    const { ctx } = await installedPrefix(root, '1.0.0')
+    const source2 = makeTree(join(root, 'release-2.0.0'), '2.0.0')
+    const result = await updateMod.runUpdate(ctx, { sourceTree: source2, updatePath: false, keepVersions: 2, keepFailed: 1 })
+    expect(result.ok).toBe(true)
+    expect(existsSync(join(ctx.prefix, 'harness', '1.0.0'))).toBe(true)
+    expect(existsSync(join(ctx.prefix, 'harness', '2.0.0'))).toBe(true)
+  })
+
+  it('rolls back the pointer and state when the health proof fails, pruning the failed tree by default', async () => {
+    const root = scratch()
+    const { ctx } = await installedPrefix(root, '1.0.0')
+    const source2 = makeTree(join(root, 'release-2.0.0'), '2.0.0')
+    const result = await updateMod.runUpdate(ctx, {
+      sourceTree: source2,
+      updatePath: false,
+      keepVersions: 1,
+      keepFailed: 0,
+      healthProof: () => false,
+    })
+    expect(result.ok).toBe(false)
+    expect(result.rolledBack).toBe(true)
+    expect(pointer.readActivePointer(ctx.prefix).version).toBe('1.0.0')
+    expect(stateMod.readInstallState(ctx.prefix).version).toBe('1.0.0')
+    expect(existsSync(join(ctx.prefix, 'harness', '2.0.0'))).toBe(false)
+    expect(existsSync(join(ctx.prefix, 'harness', '1.0.0'))).toBe(true)
+    expect(stateMod.readUpdateRunMarker(ctx.prefix).phase).toBe('rolledback')
+    expect(stateMod.readStagedApply(ctx.prefix)).toBeUndefined()
+    const failedDirs = readdirSafe(join(ctx.prefix, 'harness')).filter(name => name.includes('.failed-'))
+    expect(failedDirs).toEqual([])
+    // No incomplete rollback marker is left behind on a clean rollback.
+    expect(existsSync(join(ctx.prefix, 'harness', '.staged-apply-rollback.json'))).toBe(false)
+  })
+
+  it('keeps the failed tree when DSH_KEEP_FAILED=1 on a rollback', async () => {
+    const root = scratch()
+    const { ctx } = await installedPrefix(root, '1.0.0')
+    const source2 = makeTree(join(root, 'release-2.0.0'), '2.0.0')
+    const result = await updateMod.runUpdate(ctx, { sourceTree: source2, updatePath: false, keepFailed: 1, healthProof: () => false })
+    expect(result.rolledBack).toBe(true)
+    const failedDirs = readdirSafe(join(ctx.prefix, 'harness')).filter(name => name.includes('.failed-'))
+    expect(failedDirs.length).toBe(1)
+    expect(failedDirs[0]).toContain('2.0.0.failed-')
+  })
+
+  it('rolls back through a real failed HTTP health probe', async () => {
+    const root = scratch()
+    const { ctx } = await installedPrefix(root, '1.0.0')
+    const source2 = makeTree(join(root, 'release-2.0.0'), '2.0.0')
+    const result = await updateMod.runUpdate(ctx, {
+      sourceTree: source2,
+      updatePath: false,
+      healthUrl: 'http://127.0.0.1:1/health',
+      healthTimeoutMs: 200,
+    })
+    expect(result.ok).toBe(false)
+    expect(result.rolledBack).toBe(true)
+    expect(pointer.readActivePointer(ctx.prefix).version).toBe('1.0.0')
+  })
+
+  it('supports two-phase prepare -> apply with the exact six-field staged record', async () => {
+    const root = scratch()
+    const { ctx } = await installedPrefix(root, '1.0.0')
+    const source2 = makeTree(join(root, 'release-2.0.0'), '2.0.0')
+    const prepared = await updateMod.runUpdate(ctx, { sourceTree: source2, prepare: true, channel: 'beta', updatePath: false })
+    expect(prepared.ok, JSON.stringify(prepared)).toBe(true)
+    expect(prepared.prepared).toBe(true)
+    const record = stateMod.readStagedApply(ctx.prefix)
+    expect(Object.keys(record).sort()).toEqual(['channel', 'prebuilt', 'preparedAt', 'releaseCommit', 'treeDirName', 'version'])
+    expect(record).toMatchObject({ version: '2.0.0', treeDirName: '2.0.0', channel: 'beta', prebuilt: true })
+    // Prepare never switches.
+    expect(pointer.readActivePointer(ctx.prefix).version).toBe('1.0.0')
+    expect(existsSync(join(ctx.prefix, 'harness', '.staging-2.0.0'))).toBe(true)
+    const backup = stateMod.readStagedApplyBackup(ctx.prefix)
+    expect(backup).toMatchObject({ version: '2.0.0', treeDirName: '2.0.0' })
+    expect(typeof backup.backupDir).toBe('string')
+    expect(Array.isArray(backup.files)).toBe(true)
+    const applied = await updateMod.runUpdate(ctx, { apply: true, updatePath: false })
+    expect(applied.ok, JSON.stringify(applied)).toBe(true)
+    expect(pointer.readActivePointer(ctx.prefix).version).toBe('2.0.0')
+    expect(stateMod.readInstallState(ctx.prefix).channel).toBe('beta')
+    expect(stateMod.readStagedApply(ctx.prefix)).toBeUndefined()
+    // Applying nothing fails cleanly.
+    const again = await updateMod.runUpdate(ctx, { apply: true })
+    expect(again.ok).toBe(false)
+    expect(again.error).toContain('no prepared update')
+  })
+
+  it('backs up and restores install-state.json on a failed apply', async () => {
+    const root = scratch()
+    const { ctx } = await installedPrefix(root, '1.0.0')
+    const stateBefore = readFileSync(join(ctx.prefix, 'harness', 'install-state.json'), 'utf8')
+    const source2 = makeTree(join(root, 'release-2.0.0'), '2.0.0')
+    await updateMod.runUpdate(ctx, { sourceTree: source2, prepare: true, updatePath: false })
+    const applied = await updateMod.runUpdate(ctx, { apply: true, updatePath: false, healthProof: () => false })
+    expect(applied.rolledBack).toBe(true)
+    expect(JSON.parse(readFileSync(join(ctx.prefix, 'harness', 'install-state.json'), 'utf8')).version).toBe('1.0.0')
+    expect(JSON.parse(stateBefore).version).toBe('1.0.0')
+    expect(pointer.readActivePointer(ctx.prefix).version).toBe('1.0.0')
+  })
+
+  it('refuses a second update while the lock is held by a live run', async () => {
+    const root = scratch()
+    const { ctx } = await installedPrefix(root, '1.0.0')
+    const lockPath = lockMod.updateLockPath(ctx.prefix)
+    const held = lockMod.acquireLock(lockPath, { host: ctx.hostname, pid: 777, isPidAlive: (pid: number) => pid === 777 })
+    expect(held.ok).toBe(true)
+    ctx.isPidAlive = (pid: number) => pid === 777
+    const source2 = makeTree(join(root, 'release-2.0.0'), '2.0.0')
+    const blocked = await updateMod.runUpdate(ctx, { sourceTree: source2, updatePath: false })
+    expect(blocked.ok).toBe(false)
+    expect(blocked.busy).toBe(true)
+    expect(blocked.holder.pid).toBe(777)
+    expect(pointer.readActivePointer(ctx.prefix).version).toBe('1.0.0')
+    lockMod.releaseLock(lockPath, held.owner)
+    const allowed = await updateMod.runUpdate(ctx, { sourceTree: source2, updatePath: false })
+    expect(allowed.ok).toBe(true)
+  })
+
+  it('cancels a running update and honours --check', async () => {
+    const root = scratch()
+    const { ctx } = await installedPrefix(root, '1.0.0')
+    const checked = updateMod.checkUpdate(ctx, { latestVersion: '2.0.0' })
+    expect(checked).toMatchObject({ ok: true, current: '1.0.0', latest: '2.0.0', available: true })
+    expect(updateMod.checkUpdate(ctx, { latestVersion: '1.0.0' }).available).toBe(false)
+    // A cancel file written before the switch aborts the update before mutation.
+    const source2 = makeTree(join(root, 'release-2.0.0'), '2.0.0')
+    stateMod.requestUpdateCancel(ctx.prefix)
+    const result = await updateMod.runUpdate(ctx, { sourceTree: source2, updatePath: false })
+    expect(result.ok).toBe(false)
+    expect(result.cancelled).toBe(true)
+    expect(pointer.readActivePointer(ctx.prefix).version).toBe('1.0.0')
+    expect(existsSync(stateMod.updateCancelPath(ctx.prefix))).toBe(false)
+    // No live run: cancel reports nothing to cancel.
+    expect(updateMod.cancelUpdate(ctx).requested).toBe(false)
+  })
+
+  it('calls the injected service stop before switching and restart after health', async () => {
+    const root = scratch()
+    const { ctx } = await installedPrefix(root, '1.0.0')
+    const events: string[] = []
+    ctx.service = {
+      supported: true,
+      task: 'dsh-web-test',
+      manager: 'schtasks',
+      stop: () => { events.push('stop'); return { ok: true } },
+      restart: () => { events.push('restart'); return { ok: true } },
+      start: () => { events.push('start'); return { ok: true } },
+      uninstall: () => ({ ok: true }),
+    }
+    const source2 = makeTree(join(root, 'release-2.0.0'), '2.0.0')
+    const result = await updateMod.runUpdate(ctx, { sourceTree: source2, updatePath: false })
+    expect(result.ok).toBe(true)
+    expect(events).toEqual(['stop', 'restart'])
+  })
+})
+
+describe('repair, clean, uninstall', () => {
+  it('repair re-emits missing shims and reconciles state with the active pointer', async () => {
+    const root = scratch()
+    const ctx = makeCtx(root, { updatePath: false, noPath: true })
+    const source = makeTree(join(root, 'release'), '1.0.0')
+    await installMod.runInstall(ctx, { sourceTree: source, noService: true, updatePath: false, keepVersions: 1 })
+    rmSync(join(ctx.binDir, 'dsh.cmd'), { force: true })
+    const state = stateMod.readInstallState(ctx.prefix)
+    stateMod.writeInstallState(ctx.prefix, { ...state, version: '0.0.0', harnessDir: '0.0.0' })
+    const repaired = await repairMod.runRepair(ctx, { updatePath: false })
+    expect(repaired.ok, JSON.stringify(repaired)).toBe(true)
+    expect(existsSync(join(ctx.binDir, 'dsh.cmd'))).toBe(true)
+    expect(repaired.version).toBe('1.0.0')
+    expect(stateMod.readInstallState(ctx.prefix).version).toBe('1.0.0')
+    expect(stateMod.readInstallState(ctx.prefix).harnessDir).toBe('1.0.0')
+  })
+
+  it('clean refuses while the update lock is held, then removes stale artifacts when released', async () => {
+    const root = scratch()
+    const ctx = makeCtx(root, { updatePath: false, noPath: true })
+    const source = makeTree(join(root, 'release'), '1.0.0')
+    await installMod.runInstall(ctx, { sourceTree: source, noService: true, updatePath: false })
+    const harness = join(ctx.prefix, 'harness')
+    mkdirSync(join(harness, '0.9.0.failed-20260101'), { recursive: true })
+    writeFileSync(join(harness, '0.9.0.failed-20260101', 'x'), 'x')
+    mkdirSync(join(harness, '.cache'), { recursive: true })
+    writeFileSync(join(harness, '.cache', 'stale.tar.gz'), 'stale')
+    mkdirSync(join(harness, '.staging-999999'), { recursive: true })
+    mkdirSync(join(ctx.dshHome, 'sessions'), { recursive: true })
+    writeFileSync(join(ctx.dshHome, 'sessions', 'keep.json'), '{}')
+    const lockPath = lockMod.updateLockPath(ctx.prefix)
+    const held = lockMod.acquireLock(lockPath, { host: ctx.hostname, pid: 888, isPidAlive: (pid: number) => pid === 888 })
+    ctx.isPidAlive = (pid: number) => pid === 888
+    const blocked = await cleanMod.runClean(ctx)
+    expect(blocked.ok).toBe(false)
+    expect(blocked.busy).toBe(true)
+    expect(existsSync(join(harness, '.staging-999999'))).toBe(true)
+    lockMod.releaseLock(lockPath, held.owner)
+    ctx.isPidAlive = () => false
+    const cleaned = await cleanMod.runClean(ctx)
+    expect(cleaned.ok, JSON.stringify(cleaned)).toBe(true)
+    expect(existsSync(join(harness, '0.9.0.failed-20260101'))).toBe(false)
+    expect(existsSync(join(harness, '.cache', 'stale.tar.gz'))).toBe(false)
+    expect(existsSync(join(harness, '.staging-999999'))).toBe(false)
+    expect(existsSync(join(harness, '1.0.0'))).toBe(true) // active tree untouched
+    expect(existsSync(join(ctx.dshHome))).toBe(true) // user data untouched
+  })
+
+  it('uninstall removes shims and the prefix but keeps user data unless --purge', async () => {
+    const root = scratch()
+    const ctx = makeCtx(root, { updatePath: false, noPath: true })
+    const source = makeTree(join(root, 'release'), '1.0.0')
+    await installMod.runInstall(ctx, { sourceTree: source, noService: true, updatePath: false })
+    mkdirSync(join(ctx.dshHome, 'sessions'), { recursive: true })
+    writeFileSync(join(ctx.dshHome, 'sessions', 'keep.json'), '{}')
+    const result = await uninstallMod.runUninstall(ctx, { keepData: true })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(existsSync(ctx.prefix)).toBe(false)
+    expect(existsSync(join(ctx.dshHome, 'sessions', 'keep.json'))).toBe(true)
+    expect(result.dshHomePreserved).toBe(true)
+  })
+
+  it('uninstall --purge also removes DSH_HOME and stops the injected service', async () => {
+    const root = scratch()
+    const ctx = makeCtx(root, { updatePath: false, noPath: true })
+    const source = makeTree(join(root, 'release'), '1.0.0')
+    const stopped: string[] = []
+    ctx.service = {
+      supported: true,
+      task: 'dsh-web-test',
+      manager: 'schtasks',
+      install: () => ({ ok: true, task: 'dsh-web-test' }),
+      uninstall: () => { stopped.push('uninstall'); return { ok: true } },
+    }
+    await installMod.runInstall(ctx, { sourceTree: source, noService: false, updatePath: false })
+    mkdirSync(ctx.dshHome, { recursive: true })
+    writeFileSync(join(ctx.dshHome, 'session.json'), '{}')
+    const result = await uninstallMod.runUninstall(ctx, { purge: true })
+    expect(result.ok).toBe(true)
+    expect(stopped).toEqual(['uninstall'])
+    expect(existsSync(ctx.prefix)).toBe(false)
+    expect(existsSync(ctx.dshHome)).toBe(false)
+  })
+})
+
+describe('worker lifecycle (win32)', () => {
+  it('builds a worker task plan and records the worker in install-state', async () => {
+    const root = scratch()
+    const ctx = makeCtx(root, { updatePath: false, noPath: true })
+    const source = makeTree(join(root, 'release'), '1.0.0')
+    await installMod.runInstall(ctx, { sourceTree: source, noService: true, updatePath: false })
+    const workerHome = join(root, 'worker-home')
+    const plan = workerMod.workerTaskPlan({
+      node: 'C:\\node\\node.exe',
+      supervisorScript: 'C:\\prefix\\bin\\dsh-supervisor.mjs',
+      prefix: ctx.prefix,
+      home: workerHome,
+      port: 3291,
+    })
+    expect(plan.task.startsWith('dsh-worker-')).toBe(true)
+    expect(plan.args).toContain('/Create')
+    expect(plan.args.join(' ')).toContain('--worker')
+    expect(plan.args.join(' ')).toContain('--port 3291')
+    const installed = await workerMod.runWorkerCommand(ctx, ['install', '--home', workerHome, '--port', '3291', '--token', 'a'.repeat(32)])
+    expect(installed.ok, JSON.stringify(installed)).toBe(true)
+    expect(existsSync(join(workerHome, 'hub.bearer'))).toBe(true)
+    expect(readFileSync(join(workerHome, 'hub.bearer'), 'utf8').trim()).toBe('a'.repeat(32))
+    expect(existsSync(join(workerHome, 'pairings.yaml'))).toBe(true)
+    expect(installed.plans.some((entry: { args?: readonly string[] }) => entry.args?.[0] === '/Create')).toBe(true)
+    const state = stateMod.readInstallState(ctx.prefix)
+    expect(state.workers).toHaveLength(1)
+    expect(state.workers[0]).toMatchObject({ home: workerHome, port: 3291 })
+    expect(state.workers[0].unit).toBe(plan.task)
+    const status = await workerMod.runWorkerCommand(ctx, ['status', '--home', workerHome])
+    expect(status.command).toBe('status')
+    expect(status.home).toBe(workerHome)
+    // POSIX delegates instead of rejecting.
+    const delegated = await workerMod.runWorkerCommand({ ...ctx, platform: 'linux' }, ['status'])
+    expect(delegated.delegated).toBe(true)
+  })
+})
+
+describe('retention helpers', () => {
+  it('pins the active tree and fills slots newest-first', () => {
+    const root = scratch()
+    const ctx = makeCtx(root)
+    for (const name of ['1.0.0', '2.0.0', '3.0.0']) {
+      mkdirSync(join(ctx.prefix, 'harness', name), { recursive: true })
+      writeFileSync(join(ctx.prefix, 'harness', name, '.dsh-install-complete'), '')
+      writeFileSync(join(ctx.prefix, 'harness', name, 'f'), 'x')
+    }
+    pointer.writeActivePointer(ctx.prefix, { version: '1.0.0', dir: '1.0.0' })
+    const result = retention.pruneOldVersions(ctx, { keep: 2, active: '1.0.0', previous: '2.0.0' })
+    expect(result.kept.sort()).toEqual(['1.0.0', '2.0.0'])
+    expect(result.removed).toEqual(['3.0.0'])
+    expect(existsSync(join(ctx.prefix, 'harness', '3.0.0'))).toBe(false)
+  })
+})
+
+describe('pack-windows-release', () => {
+  it('packs a symlink-free zip and writes a sha256 sidecar', () => {
+    const root = scratch()
+    const tree = join(root, 'dsh-harness-1.0.0')
+    makeTree(tree, '1.0.0')
+    const out = join(root, 'dsh-harness-1.0.0-win32-x64.zip')
+    const sha = `${out}.sha256`
+    const stats = packMod.packWindowsRelease(tree, out, { top: 'dsh-harness-1.0.0', sha256Out: sha })
+    expect(stats.ok).toBe(true)
+    expect(stats.remainingSymlinks).toBe(0)
+    expect(stats.entries).toBeGreaterThanOrEqual(2)
+    expect(stats.zipBytes).toBeGreaterThan(10)
+    const sidecar = readFileSync(sha, 'utf8')
+    expect(sidecar).toMatch(/^[0-9a-f]{64}  dsh-harness-1\.0\.0-win32-x64\.zip\n$/)
+    const dest = join(root, 'extract')
+    archiveMod.extractZip(out, dest)
+    expect(readFileSync(join(dest, 'dsh-harness-1.0.0', 'package.json'), 'utf8')).toContain('1.0.0')
+  })
+
+  it.skipIf(isWin)('dereferences symlinks (TUI workspace packages) into real copies', () => {
+    const root = scratch()
+    const tree = join(root, 'tree')
+    makeTree(tree, '1.0.0')
+    const target = join(root, 'shared-package')
+    mkdirSync(target, { recursive: true })
+    writeFileSync(join(target, 'index.js'), 'export const x = 1\n')
+    mkdirSync(join(tree, 'apps', 'enpoi-tui', 'node_modules', '@deepseek-ai'), { recursive: true })
+    symlinkSync(target, join(tree, 'apps', 'enpoi-tui', 'node_modules', '@deepseek-ai', 'dsh-web'), 'dir')
+    const out = join(root, 'out.zip')
+    const stats = packMod.packWindowsRelease(tree, out, { top: 'top' })
+    expect(stats.dereferenced.linksFound).toBe(1)
+    expect(stats.dereferenced.copied).toBe(1)
+    expect(stats.remainingSymlinks).toBe(0)
+    const copied = join(tree, 'apps', 'enpoi-tui', 'node_modules', '@deepseek-ai', 'dsh-web')
+    expect(lstatSync(copied).isSymbolicLink()).toBe(false)
+    expect(readFileSync(join(copied, 'index.js'), 'utf8')).toContain('x = 1')
+    const dest = join(root, 'extract')
+    archiveMod.extractZip(out, dest)
+    expect(readFileSync(join(dest, 'top', 'apps', 'enpoi-tui', 'node_modules', '@deepseek-ai', 'dsh-web', 'index.js'), 'utf8')).toContain('x = 1')
+  })
+
+  it('drops broken symlinks by default and fails only with strict links', () => {
+    if (isWin) return
+    const root = scratch()
+    const tree = join(root, 'tree')
+    makeTree(tree, '1.0.0')
+    symlinkSync(join(root, 'missing-target'), join(tree, 'broken-link'), 'file')
+    // Pruned packages can leave broken links; the packer removes them and counts.
+    const stats = packMod.packWindowsRelease(tree, join(root, 'a.zip'))
+    expect(stats.ok).toBe(true)
+    expect(stats.dereferenced.brokenSkipped).toBe(1)
+    expect(stats.remainingSymlinks).toBe(0)
+    // --strict-links turns a broken link into a hard failure.
+    const tree2 = join(root, 'tree2')
+    makeTree(tree2, '1.0.0')
+    symlinkSync(join(root, 'missing-target'), join(tree2, 'broken-link'), 'file')
+    expect(() => packMod.packWindowsRelease(tree2, join(root, 'b.zip'), { allowBrokenLinks: false })).toThrow(/broken symlink/)
+  })
+})
+
+describe('core health proof', () => {
+  it('verifies the active tree structure and optional custom proof', async () => {
+    const root = scratch()
+    const ctx = makeCtx(root, { updatePath: false, noPath: true })
+    const source = makeTree(join(root, 'release'), '1.0.0')
+    await installMod.runInstall(ctx, { sourceTree: source, noService: true, updatePath: false })
+    const ok = await core.defaultHealthProof(ctx, {})
+    expect(ok.ok).toBe(true)
+    const custom = await core.defaultHealthProof(ctx, { healthProof: () => false })
+    expect(custom.ok).toBe(false)
+    expect(custom.reason).toContain('custom health proof')
+  })
+})
+
+describe('cli helpers', () => {
+  it('parses global flags and infers nothing from a source checkout path', async () => {
+    const cli = await load('cli.mjs')
+    const { global, rest } = cli.extractGlobalArgs(['update', '--prefix', '/tmp/p', '--json', '--apply', '--dsh-home=/tmp/h'])
+    expect(global).toMatchObject({ prefix: '/tmp/p', dshHome: '/tmp/h', json: true })
+    expect(rest).toEqual(['update', '--apply'])
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const scriptUrl = pathToFileURL(join(prefix, 'harness', '1.0.0', 'scripts', 'lifecycle', 'cli.mjs')).href
+    expect(cli.inferPrefix(scriptUrl)).toBe(prefix)
+    const sourceUrl = new URL('../../scripts/lifecycle/cli.mjs', import.meta.url).href
+    expect(cli.inferPrefix(sourceUrl)).toBeUndefined()
+  })
+
+  it('produces a deterministic run-id-like marker schema', () => {
+    const root = scratch()
+    const ctx = makeCtx(root)
+    stateMod.writeUpdateRunMarker(ctx.prefix, {
+      runId: '1-2', pid: 2, mode: 'plain', step: 0, steps: 6, phase: 'running',
+      startedAt: '2026-01-01T00:00:00.000Z', logPath: '/t/log', version: '1.0.0', target: '1.0.0',
+    })
+    expect(stateMod.readUpdateRunMarker(ctx.prefix)).toMatchObject({ runId: '1-2', phase: 'running', step: 0, steps: 6 })
+    expect(stateMod.isRunMarkerPath('/x/harness/.update-run.json')).toBe(true)
+    expect(stateMod.isRunMarkerPath('/x/harness/.update.lock')).toBe(false)
+  })
+})
+
+function readdirSafe(dir: string): string[] {
+  try { return fsMod.listDir(dir).map((entry: { name: string }) => entry.name) } catch { return [] }
+}
+
+// Keep imports referenced for typechecking/lint when a platform branch is skipped.
+void createHash
+void randomUUID
+void pathToFileURL
+void readlinkSync
+void existsSync

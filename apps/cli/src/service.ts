@@ -13,6 +13,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir, hostname as osHostname } from 'node:os'
@@ -246,9 +247,30 @@ export function renderLaunchdPlist(spec: UnitSpec & { label: string; logPath: st
   ].join('\n')
 }
 
+/**
+ * Deterministic per-prefix Scheduled Task name (case-insensitive prefix),
+ * mirroring `scripts/lifecycle/adapters/service.mjs` `taskName`.
+ * @param prefix - install prefix.
+ * @returns the task name.
+ */
+export function windowsTaskName(prefix: string): string {
+  const normalized = prefix.replaceAll('\\', '/').replace(/\/+$/, '').toLowerCase()
+  return `dsh-web-${createHash('sha256').update(normalized).digest('hex').slice(0, 12)}`
+}
+
+/**
+ * Absolute path of the cross-platform lifecycle CLI entry. On Windows the
+ * service/worker/update commands delegate to it instead of the systemd/launchd
+ * implementation.
+ * @returns path to `scripts/lifecycle/cli.mjs`.
+ */
+export function lifecycleCliPath(): string {
+  return fileURLToPath(new URL('../../../scripts/lifecycle/cli.mjs', import.meta.url))
+}
+
 /** The rendered unit plus the paths the command needs to place it. */
 interface ResolvedUnit {
-  kind: 'systemd' | 'launchd'
+  kind: 'systemd' | 'launchd' | 'task'
   unit: string
   path: string
   content: string
@@ -349,13 +371,30 @@ export function resolveUnit(state: InstallState, deps: ServiceDeps = {}): Resolv
   const dshHome = state.dshHome ?? resolveDshHome()
   const prefix = state.prefix ?? join(home, '.dsh')
   const binDir = state.binDir ?? join(home, '.local', 'bin')
-  const runtimeNode = join(prefix, 'runtime', 'node', 'current', 'bin', 'node')
+  const runtimeNode = platform === 'win32'
+    ? join(prefix, 'runtime', 'node', 'current', 'node.exe')
+    : join(prefix, 'runtime', 'node', 'current', 'bin', 'node')
   const recordedNode = state.node !== undefined && executableNode(state.node) ? state.node : undefined
   const node = executableNode(runtimeNode) ? runtimeNode : recordedNode ?? process.execPath
-  const bin = join(prefix, 'harness', 'current', 'apps', 'cli', 'lib', 'bin.js')
-  const spec = { prefix, node, bin, dshHome, port: resolveManagedPort(state), binDir }
   const unitOverride = recordedUnitName(process.env.DSH_SERVICE_UNIT)
   const recordedUnit = recordedUnitName(state.serviceUnit)
+  if (platform === 'win32') {
+    // Windows has no systemd/launchd unit: the Scheduled Task name is derived
+    // from the prefix and its live state is the supervisor snapshot written by
+    // scripts/lifecycle/supervisor.mjs under `<dshHome>/state/supervisor.json`.
+    const task = unitOverride ?? recordedUnit ?? windowsTaskName(prefix)
+    const logPath = join(dshHome, 'logs', 'web.log')
+    const bin = join(prefix, 'harness', 'current', 'apps', 'cli', 'lib', 'bin.js')
+    return {
+      kind: 'task',
+      unit: task,
+      path: join(dshHome, 'state', 'supervisor.json'),
+      content: '',
+      spec: { prefix, node, bin, dshHome, port: resolveManagedPort(state), binDir, label: task, logPath },
+    }
+  }
+  const bin = join(prefix, 'harness', 'current', 'apps', 'cli', 'lib', 'bin.js')
+  const spec = { prefix, node, bin, dshHome, port: resolveManagedPort(state), binDir }
   if (platform === 'darwin') {
     const label = unitOverride ?? recordedUnit ?? DEFAULT_DARWIN_LABEL
     const logPath = join(dshHome, 'logs', 'web.log')
@@ -491,19 +530,46 @@ export interface ManagedServiceProbeDeps {
   /** Install-state path override (tests); `DSH_INSTALL_STATE` applies in production. */
   statePath?: string
   /** Unit-state override (tests); `undefined` means the probe could not answer. */
-  probeUnit?: (kind: 'systemd' | 'launchd', unit: string) => boolean | undefined
+  probeUnit?: (kind: 'systemd' | 'launchd' | 'task', unit: string) => boolean | undefined
 }
 
 /** A wedged service manager must never stall the launcher's interactive path. */
 const SERVICE_PROBE_TIMEOUT_MS = 2000
 
 /**
+ * Whether the Windows supervisor snapshot at `path` reports a live child.
+ * @param path - `<dshHome>/state/supervisor.json`.
+ * @returns true when running, false when stopped, undefined when unreadable.
+ */
+function probeWindowsSupervisor(path: string | undefined): boolean | undefined {
+  if (path === undefined) return undefined
+  let parsed: { pid?: unknown; status?: unknown; childPid?: unknown }
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8')) as { pid?: unknown; status?: unknown; childPid?: unknown }
+  } catch {
+    return undefined
+  }
+  if (parsed.status !== 'running') return false
+  if (typeof parsed.pid === 'number') {
+    try {
+      process.kill(parsed.pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  return typeof parsed.childPid === 'number'
+}
+
+/**
  * Ask the platform service manager whether the unit is loaded and running.
  * @param kind - the unit's service manager.
  * @param unit - the unit name or launchd label.
+ * @param path - the Windows supervisor state path (kind `task` only).
  * @returns true when active, false when inactive, undefined when the probe cannot answer.
  */
-function probeUnitActive(kind: 'systemd' | 'launchd', unit: string): boolean | undefined {
+function probeUnitActive(kind: 'systemd' | 'launchd' | 'task', unit: string, path?: string): boolean | undefined {
+  if (kind === 'task') return probeWindowsSupervisor(path)
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0
   const [command, args] = kind === 'launchd'
     ? ['launchctl', ['print', `gui/${String(uid)}/${unit}`]]
@@ -534,7 +600,7 @@ export function probeManagedService(deps: ManagedServiceProbeDeps = {}): Managed
   if (!existsSync(unit.path)) return { kind: 'missing', unit: unit.unit }
   const active = deps.probeUnit !== undefined
     ? deps.probeUnit(unit.kind, unit.unit)
-    : probeUnitActive(unit.kind, unit.unit)
+    : probeUnitActive(unit.kind, unit.unit, unit.path)
   if (active === undefined) return { kind: 'unknown' }
   return active ? { kind: 'active', unit: unit.unit } : { kind: 'stopped', unit: unit.unit }
 }
@@ -549,7 +615,10 @@ export function probeManagedService(deps: ManagedServiceProbeDeps = {}): Managed
  * @param kind - service manager.
  * @returns the recorded authorities, or an empty list.
  */
-export function existingTrustedHosts(path: string, kind: 'systemd' | 'launchd'): string[] {
+export function existingTrustedHosts(path: string, kind: 'systemd' | 'launchd' | 'task'): string[] {
+  // Windows has no unit file to rewrite: the supervisor reads trusted hosts
+  // from install-state.json (scripts/lifecycle/supervisor.mjs).
+  if (kind === 'task') return []
   let text: string
   try {
     text = readFileSync(path, 'utf8')
@@ -576,7 +645,8 @@ export function existingTrustedHosts(path: string, kind: 'systemd' | 'launchd'):
 }
 
 /** Whether the file at `path` carries this service manager's generated marker. */
-function unitGenerated(path: string, kind: 'systemd' | 'launchd'): boolean {
+function unitGenerated(path: string, kind: 'systemd' | 'launchd' | 'task'): boolean {
+  if (kind === 'task') return false
   const marker = kind === 'systemd' ? GENERATED_MARKER_SYSTEMD : GENERATED_MARKER_PLIST
   try {
     return readFileSync(path, 'utf8').includes(marker)
@@ -586,7 +656,7 @@ function unitGenerated(path: string, kind: 'systemd' | 'launchd'): boolean {
 }
 
 /** Whether an existing unit file may be replaced. */
-function unitReplaceable(path: string, kind: 'systemd' | 'launchd', force: boolean): boolean {
+function unitReplaceable(path: string, kind: 'systemd' | 'launchd' | 'task', force: boolean): boolean {
   if (!existsSync(path)) return true
   if (force) return true
   return unitGenerated(path, kind)
@@ -649,6 +719,23 @@ function defaultTailLog(path: string, lines: number): string {
 }
 
 /**
+ * Windows service commands delegate to the cross-platform lifecycle engine
+ * (`scripts/lifecycle/cli.mjs service ...`), which owns the Scheduled Task,
+ * hidden supervisor, control files and `taskkill /T /F` stop.
+ */
+function runWin32ServiceCommand(
+  args: readonly string[],
+  deps: ServiceDeps,
+  state: InstallState | undefined,
+): number {
+  const run = deps.run ?? defaultRun
+  const forwarded = ['service', ...args]
+  if (state?.prefix !== undefined) forwarded.push('--prefix', state.prefix)
+  if (state?.dshHome !== undefined) forwarded.push('--dsh-home', state.dshHome)
+  return run(process.execPath, [lifecycleCliPath(), ...forwarded])
+}
+
+/**
  * Run one `dsh service` invocation.
  * @param args - raw arguments after `dsh service`.
  * @param deps - injected seams; every field defaults to production behavior.
@@ -660,25 +747,19 @@ export async function runService(args: readonly string[], deps: ServiceDeps = {}
   const run = deps.run ?? defaultRun
   const platform = deps.platform ?? process.platform
   const command = args[0]
-  // Refuse before help or state lookup: Node on Git Bash/MSYS2/Cygwin reports
-  // win32, and no Windows service manager is supported.
-  if (platform === 'win32') {
-    stderr.write('dsh service: Windows is not supported (no systemd or launchd). Use WSL 2: run `wsl --install` in PowerShell, then run this command inside the WSL Linux shell.\n')
-    return 1
-  }
   if (command === undefined || command === 'help' || command === '-h' || command === '--help') {
     stdout.write(SERVICE_USAGE)
     return 0
   }
   const state = readInstallState(deps.statePath)
+  const mutating = command === 'install' || command === 'uninstall' || command === 'start' || command === 'stop' || command === 'restart'
+  if (state !== undefined && mutating && deps.statePath === undefined && !assertInvocationHome(state, `service ${command}`, stderr)) return 1
+  // Windows: Scheduled Task + hidden supervisor via the Node lifecycle engine.
+  if (platform === 'win32') return runWin32ServiceCommand(args, deps, state)
   if (state === undefined) {
     stderr.write(`dsh service: no managed install (no install-state.json next to ${HARNESS_ROOT}); run the installer first\n`)
     return 1
   }
-  const mutating = command === 'install' || command === 'uninstall' || command === 'start' || command === 'stop' || command === 'restart'
-  // deps.statePath is an explicit test/integration seam: those callers chose
-  // the state file they act on. The live path has no seam and is guarded.
-  if (mutating && deps.statePath === undefined && !assertInvocationHome(state, `service ${command}`, stderr)) return 1
   const unit = resolveUnit(state, deps)
   const force = args.includes('--force')
   const noStart = args.includes('--no-start')

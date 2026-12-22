@@ -1,0 +1,285 @@
+/**
+ * Cross-platform install: stage a release tree, switch `harness/active.json`,
+ * write `install-state.json`, emit shims (Windows `.cmd`/`.ps1`), update the
+ * user PATH on Windows, optionally install the Scheduled Task service, then
+ * apply retention.
+ */
+import fsDefault from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { createEnv, userPathPlan } from './adapters/env.mjs'
+import {
+  copyTree,
+  dirSize,
+  exists,
+  mkdirp,
+  renameWithRetry,
+  rmWithRetry,
+} from './adapters/fs.mjs'
+import { resolveActiveTree, switchActive } from './pointer.mjs'
+import { emitShims, SUPERVISOR_LAUNCHER } from './shims.mjs'
+import {
+  envKeepFailed,
+  envKeepVersions,
+  readInstallState,
+} from './state.mjs'
+import {
+  activeTreeInfo,
+  createBackup,
+  readTreeVersion,
+  runCommandPlan,
+  serviceFor,
+  stageTree,
+  timestampCompact,
+  uniquePath,
+  validateTree,
+  writeStateRecord,
+  defaultHealthProof,
+} from './core.mjs'
+import {
+  cleanupStaging,
+  pruneBackups,
+  pruneCache,
+  pruneFailedVersions,
+  pruneOldVersions,
+} from './retention.mjs'
+
+export const ENGINE_SCHEMA = 1
+
+/** Validate/normalize a release version directory name. */
+export function normalizeVersion(value) {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed === '' || trimmed === '.' || trimmed === '..' || trimmed.includes('/') || trimmed.includes('\\')) return undefined
+  return trimmed
+}
+
+/** Fill defaults on a caller-supplied engine context (tests inject partials). */
+export function normalizeContext(options = {}) {
+  const env = createEnv({
+    platform: options.platform,
+    arch: options.arch,
+    env: options.env,
+    homedir: options.homedir,
+  })
+  const prefix = options.prefix
+  const dshHome = options.dshHome ?? (options.env?.DSH_HOME || (prefix ? readInstallState(prefix, { fs: options.fs })?.dshHome : undefined) || env.defaults.dshHome)
+  const binDir = options.binDir ?? (prefix ? path.join(prefix, 'bin') : env.defaults.binDir)
+  return {
+    platform: env.platform,
+    arch: env.arch,
+    env: options.env ?? process.env,
+    fs: options.fs ?? fsDefault,
+    node: options.node ?? process.execPath,
+    prefix,
+    dshHome,
+    binDir,
+    treeRoot: options.treeRoot,
+    dryRun: options.dryRun === true,
+    now: options.now ?? Date.now,
+    log: options.log ?? (() => {}),
+    run: options.run,
+    runPlan: options.runPlan,
+    service: options.service,
+    httpHealth: options.httpHealth,
+    pid: options.pid ?? process.pid,
+    hostname: options.hostname ?? os.hostname(),
+    isPidAlive: options.isPidAlive,
+    retry: options.retry,
+  }
+}
+
+/**
+ * Install a prebuilt or source tree.
+ * @param {object} ctx - engine context (prefix/dshHome/binDir/platform/...).
+ * @param {object} options - { sourceTree, version, channel, commit, sourceUrl, noService, noStart, updatePath, keepVersions, keepFailed, healthUrl }
+ */
+export async function runInstall(ctx, options = {}) {
+  ctx = normalizeContext(ctx)
+  const fsImpl = ctx.fs
+  const prefix = ctx.prefix
+  if (!prefix) return { ok: false, error: 'install: --prefix is required' }
+  const sourceTree = options.sourceTree ?? options.source
+  if (!sourceTree) return { ok: false, error: 'install: a source tree (--source) is required' }
+  const sourceValid = validateTree(sourceTree, { fs: fsImpl, requireMarker: false })
+  if (!sourceValid.ok) return { ok: false, error: `install: source tree is incomplete (${Object.entries(sourceValid.checks).filter(([, ok]) => !ok).map(([name]) => name).join(', ')})` }
+  const version = normalizeVersion(options.version ?? readTreeVersion(sourceTree))
+  if (version === undefined) return { ok: false, error: 'install: could not resolve the release version from the source tree' }
+  const channel = options.channel ?? 'stable'
+  const keepVersions = options.keepVersions ?? envKeepVersions(ctx.env)
+  const keepFailed = options.keepFailed ?? envKeepFailed(ctx.env)
+  const statePath = path.join(prefix, 'harness', 'install-state.json')
+
+  if (ctx.dryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      version,
+      prefix,
+      dshHome: ctx.dshHome,
+      binDir: ctx.binDir,
+      plan: [
+        `stage ${sourceTree} -> ${path.join(prefix, 'harness', '.staging-<pid>')} -> ${path.join(prefix, 'harness', version)}`,
+        `write ${path.join(prefix, 'harness', 'active.json')}`,
+        `write ${statePath}`,
+        `emit shims into ${ctx.binDir}`,
+        options.noService ? 'skip service (--no-service)' : 'install Scheduled Task service',
+        `retention K=${String(keepVersions)} KEEP_FAILED=${String(keepFailed)}`,
+      ],
+    }
+  }
+
+  const harness = path.join(prefix, 'harness')
+  mkdirp(harness, { fs: fsImpl })
+  const previous = resolveActiveTree(prefix, { fs: fsImpl, platform: ctx.platform })
+  const previousVersion = previous?.version
+
+  // 1. Stage the tree beside the harness (same volume -> rename is atomic).
+  const stagingName = `.staging-${String(ctx.pid)}`
+  const stageDir = path.join(harness, stagingName)
+  try {
+    fsImpl.writeFileSync(`${stageDir}.owner`, `${JSON.stringify({ pid: ctx.pid, host: ctx.hostname, startedAt: new Date(ctx.now()).toISOString() })}\n`)
+  } catch { /* owner record is advisory */ }
+  const staged = stageTree(sourceTree, stageDir, { fs: fsImpl, now: ctx.now() })
+  if (!staged.ok) return { ok: false, error: `install: ${staged.error}` }
+
+  // 2. Move the completed stage into harness/<version>; replace an existing
+  //    same-version tree by renaming it aside (never delete the live target).
+  const targetDir = path.join(harness, version)
+  const replaced = []
+  try {
+    if (exists(targetDir, { fs: fsImpl })) {
+      const aside = uniquePath(path.join(harness, `${version}.replaced-${timestampCompact(ctx.now())}`))
+      renameWithRetry(targetDir, aside, { fs: fsImpl, ...(ctx.retry ?? {}) })
+      replaced.push(aside)
+    }
+    renameWithRetry(stageDir, targetDir, { fs: fsImpl, ...(ctx.retry ?? {}) })
+  } catch (error) {
+    return { ok: false, error: `install: could not move staged tree into place: ${error instanceof Error ? error.message : String(error)}` }
+  }
+  try { fsImpl.rmSync(`${stageDir}.owner`, { force: true }) } catch { /* best effort */ }
+
+  // 3. Authoritative pointer + best-effort compatibility link.
+  const switched = switchActive(prefix, { version, dir: version }, {
+    fs: fsImpl,
+    platform: ctx.platform,
+    now: ctx.now(),
+    previousVersion: previousVersion === undefined ? undefined : previousVersion,
+    skipCompatLink: options.skipCompatLink === true,
+  })
+
+  // 4. Bin shims (Windows) — always emitted so a version switch never breaks them.
+  const shims = emitShims(ctx.binDir, prefix, { fs: fsImpl, pid: ctx.pid })
+
+  // 5. Optional PATH update (Windows User PATH via PowerShell; no setx).
+  let pathResult = { updated: false, skipped: true }
+  if (ctx.platform === 'win32' && options.updatePath !== false && options.noPath !== true) {
+    const plan = userPathPlan('add', ctx.binDir, { platform: ctx.platform })
+    pathResult = { updated: true, plan: runCommandPlan(ctx, plan) }
+  }
+
+  // 6. Service (Scheduled Task on Windows).
+  const previousState = readInstallState(prefix, { fs: fsImpl })
+  let serviceResult
+  let serviceUnit = previousState?.serviceUnit ?? null
+  if (options.noService === true) {
+    serviceResult = { ok: true, skipped: true, reason: '--no-service' }
+    serviceUnit = previousState?.serviceUnit ?? null
+  } else {
+    const port = options.webPort ?? previousState?.webPort ?? 3080
+    const adapter = serviceFor(ctx, {
+      supervisorScript: path.join(ctx.binDir, SUPERVISOR_LAUNCHER),
+      port,
+    })
+    if (!adapter.supported) {
+      serviceResult = { ok: true, delegated: true, message: adapter.manager ? `service delegated to ${adapter.manager}` : 'service not managed by this engine on this platform' }
+    } else {
+      const installed = adapter.install({ noStart: options.noStart === true })
+      serviceResult = { ok: installed.ok, task: adapter.task, ...installed }
+      serviceUnit = adapter.task
+      if (!installed.ok) {
+        return { ok: false, error: `install: could not install the ${adapter.task} Scheduled Task`, service: serviceResult }
+      }
+    }
+  }
+
+  // 7. Install state.
+  const state = writeStateRecord(ctx, {
+    schema: ENGINE_SCHEMA,
+    mode: 'install',
+    platform: ctx.platform,
+    arch: ctx.arch,
+    prefix,
+    version,
+    harnessDir: version,
+    commit: options.commit ?? '',
+    channel,
+    ref: channel,
+    source: options.sourceKind ?? 'prebuilt',
+    sourceUrl: options.sourceUrl ?? '',
+    profile: 'web',
+    profileSource: '',
+    profileRef: '',
+    profileRefDerived: false,
+    binDir: ctx.binDir,
+    dshHome: ctx.dshHome,
+    node: ctx.node,
+    nodeOrigin: options.nodeOrigin ?? 'managed',
+    pnpm: options.pnpm ?? '',
+    serviceUnit,
+    serviceInstall: options.noService !== true && serviceUnit !== null ? true : false,
+    webPort: normalizePort(options.webPort ?? previousState?.webPort),
+  })
+
+  // 8. Health proof (structural + optional HTTP/custom).
+  let health = { ok: true, checks: {} }
+  if (options.healthUrl !== undefined || typeof options.healthProof === 'function' || options.healthProof !== false) {
+    health = await defaultHealthProof(ctx, {
+      healthUrl: options.healthUrl,
+      healthProof: typeof options.healthProof === 'function' ? options.healthProof : undefined,
+      timeoutMs: options.healthTimeoutMs,
+    })
+  }
+  if (!health.ok) {
+    return { ok: false, error: `install: health proof failed (${health.reason})`, health, version }
+  }
+
+  // 9. Retention.
+  const pruned = {
+    versions: pruneOldVersions(ctx, { keep: keepVersions, active: version, previous: previousVersion }),
+    failed: pruneFailedVersions(ctx, { keep: keepFailed }),
+    backups: pruneBackups(ctx),
+    cache: options.pruneCache === false ? { removed: [], freedBytes: 0 } : pruneCache(ctx),
+    staging: cleanupStaging(ctx, { now: ctx.now(), isPidAlive: ctx.isPidAlive }),
+  }
+  // A same-version tree renamed aside during reinstall is superseded; remove
+  // it now (best effort; retry/lock failures only warn).
+  for (const aside of replaced) {
+    try { rmWithRetry(aside, { fs: fsImpl, ...(ctx.retry ?? {}) }) } catch { /* left for clean */ }
+  }
+
+  return {
+    ok: true,
+    version,
+    previousVersion,
+    prefix,
+    dshHome: ctx.dshHome,
+    binDir: ctx.binDir,
+    activePointer: switched.pointer,
+    compatLink: switched.link,
+    state,
+    shims: shims.files,
+    service: serviceResult,
+    path: pathResult,
+    health,
+    pruned,
+    replaced,
+  }
+}
+
+export function normalizePort(value) {
+  const port = Number(value)
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 3080
+}
+
+export { createBackup, activeTreeInfo, dirSize, copyTree, rmWithRetry }

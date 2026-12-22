@@ -26,6 +26,24 @@ import { createHash } from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
 import { Readable } from 'node:stream'
 
+// Windows: replacing an existing destination while another process briefly
+// holds it can throw EPERM/EACCES/EBUSY. Retry briefly instead of failing the
+// verified download (atomic rename semantics are unchanged on POSIX).
+function renameReplaceSync(from, to, attempts = 6) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      renameSync(from, to)
+      return
+    } catch (error) {
+      const code = error && error.code
+      if (attempt >= attempts || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) throw error
+      try {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 * attempt)
+      } catch {}
+    }
+  }
+}
+
 const url = process.argv[2]
 const outputFile = process.argv[3]
 const rawConcurrency = process.argv[4] ? parseInt(process.argv[4], 10) : parseInt(process.env.DSH_DOWNLOAD_CONCURRENCY || '6', 10)
@@ -211,10 +229,10 @@ async function main() {
     try {
       const pTmp = `${progressFile}.tmp.${process.pid}`
       writeFileSync(pTmp, text)
-      renameSync(pTmp, progressFile)
+      renameReplaceSync(pTmp, progressFile)
       const topTmp = `${topProgressFile}.tmp.${process.pid}`
       writeFileSync(topTmp, text)
-      renameSync(topTmp, topProgressFile)
+      renameReplaceSync(topTmp, topProgressFile)
     } catch {}
   }
 
@@ -379,7 +397,7 @@ async function main() {
     console.log(`[download] SHA-256 verified (${actualSha256.slice(0, 16)}...)`)
   }
 
-  renameSync(downloadFile, outputFile)
+  renameReplaceSync(downloadFile, outputFile)
   cleanupChunkState()
   console.log(`[download] successfully finished: ${outputFile} (${totalMB} MB)`)
   process.exit(0)

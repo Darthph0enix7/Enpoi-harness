@@ -45,6 +45,16 @@ afterEach(() => {
   while (directories.length > 0) rmSync(directories.pop()!, { recursive: true, force: true })
 })
 
+/** Stage an executable `node.exe` stub for the Windows runtime layout. */
+function fakeWinNode(dir: string): string {
+  mkdirSync(dir, { recursive: true })
+  const node = join(dir, 'node.exe')
+  writeFileSync(node, 'stub')
+  // chmod has no effect on Windows but makes the POSIX-host test executable.
+  chmodSync(node, 0o755)
+  return node
+}
+
 /** Stage an executable `node` stub at `<dir>/node`. */
 function fakeNode(binDir: string): string {
   mkdirSync(binDir, { recursive: true })
@@ -79,6 +89,18 @@ describe('resolveRuntime', () => {
     expect(probe).toEqual({ binDir: runtimeBin, source: 'prefix-runtime' })
     expect(probed[0]).toBe(runtimeBin)
     expect(node).toBe(join(runtimeBin, 'node'))
+  })
+
+  it('resolves the Windows runtime layout (node.exe at the version root)', () => {
+    const root = scratch()
+    const currentDir = join(root, 'prefix', 'runtime', 'node', 'current')
+    const node = fakeWinNode(currentDir)
+    const { probe } = resolveRuntime({ prefix: join(root, 'prefix'), homeDir: join(root, 'home'), platform: 'win32', baseEnv: {} })
+    expect(probe).toEqual({ binDir: currentDir, source: 'prefix-runtime' })
+    expect(node).toBe(join(currentDir, 'node.exe'))
+    const environment = resolveLaunchEnvironment(input(root, { platform: 'win32', baseEnv: {} }))
+    expect(environment.nodePath).toBe(node)
+    expect(environment.path.split(';')[0]).toBe(currentDir)
   })
 
   it('finds the newest nvm version under ~/.local/share/nvm', () => {
@@ -270,7 +292,8 @@ describe('launchWrapper and wrapperArgs', () => {
 describe('launchPlan', () => {
   function planFor(root: string, overrides: Partial<LaunchPlanInput> = {}) {
     const planInput = input(root, overrides)
-    fakeNode(join(root, 'prefix', 'runtime', 'node', 'current', 'bin'))
+    if (overrides.platform === 'win32') fakeWinNode(join(root, 'prefix', 'runtime', 'node', 'current'))
+    else fakeNode(join(root, 'prefix', 'runtime', 'node', 'current', 'bin'))
     return { planInput, plan: launchPlan(planInput, resolveLaunchEnvironment(planInput)) }
   }
 
@@ -306,8 +329,29 @@ describe('launchPlan', () => {
       .toEqual(['setsid', 'spawn'])
   })
 
-  it('has no rungs on win32 (no POSIX sh; launchUpdater refuses)', () => {
-    expect(planFor(scratch(), { platform: 'win32', hasCommand: () => true }).plan).toEqual([])
+  it('uses the node-engine rung on win32 (no POSIX sh; runs lifecycle cli.mjs)', () => {
+    const root = scratch()
+    // An active.json pointer makes the engine path version-aware.
+    mkdirSync(join(root, 'prefix', 'harness'), { recursive: true })
+    writeFileSync(join(root, 'prefix', 'harness', 'active.json'), JSON.stringify({ version: '2.0.0', dir: '2.0.0' }))
+    const { plan } = planFor(root, { platform: 'win32', hasCommand: () => true })
+    expect(plan.map(step => step.rung)).toEqual(['node-engine'])
+    const step = plan[0]!
+    expect(step.command).toBe(join(root, 'prefix', 'runtime', 'node', 'current', 'node.exe'))
+    expect(step.args).toEqual([
+      join(root, 'prefix', 'harness', '2.0.0', 'scripts', 'lifecycle', 'cli.mjs'),
+      'update', '--channel', 'stable', '--prepare',
+    ])
+  })
+
+  it('falls back to harness/current for the win32 engine path and omits channel on apply', () => {
+    const root = scratch()
+    const { plan } = planFor(root, { platform: 'win32', flag: '--apply', hasCommand: () => true })
+    const step = plan[0]!
+    expect(step.args).toEqual([
+      join(root, 'prefix', 'harness', 'current', 'scripts', 'lifecycle', 'cli.mjs'),
+      'update', '--apply',
+    ])
   })
 
   it('orders darwin as launchctl → setsid → spawn', () => {
@@ -437,14 +481,23 @@ describe('launchUpdater', () => {
     expect(env.PATH!.split(delimiter)[0]).toBe(join(root, 'prefix', 'runtime', 'node', 'current', 'bin'))
   })
 
-  it('refuses cleanly on win32 instead of spawning sh', () => {
+  it('spawns the Node lifecycle engine directly on win32', () => {
     const root = scratch()
-    const spawn = vi.fn()
-    expect(() => launchUpdater({
+    const nodeExe = fakeWinNode(join(root, 'prefix', 'runtime', 'node', 'current'))
+    const spawn = vi.fn<LaunchSpawn>(() => child(4321))
+    const outcome = launchUpdater({
       ...input(root, { platform: 'win32', hasCommand: () => true }),
       spawn,
-    })).toThrow(/unsupported on this OS.*WSL 2/su)
-    expect(spawn).not.toHaveBeenCalled()
+    })
+    expect(outcome).toEqual({ rung: 'node-engine', pid: 4321 })
+    expect(spawn).toHaveBeenCalledTimes(1)
+    const [command, args, options] = spawn.mock.calls[0]!
+    expect(command).toBe(nodeExe)
+    expect(args[0]).toBe(join(root, 'prefix', 'harness', 'current', 'scripts', 'lifecycle', 'cli.mjs'))
+    expect(args.slice(1)).toEqual(['update', '--channel', 'stable', '--prepare'])
+    const env = options.env as Record<string, string>
+    expect(env[RUN_HOME_ENV]).toBe(join(root, 'home'))
+    expect(env.PREFIX).toBe(join(root, 'prefix'))
   })
 
   it('throws LaunchEnvironmentError before spawning anything when no runtime resolves', () => {

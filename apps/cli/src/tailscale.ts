@@ -18,7 +18,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname } from 'node:path'
+import { dirname, win32 as pathWin32 } from 'node:path'
 import {
   installStatePath,
   parseTailnetExposure,
@@ -156,7 +156,25 @@ export function writeTailnetState(path: string, tailnet: TailnetState | undefine
  * @returns the unit path, or undefined when there is no managed unit.
  */
 export function writeTrustedHosts(state: InstallState, hosts: readonly string[], deps: TailscaleDeps = {}): string | undefined {
-  const unit = resolveUnit(state, { platform: deps.platform ?? process.platform, home: deps.home ?? homedir() })
+  const platform = deps.platform ?? process.platform
+  if (platform === 'win32') {
+    // Windows has no systemd/launchd unit to rewrite: the hidden supervisor
+    // reads the trusted hosts from install-state.json's `tailnet` record
+    // (scripts/lifecycle/supervisor.mjs passes them as --trusted-host). Never
+    // write a systemd unit under %USERPROFILE% on Windows.
+    const stateFile = installStatePath(deps.statePath)
+    try {
+      const parsed = JSON.parse(readFileSync(stateFile, 'utf8')) as Record<string, unknown>
+      const tailnet = { ...(typeof parsed.tailnet === 'object' && parsed.tailnet !== null ? parsed.tailnet as Record<string, unknown> : {}) }
+      tailnet.trustedHosts = [...hosts]
+      parsed.tailnet = tailnet
+      writeFileSync(stateFile, `${JSON.stringify(parsed, null, 2)}\n`)
+      return stateFile
+    } catch {
+      return undefined
+    }
+  }
+  const unit = resolveUnit(state, { platform, home: deps.home ?? homedir() })
   if (!existsSync(unit.path)) return undefined
   const content = unit.kind === 'systemd'
     ? renderSystemdUnit({ ...unit.spec, trustedHosts: hosts })
@@ -220,7 +238,12 @@ interface TailnetContext {
  * @returns the context; fields are absent when the host cannot provide them.
  */
 function context(deps: TailscaleDeps): TailnetContext {
-  const locate = deps.locate ?? (() => locateTailscale(deps))
+  const platform = deps.platform ?? process.platform
+  const locate = deps.locate ?? (() => {
+    const found = locateTailscale(deps)
+    if (found !== undefined) return found
+    return platform === 'win32' ? locateWindowsTailscale(deps.env) : undefined
+  })
   const capture = captureFor(deps)
   const binary = locate()
   return {
@@ -241,13 +264,41 @@ function serveMappings(binary: string, capture: (command: string, args: readonly
 /** Print the not-installed diagnostic shared by status and serve. */
 function reportNotInstalled(stderr: { write: (chunk: string) => unknown }, platform: NodeJS.Platform): void {
   stderr.write('dsh tailscale: the tailscale CLI is not installed\n')
-  stderr.write(platform === 'darwin'
-    ? '  install the Tailscale app from https://tailscale.com/download/mac (detected at /Applications/Tailscale.app)\n'
-    : '  install Tailscale: https://tailscale.com/download/linux (Debian/Ubuntu: sudo apt install tailscale)\n')
+  if (platform === 'darwin') {
+    stderr.write('  install the Tailscale app from https://tailscale.com/download/mac (detected at /Applications/Tailscale.app)\n')
+  } else if (platform === 'win32') {
+    stderr.write('  install Tailscale for Windows from https://tailscale.com/download/windows (detected at %ProgramFiles%\\Tailscale\\tailscale.exe, %LOCALAPPDATA%\\Tailscale or PATH)\n')
+  } else {
+    stderr.write('  install Tailscale: https://tailscale.com/download/linux (Debian/Ubuntu: sudo apt install tailscale)\n')
+  }
+}
+
+/** Windows tailscale.exe discovery: DSH_TAILSCALE_BIN, Program Files, LocalAppData, PATH. */
+function locateWindowsTailscale(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (env.DSH_TAILSCALE_BIN !== undefined && env.DSH_TAILSCALE_BIN !== '') return env.DSH_TAILSCALE_BIN
+  const candidates: string[] = []
+  for (const root of [env.ProgramFiles ?? env.PROGRAMFILES, env['ProgramFiles(x86)'], env.LOCALAPPDATA]) {
+    if (root === undefined || root === '') continue
+    candidates.push(pathWin32.join(root, 'Tailscale', 'tailscale.exe'))
+    candidates.push(pathWin32.join(root, 'Tailscale Corp', 'tailscale.exe'))
+  }
+  if (env.USERPROFILE !== undefined && env.USERPROFILE !== '') {
+    candidates.push(pathWin32.join(env.USERPROFILE, 'AppData', 'Local', 'Tailscale', 'tailscale.exe'))
+  }
+  for (const dir of String(env.PATH ?? '').split(';')) {
+    const trimmed = dir.trim().replace(/^"|"$/g, '')
+    if (trimmed !== '') candidates.push(pathWin32.join(trimmed, 'tailscale.exe'))
+  }
+  return candidates.find(candidate => existsSync(candidate))
 }
 
 /** Explain a failed `tailscale serve` claim with the likely remedies. */
-function explainServeFailure(stderr: { write: (chunk: string) => unknown }, status: TailscaleStatus | undefined, port: number): void {
+function explainServeFailure(
+  stderr: { write: (chunk: string) => unknown },
+  status: TailscaleStatus | undefined,
+  port: number,
+  platform: NodeJS.Platform = process.platform,
+): void {
   if (status !== undefined && !status.online) {
     if (status.backendState === 'NeedsLogin') {
       stderr.write('dsh tailscale: not logged in; run `tailscale up` (or `sudo tailscale up`) and retry\n')
@@ -257,7 +308,11 @@ function explainServeFailure(stderr: { write: (chunk: string) => unknown }, stat
   }
   stderr.write(`dsh tailscale: could not claim HTTPS :${String(port)}\n`)
   stderr.write('  if the port is used by another serve target, choose one: dsh tailscale serve --port 8444\n')
-  stderr.write('  if the CLI is not permitted for this user: sudo tailscale set --operator=$USER\n')
+  if (platform === 'win32') {
+    stderr.write('  if the CLI is not permitted for this user: run Tailscale as administrator or `tailscale set --operator=<you>`\n')
+  } else {
+    stderr.write('  if the CLI is not permitted for this user: sudo tailscale set --operator=$USER\n')
+  }
   stderr.write('  if HTTPS certificates are disabled: enable HTTPS in the tailnet admin console (DNS page)\n')
 }
 
@@ -329,7 +384,7 @@ async function serveCommand(args: readonly string[], deps: TailscaleDeps): Promi
     return 1
   }
   if (ctx.status === undefined || !ctx.status.online) {
-    explainServeFailure(ctx.stderr, ctx.status, port)
+    explainServeFailure(ctx.stderr, ctx.status, port, platform)
     return 1
   }
   const capture = captureFor(deps)
@@ -370,7 +425,7 @@ async function serveCommand(args: readonly string[], deps: TailscaleDeps): Promi
   const run = runFor(deps)
   capture(ctx.binary, ['serve', `--https=${String(port)}`, 'off'])
   if (run(ctx.binary, ['serve', '--bg', `--https=${String(port)}`, `http://127.0.0.1:${String(webPort)}`]) !== 0) {
-    explainServeFailure(ctx.stderr, ctx.status, port)
+    explainServeFailure(ctx.stderr, ctx.status, port, platform)
     return 1
   }
   const url = tailnetUrl(ctx.status.dnsName, port)
@@ -405,6 +460,7 @@ async function serveCommand(args: readonly string[], deps: TailscaleDeps): Promi
 /** Run `dsh tailscale stop`. */
 async function stopCommand(args: readonly string[], deps: TailscaleDeps): Promise<number> {
   const ctx = context(deps)
+  const platform = deps.platform ?? process.platform
   if (ctx.state === undefined) {
     ctx.stderr.write('dsh tailscale: no managed install; nothing to stop\n')
     return 1
@@ -431,7 +487,8 @@ async function stopCommand(args: readonly string[], deps: TailscaleDeps): Promis
   writeTrustedHosts(ctx.state, [], deps)
   const service = deps.service ?? ((serviceArgs: readonly string[]) => runService(serviceArgs, { stdout: ctx.stdout, stderr: ctx.stderr }))
   await service(['restart'])
-  writeTailnetState(ctx.stateFile, { ...recorded, enabled: false })
+  // Windows has no service unit: clear the trusted hosts the supervisor reads.
+  writeTailnetState(ctx.stateFile, { ...recorded, enabled: false, ...(platform === 'win32' ? { trustedHosts: [] } : {}) })
   ctx.stdout.write(`dsh tailscale: stopped (HTTPS :${String(port)} mapping and harness trusted hosts removed)\n`)
   return 0
 }

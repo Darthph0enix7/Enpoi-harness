@@ -1270,15 +1270,18 @@ EOF
 }
 
 # ── Node ────────────────────────────────────────────────────────────────────
-# Pinned SHA-256 for the four official Node.js 24.22.3 tarballs the installer
-# fetches. Copied from https://nodejs.org/dist/v24.22.3/SHASUMS256.txt; the
-# download path also checks the fetched SHASUMS256.txt against these values.
+# Pinned SHA-256 for the official Node.js 24.22.3 archives, from
+# https://nodejs.org/dist/v24.22.3/SHASUMS256.txt; the download path also checks
+# the fetched SHASUMS256.txt against these values. Unix tarballs are fetched by
+# fetch_node; the Windows zip pins are consumed by scripts/install.ps1.
 node_sha256_for() { # plat arch
   case "${1}-${2}" in
     linux-x64) printf '%s' '061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2';;
     linux-arm64) printf '%s' '261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8';;
     darwin-x64) printf '%s' '977614af0504c81045e7fd85596dbca0e5f951b96681516dadafedcca8c447f7';;
     darwin-arm64) printf '%s' 'ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd';;
+    win-x64) printf '%s' 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f';;
+    win-arm64) printf '%s' 'b3cc74a295b39d4f273271e96f58c06dd2b35757ca12abec64c7d0598b434f14';;
     *) return 1;;
   esac
 }
@@ -2078,6 +2081,24 @@ import { createHash } from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
 import { Readable } from 'node:stream'
 
+// Windows: replacing an existing destination while another process briefly
+// holds it can throw EPERM/EACCES/EBUSY. Retry briefly instead of failing the
+// verified download (atomic rename semantics are unchanged on POSIX).
+function renameReplaceSync(from, to, attempts = 6) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      renameSync(from, to)
+      return
+    } catch (error) {
+      const code = error && error.code
+      if (attempt >= attempts || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) throw error
+      try {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 * attempt)
+      } catch {}
+    }
+  }
+}
+
 const url = process.argv[2]
 const outputFile = process.argv[3]
 const rawConcurrency = process.argv[4] ? parseInt(process.argv[4], 10) : parseInt(process.env.DSH_DOWNLOAD_CONCURRENCY || '6', 10)
@@ -2263,10 +2284,10 @@ async function main() {
     try {
       const pTmp = `${progressFile}.tmp.${process.pid}`
       writeFileSync(pTmp, text)
-      renameSync(pTmp, progressFile)
+      renameReplaceSync(pTmp, progressFile)
       const topTmp = `${topProgressFile}.tmp.${process.pid}`
       writeFileSync(topTmp, text)
-      renameSync(topTmp, topProgressFile)
+      renameReplaceSync(topTmp, topProgressFile)
     } catch {}
   }
 
@@ -2431,7 +2452,7 @@ async function main() {
     console.log(`[download] SHA-256 verified (${actualSha256.slice(0, 16)}...)`)
   }
 
-  renameSync(downloadFile, outputFile)
+  renameReplaceSync(downloadFile, outputFile)
   cleanupChunkState()
   console.log(`[download] successfully finished: ${outputFile} (${totalMB} MB)`)
   process.exit(0)

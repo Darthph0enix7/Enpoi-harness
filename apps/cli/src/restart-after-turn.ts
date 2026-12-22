@@ -17,7 +17,8 @@
  *   the next sweep retries. A marker left by a crash fires once on the next boot.
  * - `--now` restarts immediately but detached from the caller (a `systemd-run
  *   --user --collect` transient unit on Linux, `launchctl kickstart` on macOS,
- *   `Restart-Service` on Windows), so the caller returns promptly and survives.
+ *   a supervisor restart request via `scripts/lifecycle/cli.mjs` on Windows),
+ *   so the caller returns promptly and survives.
  *
  * Agents must use these instead of a direct service restart from a turn.
  * @module @deepseek-ai/dsh/restart-after-turn
@@ -40,6 +41,9 @@ export const DEFAULT_RESTART_UNIT = 'dsh-web.service'
 
 /** The harness tree this command runs from (source or built layout). */
 const HARNESS_ROOT = fileURLToPath(new URL('../../..', import.meta.url))
+
+/** The cross-platform lifecycle CLI (Windows supervisor restart request). */
+const LIFECYCLE_CLI = fileURLToPath(new URL('../../../scripts/lifecycle/cli.mjs', import.meta.url))
 
 /**
  * The unit recorded by the installer, when its state file is readable. A
@@ -151,13 +155,40 @@ export function parseRestartMarker(raw: string): RestartMarker | undefined {
   }
 }
 
+/** Rename codes Windows throws when another process briefly holds the target. */
+const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+
+/** Tiny synchronous wait used by the Windows rename retry. */
+function sleepSyncMs(ms: number): void {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+  } catch {
+    const until = Date.now() + ms
+    while (Date.now() < until) { /* spin */ }
+  }
+}
+
+/** Rename with bounded retry on the Windows open-file EPERM/EBUSY race. */
+function renameWithRetry(from: string, to: string): void {
+  for (let attempt = 1; attempt <= 6; attempt += 1) {
+    try {
+      renameSync(from, to)
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? ''
+      if (attempt === 6 || !RETRYABLE_RENAME_CODES.has(code)) throw error
+      sleepSyncMs(15 * attempt)
+    }
+  }
+}
+
 /** Write a marker atomically (temp file + rename); the directory is created on demand. */
 export function writeRestartMarker(marker: RestartMarker, home: string = resolveCliHome()): string {
   const path = restartMarkerPath(home)
   mkdirSync(dirname(path), { recursive: true })
   const temporary = `${path}.${String(process.pid)}.tmp`
   writeFileSync(temporary, JSON.stringify(marker, undefined, 2) + '\n')
-  renameSync(temporary, path)
+  renameWithRetry(temporary, path)
   return path
 }
 
@@ -205,7 +236,7 @@ export function clearRestartMarker(home: string = resolveCliHome()): boolean {
 /** The detached command that restarts one unit outside the caller's process tree. */
 export interface DetachedRestartPlan {
   /** Stable planner name used in diagnostics and tests. */
-  via: 'systemd-run' | 'systemctl' | 'launchctl' | 'powershell'
+  via: 'systemd-run' | 'systemctl' | 'launchctl' | 'supervisor'
   /** Executable to spawn detached. */
   command: string
   /** Arguments, verbatim. */
@@ -234,10 +265,13 @@ export function detachedRestartPlan(
     case 'darwin':
       return { via: 'launchctl', command: 'launchctl', args: ['kickstart', '-k', `gui/${String(uid)}/${unit}`] }
     case 'win32':
+      // No Windows service exists under that name: ask the lifecycle engine's
+      // hidden supervisor to restart its child (scripts/lifecycle/cli.mjs
+      // writes state/restart.request; supervisor.mjs bumps its generation).
       return {
-        via: 'powershell',
-        command: 'powershell.exe',
-        args: ['-NoProfile', '-NonInteractive', '-Command', `Restart-Service -Name '${unit.replaceAll("'", "''")}' -Force`],
+        via: 'supervisor',
+        command: process.execPath,
+        args: [LIFECYCLE_CLI, 'restart-request'],
       }
     default:
       throw new Error(`dsh restart: no detached restart mechanism for platform ${JSON.stringify(platform)}`)
@@ -270,7 +304,7 @@ export function fireDetachedRestart(unit: string, options: DetachedFireOptions =
     } catch { /* an error reporter must not take the caller down */ }
   }
   try {
-    const child = spawnImpl(plan.command, plan.args, { detached: true, stdio: 'ignore' })
+    const child = spawnImpl(plan.command, plan.args, { detached: true, stdio: 'ignore', windowsHide: true })
     child.once('error', (error: Error) => {
       if (plan.via !== 'systemd-run') {
         report(error)
@@ -314,12 +348,84 @@ function readUnitActiveEnterTimestamp(unit: string): number | undefined {
   }
 }
 
-/** Wait (bounded) until `unit` re-activates past `baseline`; false when it never does. */
-async function waitForUnitRestart(unit: string, baseline: number, timeoutMs: number): Promise<boolean> {
+/**
+ * Windows supervisor identity (PID + child generation + child PID) from
+ * `$DSH_HOME/state/supervisor.json`. A restart request bumps the generation
+ * (in-supervisor child restart) or changes the supervisor PID (task restart),
+ * so comparing snapshots proves the restart really happened.
+ */
+export function readSupervisorGeneration(home: string = resolveCliHome()): string | undefined {
+  try {
+    const parsed = JSON.parse(readFileSync(join(home, 'state', 'supervisor.json'), 'utf8')) as {
+      pid?: unknown
+      generation?: unknown
+      childPid?: unknown
+    }
+    if (typeof parsed.pid !== 'number' && typeof parsed.generation !== 'number') return undefined
+    return `${String(parsed.pid ?? '')}:${String(parsed.generation ?? '')}:${String(parsed.childPid ?? '')}`
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * macOS launchd generation: `launchctl print` reports the job's run count and
+ * current PID; a `launchctl kickstart -k` changes one of them.
+ */
+export function readLaunchdGeneration(unit: string): string | undefined {
+  if (process.platform !== 'darwin') return undefined
+  try {
+    const uid = typeof process.getuid === 'function' ? process.getuid() : 0
+    const output = execFileSync('launchctl', ['print', `gui/${String(uid)}/${unit}`], { encoding: 'utf8', timeout: 2_000 })
+    const runs = /runs = (\d+)/.exec(output)?.[1]
+    const pid = /\bpid = (\d+)/.exec(output)?.[1]
+    return runs === undefined && pid === undefined ? undefined : `${runs ?? ''}:${pid ?? ''}`
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Read a platform restart-generation snapshot: systemd activation timestamp on
+ * Linux, Windows supervisor identity, launchd run/pid on macOS. Undefined
+ * means the platform cannot prove a restart (never treated as success).
+ */
+export function readRestartGeneration(
+  unit: string,
+  platform: NodeJS.Platform = process.platform,
+  home: string = resolveCliHome(),
+): string | undefined {
+  switch (platform) {
+    case 'linux': {
+      const value = readUnitActiveEnterTimestamp(unit)
+      return value === undefined ? undefined : String(value)
+    }
+    case 'win32':
+      return readSupervisorGeneration(home)
+    case 'darwin':
+      return readLaunchdGeneration(unit)
+    default:
+      return undefined
+  }
+}
+
+/**
+ * Wait (bounded) until the generation differs from `baseline`; false when it
+ * never does or the platform cannot read a generation. Tests inject `read`.
+ */
+export async function waitForRestartGeneration(
+  unit: string,
+  baseline: string,
+  timeoutMs: number,
+  platform: NodeJS.Platform = process.platform,
+  home: string = resolveCliHome(),
+  options: { intervalMs?: number; read?: () => string | undefined } = {},
+): Promise<boolean> {
   const deadline = Date.now() + timeoutMs
+  const read = options.read ?? (() => readRestartGeneration(unit, platform, home))
   while (Date.now() < deadline) {
-    await new Promise<void>((resolve) => { setTimeout(resolve, 250) })
-    const current = readUnitActiveEnterTimestamp(unit)
+    await new Promise<void>((resolve) => { setTimeout(resolve, options.intervalMs ?? 250) })
+    const current = read()
     if (current !== undefined && current !== baseline) return true
   }
   return false
@@ -771,18 +877,21 @@ export interface InstallRestartWatcherOptions {
  */
 export function installRestartAfterTurn(ctx: Context, options: InstallRestartWatcherOptions): () => void {
   const log = options.log ?? ((message: string) => { console.log(message) })
-  let baseline: number | undefined
+  const home = options.home ?? resolveCliHome()
+  let baseline: string | undefined
   const fire = options.fire ?? ((marker: RestartMarker): void => {
-    baseline = readUnitActiveEnterTimestamp(marker.unit)
+    baseline = readRestartGeneration(marker.unit, process.platform, home)
     fireDetachedRestart(marker.unit, { onError: (error) => { log(`restart-after-turn: ${error.message}`) } })
   })
   const confirm = options.confirm ?? (options.fire === undefined
     ? (marker: RestartMarker): boolean | Promise<boolean> => {
       const from = baseline
       baseline = undefined
-      if (process.platform !== 'linux') return true
+      // Every platform now proves the restart: systemd timestamp on Linux,
+      // supervisor generation/pid on Windows, launchd runs/pid on macOS. An
+      // unreadable baseline is an unconfirmed restart (the marker re-arms).
       if (from === undefined) return false
-      return waitForUnitRestart(marker.unit, from, RESTART_CONFIRM_TIMEOUT_MS)
+      return waitForRestartGeneration(marker.unit, from, RESTART_CONFIRM_TIMEOUT_MS, process.platform, home)
     }
     : undefined)
   const watcher = new RestartAfterTurnWatcher({

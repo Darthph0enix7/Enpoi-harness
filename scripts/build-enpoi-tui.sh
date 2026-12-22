@@ -9,12 +9,20 @@
 # identity (one Cordis instance) instead of downloading a registry duplicate.
 #
 # Usage: bash scripts/build-enpoi-tui.sh [--no-compile]
+#
+# DSH_TUI_COPY_LINKS=1 copies each workspace package into
+# node_modules/@deepseek-ai/<name> instead of creating a relative symlink
+# (the Windows release build is symlink-free; Unix keeps the symlinks).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP="$ROOT/apps/enpoi-tui"
 COMPILE=1
 [ "${1:-}" = "--no-compile" ] && COMPILE=0
+COPY_LINKS="${DSH_TUI_COPY_LINKS:-0}"
+case "$(uname -s 2>/dev/null || true)" in
+  MINGW*|MSYS*|CYGWIN*|Windows_NT) [ -n "${DSH_TUI_COPY_LINKS:-}" ] || COPY_LINKS=1 ;;
+esac
 
 if [ ! -f "$APP/package.json" ]; then
   echo "build-enpoi-tui: missing $APP/package.json" >&2
@@ -23,11 +31,18 @@ fi
 
 cd "$APP"
 
+# Symlink-free copy mode also asks pnpm for a hoisted flat node_modules (no
+# junctions) so the Windows zip carries no links and packing stays linear.
+LINKER_FLAGS=()
+if [ "$COPY_LINKS" = 1 ]; then
+  LINKER_FLAGS=(--config.node-linker=hoisted)
+fi
+
 # 1. Full install for the compiler (tsx/typescript/tsdown); the 664 MB dev tree
 #    is transient and never shipped. Start clean: a previous --prod prune leaves
 #    pnpm's install state thinking the dev tree is present.
 rm -rf node_modules
-pnpm install --frozen-lockfile --ignore-scripts
+pnpm install --frozen-lockfile --ignore-scripts ${LINKER_FLAGS[@]+"${LINKER_FLAGS[@]}"}
 
 if [ "$COMPILE" = 1 ]; then
   pnpm run compile
@@ -35,7 +50,7 @@ fi
 
 # 2. Drop the dev tree: the shipped closure is the runtime dependencies only.
 rm -rf node_modules
-pnpm install --prod --frozen-lockfile --ignore-scripts
+pnpm install --prod --frozen-lockfile --ignore-scripts ${LINKER_FLAGS[@]+"${LINKER_FLAGS[@]}"}
 
 # 3. Link the harness workspace packages the compiled client imports statically.
 #    Relative links survive the release tarball; the packages resolve their own
@@ -45,6 +60,14 @@ link_workspace() {
   local target="$ROOT/$dir"
   [ -d "$target" ] || { echo "build-enpoi-tui: missing workspace package $name at $dir" >&2; exit 1; }
   mkdir -p "node_modules/@deepseek-ai"
+  if [ "$COPY_LINKS" = 1 ]; then
+    # Symlink-free Windows release: copy the real package contents, resolving
+    # workspace links into real files. Nested node_modules are skipped: the TUI
+    # resolves dependencies from the harness tree (and copying pnpm's nested
+    # link closure is both cyclic and enormous).
+    node "$ROOT/scripts/lifecycle/deref-copy.mjs" --skip-node-modules "$target" "node_modules/@deepseek-ai/$name"
+    return
+  fi
   # Relative links survive the staged/tarred release tree. Compute them with
   # Node: GNU `realpath --relative-to` is not available on the macOS runners.
   local rel
@@ -83,10 +106,17 @@ link_workspace dsh-agent-instructions packages/context/agent-instructions
 if [ -d node_modules/@deepseek-ai ]; then
   for entry in node_modules/@deepseek-ai/dsh-*; do
     [ -e "$entry" ] || continue
-    [ -L "$entry" ] || {
-      echo "build-enpoi-tui: registry copy leaked into the runtime closure: $entry" >&2
-      exit 1
-    }
+    if [ "$COPY_LINKS" = 1 ]; then
+      [ -d "$entry" ] && [ ! -L "$entry" ] || {
+        echo "build-enpoi-tui: workspace copy is not a real directory: $entry" >&2
+        exit 1
+      }
+    else
+      [ -L "$entry" ] || {
+        echo "build-enpoi-tui: registry copy leaked into the runtime closure: $entry" >&2
+        exit 1
+      }
+    fi
   done
 fi
 

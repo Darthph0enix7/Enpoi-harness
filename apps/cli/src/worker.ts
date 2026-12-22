@@ -19,7 +19,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import yaml from 'js-yaml'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
-import { assertInvocationHome, installStatePath } from './service.ts'
+import { assertInvocationHome, installStatePath, lifecycleCliPath } from './service.ts'
 
 /** The harness tree root this command runs from (source or built layout). */
 const HARNESS_ROOT = fileURLToPath(new URL('../../..', import.meta.url))
@@ -665,18 +665,42 @@ function reconcile(options: WorkerOptions, statePath: string, state: InstallStat
   return failed
 }
 
+/** Injection seams for {@link runWorker} (tests record the Windows delegation). */
+export interface WorkerDeps {
+  /** Platform override (tests); defaults to the running platform. */
+  platform?: NodeJS.Platform
+  /** Command runner override (tests); defaults to inheriting stdio. */
+  run?: (command: string, args: readonly string[]) => number
+}
+
+/** Default runner: inherit stdio and answer the exit code. */
+function defaultWorkerRun(command: string, args: readonly string[]): number {
+  const result = spawnSync(command, [...args], { stdio: 'inherit' })
+  if (result.error !== undefined) return 1
+  return result.status ?? 1
+}
+
 /**
  * Run one `dsh worker` invocation.
  * @param args - raw arguments after `dsh worker`.
+ * @param deps - platform/runner seams (tests).
  * @returns the process exit code.
  */
-export async function runWorker(args: readonly string[]): Promise<number> {
+export async function runWorker(args: readonly string[], deps: WorkerDeps = {}): Promise<number> {
   if (args[0] === undefined || args[0] === 'help' || args[0] === '-h' || args[0] === '--help') {
     process.stdout.write(WORKER_USAGE)
     return 0
   }
+  const platform = deps.platform ?? process.platform
+  if (platform === 'win32') {
+    // Windows workers run under their own hidden supervisor + Scheduled Task,
+    // managed by the cross-platform lifecycle engine.
+    const run = deps.run ?? defaultWorkerRun
+    return run(process.execPath, [lifecycleCliPath(), 'worker', ...args])
+  }
   if (process.platform === 'win32') {
-    process.stderr.write('dsh worker: Windows is not supported; use WSL 2\n')
+    // A win32 test override never reaches the POSIX systemd path; guard anyway.
+    process.stderr.write('dsh worker: POSIX worker management is unavailable on Windows\n')
     return 1
   }
   let parsed: { command: string; options: WorkerOptions }

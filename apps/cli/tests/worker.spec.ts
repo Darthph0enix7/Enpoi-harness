@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { inheritedBrowserMcpIds, parseOptions, renderOverlay } from '../src/worker.ts'
+import { inheritedBrowserMcpIds, parseOptions, renderOverlay, runWorker } from '../src/worker.ts'
 
 const roots: string[] = []
 afterEach(() => {
@@ -68,5 +68,29 @@ describe('dsh worker options', () => {
     expect(options.disabledPlugins).toEqual(['a', 'b'])
     expect(options.enabledMcp).toEqual(['browser-macbook'])
     expect(options.limits.maxSteps).toBe(5)
+  })
+})
+
+
+describe('runWorker Windows delegation', () => {
+  it('routes every win32 worker command to scripts/lifecycle/cli.mjs', async () => {
+    const calls: Array<{ command: string; args: readonly string[] }> = []
+    const code = await runWorker(['status', '--home', 'C:\\worker'], {
+      platform: 'win32',
+      run: (command, args) => { calls.push({ command, args }); return 0 },
+    })
+    expect(code).toBe(0)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.command).toBe(process.execPath)
+    expect(calls[0]!.args[0]).toContain(join('scripts', 'lifecycle', 'cli.mjs'))
+    expect(calls[0]!.args.slice(1)).toEqual(['worker', 'status', '--home', 'C:\\worker'])
+    // Mutating verbs forward verbatim and propagate the exit code.
+    const failed: Array<readonly string[]> = []
+    const exit = await runWorker(['install', '--no-start'], {
+      platform: 'win32',
+      run: (_command, args) => { failed.push(args); return 3 },
+    })
+    expect(exit).toBe(3)
+    expect(failed[0]!.slice(1)).toEqual(['worker', 'install', '--no-start'])
   })
 })

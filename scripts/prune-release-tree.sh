@@ -14,7 +14,7 @@
 # before packing, and scripts/prune-release-tree.spec.ts pins every category
 # and exclusion here.
 #
-# Usage: prune-release-tree.sh <tree-root> [--os <linux|darwin>] [--arch <x64|arm64>]
+# Usage: prune-release-tree.sh <tree-root> [--os <linux|darwin|win32>] [--arch <x64|arm64>]
 # Target platform also comes from DSH_TARGET_OS / DSH_TARGET_ARCH; omitted
 # values default to the current host.
 set -euo pipefail
@@ -24,7 +24,7 @@ TARGET_OS="${DSH_TARGET_OS:-}"
 TARGET_ARCH="${DSH_TARGET_ARCH:-}"
 
 usage() {
-  echo "usage: prune-release-tree.sh <tree-root> [--os <linux|darwin>] [--arch <x64|arm64>]" >&2
+  echo "usage: prune-release-tree.sh <tree-root> [--os <linux|darwin|win32>] [--arch <x64|arm64>]" >&2
   exit 2
 }
 
@@ -72,6 +72,7 @@ fi
 if [ -z "$TARGET_OS" ]; then
   case "$(uname -s)" in
     Darwin) TARGET_OS=darwin ;;
+    MINGW*|MSYS*|CYGWIN*|Windows_NT) TARGET_OS=win32 ;;
     *) TARGET_OS=linux ;;
   esac
 fi
@@ -82,9 +83,9 @@ if [ -z "$TARGET_ARCH" ]; then
   esac
 fi
 case "$TARGET_OS" in
-  linux|darwin) : ;;
+  linux|darwin|win32) : ;;
   *)
-    echo "prune-release-tree: unsupported target os: $TARGET_OS (expected linux|darwin)" >&2
+    echo "prune-release-tree: unsupported target os: $TARGET_OS (expected linux|darwin|win32)" >&2
     exit 2
     ;;
 esac
@@ -260,25 +261,39 @@ while IFS= read -r onnx_dir; do
       done
     done
     find "$napi" -type f \( -name '*cuda*' -o -name '*tensorrt*' \) -delete
+    # Windows ONNX Runtime ships DirectML (GPU) and its DirectX shader
+    # compilers alongside the CPU runtime. Embeddings are CPU-only (the CPU
+    # onnxruntime.dll imports none of them), so strip DirectML/dxcompiler/dxil
+    # case-insensitively (~38-42 MB per Windows target) and prove CPU loading
+    # in windows-smoke.yml.
+    if [ "$TARGET_OS" = win32 ]; then
+      find "$napi" -type f \( -iname '*directml*' -o -iname '*dxcompiler*' -o -iname '*dxil*' \) -delete
+    fi
   done
 done < <(find_release_tree -type d -path '*/node_modules/onnxruntime-node' -print 2>/dev/null)
 
 # @tencentcloud/tmeet (Tencent Meeting plugin) ships one CLI binary per
 # platform; keep only the target platform's executable.
 TMEET_BIN=""
+TMEET_DROP_ALL=0
 case "${TARGET_OS}-${TARGET_ARCH}" in
   linux-x64) TMEET_BIN="tmeet-Linux-x86_64" ;;
   linux-arm64) TMEET_BIN="tmeet-Linux-ARM64" ;;
   darwin-arm64) TMEET_BIN="tmeet-macOS-AppleSilicon" ;;
   darwin-x64) TMEET_BIN="tmeet-macOS-Intel" ;;
+  win32-x64) TMEET_BIN="tmeet-Windows-x86_64.exe" ;;
+  # @tencentcloud/tmeet ships no Windows ARM64 binary (x64 runs under
+  # emulation on the host only when a binary exists); drop the foreign
+  # binaries cleanly without failing the release.
+  win32-arm64) TMEET_DROP_ALL=1 ;;
 esac
-if [ -n "$TMEET_BIN" ]; then
+if [ -n "$TMEET_BIN" ] || [ "$TMEET_DROP_ALL" = 1 ]; then
   while IFS= read -r tmeet_dir; do
     [ -n "$tmeet_dir" ] || continue
     [ -d "$tmeet_dir/dist" ] || continue
     for bin in "$tmeet_dir"/dist/tmeet-*; do
       [ -e "$bin" ] || continue
-      [ "${bin##*/}" = "$TMEET_BIN" ] || rm -f "$bin"
+      if [ "$TMEET_DROP_ALL" = 1 ] || [ "${bin##*/}" != "$TMEET_BIN" ]; then rm -f "$bin"; fi
     done
   done < <(find_release_tree -type d -path '*/node_modules/@tencentcloud/tmeet' -print 2>/dev/null)
 fi
@@ -296,14 +311,17 @@ while IFS= read -r prebuilds; do
   find "$prebuilds" -type f -name '*.pdb' -delete
 done < <(find_release_tree -type d -path '*/node_modules/node-pty/prebuilds' -print 2>/dev/null)
 
-# Clean up broken symlinks in node_modules left by pruned packages.
+# Clean up broken symlinks in node_modules left by pruned packages. The Windows
+# release is packed symlink-free (scripts/lifecycle/pack-windows-release.mjs
+# dereferences the tree before zipping), so a host without functional symlink
+# support only skips this best-effort sweep.
 if [ -d "$TREE/node_modules" ]; then
-  find "$TREE/node_modules" -type l | while read -r link; do
-    [ -e "$link" ] || rm -f "$link"
+  find "$TREE/node_modules" -type l 2>/dev/null | while read -r link; do
+    [ -e "$link" ] || rm -f "$link" 2>/dev/null || true
   done
 fi
 if [ -d "$TUI/node_modules" ] 2>/dev/null; then
-  find "$TUI/node_modules" -type l | while read -r link; do
-    [ -e "$link" ] || rm -f "$link"
+  find "$TUI/node_modules" -type l 2>/dev/null | while read -r link; do
+    [ -e "$link" ] || rm -f "$link" 2>/dev/null || true
   done
 fi

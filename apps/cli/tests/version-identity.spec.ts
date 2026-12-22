@@ -100,6 +100,24 @@ describe('resolveDshVersionLine', () => {
       .toBe('1.0.0 (beta)')
   })
 
+  it('falls back to harness/active.json when no current link exists (Windows pointer-only)', async () => {
+    const active = await managedInstall(JSON.stringify({}))
+    await writeFile(join(active.home, 'harness', 'active.json'), JSON.stringify({ schema: 1, version: '0.1.7-enpoi.2.77', dir: '0.1.7-enpoi.2.77' }))
+    expect(resolveDshVersionLine({ packageVersion: '9.9.9', home: active.home, moduleUrl: active.moduleUrl }))
+      .toBe('0.1.7-enpoi.2.77 (installed)')
+    // The prefix-managed branch (install-state next to the harness) reads it too.
+    const root = await tempDirectory('dsh-version-active-prefix-')
+    const tree = join(root, 'prefix', 'harness', '0.1.7-enpoi.2.78')
+    const moduleDirectory = join(tree, 'apps', 'cli', 'lib')
+    await mkdir(moduleDirectory, { recursive: true })
+    const moduleFile = join(moduleDirectory, 'bin.js')
+    await writeFile(moduleFile, '')
+    await writeFile(join(root, 'prefix', 'harness', 'install-state.json'), '{}')
+    await writeFile(join(root, 'prefix', 'harness', 'active.json'), JSON.stringify({ version: '0.1.7-enpoi.2.78', dir: '0.1.7-enpoi.2.78' }))
+    expect(resolveDshVersionLine({ packageVersion: '9.9.9', moduleUrl: pathToFileURL(moduleFile) }))
+      .toBe('0.1.7-enpoi.2.78 (installed)')
+  })
+
   it('falls back to the harness/current target and then the package version', async () => {
     const linked = await managedInstall(JSON.stringify({}))
     await symlink(

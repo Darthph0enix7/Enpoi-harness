@@ -2,7 +2,7 @@
  * Fork: marker lifecycle for `dsh restart` — schedule, cancel, fire-only-when-idle,
  * stale-marker-on-boot, atomic consume, detached plan, and the CLI surface.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -19,13 +19,16 @@ import {
   RESTART_MARKER_VERSION,
   RestartAfterTurnWatcher,
   RestartUsageError,
+  readRestartGeneration,
   readRestartMarker,
+  readSupervisorGeneration,
   restartFailurePath,
   restartMarkerPath,
   runRestart,
   SERVICE_SCOPE_SESSION,
   type RestartMarker,
   type RestartRequest,
+  waitForRestartGeneration,
   writeRestartMarker,
 } from '../src/restart-after-turn.ts'
 
@@ -437,7 +440,7 @@ describe('runRestart', () => {
 })
 
 describe('detachedRestartPlan', () => {
-  it('plans a transient systemd unit on Linux, launchctl on macOS, and Restart-Service on Windows', () => {
+  it('plans a transient systemd unit on Linux, launchctl on macOS, and a supervisor request on Windows', () => {
     expect(detachedRestartPlan('dsh-web.service', 'linux', 1000)).toEqual({
       via: 'systemd-run',
       command: 'systemd-run',
@@ -448,7 +451,68 @@ describe('detachedRestartPlan', () => {
       command: 'launchctl',
       args: ['kickstart', '-k', 'gui/501/com.example.dsh'],
     })
-    expect(detachedRestartPlan('dsh-web', 'win32').via).toBe('powershell')
+    const win = detachedRestartPlan('dsh-web', 'win32')
+    expect(win.via).toBe('supervisor')
+    expect(win.command).toBe(process.execPath)
+    expect(win.args.slice(1)).toEqual(['restart-request'])
+    expect(win.args[0]).toContain(join('scripts', 'lifecycle', 'cli.mjs'))
+    // No bogus `Restart-Service -Name dsh-web.service` plan remains.
+    expect(win.args.join(' ')).not.toContain('Restart-Service')
+  })
+})
+
+describe('restart confirmation generations', () => {
+  it('reads Windows supervisor identity/generation and proves a bump', () => {
+    const dir = home()
+    expect(readSupervisorGeneration(dir)).toBeUndefined()
+    expect(readRestartGeneration('dsh-web', 'win32', dir)).toBeUndefined()
+    mkdirSync(join(dir, 'state'), { recursive: true })
+    writeFileSync(join(dir, 'state', 'supervisor.json'), JSON.stringify({ pid: 100, generation: 1, childPid: 10 }))
+    const baseline = readRestartGeneration('dsh-web', 'win32', dir)
+    expect(baseline).toBe('100:1:10')
+    expect(readSupervisorGeneration(dir)).toBe(baseline)
+    writeFileSync(join(dir, 'state', 'supervisor.json'), JSON.stringify({ pid: 100, generation: 2, childPid: 11 }))
+    expect(readRestartGeneration('dsh-web', 'win32', dir)).not.toBe(baseline)
+    // Restarting the supervisor task itself changes the PID too.
+    writeFileSync(join(dir, 'state', 'supervisor.json'), JSON.stringify({ pid: 200, generation: 1, childPid: 20 }))
+    expect(readRestartGeneration('dsh-web', 'win32', dir)).not.toBe(baseline)
+    // A platform with no readable generation is never treated as confirmed.
+    expect(readRestartGeneration('dsh-web', 'freebsd', dir)).toBeUndefined()
+    expect(readRestartGeneration('dsh-web', 'darwin', dir)).toBeUndefined()
+  })
+
+  it('waits for a changed generation and times out when nothing changes', async () => {
+    const dir = home()
+    let calls = 0
+    const changed = await waitForRestartGeneration('u', 'a', 500, 'win32', dir, {
+      intervalMs: 5,
+      read: () => { calls += 1; return calls >= 2 ? 'b' : 'a' },
+    })
+    expect(changed).toBe(true)
+    const unchanged = await waitForRestartGeneration('u', 'a', 25, 'win32', dir, { intervalMs: 5, read: () => 'a' })
+    expect(unchanged).toBe(false)
+    const unreadable = await waitForRestartGeneration('u', 'a', 25, 'win32', dir, { intervalMs: 5, read: () => undefined })
+    expect(unreadable).toBe(false)
+  })
+
+  it('re-arms a marker rather than confirming when the baseline cannot be read', async () => {
+    // A restart request whose baseline is unreadable re-arms the marker (never
+    // the old unconditional `true` on non-Linux).
+    const dir = home()
+    writeRestartMarker(marker({ profile: 'web', sessionId: 's', requestedAt: Date.now(), deadline: Date.now() + 60_000 }), dir)
+    const results: string[] = []
+    const watcher = new RestartAfterTurnWatcher({
+      home: dir,
+      profile: 'web',
+      liveSessions: () => [],
+      fire: () => {},
+      confirm: () => false,
+      log: message => results.push(message),
+    })
+    expect(watcher.check()).toBe('retry')
+    const restored = readRestartMarker(dir)
+    expect(restored?.attempts).toBe(1)
+    expect(results.join('\n')).toContain('re-armed')
   })
 })
 
