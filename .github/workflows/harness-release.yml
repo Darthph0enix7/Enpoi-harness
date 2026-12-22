@@ -21,6 +21,7 @@
 #   dsh-harness-<version>-darwin-arm64.tar.gz     + .sha256
 #   dsh-harness-<version>-darwin-x64.tar.gz       + .sha256
 #   dsh-harness-<version>-win32-x64.zip           + .sha256  (symlink-free)
+#   dsh-harness-<version>-win32-arm64.zip         + .sha256  (symlink-free)
 #   SHA256SUMS
 #
 # The Windows asset is a .zip packed by scripts/lifecycle/pack-windows-release.mjs
@@ -62,8 +63,8 @@ name: Harness Release
 
 env:
   # Number of platform .sha256 sidecars the build matrix publishes
-  # (linux-x64, darwin-arm64, darwin-x64, win32-x64).
-  DSH_RELEASE_SIDECARS: "4"
+  # (linux-x64, darwin-arm64, darwin-x64, win32-x64, win32-arm64).
+  DSH_RELEASE_SIDECARS: "5"
 
 on:
   workflow_dispatch:
@@ -196,11 +197,15 @@ jobs:
             os: darwin
             arch: x64
             pnpm_linker: ''
-          # Windows release is packed symlink-free: hoisted node_modules and
+          # Windows releases are packed symlink-free: hoisted node_modules and
           # copied TUI workspace packages (no Developer Mode requirement).
           - runner: windows-2025
             os: win32
             arch: x64
+            pnpm_linker: '--config.node-linker=hoisted'
+          - runner: windows-11-arm
+            os: win32
+            arch: arm64
             pnpm_linker: '--config.node-linker=hoisted'
     env:
       GH_TOKEN: ${{ github.token }}

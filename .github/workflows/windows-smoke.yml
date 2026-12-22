@@ -33,7 +33,6 @@ on:
     branches:
       - enpoi/w131
       - enpoi/win-int
-      - enpoi/w133
 
 permissions:
   contents: read

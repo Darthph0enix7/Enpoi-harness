@@ -67,7 +67,17 @@ function Invoke-Download([string]$Url, [string]$Destination) {
 }
 
 function Get-Sha256([string]$Path) {
-  return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
+  # Use .NET directly so SHA-256 works even when powershell.exe 5.1 is launched
+  # from a pwsh 7 session whose PSModulePath hides Microsoft.PowerShell.Utility.
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $stream = [System.IO.File]::OpenRead($Path)
+  try {
+    $bytes = $sha.ComputeHash($stream)
+    return ([System.BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+  } finally {
+    $stream.Dispose()
+    $sha.Dispose()
+  }
 }
 
 function Assert-FileSha256([string]$Path, [string]$Expected, [string]$Label) {

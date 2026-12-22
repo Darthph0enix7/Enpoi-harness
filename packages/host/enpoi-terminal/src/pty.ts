@@ -410,6 +410,15 @@ export class TerminalRegistry {
     entry.exited = true
     entry.exitCode = exitCode
     entry.exitSignal = signal
+    // node-pty 1.2's WindowsPtyAgent._$onProcessExit cleans up the socket but
+    // never disposes _conoutSocketWorker (unlike kill()), leaking one live
+    // worker_threads.Worker per naturally-exited ConPTY shell.
+    if (process.platform === 'win32') {
+      try {
+        const agent = (entry.pty as unknown as { _agent?: { _conoutSocketWorker?: { dispose?: () => void } } })._agent
+        agent?._conoutSocketWorker?.dispose?.()
+      } catch { /* best effort: the process already exited */ }
+    }
     for (const socket of entry.sockets) {
       this.sendFrame(socket, { t: 'exit', exitCode, signal })
       socket.close(1000, 'exited')
