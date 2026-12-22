@@ -306,38 +306,32 @@ jobs:
           VERSION="$RELEASE_VERSION"
           TOP="dsh-harness-$VERSION"
           STAGE="$RUNNER_TEMP/dsh-stage"
+
+          if [ "${{ matrix.os }}" = "win32" ]; then
+            # Windows runner is ephemeral: prune the workspace in place and pack
+            # it directly (no multi-GB stage copy; far faster on NTFS).
+            TREE="$GITHUB_WORKSPACE"
+            echo "stage: pruning workspace in place"
+            bash "$GITHUB_WORKSPACE/scripts/prune-release-tree.sh" "$TREE" --os win32 --arch x64
+            if find "$TREE" -iname '*DirectML*' -print -quit | grep -q .; then echo "DirectML left in tree" >&2; exit 1; fi
+            test ! -e "$TREE/.agents/notes"
+            test -z "$(find "$TREE" -name '*.map' -print -quit)"
+            test ! -e "$TREE/apps/desktop-publisher"
+            test ! -e "$TREE/apps/enpoi-tui/src"
+            test -f "$TREE/apps/enpoi-tui/lib/types/dsh-adapter/host-entry.js"
+            echo "tree=$TREE" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           rm -rf "$STAGE"
           mkdir -p "$STAGE"
 
-          if [ "${{ matrix.os }}" = "win32" ]; then
-            # Windows: real copies (hoisted layout, copied TUI packages); no
-            # hardlink/symlink privileges assumed. Native robocopy with /MT is
-            # an order of magnitude faster than MSYS `cp -a`/Node for a 100k
-            # file node_modules; directories the prune deletes are skipped.
-            echo "stage: copying workspace (hardlinks, robocopy fallback)"
-            # RUNNER_TEMP and the workspace share drive D:, so NTFS hardlinks
-            # make the stage near-instant; fall back to bounded robocopy /MT.
-            if ! cp -al "$GITHUB_WORKSPACE" "$STAGE/$TOP" 2>/dev/null; then
-              rm -rf "$STAGE/$TOP"
-              SRC_POSIX="$(cygpath -u "$GITHUB_WORKSPACE")"
-              SRC_WIN="$(cygpath -w "$SRC_POSIX")"
-              DST_WIN="$(cygpath -w "$STAGE/$TOP")"
-              EXCLUDES=()
-              for d in .git snapshots benchmarks python website dist coverage apps/desktop-publisher profile/web/device-patches .agents/notes; do
-                EXCLUDES+=("/XD" "$(cygpath -w "$SRC_POSIX/$d")")
-              done
-              rc=0
-              MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' robocopy "$SRC_WIN" "$DST_WIN" /E /NFL /NDL /NJH /NJS /NP /MT:16 /R:2 /W:2 "${EXCLUDES[@]}" || rc=$?
-              if [ "$rc" -ge 8 ]; then echo "robocopy failed ($rc)" >&2; exit 1; fi
-            fi
-          else
-            # Hardlinks keep the stage near-zero extra disk on the runner; fall
-            # back to a full copy when the filesystem cannot link ($RUNNER_TEMP
-            # and the workspace share one volume on GitHub-hosted runners).
-            if ! cp -al "$GITHUB_WORKSPACE" "$STAGE/$TOP"; then
-              rm -rf "$STAGE/$TOP"
-              cp -a "$GITHUB_WORKSPACE" "$STAGE/$TOP"
-            fi
+          # Hardlinks keep the stage near-zero extra disk on the runner; fall
+          # back to a full copy when the filesystem cannot link ($RUNNER_TEMP
+          # and the workspace share one volume on GitHub-hosted runners).
+          if ! cp -al "$GITHUB_WORKSPACE" "$STAGE/$TOP"; then
+            rm -rf "$STAGE/$TOP"
+            cp -a "$GITHUB_WORKSPACE" "$STAGE/$TOP"
           fi
 
           echo "stage: pruning"
@@ -453,8 +447,9 @@ jobs:
             # Windows: dereference any remaining workspace links and pack a
             # symlink-free .zip with a SHA-256 sidecar (pure-Node packer).
             ASSET="dsh-harness-$VERSION-${{ matrix.os }}-${{ matrix.arch }}.zip"
-            echo "pack: zipping $(du -sh "$STAGE/$TOP" | cut -f1) tree"
-            node "$GITHUB_WORKSPACE/scripts/lifecycle/pack-windows-release.mjs" "$STAGE/$TOP" \
+            TREE="${{ steps.stage.outputs.tree }}"
+            echo "pack: zipping $(du -sh "$TREE" | cut -f1) tree"
+            node "$GITHUB_WORKSPACE/scripts/lifecycle/pack-windows-release.mjs" "$TREE" \
               --out "$ASSET" --top "$TOP" --sha256 "$ASSET.sha256" --stats "$RUNNER_TEMP/pack-stats.json"
             cat "$RUNNER_TEMP/pack-stats.json"
           else

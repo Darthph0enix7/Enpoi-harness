@@ -75,49 +75,33 @@ jobs:
         run: |
           set -euo pipefail
           TOP="dsh-harness-0.0.0-win32-x64"
-          STAGE="$RUNNER_TEMP/dsh-stage"
-          rm -rf "$STAGE"
-          mkdir -p "$STAGE"
-          echo "stage: copying workspace (hardlinks, robocopy fallback)"
-          if ! cp -al "$GITHUB_WORKSPACE" "$STAGE/$TOP" 2>/dev/null; then
-            rm -rf "$STAGE/$TOP"
-            SRC_POSIX="$(cygpath -u "$GITHUB_WORKSPACE")"
-            SRC_WIN="$(cygpath -w "$SRC_POSIX")"
-            DST_WIN="$(cygpath -w "$STAGE/$TOP")"
-            EXCLUDES=()
-            for d in .git snapshots benchmarks python website dist coverage apps/desktop-publisher profile/web/device-patches .agents/notes; do
-              EXCLUDES+=("/XD" "$(cygpath -w "$SRC_POSIX/$d")")
-            done
-            rc=0
-            MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' robocopy "$SRC_WIN" "$DST_WIN" /E /NFL /NDL /NJH /NJS /NP /MT:16 /R:2 /W:2 "${EXCLUDES[@]}" || rc=$?
-            if [ "$rc" -ge 8 ]; then echo "robocopy failed ($rc)" >&2; exit 1; fi
-          fi
+          TREE="$GITHUB_WORKSPACE"
 
-          echo "stage: pruning"
-          bash "$GITHUB_WORKSPACE/scripts/prune-release-tree.sh" "$STAGE/$TOP" --os win32 --arch x64
+          echo "stage: pruning workspace in place"
+          bash "$GITHUB_WORKSPACE/scripts/prune-release-tree.sh" "$TREE" --os win32 --arch x64
 
           # A no-op or partial prune must fail the smoke: DirectML/dx stripped,
           # docs/source maps gone, TUI runtime present.
-          if find "$STAGE/$TOP" -iname '*DirectML*' -o -iname '*dxcompiler*' -o -iname '*dxil*' | grep -q .; then
+          if find "$TREE" -iname '*DirectML*' -o -iname '*dxcompiler*' -o -iname '*dxil*' | grep -q .; then
             echo "DirectML/dx artifacts remain in the win32 tree" >&2
             exit 1
           fi
-          test ! -e "$STAGE/$TOP/.agents/notes"
-          test -z "$(find "$STAGE/$TOP" -name '*.map' -print -quit)"
-          test ! -e "$STAGE/$TOP/apps/desktop-publisher"
-          test ! -e "$STAGE/$TOP/apps/enpoi-tui/src"
-          test -f "$STAGE/$TOP/apps/enpoi-tui/lib/types/dsh-adapter/host-entry.js"
-          test -f "$STAGE/$TOP/apps/enpoi-tui/lib/types/index.js"
+          test ! -e "$TREE/.agents/notes"
+          test -z "$(find "$TREE" -name '*.map' -print -quit)"
+          test ! -e "$TREE/apps/desktop-publisher"
+          test ! -e "$TREE/apps/enpoi-tui/src"
+          test -f "$TREE/apps/enpoi-tui/lib/types/dsh-adapter/host-entry.js"
+          test -f "$TREE/apps/enpoi-tui/lib/types/index.js"
           # The TUI workspace packages are real copies, not symlinks.
-          if [ -L "$STAGE/$TOP/apps/enpoi-tui/node_modules/@deepseek-ai/dsh-web" ]; then
+          if [ -L "$TREE/apps/enpoi-tui/node_modules/@deepseek-ai/dsh-web" ]; then
             echo "TUI workspace package is still a symlink" >&2
             exit 1
           fi
-          test -d "$STAGE/$TOP/node_modules"
+          test -d "$TREE/node_modules"
 
           OUT="$RUNNER_TEMP/dsh-harness-win32-x64.zip"
-          echo "pack: zipping $(du -sh "$STAGE/$TOP" | cut -f1) tree"
-          node "$GITHUB_WORKSPACE/scripts/lifecycle/pack-windows-release.mjs" "$STAGE/$TOP" \
+          echo "pack: zipping $(du -sh "$TREE" | cut -f1) tree"
+          node "$GITHUB_WORKSPACE/scripts/lifecycle/pack-windows-release.mjs" "$TREE" \
             --out "$OUT" --top "$TOP" --sha256 "$OUT.sha256" --stats "$RUNNER_TEMP/pack-stats.json" --json
           cat "$RUNNER_TEMP/pack-stats.json"
           ls -lh "$OUT"
