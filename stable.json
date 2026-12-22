@@ -1,8 +1,17 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-22T19:20:00.669Z",
+  "generatedAt": "2026-12-22T21:31:00.135Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.73",
+      "commit": "1a50cdb",
+      "releasedAt": "2026-12-22T21:06:25.000Z",
+      "notes": [
+        "fix(win): stop exponential link walk in profile seed, smoke the dereferenced tree, retry release installs",
+        "fix(win): stop commandcode .ts import, heal profile in repair, guard stop/start race, seed release-smoke"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.71",
       "commit": "6c17515",
@@ -599,14 +608,6 @@
         "chore: rebuild profile bundles/catalogs for peer bridge and routing changes",
         "feat(connections): expose per-pair agent access in UI, CLI, and TUI",
         "fix(peer): migrate user-pair exposure, default user routing, robust exec shell/approval"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.25",
-      "commit": "1896604",
-      "releasedAt": "2026-12-08T22:06:26.000Z",
-      "notes": [
-        "fix(session-controller): order concurrent create reuse of one Session; test: DOM async-util headroom under parallel load"
       ]
     }
   ]
