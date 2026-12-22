@@ -231,17 +231,15 @@ function applyHarness(initial: Record<string, unknown> = {}, marker?: string): {
     describeNamespace: (ns: string) => ({ user: document[ns] }),
     update: async (ns: string, patch: object) => {
       writes.push({ ns, patch })
-      const merge = (under: unknown, over: unknown): unknown =>
-        under !== null && typeof under === 'object' && !Array.isArray(under)
-          && over !== null && typeof over === 'object' && !Array.isArray(over)
-          ? Object.fromEntries(new Map([
-            ...Object.entries(under as Record<string, unknown>),
-            ...Object.entries(over as Record<string, unknown>).map(([key, value]) => {
-              const previous = (under as Record<string, unknown>)[key]
-              return [key, previous === undefined ? value : merge(previous, value)]
-            }),
-          ]))
-          : over
+      const merge = (under: unknown, over: unknown): unknown => {
+        if (under === null || typeof under !== 'object' || Array.isArray(under)
+          || over === null || typeof over !== 'object' || Array.isArray(over)) return over
+        const result: Record<string, unknown> = { ...under as Record<string, unknown> }
+        for (const [key, value] of Object.entries(over as Record<string, unknown>)) {
+          result[key] = Object.hasOwn(result, key) ? merge(result[key], value) : value
+        }
+        return result
+      }
       document[ns] = merge(document[ns], patch)
     },
   }
