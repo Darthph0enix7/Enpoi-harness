@@ -481,7 +481,7 @@ export function launchPlan(input: LaunchPlanInput, environment: LaunchEnvironmen
     const cli = lifecycleCliPath(input.prefix)
     return [{
       rung: 'node-engine',
-      command: environment.nodePath ?? 'node',
+      command: environment.nodePath ?? process.execPath,
       args: [join(dirname(cli), DETACHED_LAUNCHER), input.pidFile, input.logPath, cli, 'update', ...engineArgs(input)],
     }]
   }

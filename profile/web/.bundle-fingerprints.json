@@ -224,10 +224,10 @@
       "compiler": "0.25.12"
     },
     "enpoi-update-check": {
-      "sourceInputs": "ef86decb54c00fbc43d2b8ce69f822a46298a2b15b18ef3bbb9787e361a5d15c",
-      "outputSha": "0c5c22eb11f6758fc30afa26d822a0a67f61345f598e243de43e1f1f0c3b620a",
+      "sourceInputs": "224c04f9eea5222933018f8fe407bf1fcfb4718aeaa891f2d251894534c7b4a4",
+      "outputSha": "d6500351e84537fcf05d3566a4c19b01291d87db3429029a36f6c1059c3e6ec2",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.28.2"
+      "compiler": "0.25.12"
     },
     "enpoi-verify-gate": {
       "sourceInputs": "23cb33b6e4cd8d7390e0e98c887c9ae85ed1230eec87eeae919c8e6e965e04bf",

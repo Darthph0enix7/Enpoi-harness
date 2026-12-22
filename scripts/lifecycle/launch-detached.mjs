@@ -26,8 +26,12 @@ try {
   }
 } catch { fd = undefined }
 
+function note(line) {
+  try { if (typeof logPath === 'string' && logPath !== '') fs.appendFileSync(logPath, `[launch-detached] ${line}\n`) } catch { /* best effort */ }
+}
 let child
 try {
+  note(`spawning ${command} ${args.join(' ')}`)
   child = spawn(command, args, {
     detached: true,
     stdio: fd === undefined ? ['ignore', 'ignore', 'ignore'] : ['ignore', fd, fd],
@@ -36,15 +40,38 @@ try {
   })
 } catch (error) {
   if (fd !== undefined) { try { fs.closeSync(fd) } catch { /* best effort */ } }
+  note(`spawn threw: ${error instanceof Error ? error.message : String(error)}`)
   process.stderr.write(`launch-detached: ${error instanceof Error ? error.message : String(error)}\n`)
   process.exit(1)
 }
+const spawned = await new Promise((resolve) => {
+  let settled = false
+  const done = (value) => {
+    if (settled) return
+    settled = true
+    clearTimeout(timer)
+    resolve(value)
+  }
+  const timer = setTimeout(() => done(false), 10_000)
+  child.once('spawn', () => done(true))
+  child.once('error', (error) => {
+    note(`spawn error: ${error instanceof Error ? error.message : String(error)}`)
+    done(false)
+  })
+})
 if (fd !== undefined) { try { fs.closeSync(fd) } catch { /* best effort */ } }
-if (typeof child.pid === 'number' && typeof pidFile === 'string' && pidFile !== '') {
+if (!spawned || typeof child.pid !== 'number') {
+  note('child did not spawn')
+  process.exit(1)
+}
+if (typeof pidFile === 'string' && pidFile !== '') {
   try {
     fs.mkdirSync(path.dirname(pidFile), { recursive: true })
     fs.writeFileSync(pidFile, `${String(child.pid)}\n`)
-  } catch { /* the run marker is the fallback liveness anchor */ }
+  } catch (error) {
+    note(`pid file write failed: ${error instanceof Error ? error.message : String(error)}`)
+  }
 }
+note(`child pid=${String(child.pid)}`)
 child.unref()
 process.exit(0)

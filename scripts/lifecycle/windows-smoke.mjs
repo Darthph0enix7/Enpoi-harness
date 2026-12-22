@@ -362,6 +362,7 @@ async function startServiceForSmoke(prefix, home, port, env, node, engine, tree)
 function writeChildWebLauncher(prefix, label, launcherModule) {
   const file = path.join(prefix, `.child-web-${label}.mjs`)
   const lines = [
+    "import { existsSync } from 'node:fs'",
     "import { launchUpdater } from " + JSON.stringify(pathToFileURL(launcherModule).href),
     'const config = JSON.parse(process.argv[2])',
     'const outcome = launchUpdater({',
@@ -369,8 +370,14 @@ function writeChildWebLauncher(prefix, label, launcherModule) {
     "  flag: '--apply', runId: config.runId, logPath: config.logPath, pidFile: config.pidFile, platform: 'win32',",
     '})',
     "process.stdout.write(JSON.stringify(outcome) + '\\n')",
-    'if (config.stayAlive) setInterval(() => {}, 1000)',
-    'else process.exit(0)',
+    'if (config.exitFile) {',
+    '  const timer = setInterval(() => { if (existsSync(config.exitFile)) process.exit(0) }, 100)',
+    '  timer.unref()',
+    '} else if (config.stayAlive) {',
+    '  setInterval(() => {}, 1000)',
+    '} else {',
+    '  process.exit(0)',
+    '}',
     '',
   ]
   fs.writeFileSync(file, lines.join('\n'))
@@ -389,9 +396,11 @@ async function runChildWebUpdate(label, options) {
     '--target-version', target, '--prepare', '--no-path', '--keep-versions', '1', '--keep-failed', '0',
   ], { env, timeout: 600_000 })
   const script = writeChildWebLauncher(prefix, label, launcherModule)
+  const exitFile = path.join(home, 'update-check', `child-${label}.exit`)
+  fs.rmSync(exitFile, { force: true })
   const config = {
     home, prefix, shim: path.join(prefix, 'bin', 'dsh.cmd'), runId: `smoke${label}`,
-    logPath, pidFile, stayAlive,
+    logPath, pidFile, stayAlive, exitFile: stayAlive ? undefined : exitFile,
   }
   const parent = spawn(node, [script, JSON.stringify(config)], {
     cwd: tree, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
@@ -401,13 +410,18 @@ async function runChildWebUpdate(label, options) {
   parent.stderr.on('data', chunk => { parentOutput += String(chunk) })
   const pidDeadline = Date.now() + 30_000
   while (Date.now() < pidDeadline && !fs.existsSync(pidFile)) await sleep(200)
-  if (!fs.existsSync(pidFile)) throw new Error(`windows-smoke: child-web ${label}: updater pid file never appeared (${parentOutput})`)
+  if (!fs.existsSync(pidFile)) {
+    let logTail = ''
+    try { logTail = fs.readFileSync(logPath, 'utf8').slice(-2000) } catch { /* no log */ }
+    throw new Error(`windows-smoke: child-web ${label}: updater pid file never appeared (${parentOutput}) log=${logTail}`)
+  }
   const updaterPid = Number(fs.readFileSync(pidFile, 'utf8').trim())
   if (!Number.isInteger(updaterPid) || updaterPid <= 0) throw new Error(`windows-smoke: child-web ${label}: invalid updater pid ${String(updaterPid)}`)
   if (killParent) {
     killTree(parent.pid)
     await Promise.race([new Promise(resolve => parent.once('exit', resolve)), sleep(5000)])
   } else {
+    fs.writeFileSync(exitFile, 'exit\n')
     await Promise.race([new Promise(resolve => parent.once('exit', resolve)), sleep(5000)])
   }
   const deadline = Date.now() + 300_000

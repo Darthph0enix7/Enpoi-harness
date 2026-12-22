@@ -1,7 +1,7 @@
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
@@ -925,7 +925,7 @@ function launchPlan(input, environment) {
     const cli = lifecycleCliPath(input.prefix);
     return [{
       rung: "node-engine",
-      command: environment.nodePath ?? "node",
+      command: environment.nodePath ?? process.execPath,
       args: [join3(dirname2(cli), DETACHED_LAUNCHER), input.pidFile, input.logPath, cli, "update", ...engineArgs(input)]
     }];
   }
