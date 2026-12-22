@@ -546,9 +546,13 @@ async function main() {
   console.log('windows-smoke: 5/12 TUI launcher')
   tuiLauncherCheck(tree, prefix, env)
 
-  // ── 6. ConPTY terminal check (node-pty) ──
-  console.log('windows-smoke: 6/12 ConPTY (node-pty)')
+  // ── 6. ConPTY terminal check (node-pty) + live TUI boot in ConPTY ──
+  console.log('windows-smoke: 6/12 ConPTY (node-pty) + live TUI boot')
   conptyCheck(tree, arch, env)
+  const tuiSmoke = fs.existsSync(path.join(tree, 'scripts', 'lifecycle', 'windows-tui-smoke.mjs'))
+    ? path.join(tree, 'scripts', 'lifecycle', 'windows-tui-smoke.mjs')
+    : path.join(SCRIPT_DIR, 'windows-tui-smoke.mjs')
+  run('live TUI ConPTY smoke', node, [tuiSmoke, '--tree', tree, '--home', home], { env, timeout: 60_000 })
 
   // ── 7. Agent policy/rails + memory SQLite smoke ──
   console.log('windows-smoke: 7/12 capabilities policy + memory SQLite')

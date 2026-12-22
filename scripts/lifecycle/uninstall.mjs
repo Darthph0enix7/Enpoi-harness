@@ -43,17 +43,46 @@ export async function runUninstall(ctx, options = {}) {
   if (ctx.platform === 'win32' && options.updatePath !== false && options.noPath !== true) {
     pathResult = runCommandPlan(ctx, userPathPlan('remove', ctx.binDir, { platform: ctx.platform }))
   }
-  // 4. Prefix removal (retries on Windows open-file locks).
+  // 4. Prefix removal (retries on Windows open-file locks). When running on
+  //    Windows from the bundled `<prefix>\runtime\node\...\node.exe`, Windows
+  //    cannot delete the active executable; remove every sibling entry under
+  //    `<prefix>` and report the runtime directory cleanly instead of failing.
   let prefixRemoved = false
   let prefixError
   if (options.keepPrefix !== true && exists(ctx.prefix, { fs: fsImpl })) {
-    const result = pruneStoppedTree(ctx.prefix, { fs: fsImpl, ...(ctx.retry ?? {}) })
-    prefixRemoved = result.removed
-    if (!result.removed) {
-      prefixError = result.error
-      warnings.push(`could not remove ${ctx.prefix}: ${result.error} (stop running dsh processes and retry, or remove it manually)`)
+    const execInsidePrefix = ctx.platform === 'win32'
+      && typeof ctx.node === 'string'
+      && (() => {
+        const rel = path.relative(ctx.prefix, ctx.node)
+        return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
+      })()
+    if (execInsidePrefix) {
+      let entries = []
+      try { entries = fsImpl.readdirSync(ctx.prefix) } catch { entries = [] }
+      let failed
+      for (const name of entries) {
+        if (name.toLowerCase() === 'runtime') continue
+        const full = path.join(ctx.prefix, name)
+        const r = pruneStoppedTree(full, { fs: fsImpl, ...(ctx.retry ?? {}) })
+        if (!r.removed) failed = r.error
+      }
+      if (failed !== undefined) {
+        prefixError = failed
+        warnings.push(`could not remove ${ctx.prefix}: ${failed} (stop running dsh processes and retry, or remove it manually)`)
+      } else {
+        prefixRemoved = true
+        removed.push(path.join(ctx.prefix, '* (except active runtime/node)'))
+        warnings.push(`kept ${path.join(ctx.prefix, 'runtime')} because the running node.exe lives inside it; delete it manually after exit if desired`)
+      }
     } else {
-      removed.push(ctx.prefix)
+      const result = pruneStoppedTree(ctx.prefix, { fs: fsImpl, ...(ctx.retry ?? {}) })
+      prefixRemoved = result.removed
+      if (!result.removed) {
+        prefixError = result.error
+        warnings.push(`could not remove ${ctx.prefix}: ${result.error} (stop running dsh processes and retry, or remove it manually)`)
+      } else {
+        removed.push(ctx.prefix)
+      }
     }
   }
   // 5. User data (only with --purge).

@@ -56,10 +56,12 @@ pnpm install --prod --frozen-lockfile --ignore-scripts ${LINKER_FLAGS[@]+"${LINK
 # 3. Link the harness workspace packages the compiled client imports statically.
 #    Relative links survive the release tarball; the packages resolve their own
 #    dependencies from the already-installed harness tree.
+LINKED_NAMES=()
 link_workspace() {
   local name="$1" dir="$2"
   local target="$ROOT/$dir"
   [ -d "$target" ] || { echo "build-enpoi-tui: missing workspace package $name at $dir" >&2; exit 1; }
+  LINKED_NAMES+=("$name")
   mkdir -p "node_modules/@deepseek-ai"
   if [ "$COPY_LINKS" = 1 ]; then
     # Symlink-free Windows release: copy the real package contents, resolving
@@ -99,19 +101,51 @@ link_workspace dsh-http-proxy packages/util/http-proxy
 link_workspace dsh-cmdline packages/boot/cmdline
 link_workspace dsh-agent-instructions packages/context/agent-instructions
 
+# 3b. In hoisted copy mode (Windows), `pnpm install --prod --config.node-linker=hoisted`
+#     also hoists older registry copies of @deepseek-ai/* (e.g.
+#     dsh-session-persistence@0.1.1-rc.2, cordis-plugin-loader@1.1.0,
+#     cosmokit@1.9.0) directly into node_modules/@deepseek-ai/. Those shadow
+#     the root release packages and crash `bin/dsh-tui.js` at runtime (e.g.
+#     missing SessionAlreadyExistsError). Drop any unlinked entry that the
+#     root harness tree provides so Node resolves upward to the single release copy.
+if [ "$COPY_LINKS" = 1 ] && [ -d node_modules/@deepseek-ai ]; then
+  is_linked() {
+    local want="$1"
+    for n in "${LINKED_NAMES[@]}"; do
+      [ "$n" = "$want" ] && return 0
+    done
+    return 1
+  }
+  for entry in node_modules/@deepseek-ai/*; do
+    [ -e "$entry" ] || continue
+    name="$(basename "$entry")"
+    if is_linked "$name"; then
+      continue
+    fi
+    if [ -e "$ROOT/node_modules/@deepseek-ai/$name" ]; then
+      rm -rf "$entry"
+    fi
+  done
+fi
+
 # 4. Guard the lockfile boundary: every @deepseek-ai/dsh-* under the app must
-#    be one of the links above, never a registry copy. The nested lockfile is
-#    frozen on the older type-only line (0.2.2-rc.5 / sqlite-island
+#    be one of the links/copies above, never a registry copy. The nested
+#    lockfile is frozen on the older type-only line (0.2.2-rc.5 / sqlite-island
 #    0.1.1-rc.2); without this check a lockfile edit could quietly restore a
 #    second runtime identity that imports its own Cordis. Fail the release.
 if [ -d node_modules/@deepseek-ai ]; then
   for entry in node_modules/@deepseek-ai/dsh-*; do
     [ -e "$entry" ] || continue
     if [ "$COPY_LINKS" = 1 ]; then
+      name="$(basename "$entry")"
       [ -d "$entry" ] && [ ! -L "$entry" ] || {
         echo "build-enpoi-tui: workspace copy is not a real directory: $entry" >&2
         exit 1
       }
+      if ! is_linked "$name" && [ -e "$ROOT/node_modules/@deepseek-ai/$name" ]; then
+        echo "build-enpoi-tui: stale registry copy shadows root release package: $entry" >&2
+        exit 1
+      fi
     else
       [ -L "$entry" ] || {
         echo "build-enpoi-tui: registry copy leaked into the runtime closure: $entry" >&2

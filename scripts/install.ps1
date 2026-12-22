@@ -257,6 +257,9 @@ function Resolve-SourceTree {
     if ($null -eq $asset) {
       throw "the latest release ($($release.tag_name)) has no win32-$arch .zip asset yet; pass -Source <release.zip> or -Source <tree-dir>"
     }
+    if ($release.tag_name) {
+      $script:ReleaseVersion = ([string]$release.tag_name) -replace '^v', ''
+    }
     $work = Join-Path $env:TEMP ("dsh-release-" + $PID)
     $script:TempWork = $work
     if (-not (Test-Path -LiteralPath $work)) { New-Item -ItemType Directory -Path $work -Force | Out-Null }
@@ -363,6 +366,7 @@ function Main {
   $vcOk = Test-VCRuntime $true
 
   $script:TempWork = $null
+  $script:ReleaseVersion = $null
   $tree = Resolve-SourceTree
   try {
     Write-Host "dsh: release tree: $tree"
@@ -371,6 +375,7 @@ function Main {
       throw "release tree is missing scripts\lifecycle\cli.mjs (not a Windows-capable build): $engine"
     }
     $engineArgs = @($engine, 'install', '--prefix', $Prefix, '--dsh-home', $DshHome, '--bin-dir', $BinDir, '--channel', $Channel, '--source', $tree)
+    if (-not [string]::IsNullOrWhiteSpace($script:ReleaseVersion)) { $engineArgs += @('--version', $script:ReleaseVersion) }
     if ($NoService) { $engineArgs += '--no-service' }
     if ($NoPath) { $engineArgs += '--no-path' }
     & $node @engineArgs
