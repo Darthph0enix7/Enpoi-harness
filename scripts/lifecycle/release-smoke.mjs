@@ -87,6 +87,7 @@ async function main() {
   // bundled plugin (e.g. dsh-enpoi-*, otel) imports cleanly in the pruned tree.
   const shippedProfile = path.join(tree, 'profile', 'web')
   if (fs.existsSync(path.join(shippedProfile, 'package.json'))) {
+    process.stdout.write('release-smoke: seeding the shipped web profile\n')
     const seeded = seedOrRefreshProfile({ shippedDir: shippedProfile, dshHome: home })
     if (!seeded.ok) throw new Error(`release-smoke: profile seed failed: ${seeded.error ?? 'unknown'}`)
     process.stdout.write(`release-smoke: profile seeded (${String(seeded.mode)})\n`)

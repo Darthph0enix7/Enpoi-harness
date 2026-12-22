@@ -91,10 +91,18 @@ export function isExcludedProfilePath(rel) {
   return false
 }
 
-/** Walk a tree in one place, dereferencing symlinks and skipping cycles. */
+/**
+ * Walk a tree in one place, dereferencing symlinks and skipping cycles.
+ *
+ * Below a followed directory link, nested `node_modules` are skipped (the same
+ * rule as `pack-windows-release.mjs`): workspace packages link to each other,
+ * so following those links revisits the same packages along every dependency
+ * path, which grows exponentially. The hoisted tree resolves them upward.
+ */
 function walkDeref(fsImpl, root, visit, options = {}) {
   const ancestors = new Set()
-  const walk = (abs, rel) => {
+  const walk = (abs, rel, linked) => {
+    if (linked && rel !== '' && path.basename(abs) === 'node_modules') return
     if (rel !== '' && options.skip !== undefined && options.skip(rel)) return
     let stat
     try { stat = fsImpl.lstatSync(abs) } catch { return }
@@ -106,6 +114,7 @@ function walkDeref(fsImpl, root, visit, options = {}) {
       } catch {
         return
       }
+      linked = true
     }
     if (stat.isDirectory()) {
       let key
@@ -115,13 +124,13 @@ function walkDeref(fsImpl, root, visit, options = {}) {
       visit({ rel, kind: 'dir', abs, real })
       let names = []
       try { names = fsImpl.readdirSync(abs).sort() } catch { names = [] }
-      for (const name of names) walk(path.join(abs, name), rel === '' ? name : `${rel}/${name}`)
+      for (const name of names) walk(path.join(abs, name), rel === '' ? name : `${rel}/${name}`, linked)
       ancestors.delete(key)
       return
     }
     if (stat.isFile()) visit({ rel, kind: 'file', abs, real })
   }
-  walk(root, '')
+  walk(root, '', options.linkedRoot === true)
 }
 
 function globToRegExp(pattern) {
@@ -187,13 +196,17 @@ function removePath(fsImpl, target) {
   rmWithRetry(target, { fs: fsImpl })
 }
 
-/** Dereference-copy a directory/file tree to `destination` (replaces it). */
+/**
+ * Dereference-copy a directory/file tree to `destination` (replaces it).
+ * Nested `node_modules` below a followed link are skipped, as in `walkDeref`.
+ */
 export function copyTreeDeref(source, destination, options = {}) {
   const fsImpl = options.fs ?? fsDefault
   removePath(fsImpl, destination)
   const stats = { files: 0, directories: 0 }
   const ancestors = new Set()
-  const copy = (abs, rel) => {
+  const copy = (abs, rel, linked) => {
+    if (linked && rel !== '' && path.basename(abs) === 'node_modules') return
     let stat
     try { stat = fsImpl.lstatSync(abs) } catch { return }
     let real = abs
@@ -202,6 +215,7 @@ export function copyTreeDeref(source, destination, options = {}) {
         real = fsImpl.realpathSync(abs)
         stat = fsImpl.statSync(real)
       } catch { return }
+      linked = true
     }
     const target = rel === '' ? destination : path.join(destination, ...rel.split('/'))
     if (stat.isDirectory()) {
@@ -213,7 +227,7 @@ export function copyTreeDeref(source, destination, options = {}) {
       stats.directories += 1
       let names = []
       try { names = fsImpl.readdirSync(abs).sort() } catch { names = [] }
-      for (const name of names) copy(path.join(abs, name), rel === '' ? name : `${rel}/${name}`)
+      for (const name of names) copy(path.join(abs, name), rel === '' ? name : `${rel}/${name}`, linked)
       ancestors.delete(key)
       return
     }
@@ -222,7 +236,7 @@ export function copyTreeDeref(source, destination, options = {}) {
       stats.files += 1
     }
   }
-  copy(source, '')
+  copy(source, '', false)
   return stats
 }
 
@@ -231,7 +245,8 @@ function treeDigest(fsImpl, target) {
   let stat = lstatSafe(fsImpl, target)
   if (stat === undefined) return undefined
   let rootPath = target
-  if (stat.isSymbolicLink()) {
+  const linkedRoot = stat.isSymbolicLink()
+  if (linkedRoot) {
     try {
       rootPath = fsImpl.realpathSync(target)
       stat = fsImpl.statSync(rootPath)
@@ -244,7 +259,7 @@ function treeDigest(fsImpl, target) {
     if (entry.rel === '') return
     if (entry.kind === 'dir') parts.push(`d\u0000${entry.rel}`)
     else parts.push(`f\u0000${entry.rel}\u0000${hashFile(fsImpl, entry.real)}`)
-  })
+  }, { linkedRoot })
   return sha256(Buffer.from(parts.join('\n'), 'utf8'))
 }
 

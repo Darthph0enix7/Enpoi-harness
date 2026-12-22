@@ -1380,6 +1380,38 @@ describe('profile seed/refresh', () => {
     expect(readFileSync(join(home, 'skin-center-active.json'), 'utf8')).toBe('{"active":"summer"}\n')
   })
 
+  it('seeds densely cross-linked workspace packages without walking every dependency path', () => {
+    const root = scratch()
+    const { shipped } = shippedProfile(root)
+    // Every package links every later one: following nested links would visit
+    // 2^(n-1) package copies, so 22 packages would take hours (the 2.72 hang).
+    const count = 22
+    const dirs = Array.from({ length: count }, (_, index) => join(root, 'workspace', `pkg-${String(index)}`))
+    dirs.forEach((dir, index) => {
+      write(join(dir, 'package.json'), `{"name":"dsh-linked-${String(index)}"}\n`)
+      mkdirSync(join(dir, 'node_modules'), { recursive: true })
+      for (let next = index + 1; next < count; next += 1) {
+        symlinkSync(dirs[next]!, join(dir, 'node_modules', `dsh-linked-${String(next)}`), 'dir')
+      }
+      symlinkSync(dir, join(shipped, 'node_modules', `dsh-linked-${String(index)}`), 'dir')
+    })
+    // A real package keeps its own nested dependency (a version conflict).
+    write(join(shipped, 'node_modules/external-pkg/node_modules/inner/package.json'), '{"name":"inner"}\n')
+    const home = join(root, 'home')
+    const seeded = profileSeed.seedOrRefreshProfile({ shippedDir: shipped, dshHome: home, now: 1766400000000 })
+    expect(seeded.ok, JSON.stringify(seeded)).toBe(true)
+    const modules = join(home, 'profiles', 'web', 'node_modules')
+    for (let index = 0; index < count; index += 1) {
+      expect(existsSync(join(modules, `dsh-linked-${String(index)}`, 'package.json'))).toBe(true)
+      expect(existsSync(join(modules, `dsh-linked-${String(index)}`, 'node_modules'))).toBe(false)
+    }
+    expect(existsSync(join(modules, 'external-pkg/node_modules/inner/package.json'))).toBe(true)
+    assertTreeSymlinkFree(modules)
+    // The digest applies the same rule, so an unchanged release re-copies nothing.
+    const again = profileSeed.seedOrRefreshProfile({ shippedDir: shipped, dshHome: home, now: 1766403600000 })
+    expect(again).toMatchObject({ ok: true, mode: 'refresh', nodeModulesAdded: 0, nodeModulesUpdated: 0 })
+  }, 20_000)
+
   it('refreshes additively: keeps operator files and edits, upgrades defaults, adds new bundles', () => {
     const root = scratch()
     const { shipped } = shippedProfile(root)

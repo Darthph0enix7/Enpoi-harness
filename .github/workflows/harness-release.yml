@@ -229,8 +229,17 @@ jobs:
       - name: Enable corepack (pnpm from the packageManager pin)
         run: corepack enable
 
+      # A runner that briefly loses DNS or a CDN must not cost a whole release:
+      # pnpm's own retries cover about a minute, so repeat the install itself.
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile ${{ matrix.pnpm_linker }}
+        shell: bash
+        run: |
+          attempt=1
+          until pnpm install --frozen-lockfile ${{ matrix.pnpm_linker }}; do
+            [ "$attempt" -ge 3 ] && { echo "install failed after $attempt attempts"; exit 1; }
+            attempt=$((attempt + 1))
+            sleep 30
+          done
 
       # `build:official` resolves the official client environment through
       # scripts/build.ts: DSH_CLIENT_VERSION is the full release version
@@ -346,6 +355,9 @@ jobs:
             test ! -e "$TREE/apps/desktop-publisher"
             test ! -e "$TREE/apps/enpoi-tui/src"
             test -f "$TREE/apps/enpoi-tui/lib/types/dsh-adapter/host-entry.js"
+            # Dereference before the smoke, so the gate boots the symlink-free
+            # tree the zip carries rather than the workspace links behind it.
+            node "$GITHUB_WORKSPACE/scripts/lifecycle/pack-windows-release.mjs" "$TREE" --dereference-only
             echo "tree=$TREE" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -453,6 +465,7 @@ jobs:
 
       - name: Windows release smoke (Node)
         if: matrix.os == 'win32'
+        timeout-minutes: 15
         shell: bash
         run: |
           set -euo pipefail

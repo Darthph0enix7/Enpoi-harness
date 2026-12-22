@@ -12,6 +12,9 @@
  * Usage: node scripts/lifecycle/pack-windows-release.mjs <tree> --out <zip>
  *        [--top <directory-name>] [--sha256 <file>] [--stats <file>]
  *        [--strict-links] [--no-dereference] [--json]
+ *    or: node scripts/lifecycle/pack-windows-release.mjs <tree> --dereference-only
+ *        (make the tree symlink-free in place, so a smoke can test the exact
+ *        tree the zip will carry)
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -242,6 +245,7 @@ export function parsePackArgs(argv) {
       else options.statsOut = value
       continue
     }
+    if (token === '--dereference-only') { options.dereferenceOnly = true; continue }
     if (token === '--no-dereference') { options.dereference = false; continue }
     if (token === '--allow-broken-links') { options.allowBrokenLinks = true; continue }
     if (token === '--strict-links') { options.allowBrokenLinks = false; continue }
@@ -256,11 +260,17 @@ const isMain = process.argv[1] !== undefined && path.resolve(process.argv[1]) ==
 if (isMain) {
   const { options, positionals } = parsePackArgs(process.argv.slice(2))
   const tree = positionals[0]
-  if (options.help || tree === undefined || options.out === undefined) {
-    process.stderr.write('usage: pack-windows-release.mjs <tree> --out <zip> [--top <name>] [--sha256 <file>] [--stats <file>]\n')
+  if (options.help || tree === undefined || (options.out === undefined && options.dereferenceOnly !== true)) {
+    process.stderr.write('usage: pack-windows-release.mjs <tree> (--out <zip> [--top <name>] [--sha256 <file>] [--stats <file>] | --dereference-only)\n')
     process.exit(2)
   }
   try {
+    if (options.dereferenceOnly === true) {
+      const result = dereferenceTree(path.resolve(tree), { allowBroken: options.allowBrokenLinks !== false })
+      if (result.remaining > 0) throw new Error(`${String(result.remaining)} symlink(s) remain after dereference (e.g. ${result.remainingLinks[0]})`)
+      process.stdout.write(`pack-windows-release: dereferenced ${String(result.copied)} link(s), removed ${String(result.deduped)} redundant and ${String(result.brokenSkipped)} broken\n`)
+      process.exit(0)
+    }
     const stats = packWindowsRelease(tree, options.out, options)
     if (options.json) process.stdout.write(`${JSON.stringify(stats)}\n`)
     else {
