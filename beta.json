@@ -1,8 +1,16 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-22T13:55:35.214Z",
+  "generatedAt": "2026-12-22T15:32:57.230Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.69",
+      "commit": "ed42c0e",
+      "releasedAt": "2026-12-22T15:10:03.000Z",
+      "notes": [
+        "fix(win): live Surface fixes — remove node_modules .ts import, pack zip outside tree, curl-first install.ps1, doctor win32 checks, smoke activation gate"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.68",
       "commit": "395527d",
@@ -616,19 +624,6 @@
         "fix(client): make the connections device card fail soft",
         "fix(sync): converge first-sync decisions and settle runs",
         "fix(connections): debounce pair metadata and widen writer-lock waits"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.22",
-      "commit": "3ddfb3e",
-      "releasedAt": "2026-12-08T13:48:11.000Z",
-      "notes": [
-        "test(sync): conflict-list repair fixture and same-item replacement",
-        "fix(sync): replace a stale conflict row for the same item",
-        "fix(sync): collapse duplicate conflicts and migrate legacy ids on load",
-        "test(sync): replicated-setting toggles, live-evidence heal, vector stability",
-        "fix(sync): three-way base merge; only genuine concurrent edits conflict",
-        "fix(sync): heal base-resolvable conflicts on load and skip no-op writes"
       ]
     }
   ]
