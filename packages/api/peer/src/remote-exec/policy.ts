@@ -110,6 +110,21 @@ const BUILTIN_DANGER: readonly DangerRule[] = [
   { label: 'recursive permission change on a system root', test: command => /\bch(mod|own)\s+-[a-zA-Z]*R[a-zA-Z]*\s+[^ ]+\s+(\/|~|\/\*|~\/\*)(\s|$)/u.test(command) },
   { label: 'pipe a download straight into a shell', test: command => /\b(curl|wget)\b[^|;]*\|\s*(sudo\s+)?(ba|z)?sh\b/u.test(command) },
   { label: 'overwrite the master boot record', test: command => /\bdd\b[^|;]*\bof=\/dev\/(sd|nvme|hd|vd|xvd)/u.test(command) },
+  // Windows/PowerShell/cmd catastrophic effects (case-insensitive: both
+  // PowerShell and cmd resolve command names that way).
+  { label: 'Windows recursive directory delete', test: command => /\b(?:rd|rmdir)\b[^|;]*\/s\b/i.test(command) },
+  { label: 'Windows force delete', test: command => /\b(?:del|erase)\b[^|;]*\/[fsq]\b/i.test(command) },
+  { label: 'PowerShell recursive delete', test: command => /\bremove-item\b[^|;]*\s-(?:recurse|r)\b/i.test(command) },
+  { label: 'PowerShell content wipe', test: command => /\b(?:clear-content|clear-item|remove-itemproperty)\b/i.test(command) },
+  { label: 'disk format', test: command => /\bformat(?:\.com)?\s+[a-z]:(?:\\|\/|\s|$)|\bformat-volume\b/i.test(command) },
+  { label: 'disk partition editor', test: command => /(?:^|[;&|(]\s*)\bdiskpart(?:\.exe)?\b/i.test(command) },
+  { label: 'power state change', test: command => /\b(?:stop-computer|restart-computer)\b/i.test(command) },
+  { label: 'execution policy change', test: command => /\bset-executionpolicy\b/i.test(command) },
+  { label: 'registry/service system mutation', test: command => /\breg(?:\.exe)?\s+delete\b|\bsc(?:\.exe)?\s+delete\b|\bschtasks(?:\.exe)?\b[^|;]*\/delete\b/i.test(command) },
+  { label: 'boot configuration change', test: command => /\bbcdedit(?:\.exe)?\b/i.test(command) },
+  { label: 'ownership/permission override', test: command => /\b(?:takeown|icacls)(?:\.exe)?\b/i.test(command) },
+  { label: 'PowerShell dynamic execution', test: command => /\b(?:invoke-expression|iex)\b|\b(?:pwsh|powershell)(?:\.exe)?\b[^|;]*\s-(?:enc|encodedcommand|ec|e)\b/i.test(command) },
+  { label: 'pipe into a Windows shell', test: command => /\|\s*(?:pwsh|powershell)(?:\.exe)?(?:\s|$)|\|\s*(?:cmd(?:\.exe)?\s+[\/-][ck])\b/i.test(command) },
 ]
 
 /**
@@ -161,7 +176,8 @@ function parseRegexPattern(pattern: string): RegExp | undefined {
  * @param command - the shell command.
  * @returns the first word, or undefined when it cannot be read.
  */
-export function commandToolName(command: string): string | undefined {
+export function commandToolName(command: string, depth = 0): string | undefined {
+  if (depth > 3) return undefined
   const tokens = command.trim().split(/\s+/u)
   let index = 0
   // Skip leading `VAR=value` assignments.
@@ -185,9 +201,33 @@ export function commandToolName(command: string): string | undefined {
   }
   const raw = tokens[index]
   if (raw === undefined) return undefined
-  const unquoted = raw.replace(/^["']|["']$/gu, '')
+  const unquoted = raw.replace(/^["']+|["']+$/gu, '')
   const base = unquoted.split(/[\\/]/u).pop()
-  return base === undefined || base === '' ? undefined : base
+  if (base === undefined || base === '') return undefined
+  // Parse a Windows shell wrapper: `cmd /c <inner>`, `pwsh -Command <inner>`,
+  // `powershell -c <inner>`. EncodedCommand payloads are opaque (undefined).
+  const lower = base.toLowerCase()
+  if (lower === 'cmd' || lower === 'cmd.exe') {
+    let cursor = index + 1
+    while (cursor < tokens.length && tokens[cursor]?.startsWith('/') === true) {
+      const flag = (tokens[cursor] as string).toLowerCase()
+      cursor += 1
+      if (flag === '/c' || flag === '/k') break
+    }
+    if (cursor >= tokens.length) return base
+    return commandToolName(tokens.slice(cursor).join(' '), depth + 1) ?? base
+  }
+  if (lower === 'pwsh' || lower === 'pwsh.exe' || lower === 'powershell' || lower === 'powershell.exe') {
+    let flagIndex = -1
+    for (let cursor = index + 1; cursor < tokens.length; cursor += 1) {
+      const flag = (tokens[cursor] as string).toLowerCase()
+      if (flag === '-command' || flag === '-c') { flagIndex = cursor; break }
+      if (flag === '-encodedcommand' || flag === '-enc' || flag === '-ec' || flag === '-e') return undefined
+    }
+    if (flagIndex === -1 || flagIndex + 1 >= tokens.length) return base
+    return commandToolName(tokens.slice(flagIndex + 1).join(' '), depth + 1) ?? base
+  }
+  return base
 }
 
 /** Whether an argv[0] is allowed by the (optional) tool allowlist. */

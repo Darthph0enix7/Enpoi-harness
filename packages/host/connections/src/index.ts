@@ -16,6 +16,7 @@
  */
 
 import { spawn } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import { isIP } from 'node:net'
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -780,7 +781,14 @@ export class ConnectionsService extends TypertRemoteService {
    * listener is re-read at boot, and the browser reconnects without a login.
    */
   private async restartHost(): Promise<void> {
-    const bin = process.argv[1]
+    const rawBin = process.argv[1]
+    // Windows ESM can retain an 8.3 short-path spelling for argv[1] while the
+    // running script lives at its long path; canonicalize before re-spawning.
+    const bin = rawBin === undefined
+      ? undefined
+      : process.platform === 'win32'
+        ? (() => { try { return realpathSync.native(rawBin) } catch { return rawBin } })()
+        : rawBin
     if (bin === undefined) {
       this.restarting = false
       return
@@ -790,6 +798,7 @@ export class ConnectionsService extends TypertRemoteService {
         detached: true,
         stdio: 'ignore',
         env: process.env,
+        windowsHide: true,
       })
       let settled = false
       const done = (): void => { if (!settled) { settled = true; resolve() } }

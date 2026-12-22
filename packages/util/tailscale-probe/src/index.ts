@@ -25,6 +25,18 @@ export const DARWIN_APP_BINARY = '/Applications/Tailscale.app/Contents/MacOS/Tai
 /** Candidate locations beyond `$PATH`, in the order they are preferred. */
 export const COMMON_BINARIES = ['/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale', '/usr/bin/tailscale', '/usr/sbin/tailscale']
 
+/**
+ * Windows candidate locations beyond `$PATH`, in preference order.
+ * @param env - environment carrying the Windows install roots.
+ * @returns candidate executable paths.
+ */
+export function windowsCommonBinaries(env: NodeJS.ProcessEnv): string[] {
+  const roots = [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA]
+  return roots
+    .filter((root): root is string => typeof root === 'string' && root !== '')
+    .map(root => join(root, 'Tailscale', 'tailscale.exe'))
+}
+
 /** One `tailscale status --json` projection. */
 export interface TailscaleStatus {
   backendState?: string | undefined
@@ -97,14 +109,18 @@ export function locateTailscale(options: TailscaleProbeOptions = {}): string | u
   const explicit = env.DSH_TAILSCALE_BIN
   if (explicit !== undefined && explicit !== '' && executable(explicit)) return explicit
   const separator = platform === 'win32' ? ';' : ':'
-  for (const dir of (env.PATH ?? '').split(separator)) {
+  const binaryName = platform === 'win32' ? 'tailscale.exe' : 'tailscale'
+  const pathValue = env.PATH ?? (platform === 'win32' ? env.Path : undefined) ?? ''
+  for (const rawDir of pathValue.split(separator)) {
+    const dir = rawDir.trim().replace(/^"|"$/gu, '')
     if (dir === '') continue
-    const candidate = join(dir, 'tailscale')
+    const candidate = join(dir, binaryName)
     if (executable(candidate)) return candidate
   }
   const appPath = options.darwinAppPath ?? DARWIN_APP_BINARY
   if (platform === 'darwin' && executable(appPath)) return appPath
-  for (const candidate of options.commonBinaries ?? COMMON_BINARIES) {
+  const candidates = options.commonBinaries ?? (platform === 'win32' ? windowsCommonBinaries(env) : COMMON_BINARIES)
+  for (const candidate of candidates) {
     if (executable(candidate)) return candidate
   }
   return undefined

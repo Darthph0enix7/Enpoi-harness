@@ -51,7 +51,7 @@ var __privateMethod = (obj, member, method) => (__accessCheck(obj, member, "acce
 import { createHash as createHash2, randomUUID as randomUUID3 } from "node:crypto";
 import { existsSync as existsSync2, mkdirSync as mkdirSync5, readFileSync as readFileSync5, renameSync as renameSync4, rmSync as rmSync4, statSync, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join as join5 } from "node:path";
+import { isAbsolute, join as join5, win32 as win32Path } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import Schema from "@deepseek-ai/schemastery";
 
@@ -62,7 +62,8 @@ import { join as join2 } from "node:path";
 // src/provider-lock.ts
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { linkSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
 var LOCK_DIRECTORY = "locks";
 var LOCK_VERSION = 1;
@@ -320,24 +321,52 @@ function acquireProviderLock(jobDir, id, now = Date.now) {
       startedAt: now(),
       processStart: ownProcessStart()
     };
-    const content = JSON.stringify({ version: LOCK_VERSION, ...owner });
     const path = join(providerDir, `${String(generation).padStart(12, "0")}.lock`);
-    const temporary = `${path}.tmp-${String(process.pid)}-${createHash("sha256").update(owner.token).digest("hex").slice(0, 12)}`;
-    try {
-      writeFileSync(temporary, content, { encoding: "utf8", mode: 384, flag: "wx" });
+    let content;
+    if (process.platform === "win32") {
+      content = JSON.stringify({
+        version: LOCK_VERSION,
+        ...owner,
+        host: hostname(),
+        at: owner.startedAt,
+        nonce: owner.token
+      });
       try {
-        linkSync(temporary, path);
+        const fd = openSync(path, "wx", 384);
+        try {
+          writeFileSync(fd, content, "utf8");
+        } catch (error) {
+          try {
+            unlinkSync(path);
+          } catch {
+          }
+          throw error;
+        } finally {
+          closeSync(fd);
+        }
       } catch (error) {
         if (errorCode(error) === "EEXIST") continue;
         throw new HeavyProviderLockUnreadableError(path, `cannot be created (${errorMessage(error)})`);
       }
-    } catch (error) {
-      if (error instanceof HeavyProviderLockUnreadableError) throw error;
-      throw new HeavyProviderLockUnreadableError(path, `cannot be written (${errorMessage(error)})`);
-    } finally {
+    } else {
+      content = JSON.stringify({ version: LOCK_VERSION, ...owner });
+      const temporary = `${path}.tmp-${String(process.pid)}-${createHash("sha256").update(owner.token).digest("hex").slice(0, 12)}`;
       try {
-        unlinkSync(temporary);
-      } catch {
+        writeFileSync(temporary, content, { encoding: "utf8", mode: 384, flag: "wx" });
+        try {
+          linkSync(temporary, path);
+        } catch (error) {
+          if (errorCode(error) === "EEXIST") continue;
+          throw new HeavyProviderLockUnreadableError(path, `cannot be created (${errorMessage(error)})`);
+        }
+      } catch (error) {
+        if (error instanceof HeavyProviderLockUnreadableError) throw error;
+        throw new HeavyProviderLockUnreadableError(path, `cannot be written (${errorMessage(error)})`);
+      } finally {
+        try {
+          unlinkSync(temporary);
+        } catch {
+        }
       }
     }
     liveTokens.set(owner.token, owner);
@@ -959,7 +988,7 @@ var HEAVY_MANIFESTS = [
       "Losing ENCRYPTION_KEY (in ~/freellmapi/.env) makes every stored upstream key unrecoverable",
       "The free-tier catalog is a monthly snapshot; /v1/models can list models no key serves",
       "A missing bind-mounted JSON file is created as a directory by Docker \u2192 boot loop",
-      "Windows: the desktop-app install steps run through Git Bash (the harness executes shell steps with bash) \u2014 install Git for Windows first"
+      "Windows: the desktop-app install steps run through native PowerShell (powershell.exe or pwsh); no Git Bash is required"
     ],
     reuse: {
       label: "Use a detected instance",
@@ -1044,28 +1073,36 @@ var HEAVY_MANIFESTS = [
           ]
         },
         // Windows only ships a desktop app (no Docker path in the vendor docs).
+        // Steps are native PowerShell, executed through `powershell.exe` (or a
+        // configured `pwsh.exe`); no Git Bash or /bin/bash is assumed.
         win32: {
           label: "Install locally (vendor desktop app, no Docker)",
-          deps: ["Windows 10+", "Git Bash (the install steps run through bash)"],
+          deps: ["Windows 10+", "PowerShell (powershell.exe or pwsh)"],
           diskHint: "~250 MB app; data in %APPDATA%\\FreeLLMAPI",
           runtime: "vendor-app",
           steps: [
             {
               label: "Download the latest installer",
-              // The matched URL lands in a file first: an empty match has to
-              // fail the step instead of feeding xargs an empty string.
-              command: 'mkdir -p "{home}/Downloads" && curl -fsSL ' + FREELLMAPI_RELEASES_API + ` | grep -oE '"browser_download_url": *"[^"]+\\.exe"' | head -1 | cut -d'"' -f4 > "{home}/Downloads/freellmapi-setup-url"; test -s "{home}/Downloads/freellmapi-setup-url" || { echo "no .exe in the latest release"; exit 1; }; xargs -I{} curl -fsSL -o "{home}/Downloads/FreeLLMAPI-Setup.exe" {} < "{home}/Downloads/freellmapi-setup-url"`,
+              // The release feed is parsed in PowerShell; an empty asset match
+              // fails the step before any download is attempted.
+              command: "$ErrorActionPreference='Stop'; $dir=Join-Path $env:USERPROFILE 'Downloads'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $rel=Invoke-RestMethod -Uri '" + FREELLMAPI_RELEASES_API + "' -UseBasicParsing; $asset=$rel.assets | Where-Object { $_.name -like '*.exe' } | Select-Object -First 1; if (-not $asset) { Write-Output 'no .exe in the latest release'; exit 1 }; Invoke-WebRequest -Uri $asset.browser_download_url -OutFile (Join-Path $dir 'FreeLLMAPI-Setup.exe') -UseBasicParsing",
               weight: 2
             },
-            { label: "Install silently", command: 'cmd //c start //wait "" "$HOME/Downloads/FreeLLMAPI-Setup.exe" /S' },
+            {
+              label: "Install silently",
+              command: "Start-Process -FilePath (Join-Path $env:USERPROFILE 'Downloads\\FreeLLMAPI-Setup.exe') -ArgumentList '/S' -Wait"
+            },
             {
               label: "Pin the desktop app to port 3002",
-              command: `mkdir -p "$APPDATA/FreeLLMAPI" && printf '{"port":3002}\\n' > "$APPDATA/FreeLLMAPI/config.json"`
+              command: `$appDir=Join-Path $env:APPDATA 'FreeLLMAPI'; New-Item -ItemType Directory -Force -Path $appDir | Out-Null; Set-Content -Path (Join-Path $appDir 'config.json') -Value '{"port":3002}' -Encoding ascii`
             },
-            { label: "Launch FreeLLMAPI", command: 'cmd //c start "" "$LOCALAPPDATA\\Programs\\FreeLLMAPI\\FreeLLMAPI.exe"' },
+            {
+              label: "Launch FreeLLMAPI",
+              command: "Start-Process -FilePath (Join-Path $env:LOCALAPPDATA 'Programs\\FreeLLMAPI\\FreeLLMAPI.exe')"
+            },
             {
               label: "Wait for the gateway",
-              command: 'for i in {1..60}; do curl -fsS http://127.0.0.1:3002/api/ping >/dev/null && exit 0; sleep 2; done; echo "gateway did not answer within 120s"; exit 1'
+              command: "$ok=$false; for ($i=0; $i -lt 60; $i++) { try { $r=Invoke-WebRequest -Uri 'http://127.0.0.1:3002/api/ping' -UseBasicParsing -TimeoutSec 2; if ($r.StatusCode -ge 200 -and $r.StatusCode -lt 300) { $ok=$true; break } } catch {}; Start-Sleep -Seconds 2 }; if (-not $ok) { Write-Output 'gateway did not answer within 120s'; exit 1 }; exit 0"
             }
           ]
         }
@@ -3665,9 +3702,11 @@ var Config = Schema.object({
 });
 function shellInvocation(command, config = {}, platform = process.platform) {
   if (platform === "win32") {
-    throw new Error(
-      'enpoi-heavy-providers: provider install steps are unsupported on this OS. The steps are POSIX shell and Windows has no supported runner; use WSL 2, or run the provider service yourself and add it with "Use a detected instance".'
-    );
+    const shell2 = config.shell?.trim() || "powershell.exe";
+    if (!win32Path.isAbsolute(shell2) && !/^[A-Za-z0-9._-]+$/u.test(shell2)) {
+      throw new Error(`enpoi-heavy-providers: config.shell must be an absolute path or executable name (got ${JSON.stringify(shell2)})`);
+    }
+    return [shell2, ...config.shellArgs ?? ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"], command];
   }
   const shell = config.shell?.trim() || "/bin/bash";
   if (!isAbsolute(shell)) {
@@ -3875,8 +3914,9 @@ async function runStep(ctx, step, home, dshHome, profileDir, config) {
     const stderr = handle.collected.stderr?.readFrom(0).text ?? "";
     return { exitCode: outcome.exitCode, output: `${stdout}${stderr}`.slice(-16384) };
   } catch (error) {
+    const shell = process.platform === "win32" ? config.shell?.trim() || "powershell.exe" : config.shell?.trim() || "/bin/bash";
     throw new Error(
-      `could not start (${error instanceof Error ? error.message : String(error)}). Heavy-provider install steps run as POSIX shell with ${config.shell?.trim() || "/bin/bash"}; set the enpoi-heavy-providers shell/shellArgs config if the shell lives elsewhere, or run the service manually and add it with "Use a detected instance".`
+      `could not start (${error instanceof Error ? error.message : String(error)}). Heavy-provider install steps run with ${shell} on ${process.platform}; set the enpoi-heavy-providers shell/shellArgs config if the shell lives elsewhere, or run the service manually and add it with "Use a detected instance".`
     );
   }
 }

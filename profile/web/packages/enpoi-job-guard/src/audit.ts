@@ -88,12 +88,16 @@ export function encodeAuditSegment(raw: string): string {
 }
 
 /**
- * Ensure `dir` exists as a real, non-symlink directory with mode `0o700`.
+ * Ensure `dir` exists as a real, non-symlink directory; POSIX additionally
+ * requires mode `0o700`. Windows has no POSIX mode semantics, so it keeps only
+ * the real-directory/non-symlink guard.
  */
-async function ensurePrivateAuditDir(dir: string): Promise<void> {
+async function ensurePrivateAuditDir(dir: string, platform: NodeJS.Platform): Promise<void> {
+  const privateDir = (info: Stats): boolean =>
+    info.isDirectory() && !info.isSymbolicLink() && (platform === 'win32' || (info.mode & 0o777) === 0o700)
   try {
     const info = await lstat(dir)
-    if (!info.isDirectory() || (info.mode & 0o777) !== 0o700) {
+    if (!privateDir(info)) {
       throw new Error('audit directory is not a regular directory')
     }
     return
@@ -103,18 +107,18 @@ async function ensurePrivateAuditDir(dir: string): Promise<void> {
   await mkdir(dir, { recursive: true, mode: 0o700 })
   const created = await lstat(dir)
   /* v8 ignore next 3 -- mkdir created this directory immediately above */
-  if (!created.isDirectory() || (created.mode & 0o777) !== 0o700) {
+  if (!privateDir(created)) {
     throw new Error('audit directory could not be verified')
   }
 }
 
-async function inventory(dir: string): Promise<AuditUsage> {
+async function inventory(dir: string, platform: NodeJS.Platform): Promise<AuditUsage> {
   const usage = { files: 0, bytes: 0 }
   for await (const entry of await opendir(dir)) {
     if (!entry.isFile() || !auditFileName.test(entry.name)) continue
     const info = await lstat(join(dir, entry.name))
     // Count invalid-mode files too: an unsuccessful creation may leave one behind.
-    if (info.isFile() && info.nlink === 1) {
+    if (info.isFile() && (platform === 'win32' || info.nlink === 1)) {
       usage.files += 1
       usage.bytes += info.size
     }
@@ -130,19 +134,31 @@ async function statAuditTarget(path: string): Promise<Stats | undefined> {
   }
 }
 
-function assertPrivateAuditFile(info: Stats): void {
+function assertPrivateAuditFile(info: Stats, platform: NodeJS.Platform): void {
   if (!info.isFile()) throw new Error('audit file is not a regular file')
+  if (platform === 'win32') return
   if ((info.mode & 0o777) !== 0o600 || info.nlink !== 1) throw new Error('audit file is not private')
 }
 
-async function appendPrivateAuditFile(filePath: string, line: string, existing: Stats | undefined): Promise<void> {
+async function appendPrivateAuditFile(
+  filePath: string,
+  line: string,
+  existing: Stats | undefined,
+  platform: NodeJS.Platform,
+): Promise<void> {
   const create = existing === undefined ? fsConstants.O_CREAT | fsConstants.O_EXCL : 0
   /* v8 ignore next -- O_NOFOLLOW fallback only runs on platforms lacking the flag */
   const flags = fsConstants.O_WRONLY | create | fsConstants.O_APPEND | fsConstants.O_NONBLOCK | (fsConstants.O_NOFOLLOW ?? 0)
   const handle = await open(filePath, flags, 0o600)
   try {
+    if (platform === 'win32') {
+      // Windows has no O_NOFOLLOW flag; reject a reparse point/symlink that
+      // replaced the target between lstat and open.
+      const link = await lstat(filePath)
+      if (link.isSymbolicLink() || !link.isFile()) throw new Error('audit file is not a regular file')
+    }
     const info = await handle.stat()
-    assertPrivateAuditFile(info)
+    assertPrivateAuditFile(info, platform)
     /* v8 ignore next 3 -- rejects external mutation between lstat and open */
     if (existing !== undefined && (info.size !== existing.size || info.ino !== existing.ino || info.dev !== existing.dev)) {
       throw new Error('audit file changed before append')
@@ -167,9 +183,12 @@ export async function writeDurableAudit(
     auditMaxFiles?: number
     auditMaxTotalBytes?: number
     sessionKey: string
+    /** Platform whose filesystem semantics apply (defaults to `process.platform`). */
+    platform?: NodeJS.Platform
   },
   record: JobGuardAuditRecord | JobGuardBudgetStopRecord,
 ): Promise<void> {
+  const platform = options.platform ?? process.platform
   const { auditMaxBytes, auditMaxFiles = DEFAULT_AUDIT_MAX_FILES, auditMaxTotalBytes = DEFAULT_AUDIT_MAX_TOTAL_BYTES, sessionKey } = options
   const dir = resolve(options.auditDir)
   let directory = auditDirectories.get(dir)
@@ -179,11 +198,11 @@ export async function writeDurableAudit(
   }
   const state = directory
   const next = state.tail.then(async () => {
-    await ensurePrivateAuditDir(dir)
-    const usage = state.usage ??= await inventory(dir)
+    await ensurePrivateAuditDir(dir, platform)
+    const usage = state.usage ??= await inventory(dir, platform)
     const filePath = join(dir, `${encodeAuditSegment(sessionKey)}.jsonl`)
     const existing = await statAuditTarget(filePath)
-    if (existing !== undefined) assertPrivateAuditFile(existing)
+    if (existing !== undefined) assertPrivateAuditFile(existing, platform)
     const line = `${JSON.stringify(record)}\n`
     const lineBytes = Buffer.byteLength(line, 'utf8')
     if (lineBytes > auditMaxBytes - (existing?.size ?? 0)) {
@@ -194,7 +213,7 @@ export async function writeDurableAudit(
     if (lineBytes > auditMaxTotalBytes - usage.bytes) throw new Error('audit directory byte limit exceeded')
 
     try {
-      await appendPrivateAuditFile(filePath, line, existing)
+      await appendPrivateAuditFile(filePath, line, existing, platform)
     } catch (error) {
       // A failed append may have created the file or written bytes before failing.
       state.usage = undefined

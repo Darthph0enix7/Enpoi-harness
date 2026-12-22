@@ -44,6 +44,7 @@ export const PROTECTED_CAPABILITIES = new Set<string>([
 export const TOGGLE_PROTECTED_CAPABILITIES = new Set<string>([
   ...PROTECTED_CAPABILITIES,
   'bash',
+  'pwsh',
 ])
 
 /** Known capability descriptors for display and defaults. */
@@ -81,6 +82,7 @@ export const KNOWN_CAPABILITIES: readonly CapabilityDescriptor[] = [
   { id: 'edit', name: 'File Editor', kind: 'tool', category: 'core-tools', description: 'Direct filesystem edits and string replacements', defaultEnabled: true },
   { id: 'write', name: 'File Writer', kind: 'tool', category: 'core-tools', description: 'File creation and overwrite capabilities', defaultEnabled: true },
   { id: 'bash', name: 'Bash Terminal', kind: 'tool', category: 'core-tools', description: 'Terminal command execution in persistent session', defaultEnabled: true },
+  { id: 'pwsh', name: 'PowerShell Terminal', kind: 'tool', category: 'core-tools', description: 'PowerShell command execution in persistent session (Windows shell)', defaultEnabled: true },
   { id: 'memory_save', name: 'Memory Save', kind: 'tool', category: 'core-tools', description: 'Store durable facts into CBDC memory.db', defaultEnabled: true },
   { id: 'memory_search', name: 'Memory Search', kind: 'tool', category: 'core-tools', description: 'Semantic recall across SQLite memory.db', defaultEnabled: true },
   { id: 'memory_get', name: 'Memory Get', kind: 'tool', category: 'core-tools', description: 'Expand one or a batch of memory facts by id', defaultEnabled: true },

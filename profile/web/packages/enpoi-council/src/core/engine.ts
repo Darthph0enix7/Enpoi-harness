@@ -247,7 +247,7 @@ export async function runCouncil(
         ? 'Propose ideas as SPROUT: <title> | <rationale> lines (one per idea).'
         : (spec.ledgerKinds.some(k => k.kind === 'crux') ? 'Where you identify a decisive point of disagreement, add a PROPOSE_CRUX: <assertion> line.' : ''),
       'If you need ground truth from the codebase or the web, add NEED_EVIDENCE(target: <area>, question: <what to verify>) lines. Evidence arrives at the next epoch boundary — conclude your arguments conditionally.',
-      'IMPORTANT: this council has no shell (bash is denied). Read-only retrieval tools (read, glob, grep, web_search, web_fetch) are present only for grounding a specific fact, not for workspace mutation. If run_code is present, it executes code under the configured sandbox; it is not a tool-only sandbox or a bypass for the council’s evidence workflow. Request evidence with NEED_EVIDENCE.',
+      'IMPORTANT: this council has no shell (bash/pwsh is denied). Read-only retrieval tools (read, glob, grep, web_search, web_fetch) are present only for grounding a specific fact, not for workspace mutation. If run_code is present, it executes code under the configured sandbox; it is not a tool-only sandbox or a bypass for the council’s evidence workflow. Request evidence with NEED_EVIDENCE.',
       'PROTOCOL LINE FORMATS (the council parses these mechanically — always exactly these, one line each, no markdown, no headings around them):',
       '  NEED_EVIDENCE(target: <area>, question: <what to verify>)',
       '  PROPOSE_CRUX: <assertion>',
@@ -372,7 +372,7 @@ export async function runCouncil(
           isChallenge
             ? 'The deliberation has stabilized. State your strongest UNADDRESSED fatal flaw — with evidence — or emit CONCUR [entry-id] WITH <seat> to concede. Nothing else.'
             : buildEpochInstructions(spec),
-          'NEED_EVIDENCE(target: <area>, question: <what to verify>) lines request facts for the next epoch boundary. bash/read/grep/glob are denied here. If run_code is present, it executes code under the configured sandbox; it is not a tool-only sandbox or a bypass for the council’s evidence workflow. Request evidence with NEED_EVIDENCE.',
+          'NEED_EVIDENCE(target: <area>, question: <what to verify>) lines request facts for the next epoch boundary. bash/pwsh/read/grep/glob are denied here. If run_code is present, it executes code under the configured sandbox; it is not a tool-only sandbox or a bypass for the council’s evidence workflow. Request evidence with NEED_EVIDENCE.',
           'PROTOCOL LINE FORMATS (mechanically parsed — one line each, exactly): NEED_EVIDENCE(target: <area>, question: <what>) and PROPOSE_CRUX: <assertion>. Never reformat or decorate them — variants are dropped.',
         ].filter(Boolean).join('\n\n')
         },

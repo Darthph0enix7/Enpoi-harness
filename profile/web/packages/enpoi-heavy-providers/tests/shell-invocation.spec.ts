@@ -1,7 +1,7 @@
 /**
- * Provider install steps are POSIX shell. The argv builder must (a) default to
- * /bin/bash -lc, (b) honour a configured shell, and (c) refuse Windows with an
- * explicit "unsupported on this OS" message instead of a raw spawn ENOENT.
+ * Provider install steps use the platform's shell: /bin/bash -lc on POSIX and
+ * PowerShell on Windows. The argv builder must default sensibly per platform,
+ * honour a configured shell, and reject invalid shell values.
  */
 import { expect, it } from 'vitest'
 import { shellInvocation } from '../src/index.js'
@@ -16,9 +16,14 @@ it('honours a configured shell and argument list', () => {
     .toEqual(['/usr/local/bin/bash', '-c', 'echo hi'])
 })
 
-it('refuses win32 explicitly before any spawn', () => {
-  expect(() => shellInvocation('echo hi', {}, 'win32')).toThrow(/unsupported on this OS/u)
-  expect(() => shellInvocation('echo hi', {}, 'win32')).toThrow(/WSL 2/u)
+it('uses PowerShell on win32 and honours an executable-name override', () => {
+  expect(shellInvocation('Get-Date', {}, 'win32'))
+    .toEqual(['powershell.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'Get-Date'])
+  expect(shellInvocation('Get-Date', { shell: 'pwsh.exe' }, 'win32'))
+    .toEqual(['pwsh.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', 'Get-Date'])
+  expect(shellInvocation('Get-Date', { shell: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' }, 'win32')[0])
+    .toBe('C:\\Program Files\\PowerShell\\7\\pwsh.exe')
+  expect(() => shellInvocation('Get-Date', { shell: 'bad shell' }, 'win32')).toThrow(/absolute path or executable name/u)
 })
 
 it('requires the configured shell to be absolute', () => {

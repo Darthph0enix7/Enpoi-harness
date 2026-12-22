@@ -15,16 +15,36 @@ var BEARER = /^[A-Za-z0-9._~+/-]+=*$/u;
 function unavailable() {
   return new Error("Worker MCP credential unavailable");
 }
-async function readBearer(dir, uid, ref) {
+async function readBearer(dir, uid, ref, platform = process.platform) {
+  const posix = platform !== "win32";
   try {
     const parent = await lstat(dir);
-    if (!parent.isDirectory() || parent.uid !== uid || (parent.mode & 4095) !== 448) throw unavailable();
-    const handle = await open(join(dir, ref), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!parent.isDirectory() || parent.isSymbolicLink()) throw unavailable();
+    if (posix && (parent.uid !== uid || (parent.mode & 4095) !== 448)) throw unavailable();
+    const candidate = join(dir, ref);
+    if (!posix) {
+      const link = await lstat(candidate);
+      if (link.isSymbolicLink() || !link.isFile()) throw unavailable();
+    }
+    const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+    const handle = await open(candidate, flags);
     try {
       const metadata = await handle.stat();
-      if (!metadata.isFile() || metadata.nlink !== 1 || metadata.uid !== uid || (metadata.mode & 4095) !== 384 || metadata.size > MAX_BEARER_BYTES) throw unavailable();
+      if (posix) {
+        if (!metadata.isFile() || metadata.nlink !== 1 || metadata.uid !== uid || (metadata.mode & 4095) !== 384 || metadata.size > MAX_BEARER_BYTES) throw unavailable();
+      } else if (!metadata.isFile() || metadata.size > MAX_BEARER_BYTES) {
+        throw unavailable();
+      }
       const still = await lstat(dir);
-      if (still.dev !== parent.dev || still.ino !== parent.ino || (still.mode & 4095) !== 448) throw unavailable();
+      if (still.isSymbolicLink()) throw unavailable();
+      if (posix) {
+        if (still.dev !== parent.dev || still.ino !== parent.ino || (still.mode & 4095) !== 448) throw unavailable();
+      } else if (!still.isDirectory()) {
+        throw unavailable();
+      } else {
+        const after = await lstat(candidate);
+        if (after.isSymbolicLink() || !after.isFile()) throw unavailable();
+      }
       const buffer = Buffer.alloc(MAX_BEARER_BYTES + 1);
       let offset = 0;
       while (offset < buffer.byteLength) {
@@ -44,9 +64,11 @@ async function readBearer(dir, uid, ref) {
     throw unavailable();
   }
 }
-function createHeaderProvider(config, get, rootOf) {
-  const uid = process.getuid?.();
-  if (uid === void 0) throw new Error("Worker MCP credentials require POSIX file ownership");
+function createHeaderProvider(config, get, rootOf, environment = {}) {
+  const platform = environment.platform ?? process.platform;
+  const posix = platform !== "win32";
+  const uid = posix ? (environment.getuid ?? (() => process.getuid?.()))() : void 0;
+  if (posix && uid === void 0) throw new Error("Worker MCP credentials require POSIX file ownership");
   const dir = config.secretDir ?? dshHomePath("worker-secrets");
   const selectedServer = config.serverId;
   if (!isAbsolute(dir) || !/^[A-Za-z0-9_-]{1,32}$/u.test(selectedServer)) {
@@ -61,7 +83,7 @@ function createHeaderProvider(config, get, rootOf) {
       if (before === void 0 || before.revoked === true || before.expiresAt <= Date.now() || before.mcpEndpointId !== selectedServer || before.credentialRef === void 0) return void 0;
       const { credentialRef, jobId, fence } = before;
       if (!FILE_NAME.test(credentialRef) || !/^[!-~]+$/u.test(jobId) || !Number.isSafeInteger(fence) || fence <= 0) throw unavailable();
-      const bearer = await readBearer(dir, uid, credentialRef);
+      const bearer = await readBearer(dir, uid, credentialRef, platform);
       if (bearer === void 0) return void 0;
       const current = get(root);
       if (current === void 0 || current.revoked === true || current.expiresAt <= Date.now() || current.jobId !== jobId || current.fence !== fence || current.credentialRef !== credentialRef || current.mcpEndpointId !== selectedServer) return void 0;

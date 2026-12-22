@@ -111,7 +111,8 @@ var init_types = __esm({
     ]);
     TOGGLE_PROTECTED_CAPABILITIES = /* @__PURE__ */ new Set([
       ...PROTECTED_CAPABILITIES,
-      "bash"
+      "bash",
+      "pwsh"
     ]);
     KNOWN_CAPABILITIES = [
       // No MCP descriptors: MCP rows are settings-owned
@@ -134,6 +135,7 @@ var init_types = __esm({
       { id: "edit", name: "File Editor", kind: "tool", category: "core-tools", description: "Direct filesystem edits and string replacements", defaultEnabled: true },
       { id: "write", name: "File Writer", kind: "tool", category: "core-tools", description: "File creation and overwrite capabilities", defaultEnabled: true },
       { id: "bash", name: "Bash Terminal", kind: "tool", category: "core-tools", description: "Terminal command execution in persistent session", defaultEnabled: true },
+      { id: "pwsh", name: "PowerShell Terminal", kind: "tool", category: "core-tools", description: "PowerShell command execution in persistent session (Windows shell)", defaultEnabled: true },
       { id: "memory_save", name: "Memory Save", kind: "tool", category: "core-tools", description: "Store durable facts into CBDC memory.db", defaultEnabled: true },
       { id: "memory_search", name: "Memory Search", kind: "tool", category: "core-tools", description: "Semantic recall across SQLite memory.db", defaultEnabled: true },
       { id: "memory_get", name: "Memory Get", kind: "tool", category: "core-tools", description: "Expand one or a batch of memory facts by id", defaultEnabled: true },
@@ -145,6 +147,9 @@ var init_types = __esm({
 
 // src/policy.ts
 import { configuredRoleToolDenies } from "dsh-enpoi-contracts";
+function isShellToolName(toolName) {
+  return toolName === "bash" || toolName === "pwsh";
+}
 function isFullAccessMode(approvalPolicy, sandboxMode) {
   return approvalPolicy === "never" && sandboxMode === "danger-full-access";
 }
@@ -510,7 +515,7 @@ function credentialPathOf(path) {
   const value = path.replace(/^['"]+|['"]+$/g, "").trim();
   if (value === "" || value.startsWith("-")) return void 0;
   if (SAFE_ENV_TEMPLATE.test(value)) return void 0;
-  return CREDENTIAL_PATH.test(value) ? value : void 0;
+  return CREDENTIAL_PATH.test(value) || CREDENTIAL_PATH.test(value.replace(/\\/g, "/")) ? value : void 0;
 }
 function shellWordTokens(sub) {
   const words = [];
@@ -553,8 +558,7 @@ function shellWordTokens(sub) {
       continue;
     }
     if (ch === "\\" && i + 1 < sub.length) {
-      current += sub[i + 1];
-      quoted = true;
+      current += ch + sub[i + 1];
       i += 2;
       continue;
     }
@@ -713,14 +717,17 @@ function matchBashPattern(pattern, subCommand) {
   const tokens = subCommand.split(/\s+/);
   const argv0 = tokens[0] ?? "";
   const patternWord = p.split(/\s+/)[0] ?? "";
-  const commandWord = patternWord.includes("/") ? argv0 : baseName(argv0);
+  const patternHasPath = patternWord.includes("/") || patternWord.includes("\\");
+  const windowsWord = isWindowsCommandWord(patternWord.replace(/\*+$/, ""));
+  const commandWord = patternHasPath ? argv0 : baseName(argv0);
   const normalized = commandWord === argv0 ? subCommand : `${commandWord}${subCommand.slice(argv0.length)}`;
-  if (!p.includes(" ") && !p.includes("*")) return commandWord === p;
+  const same = (left, right) => left === right || windowsWord && left.toLowerCase() === right.toLowerCase();
+  if (!p.includes(" ") && !p.includes("*")) return same(commandWord, p);
   if (p.endsWith("*") && !p.slice(0, -1).includes(" ")) {
     const stem = p.slice(0, -1);
-    return commandWord === stem || versionStem(commandWord) === versionStem(stem);
+    return same(commandWord, stem) || same(versionStem(commandWord), versionStem(stem));
   }
-  const rx = new RegExp(`^${p.replace(/[.*+?^${}()|[\]\\]/g, (ch) => ch === "*" ? "[\\s\\S]*" : `\\${ch}`)}$`);
+  const rx = new RegExp(`^${p.replace(/[.*+?^${}()|[\]\\]/g, (ch) => ch === "*" ? "[\\s\\S]*" : `\\${ch}`)}$`, windowsWord ? "i" : "");
   return rx.test(normalized);
 }
 function referencesAttachmentStore(text, dshHome) {
@@ -800,10 +807,10 @@ function dangerVerbInText(text) {
   for (const token of text.split(/\s+/)) {
     const cleaned = token.replace(/^[^A-Za-z0-9_/.-]+/, "").replace(/[^A-Za-z0-9_.-]+$/, "");
     if (cleaned === "" || cleaned.startsWith("-")) continue;
-    const base = cleaned.slice(cleaned.lastIndexOf("/") + 1);
+    const base = cleaned.slice(Math.max(cleaned.lastIndexOf("/"), cleaned.lastIndexOf("\\")) + 1);
     if (base === "") continue;
     const normalized = base.includes(".") ? base.slice(0, base.indexOf(".")) : base;
-    if (DANGER_VERB_SET.has(normalized)) return base;
+    if (DANGER_VERB_SET.has(normalized.toLowerCase())) return base;
   }
   return void 0;
 }
@@ -811,9 +818,9 @@ function dangerVerbOfPattern(pattern) {
   const trimmed = pattern.trim();
   if (trimmed === "" || trimmed === "*") return void 0;
   const argv0 = (trimmed.split(/\s+/)[0] ?? "").replace(/\*+$/, "");
-  if (argv0 === "" || argv0.includes("/")) return void 0;
+  if (argv0 === "" || argv0.includes("/") || argv0.includes("\\")) return void 0;
   const base = argv0.includes(".") ? argv0.slice(0, argv0.indexOf(".")) : argv0;
-  return DANGER_VERB_SET.has(base) ? argv0 : void 0;
+  return DANGER_VERB_SET.has(base.toLowerCase()) ? argv0 : void 0;
 }
 function patternAsk(pattern, reason, source) {
   const verb = dangerVerbOfPattern(pattern);
@@ -826,11 +833,12 @@ function patternAsk(pattern, reason, source) {
     ...verb !== void 0 ? { broadAllow: { label: verb } } : {}
   };
 }
-function decideSubCommand(sub, config2, agent) {
+function decideSubCommand(sub, config2, agent, toolName = "bash") {
+  const shell = toolName === "pwsh" ? "pwsh" : "bash";
   if (referencesAttachmentStore(sub)) {
     return {
       kind: "deny",
-      reason: "bash command references the durable attachment store; attachment objects are session state and must not be modified",
+      reason: `${shell} command references the durable attachment store; attachment objects are session state and must not be modified`,
       source: "policy:attachment-store"
     };
   }
@@ -839,50 +847,53 @@ function decideSubCommand(sub, config2, agent) {
   if (agentPatterns !== void 0) {
     for (const { pattern, policy } of agentPatterns) {
       if (!matchBashPattern(pattern, sub)) continue;
-      if (policy === "deny") return { kind: "deny", reason: `bash rule "${pattern}" denies this command`, source: `agent pattern:${pattern}` };
-      if (policy === "ask") return patternAsk(pattern, `bash rule "${pattern}" requires approval`, `agent pattern:${pattern}`);
+      if (policy === "deny") return { kind: "deny", reason: `${shell} rule "${pattern}" denies this command`, source: `agent pattern:${pattern}` };
+      if (policy === "ask") return patternAsk(pattern, `${shell} rule "${pattern}" requires approval`, `agent pattern:${pattern}`);
       return { kind: "allow", source: `agent pattern:${pattern}` };
     }
   }
-  const agentTool = agentCfg?.tools?.bash;
+  const agentTool = agentCfg?.tools?.[shell];
   if (agentTool !== void 0) {
-    if (agentTool === "deny") return { kind: "deny", reason: `agent policy denies bash`, source: `agent:${agent}` };
-    if (agentTool === "ask") return { kind: "ask", reason: `agent policy asks for bash`, source: `agent:${agent}`, grantTier: "tool" };
+    if (agentTool === "deny") return { kind: "deny", reason: `agent policy denies ${shell}`, source: `agent:${agent}` };
+    if (agentTool === "ask") return { kind: "ask", reason: `agent policy asks for ${shell}`, source: `agent:${agent}`, grantTier: "tool" };
     return { kind: "allow", source: `agent:${agent}` };
   }
   const operatorPatterns = config2.bashPatterns;
   if (operatorPatterns !== void 0) {
     for (const { pattern, policy } of operatorPatterns) {
       if (!matchBashPattern(pattern, sub)) continue;
-      if (policy === "deny") return { kind: "deny", reason: `bash rule "${pattern}" denies this command`, source: `pattern:${pattern}` };
-      if (policy === "ask") return patternAsk(pattern, `bash rule "${pattern}" requires approval`, `pattern:${pattern}`);
+      if (policy === "deny") return { kind: "deny", reason: `${shell} rule "${pattern}" denies this command`, source: `pattern:${pattern}` };
+      if (policy === "ask") return patternAsk(pattern, `${shell} rule "${pattern}" requires approval`, `pattern:${pattern}`);
       return { kind: "allow", source: `pattern:${pattern}` };
     }
   }
-  const operatorTool = config2.tools?.bash;
-  if (operatorTool === "deny") return { kind: "deny", reason: "operator policy denies bash", source: "matrix:global" };
+  const operatorTool = config2.tools?.[shell];
+  if (operatorTool === "deny") return { kind: "deny", reason: `operator policy denies ${shell}`, source: "matrix:global" };
   for (const { pattern, policy } of SHIPPED_BASH_PATTERNS) {
     if (pattern === "*") continue;
     if (!matchBashPattern(pattern, sub)) continue;
-    if (policy === "deny") return { kind: "deny", reason: `bash rule "${pattern}" denies this command`, source: `pattern:${pattern}` };
-    if (policy === "ask") return patternAsk(pattern, `bash rule "${pattern}" requires approval`, `pattern:${pattern}`);
+    if (policy === "deny") return { kind: "deny", reason: `${shell} rule "${pattern}" denies this command`, source: `pattern:${pattern}` };
+    if (policy === "ask") return patternAsk(pattern, `${shell} rule "${pattern}" requires approval`, `pattern:${pattern}`);
     return { kind: "allow", source: `pattern:${pattern}` };
   }
-  if (operatorTool === "ask") return { kind: "ask", reason: "operator policy asks for bash", source: "matrix:global", grantTier: "tool" };
+  if (operatorTool === "ask") return { kind: "ask", reason: `operator policy asks for ${shell}`, source: "matrix:global", grantTier: "tool" };
   if (operatorTool === "allow") return { kind: "allow", source: "matrix:global" };
   for (const { pattern, policy } of SHIPPED_BASH_PATTERNS) {
     if (pattern !== "*") continue;
-    if (policy === "deny") return { kind: "deny", reason: `bash rule "${pattern}" denies this command`, source: `pattern:${pattern}` };
-    if (policy === "ask") return patternAsk(pattern, `bash rule "${pattern}" requires approval`, `pattern:${pattern}`);
+    if (policy === "deny") return { kind: "deny", reason: `${shell} rule "${pattern}" denies this command`, source: `pattern:${pattern}` };
+    if (policy === "ask") return patternAsk(pattern, `${shell} rule "${pattern}" requires approval`, `pattern:${pattern}`);
     return { kind: "allow", source: `pattern:${pattern}` };
   }
-  const shippedTool = SHIPPED_TOOL_DEFAULTS.bash ?? "ask";
-  if (shippedTool === "deny") return { kind: "deny", reason: "shipped policy denies bash", source: "matrix:shipped" };
-  if (shippedTool === "ask") return { kind: "ask", reason: "shipped policy asks for bash", source: "matrix:shipped", grantTier: "tool" };
+  const shippedTool = SHIPPED_TOOL_DEFAULTS[shell] ?? "ask";
+  if (shippedTool === "deny") return { kind: "deny", reason: `shipped policy denies ${shell}`, source: "matrix:shipped" };
+  if (shippedTool === "ask") return { kind: "ask", reason: `shipped policy asks for ${shell}`, source: "matrix:shipped", grantTier: "tool" };
   return { kind: "allow", source: "matrix:shipped" };
 }
+function isWindowsCommandWord(word) {
+  return WINDOWS_COMMAND_WORDS.has(word.toLowerCase());
+}
 function baseName(word) {
-  return word.slice(word.lastIndexOf("/") + 1);
+  return word.slice(Math.max(word.lastIndexOf("/"), word.lastIndexOf("\\")) + 1);
 }
 function shellWords(sub) {
   const words = [];
@@ -918,7 +929,7 @@ function shellWords(sub) {
       continue;
     }
     if (ch === "\\" && i + 1 < sub.length) {
-      current += sub[i + 1];
+      current += ch + sub[i + 1];
       i += 2;
       continue;
     }
@@ -1004,6 +1015,15 @@ function hiddenDangerAsk(ctx) {
     pattern: ctx.rawCommand
   };
 }
+function credentialCommandAsk(verb, ctx) {
+  return {
+    kind: "ask",
+    reason: `command runs ${verb}, which can expose or modify stored credentials \u2014 approve explicitly; use the read/grep/glob tools for file reads instead`,
+    source: "scan:credential-command",
+    grantTier: "pattern",
+    pattern: ctx.rawCommand
+  };
+}
 function analysisLimitRefusal(ctx, detail) {
   return {
     kind: "deny",
@@ -1024,11 +1044,11 @@ function evaluateSubCommand(sub, depth, ctx) {
   const words = shellWords(sub);
   const prefix = scanWrapperPrefix(words);
   if (prefix.query) return { kind: "allow", source: "scan:command-query" };
-  const rules = decideSubCommand(sub, ctx.config, ctx.agent);
+  const rules = decideSubCommand(sub, ctx.config, ctx.agent, ctx.toolName);
   if (rules.kind === "deny") return rules;
   const effective = prefix.end > 0 && prefix.end < words.length ? words.slice(prefix.end).join(" ") : sub;
   if (effective !== sub) {
-    const wrapped = decideSubCommand(effective, ctx.config, ctx.agent);
+    const wrapped = decideSubCommand(effective, ctx.config, ctx.agent, ctx.toolName);
     if (wrapped.kind === "deny") return wrapped;
     if (wrapped.kind === "ask") return wrapped;
   }
@@ -1036,26 +1056,54 @@ function evaluateSubCommand(sub, depth, ctx) {
   if (prefix.end >= words.length && prefix.wrappers.some((wrapper) => wrapper === "sudo" || wrapper === "doas") && !words.some((word) => VERSION_HELP_FLAGS.has(word))) {
     return privilegedShellAsk(ctx);
   }
-  const commandIndex = prefix.end;
+  let commandIndex = prefix.end;
+  if (words[commandIndex] === "&") {
+    const next = words[commandIndex + 1];
+    if (next === void 0 || isExpansionWord(next)) return opaqueExpansionAsk(ctx);
+    commandIndex += 1;
+  }
   const argv0 = baseName(words[commandIndex] ?? "");
+  const argv0Lower = argv0.toLowerCase();
   if (isExpansionWord(words[commandIndex])) return opaqueExpansionAsk(ctx);
-  if (SHELL_INTERPRETERS.has(argv0)) {
-    const inlineIndex = words.findIndex((word, index) => index > commandIndex && word === "-c");
-    if (inlineIndex !== -1) {
-      const inner = words[inlineIndex + 1];
-      if (inner === void 0 || isExpansionWord(inner) || depth >= MAX_WRAPPER_DEPTH) return opaqueAsk(argv0, ctx);
-      return evaluateCompound(inner, depth + 1, ctx);
+  const isShellInterpreter = SHELL_INTERPRETERS.has(argv0Lower);
+  if (isShellInterpreter) {
+    if (POWERSHELL_SHELLS.has(argv0Lower)) {
+      const encodedIndex = words.findIndex((word, index) => index > commandIndex && POWERSHELL_ENCODED_FLAGS.has(word.toLowerCase()));
+      if (encodedIndex !== -1) return opaqueAsk(argv0, ctx);
+      const inlineIndex = words.findIndex((word, index) => index > commandIndex && (word.toLowerCase() === "-command" || word.toLowerCase() === "-c"));
+      if (inlineIndex !== -1) {
+        const rest = words.slice(inlineIndex + 1);
+        const inner = rest.join(" ");
+        if (inner === "" || isExpansionWord(rest[0]) || depth >= MAX_WRAPPER_DEPTH) return opaqueAsk(argv0, ctx);
+        return evaluateCompound(inner, depth + 1, ctx);
+      }
+    } else if (CMD_SHELLS.has(argv0Lower)) {
+      const inlineIndex = words.findIndex((word, index) => index > commandIndex && /^[\/-][ck]$/i.test(word));
+      if (inlineIndex !== -1) {
+        const rest = words.slice(inlineIndex + 1);
+        const inner = rest.join(" ");
+        if (inner === "" || isExpansionWord(rest[0]) || depth >= MAX_WRAPPER_DEPTH) return opaqueAsk(argv0, ctx);
+        return evaluateCompound(inner, depth + 1, ctx);
+      }
+    } else {
+      const inlineIndex = words.findIndex((word, index) => index > commandIndex && word === "-c");
+      if (inlineIndex !== -1) {
+        const inner = words[inlineIndex + 1];
+        if (inner === void 0 || isExpansionWord(inner) || depth >= MAX_WRAPPER_DEPTH) return opaqueAsk(argv0, ctx);
+        return evaluateCompound(inner, depth + 1, ctx);
+      }
     }
   }
-  if ((SHELL_INTERPRETERS.has(argv0) || INLINE_INTERPRETERS.test(argv0) || SOURCE_BUILTINS.has(argv0)) && versionHelpOnly(words, commandIndex)) {
+  if ((isShellInterpreter || INLINE_INTERPRETERS.test(argv0Lower) || SOURCE_BUILTINS.has(argv0Lower)) && versionHelpOnly(words, commandIndex)) {
     return { kind: "allow", source: "scan:interpreter-version" };
   }
-  if (SOURCE_BUILTINS.has(argv0)) {
+  if (SOURCE_BUILTINS.has(argv0Lower)) {
     const target = words[commandIndex + 1];
     return target !== void 0 && /^\/etc\/[^/]*release[^/]*$/.test(target) ? { kind: "allow", source: "scan:source-release" } : opaqueAsk(argv0, ctx);
   }
-  if (OPAQUE_EXECUTORS.has(argv0)) return opaqueAsk(argv0, ctx);
-  if (INLINE_INTERPRETERS.test(argv0) && hasInlineFlag(words, commandIndex)) return opaqueAsk(argv0, ctx);
+  if (CREDENTIAL_COMMANDS.has(argv0Lower)) return credentialCommandAsk(argv0, ctx);
+  if (OPAQUE_EXECUTORS.has(argv0Lower)) return opaqueAsk(argv0, ctx);
+  if (INLINE_INTERPRETERS.test(argv0Lower) && hasInlineFlag(words, commandIndex)) return opaqueAsk(argv0, ctx);
   if (HIDDEN_SURFACE.test(sub) && dangerVerbInText(sub) !== void 0) return hiddenDangerAsk(ctx);
   return rules;
 }
@@ -1131,19 +1179,19 @@ function resolvePolicy(input2) {
   if (attachmentRefusal !== void 0) {
     return { kind: "deny", reason: attachmentRefusal, source: "policy:attachment-store" };
   }
-  if (toolName === "bash" && command !== void 0 && command.trim().length > 0 && referencesAttachmentStore(command, input2.dshHome)) {
+  if (isShellToolName(toolName) && command !== void 0 && command.trim().length > 0 && referencesAttachmentStore(command, input2.dshHome)) {
     return {
       kind: "deny",
-      reason: "bash command references the durable attachment store; attachment objects are session state and must not be modified",
+      reason: `${toolName} command references the durable attachment store; attachment objects are session state and must not be modified`,
       source: "policy:attachment-store"
     };
   }
   if (sandboxMode === "read-only" && MUTATION_TOOLS.has(toolName)) {
     return { kind: "deny", reason: `read-only session: ${toolName} mutations are blocked`, source: "session:read-only" };
   }
-  if (toolName === "bash") {
+  if (isShellToolName(toolName)) {
     if (command === void 0 || command.trim().length === 0) {
-      return { kind: "deny", reason: "empty bash command", source: "policy:empty" };
+      return { kind: "deny", reason: `empty ${toolName} command`, source: "policy:empty" };
     }
     return evaluateCommandPolicy(command, input2);
   }
@@ -1164,7 +1212,8 @@ function resolvePolicy(input2) {
   return resolveToolPolicy(toolName, input2);
 }
 function evaluateCommandPolicy(command, input2, depth = 0) {
-  const ctx = { config: input2.config, agent: input2.agent, rawCommand: command };
+  const shellTool = isShellToolName(input2.toolName) ? input2.toolName : "bash";
+  const ctx = { config: input2.config, agent: input2.agent, rawCommand: command, toolName: shellTool };
   if (depth > MAX_SUBSTITUTION_DEPTH || command.length > MAX_ANALYSIS_CHARS) {
     return analysisLimitRefusal(ctx, depth > MAX_SUBSTITUTION_DEPTH ? "command substitution nesting exceeds the bounded policy analyzer" : "command exceeds the bounded policy-analysis size");
   }
@@ -1177,8 +1226,8 @@ function evaluateCommandPolicy(command, input2, depth = 0) {
       const decision = evaluateCommandPolicy(expanded, input2, depth + 1);
       if (decision.kind === "deny") return decision;
     }
-    if (bashNeverRuns(input2.config, input2.agent)) {
-      return { kind: "deny", reason: "operator policy denies bash", source: "matrix:global" };
+    if (bashNeverRuns(input2.config, input2.agent, shellTool)) {
+      return { kind: "deny", reason: `operator policy denies ${shellTool}`, source: "matrix:global" };
     }
     return analysisLimitRefusal(ctx, "command uses a heredoc/here-string shape the bounded analyzer cannot classify");
   }
@@ -1234,7 +1283,8 @@ function evaluateCommandPolicy(command, input2, depth = 0) {
   return { kind: "allow", source: firstAllow?.source ?? "policy:all-subcommands-allowed" };
 }
 function denyInRawSubcommands(command, input2) {
-  const ctx = { config: input2.config, agent: input2.agent, rawCommand: command };
+  const shellTool = isShellToolName(input2.toolName) ? input2.toolName : "bash";
+  const ctx = { config: input2.config, agent: input2.agent, rawCommand: command, toolName: shellTool };
   for (const raw of splitPlainCompoundCommand(command)) {
     const sub = stripEnvPrefixes(raw);
     if (sub === "") continue;
@@ -1295,28 +1345,29 @@ function advertisedToolNames(toolNames, approvalPolicy, input2) {
   void approvalPolicy;
   return toolNames.filter((toolName) => !neverRunsTool(toolName, input2));
 }
-function bashNeverRuns(config2, agent) {
+function bashNeverRuns(config2, agent, toolName = "bash") {
+  const shell = toolName === "pwsh" ? "pwsh" : "bash";
   const agentCfg = agent !== void 0 ? config2.agents?.[agent] : void 0;
   const agentPatterns = agentCfg?.bashPatterns;
   if (agentPatterns !== void 0 && agentPatterns.length > 0) {
     if (agentPatterns[0]?.pattern === "*") return agentPatterns[0].policy === "deny";
     if (agentPatterns.some((entry) => entry.policy !== "deny")) return false;
-    if (agentCfg?.tools?.bash === "deny") return true;
-  } else if (agentCfg?.tools?.bash === "deny") {
+    if (agentCfg?.tools?.[shell] === "deny") return true;
+  } else if (agentCfg?.tools?.[shell] === "deny") {
     return true;
   }
-  if (agentCfg?.tools?.bash !== void 0) return false;
+  if (agentCfg?.tools?.[shell] !== void 0) return false;
   const operatorPatterns = config2.bashPatterns;
   if (operatorPatterns !== void 0 && operatorPatterns.length > 0) {
     if (operatorPatterns[0]?.pattern === "*") return operatorPatterns[0].policy === "deny";
     if (operatorPatterns.some((entry) => entry.policy !== "deny")) return false;
-    return config2.tools?.bash === "deny";
+    return config2.tools?.[shell] === "deny";
   }
-  if (config2.tools?.bash !== void 0) return config2.tools.bash === "deny";
+  if (config2.tools?.[shell] !== void 0) return config2.tools[shell] === "deny";
   return false;
 }
 function neverRunsTool(toolName, input2) {
-  if (toolName === "bash") return bashNeverRuns(input2.config, input2.agent);
+  if (toolName === "bash" || toolName === "pwsh") return bashNeverRuns(input2.config, input2.agent, toolName);
   const decision = resolvePolicy({
     toolName,
     agent: input2.agent,
@@ -1352,12 +1403,13 @@ function standingGrantRecord(id, proposal, createdAt) {
     createdAt
   };
 }
-var READ_ONLY_VETO_TOOLS, MUTATION_TOOLS, FULL_ACCESS_ASK_REASON, REVIEW_RUN_TOOL, REVIEW_ROLES, REVIEW_CHILD_LABEL_PREFIXES, REVIEW_CHILD_PERSONA, SHIPPED_SEAT_TOOL_DENY, SHIPPED_SEAT_TOOL_POLICY, SHIPPED_TOOL_DEFAULTS, SHIPPED_TOOL_DEFAULT_EXEMPTIONS, SHIPPED_BASH_PATTERNS, HEREDOC_WORD_END, SAFE_ENV_TEMPLATE, CREDENTIAL_PATH, DATA_COMMANDS, FILE_ARG_COMMANDS, FILE_VALUE_FLAGS, PATTERN_FIRST_COMMANDS, ATTACHMENT_STORE_PATH_TOOLS, ATTACHMENT_STORE_SEGMENT, ATTACHMENT_STORE_OBJECT_SEGMENT, DSH_HOME_ATTACHMENT_SEGMENT, HOME_DSH_ATTACHMENT_SEGMENT, TILDE_DSH_ATTACHMENT_SEGMENT, HIDDEN_SURFACE, DANGER_VERB_SET, SHELL_INTERPRETERS, INLINE_INTERPRETERS, SOURCE_BUILTINS, OPAQUE_EXECUTORS, VERSION_HELP_FLAGS, MAX_WRAPPER_DEPTH, MAX_ANALYSIS_CHARS, MAX_SUBSTITUTION_DEPTH, WRAPPER_VALUE_FLAGS, COMMAND_WRAPPERS;
+var READ_ONLY_VETO_TOOLS, MUTATION_TOOLS, FULL_ACCESS_ASK_REASON, REVIEW_RUN_TOOL, REVIEW_ROLES, REVIEW_CHILD_LABEL_PREFIXES, REVIEW_CHILD_PERSONA, SHIPPED_SEAT_TOOL_DENY, SHIPPED_SEAT_TOOL_POLICY, SHIPPED_TOOL_DEFAULTS, SHIPPED_TOOL_DEFAULT_EXEMPTIONS, SHIPPED_BASH_PATTERNS, HEREDOC_WORD_END, SAFE_ENV_TEMPLATE, CREDENTIAL_PATH, DATA_COMMANDS, FILE_ARG_COMMANDS, FILE_VALUE_FLAGS, PATTERN_FIRST_COMMANDS, ATTACHMENT_STORE_PATH_TOOLS, ATTACHMENT_STORE_SEGMENT, ATTACHMENT_STORE_OBJECT_SEGMENT, DSH_HOME_ATTACHMENT_SEGMENT, HOME_DSH_ATTACHMENT_SEGMENT, TILDE_DSH_ATTACHMENT_SEGMENT, HIDDEN_SURFACE, POWERSHELL_SHELLS, CMD_SHELLS, POWERSHELL_ENCODED_FLAGS, WINDOWS_COMMAND_WORDS, CREDENTIAL_COMMANDS, DANGER_VERB_SET, SHELL_INTERPRETERS, INLINE_INTERPRETERS, SOURCE_BUILTINS, OPAQUE_EXECUTORS, VERSION_HELP_FLAGS, MAX_WRAPPER_DEPTH, MAX_ANALYSIS_CHARS, MAX_SUBSTITUTION_DEPTH, WRAPPER_VALUE_FLAGS, COMMAND_WRAPPERS;
 var init_policy = __esm({
   "src/policy.ts"() {
     "use strict";
     READ_ONLY_VETO_TOOLS = Object.freeze([
       "bash",
+      "pwsh",
       "edit",
       "write",
       "str_replace_editor",
@@ -1571,6 +1623,7 @@ var init_policy = __esm({
       edit: "allow",
       write: "allow",
       bash: "ask",
+      pwsh: "ask",
       str_replace_editor: "ask",
       // Delivery only declares deliverables; no filesystem or network effect. An
       // unattended run must not park on the unknown-tools ask for it. Availability
@@ -1737,13 +1790,43 @@ var init_policy = __esm({
       { pattern: "tailscale serve reset*", policy: "ask" },
       { pattern: "tailscale serve clear*", policy: "ask" },
       { pattern: "tailscale serve *--reset*", policy: "ask" },
+      // Windows shell parity: PowerShell/cmd destructive verbs. PowerShell command
+      // names are case-insensitive, so the matcher treats these command words
+      // case-insensitively (`Remove-Item`, `remove-item`, `REMOVE-ITEM` all match).
+      { pattern: "Remove-Item*", policy: "ask" },
+      { pattern: "ri *", policy: "ask" },
+      { pattern: "Remove-ItemProperty*", policy: "ask" },
+      { pattern: "Clear-Item*", policy: "ask" },
+      { pattern: "Clear-Content*", policy: "ask" },
+      { pattern: "rd", policy: "ask" },
+      { pattern: "rd *", policy: "ask" },
+      { pattern: "del", policy: "ask" },
+      { pattern: "del *", policy: "ask" },
+      { pattern: "erase *", policy: "ask" },
+      { pattern: "format*", policy: "ask" },
+      { pattern: "format-volume*", policy: "ask" },
+      { pattern: "diskpart*", policy: "ask" },
+      { pattern: "Stop-Computer*", policy: "ask" },
+      { pattern: "Restart-Computer*", policy: "ask" },
+      { pattern: "Set-ExecutionPolicy*", policy: "ask" },
+      { pattern: "reg delete*", policy: "ask" },
+      { pattern: "reg add*", policy: "ask" },
+      { pattern: "sc delete*", policy: "ask" },
+      { pattern: "sc stop*", policy: "ask" },
+      { pattern: "schtasks /delete*", policy: "ask" },
+      { pattern: "schtasks * /delete*", policy: "ask" },
+      { pattern: "bcdedit*", policy: "ask" },
+      { pattern: "takeown*", policy: "ask" },
+      { pattern: "icacls*", policy: "ask" },
+      { pattern: "vssadmin*", policy: "ask" },
+      { pattern: "wevtutil cl*", policy: "ask" },
       // The OpenCode catch-all: every command not explicitly listed runs free.
       // Only the dangerous list above asks.
       { pattern: "*", policy: "allow" }
     ];
     HEREDOC_WORD_END = /* @__PURE__ */ new Set([" ", "	", "\r", "\n", ";", "|", "&", "<", ">", "(", ")"]);
     SAFE_ENV_TEMPLATE = /(?:^|[\\/])\.env\.(?:example|template|sample)$/i;
-    CREDENTIAL_PATH = /(?:^|[\s/'"=@])\.env(?:\.(?!example\b|template\b|sample\b)[A-Za-z0-9._-]+)?(?:$|[\s/'"])|(?:^|[\s/'"=@])\.ssh(?:\/|[\s'"]|$)|id_(?:rsa|ed25519|ecdsa)\b|\.pem\b|(?:^|[\s/'"=@])\.netrc\b|(?:^|[\s/'"=@])\.aws(?:\/|[\s'"]|$)|(?:^|[\s/'"=@])\.git-credentials\b|(?:^|[\s/'"=@])known_hosts\b|(?:^|[\s/'"=@])credentials\.json(?:$|[\s/'"])|(?:^|[\s/'"=@])\.credentials\.(?:yaml|yml)(?:$|[\s/'"])|(?:^|[\s/'"=@])auth\.json(?:$|[\s/'"])|\/\.config\/gcloud\/|\/\.kube\/config\b|\/\.docker\/config\.json\b|\/\.npmrc\b/i;
+    CREDENTIAL_PATH = /(?:^|[\s/'"=@])\.env(?:\.(?!example\b|template\b|sample\b)[A-Za-z0-9._-]+)?(?:$|[\s/'"])|(?:^|[\s/'"=@])\.ssh(?:[\\/]|[\s'"]|$)|id_(?:rsa|ed25519|ecdsa)\b|\.pem\b|(?:^|[\s/'"=@])\.netrc\b|(?:^|[\s/'"=@])\.aws(?:[\\/]|[\s'"]|$)|(?:^|[\s/'"=@])\.git-credentials\b|(?:^|[\s/'"=@])known_hosts\b|(?:^|[\s/'"=@])credentials\.json(?:$|[\s/'"])|(?:^|[\s/'"=@])\.credentials\.(?:yaml|yml)(?:$|[\s/'"])|(?:^|[\s/'"=@])auth\.json(?:$|[\s/'"])|\/\.config\/gcloud\/|\/\.kube\/config\b|\/\.docker\/config\.json\b|\/\.npmrc\b|(?:^|[\s/'"=@])\.dsh(?:[\\/]|[\s'"]|$)|%USERPROFILE%|%APPDATA%|%LOCALAPPDATA%|\$env:(?:USERPROFILE|APPDATA|LOCALAPPDATA)\b|(?:^|[\s/'"=@])(?:HKLM|HKCU|HKCR|HKU|HKCC):\\?/i;
     DATA_COMMANDS = /* @__PURE__ */ new Set(["echo", "printf", "logger", "true", "false", ":"]);
     FILE_ARG_COMMANDS = /* @__PURE__ */ new Set([
       "cat",
@@ -1804,7 +1887,56 @@ var init_policy = __esm({
     DSH_HOME_ATTACHMENT_SEGMENT = /\$(?:\{DSH_HOME\}|DSH_HOME)[\\/]attachments(?:[\\/'"`\s]|$)/i;
     HOME_DSH_ATTACHMENT_SEGMENT = /\$(?:\{HOME\}|HOME)[\\/]\.dsh[\\/]attachments(?:[\\/'"`\s]|$)/i;
     TILDE_DSH_ATTACHMENT_SEGMENT = /(?:^|[/\\'"`\s])~[\\/]\.dsh[\\/]attachments(?:[\\/'"`\s]|$)/i;
-    HIDDEN_SURFACE = /\$\(|`|\bbash\s+-c\b|\bsh\s+-c\b|\beval\b|\bxargs\b|-exec(?:dir)?\b|<\(|<</;
+    HIDDEN_SURFACE = /\$\(|`|\bbash\s+-c\b|\bsh\s+-c\b|\beval\b|\bxargs\b|-exec(?:dir)?\b|<\(|<<|\b(?:pwsh|powershell)(?:\.exe)?\b[^\n;|]*\s-(?:c|command|enc|encodedcommand|encodedarguments|e)\b|\bcmd(?:\.exe)?\s+[\/-][ck]\b|\b(?:iex|invoke-expression|invoke-command|icm|start-process|saps)\b|\bencodedcommand\b/i;
+    POWERSHELL_SHELLS = /* @__PURE__ */ new Set(["pwsh", "pwsh.exe", "powershell", "powershell.exe"]);
+    CMD_SHELLS = /* @__PURE__ */ new Set(["cmd", "cmd.exe"]);
+    POWERSHELL_ENCODED_FLAGS = /* @__PURE__ */ new Set([
+      "-encodedcommand",
+      "-encodedarguments",
+      "-enc",
+      "-ec",
+      "-e"
+    ]);
+    WINDOWS_COMMAND_WORDS = /* @__PURE__ */ new Set([
+      "remove-item",
+      "ri",
+      "remove-itemproperty",
+      "clear-item",
+      "clear-content",
+      "rd",
+      "del",
+      "erase",
+      "format",
+      "format-volume",
+      "diskpart",
+      "stop-computer",
+      "restart-computer",
+      "set-executionpolicy",
+      "reg",
+      "sc",
+      "schtasks",
+      "bcdedit",
+      "takeown",
+      "icacls",
+      "vssadmin",
+      "wevtutil",
+      "pwsh",
+      "pwsh.exe",
+      "powershell",
+      "powershell.exe",
+      "cmd",
+      "cmd.exe",
+      "invoke-expression",
+      "iex",
+      "invoke-command",
+      "icm",
+      "start-process",
+      "certutil",
+      "bitsadmin",
+      "get-credential",
+      "cmdkey"
+    ]);
+    CREDENTIAL_COMMANDS = /* @__PURE__ */ new Set(["cmdkey", "get-credential", "get-storedcredential", "vaultcmd"]);
     DANGER_VERB_SET = /* @__PURE__ */ new Set([
       "rm",
       "rmdir",
@@ -1827,12 +1959,69 @@ var init_policy = __esm({
       "kill",
       "pkill",
       "killall",
-      "truncate"
+      "truncate",
+      // Windows/PowerShell destructive verbs (matched case-insensitively).
+      "remove-item",
+      "rd",
+      "del",
+      "erase",
+      "format",
+      "format-volume",
+      "clear-content",
+      "clear-item",
+      "remove-itemproperty",
+      "diskpart",
+      "stop-computer",
+      "restart-computer",
+      "set-executionpolicy",
+      "bcdedit",
+      "takeown",
+      "icacls",
+      "wevtutil",
+      "vssadmin",
+      "wbadmin",
+      "taskkill",
+      "mshta",
+      "regsvr32",
+      "certutil",
+      "bitsadmin",
+      "start-process"
     ]);
-    SHELL_INTERPRETERS = /* @__PURE__ */ new Set(["bash", "sh", "zsh", "dash", "ksh", "fish"]);
+    SHELL_INTERPRETERS = /* @__PURE__ */ new Set([
+      "bash",
+      "sh",
+      "zsh",
+      "dash",
+      "ksh",
+      "fish",
+      "pwsh",
+      "pwsh.exe",
+      "powershell",
+      "powershell.exe",
+      "cmd",
+      "cmd.exe",
+      "wsl"
+    ]);
     INLINE_INTERPRETERS = /^(?:python[0-9.]*|perl|ruby|node|deno|bun|php)$/;
     SOURCE_BUILTINS = /* @__PURE__ */ new Set(["source", "."]);
-    OPAQUE_EXECUTORS = /* @__PURE__ */ new Set([...SHELL_INTERPRETERS, "eval", "source", "."]);
+    OPAQUE_EXECUTORS = /* @__PURE__ */ new Set([
+      ...SHELL_INTERPRETERS,
+      "eval",
+      "source",
+      ".",
+      // PowerShell/cmd opaque execution and payload delivery surfaces.
+      "invoke-expression",
+      "iex",
+      "invoke-command",
+      "icm",
+      "start-process",
+      "saps",
+      "certutil",
+      "bitsadmin",
+      "mshta",
+      "regsvr32",
+      "rundll32"
+    ]);
     VERSION_HELP_FLAGS = /* @__PURE__ */ new Set(["--version", "-V", "--help", "-h"]);
     MAX_WRAPPER_DEPTH = 3;
     MAX_ANALYSIS_CHARS = 64e3;
@@ -2222,7 +2411,7 @@ function evaluateToolCall(toolName, args, state, mcpCatalog, mcpWorld) {
 init_policy();
 init_mcp_tools();
 
-// ../../node_modules/zod/v4/classic/external.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/classic/external.js
 var external_exports = {};
 __export(external_exports, {
   $brand: () => $brand,
@@ -2485,7 +2674,7 @@ __export(external_exports, {
   xor: () => xor
 });
 
-// ../../node_modules/zod/v4/core/index.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/core/index.js
 var core_exports2 = {};
 __export(core_exports2, {
   $ZodAny: () => $ZodAny,
@@ -2802,7 +2991,7 @@ __export(core_exports2, {
   withParser: () => withParser
 });
 
-// ../../node_modules/zod/v4/core/util.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/core/util.js
 var util_exports = {};
 __export(util_exports, {
   BIGINT_FORMAT_RANGES: () => BIGINT_FORMAT_RANGES,
@@ -2873,6 +3062,7 @@ __export(util_exports, {
   required: () => required,
   safeExtend: () => safeExtend,
   shallowClone: () => shallowClone,
+  sizeCaps: () => sizeCaps,
   slugify: () => slugify,
   stringifyPrimitive: () => stringifyPrimitive,
   toZod: () => toZod,
@@ -3392,6 +3582,18 @@ function prefixIssues(path, issues) {
 function unwrapMessage(message) {
   return typeof message === "string" ? message : message?.message;
 }
+function sizeCaps(defChecks) {
+  const caps = [];
+  for (const ch of defChecks ?? []) {
+    const d = ch._zod.def;
+    if (!/_(length|size)$|_equals$/.test(d.check))
+      break;
+    const max = d.maximum ?? d.length ?? d.size;
+    if (max >= 0)
+      caps.push([max, ch]);
+  }
+  return caps;
+}
 function attachSchema(issues, start, inst) {
   var _a4;
   for (let i = start; i < issues.length; i++) {
@@ -3645,7 +3847,7 @@ function constantCatch(value) {
   return fn;
 }
 
-// ../../node_modules/zod/v4/core/core.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/core/core.js
 var _a;
 var NEVER = /* @__PURE__ */ Object.freeze({
   status: "aborted"
@@ -3767,7 +3969,7 @@ function config(newConfig) {
   return globalConfig;
 }
 
-// ../../node_modules/zod/v4/core/errors.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/core/errors.js
 function _getMessage() {
   const internals = this._zod;
   internals.message ?? (internals.message = JSON.stringify(internals.def, jsonStringifyReplacer, 2));
@@ -3959,7 +4161,7 @@ function prettifyError(error62) {
   return lines.join("\n");
 }
 
-// ../../node_modules/zod/v4/core/parse.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/core/parse.js
 function finalizeParams(callee, params) {
   return { callee: params?.callee ?? callee, Err: params?.Err };
 }
@@ -4119,7 +4321,7 @@ var _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
 };
 var safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync($ZodRealError);
 
-// ../../node_modules/zod/v4/core/regexes.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/core/regexes.js
 var regexes_exports = {};
 __export(regexes_exports, {
   anyString: () => anyString,
@@ -4291,7 +4493,7 @@ var sha512_hex = /^[0-9a-fA-F]{128}$/;
 var sha512_base64 = /* @__PURE__ */ fixedBase64(86, "==");
 var sha512_base64url = /* @__PURE__ */ fixedBase64url(86);
 
-// ../../node_modules/zod/v4/core/checks.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/core/checks.js
 var $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
   var _a4;
   inst._zod ?? (inst._zod = {});
@@ -4767,7 +4969,7 @@ var $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (ins
   };
 });
 
-// ../../node_modules/zod/v4/core/doc.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/core/doc.js
 var Doc = class {
   constructor(args = [], closed = {}) {
     this.content = [];
@@ -4808,14 +5010,14 @@ ${content.join("\n")}
   }
 };
 
-// ../../node_modules/zod/v4/core/versions.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/core/versions.js
 var version = {
   major: 4,
   minor: 6,
-  patch: 5
+  patch: 6
 };
 
-// ../../node_modules/zod/v4/core/schemas.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/core/schemas.js
 var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
   var _a4;
   inst ?? (inst = {});
@@ -5568,6 +5770,31 @@ var $ZodDate = /* @__PURE__ */ $constructor("$ZodDate", (inst, def) => {
     return payload;
   };
 });
+function capSize(inst, size) {
+  const caps = sizeCaps(inst._zod.def.checks);
+  if (!caps.length)
+    return;
+  const cap = Math.min(...caps.map((c) => c[0]));
+  const parse3 = inst._zod.parse;
+  inst._zod.parse = (payload, ctx) => {
+    const n = size(payload.value);
+    if (n > cap && !ctx?.skipChecks && ctx?.direction !== "backward") {
+      for (const [max, ch] of sizeCaps(inst._zod.def.checks)) {
+        if (n > max && ch._zod.def.when(payload)) {
+          const start = payload.issues.length;
+          ch._zod.check(payload);
+          payload.issues[start].continue = false;
+          attachSchema(payload.issues, start, inst);
+          return payload;
+        }
+      }
+    }
+    return parse3(payload, ctx);
+  };
+}
+var arraySize = (input2) => Array.isArray(input2) ? input2.length : -1;
+var mapSize = (input2) => input2 instanceof Map ? input2.size : -1;
+var setSize = (input2) => input2 instanceof Set ? input2.size : -1;
 function handleArrayResult(result, final, index) {
   if (result.issues.length) {
     final.issues.push(...prefixIssues(index, result.issues));
@@ -5611,6 +5838,7 @@ var $ZodArray = /* @__PURE__ */ $constructor("$ZodArray", (inst, def) => {
     }
     return payload;
   };
+  capSize(inst, arraySize);
 });
 function handlePropertyResult(result, final, key, input2, optin, optout) {
   const isPresent = key in input2;
@@ -6567,6 +6795,7 @@ var $ZodMap = /* @__PURE__ */ $constructor("$ZodMap", (inst, def) => {
       return Promise.all(proms).then(() => payload);
     return payload;
   };
+  capSize(inst, mapSize);
 });
 function handleMapResult(keyResult, valueResult, final, key, input2, inst, ctx) {
   if (keyResult.issues.length) {
@@ -6633,6 +6862,7 @@ var $ZodSet = /* @__PURE__ */ $constructor("$ZodSet", (inst, def) => {
       return Promise.all(proms).then(() => payload);
     return payload;
   };
+  capSize(inst, setSize);
 });
 function handleSetResult(result, final) {
   if (result.issues.length) {
@@ -7229,7 +7459,7 @@ function handleRefineResult(result, payload, input2, inst) {
   }
 }
 
-// ../../node_modules/zod/v4/core/memoizer.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/core/memoizer.js
 var $ZodCyclicError = class extends Error {
   constructor() {
     super(`Cannot parse a reference cycle that closes through a transform`);
@@ -7506,7 +7736,7 @@ function isBackEdge(ctx, value) {
   return backEdges !== void 0 && isRef(value) && backEdges.has(value);
 }
 
-// ../../node_modules/zod/v4/locales/index.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/index.js
 var locales_exports = {};
 __export(locales_exports, {
   ar: () => ar_default,
@@ -7574,7 +7804,7 @@ __export(locales_exports, {
   zhTW: () => zh_TW_default
 });
 
-// ../../node_modules/zod/v4/locales/ar.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/ar.js
 var error = () => {
   const Sizable = {
     string: { unit: "\u062D\u0631\u0641", verb: "\u0623\u0646 \u064A\u062D\u0648\u064A" },
@@ -7686,7 +7916,7 @@ function ar_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/az.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/az.js
 var error2 = () => {
   const Sizable = {
     string: { unit: "simvol", verb: "olmal\u0131d\u0131r" },
@@ -7797,7 +8027,7 @@ function az_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/be.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/be.js
 function getBelarusianPlural(count, one, few, many) {
   const absCount = Math.abs(count);
   const lastDigit = absCount % 10;
@@ -7966,7 +8196,7 @@ function be_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/bg.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/bg.js
 var error4 = () => {
   const Sizable = {
     string: { unit: "\u0441\u0438\u043C\u0432\u043E\u043B\u0430", verb: "\u0434\u0430 \u0441\u044A\u0434\u044A\u0440\u0436\u0430" },
@@ -8092,7 +8322,7 @@ function bg_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/bn.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/bn.js
 var error5 = () => {
   const Sizable = {
     string: { unit: "\u0985\u0995\u09CD\u09B7\u09B0", verb: "\u09A5\u09BE\u0995\u09A4\u09C7 \u09B9\u09AC\u09C7" },
@@ -8206,7 +8436,7 @@ function bn_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/ca.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/ca.js
 var error6 = () => {
   const Sizable = {
     string: { unit: "car\xE0cters", verb: "contenir" },
@@ -8320,7 +8550,7 @@ function ca_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/ckb.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/ckb.js
 var error7 = () => {
   const Sizable = {
     string: { unit: "\u067E\u06CC\u062A", verb: "\u0628\u06CE\u062A" },
@@ -8453,7 +8683,7 @@ function ckb_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/cs.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/cs.js
 var error8 = () => {
   const Sizable = {
     string: { unit: "znak\u016F", verb: "m\xEDt" },
@@ -8570,7 +8800,7 @@ function cs_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/da.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/da.js
 var error9 = () => {
   const Sizable = {
     string: { unit: "tegn", verb: "havde" },
@@ -8691,7 +8921,7 @@ function da_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/de.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/de.js
 var error10 = () => {
   const Sizable = {
     string: { unit: "Zeichen", verb: "zu haben" },
@@ -8805,7 +9035,7 @@ function de_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/el.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/el.js
 var error11 = () => {
   const Sizable = {
     string: { unit: "\u03C7\u03B1\u03C1\u03B1\u03BA\u03C4\u03AE\u03C1\u03B5\u03C2", verb: "\u03BD\u03B1 \u03AD\u03C7\u03B5\u03B9" },
@@ -8918,7 +9148,7 @@ function el_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/en.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/en.js
 var error12 = () => {
   const Sizable = {
     string: { unit: "characters", verb: "to have" },
@@ -9043,7 +9273,7 @@ function en_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/eo.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/eo.js
 var error13 = () => {
   const Sizable = {
     string: { unit: "karaktrojn", verb: "havi" },
@@ -9158,7 +9388,7 @@ function eo_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/es.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/es.js
 var error14 = () => {
   const Sizable = {
     string: { unit: "caracteres", verb: "tener" },
@@ -9295,7 +9525,7 @@ function es_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/fa.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/fa.js
 var error15 = () => {
   const Sizable = {
     string: { unit: "\u06A9\u0627\u0631\u0627\u06A9\u062A\u0631", verb: "\u062F\u0627\u0634\u062A\u0647 \u0628\u0627\u0634\u062F" },
@@ -9415,7 +9645,7 @@ function fa_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/fi.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/fi.js
 var error16 = () => {
   const Sizable = {
     string: { unit: "merkki\xE4", subject: "merkkijonon" },
@@ -9533,7 +9763,7 @@ function fi_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/fr.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/fr.js
 var error17 = () => {
   const Sizable = {
     string: { unit: "caract\xE8res", verb: "avoir" },
@@ -9663,7 +9893,7 @@ function fr_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/fr-CA.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/fr-CA.js
 var error18 = () => {
   const Sizable = {
     string: { unit: "caract\xE8res", verb: "avoir" },
@@ -9776,7 +10006,7 @@ function fr_CA_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/gu.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/gu.js
 var error19 = () => {
   const Sizable = {
     string: { unit: "\u0A85\u0A95\u0ACD\u0AB7\u0AB0", verb: "\u0AB9\u0ACB\u0AB5\u0ABE \u0A9C\u0ACB\u0A88\u0A8F" },
@@ -9890,7 +10120,7 @@ function gu_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/he.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/he.js
 var error20 = () => {
   const TypeNames = {
     string: { label: "\u05DE\u05D7\u05E8\u05D5\u05D6\u05EA", gender: "f" },
@@ -10092,7 +10322,7 @@ function he_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/hi.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/hi.js
 var error21 = () => {
   const Sizable = {
     string: { unit: "\u0905\u0915\u094D\u0937\u0930", verb: "\u0930\u0916\u0928\u0947 \u0915\u0947 \u0932\u093F\u090F" },
@@ -10204,7 +10434,7 @@ function hi_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/hr.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/hr.js
 var error22 = () => {
   const Sizable = {
     string: { unit: "znakova", verb: "imati" },
@@ -10331,7 +10561,7 @@ function hr_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/hu.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/hu.js
 var error23 = () => {
   const Sizable = {
     string: { unit: "karakter", verb: "legyen" },
@@ -10445,7 +10675,7 @@ function hu_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/hy.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/hy.js
 function getArmenianPlural(count, one, many) {
   return Math.abs(count) === 1 ? one : many;
 }
@@ -10604,7 +10834,7 @@ function hy_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/id.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/id.js
 var error25 = () => {
   const Sizable = {
     string: { unit: "karakter", verb: "memiliki" },
@@ -10716,7 +10946,7 @@ function id_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/is.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/is.js
 var error26 = () => {
   const Sizable = {
     string: { unit: "stafi", verb: "a\xF0 hafa" },
@@ -10831,7 +11061,7 @@ function is_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/it.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/it.js
 var error27 = () => {
   const Sizable = {
     string: { unit: "caratteri", verb: "avere" },
@@ -10945,7 +11175,7 @@ function it_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/ja.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/ja.js
 var error28 = () => {
   const Sizable = {
     string: { unit: "\u6587\u5B57", verb: "\u3067\u3042\u308B" },
@@ -11058,7 +11288,7 @@ function ja_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/ka.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/ka.js
 var error29 = () => {
   const Sizable = {
     string: { unit: "\u10E1\u10D8\u10DB\u10D1\u10DD\u10DA\u10DD", verb: "\u10E3\u10DC\u10D3\u10D0 \u10E8\u10D4\u10D8\u10EA\u10D0\u10D5\u10D3\u10D4\u10E1" },
@@ -11176,7 +11406,7 @@ function ka_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/km.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/km.js
 var error30 = () => {
   const Sizable = {
     string: { unit: "\u178F\u17BD\u17A2\u1780\u17D2\u179F\u179A", verb: "\u1782\u17BD\u179A\u1798\u17B6\u1793" },
@@ -11292,12 +11522,12 @@ function km_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/kh.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/kh.js
 function kh_default() {
   return km_default();
 }
 
-// ../../node_modules/zod/v4/locales/kn.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/kn.js
 var error31 = () => {
   const Sizable = {
     string: { unit: "\u0C85\u0C95\u0CCD\u0CB7\u0CB0\u0C97\u0CB3\u0CC1", verb: "\u0CB9\u0CCA\u0C82\u0CA6\u0CB2\u0CC1" },
@@ -11413,7 +11643,7 @@ function kn_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/ko.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/ko.js
 var error32 = () => {
   const Sizable = {
     string: { unit: "\uBB38\uC790", verb: "to have" },
@@ -11530,7 +11760,7 @@ function ko_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/lt.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/lt.js
 var capitalizeFirstCharacter = (text) => {
   return text.charAt(0).toUpperCase() + text.slice(1);
 };
@@ -11738,7 +11968,7 @@ function lt_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/mk.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/mk.js
 var error34 = () => {
   const Sizable = {
     string: { unit: "\u0437\u043D\u0430\u0446\u0438", verb: "\u0434\u0430 \u0438\u043C\u0430\u0430\u0442" },
@@ -11853,7 +12083,7 @@ function mk_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/ms.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/ms.js
 var error35 = () => {
   const Sizable = {
     string: { unit: "aksara", verb: "mempunyai" },
@@ -11966,7 +12196,7 @@ function ms_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/ne.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/ne.js
 var error36 = () => {
   const Sizable = {
     string: { unit: "\u0905\u0915\u094D\u0937\u0930", verb: "\u0939\u0941\u0928\u0941\u092A\u0930\u094D\u091B" },
@@ -12078,7 +12308,7 @@ function ne_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/nl.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/nl.js
 var error37 = () => {
   const Sizable = {
     string: { unit: "tekens", verb: "heeft" },
@@ -12194,7 +12424,7 @@ function nl_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/nn.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/nn.js
 var error38 = () => {
   const Sizable = {
     string: { unit: "teikn", verb: "\xE5 ha" },
@@ -12308,7 +12538,7 @@ function nn_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/no.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/no.js
 var error39 = () => {
   const Sizable = {
     string: { unit: "tegn", verb: "\xE5 ha" },
@@ -12422,7 +12652,7 @@ function no_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/ota.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/ota.js
 var error40 = () => {
   const Sizable = {
     string: { unit: "harf", verb: "olmal\u0131d\u0131r" },
@@ -12537,7 +12767,7 @@ function ota_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/ps.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/ps.js
 var error41 = () => {
   const Sizable = {
     string: { unit: "\u062A\u0648\u06A9\u064A", verb: "\u0648\u0644\u0631\u064A" },
@@ -12657,7 +12887,7 @@ function ps_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/pl.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/pl.js
 var error42 = () => {
   const Sizable = {
     string: { unit: "znak\xF3w", verb: "mie\u0107" },
@@ -12772,7 +13002,7 @@ function pl_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/pt.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/pt.js
 var error43 = () => {
   const Sizable = {
     string: { unit: "caracteres" },
@@ -12916,7 +13146,7 @@ function pt_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/pt-BR.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/pt-BR.js
 var error44 = () => {
   const Sizable = {
     string: { unit: "caracteres" },
@@ -13061,7 +13291,7 @@ function pt_BR_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/ro.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/ro.js
 var error45 = () => {
   const Sizable = {
     string: { unit: "caractere", verb: "s\u0103 aib\u0103" },
@@ -13184,7 +13414,7 @@ function ro_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/ru.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/ru.js
 function getRussianPlural(count, one, few, many) {
   const absCount = Math.abs(count);
   const lastDigit = absCount % 10;
@@ -13353,7 +13583,7 @@ function ru_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/sk.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/sk.js
 var error47 = () => {
   const Sizable = {
     string: { unit: "znakov", verb: "ma\u0165" },
@@ -13470,7 +13700,7 @@ function sk_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/sl.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/sl.js
 var error48 = () => {
   const Sizable = {
     string: { unit: "znakov", verb: "imeti" },
@@ -13585,7 +13815,7 @@ function sl_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/sv.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/sv.js
 var error49 = () => {
   const Sizable = {
     string: { unit: "tecken", verb: "att ha" },
@@ -13701,7 +13931,7 @@ function sv_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/ta.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/ta.js
 var error50 = () => {
   const Sizable = {
     string: { unit: "\u0B8E\u0BB4\u0BC1\u0BA4\u0BCD\u0BA4\u0BC1\u0B95\u0BCD\u0B95\u0BB3\u0BCD", verb: "\u0B95\u0BCA\u0BA3\u0BCD\u0B9F\u0BBF\u0BB0\u0BC1\u0B95\u0BCD\u0B95 \u0BB5\u0BC7\u0BA3\u0BCD\u0B9F\u0BC1\u0BAE\u0BCD" },
@@ -13817,7 +14047,7 @@ function ta_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/tg.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/tg.js
 var error51 = () => {
   const Sizable = {
     string: { unit: "\u0430\u043B\u043E\u043C\u0430\u0442", verb: "\u0434\u043E\u0448\u0442\u0430 \u0431\u043E\u0448\u0430\u0434" },
@@ -13934,7 +14164,7 @@ function tg_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/th.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/th.js
 var error52 = () => {
   const Sizable = {
     string: { unit: "\u0E15\u0E31\u0E27\u0E2D\u0E31\u0E01\u0E29\u0E23", verb: "\u0E04\u0E27\u0E23\u0E21\u0E35" },
@@ -14050,7 +14280,7 @@ function th_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/tk.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/tk.js
 var error53 = () => {
   const Sizable = {
     string: { unit: "simwol", verb: "bolmaly" },
@@ -14158,7 +14388,7 @@ function tk_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/tr.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/tr.js
 var error54 = () => {
   const Sizable = {
     string: { unit: "karakter", verb: "olmal\u0131" },
@@ -14269,7 +14499,7 @@ function tr_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/uk.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/uk.js
 var error55 = () => {
   const Sizable = {
     string: { unit: "\u0441\u0438\u043C\u0432\u043E\u043B\u0456\u0432", verb: "\u043C\u0430\u0442\u0438\u043C\u0435" },
@@ -14383,12 +14613,12 @@ function uk_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/ua.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/ua.js
 function ua_default() {
   return uk_default();
 }
 
-// ../../node_modules/zod/v4/locales/ur.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/ur.js
 var error56 = () => {
   const Sizable = {
     string: { unit: "\u062D\u0631\u0648\u0641", verb: "\u06C1\u0648\u0646\u0627" },
@@ -14504,7 +14734,7 @@ function ur_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/uz.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/uz.js
 var error57 = () => {
   const Sizable = {
     string: { unit: "belgi", verb: "bo\u2018lishi kerak" },
@@ -14618,7 +14848,7 @@ function uz_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/vi.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/vi.js
 var error58 = () => {
   const Sizable = {
     string: { unit: "k\xFD t\u1EF1", verb: "c\xF3" },
@@ -14732,7 +14962,7 @@ function vi_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/zh-CN.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/zh-CN.js
 var error59 = () => {
   const Sizable = {
     string: { unit: "\u5B57\u7B26", verb: "\u5305\u542B" },
@@ -14847,7 +15077,7 @@ function zh_CN_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/zh-TW.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/zh-TW.js
 var error60 = () => {
   const Sizable = {
     string: { unit: "\u5B57\u5143", verb: "\u64C1\u6709" },
@@ -14960,7 +15190,7 @@ function zh_TW_default() {
   };
 }
 
-// ../../node_modules/zod/v4/locales/yo.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/locales/yo.js
 var error61 = () => {
   const Sizable = {
     string: { unit: "\xE0mi", verb: "n\xED" },
@@ -15073,7 +15303,7 @@ function yo_default() {
   };
 }
 
-// ../../node_modules/zod/v4/core/registries.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/core/registries.js
 var _a2;
 var $output = /* @__PURE__ */ Symbol("ZodOutput");
 var $input = /* @__PURE__ */ Symbol("ZodInput");
@@ -15123,7 +15353,7 @@ function registry() {
 (_a2 = globalThis).__zod_globalRegistry ?? (_a2.__zod_globalRegistry = registry());
 var globalRegistry = globalThis.__zod_globalRegistry;
 
-// ../../node_modules/zod/v4/core/compile.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/core/compile.js
 var INVALID = Symbol.for("zod.compile.invalid");
 var FALLBACK_FLAG = Symbol.for("zod.compile.fallback");
 var ZodCompileAsyncError = class extends Error {
@@ -16163,9 +16393,15 @@ function generateNullableCheck(doc, ctx, schema, accessor, buildsValue = true) {
   doc.write(`}`);
   return outputVar;
 }
+function generateSizeGate(doc, schema, size) {
+  for (const [max, check2] of sizeCaps(schema._zod.def.checks)) {
+    doc.write(`if (${size} > ${numericOperand(max, check2._zod.def.check)}) return INVALID;`);
+  }
+}
 function generateArrayCheck(doc, ctx, schema, accessor, buildsValue = true) {
   const def = schema._zod.def;
   doc.write(`if (!Array.isArray(${accessor})) return INVALID;`);
+  generateSizeGate(doc, schema, `${accessor}.length`);
   const outputVar = buildsValue ? newVar(ctx) : null;
   const iVar = newVar(ctx);
   const elemVar = newVar(ctx);
@@ -16565,6 +16801,7 @@ function literalPropertyKey(ctx, key) {
 function generateMapCheck(doc, ctx, schema, accessor) {
   const def = schema._zod.def;
   doc.write(`if (!(${accessor} instanceof Map)) return INVALID;`);
+  generateSizeGate(doc, schema, `${accessor}.size`);
   const outputVar = newVar(ctx);
   const kVar = newVar(ctx);
   const valVar = newVar(ctx);
@@ -16581,6 +16818,7 @@ function generateMapCheck(doc, ctx, schema, accessor) {
 function generateSetCheck(doc, ctx, schema, accessor) {
   const def = schema._zod.def;
   doc.write(`if (!(${accessor} instanceof Set)) return INVALID;`);
+  generateSizeGate(doc, schema, `${accessor}.size`);
   const outputVar = newVar(ctx);
   const valVar = newVar(ctx);
   doc.write(`const ${outputVar} = new Set();`);
@@ -16725,7 +16963,7 @@ function generateTransformCheck(doc, ctx, schema, accessor) {
   return accessor;
 }
 
-// ../../node_modules/zod/v4/core/api.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/core/api.js
 function snapshotChecks(def) {
   if (def.checks)
     def.checks = [...def.checks];
@@ -17784,7 +18022,7 @@ function _stringFormat(Class2, format, fnOrRegex, _params = {}) {
   return inst;
 }
 
-// ../../node_modules/zod/v4/core/to-json-schema.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/core/to-json-schema.js
 function assignProps(target, ...sources) {
   for (const source of sources) {
     for (const key of Reflect.ownKeys(source)) {
@@ -18314,7 +18552,7 @@ var createStandardJSONSchemaMethod = (schema, io, processors = {}) => (params) =
   return finalize(ctx, schema);
 };
 
-// ../../node_modules/zod/v4/core/json-schema-processors.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/core/json-schema-processors.js
 var narrowMin = (agg, key, value) => {
   if (agg[key] === void 0 || value > agg[key])
     agg[key] = value;
@@ -19062,7 +19300,7 @@ function toJSONSchema(input2, params) {
   return finalize(ctx, input2);
 }
 
-// ../../node_modules/zod/v4/core/json-schema-generator.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/core/json-schema-generator.js
 var JSONSchemaGenerator = class {
   /** @deprecated Access via ctx instead */
   get metadataRegistry() {
@@ -19140,10 +19378,10 @@ var JSONSchemaGenerator = class {
   }
 };
 
-// ../../node_modules/zod/v4/core/json-schema.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/core/json-schema.js
 var json_schema_exports = {};
 
-// ../../node_modules/zod/v4/classic/schemas.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/classic/schemas.js
 var schemas_exports2 = {};
 __export(schemas_exports2, {
   ZodAny: () => ZodAny,
@@ -19324,7 +19562,7 @@ __export(schemas_exports2, {
   xor: () => xor
 });
 
-// ../../node_modules/zod/v4/classic/checks.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/classic/checks.js
 var checks_exports2 = {};
 __export(checks_exports2, {
   endsWith: () => _endsWith,
@@ -19359,7 +19597,7 @@ __export(checks_exports2, {
   uppercase: () => _uppercase
 });
 
-// ../../node_modules/zod/v4/classic/errors.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/classic/errors.js
 var _installedErrorProtos = /* @__PURE__ */ new WeakSet([Object.prototype, Error.prototype]);
 function _lazyMethod(proto, key, make) {
   Object.defineProperty(proto, key, {
@@ -19405,7 +19643,7 @@ var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, void 0
   Parent: Error
 });
 
-// ../../node_modules/zod/v4/classic/parse.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/classic/parse.js
 var parse2 = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync2 = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse2 = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -19419,7 +19657,7 @@ var safeDecode2 = /* @__PURE__ */ _safeDecode(ZodRealError);
 var safeEncodeAsync2 = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 var safeDecodeAsync2 = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
-// ../../node_modules/zod/v4/classic/schemas.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/classic/schemas.js
 function _ensureDefaultLocale() {
   if (!globalConfig.localeError)
     config(en_default());
@@ -20884,7 +21122,7 @@ function preprocess(fn, schema) {
   });
 }
 
-// ../../node_modules/zod/v4/classic/compat.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/classic/compat.js
 var ZodIssueCode = {
   invalid_type: "invalid_type",
   too_big: "too_big",
@@ -20910,7 +21148,7 @@ var ZodFirstPartyTypeKind;
 /* @__PURE__ */ (function(ZodFirstPartyTypeKind2) {
 })(ZodFirstPartyTypeKind || (ZodFirstPartyTypeKind = {}));
 
-// ../../node_modules/zod/v4/classic/iso.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/classic/iso.js
 var iso_exports = {};
 __export(iso_exports, {
   ZodISODate: () => ZodISODate,
@@ -20935,7 +21173,7 @@ function duration2(params) {
   return _isoDuration(ZodISODuration, params);
 }
 
-// ../../node_modules/zod/v4/classic/from-json-schema.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/classic/from-json-schema.js
 var z = {
   ...schemas_exports2,
   ...checks_exports2,
@@ -21668,7 +21906,7 @@ function fromJSONSchema(schema, params) {
   return convertSchema(normalized, ctx);
 }
 
-// ../../node_modules/zod/v4/core/visit.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/core/visit.js
 var RESOLVING = Symbol("z.visit/resolving");
 function visit(schema, fnOrHandlers) {
   const fn = typeof fnOrHandlers === "function" ? fnOrHandlers : (node2, rewritten) => {
@@ -21823,7 +22061,7 @@ function visit(schema, fnOrHandlers) {
   return run(schema);
 }
 
-// ../../node_modules/zod/v4/classic/deep-partial.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/classic/deep-partial.js
 function deepPartial(schema) {
   return visit(schema, {
     object: (s) => s.partial(),
@@ -21835,7 +22073,7 @@ function deepPartial(schema) {
   });
 }
 
-// ../../node_modules/zod/v4/classic/in-out.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/classic/in-out.js
 function withChecks(side, checks) {
   if (!checks?.length)
     return side;
@@ -21865,7 +22103,7 @@ function output(schema) {
   });
 }
 
-// ../../node_modules/zod/v4/classic/coerce.js
+// ../../../../node_modules/.pnpm/zod@4.6.6/node_modules/zod/v4/classic/coerce.js
 var coerce_exports = {};
 __export(coerce_exports, {
   bigint: () => bigint3,
@@ -22511,7 +22749,7 @@ function installSearchNudge(ctx) {
   const onPostExecute = async (exec, result, next) => {
     const decision = await next();
     if (decision.kind !== "accept" || Object.hasOwn(decision, "value")) return decision;
-    if (exec.name !== "bash") return decision;
+    if (exec.name !== "bash" && exec.name !== "pwsh") return decision;
     const sessionId = sessionIdOf(exec.agent);
     if (sessionId === void 0 || searchUsed.has(sessionId) || nudged.has(sessionId)) return decision;
     const command = exec.arguments?.command;
@@ -22909,7 +23147,7 @@ var PATH_ARG_KEYS = [
   "dir",
   "directory"
 ];
-var PRIVILEGE_ESCALATORS = /* @__PURE__ */ new Set(["sudo", "su", "doas", "pkexec"]);
+var PRIVILEGE_ESCALATORS = /* @__PURE__ */ new Set(["sudo", "su", "doas", "pkexec", "runas"]);
 var EXFILTRATORS = /* @__PURE__ */ new Set(["scp", "sftp", "ftp", "lftp", "nc", "ncat", "socat", "telnet", "sshpass"]);
 var FS_PATH_TOOLS = /* @__PURE__ */ new Set([
   "read",
@@ -22977,7 +23215,7 @@ function delegatedChildOf(agent) {
 }
 function commandOf(input2) {
   if (input2.command !== void 0 && input2.command.trim() !== "") return input2.command;
-  return input2.toolName === "bash" && typeof input2.args?.command === "string" ? input2.args.command : void 0;
+  return isShellToolName(input2.toolName) && typeof input2.args?.command === "string" ? input2.args.command : void 0;
 }
 function pathArguments(args) {
   if (args === void 0) return [];
@@ -22998,12 +23236,31 @@ function isOutsideWorkspace(path, cwd) {
   return rel === ".." || rel.startsWith(`..${"/"}`) || isAbsolute2(rel);
 }
 function baseName2(word) {
-  return word.slice(word.lastIndexOf("/") + 1);
+  return word.slice(Math.max(word.lastIndexOf("/"), word.lastIndexOf("\\")) + 1);
 }
 function deleteRailOf(argv) {
   const argv0 = baseName2(argv[0] ?? "");
-  if (argv0 === "rmdir") return "directory-delete";
-  if (argv0 !== "rm") return void 0;
+  const lower = argv0.toLowerCase();
+  if (lower === "rmdir") return "directory-delete";
+  if (lower === "rd") {
+    return argv.slice(1).some((token) => /^[\/-][sq]$/i.test(token)) ? "recursive-delete" : "directory-delete";
+  }
+  if (lower === "del" || lower === "erase") {
+    const tokens = argv.slice(1).map((token) => token.toLowerCase());
+    return tokens.some((token) => token === "/s" || token === "-recurse") ? "recursive-delete" : "force-delete";
+  }
+  if (lower === "clear-content" || lower === "remove-itemproperty" || lower === "clear-item") return "force-delete";
+  if (lower === "remove-item" || lower === "ri") {
+    let recursive3 = false;
+    let force2 = false;
+    for (const token of argv.slice(1)) {
+      const flag = token.toLowerCase();
+      if (flag === "-recurse" || flag === "-r" || /^-recur(?:se)?$/.test(flag)) recursive3 = true;
+      else if (flag === "-force" || flag === "-fo" || flag === "-f") force2 = true;
+    }
+    return recursive3 ? "recursive-delete" : force2 ? "force-delete" : void 0;
+  }
+  if (lower !== "rm") return void 0;
   let recursive2 = false;
   let force = false;
   for (const token of argv.slice(1)) {
@@ -23031,6 +23288,9 @@ function isRemoteTarget(token) {
 }
 function isPipeToShell(command) {
   if (/\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh(?:\s|$)/.test(command)) return true;
+  if (/\|\s*(?:pwsh|powershell)(?:\.exe)?(?:\s|$)/i.test(command)) return true;
+  if (/\|\s*(?:cmd(?:\.exe)?\s+[\/-][ck])\b/i.test(command)) return true;
+  if (/\|\s*(?:iex|invoke-expression)\b/i.test(command)) return true;
   if (/\|\s*(?:python[0-9.]*|perl|ruby|node|deno|bun|php)(?:\s|$)/.test(command)) return true;
   return /(?:ba|z|da|k)?sh\s+<\(|(?:python[0-9.]*|node)\s+<\(/.test(command);
 }
@@ -23048,36 +23308,43 @@ function railOfBash(command, depth = 0) {
     const sub = stripEnvPrefixes(rawSub).trim();
     if (sub === "") continue;
     const rawArgv0 = baseName2(sub.split(/\s+/)[0] ?? "");
-    if (PRIVILEGE_ESCALATORS.has(rawArgv0)) return { rail: "privilege-escalation", evidence: sub };
+    const rawArgv0Lower = rawArgv0.toLowerCase();
+    if (PRIVILEGE_ESCALATORS.has(rawArgv0Lower)) return { rail: "privilege-escalation", evidence: sub };
     const effective = effectiveCommandText(sub);
     const argv = effective.split(/\s+/);
     if (argv.length > 0) argv[0] = baseName2(argv[0] ?? "");
-    const argv0 = argv[0] ?? "";
+    const argv0 = (argv[0] ?? "").toLowerCase();
     if (PRIVILEGE_ESCALATORS.has(argv0)) return { rail: "privilege-escalation", evidence: sub };
     const deleteRail = deleteRailOf(argv);
     if (deleteRail !== void 0) return { rail: deleteRail, evidence: sub };
     if (argv0 === "find" && /(?:^|\s)(?:-delete|-exec(?:dir)?\s+rm\b)/.test(effective)) return { rail: "recursive-delete", evidence: sub };
     if (argv0 === "rsync" && /(?:^|\s)--delete\b/.test(effective)) return { rail: "recursive-delete", evidence: sub };
+    if (argv0 === "format" || argv0 === "format-volume" || argv0 === "diskpart") return { rail: "recursive-delete", evidence: sub };
     if (argv0 === "git" && isHistoryRewrite(argv)) return { rail: "history-rewrite", evidence: sub };
     if (EXFILTRATORS.has(argv0)) return { rail: "exfiltration", evidence: sub };
     if (argv0 === "rsync" && argv.slice(1).some(isRemoteTarget)) return { rail: "exfiltration", evidence: sub };
-    if (argv0 === "curl" && argv.slice(1).some((token) => token === "-T" || token === "--upload-file" || token.startsWith("--upload-file="))) {
+    if ((argv0 === "curl" || argv0 === "curl.exe") && argv.slice(1).some((token) => token === "-T" || token === "--upload-file" || token.startsWith("--upload-file="))) {
       return { rail: "exfiltration", evidence: sub };
     }
-    if (argv0 === "wget" && argv.slice(1).some((token) => token === "--post-file" || token === "--body-file")) {
+    if ((argv0 === "wget" || argv0 === "wget.exe") && argv.slice(1).some((token) => token === "--post-file" || token === "--body-file")) {
       return { rail: "exfiltration", evidence: sub };
+    }
+    if (argv0 === "invoke-webrequest" || argv0 === "iwr" || argv0 === "invoke-restmethod" || argv0 === "irm") {
+      if (argv.slice(1).some((token) => /^-(?:infile|body)$/i.test(token) || /^-method$/i.test(token))) {
+        return { rail: "exfiltration", evidence: sub };
+      }
     }
     if ((argv0 === "docker" || argv0 === "podman") && argv[1] === "push") return { rail: "exfiltration", evidence: sub };
   }
   return void 0;
 }
 function railHitOf(input2) {
-  const command = input2.command ?? (input2.toolName === "bash" && typeof input2.args?.command === "string" ? input2.args.command : void 0);
+  const command = input2.command ?? (isShellToolName(input2.toolName) && typeof input2.args?.command === "string" ? input2.args.command : void 0);
   if (command !== void 0 && command.trim() !== "") {
     const commandRail = railOfBash(command);
     if (commandRail !== void 0) return commandRail;
   }
-  if (input2.toolName === "bash") return void 0;
+  if (isShellToolName(input2.toolName)) return void 0;
   if (!FS_PATH_TOOLS.has(input2.toolName)) return void 0;
   for (const path of pathArguments(input2.args)) {
     const credential = credentialPathOf(path);
@@ -23087,7 +23354,7 @@ function railHitOf(input2) {
   return void 0;
 }
 function recommendationOf(input2) {
-  const paths = input2.toolName === "bash" ? [] : pathArguments(input2.args);
+  const paths = isShellToolName(input2.toolName) ? [] : pathArguments(input2.args);
   if (paths.length === 0) return "no filesystem path named";
   return "inside the workspace, looks safe";
 }
@@ -25774,7 +26041,7 @@ ${rows.map(renderMountRow).join("\n")}`;
       return { kind: "deny", reason: compressorDenial };
     }
     const config3 = readPermissionConfig();
-    const isBash = exec.name === "bash";
+    const isBash = exec.name === "bash" || exec.name === "pwsh";
     const customSeam = !isBash && exec.name.startsWith("custom_") ? ctx.get("customToolCommands") : void 0;
     const agentSessionId = exec.agent?.id;
     const execSessionId = typeof agentSessionId === "string" ? agentSessionId : typeof execSession?.id === "string" ? execSession.id : void 0;

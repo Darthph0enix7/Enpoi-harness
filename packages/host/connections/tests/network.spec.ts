@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { NetworkInterfaceInfo } from 'node:os'
-import { detectLanAddresses, lanListenerAddresses } from '../src/network.ts'
+import { detectLanAddresses, lanListenerAddresses, parseWindowsDefaultRouteInterface } from '../src/network.ts'
 
 function entry(address: string, family: 'IPv4' | 'IPv6' = 'IPv4', internal = false): NetworkInterfaceInfo {
   return { address, netmask: family === 'IPv4' ? '255.255.255.0' : 'ffff:ffff:ffff:ffff::', family, mac: '00:00:00:00:00:00', internal, cidr: null } as NetworkInterfaceInfo
@@ -24,12 +24,41 @@ describe('LAN address discovery', () => {
     expect(found.ipv6).toEqual([])
   })
 
-  it('falls back to any usable non-loopback interface', () => {
+  it('filters Windows default-route interfaces by alias or local address', () => {
+    const byAlias = detectLanAddresses({
+      platform: 'win32',
+      interfaces: () => interfaces,
+      win32DefaultInterface: () => 'eth0',
+    })
+    expect(byAlias.ipv4).toEqual(['192.168.1.50'])
+    // netsh reports the local interface IP; resolve it to the adapter.
+    const byAddress = detectLanAddresses({
+      platform: 'win32',
+      interfaces: () => interfaces,
+      win32DefaultInterface: () => '10.0.0.7',
+    })
+    expect(byAddress.ipv4).toEqual(['10.0.0.7'])
+    expect(byAddress.ipv6).toEqual(['2001:db8::7'])
+  })
+
+  it('falls back to any usable non-loopback interface without a default route', () => {
     const found = detectLanAddresses({
       platform: 'win32',
       interfaces: () => interfaces,
+      win32DefaultInterface: () => undefined,
     })
     expect(found.ipv4).toEqual(['192.168.1.50', '10.0.0.7'])
+  })
+
+  it('parses PowerShell and netsh default-route output', () => {
+    expect(parseWindowsDefaultRouteInterface('Wi-Fi\r\n')).toBe('Wi-Fi')
+    expect(parseWindowsDefaultRouteInterface('vEthernet (WSL (Hyper-V firewall))\n')).toBe('vEthernet (WSL (Hyper-V firewall))')
+    expect(parseWindowsDefaultRouteInterface([
+      'Active Routes:',
+      'Network Destination        Netmask          Gateway       Interface  Metric',
+      '          0.0.0.0          0.0.0.0      192.168.1.1     192.168.1.50     25',
+    ].join('\n'))).toBe('192.168.1.50')
+    expect(parseWindowsDefaultRouteInterface('')).toBeUndefined()
   })
 
   it('adds LAN listeners only for a loopback primary', () => {

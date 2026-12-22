@@ -578,9 +578,18 @@ function parseScalar(text: string, line: number): unknown {
 
 function unquote(text: string): string {
   if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
-    return text.slice(1, -1).replace(/\\(["\\nt])/gu, (_match, escape: string) => {
+    const inner = text.slice(1, -1)
+    // Windows path spellings (drive-qualified `C:\...` or a leading UNC
+    // backslash): keep single backslashes literal so `"C:\new\app"` and
+    // `"C:\temp\foo"` are not corrupted into newline/tab characters. Doubled
+    // backslashes (proper YAML/JSON escaping from the generator) collapse.
+    if (/^(?:[A-Za-z]:[\\/]|\\)/u.test(inner)) {
+      return inner.replace(/\\\\/gu, '\\').replace(/\\"/gu, '"')
+    }
+    return inner.replace(/\\(["\\ntr])/gu, (_match, escape: string) => {
       if (escape === 'n') return '\n'
       if (escape === 't') return '\t'
+      if (escape === 'r') return '\r'
       return escape
     })
   }

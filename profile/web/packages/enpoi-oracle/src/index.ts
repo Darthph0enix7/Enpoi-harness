@@ -1669,7 +1669,7 @@ async function consult(
 export const EVIDENCE_CHILD_DENY = [
   'send_message', 'oracle_review', 'request_evidence', 'dispatch_task', 'subagent', 'subagent_fork',
   'subagent_codex', 'subagent_claude_code', 'roundtable', 'chorus', 'council_register',
-  'bash', 'edit', 'write', 'str_replace_editor', 'todo_write', 'plan_mode', 'goal',
+  'bash', 'pwsh', 'edit', 'write', 'str_replace_editor', 'todo_write', 'plan_mode', 'goal',
   'create_goal', 'get_goal', 'update_goal', 'exit_plan_mode', 'ralph',
   'job_output', 'job_list', 'job_kill', 'skill', 'ask_user_question', 'memory_save',
   'memory_search', 'memory_get', 'memory_rescind', 'memory_confirm', 'interrupt_agent', 'list_agents', 'wait_agent',

@@ -176,10 +176,11 @@ it('commandcode descriptions keep the vendor gate, adapter, migration, and quota
 it('the freellmapi desktop-download steps resolve the one named release feed the manifest declares', () => {
   const manifest = manifestById('freellmapi')!
   expect(manifest.releasesApi).toBe('https://api.github.com/repos/tashfeenahmed/freellmapi/releases/latest')
-  for (const platform of ['darwin', 'win32'] as const) {
-    const download = resolveHeavyInstall(manifest.local, platform).steps[0]!
-    expect(download.command, platform).toContain(`curl -fsSL ${manifest.releasesApi!}`)
-  }
+  const darwinDownload = resolveHeavyInstall(manifest.local, 'darwin').steps[0]!
+  expect(darwinDownload.command).toContain(`curl -fsSL ${manifest.releasesApi!}`)
+  // Windows steps are native PowerShell (no Git Bash / /bin/bash assumption).
+  const winDownload = resolveHeavyInstall(manifest.local, 'win32').steps[0]!
+  expect(winDownload.command).toContain(`Invoke-RestMethod -Uri '${manifest.releasesApi!}'`)
 })
 
 it('freellmapi installs are platform-keyed and fall back to the Docker path', () => {
@@ -194,12 +195,13 @@ it('freellmapi installs are platform-keyed and fall back to the Docker path', ()
   expect(darwin.steps[0]!.command).toContain('.dmg')
   expect(darwin.steps.map(step => step.command).join('\n')).toContain('"port":3002')
   const win32 = resolveHeavyInstall(local, 'win32')
-  expect(win32.deps).toEqual(['Windows 10+', 'Git Bash (the install steps run through bash)'])
+  expect(win32.deps).toEqual(['Windows 10+', 'PowerShell (powershell.exe or pwsh)'])
   expect(win32.steps[0]!.command).toContain('.exe')
-  // An empty asset match must fail the step before xargs ever runs.
-  expect(win32.steps[0]!.command).toContain('freellmapi-setup-url')
-  expect(win32.steps[0]!.command).toContain('test -s "{home}/Downloads/freellmapi-setup-url"')
+  // An empty asset match fails the PowerShell step before any download.
+  expect(win32.steps[0]!.command).toContain("Where-Object { $_.name -like '*.exe' }")
+  expect(win32.steps[0]!.command).toContain('if (-not $asset)')
   expect(win32.steps[0]!.command).toContain('no .exe in the latest release')
+  expect(win32.steps.map(step => step.command).join('\n')).not.toContain('/bin/bash')
   const unknown = resolveHeavyInstall(local, 'freebsd')
   expect(unknown.label).toBe(local.label)
   expect(unknown.steps[0]!.command).toContain('git clone')
@@ -445,7 +447,7 @@ it('flags an install variant whose declared runtime contradicts its steps', () =
 
 it('every rendered install and removal step parses as bash', () => {
   for (const manifest of HEAVY_MANIFESTS) {
-    for (const platform of ['linux', 'darwin', 'win32', 'freebsd'] as const) {
+    for (const platform of ['linux', 'darwin', 'freebsd'] as const) {
       for (const step of resolveHeavyInstall(manifest.local, platform).steps) {
         const command = substitute(step.command, '/tmp/step-home', '/tmp/step-dsh')
         expect(
@@ -454,6 +456,10 @@ it('every rendered install and removal step parses as bash', () => {
         ).not.toThrow()
       }
     }
+    // Windows variants are native PowerShell (not bash), so they are not
+    // syntax-checked by the POSIX shell here.
+    const win32Steps = resolveHeavyInstall(manifest.local, 'win32').steps
+    for (const step of win32Steps) expect(step.command.trim(), `${manifest.id}/win32: ${step.label}`).not.toBe('')
     for (const step of manifest.removal.steps) {
       const command = substitute(step.command, '/tmp/step-home', '/tmp/step-dsh')
       expect(

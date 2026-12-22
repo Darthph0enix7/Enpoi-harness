@@ -1987,9 +1987,9 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
       return { kind: 'deny', reason: compressorDenial }
     }
     const config = readPermissionConfig()
-    const isBash = exec.name === 'bash'
+    const isBash = exec.name === 'bash' || exec.name === 'pwsh'
     // Custom tools (enpoi-custom-tools): the rendered command enters the SAME
-    // evaluator bash uses; the seam pins it to the trusted session/call identity
+    // evaluator bash/pwsh use; the seam pins it to the trusted session/call identity
     // so execution cannot fall back to a re-render after settings change.
     const customSeam = !isBash && exec.name.startsWith('custom_')
       ? ctx.get('customToolCommands') as {

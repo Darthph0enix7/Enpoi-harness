@@ -79,6 +79,7 @@ export type PolicyDecision =
  */
 export const READ_ONLY_VETO_TOOLS: readonly string[] = Object.freeze([
   'bash',
+  'pwsh',
   'edit',
   'write',
   'str_replace_editor',
@@ -96,6 +97,17 @@ export const READ_ONLY_VETO_TOOLS: readonly string[] = Object.freeze([
 
 /** Tools treated as mutations for the read-only session veto. */
 const MUTATION_TOOLS = new Set(READ_ONLY_VETO_TOOLS)
+
+/**
+ * Wire shell tools whose command text runs through the command policy ladder.
+ * On Windows the shell tool is `pwsh`; it must receive exactly the same
+ * danger-verb, opaque-executor, credential and read-only treatment as `bash`.
+ * @param toolName - the resolved wire tool name.
+ * @returns true for `bash` and `pwsh`.
+ */
+export function isShellToolName(toolName: string): boolean {
+  return toolName === 'bash' || toolName === 'pwsh'
+}
 
 /**
  * Whether an asking session runs in Full access: approval prompts disabled AND
@@ -336,6 +348,7 @@ export const SHIPPED_TOOL_DEFAULTS: Record<string, PermissionPolicy> = {
   board_read: 'allow', board_write: 'allow',
   edit: 'allow', write: 'allow',
   bash: 'ask',
+  pwsh: 'ask',
   str_replace_editor: 'ask',
   // Delivery only declares deliverables; no filesystem or network effect. An
   // unattended run must not park on the unknown-tools ask for it. Availability
@@ -513,6 +526,36 @@ export const SHIPPED_BASH_PATTERNS: BashPattern[] = [
   { pattern: 'tailscale serve reset*', policy: 'ask' },
   { pattern: 'tailscale serve clear*', policy: 'ask' },
   { pattern: 'tailscale serve *--reset*', policy: 'ask' },
+  // Windows shell parity: PowerShell/cmd destructive verbs. PowerShell command
+  // names are case-insensitive, so the matcher treats these command words
+  // case-insensitively (`Remove-Item`, `remove-item`, `REMOVE-ITEM` all match).
+  { pattern: 'Remove-Item*', policy: 'ask' },
+  { pattern: 'ri *', policy: 'ask' },
+  { pattern: 'Remove-ItemProperty*', policy: 'ask' },
+  { pattern: 'Clear-Item*', policy: 'ask' },
+  { pattern: 'Clear-Content*', policy: 'ask' },
+  { pattern: 'rd', policy: 'ask' },
+  { pattern: 'rd *', policy: 'ask' },
+  { pattern: 'del', policy: 'ask' },
+  { pattern: 'del *', policy: 'ask' },
+  { pattern: 'erase *', policy: 'ask' },
+  { pattern: 'format*', policy: 'ask' },
+  { pattern: 'format-volume*', policy: 'ask' },
+  { pattern: 'diskpart*', policy: 'ask' },
+  { pattern: 'Stop-Computer*', policy: 'ask' },
+  { pattern: 'Restart-Computer*', policy: 'ask' },
+  { pattern: 'Set-ExecutionPolicy*', policy: 'ask' },
+  { pattern: 'reg delete*', policy: 'ask' },
+  { pattern: 'reg add*', policy: 'ask' },
+  { pattern: 'sc delete*', policy: 'ask' },
+  { pattern: 'sc stop*', policy: 'ask' },
+  { pattern: 'schtasks /delete*', policy: 'ask' },
+  { pattern: 'schtasks * /delete*', policy: 'ask' },
+  { pattern: 'bcdedit*', policy: 'ask' },
+  { pattern: 'takeown*', policy: 'ask' },
+  { pattern: 'icacls*', policy: 'ask' },
+  { pattern: 'vssadmin*', policy: 'ask' },
+  { pattern: 'wevtutil cl*', policy: 'ask' },
   // The OpenCode catch-all: every command not explicitly listed runs free.
   // Only the dangerous list above asks.
   { pattern: '*', policy: 'allow' },
@@ -954,14 +997,17 @@ const SAFE_ENV_TEMPLATE = /(?:^|[\\/])\.env\.(?:example|template|sample)$/i
  * keyword scan: the credential rail is applied to actual operands and
  * redirection targets by {@link credentialOperandOf}, never to quoted prose.
  */
-const CREDENTIAL_PATH = /(?:^|[\s/'"=@])\.env(?:\.(?!example\b|template\b|sample\b)[A-Za-z0-9._-]+)?(?:$|[\s/'"])|(?:^|[\s/'"=@])\.ssh(?:\/|[\s'"]|$)|id_(?:rsa|ed25519|ecdsa)\b|\.pem\b|(?:^|[\s/'"=@])\.netrc\b|(?:^|[\s/'"=@])\.aws(?:\/|[\s'"]|$)|(?:^|[\s/'"=@])\.git-credentials\b|(?:^|[\s/'"=@])known_hosts\b|(?:^|[\s/'"=@])credentials\.json(?:$|[\s/'"])|(?:^|[\s/'"=@])\.credentials\.(?:yaml|yml)(?:$|[\s/'"])|(?:^|[\s/'"=@])auth\.json(?:$|[\s/'"])|\/\.config\/gcloud\/|\/\.kube\/config\b|\/\.docker\/config\.json\b|\/\.npmrc\b/i
+const CREDENTIAL_PATH = /(?:^|[\s/'"=@])\.env(?:\.(?!example\b|template\b|sample\b)[A-Za-z0-9._-]+)?(?:$|[\s/'"])|(?:^|[\s/'"=@])\.ssh(?:[\\/]|[\s'"]|$)|id_(?:rsa|ed25519|ecdsa)\b|\.pem\b|(?:^|[\s/'"=@])\.netrc\b|(?:^|[\s/'"=@])\.aws(?:[\\/]|[\s'"]|$)|(?:^|[\s/'"=@])\.git-credentials\b|(?:^|[\s/'"=@])known_hosts\b|(?:^|[\s/'"=@])credentials\.json(?:$|[\s/'"])|(?:^|[\s/'"=@])\.credentials\.(?:yaml|yml)(?:$|[\s/'"])|(?:^|[\s/'"=@])auth\.json(?:$|[\s/'"])|\/\.config\/gcloud\/|\/\.kube\/config\b|\/\.docker\/config\.json\b|\/\.npmrc\b|(?:^|[\s/'"=@])\.dsh(?:[\\/]|[\s'"]|$)|%USERPROFILE%|%APPDATA%|%LOCALAPPDATA%|\$env:(?:USERPROFILE|APPDATA|LOCALAPPDATA)\b|(?:^|[\s/'"=@])(?:HKLM|HKCU|HKCR|HKU|HKCC):\\?/i
 
 /** Read one path as a credential operand, or undefined when it is safe/absent. */
 export function credentialPathOf(path: string): string | undefined {
   const value = path.replace(/^['"]+|['"]+$/g, '').trim()
   if (value === '' || value.startsWith('-')) return undefined
   if (SAFE_ENV_TEMPLATE.test(value)) return undefined
-  return CREDENTIAL_PATH.test(value) ? value : undefined
+  // Match against both the raw spelling and a forward-slash normalization so
+  // Windows separators (`C:\Users\...\.ssh\id_rsa`) are recognized like POSIX
+  // paths without losing the original spelling in the returned evidence.
+  return CREDENTIAL_PATH.test(value) || CREDENTIAL_PATH.test(value.replace(/\\/g, '/')) ? value : undefined
 }
 
 /**
@@ -1013,8 +1059,10 @@ function shellWordTokens(sub: string): ShellWordToken[] {
       continue
     }
     if (ch === '\\' && i + 1 < sub.length) {
-      current += sub[i + 1]
-      quoted = true
+      // Preserve the backslash (Windows path separator) rather than stripping
+      // it; it still consumes the next character so an escaped space cannot
+      // split the word, and does not mark the word as quoted prose.
+      current += ch + sub[i + 1]
       i += 2
       continue
     }
@@ -1231,14 +1279,18 @@ export function matchBashPattern(pattern: string, subCommand: string): boolean {
   const tokens = subCommand.split(/\s+/)
   const argv0 = tokens[0] ?? ''
   const patternWord = p.split(/\s+/)[0] ?? ''
-  const commandWord = patternWord.includes('/') ? argv0 : baseName(argv0)
+  const patternHasPath = patternWord.includes('/') || patternWord.includes('\\')
+  const windowsWord = isWindowsCommandWord(patternWord.replace(/\*+$/, ''))
+  const commandWord = patternHasPath ? argv0 : baseName(argv0)
   const normalized = commandWord === argv0 ? subCommand : `${commandWord}${subCommand.slice(argv0.length)}`
-  if (!p.includes(' ') && !p.includes('*')) return commandWord === p
+  const same = (left: string, right: string): boolean =>
+    left === right || (windowsWord && left.toLowerCase() === right.toLowerCase())
+  if (!p.includes(' ') && !p.includes('*')) return same(commandWord, p)
   if (p.endsWith('*') && !p.slice(0, -1).includes(' ')) {
     const stem = p.slice(0, -1)
-    return commandWord === stem || versionStem(commandWord) === versionStem(stem)
+    return same(commandWord, stem) || same(versionStem(commandWord), versionStem(stem))
   }
-  const rx = new RegExp(`^${p.replace(/[.*+?^${}()|[\]\\]/g, ch => (ch === '*' ? '[\\s\\S]*' : `\\${ch}`))}$`)
+  const rx = new RegExp(`^${p.replace(/[.*+?^${}()|[\]\\]/g, ch => (ch === '*' ? '[\\s\\S]*' : `\\${ch}`))}$`, windowsWord ? 'i' : '')
   return rx.test(normalized)
 }
 
@@ -1414,7 +1466,30 @@ export function grantsShortCircuit(
  * command substitution, backticks, wrapper shells, eval, xargs, find -exec,
  * process substitution, heredocs.
  */
-const HIDDEN_SURFACE = /\$\(|`|\bbash\s+-c\b|\bsh\s+-c\b|\beval\b|\bxargs\b|-exec(?:dir)?\b|<\(|<</
+const HIDDEN_SURFACE = /\$\(|`|\bbash\s+-c\b|\bsh\s+-c\b|\beval\b|\bxargs\b|-exec(?:dir)?\b|<\(|<<|\b(?:pwsh|powershell)(?:\.exe)?\b[^\n;|]*\s-(?:c|command|enc|encodedcommand|encodedarguments|e)\b|\bcmd(?:\.exe)?\s+[\/-][ck]\b|\b(?:iex|invoke-expression|invoke-command|icm|start-process|saps)\b|\bencodedcommand\b/i
+
+/**
+ * PowerShell/cmd interpreter names (lower-case; command names are matched
+ * case-insensitively because both shells resolve cmdlets/flags that way).
+ */
+const POWERSHELL_SHELLS: ReadonlySet<string> = new Set(['pwsh', 'pwsh.exe', 'powershell', 'powershell.exe'])
+const CMD_SHELLS: ReadonlySet<string> = new Set(['cmd', 'cmd.exe'])
+const POWERSHELL_ENCODED_FLAGS: ReadonlySet<string> = new Set([
+  '-encodedcommand', '-encodedarguments', '-enc', '-ec', '-e',
+])
+
+/** PowerShell/cmd verbs whose stand-alone invocation must be classified (case-insensitive). */
+const WINDOWS_COMMAND_WORDS: ReadonlySet<string> = new Set([
+  'remove-item', 'ri', 'remove-itemproperty', 'clear-item', 'clear-content', 'rd', 'del', 'erase',
+  'format', 'format-volume', 'diskpart', 'stop-computer', 'restart-computer', 'set-executionpolicy',
+  'reg', 'sc', 'schtasks', 'bcdedit', 'takeown', 'icacls', 'vssadmin', 'wevtutil',
+  'pwsh', 'pwsh.exe', 'powershell', 'powershell.exe', 'cmd', 'cmd.exe',
+  'invoke-expression', 'iex', 'invoke-command', 'icm', 'start-process', 'certutil', 'bitsadmin',
+  'get-credential', 'cmdkey',
+])
+
+/** PowerShell/cmd commands that expose or mutate stored credentials. */
+const CREDENTIAL_COMMANDS: ReadonlySet<string> = new Set(['cmdkey', 'get-credential', 'get-storedcredential', 'vaultcmd'])
 
 /**
  * Dangerous verbs in raw text, used ONLY when a hidden surface is present — a
@@ -1425,6 +1500,11 @@ const DANGER_VERB_SET: ReadonlySet<string> = new Set([
   'rm', 'rmdir', 'unlink', 'dd', 'mkfs', 'fdisk', 'sfdisk', 'parted', 'shutdown',
   'reboot', 'poweroff', 'halt', 'wipefs', 'shred', 'chmod', 'chown', 'mount',
   'umount', 'kill', 'pkill', 'killall', 'truncate',
+  // Windows/PowerShell destructive verbs (matched case-insensitively).
+  'remove-item', 'rd', 'del', 'erase', 'format', 'format-volume', 'clear-content',
+  'clear-item', 'remove-itemproperty', 'diskpart', 'stop-computer', 'restart-computer',
+  'set-executionpolicy', 'bcdedit', 'takeown', 'icacls', 'wevtutil', 'vssadmin',
+  'wbadmin', 'taskkill', 'mshta', 'regsvr32', 'certutil', 'bitsadmin', 'start-process',
 ])
 
 /**
@@ -1443,10 +1523,10 @@ export function dangerVerbInText(text: string): string | undefined {
   for (const token of text.split(/\s+/)) {
     const cleaned = token.replace(/^[^A-Za-z0-9_/.-]+/, '').replace(/[^A-Za-z0-9_.-]+$/, '')
     if (cleaned === '' || cleaned.startsWith('-')) continue
-    const base = cleaned.slice(cleaned.lastIndexOf('/') + 1)
+    const base = cleaned.slice(Math.max(cleaned.lastIndexOf('/'), cleaned.lastIndexOf('\\')) + 1)
     if (base === '') continue
     const normalized = base.includes('.') ? base.slice(0, base.indexOf('.')) : base
-    if (DANGER_VERB_SET.has(normalized)) return base
+    if (DANGER_VERB_SET.has(normalized.toLowerCase())) return base
   }
   return undefined
 }
@@ -1463,9 +1543,9 @@ export function dangerVerbOfPattern(pattern: string): string | undefined {
   const trimmed = pattern.trim()
   if (trimmed === '' || trimmed === '*') return undefined
   const argv0 = (trimmed.split(/\s+/)[0] ?? '').replace(/\*+$/, '')
-  if (argv0 === '' || argv0.includes('/')) return undefined
+  if (argv0 === '' || argv0.includes('/') || argv0.includes('\\')) return undefined
   const base = argv0.includes('.') ? argv0.slice(0, argv0.indexOf('.')) : argv0
-  return DANGER_VERB_SET.has(base) ? argv0 : undefined
+  return DANGER_VERB_SET.has(base.toLowerCase()) ? argv0 : undefined
 }
 
 /**
@@ -1490,7 +1570,10 @@ function patternAsk(pattern: string, reason: string, source: string): PolicyDeci
 }
 
 /** Shell interpreters: a bare call, a script path, or an inline `-c` command can execute arbitrary code. */
-const SHELL_INTERPRETERS: ReadonlySet<string> = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish'])
+const SHELL_INTERPRETERS: ReadonlySet<string> = new Set([
+  'bash', 'sh', 'zsh', 'dash', 'ksh', 'fish',
+  'pwsh', 'pwsh.exe', 'powershell', 'powershell.exe', 'cmd', 'cmd.exe', 'wsl',
+])
 
 /** Interpreters where only the inline (-c/-e/--eval) form is opaque. */
 const INLINE_INTERPRETERS = /^(?:python[0-9.]*|perl|ruby|node|deno|bun|php)$/
@@ -1499,7 +1582,12 @@ const INLINE_INTERPRETERS = /^(?:python[0-9.]*|perl|ruby|node|deno|bun|php)$/
 const SOURCE_BUILTINS: ReadonlySet<string> = new Set(['source', '.'])
 
 /** Interpreters whose invocation can execute arbitrary code. */
-const OPAQUE_EXECUTORS = new Set([...SHELL_INTERPRETERS, 'eval', 'source', '.'])
+const OPAQUE_EXECUTORS = new Set([
+  ...SHELL_INTERPRETERS, 'eval', 'source', '.',
+  // PowerShell/cmd opaque execution and payload delivery surfaces.
+  'invoke-expression', 'iex', 'invoke-command', 'icm', 'start-process', 'saps',
+  'certutil', 'bitsadmin', 'mshta', 'regsvr32', 'rundll32',
+])
 
 /** Version/help flags: an interpreter invoked with ONLY these runs no user code. */
 const VERSION_HELP_FLAGS: ReadonlySet<string> = new Set(['--version', '-V', '--help', '-h'])
@@ -1516,7 +1604,9 @@ function decideSubCommand(
   sub: string,
   config: PermissionPolicyConfig,
   agent: string | undefined,
+  toolName: string = 'bash',
 ): PolicyDecision {
+  const shell = toolName === 'pwsh' ? 'pwsh' : 'bash'
   // Shipped attachment-store rail: it outranks allow patterns because a
   // single deleted object wedges every later request that replays the image.
   // Unlike the danger-list verbs this is not an approval prompt; the store is
@@ -1524,12 +1614,12 @@ function decideSubCommand(
   if (referencesAttachmentStore(sub)) {
     return {
       kind: 'deny',
-      reason: 'bash command references the durable attachment store; attachment objects are session state and must not be modified',
+      reason: `${shell} command references the durable attachment store; attachment objects are session state and must not be modified`,
       source: 'policy:attachment-store',
     }
   }
   const agentCfg = agent !== undefined ? config.agents?.[agent] : undefined
-  // Explicit precedence: agent patterns > agent tools.bash > operator patterns
+  // Explicit precedence: agent patterns > agent tools.<shell> > operator patterns
   // > operator deny > shipped non-catchall rules > operator ask > operator
   // allow > shipped catch-all/default. An operator tool allow therefore cannot
   // absorb the shipped rm/dd/shutdown asks; an explicit operator deny still
@@ -1538,52 +1628,57 @@ function decideSubCommand(
   if (agentPatterns !== undefined) {
     for (const { pattern, policy } of agentPatterns) {
       if (!matchBashPattern(pattern, sub)) continue
-      if (policy === 'deny') return { kind: 'deny', reason: `bash rule "${pattern}" denies this command`, source: `agent pattern:${pattern}` }
-      if (policy === 'ask') return patternAsk(pattern, `bash rule "${pattern}" requires approval`, `agent pattern:${pattern}`)
+      if (policy === 'deny') return { kind: 'deny', reason: `${shell} rule "${pattern}" denies this command`, source: `agent pattern:${pattern}` }
+      if (policy === 'ask') return patternAsk(pattern, `${shell} rule "${pattern}" requires approval`, `agent pattern:${pattern}`)
       return { kind: 'allow', source: `agent pattern:${pattern}` }
     }
   }
-  const agentTool = agentCfg?.tools?.bash
+  const agentTool = agentCfg?.tools?.[shell]
   if (agentTool !== undefined) {
-    if (agentTool === 'deny') return { kind: 'deny', reason: `agent policy denies bash`, source: `agent:${agent}` }
-    if (agentTool === 'ask') return { kind: 'ask', reason: `agent policy asks for bash`, source: `agent:${agent}`, grantTier: 'tool' }
+    if (agentTool === 'deny') return { kind: 'deny', reason: `agent policy denies ${shell}`, source: `agent:${agent}` }
+    if (agentTool === 'ask') return { kind: 'ask', reason: `agent policy asks for ${shell}`, source: `agent:${agent}`, grantTier: 'tool' }
     return { kind: 'allow', source: `agent:${agent}` }
   }
   const operatorPatterns = config.bashPatterns
   if (operatorPatterns !== undefined) {
     for (const { pattern, policy } of operatorPatterns) {
       if (!matchBashPattern(pattern, sub)) continue
-      if (policy === 'deny') return { kind: 'deny', reason: `bash rule "${pattern}" denies this command`, source: `pattern:${pattern}` }
-      if (policy === 'ask') return patternAsk(pattern, `bash rule "${pattern}" requires approval`, `pattern:${pattern}`)
+      if (policy === 'deny') return { kind: 'deny', reason: `${shell} rule "${pattern}" denies this command`, source: `pattern:${pattern}` }
+      if (policy === 'ask') return patternAsk(pattern, `${shell} rule "${pattern}" requires approval`, `pattern:${pattern}`)
       return { kind: 'allow', source: `pattern:${pattern}` }
     }
   }
-  const operatorTool = config.tools?.bash
-  if (operatorTool === 'deny') return { kind: 'deny', reason: 'operator policy denies bash', source: 'matrix:global' }
+  const operatorTool = config.tools?.[shell]
+  if (operatorTool === 'deny') return { kind: 'deny', reason: `operator policy denies ${shell}`, source: 'matrix:global' }
   for (const { pattern, policy } of SHIPPED_BASH_PATTERNS) {
     if (pattern === '*') continue
     if (!matchBashPattern(pattern, sub)) continue
-    if (policy === 'deny') return { kind: 'deny', reason: `bash rule "${pattern}" denies this command`, source: `pattern:${pattern}` }
-    if (policy === 'ask') return patternAsk(pattern, `bash rule "${pattern}" requires approval`, `pattern:${pattern}`)
+    if (policy === 'deny') return { kind: 'deny', reason: `${shell} rule "${pattern}" denies this command`, source: `pattern:${pattern}` }
+    if (policy === 'ask') return patternAsk(pattern, `${shell} rule "${pattern}" requires approval`, `pattern:${pattern}`)
     return { kind: 'allow', source: `pattern:${pattern}` }
   }
-  if (operatorTool === 'ask') return { kind: 'ask', reason: 'operator policy asks for bash', source: 'matrix:global', grantTier: 'tool' }
+  if (operatorTool === 'ask') return { kind: 'ask', reason: `operator policy asks for ${shell}`, source: 'matrix:global', grantTier: 'tool' }
   if (operatorTool === 'allow') return { kind: 'allow', source: 'matrix:global' }
   for (const { pattern, policy } of SHIPPED_BASH_PATTERNS) {
     if (pattern !== '*') continue
-    if (policy === 'deny') return { kind: 'deny', reason: `bash rule "${pattern}" denies this command`, source: `pattern:${pattern}` }
-    if (policy === 'ask') return patternAsk(pattern, `bash rule "${pattern}" requires approval`, `pattern:${pattern}`)
+    if (policy === 'deny') return { kind: 'deny', reason: `${shell} rule "${pattern}" denies this command`, source: `pattern:${pattern}` }
+    if (policy === 'ask') return patternAsk(pattern, `${shell} rule "${pattern}" requires approval`, `pattern:${pattern}`)
     return { kind: 'allow', source: `pattern:${pattern}` }
   }
-  const shippedTool = SHIPPED_TOOL_DEFAULTS.bash ?? 'ask'
-  if (shippedTool === 'deny') return { kind: 'deny', reason: 'shipped policy denies bash', source: 'matrix:shipped' }
-  if (shippedTool === 'ask') return { kind: 'ask', reason: 'shipped policy asks for bash', source: 'matrix:shipped', grantTier: 'tool' }
+  const shippedTool = SHIPPED_TOOL_DEFAULTS[shell] ?? 'ask'
+  if (shippedTool === 'deny') return { kind: 'deny', reason: `shipped policy denies ${shell}`, source: 'matrix:shipped' }
+  if (shippedTool === 'ask') return { kind: 'ask', reason: `shipped policy asks for ${shell}`, source: 'matrix:shipped', grantTier: 'tool' }
   return { kind: 'allow', source: 'matrix:shipped' }
 }
 
-/** The basename of one shell word (`/usr/bin/bash` → `bash`). */
+/** Whether one word is a PowerShell/cmd command word (matched case-insensitively). */
+function isWindowsCommandWord(word: string): boolean {
+  return WINDOWS_COMMAND_WORDS.has(word.toLowerCase())
+}
+
+/** The basename of one shell word (`/usr/bin/bash` → `bash`, `C:\...\pwsh.exe` → `pwsh.exe`). */
 function baseName(word: string): string {
-  return word.slice(word.lastIndexOf('/') + 1)
+  return word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1)
 }
 
 /**
@@ -1628,7 +1723,10 @@ function shellWords(sub: string): string[] {
       continue
     }
     if (ch === '\\' && i + 1 < sub.length) {
-      current += sub[i + 1]
+      // Preserve the backslash so Windows paths (`C:\temp`, `%USERPROFILE%\...`)
+      // survive lexing; it is also a POSIX escape, so it still prevents the
+      // following character from splitting the word.
+      current += ch + sub[i + 1]
       i += 2
       continue
     }
@@ -1755,6 +1853,8 @@ interface BashEvaluationContext {
   readonly config: PermissionPolicyConfig
   readonly agent: string | undefined
   readonly rawCommand: string
+  /** The shell tool identity (`bash` or `pwsh`); custom tools use `bash`. */
+  readonly toolName: string
 }
 
 /** An opaque-executor ask pinned to the full raw command. */
@@ -1785,6 +1885,17 @@ function hiddenDangerAsk(ctx: BashEvaluationContext): PolicyDecision {
     kind: 'ask',
     reason: 'command embeds a shell expansion or wrapper containing a destructive verb — approve explicitly; to read file contents use the read tool (or grep/glob to search) instead',
     source: 'scan:hidden-danger',
+    grantTier: 'pattern',
+    pattern: ctx.rawCommand,
+  }
+}
+
+/** A PowerShell/cmd credential-store command ask pinned to the full raw command. */
+function credentialCommandAsk(verb: string, ctx: BashEvaluationContext): PolicyDecision {
+  return {
+    kind: 'ask',
+    reason: `command runs ${verb}, which can expose or modify stored credentials — approve explicitly; use the read/grep/glob tools for file reads instead`,
+    source: 'scan:credential-command',
     grantTier: 'pattern',
     pattern: ctx.rawCommand,
   }
@@ -1834,11 +1945,11 @@ function evaluateSubCommand(sub: string, depth: number, ctx: BashEvaluationConte
   const prefix = scanWrapperPrefix(words)
   // `command -v`/`-V` only reports the operand's path; it never executes it.
   if (prefix.query) return { kind: 'allow', source: 'scan:command-query' }
-  const rules = decideSubCommand(sub, ctx.config, ctx.agent)
+  const rules = decideSubCommand(sub, ctx.config, ctx.agent, ctx.toolName)
   if (rules.kind === 'deny') return rules
   const effective = prefix.end > 0 && prefix.end < words.length ? words.slice(prefix.end).join(' ') : sub
   if (effective !== sub) {
-    const wrapped = decideSubCommand(effective, ctx.config, ctx.agent)
+    const wrapped = decideSubCommand(effective, ctx.config, ctx.agent, ctx.toolName)
     if (wrapped.kind === 'deny') return wrapped
     if (wrapped.kind === 'ask') return wrapped
   }
@@ -1850,32 +1961,66 @@ function evaluateSubCommand(sub: string, depth: number, ctx: BashEvaluationConte
     && !words.some(word => VERSION_HELP_FLAGS.has(word))) {
     return privilegedShellAsk(ctx)
   }
-  const commandIndex = prefix.end
+  let commandIndex = prefix.end
+  // PowerShell call operator: `& $var` runs an expansion as a command, so the
+  // real command is opaque. `& 'script.ps1'` shifts to the script word, which
+  // then classifies through the normal rules.
+  if (words[commandIndex] === '&') {
+    const next = words[commandIndex + 1]
+    if (next === undefined || isExpansionWord(next)) return opaqueExpansionAsk(ctx)
+    commandIndex += 1
+  }
   const argv0 = baseName(words[commandIndex] ?? '')
+  const argv0Lower = argv0.toLowerCase()
   if (isExpansionWord(words[commandIndex])) return opaqueExpansionAsk(ctx)
-  if (SHELL_INTERPRETERS.has(argv0)) {
-    const inlineIndex = words.findIndex((word, index) => index > commandIndex && word === '-c')
-    if (inlineIndex !== -1) {
-      const inner = words[inlineIndex + 1]
-      if (inner === undefined || isExpansionWord(inner) || depth >= MAX_WRAPPER_DEPTH) return opaqueAsk(argv0, ctx)
-      return evaluateCompound(inner, depth + 1, ctx)
+  const isShellInterpreter = SHELL_INTERPRETERS.has(argv0Lower)
+  if (isShellInterpreter) {
+    if (POWERSHELL_SHELLS.has(argv0Lower)) {
+      // `-EncodedCommand`/`-e`/`-enc` payloads cannot be read statically.
+      const encodedIndex = words.findIndex((word, index) => index > commandIndex
+        && POWERSHELL_ENCODED_FLAGS.has(word.toLowerCase()))
+      if (encodedIndex !== -1) return opaqueAsk(argv0, ctx)
+      const inlineIndex = words.findIndex((word, index) => index > commandIndex
+        && (word.toLowerCase() === '-command' || word.toLowerCase() === '-c'))
+      if (inlineIndex !== -1) {
+        const rest = words.slice(inlineIndex + 1)
+        const inner = rest.join(' ')
+        if (inner === '' || isExpansionWord(rest[0]) || depth >= MAX_WRAPPER_DEPTH) return opaqueAsk(argv0, ctx)
+        return evaluateCompound(inner, depth + 1, ctx)
+      }
+    } else if (CMD_SHELLS.has(argv0Lower)) {
+      const inlineIndex = words.findIndex((word, index) => index > commandIndex && /^[\/-][ck]$/i.test(word))
+      if (inlineIndex !== -1) {
+        const rest = words.slice(inlineIndex + 1)
+        const inner = rest.join(' ')
+        if (inner === '' || isExpansionWord(rest[0]) || depth >= MAX_WRAPPER_DEPTH) return opaqueAsk(argv0, ctx)
+        return evaluateCompound(inner, depth + 1, ctx)
+      }
+    } else {
+      const inlineIndex = words.findIndex((word, index) => index > commandIndex && word === '-c')
+      if (inlineIndex !== -1) {
+        const inner = words[inlineIndex + 1]
+        if (inner === undefined || isExpansionWord(inner) || depth >= MAX_WRAPPER_DEPTH) return opaqueAsk(argv0, ctx)
+        return evaluateCompound(inner, depth + 1, ctx)
+      }
     }
   }
-  if ((SHELL_INTERPRETERS.has(argv0) || INLINE_INTERPRETERS.test(argv0) || SOURCE_BUILTINS.has(argv0))
+  if ((isShellInterpreter || INLINE_INTERPRETERS.test(argv0Lower) || SOURCE_BUILTINS.has(argv0Lower))
     && versionHelpOnly(words, commandIndex)) {
     return { kind: 'allow', source: 'scan:interpreter-version' }
   }
   // `.`/`source` with a path reads that file; only the release-file idiom of
   // read-only probes (`. /etc/os-release`) allows — sourcing any other file
   // runs its code and stays opaque. A bare dotted invocation reads stdin.
-  if (SOURCE_BUILTINS.has(argv0)) {
+  if (SOURCE_BUILTINS.has(argv0Lower)) {
     const target = words[commandIndex + 1]
     return target !== undefined && /^\/etc\/[^/]*release[^/]*$/.test(target)
       ? { kind: 'allow', source: 'scan:source-release' }
       : opaqueAsk(argv0, ctx)
   }
-  if (OPAQUE_EXECUTORS.has(argv0)) return opaqueAsk(argv0, ctx)
-  if (INLINE_INTERPRETERS.test(argv0) && hasInlineFlag(words, commandIndex)) return opaqueAsk(argv0, ctx)
+  if (CREDENTIAL_COMMANDS.has(argv0Lower)) return credentialCommandAsk(argv0, ctx)
+  if (OPAQUE_EXECUTORS.has(argv0Lower)) return opaqueAsk(argv0, ctx)
+  if (INLINE_INTERPRETERS.test(argv0Lower) && hasInlineFlag(words, commandIndex)) return opaqueAsk(argv0, ctx)
   if (HIDDEN_SURFACE.test(sub) && dangerVerbInText(sub) !== undefined) return hiddenDangerAsk(ctx)
   // A plain allow keeps the tier that allowed it (agent rule, global rule, or
   // the catch-all), so the resolution source stays attributable.
@@ -2080,11 +2225,11 @@ export function resolvePolicy(input: PolicyResolutionInput): PolicyDecision {
   if (attachmentRefusal !== undefined) {
     return { kind: 'deny', reason: attachmentRefusal, source: 'policy:attachment-store' }
   }
-  if (toolName === 'bash' && command !== undefined && command.trim().length > 0
+  if (isShellToolName(toolName) && command !== undefined && command.trim().length > 0
     && referencesAttachmentStore(command, input.dshHome)) {
     return {
       kind: 'deny',
-      reason: 'bash command references the durable attachment store; attachment objects are session state and must not be modified',
+      reason: `${toolName} command references the durable attachment store; attachment objects are session state and must not be modified`,
       source: 'policy:attachment-store',
     }
   }
@@ -2094,9 +2239,9 @@ export function resolvePolicy(input: PolicyResolutionInput): PolicyDecision {
     return { kind: 'deny', reason: `read-only session: ${toolName} mutations are blocked`, source: 'session:read-only' }
   }
 
-  if (toolName === 'bash') {
+  if (isShellToolName(toolName)) {
     if (command === undefined || command.trim().length === 0) {
-      return { kind: 'deny', reason: 'empty bash command', source: 'policy:empty' }
+      return { kind: 'deny', reason: `empty ${toolName} command`, source: 'policy:empty' }
     }
     return evaluateCommandPolicy(command, input)
   }
@@ -2140,7 +2285,8 @@ export function resolvePolicy(input: PolicyResolutionInput): PolicyDecision {
  * @returns the command-level decision.
  */
 export function evaluateCommandPolicy(command: string, input: PolicyResolutionInput, depth = 0): PolicyDecision {
-  const ctx: BashEvaluationContext = { config: input.config, agent: input.agent, rawCommand: command }
+  const shellTool = isShellToolName(input.toolName) ? input.toolName : 'bash'
+  const ctx: BashEvaluationContext = { config: input.config, agent: input.agent, rawCommand: command, toolName: shellTool }
   if (depth > MAX_SUBSTITUTION_DEPTH || command.length > MAX_ANALYSIS_CHARS) {
     return analysisLimitRefusal(ctx, depth > MAX_SUBSTITUTION_DEPTH
       ? 'command substitution nesting exceeds the bounded policy analyzer'
@@ -2161,8 +2307,8 @@ export function evaluateCommandPolicy(command: string, input: PolicyResolutionIn
       const decision = evaluateCommandPolicy(expanded, input, depth + 1)
       if (decision.kind === 'deny') return decision
     }
-    if (bashNeverRuns(input.config, input.agent)) {
-      return { kind: 'deny', reason: 'operator policy denies bash', source: 'matrix:global' }
+    if (bashNeverRuns(input.config, input.agent, shellTool)) {
+      return { kind: 'deny', reason: `operator policy denies ${shellTool}`, source: 'matrix:global' }
     }
     return analysisLimitRefusal(ctx, 'command uses a heredoc/here-string shape the bounded analyzer cannot classify')
   }
@@ -2234,7 +2380,8 @@ export function evaluateCommandPolicy(command: string, input: PolicyResolutionIn
 
 /** Explicit deny on any raw parseable sub-command of an unsupported heredoc. */
 function denyInRawSubcommands(command: string, input: PolicyResolutionInput): PolicyDecision | undefined {
-  const ctx: BashEvaluationContext = { config: input.config, agent: input.agent, rawCommand: command }
+  const shellTool = isShellToolName(input.toolName) ? input.toolName : 'bash'
+  const ctx: BashEvaluationContext = { config: input.config, agent: input.agent, rawCommand: command, toolName: shellTool }
   for (const raw of splitPlainCompoundCommand(command)) {
     const sub = stripEnvPrefixes(raw)
     if (sub === '') continue
@@ -2350,7 +2497,8 @@ export function advertisedToolNames(
  * @param agent - the asking role id.
  * @returns true when every command would resolve deny.
  */
-function bashNeverRuns(config: PermissionPolicyConfig, agent: string | undefined): boolean {
+function bashNeverRuns(config: PermissionPolicyConfig, agent: string | undefined, toolName: string = 'bash'): boolean {
+  const shell = toolName === 'pwsh' ? 'pwsh' : 'bash'
   const agentCfg = agent !== undefined ? config.agents?.[agent] : undefined
   const agentPatterns = agentCfg?.bashPatterns
   if (agentPatterns !== undefined && agentPatterns.length > 0) {
@@ -2358,18 +2506,18 @@ function bashNeverRuns(config: PermissionPolicyConfig, agent: string | undefined
     // A specific allow/ask can keep some command runnable; only an all-deny
     // list plus an agent tool deny proves the surface gone.
     if (agentPatterns.some(entry => entry.policy !== 'deny')) return false
-    if (agentCfg?.tools?.bash === 'deny') return true
-  } else if (agentCfg?.tools?.bash === 'deny') {
+    if (agentCfg?.tools?.[shell] === 'deny') return true
+  } else if (agentCfg?.tools?.[shell] === 'deny') {
     return true
   }
-  if (agentCfg?.tools?.bash !== undefined) return false
+  if (agentCfg?.tools?.[shell] !== undefined) return false
   const operatorPatterns = config.bashPatterns
   if (operatorPatterns !== undefined && operatorPatterns.length > 0) {
     if (operatorPatterns[0]?.pattern === '*') return operatorPatterns[0].policy === 'deny'
     if (operatorPatterns.some(entry => entry.policy !== 'deny')) return false
-    return config.tools?.bash === 'deny'
+    return config.tools?.[shell] === 'deny'
   }
-  if (config.tools?.bash !== undefined) return config.tools.bash === 'deny'
+  if (config.tools?.[shell] !== undefined) return config.tools[shell] === 'deny'
   return false
 }
 
@@ -2394,7 +2542,7 @@ function neverRunsTool(
     mcpServerNames?: readonly string[]
   },
 ): boolean {
-  if (toolName === 'bash') return bashNeverRuns(input.config, input.agent)
+  if (toolName === 'bash' || toolName === 'pwsh') return bashNeverRuns(input.config, input.agent, toolName)
   const decision = resolvePolicy({
     toolName,
     agent: input.agent,

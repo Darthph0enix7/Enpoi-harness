@@ -474,6 +474,52 @@ export class PeerAdminService extends TypertRemoteService {
  * @param now - clock seam.
  * @returns the unit/profile and the marker deadline.
  */
+/** Transient Windows rename failures retried by {@link renameAtomicWithWindowsRetry}. */
+const WINDOWS_TRANSIENT_RENAME_ERRORS: ReadonlySet<string> = new Set(['EACCES', 'EBUSY', 'EPERM'])
+
+/** Synchronous backoff used by the marker write retry. */
+function sleepSync(ms: number): void {
+  const shared = new Int32Array(new SharedArrayBuffer(4))
+  Atomics.wait(shared, 0, 0, ms)
+}
+
+/**
+ * Atomic rename with bounded retry for transient Windows interference
+ * (`EACCES`/`EBUSY`/`EPERM`), matching `@deepseek-ai/dsh-atomic-write`'s
+ * rename policy in a synchronous helper.
+ * @param from - completed temporary file.
+ * @param to - final marker path.
+ * @param options - platform, rename, and sleep seams for tests.
+ */
+export function renameAtomicWithWindowsRetry(
+  from: string,
+  to: string,
+  options: {
+    readonly platform?: NodeJS.Platform
+    readonly rename?: (source: string, destination: string) => void
+    readonly sleep?: (ms: number) => void
+  } = {},
+): void {
+  const platform = options.platform ?? process.platform
+  const rename = options.rename ?? renameSync
+  const sleep = options.sleep ?? sleepSync
+  let delay = 20
+  for (let attempt = 0;; attempt += 1) {
+    try {
+      rename(from, to)
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      if (platform !== 'win32' || code === undefined
+        || !WINDOWS_TRANSIENT_RENAME_ERRORS.has(code) || attempt >= 8) {
+        throw error
+      }
+    }
+    sleep(delay)
+    delay = Math.min(delay * 2, 200)
+  }
+}
+
 export function writeRestartMarker(
   home: string,
   options: { readonly maxWaitSec: number; readonly reason?: string; readonly caller: string },
@@ -500,6 +546,6 @@ export function writeRestartMarker(
   mkdirSync(dirname(path), { recursive: true })
   const temporary = `${path}.${String(process.pid)}.tmp`
   writeFileSync(temporary, `${JSON.stringify(marker, undefined, 2)}\n`)
-  renameSync(temporary, path)
+  renameAtomicWithWindowsRetry(temporary, path)
   return { deadlineAt, unit, profile }
 }

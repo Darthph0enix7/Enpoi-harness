@@ -16,7 +16,8 @@
 
 import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { linkSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 
 /** Directory name under the job cache directory that holds provider locks. */
@@ -413,27 +414,56 @@ export function acquireProviderLock(jobDir: string, id: string, now: () => numbe
       startedAt: now(),
       processStart: ownProcessStart(),
     }
-    const content = JSON.stringify({ version: LOCK_VERSION, ...owner })
     const path = join(providerDir, `${String(generation).padStart(12, '0')}.lock`)
-    const temporary = `${path}.tmp-${String(process.pid)}-${createHash('sha256').update(owner.token).digest('hex').slice(0, 12)}`
-    try {
-      writeFileSync(temporary, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+    let content: string
+    if (process.platform === 'win32') {
+      // Windows has no reliable hard-link/rename exclusivity everywhere and no
+      // /proc or ps start identity: the owner record names the pid, host, time,
+      // and nonce, and creation uses an exclusive (`wx`) open as the lock.
+      content = JSON.stringify({
+        version: LOCK_VERSION,
+        ...owner,
+        host: hostname(),
+        at: owner.startedAt,
+        nonce: owner.token,
+      })
       try {
-        // The hard link is the atomic exclusive create: complete content is
-        // visible under the generation name or the link fails with EEXIST.
-        linkSync(temporary, path)
+        const fd = openSync(path, 'wx', 0o600)
+        try {
+          writeFileSync(fd, content, 'utf8')
+        } catch (error) {
+          // A partial record must not poison later generation inspection.
+          try { unlinkSync(path) } catch { /* best effort */ }
+          throw error
+        } finally {
+          closeSync(fd)
+        }
       } catch (error) {
         if (errorCode(error) === 'EEXIST') continue
         throw new HeavyProviderLockUnreadableError(path, `cannot be created (${errorMessage(error)})`)
       }
-    } catch (error) {
-      if (error instanceof HeavyProviderLockUnreadableError) throw error
-      throw new HeavyProviderLockUnreadableError(path, `cannot be written (${errorMessage(error)})`)
-    } finally {
+    } else {
+      content = JSON.stringify({ version: LOCK_VERSION, ...owner })
+      const temporary = `${path}.tmp-${String(process.pid)}-${createHash('sha256').update(owner.token).digest('hex').slice(0, 12)}`
       try {
-        unlinkSync(temporary)
-      } catch {
-        // A leftover temporary file is ignored by generation parsing.
+        writeFileSync(temporary, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+        try {
+          // The hard link is the atomic exclusive create: complete content is
+          // visible under the generation name or the link fails with EEXIST.
+          linkSync(temporary, path)
+        } catch (error) {
+          if (errorCode(error) === 'EEXIST') continue
+          throw new HeavyProviderLockUnreadableError(path, `cannot be created (${errorMessage(error)})`)
+        }
+      } catch (error) {
+        if (error instanceof HeavyProviderLockUnreadableError) throw error
+        throw new HeavyProviderLockUnreadableError(path, `cannot be written (${errorMessage(error)})`)
+      } finally {
+        try {
+          unlinkSync(temporary)
+        } catch {
+          // A leftover temporary file is ignored by generation parsing.
+        }
       }
     }
     liveTokens.set(owner.token, owner)

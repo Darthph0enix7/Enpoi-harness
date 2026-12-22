@@ -107,3 +107,45 @@ describe('worker request credentials for descendants', () => {
     await rm(root, { recursive: true, force: true })
   })
 })
+
+describe('worker request credentials on win32', () => {
+  it('mounts without process.getuid and skips POSIX uid/mode/nlink checks', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-worker-secret-win-'))
+    const secretDir = join(root, 'worker-secrets')
+    await mkdir(secretDir, { mode: 0o755 })
+    await writeFile(join(secretDir, 'attempt-2'), 'win-bearer\n', { mode: 0o644 })
+    const binding: WorkerBinding = {
+      jobId: 'win-job', fence: 2, expiresAt: Date.now() + 60_000,
+      mcpEndpointId: 'jarvis', credentialRef: 'attempt-2',
+    }
+    const getuid = () => undefined
+    const provider = createHeaderProvider(
+      { secretDir, serverId: 'jarvis' },
+      id => id === 'win-job-root' ? binding : undefined,
+      undefined,
+      { platform: 'win32', getuid },
+    )
+    await expect(provider.headersFor('win-job-root', 'jarvis')).resolves.toMatchObject({
+      Authorization: 'Bearer win-bearer', 'X-Jarvis-Job-ID': 'win-job',
+    })
+    // Content safety stays enforced on Windows.
+    await writeFile(join(secretDir, 'attempt-2'), '\r\nInjected: yes')
+    await expect(provider.headersFor('win-job-root', 'jarvis')).rejects.toThrow(/^Worker MCP credential unavailable$/u)
+    // A symlinked secret is refused without O_NOFOLLOW.
+    const outside = join(root, 'outside')
+    await writeFile(outside, 'outside-bearer', { mode: 0o644 })
+    await rm(join(secretDir, 'attempt-2'))
+    await symlink(outside, join(secretDir, 'attempt-2'))
+    await expect(provider.headersFor('win-job-root', 'jarvis')).rejects.toThrow(/^Worker MCP credential unavailable$/u)
+    await rm(root, { recursive: true, force: true })
+  })
+
+  it('still requires ownership on POSIX when getuid is absent', () => {
+    expect(() => createHeaderProvider(
+      { secretDir: '/tmp/secret', serverId: 'jarvis' },
+      () => undefined,
+      undefined,
+      { platform: 'linux', getuid: () => undefined },
+    )).toThrow(/POSIX file ownership/u)
+  })
+})

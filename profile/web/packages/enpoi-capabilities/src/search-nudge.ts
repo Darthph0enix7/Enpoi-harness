@@ -85,7 +85,7 @@ export function installSearchNudge(ctx: Context): void {
     // Never override another listener's value replacement or a block; the
     // nudge only appends to the accepted content of a bash result.
     if (decision.kind !== 'accept' || Object.hasOwn(decision, 'value')) return decision
-    if (exec.name !== 'bash') return decision
+    if (exec.name !== 'bash' && exec.name !== 'pwsh') return decision
     const sessionId = sessionIdOf(exec.agent)
     if (sessionId === undefined || searchUsed.has(sessionId) || nudged.has(sessionId)) return decision
     const command = (exec.arguments as { command?: unknown } | undefined)?.command

@@ -287,3 +287,26 @@ describe('sameLiveJobGeneration', () => {
     expect(sameLiveJobGeneration(accepted, undefined, 5_000)).toBe(false)
   })
 })
+
+describe('job bindings mode check on win32', () => {
+  it('skips the POSIX owner-only mode check on win32 while keeping it on POSIX', async () => {
+    const root = tempRoot()
+    const path = join(root, 'peer-job-bindings.json')
+    const store = new PeerJobBindingStore(path, 16, 64 * 1024)
+    expect(store.tryOpen().ok).toBe(true)
+    await store.put(makeBinding({ sessionId: 's-mode' as SessionId, jobId: 'j-mode' }))
+    const { chmodSync } = await import('node:fs')
+    chmodSync(path, 0o644)
+    const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')
+    try {
+      Object.defineProperty(process, 'platform', { configurable: true, value: 'linux' })
+      expect(new PeerJobBindingStore(path, 16, 64 * 1024).tryOpen().ok).toBe(false)
+      Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' })
+      const win = new PeerJobBindingStore(path, 16, 64 * 1024)
+      expect(win.tryOpen().ok).toBe(true)
+      expect(win.get('s-mode' as SessionId)?.jobId).toBe('j-mode')
+    } finally {
+      if (descriptor !== undefined) Object.defineProperty(process, 'platform', descriptor)
+    }
+  })
+})

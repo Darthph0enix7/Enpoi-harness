@@ -1240,9 +1240,14 @@ function parseScalar(text2, line) {
 }
 function unquote(text2) {
   if (text2.length >= 2 && text2.startsWith('"') && text2.endsWith('"')) {
-    return text2.slice(1, -1).replace(/\\(["\\nt])/gu, (_match, escape) => {
+    const inner = text2.slice(1, -1);
+    if (/^(?:[A-Za-z]:[\\/]|\\)/u.test(inner)) {
+      return inner.replace(/\\\\/gu, "\\").replace(/\\"/gu, '"');
+    }
+    return inner.replace(/\\(["\\ntr])/gu, (_match, escape) => {
       if (escape === "n") return "\n";
       if (escape === "t") return "	";
+      if (escape === "r") return "\r";
       return escape;
     });
   }

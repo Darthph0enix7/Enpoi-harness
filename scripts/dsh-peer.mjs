@@ -61,7 +61,7 @@
  */
 
 import { createHash, randomBytes, scryptSync } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir, hostname } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -591,7 +591,15 @@ function findColon(text) {
 
 function unquote(text) {
   if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
-    return text.slice(1, -1).replace(/\\(["\\nt])/gu, (_m, esc) => esc === 'n' ? '\n' : esc === 't' ? '\t' : esc)
+    const inner = text.slice(1, -1)
+    // Windows path spellings (drive-qualified `C:\...` or a leading UNC
+    // backslash): keep single backslashes literal so `"C:\new\app"` and
+    // `"C:\temp\foo"` are not corrupted into newline/tab characters. Doubled
+    // backslashes (proper YAML/JSON escaping from the generator) collapse.
+    if (/^(?:[A-Za-z]:[\\/]|\\)/u.test(inner)) {
+      return inner.replace(/\\\\/gu, '\\').replace(/\\"/gu, '"')
+    }
+    return inner.replace(/\\(["\\ntr])/gu, (_m, esc) => esc === 'n' ? '\n' : esc === 't' ? '\t' : esc === 'r' ? '\r' : esc)
   }
   if (text.length >= 2 && text.startsWith("'") && text.endsWith("'")) return text.slice(1, -1).replace(/''/gu, "'")
   return text
@@ -2446,8 +2454,20 @@ async function main() {
 
 // Run only when executed as a program: specs import the settled-follow logic
 // (followToSettled/isPeerSessionSettled) without spawning a run.
-const invokedPath = process.argv[1] === undefined ? undefined : pathToFileURL(process.argv[1]).href
-if (invokedPath !== undefined && import.meta.url === invokedPath) {
+// Windows ESM can retain an 8.3 short-path spelling for argv[1] while the
+// module URL is resolved to the long path; canonicalize with realpathSync.native
+// (matching apps/cli/src/installed-bin.ts) so direct invocation still runs.
+const invokedPath = process.argv[1] === undefined
+  ? undefined
+  : pathToFileURL(process.platform === 'win32'
+    ? realpathSync.native(process.argv[1])
+    : process.argv[1]).href
+const selfPath = process.platform === 'win32'
+  ? (() => {
+      try { return pathToFileURL(realpathSync.native(fileURLToPath(import.meta.url))).href } catch { return import.meta.url }
+    })()
+  : import.meta.url
+if (invokedPath !== undefined && selfPath === invokedPath) {
   main().catch((error) => {
     error = safePeerFailure(error)
     const code = isPeerError(error) ? `[${error.code}] ` : ''

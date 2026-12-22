@@ -193,3 +193,27 @@ describe('pairing document parser', () => {
     expect(() => readPairingDocument(join(dir, 'missing.yaml'))).toThrowError(/could not be read/u)
   })
 })
+
+describe('Windows path scalars', () => {
+  it('round-trips quoted Windows paths without corrupting \\n or \\t', () => {
+    const raw = [
+      'version: 1',
+      'device: winpc',
+      'pairings:',
+      '  - alias: win',
+      '    peer: serverlocal',
+      '    endpoint: https://x',
+      '    create:',
+      '      cwd: "C:\\new\\app"',
+      '      chain: "C:\\temp\\foo"',
+    ].join('\n')
+    const parsed = parsePairingDocument(raw, 'win.yaml')
+    expect(parsed.pairings[0]?.create?.cwd).toBe('C:\\new\\app')
+    expect(parsed.pairings[0]?.create?.chain).toBe('C:\\temp\\foo')
+    // Proper YAML/JSON-doubled backslashes collapse to the same single-backslash path.
+    const doubled = raw.replace('C:\\new\\app', 'C:\\\\new\\\\app').replace('C:\\temp\\foo', 'C:\\\\temp\\\\foo')
+    const parsedDoubled = parsePairingDocument(doubled, 'win2.yaml')
+    expect(parsedDoubled.pairings[0]?.create?.cwd).toBe('C:\\new\\app')
+    expect(parsedDoubled.pairings[0]?.create?.chain).toBe('C:\\temp\\foo')
+  })
+})

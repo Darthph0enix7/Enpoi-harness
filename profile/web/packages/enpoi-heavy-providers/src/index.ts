@@ -17,7 +17,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join, win32 as win32Path } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
@@ -68,15 +68,15 @@ export interface Config {
    */
   profileDir?: string
   /**
-   * POSIX shell used to execute manifest install steps. Defaults to
-   * `/bin/bash`; set it on a host whose shell lives elsewhere (for example a
-   * minimal macOS image). Windows is refused regardless: the steps are POSIX
-   * shell and have no supported Windows runner.
+   * Shell used to execute manifest install steps. Defaults to `/bin/bash` on
+   * POSIX and `powershell.exe` on Windows; set it on a host whose shell lives
+   * elsewhere (for example a minimal macOS image, or `pwsh.exe` on Windows).
    */
   shell?: string
   /**
-   * Arguments prepended to the step command. Defaults to `['-lc']` (login
-   * shell, single command string).
+   * Arguments prepended to the step command. Defaults to `['-lc']` on POSIX
+   * (login shell, single command string) and
+   * `['-NoLogo', '-NoProfile', '-NonInteractive', '-Command']` on Windows.
    */
   shellArgs?: string[]
 }
@@ -91,13 +91,16 @@ export const Config: Schema<Config> = Schema.object({
 /**
  * Build the argv for one manifest step.
  *
- * Install steps are POSIX shell fragments; Windows has no supported runner, so
- * that OS is refused with an explicit message instead of a raw spawn ENOENT.
+ * POSIX steps run through `/bin/bash -lc`; Windows manifest steps are native
+ * PowerShell and run through `powershell.exe -NoLogo -NoProfile
+ * -NonInteractive -Command` (override with `shell: 'pwsh.exe'`). Providers
+ * without a Windows installer declare `install.win32.unsupported` and fail
+ * through preflight with that actionable reason before any step runs.
  * @param command - the substituted step command.
  * @param config - shell/shellArgs overrides from the plugin config.
  * @param platform - platform selector (tests).
  * @returns the shell argv.
- * @throws Error on win32 or when a configured shell is not absolute.
+ * @throws Error when a configured shell is not a valid executable path/name.
  */
 export function shellInvocation(
   command: string,
@@ -105,11 +108,11 @@ export function shellInvocation(
   platform: NodeJS.Platform = process.platform,
 ): string[] {
   if (platform === 'win32') {
-    throw new Error(
-      'enpoi-heavy-providers: provider install steps are unsupported on this OS.'
-      + ' The steps are POSIX shell and Windows has no supported runner; use WSL 2,'
-      + ' or run the provider service yourself and add it with "Use a detected instance".',
-    )
+    const shell = config.shell?.trim() || 'powershell.exe'
+    if (!win32Path.isAbsolute(shell) && !/^[A-Za-z0-9._-]+$/u.test(shell)) {
+      throw new Error(`enpoi-heavy-providers: config.shell must be an absolute path or executable name (got ${JSON.stringify(shell)})`)
+    }
+    return [shell, ...(config.shellArgs ?? ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command']), command]
   }
   const shell = config.shell?.trim() || '/bin/bash'
   if (!isAbsolute(shell)) {
@@ -407,8 +410,8 @@ async function runStep(ctx: Context, step: HeavyStep, home: string, dshHome: str
   if (subprocess === undefined) throw new Error('subprocess seam absent — cannot run install steps')
   const targetCwd = step.cwd === undefined ? home : substitute(step.cwd, home, dshHome, profileDir)
   const actualCwd = existsSync(targetCwd) ? targetCwd : home
-  // Widen the shell support beyond /bin/bash; a POSIX-less OS is refused with
-  // an explicit message before any spawn (see shellInvocation).
+  // Platform-aware shell selection: /bin/bash -lc on POSIX, PowerShell on
+  // Windows (see shellInvocation).
   const argv = shellInvocation(substitute(step.command, home, dshHome, profileDir), config)
   try {
     const handle = subprocess.spawn({
@@ -435,12 +438,14 @@ async function runStep(ctx: Context, step: HeavyStep, home: string, dshHome: str
     const stderr = handle.collected.stderr?.readFrom(0).text ?? ''
     return { exitCode: outcome.exitCode, output: `${stdout}${stderr}`.slice(-16_384) }
   } catch (error) {
-    // The declared steps are POSIX shell; a host without the configured shell
-    // must report that fact instead of a raw spawn error. Windows is refused
-    // earlier, before any spawn.
+    // A host without the configured shell must report that fact instead of a
+    // raw spawn error.
+    const shell = process.platform === 'win32'
+      ? config.shell?.trim() || 'powershell.exe'
+      : config.shell?.trim() || '/bin/bash'
     throw new Error(
       `could not start (${error instanceof Error ? error.message : String(error)}).`
-      + ` Heavy-provider install steps run as POSIX shell with ${config.shell?.trim() || '/bin/bash'};`
+      + ` Heavy-provider install steps run with ${shell} on ${process.platform};`
       + ' set the enpoi-heavy-providers shell/shellArgs config if the shell lives elsewhere,'
       + ' or run the service manually and add it with "Use a detected instance".',
     )
