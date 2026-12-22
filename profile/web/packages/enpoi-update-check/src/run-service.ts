@@ -39,7 +39,7 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, hostname as osHostname } from 'node:os'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { InstallIdentity } from './catalog.js'
@@ -140,6 +140,10 @@ export interface UpdateRunControllerOptions {
   readonly listJobs?: () => readonly LaunchdJob[] | null
   /** Called after each record change (the plugin logs it). */
   readonly onUpdate?: (record: UpdateRunRecord) => void
+  /** Hostname read for the cross-platform update lock liveness check (tests). */
+  readonly hostname?: string
+  /** Age after which a foreign-host update lock counts as stale (default 6 h, matches lock.mjs). */
+  readonly lockStaleMs?: number
 }
 
 /** The `updateCheck/cancel` reply: the engine's outcome plus the record it leaves behind. */
@@ -154,6 +158,55 @@ export interface UpdateCancelOutcome {
 
 /** How long a run may show no sign of life (pid file, log content) before it is failed. */
 export const RUN_START_GRACE_MS = 15_000
+
+/** Age after which a foreign-host update lock counts as stale (matches `lock.mjs`). */
+export const UPDATE_LOCK_STALE_MS = 6 * 60 * 60 * 1000
+
+/** Read the numeric start time of a lock owner (`startedAtMs`, then ISO/number `startedAt`). */
+function lockStartedAtMs(owner: Record<string, unknown>): number {
+  if (typeof owner.startedAtMs === 'number' && Number.isFinite(owner.startedAtMs)) return owner.startedAtMs
+  if (typeof owner.startedAt === 'number' && Number.isFinite(owner.startedAt)) return owner.startedAt
+  if (typeof owner.startedAt === 'string') return Date.parse(owner.startedAt)
+  return Number.NaN
+}
+
+/**
+ * Whether the cross-platform JSON lock (`harness/.update.lock`) has a live
+ * owner. The Windows/cross-OS engine writes `{pid, host, nonce, startedAt,
+ * startedAtMs}` (scripts/lifecycle/adapters/lock.mjs) instead of the mkdir
+ * fallback, so the plugin must observe it too. Liveness mirrors `isOwnerAlive`:
+ * same/blank host → the recorded pid must be alive; foreign host → only age
+ * decides (an unaged foreign lock counts as held, a stale one is reclaimable).
+ * @param prefix - install prefix (the lock lives beside `harness/current`).
+ * @param host - this host's name.
+ * @param isAlive - process-liveness probe.
+ * @param nowMs - current time in ms.
+ * @param staleMs - foreign-host stale window.
+ * @returns true when the lock names a live update owner.
+ */
+export function isUpdateLockHeld(
+  prefix: string,
+  host: string,
+  isAlive: (pid: number) => boolean,
+  nowMs: number,
+  staleMs: number = UPDATE_LOCK_STALE_MS,
+): boolean {
+  let owner: Record<string, unknown>
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(prefix, 'harness', '.update.lock'), 'utf8'))
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false
+    owner = parsed as Record<string, unknown>
+  } catch {
+    return false
+  }
+  const ownerHost = typeof owner.host === 'string' ? owner.host : ''
+  if (ownerHost !== '' && host !== '' && ownerHost.toLowerCase() !== host.toLowerCase()) {
+    const startedAt = lockStartedAtMs(owner)
+    return Number.isFinite(startedAt) && nowMs - startedAt < staleMs
+  }
+  const pid = typeof owner.pid === 'number' && Number.isInteger(owner.pid) && owner.pid > 0 ? owner.pid : null
+  return pid !== null && isAlive(pid)
+}
 
 /** Read the recorded install prefix from `install-state.json`, falling back to the home. */
 export function resolvePrefix(home: string): string {
@@ -333,9 +386,10 @@ export class UpdateRunController {
 
   /**
    * Whether the engine's own truth names a live run: a live non-terminal,
-   * non-stalled marker, or the mkdir-fallback lock's live owner pid. The
-   * flock file's presence means nothing (flock releases without removing it),
-   * so it is never consulted.
+   * non-stalled marker, the mkdir-fallback lock's live owner pid, or the
+   * cross-platform JSON lock's live owner (same host pid, or a fresh
+   * foreign-host lock). The flock file's presence means nothing (flock
+   * releases without removing it), so it is never consulted.
    */
   private engineRunActive(): boolean {
     const marker = readRunMarker(this.prefix)
@@ -343,7 +397,14 @@ export class UpdateRunController {
       progressAgeMs: markerProgressAge(marker, this.prefix, this.now().getTime()),
     })) return true
     const lockPid = readRunPid(join(this.prefix, 'harness', '.update.lock.d', 'pid'))
-    return lockPid !== null && (this.options.isAlive ?? isProcessLive)(lockPid)
+    if (lockPid !== null && (this.options.isAlive ?? isProcessLive)(lockPid)) return true
+    return isUpdateLockHeld(
+      this.prefix,
+      this.options.hostname ?? osHostname(),
+      this.options.isAlive ?? isProcessLive,
+      this.now().getTime(),
+      this.options.lockStaleMs,
+    )
   }
 
   /**

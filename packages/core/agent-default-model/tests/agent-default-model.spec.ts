@@ -62,6 +62,32 @@ it('re-attaches the shipped free group to a stored baseline pair when the regist
   expect(other.agentDefaultModel.currentSelection()).toEqual({ provider: 'acme', model: 'fast' })
 })
 
+it('re-attaches the shipped free group to a live-resolved free seat without one', async () => {
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  ctx.provide('modelChains', { resolve: () => undefined, declared: () => true })
+  await ctx.plugin(DefaultModel, { provider: 'kilo', model: 'particle-ai/particle-1:free' })
+  expect(ctx.agentDefaultModel.currentSelection()).toEqual({
+    provider: 'kilo',
+    model: 'particle-ai/particle-1:free',
+    chain: 'free',
+  })
+  // A paid model on the same route stays an explicit operator selection.
+  const paid = new Context()
+  onTestFinished(() => paid.fiber.dispose())
+  paid.provide('modelChains', { resolve: () => undefined, declared: () => true })
+  await paid.plugin(DefaultModel, { provider: 'kilo', model: 'kilo-auto/balanced' })
+  expect(paid.agentDefaultModel.currentSelection()).toEqual({ provider: 'kilo', model: 'kilo-auto/balanced' })
+  // Without the registry mounted nothing is re-attached.
+  const absent = new Context()
+  onTestFinished(() => absent.fiber.dispose())
+  await absent.plugin(DefaultModel, { provider: 'kilo', model: 'particle-ai/particle-1:free' })
+  expect(absent.agentDefaultModel.currentSelection()).toEqual({
+    provider: 'kilo',
+    model: 'particle-ai/particle-1:free',
+  })
+})
+
 it('leaves blank fields blank when the deployment disables the baseline', async () => {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())

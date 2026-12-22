@@ -44,7 +44,7 @@ const USAGE = `Usage: cli.mjs <command> [options]
 
 Commands:
   install [--source DIR] [--version V] [--channel C] [--no-service] [--no-start] [--no-path] [--dry-run]
-  update [--source DIR] [--check] [--prepare] [--apply] [--cancel] [--health-url URL]
+  update [--source DIR] [--check] [--prepare] [--apply] [--cancel] [--no-wait] [--health-url URL]
   repair [--no-service]
   clean [--dry-run]
   uninstall [--purge] [--keep-data] [--keep-prefix]
@@ -331,6 +331,11 @@ async function main(argv) {
       return result.ok ? 0 : 1
     }
     case 'update': {
+      // Follow a live update owned by another terminal/process unless the
+      // operator asked for an immediate busy answer (--no-wait).
+      ctx.log = (message) => {
+        if (!global.json) process.stdout.write(`${String(message)}\n`)
+      }
       const result = await runUpdate(ctx, {
         sourceTree: flags.source,
         targetVersion: flags['target-version'] ?? flags.version,
@@ -340,6 +345,7 @@ async function main(argv) {
         prepare: flags.prepare === true,
         apply: flags.apply === true,
         cancel: flags.cancel === true,
+        follow: flags['no-wait'] !== true && flags.follow !== false,
         prepareOnly: flags.prepare === true,
         latestVersion: flags.latest,
         healthUrl: flags['health-url'],
@@ -352,7 +358,7 @@ async function main(argv) {
       if (!global.json && flags.check === true && result.ok) {
         process.stdout.write(`dsh update: current=${String(result.current)} latest=${String(result.latest)}${result.available ? ' (update available)' : ' (up to date)'}\n`)
       } else if (!global.json && result.ok && result.prepared !== true && result.command === undefined) {
-        process.stdout.write(`dsh update: ${String(result.version)} active${result.busy === true ? ' (busy)' : ''}\n`)
+        process.stdout.write(`dsh update: ${String(result.version ?? result.target ?? '')} active${result.attached === true ? ' (attached to the running update)' : result.busy === true ? ' (busy)' : ''}\n`)
       } else {
         printResult(result, global.json)
       }
