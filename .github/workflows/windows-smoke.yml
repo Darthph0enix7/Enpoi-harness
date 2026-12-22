@@ -78,8 +78,17 @@ jobs:
           STAGE="$RUNNER_TEMP/dsh-stage"
           rm -rf "$STAGE"
           mkdir -p "$STAGE"
-          echo "stage: copying workspace"
-          node "$GITHUB_WORKSPACE/scripts/lifecycle/deref-copy.mjs" "$GITHUB_WORKSPACE" "$STAGE/$TOP"
+          echo "stage: copying workspace (robocopy)"
+          SRC_POSIX="$(cygpath -u "$GITHUB_WORKSPACE")"
+          SRC_WIN="$(cygpath -w "$SRC_POSIX")"
+          DST_WIN="$(cygpath -w "$STAGE/$TOP")"
+          EXCLUDES=()
+          for d in .git snapshots benchmarks python website dist coverage apps/desktop-publisher profile/web/device-patches .agents/notes; do
+            EXCLUDES+=("/XD" "$(cygpath -w "$SRC_POSIX/$d")")
+          done
+          rc=0
+          robocopy "$SRC_WIN" "$DST_WIN" /E /NFL /NDL /NJH /NJS /NP /MT:16 "${EXCLUDES[@]}" || rc=$?
+          if [ "$rc" -ge 8 ]; then echo "robocopy failed ($rc)" >&2; exit 1; fi
 
           echo "stage: pruning"
           bash "$GITHUB_WORKSPACE/scripts/prune-release-tree.sh" "$STAGE/$TOP" --os win32 --arch x64

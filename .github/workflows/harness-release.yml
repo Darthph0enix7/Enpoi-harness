@@ -310,12 +310,21 @@ jobs:
           mkdir -p "$STAGE"
 
           if [ "${{ matrix.os }}" = "win32" ]; then
-            # Windows: real copies via the cycle-safe dereference copier (hoisted
-            # layout, already-copied TUI packages); no hardlink/symlink
-            # privileges assumed. MSYS `cp -a` of a 100k-file node_modules is
-            # far slower than Node's native copy loop.
-            echo "stage: copying workspace"
-            node "$GITHUB_WORKSPACE/scripts/lifecycle/deref-copy.mjs" "$GITHUB_WORKSPACE" "$STAGE/$TOP"
+            # Windows: real copies (hoisted layout, copied TUI packages); no
+            # hardlink/symlink privileges assumed. Native robocopy with /MT is
+            # an order of magnitude faster than MSYS `cp -a`/Node for a 100k
+            # file node_modules; directories the prune deletes are skipped.
+            echo "stage: copying workspace (robocopy)"
+            SRC_POSIX="$(cygpath -u "$GITHUB_WORKSPACE")"
+            SRC_WIN="$(cygpath -w "$SRC_POSIX")"
+            DST_WIN="$(cygpath -w "$STAGE/$TOP")"
+            EXCLUDES=()
+            for d in .git snapshots benchmarks python website dist coverage apps/desktop-publisher profile/web/device-patches .agents/notes; do
+              EXCLUDES+=("/XD" "$(cygpath -w "$SRC_POSIX/$d")")
+            done
+            rc=0
+            robocopy "$SRC_WIN" "$DST_WIN" /E /NFL /NDL /NJH /NJS /NP /MT:16 "${EXCLUDES[@]}" || rc=$?
+            if [ "$rc" -ge 8 ]; then echo "robocopy failed ($rc)" >&2; exit 1; fi
           else
             # Hardlinks keep the stage near-zero extra disk on the runner; fall
             # back to a full copy when the filesystem cannot link ($RUNNER_TEMP
