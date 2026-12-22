@@ -82,6 +82,8 @@ export function normalizeContext(options = {}) {
     runPlan: options.runPlan,
     service: options.service,
     httpHealth: options.httpHealth,
+    fetchImpl: options.fetchImpl,
+    downloadImpl: options.downloadImpl,
     pid: options.pid ?? process.pid,
     hostname: options.hostname ?? os.hostname(),
     isPidAlive: options.isPidAlive,

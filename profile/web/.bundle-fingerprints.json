@@ -99,10 +99,10 @@
       "compiler": "0.25.12"
     },
     "enpoi-heavy-providers": {
-      "sourceInputs": "739663ae01ac1fc8ebb96a494f8938e65e9fc007293c578529c5dbada9a8f294",
-      "outputSha": "310f98e05ab2f612f497f181235006861c2cfe8719625038590e892cf79cba14",
+      "sourceInputs": "dfe6601d853facf0df7385b27bd2151540fdfef756db14868aaa8b728a03a832",
+      "outputSha": "30e5d8c852b3283696c336cf3f86f46819a7e01d688b5abf23f5d6747439a7b7",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.25.12"
+      "compiler": "0.28.2"
     },
     "enpoi-jarvis": {
       "sourceInputs": "827c0128b2ada79e82bcbc50e55ab6b95d3f9e2f9ec870dbeaf27e4f2d7735ef",

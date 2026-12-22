@@ -10,13 +10,37 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, it } from 'vitest'
 import { COMMAND_CODE_CLI_HEADERS, COMMAND_CODE_CLI_VERSION } from '../../enpoi-commandcode-provider/src/headers.js'
-import { HEAVY_MANIFESTS, manifestById, manifestProblems, platformUnsupported, resolveHeavyInstall } from '../src/manifests.js'
+import { HEAVY_MANIFESTS, manifestById, manifestProblems, platformUnsupported, resolveHeavyInstall, resolveRemovalSteps } from '../src/manifests.js'
 import { substitute } from '../src/planner.js'
 import { parseReleaseSource, releaseSourceArguments, withReleaseSource } from '../src/manifests.js'
 
 it('declares the five heavy providers with no structural problems', () => {
   expect(manifestProblems()).toEqual([])
   expect(HEAVY_MANIFESTS.map(manifest => manifest.id)).toEqual(['freellmapi', 'antigravity', 'commandcode', 'meridian', 'cliproxyapi'])
+})
+
+it('routes win32 removal to Windows-safe steps and never executes POSIX-only teardown commands', () => {
+  for (const manifest of HEAVY_MANIFESTS) {
+    const commands = resolveRemovalSteps(manifest.removal, 'win32').map(step => step.command).join('\n')
+    expect(commands, manifest.id).not.toContain('rm -rf')
+    expect(commands, manifest.id).not.toContain('systemctl')
+    expect(commands, manifest.id).not.toContain('launchctl')
+    expect(commands, manifest.id).not.toContain('command -v')
+    expect(commands, manifest.id).not.toContain('uname -s')
+    expect(commands, manifest.id).not.toMatch(/&&|\|\|/)
+  }
+  // POSIX platforms keep the declared POSIX steps untouched.
+  const freellmapi = manifestById('freellmapi')!
+  for (const platform of ['linux', 'darwin', 'sunos']) {
+    expect(resolveRemovalSteps(freellmapi.removal, platform)).toBe(freellmapi.removal.steps)
+  }
+  // freellmapi's Windows install is a desktop app, so its teardown removes that.
+  expect(resolveRemovalSteps(freellmapi.removal, 'win32').map(step => step.label)).toEqual([
+    'Stop the FreeLLMAPI desktop app',
+    'Remove the Windows desktop app and its data',
+  ])
+  expect(resolveRemovalSteps(freellmapi.removal, 'win32').map(step => step.command).join('\n'))
+    .toContain('Remove-Item')
 })
 
 it('declares a key pool only on routes served by their own settings namespace', () => {

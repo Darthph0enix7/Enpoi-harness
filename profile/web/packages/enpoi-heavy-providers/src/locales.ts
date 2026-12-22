@@ -105,6 +105,8 @@ export const zh = {
   'freellmapi.removal.2': '删除克隆目录',
   'freellmapi.removal.3': '删除 macOS 桌面应用及其数据',
   'freellmapi.removal.4': '删除 Windows 桌面应用及其数据',
+  'freellmapi.removal.win32.0': '停止 FreeLLMAPI 桌面应用',
+  'freellmapi.removal.win32.1': '删除 Windows 桌面应用及其数据',
   'antigravity.default.0': '安装代理包',
   'antigravity.default.1': '写入 systemd 用户单元',
   'antigravity.default.2': '启用并启动该单元',
@@ -125,6 +127,8 @@ export const zh = {
   'antigravity.removal.3': '删除 macOS 代理日志',
   'antigravity.removal.4': '删除配置目录（accounts.json OAuth 令牌、用量历史、预设）',
   'antigravity.removal.5': '清理 npm npx 缓存残留',
+  'antigravity.removal.win32.0': '删除配置目录（accounts.json OAuth 令牌、用量历史、预设）',
+  'antigravity.removal.win32.1': '清理 npm npx 缓存残留',
   'commandcode.default.0': '链接并构建 DSH 提供方包',
   'commandcode.linux.0': '链接并构建 DSH 提供方包',
   'commandcode.darwin.0': '链接并构建 DSH 提供方包',
@@ -160,6 +164,7 @@ export const zh = {
   'meridian.removal.1': '删除用户服务文件',
   'meridian.removal.2': '删除 macOS 代理日志',
   'meridian.removal.3': '保留全局 npm 包（不卸载 @rynfar/meridian 与 @anthropic-ai/claude-code）',
+  'meridian.removal.win32.0': '保留全局 npm 包（不卸载 @rynfar/meridian 与 @anthropic-ai/claude-code）',
   'summary.cliproxyapi': '可选的多账号订阅网关：在管理面板中配置的 CLI 账号前提供一个 OpenAI 兼容端点。',
   'reuse.cliproxyapi.label': '使用检测到的实例',
   'reuse.cliproxyapi.note': '零安装：使用本机已在运行的 CLIProxyAPI 实例。客户端 API 密钥可选，面板不会自动登录。',
@@ -216,6 +221,8 @@ export const en = {
   'freellmapi.removal.2': 'Remove the clone directory',
   'freellmapi.removal.3': 'Remove the macOS desktop app and its data',
   'freellmapi.removal.4': 'Remove the Windows desktop app and its data',
+  'freellmapi.removal.win32.0': 'Stop the FreeLLMAPI desktop app',
+  'freellmapi.removal.win32.1': 'Remove the Windows desktop app and its data',
   'antigravity.default.0': 'Install the proxy package',
   'antigravity.default.1': 'Write the systemd user unit',
   'antigravity.default.2': 'Enable and start the unit',
@@ -236,6 +243,8 @@ export const en = {
   'antigravity.removal.3': 'Remove the macOS agent logs',
   'antigravity.removal.4': 'Remove the config directory (accounts.json OAuth tokens, usage history, presets)',
   'antigravity.removal.5': 'Remove npm npx cache residue',
+  'antigravity.removal.win32.0': 'Remove the config directory (accounts.json OAuth tokens, usage history, presets)',
+  'antigravity.removal.win32.1': 'Remove npm npx cache residue',
   'commandcode.default.0': 'Link and build the DSH provider package',
   'commandcode.linux.0': 'Link and build the DSH provider package',
   'commandcode.darwin.0': 'Link and build the DSH provider package',
@@ -271,6 +280,7 @@ export const en = {
   'meridian.removal.1': 'Remove the user service file',
   'meridian.removal.2': 'Remove the macOS agent logs',
   'meridian.removal.3': 'Leave the global npm packages installed (@rynfar/meridian and @anthropic-ai/claude-code are not uninstalled)',
+  'meridian.removal.win32.0': 'Leave the global npm packages installed (@rynfar/meridian and @anthropic-ai/claude-code are not uninstalled)',
   'summary.cliproxyapi': 'Optional multi-account subscription gateway: one OpenAI-compatible endpoint in front of the CLI accounts you configure in its dashboard.',
   'reuse.cliproxyapi.label': 'Use a detected instance',
   'reuse.cliproxyapi.note': 'Zero install: uses a CLIProxyAPI instance already running on this device. The client API key is optional and the dashboard is not signed in automatically.',
@@ -352,6 +362,9 @@ export function localizeHeavyManifest(manifest: HeavyProviderManifest, locale: H
     removal: {
       ...manifest.removal,
       steps: localizeSteps(locale, manifest.id, 'removal', manifest.removal.steps),
+      ...(manifest.removal.win32Steps === undefined
+        ? {}
+        : { win32Steps: localizeSteps(locale, manifest.id, 'removal.win32', manifest.removal.win32Steps) }),
     },
   }
 }

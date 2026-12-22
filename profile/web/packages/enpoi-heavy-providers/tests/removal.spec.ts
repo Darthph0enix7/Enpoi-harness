@@ -508,6 +508,22 @@ it('reference cleanup resets the default and subagent selections only when they 
   expect(mutations.some(entry => entry.ns === 'subagent-model-selection')).toBe(false)
 })
 
+it('freellmapi uninstall on win32 runs only the PowerShell desktop-app teardown', async () => {
+  const original = process.platform
+  Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' })
+  try {
+    const { deps, stepped } = world('freellmapi', {}, { lifecycle: 'local' })
+    const summary = await removeProvider(deps, manifestById('freellmapi')!, { uninstall: true })
+    expect(summary.teardown.ok).toBe(true)
+    expect(stepped).toEqual([
+      'Stop the FreeLLMAPI desktop app',
+      'Remove the Windows desktop app and its data',
+    ])
+  } finally {
+    Object.defineProperty(process, 'platform', { configurable: true, value: original })
+  }
+})
+
 it('antigravity removal sweeps every npm prefix, the launchd logs, the state directory, and npx residue', () => {
   const manifest: HeavyProviderManifest = manifestById('antigravity')!
   expect(manifest.removal.steps.map(step => step.label)).toEqual([

@@ -13,6 +13,7 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { mkdirp, writeJsonAtomic, readJson } from './fs.mjs'
 import { normalizePlatform, quoteWindowsArg } from './env.mjs'
+import { SUPERVISOR_VBS } from '../shims.mjs'
 
 /** Deterministic per-prefix Scheduled Task name (case-insensitive prefix). */
 export function taskName(prefix, suffix = 'web') {
@@ -25,13 +26,22 @@ export function defaultTaskName(prefix) {
   return taskName(prefix, 'web')
 }
 
-/** Command that runs the supervisor for one install. */
+function siblingPath(file, name) {
+  const index = Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\'))
+  return index === -1 ? name : `${file.slice(0, index + 1)}${name}`
+}
+
+/** Command that runs the supervisor for one install (hidden via wscript + VBS on Windows). */
 export function supervisorCommand(options) {
   const script = options.supervisorScript
-  const args = [script, '--prefix', options.prefix, '--dsh-home', options.dshHome]
+  const args = ['--prefix', options.prefix, '--dsh-home', options.dshHome]
   if (options.port !== undefined) args.push('--port', String(options.port))
   if (options.profile !== undefined) args.push('--profile', options.profile)
-  return { command: options.node, args }
+  const supervisorVbs = options.supervisorVbs ?? (typeof script === 'string' && script !== '' ? siblingPath(script, SUPERVISOR_VBS) : undefined)
+  if (supervisorVbs !== undefined) {
+    return { command: options.wscript ?? 'wscript.exe', args: ['//B', '//Nologo', supervisorVbs, ...args] }
+  }
+  return { command: options.node, args: [script, ...args] }
 }
 
 /** The `/TR` value for schtasks (quoted command line). */
@@ -94,6 +104,14 @@ export function stopRequestPath(dshHome) {
 
 export function restartRequestPath(dshHome) {
   return path.join(dshHome, 'state', 'restart.request')
+}
+
+export function drainRequestPath(dshHome) {
+  return path.join(dshHome, 'state', 'drain.request')
+}
+
+export function drainDonePath(dshHome) {
+  return path.join(dshHome, 'state', 'drain.done')
 }
 
 export function writeRestartRequest(dshHome, options = {}) {

@@ -37,6 +37,7 @@ import { provideCmdline, type AppReady } from '@deepseek-ai/dsh-cmdline'
 import { createProcessShutdown, type ProcessShutdown } from './process-shutdown.ts'
 import { installRestartAfterTurn } from './restart-after-turn.ts'
 import { installRestartResume } from './restart-resume.ts'
+import { startDrainRequestWatcher } from './drain-control.ts'
 import { registerHarnessRestartTool } from './harness-restart-tool.ts'
 import { releaseProcessLocksSync } from '@deepseek-ai/dsh-atomic-write'
 
@@ -294,7 +295,10 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
 
   const app: { current?: Context } = {}
   let disposal: Promise<void> | undefined
+  let stopDrainWatcher: (() => void) | undefined
   const dispose = (): Promise<void> => disposal ??= (async () => {
+    stopDrainWatcher?.()
+    stopDrainWatcher = undefined
     const failures: unknown[] = []
     for (const release of [() => app.current?.fiber.dispose(), disposeProxy]) {
       try { await release() } catch (error) { failures.push(error) }
@@ -400,6 +404,20 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
         // `turn/end`; without this the listener would overwrite the marker
         // with an empty snapshot just before exit.
         resume.stop()
+      }
+      if (process.platform === 'win32') {
+        // Windows has no SIGTERM: the supervisor writes state/drain.request
+        // before its bounded taskkill fallback. Drain exactly like SIGTERM,
+        // write state/drain.done, and exit 0.
+        stopDrainWatcher = startDrainRequestWatcher({
+          home: resolveCliHome(),
+          pid: process.pid,
+          onDrain: async () => {
+            signalShutdown.abort()
+            await drainOnTerm?.()
+            await dispose()
+          },
+        })
       }
       if (ctx.get('tools') !== undefined) {
         const disposeTool = registerHarnessRestartTool(ctx, { profile: options.profile })
