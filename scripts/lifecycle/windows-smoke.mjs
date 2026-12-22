@@ -354,12 +354,20 @@ async function installPs1Check(tree, zip, expectedVersion, env) {
   const outDir = path.join(path.dirname(tree), 'dsh-installps1-out')
   const binDir = path.join(scratch2, 'bin')
   rmRetry(scratch2); rmRetry(scratch2Home); rmRetry(outDir)
+  // Windows PowerShell 5.1 inherits PSModulePath from the pwsh 7 caller on CI
+  // runners; that value omits its own v1.0\Modules directory, so built-in
+  // cmdlets such as Get-FileHash fail to resolve. Let PowerShell compute its
+  // default module path (what a normal Windows user session sees).
+  const psEnv = { ...env }
+  for (const key of Object.keys(psEnv)) {
+    if (key.toUpperCase() === 'PSMODULEPATH') delete psEnv[key]
+  }
   try {
     const dry = run('install.ps1 -DryRun', 'powershell.exe', [
       '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script,
       '-DryRun', '-Prefix', scratch2, '-DshHome', scratch2Home,
       '-NoService', '-NoPath', '-SkipVCRedist',
-    ], { cwd: tree, env, timeout: 120_000 })
+    ], { cwd: tree, env: psEnv, timeout: 120_000 })
     if (!/dry run/i.test(dry.stdout)) throw new Error(`install.ps1 -DryRun did not report a dry run: ${dry.stdout}`)
     if (fs.existsSync(scratch2)) throw new Error(`install.ps1 -DryRun wrote the prefix ${scratch2}`)
     console.log('windows-smoke: install.ps1 -DryRun ok (nothing written)')
@@ -370,7 +378,7 @@ async function installPs1Check(tree, zip, expectedVersion, env) {
       '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script,
       '-Source', source, '-Prefix', scratch2, '-DshHome', scratch2Home,
       '-NoService', '-NoPath', '-SkipVCRedist',
-    ], { cwd: tree, env, timeout: 1_200_000 })
+    ], { cwd: tree, env: psEnv, timeout: 1_200_000 })
     if (installed.status !== 0) throw new Error('install.ps1 real install failed')
     const version = activeVersion(scratch2)
     if (version !== expectedVersion) {
