@@ -814,8 +814,7 @@ function classifyShellCommand(command, allowedCommands = DEFAULT_READ_ONLY_COMMA
   const split = splitShellSegments(trimmed);
   if (split.problem !== void 0) return { readOnly: false, reason: split.problem };
   if (split.segments.length === 0) return { readOnly: false, reason: "no command" };
-  const usePwshRules = dialect === "pwsh";
-  const source = usePwshRules || allowedCommands === DEFAULT_READ_ONLY_COMMANDS ? [...DEFAULT_PWSH_READ_ONLY_COMMANDS, ...allowedCommands] : allowedCommands;
+  const source = dialect === "pwsh" ? [...DEFAULT_PWSH_READ_ONLY_COMMANDS, ...allowedCommands] : allowedCommands;
   const allowed = new Set(source.map((name2) => dialect === "pwsh" ? name2.trim().toLowerCase() : name2.trim()).filter((name2) => name2 !== ""));
   for (const segment of split.segments) {
     let cursor = 0;
@@ -11364,9 +11363,14 @@ function parseScalar(text2, line) {
 }
 function unquote(text2) {
   if (text2.length >= 2 && text2.startsWith('"') && text2.endsWith('"')) {
-    return text2.slice(1, -1).replace(/\\(["\\nt])/gu, (_match, escape) => {
+    const inner = text2.slice(1, -1);
+    if (/^(?:[A-Za-z]:[\\/]|\\)/u.test(inner)) {
+      return inner.replace(/\\\\/gu, "\\").replace(/\\"/gu, '"');
+    }
+    return inner.replace(/\\(["\\ntr])/gu, (_match, escape) => {
       if (escape === "n") return "\n";
       if (escape === "t") return "	";
+      if (escape === "r") return "\r";
       return escape;
     });
   }

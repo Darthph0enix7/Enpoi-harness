@@ -663,7 +663,7 @@ export class PeerJobBindingStore implements PeerJobBindingsService {
     if (this.loaded) return
     let raw: string
     try {
-      const fd = openSync(this.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      const fd = openSync(this.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
       try {
         const stat = fstatSync(fd)
         if (!stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) || stat.size > this.maxBytes) {

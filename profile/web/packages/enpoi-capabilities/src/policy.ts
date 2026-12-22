@@ -539,7 +539,9 @@ export const SHIPPED_BASH_PATTERNS: BashPattern[] = [
   { pattern: 'del', policy: 'ask' },
   { pattern: 'del *', policy: 'ask' },
   { pattern: 'erase *', policy: 'ask' },
-  { pattern: 'format*', policy: 'ask' },
+  { pattern: 'format', policy: 'ask' },
+  { pattern: 'format *', policy: 'ask' },
+  { pattern: 'format.com*', policy: 'ask' },
   { pattern: 'format-volume*', policy: 'ask' },
   { pattern: 'diskpart*', policy: 'ask' },
   { pattern: 'Stop-Computer*', policy: 'ask' },
@@ -997,7 +999,7 @@ const SAFE_ENV_TEMPLATE = /(?:^|[\\/])\.env\.(?:example|template|sample)$/i
  * keyword scan: the credential rail is applied to actual operands and
  * redirection targets by {@link credentialOperandOf}, never to quoted prose.
  */
-const CREDENTIAL_PATH = /(?:^|[\s/'"=@])\.env(?:\.(?!example\b|template\b|sample\b)[A-Za-z0-9._-]+)?(?:$|[\s/'"])|(?:^|[\s/'"=@])\.ssh(?:[\\/]|[\s'"]|$)|id_(?:rsa|ed25519|ecdsa)\b|\.pem\b|(?:^|[\s/'"=@])\.netrc\b|(?:^|[\s/'"=@])\.aws(?:[\\/]|[\s'"]|$)|(?:^|[\s/'"=@])\.git-credentials\b|(?:^|[\s/'"=@])known_hosts\b|(?:^|[\s/'"=@])credentials\.json(?:$|[\s/'"])|(?:^|[\s/'"=@])\.credentials\.(?:yaml|yml)(?:$|[\s/'"])|(?:^|[\s/'"=@])auth\.json(?:$|[\s/'"])|\/\.config\/gcloud\/|\/\.kube\/config\b|\/\.docker\/config\.json\b|\/\.npmrc\b|(?:^|[\s/'"=@])\.dsh(?:[\\/]|[\s'"]|$)|%USERPROFILE%|%APPDATA%|%LOCALAPPDATA%|\$env:(?:USERPROFILE|APPDATA|LOCALAPPDATA)\b|(?:^|[\s/'"=@])(?:HKLM|HKCU|HKCR|HKU|HKCC):\\?/i
+const CREDENTIAL_PATH = /(?:^|[\s/'"=@])\.env(?:\.(?!example\b|template\b|sample\b)[A-Za-z0-9._-]+)?(?:$|[\s/'"])|(?:^|[\s/'"=@])\.ssh(?:[\\/]|[\s'"]|$)|id_(?:rsa|ed25519|ecdsa)\b|\.pem\b|(?:^|[\s/'"=@])\.netrc\b|(?:^|[\s/'"=@])\.aws(?:[\\/]|[\s'"]|$)|(?:^|[\s/'"=@])\.git-credentials\b|(?:^|[\s/'"=@])known_hosts\b|(?:^|[\s/'"=@])credentials\.json(?:$|[\s/'"])|(?:^|[\s/'"=@])\.credentials\.(?:yaml|yml)(?:$|[\s/'"])|(?:^|[\s/'"=@])auth\.json(?:$|[\s/'"])|\/\.config\/gcloud\/|\/\.kube\/config\b|\/\.docker\/config\.json\b|\/\.npmrc\b|(?:^|[\s/'"=@])\.dsh[\\/](?:credentials|worker-secrets|auth|pairings|connections)(?:[\\/]|[\s'"]|$)|(?:%USERPROFILE%|%APPDATA%|%LOCALAPPDATA%|\$env:(?:USERPROFILE|APPDATA|LOCALAPPDATA))[\\/](?:\.ssh|\.aws|\.dsh[\\/](?:credentials|worker-secrets|auth|pairings|connections)|Microsoft[\\/](?:Credentials|Vault)|Credentials|Vault)(?:[\\/]|[\s'"]|$)|(?:^|[\s/'"=@])(?:HKLM|HKCU|HKCR|HKU|HKCC):\\?/i
 
 /** Read one path as a credential operand, or undefined when it is safe/absent. */
 export function credentialPathOf(path: string): string | undefined {

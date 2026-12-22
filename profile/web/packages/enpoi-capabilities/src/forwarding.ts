@@ -706,7 +706,16 @@ function railOfBash(command: string, depth = 0): RailHit | undefined {
       return { rail: 'exfiltration', evidence: sub }
     }
     if (argv0 === 'invoke-webrequest' || argv0 === 'iwr' || argv0 === 'invoke-restmethod' || argv0 === 'irm') {
-      if (argv.slice(1).some((token: string) => /^-(?:infile|body)$/i.test(token) || /^-method$/i.test(token))) {
+      const rest = argv.slice(1)
+      const hasUploadFlag = rest.some((token: string) => /^-(?:infile|body)(?::|$)/i.test(token))
+      const methodIndex = rest.findIndex((token: string) => /^-method(?::|$)/i.test(token))
+      const methodValue = methodIndex === -1
+        ? undefined
+        : rest[methodIndex]!.includes(':')
+          ? rest[methodIndex]!.slice(rest[methodIndex]!.indexOf(':') + 1)
+          : rest[methodIndex + 1]
+      const writeMethod = methodValue !== undefined && /^(?:post|put|patch|delete)$/i.test(methodValue.replace(/^['"]|['"]$/g, ''))
+      if (hasUploadFlag || writeMethod) {
         return { rail: 'exfiltration', evidence: sub }
       }
     }

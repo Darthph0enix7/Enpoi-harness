@@ -11,8 +11,23 @@ import { mkdirp, renameWithRetry } from './fs.mjs'
 
 export function sha256File(file, options = {}) {
   const cryptoImpl = options.crypto ?? crypto
-  const data = options.fs ? options.fs.readFileSync(file) : fs.readFileSync(file)
-  return cryptoImpl.createHash('sha256').update(data).digest('hex')
+  if (options.fs) {
+    const data = options.fs.readFileSync(file)
+    return cryptoImpl.createHash('sha256').update(data).digest('hex')
+  }
+  const hash = cryptoImpl.createHash('sha256')
+  const fd = fs.openSync(file, 'r')
+  const chunk = Buffer.allocUnsafe(1024 * 1024)
+  try {
+    for (;;) {
+      const read = fs.readSync(fd, chunk, 0, chunk.length, null)
+      if (read === 0) break
+      hash.update(read === chunk.length ? chunk : chunk.subarray(0, read))
+    }
+  } finally {
+    fs.closeSync(fd)
+  }
+  return hash.digest('hex')
 }
 
 export function sha256Bytes(data, options = {}) {
@@ -75,7 +90,11 @@ export function extractZip(zipFile, destination, options = {}) {
   }
   if (eocd < 0) throw new Error(`extractZip: ${zipFile} is not a zip archive`)
   const entryCount = buffer.readUInt16LE(eocd + 10)
-  let offset = buffer.readUInt32LE(eocd + 16)
+  const cdOffset = buffer.readUInt32LE(eocd + 16)
+  if (entryCount === 0xffff || cdOffset === 0xffffffff) {
+    throw new Error(`extractZip: ${zipFile} is a ZIP64 archive (>65535 entries or >4GiB); use extractZipWithTar`)
+  }
+  let offset = cdOffset
   const extracted = []
   mkdirp(destination, { fs: fsImpl })
   for (let index = 0; index < entryCount; index += 1) {
@@ -122,6 +141,9 @@ export function extractZip(zipFile, destination, options = {}) {
 export function createZip(entries, outFile, options = {}) {
   const fsImpl = options.fs ?? fs
   const zlibImpl = options.zlib ?? zlib
+  if (Array.isArray(entries) && entries.length > 0xffff) {
+    throw new Error(`createZip: ${entries.length} entries exceeds the 65535-entry classic ZIP limit; use tar.exe (ZIP64)`)
+  }
   const central = []
   let offset = 0
   let count = 0
@@ -205,11 +227,60 @@ export function createZip(entries, outFile, options = {}) {
   return { outFile, entries: count, bytes: offset + central.length * 0 + (() => { try { return fsImpl.statSync(outFile).size } catch { return offset } })(), uncompressedBytes: uncompressedTotal }
 }
 
+/** Return the preferred platform bsdtar binary (Windows System32 tar.exe avoids MSYS GNU tar shadowing). */
+export function defaultTarCommand(platform = process.platform) {
+  if (platform === 'win32') {
+    const sysTar = path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe')
+    if (fs.existsSync(sysTar)) return sysTar
+    return 'tar.exe'
+  }
+  return 'tar'
+}
+
+/**
+ * Create a `.zip` (ZIP64-capable, streaming, C-speed) with Windows/macOS bsdtar.
+ * Used for full Windows release archives (>65,535 files where classic 16-bit zip
+ * overflows and synchronous JS deflate takes 40+ minutes).
+ */
+export function createZipWithTar(rootDir, outFile, options = {}) {
+  const run = options.spawnSync ?? spawnSync
+  const command = options.tarCommand ?? defaultTarCommand(options.platform)
+  const top = options.top
+  mkdirp(path.dirname(outFile))
+  const tempName = `${outFile.replace(/\.zip$/i, '')}.tmp-${process.pid}.zip`
+  try { fs.rmSync(tempName, { force: true }) } catch { /* absent */ }
+  // bsdtar infers zip format from `-a` + `.zip` extension AND `--format=zip`
+  // explicitly forces ZIP64-capable zip output on every bsdtar build.
+  const args = top
+    ? ['-a', '-c', '-f', tempName, '-C', path.dirname(rootDir), path.basename(rootDir)]
+    : ['-a', '-c', '-f', tempName, '-C', rootDir, '.']
+  const result = run(command, args, { windowsHide: true, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  if (result.error || result.status !== 0) {
+    try { fs.rmSync(tempName, { force: true }) } catch { /* best effort */ }
+    return { ok: false, command, args, error: result.error?.message ?? result.stderr ?? `tar exited ${result.status}` }
+  }
+  renameWithRetry(tempName, outFile)
+  return { ok: true, command, args, outFile }
+}
+
+/** Extract a `.zip` (including ZIP64) with Windows/macOS bsdtar. */
+export function extractZipWithTar(archive, destination, options = {}) {
+  mkdirp(destination)
+  const run = options.spawnSync ?? spawnSync
+  const command = options.tarCommand ?? defaultTarCommand(options.platform)
+  const args = ['-xf', archive, '-C', destination]
+  const result = run(command, args, { windowsHide: true, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  if (result.error || result.status !== 0) {
+    return { ok: false, command, args, error: result.error?.message ?? result.stderr ?? `tar exited ${result.status}` }
+  }
+  return { ok: true, command, args }
+}
+
 /** Extract a .tar.gz with the platform tar (bsdtar ships with Windows 10/11). */
 export function extractTarGz(archive, destination, options = {}) {
   mkdirp(destination)
   const run = options.spawnSync ?? spawnSync
-  const command = options.tarCommand ?? 'tar'
+  const command = options.tarCommand ?? defaultTarCommand(options.platform)
   const result = run(command, ['-xzf', archive, '-C', destination], { windowsHide: true, encoding: 'utf8' })
   if (result.error || result.status !== 0) {
     return { ok: false, command, args: ['-xzf', archive, '-C', destination], error: result.error?.message ?? result.stderr ?? `tar exited ${result.status}` }
@@ -224,6 +295,10 @@ export function extractArchive(archive, destination, options = {}) {
     if (!verified.ok) return { ok: false, error: `sha256 mismatch: expected ${verified.expected}, got ${verified.actual ?? 'unreadable'}` }
   }
   if (/\.zip$/i.test(archive)) {
+    if (options.pureNode !== true) {
+      const viaTar = extractZipWithTar(archive, destination, options)
+      if (viaTar.ok) return { ...viaTar, format: 'zip' }
+    }
     const result = extractZip(archive, destination, options)
     return { ok: true, format: 'zip', ...result }
   }

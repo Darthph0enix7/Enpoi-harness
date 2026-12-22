@@ -215,8 +215,8 @@ it('classifies PowerShell read-only cmdlets, aliases, and $null redirects', asyn
   }
   expect(classifyToolCall({ name: 'pwsh', arguments: { command: 'Get-ChildItem -Force 2>$null' } }).writeClass).toBe(false)
   expect(classifyToolCall({ name: 'pwsh', arguments: { command: 'Get-ChildItem; Remove-Item x' } }).writeClass).toBe(true)
-  // POSIX behavior is unchanged: the same cmdlet is not allowlisted under a custom POSIX list.
+  // POSIX behavior stays isolated: PowerShell cmdlets never leak into bash's default allowlist.
   expect(classifyShellCommand('Get-ChildItem', ['ls']).readOnly).toBe(false)
-  // With the shipped defaults the pwsh cmdlet rules ride alongside POSIX rules.
-  expect(classifyShellCommand('Get-ChildItem -Force').readOnly).toBe(true)
+  expect(classifyShellCommand('Get-ChildItem -Force').readOnly).toBe(false)
+  expect(classifyShellCommand('Get-ChildItem -Force', undefined, 'pwsh').readOnly).toBe(true)
 })

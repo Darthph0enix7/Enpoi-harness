@@ -49,18 +49,18 @@ export function isWindowsBatchFile(path: string): boolean {
   return /\.(?:cmd|bat)$/iu.test(path.trim())
 }
 
-const CMD_METACHARACTERS = /([\^&|<>()!])/gu
-
 /**
  * Quote one argument for a `cmd.exe /d /s /c` batch trampoline while
- * neutralizing cmd.exe metacharacters and percent expansion. The escaping is
- * deliberately conservative: `%` becomes `%%`, embedded quotes follow
- * CommandLineToArgvW parity, and `^ & | < > ( ) !` are caret-escaped so an
- * argument can never break out into a second command (CVE-2024-27980 class).
+ * neutralizing cmd.exe command-separator injection (CVE-2024-27980 class).
+ *
+ * Inside double quotes, `cmd.exe` treats `& | < > ( ) ^` as literal characters
+ * — caret-escaping them inside quotes would pass literal `^` bytes through to
+ * the child process. Quotes follow CommandLineToArgvW backslash parity so no
+ * argument can close the quoted token early and inject a second command.
  */
 export function quoteBatchArgument(value: string): string {
   const escapedQuotes = value.replace(/(\\*)"/gu, '$1$1\\"').replace(/(\\+)$/u, '$1$1')
-  return `"${escapedQuotes}"`.replace(/%/gu, '%%').replace(CMD_METACHARACTERS, '^$1')
+  return `"${escapedQuotes}"`
 }
 
 /**

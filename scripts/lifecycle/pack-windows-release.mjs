@@ -16,7 +16,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createZip, sha256Bytes } from './adapters/archive.mjs'
+import { createZip, createZipWithTar, sha256File } from './adapters/archive.mjs'
 import { listDir } from './adapters/fs.mjs'
 import { dereferenceCopy } from './deref-copy.mjs'
 
@@ -127,8 +127,24 @@ export function packWindowsRelease(tree, outFile, options = {}) {
   for (const entry of entries) {
     if (entry.name.length > 1000 || entry.filePath.length > 32_000) throw new Error(`pack: path too long: ${entry.name}`)
   }
-  const result = createZip(entries, outFile)
-  const digest = sha256Bytes(fs.readFileSync(outFile))
+  const uncompressedBytes = entries.reduce((sum, entry) => sum + entry.size, 0)
+  // Full Windows release trees carry >65,535 files (overflows classic 16-bit
+  // zip central directories and runs 40+ min in synchronous JS deflate). Use
+  // bsdtar/tar.exe (ZIP64, C-speed) when available or required, and keep the
+  // pure-Node packer for small archives and tests without bsdtar.
+  let usedTar = false
+  if (options.pureNode !== true && (process.platform === 'win32' || entries.length > 0xffff)) {
+    const viaTar = createZipWithTar(root, outFile, { top: options.top })
+    if (viaTar.ok) {
+      usedTar = true
+    } else if (entries.length > 0xffff) {
+      throw new Error(`pack: bsdtar ZIP64 failed for ${entries.length} entries: ${viaTar.error}`)
+    }
+  }
+  if (!usedTar) {
+    createZip(entries, outFile)
+  }
+  const digest = sha256File(outFile)
   if (options.sha256Out) {
     fs.writeFileSync(options.sha256Out, `${digest}  ${path.basename(outFile)}\n`)
   }
@@ -137,10 +153,11 @@ export function packWindowsRelease(tree, outFile, options = {}) {
     tree: root,
     out: path.resolve(outFile),
     top: options.top ?? path.basename(root),
-    entries: result.entries,
-    uncompressedBytes: result.uncompressedBytes,
+    entries: entries.length,
+    uncompressedBytes,
     zipBytes: fs.statSync(outFile).size,
     sha256: digest,
+    packer: usedTar ? 'tar' : 'node',
     dereferenced: dereference,
     remainingSymlinks: 0,
   }

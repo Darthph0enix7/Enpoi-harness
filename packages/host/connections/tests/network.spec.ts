@@ -58,6 +58,15 @@ describe('LAN address discovery', () => {
       'Network Destination        Netmask          Gateway       Interface  Metric',
       '          0.0.0.0          0.0.0.0      192.168.1.1     192.168.1.50     25',
     ].join('\n'))).toBe('192.168.1.50')
+    expect(parseWindowsDefaultRouteInterface([
+      'Publish  Type      Met  Prefix                    Idx  Gateway/Interface Name',
+      '-------  --------  ---  ------------------------  ---  ------------------------',
+      'No       Manual    0    0.0.0.0/0                  12  Ethernet',
+    ].join('\n'))).toBe('Ethernet')
+    expect(parseWindowsDefaultRouteInterface([
+      'Publish  Type      Met  Prefix                    Idx  Gateway/Interface Name',
+      '-------  --------  ---  ------------------------  ---  ------------------------',
+    ].join('\n'))).toBeUndefined()
     expect(parseWindowsDefaultRouteInterface('')).toBeUndefined()
   })
 

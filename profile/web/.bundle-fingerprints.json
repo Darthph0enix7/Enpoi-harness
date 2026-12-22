@@ -8,8 +8,8 @@
       "compiler": "0.25.12"
     },
     "enpoi-capabilities": {
-      "sourceInputs": "7a4ae7a9c1c698103bb3a1bdc5225f9e81637fab3eea4880fef482fcb921ea5e",
-      "outputSha": "7f7211e6207ba4d31699fcc8a2b8a9e0026ff1bca4b6ff680af3904b004fec1d",
+      "sourceInputs": "2dac80e49f0e0c192814d424c9ae8bc749d3bbaa39e14234769129c39f4d8533",
+      "outputSha": "1275fceef58d0babfabcb15e85f9f151ad79d3beb52840926d69af96f144dfe9",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
       "compiler": "0.25.12"
     },
@@ -58,7 +58,7 @@
     },
     "enpoi-council": {
       "sourceInputs": "3b1bf107dae288b52582ea18a690b9275a234060f7f66d11a39b84f3747c7966",
-      "outputSha": "10d617851dedeae90b444cfa3f47eae05350509851380c6ab20d88129dfc0553",
+      "outputSha": "3abd515b38b28df93d24613bfa1a1076bbb073683d4cc04df078c7d8cc62745b",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
       "compiler": "0.25.12"
     },
@@ -105,8 +105,8 @@
       "compiler": "0.25.12"
     },
     "enpoi-jarvis": {
-      "sourceInputs": "9970c83b566c39d210d149a6444a4b0ed6e82f2689cc4fbb2fcf8d2dd5dd7381",
-      "outputSha": "8c504e82a38ba5a3bd2b43674c4a90e99f08b6f3613d465a38bb6aada9b691a6",
+      "sourceInputs": "827c0128b2ada79e82bcbc50e55ab6b95d3f9e2f9ec870dbeaf27e4f2d7735ef",
+      "outputSha": "3aa549e7be99f1ee68d66cafe4c480a1cd415bf67435b738cf5188eca9a5e6ee",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
       "compiler": "0.25.12"
     },
@@ -226,8 +226,9 @@
     },
     "enpoi-update-check": {
       "sourceInputs": "1b09f2a405176d4cc1df9a79a6ba49e60a3b8bcfcb9d8e9c56b47fc97d652968",
-      "outputSha": "a66c890aa4b7d9266ced46bcb995c476ff116557e397b11c21f5e6bb31f092fe",
-      "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac"
+      "outputSha": "386a9072b29e2a3e843bf9e3677b5b92fb15a941c773a7037041d8c456f90e43",
+      "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
+      "compiler": "0.25.12"
     },
     "enpoi-verify-gate": {
       "sourceInputs": "23cb33b6e4cd8d7390e0e98c887c9ae85ed1230eec87eeae919c8e6e965e04bf",

@@ -173,11 +173,11 @@ export function renderPs1Shim() {
 }
 
 export function renderEnpoiCmd() {
-  return renderCmdShim(' tui')
+  return renderCmdShim('tui')
 }
 
 export function renderDshPeerCmd() {
-  return renderCmdShim(' --peer')
+  return renderCmdShim('--peer')
 }
 
 /**

@@ -401,8 +401,7 @@ export function classifyShellCommand(
   const split = splitShellSegments(trimmed)
   if (split.problem !== undefined) return { readOnly: false, reason: split.problem }
   if (split.segments.length === 0) return { readOnly: false, reason: 'no command' }
-  const usePwshRules = dialect === 'pwsh'
-  const source = usePwshRules || allowedCommands === DEFAULT_READ_ONLY_COMMANDS
+  const source = dialect === 'pwsh'
     ? [...DEFAULT_PWSH_READ_ONLY_COMMANDS, ...allowedCommands]
     : allowedCommands
   const allowed = new Set(source

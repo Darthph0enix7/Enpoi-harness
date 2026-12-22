@@ -79,9 +79,18 @@ export const DEFAULT_PWSH_ARGS = ['-NoLogo', '-NoProfile']
  */
 export function resolveConfig(config: Config, platform: NodeJS.Platform = process.platform): ResolvedConfig {
   const shellDialect = config.shellDialect ?? (platform === 'win32' ? 'pwsh' : 'bash')
-  const defaultPath = shellDialect === 'pwsh'
-    ? resolvePwshPath(undefined, process.env, platform)
-    : (platform === 'win32' ? 'powershell.exe' : DEFAULT_BASH_SHELL)
+  let defaultPath: string
+  if (shellDialect === 'pwsh') {
+    const resolvedPwsh = resolvePwshPath(undefined, process.env, platform)
+    // Stock Windows 10/11 has Windows PowerShell 5.1 (`powershell.exe`) rather
+    // than PowerShell 7 (`pwsh.exe`); fall back cleanly so spawning never hits
+    // ENOENT when pwsh isn't installed.
+    defaultPath = platform === 'win32' && resolvedPwsh === 'pwsh'
+      ? 'powershell.exe'
+      : resolvedPwsh
+  } else {
+    defaultPath = platform === 'win32' ? 'powershell.exe' : DEFAULT_BASH_SHELL
+  }
   return {
     ...(config as Required<Config>),
     shellDialect,

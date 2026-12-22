@@ -154,13 +154,35 @@ async function main() {
     console.log(`windows-smoke: doctor ran (exit ${String(doctorRun.status)}); non-JSON output tolerated`)
   }
 
-  // ── 3. ONNX Runtime CPU inference ──
+  // ── 3. ONNX Runtime CPU inference + cmd.exe batch trampoline smoke ──
   console.log('windows-smoke: 3/7 onnxruntime-node CPU inference')
-  const vcDlls = ['vcruntime140.dll', 'msvcp140.dll', 'vcruntime140_1.dll']
+  const vcDlls = ['vcruntime140.dll', 'msvcp140.dll', 'vcruntime140_1.dll', 'msvcp140_1.dll']
   const sys32 = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
   const present = vcDlls.filter(dll => fs.existsSync(path.join(sys32, dll)))
   console.log(`windows-smoke: VC++ DLLs present in System32: ${present.join(', ') || '(none)'}`)
   run('onnx-probe', node, [path.join(SCRIPT_DIR, 'onnx-probe.mjs'), tree], { cwd: tree, env })
+
+  if (process.platform === 'win32') {
+    console.log('windows-smoke: verifying cmd.exe batch trampoline quoting')
+    const probeDir = path.join(prefix, '.cmd-probe')
+    fs.mkdirSync(probeDir, { recursive: true })
+    const probeCmd = path.join(probeDir, 'echo-args.cmd')
+    fs.writeFileSync(probeCmd, '@echo off\r\nnode -e "console.log(JSON.stringify(process.argv.slice(1)))" %*\r\n')
+    const testArgs = ['hello world', 'a&b', 'c|d', 'e<f>g']
+    const quoted = testArgs.map(v => `"${v.replace(/(\\*)"/gu, '$1$1\\"').replace(/(\\+)$/u, '$1$1')}"`).join(' ')
+    const probeOut = spawnSync('cmd.exe', ['/d', '/s', '/c', `"${probeCmd}" ${quoted}`], {
+      encoding: 'utf8',
+      windowsVerbatimArguments: true,
+      windowsHide: true,
+    })
+    if (probeOut.status !== 0) throw new Error(`cmd trampoline probe exited ${probeOut.status}: ${probeOut.stderr}`)
+    const parsed = JSON.parse(probeOut.stdout.trim())
+    if (JSON.stringify(parsed) !== JSON.stringify(testArgs)) {
+      throw new Error(`cmd trampoline quoting mismatch: expected ${JSON.stringify(testArgs)}, got ${JSON.stringify(parsed)}`)
+    }
+    fs.rmSync(probeDir, { recursive: true, force: true })
+    console.log('windows-smoke: cmd.exe batch trampoline preserved spaces & metacharacters verbatim')
+  }
 
   // ── 4. Compiled TUI import ──
   console.log('windows-smoke: 4/7 TUI import')

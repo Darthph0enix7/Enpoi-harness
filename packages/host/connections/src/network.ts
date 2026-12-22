@@ -85,27 +85,39 @@ function defaultDarwinInterface(): string | undefined {
 /**
  * Parse the default-route interface from Windows route probes.
  *
- * PowerShell `Get-NetRoute ... -ExpandProperty InterfaceAlias` prints the
- * interface alias on one line (matches a `networkInterfaces()` key). The
- * `netsh interface ipv4 show route` fallback prints a table whose default row
- * is `0.0.0.0 0.0.0.0 <gateway> <local-interface-ip> <metric>`; its interface
- * column is the local IP, resolved against `networkInterfaces()` later.
- * @param text - captured stdout of either probe.
+ * Accepts:
+ * 1. PowerShell `Get-NetRoute ... -ExpandProperty InterfaceAlias` (one alias line).
+ * 2. `netsh interface ipv4 show route` (`Publish Type Met Prefix Idx Gateway/Interface Name`,
+ *    where the default row has prefix `0.0.0.0/0` and columns 5+ carry the interface name).
+ * 3. `route print -4` (`0.0.0.0 0.0.0.0 <gateway> <local-interface-ip> <metric>`).
+ * @param text - captured stdout of any of those probes.
  * @returns the alias or local address, or undefined when no default route is present.
  */
 export function parseWindowsDefaultRouteInterface(text: string): string | undefined {
   const lines = text.split(/\r?\n/u).map(line => line.trim()).filter(line => line !== '')
   for (const line of lines) {
     const columns = line.split(/\s+/u)
-    if (columns[0] !== '0.0.0.0' || columns[1] !== '0.0.0.0' || columns.length < 5) continue
-    // netsh route table: destination, mask, gateway, interface, metric.
-    const iface = columns[3]
-    if (iface !== undefined && iface !== '' && iface !== 'On-link') return iface.replace(/^["']|["']$/gu, '')
+    // `route print -4`: destination, mask, gateway, interface IP, metric.
+    if (columns[0] === '0.0.0.0' && columns[1] === '0.0.0.0' && columns.length >= 5) {
+      const iface = columns[3]
+      if (iface !== undefined && iface !== '' && iface !== 'On-link') return iface.replace(/^["']|["']$/gu, '')
+    }
+    // `netsh interface ipv4 show route`: Publish Type Met Prefix Idx Gateway/Interface Name.
+    if (columns[3] === '0.0.0.0/0' && columns.length >= 6) {
+      const tail = columns.slice(5).join(' ').replace(/^["']|["']$/gu, '')
+      if (tail !== '' && !/^(?:\d{1,3}\.){3}\d{1,3}$/u.test(tail)) return tail
+    }
   }
+  const headerRe = new RegExp(
+    '^(?:Network Destination|Active Routes|IPv4 Route Table|Publish\\s+Type\\s+Met|'
+    + 'Persistent Routes|Interface List|None$|[-=\\s]+$)',
+    'iu',
+  )
   for (const line of lines) {
-    // A PowerShell alias line (interface names may contain spaces/parens).
-    if (/^(?:Network Destination|Active Routes|IPv4 Route Table|=+$)/iu.test(line)) continue
+    if (headerRe.test(line)) continue
     if (/^0\.0\.0\.0\s/u.test(line)) continue
+    if (/^(?:Yes|No|Manual|System)\s/iu.test(line) && /\s0\.0\.0\.0\/0\s/u.test(line)) continue
+    if (/^(?:Yes|No|Manual|System)\s+(?:Manual|System|Other|NetMgmt|Rip|Ospf|Bgp)\s+\d+\s/iu.test(line)) continue
     return line.replace(/^["']|["']$/gu, '')
   }
   return undefined

@@ -72,12 +72,11 @@ describe('Windows batch trampoline quoting', () => {
     expect(isWindowsBatchFile('cmd')).toBe(false)
   })
 
-  it('escapes cmd.exe metacharacters and percent expansion', () => {
+  it('quotes batch trampoline arguments without injecting literal carets inside quotes', () => {
     expect(quoteBatchArgument('plain')).toBe('"plain"')
     expect(quoteBatchArgument('a b')).toBe('"a b"')
-    expect(quoteBatchArgument('a&b|c<d>e')).toBe('"a^&b^|c^<d^>e"')
-    expect(quoteBatchArgument('(x)!y^z')).toBe('"^(x^)^!y^^z"')
-    expect(quoteBatchArgument('100%PATH%')).toBe('"100%%PATH%%"')
+    expect(quoteBatchArgument('a&b|c<d>e')).toBe('"a&b|c<d>e"')
+    expect(quoteBatchArgument('(x)!y^z')).toBe('"(x)!y^z"')
     expect(quoteBatchArgument('say "hi"')).toBe('"say \\"hi\\""')
     expect(quoteBatchArgument('trail\\')).toBe('"trail\\\\"')
   })
@@ -85,7 +84,7 @@ describe('Windows batch trampoline quoting', () => {
   it('builds a safe cmd.exe /d /s /c command line', () => {
     const line = buildBatchCommandLine('C:\\Program Files\\tool.cmd', ['a b', 'x&y'], 'C:\\Windows\\System32\\cmd.exe')
     expect(line).toBe(
-      'C:\\Windows\\System32\\cmd.exe /d /s /c ""C:\\Program Files\\tool.cmd" "a b" "x^&y""',
+      'C:\\Windows\\System32\\cmd.exe /d /s /c ""C:\\Program Files\\tool.cmd" "a b" "x&y""',
     )
     expect(buildCommandLine('C:\\tool\\run.bat', ['x'])).toBe(
       'cmd.exe /d /s /c ""C:\\tool\\run.bat" "x""',

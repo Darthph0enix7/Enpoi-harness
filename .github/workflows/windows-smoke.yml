@@ -70,18 +70,13 @@ jobs:
           npm_config_node_linker: hoisted
         run: bash scripts/build-enpoi-tui.sh
 
-      - name: Stage, prune and pack the symlink-free Windows release zip
+      - name: Prune workspace in place for win32
         shell: bash
         run: |
           set -euo pipefail
-          TOP="dsh-harness-0.0.0-win32-x64"
           TREE="$GITHUB_WORKSPACE"
-
           echo "stage: pruning workspace in place"
           node "$GITHUB_WORKSPACE/scripts/lifecycle/prune-windows-release.mjs" "$TREE" --os win32 --arch x64
-
-          # A no-op or partial prune must fail the smoke: DirectML/dx stripped,
-          # docs/source maps gone, TUI runtime present.
           if find "$TREE" -iname '*DirectML*' -o -iname '*dxcompiler*' -o -iname '*dxil*' | grep -q .; then
             echo "DirectML/dx artifacts remain in the win32 tree" >&2
             exit 1
@@ -92,13 +87,18 @@ jobs:
           test ! -e "$TREE/apps/enpoi-tui/src"
           test -f "$TREE/apps/enpoi-tui/lib/types/dsh-adapter/host-entry.js"
           test -f "$TREE/apps/enpoi-tui/lib/types/index.js"
-          # The TUI workspace packages are real copies, not symlinks.
           if [ -L "$TREE/apps/enpoi-tui/node_modules/@deepseek-ai/dsh-web" ]; then
             echo "TUI workspace package is still a symlink" >&2
             exit 1
           fi
           test -d "$TREE/node_modules"
 
+      - name: Pack symlink-free Windows release zip (bsdtar ZIP64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TOP="dsh-harness-0.0.0-win32-x64"
+          TREE="$GITHUB_WORKSPACE"
           OUT="$RUNNER_TEMP/dsh-harness-win32-x64.zip"
           echo "pack: zipping $(du -sh "$TREE" | cut -f1) tree"
           node "$GITHUB_WORKSPACE/scripts/lifecycle/pack-windows-release.mjs" "$TREE" \
@@ -106,23 +106,29 @@ jobs:
           cat "$RUNNER_TEMP/pack-stats.json"
           ls -lh "$OUT"
 
-      - name: Extract the zip with the pure-Node extractor and verify zero symlinks
+      - name: Extract zip (bsdtar ZIP64) and verify zero symlinks
         shell: pwsh
         run: |
           $Zip = Join-Path $env:RUNNER_TEMP 'dsh-harness-win32-x64.zip'
           $ExtractRoot = Join-Path $env:RUNNER_TEMP 'dsh-extract'
           if (Test-Path $ExtractRoot) { Remove-Item -Recurse -Force $ExtractRoot }
-          node --input-type=module -e "import { extractZip } from './scripts/lifecycle/adapters/archive.mjs'; extractZip(process.argv[1], process.argv[2]);" $Zip $ExtractRoot
-          if ($LASTEXITCODE -ne 0) { throw 'pure-Node zip extraction failed' }
-          $Top = Get-ChildItem -LiteralPath $ExtractRoot -Directory | Select-Object -First 1
-          if (-not $Top) { throw 'extracted zip has no top directory' }
+          node --input-type=module -e "import { extractArchive } from './scripts/lifecycle/adapters/archive.mjs'; const r = extractArchive(process.argv[1], process.argv[2]); if (!r.ok) throw new Error(r.error ?? 'extract failed');" $Zip $ExtractRoot
+          if ($LASTEXITCODE -ne 0) { throw 'zip extraction failed' }
+          if (Test-Path -LiteralPath (Join-Path $ExtractRoot 'package.json')) {
+            $Top = Get-Item -LiteralPath $ExtractRoot
+          } else {
+            $Top = Get-ChildItem -LiteralPath $ExtractRoot -Directory | Select-Object -First 1
+          }
+          if (-not $Top -or -not (Test-Path -LiteralPath (Join-Path $Top.FullName 'package.json'))) {
+            throw 'extracted zip has no harness tree (missing package.json)'
+          }
           $links = Get-ChildItem -LiteralPath $Top.FullName -Recurse -Force | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }
           if ($links) {
             $links | ForEach-Object { Write-Host "symlink left in extract: $($_.FullName)" }
             throw 'extracted release contains symlinks/reparse points'
           }
           $stats = Get-Content (Join-Path $env:RUNNER_TEMP 'pack-stats.json') -Raw | ConvertFrom-Json
-          Write-Host ("release: {0} entries, {1:N1} MiB uncompressed, {2:N1} MiB zip" -f $stats.entries, ($stats.uncompressedBytes / 1MB), ($stats.zipBytes / 1MB))
+          Write-Host ("release: packer={0}, {1} entries, {2:N1} MiB uncompressed, {3:N1} MiB zip" -f $stats.packer, $stats.entries, ($stats.uncompressedBytes / 1MB), ($stats.zipBytes / 1MB))
           "EXTRACTED_TREE=$($Top.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Run the Windows lifecycle end-to-end smoke

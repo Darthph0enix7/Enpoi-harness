@@ -131,7 +131,7 @@ function Ensure-NodeRuntime {
     Invoke-Download -Url $url -Destination $zip
     Assert-FileSha256 -Path $zip -Expected $expected -Label "Node.js $NodeVersion ($arch)"
     $extract = Join-Path $work 'extract'
-    Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force
+    Expand-ZipFast -ZipPath $zip -Destination $extract
     $inner = Join-Path $extract ("node-v$NodeVersion-win-$arch")
     $innerNode = Join-Path $inner 'node.exe'
     if (-not (Test-Path -LiteralPath $innerNode)) {
@@ -159,7 +159,7 @@ function Ensure-NodeRuntime {
 
 function Test-VCRuntime([bool]$Install) {
   $sys32 = Join-Path $env:SystemRoot 'System32'
-  $dlls = @('vcruntime140.dll', 'msvcp140.dll', 'vcruntime140_1.dll')
+  $dlls = @('vcruntime140.dll', 'msvcp140.dll', 'vcruntime140_1.dll', 'msvcp140_1.dll')
   $missing = @()
   foreach ($dll in $dlls) {
     if (-not (Test-Path -LiteralPath (Join-Path $sys32 $dll))) { $missing += $dll }
@@ -207,6 +207,20 @@ function Test-VCRuntime([bool]$Install) {
   return $false
 }
 
+function Expand-ZipFast([string]$ZipPath, [string]$Destination) {
+  if (-not (Test-Path -LiteralPath $Destination)) {
+    New-Item -ItemType Directory -Path $Destination -Force | Out-Null
+  }
+  # Windows 10 1803+ and Windows 11 ship bsdtar at System32\tar.exe; it handles
+  # ZIP64 (>65,535 entries), long paths, and extracts 50x faster than PS5.1 Expand-Archive.
+  $tarExe = Join-Path $env:SystemRoot 'System32\tar.exe'
+  if (Test-Path -LiteralPath $tarExe) {
+    & $tarExe -xf $ZipPath -C $Destination
+    if ($LASTEXITCODE -eq 0) { return }
+  }
+  Expand-Archive -LiteralPath $ZipPath -DestinationPath $Destination -Force
+}
+
 function Resolve-SourceTree {
   if ([string]::IsNullOrWhiteSpace($Source)) {
     Write-Host "dsh: resolving the latest published Windows release asset"
@@ -240,7 +254,7 @@ function Resolve-SourceTree {
       Add-WarningLine "release asset $($asset.name) has no .sha256 sidecar; the archive was not hash-verified"
     }
     $extract = Join-Path $work 'extract'
-    Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force
+    Expand-ZipFast -ZipPath $zip -Destination $extract
     $top = Get-ChildItem -LiteralPath $extract -Directory | Select-Object -First 1
     if ($null -ne $top -and (Test-Path -LiteralPath (Join-Path $top.FullName 'package.json'))) { return $top.FullName }
     if (Test-Path -LiteralPath (Join-Path $extract 'package.json')) { return $extract }
@@ -259,7 +273,7 @@ function Resolve-SourceTree {
   $work = Join-Path $env:TEMP ("dsh-source-" + $PID)
   if (-not (Test-Path -LiteralPath $work)) { New-Item -ItemType Directory -Path $work -Force | Out-Null }
   if ($item.Name -match '\.zip$') {
-    Expand-Archive -LiteralPath $item.FullName -DestinationPath $work -Force
+    Expand-ZipFast -ZipPath $item.FullName -Destination $work
     $top = Get-ChildItem -LiteralPath $work -Directory | Select-Object -First 1
     if ($null -ne $top -and (Test-Path -LiteralPath (Join-Path $top.FullName 'package.json'))) { return $top.FullName }
     if (Test-Path -LiteralPath (Join-Path $work 'package.json')) { return $work }
