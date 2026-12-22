@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import fc from 'fast-check'
 import { SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session'
 import {
   analyzeTail,
   buildDeterministicCompartment,
+  createCompartmentEstimator,
   estimateCompartmentTokens,
   planFold,
   raiseBudgetForFixedLayers,
@@ -104,17 +106,16 @@ describe('W137 protected tail cap and safe splitting', () => {
     ]
     const analysis = analyzeTail(surface, 200)
     const foldable = seqsOf(analysis.runs.flat())
-    // Pair 2/3 is foldable as a unit; pair 4/5 is the newest atomic unit and
-    // may exceed the nominal tail cap rather than split call from result.
+    // Both pairs stay whole: the newest pair 4/5 exceeds the cap by itself, so
+    // it is left foldable whole instead of breaking the cap or splitting a
+    // call from its result; pair 2/3 is foldable too.
     expect(foldable.has(2)).toBe(foldable.has(3))
     expect(foldable.has(4)).toBe(foldable.has(5))
-    expect(foldable.has(4)).toBe(false)
+    expect(foldable.has(4)).toBe(true)
     expect(foldable.has(2)).toBe(true)
     // The current user message is never foldable.
     expect(foldable.has(6)).toBe(false)
-    // An atomic oversized unit may exceed the cap only by its own size.
-    expect(analysis.tailTokens).toBeLessThanOrEqual(200 + 510)
-    expect(analysis.tailTokens).toBeGreaterThan(200)
+    expect(analysis.tailTokens).toBeLessThanOrEqual(200)
   })
 
   it('splits an oversized finished turn at safe boundaries to honour the cap', () => {
@@ -142,7 +143,7 @@ describe('W137 protected tail cap and safe splitting', () => {
     for (let pairSeq = 2; pairSeq < seq; pairSeq += 2) {
       expect(foldable.has(pairSeq)).toBe(foldable.has(pairSeq + 1))
     }
-    expect(analysis.tailTokens).toBeLessThanOrEqual(500 + 210)
+    expect(analysis.tailTokens).toBeLessThanOrEqual(500)
     const plan = planFold(surface, { target: 1, tail: 500 })
     expect(plan.span).toBeDefined()
     for (const planSeq of plan.span?.seqs.map(Number) ?? []) {
@@ -269,5 +270,160 @@ describe('W137 stale spans detect changed content', () => {
     }
     expect(checkSpanStale(prepared, [1, 2], undefined, 'abc').stale).toBe(false)
     expect(checkSpanStale(prepared, [1, 2], undefined, 'def').reason).toBe('changed-content')
+  })
+})
+
+
+function callNode(seq: number, ids: readonly string[], scope: { turn: number; step: number }): FoldNode {
+  return node(seq, 'N', '', 10, {
+    type: 'assistant/message',
+    seq: SessionSeq(seq),
+    time: 1_700_000_000_000 + seq,
+    data: {
+      turn: scope.turn,
+      step: scope.step,
+      message: {
+        role: 'assistant',
+        id: `a-${String(seq)}`,
+        content: ids.map(id => ({ type: 'tool-call', id, name: 'read', arguments: '{}' })),
+      },
+    },
+  } as unknown as SessionEvent)
+}
+
+function resultNode(seq: number, id: string, tokens: number, scope: { turn: number; step: number }): FoldNode {
+  return node(seq, 'T', 'x'.repeat(tokens * 4), tokens, {
+    type: 'tool/result',
+    seq: SessionSeq(seq),
+    time: 1_700_000_000_000 + seq,
+    data: {
+      turn: scope.turn,
+      step: scope.step,
+      message: {
+        role: 'tool',
+        id: `r-${String(seq)}`,
+        toolCallId: id,
+        isError: false,
+        content: [{ type: 'text', text: 'x'.repeat(tokens * 4) }],
+      },
+    },
+  } as unknown as SessionEvent)
+}
+
+describe('W137 review point 3: unresolved and replaced tool calls', () => {
+  it('does not let one unanswered tool call protect everything after it', () => {
+    const nodes: FoldNode[] = [
+      node(1, 'U', 'old', 5, userEvent(1, 'old')),
+      callNode(2, ['lost-call'], { turn: 1, step: 1 }),
+      ...toolPair(3, 100),
+      ...toolPair(5, 100),
+      ...toolPair(7, 100),
+    ]
+    const surface: FoldTurn[] = [
+      { turn: 1, finished: true, nodes, events: [] },
+      { turn: 2, finished: true, nodes: [node(9, 'U', 'now', 5, userEvent(9, 'now'))], events: [] },
+    ]
+    const analysis = analyzeTail(surface, 150)
+    const foldable = seqsOf(analysis.runs.flat())
+    expect(foldable.size).toBeGreaterThan(1)
+    // The later pairs are still splittable; the unfinished call only fences
+    // itself, not every later node.
+    expect(foldable.has(3)).toBe(foldable.has(4))
+    expect(analysis.tailTokens).toBeLessThanOrEqual(150)
+  })
+
+  it('treats a replacement event that is not a tool/result as abandoning the open call', () => {
+    const replacement = node(3, 'S', 'digest replaced the result', 120, {
+      type: 'user/message',
+      seq: SessionSeq(3),
+      time: 1_700_000_000_003,
+      data: {
+        role: 'user',
+        id: 'replacement',
+        content: [{ type: 'text', text: 'digest replaced the result' }],
+        source: { kind: 'context-digest', of: [3] },
+      },
+    } as unknown as SessionEvent)
+    const surface: FoldTurn[] = [
+      {
+        turn: 1,
+        finished: true,
+        nodes: [
+          node(1, 'U', 'old', 5, userEvent(1, 'old')),
+          callNode(2, ['replaced-call'], { turn: 1, step: 1 }),
+          replacement,
+          ...toolPair(4, 100, 2),
+          ...toolPair(6, 100, 3),
+        ],
+        events: [],
+      },
+      { turn: 2, finished: true, nodes: [node(8, 'U', 'now', 5, userEvent(8, 'now'))], events: [] },
+    ]
+    const analysis = analyzeTail(surface, 150)
+    const foldable = seqsOf(analysis.runs.flat())
+    expect(foldable.size).toBeGreaterThan(1)
+    expect(foldable.has(4)).toBe(foldable.has(5))
+    expect(analysis.tailTokens).toBeLessThanOrEqual(150)
+  })
+
+  it('keeps every result for a repeated call id in the same unit', () => {
+    const ids = ['same-call', 'same-call']
+    const surface: FoldTurn[] = [
+      {
+        turn: 1,
+        finished: true,
+        nodes: [
+          node(1, 'U', 'old', 5, userEvent(1, 'old')),
+          callNode(2, ids, { turn: 1, step: 1 }),
+          resultNode(3, 'same-call', 200, { turn: 1, step: 1 }),
+          resultNode(4, 'same-call', 200, { turn: 1, step: 1 }),
+          ...toolPair(5, 100, 2),
+        ],
+        events: [],
+      },
+      { turn: 2, finished: true, nodes: [node(7, 'U', 'now', 5, userEvent(7, 'now'))], events: [] },
+    ]
+    const analysis = analyzeTail(surface, 150)
+    const foldable = seqsOf(analysis.runs.flat())
+    // The repeated-id call and both results stay on the same side of the tail.
+    expect(foldable.has(2)).toBe(foldable.has(3))
+    expect(foldable.has(2)).toBe(foldable.has(4))
+    expect(analysis.tailTokens).toBeLessThanOrEqual(150)
+  })
+})
+
+describe('W137 review point 6: incremental estimator parity', () => {
+  it('matches the exhaustive estimate for every prefix on random surfaces', () => {
+    fc.assert(fc.property(
+      fc.array(fc.record({
+        nodes: fc.array(fc.record({
+          kind: fc.constantFrom<FoldNodeKind>('U', 'R', 'S', 'E', 'trace', 'T', 'N'),
+          text: fc.string({ maxLength: 120 }),
+          tokens: fc.integer({ min: 1, max: 200 }),
+        }), { minLength: 1, maxLength: 6 }),
+      }), { minLength: 1, maxLength: 8 }),
+      fc.integer({ min: 0, max: 120 }),
+      fc.integer({ min: 50, max: 800 }),
+      fc.integer({ min: 1, max: 3 }),
+      (turnsInput, pasteKeepChars, detReportChars, tokenScale) => {
+        let seq = 1
+        const turns: FoldTurn[] = turnsInput.map((entry, index) => ({
+          turn: index + 1,
+          finished: true,
+          startedAt: 1_700_000_000_000 + index * 1000,
+          endedAt: 1_700_000_000_500 + index * 1000,
+          nodes: entry.nodes.map(input => node(seq++, input.kind, input.text, input.tokens)),
+          events: [],
+        }))
+        const options = { pasteKeepChars, detReportChars, factsTokens: 200, tokenScale }
+        const estimator = createCompartmentEstimator(options)
+        const prefix: FoldTurn[] = []
+        for (const turn of turns) {
+          estimator.add(turn)
+          prefix.push(turn)
+          expect(estimator.tokens()).toBe(estimateCompartmentTokens(prefix, options))
+        }
+      },
+    ), { numRuns: 60 })
   })
 })

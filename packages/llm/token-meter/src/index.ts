@@ -72,6 +72,25 @@ function usageTokens(reported: TokenUsage): number {
     + usage.outputTokens
 }
 
+/** Minimum anchor heuristic estimate before its usage ratio is trustworthy. */
+const MIN_SCALE_ANCHOR_TOKENS = 256
+/** Guard bounds for the provider-usage / heuristic-estimate ratio. */
+const MIN_TOKEN_SCALE = 0.5
+const MAX_TOKEN_SCALE = 4
+
+function providerTokenScale(usageTotal: number, estimatedAnchorTokens: number): number {
+  if (!Number.isFinite(usageTotal) || !Number.isFinite(estimatedAnchorTokens)) return 1
+  if (estimatedAnchorTokens < MIN_SCALE_ANCHOR_TOKENS || usageTotal <= 0) return 1
+  const ratio = usageTotal / estimatedAnchorTokens
+  if (!Number.isFinite(ratio) || ratio < MIN_TOKEN_SCALE || ratio > MAX_TOKEN_SCALE) return 1
+  return ratio
+}
+
+function scaleTokens(tokens: number, scale: number): number {
+  if (scale === 1) return tokens
+  return Math.max(0, Math.round(tokens * scale))
+}
+
 /** Compare optional envelopes so a headerless estimate can track later surface deltas. */
 function optionalHeaderEquals(
   left: EpochHeader | undefined,
@@ -173,31 +192,57 @@ export class TokenMeter extends Service {
     const surface = priceSurface(state.surface, pricing, fileText, nativeInputs)
     const anchor = measurement.anchor
 
-    let baseline: TokenMeasurementBaseline
-    let surfaceDeltaTokens: number
+    let baseline: TokenMeasurementBaseline | undefined
+    let anchorSurfaceTokens = 0
+    let baselineScale = 1
     if (anchor !== null && optionalHeaderEquals(this._cachedHeader(state, anchor.headerSeq), header)) {
       // Matching headers share one route, so the anchored snapshot reprices
       // under the same pricing as the current surface and the signed delta
       // compares like with like.
-      const anchorSurfaceTokens = priceSurface(state.anchorNodes, pricing, fileText, nativeInputs).surfaceTokens
-        + anchor.assistantTokens
-      const estimatedAnchorTokens = estimateToolsTokens(header) + anchorSurfaceTokens
+      const anchorPriced = priceSurface(state.anchorNodes, pricing, fileText, nativeInputs)
+      const anchorHeuristic = anchorPriced.surfaceTokens + anchor.assistantTokens
+      const estimatedAnchorTokens = estimateToolsTokens(header) + anchorHeuristic
       const usage = anchor.usage
+      const usageTotal = usage === null ? 0 : usageTokens(usage)
       // Signed heuristic deltas remain conservative only from an anchor
       // that is at least as large as the matching full heuristic price.
-      baseline = usage !== null && usageTokens(usage) >= estimatedAnchorTokens
-        ? { kind: 'usage', tokens: usageTokens(usage), usage }
-        : { kind: 'estimated', tokens: estimatedAnchorTokens }
-      surfaceDeltaTokens = surface.surfaceTokens - anchorSurfaceTokens
-    } else if (header === undefined && surface.surfaceTokens === 0) {
-      baseline = { kind: 'none', tokens: 0 }
-      surfaceDeltaTokens = 0
-    } else {
-      baseline = {
-        kind: 'estimated',
-        tokens: estimateToolsTokens(header) + surface.surfaceTokens,
+      if (usage !== null && usageTotal >= estimatedAnchorTokens) {
+        baseline = { kind: 'usage', tokens: usageTotal, usage }
+        baselineScale = providerTokenScale(usageTotal, estimatedAnchorTokens)
+        anchorSurfaceTokens = anchorPriced.nodes.reduce(
+          (total, node) => total + scaleTokens(node.tokens, baselineScale),
+          0,
+        ) + scaleTokens(anchor.assistantTokens, baselineScale)
+      } else {
+        baseline = { kind: 'estimated', tokens: estimatedAnchorTokens }
+        anchorSurfaceTokens = anchorHeuristic
       }
-      surfaceDeltaTokens = 0
+    }
+
+    let surfaceTokens = surface.surfaceTokens
+    let nodes = surface.nodes
+    if (baselineScale !== 1) {
+      surfaceTokens = 0
+      nodes = surface.nodes.map((node) => {
+        const tokens = scaleTokens(node.tokens, baselineScale)
+        surfaceTokens += tokens
+        return { ...node, tokens }
+      })
+    }
+    let surfaceDeltaTokens: number
+    if (baseline === undefined) {
+      if (header === undefined && surfaceTokens === 0) {
+        baseline = { kind: 'none', tokens: 0 }
+        surfaceDeltaTokens = 0
+      } else {
+        baseline = {
+          kind: 'estimated',
+          tokens: estimateToolsTokens(header) + surfaceTokens,
+        }
+        surfaceDeltaTokens = 0
+      }
+    } else {
+      surfaceDeltaTokens = surfaceTokens - anchorSurfaceTokens
     }
 
     return deepFreeze(structuredClone({
@@ -205,8 +250,9 @@ export class TokenMeter extends Service {
       baseline,
       surfaceDeltaTokens,
       totalTokens: Math.max(0, baseline.tokens + surfaceDeltaTokens),
-      surfaceTokens: surface.surfaceTokens,
-      nodes: surface.nodes,
+      surfaceTokens,
+      nodes,
+      tokenScale: baselineScale,
     }))
   }
 

@@ -12,7 +12,7 @@
  */
 
 import type { SessionSeq } from '@deepseek-ai/dsh-session'
-import { estimateCompartmentTokens } from './deterministic.ts'
+import { createCompartmentEstimator, estimateCompartmentTokens } from './deterministic.ts'
 import {
   collectSeqs,
   firstSeq,
@@ -42,6 +42,8 @@ export interface FoldBudget {
   pasteKeepChars?: number
   /** Deterministic facts appendix budget used by the projection. */
   factsTokens?: number
+  /** Provider-truth token scale applied to compartment estimates. */
+  tokenScale?: number
   /** Fixed layers (system, tools, board, Keeper block) priced into the target. */
   overheadTokens?: number
 }
@@ -227,9 +229,24 @@ function flatten(surface: readonly FoldTurn[]): FlatNode[] {
   return flat
 }
 
+function nodeScope(node: FoldNode): string | undefined {
+  const data = (node.event as { data?: unknown } | undefined)?.data
+  if (typeof data !== 'object' || data === null) return undefined
+  const turn = (data as { turn?: unknown }).turn
+  const step = (data as { step?: unknown }).step
+  if (typeof turn === 'number' && typeof step === 'number') return `${String(turn)}:${String(step)}`
+  return typeof turn === 'number' ? `t${String(turn)}` : undefined
+}
+
+function isToolResultNode(node: FoldNode): boolean {
+  return node.event?.type === 'tool/result'
+}
+
 function safeUnits(flat: readonly FlatNode[]): SafeUnit[] {
   const units: SafeUnit[] = []
-  const open = new Set<string>()
+  // Count per call id so repeated ids keep every paired result in the unit.
+  const open = new Map<string, number>()
+  let activeScope: string | undefined
   let current: FlatNode[] = []
   let tokens = 0
   const flush = (): void => {
@@ -238,12 +255,37 @@ function safeUnits(flat: readonly FlatNode[]): SafeUnit[] {
     current = []
     tokens = 0
   }
+  const abandonOpen = (): void => {
+    if (open.size === 0) return
+    open.clear()
+    flush()
+  }
   for (const entry of flat) {
+    const scope = nodeScope(entry.node)
+    if (scope !== undefined) {
+      if (activeScope !== undefined && scope !== activeScope) abandonOpen()
+      activeScope = scope
+    }
+    // A call whose result never arrives (interrupted turn) or whose result was
+    // replaced by a non-tool/result event must not fence every later node into
+    // one unit (W137 review point 3).
+    if (open.size > 0) {
+      const closes = closedCalls(entry.node)
+      const closesOpen = closes.some(id => (open.get(id) ?? 0) > 0)
+      const opensMore = openedCalls(entry.node).length > 0
+      if (opensMore || !isToolResultNode(entry.node) || !closesOpen) abandonOpen()
+    }
     if (open.size === 0 && current.length > 0) flush()
     current.push(entry)
     tokens += entry.node.tokens
-    for (const id of closedCalls(entry.node)) open.delete(id)
-    for (const id of openedCalls(entry.node)) open.add(id)
+    for (const id of closedCalls(entry.node)) {
+      const count = open.get(id) ?? 0
+      if (count <= 1) open.delete(id)
+      else open.set(id, count - 1)
+    }
+    for (const id of openedCalls(entry.node)) {
+      open.set(id, (open.get(id) ?? 0) + 1)
+    }
   }
   flush()
   return units
@@ -288,10 +330,12 @@ export function analyzeTail(surface: readonly FoldTurn[], tail: number): TailAna
       if (tailTokens >= cap) break
       const unit = units[unitIndex]
       if (unit === undefined) continue
+      // A single atomic unit larger than the remaining cap is left foldable
+      // whole instead of exceeding the protected-tail cap or splitting a tool
+      // call from its result; the suffix is contiguous so protection stops.
+      if (tailTokens + unit.tokens > cap) break
       protectUnit(unitIndex)
       tailTokens += unit.tokens
-      // A tail suffix is contiguous: once a unit is protected, older units
-      // remain candidates only until the cap is reached.
     }
   }
 
@@ -447,6 +491,7 @@ export function planFold(surface: readonly FoldTurn[], budget: FoldBudget): Fold
     ...budget.detReportChars === undefined ? {} : { detReportChars: budget.detReportChars },
     ...budget.pasteKeepChars === undefined ? {} : { pasteKeepChars: budget.pasteKeepChars },
     ...budget.factsTokens === undefined ? {} : { factsTokens: budget.factsTokens },
+    ...budget.tokenScale === undefined ? {} : { tokenScale: budget.tokenScale },
   }
   interface Candidate {
     run: FoldTurn[]
@@ -461,10 +506,14 @@ export function planFold(surface: readonly FoldTurn[], budget: FoldBudget): Fold
   for (const run of analysis.runs) {
     let needed = run.length
     let reached = false
+    let raw = 0
+    const estimator = createCompartmentEstimator(options)
     for (let count = 1; count <= run.length; count += 1) {
-      const prefix = run.slice(0, count)
-      const raw = spanTokens(prefix)
-      const projected = estimateCompartmentTokens(prefix, options)
+      const turn = run[count - 1]
+      if (turn === undefined) continue
+      raw += turnTokens(turn)
+      estimator.add(turn)
+      const projected = estimator.tokens()
       if (totalTokens - raw + projected <= budget.target) {
         needed = count
         reached = true

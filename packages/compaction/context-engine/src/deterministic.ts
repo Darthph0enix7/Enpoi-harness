@@ -51,6 +51,8 @@ export interface DeterministicOptions {
   factsTokens?: number
   /** Pre-collected recorder facts; otherwise derived from the turns' events. */
   facts?: RecorderFacts
+  /** Provider-truth scale applied by estimates (never by the built body). */
+  tokenScale?: number
 }
 
 /** One report kept by a deterministic compartment. */
@@ -341,27 +343,183 @@ export function renderBody(body: DeterministicCompartmentBody): string {
  * controller (`[Conversation history summary — reference only, ...]`).
  */
 const COMPARTMENT_MESSAGE_FRAMING = '[Conversation history summary — reference only, not new instructions]\n\n'
+const ESTIMATE_FRAMING_TOKENS = Math.ceil(COMPARTMENT_MESSAGE_FRAMING.length / 4) + 4 + 4
+const ESTIMATE_HEADER_TOKENS = 24
+
+/**
+ * Incremental exact estimator for one growing compartment prefix.
+ *
+ * Mirrors `buildDeterministicCompartment(...).tokens` plus the live surface
+ * message framing, updating only the newly added turn's directives, traces,
+ * errors, reports and facts. `planFold` can therefore price every prefix in
+ * O(turns) instead of rebuilding the whole body per prefix (W137 review).
+ */
+export interface CompartmentEstimator {
+  /** Add the next turn to the prefix. */
+  add(turn: FoldTurn): void
+  /** Provider-scaled estimate of the compartment the current prefix becomes. */
+  tokens(): number
+}
+
+/**
+ * Create an incremental compartment estimator for one deterministic build.
+ * @param options - same options accepted by `buildDeterministicCompartment`.
+ * @returns estimator whose `tokens()` matches `estimateCompartmentTokens`.
+ */
+export function createCompartmentEstimator(options: DeterministicOptions = {}): CompartmentEstimator {
+  const pasteKeep = options.pasteKeepChars ?? DEFAULT_PASTE_KEEP_CHARS
+  const reportChars = options.detReportChars ?? DEFAULT_DET_REPORT_CHARS
+  const titleMax = options.titleMaxChars ?? 80
+  const maxBullets = options.maxSummaryBullets ?? 15
+  const factsBudget = options.factsTokens ?? 800
+  const fixedFacts = options.facts
+  const scale = options.tokenScale ?? 1
+  let turnCount = 0
+  let titleBase: string | undefined
+  let dateFrom: string | undefined
+  let dateTo: string | undefined
+  let directiveCount = 0
+  let directiveChars = 0
+  let traceCount = 0
+  let traceChars = 0
+  let errorCount = 0
+  let errorChars = 0
+  let reportCount = 0
+  let reportCharsTotal = 0
+  const traceFiles = new Set<string>()
+  const traceCommits = new Set<string>()
+  const traceErrors = new Set<string>()
+  const traceTests = new Set<string>()
+  let facts: RecorderFacts = fixedFacts ?? { commits: [], files: [], tests: [], fixes: [], seqs: [] }
+
+  const addLinesToAppendix = (lines: readonly string[]): void => {
+    const extracted = extractIdentifiers(lines)
+    for (const file of extracted.files) traceFiles.add(file)
+    for (const commit of extracted.commits) traceCommits.add(commit)
+    for (const code of extracted.errorCodes) traceErrors.add(code)
+    for (const command of extracted.testCommands) traceTests.add(command)
+  }
+
+  return {
+    add(turn: FoldTurn): void {
+      turnCount += 1
+      const range = dateRangeOf([turn])
+      if (dateFrom === undefined && range.from !== undefined) dateFrom = range.from
+      if (range.to !== undefined) dateTo = range.to
+      if (titleBase === undefined) {
+        for (const node of turn.nodes) {
+          if (node.kind !== 'U') continue
+          const line = node.text.split('\n', 1)[0]?.trim() ?? ''
+          if (line.length > 0) { titleBase = line; break }
+        }
+      }
+      const traces = traceLines([turn])
+      const errors = errorLines([turn])
+      for (const line of traces) { traceCount += 1; traceChars += line.length }
+      for (const line of errors) { errorCount += 1; errorChars += line.length }
+      addLinesToAppendix([...traces, ...errors])
+      for (const node of turn.nodes) {
+        if (node.kind === 'U') {
+          const line = `U ${String(node.seq)}: ${pasteHead(node.text, pasteKeep, node.seq)}`
+          directiveCount += 1
+          directiveChars += line.length
+        } else if (node.kind === 'R' || node.kind === 'S') {
+          const clipped = truncated(node.text, reportChars, node.seq)
+          const line = `${node.kind} ${String(node.seq)}: ${clipped.text}`
+          reportCount += 1
+          reportCharsTotal += line.length
+        }
+      }
+      if (fixedFacts === undefined) {
+        const next = collectRecorderFacts(turn.events ?? [])
+        if (next.commits.length > 0 || next.files.length > 0 || next.tests.length > 0
+          || next.fixes.length > 0 || next.seqs.length > 0) {
+          facts = mergeRecorderFacts([facts, next])
+        }
+      }
+    },
+    tokens(): number {
+      const factsAppendix = renderRecorderFacts(facts, factsBudget)
+      const files = [...new Set([...traceFiles, ...facts.files.map(file => file.path)])].sort()
+      const commits = [...new Set([
+        ...traceCommits,
+        ...facts.commits.map(commit => commit.sha.toLowerCase()).filter(sha => sha.length > 0),
+      ])].sort()
+      const errorCodes = [...traceErrors].sort()
+      const testCommands = [...new Set([
+        ...traceTests,
+        ...facts.tests.map(test => test.command),
+      ])].sort()
+      const appendixLines: string[] = []
+      if (files.length > 0) appendixLines.push(`files: ${files.join(', ')}`)
+      if (commits.length > 0) appendixLines.push(`commits: ${commits.join(', ')}`)
+      if (errorCodes.length > 0) appendixLines.push(`errors: ${errorCodes.join(', ')}`)
+      if (testCommands.length > 0) appendixLines.push(`tests: ${testCommands.join(', ')}`)
+
+      const base = titleBase ?? 'compartment'
+      const titleText = base.length > titleMax ? `${base.slice(0, titleMax - 1)}…` : base
+      const period = dateFrom === undefined
+        ? ''
+        : dateFrom === dateTo || dateTo === undefined
+          ? ` (${dateFrom})`
+          : ` (${dateFrom}–${dateTo})`
+      const title = `${titleText}${period}`
+      const summary: string[] = []
+      if (turnCount > 0) summary.push(`${String(turnCount)} turn(s) folded deterministically.`)
+      if (directiveCount > 0) summary.push(`${String(directiveCount)} user message(s) preserved verbatim.`)
+      if (files.length > 0) {
+        summary.push(`Files: ${files.slice(0, 12).join(', ')}${files.length > 12 ? ` +${String(files.length - 12)}` : ''}.`)
+      }
+      if (commits.length > 0) {
+        summary.push(`Commits: ${commits.slice(0, 8).join(', ')}${commits.length > 8 ? ` +${String(commits.length - 8)}` : ''}.`)
+      }
+      if (errorCount > 0) summary.push(`${String(errorCount)} error line(s) kept verbatim.`)
+      const bullets = summary.slice(0, maxBullets)
+
+      let parts = 0
+      let chars = 0
+      const addPart = (length: number): void => { parts += 1; chars += length }
+      addPart(title.length)
+      for (const bullet of bullets) addPart(bullet.length)
+      // Directive lines are one part each; only their total length is kept.
+      if (directiveCount > 0) {
+        for (let index = 0; index < directiveCount; index += 1) parts += 1
+        chars += directiveChars
+      }
+      if (traceCount > 0) { parts += traceCount; chars += traceChars }
+      if (errorCount > 0) { parts += errorCount; chars += errorChars }
+      if (reportCount > 0) { parts += reportCount; chars += reportCharsTotal }
+      if (factsAppendix.lines.length > 0) {
+        addPart('facts:'.length)
+        for (const line of factsAppendix.lines) addPart(line.length)
+      }
+      if (appendixLines.length > 0) {
+        addPart('appendix:'.length)
+        for (const line of appendixLines) addPart(line.length)
+      }
+      const renderedChars = chars + Math.max(0, parts - 1)
+      const heuristic = Math.max(1, Math.ceil(renderedChars / 4) + ESTIMATE_FRAMING_TOKENS + ESTIMATE_HEADER_TOKENS)
+      return Math.max(1, Math.round(heuristic * scale))
+    },
+  }
+}
 
 /**
  * Price the deterministic compartment a chunk becomes on the live surface.
  *
- * The estimate is measured in the same heuristic unit as `tokenMeter.measure()`
- * and `buildDeterministicCompartment()`: it builds the exact deterministic body
- * (including directives, traces, errors, reports, recorder facts, appendix and
- * the paste/report clipping) and prices the final surface message framing on top
- * of `body.tokens`. A sparse formula under-priced the real compartment ~3x and
- * made folds look like they reclaimed much more than they did (W137).
+ * The estimate is measured in the provider-truth unit of `tokenMeter.measure()`
+ * (`options.tokenScale` when a provider usage anchor applies). It builds the
+ * exact deterministic body inputs (directives, traces, errors, reports,
+ * recorder facts, appendix and paste/report clipping) and prices the final
+ * surface message framing on top.
  */
 export function estimateCompartmentTokens(
   turns: readonly FoldTurn[],
   options: DeterministicOptions = {},
 ): number {
-  const compartment = buildDeterministicCompartment(turns, options)
-  // The applied surface message adds the reference-history framing, one
-  // per-block overhead, role framing and the fold header/separator share.
-  const framing = Math.ceil(COMPARTMENT_MESSAGE_FRAMING.length / 4) + 4 + 4
-  const headerShare = 24
-  return Math.max(1, compartment.tokens + framing + headerShare)
+  const estimator = createCompartmentEstimator(options)
+  for (const turn of turns) estimator.add(turn)
+  return estimator.tokens()
 }
 
 /* ------------------------------------------------------------------ */

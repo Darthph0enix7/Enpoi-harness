@@ -1163,10 +1163,12 @@ export class BasicCompactionEngine extends CompactionEngine {
       }
       const reliefChanged = relief !== undefined
         && relief.totalTokensAfter < relief.totalTokensBefore
-      if (reliefChanged) this.v2Fold.discard(session)
+      // Keep a held plan (and its Keeper work) when relief did not touch its
+      // span; discard only when the span changed (W137 review point 5).
+      if (reliefChanged) this.v2Fold.reconcileHeldPlan(session)
       const afterRelief = this.ctx.tokenMeter.measure(session).totalTokens
       if (reliefChanged && afterRelief < effective.budget.soft) return
-      const applied = !reliefChanged && this.v2Fold.maybeApply(agent, {
+      const applied = this.v2Fold.maybeApply(agent, {
         workingSetTokens: afterRelief,
         hard: effective.budget.hard,
       })

@@ -20,6 +20,8 @@ import type {
 export interface ResolvedBudget {
   /** Effective input window the limits were resolved against. */
   window?: number
+  /** Physical provider input ceiling (window - output reserve - safety). */
+  maxHard?: number
   /** Soft pressure limit. */
   soft: number
   /** Absolute limit the working set must never exceed. */
@@ -56,24 +58,29 @@ export interface FixedLayerBudget {
   protectedTailTokens: number
   /** Minimum reachable post-fold surface (`fixedTokens + protectedTailTokens`). */
   floorTokens: number
+  /** Whether target < soft < hard all fit inside the physical ceiling. */
+  fits: boolean
+  /** Protected tail tokens dropped to make the limits fit. */
+  shrunkTailTokens: number
+  /** Tokens by which fixed + working still overflow the ceiling (`0` when fits). */
+  overflowTokens: number
 }
 
 /**
  * Raise a budget so its fold target is reachable above everything a fold
- * cannot reclaim.
+ * cannot reclaim, without ever exceeding the physical input ceiling.
  *
- * A fold can only reclaim foldable message history; fixed layers (system
- * prompt, tool schemas, Keeper block, board) and the protected raw tail survive
- * every fold. When their sum (`floor`) leaves less than `minWorkingTokens`
- * below the soft limit, a fold would chase a target it can never reach. The
- * effective soft is `max(soft, floor + minWorking)`, hard preserves the
- * configured soft→hard gap, and the target is lifted to at least
- * `floor + minWorking/2` so a real fold has headroom to land on its target.
- * @param budget - configured budget.
+ * Fixed layers and the protected raw tail survive every fold. When their sum
+ * leaves less than `minWorkingTokens` below soft, the protected tail is shrunk
+ * first to fit the ceiling; soft/target are then lifted only inside the room
+ * that remains. If fixed layers alone leave no working room, the returned
+ * budget is clamped to the ceiling, `fits` is false and `overflowTokens` reports
+ * the shortfall instead of emitting a hard limit above the model window.
+ * @param budget - configured budget (with `maxHard`/`window` when available).
  * @param fixedTokens - measured fixed-layer price.
- * @param minWorkingTokens - minimum working room above the protected floor.
+ * @param minWorkingTokens - desired working room above the protected floor.
  * @param protectedTailTokens - protected raw tail price (capped tail).
- * @returns the effective budget and whether it was raised.
+ * @returns effective budget, shrink/overflow facts and whether it was raised.
  */
 export function raiseBudgetForFixedLayers(
   budget: ResolvedBudget,
@@ -82,18 +89,56 @@ export function raiseBudgetForFixedLayers(
   protectedTailTokens = 0,
 ): FixedLayerBudget {
   const fixed = Math.max(0, Math.round(fixedTokens))
-  const protectedTail = Math.max(0, Math.round(protectedTailTokens))
+  const requestedTail = Math.max(0, Math.round(protectedTailTokens))
   const working = Math.max(1, Math.round(minWorkingTokens))
-  const floor = fixed + protectedTail
-  const margin = Math.max(1_024, working)
-  // Keep a configured target that already sits above the protected floor; when
-  // the floor overtakes it, lift the target above the floor with enough room
-  // for the fold compartment and keep soft working room above the target.
-  const target = budget.target > floor
-    ? budget.target
-    : floor + Math.max(1_024, margin)
-  const soft = Math.max(budget.soft, floor + working, target + margin)
-  const hard = Math.max(budget.hard, soft + Math.max(0, budget.hard - budget.soft))
+  const margin = Math.max(1_280, working)
+  const gap = Math.max(1, budget.hard - budget.soft)
+  const ceiling = budget.maxHard ?? budget.window ?? Number.POSITIVE_INFINITY
+  const compose = (tailTokens: number): {
+    floor: number
+    target: number
+    soft: number
+    hard: number
+  } => {
+    const floor = fixed + tailTokens
+    const target = budget.target > floor
+      ? budget.target
+      : floor + margin
+    const soft = Math.max(budget.soft, floor + working, target + margin)
+    const hard = Math.max(budget.hard, soft + gap)
+    return { floor, target, soft, hard }
+  }
+  let tail = requestedTail
+  let shrunkTailTokens = 0
+  let composed = compose(tail)
+  if (Number.isFinite(ceiling) && composed.hard > ceiling) {
+    // Shrink the protected tail first, keeping the largest tail whose raised
+    // limits still fit the physical ceiling.
+    let low = 0
+    let high = tail
+    let best = -1
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2)
+      if (compose(mid).hard <= ceiling) { best = mid; low = mid + 1 }
+      else high = mid - 1
+    }
+    tail = best >= 0 ? best : 0
+    shrunkTailTokens = requestedTail - tail
+    composed = compose(tail)
+  }
+  const { floor } = composed
+  let { target, soft, hard } = composed
+  let fits = true
+  if (Number.isFinite(ceiling) && hard > ceiling) {
+    const max = Math.max(0, Math.floor(ceiling))
+    hard = max
+    if (soft >= hard) soft = Math.max(0, hard - 1)
+    if (target >= soft) target = Math.max(0, soft - 1)
+    if (floor >= hard || target < floor || target >= soft || soft >= hard) fits = false
+  }
+  const overflowTokens = fits
+    ? 0
+    : Math.max(1, Math.ceil(floor - Math.max(0, (Number.isFinite(ceiling) ? Math.floor(ceiling) : floor) - 2)))
   const raised = soft !== budget.soft || hard !== budget.hard || target !== budget.target
   return {
     budget: { ...budget, soft, hard, target },
@@ -101,8 +146,11 @@ export function raiseBudgetForFixedLayers(
     configuredSoft: budget.soft,
     effectiveSoft: soft,
     fixedTokens: fixed,
-    protectedTailTokens: protectedTail,
+    protectedTailTokens: tail,
     floorTokens: floor,
+    fits,
+    shrunkTailTokens,
+    overflowTokens,
   }
 }
 
@@ -250,6 +298,7 @@ export function resolveBudget(input: ResolveBudgetInput): ResolvedBudget {
 
   return {
     window: Math.round(window),
+    maxHard: physical,
     soft,
     hard,
     target,

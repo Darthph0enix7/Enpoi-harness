@@ -311,13 +311,26 @@ interface Metrics {
   hardFolds: number
   softReached: number
   softBelow: number
+  retainedTurns: number[]
+  retainedTokens: number[]
+  tailOnly: number
 }
 
 function emptyMetrics(): Metrics {
   return {
     folds: 0, frees: [], planned: [], reached: 0, belowSoft: 0,
     maxProtectedTail: 0, softFolds: 0, hardFolds: 0, softReached: 0, softBelow: 0,
+    retainedTurns: [], retainedTokens: [], tailOnly: 0,
   }
+}
+
+function median(values: readonly number[]): number {
+  if (values.length === 0) return 0
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  return sorted.length % 2 === 0
+    ? Math.round((sorted[mid - 1]! + sorted[mid]!) / 2)
+    : sorted[mid]!
 }
 
 function fmt(metrics: Metrics): string {
@@ -335,23 +348,38 @@ function fmt(metrics: Metrics): string {
     `softTarget=${metrics.softFolds === 0 ? '0' : ((metrics.softReached / metrics.softFolds) * 100).toFixed(0)}%`,
     `softBelow=${metrics.softFolds === 0 ? '0' : ((metrics.softBelow / metrics.softFolds) * 100).toFixed(0)}%`,
     `maxProtectedTail=${String(metrics.maxProtectedTail)}`,
+    `retainedTurns avg=${String(Math.round(avg(metrics.retainedTurns)))} med=${String(median(metrics.retainedTurns))} min=${String(metrics.retainedTurns.length === 0 ? 0 : Math.min(...metrics.retainedTurns))} max=${String(metrics.retainedTurns.length === 0 ? 0 : Math.max(...metrics.retainedTurns))}`,
+    `retainedTokens avg=${String(Math.round(avg(metrics.retainedTokens)))} med=${String(median(metrics.retainedTokens))} min=${String(metrics.retainedTokens.length === 0 ? 0 : Math.min(...metrics.retainedTokens))} max=${String(metrics.retainedTokens.length === 0 ? 0 : Math.max(...metrics.retainedTokens))}`,
+    `tailOnly=${(ratio(metrics.tailOnly) * 100).toFixed(0)}%`,
   ].join(' ')
 }
 
 interface WindowResult { window: number; budget: ReturnType<typeof resolveBudget>; old: Metrics; fresh: Metrics }
 
-function cloneTurns(turns: readonly SimTurn[]): SimTurn[] {
-  return turns.map(turn => ({
+function scaleSurface(surface: readonly SimTurn[], scale: number): SimTurn[] {
+  return surface.map(turn => ({
     ...turn,
-    nodes: turn.nodes.map(node => ({ ...node })),
+    nodes: turn.nodes.map(node => ({
+      ...node,
+      tokens: Math.max(0, Math.round(node.tokens * scale)),
+    })),
   }))
+}
+
+function scaledNodeSum(surface: readonly FoldTurn[], ratio: number): number {
+  let total = 0
+  for (const turn of surface) {
+    for (const node of turn.nodes) total += Math.round(node.tokens * ratio)
+  }
+  return total
 }
 
 function applyFold(
   surface: SimTurn[],
   seqs: readonly number[],
-  tokens: number,
+  rawCompartmentTokens: number,
   nextSeq: { value: number },
+  compartments: Set<number>,
 ): SimTurn[] {
   const wanted = new Set(seqs.map(Number))
   const result: SimTurn[] = []
@@ -360,14 +388,16 @@ function applyFold(
     const kept = turn.nodes.filter(node => !wanted.has(Number(node.seq)))
     if (kept.length === turn.nodes.length) { result.push(turn); continue }
     if (!inserted) {
+      const seq = nextSeq.value++ as SessionSeq
+      compartments.add(Number(seq))
       result.push({
         turn: turn.turn,
         finished: true,
         nodes: [{
-          seq: nextSeq.value++ as SessionSeq,
+          seq,
           kind: 'S',
           text: '[context compartment]',
-          tokens,
+          tokens: rawCompartmentTokens,
         }],
         events: [],
       })
@@ -376,6 +406,21 @@ function applyFold(
     if (kept.length > 0) result.push({ ...turn, nodes: kept, finished: true })
   }
   return result
+}
+
+function retainedRaw(surface: readonly SimTurn[], compartments: ReadonlySet<number>): { turns: number; tokens: number } {
+  let turns = 0
+  let tokens = 0
+  for (const turn of surface) {
+    let hasRaw = false
+    for (const node of turn.nodes) {
+      if (compartments.has(Number(node.seq))) continue
+      hasRaw = true
+      tokens += node.tokens
+    }
+    if (hasRaw) turns += 1
+  }
+  return { turns, tokens }
 }
 
 function simulateWindow(
@@ -392,41 +437,68 @@ function simulateWindow(
     pasteKeepChars: settings.compartments.pasteKeepChars,
     factsTokens: settings.compartments.factsTokens,
   }
+  const exactOptions = { ...options, tokenScale: 1 }
+  const projectedOptions = { ...options, tokenScale: ratio }
   const surface: SimTurn[] = []
+  const compartments = new Set<number>()
   const nextSeq = { value: Math.max(...original.flatMap(turn => turn.nodes.map(node => Number(node.seq)))) + 1_000_000 }
-  let measured = Math.round(fixedRaw * ratio)
+  const fixedScaled = Math.round(fixedRaw * ratio)
+  let providerTokens = 0
   let lastFoldTurn: number | undefined
   let skipBelow: number | undefined
   const metrics = emptyMetrics()
+  const refreshProvider = (): number => {
+    providerTokens = fixedScaled + scaledNodeSum(surface, ratio)
+    return providerTokens
+  }
+  const recordFold = (
+    hard: boolean,
+    plannedFreed: number,
+    actualFreed: number,
+    target: number,
+    soft: number,
+    protectedTail: number,
+  ): void => {
+    metrics.folds += 1
+    if (hard) metrics.hardFolds += 1
+    else metrics.softFolds += 1
+    metrics.frees.push(actualFreed)
+    metrics.planned.push(plannedFreed)
+    const reached = providerTokens <= target
+    const below = providerTokens < soft
+    if (reached) { metrics.reached += 1; if (!hard) metrics.softReached += 1 }
+    if (below) { metrics.belowSoft += 1; if (!hard) metrics.softBelow += 1 }
+    const kept = retainedRaw(surface, compartments)
+    metrics.retainedTurns.push(kept.turns)
+    metrics.retainedTokens.push(kept.tokens)
+    if (kept.tokens <= protectedTail) metrics.tailOnly += 1
+  }
   for (const inputTurn of original) {
     const turn: SimTurn = { ...inputTurn, nodes: inputTurn.nodes.map(node => ({ ...node })) }
     surface.push(turn)
     if (!turn.finished) continue
     const rawSurface = spanTokens(surface)
     if (rawSurface <= 0) continue
-    // Each completed request re-anchors the meter to provider usage for the
-    // current surface; a fold's immediate telemetry delta is still unscaled.
-    measured = Math.round(ratio * (fixedRaw + rawSurface))
+    // Provider truth: the model's own route-priced token sum is the baseline;
+    // the meter now prices surface changes by the same anchor ratio.
+    const measured = refreshProvider()
     if (mode === 'old') {
       const basis = rawSurface + 10_000
       const rawScale = basis > 0 && measured > 0 ? measured / basis : 1
       const scale = Number.isFinite(rawScale) && rawScale >= 0.5 && rawScale <= 4 ? rawScale : 1
-      const scaledSurface: SimTurn[] = surface.map(entry => ({
-        ...entry,
-        nodes: entry.nodes.map(node => ({ ...node, tokens: Math.max(0, Math.round(node.tokens * scale)) })),
-      }))
-      const fixedScaled = Math.max(0, measured - spanTokens(scaledSurface))
-      const effective = oldRaise(budget, fixedScaled, settings.budget.minWorkingTokens)
+      const scaledSurface = scaleSurface(surface, scale)
+      const fixedScaledOld = Math.max(0, measured - spanTokens(scaledSurface))
+      const effective = oldRaise(budget, fixedScaledOld, settings.budget.minWorkingTokens)
       if (measured < effective.soft) continue
       const hard = measured >= effective.hard
       if (!hard) {
         if (lastFoldTurn !== undefined && turn.turn - lastFoldTurn < Math.max(1, settings.budget.minFoldIntervalTurns)) continue
-        if (fixedScaled + budget.tail >= effective.soft) continue
+        if (fixedScaledOld + budget.tail >= effective.soft) continue
       }
       const plan = oldPlanFold(scaledSurface, {
         target: effective.target,
         tail: budget.tail,
-        overheadTokens: fixedScaled,
+        overheadTokens: fixedScaledOld,
         detReportChars: options.detReportChars,
         pasteKeepChars: options.pasteKeepChars,
       })
@@ -436,33 +508,31 @@ function simulateWindow(
       const rawTurns = rawTurnForSeqs(surface, plan.seqs)
       const projected = oldEstimate(rawTurns, options)
       const reclaim = Math.max(0, plan.rawTokens - projected)
-      const targetReached = measured - plan.rawTokens + projected <= effective.target
+      const targetReached = measured - reclaim <= effective.target
       const minReclaim = Math.max(1, Math.round(effective.soft * settings.budget.minFoldReclaimRatio))
       const projectedAfter = measured - reclaim
       const softCeiling = effective.soft * (1 - settings.budget.minFoldReclaimRatio)
       const shallow = (!targetReached && reclaim < minReclaim) || projectedAfter > softCeiling
       if (!hard && shallow) continue
-      const actualRaw = spanTokens(rawTurns)
-      const actualCost = estimateCompartmentTokens(rawTurns, options)
-      const freed = actualRaw - actualCost
-      measured -= freed
-      const nextSurface = applyFold(surface, plan.seqs, actualCost, nextSeq)
+      const scaledRemoved = scaledNodeSum(rawTurns, ratio)
+      const compHeuristic = estimateCompartmentTokens(rawTurns, exactOptions)
+      const compScaled = Math.max(1, Math.round(compHeuristic * ratio))
+      const nextSurface = applyFold(surface, plan.seqs, compHeuristic, nextSeq, compartments)
       surface.length = 0
       surface.push(...nextSurface)
       lastFoldTurn = turn.turn
-      metrics.folds += 1
-      if (hard) metrics.hardFolds += 1
-      else metrics.softFolds += 1
-      metrics.frees.push(freed)
-      metrics.planned.push(reclaim)
-      if (measured <= effective.target) { metrics.reached += 1; if (!hard) metrics.softReached += 1 }
-      if (measured < effective.soft) { metrics.belowSoft += 1; if (!hard) metrics.softBelow += 1 }
+      const after = refreshProvider()
+      recordFold(hard, reclaim, measured - after, effective.target, effective.soft, protectedTail)
+      void scaledRemoved
+      void compScaled
     } else {
-      const fixedNew = Math.max(0, measured - rawSurface)
-      const protectedTail = analyzeTail(surface, budget.tail).protectedTokens
+      const scaledSurface = scaleSurface(surface, ratio)
+      const fixedNew = Math.max(0, measured - spanTokens(scaledSurface))
+      const protectedTailScaled = analyzeTail(scaledSurface, budget.tail).protectedTokens
+      const protectedTail = Math.round(protectedTailScaled / ratio)
       metrics.maxProtectedTail = Math.max(metrics.maxProtectedTail, protectedTail)
       const effective = raiseBudgetForFixedLayers(
-        budget, fixedNew, settings.budget.minWorkingTokens, protectedTail,
+        budget, fixedNew, settings.budget.minWorkingTokens, protectedTailScaled,
       )
       if (measured < effective.budget.soft) continue
       const hard = measured >= effective.budget.hard
@@ -470,17 +540,19 @@ function simulateWindow(
         if (skipBelow !== undefined && measured < skipBelow) continue
         if (lastFoldTurn !== undefined && turn.turn - lastFoldTurn < Math.max(1, settings.budget.minFoldIntervalTurns)) continue
       }
-      const plan = planFold(surface, {
+      const plan = planFold(scaledSurface, {
         target: effective.budget.target,
         tail: effective.budget.tail,
         overheadTokens: fixedNew,
         detReportChars: options.detReportChars,
         pasteKeepChars: options.pasteKeepChars,
         factsTokens: options.factsTokens,
+        tokenScale: ratio,
       })
       if (plan.span === undefined) continue
       const rawTurns = rawTurnForSeqs(surface, plan.span.seqs)
-      const projected = estimateCompartmentTokens(rawTurns, options)
+      const compHeuristic = estimateCompartmentTokens(rawTurns, exactOptions)
+      const projected = Math.max(1, Math.round(compHeuristic * ratio))
       const reclaim = Math.max(0, plan.span.rawTokens - projected)
       const minReclaim = Math.max(1, Math.round(effective.budget.soft * settings.budget.minFoldReclaimRatio))
       const projectedAfter = measured - reclaim
@@ -490,22 +562,14 @@ function simulateWindow(
         skipBelow = Math.max(measured + minReclaim, effective.budget.soft + minReclaim)
         continue
       }
-      const actualRaw = spanTokens(rawTurns)
-      const actualCost = projected
-      const freed = actualRaw - actualCost
-      measured -= freed
-      const nextSurface = applyFold(surface, plan.span.seqs, actualCost, nextSeq)
+      const nextSurface = applyFold(surface, plan.span.seqs, compHeuristic, nextSeq, compartments)
       surface.length = 0
       surface.push(...nextSurface)
       lastFoldTurn = turn.turn
       skipBelow = undefined
-      metrics.folds += 1
-      if (hard) metrics.hardFolds += 1
-      else metrics.softFolds += 1
-      metrics.frees.push(freed)
-      metrics.planned.push(reclaim)
-      if (measured <= effective.budget.target) { metrics.reached += 1; if (!hard) metrics.softReached += 1 }
-      if (measured < effective.budget.soft) { metrics.belowSoft += 1; if (!hard) metrics.softBelow += 1 }
+      const after = refreshProvider()
+      recordFold(hard, reclaim, measured - after, effective.budget.target, effective.budget.soft, protectedTail)
+      void projectedOptions
     }
   }
   return { window, budget, old: mode === 'old' ? metrics : emptyMetrics(), fresh: mode === 'fresh' ? metrics : emptyMetrics() }
@@ -522,6 +586,9 @@ function main(): void {
   const fixed = fixedLayers(events)
   const ratio = Number(process.env.W137_RATIO ?? '1.79')
   const settings = defaultContextSettings()
+  if (process.env.W137_MIN_WORKING !== undefined) {
+    settings.budget.minWorkingTokens = Number(process.env.W137_MIN_WORKING)
+  }
   if (process.env.W137_RMIN !== undefined) settings.budget.rMin = Number(process.env.W137_RMIN)
   if (process.env.W137_SOFT_ANCHOR !== undefined) {
     // Optional operator override: set soft at 1M, expressed as rMin (curve anchor).

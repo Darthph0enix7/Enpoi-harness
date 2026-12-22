@@ -1575,22 +1575,46 @@ describe('context v2 fold W137 regressions', () => {
     expect(prompt).not.toContain('LEAK_MARKER')
   })
 
-  it('restore keeps the last folded turn and the prepared tail budget', async () => {
+  it('restore keeps the prepared tail budget but only an applied fold sets lastFoldTurn', async () => {
     const h = await harness(turnScript(4))
     await drive(h, 4)
     const first = new ContextV2Fold(h.ctx, { keeperRunner })
     expect(await first.prepare(h.agent, budgetOf(h), readContextSettings(h.ctx), { force: true })).toBe(true)
     await first.whenPrepared(h.agent.session)
-    const prepared = h.events.find(event => event.type === 'context/fold-prepared')
-    expect(prepared?.type).toBe('context/fold-prepared')
-    if (prepared?.type !== 'context/fold-prepared') return
     const restarted = new ContextV2Fold(h.ctx, { keeperRunner })
     restarted.restore(h.agent.session)
     const runtime = (restarted as unknown as {
       runtime(session: unknown): { lastFoldTurn?: number; budget?: { tail: number } }
     }).runtime(h.agent.session)
-    expect(runtime.lastFoldTurn).toBe(prepared.data.prepared.span.toTurn)
+    expect(runtime.lastFoldTurn).toBeUndefined()
     expect(runtime.budget?.tail).toBeGreaterThan(0)
+  })
+
+  it('records the applied turn for the churn guard and restores it only after an applied fold', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    const budget = budgetOf(h)
+    expect(await controller.prepare(h.agent, budget, readContextSettings(h.ctx), { force: true })).toBe(true)
+    await controller.whenPrepared(h.agent.session)
+    const prepared = h.events.find(event => event.type === 'context/fold-prepared')
+    if (prepared?.type !== 'context/fold-prepared') return
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+    const runtime = (controller as unknown as {
+      runtime(session: unknown): { lastFoldTurn?: number }
+    }).runtime(h.agent.session)
+    expect(runtime.lastFoldTurn).toBe(4)
+    expect(runtime.lastFoldTurn).not.toBe(prepared.data.prepared.span.toTurn)
+    const restarted = new ContextV2Fold(h.ctx, { keeperRunner })
+    restarted.restore(h.agent.session)
+    const restored = (restarted as unknown as {
+      runtime(session: unknown): { lastFoldTurn?: number }
+    }).runtime(h.agent.session)
+    expect(restored.lastFoldTurn).toBe(4)
   })
 
   it('marks a pre-relief plan stale when a replace changed its span content', async () => {
@@ -1683,5 +1707,57 @@ describe('context v2 fold W137 regressions', () => {
       ranges.set(key, (ranges.get(key) ?? 0) + 1)
     }
     for (const count of ranges.values()) expect(count).toBe(1)
+  })
+
+  it('keeps a held plan across hard relief only while its span is unchanged', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const slow: KeeperRunner = async (input) => {
+      await gate
+      return { ok: true, output: keeperOutput(input.chunk), provider: MODEL, model: MODEL }
+    }
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner: slow })
+    try {
+      expect(await controller.prepare(h.agent, budgetOf(h), readContextSettings(h.ctx), { force: true })).toBe(true)
+      // Relief touching a node outside the prepared span keeps the plan.
+      h.agent.session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'relief outside span' }],
+        source: { kind: 'user' },
+      }), { surfaceOp: 'append' })
+      expect(controller.reconcileHeldPlan(h.agent.session)).toBe(true)
+
+      // A replacement inside the span changes its content digest and discards.
+      const prepared = h.events.find(event => event.type === 'context/fold-prepared')
+      if (prepared?.type !== 'context/fold-prepared') return
+      const first = prepared.data.prepared.span.seqs[0] as SessionSeq
+      const event = h.agent.session.eventAt(first)
+      const replaceOptions = {
+        surfaceOp: { op: 'replace' as const, startSeq: first, endSeq: first },
+        sourceEventSeqs: [first],
+      } as never
+      if (event?.type === 'user/message') {
+        h.agent.session.append('user/message', createUserMessage({
+          source: event.data.source,
+          content: [{ type: 'text', text: 'edited inside span' }],
+        }), replaceOptions)
+      } else if (event?.type === 'tool/result') {
+        h.agent.session.append('tool/result', {
+          ...event.data,
+          message: { ...event.data.message, content: [{ type: 'text', text: 'edited inside span' }] },
+        } as never, replaceOptions)
+      } else if (event?.type === 'assistant/message') {
+        h.agent.session.append('assistant/message', {
+          ...event.data,
+          message: { ...event.data.message, content: [{ type: 'text', text: 'edited inside span' }] },
+        } as never, replaceOptions)
+      }
+      expect(controller.reconcileHeldPlan(h.agent.session)).toBe(false)
+      expect(controller.stateOf(h.agent.session).state).toBe('idle')
+    } finally {
+      release?.()
+      await controller.whenPrepared(h.agent.session)
+    }
   })
 })

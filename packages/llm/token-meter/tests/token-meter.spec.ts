@@ -180,6 +180,7 @@ describe('TokenMeter pricing', () => {
       totalTokens: 0,
       surfaceTokens: 0,
       nodes: [],
+      tokenScale: 1,
     })
     expect(Object.isFrozen(result)).toBe(true)
     expect(Object.isFrozen(result.baseline)).toBe(true)
@@ -319,6 +320,72 @@ describe('replay anchors and surface folds', () => {
     expect(() => {
       ;((result.baseline as { usage: { inputTokens: number } }).usage.inputTokens) = 1
     }).toThrow(TypeError)
+  })
+
+  function scaledAnchorSession(usageMultiplier: number): { service: TokenMeter; session: Session } {
+    const service = meter()
+    const session = Session.create(brandString<SessionId>('provider-scale'))
+    appendSystem(session, 'system context '.repeat(200))
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'question '.repeat(200) }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    const probe = service.measure(session).totalTokens
+    appendSuccessfulCall(session, header('deepseek-v4-flash'), {
+      providerText: 'answer',
+      usage: { inputTokens: Math.round(probe * usageMultiplier), outputTokens: 0 },
+    })
+    return { service, session }
+  }
+
+  it('scales signed surface additions and removals by the anchor usage/estimate ratio', () => {
+    const { service, session } = scaledAnchorSession(2)
+    const before = service.measure(session)
+    expect(before.baseline.kind).toBe('usage')
+    expect(before.tokenScale).toBeGreaterThan(1.5)
+    expect(before.tokenScale).toBeLessThan(2.5)
+    expect(before.nodes.reduce((sum, node) => sum + node.tokens, 0)).toBe(before.surfaceTokens)
+    expect(before.nodes.reduce((sum, node) => sum + node.heuristicTokens, 0))
+      .not.toBe(before.surfaceTokens)
+
+    const message = createUserMessage({ content: [{ type: 'text', text: 'added context '.repeat(120) }], source: { kind: 'user' } })
+    const heuristicAdded = service.estimateMessage(message)
+    session.append('user/message', message, { surfaceOp: 'append' })
+    const added = service.measure(session)
+    const addedNode = added.nodes.at(-1)!
+    expect(addedNode.tokens).toBe(Math.round(heuristicAdded * before.tokenScale))
+    expect(added.surfaceDeltaTokens - before.surfaceDeltaTokens).toBe(addedNode.tokens)
+    expect(added.surfaceTokens).toBe(before.surfaceTokens + addedNode.tokens)
+    expect(added.nodes.reduce((sum, node) => sum + node.tokens, 0)).toBe(added.surfaceTokens)
+
+    const seq = session.surface.nodes.at(-1)!
+    const short = createUserMessage({ content: [{ type: 'text', text: 'tiny' }], source: { kind: 'user' } })
+    session.append('user/message', short, {
+      surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq },
+      sourceEventSeqs: [seq],
+    })
+    const removed = service.measure(session)
+    const removedDelta = removed.surfaceTokens - added.surfaceTokens
+    expect(removedDelta).toBeLessThan(0)
+    expect(Math.abs(removedDelta)).toBeGreaterThan(heuristicAdded * 1.5)
+  })
+
+  it('keeps scale 1 for estimated baselines and absurd usage ratios', () => {
+    const estimatedService = meter()
+    const estimatedSession = Session.create(brandString<SessionId>('estimated-scale'))
+    appendSystem(estimatedSession, 'system context '.repeat(200))
+    const estimated = estimatedService.measure(estimatedSession)
+    expect(estimated.baseline.kind).toBe('estimated')
+    expect(estimated.tokenScale).toBe(1)
+    expect(estimated.nodes.reduce((sum, node) => sum + node.tokens, 0)).toBe(estimated.surfaceTokens)
+
+    const absurd = scaledAnchorSession(100)
+    const measured = absurd.service.measure(absurd.session)
+    expect(measured.baseline.kind).toBe('usage')
+    expect(measured.tokenScale).toBe(1)
+    expect(measured.nodes.reduce((sum, node) => sum + node.tokens, 0)).toBe(
+      measured.nodes.reduce((sum, node) => sum + node.heuristicTokens, 0),
+    )
   })
 
   it('selects a heuristic anchor when provider usage would undercut its scale', () => {

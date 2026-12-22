@@ -305,11 +305,12 @@ function planStubReplacements(
   turns: readonly DigestTurn[],
   events: ReadonlyMap<SessionSeq, SessionEvent>,
   budget: ResolvedBudget,
+  tokenScale = 1,
 ): StubReplacement[] {
   const plan = planTailStub(turns, {
     tailToolKeep: budget.tailToolKeep,
     digestBatch: budget.digestBatch,
-  })
+  }, { tokenScale })
   if (!plan.applied) return []
   const replacements: StubReplacement[] = []
   for (const stub of plan.stubs) {
@@ -401,6 +402,7 @@ export function applyContextV2(
     second.turns,
     second.events,
     options.relief === true ? { ...budget, digestBatch: 0 } : budget,
+    (digest.replacements.length > 0 ? afterDigest : before).tokenScale,
   )
   if (stubs.length > 0) applyStubs(session, stubs)
   if (digest.replacements.length === 0 && stubs.length === 0 && note === undefined) return undefined

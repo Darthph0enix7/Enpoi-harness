@@ -1109,7 +1109,7 @@ export class ContextV2Fold {
     measurement: ReturnType<Context['tokenMeter']['measure']>,
     turns: readonly FoldTurn[],
   ): CompactionFixedFloor {
-    const tools = estimateToolsTokens(session.requestHeader())
+    const tools = Math.round(estimateToolsTokens(session.requestHeader()) * measurement.tokenScale)
     const foldable = new Set<number>()
     for (const turn of turns) for (const node of turn.nodes) foldable.add(Number(node.seq))
     const floor: CompactionFixedFloor = {
@@ -1152,12 +1152,20 @@ export class ContextV2Fold {
     session: Session,
     effective: ReturnType<typeof raiseBudgetForFixedLayers>,
   ): { fixedTokens: number; configuredSoft: number; effectiveSoft: number } | undefined {
-    if (!effective.raised) return undefined
+    if (!effective.raised && effective.fits && effective.shrunkTailTokens === 0) return undefined
     const id = String(session.id)
     if (this.budgetNoted.has(id)) return undefined
     this.budgetNoted.add(id)
-    const line = `soft raised to ${String(effective.effectiveSoft)} because fixed layers are `
-      + `${String(effective.fixedTokens)} (configured soft ${String(effective.configuredSoft)})`
+    const parts = [`soft raised to ${String(effective.effectiveSoft)} because fixed layers are `
+      + `${String(effective.fixedTokens)} (configured soft ${String(effective.configuredSoft)})`]
+    if (effective.shrunkTailTokens > 0) {
+      parts.push(`protected tail shrunk by ${String(effective.shrunkTailTokens)} to fit the window`)
+    }
+    if (!effective.fits) {
+      parts.push('WARNING: fixed layers leave no room inside the window; hard clamped to '
+        + `${String(effective.budget.hard)} with ${String(effective.overflowTokens)} tokens overflowing`)
+    }
+    const line = parts.join('; ')
     try { this.ctx.logger.info(`context v2: ${line}`) } catch { /* logger is optional */ }
     process.stderr.write(`[context v2] ${line}\n`)
     return {
@@ -1217,6 +1225,9 @@ export class ContextV2Fold {
         appliedAfterPrepared = true
       }
     }
+    // Only an applied fold counts for the churn guard; a prepared plan that
+    // was never applied must not suppress or enable the next fold (W137).
+    runtime.lastFoldTurn = this.lastAppliedFoldTurn(session)
     if (prepared === undefined) return runtime.machine
     const surface = new Set(session.surface.nodes.map(seq => Number(seq)))
     const spanStillLive = Array.isArray(prepared.span?.seqs)
@@ -1231,10 +1242,6 @@ export class ContextV2Fold {
       || !spanStillLive
       || contentChanged
       || belowSoft
-    // A restart must remember the last folded turn even when the held plan is
-    // stale/applied, so the churn guard cannot re-fold immediately (W137).
-    runtime.lastFoldTurn = prepared.span.toTurn
-    runtime.foldedThrough = prepared.span.toSeq
     if (staleHold) {
       // Return to idle with no readyAt; a new plan only starts on a real
       // pressure trigger from the normal planning path.
@@ -1273,8 +1280,6 @@ export class ContextV2Fold {
       target: prepared.target,
       tail: prepared.tail ?? Math.round(prepared.soft * restoredSettings.budget.tailRatio),
     }
-    runtime.lastFoldTurn = prepared.span.toTurn
-    runtime.foldedThrough = prepared.span.toSeq
     runtime.planMeta = {
       fixedTokens: prepared.fixedTokens ?? 0,
       configuredTarget: prepared.configuredTarget ?? prepared.target,
@@ -1302,6 +1307,30 @@ export class ContextV2Fold {
       })
     }
     return runtime.machine
+  }
+
+  /**
+   * Whether a held plan survived a surface rewrite (hard relief). When its
+   * span content is unchanged, keep the prepared plan and its Keeper work;
+   * otherwise discard it so no stale span can apply (W137 review point 5).
+   */
+  reconcileHeldPlan(session: Session): boolean {
+    const runtime = this.runs.get(session)
+    const payload = runtime?.lastPayload
+    if (runtime === undefined || payload === undefined) return false
+    if (runtime.machine.state !== 'ready' && runtime.machine.state !== 'deterministic-ready') {
+      return false
+    }
+    const current = session.surface.nodes.filter(seq => payload.span.seqs.includes(seq))
+    const digest = payload.span.digest === undefined
+      ? undefined
+      : spanSurfaceDigest(session, payload.span.seqs)
+    const stale = checkSpanStale(payload, current, undefined, digest)
+    if (stale.stale) {
+      this.discard(session)
+      return false
+    }
+    return true
   }
 
   /** Current machine state (diagnostics/tests). */
@@ -1372,6 +1401,7 @@ export class ContextV2Fold {
       detReportChars: settings.compartments.detReportChars,
       pasteKeepChars: settings.compartments.pasteKeepChars,
       factsTokens: settings.compartments.factsTokens,
+      tokenScale: measurement.tokenScale,
       overheadTokens: fixedTokens,
     })
     const span = plan.span === undefined ? undefined : trimAtHardBarriers(session, plan.span)
@@ -1387,6 +1417,7 @@ export class ContextV2Fold {
         settings,
         plan.span?.rawTokens,
         plan.projectedWorkingSet <= effective.budget.target,
+        measurement.tokenScale,
       ),
       fixedFloor: this.floorBreakdown(session, measurement, turns),
     }
@@ -1755,6 +1786,7 @@ export class ContextV2Fold {
         detReportChars: settings.compartments.detReportChars,
         pasteKeepChars: settings.compartments.pasteKeepChars,
         factsTokens: settings.compartments.factsTokens,
+        tokenScale: measurement.tokenScale,
         overheadTokens: fixedTokens,
       })
       const span = plan.span === undefined ? undefined : trimAtHardBarriers(session, plan.span)
@@ -1770,6 +1802,7 @@ export class ContextV2Fold {
           settings,
           plan.span?.rawTokens,
           plan.projectedWorkingSet <= effective.budget.target,
+          measurement.tokenScale,
         ),
         fixedFloor: this.floorBreakdown(session, measurement, turns),
       }
@@ -2159,7 +2192,7 @@ export class ContextV2Fold {
       // Telemetry is best-effort.
     }
     runtime.foldedThrough = currentPayload.span.toSeq
-    runtime.lastFoldTurn = currentPayload.span.toTurn
+    runtime.lastFoldTurn = this.appliedTurn(session)
     runtime.machine = foldReducer(runtime.machine, { type: 'apply', now: this.now() })
     runtime.machine = foldReducer(runtime.machine, { type: 'applied' })
     runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
@@ -2715,6 +2748,7 @@ export class ContextV2Fold {
       detReportChars: settings.compartments.detReportChars,
       pasteKeepChars: settings.compartments.pasteKeepChars,
       factsTokens: settings.compartments.factsTokens,
+      tokenScale: measurement.tokenScale,
       overheadTokens: fixedTokens,
     })
     const span = plan.span === undefined ? undefined : trimAtHardBarriers(session, plan.span)
@@ -2730,6 +2764,7 @@ export class ContextV2Fold {
         settings,
         plan.span?.rawTokens,
         plan.projectedWorkingSet <= effective.budget.target,
+        measurement.tokenScale,
       ),
       fixedFloor: this.floorBreakdown(session, measurement, turns),
     }
@@ -2820,11 +2855,13 @@ export class ContextV2Fold {
     settings: ContextSettings,
     trimmedFromRawTokens?: number,
     plannedReachedTarget?: boolean,
+    tokenScale = 1,
   ): FoldPlanMeta {
     const options = {
       detReportChars: settings.compartments.detReportChars,
       pasteKeepChars: settings.compartments.pasteKeepChars,
       factsTokens: settings.compartments.factsTokens,
+      tokenScale,
     }
     const projected = estimateCompartmentTokens(span.turns, options)
     const targetReached = totalTokens - span.rawTokens + projected <= target
@@ -2901,6 +2938,30 @@ export class ContextV2Fold {
 
   private openTurn(session: Session): number | undefined {
     return this.turnOpen(session)
+  }
+
+  /** Turn number in which a fold is being applied (open turn, else latest turn). */
+  private appliedTurn(session: Session): number | undefined {
+    let open: number | undefined
+    let last: number | undefined
+    for (let seq = 0; seq < session.seq; seq += 1) {
+      const event = session.eventAt(seq as SessionSeq)
+      if (event?.type === 'turn/start') { open = event.data.turn; last = event.data.turn }
+      else if (event?.type === 'turn/end' && open === event.data.turn) open = undefined
+    }
+    return open ?? last
+  }
+
+  /** Turn in which the latest applied compaction happened, if any. */
+  private lastAppliedFoldTurn(session: Session): number | undefined {
+    let lastTurn: number | undefined
+    let applied: number | undefined
+    for (let seq = 0; seq < session.seq; seq += 1) {
+      const event = session.eventAt(seq as SessionSeq)
+      if (event?.type === 'turn/start') lastTurn = event.data.turn
+      else if (event?.type === 'compaction/summary') applied = lastTurn
+    }
+    return applied
   }
 
   /**

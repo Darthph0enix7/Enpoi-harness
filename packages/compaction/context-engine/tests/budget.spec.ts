@@ -68,27 +68,63 @@ describe('budget curve table', () => {
 })
 
 describe('fixed-layer floor', () => {
-  it('raises soft/hard/target above fixed layers so a fold has working room', () => {
-    const budget = resolve(32_000)
-    const fixed = 30_000
-    const effective = raiseBudgetForFixedLayers(budget, fixed, 8_192)
+  it('raises soft/hard/target above fixed layers and the protected tail', () => {
+    const budget = resolveBudget({ window: 128_000, settings })
+    const effective = raiseBudgetForFixedLayers(budget, 40_000, 8_192, 20_000)
     expect(effective.raised).toBe(true)
-    expect(effective.fixedTokens).toBe(30_000)
-    expect(effective.effectiveSoft).toBe(30_000 + 16_384)
-    expect(effective.budget.soft).toBe(30_000 + 16_384)
-    expect(effective.budget.hard).toBeGreaterThan(effective.budget.soft)
-    // The target is only floored at the fixed layers, never lifted to
-    // "just below soft": a fixed-dominated surface must fold every eligible
-    // turn instead of shaving a few tokens (W59 fold churn).
-    expect(effective.budget.target).toBe(fixed + 8_192)
+    expect(effective.fixedTokens).toBe(40_000)
+    expect(effective.protectedTailTokens).toBe(20_000)
+    expect(effective.floorTokens).toBe(60_000)
+    expect(effective.fits).toBe(true)
+    expect(effective.budget.target).toBeGreaterThanOrEqual(60_000)
     expect(effective.budget.target).toBeLessThan(effective.budget.soft)
+    expect(effective.budget.soft).toBeLessThan(effective.budget.hard)
+    expect(effective.budget.hard).toBeLessThanOrEqual(budget.maxHard ?? budget.window ?? 0)
   })
 
   it('leaves a budget alone when the fixed layers already leave working room', () => {
     const budget = resolve(131_072)
     const effective = raiseBudgetForFixedLayers(budget, 4_000, 8_192)
     expect(effective.raised).toBe(false)
+    expect(effective.fits).toBe(true)
     expect(effective.budget).toEqual(budget)
+  })
+
+  it('never lifts hard past the physical ceiling and keeps target < soft < hard', () => {
+    for (const window of [32_768, 128_000, 200_000, 1_000_000]) {
+      for (const share of [0.2, 0.4, 0.6]) {
+        const budget = resolveBudget({ window, settings })
+        const effective = raiseBudgetForFixedLayers(
+          budget, Math.round(window * share), settings.budget.minWorkingTokens, budget.tail,
+        )
+        expect(effective.budget.hard).toBeLessThanOrEqual(budget.maxHard ?? window)
+        expect(effective.budget.hard).toBeLessThanOrEqual(window)
+        expect(effective.budget.target).toBeLessThan(effective.budget.soft)
+        expect(effective.budget.soft).toBeLessThan(effective.budget.hard)
+        expect(effective.fits).toBe(true)
+      }
+    }
+  })
+
+  it('shrinks the protected tail before raising limits', () => {
+    const budget = resolveBudget({ window: 200_000, settings })
+    const effective = raiseBudgetForFixedLayers(budget, 150_000, 8_192, 30_000)
+    expect(effective.shrunkTailTokens).toBeGreaterThan(0)
+    expect(effective.protectedTailTokens).toBeLessThan(30_000)
+    expect(effective.fits).toBe(true)
+    expect(effective.budget.hard).toBeLessThanOrEqual(budget.maxHard ?? 200_000)
+    expect(effective.budget.target).toBeLessThan(effective.budget.soft)
+    expect(effective.budget.soft).toBeLessThan(effective.budget.hard)
+  })
+
+  it('reports a fixed-layer overflow clearly instead of exceeding the window', () => {
+    const budget = resolveBudget({ window: 32_000, outputReserve: 2_560, settings })
+    const effective = raiseBudgetForFixedLayers(budget, 30_000, 8_192, 0)
+    expect(effective.fits).toBe(false)
+    expect(effective.overflowTokens).toBeGreaterThan(0)
+    expect(effective.budget.hard).toBeLessThanOrEqual(budget.maxHard ?? 32_000)
+    expect(effective.budget.target).toBeLessThan(effective.budget.soft)
+    expect(effective.budget.soft).toBeLessThan(effective.budget.hard)
   })
 })
 
