@@ -154,6 +154,71 @@ function activeVersion(prefix) {
   return active?.version ?? active?.dir
 }
 
+const PROFILE_REQUIRED_BUNDLES = [
+  'dsh-enpoi-model-chains', 'dsh-enpoi-capabilities', 'dsh-enpoi-update-check', 'dsh-fast', 'dsh-context',
+]
+const PROFILE_REQUIRED_PACKAGES = [
+  'dsh-enpoi-model-chains', 'dsh-enpoi-capabilities', 'dsh-enpoi-update-check',
+  'dsh-fast', 'dsh-context', 'dsh-context-lens', 'dsh-compressor',
+  '@linxin666/dsh-client-ui-skin-center', '@xterm/xterm', 'ws', 'zod', 'lightningcss',
+]
+
+function assertNoSymlinks(root, label) {
+  const stack = [root]
+  while (stack.length > 0) {
+    const current = stack.pop()
+    const stat = fs.lstatSync(current)
+    if (stat.isSymbolicLink()) throw new Error(`${label}: symlink left in seeded profile: ${current}`)
+    if (stat.isDirectory()) for (const name of fs.readdirSync(current)) stack.push(path.join(current, name))
+  }
+}
+
+/** Assert the seeded $DSH_HOME/profiles/web carries the full Enpoi profile. */
+function verifySeededProfile(home, label) {
+  const profile = path.join(home, 'profiles', 'web')
+  const manifestPath = path.join(profile, 'package.json')
+  if (!fs.existsSync(manifestPath)) throw new Error(`${label}: profile was not seeded at ${profile}`)
+  const manifest = readJsonFile(manifestPath) ?? {}
+  const dependencies = manifest.dependencies ?? {}
+  const bundles = manifest?.dsh?.profile?.bundles ?? []
+  if (!Array.isArray(bundles) || bundles.length === 0) throw new Error(`${label}: seeded package.json carries no bundles`)
+  for (const name of PROFILE_REQUIRED_BUNDLES) {
+    if (!(name in dependencies)) throw new Error(`${label}: seeded package.json dependencies missing ${name}`)
+    if (!bundles.includes(name)) throw new Error(`${label}: seeded package.json bundles missing ${name}`)
+  }
+  for (const name of PROFILE_REQUIRED_PACKAGES) {
+    const dir = path.join(profile, 'node_modules', ...name.split('/'))
+    if (!fs.existsSync(path.join(dir, 'package.json'))) throw new Error(`${label}: seeded profile node_modules missing ${name}`)
+  }
+  for (const bundle of ['dsh-enpoi-model-chains', 'dsh-enpoi-capabilities']) {
+    const lib = path.join(profile, 'node_modules', ...bundle.split('/'), 'lib', 'index.js')
+    if (!fs.existsSync(lib)) throw new Error(`${label}: seeded bundle ${bundle} has no lib/index.js`)
+  }
+  for (const rel of ['cordis.patch.yml', 'skins/summer-liquid-glass/skin.css', 'skills']) {
+    if (!fs.existsSync(path.join(profile, ...rel.split('/')))) throw new Error(`${label}: seeded profile missing ${rel}`)
+  }
+  if (!fs.readFileSync(path.join(profile, 'cordis.patch.yml'), 'utf8').includes('- id: enpoi-orchestration')) {
+    throw new Error(`${label}: seeded cordis.patch.yml is not the shipped template`)
+  }
+  if (!fs.existsSync(path.join(profile, '.shipped-files.tsv'))) throw new Error(`${label}: seeded profile missing .shipped-files.tsv`)
+  assertNoSymlinks(profile, label)
+  for (const homeFile of ['settings.yaml', 'skin-center-active.json', path.join('skins', 'summer-liquid-glass', 'skin.css')]) {
+    if (!fs.existsSync(path.join(home, homeFile))) throw new Error(`${label}: home seed missing ${homeFile}`)
+  }
+  // The release-owned worker packages must not enter the human profile.
+  for (const worker of ['enpoi-jarvis-worker', 'enpoi-job-guard', 'enpoi-worker-credentials']) {
+    if (fs.existsSync(path.join(profile, 'packages', worker))) {
+      throw new Error(`${label}: worker package dir leaked into profile: ${worker}`)
+    }
+    if (fs.existsSync(path.join(profile, 'node_modules', `dsh-${worker}`))) {
+      throw new Error(`${label}: worker package leaked into profile node_modules: dsh-${worker}`)
+    }
+  }
+  const summary = `windows-smoke: ${label}: profile seeded (${String(bundles.length)} bundles, `
+    + `${String(Object.keys(dependencies).length)} deps, zero symlinks)`
+  console.log(summary)
+}
+
 /** Find an installed npm package dir in a (hoisted or .pnpm) node_modules tree. */
 function locatePackage(tree, name) {
   const segments = name.split('/')
@@ -484,6 +549,7 @@ async function main() {
   if (fs.existsSync(path.join(binDir, 'dsh.ps1'))) throw new Error('install must not emit unsigned dsh.ps1 (blocked by default PowerShell ExecutionPolicy)')
   if (!fs.existsSync(path.join(harness, version, 'scripts', 'lifecycle', 'cli.mjs'))) throw new Error('installed tree missing lifecycle engine')
   console.log(`windows-smoke: installed ${version} at ${prefix}`)
+  verifySeededProfile(home, 'fresh install')
 
   // ── 2. Shims: dsh.cmd --version and dsh.cmd doctor --json ──
   console.log('windows-smoke: 2/12 dsh.cmd --version && doctor')
@@ -649,6 +715,16 @@ async function main() {
   if (fs.existsSync(path.join(cacheDir, 'dsh-harness-0.0.1-win32-x64.zip'))) throw new Error('.cache stale artifact survived the update')
   console.log('windows-smoke: failed-health rollback restored active.json and cleaned .cache / failed trees')
 
+  // Operator edits that the update refresh (seedOrRefreshProfile) must keep.
+  const cordisPath = path.join(home, 'profiles', 'web', 'cordis.patch.yml')
+  const profileSettingsPath = path.join(home, 'profiles', 'web', 'settings.yaml')
+  const homeSettingsPath = path.join(home, 'settings.yaml')
+  const operatorMarker = `windows-smoke operator edit ${expectedVersion}`
+  fs.appendFileSync(cordisPath, `\n# ${operatorMarker}\n`)
+  if (fs.existsSync(profileSettingsPath)) fs.appendFileSync(profileSettingsPath, `\n# ${operatorMarker}\n`)
+  else fs.writeFileSync(profileSettingsPath, `# ${operatorMarker}\n`)
+  fs.appendFileSync(homeSettingsPath, `\n# ${operatorMarker}\n`)
+
   fs.mkdirSync(cacheDir, { recursive: true })
   fs.writeFileSync(path.join(cacheDir, 'dsh-harness-0.0.2-win32-x64.zip'), 'stale-2')
   const target2 = `${expectedVersion}-smoke.2`
@@ -665,7 +741,13 @@ async function main() {
   if (failedTreeNames(harness).length !== 0) throw new Error('KEEP_FAILED=0 left failed trees after success')
   const versionAfter = run('dsh.cmd --version after update', dshCmd, ['--version'], { shell: process.platform === 'win32', env, cwd: tree })
   if (!versionAfter.stdout.includes(target2)) throw new Error(`shims did not follow active.json: ${versionAfter.stdout}`)
-  console.log(`windows-smoke: update switched ${version} -> ${target2}; K=1 pruned previous; shims resolve active.json`)
+  for (const [label, file] of [['cordis.patch.yml', cordisPath], ['profile settings.yaml', profileSettingsPath], ['home settings.yaml', homeSettingsPath]]) {
+    if (!fs.readFileSync(file, 'utf8').includes(operatorMarker)) {
+      throw new Error(`update refresh clobbered operator-edited ${label}`)
+    }
+  }
+  verifySeededProfile(home, 'post-update refresh')
+  console.log(`windows-smoke: update switched ${version} -> ${target2}; K=1 pruned previous; shims resolve active.json; profile refresh kept operator edits`)
 
   // ── 10. Clean uninstall (keep user data) — frees disk before install.ps1 ──
   console.log('windows-smoke: 10/12 clean uninstall (--keep-data)')

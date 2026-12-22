@@ -10,6 +10,7 @@ import { createEnv, userPathPlan } from './adapters/env.mjs'
 import { acquireLock, releaseLock, updateLockPath } from './adapters/lock.mjs'
 import { exists, mkdirp, renameWithRetry, rmWithRetry } from './adapters/fs.mjs'
 import { resolveActiveTree, switchActive, writeActivePointer, updateCompatLink } from './pointer.mjs'
+import { seedOrRefreshProfile } from './profile-seed.mjs'
 import { emitShims, SUPERVISOR_LAUNCHER } from './shims.mjs'
 import {
   clearStagedApply,
@@ -319,6 +320,16 @@ export async function applyStagedUpdate(ctx, options = {}) {
       platform: ctx.platform,
       arch: ctx.arch,
     })
+    const profileSeed = seedOrRefreshProfile({
+      shippedDir: path.join(targetDir, 'profile', 'web'),
+      dshHome: ctx.dshHome,
+      fs: fsImpl,
+      log: (message) => ctx.log(`profile seed: ${message}`),
+      warn: (message) => ctx.log(`profile seed: ${message}`),
+      now: ctx.now(),
+      pid: ctx.pid,
+      skip: options.skipProfileSeed === true,
+    })
 
     setPhase(ctx, 'verifying', { version, target: version, step: 5 })
     const health = await defaultHealthProof(ctx, {
@@ -419,6 +430,7 @@ export async function applyStagedUpdate(ctx, options = {}) {
       previousVersion,
       activePointer: switched.pointer,
       compatLink: switched.link,
+      profileSeed,
       health,
       pruned,
     }

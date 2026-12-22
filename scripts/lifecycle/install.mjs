@@ -17,6 +17,7 @@ import {
   rmWithRetry,
 } from './adapters/fs.mjs'
 import { resolveActiveTree, switchActive } from './pointer.mjs'
+import { seedOrRefreshProfile } from './profile-seed.mjs'
 import { emitShims, SUPERVISOR_LAUNCHER } from './shims.mjs'
 import {
   envKeepFailed,
@@ -123,6 +124,7 @@ export async function runInstall(ctx, options = {}) {
       plan: [
         `stage ${sourceTree} -> ${path.join(prefix, 'harness', '.staging-<pid>')} -> ${path.join(prefix, 'harness', version)}`,
         `write ${path.join(prefix, 'harness', 'active.json')}`,
+        `seed/refresh profile/web into ${path.join(ctx.dshHome, 'profiles', 'web')}`,
         `write ${statePath}`,
         `emit shims into ${ctx.binDir}`,
         options.noService ? 'skip service (--no-service)' : 'install Scheduled Task service',
@@ -168,6 +170,22 @@ export async function runInstall(ctx, options = {}) {
     now: ctx.now(),
     previousVersion: previousVersion === undefined ? undefined : previousVersion,
     skipCompatLink: options.skipCompatLink === true,
+  })
+
+  // 3b. Seed/refresh the user profile from this tree's shipped profile/web.
+  // Windows installs run no pnpm step, so the profile (manifest, patch
+  // template, skills/skins, and the symlink-free node_modules runtime deps)
+  // is copied here; refresh preserves operator state and merges manifest
+  // dependencies/bundles additively.
+  const profileSeed = seedOrRefreshProfile({
+    shippedDir: path.join(targetDir, 'profile', 'web'),
+    dshHome: ctx.dshHome,
+    fs: fsImpl,
+    log: (message) => ctx.log(`profile seed: ${message}`),
+    warn: (message) => ctx.log(`profile seed: ${message}`),
+    now: ctx.now(),
+    pid: ctx.pid,
+    skip: options.skipProfileSeed === true,
   })
 
   // 4. Bin shims (Windows) — always emitted so a version switch never breaks them.
@@ -269,6 +287,7 @@ export async function runInstall(ctx, options = {}) {
     binDir: ctx.binDir,
     activePointer: switched.pointer,
     compatLink: switched.link,
+    profileSeed,
     state,
     shims: shims.files,
     service: serviceResult,
