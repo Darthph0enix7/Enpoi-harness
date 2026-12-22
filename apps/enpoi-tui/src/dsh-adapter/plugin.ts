@@ -69,7 +69,7 @@ import { handoffEventTag, formatHandoffNotice } from '../handoffEvents.js'
 import { adoptHeldInputs, collectHeldInputs, heldInputsResumeCommand, takeHeldInputs, writeHeldInputs } from '../heldInputs.js'
 import { armFirstFrameAck, beginHandoffAck, handoffAttemptId, ownsAltScreenExit } from '../handoffAck.js'
 import { DSH_BACKEND_ID, HOST_NOTICE_ENV, KERNEL_SWITCH_HANDOFF_ENV, RESUME_BACKEND_ENV, RESUME_RETRY_ENV, parseBackendId, readKernelPrefs, resolveRememberedBackend, resolveResumeTarget, writeKernelPrefs, type KernelBackendId } from '../kernelPrefs.js'
-import { shouldOfferOnboarding } from '../onboardingPrefs.js'
+import { onboardingOfferedForBackend, shouldOfferOnboarding } from '../onboardingPrefs.js'
 import { resolveSessionCwd } from '../utils/workspaceRoot.js'
 import { LAUNCH_PROMPT_SENT_ENV, SELF_UPDATE_DISABLED, beginRestartAttempt, blockedUpdateMessages, checkForTuiUpdate, describeHostStepReason, describeLauncherStepReason, deliverEngineSkipReport, idleReportMessages, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveUpdatePlan, restartTui, updatePlanLayers, updatePlanState, updatePlanSuite, updateTuiAndRestart, writeHandoffNotice, writeLastRunRecord, type TuiRestartOptions, type UpdatePlan } from '../update.js'
 import { getLang, isLang, resolveStartupLang, setLang, t, writeLangPref } from '../i18n.js'
@@ -1185,8 +1185,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
         )
         if (process.stderr.isTTY) {
           process.stderr.write(
-            `\ndsh-tui: 更新后版本未变化（仍为 ${now ?? 'unknown'}，原为 ${updatedFrom}）；` +
-              `可能是镜像 registry 未同步，请稍后重试或检查 registry 配置。\n`,
+            `\n${t('update-tui-not-advanced', { now: now ?? 'unknown', from: updatedFrom })}\n`,
           )
         }
       }
@@ -3418,9 +3417,14 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   /**
    * The first-run guide. Gated on its own preference (not on `homeSeen`): the
    * two answer different questions, and an install that already knows its
-   * workspace may still never have configured a key.
+   * workspace may still never have configured a key. Offered on the in-process
+   * DSH kernel and on the Enpoi attach backend — the latter is not `dshBoot`
+   * (it opens a backend session), yet it is a fresh install's main path.
    */
-  const onboardingOnBoot = dshBoot && noResume && shouldOfferOnboarding()
+  const onboardingOnBoot = onboardingOfferedForBackend({
+    dshBoot,
+    backendId: backendStart?.backendId,
+  }) && noResume && shouldOfferOnboarding()
   // 品牌镜像初值（branding.ts）：首帧渲染前铺好，避免 Claude 后端先画一屏
   // 蓝再变橙。Chat 里的 effect 会在品牌解析变化时跟进更新这个镜像。
   setActiveBrand(resolveBrand(config.brand, backendChoice))

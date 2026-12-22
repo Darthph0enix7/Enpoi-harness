@@ -40,6 +40,7 @@ import fakeHome from './lib/fake-home.mjs' // 必须最先：DATA_DIR 在 import
 import { settle, settled, viewportLines } from './lib/term-test.mjs'
 import { stringWidth } from '../src/ink/stringWidth.js'
 import { clearOnboardingDraft } from '../src/onboardingDraft.js'
+import { ONBOARDING_VERSION, onboardingOfferedForBackend, parseOnboardingPrefs, shouldOfferOnboarding } from '../src/onboardingPrefs.js'
 
 const { Terminal: XTerm } = xterm
 const [
@@ -1456,6 +1457,47 @@ const oauthRow = (provider: string) => ({
     await settled(() => addCalls === 2), String(addCalls))
   again.close()
   draft.clearOnboardingDraft()
+}
+
+// ── K. 首启引导的后端门槛（Enpoi 是默认后端，也要出引导）────────────────
+{
+  const unseen = parseOnboardingPrefs('')
+  check('K1 dshBoot → 首次启动出引导',
+    onboardingOfferedForBackend({ dshBoot: true }) && shouldOfferOnboarding(unseen))
+  check('K2 enpoi backend（非 dshBoot）→ 首次启动也出引导',
+    onboardingOfferedForBackend({ dshBoot: false, backendId: 'enpoi' }) && shouldOfferOnboarding(unseen))
+  check('K3 其它第三方后端不套用本引导',
+    !onboardingOfferedForBackend({ dshBoot: false, backendId: 'claude' }) &&
+    !onboardingOfferedForBackend({ dshBoot: false, backendId: 'codex' }))
+  check('K4 完成过的安装不再出引导（版本内）',
+    !shouldOfferOnboarding({ completed: true, version: ONBOARDING_VERSION }))
+}
+
+// ── L. Enpoi 后端的接入步骤：Host 自己管账号/提供方，不能探测 DSH 专用接缝 ──
+{
+  const calls: string[] = []
+  const notifications: { id: number; text: string }[] = []
+  const enpoi = makeChannel({
+    backendCapabilities: { backendId: 'enpoi' },
+    describeCredential: async (name: string) => { calls.push('describeCredential:' + name); return { configured: false, source: 'env', writable: false } },
+    balanceInfo: async () => { calls.push('balanceInfo'); return { ok: false, reason: 'no-key' } },
+    listProviders: async () => { calls.push('listProviders'); return PROVIDERS },
+    notifications,
+  })
+  const ev: Ev[] = []
+  const w = await openWizard(ev, { step: 0, channel: enpoi, addProvider: async () => 'added' })
+  check('L1 Enpoi 接入步骤画出"添加模型提供方"（无需 providerSetup）',
+    await settled(() => w.screen().includes('添加模型提供方')), w.screen())
+  check('L2 Enpoi 不探测 DSH 专用 describeCredential/balanceInfo/listProviders',
+    !calls.some(c => c.startsWith('describeCredential:') || c === 'balanceInfo' || c === 'listProviders'),
+    JSON.stringify(calls))
+  check('L3 Enpoi 连通性按 Host 模型目录报成功，不显示缺 key 失败',
+    await settled(() => w.screen().includes('连通正常') && !w.screen().includes('还没检测到 DEEPSEEK_API_KEY') && !w.screen().includes('没有可用的凭证')),
+    w.screen())
+  check('L4 Enpoi 接入步骤不弹 unavailable 警告',
+    await settled(() => notifications.length === 0),
+    JSON.stringify(notifications))
+  w.close()
 }
 
 if (failures === 0) console.log(`\nverify-onboarding-wizard: ${checks} checks, all passed`)
