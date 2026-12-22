@@ -1,8 +1,16 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-22T15:32:57.230Z",
+  "generatedAt": "2026-12-22T16:39:47.268Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.70",
+      "commit": "0488520",
+      "releasedAt": "2026-12-22T16:11:00.000Z",
+      "notes": [
+        "fix(win): drop stale hoisted @deepseek-ai copies from TUI closure, add live TUI ConPTY smoke, stamp release version in install.ps1, handle self-hosted node.exe on uninstall"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.69",
       "commit": "ed42c0e",
@@ -613,17 +621,6 @@
         "feat(enpoi-peer-bridge): add peer_debug caller tool; rebuild profile bundles",
         "feat(peer): add debug digest/snapshot/diagnostics/child surface gated on debug exposure",
         "feat(session-controller): complete the debug digest (sizes, usage, compaction, child preset)"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.23",
-      "commit": "6cd0aa9",
-      "releasedAt": "2026-12-08T18:49:31.000Z",
-      "notes": [
-        "test(connections): metadata contention, setup convergence, fail-soft card",
-        "fix(client): make the connections device card fail soft",
-        "fix(sync): converge first-sync decisions and settle runs",
-        "fix(connections): debounce pair metadata and widen writer-lock waits"
       ]
     }
   ]
