@@ -93,22 +93,105 @@ export type OnboardingSettingsOp =
   | { readonly op: 'set'; readonly path: readonly (string | number)[]; readonly value: unknown }
   | { readonly op: 'unset'; readonly path: readonly (string | number)[] }
 
+/** Stored helper state read from the `enpoi-orchestration` document. */
+export interface StoredHelperState {
+  readonly compaction: boolean
+  readonly keeper: boolean
+  readonly whiteboard: boolean
+  readonly compactionSeatPresent: boolean
+  readonly keeperSeatPresent: boolean
+  /** Effective legacy keeper switch (`capabilities.tools.keeper`, default true). */
+  readonly toolsKeeper: boolean
+  /** Effective v2 fold-keeper switch (`parameters.context.keeper.enabled`, default true). */
+  readonly contextKeeperEnabled: boolean
+  /** Effective board group toggle (`toolGroups.groups.board.enabled`, legacy alias read, default true). */
+  readonly boardEnabled: boolean
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
+function hasSeatAssignment(value: unknown): boolean {
+  const seat = asRecord(value)
+  if (seat === undefined) return false
+  const filled = (field: unknown): boolean => typeof field === 'string' && field !== ''
+  return (filled(seat['provider']) && filled(seat['model'])) || filled(seat['chain'])
+}
+
 /**
- * The `enpoi-orchestration` ops for the background-helper step. Enabled
- * helper seats name only the free group (`provider: '', model: '', chain:
- * 'free'`) so the runtime resolves the live member; a disabled helper leaves
- * an existing persona assignment untouched.
+ * Read the background-helper switches and seat presence from the stored
+ * orchestration document. Missing switches use the shipped defaults (all on);
+ * missing seats are reported as absent so an enabled helper can fill only the
+ * missing assignment.
+ * @param value - the `enpoi-orchestration` settings value, or undefined.
+ * @returns effective stored helper state.
+ */
+export function helperStateFromOrchestration(value: unknown): StoredHelperState {
+  const doc = asRecord(value)
+  const capabilities = asRecord(doc?.['capabilities'])
+  const tools = asRecord(capabilities?.['tools'])
+  const parameters = asRecord(doc?.['parameters'])
+  const context = asRecord(parameters?.['context'])
+  const contextKeeper = asRecord(context?.['keeper'])
+  const toolGroups = asRecord(doc?.['toolGroups'])
+  const groups = asRecord(toolGroups?.['groups'])
+  const board = asRecord(groups?.['board'])
+  const legacyBoard = asRecord(groups?.['whiteboard'])
+  const personas = asRecord(doc?.['personas'])
+  const compactionSeatPresent = hasSeatAssignment(personas?.['compaction'])
+  const keeperSeatPresent = hasSeatAssignment(personas?.['keeper'])
+  const compactionKeyPresent = personas !== undefined && Object.prototype.hasOwnProperty.call(personas, 'compaction')
+  const toolsKeeper = tools?.['keeper'] !== false
+  const contextKeeperEnabled = contextKeeper?.['enabled'] !== false
+  const boardEnabled = (board?.['enabled'] ?? legacyBoard?.['enabled']) !== false
+  return {
+    // Compaction has no stored off-switch yet; a present seat (or a fresh
+    // document) means the shipped default on. An explicitly empty seat is off.
+    compaction: compactionKeyPresent ? compactionSeatPresent : true,
+    keeper: toolsKeeper && contextKeeperEnabled,
+    whiteboard: boardEnabled,
+    compactionSeatPresent,
+    keeperSeatPresent,
+    toolsKeeper,
+    contextKeeperEnabled,
+    boardEnabled,
+  }
+}
+
+/**
+ * The `enpoi-orchestration` ops for the background-helper step, writing only
+ * what changed or what is missing. Enabled helper seats name only the free
+ * group (`provider: '', model: '', chain: 'free'`) so the runtime resolves the
+ * live member; an owner's existing seat is never overwritten, and a disabled
+ * helper leaves its seat untouched.
  * @param choice - which helpers stay on.
+ * @param stored - stored helper state to diff against (defaults: nothing stored).
  * @returns the path operations in application order.
  */
-export function intelligenceWriteOps(choice: OnboardingHelperChoice): OnboardingSettingsOp[] {
-  const ops: OnboardingSettingsOp[] = [
-    { op: 'set', path: ['capabilities', 'tools', 'keeper'], value: choice.keeper },
-    { op: 'set', path: ['toolGroups', 'groups', 'whiteboard', 'enabled'], value: choice.whiteboard },
-  ]
+export function intelligenceWriteOps(
+  choice: OnboardingHelperChoice,
+  stored: StoredHelperState = helperStateFromOrchestration(undefined),
+): OnboardingSettingsOp[] {
+  const ops: OnboardingSettingsOp[] = []
   const freeGroupSeat = { provider: '', model: '', chain: ONBOARDING_FREE_CHAIN }
-  if (choice.compaction) ops.push({ op: 'set', path: ['personas', 'compaction'], value: freeGroupSeat })
-  if (choice.keeper) ops.push({ op: 'set', path: ['personas', 'keeper'], value: freeGroupSeat })
+  if (choice.compaction && !stored.compactionSeatPresent) {
+    ops.push({ op: 'set', path: ['personas', 'compaction'], value: freeGroupSeat })
+  }
+  if (stored.toolsKeeper !== choice.keeper) {
+    ops.push({ op: 'set', path: ['capabilities', 'tools', 'keeper'], value: choice.keeper })
+  }
+  if (stored.contextKeeperEnabled !== choice.keeper) {
+    ops.push({ op: 'set', path: ['parameters', 'context', 'keeper', 'enabled'], value: choice.keeper })
+  }
+  if (stored.boardEnabled !== choice.whiteboard) {
+    ops.push({ op: 'set', path: ['toolGroups', 'groups', 'board', 'enabled'], value: choice.whiteboard })
+  }
+  if (choice.keeper && !stored.keeperSeatPresent) {
+    ops.push({ op: 'set', path: ['personas', 'keeper'], value: freeGroupSeat })
+  }
   return ops
 }
 

@@ -228,8 +228,21 @@ export function translateJournalEvent(event: unknown): AgentEvent[] {
       const provider = typeof data.provider === 'string' ? data.provider : undefined
       const model = typeof data.model === 'string' ? data.model : ''
       const effort = typeof data.reasoningEffort === 'string' ? data.reasoningEffort : null
+      // Durable selections carry the model-group id when one was chosen; keep
+      // it on the event and report the synthetic `chain:<id>` provider so the
+      // channel projection/picker keep the group row instead of flipping to
+      // the member that happened to answer. `null` is an explicit single pick.
+      const chain = typeof data.chain === 'string' && data.chain !== '' ? data.chain : null
       const events: AgentEvent[] = []
-      if (model !== '') events.push({ type: 'model.changed', model, ...(provider === undefined ? {} : { provider }), source: 'user' })
+      if (model !== '') {
+        events.push({
+          type: 'model.changed',
+          model,
+          ...(chain !== null ? { provider: `chain:${chain}` } : provider === undefined ? {} : { provider }),
+          chain,
+          source: 'user',
+        })
+      }
       events.push({ type: 'effort.changed', effort })
       return events
     }

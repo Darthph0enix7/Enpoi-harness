@@ -48,9 +48,11 @@ import {
   displayModelOf,
   groupSelection,
   representativeSelection,
+  resolveModelRef,
   sameSelection,
   selectionEventProvider,
   withDefaultChain as adoptDefaultChain,
+  withReasoningEffort,
 } from './modelSelection.js'
 
 /** Fields one Enpoi session is opened with. */
@@ -260,9 +262,20 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
             }
           }
           break
-        case 'model.changed':
-          currentModel = { provider: event.provider ?? currentModel?.provider ?? '', model: event.model, ...(currentModel?.chain === undefined ? {} : { chain: currentModel.chain }) }
+        case 'model.changed': {
+          // An explicit `chain` (or null for a single-model selection) is the
+          // durable route truth; an absent field keeps the current chain for a
+          // legacy event that carried no chain information.
+          const chain = event.chain === null
+            ? undefined
+            : (event.chain ?? currentModel?.chain)
+          currentModel = {
+            provider: event.provider ?? currentModel?.provider ?? '',
+            model: event.model,
+            ...(chain === undefined || chain === '' ? {} : { chain }),
+          }
           break
+        }
         case 'effort.changed':
           currentEffort = event.effort ?? undefined
           break
@@ -973,26 +986,12 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
     adoptDefaultChain(selection, modelCatalog?.default, modelGroups)
 
   /**
-   * Resolve one ModelRef. A synthetic `chain:<id>` provider is the group
-   * itself: the Host receives the group-only shape (`provider: '', model: '',
-   * chain: '<id>'`), never a pinned member. A concrete row is an explicit
-   * single-model route and saves only that model.
+   * Resolve one ModelRef to the wire selection. A synthetic `chain:<id>`
+   * provider is the group itself (group-only shape, no pinned member); a
+   * concrete row is an explicit single-model route and saves only that model.
    */
-  const resolveRef = (ref: ModelRef): host.WireModelSelection | undefined => {
-    const provider = ref.provider ?? currentModel?.provider ?? modelCatalog?.default.provider
-    if (provider !== undefined && provider.startsWith('chain:')) {
-      const groupId = provider.slice('chain:'.length)
-      if (groupId === '') return undefined
-      return groupSelection(groupId)
-    }
-    if (provider === undefined || provider === '') {
-      // An omitted provider may still ride a current group selection.
-      const chain = currentModel?.chain ?? modelCatalog?.default.chain
-      if (chain !== undefined && chain !== '' && (ref.model === undefined || ref.model === '')) return groupSelection(chain)
-      if (provider === undefined || provider === '') return undefined
-    }
-    return { provider, model: ref.model }
-  }
+  const resolveRef = (ref: ModelRef): host.WireModelSelection | undefined =>
+    resolveModelRef(ref, currentModel, modelCatalog?.default)
 
   const catalogOptions = (): ModelOption[] => {
     const options: ModelOption[] = []
@@ -1422,12 +1421,13 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
       async set(id) {
         const resolved = currentModel ?? modelCatalog?.default
         if (resolved === undefined) return
-        await applySelection({
+        // Preserve exactly the selection the user made: a single-model pick
+        // stays a single model (no chain is invented), a group stays group-only.
+        await applySelection(withReasoningEffort({
           provider: resolved.provider ?? '',
           model: resolved.model ?? '',
           ...(resolved.chain === undefined ? {} : { chain: resolved.chain }),
-          ...(id === null ? {} : { reasoningEffort: id }),
-        })
+        }, id))
       },
     },
     presets: {

@@ -369,8 +369,8 @@ export type AgentEvent =
   | { readonly type: 'context.capacity'; readonly contextWindow: number }
   /** Backend-measured context usage. */
   | { readonly type: 'context.usage'; readonly used: number; readonly max?: number; readonly categories?: readonly { readonly name: string; readonly tokens: number; readonly kind: string }[] }
-  /** The session's model changed. */
-  | { readonly type: 'model.changed'; readonly model: string; readonly provider?: string; readonly source: 'user' | 'fallback' | 'resume' | 'settings' }
+  /** The session's model changed. `chain: null` means an explicit single-model selection (clear any group). */
+  | { readonly type: 'model.changed'; readonly model: string; readonly provider?: string; readonly chain?: string | null; readonly source: 'user' | 'fallback' | 'resume' | 'settings' }
   /** The reasoning effort changed (`null` = backend default). */
   | { readonly type: 'effort.changed'; readonly effort: string | null }
   /** The backend-native mode (permission mode) changed. */

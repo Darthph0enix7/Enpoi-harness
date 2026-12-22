@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   WIZARD_COMPLETED_FIELD, WIZARD_STEPS, WIZARD_VERSION, WelcomeWizardStore, initialWizardState,
-  defaultModelGroupWrite, intelligenceWrites, sandboxWrite, skippedSteps, skipWholeTour, wizardReducer,
+  defaultModelGroupWrite, helperStateFromOrchestration, intelligenceWrites, providerDefaultWrites,
+  sandboxWrite, skippedSteps, skipWholeTour, wizardReducer,
   type WizardAnalysisView, type WizardScope, type WizardScopeSnapshot,
 } from '../src/client/welcome-wizard.ts'
 import { en, zh } from '../src/client/locales.ts'
@@ -76,25 +77,78 @@ describe('welcome wizard state machine', () => {
     })
   })
 
-  it('writes the background helpers as the free group, never a pinned model', () => {
-    const writes = intelligenceWrites({ compaction: true, keeper: true, whiteboard: true })
-    expect(writes.map(write => write.ns)).toEqual(['enpoi-orchestration', 'enpoi-orchestration', 'enpoi-orchestration', 'enpoi-orchestration'])
-    expect(writes[2]?.ops).toEqual([{
-      op: 'set', path: ['personas', 'compaction'], value: { provider: '', model: '', chain: 'free' },
-    }])
-    expect(writes[3]?.ops).toEqual([{
-      op: 'set', path: ['personas', 'keeper'], value: { provider: '', model: '', chain: 'free' },
-    }])
+  it('fills a missing helper seat with the free group, never a pinned model', () => {
+    const stored = helperStateFromOrchestration({ personas: {} })
+    const writes = intelligenceWrites({ compaction: true, keeper: true, whiteboard: true }, stored)
+    expect(writes).toHaveLength(1)
+    expect(writes[0]?.ns).toBe('enpoi-orchestration')
+    expect(writes[0]?.ops).toEqual([
+      { op: 'set', path: ['personas', 'compaction'], value: { provider: '', model: '', chain: 'free' } },
+      { op: 'set', path: ['personas', 'keeper'], value: { provider: '', model: '', chain: 'free' } },
+    ])
+  })
+
+  it('writes nothing when a re-run keeps every stored helper and switch', () => {
+    const stored = helperStateFromOrchestration({
+      capabilities: { tools: { keeper: true } },
+      parameters: { context: { keeper: { enabled: true } } },
+      toolGroups: { groups: { board: { enabled: true } } },
+      personas: {
+        compaction: { provider: 'owner', model: 'paid', reasoningEffort: 'high' },
+        keeper: { provider: '', model: '', chain: 'free' },
+      },
+    })
+    expect(intelligenceWrites({ compaction: true, keeper: true, whiteboard: true }, stored)).toEqual([])
+  })
+
+  it('keeps the owner seats when helpers are on and writes only changed switches', () => {
+    const stored = helperStateFromOrchestration({
+      capabilities: { tools: { keeper: true } },
+      parameters: { context: { keeper: { enabled: true } } },
+      toolGroups: { groups: { board: { enabled: true } } },
+      personas: {
+        compaction: { provider: 'owner', model: 'paid', reasoningEffort: 'high' },
+        keeper: { provider: 'owner', model: 'owner-keeper' },
+      },
+    })
+    const writes = intelligenceWrites({ compaction: true, keeper: false, whiteboard: true }, stored)
+    const ops = writes.flatMap(write => write.ops)
+    expect(ops).toEqual(expect.arrayContaining([
+      { op: 'set', path: ['capabilities', 'tools', 'keeper'], value: false },
+      { op: 'set', path: ['parameters', 'context', 'keeper', 'enabled'], value: false },
+    ]))
+    expect(ops.some(op => op.path[0] === 'personas')).toBe(false)
+  })
+
+  it('writes the canonical board group toggle when whiteboard is turned off', () => {
+    const stored = helperStateFromOrchestration({
+      capabilities: { tools: { keeper: true } },
+      parameters: { context: { keeper: { enabled: true } } },
+      toolGroups: { groups: { board: { enabled: true } } },
+      personas: { compaction: { provider: '', model: '', chain: 'free' }, keeper: { provider: '', model: '', chain: 'free' } },
+    })
+    const writes = intelligenceWrites({ compaction: true, keeper: true, whiteboard: false }, stored)
+    expect(writes.flatMap(write => write.ops)).toEqual([
+      { op: 'set', path: ['toolGroups', 'groups', 'board', 'enabled'], value: false },
+    ])
   })
 
   it('leaves a disabled helper seat alone', () => {
-    const writes = intelligenceWrites({ compaction: false, keeper: true, whiteboard: false })
-    expect(writes[1]?.ops).toEqual([{ op: 'set', path: ['toolGroups', 'groups', 'whiteboard', 'enabled'], value: false }])
-    expect(writes).toHaveLength(3)
-    expect(writes.some(write => write.ops.some(op => op.path[0] === 'personas' && op.path[1] === 'compaction'))).toBe(false)
-    expect(writes[2]?.ops).toEqual([{
-      op: 'set', path: ['personas', 'keeper'], value: { provider: '', model: '', chain: 'free' },
-    }])
+    const stored = helperStateFromOrchestration({ personas: {} })
+    const writes = intelligenceWrites({ compaction: false, keeper: true, whiteboard: false }, stored)
+    const ops = writes.flatMap(write => write.ops)
+    expect(ops).toContainEqual({ op: 'set', path: ['toolGroups', 'groups', 'board', 'enabled'], value: false })
+    expect(ops.some(op => op.path[0] === 'personas' && op.path[1] === 'compaction')).toBe(false)
+    expect(ops).toContainEqual({ op: 'set', path: ['personas', 'keeper'], value: { provider: '', model: '', chain: 'free' } })
+  })
+
+  it('accepts the shipped default only when no default is stored or it is blank', () => {
+    expect(providerDefaultWrites(undefined, 'free').map(write => write.ops)).toEqual([defaultModelGroupWrite('free').ops])
+    expect(providerDefaultWrites({}, 'free').map(write => write.ops)).toEqual([defaultModelGroupWrite('free').ops])
+    expect(providerDefaultWrites({ provider: '', model: '', chain: 'free' }, 'free')).toEqual([])
+    // A stored kilo + shipped-model row can be a deliberate single pick: keep it.
+    expect(providerDefaultWrites({ provider: 'kilo', model: 'shipped:free' }, 'free')).toEqual([])
+    expect(providerDefaultWrites({ provider: 'kilo', model: 'b:free', chain: 'free' }, 'free')).toEqual([])
   })
 })
 

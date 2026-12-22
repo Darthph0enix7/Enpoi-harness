@@ -3422,10 +3422,15 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
    * DSH kernel and on the Enpoi attach backend — the latter is not `dshBoot`
    * (it opens a backend session), yet it is a fresh install's main path.
    */
-  const onboardingOnBoot = onboardingOfferedForBackend({
+  // The first-run verdict may need a round trip to the attached Host (and is
+  // bounded when the Host does not answer). Do not hold the first frame on it:
+  // the UI paints immediately and Chat opens the guide when the answer lands.
+  const onboardingOffer = onboardingOfferedForBackend({
     dshBoot,
     backendId: backendStart?.backendId,
-  }) && noResume && (await resolveOnboardingOffer()).offer
+  }) && noResume
+    ? resolveOnboardingOffer()
+    : undefined
   // 品牌镜像初值（branding.ts）：首帧渲染前铺好，避免 Claude 后端先画一屏
   // 蓝再变橙。Chat 里的 effect 会在品牌解析变化时跟进更新这个镜像。
   setActiveBrand(resolveBrand(config.brand, backendChoice))
@@ -3438,7 +3443,7 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
     injectControllerRef,
     openHomeOnBoot,
     launchpadOnBoot,
-    onboardingOnBoot,
+    onboardingOffer,
     // The dsh-tui-extensions row's services (managed dialogs, status line,
     // shortcuts). Soft-consumed: absent the row (stale patch, bare embed),
     // Chat falls back to inert stores and no shortcut registry.

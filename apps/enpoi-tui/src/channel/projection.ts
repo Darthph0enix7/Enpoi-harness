@@ -1418,7 +1418,15 @@ export function createChannelProjection(state: ProjectionState, deps: ChannelPro
         if (event.model !== '') state.model = event.model
         // A chain selection reports its synthetic `chain:<id>` provider so the
         // picker highlights the group row and the footer reads the group label.
-        if (event.provider !== undefined && event.provider !== '') state.provider = event.provider
+        // An explicit single-model selection clears the group provider back to
+        // the concrete one (a legacy event without chain keeps `provider`).
+        if (event.chain === null) {
+          if (event.provider !== undefined && event.provider !== '') state.provider = event.provider
+        } else if (event.chain !== undefined && event.chain !== '') {
+          state.provider = `chain:${event.chain}`
+        } else if (event.provider !== undefined && event.provider !== '') {
+          state.provider = event.provider
+        }
         return
       case 'effort.changed':
         // Backend-set effort (`/effort` on the Claude backend; DSH arrives

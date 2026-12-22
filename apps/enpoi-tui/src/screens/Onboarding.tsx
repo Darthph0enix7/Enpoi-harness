@@ -16,6 +16,7 @@ import { LoadingState } from '../components/design-system/LoadingState.js'
 import {
   ONBOARDING_STEPS,
   STEP_BAR_MIN_COLUMNS,
+  helperStateFromOrchestration,
   intelligenceWriteOps,
   STEP_BAR_MIN_ROWS,
   TUTORIAL_CARDS,
@@ -28,6 +29,7 @@ import {
   stepTitleKey,
   type OnboardingHelperChoice,
   type OnboardingModelGroup,
+  type StoredHelperState,
   type OnboardingStep,
   type TutorialCard,
 } from '../components/onboardingModel.js'
@@ -64,8 +66,8 @@ import type { OAuthProviderStatus } from '../adapter/ports/channel-settings.js'
 import type { ProviderWizardOutcome } from '../dsh-adapter/providerWizard.js'
 import type { TuiThemeHost } from '../dsh-adapter/themes.js'
 import type { TuiWorkspaceTarget } from '../workspaces.js'
-import { attachAvailable, hostRpc, mutateFenced } from '../adapter/enpoi-admin.js'
-import { readPermissionCatalog, readPermissionDefault, setPermissionDefault } from '../adapter/enpoi-permission.js'
+import { attachAvailable, describeNamespace, hostRpc, mutateFenced } from '../adapter/enpoi-admin.js'
+import { readPermissionCatalog, readPermissionDefault, readPermissionNamespace, setPermissionDefault } from '../adapter/enpoi-permission.js'
 
 /** 一次连通性检查的状态机（第一步）。`idle` 只在一瞬间存在——挂载即开跑。 */
 type ConnState =
@@ -571,6 +573,9 @@ export function Onboarding({
   ])
   const [securityIndex, setSecurityIndex] = React.useState(0)
   const [securityAvailable, setSecurityAvailable] = React.useState<boolean | undefined>(undefined)
+  const [securityStoredValue, setSecurityStoredValue] = React.useState<string | undefined>(undefined)
+  const [securityBusy, setSecurityBusy] = React.useState(false)
+  const securityBusyRef = React.useRef(false)
   const [webLoad, setWebLoad] = React.useState<WebLoadState>({ phase: 'loading' })
   const [webReload, setWebReload] = React.useState(0)
   const [webPane, setWebPane] = React.useState<'search' | 'fetch'>('search')
@@ -579,9 +584,11 @@ export function Onboarding({
   const [webInput, setWebInput] = React.useState<WebInputState | undefined>(undefined)
   const [webBusy, setWebBusy] = React.useState(false)
   const [helperChoice, setHelperChoice] = React.useState<OnboardingHelperChoice>({ compaction: true, keeper: true, whiteboard: true })
+  const [helperStored, setHelperStored] = React.useState<StoredHelperState>(() => helperStateFromOrchestration(undefined))
+  const [helperLoad, setHelperLoad] = React.useState<'loading' | 'ready' | 'unavailable'>('loading')
   const [helperIndex, setHelperIndex] = React.useState(0)
   const [helperBusy, setHelperBusy] = React.useState(false)
-  const helperAvailable = enpoiBackend && attachAvailable()
+  const helperBusyRef = React.useRef(false)
   const applyAnalysis = React.useCallback((result: AnalysisResult): void => {
     if (!aliveRef.current) return
     setAnalysis(analysisPhaseOf(result))
@@ -623,8 +630,14 @@ export function Onboarding({
     void Promise.all([
       readPermissionCatalog().catch(() => undefined),
       readPermissionDefault().catch(() => undefined),
-    ]).then(([catalog, current]) => {
+      readPermissionNamespace().catch(() => undefined),
+    ]).then(([catalog, current, namespace]) => {
       if (!alive) return
+      const namespaceValue = namespace?.value
+      const storedPreset = namespaceValue !== null && typeof namespaceValue === 'object' && !Array.isArray(namespaceValue)
+        ? (namespaceValue as Record<string, unknown>)['defaultPreset']
+        : undefined
+      setSecurityStoredValue(typeof storedPreset === 'string' && storedPreset !== '' ? storedPreset : undefined)
       if (catalog !== undefined && catalog.options.length > 0) {
         // Keep the same three sandbox choices the Web wizard offers; the host
         // catalog may also list session-only modes (auto review, system
@@ -672,6 +685,36 @@ export function Onboarding({
     })
     return () => { alive = false }
   }, [enpoiBackend, step, webReload])
+  // Intelligence step: start from the stored helper switches and seat presence
+  // so a re-run never presents fixed choices or overwrites the owner's seats.
+  React.useEffect(() => {
+    if (step !== 'intelligence') return
+    let alive = true
+    helperBusyRef.current = false
+    setHelperBusy(false)
+    if (!enpoiBackend || !attachAvailable()) {
+      const stored = helperStateFromOrchestration(undefined)
+      setHelperStored(stored)
+      setHelperChoice({ compaction: stored.compaction, keeper: stored.keeper, whiteboard: stored.whiteboard })
+      setHelperLoad('unavailable')
+      return
+    }
+    setHelperLoad('loading')
+    void describeNamespace('enpoi-orchestration').then((view) => {
+      if (!alive) return
+      const stored = helperStateFromOrchestration(view?.value)
+      setHelperStored(stored)
+      setHelperChoice({ compaction: stored.compaction, keeper: stored.keeper, whiteboard: stored.whiteboard })
+      setHelperLoad('ready')
+    }).catch(() => {
+      if (!alive) return
+      const stored = helperStateFromOrchestration(undefined)
+      setHelperStored(stored)
+      setHelperChoice({ compaction: stored.compaction, keeper: stored.keeper, whiteboard: stored.whiteboard })
+      setHelperLoad('unavailable')
+    })
+    return () => { alive = false }
+  }, [enpoiBackend, step])
 
   const finish = React.useCallback((outcome: 'skipped' | 'done'): void => {
     // 关屏即作废在跑的那一单：目录读取可能还在路上，它的迟到回调不许复活
@@ -701,18 +744,30 @@ export function Onboarding({
   }, [finish, goToStep, stepIndex])
 
   const applySecurity = React.useCallback((index: number): void => {
+    if (securityBusyRef.current) return
     if (securityAvailable === undefined) return
     const option = securityOptions[index]
     if (securityAvailable !== true || option === undefined) { advance(); return }
+    // Unchanged stored value: advance without a write (re-run with nothing
+    // changed must leave the settings document byte-identical).
+    if (securityStoredValue === option.value) { advance(); return }
+    securityBusyRef.current = true
+    setSecurityBusy(true)
     void setPermissionDefault(option.value).then(() => {
       if (!aliveRef.current) return
+      securityBusyRef.current = false
+      setSecurityBusy(false)
+      setSecurityStoredValue(option.value)
       advance()
       setNotice(t('onboarding-security-applied', { name: option.name }))
     }).catch((error: unknown) => {
       if (!aliveRef.current) return
+      securityBusyRef.current = false
+      setSecurityBusy(false)
+      // Stay on the step so the user can retry or skip it (Esc / other choice).
       setNotice(t('onboarding-security-failed', { error: error instanceof Error ? error.message : String(error) }), 'error')
     })
-  }, [advance, securityAvailable, securityOptions, setNotice])
+  }, [advance, securityAvailable, securityOptions, securityStoredValue, setNotice])
 
   const webStatus = webLoad.phase === 'ready' ? webLoad.status : undefined
   const searchProviderLabelOf = (id: string | null): string => {
@@ -893,16 +948,32 @@ export function Onboarding({
   }
 
   const submitHelpers = (): void => {
-    if (helperBusy) return
-    if (!helperAvailable) { advance(); return }
+    if (helperBusyRef.current || helperLoad === 'loading') return
+    if (helperLoad === 'unavailable') { advance(); return }
+    const ops = intelligenceWriteOps(helperChoice, helperStored)
+    if (ops.length === 0) { advance(); return }
+    helperBusyRef.current = true
     setHelperBusy(true)
-    void mutateFenced('enpoi-orchestration', () => intelligenceWriteOps(helperChoice)).then(() => {
+    void mutateFenced('enpoi-orchestration', () => ops).then(() => {
       if (!aliveRef.current) return
+      helperBusyRef.current = false
       setHelperBusy(false)
+      setHelperStored({
+        ...helperStored,
+        compaction: helperChoice.compaction,
+        keeper: helperChoice.keeper,
+        whiteboard: helperChoice.whiteboard,
+        compactionSeatPresent: helperStored.compactionSeatPresent || helperChoice.compaction,
+        keeperSeatPresent: helperStored.keeperSeatPresent || helperChoice.keeper,
+        toolsKeeper: helperChoice.keeper,
+        contextKeeperEnabled: helperChoice.keeper,
+        boardEnabled: helperChoice.whiteboard,
+      })
       advance()
       setNotice(t('onboarding-intelligence-applied'))
     }).catch((error: unknown) => {
       if (!aliveRef.current) return
+      helperBusyRef.current = false
       setHelperBusy(false)
       setNotice(t('onboarding-intelligence-failed', { error: error instanceof Error ? error.message : String(error) }), 'error')
     })
@@ -1471,7 +1542,7 @@ export function Onboarding({
     }
 
     if (step === 'security') {
-      if (securityAvailable === undefined) {
+      if (securityAvailable === undefined || securityBusy) {
         event.stopImmediatePropagation()
         return
       }
@@ -1517,6 +1588,10 @@ export function Onboarding({
     }
 
     if (step === 'intelligence') {
+      if (helperLoad === 'loading') {
+        event.stopImmediatePropagation()
+        return
+      }
       if (key.upArrow || key.downArrow) {
         setHelperIndex(previous => Math.max(0, Math.min(previous + (key.upArrow ? -1 : 1), 3)))
         return
@@ -1816,6 +1891,7 @@ export function Onboarding({
                 <Box marginBottom={1}>
                   <Text dimColor wrap="truncate-end">{t('onboarding-security-current', { name: securityOptions[securityIndex]?.name ?? '' })}</Text>
                 </Box>
+                {securityBusy && <LoadingState message={t('onboarding-security-saving')} dimColor />}
                 {securityOptions.map((option, index) => (
                   <Box key={option.value} onMouseEnter={() => setSecurityIndex(index)}>
                     <ListItem
@@ -1925,7 +2001,10 @@ export function Onboarding({
         )}
         {step === 'intelligence' && (
           <Box flexDirection="column">
-            {!helperAvailable && (
+            {helperLoad === 'loading' && (
+              <Box marginBottom={1}><LoadingState message={t('onboarding-intelligence-loading')} dimColor /></Box>
+            )}
+            {helperLoad === 'unavailable' && (
               <Box marginBottom={1}>
                 <Text dimColor wrap="truncate-end">{t('onboarding-intelligence-unavailable')}</Text>
               </Box>

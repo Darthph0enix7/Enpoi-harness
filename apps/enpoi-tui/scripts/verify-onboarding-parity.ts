@@ -14,7 +14,7 @@
  * Run: node --import tsx/esm scripts/verify-onboarding-parity.ts
  */
 import { resolve } from 'node:path'
-import { modelGroupsOf, selectedModelGroupIndex, intelligenceWriteOps, ONBOARDING_FREE_CHAIN } from '../src/components/onboardingModel.js'
+import { modelGroupsOf, selectedModelGroupIndex, helperStateFromOrchestration, intelligenceWriteOps, ONBOARDING_FREE_CHAIN } from '../src/components/onboardingModel.js'
 import {
   currentRefOf, displayModelOf, groupSelection, isGroupOnly, representativeSelection,
   selectionEventProvider, withDefaultChain,
@@ -51,8 +51,8 @@ const rows = [{ id: 'free', label: 'Free', links: [], disabled: false, members: 
 const blankDefault = { provider: '', model: '', chain: 'free' }
 check('withDefaultChain completes a blank group-only default',
   withDefaultChain({ provider: '', model: '' }, blankDefault, rows).chain === 'free')
-check('withDefaultChain adopts the chain for a default-group member',
-  withDefaultChain({ provider: 'kilo', model: 'm2' }, blankDefault, rows).chain === 'free')
+check('withDefaultChain keeps a single-model pick that is also a group member',
+  withDefaultChain({ provider: 'kilo', model: 'm2' }, blankDefault, rows).chain === undefined)
 check('withDefaultChain leaves a concrete route outside the group alone',
   withDefaultChain({ provider: 'other', model: 'x' }, blankDefault, rows).chain === undefined)
 check('currentRefOf highlights chain:<id> and the group head member',
@@ -63,17 +63,32 @@ const rep = representativeSelection(groupOnly, rows)
 check('representativeSelection fills provider/model for metadata only',
   rep?.provider === 'kilo' && rep?.model === 'm1' && rep?.chain === 'free')
 
-const allOn = intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true })
-check('intelligenceWriteOps writes four ops when all helpers are on', allOn.length === 4)
+const allOnStored = helperStateFromOrchestration({ personas: {} })
+const allOn = intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, allOnStored)
+check('intelligenceWriteOps writes only the missing seats when all helpers are on and switches default on', allOn.length === 2)
 const seat = { provider: '', model: '', chain: ONBOARDING_FREE_CHAIN }
 check('enabled helper seats are the free group, never a pinned model',
-  JSON.stringify(allOn[2]) === JSON.stringify({ op: 'set', path: ['personas', 'compaction'], value: seat })
-  && JSON.stringify(allOn[3]) === JSON.stringify({ op: 'set', path: ['personas', 'keeper'], value: seat }))
-const compactionOff = intelligenceWriteOps({ compaction: false, keeper: true, whiteboard: false })
-check('a disabled helper seat is left alone', compactionOff.length === 3
+  JSON.stringify(allOn[0]) === JSON.stringify({ op: 'set', path: ['personas', 'compaction'], value: seat })
+  && JSON.stringify(allOn[1]) === JSON.stringify({ op: 'set', path: ['personas', 'keeper'], value: seat }))
+const allOnUnchanged = helperStateFromOrchestration({
+  capabilities: { tools: { keeper: true } },
+  parameters: { context: { keeper: { enabled: true } } },
+  toolGroups: { groups: { board: { enabled: true } } },
+  personas: {
+    compaction: { provider: '', model: '', chain: 'free' },
+    keeper: { provider: '', model: '', chain: 'free' },
+  },
+})
+check('intelligenceWriteOps writes nothing when nothing changed',
+  intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, allOnUnchanged).length === 0)
+const compactionOff = intelligenceWriteOps({ compaction: false, keeper: true, whiteboard: false }, allOnStored)
+check('a disabled helper seat is left alone', compactionOff.length === 2
   && compactionOff.every(op => op.path[0] !== 'personas' || op.path[1] !== 'compaction'))
 check('whiteboard off still writes its own toggle',
-  compactionOff.some(op => JSON.stringify(op.path) === JSON.stringify(['toolGroups', 'groups', 'whiteboard', 'enabled']) && op.value === false))
+  compactionOff.some(op => JSON.stringify(op.path) === JSON.stringify(['toolGroups', 'groups', 'board', 'enabled']) && op.value === false))
+check('keeper off writes both the legacy and v2 fold switches',
+  intelligenceWriteOps({ compaction: true, keeper: false, whiteboard: true }, allOnUnchanged)
+    .filter(op => op.path[0] === 'capabilities' || op.path[0] === 'parameters').length === 2)
 
 check('server marker parse matches the shared Web version',
   serverOnboardingCompleted({ [SERVER_ONBOARDING_FIELD]: SERVER_ONBOARDING_VERSION })

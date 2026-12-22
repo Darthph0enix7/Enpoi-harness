@@ -73,27 +73,70 @@ export function representativeSelection(
 }
 
 /**
- * Adopt the Host default's group when a selection names the same route (or
- * carries the blank group-only default) without a chain. A resumed session
- * whose projection lagged the catalog keeps its member route but is painted as
- * the group; a concrete route outside the group is never re-bound.
+ * Adopt the Host default's group only for a selection whose provider and model
+ * are both blank (the group-only shape). A single concrete model is an
+ * explicit pick and stays exactly as picked, even when that model is also a
+ * member of the default group; a chain is never guessed for a concrete route.
+ * @param selection - the selection as stored/projected.
+ * @param fallback - the Host default (may carry a chain).
+ * @param groups - resolved model groups (unused; retained for call compatibility).
+ * @returns the selection, with the default chain only when both halves are blank.
  */
 export function withDefaultChain(
   selection: WireModelSelection,
   fallback: WireModelSelection | undefined,
   groups: readonly ModelGroupRow[] = [],
 ): WireModelSelection {
+  void groups
   if (selection.chain !== undefined && selection.chain !== '') return selection
   const chain = fallback?.chain
   if (chain === undefined || chain === '') return selection
   const blank = (value: string | undefined): boolean => value === undefined || value === ''
-  const fallbackBlank = blank(fallback?.provider) || blank(fallback?.model)
-  const matches = fallbackBlank
-    ? blank(selection.provider) || blank(selection.model)
-    : selection.provider === fallback?.provider && selection.model === fallback?.model
-  const inGroup = groups.find(candidate => candidate.id === chain)?.members
-    .some(member => member.provider === selection.provider && member.model === selection.model) === true
-  return matches || inGroup ? { ...selection, chain } : selection
+  if (!blank(selection.provider) || !blank(selection.model)) return selection
+  return { ...selection, chain }
+}
+
+/**
+ * Resolve one picker ModelRef to the wire selection.
+ * A synthetic `chain:<id>` provider is the group itself and becomes the
+ * group-only shape (`provider: '', model: '', chain: '<id>'`), never a pinned
+ * member. A concrete row is an explicit single-model route and saves only that
+ * provider/model, with no chain.
+ * @param ref - picker reference (`provider` may be `chain:<id>` or omitted).
+ * @param current - current selection, used when the ref omits its provider.
+ * @param catalogDefault - Host default selection, used as the last fallback.
+ * @returns the wire selection, or undefined when the ref names nothing usable.
+ */
+export function resolveModelRef(
+  ref: { readonly provider?: string; readonly model: string },
+  current: WireModelSelection | undefined,
+  catalogDefault: WireModelSelection | undefined,
+): WireModelSelection | undefined {
+  const provider = ref.provider ?? current?.provider ?? catalogDefault?.provider
+  if (provider !== undefined && provider.startsWith('chain:')) {
+    const groupId = provider.slice('chain:'.length)
+    return groupId === '' ? undefined : groupSelection(groupId)
+  }
+  if (provider === undefined || provider === '') {
+    // An omitted provider may still ride a current group selection.
+    const chain = current?.chain ?? catalogDefault?.chain
+    if (chain !== undefined && chain !== '' && (ref.model === undefined || ref.model === '')) return groupSelection(chain)
+    return undefined
+  }
+  const model = ref.model ?? ''
+  return model === '' ? { provider, model } : { provider, model }
+}
+
+/**
+ * Return a copy of a selection with the effort set (or cleared for null /
+ * undefined), preserving the selection's own route and chain exactly.
+ * @param selection - current selection.
+ * @param effort - effort id, or null to clear.
+ * @returns the selection carrying the requested effort.
+ */
+export function withReasoningEffort(selection: WireModelSelection, effort: string | null | undefined): WireModelSelection {
+  const { reasoningEffort: _previous, ...rest } = selection
+  return effort === undefined || effort === null ? rest : { ...rest, reasoningEffort: effort }
 }
 
 /** The current model reference the picker highlights for a group selection. */

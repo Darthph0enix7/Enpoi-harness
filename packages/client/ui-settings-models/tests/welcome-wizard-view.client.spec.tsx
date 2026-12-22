@@ -66,10 +66,17 @@ const DEEPSEEK_ROW: ProviderRow = {
 /** Overrides one spec uses to steer the wizard's host answers. */
 interface MountOptions {
   rows?: ModelsSettingsState['rows']
+  namespaces?: ReadonlyMap<string, SettingsNamespaceView>
   webStatus?: WebSetupStatus
   readStatus?: WebSetupOperations['status']
   validate?: WebSetupOperations['validateProvider']
   apply?: WebSetupOperations['applySetup']
+  writeSettings?: ModelsOperations['writeSettings']
+}
+
+/** One fake settings namespace view. */
+function namespaceView(ns: string, value: SettingsNamespaceView['value']): SettingsNamespaceView {
+  return { ...VIEW, ns, value }
 }
 
 /** Mount the wizard over fake models state and a mutable completion scope. */
@@ -86,7 +93,9 @@ function mount(options: MountOptions = {}) {
     subscribe: (next) => { listener = next; return () => { listener = undefined } },
     set,
   }
-  const writeSettings = vi.fn<ModelsOperations['writeSettings']>(async () => ({ kind: 'written' as const, view: VIEW }))
+  const writeSettings = vi.fn<ModelsOperations['writeSettings']>(
+    options.writeSettings ?? (async () => ({ kind: 'written' as const, view: VIEW })),
+  )
   const removeCredential = vi.fn<ModelsOperations['removeCredential']>(async () => undefined)
   const readStatus = vi.fn<WebSetupOperations['status']>(
     options.readStatus ?? (async () => ({ kind: 'status' as const, status: options.webStatus ?? WEB_STATUS })),
@@ -106,8 +115,8 @@ function mount(options: MountOptions = {}) {
     webSetup: { status: readStatus, validateProvider, applySetup },
   }
   const modelsStore = createSnapshotStore<ModelsSettingsState>({
-    status: 'ready', error: null, credentialError: null, writable: true, rows: options.rows ?? [], namespaces: new Map(),
-    providerOverrides: {},
+    status: 'ready', error: null, credentialError: null, writable: true, rows: options.rows ?? [],
+    namespaces: options.namespaces ?? new Map(), providerOverrides: {},
   })
   const analysis = {
     start: vi.fn(async () => ({ ok: true as const, value: { state: 'idle' as const, stage: '', stageIndex: 0, stageCount: 6, pct: 0 } })),
@@ -188,6 +197,73 @@ describe('WelcomeWizard', () => {
     expect(document.querySelector('[data-wiz-write-error]')).toBeNull()
   })
 
+  it('starts security from the stored default preset instead of workspace-write', async () => {
+    mount({ namespaces: new Map([['permission', namespaceView('permission', { defaultPreset: 'read-only' })]]) })
+    fireEvent.click(await screen.findByRole('button', { name: zh.wizStart }))
+    const readOnly = screen.getByText(zh.wizSandboxReadOnly).closest('button')!
+    expect(readOnly.getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByText(zh.wizSandboxWrite).closest('button')!.getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('starts the helper toggles from their stored switches', async () => {
+    mount({ namespaces: new Map([['enpoi-orchestration', namespaceView('enpoi-orchestration', {
+      capabilities: { tools: { keeper: false } },
+      parameters: { context: { keeper: { enabled: false } } },
+      toolGroups: { groups: { board: { enabled: false } } },
+      personas: {
+        compaction: { provider: '', model: '', chain: 'free' },
+        keeper: { provider: '', model: '', chain: 'free' },
+      },
+    })]]) })
+    await screen.findByRole('dialog', { name: zh.wizTitle })
+    fireEvent.click(screen.getByRole('button', { name: zh.wizNameIntelligence }))
+    const switches = screen.getAllByRole('switch')
+    expect(switches[0]!.getAttribute('aria-checked')).toBe('true')
+    expect(switches[1]!.getAttribute('aria-checked')).toBe('false')
+    expect(switches[2]!.getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('leaves the owner helper seats untouched when nothing changed', async () => {
+    const h = mount({ namespaces: new Map([['enpoi-orchestration', namespaceView('enpoi-orchestration', {
+      capabilities: { tools: { keeper: true } },
+      parameters: { context: { keeper: { enabled: true } } },
+      toolGroups: { groups: { board: { enabled: true } } },
+      personas: {
+        compaction: { provider: 'owner', model: 'paid', reasoningEffort: 'high' },
+        keeper: { provider: 'owner', model: 'owner-keeper' },
+      },
+    })]]) })
+    await screen.findByRole('dialog', { name: zh.wizTitle })
+    fireEvent.click(screen.getByRole('button', { name: zh.wizNameIntelligence }))
+    fireEvent.click(await screen.findByRole('button', { name: zh.wizContinue }))
+    await screen.findByText(zh.wizTourHeading)
+    expect(h.operations).not.toHaveBeenCalledWith('enpoi-orchestration', expect.anything(), undefined)
+  })
+
+  it('does not advance twice on a double Continue click while the write is in flight', async () => {
+    let release: (() => void) | undefined
+    const h = mount({ writeSettings: () => new Promise((resolve) => {
+      release = () => { resolve({ kind: 'written' as const, view: VIEW }) }
+    }) })
+    fireEvent.click(await screen.findByRole('button', { name: zh.wizStart }))
+    const go = screen.getByRole('button', { name: zh.wizContinue })
+    fireEvent.click(go)
+    fireEvent.click(go)
+    expect(h.operations).toHaveBeenCalledTimes(1)
+    await act(async () => { release?.() })
+    await screen.findByText(zh.wizProviderHeading)
+    expect(h.operations).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a Skip control on a refused security write', async () => {
+    mount({ writeSettings: async () => ({ kind: 'refused' as const, message: 'the host refused the write' }) })
+    fireEvent.click(await screen.findByRole('button', { name: zh.wizStart }))
+    fireEvent.click(screen.getByRole('button', { name: zh.wizContinue }))
+    await screen.findByText('the host refused the write')
+    fireEvent.click(screen.getByRole('button', { name: zh.wizWebSkip }))
+    await screen.findByText(zh.wizProviderHeading)
+  })
+
   it('writes the background-helper toggles with the Kilo free seats', async () => {
     const h = mount()
     await screen.findByRole('dialog', { name: zh.wizTitle })
@@ -198,9 +274,11 @@ describe('WelcomeWizard', () => {
     fireEvent.click(screen.getByRole('button', { name: zh.wizContinue }))
     await screen.findByText(zh.wizTourHeading)
     const namespaces = h.operations.mock.calls.map(call => call[0])
-    expect(namespaces).toEqual(['enpoi-orchestration', 'enpoi-orchestration', 'enpoi-orchestration'])
+    expect(namespaces).toEqual(['enpoi-orchestration'])
     expect(h.operations).toHaveBeenCalledWith('enpoi-orchestration', [
       { op: 'set', path: ['personas', 'compaction'], value: { provider: '', model: '', chain: 'free' } },
+      { op: 'set', path: ['capabilities', 'tools', 'keeper'], value: false },
+      { op: 'set', path: ['parameters', 'context', 'keeper', 'enabled'], value: false },
     ], undefined)
   })
 

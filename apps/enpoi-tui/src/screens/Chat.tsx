@@ -486,6 +486,7 @@ export function Chat({
   openHomeOnBoot,
   launchpadOnBoot,
   onboardingOnBoot,
+  onboardingOffer,
   starPrompt,
 }: {
   channel: Channel
@@ -647,6 +648,12 @@ export function Chat({
    * which is upstream of "what do I want to do first".
    */
   onboardingOnBoot?: boolean
+  /**
+   * Deferred first-run verdict from the Host/backend startup. The UI renders
+   * immediately; when this resolves to `offer: true` the guide opens over it.
+   * Errors are ignored (no guide). Takes precedence alongside the boolean.
+   */
+  onboardingOffer?: Promise<{ readonly offer: boolean }>
   /**
    * Test seam for the startup star modal (usage milestones 99h / 999
    * launches): `null` disables the modal outright; `dir` points the usage
@@ -1467,6 +1474,18 @@ export function Chat({
    * 横幅说的正是这件事。
    */
   const [onboardingPending, setOnboardingPending] = React.useState(onboardingOnBoot === true && !recoveryRemountOnBoot)
+  // Deferred verdict: the first frame is already up; open the guide only when
+  // the Host (or local fallback) answers that setup is still needed.
+  React.useEffect(() => {
+    if (onboardingOffer === undefined) return undefined
+    let alive = true
+    void onboardingOffer.then((result) => {
+      if (!alive || recoveryRemountOnBoot || result.offer !== true) return
+      setOnboardingPending(true)
+      setOnboardingOpen(true)
+    }).catch(() => undefined)
+    return () => { alive = false }
+  }, [onboardingOffer, recoveryRemountOnBoot])
   /**
    * 品牌档（`branding.ts`）：设置项 `dsh-tui.brand`（`auto` = 跟后端）与当前
    * 后端 id（`backendCapabilities.backendId`，boot 时即定）的合成。开屏词、
