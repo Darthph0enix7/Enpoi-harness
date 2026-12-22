@@ -39,8 +39,8 @@ kind: "package-reference"
 ```yaml
 - name: '@deepseek-ai/dsh-host-first-run/analysis'
   config:
-    provider: kilo
-    model: baidu/ernie-5.5-flash-preview:free
+    provider: ''
+    model: ''
     chain: free
     preset: sysadmin
     permissionPreset: system-analysis

@@ -191,8 +191,8 @@ export class AgentDefaultModelConfig extends Service {
   private readonly warnedStale = new Set<string>()
 
   static Config = z.object({
-    provider: z.string().required().volatile(),
-    model: z.string().required().volatile(),
+    provider: z.string().default('').volatile(),
+    model: z.string().default('').volatile(),
     chain: z.string().volatile(),
     reasoningEffort: z.string().volatile(),
     baseline: z.union(['kilo', 'off'] as const).default('kilo').volatile(),
@@ -230,19 +230,46 @@ export class AgentDefaultModelConfig extends Service {
     )
   }
 
-  /** First usable link of a chain through the live `modelChains` registry. */
+  /** Routes currently cooling in the live LLM runtime, as `provider/model` keys. */
+  private coolingKeys(): Set<string> {
+    const keys = new Set<string>()
+    try {
+      const llm = this.ownerContext.get('llm') as { routeHealth?: () => readonly unknown[] } | undefined
+      const now = Date.now()
+      for (const raw of llm?.routeHealth?.() ?? []) {
+        if (raw === null || typeof raw !== 'object') continue
+        const entry = raw as { provider?: unknown; model?: unknown; coolingUntil?: unknown }
+        if (typeof entry.provider !== 'string' || typeof entry.model !== 'string') continue
+        if (typeof entry.coolingUntil !== 'number' || entry.coolingUntil <= now) continue
+        keys.add(`${entry.provider}/${entry.model}`)
+      }
+    } catch {
+      // Route health is advisory; a broken view never blocks selection.
+    }
+    return keys
+  }
+
+  /**
+   * First usable link of a chain through the live `modelChains` registry,
+   * preferring a member that is not currently cooling.
+   */
   private firstChainLink(chainId: string | undefined): { provider: string; model: string; effort?: string } | undefined {
     if (chainId === undefined) return undefined
     try {
       const registry = this.ownerContext.get('modelChains') as ChainRegistryLike | undefined
       const group = registry?.resolve?.(chainId)
+      const cooling = this.coolingKeys()
+      let first: { provider: string; model: string; effort?: string } | undefined
       for (const link of group?.links ?? []) {
         const provider = typeof link.provider === 'string' ? link.provider.trim() : ''
         const model = typeof link.model === 'string' ? link.model.trim() : ''
         if (provider === '' || model === '') continue
         const effort = typeof link.effort === 'string' && link.effort.trim() !== '' ? link.effort.trim() : undefined
-        return { provider, model, ...effort === undefined ? {} : { effort } }
+        const candidate = { provider, model, ...effort === undefined ? {} : { effort } }
+        first ??= candidate
+        if (!cooling.has(`${provider}/${model}`)) return candidate
       }
+      return first
     } catch {
       // A broken registry fails open to the baseline/default.
     }
@@ -277,11 +304,53 @@ export class AgentDefaultModelConfig extends Service {
    */
   currentSelection(): ModelSelection {
     const reasoningEffort = this.config.reasoningEffort.get()
-    const chain = this.config.chain?.get()
+    const configuredProvider = this.config.provider.get()
+    const configuredModel = this.config.model.get()
+    const configuredChain = this.config.chain?.get()
+    const baselineMode = this.config.baseline.get()
+    const registry = this.ownerContext.get('modelChains') as ChainRegistryLike | undefined
+    // A group-only seat names no model: the group decides which member serves
+    // each request. The stored selection stays group-only; a concrete provider
+    // and model are resolved here, live, only when a consumer needs them.
+    if (configuredProvider === '' && configuredModel === '') {
+      const chain = configuredChain ?? (baselineMode === 'kilo' ? BASELINE_CHAIN : undefined)
+      if (baselineMode === 'off') {
+        return selection({
+          provider: '',
+          model: '',
+          ...chain === undefined ? {} : { chain },
+          ...reasoningEffort === undefined ? {} : { reasoningEffort },
+        })
+      }
+      const head = registry === undefined ? undefined : this.firstChainLink(chain)
+      if (head !== undefined) {
+        const resolved = selection({
+          provider: head.provider,
+          model: head.model,
+          ...chain === undefined ? {} : { chain },
+          ...reasoningEffort === undefined
+            ? head.effort === undefined ? {} : { reasoningEffort: head.effort }
+            : { reasoningEffort },
+        })
+        this.diagnoseMissingRoute(resolved.provider)
+        return resolved
+      }
+      // No group service is mounted, or the group has no members yet: use the
+      // frozen baseline pair for this read only. It is never written back.
+      const fallback = selection({
+        provider: BASELINE_PROVIDER,
+        model: BASELINE_MODEL,
+        ...chain === undefined ? {} : { chain },
+        ...reasoningEffort === undefined ? {} : { reasoningEffort },
+      })
+      this.diagnoseMissingRoute(fallback.provider)
+      return fallback
+    }
+    const chain = configuredChain
     const baseline = resolveBaseline({
-      provider: this.config.provider.get(),
-      model: this.config.model.get(),
-    }, this.config.baseline.get())
+      provider: configuredProvider,
+      model: configuredModel,
+    }, baselineMode)
     // The shipped seat names the keyless free pair. A profile write can drop
     // its `chain` (the selector group resolves no links until the catalogue
     // loads), so a stored baseline pair or any live-resolved free model
@@ -292,7 +361,7 @@ export class AgentDefaultModelConfig extends Service {
       && baseline.chain === undefined
       && baseline.provider === BASELINE_PROVIDER
       && isBaselineFreeModel(baseline.model)
-      && this.ownerContext.get('modelChains') !== undefined
+      && registry !== undefined
     const resolved = selection({
       ...baseline,
       ...chain !== undefined
@@ -316,7 +385,7 @@ export class AgentDefaultModelConfig extends Service {
         this.diagnoseMissingRoute(fallback.provider)
         return fallback
       }
-      const baselineFallback = resolveBaseline({ provider: '', model: '' }, this.config.baseline.get())
+      const baselineFallback = resolveBaseline({ provider: '', model: '' }, baselineMode)
       const baselineLink = this.firstChainLink(baselineFallback.chain)
       const fallback = selection({
         provider: baselineLink?.provider ?? baselineFallback.provider,
@@ -351,8 +420,25 @@ export class AgentDefaultModelConfig extends Service {
     if (entry === undefined) return
     const editor = this.ctx.get('configEditor')
     if (editor === undefined) return
+    // A selection that names a group (with or without its head member) is
+    // stored group-only: the group decides which member serves each request.
+    let nextProvider = next.provider
+    let nextModel = next.model
+    if (next.chain !== undefined) {
+      const chainId = next.chain
+      const chainRegistry = this.ctx.get('modelChains') as ChainRegistryLike | undefined
+      const group = (() => { try { return chainRegistry?.resolve?.(chainId) } catch { return undefined } })()
+      const first = group?.links?.find(link => typeof link.provider === 'string' && link.provider.trim() !== ''
+        && typeof link.model === 'string' && link.model.trim() !== '')
+      const matchesHead = first !== undefined
+        && first.provider === nextProvider && first.model === nextModel
+      if ((nextProvider === '' && nextModel === '') || matchesHead) {
+        nextProvider = ''
+        nextModel = ''
+      }
+    }
     const fields = {
-      provider: next.provider, model: next.model,
+      provider: nextProvider, model: nextModel,
       ...next.chain === undefined ? {} : { chain: next.chain },
       ...next.reasoningEffort === undefined ? {} : { reasoningEffort: String(next.reasoningEffort) },
     }
@@ -376,11 +462,17 @@ export class AgentDefaultModelConfig extends Service {
       // re-validate against the live registry so the write cannot resurrect a
       // dangling default. An absent registry leaves nothing to check.
       const registry = this.ownerContext.get('llm') as ProviderRouteRegistry | undefined
-      const dangling = registry !== undefined
-        && !registry.listProviders().some(candidate => candidate.id === next.provider)
+      const dangling = nextProvider !== '' && registry !== undefined
+        && !registry.listProviders().some(candidate => candidate.id === nextProvider)
       return {
         ...config,
-        ...dangling ? resolveBaseline({ provider: '', model: '' }, baseline) : {},
+        ...dangling
+          ? {
+            provider: '',
+            model: '',
+            ...baseline === 'kilo' ? { chain: BASELINE_CHAIN } : {},
+          }
+          : {},
         baseline,
       }
     }))

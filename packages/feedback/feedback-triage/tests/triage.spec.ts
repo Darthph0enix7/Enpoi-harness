@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { buildTriagePrompt, FeedbackTriageSession, parseTriage, TRIAGE_CATEGORIES } from '../src/index.ts'
+import { buildTriagePrompt, Config, DEFAULT_TRIAGE_ROUTE, FeedbackTriageSession, parseTriage, resolveTriageRoute, TRIAGE_CATEGORIES } from '../src/index.ts'
 
 describe('buildTriagePrompt', () => {
   it('embeds the message, category, and sections and pins the contract', () => {
@@ -59,5 +59,36 @@ describe('FeedbackTriageSession service', () => {
     expect(await service.triage({ message: 'x', sections: {} })).toBeNull()
     service.runner = async () => null
     expect(await service.triage({ message: 'x', sections: {} })).toBeNull()
+  })
+})
+
+describe('feedback triage default route', () => {
+  it('defaults to the free model group and stays configurable', () => {
+    expect(DEFAULT_TRIAGE_ROUTE).toEqual({ provider: '', model: '', chain: 'free' })
+    expect(Config({} as never)).toMatchObject({ provider: '', model: '', chain: 'free' })
+    expect(Config({ provider: 'acme', model: 'own', chain: 'stable' } as never)).toMatchObject({
+      provider: 'acme', model: 'own', chain: 'stable',
+    })
+  })
+})
+
+describe('resolveTriageRoute', () => {
+  it('resolves the free group head live, skipping cooling members', () => {
+    const ctx = new Context()
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { id, links: [{ provider: 'kilo', model: 'cooling/free' }, { provider: 'kilo', model: 'ready/free' }] }
+        : undefined,
+    } as never)
+    ctx.provide('llm', {
+      routeHealth: () => [{ provider: 'kilo', model: 'cooling/free', coolingUntil: Date.now() + 60_000 }],
+    } as never)
+    expect(resolveTriageRoute(ctx, '', '', 'free')).toEqual({ provider: 'kilo', model: 'ready/free', chain: 'free' })
+    // No group service: the frozen fallback answers the read.
+    expect(resolveTriageRoute(new Context(), '', '', 'free')).toEqual({
+      provider: 'kilo', model: 'baidu/ernie-5.5-flash-preview:free', chain: 'free',
+    })
+    // An explicit operator route stays concrete and configurable.
+    expect(resolveTriageRoute(ctx, 'acme', 'paid', 'free')).toEqual({ provider: 'acme', model: 'paid', chain: 'free' })
   })
 })

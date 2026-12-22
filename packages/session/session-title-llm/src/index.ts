@@ -194,14 +194,60 @@ export interface SessionTitleLlmResponse {
   readonly usage?: import('@deepseek-ai/dsh-llm').TokenUsage
 }
 
-/** Resolve the explicit pair or the exact route captured from `request/header`. */
+/**
+ * First ready member of a model group, skipping cooling routes. Read live from
+ * the optional `modelChains` registry; a missing service, unknown group, or
+ * empty group answers undefined.
+ */
+function groupHead(
+  ctx: Context,
+  chain: string,
+): { provider: string; model: string; effort?: string } | undefined {
+  try {
+    const registry = ctx.get('modelChains') as {
+      resolve?: (id: string) => { links?: ReadonlyArray<{ provider?: unknown; model?: unknown; effort?: unknown }> } | undefined
+    } | undefined
+    const links = registry?.resolve?.(chain)?.links ?? []
+    const cooling = new Set<string>()
+    const llm = ctx.get('llm') as { routeHealth?: () => readonly unknown[] } | undefined
+    const now = Date.now()
+    for (const raw of llm?.routeHealth?.() ?? []) {
+      if (raw === null || typeof raw !== 'object') continue
+      const entry = raw as { provider?: unknown; model?: unknown; coolingUntil?: unknown }
+      if (typeof entry.provider !== 'string' || typeof entry.model !== 'string') continue
+      if (typeof entry.coolingUntil !== 'number' || entry.coolingUntil <= now) continue
+      cooling.add(`${entry.provider}/${entry.model}`)
+    }
+    const usable = links.filter(link => typeof link.provider === 'string' && link.provider !== ''
+      && typeof link.model === 'string' && link.model !== '')
+    const pick = usable.find(link => !cooling.has(`${String(link.provider)}/${String(link.model)}`)) ?? usable[0]
+    if (pick === undefined) return undefined
+    const effort = typeof pick.effort === 'string' && pick.effort.trim() !== '' ? pick.effort.trim() : undefined
+    return {
+      provider: String(pick.provider),
+      model: String(pick.model),
+      ...effort === undefined ? {} : { effort },
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Resolve the explicit pair, the configured group's first ready member, or the
+ * exact route captured from `request/header` as the last resort.
+ */
 function resolveRoute(
+  ctx: Context,
   config: ResolvedSessionTitleLlmConfig,
+  chain: string,
   request: SessionTitleProviderRequest,
 ): SessionTitleModelIdentity {
   if (config.provider !== undefined && config.model !== undefined) {
     return { provider: config.provider, model: config.model }
   }
+  const head = groupHead(ctx, chain)
+  if (head !== undefined) return { provider: head.provider, model: head.model }
   if (request.route === undefined) {
     throw new Error('session-title-llm: no logged request route is available; configure provider and model together')
   }
@@ -272,13 +318,10 @@ export async function executeSessionTitleLlm(
   if (inputBytes > config.maxInputBytes) {
     throw new Error(`session-title-llm: input is ${inputBytes} bytes, exceeding maxInputBytes ${config.maxInputBytes}`)
   }
-  const route = resolveRoute(config, request)
-  // The auxiliary title request is still a model call: it rides the same
-  // group as the conversation (or the shipped free group when the session has
-  // no route yet), so a shared-pool 429 fails over instead of losing the title.
-  const headerChain = (request.session.requestHeader()?.config as { chain?: unknown } | undefined)?.chain
-  const chain = config.chain
-    ?? (typeof headerChain === 'string' && headerChain.length > 0 ? headerChain : 'free')
+  // Titles default to the shipped `free` model group so the group decides
+  // which member serves the call; a configured `chain` stays configurable.
+  const chain = config.chain ?? 'free'
+  const route = resolveRoute(ctx, config, chain, request)
   const messages: Message[] = [createUserMessage({
     content: [{ type: 'text', text: prepared.input }],
     source: { kind: 'dsh-session-title-llm' },

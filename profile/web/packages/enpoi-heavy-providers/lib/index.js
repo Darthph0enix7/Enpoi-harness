@@ -1,7 +1,7 @@
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
@@ -85,8 +85,6 @@ var HeavyProviderLockedError = class extends Error {
     this.owner = owner;
     this.name = "HeavyProviderLockedError";
   }
-  path;
-  owner;
 };
 var HeavyProviderLockUnreadableError = class extends Error {
   /**
@@ -98,7 +96,6 @@ var HeavyProviderLockUnreadableError = class extends Error {
     this.path = path;
     this.name = "HeavyProviderLockUnreadableError";
   }
-  path;
 };
 var liveTokens = /* @__PURE__ */ new Map();
 function errorCode(error) {
@@ -277,9 +274,6 @@ var HeavyProviderLock = class {
     this.owner = owner;
     this.content = content;
   }
-  path;
-  owner;
-  content;
   released = false;
   /**
    * Remove this lock only when the generation still carries this exact
@@ -2759,8 +2753,6 @@ function planOrchestrationCleanup(document, id) {
   }
   return { ops, chainLinksRemoved, rewritten, droppedChains };
 }
-var DEFAULT_BASELINE_PROVIDER = "kilo";
-var DEFAULT_BASELINE_MODEL = "baidu/ernie-5.5-flash-preview:free";
 function planDefaultModelCleanup(document, id, droppedChains) {
   if (document === void 0) return { ops: [], rewritten: [] };
   const ops = [];
@@ -2773,10 +2765,13 @@ function planDefaultModelCleanup(document, id, droppedChains) {
   if (document.provider !== id) return { ops, rewritten };
   const baseline = document.baseline === "off" ? "off" : "kilo";
   ops.push(
-    { op: "set", path: ["provider"], value: baseline === "off" ? "" : DEFAULT_BASELINE_PROVIDER },
-    { op: "set", path: ["model"], value: baseline === "off" ? "" : DEFAULT_BASELINE_MODEL }
+    { op: "set", path: ["provider"], value: "" },
+    { op: "set", path: ["model"], value: "" }
   );
-  rewritten.push("agent-default-model: reset");
+  if (baseline === "kilo" && chain !== "free" && !droppedChains.has("free")) {
+    ops.push({ op: "set", path: ["chain"], value: "free" });
+  }
+  rewritten.push("agent-default-model: reset to the free model group");
   return { ops, rewritten };
 }
 var AGENT_DEFAULT_MODEL_NS = "agent-default-model";

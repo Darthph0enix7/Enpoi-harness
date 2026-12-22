@@ -34,7 +34,8 @@ Every field is a live-editable `.volatile()` value; `enpoi-orchestration.paramet
 
 | Field | Default | Meaning |
 |---|---:|---|
-| `provider` / `model` | `kilo` / `baidu/ernie-5.5-flash-preview:free` | Primary keeper route |
+| `provider` / `model` | empty | Concrete override; empty lets the model group decide |
+| `chain` | `free` | Model group whose ordered links serve keeper wakes; the group decides which member answers |
 | `fallbackProvider` / `fallbackModel` | absent | Optional second route; both must be set |
 | `leaseMs` | 45000 | Bound on one wake |
 | `maxInputEvents` | 80 | Active-surface events retained in one framed input |

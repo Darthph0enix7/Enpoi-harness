@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Give newly created agents a shared default provider and model when their sessions do not specify one. Provider, model, and reasoning effort are live Config fields. Saved selections update the active profile patch and apply to subsequent reads; per-session selection belongs to the [Agent model API](../agent/README.md).
+Give newly created agents a shared default model selection when their sessions do not specify one. The shipped default names only the `free` model group, so the group decides which member serves each request by rate limits, health, and priority; no specific model is pinned. Provider, model, and reasoning effort are live Config fields. Saved selections update the active profile patch and apply to subsequent reads; per-session selection belongs to the [Agent model API](../agent/README.md).
 
 ## Table of Contents
 
@@ -29,7 +29,7 @@ Mount this package wherever agents are created without an explicit model route. 
 
 ### Configure the default
 
-The composition requires a provider and model. Consumers read the live references even when no configuration editor is mounted. A blank `provider` or `model` is an unset selection: under the shipped `baseline: kilo` policy it resolves to the keyless Kilo Gateway free tier (`kilo` / `baidu/ernie-5.5-flash-preview:free`, with the `free` model group as its fallback), the pair the first-run seed also writes, so a deployment that configures nothing still starts. That is why a fresh install depends on the Kilo Gateway free tier even with no provider configuration in the profile. `baseline: off` keeps blank fields blank, so a deployment that deliberately runs no Kilo fallback (for example one whose sessions always carry their own route) owns the missing route instead. The mode is a live field editable from Settings, and saving a selection preserves it.
+The shipped composition leaves `provider` and `model` blank and names `chain: free`: the stored default names only the model group, and the group decides which member serves a request. Consumers read the live references even when no configuration editor is mounted. When the group has a ready member, `currentSelection()` resolves that member live from the optional `modelChains` registry, skipping cooling routes, and carries the group id so the runtime wraps the whole group around the start point; the resolved pair is never stored as a pin. The frozen keyless baseline (`kilo` / `baidu/ernie-5.5-flash-preview:free`) is used only when no group service is mounted or the group has no members yet, and it is never written into settings. `baseline: off` keeps blank fields blank, so a deployment that deliberately runs no fallback owns the missing route instead. The mode is a live field editable from Settings, and saving a selection preserves it.
 
 ```yaml
 - name: '@deepseek-ai/dsh-agent-default-model'
@@ -41,15 +41,16 @@ The composition requires a provider and model. Consumers read the live reference
 
 | Field | Default | Meaning |
 |---|---|---|
-| `provider` | required | Registered provider route for fresh agents |
-| `model` | required | Provider-owned model id for fresh agents |
-| `baseline` | `kilo` | Fallback for a blank provider or model: `kilo` resolves each blank to the keyless Kilo free tier, adding the `free` group when the model falls back; `off` keeps blanks blank |
+| `provider` | empty | Registered provider route for fresh agents; empty means the group decides |
+| `model` | empty | Provider-owned model id for fresh agents; empty means the group decides |
+| `chain` | `free` in the shipped composition | Model group whose links route the default selection |
+| `baseline` | `kilo` | Read-time fallback for a blank provider or model when no group service is mounted or the group has no members: `kilo` resolves to the keyless Kilo free tier; `off` keeps blanks blank. Never written into settings |
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-agent-default-model) lists every accepted field. `reasoningEffort` is optional; saving a selection without it removes that field from the profile’s complete config override.
 
 ### Read and change the default
 
-`currentSelection()` returns a detached `{ provider, model, reasoningEffort? }` for a newly created agent; `saveSelection()` stores the complete selection for later agents. A `chain` the optional `modelChains` registry cannot route is dropped with a warning before the profile write, so a pick that echoes a retired group cannot persist the reference. The deployment’s `baseline` policy is not part of a selection: `saveSelection()` carries the live value over, so a model pick never silently re-enables the Kilo fallback an owner turned off.
+`currentSelection()` returns a detached `{ provider, model, chain?, reasoningEffort? }` for a newly created agent; a group-only default resolves its first ready member live and carries the group id. `saveSelection()` stores a group pick group-only (blank provider and model plus the group id) and keeps a deliberate single-model pick concrete; an operator's single model or another group survives restarts and updates. A `chain` the optional `modelChains` registry cannot route is dropped with a warning before the profile write, so a pick that echoes a retired group cannot persist the reference. The deployment’s `baseline` policy is not part of a selection: `saveSelection()` carries the live value over, so a model pick never silently re-enables the Kilo fallback an owner turned off.
 
 ```text
 const selection = ctx.agentDefaultModel.currentSelection()

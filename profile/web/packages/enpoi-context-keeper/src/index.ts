@@ -187,9 +187,19 @@ function v2Brief(session: Session): string | undefined {
  * is attached through `personas.keeper.chain` when the persona is assigned.
  */
 export const DEFAULT_KEEPER_ROUTE = {
+  provider: '',
+  model: '',
+  chain: 'free',
+} as const
+
+/**
+ * Offline fallback for the keeper when no group service is mounted or the
+ * group has no members yet. The frozen seat is used for that read only and is
+ * never written into settings.
+ */
+export const KEEPER_BASELINE_ROUTE = {
   provider: 'kilo',
   model: 'baidu/ernie-5.5-flash-preview:free',
-  chain: 'free',
 } as const
 
 /** Keeper primary/fallback route plus its per-wake budgets (doc 38; live-editable).
@@ -570,6 +580,29 @@ function reportStaleKeeperRoute(ctx: Context, message: string): void {
   }
 }
 
+/** Put non-cooling links first while preserving group priority order. */
+function chainLinksOrdered(ctx: Context, links: readonly RouteChainLink[]): RouteChainLink[] {
+  const cooling = new Set<string>()
+  try {
+    const llm = (ctx.get('llm') ?? (ctx as unknown as { llm?: unknown }).llm) as
+      { routeHealth?: () => readonly unknown[] } | undefined
+    const now = Date.now()
+    for (const raw of llm?.routeHealth?.() ?? []) {
+      if (raw === null || typeof raw !== 'object') continue
+      const entry = raw as { provider?: unknown; model?: unknown; coolingUntil?: unknown }
+      if (typeof entry.provider !== 'string' || typeof entry.model !== 'string') continue
+      if (typeof entry.coolingUntil !== 'number' || entry.coolingUntil <= now) continue
+      cooling.add(`${entry.provider}/${entry.model}`)
+    }
+  } catch {
+    // Route health is advisory.
+  }
+  if (cooling.size === 0) return [...links]
+  const ready = links.filter(link => !cooling.has(`${link.provider}/${link.model}`))
+  const held = links.filter(link => cooling.has(`${link.provider}/${link.model}`))
+  return [...ready, ...held]
+}
+
 export function resolveKeeperRoute(ctx: Context, config: Config): ResolvedRoute {
   config = plainConfig(config)
   const fallback = config.fallbackProvider !== undefined && config.fallbackModel !== undefined
@@ -579,34 +612,13 @@ export function resolveKeeperRoute(ctx: Context, config: Config): ResolvedRoute 
   try {
     const doc = readOrchestrationDocument(settings)
     const entry = (doc?.personas as Record<string, { provider?: string; model?: string; reasoningEffort?: string; chain?: string } | null> | undefined)?.['keeper']
-    // Model chain (doc 60): `personas.keeper.chain` names a chain whose links
-    // replace the primary → fallback pair for this run. The persona's
-    // provider/model (when present) is the ACTIVE link; the chain's remaining
-    // links follow in order. Snapshot ownership stays here — summarize() never
-    // re-reads settings between attempts.
+    // Model chain (doc 60): `personas.keeper.chain` names the group whose
+    // ordered links serve this run. The group decides which member answers;
+    // a member pinned beside the group is not moved in front of it.
     const chain = resolveChainSnapshot(ctx, entry?.chain)
     if (chain !== undefined) {
-      let active: RouteChainLink = entry !== undefined && entry.provider && entry.model
-        ? {
-            provider: entry.provider,
-            model: entry.model,
-            ...(entry.reasoningEffort ? { effort: entry.reasoningEffort } : {}),
-          }
-        : { ...chain.links[0]! }
-      const activeState = entry !== undefined && entry.provider && entry.model
-        ? readCatalogRouteState(settings, entry.provider, entry.model)
-        : 'available'
-      if (activeState === 'missing' || activeState === 'deprecated') {
-        const next = chain.links[0]
-        if (next !== undefined) {
-          reportStaleKeeperRoute(ctx, `keeper route "${active.provider}/${active.model}" is stale (${activeState === 'deprecated' ? 'deprecated in the live catalogue' : 'not in the live catalogue'}); falling through to chain "${chain.id}" member "${next.provider}/${next.model}"`)
-          active = { ...next }
-        }
-      }
-      const links: RouteChainLink[] = [
-        active,
-        ...chain.links.filter(link => !(link.provider === active.provider && link.model === active.model)),
-      ]
+      const links = chainLinksOrdered(ctx, chain.links)
+      const active = links[0]!
       return {
         provider: active.provider,
         model: active.model,
@@ -616,6 +628,8 @@ export function resolveKeeperRoute(ctx: Context, config: Config): ResolvedRoute 
         chainLinks: links,
       }
     }
+    // No group: an operator's explicit persona route is a deliberate single
+    // model choice and stays the route for this run.
     if (entry && entry.provider && entry.model) {
       const state = readCatalogRouteState(settings, entry.provider, entry.model)
       if (state !== 'missing' && state !== 'deprecated') {
@@ -631,36 +645,35 @@ export function resolveKeeperRoute(ctx: Context, config: Config): ResolvedRoute 
   } catch {
     // settings unavailable — fall through to config defaults
   }
-  let provider = config.provider ?? DEFAULT_KEEPER_ROUTE.provider
-  let model = config.model ?? DEFAULT_KEEPER_ROUTE.model
-  // The default Config route names the shipped `free` group, so a keeper wake
-  // without an operator persona still fails over across the Host's default
-  // members instead of pinning one free upstream. A deployment without the
-  // modelChains service keeps the single route (fail-open).
+  // Plugin Config: the shipped `free` group is the default route, so a keeper
+  // wake without an operator persona rides the group instead of pinning one
+  // upstream member.
   const configChain = resolveChainSnapshot(ctx, config.chain)
-  const configState = readCatalogRouteState(settings, provider, model)
-  if (configState === 'missing' || configState === 'deprecated') {
-    const next = configChain?.links[0]
-    if (next !== undefined) {
-      reportStaleKeeperRoute(ctx, `keeper default route "${provider}/${model}" is stale (${configState === 'deprecated' ? 'deprecated in the live catalogue' : 'not in the live catalogue'}); falling through to chain "${configChain?.id ?? config.chain ?? ''}" member "${next.provider}/${next.model}"`)
-      provider = next.provider
-      model = next.model
-    } else {
-      reportStaleKeeperRoute(ctx, `keeper default route "${provider}/${model}" is stale (${configState === 'deprecated' ? 'deprecated in the live catalogue' : 'not in the live catalogue'}); no ready chain member, keeping the configured route`)
+  if (configChain !== undefined) {
+    const links = chainLinksOrdered(ctx, configChain.links)
+    const active = links[0]!
+    return {
+      provider: active.provider,
+      model: active.model,
+      ...fallback,
+      ...(active.effort ? { reasoningEffort: active.effort } : {}),
+      chainId: configChain.id,
+      chainLinks: links,
     }
   }
-  if (configChain === undefined) return { provider, model, ...fallback }
-  const active: RouteChainLink = { provider, model }
-  return {
-    provider,
-    model,
-    ...fallback,
-    chainId: configChain.id,
-    chainLinks: [
-      active,
-      ...configChain.links.filter(link => !(link.provider === provider && link.model === model)),
-    ],
+  let provider = config.provider ?? DEFAULT_KEEPER_ROUTE.provider
+  let model = config.model ?? DEFAULT_KEEPER_ROUTE.model
+  // No group service or no group members: the frozen baseline answers this
+  // read only and is never persisted as a pin.
+  if (provider === '' || model === '') {
+    provider = KEEPER_BASELINE_ROUTE.provider
+    model = KEEPER_BASELINE_ROUTE.model
   }
+  const configState = readCatalogRouteState(settings, provider, model)
+  if (configState === 'missing' || configState === 'deprecated') {
+    reportStaleKeeperRoute(ctx, `keeper default route "${provider}/${model}" is stale (${configState === 'deprecated' ? 'deprecated in the live catalogue' : 'not in the live catalogue'}); no ready chain member, keeping the configured route`)
+  }
+  return { provider, model, ...fallback }
 }
 
 /**

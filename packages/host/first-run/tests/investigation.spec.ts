@@ -470,3 +470,37 @@ describe('runSystemInvestigation', () => {
     }
   })
 })
+
+describe('runSystemInvestigation group-only route', () => {
+  it('resolves the free group head live and skips cooling members', async () => {
+    const test = run({ writeOnAttempt: () => true })
+    test.ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { id, links: [
+          { provider: 'kilo', model: 'cooling/free' },
+          { provider: 'kilo', model: 'ready/free' },
+        ] }
+        : undefined,
+    } as never)
+    test.ctx.provide('llm', {
+      routeHealth: () => [{ provider: 'kilo', model: 'cooling/free', coolingUntil: Date.now() + 60_000 }],
+    } as never)
+    await runSystemInvestigation({
+      ctx: test.ctx,
+      workspace: test.workspace,
+      ...RUN_OPTIONS,
+      provider: '',
+      model: '',
+    }, {
+      onStage: () => {},
+      signal: new AbortController().signal,
+    })
+    const createOptions = test.agents.create.mock.calls[0]?.[0] as Record<string, unknown>
+    expect(createOptions['agentOptions']).toEqual({
+      provider: 'kilo',
+      model: 'ready/free',
+      chain: 'free',
+    })
+    await test.ctx.fiber.dispose()
+  })
+})

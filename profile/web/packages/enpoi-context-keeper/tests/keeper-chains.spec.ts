@@ -102,15 +102,18 @@ describe('keeper chain route resolution', () => {
     ])
   })
 
-  it('keeps persona provider/model as the active link and de-duplicates it', () => {
+  it('lets the group decide even when a persona member is pinned beside it', () => {
     const ctx = makeCtx({
-      personas: { keeper: { chain: 'stable', provider: 'p1', model: 'm1', reasoningEffort: 'low' } },
+      personas: { keeper: { chain: 'stable', provider: 'p2', model: 'm2', reasoningEffort: 'low' } },
     })
     const route = resolveKeeperRoute(ctx as never, baseConfig)
+    // The group's order is authoritative: the pinned member is not moved in
+    // front of the group's head.
     expect(route.provider).toBe('p1')
-    expect(route.reasoningEffort).toBe('low')
+    expect(route.model).toBe('m1')
+    expect(route.reasoningEffort).toBeUndefined()
     expect(route.chainLinks).toEqual([
-      { provider: 'p1', model: 'm1', effort: 'low' },
+      { provider: 'p1', model: 'm1' },
       { provider: 'p2', model: 'm2', effort: 'high' },
     ])
   })

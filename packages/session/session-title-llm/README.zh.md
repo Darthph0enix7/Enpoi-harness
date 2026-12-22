@@ -49,6 +49,7 @@ kind: "package-library"
 | `maxOutputTokens` | 必填 | 标题输出 token 上限，独立于对话请求 |
 | `timeoutMs` | 必填 | 运行时定时器限制内的端到端时限 |
 | `provider`, `model` | 可选 | 显式路由；二者同时提供或同时省略 |
+| `chain` | `free` | 模型组；标题请求默认经其首个就绪成员路由 |
 
 -----
 

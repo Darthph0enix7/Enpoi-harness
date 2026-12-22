@@ -41,9 +41,10 @@ kind: "package-reference"
 
 | 字段 | 默认值 | 含义 |
 |---|---|---|
-| `provider` | 必填 | 新 agent 使用的已注册提供方路由 |
-| `model` | 必填 | 新 agent 使用的、由提供方持有的模型 id |
-| `baseline` | `kilo` | 空 provider 或 model 的回退策略：`kilo` 将每个空字段解析为免密钥的 Kilo 免费层；`off` 保持为空 |
+| `provider` | 空 | 新 agent 使用的已注册提供方路由；留空由模型组决定 |
+| `model` | 空 | 新 agent 使用的、由提供方持有的模型 id；留空由模型组决定 |
+| `chain` | 发布组合中为 `free` | 路由默认选择的模型组 |
+| `baseline` | `kilo` | 无模型组服务或组内无成员时，空 provider/model 的读取期回退：`kilo` 解析为免密钥 Kilo 免费层；`off` 保持为空。绝不写入设置 |
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-agent-default-model) 列出所有接受的字段。`reasoningEffort` 是可选的；保存不含此字段的选择，会从 profile 的完整配置覆盖中移除此字段。
 

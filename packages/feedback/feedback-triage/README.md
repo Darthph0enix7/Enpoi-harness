@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Ephemeral feedback triage: one isolated Kilo session classifies a payload into strict JSON, then is disposed with its durable log deleted, so the session rail never lists it. It is one stage of the feedback pipeline: the `sessionFeedback.record` Remote orchestrates collect → triage → submit, and each stage is fail-soft so the local record always succeeds.
+Ephemeral feedback triage: one isolated session on the shipped `free` model group classifies a payload into strict JSON, then is disposed with its durable log deleted, so the session rail never lists it. The group decides which member serves the call; `provider`, `model`, and `chain` stay configurable, and the frozen keyless fallback is used only when no group service or member is available. It is one stage of the feedback pipeline: the `sessionFeedback.record` Remote orchestrates collect → triage → submit, and each stage is fail-soft so the local record always succeeds.
 
 ## Table of Contents
 
@@ -43,7 +43,7 @@ The prompt is rebuilt per remark with a different payload, so no prefix is reuse
 
 - The collector reads the live session's event snapshot; cross-session context is out of scope.
 - The redactor is focused (secret-looking tokens, emails, home paths); the telemetry waterfall remains export-scoped.
-- Triage depends on the keyless Kilo free route; an unreachable route degrades to a null analysis.
+- Triage defaults to the shipped `free` model group (configurable provider/model/chain); an unreachable route degrades to a null analysis.
 
 <a id="dev-note"></a>
 ### Dev Note

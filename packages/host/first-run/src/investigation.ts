@@ -29,6 +29,7 @@ import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import { KILO_MODEL_ID, KILO_ROUTE_ID } from './index.ts'
 
 /** Checklist sections one investigation reports, in order, plus the write phase. */
 export const INVESTIGATION_STAGES = [
@@ -233,6 +234,64 @@ export interface InvestigationOptions {
   readonly timeoutMinutes: number
 }
 
+/**
+ * Resolve the route one investigation session starts on. A group-only default
+ * (blank provider/model) takes the group's first ready member at read time,
+ * skipping cooling routes; the frozen baseline pair answers only when no group
+ * service is mounted or the group has no members yet. The resolved route is
+ * never written back as a pin.
+ */
+function investigationRoute(
+  ctx: Context,
+  provider: string,
+  model: string,
+  chain: string | undefined,
+): { provider: string; model: string; chain?: string } {
+  if (provider !== '' && model !== '') {
+    return { provider, model, ...chain === undefined ? {} : { chain } }
+  }
+  const links = (() => {
+    if (chain === undefined) return []
+    try {
+      const registry = ctx.get('modelChains') as {
+        resolve?: (id: string) => { links?: ReadonlyArray<{ provider?: unknown; model?: unknown }> } | undefined
+      } | undefined
+      return registry?.resolve?.(chain)?.links ?? []
+    } catch {
+      return []
+    }
+  })()
+  const cooling = new Set<string>()
+  try {
+    const llm = ctx.get('llm') as { routeHealth?: () => readonly unknown[] } | undefined
+    const now = Date.now()
+    for (const raw of llm?.routeHealth?.() ?? []) {
+      if (raw === null || typeof raw !== 'object') continue
+      const entry = raw as { provider?: unknown; model?: unknown; coolingUntil?: unknown }
+      if (typeof entry.provider !== 'string' || typeof entry.model !== 'string') continue
+      if (typeof entry.coolingUntil !== 'number' || entry.coolingUntil <= now) continue
+      cooling.add(`${entry.provider}/${entry.model}`)
+    }
+  } catch {
+    // Health is advisory.
+  }
+  const usable = links.filter(link => typeof link.provider === 'string' && link.provider !== ''
+    && typeof link.model === 'string' && link.model !== '')
+  const pick = usable.find(link => !cooling.has(`${String(link.provider)}/${String(link.model)}`)) ?? usable[0]
+  if (pick !== undefined) {
+    return {
+      provider: String(pick.provider),
+      model: String(pick.model),
+      ...chain === undefined ? {} : { chain },
+    }
+  }
+  return {
+    provider: provider === '' ? KILO_ROUTE_ID : provider,
+    model: model === '' ? KILO_MODEL_ID : model,
+    ...chain === undefined ? {} : { chain },
+  }
+}
+
 /** Normalize an abort reason into an Error without replacing a real one. */
 function abortError(reason: unknown): Error {
   return reason instanceof Error ? reason : new Error(String(reason))
@@ -364,11 +423,7 @@ export async function runSystemInvestigation(
       sessionId,
       signal,
       meta: { cwd: options.workspace, agentPreset: preset.id },
-      agentOptions: {
-        provider: options.provider,
-        model: options.model,
-        ...options.chain === undefined ? {} : { chain: options.chain },
-      },
+      agentOptions: investigationRoute(options.ctx, options.provider, options.model, options.chain),
       setup: async (agentCtx) => {
         await presets.mount(agentCtx, preset.id)
       },

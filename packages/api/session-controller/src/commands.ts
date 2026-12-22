@@ -4,6 +4,36 @@ import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { continuationProjectionDefinition, type ContinuationState } from './continuation.ts'
 
 import { modelAvailable } from './catalog.ts'
+
+/** First ready member of a model group, skipping cooling routes. */
+function resolveChainHead(
+  ctx: Context,
+  chain: string,
+): { provider: string; model: string } | undefined {
+  try {
+    const registry = ctx.get('modelChains') as {
+      resolve?: (id: string) => { links?: ReadonlyArray<{ provider?: unknown; model?: unknown }> } | undefined
+    } | undefined
+    const links = registry?.resolve?.(chain)?.links ?? []
+    const cooling = new Set<string>()
+    const llm = ctx.get('llm') as { routeHealth?: () => readonly unknown[] } | undefined
+    const now = Date.now()
+    for (const raw of llm?.routeHealth?.() ?? []) {
+      if (raw === null || typeof raw !== 'object') continue
+      const entry = raw as { provider?: unknown; model?: unknown; coolingUntil?: unknown }
+      if (typeof entry.provider !== 'string' || typeof entry.model !== 'string') continue
+      if (typeof entry.coolingUntil !== 'number' || entry.coolingUntil <= now) continue
+      cooling.add(`${entry.provider}/${entry.model}`)
+    }
+    const usable = links.filter(link => typeof link.provider === 'string' && link.provider !== ''
+      && typeof link.model === 'string' && link.model !== '')
+    const pick = usable.find(link => !cooling.has(`${String(link.provider)}/${String(link.model)}`)) ?? usable[0]
+    return pick === undefined ? undefined : { provider: String(pick.provider), model: String(pick.model) }
+  } catch {
+    return undefined
+  }
+}
+
 import { randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -433,19 +463,31 @@ export class SessionCommandController {
     const agent = await this.resolveAgent(request.sessionId)
     return this.agents.serializeImageAdmission(agent, async () => {
       try {
-        await this.requireModel(request)
-        const resolved = await this.ctx.llm.resolveCallConfig({
-          provider: request.provider,
-          model: request.model,
-          ...(request.reasoningEffort === undefined
-            ? {}
-            : { reasoningEffort: ReasoningEffortId(request.reasoningEffort) }),
-        })
         // An empty group id is an absent assignment, never a durable value no
         // group registry can resolve.
         const chain = request.chain === undefined || request.chain.trim() === ''
           ? undefined
           : request.chain
+        // A group-only selection (blank provider/model) resolves its first
+        // ready member live; the group id stays carried so the runtime wraps
+        // the whole group around the start point.
+        let requestProvider = request.provider
+        let requestModel = request.model
+        if ((requestProvider === '' || requestModel === '') && chain !== undefined) {
+          const head = resolveChainHead(this.ctx, chain)
+          if (head !== undefined) {
+            requestProvider = head.provider
+            requestModel = head.model
+          }
+        }
+        await this.requireModel({ provider: requestProvider, model: requestModel })
+        const resolved = await this.ctx.llm.resolveCallConfig({
+          provider: requestProvider,
+          model: requestModel,
+          ...(request.reasoningEffort === undefined
+            ? {}
+            : { reasoningEffort: ReasoningEffortId(request.reasoningEffort) }),
+        })
         const selected: AgentModelSelection = {
           provider: resolved.provider,
           model: resolved.model,

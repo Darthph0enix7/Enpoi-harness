@@ -536,13 +536,15 @@ it('assembles the shipped Web transport, catalog, guidance, and defaults', async
   const ctx = scaffold.ctx
   expect(ctx.llm.listProviders().some(provider => provider.id === 'deepseek-messages')).toBe(false)
   // The fresh scaffold boots an empty home, so the shipped first-run seed runs
-  // and points the default seat at the fork's keyless Kilo route (the same
-  // default a real fresh install gets); the shipped deepseek-official route
-  // stays installed and selectable, it is just no longer the default. This
-  // scaffold mounts no model-chain registry, so the seeded `free` group is
-  // pruned from the stored row; the shipped web profile mounts
-  // `enpoi-model-chains` and keeps it.
-  expect(ctx.agentDefaultModel.currentSelection()).toEqual({ provider: 'kilo', model: 'baidu/ernie-5.5-flash-preview:free' })
+  // and stores the default as the fork's `free` model group; the shipped
+  // deepseek-official route stays installed and selectable, it is just no
+  // longer the default. This scaffold mounts no model-chain registry, so the
+  // frozen keyless baseline pair answers the read while still naming the group.
+  expect(ctx.agentDefaultModel.currentSelection()).toEqual({
+    provider: 'kilo',
+    model: 'baidu/ernie-5.5-flash-preview:free',
+    chain: 'free',
+  })
   const index = await scaffold.hostFetch('/', {
     headers: { 'accept-encoding': 'gzip' },
   })
