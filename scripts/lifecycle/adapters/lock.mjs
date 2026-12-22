@@ -36,7 +36,11 @@ export function isOwnerAlive(owner, options = {}) {
   const staleMs = options.staleMs ?? 1000 * 60 * 60 * 6
   const ownerHost = typeof owner.host === 'string' ? owner.host : ''
   if (ownerHost !== '' && host !== '' && ownerHost.toLowerCase() !== host.toLowerCase()) {
-    const startedAt = Number(owner.startedAt)
+    const startedAt = typeof owner.startedAtMs === 'number' && Number.isFinite(owner.startedAtMs)
+      ? owner.startedAtMs
+      : typeof owner.startedAt === 'string'
+        ? Date.parse(owner.startedAt)
+        : Number(owner.startedAt)
     return Number.isFinite(startedAt) ? now - startedAt < staleMs : false
   }
   const alive = options.isPidAlive ?? defaultPidAlive

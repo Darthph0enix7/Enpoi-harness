@@ -1675,6 +1675,16 @@ describe('cli helpers', () => {
     expect(stateMod.isRunMarkerPath('/x/harness/.update-run.json')).toBe(true)
     expect(stateMod.isRunMarkerPath('/x/harness/.update.lock')).toBe(false)
   })
+
+  it('treats fresh foreign-host locks with ISO startedAt or startedAtMs as alive until stale', () => {
+    const now = Date.parse('2026-12-22T12:00:00.000Z')
+    const freshIso = { pid: 42, host: 'other-host', startedAt: '2026-12-22T11:30:00.000Z' }
+    const staleIso = { pid: 42, host: 'other-host', startedAt: '2026-12-22T01:00:00.000Z' }
+    const freshMs = { pid: 42, host: 'other-host', startedAt: 'invalid', startedAtMs: now - 1000 }
+    expect(lockMod.isOwnerAlive(freshIso, { host: 'local-host', now, isPidAlive: () => false })).toBe(true)
+    expect(lockMod.isOwnerAlive(staleIso, { host: 'local-host', now, isPidAlive: () => true })).toBe(false)
+    expect(lockMod.isOwnerAlive(freshMs, { host: 'local-host', now, isPidAlive: () => false })).toBe(true)
+  })
 })
 
 function readdirSafe(dir: string): string[] {
