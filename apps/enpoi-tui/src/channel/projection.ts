@@ -1416,6 +1416,10 @@ export function createChannelProjection(state: ProjectionState, deps: ChannelPro
         return
       case 'model.changed':
         if (event.model !== '') state.model = event.model
+        // A group-only selection carries a blank model plus its chain: clear
+        // the stale member id so nothing inside the projection keeps pointing
+        // at the old model; the footer label comes from the backend display().
+        else if (event.chain !== undefined && event.chain !== '') state.model = ''
         // A chain selection reports its synthetic `chain:<id>` provider so the
         // picker highlights the group row and the footer reads the group label.
         // An explicit single-model selection clears the group provider back to

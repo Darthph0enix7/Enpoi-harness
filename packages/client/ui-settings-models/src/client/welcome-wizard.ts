@@ -142,32 +142,40 @@ function hasSeatAssignment(value: unknown): boolean {
   return (filled(seat['provider']) && filled(seat['model'])) || filled(seat['chain'])
 }
 
+function boardGroupEnabled(doc: Record<string, unknown> | undefined): boolean {
+  const groups = recordOf(recordOf(doc?.['toolGroups'])?.['groups'])
+  const board = recordOf(groups?.['board'])
+  const legacy = recordOf(groups?.['whiteboard'])
+  if (board !== undefined) {
+    if (typeof board['enabled'] === 'boolean') return board['enabled']
+    return true
+  }
+  if (legacy !== undefined && typeof legacy['enabled'] === 'boolean') return legacy['enabled']
+  return true
+}
+
 /**
  * Read the background-helper switches and seat presence from the stored
- * orchestration document. Missing switches use the shipped defaults (all on);
- * missing seats are reported as absent so an enabled helper fills only a
- * missing assignment.
+ * orchestration document. The summarizer switch is `parameters.compaction.mode`
+ * (`llm` default / `mechanical` = no summarizer model call); Keeper is on only
+ * when both its legacy and v2 switches are on; the board group is on unless
+ * disabled. Missing values use the shipped defaults (all on).
  * @param value - the `enpoi-orchestration` settings value, or undefined.
  * @returns effective stored helper state.
  */
 export function helperStateFromOrchestration(value: unknown): StoredHelperState {
   const doc = recordOf(value)
   const tools = recordOf(recordOf(doc?.['capabilities'])?.['tools'])
+  const compaction = recordOf(recordOf(doc?.['parameters'])?.['compaction'])
   const contextKeeper = recordOf(recordOf(recordOf(doc?.['parameters'])?.['context'])?.['keeper'])
-  const groups = recordOf(recordOf(doc?.['toolGroups'])?.['groups'])
-  const board = recordOf(groups?.['board'])
-  const legacyBoard = recordOf(groups?.['whiteboard'])
   const personas = recordOf(doc?.['personas'])
   const compactionSeatPresent = hasSeatAssignment(personas?.['compaction'])
   const keeperSeatPresent = hasSeatAssignment(personas?.['keeper'])
-  const compactionKeyPresent = personas !== undefined && Object.prototype.hasOwnProperty.call(personas, 'compaction')
   const toolsKeeper = tools?.['keeper'] !== false
   const contextKeeperEnabled = contextKeeper?.['enabled'] !== false
-  const boardEnabled = (board?.['enabled'] ?? legacyBoard?.['enabled']) !== false
+  const boardEnabled = boardGroupEnabled(doc)
   return {
-    // Compaction has no stored off-switch yet; a present seat (or a fresh
-    // document) means the shipped default on. An explicitly empty seat is off.
-    compaction: compactionKeyPresent ? compactionSeatPresent : true,
+    compaction: compaction?.['mode'] !== 'mechanical',
     keeper: toolsKeeper && contextKeeperEnabled,
     whiteboard: boardEnabled,
     compactionSeatPresent,
@@ -179,12 +187,12 @@ export function helperStateFromOrchestration(value: unknown): StoredHelperState 
 }
 
 /**
- * The settings writes the intelligence step performs, writing only what
- * changed or what is missing. Enabled helper seats name only the shipped free
- * group (`provider: '', model: '', chain: 'free'`) when their seat is absent;
- * an owner's existing seat is never overwritten, and a disabled helper leaves
- * its seat untouched. Keeper off writes both the legacy capability switch and
- * the v2 fold switch; whiteboard off writes the canonical board group toggle.
+ * The settings writes the intelligence step performs, writing only what the
+ * user changed or what is missing. Unchanged toggles never normalize the
+ * owner's other switch. The summarizer writes only `parameters.compaction.mode`
+ * (`llm` / `mechanical`) and never touches the owner's `personas.compaction`
+ * seat; Keeper off writes each of its switches that differs; whiteboard off
+ * writes the canonical board group toggle.
  * @param choice - which helpers stay on.
  * @param stored - stored helper state to diff against (defaults: nothing stored).
  * @returns the non-empty writes in application order.
@@ -195,16 +203,18 @@ export function intelligenceWrites(
 ): WizardWrite[] {
   const ops: SettingsPathOpView[] = []
   const freeGroupSeat = { provider: '', model: '', chain: WIZARD_FREE_CHAIN }
-  if (choice.compaction && !stored.compactionSeatPresent) {
-    ops.push({ op: 'set', path: ['personas', 'compaction'], value: freeGroupSeat })
+  if (choice.compaction !== stored.compaction) {
+    ops.push({ op: 'set', path: ['parameters', 'compaction', 'mode'], value: choice.compaction ? 'llm' : 'mechanical' })
   }
-  if (stored.toolsKeeper !== choice.keeper) {
-    ops.push({ op: 'set', path: ['capabilities', 'tools', 'keeper'], value: choice.keeper })
+  if (choice.keeper !== stored.keeper) {
+    if (stored.toolsKeeper !== choice.keeper) {
+      ops.push({ op: 'set', path: ['capabilities', 'tools', 'keeper'], value: choice.keeper })
+    }
+    if (stored.contextKeeperEnabled !== choice.keeper) {
+      ops.push({ op: 'set', path: ['parameters', 'context', 'keeper', 'enabled'], value: choice.keeper })
+    }
   }
-  if (stored.contextKeeperEnabled !== choice.keeper) {
-    ops.push({ op: 'set', path: ['parameters', 'context', 'keeper', 'enabled'], value: choice.keeper })
-  }
-  if (stored.boardEnabled !== choice.whiteboard) {
+  if (choice.whiteboard !== stored.whiteboard) {
     ops.push({ op: 'set', path: ['toolGroups', 'groups', 'board', 'enabled'], value: choice.whiteboard })
   }
   if (choice.keeper && !stored.keeperSeatPresent) {

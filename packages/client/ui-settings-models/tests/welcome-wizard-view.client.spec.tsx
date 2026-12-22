@@ -276,10 +276,50 @@ describe('WelcomeWizard', () => {
     const namespaces = h.operations.mock.calls.map(call => call[0])
     expect(namespaces).toEqual(['enpoi-orchestration'])
     expect(h.operations).toHaveBeenCalledWith('enpoi-orchestration', [
-      { op: 'set', path: ['personas', 'compaction'], value: { provider: '', model: '', chain: 'free' } },
       { op: 'set', path: ['capabilities', 'tools', 'keeper'], value: false },
       { op: 'set', path: ['parameters', 'context', 'keeper', 'enabled'], value: false },
     ], undefined)
+  })
+
+  it('shows the stored compaction mode and writes only the summarizer mode when toggled', async () => {
+    const h = mount({ namespaces: new Map([['enpoi-orchestration', namespaceView('enpoi-orchestration', {
+      parameters: { compaction: { mode: 'mechanical' } },
+      capabilities: { tools: { keeper: true } },
+      toolGroups: { groups: { board: { enabled: true } } },
+      personas: {
+        compaction: { provider: 'owner', model: 'paid', reasoningEffort: 'high' },
+        keeper: { provider: 'owner', model: 'owner-keeper' },
+      },
+    })]]) })
+    await screen.findByRole('dialog', { name: zh.wizTitle })
+    fireEvent.click(screen.getByRole('button', { name: zh.wizNameIntelligence }))
+    expect(screen.getByRole('switch', { name: zh.wizCompactionTitle }).getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(screen.getByRole('switch', { name: zh.wizCompactionTitle }))
+    expect(screen.getByRole('radio', { name: zh.wizCompactionLlm }).getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(screen.getByRole('radio', { name: zh.wizCompactionLlm }))
+    fireEvent.click(screen.getByRole('button', { name: zh.wizContinue }))
+    await screen.findByText(zh.wizTourHeading)
+    expect(h.operations).toHaveBeenCalledWith('enpoi-orchestration', [
+      { op: 'set', path: ['parameters', 'compaction', 'mode'], value: 'llm' },
+    ], undefined)
+  })
+
+  it('keeps a partially configured keeper off without normalizing its other switch', async () => {
+    const h = mount({ namespaces: new Map([['enpoi-orchestration', namespaceView('enpoi-orchestration', {
+      capabilities: { tools: { keeper: true } },
+      parameters: { context: { keeper: { enabled: false } } },
+      toolGroups: { groups: { board: { enabled: true } } },
+      personas: {
+        compaction: { provider: '', model: '', chain: 'free' },
+        keeper: { provider: 'owner', model: 'owner-keeper' },
+      },
+    })]]) })
+    await screen.findByRole('dialog', { name: zh.wizTitle })
+    fireEvent.click(screen.getByRole('button', { name: zh.wizNameIntelligence }))
+    expect(screen.getByRole('switch', { name: zh.wizKeeperTitle }).getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(screen.getByRole('button', { name: zh.wizContinue }))
+    await screen.findByText(zh.wizTourHeading)
+    expect(h.operations).not.toHaveBeenCalled()
   })
 
   it('finishes only after the completion marker is written', async () => {

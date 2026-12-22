@@ -11,11 +11,12 @@
  * Run: node --import tsx/esm scripts/verify-first-run-review.ts
  */
 import {
-  groupSelection, resolveModelRef, withDefaultChain, withReasoningEffort,
+  currentRefOf, displayModelOf, groupSelection, resolveModelRef, withDefaultChain, withReasoningEffort,
 } from '../src/backends/enpoi/modelSelection.js'
 import {
   helperStateFromOrchestration, intelligenceWriteOps, ONBOARDING_FREE_CHAIN,
 } from '../src/components/onboardingModel.js'
+import { onboardingOfferBlocked } from '../src/onboardingOffer.js'
 import { translateJournalEvent } from '../src/backends/enpoi/translate.js'
 import { createProjectorHarness } from './lib/projector-harness.js'
 
@@ -141,15 +142,100 @@ const pick = { provider: 'kilo', model: 'b:free' }
 
   const missingSeats = helperStateFromOrchestration({ personas: {} })
   const enabledMissing = intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, missingSeats)
-  check('5.3 a missing helper seat is filled with the free group when enabled',
-    enabledMissing.filter(op => op.op === 'set' && op.path[0] === 'personas').length === 2
-    && enabledMissing.some(op => eq(op, { op: 'set', path: ['personas', 'compaction'], value: { provider: '', model: '', chain: ONBOARDING_FREE_CHAIN } }))
+  check('5.3 a missing keeper seat is filled with the free group and the summarizer seat is untouched',
+    enabledMissing.filter(op => op.op === 'set' && op.path[0] === 'personas').length === 1
+    && !enabledMissing.some(op => op.path[0] === 'personas' && op.path[1] === 'compaction')
     && enabledMissing.some(op => eq(op, { op: 'set', path: ['personas', 'keeper'], value: { provider: '', model: '', chain: ONBOARDING_FREE_CHAIN } })),
     JSON.stringify(enabledMissing))
 
   const compactionOff = intelligenceWriteOps({ compaction: false, keeper: true, whiteboard: true }, unchanged)
   check('3.8 compaction off leaves the owner seat intact (never unsets it)',
     !compactionOff.some(op => op.path[0] === 'personas'))
+}
+
+// ── review round 2 ──────────────────────────────────────────────────────────
+{
+  // 1. blank model + chain from a group pick must still switch the label.
+  const blank = translateJournalEvent({
+    seq: 3, time: 3, type: 'model/selection',
+    data: { provider: '', model: '', chain: 'free' },
+  } as never)
+  const changed = blank.find(event => event.type === 'model.changed') as { provider?: string; model?: string; chain?: string | null } | undefined
+  check('R1.1 blank model + chain emits model.changed with the group provider',
+    changed?.provider === 'chain:free' && changed?.chain === 'free', JSON.stringify(changed))
+  check('R1.2 display/currentRef resolve a blank-model group selection to the group head and chain row',
+    displayModelOf(groupSelection('free'), rows) === 'a:free'
+    && eq(currentRefOf(groupSelection('free'), rows), { provider: 'chain:free', model: 'a:free' }),
+    JSON.stringify(currentRefOf(groupSelection('free'), rows)))
+  const h = createProjectorHarness({ model: 'b:free' })
+  h.state.provider = 'kilo'
+  h.state.model = 'b:free'
+  h.apply(blank)
+  check('R1.3 the projection switches provider to the group and clears the stale member id',
+    h.state.provider === 'chain:free' && h.state.model === '',
+    JSON.stringify({ provider: h.state.provider, model: h.state.model }))
+}
+{
+  // 2. an unchanged toggle never normalizes the owner's other switch.
+  const partialKeeper = helperStateFromOrchestration({
+    capabilities: { tools: { keeper: true } },
+    parameters: { context: { keeper: { enabled: false } } },
+    personas: {
+      compaction: { provider: '', model: '', chain: 'free' },
+      keeper: { provider: 'owner', model: 'm' },
+    },
+  })
+  check('R2.1 keeper shows off when either switch is off', partialKeeper.keeper === false)
+  check('R2.2 continuing with keeper unchanged writes nothing',
+    intelligenceWriteOps({ compaction: true, keeper: false, whiteboard: true }, partialKeeper).length === 0,
+    JSON.stringify(intelligenceWriteOps({ compaction: true, keeper: false, whiteboard: true }, partialKeeper)))
+  const partialKeeperReverse = helperStateFromOrchestration({
+    capabilities: { tools: { keeper: false } },
+    parameters: { context: { keeper: { enabled: true } } },
+    personas: {
+      compaction: { provider: '', model: '', chain: 'free' },
+      keeper: { provider: 'owner', model: 'm' },
+    },
+  })
+  check('R2.3 the reverse mismatch also writes nothing unchanged',
+    intelligenceWriteOps({ compaction: true, keeper: false, whiteboard: true }, partialKeeperReverse).length === 0)
+  const enabledFromPartial = intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, partialKeeper)
+  check('R2.4 turning keeper on writes only the switch that was off',
+    eq(enabledFromPartial, [{ op: 'set', path: ['parameters', 'context', 'keeper', 'enabled'], value: true }]),
+    JSON.stringify(enabledFromPartial))
+}
+{
+  // 3. compaction mode controls the switch; the owner persona is never touched.
+  const mechanical = helperStateFromOrchestration({
+    parameters: { compaction: { mode: 'mechanical' } },
+    personas: { compaction: { provider: 'owner', model: 'paid' }, keeper: { provider: '', model: '', chain: 'free' } },
+  })
+  check('R3.1 stored compaction mode mechanical reads as summarizer off', mechanical.compaction === false)
+  check('R3.2 mechanical unchanged writes nothing',
+    intelligenceWriteOps({ compaction: false, keeper: true, whiteboard: true }, mechanical).length === 0)
+  const offFromLlm = intelligenceWriteOps({ compaction: false, keeper: true, whiteboard: true }, helperStateFromOrchestration({
+    parameters: { compaction: { mode: 'llm' } },
+    personas: { compaction: { provider: 'owner', model: 'paid' }, keeper: { provider: '', model: '', chain: 'free' } },
+  }))
+  check('R3.3 turning summarizer off writes parameters.compaction.mode=mechanical only',
+    eq(offFromLlm, [{ op: 'set', path: ['parameters', 'compaction', 'mode'], value: 'mechanical' }]),
+    JSON.stringify(offFromLlm))
+  const onFromMechanical = intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, mechanical)
+  check('R3.4 turning summarizer on writes parameters.compaction.mode=llm only and never the seat',
+    eq(onFromMechanical, [{ op: 'set', path: ['parameters', 'compaction', 'mode'], value: 'llm' }]),
+    JSON.stringify(onFromMechanical))
+  const missingAll = intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, helperStateFromOrchestration({ personas: {} }))
+  check('R3.5 the summarizer guide never writes personas.compaction',
+    !missingAll.some(op => op.path[0] === 'personas' && op.path[1] === 'compaction'),
+    JSON.stringify(missingAll))
+}
+{
+  // 5. deferred offer activity gate.
+  const idle = { typed: false, sent: false, working: false, dialogOpen: false, screenOpen: false, resumed: false, pending: false }
+  check('R5.1 an idle first frame is not blocked', onboardingOfferBlocked(idle) === false)
+  for (const key of ['typed', 'sent', 'working', 'dialogOpen', 'screenOpen', 'resumed', 'pending'] as const) {
+    check(`R5.2 ${key} blocks the blocking guide offer`, onboardingOfferBlocked({ ...idle, [key]: true }) === true)
+  }
 }
 
 process.exit(failed === 0 ? 0 : 1)

@@ -100,6 +100,16 @@ export const CapabilitiesSchema = Schema.object({
   mcp: Schema.dict(Schema.boolean()).default({}),
 })
 
+/** Summarizer mode: `llm` (default) calls the summarizer model; `mechanical` means no summarizer model call in either engine. */
+export const CompactionParametersSchema = Schema.object({
+  mode: Schema.union(['llm', 'mechanical'] as const).default('llm'),
+})
+
+/** Orchestration parameters schema: the typed `compaction.mode` switch plus opaque sibling keys. */
+export const ParametersSchema = Schema.object({
+  compaction: CompactionParametersSchema.default({ mode: 'llm' }),
+})
+
 /** One MCP server catalog entry (`enpoi-orchestration.mcpServers.<id>`). */
 export interface OrchestrationMcpServer {
   serverName?: string
@@ -163,7 +173,7 @@ export interface OrchestrationConfig {
   chains: Volatile<Record<string, unknown>>
   /** Dynamic catalogue rules (doc 82 §E5): visibility, privacy, group selectors. */
   catalogRules: Volatile<Record<string, unknown>>
-  /** Orchestration parameters (council/keeper/oracle/memory/verifyGate). */
+  /** Orchestration parameters (council/keeper/oracle/memory/verifyGate); `compaction.mode` is validated (`llm` | `mechanical`). */
   parameters: Volatile<Record<string, unknown>>
   /** UI preferences (favorites, hidden models, hidden surfaces, provider order). */
   uiPreferences: Volatile<Record<string, unknown>>
@@ -215,7 +225,7 @@ export const OrchestrationSettingsSchema = Schema.object({
   // manual overrides. Owned by dsh-enpoi-catalog-rules and declared here so the
   // namespace contract admits the key rather than relying on unknown-key survival.
   catalogRules: live(Schema.dict(Schema.any()).default({})),
-  parameters: live(Schema.dict(Schema.any()).default({})),
+  parameters: live(ParametersSchema.default({})),
   // UI preferences (favorites, hidden models, model assignments, …) shared by
   // every client through `settings/document-updated`. The whole record stays
   // opaque so sibling keys survive the form projection.

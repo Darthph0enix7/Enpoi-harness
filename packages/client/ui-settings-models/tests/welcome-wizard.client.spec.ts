@@ -77,13 +77,12 @@ describe('welcome wizard state machine', () => {
     })
   })
 
-  it('fills a missing helper seat with the free group, never a pinned model', () => {
+  it('fills a missing keeper seat with the free group and never writes the summarizer seat', () => {
     const stored = helperStateFromOrchestration({ personas: {} })
     const writes = intelligenceWrites({ compaction: true, keeper: true, whiteboard: true }, stored)
     expect(writes).toHaveLength(1)
     expect(writes[0]?.ns).toBe('enpoi-orchestration')
     expect(writes[0]?.ops).toEqual([
-      { op: 'set', path: ['personas', 'compaction'], value: { provider: '', model: '', chain: 'free' } },
       { op: 'set', path: ['personas', 'keeper'], value: { provider: '', model: '', chain: 'free' } },
     ])
   })
@@ -138,8 +137,56 @@ describe('welcome wizard state machine', () => {
     const writes = intelligenceWrites({ compaction: false, keeper: true, whiteboard: false }, stored)
     const ops = writes.flatMap(write => write.ops)
     expect(ops).toContainEqual({ op: 'set', path: ['toolGroups', 'groups', 'board', 'enabled'], value: false })
+    expect(ops).toContainEqual({ op: 'set', path: ['parameters', 'compaction', 'mode'], value: 'mechanical' })
     expect(ops.some(op => op.path[0] === 'personas' && op.path[1] === 'compaction')).toBe(false)
     expect(ops).toContainEqual({ op: 'set', path: ['personas', 'keeper'], value: { provider: '', model: '', chain: 'free' } })
+  })
+
+  it('writes nothing when a partially configured keeper is left off', () => {
+    const partial = helperStateFromOrchestration({
+      capabilities: { tools: { keeper: true } },
+      parameters: { context: { keeper: { enabled: false } } },
+      personas: {
+        compaction: { provider: '', model: '', chain: 'free' },
+        keeper: { provider: 'owner', model: 'm' },
+      },
+    })
+    expect(partial.keeper).toBe(false)
+    expect(intelligenceWrites({ compaction: true, keeper: false, whiteboard: true }, partial)).toEqual([])
+    const reverse = helperStateFromOrchestration({
+      capabilities: { tools: { keeper: false } },
+      parameters: { context: { keeper: { enabled: true } } },
+      personas: {
+        compaction: { provider: '', model: '', chain: 'free' },
+        keeper: { provider: 'owner', model: 'm' },
+      },
+    })
+    expect(intelligenceWrites({ compaction: true, keeper: false, whiteboard: true }, reverse)).toEqual([])
+    expect(intelligenceWrites({ compaction: true, keeper: true, whiteboard: true }, partial).flatMap(w => w.ops))
+      .toEqual([{ op: 'set', path: ['parameters', 'context', 'keeper', 'enabled'], value: true }])
+  })
+
+  it('writes parameters.compaction.mode for the summarizer switch, never the owner seat', () => {
+    const mechanical = helperStateFromOrchestration({
+      parameters: { compaction: { mode: 'mechanical' } },
+      personas: {
+        compaction: { provider: 'owner', model: 'paid' },
+        keeper: { provider: '', model: '', chain: 'free' },
+      },
+    })
+    expect(mechanical.compaction).toBe(false)
+    expect(intelligenceWrites({ compaction: false, keeper: true, whiteboard: true }, mechanical)).toEqual([])
+    expect(intelligenceWrites({ compaction: true, keeper: true, whiteboard: true }, mechanical).flatMap(w => w.ops))
+      .toEqual([{ op: 'set', path: ['parameters', 'compaction', 'mode'], value: 'llm' }])
+    const llm = helperStateFromOrchestration({
+      parameters: { compaction: { mode: 'llm' } },
+      personas: {
+        compaction: { provider: 'owner', model: 'paid' },
+        keeper: { provider: '', model: '', chain: 'free' },
+      },
+    })
+    expect(intelligenceWrites({ compaction: false, keeper: true, whiteboard: true }, llm).flatMap(w => w.ops))
+      .toEqual([{ op: 'set', path: ['parameters', 'compaction', 'mode'], value: 'mechanical' }])
   })
 
   it('accepts the shipped default only when no default is stored or it is blank', () => {

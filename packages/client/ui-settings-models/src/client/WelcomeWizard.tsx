@@ -155,6 +155,7 @@ export function WelcomeWizard(props: WelcomeWizardProps): ReactNode {
     }
     const storedHelpers = helperStateFromOrchestration(models.namespaces.get(ORCHESTRATION_NS)?.value)
     setHelperStored(storedHelpers)
+    setCompactionLlm(storedHelpers.compaction)
     setChoice({
       compaction: storedHelpers.compaction,
       keeper: storedHelpers.keeper,
@@ -327,7 +328,7 @@ export function WelcomeWizard(props: WelcomeWizardProps): ReactNode {
         compaction: effective.compaction,
         keeper: effective.keeper,
         whiteboard: effective.whiteboard,
-        compactionSeatPresent: helperStored.compactionSeatPresent || effective.compaction,
+        compactionSeatPresent: helperStored.compactionSeatPresent,
         keeperSeatPresent: helperStored.keeperSeatPresent || effective.keeper,
         toolsKeeper: effective.keeper,
         contextKeeperEnabled: effective.keeper,

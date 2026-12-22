@@ -65,11 +65,11 @@ check('representativeSelection fills provider/model for metadata only',
 
 const allOnStored = helperStateFromOrchestration({ personas: {} })
 const allOn = intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, allOnStored)
-check('intelligenceWriteOps writes only the missing seats when all helpers are on and switches default on', allOn.length === 2)
+check('intelligenceWriteOps writes only the missing keeper seat when all helpers are on and switches default on', allOn.length === 1)
 const seat = { provider: '', model: '', chain: ONBOARDING_FREE_CHAIN }
-check('enabled helper seats are the free group, never a pinned model',
-  JSON.stringify(allOn[0]) === JSON.stringify({ op: 'set', path: ['personas', 'compaction'], value: seat })
-  && JSON.stringify(allOn[1]) === JSON.stringify({ op: 'set', path: ['personas', 'keeper'], value: seat }))
+check('enabled helper seats are the free group, never a pinned model (summarizer seat untouched)',
+  allOn.every(op => !(op.path[0] === 'personas' && op.path[1] === 'compaction'))
+  && JSON.stringify(allOn[0]) === JSON.stringify({ op: 'set', path: ['personas', 'keeper'], value: seat }))
 const allOnUnchanged = helperStateFromOrchestration({
   capabilities: { tools: { keeper: true } },
   parameters: { context: { keeper: { enabled: true } } },
@@ -82,7 +82,9 @@ const allOnUnchanged = helperStateFromOrchestration({
 check('intelligenceWriteOps writes nothing when nothing changed',
   intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, allOnUnchanged).length === 0)
 const compactionOff = intelligenceWriteOps({ compaction: false, keeper: true, whiteboard: false }, allOnStored)
-check('a disabled helper seat is left alone', compactionOff.length === 2
+check('a disabled helper seat is left alone and compaction off writes the mode switch',
+  compactionOff.length === 3
+  && compactionOff.some(op => JSON.stringify(op) === JSON.stringify({ op: 'set', path: ['parameters', 'compaction', 'mode'], value: 'mechanical' }))
   && compactionOff.every(op => op.path[0] !== 'personas' || op.path[1] !== 'compaction'))
 check('whiteboard off still writes its own toggle',
   compactionOff.some(op => JSON.stringify(op.path) === JSON.stringify(['toolGroups', 'groups', 'board', 'enabled']) && op.value === false))

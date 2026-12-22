@@ -24794,6 +24794,12 @@ var CapabilitiesSchema = Schema.object({
   skills: Schema.dict(Schema.boolean()).default({}),
   mcp: Schema.dict(Schema.boolean()).default({})
 });
+var CompactionParametersSchema = Schema.object({
+  mode: Schema.union(["llm", "mechanical"]).default("llm")
+});
+var ParametersSchema = Schema.object({
+  compaction: CompactionParametersSchema.default({ mode: "llm" })
+});
 var OrchestrationSettingsSchema = Schema.object({
   capabilities: live(CapabilitiesSchema.default({})),
   mcpServers: live(Schema.dict(Schema.any()).default({})),
@@ -24813,7 +24819,7 @@ var OrchestrationSettingsSchema = Schema.object({
   // manual overrides. Owned by dsh-enpoi-catalog-rules and declared here so the
   // namespace contract admits the key rather than relying on unknown-key survival.
   catalogRules: live(Schema.dict(Schema.any()).default({})),
-  parameters: live(Schema.dict(Schema.any()).default({})),
+  parameters: live(ParametersSchema.default({})),
   // UI preferences (favorites, hidden models, model assignments, …) shared by
   // every client through `settings/document-updated`. The whole record stays
   // opaque so sibling keys survive the form projection.
@@ -26238,10 +26244,12 @@ export {
   COMPRESSOR_RETRIEVE_DENIAL,
   COMPRESSOR_RETRIEVE_TOOL,
   CapabilitiesSchema,
+  CompactionParametersSchema,
   Config,
   KNOWN_CAPABILITIES,
   OrchestrationSettingsSchema,
   PROTECTED_CAPABILITIES,
+  ParametersSchema,
   apply,
   createCompressorOwnershipStore,
   evaluateCompressorRetrieve,

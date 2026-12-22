@@ -234,7 +234,9 @@ export function translateJournalEvent(event: unknown): AgentEvent[] {
       // the member that happened to answer. `null` is an explicit single pick.
       const chain = typeof data.chain === 'string' && data.chain !== '' ? data.chain : null
       const events: AgentEvent[] = []
-      if (model !== '') {
+      // A group-only selection now stores/sends a blank model plus its chain;
+      // it must still switch the label/picker/current selection to the group.
+      if (model !== '' || chain !== null) {
         events.push({
           type: 'model.changed',
           model,

@@ -963,7 +963,7 @@ export function Onboarding({
         compaction: helperChoice.compaction,
         keeper: helperChoice.keeper,
         whiteboard: helperChoice.whiteboard,
-        compactionSeatPresent: helperStored.compactionSeatPresent || helperChoice.compaction,
+        compactionSeatPresent: helperStored.compactionSeatPresent,
         keeperSeatPresent: helperStored.keeperSeatPresent || helperChoice.keeper,
         toolsKeeper: helperChoice.keeper,
         contextKeeperEnabled: helperChoice.keeper,

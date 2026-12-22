@@ -206,6 +206,7 @@ import { useExternalVersion } from '../hooks/useExternalVersion.js'
 import { TrajectoryScene } from './TrajectoryScene.js'
 import { markHomeSeen } from '../homePrefs.js'
 import { clearOnboardingDraft } from '../onboardingDraft.js'
+import { onboardingOfferBlocked } from '../onboardingOffer.js'
 import { persistOnboardingCompletion } from '../onboardingServer.js'
 import { Launchpad, launchpadVisible, type LaunchpadAction, type LaunchpadSessionBar } from './Launchpad.js'
 import { LaunchpadDraftEditor } from '../components/LaunchpadDraftEditor.js'
@@ -1474,18 +1475,9 @@ export function Chat({
    * 横幅说的正是这件事。
    */
   const [onboardingPending, setOnboardingPending] = React.useState(onboardingOnBoot === true && !recoveryRemountOnBoot)
-  // Deferred verdict: the first frame is already up; open the guide only when
-  // the Host (or local fallback) answers that setup is still needed.
-  React.useEffect(() => {
-    if (onboardingOffer === undefined) return undefined
-    let alive = true
-    void onboardingOffer.then((result) => {
-      if (!alive || recoveryRemountOnBoot || result.offer !== true) return
-      setOnboardingPending(true)
-      setOnboardingOpen(true)
-    }).catch(() => undefined)
-    return () => { alive = false }
-  }, [onboardingOffer, recoveryRemountOnBoot])
+  // Deferred verdict: the first frame is already up; the effect below (after
+  // every screen/draft state exists) decides whether the guide may still open
+  // or should yield to work the user already started.
   /**
    * 品牌档（`branding.ts`）：设置项 `dsh-tui.brand`（`auto` = 跟后端）与当前
    * 后端 id（`backendCapabilities.backendId`，boot 时即定）的合成。开屏词、
@@ -2643,6 +2635,77 @@ export function Chat({
   // non-empty; the double-press exit only arms on an empty input).
   const ownPromptControllerRef = React.useRef<PromptController | null>(null)
   const promptControllerRef = promptControllerRefProp ?? ownPromptControllerRef
+
+  // Snapshot of everything that means "the user already started something"
+  // while the deferred first-run verdict was in flight. Updated every render;
+  // the promise callback reads the latest values.
+  const onboardingActivityRef = React.useRef({
+    launchpadDraft: '', overlayOpen: false, helpOpen: false, launchpadEditorOpen: false,
+    promptEditorOpen: false, btwSceneOpen: false, supervisorOpen: false, settingsOpen: false,
+    treeOpen: false, jobsPanelOpen: false, subagentDashboardOpen: false, sceneOpen: false,
+    feedbackOpen: false, starModalOpen: false, overlayBtwOpen: false, working: false,
+    pending: 0, userRows: false, agentId: channel.agentId, sessionId: channel.sessionId, ready: channel.ready,
+  })
+  onboardingActivityRef.current = {
+    launchpadDraft,
+    overlayOpen: overlay.kind !== 'none',
+    helpOpen,
+    launchpadEditorOpen,
+    promptEditorOpen,
+    btwSceneOpen,
+    supervisorOpen,
+    settingsOpen,
+    treeOpen,
+    jobsPanelOpen,
+    subagentDashboardOpen,
+    sceneOpen,
+    feedbackOpen,
+    starModalOpen: starModal !== null,
+    overlayBtwOpen: btwOverlayOpen,
+    working: channel.working,
+    pending: channel.pending.length,
+    userRows: channel.rows.some(row => row.kind === 'user'),
+    agentId: channel.agentId,
+    sessionId: channel.sessionId,
+    ready: channel.ready,
+  }
+  // Deferred verdict: open the guide only when setup is still needed AND the
+  // user has not already typed, sent, opened a dialog or resumed a session.
+  // Otherwise leave their work untouched and offer `/setup` non-blockingly.
+  React.useEffect(() => {
+    if (onboardingOffer === undefined) return undefined
+    let alive = true
+    const boot = { agentId: channel.agentId, sessionId: channel.sessionId, ready: channel.ready }
+    void onboardingOffer.then((result) => {
+      if (!alive || recoveryRemountOnBoot || result.offer !== true) return
+      const activity = onboardingActivityRef.current
+      const typed = (promptControllerRef.current?.hasText() ?? false) || activity.launchpadDraft.trim() !== ''
+      const resumed = boot.ready === true && activity.ready === true
+        && (activity.agentId !== boot.agentId || activity.sessionId !== boot.sessionId)
+      const blocked = onboardingOfferBlocked({
+        typed,
+        sent: activity.userRows,
+        working: activity.working,
+        dialogOpen: activity.overlayOpen || activity.helpOpen || activity.feedbackOpen
+          || activity.starModalOpen || activity.overlayBtwOpen,
+        screenOpen: activity.launchpadEditorOpen || activity.promptEditorOpen || activity.btwSceneOpen
+          || activity.supervisorOpen || activity.settingsOpen || activity.treeOpen
+          || activity.jobsPanelOpen || activity.subagentDashboardOpen || activity.sceneOpen,
+        resumed,
+        pending: activity.pending > 0,
+      })
+      if (blocked) {
+        // Non-blocking offer: the launchpad's first-run banner plus a notice
+        // line naming /setup. The draft, turn and open screen stay untouched.
+        setOnboardingPending(true)
+        channel.notify(t('onboarding-offer-later'), { timeoutMs: 12000 })
+        return
+      }
+      setOnboardingPending(true)
+      setOnboardingOpen(true)
+    }).catch(() => undefined)
+    return () => { alive = false }
+  }, [onboardingOffer, recoveryRemountOnBoot])
   /**
    * Owner of the unsent draft. Every screen this component renders INSTEAD of
    * the conversation (the session screen, the tree, settings, the jobs and
