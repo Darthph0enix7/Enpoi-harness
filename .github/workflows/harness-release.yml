@@ -485,7 +485,9 @@ jobs:
           TAG="v$RELEASE_VERSION"
 
           attempt=1
-          until gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --clobber; do
+          # Windows prunes $GITHUB_WORKSPACE in place (removing .git), so pass
+          # --repo explicitly instead of relying on git remote discovery.
+          until gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --repo "$GITHUB_REPOSITORY" --clobber; do
             [ "$attempt" -ge 3 ] && { echo "upload failed after $attempt attempts"; exit 1; }
             attempt=$((attempt + 1))
             sleep 10
