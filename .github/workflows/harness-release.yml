@@ -282,6 +282,7 @@ jobs:
       # A committed bundle that differs from a fresh build (a truncated
       # lib/index.js shipped once) must fail before the silent rebuild below.
       - name: Verify committed profile bundles against sources
+        shell: bash
         env:
           HARNESS_ROOT: ${{ github.workspace }}
         run: pnpm run verify-profile-bundles
@@ -316,7 +317,7 @@ jobs:
             # it directly (no multi-GB stage copy; far faster on NTFS).
             TREE="$GITHUB_WORKSPACE"
             echo "stage: pruning workspace in place"
-            node "$GITHUB_WORKSPACE/scripts/lifecycle/prune-windows-release.mjs" "$TREE" --os win32 --arch x64
+            node "$GITHUB_WORKSPACE/scripts/lifecycle/prune-windows-release.mjs" "$TREE" --os win32 --arch "${{ matrix.arch }}"
             if find "$TREE" -iname '*DirectML*' -print -quit | grep -q .; then echo "DirectML left in tree" >&2; exit 1; fi
             test ! -e "$TREE/.agents/notes"
             test -z "$(find "$TREE" -name '*.map' -print -quit)"

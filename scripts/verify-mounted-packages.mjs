@@ -13,7 +13,7 @@
 // Exit 0 = all mounted workspace packages resolve; exit 1 = the missing list.
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const ANCHOR = join(ROOT, 'apps/cli/package.json')
@@ -53,7 +53,7 @@ function mountedNames() {
   return names
 }
 
-const appBoot = await import(join(ROOT, 'packages/boot/app-boot/lib/index.js'))
+const appBoot = await import(pathToFileURL(join(ROOT, 'packages/boot/app-boot/lib/index.js')).href)
 const resolution = await appBoot.createRuntimeResolution({ installAnchor: ANCHOR })
 const resolved = new Set(resolution.entries.map(entry => entry.name))
 const profileScope = profilePackageNames()

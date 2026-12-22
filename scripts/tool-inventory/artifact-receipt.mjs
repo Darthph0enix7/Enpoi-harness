@@ -11,6 +11,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const PROFILE_PACKAGES = 'profile/web/packages'
 const PROFILE_PACKAGE_JSON = 'profile/web/package.json'
@@ -60,7 +61,7 @@ function packageReceipt(repoRoot, dir) {
  * @param {string} repoRoot
  * @returns {Promise<Record<string,{dir:string,sourceInputs:string|null,outputSha:string|null}>>} */
 async function profileFingerprints(repoRoot) {
-  const helper = await import(join(repoRoot, 'profile/web/scripts/profile-bundle-fingerprint.mjs'))
+  const helper = await import(pathToFileURL(join(repoRoot, 'profile/web/scripts/profile-bundle-fingerprint.mjs')).href)
   const dir = join(repoRoot, PROFILE_PACKAGES)
   /** @type {Record<string,{dir:string,sourceInputs:string|null,outputSha:string|null}>} */
   const out = {}
