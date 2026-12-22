@@ -304,6 +304,23 @@ jobs:
       - name: Verify profile template carries no operator state
         run: node profile/web/scripts/verify-profile-template.mjs
 
+      # Windows ships `profile/web/node_modules` directly: a fresh Windows
+      # install has no pnpm/build tools, so the profile's external prod deps
+      # (dsh-fast, dsh-context, dsh-context-lens, dsh-compressor, the skin
+      # center, xterm/ws and their transitive closure) must already be present
+      # symlink-free in the archive. Runs AFTER build-plugins/verify so a pnpm
+      # install can never shadow a workspace `dsh-enpoi-*` package before
+      # fingerprint verification; restore the harness/workspace links after.
+      - name: Install profile runtime dependencies (Windows)
+        if: matrix.os == 'win32'
+        shell: bash
+        env:
+          pnpm_config_node_linker: hoisted
+        run: |
+          set -euo pipefail
+          pnpm --dir profile/web install --prod --frozen-lockfile --ignore-scripts --config.node-linker=hoisted --reporter=append-only
+          node scripts/profile-release-links.mjs profile/web .
+
       # The stage exists before the smoke so the gate boots the exact tree the
       # tarball will carry: a prune that drops a runtime file fails here.
       - name: Stage and prune the artifact tree

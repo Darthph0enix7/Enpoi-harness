@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { createHash, randomUUID } from 'node:crypto'
 import {
-  existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync, readlinkSync, lstatSync,
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, symlinkSync, readlinkSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -34,6 +34,7 @@ const cleanMod = await load('clean.mjs')
 const uninstallMod = await load('uninstall.mjs')
 const workerMod = await load('worker.mjs')
 const packMod = await load('pack-windows-release.mjs')
+const profileSeed = await load('profile-seed.mjs')
 
 const isWin = process.platform === 'win32'
 
@@ -1155,6 +1156,316 @@ describe('retention helpers', () => {
     expect(result.kept.sort()).toEqual(['1.0.0', '2.0.0'])
     expect(result.removed).toEqual(['3.0.0'])
     expect(existsSync(join(ctx.prefix, 'harness', '3.0.0'))).toBe(false)
+  })
+})
+
+describe('profile seed/refresh', () => {
+  const write = (file: string, content: string): void => {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, content)
+  }
+
+  interface ShippedFixture {
+    shipped: string
+    root: string
+    shared: string
+  }
+
+  function shippedProfile(root: string, overrides: Record<string, string> = {}, label = 'shipped'): ShippedFixture {
+    const shipped = join(root, label)
+    const files: Record<string, string> = {
+      'package.json': `${JSON.stringify({
+        name: 'dsh-profile-web',
+        private: true,
+        dependencies: {
+          'dsh-enpoi-model-chains': 'workspace:*',
+          'dsh-enpoi-capabilities': 'workspace:*',
+          'dsh-fast': '0.2.14',
+        },
+        dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', 'dsh-enpoi-model-chains', 'dsh-enpoi-capabilities', 'dsh-fast'] } },
+      }, null, 2)}\n`,
+      'cordis.patch.yml': '- id: enpoi-orchestration\n  name: dsh-enpoi-capabilities\n',
+      'plugins.json': '{"version":1}\n',
+      'fresh-settings.yaml': 'ui-theme:\n  preference: dark\n',
+      'skin-center-active.json': '{"active":"summer"}\n',
+      'skins/summer/skin.css': 'body{}\n',
+      'skills/demo/SKILL.md': '# demo\n',
+      'packages/enpoi-model-chains/package.json': '{"name":"dsh-enpoi-model-chains","main":"lib/index.js"}\n',
+      'packages/enpoi-model-chains/lib/index.js': 'export const v = 1\n',
+      'packages/enpoi-model-chains/src/index.ts': 'export const v = 1\n',
+      'packages/enpoi-jarvis-worker/package.json': '{"name":"dsh-enpoi-jarvis-worker"}\n',
+      'packages/enpoi-jarvis-worker/lib/index.js': 'export {}\n',
+      'packages/enpoi-job-guard/lib/index.js': 'export {}\n',
+      'packages/enpoi-worker-credentials/lib/index.js': 'export {}\n',
+      'device-patches/serverlocal.yaml': 'merge:\n',
+      'presets/orchestrator/agent.cordis.yml': 'x: 1\n',
+      'systemd/dsh.service': 'unit\n',
+      'docs/serverlocal/notes.md': 'op\n',
+      '.backup-old/file': 'x\n',
+      'README.md': 'shipped readme\n',
+      'pnpm-workspace.yaml': 'packages:\n  - .\n  - packages/*\n',
+      'pnpm-lock.yaml': 'lockfileVersion: 9.0\n',
+      '.shipped-defaults.json': '{"tools":{}}\n',
+      'generated-paths.txt': '# generated outputs\nlib\nlib/*\n*/lib\n*/lib/*\n',
+      'node_modules/external-pkg/package.json': '{"name":"external-pkg"}\n',
+      'node_modules/external-pkg/lib/index.js': 'export const ext = 1\n',
+      'node_modules/dsh-enpoi-jarvis-worker/package.json': '{"name":"dsh-enpoi-jarvis-worker"}\n',
+      'node_modules/@linxin666/skin-center/package.json': '{"name":"@linxin666/skin-center"}\n',
+      ...overrides,
+    }
+    for (const [rel, content] of Object.entries(files)) write(join(shipped, ...rel.split('/')), content)
+    // A symlink package like profile-release-links creates in the release tree.
+    const shared = join(root, `${label}-shared-contracts`)
+    write(join(shared, 'package.json'), '{"name":"dsh-enpoi-contracts","main":"lib/index.js"}\n')
+    write(join(shared, 'lib/index.js'), 'export const contracts = true\n')
+    symlinkSync(shared, join(shipped, 'node_modules', 'dsh-enpoi-contracts'), 'dir')
+    return { shipped, root, shared }
+  }
+
+  function assertTreeSymlinkFree(root: string): void {
+    const stack = [root]
+    while (stack.length > 0) {
+      const current = stack.pop()!
+      const stat = lstatSync(current)
+      expect(stat.isSymbolicLink(), current).toBe(false)
+      if (stat.isDirectory()) for (const name of readdirSync(current)) stack.push(join(current, name))
+    }
+  }
+
+  it('seeds a fresh profile: shipped files, manifest hashes, node_modules, and home files', () => {
+    const root = scratch()
+    const { shipped } = shippedProfile(root)
+    const home = join(root, 'home')
+    const result = profileSeed.seedOrRefreshProfile({ shippedDir: shipped, dshHome: home, now: 1766400000000 })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(result.skipped).toBe(false)
+    expect(result.mode).toBe('seed')
+    const live = join(home, 'profiles', 'web')
+    const manifest = JSON.parse(readFileSync(join(live, 'package.json'), 'utf8'))
+    expect(manifest.dsh.profile.bundles).toContain('dsh-enpoi-model-chains')
+    expect(manifest.dependencies['dsh-fast']).toBe('0.2.14')
+    expect(readFileSync(join(live, 'cordis.patch.yml'), 'utf8')).toContain('- id: enpoi-orchestration')
+    expect(readFileSync(join(live, 'packages/enpoi-model-chains/lib/index.js'), 'utf8')).toContain('v = 1')
+    expect(readFileSync(join(live, 'README.md'), 'utf8')).toBe('shipped readme\n')
+    expect(existsSync(join(live, 'skins/summer/skin.css'))).toBe(true)
+    expect(existsSync(join(live, 'skills/demo/SKILL.md'))).toBe(true)
+    // Excluded shipped paths never enter the profile tree.
+    for (const rel of [
+      'packages/enpoi-jarvis-worker',
+      'packages/enpoi-job-guard',
+      'packages/enpoi-worker-credentials',
+      'device-patches', 'presets', 'systemd', 'docs/serverlocal', '.backup-old',
+      'fresh-settings.yaml', '.shipped-defaults.json',
+      'node_modules/dsh-enpoi-jarvis-worker',
+    ]) {
+      expect(existsSync(join(live, ...rel.split('/'))), rel).toBe(false)
+    }
+    // The manifest records the SHA-256 of each seeded file.
+    const manifestText = readFileSync(join(live, '.shipped-files.tsv'), 'utf8')
+    const entries = new Map(manifestText.trim().split('\n').map((line) => {
+      const [hash, rel] = line.split('\t')
+      return [rel, hash] as const
+    }))
+    expect(entries.get('README.md')).toBe(createHash('sha256').update('shipped readme\n').digest('hex'))
+    expect(entries.has('packages/enpoi-model-chains/lib/index.js')).toBe(true)
+    expect(entries.has('package.json')).toBe(true)
+    expect(entries.has('fresh-settings.yaml')).toBe(false)
+    // Node modules are dereferenced copies (no symlinks) and skip workers.
+    const contracts = join(live, 'node_modules/dsh-enpoi-contracts')
+    expect(lstatSync(contracts).isSymbolicLink()).toBe(false)
+    expect(readFileSync(join(contracts, 'lib/index.js'), 'utf8')).toContain('contracts = true')
+    expect(existsSync(join(live, 'node_modules/external-pkg/package.json'))).toBe(true)
+    expect(existsSync(join(live, 'node_modules/@linxin666/skin-center/package.json'))).toBe(true)
+    assertTreeSymlinkFree(live)
+    // Home files seed once.
+    expect(readFileSync(join(home, 'settings.yaml'), 'utf8')).toBe('ui-theme:\n  preference: dark\n')
+    expect(readFileSync(join(home, 'skins/summer/skin.css'), 'utf8')).toBe('body{}\n')
+    expect(readFileSync(join(home, 'skin-center-active.json'), 'utf8')).toBe('{"active":"summer"}\n')
+  })
+
+  it('refreshes additively: keeps operator files and edits, upgrades defaults, adds new bundles', () => {
+    const root = scratch()
+    const { shipped } = shippedProfile(root)
+    const home = join(root, 'home')
+    const seeded = profileSeed.seedOrRefreshProfile({ shippedDir: shipped, dshHome: home, now: 1766400000000 })
+    expect(seeded.ok, JSON.stringify(seeded)).toBe(true)
+    const live = join(home, 'profiles', 'web')
+    // Operator state the refresh must never clobber.
+    write(join(live, 'cordis.patch.yml'), `${readFileSync(join(live, 'cordis.patch.yml'), 'utf8')}# operator edit\n`)
+    write(join(live, 'settings.yaml'), 'ui-theme:\n  preference: light\n')
+    write(join(live, 'providers.yaml'), 'providers:\n  - operator\n')
+    write(join(live, 'pnpm-lock.yaml'), '# operator lock\n')
+    write(join(live, 'pnpm-workspace.yaml'), '# operator workspace\n')
+    write(join(live, 'plugins.json'), '{"operator":true}\n')
+    write(join(live, 'packages/enpoi-model-chains/lib/index.js'), 'export const v = "operator-hack"\n')
+    write(join(live, 'node_modules/operator-pkg/package.json'), '{"name":"operator-pkg"}\n')
+    write(join(home, 'settings.yaml'), '# operator home settings\n')
+    write(join(home, 'skins/summer/skin.css'), 'body{color:red}\n')
+    const livePkg = JSON.parse(readFileSync(join(live, 'package.json'), 'utf8'))
+    livePkg.dependencies['operator-plugin'] = '1.0.0'
+    livePkg.dsh.profile.bundles.push('operator-bundle')
+    writeFileSync(join(live, 'package.json'), `${JSON.stringify(livePkg, null, 2)}\n`)
+    const cordisBefore = readFileSync(join(live, 'cordis.patch.yml'), 'utf8')
+    const settingsBefore = readFileSync(join(live, 'settings.yaml'), 'utf8')
+    const providersBefore = readFileSync(join(live, 'providers.yaml'), 'utf8')
+    const lockBefore = readFileSync(join(live, 'pnpm-lock.yaml'), 'utf8')
+    const workspaceBefore = readFileSync(join(live, 'pnpm-workspace.yaml'), 'utf8')
+
+    // Next release: adds a dependency + bundle, upgrades a default and a
+    // generated build output, and adds a new shipped node_modules package.
+    const next = shippedProfile(root, {
+      'package.json': `${JSON.stringify({
+        name: 'dsh-profile-web',
+        private: true,
+        dependencies: {
+          'dsh-enpoi-model-chains': 'workspace:*',
+          'dsh-enpoi-capabilities': 'workspace:*',
+          'dsh-enpoi-new': 'workspace:*',
+          'dsh-fast': '0.3.0',
+        },
+        dsh: {
+          profile: {
+            bundles: [
+              '@deepseek-ai/dsh-base', 'dsh-enpoi-model-chains', 'dsh-enpoi-capabilities', 'dsh-fast', 'dsh-enpoi-new',
+            ],
+          },
+        },
+      }, null, 2)}\n`,
+      'README.md': 'shipped readme v2\n',
+      'plugins.json': '{"version":2}\n',
+      'packages/enpoi-model-chains/lib/index.js': 'export const v = 2\n',
+      'packages/enpoi-model-chains/src/index.ts': 'export const v = 2\n',
+      'node_modules/external-pkg/lib/index.js': 'export const ext = 2\n',
+      'node_modules/dsh-enpoi-new/package.json': '{"name":"dsh-enpoi-new","main":"lib/index.js"}\n',
+      'node_modules/dsh-enpoi-new/lib/index.js': 'export const fresh = true\n',
+      'new-shipped.txt': 'hello\n',
+    }, 'shipped-next')
+    const result = profileSeed.seedOrRefreshProfile({ shippedDir: next.shipped, dshHome: home, now: 1766403600000 })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(result.mode).toBe('refresh')
+    // Operator-owned files byte-identical.
+    expect(readFileSync(join(live, 'cordis.patch.yml'), 'utf8')).toBe(cordisBefore)
+    expect(readFileSync(join(live, 'settings.yaml'), 'utf8')).toBe(settingsBefore)
+    expect(readFileSync(join(live, 'providers.yaml'), 'utf8')).toBe(providersBefore)
+    expect(readFileSync(join(live, 'pnpm-lock.yaml'), 'utf8')).toBe(lockBefore)
+    expect(readFileSync(join(live, 'pnpm-workspace.yaml'), 'utf8')).toBe(workspaceBefore)
+    // Operator-edited shipped file kept, updated copy parked beside it.
+    expect(readFileSync(join(live, 'plugins.json'), 'utf8')).toBe('{"operator":true}\n')
+    const parked = readdirSync(live).filter(name => name.startsWith('plugins.json.dsh-shipped-'))
+    expect(parked.length).toBe(1)
+    expect(readFileSync(join(live, parked[0]!), 'utf8')).toBe('{"version":2}\n')
+    // Unedited shipped default upgraded; generated build output replaced even when edited.
+    expect(readFileSync(join(live, 'README.md'), 'utf8')).toBe('shipped readme v2\n')
+    expect(readFileSync(join(live, 'packages/enpoi-model-chains/lib/index.js'), 'utf8')).toBe('export const v = 2\n')
+    expect(readFileSync(join(live, 'packages/enpoi-model-chains/src/index.ts'), 'utf8')).toBe('export const v = 2\n')
+    expect(readFileSync(join(live, 'new-shipped.txt'), 'utf8')).toBe('hello\n')
+    // Manifest merge: shipped keys added/updated, operator extras preserved in place.
+    const merged = JSON.parse(readFileSync(join(live, 'package.json'), 'utf8'))
+    expect(merged.dependencies['operator-plugin']).toBe('1.0.0')
+    expect(merged.dependencies['dsh-enpoi-new']).toBe('workspace:*')
+    expect(merged.dependencies['dsh-fast']).toBe('0.3.0')
+    expect(merged.dsh.profile.bundles).toContain('operator-bundle')
+    expect(merged.dsh.profile.bundles).toContain('dsh-enpoi-new')
+    expect(merged.dsh.profile.bundles.indexOf('operator-bundle')).toBeLessThan(merged.dsh.profile.bundles.indexOf('dsh-enpoi-new'))
+    // node_modules: updated shipped package, new package, operator package kept, worker skipped.
+    expect(readFileSync(join(live, 'node_modules/external-pkg/lib/index.js'), 'utf8')).toBe('export const ext = 2\n')
+    expect(readFileSync(join(live, 'node_modules/dsh-enpoi-new/lib/index.js'), 'utf8')).toContain('fresh = true')
+    expect(existsSync(join(live, 'node_modules/operator-pkg/package.json'))).toBe(true)
+    expect(existsSync(join(live, 'node_modules/dsh-enpoi-jarvis-worker'))).toBe(false)
+    assertTreeSymlinkFree(live)
+    // Home files were seeded once and keep operator edits.
+    expect(readFileSync(join(home, 'settings.yaml'), 'utf8')).toBe('# operator home settings\n')
+    expect(readFileSync(join(home, 'skins/summer/skin.css'), 'utf8')).toBe('body{color:red}\n')
+    expect(readFileSync(join(home, 'skin-center-active.json'), 'utf8')).toBe('{"active":"summer"}\n')
+  })
+
+  it('opens the package manifest additively and adopts bundles when the live list is absent', () => {
+    const shipped = {
+      dependencies: { 'dsh-enpoi-new': 'workspace:*' },
+      dsh: { profile: { bundles: ['dsh-enpoi-new'] } },
+    }
+    const live = { name: 'dsh-profile-web', dependencies: { 'operator-plugin': '1.0.0' } }
+    const result = profileSeed.mergeProfileManifest(shipped, live)
+    expect(result.changed).toBe(true)
+    expect(result.manifest.dependencies).toEqual({ 'operator-plugin': '1.0.0', 'dsh-enpoi-new': 'workspace:*' })
+    expect(result.manifest.dsh.profile.bundles).toEqual(['dsh-enpoi-new'])
+    expect(result.bundlesAdopted).toBe(true)
+    // A non-array live bundle list is reported, never clobbered.
+    const weird = { name: 'dsh-profile-web', dsh: { profile: { bundles: 'custom' } } }
+    const keptResult = profileSeed.mergeProfileManifest(shipped, weird)
+    expect(keptResult.manifest.dsh.profile.bundles).toBe('custom')
+    expect(keptResult.bundlesNote).toContain('kept')
+  })
+
+  it('skips a tree with no shipped profile and honours skipProfileSeed', () => {
+    const root = scratch()
+    const home = join(root, 'home')
+    const absent = profileSeed.seedOrRefreshProfile({ shippedDir: join(root, 'missing'), dshHome: home })
+    expect(absent).toMatchObject({ ok: true, skipped: true })
+    expect(existsSync(join(home, 'profiles', 'web'))).toBe(false)
+    const { shipped } = shippedProfile(root)
+    const skipped = profileSeed.seedOrRefreshProfile({ shippedDir: shipped, dshHome: home, skipProfileSeed: true })
+    expect(skipped).toMatchObject({ ok: true, skipped: true, reason: 'skipProfileSeed' })
+    expect(existsSync(join(home, 'profiles', 'web'))).toBe(false)
+  })
+
+  it('installs a seed and refreshes it on update, preserving operator edits; dry-run plans it', async () => {
+    const root = scratch()
+    const ctx = makeCtx(root, { updatePath: false, noPath: true })
+    const { shipped: shipped1 } = shippedProfile(root, {}, 'release-1')
+    const source1 = makeTree(join(root, 'release-tree-1'), '1.0.0', {
+      'profile/web/package.json': readFileSync(join(shipped1, 'package.json'), 'utf8'),
+      'profile/web/cordis.patch.yml': readFileSync(join(shipped1, 'cordis.patch.yml'), 'utf8'),
+      'profile/web/README.md': 'shipped readme\n',
+      'profile/web/fresh-settings.yaml': readFileSync(join(shipped1, 'fresh-settings.yaml'), 'utf8'),
+      'profile/web/skins/summer/skin.css': 'body{}\n',
+      'profile/web/node_modules/dsh-enpoi-model-chains/package.json': '{"name":"dsh-enpoi-model-chains"}\n',
+      'profile/web/node_modules/dsh-enpoi-model-chains/lib/index.js': 'export const v = 1\n',
+    })
+    const dry = await installMod.runInstall(makeCtx(root, { dryRun: true }), { sourceTree: source1, noService: true })
+    expect(dry.ok).toBe(true)
+    expect(dry.plan.some((entry: string) => entry.includes('seed/refresh profile/web'))).toBe(true)
+    const installed = await installMod.runInstall(ctx, { sourceTree: source1, noService: true, updatePath: false })
+    expect(installed.ok, JSON.stringify(installed)).toBe(true)
+    expect(installed.profileSeed.mode).toBe('seed')
+    const live = join(ctx.dshHome, 'profiles', 'web')
+    expect(existsSync(join(live, 'cordis.patch.yml'))).toBe(true)
+    expect(existsSync(join(live, 'node_modules/dsh-enpoi-model-chains/lib/index.js'))).toBe(true)
+    expect(readFileSync(join(ctx.dshHome, 'settings.yaml'), 'utf8')).toContain('preference: dark')
+    // Operator edit + package manifest update through an update.
+    writeFileSync(join(live, 'cordis.patch.yml'), `${readFileSync(join(live, 'cordis.patch.yml'), 'utf8')}# operator edit\n`)
+    const livePkg = JSON.parse(readFileSync(join(live, 'package.json'), 'utf8'))
+    livePkg.dependencies['operator-plugin'] = '1.0.0'
+    writeFileSync(join(live, 'package.json'), `${JSON.stringify(livePkg, null, 2)}\n`)
+    const source2 = makeTree(join(root, 'release-tree-2'), '2.0.0', {
+      'profile/web/package.json': `${JSON.stringify({
+        name: 'dsh-profile-web',
+        private: true,
+        dependencies: { 'dsh-enpoi-model-chains': 'workspace:*', 'dsh-enpoi-capabilities': 'workspace:*' },
+        dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', 'dsh-enpoi-model-chains', 'dsh-enpoi-capabilities'] } },
+      }, null, 2)}\n`,
+      'profile/web/cordis.patch.yml': '- id: enpoi-orchestration\n  name: shipped-v2\n',
+      'profile/web/README.md': 'shipped readme v2\n',
+      'profile/web/node_modules/dsh-enpoi-capabilities/package.json': '{"name":"dsh-enpoi-capabilities"}\n',
+    })
+    const updated = await updateMod.runUpdate(ctx, { sourceTree: source2, updatePath: false })
+    expect(updated.ok, JSON.stringify(updated)).toBe(true)
+    expect(updated.profileSeed.mode).toBe('refresh')
+    expect(readFileSync(join(live, 'cordis.patch.yml'), 'utf8')).toContain('# operator edit')
+    const after = JSON.parse(readFileSync(join(live, 'package.json'), 'utf8'))
+    expect(after.dependencies['operator-plugin']).toBe('1.0.0')
+    expect(after.dependencies['dsh-enpoi-capabilities']).toBe('workspace:*')
+    expect(after.dsh.profile.bundles).toContain('dsh-enpoi-capabilities')
+    expect(existsSync(join(live, 'node_modules/dsh-enpoi-capabilities/package.json'))).toBe(true)
+    // skipProfileSeed leaves a fresh home untouched.
+    const skipHome = join(root, 'skip-home')
+    const skipCtx = makeCtx(root, { dshHome: skipHome, updatePath: false, noPath: true })
+    const skipInstalled = await installMod.runInstall(skipCtx, {
+      sourceTree: source1, noService: true, updatePath: false, skipProfileSeed: true,
+    })
+    expect(skipInstalled.ok).toBe(true)
+    expect(skipInstalled.profileSeed).toMatchObject({ ok: true, skipped: true })
+    expect(existsSync(join(skipHome, 'profiles', 'web'))).toBe(false)
   })
 })
 

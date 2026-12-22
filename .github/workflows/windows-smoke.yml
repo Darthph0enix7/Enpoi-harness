@@ -94,6 +94,18 @@ jobs:
           pnpm_config_node_linker: hoisted
         run: bash scripts/build-enpoi-tui.sh
 
+      # Mirror the release build: the Windows archive ships
+      # `profile/web/node_modules` (external prod deps hoisted, no scripts) so a
+      # fresh install seeds the full dsh-enpoi-* profile with zero build tools.
+      - name: Install profile runtime dependencies
+        shell: bash
+        env:
+          pnpm_config_node_linker: hoisted
+        run: |
+          set -euo pipefail
+          pnpm --dir profile/web install --prod --frozen-lockfile --ignore-scripts --config.node-linker=hoisted --reporter=append-only
+          node scripts/profile-release-links.mjs profile/web .
+
       - name: Prune workspace in place for win32-${{ matrix.arch }}
         shell: bash
         run: |
