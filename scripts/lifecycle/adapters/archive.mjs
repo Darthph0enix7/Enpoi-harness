@@ -143,7 +143,9 @@ export function createZip(entries, outFile, options = {}) {
       const raw = entry.filePath !== undefined
         ? fsImpl.readFileSync(entry.filePath)
         : Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data ?? '')
-      const compressed = entry.store === true ? raw : zlibImpl.deflateRawSync(raw)
+      // Fast compression for the multi-GB Windows release tree: level 1 is
+      // several times quicker than the default 6; the zip is only modestly larger.
+      const compressed = entry.store === true ? raw : zlibImpl.deflateRawSync(raw, { level: options.level ?? 1 })
       const method = entry.store === true ? 0 : 8
       const crc = crc32(raw)
       const local = Buffer.alloc(30)

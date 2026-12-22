@@ -314,19 +314,22 @@ jobs:
             # hardlink/symlink privileges assumed. Native robocopy with /MT is
             # an order of magnitude faster than MSYS `cp -a`/Node for a 100k
             # file node_modules; directories the prune deletes are skipped.
-            echo "stage: copying workspace (robocopy)"
-            SRC_POSIX="$(cygpath -u "$GITHUB_WORKSPACE")"
-            SRC_WIN="$(cygpath -w "$SRC_POSIX")"
-            DST_WIN="$(cygpath -w "$STAGE/$TOP")"
-            EXCLUDES=()
-            for d in .git snapshots benchmarks python website dist coverage apps/desktop-publisher profile/web/device-patches .agents/notes; do
-              EXCLUDES+=("/XD" "$(cygpath -w "$SRC_POSIX/$d")")
-            done
-            rc=0
-            # MSYS would otherwise rewrite /E, /MT:16 ... into drive paths; bounded
-            # retries so an unreadable file cannot spin for 1,000,000 x 30s.
-            MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' robocopy "$SRC_WIN" "$DST_WIN" /E /NFL /NDL /NJH /NJS /NP /MT:16 /R:2 /W:2 "${EXCLUDES[@]}" || rc=$?
-            if [ "$rc" -ge 8 ]; then echo "robocopy failed ($rc)" >&2; exit 1; fi
+            echo "stage: copying workspace (hardlinks, robocopy fallback)"
+            # RUNNER_TEMP and the workspace share drive D:, so NTFS hardlinks
+            # make the stage near-instant; fall back to bounded robocopy /MT.
+            if ! cp -al "$GITHUB_WORKSPACE" "$STAGE/$TOP" 2>/dev/null; then
+              rm -rf "$STAGE/$TOP"
+              SRC_POSIX="$(cygpath -u "$GITHUB_WORKSPACE")"
+              SRC_WIN="$(cygpath -w "$SRC_POSIX")"
+              DST_WIN="$(cygpath -w "$STAGE/$TOP")"
+              EXCLUDES=()
+              for d in .git snapshots benchmarks python website dist coverage apps/desktop-publisher profile/web/device-patches .agents/notes; do
+                EXCLUDES+=("/XD" "$(cygpath -w "$SRC_POSIX/$d")")
+              done
+              rc=0
+              MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' robocopy "$SRC_WIN" "$DST_WIN" /E /NFL /NDL /NJH /NJS /NP /MT:16 /R:2 /W:2 "${EXCLUDES[@]}" || rc=$?
+              if [ "$rc" -ge 8 ]; then echo "robocopy failed ($rc)" >&2; exit 1; fi
+            fi
           else
             # Hardlinks keep the stage near-zero extra disk on the runner; fall
             # back to a full copy when the filesystem cannot link ($RUNNER_TEMP

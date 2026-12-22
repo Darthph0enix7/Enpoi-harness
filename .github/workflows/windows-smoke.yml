@@ -78,19 +78,20 @@ jobs:
           STAGE="$RUNNER_TEMP/dsh-stage"
           rm -rf "$STAGE"
           mkdir -p "$STAGE"
-          echo "stage: copying workspace (robocopy)"
-          SRC_POSIX="$(cygpath -u "$GITHUB_WORKSPACE")"
-          SRC_WIN="$(cygpath -w "$SRC_POSIX")"
-          DST_WIN="$(cygpath -w "$STAGE/$TOP")"
-          EXCLUDES=()
-          for d in .git snapshots benchmarks python website dist coverage apps/desktop-publisher profile/web/device-patches .agents/notes; do
-            EXCLUDES+=("/XD" "$(cygpath -w "$SRC_POSIX/$d")")
-          done
-          rc=0
-          # MSYS would otherwise rewrite /E, /MT:16 ... into drive paths; bounded
-            # retries so an unreadable file cannot spin for 1,000,000 x 30s.
-          MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' robocopy "$SRC_WIN" "$DST_WIN" /E /NFL /NDL /NJH /NJS /NP /MT:16 /R:2 /W:2 "${EXCLUDES[@]}" || rc=$?
-          if [ "$rc" -ge 8 ]; then echo "robocopy failed ($rc)" >&2; exit 1; fi
+          echo "stage: copying workspace (hardlinks, robocopy fallback)"
+          if ! cp -al "$GITHUB_WORKSPACE" "$STAGE/$TOP" 2>/dev/null; then
+            rm -rf "$STAGE/$TOP"
+            SRC_POSIX="$(cygpath -u "$GITHUB_WORKSPACE")"
+            SRC_WIN="$(cygpath -w "$SRC_POSIX")"
+            DST_WIN="$(cygpath -w "$STAGE/$TOP")"
+            EXCLUDES=()
+            for d in .git snapshots benchmarks python website dist coverage apps/desktop-publisher profile/web/device-patches .agents/notes; do
+              EXCLUDES+=("/XD" "$(cygpath -w "$SRC_POSIX/$d")")
+            done
+            rc=0
+            MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' robocopy "$SRC_WIN" "$DST_WIN" /E /NFL /NDL /NJH /NJS /NP /MT:16 /R:2 /W:2 "${EXCLUDES[@]}" || rc=$?
+            if [ "$rc" -ge 8 ]; then echo "robocopy failed ($rc)" >&2; exit 1; fi
+          fi
 
           echo "stage: pruning"
           bash "$GITHUB_WORKSPACE/scripts/prune-release-tree.sh" "$STAGE/$TOP" --os win32 --arch x64
