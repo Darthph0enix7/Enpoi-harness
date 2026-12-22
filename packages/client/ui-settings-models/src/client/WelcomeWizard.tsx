@@ -689,7 +689,13 @@ function IntelligenceStep({ t, helperRoute, choice, onChoice, compactionLlm, onC
           title={t('wizCompactionTitle')}
           sub={t('wizCompactionSub')}
           on={choice.compaction}
-          onToggle={() => { onChoice({ ...choice, compaction: !choice.compaction }) }}
+          onToggle={() => {
+            const next = !choice.compaction
+            onChoice({ ...choice, compaction: next })
+            // Turning the summarizer on returns to the default LLM mode; the
+            // Mechanical only segment stays one click away while it is on.
+            if (next) onCompactionLlm(true)
+          }}
           chip={compactionLlm ? t('wizCompactionChipLlm', { route: helperRoute }) : t('wizCompactionChipMechanical')}
           tone={compactionLlm ? 'llm' : 'off'}
         >
