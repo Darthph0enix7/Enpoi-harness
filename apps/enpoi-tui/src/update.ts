@@ -437,26 +437,10 @@ export function getStandaloneBinaryPath(): string {
   return process.env.DSH_TUI_STANDALONE_BINARY ?? process.execPath
 }
 
-/**
- * Get the expected release asset file name for the current platform and architecture.
- *
- * @param platform - Node.js platform identifier (e.g. `'linux'`, `'win32'`, `'darwin'`).
- * @param arch - Node.js architecture identifier (e.g. `'x64'`, `'arm64'`).
- * @returns The archive file name matching the target platform.
- */
-export function getStandaloneAssetName(platform = process.platform, arch = process.arch): string {
-  if (platform === 'win32') {
-    return 'dsh-tui-standalone-win-x64.zip'
-  }
-  if (platform === 'darwin') {
-    return arch === 'arm64'
-      ? 'dsh-tui-standalone-darwin-arm64.tar.gz'
-      : 'dsh-tui-standalone-darwin-x64.tar.gz'
-  }
-  return arch === 'arm64'
-    ? 'dsh-tui-standalone-linux-arm64.tar.gz'
-    : 'dsh-tui-standalone-linux-x64.tar.gz'
-}
+// Release-asset naming lives in a dependency-free helper (unit-testable without
+// loading the full updater runtime); re-exported for existing callers/scripts.
+import { getStandaloneAssetName } from './utils/standaloneAssetName.js'
+export { getStandaloneAssetName }
 
 /** Options for {@link fetchGithubLatestRelease} — injectable for tests. */
 export interface GithubReleaseQuery {

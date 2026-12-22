@@ -8,7 +8,7 @@
  */
 import { chmodSync, existsSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join, win32 } from 'node:path'
 import type { IPty } from 'node-pty'
 import { homedir, userInfo } from 'node:os'
 import type { WebSocket } from 'ws'
@@ -145,9 +145,48 @@ export interface TerminalOpenResult {
  * fallback rather than `/bin/bash` (which would ignore a fish/zsh setup).
  * @returns the shell path to spawn.
  */
+export function resolveWindowsDefaultShell(
+  env: NodeJS.ProcessEnv = process.env,
+  exists: (path: string) => boolean = existsSync,
+): string {
+  const pathValue = env.PATH ?? env.Path ?? ''
+  const directories = pathValue.split(';').map(entry => entry.trim().replace(/^"|"$/g, '')).filter(entry => entry.length > 0)
+  const find = (name: string): string | undefined => {
+    for (const directory of directories) {
+      const candidate = win32.join(directory, name)
+      if (exists(candidate)) return candidate
+    }
+    return undefined
+  }
+  const programFiles = env.ProgramFiles ?? env.PROGRAMFILES ?? 'C:\\Program Files'
+  const pwshInstall = win32.join(programFiles, 'PowerShell', '7', 'pwsh.exe')
+  if (exists(pwshInstall)) return pwshInstall
+  const pwshOnPath = find('pwsh.exe')
+  if (pwshOnPath !== undefined) return pwshOnPath
+  const systemRoot = env.SystemRoot ?? env.SYSTEMROOT ?? 'C:\\Windows'
+  const powershellInstall = win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  if (exists(powershellInstall)) return powershellInstall
+  const powershellOnPath = find('powershell.exe')
+  if (powershellOnPath !== undefined) return powershellOnPath
+  const comspec = env.ComSpec?.trim() ?? env.COMSPEC?.trim() ?? ''
+  if (comspec !== '') return comspec
+  const cmdInstall = win32.join(systemRoot, 'System32', 'cmd.exe')
+  return exists(cmdInstall) ? cmdInstall : 'cmd.exe'
+}
+
+/** Resolve the per-platform default login shell (pure, injectable for tests). */
+export function resolveDefaultShell(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  exists: (path: string) => boolean = existsSync,
+): string {
+  if (platform === 'win32') return resolveWindowsDefaultShell(env, exists)
+  return env.SHELL?.trim() || userInfo().shell || '/bin/bash'
+}
+
+/** Default login shell for the running platform (pwsh.exe → powershell.exe → cmd.exe on Windows). */
 export function defaultShell(): string {
-  if (process.platform === 'win32') return process.env.COMSPEC ?? 'powershell.exe'
-  return process.env.SHELL?.trim() || userInfo().shell || '/bin/bash'
+  return resolveDefaultShell()
 }
 
 /** Clamp the client's grid into a range a PTY accepts. */

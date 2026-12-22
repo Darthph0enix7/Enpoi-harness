@@ -104,10 +104,22 @@ function isBinary(data: Buffer): boolean {
   return data.includes(0)
 }
 
+const WINDOWS_RESERVED_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/iu
+const WINDOWS_INVALID_SEGMENT = /[<>:"|?*\u0000-\u001f]/u
+
+/** Whether one path segment is portable to Windows (reserved names, ADS, trailing dot/space). */
+export function isPortableWindowsName(segment: string): boolean {
+  if (segment === '' || segment === '.' || segment === '..') return false
+  if (segment.includes('/') || segment.includes('\\')) return false
+  if (WINDOWS_INVALID_SEGMENT.test(segment)) return false
+  if (/[. ]$/u.test(segment)) return false
+  return !WINDOWS_RESERVED_NAME.test(segment)
+}
+
 function safeRelative(path: string): boolean {
   if (path === '' || path.startsWith('/') || path.startsWith('\\')) return false
   const parts = path.split('/')
-  return parts.every(part => part !== '' && part !== '.' && part !== '..')
+  return parts.every(part => isPortableWindowsName(part))
 }
 
 function listFiles(root: string): string[] {
@@ -277,7 +289,25 @@ export function readSkillTrees(roots: SkillRoots): SkillRead {
 }
 
 function safeName(name: string): string {
-  return name.replace(/[^A-Za-z0-9._-]/gu, '_') || 'skill'
+  let safe = name.replace(/[^A-Za-z0-9._-]/gu, '_').replace(/[. ]+$/gu, '')
+  if (safe === '' || safe === '.' || safe === '..') safe = 'skill'
+  if (WINDOWS_RESERVED_NAME.test(safe)) safe = `_${safe}`
+  return safe
+}
+
+/** Refuse a case-insensitive collision with a different-cased sibling already in `root`. */
+function assertPortableTarget(userRoot: string, targetBase: string): void {
+  let entries: string[]
+  try {
+    entries = readdirSync(userRoot)
+  } catch {
+    return
+  }
+  const folded = targetBase.toLowerCase()
+  const collision = entries.find(entry => entry !== targetBase && entry.toLowerCase() === folded)
+  if (collision !== undefined) {
+    throw new Error(`skill name "${targetBase}" collides case-insensitively with existing "${collision}"`)
+  }
 }
 
 /**
@@ -292,7 +322,9 @@ export function writeSkillTree(userRoot: string, value: SkillTreeValue): void {
   const name = safeName(value.name)
   const stamp = `${String(process.pid)}-${String(Date.now())}-${Math.random().toString(36).slice(2, 8)}`
   if (value.flat === true) {
-    const target = join(userRoot, `${name}.md`)
+    const targetBase = `${name}.md`
+    assertPortableTarget(userRoot, targetBase)
+    const target = join(userRoot, targetBase)
     const temp = join(userRoot, `.sync-${name}-${stamp}.md`)
     const file = value.files[0]
     if (file === undefined || !safeRelative(file.path)) throw new Error('invalid flat skill file')
@@ -300,16 +332,34 @@ export function writeSkillTree(userRoot: string, value: SkillTreeValue): void {
     renameSync(temp, target)
     return
   }
-  const target = join(userRoot, name)
-  const temp = join(userRoot, `.sync-${name}-${stamp}`)
-  mkdirSync(temp, { recursive: true, mode: 0o700 })
+  assertPortableTarget(userRoot, name)
+  const validated: { parts: string[]; bytes: Buffer }[] = []
+  const filesSeen = new Set<string>()
+  const dirsSeen = new Set<string>()
   let total = 0
   for (const file of value.files) {
     if (!safeRelative(file.path)) throw new Error(`invalid skill path ${file.path}`)
+    const parts = file.path.split('/')
+    const folded = file.path.toLowerCase()
+    if (filesSeen.has(folded) || dirsSeen.has(folded)) {
+      throw new Error(`skill path "${file.path}" collides case-insensitively inside the tree`)
+    }
+    for (let index = 1; index < parts.length; index += 1) {
+      const prefix = parts.slice(0, index).join('/').toLowerCase()
+      if (filesSeen.has(prefix)) throw new Error(`skill path "${file.path}" collides with a file used as a directory`)
+      dirsSeen.add(prefix)
+    }
+    filesSeen.add(folded)
     const bytes = decode(file)
     total += bytes.byteLength
     if (bytes.byteLength > SKILL_FILE_MAX_BYTES || total > SKILL_TREE_MAX_BYTES) throw new Error('skill tree exceeds the size cap')
-    const destination = join(temp, ...file.path.split('/'))
+    validated.push({ parts, bytes })
+  }
+  const target = join(userRoot, name)
+  const temp = join(userRoot, `.sync-${name}-${stamp}`)
+  mkdirSync(temp, { recursive: true, mode: 0o700 })
+  for (const { parts, bytes } of validated) {
+    const destination = join(temp, ...parts)
     mkdirSync(join(destination, '..'), { recursive: true, mode: 0o700 })
     writeFileSync(destination, bytes, { mode: 0o600 })
   }

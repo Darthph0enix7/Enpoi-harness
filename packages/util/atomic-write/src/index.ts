@@ -18,7 +18,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes } from 'node:crypto'
-import { link, lstat, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { link, lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { readFileSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -373,17 +373,46 @@ export interface FileLockOptions {
  */
 async function createLockRecord(lockPath: string): Promise<void> {
   const temp = `${lockPath}.${randomBytes(6).toString('hex')}.tmp`
+  const record = `${process.pid} ${PROCESS_LOCK_NONCE}\n`
   try {
-    await writeFile(temp, `${process.pid} ${PROCESS_LOCK_NONCE}\n`, { mode: 0o600, flag: 'wx' })
-    await link(temp, lockPath)
-    // Record ownership in the same continuation as the successful link, so a
-    // contender in this process never reads our fresh record as stale residue.
+    await writeFile(temp, record, { mode: 0o600, flag: 'wx' })
+    try {
+      await link(temp, lockPath)
+    } catch (error) {
+      // Filesystems without hard links (exFAT/FAT/removable/media shares) or
+      // Windows link denials fall back to an exclusive create of the same
+      // complete record. EEXIST from `wx` remains the contention signal.
+      if (!LOCK_LINK_FALLBACK_ERRORS.has((error as NodeJS.ErrnoException | null)?.code ?? '')) throw error
+      await createExclusiveLockRecord(lockPath, record)
+    }
+    // Record ownership in the same continuation as the successful publish, so
+    // a contender in this process never reads our fresh record as stale residue.
     heldByThisProcess.add(lockPath)
   } finally {
     await rm(temp, { force: true }).catch((error: unknown) => {
       // A temp this call could not create has nothing to remove.
       void error
     })
+  }
+}
+
+/** `link()` errors that mean the filesystem cannot publish a hard link, not contention. */
+const LOCK_LINK_FALLBACK_ERRORS: ReadonlySet<string> = new Set(['EPERM', 'EXDEV', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'])
+
+/**
+ * Publish the lock with an exclusive create (`wx`) when hard links are
+ * unavailable. Returns the same contention signal (`EEXIST`) and preserves the
+ * complete `<pid> <nonce>\n` owner record so stale-lock reclaim works unchanged.
+ */
+async function createExclusiveLockRecord(lockPath: string, record: string): Promise<void> {
+  const handle = await open(lockPath, 'wx', 0o600)
+  let written = false
+  try {
+    await handle.writeFile(record, 'utf8')
+    written = true
+  } finally {
+    await handle.close().catch(() => undefined)
+    if (!written) await rm(lockPath, { force: true }).catch(() => undefined)
   }
 }
 

@@ -994,6 +994,9 @@ function planGroupAction(catalog, attached, action, groupId, seat) {
 
 // src/plan.ts
 import { isSkillName } from "@deepseek-ai/dsh-skill";
+function defaultScriptLanguages(platform = process.platform) {
+  return Object.freeze(platform === "win32" ? ["pwsh", "node", "python"] : ["bash", "node", "python"]);
+}
 var DEFAULT_TOOL_OPTIMIZATION_SETTINGS = Object.freeze({
   enabled: true,
   trigger: "after-fold",
@@ -1012,7 +1015,7 @@ var DEFAULT_TOOL_OPTIMIZATION_SETTINGS = Object.freeze({
   firstByteTimeoutMs: 1e4,
   idleTimeoutMs: 1e4,
   failoverRounds: 2,
-  languages: Object.freeze(["bash", "node", "python"]),
+  languages: defaultScriptLanguages(),
   analysisMaxTokens: 8e3,
   analysisTimeoutMs: 6e4,
   analysisRoute: "",
@@ -2730,22 +2733,33 @@ function schemaStats(ctx2, agent) {
     return { count: 0, chars: 0 };
   }
 }
-function shellQuote(value) {
-  return `'${value.replaceAll("'", "'\\''")}'`;
+function scriptShellDialect(platform = process.platform) {
+  return platform === "win32" ? "pwsh" : "bash";
 }
-function scriptCommand(language, body) {
+function scriptToolName(platform = process.platform) {
+  return scriptShellDialect(platform);
+}
+function shellQuote(value, dialect = scriptShellDialect()) {
+  return dialect === "pwsh" ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\\''")}'`;
+}
+function scriptCommand(language, body, platform = process.platform) {
+  const dialect = scriptShellDialect(platform);
+  const quote = (value) => shellQuote(value, dialect);
   switch (language.toLowerCase()) {
     case "bash":
     case "sh":
     case "shell":
       return { command: body };
+    case "pwsh":
+    case "powershell":
+      return { command: body };
     case "node":
     case "javascript":
     case "js":
-      return { command: `node --input-type=module -e ${shellQuote(body)}` };
+      return { command: `node --input-type=module -e ${quote(body)}` };
     case "python":
     case "python3":
-      return { command: `python3 -c ${shellQuote(body)}` };
+      return { command: `${platform === "win32" ? "py -3" : "python3"} -c ${quote(body)}` };
     default:
       return { error: `unsupported script language "${language}"` };
   }
@@ -3529,6 +3543,7 @@ function apply(ctx2, _config = {}, seams = {}) {
       if (script === void 0) return { ok: false, name: name2, text: "", reason: `session script "${name2}" not found` };
       store.markScriptUsed(agent, name2);
       const built = scriptCommand(script.language, script.body);
+      const toolName = scriptToolName();
       if ("error" in built) return { ok: false, name: name2, text: "", reason: built.error };
       const toolsService = storeCtx.get("tools");
       if (typeof toolsService?.execute !== "function") return { ok: false, name: name2, text: "", reason: "tool execution service is unavailable" };
@@ -3536,7 +3551,7 @@ function apply(ctx2, _config = {}, seams = {}) {
         const batch = await toolsService.execute({
           calls: [{
             id: `script-${String(now())}-${Math.random().toString(36).slice(2)}`,
-            name: "bash",
+            name: toolName,
             arguments: JSON.stringify({ command: built.command })
           }],
           signal: exec?.signal ?? new AbortController().signal,
@@ -3686,5 +3701,9 @@ export {
   SESSION_SKILL_PROVIDER,
   apply,
   inject,
-  name
+  name,
+  scriptCommand,
+  scriptShellDialect,
+  scriptToolName,
+  shellQuote
 };

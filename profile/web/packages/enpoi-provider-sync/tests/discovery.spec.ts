@@ -1793,3 +1793,13 @@ describe('manual full refresh', () => {
     expect(answer.routes[0]).toMatchObject({ removed: ['overlay-gone'], modelCount: 1 })
   })
 })
+
+describe('Windows home resolution preference', () => {
+  it('prefers USERPROFILE over HOME on win32 and keeps HOME on POSIX', async () => {
+    const { resolveDshHome } = await import('../src/index.ts')
+    expect(resolveDshHome({ HOME: 'C:\\Users\\home', USERPROFILE: 'C:\\Users\\profile' }, 'win32'))
+      .toBe(join('C:\\Users\\profile', '.dsh'))
+    expect(resolveDshHome({ HOME: '/users/home', USERPROFILE: '/users/profile' }, 'linux'))
+      .toBe(join('/users/home', '.dsh'))
+  })
+})

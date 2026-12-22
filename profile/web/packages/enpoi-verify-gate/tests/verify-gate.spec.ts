@@ -531,3 +531,21 @@ describe('plugin wiring', () => {
     expect(h.followups).toHaveLength(1)
   })
 })
+
+describe('PowerShell failure text', () => {
+  it('recognizes PowerShell error records and native command failures', async () => {
+    const { FAILURE_TEXT_PATTERN } = await import('../src/verify.ts')
+    for (const line of [
+      'Get-ChildItem : Cannot find path C:\\missing',
+      'CategoryInfo          : ObjectNotFound: (C:\\missing:String) [Get-ChildItem], ItemNotFoundException',
+      'FullyQualifiedErrorId : PathNotFound,Microsoft.PowerShell.Commands.GetChildItemCommand',
+      'At line:1 char:1',
+      'The term \'nope\' is not recognized as the name of a cmdlet, function, script file, or operable program.',
+      'ParserError: Unexpected token',
+      'Remove-Item : Access is denied',
+    ]) {
+      expect(FAILURE_TEXT_PATTERN.test(line), line).toBe(true)
+    }
+    expect(FAILURE_TEXT_PATTERN.test('Get-ChildItem succeeded')).toBe(false)
+  })
+})

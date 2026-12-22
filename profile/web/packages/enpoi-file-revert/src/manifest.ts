@@ -7,8 +7,11 @@
 import { mkdir, readFile, appendFile } from 'node:fs/promises'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { homedir } from 'node:os'
 
-const LOG_DIR = join(process.env.HOME ?? '', '.dsh', 'logs')
+const LOG_DIR = process.env.DSH_HOME !== undefined && process.env.DSH_HOME !== ''
+  ? join(process.env.DSH_HOME, 'logs')
+  : join(homedir(), '.dsh', 'logs')
 /** Best-effort diagnostics (never throws; the plugin context has no logger). */
 function diag(line: string): void {
   try {

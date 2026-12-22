@@ -36,6 +36,7 @@ export const PREBUILT_ORT_PLATFORMS: readonly string[] = [
   'darwin-x64',
   'darwin-arm64',
   'win32-x64',
+  'win32-arm64',
 ]
 
 /** SIMD names the tier policy understands. */
@@ -184,21 +185,59 @@ export interface WindowsCimReport {
   cpu?: { Name?: string; NumberOfCores?: number; NumberOfLogicalProcessors?: number }[]
   memory?: { TotalVisibleMemorySizeKB?: number; FreePhysicalMemoryKB?: number; TotalPhysicalMemory?: number }
   disk?: { FreeSpace?: number }[]
+  /** Feature names probed alongside the CIM facts (`IsProcessorFeaturePresent` + runtime intrinsics). */
+  simd?: string[]
+  /** Raw `PF_*` feature ids, accepted from older/injected fixtures. */
+  features?: number[]
+}
+
+/**
+ * `IsProcessorFeaturePresent` ids mapped to the tier policy's SIMD names.
+ * Only features the Win32 API actually reports are listed: FMA has no
+ * dedicated `PF_*` id and is therefore probed separately (and honestly,
+ * without a positive guess) by the Windows hardware script.
+ */
+export const WINDOWS_PROCESSOR_FEATURES: Readonly<Record<number, string>> = {
+  37: 'sse4_1',
+  38: 'sse4_2',
+  39: 'avx',
+  40: 'avx2',
+  41: 'avx512f',
+}
+
+/** Map Windows processor-feature ids and runtime-reported names to known SIMD names. */
+export function parseWindowsSimdFeatures(features: readonly number[] = [], runtime: readonly string[] = []): string[] {
+  const names = new Set<string>()
+  for (const feature of features) {
+    const name = WINDOWS_PROCESSOR_FEATURES[feature]
+    if (name !== undefined) names.add(name)
+  }
+  for (const name of runtime) {
+    if (KNOWN_SIMD.includes(name)) names.add(name)
+  }
+  return [...names].sort()
 }
 
 /** Build Windows facts from the CIM JSON. Sizes are bytes unless the key says KB. */
-export function parseWindowsCim(report: WindowsCimReport, _arch: string, simd: readonly string[] = []): Pick<HardwareInfo, 'cpu' | 'cores' | 'threads' | 'simd' | 'ramTotalMB' | 'ramAvailMB' | 'diskFreeMB'> {
+export function parseWindowsCim(report: WindowsCimReport, arch: string, simd: readonly string[] = []): Pick<HardwareInfo, 'cpu' | 'cores' | 'threads' | 'simd' | 'ramTotalMB' | 'ramAvailMB' | 'diskFreeMB'> {
   const cpu = report.cpu?.[0]
   const cores = Number(cpu?.NumberOfCores) || Number(cpu?.NumberOfLogicalProcessors) || 1
   const threads = Number(cpu?.NumberOfLogicalProcessors) || cores
   const totalKb = Number(report.memory?.TotalVisibleMemorySizeKB) || (Number(report.memory?.TotalPhysicalMemory) || 0) / 1024
   const freeKb = Number(report.memory?.FreePhysicalMemoryKB) || 0
   const diskBytes = Number(report.disk?.[0]?.FreeSpace) || 0
+  const names = new Set<string>(simd)
+  for (const name of parseWindowsSimdFeatures(report.features ?? [], report.simd ?? [])) names.add(name)
+  // ARM64 mandates Advanced SIMD; x64 does not get NEON inferred.
+  if (normalizeArch(arch) === 'arm64') {
+    names.add('neon')
+    names.add('asimd')
+  }
   return {
     cpu: cpu?.Name ?? 'unknown CPU',
     cores,
     threads,
-    simd: [...simd].sort(),
+    simd: [...names].sort(),
     ramTotalMB: Math.round(totalKb / 1024),
     ramAvailMB: Math.round(freeKb / 1024),
     diskFreeMB: Math.round(diskBytes / 1024 / 1024),
@@ -272,17 +311,42 @@ export async function probeHardware(overrides: Partial<ProbeIo> = {}): Promise<H
       detectedAt: io.now(),
     }
   }
-  // Windows: one PowerShell call returns the CIM facts as JSON.
+  // Windows: one PowerShell call returns the CIM facts, the free space of the
+  // volume hosting DSH_HOME (not a hardcoded system drive), and honest SIMD
+  // feature probes (P/Invoke IsProcessorFeaturePresent, plus the .NET intrinsic
+  // FMA probe when the host PowerShell exposes it). Every probe fails open.
+  const modelVolume = /^([A-Za-z]:)/.exec(modelRoot)?.[1]?.toUpperCase() ?? ''
   const script = [
     '[Console]::OutputEncoding=[Text.Encoding]::UTF8;',
     '$cpu=Get-CimInstance Win32_Processor|Select-Object Name,NumberOfCores,NumberOfLogicalProcessors;',
     '$os=Get-CimInstance Win32_OperatingSystem|Select-Object @{n="TotalVisibleMemorySizeKB";e={$_.TotalVisibleMemorySize}},@{n="FreePhysicalMemoryKB";e={$_.FreePhysicalMemory}};',
-    '$disk=Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID=\'" + $env:SystemDrive + "\'")|Select-Object FreeSpace;',
-    '@{cpu=@($cpu);memory=$os;disk=@($disk)}|ConvertTo-Json -Depth 5',
+    `$drive='${modelVolume}'; if($drive -eq ''){$drive=$env:SystemDrive};`,
+    '$disk=Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID=\'" + $drive + "\'")|Select-Object FreeSpace;',
+    '$simd=@();',
+    "try{Add-Type -Namespace Dsh -Name Native -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern bool IsProcessorFeaturePresent(uint feature);' -ErrorAction Stop;foreach($p in @(@(37,'sse4_1'),@(38,'sse4_2'),@(39,'avx'),@(40,'avx2'),@(41,'avx512f'))){if([Dsh.Native]::IsProcessorFeaturePresent([uint32]$p[0])){$simd+=$p[1]}}}catch{};try{if([System.Runtime.Intrinsics.X86.Fma]::IsSupported){$simd+='fma'}}catch{};",
+    '@{cpu=@($cpu);memory=$os;disk=@($disk);simd=@($simd)}|ConvertTo-Json -Depth 5',
   ].join(' ')
   const raw = await execOrEmpty(io, 'powershell', ['-NoProfile', '-NonInteractive', '-Command', script])
-  const report = raw.trim() === '' ? {} : JSON.parse(raw) as WindowsCimReport
+  let report: WindowsCimReport = {}
+  if (raw.trim() !== '') {
+    try {
+      const parsed: unknown = JSON.parse(raw.replace(/^\uFEFF/, ''))
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) report = parsed as WindowsCimReport
+    } catch {
+      report = {}
+    }
+  }
   const win = parseWindowsCim(report, io.arch)
+  // Windows PowerShell 5.1 (.NET Framework) cannot expose the FMA intrinsic;
+  // when AVX2 was detected but FMA is still unknown, try pwsh (.NET) once for a
+  // real `Fma.IsSupported` reading. Never infer FMA from AVX2.
+  if (normalizeArch(io.arch) === 'x64' && win.simd.includes('avx2') && !win.simd.includes('fma')) {
+    const fma = await execOrEmpty(io, 'pwsh', [
+      '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+      'try { if ([System.Runtime.Intrinsics.X86.Fma]::IsSupported) { "fma" } } catch {}',
+    ])
+    if (fma.trim() === 'fma') win.simd = [...new Set([...win.simd, 'fma'])].sort()
+  }
   return {
     os: io.platform,
     arch: normalizeArch(io.arch),

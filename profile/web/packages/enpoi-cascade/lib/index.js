@@ -1,10 +1,11 @@
 // src/index.ts
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { homedir } from "node:os";
 var name = "enpoi-cascade";
 function diag(line) {
   try {
-    const home = process.env.DSH_HOME ?? process.env.HOME ?? "/tmp";
+    const home = process.env.DSH_HOME ?? homedir();
     const dir = home.endsWith(".dsh") ? home : join(home, ".dsh");
     mkdirSync(join(dir, "logs"), { recursive: true });
     appendFileSync(join(dir, "logs", "enpoi-cascade.log"), `${(/* @__PURE__ */ new Date()).toISOString()} ${line}

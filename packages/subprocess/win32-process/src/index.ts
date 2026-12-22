@@ -19,9 +19,13 @@ export type {
   Win32ProcessBindings,
 } from './ffi.ts'
 export {
+  buildBatchCommandLine,
   closeHandleChecked,
   drainPipe,
   isJobEmpty,
+  isWindowsBatchFile,
+  quoteArg,
+  quoteBatchArgument,
   pollProcessExit,
   probeCurrentTokenJobSupport,
   spawnInheritedJobProcess,

@@ -6,6 +6,7 @@ import {
   CircuitOpenError,
   EmbedRequestTimeoutError,
   SidecarSupervisor,
+  createWindowsRssProbe,
   type EmbedderChild,
   type SupervisorOptions,
 } from '../src/index.ts'
@@ -362,5 +363,27 @@ describe('SidecarSupervisor crash diagnostics and half-open circuit (doc 120 A4)
     expect(supervisor.status().state).toBe('indexing')
     supervisor.setIndexing(false)
     expect(supervisor.status().state).toBe('ready')
+  })
+})
+
+describe('createWindowsRssProbe', () => {
+  it('caches within the interval, refreshes after it, and bounds timeouts/errors', async () => {
+    let calls = 0
+    let now = 0
+    const probe = createWindowsRssProbe(async () => {
+      calls += 1
+      return String(1024 * 1024 * 256)
+    }, { minIntervalMs: 5000, now: () => now })
+    await expect(probe(99)).resolves.toBe(256)
+    await expect(probe(99)).resolves.toBe(256)
+    expect(calls).toBe(1)
+    now = 5000
+    await expect(probe(99)).resolves.toBe(256)
+    expect(calls).toBe(2)
+
+    const hanging = createWindowsRssProbe(() => new Promise<string>(() => {}), { timeoutMs: 15 })
+    await expect(hanging(7)).resolves.toBeUndefined()
+    const failing = createWindowsRssProbe(async () => { throw new Error('nope') }, {})
+    await expect(failing(8)).resolves.toBeUndefined()
   })
 })

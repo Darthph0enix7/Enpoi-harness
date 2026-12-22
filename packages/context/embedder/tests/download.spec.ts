@@ -198,3 +198,40 @@ describe('model directory and GC', () => {
     expect((await readdir(root)).sort()).toEqual([keep])
   })
 })
+
+describe('renameWithRetry', () => {
+  it('retries transient Windows rename errors and succeeds', async () => {
+    const { renameWithRetry } = await import('../src/download.ts')
+    let attempts = 0
+    await renameWithRetry('a', 'b', {
+      platform: 'win32',
+      initialDelayMs: 1,
+      maxDelayMs: 2,
+      renameImpl: async () => {
+        attempts += 1
+        if (attempts < 3) {
+          const error = new Error('busy') as NodeJS.ErrnoException
+          error.code = attempts === 1 ? 'EPERM' : 'EBUSY'
+          throw error
+        }
+      },
+    })
+    expect(attempts).toBe(3)
+  })
+
+  it('does not retry non-transient errors or non-Windows hosts', async () => {
+    const { renameWithRetry } = await import('../src/download.ts')
+    let attempts = 0
+    const impl = async (): Promise<void> => {
+      attempts += 1
+      const error = new Error('nope') as NodeJS.ErrnoException
+      error.code = 'EPERM'
+      throw error
+    }
+    await expect(renameWithRetry('a', 'b', { platform: 'win32', retries: 1, initialDelayMs: 1, renameImpl: impl })).rejects.toThrow('nope')
+    expect(attempts).toBe(2)
+    attempts = 0
+    await expect(renameWithRetry('a', 'b', { platform: 'linux', renameImpl: impl })).rejects.toThrow('nope')
+    expect(attempts).toBe(1)
+  })
+})

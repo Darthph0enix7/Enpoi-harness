@@ -405,13 +405,23 @@ describe('runner launch inputs', () => {
     expect(probed).toEqual([
       'C:\\target\\bash.com',
       'C:\\target\\bash.exe',
+      'C:\\target\\bash.bat',
+      'C:\\target\\bash.cmd',
       'C:\\target\\relative\\bash.com',
       'C:\\target\\relative\\bash.exe',
+      'C:\\target\\relative\\bash.bat',
+      'C:\\target\\relative\\bash.cmd',
       'C:\\semi;colon\\bash.com',
       'C:\\semi;colon\\bash.exe',
+      'C:\\semi;colon\\bash.bat',
+      'C:\\semi;colon\\bash.cmd',
       'C:\\tools\\git\\bin\\bash.com',
       'C:\\tools\\git\\bin\\bash.exe',
     ])
+    expect(resolveWindowsExecutable('npx', 'C:\\target', { PATH: 'C:\\node' },
+      candidate => candidate === 'C:\\node\\npx.cmd')).toBe('C:\\node\\npx.cmd')
+    expect(resolveWindowsExecutable('tool.bat', 'C:\\target', {},
+      candidate => candidate === 'C:\\target\\tool.bat')).toBe('C:\\target\\tool.bat')
 
     expect(resolveWindowsExecutable('local.exe', 'C:\\target', {}, candidate =>
       candidate === 'C:\\target\\local.exe')).toBe('C:\\target\\local.exe')
@@ -995,5 +1005,57 @@ describe('Windows Job runner protocol owner', () => {
     const noSelection = new FakeRunnerHost()
     await reportSpawnRunnerFailure(undefined, new Error('no selector'), hostArgument(noSelection))
     expect(noSelection.exitCode).toBe(127)
+  })
+})
+
+
+describe('Windows batch trampoline launch', () => {
+  it('routes a resolved .cmd target through cmd.exe /d /s /c with escaped arguments', async () => {
+    const host = new FakeRunnerHost()
+    const spawn = vi.fn(() => ({ pid: 123, process: 10n as NativePtr, job: 20n as NativePtr }))
+    const resolve = vi.fn((name: string) => {
+      const folded = name.toLowerCase()
+      if (folded === 'npx' || folded.endsWith('npx.cmd')) return 'C:\\node\\npx.cmd'
+      if (folded === 'cmd.exe' || folded.endsWith('\\cmd.exe')) return 'C:\\Windows\\System32\\cmd.exe'
+      return undefined
+    })
+    const native = internals({ spawnCurrentTokenJobProcess: spawn, resolveWindowsExecutable: resolve as never })
+    await runWindows(host, native, {
+      type: 'start',
+      cwd: 'C:\\target',
+      env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe' },
+    }, ['npx', '--yes', 'a&b|c', '100%', 'say "hi"'])
+    expect(spawn).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      applicationName: 'C:\\Windows\\System32\\cmd.exe',
+      command: 'C:\\Windows\\System32\\cmd.exe',
+      args: [],
+    }))
+    const calls = spawn.mock.calls as unknown as Array<[unknown, { commandLine: string }]>
+    const call = calls[0]?.[1] as { commandLine: string }
+    expect(call.commandLine).toContain(' /d /s /c ""C:\\node\\npx.cmd" "--yes" "a^&b^|c" "100%%" ')
+    expect(call.commandLine).toContain('"say \\"hi\\""')
+    expect(call.commandLine).not.toContain('shell')
+  })
+
+  it('prefers ComSpec, then SystemRoot, then cmd.exe for batch launches', async () => {
+    for (const [env, expected] of [
+      [{ ComSpec: 'D:\\cmd.exe', SystemRoot: 'C:\\Windows' }, 'D:\\cmd.exe'],
+      [{ SystemRoot: 'C:\\Windows' }, 'C:\\Windows\\System32\\cmd.exe'],
+      [{}, 'cmd.exe'],
+    ] as const) {
+      const host = new FakeRunnerHost()
+      const spawn = vi.fn(() => ({ pid: 123, process: 10n as NativePtr, job: 20n as NativePtr }))
+      const native = internals({
+        spawnCurrentTokenJobProcess: spawn,
+        resolveWindowsExecutable: vi.fn((name: string) =>
+          name === 'shim' || name.endsWith('shim.bat') || name.endsWith('shim.cmd') ? 'C:\\bin\\shim.bat' : undefined) as never,
+      })
+      await runWindows(host, native, { type: 'start', cwd: 'C:\\target', env }, ['shim'])
+      const calls = spawn.mock.calls as unknown as Array<[unknown, { applicationName: string; commandLine: string }]>
+      const call = calls[0]?.[1] as { applicationName: string; commandLine: string }
+      expect(call.applicationName).toBe(expected)
+      expect(call.commandLine).toContain('C:\\bin\\shim.bat')
+      expect(call.commandLine).toContain('/d /s /c')
+    }
   })
 })

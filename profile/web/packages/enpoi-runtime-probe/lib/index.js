@@ -2,6 +2,7 @@
 import Schema from "@deepseek-ai/schemastery";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { homedir } from "node:os";
 var name = "enpoi-runtime-probe";
 var inject = [];
 var DEFAULT_FIRST_PROBE_DELAY_MS = 2e3;
@@ -12,7 +13,7 @@ var Config = Schema.object({
 });
 function diag(line) {
   try {
-    const home = process.env.DSH_HOME ?? process.env.HOME ?? "/tmp";
+    const home = process.env.DSH_HOME ?? homedir();
     const dir = join(home.endsWith(".dsh") ? home : join(home, ".dsh"), "logs");
     mkdirSync(dir, { recursive: true });
     appendFileSync(join(dir, "enpoi-runtime-probe.log"), `${(/* @__PURE__ */ new Date()).toISOString()} ${line}

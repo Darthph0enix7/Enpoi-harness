@@ -42,7 +42,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { join, dirname, basename, resolve, isAbsolute, relative } from 'node:path'
 import { homedir } from 'node:os'
-import { mkdir, rename, stat, writeFile, rm, open, readFile, readdir, access } from 'node:fs/promises'
+import { mkdir, rename, stat, writeFile, rm, open, readFile, readdir, access, cp } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { randomUUID, createHash } from 'node:crypto'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
@@ -52,6 +52,29 @@ import type { IncomingHttpHeaders } from 'node:http'
 
 export const name = 'enpoi-fs-ops'
 export const inject = ['webServer', 'sessions']
+
+const WINDOWS_RESERVED_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/iu
+
+/** Whether a name is a Windows reserved device name (including `CON.txt` etc.). */
+export function isWindowsReservedName(name: string): boolean {
+  return WINDOWS_RESERVED_NAME.test(name.trim())
+}
+
+/** Normalize path separators for the active platform (web clients may send either). */
+export function normalizePathSeparators(path: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? path.replace(/\//gu, '\\') : path.replace(/\\/gu, '/')
+}
+
+/** Rename with an EXDEV copy+unlink fallback (cross-volume moves on Windows/removables). */
+async function movePath(from: string, to: string): Promise<void> {
+  try {
+    await rename(from, to)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== 'EXDEV') throw error
+    await cp(from, to, { recursive: true, force: true })
+    await rm(from, { recursive: true, force: true })
+  }
+}
 
 /** Sidebar trash root resolved lazily against `$DSH_HOME` / `~/.dsh`. */
 function trashRoot(): string {
@@ -102,7 +125,7 @@ async function writeFileAtomic(target: string, bytes: Buffer, mode: number): Pro
     await handle.sync()
     await handle.close()
     handle = undefined
-    await rename(tmp, target)
+    await movePath(tmp, target)
   } catch (error) {
     if (handle !== undefined) await handle.close().catch(() => {})
     await rm(tmp, { force: true }).catch(() => {})
@@ -226,7 +249,7 @@ async function directoryExists(path: string): Promise<boolean> {
 /** Validate the payload's `name` as a kebab-case skill name. */
 function requireSkillName(payload: unknown): string {
   const name = requireString(payload, 'name')
-  if (!isSkillName(name)) {
+  if (!isSkillName(name) || isWindowsReservedName(name)) {
     throw new FsOpsError('bad-request', `invalid skill name "${name}": expected kebab-case ([a-z0-9]+(-[a-z0-9]+)*)`, 400)
   }
   return name
@@ -649,7 +672,7 @@ async function trashSkill(entry: SkillEntry): Promise<string> {
   const dest = join(dshHomePath('trash', 'skills'), `${Date.now()}-${randomUUID()}-${basename(entry.rootPath)}`)
   try {
     await mkdir(dirname(dest), { recursive: true })
-    await rename(entry.rootPath, dest)
+    await movePath(entry.rootPath, dest)
   } catch (error) {
     throw new FsOpsError('fs-error', `cannot delete skill "${entry.name}": ${error instanceof Error ? error.message : String(error)}`, 400)
   }
@@ -734,10 +757,11 @@ function requireString(payload: unknown, key: string): string {
 }
 
 function requireAbsolute(path: string): string {
-  if (!isAbsolute(path)) {
+  const normalized = normalizePathSeparators(path)
+  if (!isAbsolute(normalized)) {
     throw new FsOpsError('fs-error', `"${path}" is not an absolute path`, 400)
   }
-  return resolve(path)
+  return resolve(normalized)
 }
 
 /** Structural face of the settings service's document location. */
@@ -786,7 +810,7 @@ function requireWorkspacePath(
   sessions: { get?: (id: string) => { header?: { cwd?: string } } | undefined } | undefined,
   key = 'path',
 ): string {
-  const raw = requireString(payload, key)
+  const raw = normalizePathSeparators(requireString(payload, key))
   if (isAbsolute(raw)) return resolve(raw)
   return resolve(cwdOf(payload, sessions), raw)
 }
@@ -805,7 +829,8 @@ function optionalWorkspacePath(
 
 /** Validate a new entry name: no separators, no '..', not empty, not dot. */
 function requireValidName(name: string): string {
-  if (name === '' || name === '.' || name === '..' || name.includes('/') || name.includes('\\')) {
+  if (name === '' || name === '.' || name === '..' || name.includes('/') || name.includes('\\')
+    || name.includes(':') || /[. ]$/u.test(name) || isWindowsReservedName(name)) {
     throw new FsOpsError('bad-request', `invalid name "${name}"`, 400)
   }
   return name
@@ -911,7 +936,7 @@ export function apply(ctx: Context, config: FsOpsConfig): void {
       }
       try {
         await mkdir(dirname(to), { recursive: true })
-        await rename(from, to)
+        await movePath(from, to)
       } catch (error) {
         throw new FsOpsError('fs-error', `cannot rename "${from}" → "${to}": ${error instanceof Error ? error.message : String(error)}`, 400)
       }
@@ -930,7 +955,7 @@ export function apply(ctx: Context, config: FsOpsConfig): void {
       const destDir = join(trashRoot(), `${Date.now()}-${randomUUID()}-${basename(path)}`)
       try {
         await mkdir(dirname(destDir), { recursive: true })
-        await rename(path, destDir)
+        await movePath(path, destDir)
       } catch (error) {
         throw new FsOpsError('fs-error', `cannot delete "${path}": ${error instanceof Error ? error.message : String(error)}`, 400)
       }

@@ -333,3 +333,11 @@ it('lists the Jarvis seat tool groups and toggles one through enpoi-orchestratio
   expect(unknown.ok).toBe(false)
   if (!unknown.ok) expect(unknown.reason).toContain('not available')
 })
+
+it('defaults script-backed tools to the platform shell and rejects escaping paths', async () => {
+  const { defaultJarvisToolCommand, isPathWithin } = await import('../src/preset.ts')
+  expect(defaultJarvisToolCommand('win32')).toBe('pwsh')
+  expect(defaultJarvisToolCommand('linux')).toBe('bash')
+  expect(isPathWithin('C:\\tools', 'C:\\TOOLS\\x.cmd', 'win32')).toBe(true)
+  expect(isPathWithin('C:\\tools', 'C:\\tools\\..\\escape.cmd', 'win32')).toBe(false)
+})

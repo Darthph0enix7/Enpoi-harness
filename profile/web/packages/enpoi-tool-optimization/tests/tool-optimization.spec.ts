@@ -746,3 +746,31 @@ describe('tool optimization planner deadlines and failover (W102/w106)', () => {
     expect(calls.live).toBe(1)
   })
 })
+
+describe('platform-aware script dialect', () => {
+  it('uses bash on POSIX and pwsh on win32, with dialect-correct quoting', async () => {
+    const { shellQuote, scriptCommand, scriptToolName, scriptShellDialect } = await import('../src/index.ts')
+    const { defaultScriptLanguages } = await import('../src/plan.ts')
+    expect(scriptShellDialect('linux')).toBe('bash')
+    expect(scriptToolName('linux')).toBe('bash')
+    expect(scriptShellDialect('win32')).toBe('pwsh')
+    expect(scriptToolName('win32')).toBe('pwsh')
+    expect(shellQuote("it's", 'bash')).toBe("'it'\\''s'")
+    expect(shellQuote("it's", 'pwsh')).toBe("'it''s'")
+    expect(scriptCommand('node', "console.log('hi')", 'linux')).toEqual({
+      command: "node --input-type=module -e 'console.log('\\''hi'\\'')'",
+    })
+    expect(scriptCommand('node', "console.log('hi')", 'win32')).toEqual({
+      command: "node --input-type=module -e 'console.log(''hi'')'",
+    })
+    expect(scriptCommand('python', "print('hi')", 'linux')).toEqual({
+      command: "python3 -c 'print('\\''hi'\\'')'",
+    })
+    expect(scriptCommand('python', "print('hi')", 'win32')).toEqual({
+      command: "py -3 -c 'print(''hi'')'",
+    })
+    expect(scriptCommand('pwsh', 'Get-ChildItem', 'win32')).toEqual({ command: 'Get-ChildItem' })
+    expect(defaultScriptLanguages('linux')).toEqual(['bash', 'node', 'python'])
+    expect(defaultScriptLanguages('win32')).toEqual(['pwsh', 'node', 'python'])
+  })
+})

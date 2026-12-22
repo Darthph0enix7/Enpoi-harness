@@ -44,6 +44,44 @@ export function quoteArg(argument: string): string {
   return quoted + '"'
 }
 
+/** Whether a Windows path targets a batch script that CreateProcess cannot execute directly. */
+export function isWindowsBatchFile(path: string): boolean {
+  return /\.(?:cmd|bat)$/iu.test(path.trim())
+}
+
+const CMD_METACHARACTERS = /([\^&|<>()!])/gu
+
+/**
+ * Quote one argument for a `cmd.exe /d /s /c` batch trampoline while
+ * neutralizing cmd.exe metacharacters and percent expansion. The escaping is
+ * deliberately conservative: `%` becomes `%%`, embedded quotes follow
+ * CommandLineToArgvW parity, and `^ & | < > ( ) !` are caret-escaped so an
+ * argument can never break out into a second command (CVE-2024-27980 class).
+ */
+export function quoteBatchArgument(value: string): string {
+  const escapedQuotes = value.replace(/(\\*)"/gu, '$1$1\\"').replace(/(\\+)$/u, '$1$1')
+  return `"${escapedQuotes}"`.replace(/%/gu, '%%').replace(CMD_METACHARACTERS, '^$1')
+}
+
+/**
+ * Build a CVE-2024-27980-safe `cmd.exe /d /s /c` command line for a `.cmd`
+ * or `.bat` target. Never enables shell interpretation at the CreateProcess
+ * boundary; every target argument is quoted/escaped before cmd.exe sees it.
+ * @param batchPath - resolved `.cmd`/`.bat` path.
+ * @param args - target argv excluding argv[0].
+ * @param commandInterpreter - resolved cmd.exe (defaults to ComSpec).
+ * @returns the raw Win32 command line to hand to CreateProcess.
+ */
+export function buildBatchCommandLine(
+  batchPath: string,
+  args: readonly string[],
+  commandInterpreter: string = process.env.ComSpec?.trim() || 'cmd.exe',
+): string {
+  const batchLine = [batchPath, ...args].map(quoteBatchArgument).join(' ')
+  // `/s /c "..."`: cmd strips the outer pair and parses `batchLine` verbatim.
+  return `${quoteArg(commandInterpreter)} /d /s /c "${batchLine}"`
+}
+
 /**
  * Build the mutable command line accepted by CreateProcessAsUserW.
  * @param program - executable argv entry.
@@ -51,6 +89,10 @@ export function quoteArg(argument: string): string {
  * @returns joined Win32 command line.
  */
 export function buildCommandLine(program: string, args: readonly string[]): string {
+  // Restricted spawns pass lpApplicationName = NULL, so Windows finds the
+  // executable from the first token; a batch target is routed through the safe
+  // cmd.exe trampoline instead of being passed to CreateProcess directly.
+  if (isWindowsBatchFile(program)) return buildBatchCommandLine(program, args)
   return [program, ...args].map(quoteArg).join(' ')
 }
 
@@ -76,6 +118,8 @@ interface ProcessSpawnOptions {
   args: readonly string[]
   /** Existing child working directory. */
   cwd: string
+  /** Prebuilt raw command line (used by the Windows batch trampoline). */
+  commandLine?: string
 }
 
 /** Ordinary process creation inputs used by the local Win32 runner. */
@@ -239,7 +283,7 @@ export function spawnPipedProcess(
     const created = createRestrictedProcess(
       api,
       options,
-      buildCommandLine(options.command, options.args),
+      options.commandLine ?? buildCommandLine(options.command, options.args),
       0,
       startupInfo,
       processInfo,
@@ -533,7 +577,7 @@ export function spawnInheritedJobProcess(
   api: Win32ProcessBindings,
   options: RestrictedProcessSpawnOptions,
 ): SpawnedJobProcess {
-  const commandLine = buildCommandLine(options.command, options.args)
+  const commandLine = options.commandLine ?? buildCommandLine(options.command, options.args)
   return spawnJobProcess(api, options, () => inheritedStandardHandles(api, options.controlFileDescriptor), 'CreateProcessAsUserW', (startupInfo, processInfo) =>
     createRestrictedProcess(
       api,
@@ -555,7 +599,7 @@ export function spawnCurrentTokenJobProcess(
   api: CurrentTokenProcessBindings,
   options: CurrentTokenProcessSpawnOptions,
 ): SpawnedJobProcess {
-  const commandLine = buildCommandLine(options.command, options.args)
+  const commandLine = options.commandLine ?? buildCommandLine(options.command, options.args)
   const environment = encodeWindowsEnvironment(options.env)
   return spawnJobProcess(api, options, () => targetCarrierHandles(api, options.stdio), 'CreateProcessW', (startupInfo, processInfo) =>
     api.createProcessW(

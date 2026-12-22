@@ -52,6 +52,11 @@ export interface ToolOptimizationSettings {
   readonly analysisProposalTtlMs: number
 }
 
+/** Default session-script languages for the active platform. */
+export function defaultScriptLanguages(platform: NodeJS.Platform = process.platform): readonly string[] {
+  return Object.freeze(platform === 'win32' ? ['pwsh', 'node', 'python'] : ['bash', 'node', 'python'])
+}
+
 /** Shipped defaults; operator settings override each valid field. */
 export const DEFAULT_TOOL_OPTIMIZATION_SETTINGS: ToolOptimizationSettings = Object.freeze({
   enabled: true,
@@ -71,7 +76,7 @@ export const DEFAULT_TOOL_OPTIMIZATION_SETTINGS: ToolOptimizationSettings = Obje
   firstByteTimeoutMs: 10_000,
   idleTimeoutMs: 10_000,
   failoverRounds: 2,
-  languages: Object.freeze(['bash', 'node', 'python']),
+  languages: defaultScriptLanguages(),
   analysisMaxTokens: 8000,
   analysisTimeoutMs: 60_000,
   analysisRoute: '',

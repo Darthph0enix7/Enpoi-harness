@@ -13,6 +13,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { homedir } from 'node:os'
 
 export const name = 'enpoi-runtime-probe'
 
@@ -40,7 +41,7 @@ export const Config: Schema<Config> = Schema.object({
 /** File diagnostics — the Cordis logger only buffers (no console sink). */
 function diag(line: string): void {
   try {
-    const home = process.env.DSH_HOME ?? process.env.HOME ?? '/tmp'
+    const home = process.env.DSH_HOME ?? homedir()
     const dir = join(home.endsWith('.dsh') ? home : join(home, '.dsh'), 'logs')
     mkdirSync(dir, { recursive: true })
     appendFileSync(join(dir, 'enpoi-runtime-probe.log'), `${new Date().toISOString()} ${line}\n`)

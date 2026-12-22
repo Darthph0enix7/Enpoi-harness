@@ -1,6 +1,6 @@
 // src/index.ts
 import Schema from "@deepseek-ai/schemastery";
-import { homedir } from "node:os";
+import { homedir as homedir2 } from "node:os";
 import { dirname as dirname2, join as join4 } from "node:path";
 import { randomUUID as randomUUID2, createHash as createHash2 } from "node:crypto";
 import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync2 } from "node:fs";
@@ -56,7 +56,8 @@ var BlobStore = class {
 import { mkdir as mkdir2, readFile as readFile2, appendFile } from "node:fs/promises";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join as join2 } from "node:path";
-var LOG_DIR = join2(process.env.HOME ?? "", ".dsh", "logs");
+import { homedir } from "node:os";
+var LOG_DIR = process.env.DSH_HOME !== void 0 && process.env.DSH_HOME !== "" ? join2(process.env.DSH_HOME, "logs") : join2(homedir(), ".dsh", "logs");
 function diag(line) {
   try {
     mkdirSync(LOG_DIR, { recursive: true });
@@ -337,9 +338,18 @@ function evaluateBoundary(entry, target, currentSha) {
 }
 
 // src/executor.ts
-import { mkdir as mkdir3, readFile as readFile3, appendFile as appendFile2, writeFile as writeFile2, rename } from "node:fs/promises";
-import { join as join3, dirname } from "node:path";
+import { mkdir as mkdir3, readFile as readFile3, appendFile as appendFile2, writeFile as writeFile2, rename, cp, rm } from "node:fs/promises";
+import { join as join3, dirname, basename } from "node:path";
 import { randomUUID } from "node:crypto";
+async function movePath(from, to) {
+  try {
+    await rename(from, to);
+  } catch (error) {
+    if (error?.code !== "EXDEV") throw error;
+    await cp(from, to, { recursive: true, force: true });
+    await rm(from, { recursive: true, force: true });
+  }
+}
 var RevertExecutor = class {
   constructor(opts) {
     this.opts = opts;
@@ -378,14 +388,14 @@ var RevertExecutor = class {
     await mkdir3(dir, { recursive: true });
     const tmp = join3(dir, `.fr-tmp-${randomUUID()}`);
     await writeFile2(tmp, bytes);
-    await rename(tmp, targetPath);
+    await movePath(tmp, targetPath);
   }
   /** Move a file to the trash staging area; unique dest (uuid) prevents collisions. */
   async trash(targetPath, sessionId) {
     const destDir = join3(this.opts.trashRoot, sessionId, String(Date.now()));
     await mkdir3(destDir, { recursive: true });
-    const dest = join3(destDir, `${randomUUID()}-${targetPath.split("/").pop() ?? "file"}`);
-    await rename(targetPath, dest);
+    const dest = join3(destDir, `${randomUUID()}-${basename(targetPath) || "file"}`);
+    await movePath(targetPath, dest);
     return dest;
   }
   /**
@@ -667,7 +677,7 @@ var name = "enpoi-file-revert";
 var inject = ["tools", "fs", "sessions", "sessionPersistence", "timer"];
 function harnessHome() {
   const configured = process.env.DSH_HOME?.trim();
-  return configured !== void 0 && configured !== "" ? configured : join4(homedir(), ".dsh");
+  return configured !== void 0 && configured !== "" ? configured : join4(homedir2(), ".dsh");
 }
 function fileHistoryRoot() {
   return join4(harnessHome(), "file-history");

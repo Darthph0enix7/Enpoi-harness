@@ -467,10 +467,11 @@ export default EmbedderService
 
 export { SHIPPED_MODELS, catalogIndex, mergeCatalog, modelDirectoryName, selectArtifact } from './catalog.ts'
 export type { ArtifactVariant, ModelFile, ModelManifest, Pooling } from './catalog.ts'
-export { DownloadError, downloadModel, gcModels, modelDirectory, sha256File, verifyModelFile } from './download.ts'
+export { DownloadError, downloadModel, gcModels, modelDirectory, renameWithRetry, sha256File, verifyModelFile } from './download.ts'
 export type { DownloadOptions, DownloadResult } from './download.ts'
 export {
   PREBUILT_ORT_PLATFORMS,
+  WINDOWS_PROCESSOR_FEATURES,
   embeddingsRoot,
   hasPrebuiltOrt,
   parseCpuinfo,
@@ -479,6 +480,7 @@ export {
   parseMeminfo,
   parseSysctl,
   parseWindowsCim,
+  parseWindowsSimdFeatures,
   probeHardware,
 } from './hardware.ts'
 export type { HardwareInfo, WindowsCimReport } from './hardware.ts'
@@ -486,6 +488,6 @@ export { DEFAULT_TIER_POLICY, mergeTierPolicy, resolveThreads, resolveTier } fro
 export type { EmbeddingTier, TierDecision, TierOptions, TierPolicy } from './tier.ts'
 export { dequantize, quantizeNormalized, quantizedCosine, truncateAndNormalize } from './quantize.ts'
 export type { Int8Vector } from './quantize.ts'
-export { CircuitOpenError, EmbedRequestTimeoutError, SidecarExitedError, SidecarSupervisor } from './supervisor.ts'
-export type { EmbedderChild, EmbedderState, EmbedderStatus, SpawnChild, SupervisorOptions } from './supervisor.ts'
+export { CircuitOpenError, EmbedRequestTimeoutError, SidecarExitedError, SidecarSupervisor, createWindowsRssProbe } from './supervisor.ts'
+export type { EmbedderChild, EmbedderState, EmbedderStatus, SpawnChild, SupervisorOptions, WindowsRssProbeOptions } from './supervisor.ts'
 export type { EmbedKind, SidecarModel, SidecarReply, SidecarRequest } from './protocol.ts'

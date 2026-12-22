@@ -14,7 +14,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, watch, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, posix, resolve, win32 } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { JarvisMemory, searchOtherMemoryStore, JARVIS_MEMORY_FACT_MAX_CHARS } from './memory.ts'
 import { getJarvisSelfAdminService, registerJarvisAdminTools } from './admin-tools.ts'
@@ -57,8 +57,53 @@ export interface PresetScopeConfig {
 
 export function expandHomePath(path: string): string {
   if (path === '~') return homedir()
-  if (path.startsWith('~/')) return join(homedir(), path.slice(2))
+  if (path.startsWith('~/') || path.startsWith('~\\')) return join(homedir(), path.slice(2))
   return path
+}
+
+/** Shell dialect a Jarvis tool command line targets. */
+export type JarvisShellDialect = 'bash' | 'pwsh'
+
+/** Resolve the shell dialect from a command name and platform. */
+export function jarvisShellDialect(command: string, platform: NodeJS.Platform = process.platform): JarvisShellDialect {
+  const base = command.trim().toLowerCase().replace(/\\/gu, '/').split('/').pop()?.replace(/\.exe$/u, '') ?? ''
+  if (base === 'pwsh' || base === 'powershell') return 'pwsh'
+  if (base === 'bash' || base === 'sh') return 'bash'
+  return platform === 'win32' ? 'pwsh' : 'bash'
+}
+
+/** Quote one template value for the target dialect (`''` for PowerShell single quotes). */
+export function quoteShellValue(value: string, dialect: JarvisShellDialect): string {
+  return dialect === 'pwsh'
+    ? `'${value.replaceAll("'", "''")}'`
+    : `'${value.replaceAll("'", "'\\''")}'`
+}
+
+/** Render `{name}` placeholders as dialect-quoted shell words. */
+export function renderJarvisTemplate(
+  template: string,
+  args: Record<string, unknown>,
+  dialect: JarvisShellDialect = process.platform === 'win32' ? 'pwsh' : 'bash',
+): string {
+  return template.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/gu, (match, key: string) => {
+    if (!(key in args)) return match
+    return quoteShellValue(String(args[key] ?? ''), dialect)
+  })
+}
+
+/** Case-aware (on win32) containment test: candidate must be strictly inside root. */
+export function isPathWithin(root: string, candidate: string, platform: NodeJS.Platform = process.platform): boolean {
+  const api = platform === 'win32' ? win32 : posix
+  const normalizedRoot = platform === 'win32' ? root.toLowerCase() : root
+  const normalizedCandidate = platform === 'win32' ? candidate.toLowerCase() : candidate
+  const rel = api.relative(normalizedRoot, normalizedCandidate)
+  if (rel === '' || api.isAbsolute(rel)) return false
+  return rel !== '..' && !rel.startsWith(`..${api.sep}`)
+}
+
+/** Default shell command for a script-backed Jarvis tool (pwsh on win32, bash elsewhere). */
+export function defaultJarvisToolCommand(platform: NodeJS.Platform = process.platform): 'bash' | 'pwsh' {
+  return platform === 'win32' ? 'pwsh' : 'bash'
 }
 
 export function dshHomePath(): string {
@@ -422,7 +467,7 @@ export function registerPresetSkillTool(ctx: Context, skillsDir: string): void {
       if (description.length === 0) throw new Error('skill description must not be empty')
       const raw = String(args.content ?? '')
       const dir = resolve(skillsDir, name)
-      if (!dir.startsWith(`${resolve(skillsDir)}/`) && dir !== resolve(skillsDir)) throw new Error('skill path escapes the skills directory')
+      if (!isPathWithin(resolve(skillsDir), dir)) throw new Error('skill path escapes the skills directory')
       mkdirSync(dir, { recursive: true })
       const body = raw.trimStart().startsWith('---\n') ? raw : `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n\n${raw}`
       const file = join(dir, 'SKILL.md')
@@ -456,17 +501,8 @@ interface ManifestTool {
   readonly timeoutMs?: number
   /** Explicit read-only declaration; absent means write-class for effects. */
   readonly readOnly?: boolean
-}
-
-function quotePosix(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`
-}
-
-function renderTemplate(template: string, args: Record<string, unknown>): string {
-  return template.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/gu, (match, key: string) => {
-    if (!(key in args)) return match
-    return quotePosix(String(args[key] ?? ''))
-  })
+  /** Optional shell dialect for template quoting. */
+  readonly dialect?: JarvisShellDialect
 }
 
 /** Read and validate the Jarvis tools manifest (missing/invalid → empty list + errors). */
@@ -496,6 +532,11 @@ export function readToolManifest(toolsDir: string): { tools: ManifestTool[]; err
       if (seen.has(toolName)) { errors.push(`${id}: duplicate tool name ${toolName}`); continue }
       seen.add(toolName)
       const args = Array.isArray(r.args) ? r.args.map(String) : []
+      const rawDialect = typeof r.dialect === 'string' ? r.dialect.trim().toLowerCase() : ''
+      if (rawDialect !== '' && rawDialect !== 'bash' && rawDialect !== 'pwsh') {
+        errors.push(`${id}: unsupported dialect ${String(r.dialect)}`)
+        continue
+      }
       const params: Record<string, ManifestParam> = {}
       if (typeof r.params === 'object' && r.params !== null && !Array.isArray(r.params)) {
         for (const [key, value] of Object.entries(r.params as Record<string, unknown>)) {
@@ -510,7 +551,10 @@ export function readToolManifest(toolsDir: string): { tools: ManifestTool[]; err
         }
       }
       const timeoutMs = typeof r.timeoutMs === 'number' && Number.isFinite(r.timeoutMs) && r.timeoutMs > 0 ? Math.min(r.timeoutMs, 600_000) : 60_000
-      tools.push({ id, name: toolName, description, command, args, params, timeoutMs, readOnly: r.readOnly === true })
+      tools.push({
+        id, name: toolName, description, command, args, params, timeoutMs, readOnly: r.readOnly === true,
+        ...rawDialect === '' ? {} : { dialect: rawDialect },
+      })
     }
     return { tools, errors }
   } catch (error) {
@@ -593,7 +637,8 @@ export function registerPresetToolsDir(
       },
       isConcurrencySafe: () => true,
       async execute(args: Record<string, unknown>, exec?: ToolExecLike) {
-        const command = [tool.command, ...(tool.args ?? [])].map(part => renderTemplate(part, args)).join(' ')
+        const dialect = tool.dialect ?? jarvisShellDialect(tool.command)
+        const command = [tool.command, ...(tool.args ?? [])].map(part => renderJarvisTemplate(part, args, dialect)).join(' ')
         const value = { command, exitCode: null as number | null, signal: null as string | null, timedOut: false, stdout: '', stderr: '', error: '' }
         const executor = shell()
         if (executor === undefined) {

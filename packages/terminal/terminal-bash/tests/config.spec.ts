@@ -84,3 +84,19 @@ describe('terminal-bash dialect resolution', () => {
     expect(() => { validateConfig(resolveConfig({ backendType: 'shell', shellDialect: 'pwsh', rows: 24, cols: 80 })) }).not.toThrow()
   })
 })
+
+describe('terminal-bash Windows default shell', () => {
+  it('does not default to /bin/bash or the bash dialect on win32', () => {
+    const resolved = resolveConfig({ backendType: 'shell', rows: 24, cols: 80 }, 'win32')
+    expect(resolved.shellDialect).toBe('pwsh')
+    expect(resolved.shellPath).not.toBe('/bin/bash')
+    expect(resolved.shellPath).not.toContain('/bin/')
+    expect(resolved.shellArgs).toEqual(['-NoLogo', '-NoProfile'])
+  })
+
+  it('keeps the bash dialect default on POSIX', () => {
+    const resolved = resolveConfig({ backendType: 'shell', rows: 24, cols: 80 }, 'linux')
+    expect(resolved.shellDialect).toBe('bash')
+    expect(resolved.shellPath).toBe('/bin/bash')
+  })
+})

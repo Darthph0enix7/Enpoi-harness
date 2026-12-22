@@ -8,6 +8,7 @@ import {
   parseMeminfo,
   parseSysctl,
   parseWindowsCim,
+  parseWindowsSimdFeatures,
   probeHardware,
   type ProbeIo,
 } from '../src/hardware.ts'
@@ -225,5 +226,118 @@ describe('tier policy', () => {
     expect(resolveThreads(server, 'auto')).toBe(2)
     expect(resolveThreads({ cores: 4 }, 'auto')).toBe(1)
     expect(resolveThreads(server, 4)).toBe(4)
+  })
+})
+
+describe('Windows ARM64 and SIMD probes', () => {
+  it('lists win32-arm64 as a prebuilt ONNX Runtime platform', async () => {
+    const hardware = await import('../src/hardware.ts')
+    expect(hardware.PREBUILT_ORT_PLATFORMS).toContain('win32-arm64')
+    expect(hardware.hasPrebuiltOrt('win32', 'arm64')).toBe(true)
+    expect(hardware.hasPrebuiltOrt('win32', 'x64')).toBe(true)
+  })
+
+  it('maps Windows feature ids honestly without inventing FMA', () => {
+    expect(parseWindowsSimdFeatures([37, 38, 39, 40])).toEqual(['avx', 'avx2', 'sse4_1', 'sse4_2'])
+    expect(parseWindowsSimdFeatures([40], [])).toEqual(['avx2'])
+    expect(parseWindowsSimdFeatures([40], ['fma'])).toEqual(['avx2', 'fma'])
+    expect(parseWindowsSimdFeatures([42], ['bogus'])).toEqual([])
+  })
+
+  it('selects AVX2 artifact on Windows x64 when probed, and the safe variant without it', () => {
+    const report = {
+      cpu: [{ Name: 'Intel Core i7', NumberOfCores: 8, NumberOfLogicalProcessors: 16 }],
+      memory: { TotalVisibleMemorySizeKB: 33554432, FreePhysicalMemoryKB: 16777216 },
+      disk: [{ FreeSpace: 100 * 1024 * 1024 * 1024 }],
+    }
+    const avx2 = parseWindowsCim({ ...report, simd: ['avx', 'avx2', 'fma'] }, 'x64')
+    const plain = parseWindowsCim({ ...report, features: [39, 40] }, 'x64')
+    const nonAvx2 = parseWindowsCim({ ...report, features: [37, 38, 39] }, 'x64')
+    expect(avx2.simd).toEqual(['avx', 'avx2', 'fma'])
+    expect(plain.simd).toEqual(['avx', 'avx2'])
+    expect(nonAvx2.simd).toEqual(['avx', 'sse4_1', 'sse4_2'])
+    const qualify = (simd: string[]) => resolveTier({
+      os: 'win32', arch: 'x64', cpu: 'Intel', cores: 8, threads: 16, simd,
+      ramTotalMB: 32768, ramAvailMB: 16384, diskFreeMB: 102400, gpu: 'none', detectedAt: 'now',
+    }, { catalog: SHIPPED_MODELS })
+    expect(qualify(avx2.simd).artifact?.quant).toBe('quint8-avx2')
+    expect(qualify(plain.simd)).toMatchObject({ tier: 'light' })
+    expect(qualify(nonAvx2.simd)).toMatchObject({ tier: 'light' })
+  })
+
+  it('selects an ARM64-safe artifact for win32-arm64 hardware', () => {
+    const decision = resolveTier({
+      os: 'win32', arch: 'arm64', cpu: 'ARM', cores: 8, threads: 8, simd: ['neon', 'asimd'],
+      ramTotalMB: 16384, ramAvailMB: 8192, diskFreeMB: 102400, gpu: 'none', detectedAt: 'now',
+    }, { catalog: SHIPPED_MODELS })
+    expect(decision.tier).toBe('standard')
+    expect(decision.artifact?.quant).toBe('fp32')
+  })
+
+  it('probes the DSH_HOME volume and parses SIMD from the PowerShell report', async () => {
+    let script = ''
+    const info = await probeHardware({
+      platform: 'win32',
+      arch: 'x64',
+      home: 'C:\\Users\\tester',
+      env: { DSH_HOME: 'D:\\work\\.dsh' },
+      now: () => 'now',
+      exec: async (_file, args) => {
+        script = args.at(-1) ?? ''
+        return JSON.stringify({
+          cpu: [{ Name: 'Intel Core i7', NumberOfCores: 8, NumberOfLogicalProcessors: 16 }],
+          memory: { TotalVisibleMemorySizeKB: 33554432, FreePhysicalMemoryKB: 16777216 },
+          disk: [{ FreeSpace: 100 * 1024 * 1024 * 1024 }],
+          simd: ['avx', 'avx2', 'fma'],
+        })
+      },
+    })
+    expect(script).toContain("$drive='D:'")
+    expect(script).toContain('IsProcessorFeaturePresent')
+    expect(script).toContain('@(40,\'avx2\')')
+    expect(info.simd).toEqual(['avx', 'avx2', 'fma'])
+  })
+
+  it('uses a pwsh intrinsic probe for FMA when AVX2 is present and FMA is unknown', async () => {
+    const calls: string[] = []
+    const info = await probeHardware({
+      platform: 'win32', arch: 'x64', home: 'C:\\Users\\tester', env: {}, now: () => 'now',
+      exec: async (file) => {
+        calls.push(file)
+        if (file === 'pwsh') return 'fma\n'
+        return JSON.stringify({
+          cpu: [{ Name: 'Intel Core i7', NumberOfCores: 8, NumberOfLogicalProcessors: 16 }],
+          memory: { TotalVisibleMemorySizeKB: 33554432, FreePhysicalMemoryKB: 16777216 },
+          disk: [{ FreeSpace: 100 * 1024 * 1024 * 1024 }],
+          features: [39, 40],
+        })
+      },
+    })
+    expect(calls).toEqual(['powershell', 'pwsh'])
+    expect(info.simd).toEqual(['avx', 'avx2', 'fma'])
+  })
+
+  it('leaves FMA absent when the pwsh probe is unavailable or fails', async () => {
+    const info = await probeHardware({
+      platform: 'win32', arch: 'x64', home: 'C:\\Users\\tester', env: {}, now: () => 'now',
+      exec: async (file) => {
+        if (file === 'pwsh') throw new Error('missing')
+        return JSON.stringify({
+          cpu: [{ Name: 'Intel Core i7', NumberOfCores: 8, NumberOfLogicalProcessors: 16 }],
+          memory: { TotalVisibleMemorySizeKB: 33554432, FreePhysicalMemoryKB: 16777216 },
+          disk: [{ FreeSpace: 100 * 1024 * 1024 * 1024 }],
+          features: [39, 40],
+        })
+      },
+    })
+    expect(info.simd).toEqual(['avx', 'avx2'])
+  })
+
+  it('fails open on malformed PowerShell JSON', async () => {
+    const info = await probeHardware({
+      platform: 'win32', arch: 'x64', home: 'C:\\Users\\tester', env: {}, now: () => 'now',
+      exec: async () => '{not json',
+    })
+    expect(info).toMatchObject({ os: 'win32', arch: 'x64', cpu: 'unknown CPU', simd: [] })
   })
 })
