@@ -1258,3 +1258,85 @@ describe('W138 follow-up 6: one total deadline across all outer planner rounds',
     }
   })
 })
+
+describe('W138 follow-up 7: disposed session identity is object-scoped, not id-scoped', () => {
+  it('lets a resumed session with the same id run manual and automatic runs while the old run applies nothing', async () => {
+    const pending: Array<(value: unknown) => void> = []
+    const h = await mount({
+      document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
+      planner: async () => await new Promise(resolve => { pending.push(resolve) }),
+    })
+    const oldRoot = rootSession('reused-id', 'orchestrator', h.clock)
+    h.addAgent(oldRoot)
+    h.emit(oldRoot, 'compaction/end', { compactionId: 'old-fold' })
+    await h.flush()
+    expect(h.plannerCalls).toHaveLength(1)
+
+    h.ctx.fire('session/disposed', oldRoot)
+    const newRoot = rootSession('reused-id', 'orchestrator', h.clock)
+    const newAgent = h.addAgent(newRoot)
+
+    const manual = await h.service().optimize(newAgent, { trigger: 'manual', plan: { attach: ['peer'] } })
+    expect(manual.ok).toBe(true)
+    expect(manual.changed).toBe(true)
+    expect(h.attachedRef.attached).toEqual(['peer'])
+
+    const oldEventsBefore = oldRoot.events.length
+    pending.shift()!(JSON.stringify({
+      attach: ['debug'],
+      createSkill: [{ name: 'old-skill', description: 'Old', body: 'old body' }],
+    }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(oldRoot.events.length).toBe(oldEventsBefore)
+    expect(h.attachedRef.attached).toEqual(['peer'])
+    expect(h.service().state(newRoot).skills).toEqual([])
+
+    h.clock.now += 1_000
+    h.attachedRef.attached = ['peer', 'fleet']
+    h.emit(newRoot, 'tool-groups/change', { attached: ['peer', 'fleet'] })
+    h.emit(newRoot, 'compaction/end', { compactionId: 'new-fold' })
+    await h.flush()
+    expect(h.plannerCalls).toHaveLength(2)
+    pending.shift()!(JSON.stringify({
+      createSkill: [{ name: 'new-skill', description: 'New', body: 'new body' }],
+    }))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(h.service().state(newRoot).skills.map((item: any) => item.name)).toEqual(['new-skill'])
+    const telemetry = newRoot.events.find((event: FakeEvent) => event.type === 'tool-optimization/telemetry')
+    expect(telemetry?.data).toMatchObject({ ok: true, changed: true })
+  })
+
+  it('keeps an active reset window across disposal and drops it once expired', async () => {
+    let calls = 0
+    const h = await mount({
+      document: {
+        toolOptimization: { minSchemaChars: 0, cooldownMs: 0, freeUnavailableCooldownMs: 60_000 },
+      },
+      planner: async () => {
+        calls += 1
+        throw Object.assign(new Error('all route links failed'), { code: MODEL_CHAIN_EXHAUSTED_CODE })
+      },
+    })
+    const oldRoot = rootSession('reset-reuse', 'orchestrator', h.clock)
+    h.addAgent(oldRoot)
+    h.emit(oldRoot, 'compaction/end', { compactionId: 'old-fold' })
+    await h.flush()
+    expect(calls).toBe(1)
+    h.ctx.fire('session/disposed', oldRoot)
+
+    const newRoot = rootSession('reset-reuse', 'orchestrator', h.clock)
+    h.addAgent(newRoot)
+    h.emit(newRoot, 'compaction/end', { compactionId: 'new-fold' })
+    await h.flush()
+    expect(calls).toBe(1)
+    const skipped = newRoot.events.find((event: FakeEvent) => event.type === 'tool-optimization/telemetry')
+    expect(skipped?.data).toMatchObject({ skipped: 'reset-window', modelCall: false })
+
+    h.clock.now += 60_000
+    h.emit(newRoot, 'compaction/end', { compactionId: 'after-reset' })
+    await h.flush()
+    expect(calls).toBe(2)
+  })
+})

@@ -476,9 +476,14 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
   const blockedUntil = new Map<string, number>()
   const automaticInFlight = new Map<string, symbol>()
   const disposedSessions = new WeakSet<object>()
-  const disposedSessionIds = new Set<string>()
-  const isDisposed = (session: SessionLike): boolean =>
-    disposedSessions.has(session) || disposedSessionIds.has(session.id)
+  const isDisposed = (session: SessionLike): boolean => disposedSessions.has(session)
+  /** Drop expired reset windows; an active window is kept even across dispose/resume. */
+  const pruneBlockedUntil = (): void => {
+    const current = now()
+    for (const [id, until] of blockedUntil) {
+      if (until <= current) blockedUntil.delete(id)
+    }
+  }
 
   const appendTelemetry = (session: SessionLike, payload: Record<string, unknown>): void => {
     try {
@@ -829,6 +834,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
     }
     const automatic = options.plan === undefined && (options.trigger === 'after-fold' || options.trigger === 'next-turn')
     if (options.dryRun !== true && automatic) {
+      pruneBlockedUntil()
       const blocked = Math.max(blockedUntil.get(session.id) ?? 0, telemetryResetAt(session))
       if (blocked > now()) return skipAutomatic('reset-window')
       const lastCall = lastModelCallAt(session)
@@ -1049,7 +1055,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
       }
       after = await schemaStats(storeCtx, agent)
       attempt.after = after
-      if (routeUsed !== undefined && isFreeGroupRoute(routeUsed)) blockedUntil.delete(session.id)
+      if (routeUsed !== undefined) blockedUntil.delete(session.id)
       const mcpRowsAfter = mcpRowsOf(session) ?? mcpRows
       const telemetryActions = {
         attach: attachIds,
@@ -1095,7 +1101,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
       }
     }
     attempt.after = after
-    if (routeUsed !== undefined && isFreeGroupRoute(routeUsed)) blockedUntil.delete(session.id)
+    if (routeUsed !== undefined) blockedUntil.delete(session.id)
     appendTelemetry(session, {
       ok: true,
       trigger: options.trigger,
@@ -1194,7 +1200,10 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
         const effective = settings()
         const delay = reset?.delayMs ?? effective.freeUnavailableCooldownMs
         const resetAt = now() + Math.max(0, delay)
-        if (delay > 0) blockedUntil.set(agent.session.id, resetAt)
+        if (delay > 0) {
+          pruneBlockedUntil()
+          blockedUntil.set(agent.session.id, resetAt)
+        }
         reportFailure(
           reset !== undefined ? 'skipped-quota' : 'skipped-free',
           `${reset !== undefined ? `${reset.source}; ` : ''}retry after ${String(Math.ceil(delay / 1000))}s: ${reason}`,
@@ -1206,7 +1215,10 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
       }
       if (reset !== undefined) {
         const resetAt = now() + Math.max(0, reset.delayMs)
-        if (reset.delayMs > 0) blockedUntil.set(agent.session.id, resetAt)
+        if (reset.delayMs > 0) {
+          pruneBlockedUntil()
+          blockedUntil.set(agent.session.id, resetAt)
+        }
         reportFailure(
           'skipped-quota',
           `${reset.source}; retry after ${Math.ceil(reset.delayMs / 1000)}s: ${reason}`,
@@ -1635,7 +1647,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
       if (typeof session?.id === 'string') {
         pendingNextTurn.delete(session.id)
         automaticInFlight.delete(session.id)
-        disposedSessionIds.add(session.id)
+        pruneBlockedUntil()
         store.forgetSession(session.id)
         liveAgents.delete(session.id)
         releaseOptimizeRestriction(session.id)
