@@ -1359,6 +1359,7 @@ var EVIDENCE_CHILD_DENY = [
   "chorus",
   "council_register",
   "bash",
+  "pwsh",
   "edit",
   "write",
   "str_replace_editor",

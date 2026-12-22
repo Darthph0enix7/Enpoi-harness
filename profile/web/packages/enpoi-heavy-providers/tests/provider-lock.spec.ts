@@ -264,3 +264,43 @@ it.skipIf(process.platform !== 'linux')(
     })
   },
 )
+
+it('uses exclusive creation and a portable owner record on win32', () => {
+  const dir = scratchDir()
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' })
+  try {
+    const lock = acquireProviderLock(dir, 'antigravity')
+    expect(lock.owner.processStart).toBeNull()
+    const record = JSON.parse(readFileSync(lock.path, 'utf8')) as Record<string, unknown>
+    expect(record).toMatchObject({ version: 1, id: 'antigravity', pid: process.pid, nonce: lock.owner.token })
+    expect(typeof record.host).toBe('string')
+    expect(typeof record.at).toBe('number')
+    expect(() => acquireProviderLock(dir, 'antigravity')).toThrow(HeavyProviderLockedError)
+    lock.release()
+    expect(inspectProviderLock(dir, 'antigravity')).toEqual({ kind: 'none' })
+  } finally {
+    if (descriptor !== undefined) Object.defineProperty(process, 'platform', descriptor)
+  }
+})
+
+it('reclaims a dead owner record on win32 via process.kill(pid, 0)', async () => {
+  const dir = scratchDir()
+  const child = await liveChild()
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' })
+  try {
+    writeGeneration(dir, 'antigravity', 1, {
+      version: 1, id: 'antigravity', token: 'win-owner', pid: child.pid,
+      startedAt: 1, processStart: null, host: 'win-host', at: 1, nonce: 'win-owner',
+    })
+    expect(() => acquireProviderLock(dir, 'antigravity')).toThrow(HeavyProviderLockedError)
+    child.kill()
+    await once(child, 'exit')
+    const reclaim = acquireProviderLock(dir, 'antigravity')
+    expect(reclaim.owner.pid).toBe(process.pid)
+    reclaim.release()
+  } finally {
+    if (descriptor !== undefined) Object.defineProperty(process, 'platform', descriptor)
+  }
+})

@@ -1496,3 +1496,24 @@ describe('pairing outboundToken, parser parity, token redaction, and hash-token'
     await expect(commandHashToken({}, ['hash-token'], { readStdin: async () => '\n' })).rejects.toThrow(/non-empty/u)
   })
 })
+
+describe('dsh-peer pairing Windows path scalars', () => {
+  it('round-trips quoted Windows paths without corrupting \\n or \\t', () => {
+    const raw = [
+      'version: 1',
+      'device: winpc',
+      'pairings:',
+      '  - alias: win',
+      '    peer: serverlocal',
+      '    endpoint: https://x',
+      '    create:',
+      '      cwd: "C:\\new\\app"',
+      '      chain: "C:\\temp\\foo"',
+    ].join('\n')
+    const parsed = parsePairingDocument(raw, 'win.yaml') as {
+      pairings: Array<{ create?: { cwd?: string; chain?: string } }>
+    }
+    expect(parsed.pairings[0]?.create?.cwd).toBe('C:\\new\\app')
+    expect(parsed.pairings[0]?.create?.chain).toBe('C:\\temp\\foo')
+  })
+})

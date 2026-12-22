@@ -73,12 +73,19 @@ describe('evidence fencing (doc 54 §6, Wave 9 correction)', () => {
     // emitted its JSON through a bash heredoc and the pass was lost; a chair
     // spent ~3 minutes shelling for a ledger that never existed). The
     // read-only research surface and memory_search stay available.
-    for (const t of ['send_message', 'wait_agent', 'interrupt_agent', 'list_agents', 'tool_groups', 'present', 'mcp', 'subagent', 'edit', 'write', 'memory_save', 'bash']) {
+    for (const t of ['send_message', 'wait_agent', 'interrupt_agent', 'list_agents', 'tool_groups', 'present', 'mcp', 'subagent', 'edit', 'write', 'memory_save', 'bash', 'pwsh']) {
       expect(DEBATER_DENIED_TOOLS).toContain(t)
     }
     for (const t of ['send_message', 'wait_agent', 'interrupt_agent', 'list_agents', 'tool_groups', 'present', 'mcp', 'subagent', 'edit', 'write', 'memory_save']) {
       expect(COUNCIL_DENIED_TOOLS).toContain(t)
     }
+    // Both shells are denied for deliberation seats on every OS; the broker
+    // keeps its research surface (and is not a shell-holding seat).
+    expect(DEBATER_DENIED_TOOLS).toContain('bash')
+    expect(DEBATER_DENIED_TOOLS).toContain('pwsh')
+    expect(councilDenyList([])).toContain('bash')
+    expect(councilDenyList([])).toContain('pwsh')
+    expect(COUNCIL_DENIED_TOOLS).not.toContain('pwsh')
     expect(COUNCIL_DENIED_TOOLS).not.toContain('bash')       // broker keeps its research surface
     expect(COUNCIL_DENIED_TOOLS).not.toContain('memory_search')
     expect(DEBATER_DENIED_TOOLS).not.toContain('memory_search')

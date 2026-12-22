@@ -52,3 +52,27 @@ describe('remoteGateRefuses — four remote × tailscale combinations', () => {
     })
   }
 })
+
+describe('connections endpoint classification and rate-limit source', () => {
+  it('classifies bracketed IPv6 loopback endpoints as loopback', async () => {
+    const { kindOf } = await import('../src/connections/service.ts')
+    expect(kindOf('http://[::1]:3080')).toBe('loopback')
+    expect(kindOf('http://localhost:3080')).toBe('loopback')
+    expect(kindOf('http://127.0.0.1:3080')).toBe('loopback')
+    expect(kindOf('http://[fd00::1]:3080')).toBe('lan')
+    expect(kindOf('https://host.tail.ts.net:8443')).toBe('tailnet')
+  })
+
+  it('trusts X-Forwarded-For only from a loopback proxy and takes its last hop', async () => {
+    const { rateLimitSource } = await import('../src/connections/service.ts')
+    const request = (remoteAddress: string | undefined, forwarded?: string | string[]) => ({
+      socket: { remoteAddress },
+      headers: forwarded === undefined ? {} : { 'x-forwarded-for': forwarded },
+    }) as never
+    expect(rateLimitSource(request('203.0.113.9', '198.51.100.1'))).toBe('203.0.113.9')
+    expect(rateLimitSource(request('127.0.0.1', '198.51.100.1, 203.0.113.7'))).toBe('203.0.113.7')
+    expect(rateLimitSource(request('::1', '203.0.113.7'))).toBe('203.0.113.7')
+    expect(rateLimitSource(request('::ffff:127.0.0.1', ['203.0.113.7, 198.51.100.2']))).toBe('198.51.100.2')
+    expect(rateLimitSource(request('127.0.0.1'))).toBe('127.0.0.1')
+  })
+})

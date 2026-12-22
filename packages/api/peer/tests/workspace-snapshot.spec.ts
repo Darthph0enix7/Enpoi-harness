@@ -413,3 +413,34 @@ describe('upgrade safety for pre-w118 pairings (lane w120)', () => {
     expect(state.target).toMatchObject({ sessionId: 'existing-session', alias: 'caller-alias' })
   })
 })
+
+describe('Windows tilde workspace entries', () => {
+  it('accepts ~\\ paths in allowedWorkspaces and expands them', () => {
+    const [pairing] = parsePairingsDocument([
+      'version: 1',
+      'device: win-host',
+      'pairings:',
+      '  - alias: win-caller',
+      '    peer: serverlocal',
+      '    exposure: answer-only',
+      '    endpoint: https://serverlocal:8443',
+      '    allowedWorkspaces:',
+      "      - '~\\work'",
+      "      - '~\\projects\\app'",
+    ].join('\n'), 'win.yaml').pairings
+    const home = '/home/operator'
+    expect(expandPeerWorkspaceRoot('~\\x', home)).toBe('/home/operator/x')
+    expect(resolvePairingAllowedWorkspaces(pairing!, home)).toEqual(['/home/operator/work', '/home/operator/projects/app'])
+    expect(() => parsePairingsDocument([
+      'version: 1',
+      'device: win-host',
+      'pairings:',
+      '  - alias: win-caller',
+      '    peer: serverlocal',
+      '    exposure: answer-only',
+      '    endpoint: https://serverlocal:8443',
+      '    allowedWorkspaces:',
+      '      - relative-ish',
+    ].join('\n'), 'win.yaml')).toThrow(/allowedWorkspaces/)
+  })
+})

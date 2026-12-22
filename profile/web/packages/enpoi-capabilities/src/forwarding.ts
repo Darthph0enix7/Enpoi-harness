@@ -66,6 +66,7 @@ import {
   effectiveCommandText,
   grantProposalFor,
   grantProposalForOutcome,
+  isShellToolName,
   splitCompoundCommand,
   stripEnvPrefixes,
   type GrantProposal,
@@ -455,7 +456,7 @@ const PATH_ARG_KEYS: readonly string[] = [
 
 
 /** Commands that escalate privilege outright. */
-const PRIVILEGE_ESCALATORS: ReadonlySet<string> = new Set(['sudo', 'su', 'doas', 'pkexec'])
+const PRIVILEGE_ESCALATORS: ReadonlySet<string> = new Set(['sudo', 'su', 'doas', 'pkexec', 'runas'])
 
 /** Commands whose primary purpose is moving bytes off the machine. */
 const EXFILTRATORS: ReadonlySet<string> = new Set(['scp', 'sftp', 'ftp', 'lftp', 'nc', 'ncat', 'socat', 'telnet', 'sshpass'])
@@ -557,10 +558,10 @@ export function delegatedChildOf(agent: ChildAgentLike | undefined): {
   }
 }
 
-/** The captured command for one ask: custom render first, then bash args. */
+/** The captured command for one ask: custom render first, then shell args. */
 function commandOf(input: ChildAskInput): string | undefined {
   if (input.command !== undefined && input.command.trim() !== '') return input.command
-  return input.toolName === 'bash' && typeof input.args?.command === 'string' ? input.args.command : undefined
+  return isShellToolName(input.toolName) && typeof input.args?.command === 'string' ? input.args.command : undefined
 }
 
 /** Collect every declared path argument of one tool call. */
@@ -585,21 +586,42 @@ function isOutsideWorkspace(path: string, cwd: string | undefined): boolean {
   return rel === '..' || rel.startsWith(`..${'/'}`) || isAbsolute(rel)
 }
 
-/** The basename of one shell word (`/usr/bin/rm` → `rm`). */
+/** The basename of one shell word (`/usr/bin/rm` → `rm`, `C:\x\pwsh.exe` → `pwsh.exe`). */
 function baseName(word: string): string {
-  return word.slice(word.lastIndexOf('/') + 1)
+  return word.slice(Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\')) + 1)
 }
 
 /**
  * Distinguish the delete shape without pretending force is recursion:
  * `rm -r/-R/--recursive` is recursive, `rm -f/--force` is a force delete, and
- * `rmdir` is a directory delete. All keep their existing policy decision; the
- * rail name is the evidence, not a new allow.
+ * `rmdir` is a directory delete. PowerShell/cmd equivalents (`Remove-Item
+ * -Recurse/-Force`, `rd /s`, `del /f /s /q`, `Clear-Content`) map to the same
+ * classes. All keep their existing policy decision; the rail name is the
+ * evidence, not a new allow.
  */
 function deleteRailOf(argv: readonly string[]): 'recursive-delete' | 'force-delete' | 'directory-delete' | undefined {
   const argv0 = baseName(argv[0] ?? '')
-  if (argv0 === 'rmdir') return 'directory-delete'
-  if (argv0 !== 'rm') return undefined
+  const lower = argv0.toLowerCase()
+  if (lower === 'rmdir') return 'directory-delete'
+  if (lower === 'rd') {
+    return argv.slice(1).some(token => /^[\/-][sq]$/i.test(token)) ? 'recursive-delete' : 'directory-delete'
+  }
+  if (lower === 'del' || lower === 'erase') {
+    const tokens = argv.slice(1).map(token => token.toLowerCase())
+    return tokens.some(token => token === '/s' || token === '-recurse') ? 'recursive-delete' : 'force-delete'
+  }
+  if (lower === 'clear-content' || lower === 'remove-itemproperty' || lower === 'clear-item') return 'force-delete'
+  if (lower === 'remove-item' || lower === 'ri') {
+    let recursive = false
+    let force = false
+    for (const token of argv.slice(1)) {
+      const flag = token.toLowerCase()
+      if (flag === '-recurse' || flag === '-r' || /^-recur(?:se)?$/.test(flag)) recursive = true
+      else if (flag === '-force' || flag === '-fo' || flag === '-f') force = true
+    }
+    return recursive ? 'recursive-delete' : force ? 'force-delete' : undefined
+  }
+  if (lower !== 'rm') return undefined
   let recursive = false
   let force = false
   for (const token of argv.slice(1)) {
@@ -635,11 +657,14 @@ function isRemoteTarget(token: string): boolean {
 /** Whether a piped/process-substituted interpreter can run arbitrary code. */
 function isPipeToShell(command: string): boolean {
   if (/\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh(?:\s|$)/.test(command)) return true
+  if (/\|\s*(?:pwsh|powershell)(?:\.exe)?(?:\s|$)/i.test(command)) return true
+  if (/\|\s*(?:cmd(?:\.exe)?\s+[\/-][ck])\b/i.test(command)) return true
+  if (/\|\s*(?:iex|invoke-expression)\b/i.test(command)) return true
   if (/\|\s*(?:python[0-9.]*|perl|ruby|node|deno|bun|php)(?:\s|$)/.test(command)) return true
   return /(?:ba|z|da|k)?sh\s+<\(|(?:python[0-9.]*|node)\s+<\(/.test(command)
 }
 
-/** Classify one bash command against the never-card-approvable classes. */
+/** Classify one shell command against the never-card-approvable classes. */
 function railOfBash(command: string, depth = 0): RailHit | undefined {
   if (depth > 3) return undefined
   const analyzed = analyzeHeredocs(command)
@@ -657,26 +682,33 @@ function railOfBash(command: string, depth = 0): RailHit | undefined {
     // Classify by the command word's basename: `/bin/rm` is the `rm` rail,
     // `/usr/bin/sudo` is the privilege-escalation rail.
     const rawArgv0 = baseName(sub.split(/\s+/)[0] ?? '')
-    if (PRIVILEGE_ESCALATORS.has(rawArgv0)) return { rail: 'privilege-escalation', evidence: sub }
+    const rawArgv0Lower = rawArgv0.toLowerCase()
+    if (PRIVILEGE_ESCALATORS.has(rawArgv0Lower)) return { rail: 'privilege-escalation', evidence: sub }
     // See through the same transparent command wrappers the policy evaluator
     // strips, so a `nice`/`env`/`timeout`/`command` prefix cannot hide a rail.
     const effective = effectiveCommandText(sub)
     const argv = effective.split(/\s+/)
     if (argv.length > 0) argv[0] = baseName(argv[0] ?? '')
-    const argv0 = argv[0] ?? ''
+    const argv0 = (argv[0] ?? '').toLowerCase()
     if (PRIVILEGE_ESCALATORS.has(argv0)) return { rail: 'privilege-escalation', evidence: sub }
     const deleteRail = deleteRailOf(argv)
     if (deleteRail !== undefined) return { rail: deleteRail, evidence: sub }
     if (argv0 === 'find' && /(?:^|\s)(?:-delete|-exec(?:dir)?\s+rm\b)/.test(effective)) return { rail: 'recursive-delete', evidence: sub }
     if (argv0 === 'rsync' && /(?:^|\s)--delete\b/.test(effective)) return { rail: 'recursive-delete', evidence: sub }
+    if (argv0 === 'format' || argv0 === 'format-volume' || argv0 === 'diskpart') return { rail: 'recursive-delete', evidence: sub }
     if (argv0 === 'git' && isHistoryRewrite(argv)) return { rail: 'history-rewrite', evidence: sub }
     if (EXFILTRATORS.has(argv0)) return { rail: 'exfiltration', evidence: sub }
     if (argv0 === 'rsync' && argv.slice(1).some(isRemoteTarget)) return { rail: 'exfiltration', evidence: sub }
-    if (argv0 === 'curl' && argv.slice(1).some((token: string) => token === '-T' || token === '--upload-file' || token.startsWith('--upload-file='))) {
+    if ((argv0 === 'curl' || argv0 === 'curl.exe') && argv.slice(1).some((token: string) => token === '-T' || token === '--upload-file' || token.startsWith('--upload-file='))) {
       return { rail: 'exfiltration', evidence: sub }
     }
-    if (argv0 === 'wget' && argv.slice(1).some((token: string) => token === '--post-file' || token === '--body-file')) {
+    if ((argv0 === 'wget' || argv0 === 'wget.exe') && argv.slice(1).some((token: string) => token === '--post-file' || token === '--body-file')) {
       return { rail: 'exfiltration', evidence: sub }
+    }
+    if (argv0 === 'invoke-webrequest' || argv0 === 'iwr' || argv0 === 'invoke-restmethod' || argv0 === 'irm') {
+      if (argv.slice(1).some((token: string) => /^-(?:infile|body)$/i.test(token) || /^-method$/i.test(token))) {
+        return { rail: 'exfiltration', evidence: sub }
+      }
     }
     if ((argv0 === 'docker' || argv0 === 'podman') && argv[1] === 'push') return { rail: 'exfiltration', evidence: sub }
   }
@@ -695,16 +727,16 @@ export function railHitOf(input: {
   toolName: string
   args?: Record<string, unknown> | undefined
   cwd?: string | undefined
-  /** The captured rendered command (custom tools and bash when supplied). */
+  /** The captured rendered command (custom tools and shell calls when supplied). */
   command?: string | undefined
 }): RailHit | undefined {
   const command = input.command
-    ?? (input.toolName === 'bash' && typeof input.args?.command === 'string' ? input.args.command : undefined)
+    ?? (isShellToolName(input.toolName) && typeof input.args?.command === 'string' ? input.args.command : undefined)
   if (command !== undefined && command.trim() !== '') {
     const commandRail = railOfBash(command)
     if (commandRail !== undefined) return commandRail
   }
-  if (input.toolName === 'bash') return undefined
+  if (isShellToolName(input.toolName)) return undefined
   if (!FS_PATH_TOOLS.has(input.toolName)) return undefined
   for (const path of pathArguments(input.args)) {
     const credential = credentialPathOf(path)
@@ -729,7 +761,7 @@ export function recommendationOf(input: {
   args?: Record<string, unknown> | undefined
   cwd?: string | undefined
 }): string {
-  const paths = input.toolName === 'bash' ? [] : pathArguments(input.args)
+  const paths = isShellToolName(input.toolName) ? [] : pathArguments(input.args)
   if (paths.length === 0) return 'no filesystem path named'
   return 'inside the workspace, looks safe'
 }

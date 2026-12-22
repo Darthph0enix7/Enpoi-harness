@@ -207,7 +207,7 @@ const isKeptTool = (name: string): boolean => (COUNCIL_KEPT_TOOLS as readonly st
 // legitimate shell need; `read` + `web_search` cover grounding, and the
 // NEED_EVIDENCE broker stays available. A council that must not touch
 // retrieval at all opts into `councilDenyList(..., { retrieval: false })`.
-export const DEBATER_DENIED_TOOLS = [...COUNCIL_DENIED_TOOLS, 'bash'].filter(name => !isKeptTool(name))
+export const DEBATER_DENIED_TOOLS = [...COUNCIL_DENIED_TOOLS, 'bash', 'pwsh'].filter(name => !isKeptTool(name))
 
 /**
  * The deny list for one fiber: the base list plus every REGISTERED council's

@@ -31,6 +31,8 @@ export interface LanAddressDeps {
   linuxDefaultInterface?: () => string | undefined
   /** Resolve the default-route interface name on macOS. */
   darwinDefaultInterface?: () => string | undefined
+  /** Resolve the default-route interface alias or local address on Windows. */
+  win32DefaultInterface?: () => string | undefined
 }
 
 /** Reject loopback, link-local, unspecified, and multicast addresses. */
@@ -81,6 +83,69 @@ function defaultDarwinInterface(): string | undefined {
 }
 
 /**
+ * Parse the default-route interface from Windows route probes.
+ *
+ * PowerShell `Get-NetRoute ... -ExpandProperty InterfaceAlias` prints the
+ * interface alias on one line (matches a `networkInterfaces()` key). The
+ * `netsh interface ipv4 show route` fallback prints a table whose default row
+ * is `0.0.0.0 0.0.0.0 <gateway> <local-interface-ip> <metric>`; its interface
+ * column is the local IP, resolved against `networkInterfaces()` later.
+ * @param text - captured stdout of either probe.
+ * @returns the alias or local address, or undefined when no default route is present.
+ */
+export function parseWindowsDefaultRouteInterface(text: string): string | undefined {
+  const lines = text.split(/\r?\n/u).map(line => line.trim()).filter(line => line !== '')
+  for (const line of lines) {
+    const columns = line.split(/\s+/u)
+    if (columns[0] !== '0.0.0.0' || columns[1] !== '0.0.0.0' || columns.length < 5) continue
+    // netsh route table: destination, mask, gateway, interface, metric.
+    const iface = columns[3]
+    if (iface !== undefined && iface !== '' && iface !== 'On-link') return iface.replace(/^["']|["']$/gu, '')
+  }
+  for (const line of lines) {
+    // A PowerShell alias line (interface names may contain spaces/parens).
+    if (/^(?:Network Destination|Active Routes|IPv4 Route Table|=+$)/iu.test(line)) continue
+    if (/^0\.0\.0\.0\s/u.test(line)) continue
+    return line.replace(/^["']|["']$/gu, '')
+  }
+  return undefined
+}
+
+/** Read the Windows default-route interface via PowerShell, then netsh. */
+function defaultWin32Interface(): string | undefined {
+  const powershell = spawnSync(
+    'powershell.exe',
+    [
+      '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+      "Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1 -ExpandProperty InterfaceAlias",
+    ],
+    { encoding: 'utf8', timeout: 3000, windowsHide: true },
+  )
+  if (powershell.status === 0 && typeof powershell.stdout === 'string') {
+    const alias = parseWindowsDefaultRouteInterface(powershell.stdout)
+    if (alias !== undefined) return alias
+  }
+  const netsh = spawnSync('netsh', ['interface', 'ipv4', 'show', 'route'], {
+    encoding: 'utf8', timeout: 3000, windowsHide: true,
+  })
+  if (netsh.status === 0 && typeof netsh.stdout === 'string') {
+    return parseWindowsDefaultRouteInterface(netsh.stdout)
+  }
+  return undefined
+}
+
+/** Resolve a probed interface alias or local address to a `networkInterfaces()` key. */
+function resolveInterfaceName(interfaces: NodeJS.Dict<NetworkInterfaceInfo[]>, candidate: string): string | undefined {
+  if (interfaces[candidate] !== undefined) return candidate
+  const lower = candidate.toLowerCase()
+  for (const [name, entries] of Object.entries(interfaces)) {
+    if (name.toLowerCase() === lower) return name
+    if ((entries ?? []).some(entry => entry.address.toLowerCase() === lower)) return name
+  }
+  return undefined
+}
+
+/**
  * Concrete LAN addresses, default-route interface first.
  * @param deps - platform and seam overrides for tests.
  * @returns IPv4 and IPv6 address literals; both arrays may be empty.
@@ -88,11 +153,14 @@ function defaultDarwinInterface(): string | undefined {
 export function detectLanAddresses(deps: LanAddressDeps = {}): LanAddresses {
   const platform = deps.platform ?? process.platform
   const interfaces = (deps.interfaces ?? networkInterfaces)()
-  const preferred = platform === 'linux'
+  const rawPreferred = platform === 'linux'
     ? (deps.linuxDefaultInterface ?? defaultLinuxInterface)()
     : platform === 'darwin'
       ? (deps.darwinDefaultInterface ?? defaultDarwinInterface)()
-      : undefined
+      : platform === 'win32'
+        ? (deps.win32DefaultInterface ?? defaultWin32Interface)()
+        : undefined
+  const preferred = rawPreferred === undefined ? undefined : resolveInterfaceName(interfaces, rawPreferred)
   const ipv4: string[] = []
   const ipv6: string[] = []
   const collect = (entries: NetworkInterfaceInfo[] | undefined): void => {

@@ -18,9 +18,9 @@
  * tool-defaults completeness spec verifies it from the other side.
  */
 
-export const HOST_DEFAULTS_DIGEST = '3977ffb880cce4cbd4c0492f7e9282daa7a55d15038b192346e64ef69b29728a'
+export const HOST_DEFAULTS_DIGEST = '47ed8a9cfc85a8b2a6e249841da9e2bf68f9c27efb345035f1f389c8cf3233e9'
 
-export const MIRROR_SOURCE_DIGEST = '926c8f26993c294002c12fa79ea900288361d68866adc037cbd0a019e62c6bb7'
+export const MIRROR_SOURCE_DIGEST = '15fc8bdb3a4e9a3b26dfb645a72e00168ca5cc329e77c19013ee4d04ea77ff80'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
@@ -104,6 +104,7 @@ export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'd
   'oracle_review': 'allow',
   'plugin_manager': 'allow',
   'present': 'allow',
+  'pwsh': 'ask',
   'ralph': 'allow',
   'read': 'allow',
   'read_image': 'allow',
@@ -464,7 +465,7 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
 ])
 
 /** Tools blocked by the read-only session execution veto (`READ_ONLY_VETO_TOOLS`). */
-export const READ_ONLY_VETO_TOOLS: readonly string[] = Object.freeze(['bash', 'edit', 'write', 'str_replace_editor', 'peer_switch_model', 'peer_ask', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_settings_set', 'peer_exec', 'peer_fs_write', 'peer_update', 'peer_restart'])
+export const READ_ONLY_VETO_TOOLS: readonly string[] = Object.freeze(['bash', 'pwsh', 'edit', 'write', 'str_replace_editor', 'peer_switch_model', 'peer_ask', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_settings_set', 'peer_exec', 'peer_fs_write', 'peer_update', 'peer_restart'])
 
 /** Tools the shipped seat guard denies per seat (`SHIPPED_SEAT_TOOL_DENY`). */
 export const SHIPPED_SEAT_TOOL_DENY: Readonly<Record<string, readonly string[]>> = Object.freeze({

@@ -534,7 +534,9 @@ export class PeerPairingsStore {
         )
       }
     }
-    if (!this.warnedWorldReadable && pairings.some(pairing => pairing.outboundToken !== undefined)) {
+    if (process.platform !== 'win32'
+      && !this.warnedWorldReadable
+      && pairings.some(pairing => pairing.outboundToken !== undefined)) {
       try {
         const mode = statSync(this.pairingsPath).mode
         if ((mode & 0o077) !== 0) {
@@ -996,7 +998,7 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
   if (allowedWorkspaces !== undefined) {
     for (const [index, entry] of allowedWorkspaces.entries()) {
       if (entry === '*') continue
-      if (entry === '~' || entry.startsWith('~/')) continue
+      if (entry === '~' || entry.startsWith('~/') || entry.startsWith('~\\')) continue
       if (!isAbsolutePath(entry)) {
         throw new PeerConfigError(`${subject}: allowedWorkspaces[${index}] must be an absolute path, ~, ~/..., or *`)
       }
@@ -1056,12 +1058,13 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
   }
 }
 
-/** Expand one peer workspace entry (`~`/`~/...`) against the serving home. */
+/** Expand one peer workspace entry (`~`/`~/...`/`~\...`) against the serving home. */
 export function expandPeerWorkspaceRoot(entry: string, home: string): string {
   const trimmed = entry.trim()
   if (trimmed === '*') return '*'
   if (trimmed === '~') return resolve(home)
   if (trimmed.startsWith('~/')) return resolve(home, trimmed.slice(2))
+  if (trimmed.startsWith('~\\')) return resolve(home, trimmed.slice(2).replace(/\\/gu, '/'))
   return resolve(trimmed)
 }
 

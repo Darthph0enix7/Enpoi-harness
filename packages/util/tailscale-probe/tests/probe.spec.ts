@@ -63,3 +63,34 @@ describe('tailscale probe', () => {
     })
   })
 })
+
+describe('tailscale binary discovery on win32', () => {
+  it('finds tailscale.exe on PATH and in the Windows install roots', async () => {
+    const { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { locateTailscale, windowsCommonBinaries } = await import('../src/index.ts')
+    const root = mkdtempSync(join(tmpdir(), 'ts-probe-win-'))
+    try {
+      const pathDir = join(root, 'bin')
+      mkdirSync(pathDir)
+      const onPath = join(pathDir, 'tailscale.exe')
+      writeFileSync(onPath, '')
+      chmodSync(onPath, 0o755)
+      expect(locateTailscale({ platform: 'win32', env: { PATH: pathDir } })).toBe(onPath)
+      // An empty PATH still finds the standard install roots.
+      const programFiles = join(root, 'ProgramFiles')
+      const installed = join(programFiles, 'Tailscale', 'tailscale.exe')
+      mkdirSync(join(programFiles, 'Tailscale'), { recursive: true })
+      writeFileSync(installed, '')
+      chmodSync(installed, 0o755)
+      const env = { PATH: '', ProgramFiles: programFiles }
+      expect(windowsCommonBinaries(env)).toEqual([installed])
+      expect(locateTailscale({ platform: 'win32', env })).toBe(installed)
+      // The POSIX lookup does not look for the Windows binary name.
+      expect(locateTailscale({ platform: 'linux', env: { PATH: pathDir }, commonBinaries: [] })).toBeUndefined()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})

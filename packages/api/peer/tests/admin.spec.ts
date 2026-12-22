@@ -415,3 +415,39 @@ describe('peerAdmin dashboard service', () => {
     expect(calls).toBe(1)
   })
 })
+
+describe('Windows restart-marker rename retry', () => {
+  it('retries transient EPERM/EBUSY rename failures on win32 only', async () => {
+    const { renameAtomicWithWindowsRetry } = await import('../src/admin/service.ts')
+    const codes = ['EPERM', 'EBUSY'] as const
+    let calls = 0
+    const waits: number[] = []
+    renameAtomicWithWindowsRetry('a', 'b', {
+      platform: 'win32',
+      rename: () => {
+        calls += 1
+        if (calls <= codes.length) {
+          const error = new Error('busy') as NodeJS.ErrnoException
+          error.code = codes[calls - 1]
+          throw error
+        }
+      },
+      sleep: (ms) => { waits.push(ms) },
+    })
+    expect(calls).toBe(3)
+    expect(waits).toEqual([20, 40])
+    // POSIX never retries a transient-looking code.
+    let posixCalls = 0
+    expect(() => renameAtomicWithWindowsRetry('a', 'b', {
+      platform: 'linux',
+      rename: () => {
+        posixCalls += 1
+        const error = new Error('perm') as NodeJS.ErrnoException
+        error.code = 'EPERM'
+        throw error
+      },
+      sleep: () => {},
+    })).toThrow(/perm/u)
+    expect(posixCalls).toBe(1)
+  })
+})

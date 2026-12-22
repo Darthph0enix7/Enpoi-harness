@@ -48,17 +48,55 @@ function unavailable(): Error {
   return new Error('Worker MCP credential unavailable')
 }
 
-async function readBearer(dir: string, uid: number, ref: string): Promise<string | undefined> {
+/** Synthesized server-authority values a credential read validates against. */
+export interface CredentialEnvironment {
+  /** Platform whose filesystem ownership semantics apply (defaults to `process.platform`). */
+  platform?: NodeJS.Platform
+  /** Explicit uid lookup (defaults to `process.getuid`; absent on Windows). */
+  getuid?: () => number | undefined
+}
+
+/**
+ * Read one worker bearer file. POSIX keeps the exact uid/mode/nlink checks;
+ * Windows has no uid/mode/nlink semantics, so it enforces the platform-safe
+ * subset: real directory/file, never a symlink or reparse point, bounded size.
+ */
+async function readBearer(
+  dir: string,
+  uid: number | undefined,
+  ref: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<string | undefined> {
+  const posix = platform !== 'win32'
   try {
     const parent = await lstat(dir)
-    if (!parent.isDirectory() || parent.uid !== uid || (parent.mode & 0o7777) !== 0o700) throw unavailable()
-    const handle = await open(join(dir, ref), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    if (!parent.isDirectory() || parent.isSymbolicLink()) throw unavailable()
+    if (posix && (parent.uid !== uid || (parent.mode & 0o7777) !== 0o700)) throw unavailable()
+    const candidate = join(dir, ref)
+    if (!posix) {
+      const link = await lstat(candidate)
+      if (link.isSymbolicLink() || !link.isFile()) throw unavailable()
+    }
+    const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+    const handle = await open(candidate, flags)
     try {
       const metadata = await handle.stat()
-      if (!metadata.isFile() || metadata.nlink !== 1 || metadata.uid !== uid
-        || (metadata.mode & 0o7777) !== 0o600 || metadata.size > MAX_BEARER_BYTES) throw unavailable()
+      if (posix) {
+        if (!metadata.isFile() || metadata.nlink !== 1 || metadata.uid !== uid
+          || (metadata.mode & 0o7777) !== 0o600 || metadata.size > MAX_BEARER_BYTES) throw unavailable()
+      } else if (!metadata.isFile() || metadata.size > MAX_BEARER_BYTES) {
+        throw unavailable()
+      }
       const still = await lstat(dir)
-      if (still.dev !== parent.dev || still.ino !== parent.ino || (still.mode & 0o7777) !== 0o700) throw unavailable()
+      if (still.isSymbolicLink()) throw unavailable()
+      if (posix) {
+        if (still.dev !== parent.dev || still.ino !== parent.ino || (still.mode & 0o7777) !== 0o700) throw unavailable()
+      } else if (!still.isDirectory()) {
+        throw unavailable()
+      } else {
+        const after = await lstat(candidate)
+        if (after.isSymbolicLink() || !after.isFile()) throw unavailable()
+      }
       const buffer = Buffer.alloc(MAX_BEARER_BYTES + 1)
       let offset = 0
       while (offset < buffer.byteLength) {
@@ -85,9 +123,16 @@ async function readBearer(dir: string, uid: number, ref: string): Promise<string
  * @param get - read the current peer job binding for a session.
  * @returns the host-only MCP header provider.
  */
-export function createHeaderProvider(config: Config, get: BindingLookup, rootOf?: RootResolver): HeaderProvider {
-  const uid = process.getuid?.()
-  if (uid === undefined) throw new Error('Worker MCP credentials require POSIX file ownership')
+export function createHeaderProvider(
+  config: Config,
+  get: BindingLookup,
+  rootOf?: RootResolver,
+  environment: CredentialEnvironment = {},
+): HeaderProvider {
+  const platform = environment.platform ?? process.platform
+  const posix = platform !== 'win32'
+  const uid = posix ? (environment.getuid ?? (() => process.getuid?.()))() : undefined
+  if (posix && uid === undefined) throw new Error('Worker MCP credentials require POSIX file ownership')
   const dir = config.secretDir ?? dshHomePath('worker-secrets')
   const selectedServer = config.serverId
   if (!isAbsolute(dir) || !/^[A-Za-z0-9_-]{1,32}$/u.test(selectedServer)) {
@@ -105,7 +150,7 @@ export function createHeaderProvider(config: Config, get: BindingLookup, rootOf?
         || before.mcpEndpointId !== selectedServer || before.credentialRef === undefined) return undefined
       const { credentialRef, jobId, fence } = before
       if (!FILE_NAME.test(credentialRef) || !/^[!-~]+$/u.test(jobId) || !Number.isSafeInteger(fence) || fence <= 0) throw unavailable()
-      const bearer = await readBearer(dir, uid, credentialRef)
+      const bearer = await readBearer(dir, uid, credentialRef, platform)
       if (bearer === undefined) return undefined
       const current = get(root)
       if (current === undefined || current.revoked === true || current.expiresAt <= Date.now()

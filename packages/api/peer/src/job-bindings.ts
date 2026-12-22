@@ -666,7 +666,7 @@ export class PeerJobBindingStore implements PeerJobBindingsService {
       const fd = openSync(this.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
       try {
         const stat = fstatSync(fd)
-        if (!stat.isFile() || (stat.mode & 0o077) !== 0 || stat.size > this.maxBytes) {
+        if (!stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) || stat.size > this.maxBytes) {
           throw new PeerConfigError('peer job bindings file is not owner-only, regular, and within maxBytes')
         }
         const bytes = Buffer.alloc(stat.size + 1)

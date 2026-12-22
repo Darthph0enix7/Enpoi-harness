@@ -12,8 +12,8 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process'
-import { accessSync, constants } from 'node:fs'
-import { delimiter } from 'node:path'
+import { accessSync, constants, existsSync } from 'node:fs'
+import { delimiter, join } from 'node:path'
 import type { PeerExecStreamItem } from './types.ts'
 
 /** Concrete limits resolved by the service for one run. */
@@ -55,16 +55,59 @@ function executable(path: string): boolean {
   }
 }
 
+/** PowerShell flags used for one-shot `peer.exec` commands on Windows. */
+const POWERSHELL_ARGS: readonly string[] = ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command']
+
+/** Resolve an executable from a Windows PATH value plus extra known candidates. */
+function windowsExecutable(
+  name: string,
+  env: NodeJS.ProcessEnv,
+  extra: readonly string[],
+): string | undefined {
+  const pathValue = env.PATH ?? env.Path
+  if (pathValue !== undefined && pathValue !== '') {
+    for (const dir of pathValue.split(';')) {
+      if (dir === '') continue
+      const candidate = join(dir, name)
+      if (existsSync(candidate)) return candidate
+    }
+  }
+  for (const candidate of extra) {
+    if (existsSync(candidate)) return candidate
+  }
+  return undefined
+}
+
 /**
  * The shell that executes a one-shot command. POSIX never uses the user's
  * interactive shell (`$SHELL` is fish on many hosts, where agents' POSIX
  * command text breaks): it prefers `/bin/bash -c` and falls back to
- * `/bin/sh -c`. Windows keeps the platform command processor.
+ * `/bin/sh -c`. Windows prefers PowerShell 7 (`pwsh.exe`), then Windows
+ * PowerShell (`powershell.exe`), and falls back to the platform command
+ * processor (`cmd.exe`). The platform and environment are parameters so the
+ * choice is unit-testable.
+ * @param platform - platform whose shell policy applies.
+ * @param env - environment used to resolve executables on Windows.
  * @returns executable plus argv prefix.
  */
-export function execShell(): { readonly file: string; readonly args: readonly string[] } {
-  if (process.platform === 'win32') {
-    return { file: process.env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c'] }
+export function execShell(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): { readonly file: string; readonly args: readonly string[] } {
+  if (platform === 'win32') {
+    const programFiles = env.ProgramFiles ?? env['ProgramFiles'] ?? ''
+    const programFilesX86 = env['ProgramFiles(x86)'] ?? ''
+    const pwsh = windowsExecutable('pwsh.exe', env, [
+      ...programFiles === '' ? [] : [join(programFiles, 'PowerShell', '7', 'pwsh.exe')],
+      ...programFilesX86 === '' ? [] : [join(programFilesX86, 'PowerShell', '7', 'pwsh.exe')],
+    ])
+    if (pwsh !== undefined) return { file: pwsh, args: POWERSHELL_ARGS }
+    const systemRoot = env.SystemRoot ?? env.SYSTEMROOT ?? ''
+    const powershell = windowsExecutable('powershell.exe', env, [
+      ...systemRoot === '' ? [] : [join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')],
+    ])
+    if (powershell !== undefined) return { file: powershell, args: POWERSHELL_ARGS }
+    return { file: env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c'] }
   }
   const bash = ['/bin/bash', '/usr/bin/bash', '/usr/local/bin/bash'].find(executable)
   return bash === undefined ? { file: '/bin/sh', args: ['-c'] } : { file: bash, args: ['-c'] }
@@ -141,7 +184,7 @@ export async function* runCommand(
   options: RunOptions,
   signal: AbortSignal,
 ): AsyncGenerator<PeerExecStreamItem, void> {
-  const shell = execShell()
+  const shell = execShell(process.platform, { ...process.env, ...options.env })
   const path = options.env.PATH ?? execPath()
   const startedAt = Date.now()
   const queue: PeerExecStreamItem[] = []
@@ -206,21 +249,44 @@ export async function* runCommand(
   child.stdout?.on('data', (chunk: Buffer) => { onData('stdout', chunk) })
   child.stderr?.on('data', (chunk: Buffer) => { onData('stderr', chunk) })
 
+  let forceTimer: NodeJS.Timeout | undefined
   const terminate = (reason: 'timeout' | 'cancel'): void => {
     if (reason === 'timeout') timedOut = true
     else cancelled = true
     const pid = child.pid
+    if (process.platform === 'win32') {
+      // Windows has no process groups for a console tree: kill the whole tree
+      // with taskkill (`/T` includes grandchildren), and keep the child-kill
+      // fallback for a missing taskkill or a vanished pid.
+      let killed = false
+      if (pid !== undefined) {
+        try {
+          const result = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+            windowsHide: true,
+            stdio: 'ignore',
+            timeout: 5_000,
+          })
+          killed = result.error === undefined && result.status === 0
+        } catch {
+          killed = false
+        }
+      }
+      if (!killed) {
+        try { child.kill() } catch { /* already gone */ }
+      }
+      return
+    }
     const signalGroup = (sig: NodeJS.Signals): void => {
       try {
-        if (process.platform !== 'win32' && pid !== undefined) process.kill(-pid, sig)
+        if (pid !== undefined) process.kill(-pid, sig)
         else child.kill(sig)
       } catch {
         try { child.kill(sig) } catch { /* already gone */ }
       }
     }
     signalGroup('SIGTERM')
-    const force = setTimeout(() => { signalGroup('SIGKILL') }, 2_000)
-    force.unref?.()
+    forceTimer = setTimeout(() => { signalGroup('SIGKILL') }, 2_000)
+    forceTimer.unref?.()
   }
   const timer = setTimeout(() => { terminate('timeout') }, options.timeoutMs)
   timer.unref?.()
@@ -233,6 +299,10 @@ export async function* runCommand(
   })
   child.on('close', (code: number | null, closeSignal: NodeJS.Signals | null) => {
     clearTimeout(timer)
+    if (forceTimer !== undefined) {
+      clearTimeout(forceTimer)
+      forceTimer = undefined
+    }
     signal.removeEventListener('abort', onAbort)
     settled = {
       code, signal: closeSignal ?? null, durationMs: Date.now() - startedAt,

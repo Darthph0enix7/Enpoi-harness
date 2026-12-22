@@ -1086,7 +1086,7 @@ export class ConnectionsService extends TypertRemoteService {
     // Only the invite-bearing request is a nonce oracle worth limiting. Polls
     // carry a private token, health pings are harmless, and the joiner polls
     // every couple of seconds — a 10/min cap on those stalls a legitimate pair.
-    if (suffix === '/request' && !this.admit(req.socket.remoteAddress ?? 'unknown')) {
+    if (suffix === '/request' && !this.admit(rateLimitSource(req))) {
       respond(res, 429, { ok: false, error: 'too many pairing requests' })
       return
     }
@@ -1125,7 +1125,9 @@ export class ConnectionsService extends TypertRemoteService {
   /**
    * Sliding-window limiter for the anonymous pairing routes. Ten requests per
    * minute per source address admits a join and its polls without turning the
-   * route into a cheap online check for invite nonces.
+   * route into a cheap online check for invite nonces. The source is
+   * {@link rateLimitSource}: the socket address normally, or the last
+   * `X-Forwarded-For` hop only when the direct peer is a loopback proxy.
    */
   private admit(source: string): boolean {
     const now = Date.now()
@@ -1250,6 +1252,35 @@ function admissionHeader(headers: unknown, name: string): string | undefined {
   return undefined
 }
 
+/** Whether a socket address is loopback (IPv4, IPv6, or IPv4-mapped). */
+function isLoopbackSocketAddress(address: string | undefined): boolean {
+  if (address === undefined) return false
+  const normalized = address.toLowerCase().replace(/^::ffff:/u, '')
+  return normalized === '::1' || normalized === '127.0.0.1' || normalized.startsWith('127.')
+}
+
+/**
+ * Per-source bucket key for the `/request` limiter. Trust rule: the socket
+ * peer address is authoritative. `X-Forwarded-For` is consulted ONLY when the
+ * direct socket peer is loopback (the local reverse proxy / Tailscale serve
+ * forwarding to the loopback listener), and only its LAST hop — the entry the
+ * local proxy appended — is used. A remote client connecting directly never
+ * qualifies, so it cannot spoof its bucket; a genuine tailnet joiner behind a
+ * loopback proxy gets its own bucket instead of sharing the proxy's.
+ * @param req - incoming request.
+ * @returns the limiter source key.
+ */
+export function rateLimitSource(req: Pick<IncomingMessage, 'socket' | 'headers'>): string {
+  const remote = req.socket.remoteAddress ?? 'unknown'
+  if (!isLoopbackSocketAddress(remote)) return remote
+  const header = req.headers['x-forwarded-for']
+  const raw = Array.isArray(header) ? header.at(-1) : header
+  if (typeof raw !== 'string' || raw.trim() === '') return remote
+  const hops = raw.split(',').map(hop => hop.trim()).filter(hop => hop !== '')
+  const last = hops.at(-1)
+  return last === undefined ? remote : last
+}
+
 /**
  * Whether a request's `Host` authority is loopback. Tailscale serve proxies to
  * the loopback bind but preserves the MagicDNS `Host`, so the authority (not
@@ -1307,11 +1338,19 @@ function stripSlash(url: string): string {
   return url.replace(/\/+$/u, '')
 }
 
-function kindOf(url: string): ConnectionEndpoint['kind'] {
+/**
+ * Classify one endpoint URL. `new URL('http://[::1]:3080').hostname` keeps the
+ * brackets on every platform, so the IPv6 loopback comparison strips them;
+ * otherwise an IPv6 loopback was advertised as a LAN endpoint.
+ * @param url - endpoint URL.
+ * @returns the endpoint kind.
+ */
+export function kindOf(url: string): ConnectionEndpoint['kind'] {
   if (/^https:\/\//u.test(url)) return 'tailnet'
   try {
-    const host = new URL(url).hostname
-    if (host === 'localhost' || host.startsWith('127.') || host === '::1') return 'loopback'
+    let host = new URL(url).hostname.toLowerCase()
+    if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1)
+    if (host === 'localhost' || host.startsWith('127.') || host === '::1' || host === '::ffff:127.0.0.1') return 'loopback'
   } catch {
     return 'last-known'
   }

@@ -46,10 +46,11 @@ function encodeAuditSegment(raw) {
   }
   return out;
 }
-async function ensurePrivateAuditDir(dir) {
+async function ensurePrivateAuditDir(dir, platform) {
+  const privateDir = (info) => info.isDirectory() && !info.isSymbolicLink() && (platform === "win32" || (info.mode & 511) === 448);
   try {
     const info = await lstat(dir);
-    if (!info.isDirectory() || (info.mode & 511) !== 448) {
+    if (!privateDir(info)) {
       throw new Error("audit directory is not a regular directory");
     }
     return;
@@ -58,16 +59,16 @@ async function ensurePrivateAuditDir(dir) {
   }
   await mkdir(dir, { recursive: true, mode: 448 });
   const created = await lstat(dir);
-  if (!created.isDirectory() || (created.mode & 511) !== 448) {
+  if (!privateDir(created)) {
     throw new Error("audit directory could not be verified");
   }
 }
-async function inventory(dir) {
+async function inventory(dir, platform) {
   const usage = { files: 0, bytes: 0 };
   for await (const entry of await opendir(dir)) {
     if (!entry.isFile() || !auditFileName.test(entry.name)) continue;
     const info = await lstat(join(dir, entry.name));
-    if (info.isFile() && info.nlink === 1) {
+    if (info.isFile() && (platform === "win32" || info.nlink === 1)) {
       usage.files += 1;
       usage.bytes += info.size;
     }
@@ -81,17 +82,22 @@ async function statAuditTarget(path) {
     if (error.code !== "ENOENT") throw error;
   }
 }
-function assertPrivateAuditFile(info) {
+function assertPrivateAuditFile(info, platform) {
   if (!info.isFile()) throw new Error("audit file is not a regular file");
+  if (platform === "win32") return;
   if ((info.mode & 511) !== 384 || info.nlink !== 1) throw new Error("audit file is not private");
 }
-async function appendPrivateAuditFile(filePath, line, existing) {
+async function appendPrivateAuditFile(filePath, line, existing, platform) {
   const create = existing === void 0 ? fsConstants.O_CREAT | fsConstants.O_EXCL : 0;
   const flags = fsConstants.O_WRONLY | create | fsConstants.O_APPEND | fsConstants.O_NONBLOCK | (fsConstants.O_NOFOLLOW ?? 0);
   const handle = await open(filePath, flags, 384);
   try {
+    if (platform === "win32") {
+      const link = await lstat(filePath);
+      if (link.isSymbolicLink() || !link.isFile()) throw new Error("audit file is not a regular file");
+    }
     const info = await handle.stat();
-    assertPrivateAuditFile(info);
+    assertPrivateAuditFile(info, platform);
     if (existing !== void 0 && (info.size !== existing.size || info.ino !== existing.ino || info.dev !== existing.dev)) {
       throw new Error("audit file changed before append");
     }
@@ -102,6 +108,7 @@ async function appendPrivateAuditFile(filePath, line, existing) {
   }
 }
 async function writeDurableAudit(options, record) {
+  const platform = options.platform ?? process.platform;
   const { auditMaxBytes, auditMaxFiles = DEFAULT_AUDIT_MAX_FILES, auditMaxTotalBytes = DEFAULT_AUDIT_MAX_TOTAL_BYTES, sessionKey } = options;
   const dir = resolve(options.auditDir);
   let directory = auditDirectories.get(dir);
@@ -111,11 +118,11 @@ async function writeDurableAudit(options, record) {
   }
   const state = directory;
   const next = state.tail.then(async () => {
-    await ensurePrivateAuditDir(dir);
-    const usage = state.usage ??= await inventory(dir);
+    await ensurePrivateAuditDir(dir, platform);
+    const usage = state.usage ??= await inventory(dir, platform);
     const filePath = join(dir, `${encodeAuditSegment(sessionKey)}.jsonl`);
     const existing = await statAuditTarget(filePath);
-    if (existing !== void 0) assertPrivateAuditFile(existing);
+    if (existing !== void 0) assertPrivateAuditFile(existing, platform);
     const line = `${JSON.stringify(record)}
 `;
     const lineBytes = Buffer.byteLength(line, "utf8");
@@ -126,7 +133,7 @@ async function writeDurableAudit(options, record) {
     if (files > auditMaxFiles) throw new Error("audit directory file count limit exceeded");
     if (lineBytes > auditMaxTotalBytes - usage.bytes) throw new Error("audit directory byte limit exceeded");
     try {
-      await appendPrivateAuditFile(filePath, line, existing);
+      await appendPrivateAuditFile(filePath, line, existing, platform);
     } catch (error) {
       state.usage = void 0;
       throw error;

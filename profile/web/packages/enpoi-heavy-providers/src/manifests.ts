@@ -794,7 +794,7 @@ export const HEAVY_MANIFESTS: readonly HeavyProviderManifest[] = [
       'Losing ENCRYPTION_KEY (in ~/freellmapi/.env) makes every stored upstream key unrecoverable',
       'The free-tier catalog is a monthly snapshot; /v1/models can list models no key serves',
       'A missing bind-mounted JSON file is created as a directory by Docker → boot loop',
-      'Windows: the desktop-app install steps run through Git Bash (the harness executes shell steps with bash) — install Git for Windows first',
+      'Windows: the desktop-app install steps run through native PowerShell (powershell.exe or pwsh); no Git Bash is required',
     ],
     reuse: {
       label: 'Use a detected instance',
@@ -879,28 +879,38 @@ export const HEAVY_MANIFESTS: readonly HeavyProviderManifest[] = [
           ],
         },
         // Windows only ships a desktop app (no Docker path in the vendor docs).
+        // Steps are native PowerShell, executed through `powershell.exe` (or a
+        // configured `pwsh.exe`); no Git Bash or /bin/bash is assumed.
         win32: {
           label: 'Install locally (vendor desktop app, no Docker)',
-          deps: ['Windows 10+', 'Git Bash (the install steps run through bash)'],
+          deps: ['Windows 10+', 'PowerShell (powershell.exe or pwsh)'],
           diskHint: '~250 MB app; data in %APPDATA%\\FreeLLMAPI',
           runtime: 'vendor-app',
           steps: [
             {
               label: 'Download the latest installer',
-              // The matched URL lands in a file first: an empty match has to
-              // fail the step instead of feeding xargs an empty string.
-              command: 'mkdir -p "{home}/Downloads" && curl -fsSL ' + FREELLMAPI_RELEASES_API + ' | grep -oE \'"browser_download_url": *"[^"]+\\.exe"\' | head -1 | cut -d\'"\' -f4 > "{home}/Downloads/freellmapi-setup-url"; test -s "{home}/Downloads/freellmapi-setup-url" || { echo "no .exe in the latest release"; exit 1; }; xargs -I{} curl -fsSL -o "{home}/Downloads/FreeLLMAPI-Setup.exe" {} < "{home}/Downloads/freellmapi-setup-url"',
+              // The release feed is parsed in PowerShell; an empty asset match
+              // fails the step before any download is attempted.
+              command: "$ErrorActionPreference='Stop'; $dir=Join-Path $env:USERPROFILE 'Downloads'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $rel=Invoke-RestMethod -Uri '"
+                + FREELLMAPI_RELEASES_API
+                + "' -UseBasicParsing; $asset=$rel.assets | Where-Object { $_.name -like '*.exe' } | Select-Object -First 1; if (-not $asset) { Write-Output 'no .exe in the latest release'; exit 1 }; Invoke-WebRequest -Uri $asset.browser_download_url -OutFile (Join-Path $dir 'FreeLLMAPI-Setup.exe') -UseBasicParsing",
               weight: 2,
             },
-            { label: 'Install silently', command: 'cmd //c start //wait "" "$HOME/Downloads/FreeLLMAPI-Setup.exe" /S' },
+            {
+              label: 'Install silently',
+              command: "Start-Process -FilePath (Join-Path $env:USERPROFILE 'Downloads\\FreeLLMAPI-Setup.exe') -ArgumentList '/S' -Wait",
+            },
             {
               label: 'Pin the desktop app to port 3002',
-              command: 'mkdir -p "$APPDATA/FreeLLMAPI" && printf \'{"port":3002}\\n\' > "$APPDATA/FreeLLMAPI/config.json"',
+              command: "$appDir=Join-Path $env:APPDATA 'FreeLLMAPI'; New-Item -ItemType Directory -Force -Path $appDir | Out-Null; Set-Content -Path (Join-Path $appDir 'config.json') -Value '{\"port\":3002}' -Encoding ascii",
             },
-            { label: 'Launch FreeLLMAPI', command: 'cmd //c start "" "$LOCALAPPDATA\\Programs\\FreeLLMAPI\\FreeLLMAPI.exe"' },
+            {
+              label: 'Launch FreeLLMAPI',
+              command: "Start-Process -FilePath (Join-Path $env:LOCALAPPDATA 'Programs\\FreeLLMAPI\\FreeLLMAPI.exe')",
+            },
             {
               label: 'Wait for the gateway',
-              command: 'for i in {1..60}; do curl -fsS http://127.0.0.1:3002/api/ping >/dev/null && exit 0; sleep 2; done; echo "gateway did not answer within 120s"; exit 1',
+              command: "$ok=$false; for ($i=0; $i -lt 60; $i++) { try { $r=Invoke-WebRequest -Uri 'http://127.0.0.1:3002/api/ping' -UseBasicParsing -TimeoutSec 2; if ($r.StatusCode -ge 200 -and $r.StatusCode -lt 300) { $ok=$true; break } } catch {}; Start-Sleep -Seconds 2 }; if (-not $ok) { Write-Output 'gateway did not answer within 120s'; exit 1 }; exit 0",
             },
           ],
         },
