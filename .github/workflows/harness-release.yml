@@ -310,9 +310,12 @@ jobs:
           mkdir -p "$STAGE"
 
           if [ "${{ matrix.os }}" = "win32" ]; then
-            # Windows: real copies (hoisted layout, copied TUI packages); no
-            # hardlink/symlink privileges assumed.
-            cp -a "$GITHUB_WORKSPACE" "$STAGE/$TOP"
+            # Windows: real copies via the cycle-safe dereference copier (hoisted
+            # layout, already-copied TUI packages); no hardlink/symlink
+            # privileges assumed. MSYS `cp -a` of a 100k-file node_modules is
+            # far slower than Node's native copy loop.
+            echo "stage: copying workspace"
+            node "$GITHUB_WORKSPACE/scripts/lifecycle/deref-copy.mjs" "$GITHUB_WORKSPACE" "$STAGE/$TOP"
           else
             # Hardlinks keep the stage near-zero extra disk on the runner; fall
             # back to a full copy when the filesystem cannot link ($RUNNER_TEMP
@@ -323,6 +326,7 @@ jobs:
             fi
           fi
 
+          echo "stage: pruning"
           bash "$GITHUB_WORKSPACE/scripts/prune-release-tree.sh" "$STAGE/$TOP" \
             --os "${{ matrix.os }}" --arch "${{ matrix.arch }}"
 
@@ -435,6 +439,7 @@ jobs:
             # Windows: dereference any remaining workspace links and pack a
             # symlink-free .zip with a SHA-256 sidecar (pure-Node packer).
             ASSET="dsh-harness-$VERSION-${{ matrix.os }}-${{ matrix.arch }}.zip"
+            echo "pack: zipping $(du -sh "$STAGE/$TOP" | cut -f1) tree"
             node "$GITHUB_WORKSPACE/scripts/lifecycle/pack-windows-release.mjs" "$STAGE/$TOP" \
               --out "$ASSET" --top "$TOP" --sha256 "$ASSET.sha256" --stats "$RUNNER_TEMP/pack-stats.json"
             cat "$RUNNER_TEMP/pack-stats.json"

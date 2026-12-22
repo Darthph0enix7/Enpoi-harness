@@ -78,8 +78,10 @@ jobs:
           STAGE="$RUNNER_TEMP/dsh-stage"
           rm -rf "$STAGE"
           mkdir -p "$STAGE"
-          cp -a "$GITHUB_WORKSPACE" "$STAGE/$TOP"
+          echo "stage: copying workspace"
+          node "$GITHUB_WORKSPACE/scripts/lifecycle/deref-copy.mjs" "$GITHUB_WORKSPACE" "$STAGE/$TOP"
 
+          echo "stage: pruning"
           bash "$GITHUB_WORKSPACE/scripts/prune-release-tree.sh" "$STAGE/$TOP" --os win32 --arch x64
 
           # A no-op or partial prune must fail the smoke: DirectML/dx stripped,
@@ -102,6 +104,7 @@ jobs:
           test -d "$STAGE/$TOP/node_modules"
 
           OUT="$RUNNER_TEMP/dsh-harness-win32-x64.zip"
+          echo "pack: zipping $(du -sh "$STAGE/$TOP" | cut -f1) tree"
           node "$GITHUB_WORKSPACE/scripts/lifecycle/pack-windows-release.mjs" "$STAGE/$TOP" \
             --out "$OUT" --top "$TOP" --sha256 "$OUT.sha256" --stats "$RUNNER_TEMP/pack-stats.json" --json
           cat "$RUNNER_TEMP/pack-stats.json"
