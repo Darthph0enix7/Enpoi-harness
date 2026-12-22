@@ -22,7 +22,7 @@
  * @module @deepseek-ai/dsh-compaction-basic/context-v2-fold
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { createMessage, type GenerateOptions, type Message, type TokenUsage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type { CompartmentRecord, KeeperBlockVersion, LedgerEntry } from '@deepseek-ai/dsh-context-store'
@@ -45,6 +45,7 @@ import { readContextSettings } from './context-v2.ts'
 import { resolveCompactionSeat } from './settings.ts'
 import { assertNoActiveCompaction } from './region.ts'
 import {
+  analyzeTail,
   buildDeterministicCompartment,
   buildKeeperPrompt,
   checkSpanStale,
@@ -57,6 +58,7 @@ import {
   keeperInputBudget,
   mergeRecorderFacts,
   raiseBudgetForFixedLayers,
+  resolveBudget,
   planFold,
   planTierMerge,
   renderBody,
@@ -619,6 +621,33 @@ function foldSpanMatchesSurface(
     && slice.every((seq, index) => Number(seq) === shadowedSeqs[index])
 }
 
+/** Stable content digest of the span's visible messages, in surface order. */
+function spanSurfaceDigest(session: Session, seqs: readonly number[]): string {
+  const hash = createHash('sha1')
+  for (const rawSeq of seqs) {
+    const seq = rawSeq as SessionSeq
+    const event = session.eventAt(seq)
+    hash.update(`${String(rawSeq)}:`)
+    if (event === undefined) {
+      hash.update('missing')
+    } else {
+      const message = deriveEventMessage(event) ?? undefined
+      if (message !== undefined) {
+        for (const block of message.content) {
+          if (block.type === 'text') hash.update(`${String(block.text.length)}:${block.text}`)
+          else if (block.type === 'tool-call') hash.update(`call:${block.id}:${block.name}:${block.arguments}`)
+          else hash.update(JSON.stringify(block))
+          hash.update('|')
+        }
+      } else {
+        hash.update(event.type)
+      }
+    }
+    hash.update('\n')
+  }
+  return hash.digest('hex')
+}
+
 function messageText(message: Message | undefined): string {
   if (message === undefined) return ''
   return message.content
@@ -1031,39 +1060,37 @@ export class ContextV2Fold {
   resolveBudget(session: Session, budget: ResolvedBudget, settings: ContextSettings) {
     const measurement = this.ctx.tokenMeter.measure(session)
     const turns = collectFoldTurns(session, this.foldPrices(session, measurement))
+    const protectedTail = analyzeTail(turns, budget.tail).protectedTokens
     return raiseBudgetForFixedLayers(
       budget,
       this.fixedTokensOf(measurement, turns),
       settings.budget.minWorkingTokens,
+      protectedTail,
     )
   }
 
   /**
-   * Route-price every surface node into the provider-pressure scale.
+   * Price every surface node in the token meter's own surface unit.
    *
-   * `measurement.totalTokens` is provider-usage based while node prices are the
-   * fixed chars/4 heuristic; subtracting the two mixed bases made fixed layers
-   * absorb the whole tokenizer gap (W59/W64). Scale the node prices by the
-   * measured request pressure so span reclaim, fixed layers and the target all
-   * use one basis.
-   * @param session - session whose request envelope supplies the tool price.
+   * `measurement.nodes` are the heuristic prices `tokenMeter.measure()` uses
+   * when it adds a surface delta (a replacement removes raw node prices and
+   * adds the raw price of the new message). Scaling them by the provider
+   * pressure made plans overstate the reclaim ~1.8x vs what `measure()`
+   * actually reports afterwards (W137). Planning, projection and telemetry all
+   * stay on this one unit; the provider tokenizer gap stays inside fixed
+   * overhead, which is conservative and never credited as reclaim.
+   * @param _session - session whose request envelope was available.
    * @param measurement - latest token measurement.
-   * @returns surface seq to provider-scale token price.
+   * @returns surface seq to raw token price.
    */
   private foldPrices(
-    session: Session,
+    _session: Session,
     measurement: ReturnType<Context['tokenMeter']['measure']>,
   ): Map<SessionSeq, number> {
-    const tools = estimateToolsTokens(session.requestHeader())
-    const basis = measurement.surfaceTokens + tools
-    const raw = basis > 0 && measurement.totalTokens > 0 ? measurement.totalTokens / basis : 1
-    // Guard against absurd anchors (a stale usage sample) rather than folding
-    // the whole surface because a tokenizer ratio exploded.
-    const scale = Number.isFinite(raw) && raw >= 0.5 && raw <= 4 ? raw : 1
-    return new Map(measurement.nodes.map(node => [node.seq, Math.max(0, Math.round(node.tokens * scale))]))
+    return new Map(measurement.nodes.map(node => [node.seq, Math.max(0, Math.round(node.tokens))]))
   }
 
-  /** Fixed-layer price on the same provider scale the fold plan uses. */
+  /** Fixed-layer price in the same raw unit the fold plan uses. */
   private fixedTokensOf(
     measurement: ReturnType<Context['tokenMeter']['measure']>,
     turns: readonly FoldTurn[],
@@ -1083,15 +1110,12 @@ export class ContextV2Fold {
     turns: readonly FoldTurn[],
   ): CompactionFixedFloor {
     const tools = estimateToolsTokens(session.requestHeader())
-    const basis = measurement.surfaceTokens + tools
-    const raw = basis > 0 && measurement.totalTokens > 0 ? measurement.totalTokens / basis : 1
-    const scale = Number.isFinite(raw) && raw >= 0.5 && raw <= 4 ? raw : 1
     const foldable = new Set<number>()
     for (const turn of turns) for (const node of turn.nodes) foldable.add(Number(node.seq))
     const floor: CompactionFixedFloor = {
       total: 0,
       systemPrompt: 0,
-      toolSchemas: Math.round(tools * scale),
+      toolSchemas: tools,
       instructions: 0,
       reminders: 0,
       derivedHistory: 0,
@@ -1099,7 +1123,7 @@ export class ContextV2Fold {
     }
     for (const node of measurement.nodes) {
       if (foldable.has(Number(node.seq))) continue
-      const price = Math.max(0, Math.round(node.tokens * scale))
+      const price = Math.max(0, Math.round(node.tokens))
       const event = session.eventAt(node.seq)
       if (event?.type === 'system/message') {
         floor.systemPrompt += price
@@ -1200,10 +1224,17 @@ export class ContextV2Fold {
       && prepared.span.seqs.every(seq => surface.has(Number(seq)))
     const measured = this.ctx.tokenMeter.measure(session).totalTokens
     const belowSoft = measured < prepared.soft
+    const contentChanged = prepared.span.digest !== undefined
+      && prepared.span.digest !== spanSurfaceDigest(session, prepared.span.seqs)
     const staleHold = appliedAfterPrepared
       || prepared.trigger === 'holdTimeout'
       || !spanStillLive
+      || contentChanged
       || belowSoft
+    // A restart must remember the last folded turn even when the held plan is
+    // stale/applied, so the churn guard cannot re-fold immediately (W137).
+    runtime.lastFoldTurn = prepared.span.toTurn
+    runtime.foldedThrough = prepared.span.toSeq
     if (staleHold) {
       // Return to idle with no readyAt; a new plan only starts on a real
       // pressure trigger from the normal planning path.
@@ -1219,19 +1250,31 @@ export class ContextV2Fold {
     runtime.machine = restoreFoldState(prepared)
     runtime.lastPayload = prepared
     runtime.preparedAt = prepared.preparedAt
+    runtime.settings = readContextSettings(this.ctx)
+    const restoredSettings = runtime.settings
+    const derived = prepared.window > 0
+      ? resolveBudget({ window: prepared.window, settings: restoredSettings })
+      : undefined
     runtime.budget = {
+      ...(derived ?? {
+        soft: prepared.soft,
+        hard: prepared.hard,
+        target: prepared.target,
+        tail: Math.round(prepared.soft * restoredSettings.budget.tailRatio),
+        board: 0,
+        keeper: 0,
+        digestBatch: 0,
+        tailToolKeep: 0,
+        spillInline: 0,
+      }),
       ...(prepared.window > 0 ? { window: prepared.window } : {}),
       soft: prepared.soft,
       hard: prepared.hard,
       target: prepared.target,
-      tail: 0,
-      board: 0,
-      keeper: 0,
-      digestBatch: 0,
-      tailToolKeep: 0,
-      spillInline: 0,
+      tail: prepared.tail ?? Math.round(prepared.soft * restoredSettings.budget.tailRatio),
     }
-    runtime.settings = readContextSettings(this.ctx)
+    runtime.lastFoldTurn = prepared.span.toTurn
+    runtime.foldedThrough = prepared.span.toSeq
     runtime.planMeta = {
       fixedTokens: prepared.fixedTokens ?? 0,
       configuredTarget: prepared.configuredTarget ?? prepared.target,
@@ -1297,19 +1340,16 @@ export class ContextV2Fold {
     if (!options.force && (options.trigger ?? 'soft') === 'soft'
       && runtime.skipBelowTokens !== undefined
       && measurement.totalTokens < runtime.skipBelowTokens) {
-      // A newly finished turn can make the next fold worthwhile even though
-      // the measured total moved less than one churn floor (a large turn can
-      // be offset by a pruned result). Re-open planning when one ended.
-      let finishedTurn = false
-      const from = runtime.skipAfterSeq ?? 0
-      for (let seq = session.seq - 1; seq >= Math.max(from, session.seq - 2_000); seq -= 1) {
-        if (session.eventAt(seq as SessionSeq)?.type === 'turn/end') { finishedTurn = true; break }
-      }
-      if (!finishedTurn) return false
+      // A skipped soft fold is retried only after the surface has grown by a
+      // meaningful reclaim, not on every finished turn (W137 fold churn).
+      return false
     }
     const turns = collectFoldTurns(session, this.foldPrices(session, measurement))
     const fixedTokens = this.fixedTokensOf(measurement, turns)
-    const effective = raiseBudgetForFixedLayers(budget, fixedTokens, settings.budget.minWorkingTokens)
+    const protectedTail = analyzeTail(turns, budget.tail).protectedTokens
+    const effective = raiseBudgetForFixedLayers(
+      budget, fixedTokens, settings.budget.minWorkingTokens, protectedTail,
+    )
     const trigger = options.trigger ?? 'soft'
     // No pressure above the effective soft means there is nothing worth
     // folding; this also covers a forced prepare invoked below the raised
@@ -1323,25 +1363,6 @@ export class ContextV2Fold {
         && currentTurn - runtime.lastFoldTurn < Math.max(1, settings.budget.minFoldIntervalTurns)) {
         return false
       }
-      // No fold can bring the surface below soft when the protected tail plus
-      // the fixed layers already exceed soft. Wait for the hard limit and let
-      // the tier-merge/Keeper path reclaim folded history instead of folding a
-      // tiny span on every message.
-      if (fixedTokens + effective.budget.tail >= effective.budget.soft) {
-        runtime.lastDominance = {
-          fixedTokens,
-          configuredTarget: budget.target,
-          targetReached: false,
-          eligibleTurns: turns.filter(turn => turn.finished).length,
-          reclaimTokens: 0,
-          soft: effective.budget.soft,
-          at: this.now(),
-        }
-        runtime.skipBelowTokens = effective.budget.hard
-        runtime.skipAfterSeq = session.seq
-        this.noteDominance(runtime, effective.budget.soft)
-        return false
-      }
     }
     const plan = planFold(turns, {
       target: effective.budget.target,
@@ -1350,6 +1371,7 @@ export class ContextV2Fold {
       hard: effective.budget.hard,
       detReportChars: settings.compartments.detReportChars,
       pasteKeepChars: settings.compartments.pasteKeepChars,
+      factsTokens: settings.compartments.factsTokens,
       overheadTokens: fixedTokens,
     })
     const span = plan.span === undefined ? undefined : trimAtHardBarriers(session, plan.span)
@@ -1377,14 +1399,17 @@ export class ContextV2Fold {
     // more content or the hard emergency instead.
     const projectedAfter = measurement.totalTokens - planMeta.reclaimTokens
     const softCeiling = effective.budget.soft * (1 - settings.budget.minFoldReclaimRatio)
-    const shallow = !planMeta.targetReached && planMeta.reclaimTokens < minReclaim
-      || projectedAfter > softCeiling
+    const shallow = planMeta.reclaimTokens < minReclaim || projectedAfter > softCeiling
     if (!options.force && trigger === 'soft' && shallow) {
-      // The surface is dominated by un-foldable content: fixed layers leave
-      // less than one meaningful reclaim between soft and the fixed floor.
-      // Applying this fold would repeat again after a few thousand tokens.
+      // Fixed layers plus the protected tail leave no meaningful reclaim
+      // below soft. Skip and wait until the surface has grown by at least one
+      // meaningful reclaim (or the hard limit arrives) instead of re-folding
+      // on every turn (W137).
       runtime.lastDominance = { ...planMeta, soft: effective.budget.soft, at: this.now() }
-      runtime.skipBelowTokens = measurement.totalTokens + minReclaim
+      runtime.skipBelowTokens = Math.max(
+        measurement.totalTokens + minReclaim,
+        effective.budget.soft + minReclaim,
+      )
       runtime.skipAfterSeq = session.seq
       this.noteDominance(runtime, effective.budget.soft)
       return false
@@ -1474,11 +1499,13 @@ export class ContextV2Fold {
           tokens: turn.nodes.reduce((sum, node) => sum + node.tokens, 0),
         })),
         rawTokens: span.rawTokens,
+        digest: spanSurfaceDigest(session, span.seqs),
       },
       chunks: preparedChunks,
       deterministic: true,
       attempt: runtime.machine.attempts,
       preparedAt: runtime.preparedAt,
+      tail: effective.budget.tail,
       ...payloadMeta,
     }
     session.append('context/fold-prepared', { prepared: payload }, { ignorable: true })
@@ -1519,6 +1546,10 @@ export class ContextV2Fold {
       .finally(() => {
         runtime.preparing = undefined
         runtime.keeperPending = false
+        if (runtime.holdTimer !== undefined) {
+          clearTimeout(runtime.holdTimer)
+          runtime.holdTimer = undefined
+        }
         try {
           // A Keeper that finished after the deterministic floor landed still
           // upgrades that fold in place (or its knowledge is stored for
@@ -1564,11 +1595,16 @@ export class ContextV2Fold {
       if (compartment === undefined) return
       const facts = mergeRecorderFacts(chunk.turns.map(turn => collectRecorderFacts(turn.events ?? [])))
       const factsAppendix = renderRecorderFacts(facts, settings.compartments.factsTokens)
+      const touchedLedger = runtime.recentLedger === undefined
+        ? undefined
+        : runtime.recentLedger
+          .filter(entry => entry.seqs.some(seq => seq >= Number(chunk.fromSeq) && seq <= Number(chunk.toSeq)))
+          .slice(-64)
       const prompt = buildKeeperPrompt({
         chunk,
         factsAppendix: factsAppendix.lines,
         ...(runtime.previousKeeperBlock === undefined ? {} : { previousKeeperBlock: runtime.previousKeeperBlock }),
-        ...(runtime.recentLedger === undefined ? {} : { touchedLedger: runtime.recentLedger }),
+        ...(touchedLedger === undefined ? {} : { touchedLedger }),
         lastCompartmentTitles: [...compartments.values()]
           .filter(other => other !== compartment)
           .slice(-2)
@@ -1704,7 +1740,10 @@ export class ContextV2Fold {
       const measurement = this.ctx.tokenMeter.measure(session)
       const turns = collectFoldTurns(session, this.foldPrices(session, measurement))
       const fixedTokens = this.fixedTokensOf(measurement, turns)
-      const effective = raiseBudgetForFixedLayers(budget, fixedTokens, settings.budget.minWorkingTokens)
+      const protectedTail = analyzeTail(turns, budget.tail).protectedTokens
+      const effective = raiseBudgetForFixedLayers(
+        budget, fixedTokens, settings.budget.minWorkingTokens, protectedTail,
+      )
       // A forced recovery path below the effective soft never folds a healthy
       // surface away just because the fixed floor sits above the target.
       if (measurement.totalTokens < effective.budget.soft) return false
@@ -1715,6 +1754,7 @@ export class ContextV2Fold {
         hard: effective.budget.hard,
         detReportChars: settings.compartments.detReportChars,
         pasteKeepChars: settings.compartments.pasteKeepChars,
+        factsTokens: settings.compartments.factsTokens,
         overheadTokens: fixedTokens,
       })
       const span = plan.span === undefined ? undefined : trimAtHardBarriers(session, plan.span)
@@ -1784,7 +1824,12 @@ export class ContextV2Fold {
       const event = session.eventAt(seq)
       return event !== undefined && payload.span.seqs.includes(seq)
     })
-    const stale = checkSpanStale(payload, current)
+    const stale = checkSpanStale(
+      payload,
+      current,
+      undefined,
+      payload.span.digest === undefined ? undefined : spanSurfaceDigest(session, payload.span.seqs),
+    )
     if (stale.stale) {
       const measuredNow = this.ctx.tokenMeter.measure(session).totalTokens
       const pressureTrigger = trigger === 'hard' || trigger === 'modelSwitch'
@@ -1963,10 +2008,6 @@ export class ContextV2Fold {
     if (settings === undefined) return false
     const beforeMeasure = this.ctx.tokenMeter.measure(session)
     const measuredBefore = beforeMeasure.totalTokens
-    const beforeTools = estimateToolsTokens(session.requestHeader())
-    const beforeBasis = beforeMeasure.surfaceTokens + beforeTools
-    const beforeRatioRaw = beforeBasis > 0 && measuredBefore > 0 ? measuredBefore / beforeBasis : 1
-    const beforeScale = Number.isFinite(beforeRatioRaw) && beforeRatioRaw >= 0.5 && beforeRatioRaw <= 4 ? beforeRatioRaw : 1
     const keeperPendingAtApply = runtime.keeperPending === true
     const holdTimeoutSec = runtime.settings?.keeper.holdTimeoutSec ?? 600
     const inFlight = runtime.keeperInFlight ?? runtime.keeperRoute?.links[0]
@@ -2054,8 +2095,11 @@ export class ContextV2Fold {
     session.append('compaction/end', { compactionId, turn })
     const afterMeasure = this.ctx.tokenMeter.measure(session)
     const after = afterMeasure.totalTokens
-    const afterTools = estimateToolsTokens(session.requestHeader())
-    const projectedTokensAfter = Math.round((afterMeasure.surfaceTokens + afterTools) * beforeScale)
+    // Planned after-fold total in the same raw unit as `totalTokensBefore` and
+    // `totalTokensAfter`; never re-scaled by a provider ratio (W137).
+    const projectedTokensAfter = runtime.planMeta === undefined
+      ? after
+      : Math.max(0, measuredBefore - runtime.planMeta.reclaimTokens)
     const keeperStatus: 'finished' | 'failed' | 'skipped' | 'timed-out' = keeperPendingAtApply
       ? 'timed-out'
       : keeperCount > 0 ? 'finished' : keeperFailure !== undefined ? 'failed' : 'skipped'
@@ -2085,8 +2129,8 @@ export class ContextV2Fold {
         ...runtime.planMeta === undefined ? {} : {
           fixedTokens: runtime.planMeta.fixedTokens,
           configuredTargetTokens: runtime.planMeta.configuredTarget,
-          targetReached: projectedTokensAfter <= budget.target,
-          ...(projectedTokensAfter <= budget.target ? {} : {
+          targetReached: after <= budget.target,
+          ...(after <= budget.target ? {} : {
             targetUnreachableReason: runtime.planMeta.targetUnreachableReason ?? 'history',
           }),
           eligibleTurns: runtime.planMeta.eligibleTurns,
@@ -2271,6 +2315,15 @@ export class ContextV2Fold {
     session.append('context/compartment', { compartment: record }, { ignorable: true })
   }
 
+  /** Whether a compartment row with this id was already appended to the log. */
+  private compartmentRowExists(session: Session, id: string): boolean {
+    for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
+      const event = session.eventAt(seq as SessionSeq)
+      if (event?.type === 'context/compartment' && event.data.compartment.id === id) return true
+    }
+    return false
+  }
+
   private appendCompartmentRow(
     session: Session,
     compartment: DeterministicCompartment,
@@ -2402,12 +2455,19 @@ export class ContextV2Fold {
       const deterministic = applied.deterministic.get(chunk.index)
       const keeper = keeperByIndex.get(chunk.index)
       if (deterministic === undefined || keeper === undefined) continue
+      const newId = `keeper-${String(deterministic.seqFrom)}-${String(deterministic.seqTo)}`
+      if (this.compartmentRowExists(session, newId)) continue
+      const oldRow = applied.rows.get(chunk.index)
+      if (oldRow !== undefined && oldRow.id !== newId) {
+        session.append('context/compartment', {
+          compartment: { ...oldRow, supersededBy: newId },
+        }, { ignorable: true })
+      }
       const body = compartmentText(deterministic, keeper.output)
       this.appendCompartmentRow(
         session, deterministic, body, keeper.output, keeper.provider, keeper.model, epoch,
       )
     }
-    this.appendKeeperBlock(session, applied.payload, runtime, settings)
     this.appendLateTelemetry(session, runtime, applied, keepers)
     const line = 'context v2 Keeper finished late after a newer fold; stored '
       + `${String(keepers.length)} Keeper compartment(s) for recall`
@@ -2445,12 +2505,17 @@ export class ContextV2Fold {
       const keeper = keeperByIndex.get(chunk.index)
       if (keeper !== undefined) keeperCount += 1
       const body = compartmentText(deterministic, keeper?.output ?? chunk.keeper)
+      const newId = `${keeper === undefined ? 'det' : 'keeper'}-${String(deterministic.seqFrom)}-${String(deterministic.seqTo)}`
+      const oldRow = applied.rows.get(chunk.index)
+      // A row already written for this exact compartment id is the same row;
+      // re-appending it duplicates the durable row (W137).
+      if (oldRow !== undefined && oldRow.id === newId) continue
+      if (this.compartmentRowExists(session, newId)) continue
       // Supersede the deterministic row written by the floor when a Keeper
       // version replaces it; keep the row for expand, mark it inactive.
-      const oldRow = applied.rows.get(chunk.index)
-      if (oldRow !== undefined && keeper !== undefined) {
+      if (oldRow !== undefined) {
         session.append('context/compartment', {
-          compartment: { ...oldRow, supersededBy: `keeper-${String(deterministic.seqFrom)}-${String(deterministic.seqTo)}` },
+          compartment: { ...oldRow, supersededBy: newId },
         }, { ignorable: true })
       }
       this.appendCompartmentRow(
@@ -2496,6 +2561,7 @@ export class ContextV2Fold {
     })
     this.appendKeeperBlock(session, applied.payload, runtime, settings)
     session.append('compaction/end', { compactionId, turn })
+    runtime.epoch = epoch
     this.appendLateTelemetry(session, runtime, applied, keepers)
     const line = `context v2 Keeper late upgrade: replaced ${String(compartments.length)} compartment(s) `
       + `(${tierLabel}) from seqs ${String(applied.payload.span.fromSeq)}-${String(applied.payload.span.toSeq)}`
@@ -2637,7 +2703,10 @@ export class ContextV2Fold {
     const measurement = this.ctx.tokenMeter.measure(session)
     const turns = collectFoldTurns(session, this.foldPrices(session, measurement))
     const fixedTokens = this.fixedTokensOf(measurement, turns)
-    const effective = raiseBudgetForFixedLayers(budget, fixedTokens, settings.budget.minWorkingTokens)
+    const protectedTail = analyzeTail(turns, budget.tail).protectedTokens
+    const effective = raiseBudgetForFixedLayers(
+      budget, fixedTokens, settings.budget.minWorkingTokens, protectedTail,
+    )
     const plan = planFold(turns, {
       target: effective.budget.target,
       tail: effective.budget.tail,
@@ -2645,6 +2714,7 @@ export class ContextV2Fold {
       hard: effective.budget.hard,
       detReportChars: settings.compartments.detReportChars,
       pasteKeepChars: settings.compartments.pasteKeepChars,
+      factsTokens: settings.compartments.factsTokens,
       overheadTokens: fixedTokens,
     })
     const span = plan.span === undefined ? undefined : trimAtHardBarriers(session, plan.span)
@@ -2754,6 +2824,7 @@ export class ContextV2Fold {
     const options = {
       detReportChars: settings.compartments.detReportChars,
       pasteKeepChars: settings.compartments.pasteKeepChars,
+      factsTokens: settings.compartments.factsTokens,
     }
     const projected = estimateCompartmentTokens(span.turns, options)
     const targetReached = totalTokens - span.rawTokens + projected <= target
@@ -3070,11 +3141,13 @@ export class ContextV2Fold {
         seqs: [...seqs] as SessionSeq[],
         turns: [],
         rawTokens,
+        digest: spanSurfaceDigest(session, seqs),
       },
       chunks,
       deterministic: true,
       attempt: runtime.machine.attempts,
       preparedAt: this.now(),
+      ...(budget?.tail === undefined ? {} : { tail: budget.tail }),
       ...storedMeta,
     }
     runtime.lastPayload = payload

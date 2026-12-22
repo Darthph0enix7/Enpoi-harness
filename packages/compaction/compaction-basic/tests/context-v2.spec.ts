@@ -174,7 +174,11 @@ async function harness(
 }
 
 function serialized(adapter: ScriptedAdapter): SerializedRequest[] {
-  return adapter.requests.map(request => serializeRequest(request))
+  // Auxiliary Keeper calls are separate compaction requests, not the main
+  // conversation's prompt-cache chain.
+  return adapter.requests
+    .filter(request => request.purpose === undefined)
+    .map(request => serializeRequest(request))
 }
 
 function surfaceMessages(agent: Agent): Message[] {
@@ -226,7 +230,7 @@ describe('context v2 live wiring', () => {
       script.push(callChunks(`soft-${String(call)}`, 'dig', { call }))
     }
     script.push(textChunks('done'))
-    const h = await harness(script, 'v2', 1_000)
+    const h = await harness(script, 'v2', 1_000, 100_000)
     let openTurn: number | undefined
     let crossed = false
     const rewrites: number[] = []
@@ -296,6 +300,7 @@ describe('context v2 live wiring', () => {
       provider: header.config.provider,
       model: header.config.model,
     })
+    applyContextV2(h.ctx, h.agent.session, budget)
     const again = applyContextV2(h.ctx, h.agent.session, budget)
     expect(again).toBeUndefined()
   })
@@ -308,7 +313,7 @@ describe('context v2 live wiring', () => {
       }
       script.push(textChunks(`answer ${String(turn)}`))
     }
-    const h = await harness(script, 'v2', 1_500, 4_000)
+    const h = await harness(script, 'v2', 4_000, 5_000)
     for (let turn = 0; turn < 4; turn += 1) {
       h.agent.followup(createUserMessage({
         content: [{ type: 'text', text: `prompt ${String(turn)}` }],
@@ -394,5 +399,41 @@ describe('context v2 live wiring', () => {
     })
     expect(stubbed).toBe(false)
     expect(h.agent.session.surface.nodes.length).toBeGreaterThan(0)
+  })
+})
+describe('context v2 W137 cache-safe maintenance', () => {
+  it('defers below-soft digest/stub batches from mid-turn to the next turn boundary', async () => {
+    const script: StreamChunk[][] = []
+    for (let call = 0; call < 80; call += 1) {
+      script.push(callChunks(`first-${String(call)}`, 'dig', { call }))
+    }
+    script.push(textChunks('first done'))
+    script.push(textChunks('second done'))
+    const h = await harness(script, 'v2', 100_000, 200_000)
+    const firstTurnReplaces: number[] = []
+    let turn = 0
+    h.ctx.on('session/event', (_session, event) => {
+      if (event.type === 'turn/start') { turn = event.data.turn; return }
+      if (turn === 1 && typeof event.surfaceOp === 'object' && event.surfaceOp.op === 'replace') {
+        firstTurnReplaces.push(event.seq)
+      }
+    })
+    h.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'first long turn' }],
+      source: { kind: 'user' },
+    }))
+    await h.agent.whenIdle()
+    // Below the soft limit, a long turn must not rewrite tool results between
+    // its steps.
+    expect(firstTurnReplaces).toEqual([])
+    const digestsBefore = h.events.filter(event => event.type === 'context/digest').length
+    h.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'second turn' }],
+      source: { kind: 'user' },
+    }))
+    await h.agent.whenIdle()
+    // The next between-turns point performs the deferred batch once.
+    const digestsAfter = h.events.filter(event => event.type === 'context/digest').length
+    expect(digestsAfter).toBeGreaterThan(digestsBefore)
   })
 })

@@ -581,12 +581,12 @@ export class BasicCompactionEngine extends CompactionEngine {
     }
 
     ctx.on('agent/pre-step', async (
-      { agent, signal },
+      { agent, signal, step },
       next,
     ): Promise<PreStepDecision> => {
       if (!signal.aborted) {
         try {
-          await this.runContextV2(agent, signal)
+          await this.runContextV2(agent, signal, step)
         } catch (error: unknown) {
           const message = error instanceof Error ? error.message : String(error)
           ctx.logger.warn(`context v2 pass failed: ${message}; continuing the turn`)
@@ -657,13 +657,14 @@ export class BasicCompactionEngine extends CompactionEngine {
         // apply runs on the next microtask, after the turn is fully closed.
         queueMicrotask(() => {
           try {
-            if (this.v2Fold.maybeApply(session, { rootTurnEnded: true })) return
+            if (this.v2Fold.maybeApply(session)) return
             // A held fold waits for the background Keeper to upgrade the
-            // deterministic floor; apply as soon as it settles (or failed).
+            // deterministic floor; apply as soon as it settles (or failed) at
+            // the current safe point, never forcing mid-turn (W137).
             void this.v2Fold.whenPrepared(session).then(() => {
               queueMicrotask(() => {
                 try {
-                  this.v2Fold.maybeApply(session, { rootTurnEnded: true })
+                  this.v2Fold.maybeApply(session)
                 } catch (error: unknown) {
                   this.ctx.logger.warn(
                     `context v2 fold apply after keeper settle failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -1122,8 +1123,10 @@ export class BasicCompactionEngine extends CompactionEngine {
    * interleave between the priced plan and its surface replacements.
    * @param agent - agent whose surface is inspected.
    * @param signal - live turn cancellation signal.
+   * @param step - proposed step number of the current turn (1 is the safe
+   *   between-turns apply moment; later steps are mid-turn).
    */
-  private async runContextV2(agent: Agent, signal: AbortSignal): Promise<void> {
+  private async runContextV2(agent: Agent, signal: AbortSignal, step = 1): Promise<void> {
     if (!contextV2Enabled(this.ctx, agent.session)) return
     const header = agent.session.requestHeader()
     if (header === undefined) return
@@ -1141,10 +1144,15 @@ export class BasicCompactionEngine extends CompactionEngine {
     const effective = this.v2Fold.resolveBudget(session, budget, settings)
     const note = this.v2Fold.noteBudget(session, effective)
     const measured = this.ctx.tokenMeter.measure(session)
+    // Step 1 runs after the previous turn closed and before this turn's first
+    // request; steps >1 are mid-turn and must not rewrite the cached surface
+    // below the hard limit.
+    const betweenTurns = step <= 1
 
     // Hard: mechanical relief is allowed mid-turn to avoid an overflow. Land
-    // batched stubs/digests first, then a Keeper-upgraded prepared fold when
-    // one exists, and only then the deterministic floor.
+    // batched stubs/digests first, then apply a held/upgraded fold only when
+    // relief did not already rewrite the surface, and otherwise build a fresh
+    // deterministic floor (never apply a stale pre-relief plan).
     if (measured.totalTokens >= effective.budget.hard) {
       const relief = applyContextV2(this.ctx, session, effective.budget, Date.now(), note, { relief: true })
       if (relief !== undefined) {
@@ -1153,18 +1161,29 @@ export class BasicCompactionEngine extends CompactionEngine {
           + `${relief.totalTokensBefore}→${relief.totalTokensAfter} tokens`,
         )
       }
-      const applied = this.v2Fold.maybeApply(agent, {
-        workingSetTokens: measured.totalTokens,
+      const reliefChanged = relief !== undefined
+        && relief.totalTokensAfter < relief.totalTokensBefore
+      if (reliefChanged) this.v2Fold.discard(session)
+      const afterRelief = this.ctx.tokenMeter.measure(session).totalTokens
+      if (reliefChanged && afterRelief < effective.budget.soft) return
+      const applied = !reliefChanged && this.v2Fold.maybeApply(agent, {
+        workingSetTokens: afterRelief,
         hard: effective.budget.hard,
       })
-      if (!applied && this.v2Fold.applyDeterministic(agent, effective.budget, settings, 'hard')) {
-        this.ctx.logger.info('context v2 fold: deterministic compartments applied at the hard limit')
+      if (!applied && afterRelief >= effective.budget.hard) {
+        this.v2Fold.discard(session)
+        if (this.v2Fold.applyDeterministic(agent, effective.budget, settings, 'hard')) {
+          this.ctx.logger.info('context v2 fold: deterministic compartments applied at the hard limit')
+        }
       }
       return
     }
 
-    // Below soft: ordinary cache-cheap maintenance.
+    // Below soft: ordinary maintenance only at the between-turns apply moment.
+    // Rewriting tool results between steps inside a turn breaks the prompt
+    // cache for every later step (W137).
     if (measured.totalTokens < effective.budget.soft) {
+      if (!betweenTurns) return
       const record = applyContextV2(this.ctx, session, effective.budget, Date.now(), note)
       if (record !== undefined) {
         this.ctx.logger.info(
@@ -1178,7 +1197,7 @@ export class BasicCompactionEngine extends CompactionEngine {
 
     // Soft..hard inside a running turn: PREPARE only. No digest, stub or fold
     // surface write may invalidate the prompt cache mid-turn.
-    if (this.v2Fold.turnIsOpen(session)) {
+    if (!betweenTurns) {
       await this.v2Fold.prepare(agent, effective.budget, settings, { trigger: 'soft', signal })
       return
     }

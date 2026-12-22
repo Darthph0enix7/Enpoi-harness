@@ -48,37 +48,52 @@ export interface FixedLayerBudget {
   raised: boolean
   /** Configured soft limit before the fixed-layer floor. */
   configuredSoft: number
-  /** Effective soft limit (`max(soft, fixed + minWorking)`). */
+  /** Effective soft limit (`max(soft, floor + minWorking)`). */
   effectiveSoft: number
   /** Measured fixed layers (system + tools + L3 + board). */
   fixedTokens: number
+  /** Protected raw tail that survives every fold (capped by `budget.tail`). */
+  protectedTailTokens: number
+  /** Minimum reachable post-fold surface (`fixedTokens + protectedTailTokens`). */
+  floorTokens: number
 }
 
 /**
- * Raise a budget so its fold target is reachable above the fixed layers.
+ * Raise a budget so its fold target is reachable above everything a fold
+ * cannot reclaim.
  *
- * A fold can only reclaim message tokens; fixed layers (system prompt, tool
- * schemas, Keeper block, board) survive every fold. When they exceed the
- * configured soft limit, a fold would chase a target it can never reach and
- * fold the whole conversation. The effective soft is
- * `max(soft, fixed + minWorkingTokens)`, hard preserves the configured
- * soft→hard gap, and target sits half the working room above fixed.
+ * A fold can only reclaim foldable message history; fixed layers (system
+ * prompt, tool schemas, Keeper block, board) and the protected raw tail survive
+ * every fold. When their sum (`floor`) leaves less than `minWorkingTokens`
+ * below the soft limit, a fold would chase a target it can never reach. The
+ * effective soft is `max(soft, floor + minWorking)`, hard preserves the
+ * configured soft→hard gap, and the target is lifted to at least
+ * `floor + minWorking/2` so a real fold has headroom to land on its target.
  * @param budget - configured budget.
  * @param fixedTokens - measured fixed-layer price.
- * @param minWorkingTokens - minimum working room above the fixed layers.
+ * @param minWorkingTokens - minimum working room above the protected floor.
+ * @param protectedTailTokens - protected raw tail price (capped tail).
  * @returns the effective budget and whether it was raised.
  */
 export function raiseBudgetForFixedLayers(
   budget: ResolvedBudget,
   fixedTokens: number,
   minWorkingTokens: number,
+  protectedTailTokens = 0,
 ): FixedLayerBudget {
   const fixed = Math.max(0, Math.round(fixedTokens))
+  const protectedTail = Math.max(0, Math.round(protectedTailTokens))
   const working = Math.max(1, Math.round(minWorkingTokens))
-  const floor = fixed + working
-  const soft = Math.max(budget.soft, floor)
+  const floor = fixed + protectedTail
+  const margin = Math.max(1_024, working)
+  // Keep a configured target that already sits above the protected floor; when
+  // the floor overtakes it, lift the target above the floor with enough room
+  // for the fold compartment and keep soft working room above the target.
+  const target = budget.target > floor
+    ? budget.target
+    : floor + Math.max(1_024, margin)
+  const soft = Math.max(budget.soft, floor + working, target + margin)
   const hard = Math.max(budget.hard, soft + Math.max(0, budget.hard - budget.soft))
-  const target = Math.max(budget.target, fixed)
   const raised = soft !== budget.soft || hard !== budget.hard || target !== budget.target
   return {
     budget: { ...budget, soft, hard, target },
@@ -86,6 +101,8 @@ export function raiseBudgetForFixedLayers(
     configuredSoft: budget.soft,
     effectiveSoft: soft,
     fixedTokens: fixed,
+    protectedTailTokens: protectedTail,
+    floorTokens: floor,
   }
 }
 

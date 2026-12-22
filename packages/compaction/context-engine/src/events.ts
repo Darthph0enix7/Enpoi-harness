@@ -36,6 +36,8 @@ export interface ContextFoldPreparedSpan {
   seqs: number[]
   turns: ContextFoldPreparedTurn[]
   rawTokens: number
+  /** Content digest of the spanned surface nodes; detects changed content. */
+  digest?: string
 }
 
 /** One prepared chunk: a validated Keeper output or a deterministic body. */
@@ -78,6 +80,8 @@ export interface ContextFoldPreparedEventData {
   eligibleTurns?: number
   /** Surface tokens the span would reclaim (raw minus compartment). */
   reclaimTokens?: number
+  /** Resolved raw-tail budget the plan was prepared with. */
+  tail?: number
 }
 
 declare module '@deepseek-ai/dsh-session/types' {

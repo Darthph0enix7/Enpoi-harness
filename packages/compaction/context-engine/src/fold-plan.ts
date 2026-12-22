@@ -20,6 +20,7 @@ import {
   spanTokens,
   turnTokens,
   type FoldChunk,
+  type FoldNode,
   type FoldSpan,
   type FoldTurn,
   type TaskUnitCut,
@@ -39,6 +40,8 @@ export interface FoldBudget {
   detReportChars?: number
   /** Paste bound used by the projection. */
   pasteKeepChars?: number
+  /** Deterministic facts appendix budget used by the projection. */
+  factsTokens?: number
   /** Fixed layers (system, tools, board, Keeper block) priced into the target. */
   overheadTokens?: number
 }
@@ -64,6 +67,10 @@ export interface FoldPlan {
   target: number
   /** Index in the surface where the protected L5 tail begins. */
   tailStartIndex: number
+  /** Protected raw-tail tokens (capped by `tail`, except an atomic unit). */
+  tailTokens: number
+  /** Every protected node price (capped tail + current user/step). */
+  protectedTokens: number
 }
 
 const COMMIT_OUTPUT_RE = /\[[^\]\s]+ [0-9a-f]{7,40}\]|\bcommit [0-9a-f]{7,40}\b|\bgit commit\b/iu
@@ -148,130 +155,391 @@ export function taskUnitCut(turn: FoldTurn, previous?: FoldTurn): TaskUnitCut | 
   return undefined
 }
 
+/** One surface node in flattened (turn, node) order. */
+interface FlatNode {
+  turnIndex: number
+  node: FoldNode
+}
+
+/** An atomic run of nodes whose boundary is safe (no tool call is split). */
+interface SafeUnit {
+  entries: FlatNode[]
+  tokens: number
+}
+
+/** Protected-node analysis of one surface. */
+export interface TailAnalysis {
+  /** Raw tokens of the tail suffix selected by the `tail` cap. */
+  tailTokens: number
+  /** Raw tokens of every protected node (tail cap + current user/step). */
+  protectedTokens: number
+  /** First turn index containing a protected node, for diagnostics. */
+  tailStartIndex: number
+  /** Contiguous runs of foldable turns (separated by protected nodes). */
+  runs: FoldTurn[][]
+}
+
+function nodeStep(node: FoldNode): number | undefined {
+  const event = node.event
+  if (event === undefined) return undefined
+  const data = (event as { data?: unknown }).data
+  if (typeof data !== 'object' || data === null) return undefined
+  const step = (data as { step?: unknown }).step
+  return typeof step === 'number' && Number.isFinite(step) ? step : undefined
+}
+
+function openedCalls(node: FoldNode): string[] {
+  const event = node.event
+  if (event === undefined) return []
+  if (event.type === 'tool/call') {
+    const data = event.data as { callId?: unknown }
+    return typeof data.callId === 'string' ? [data.callId] : []
+  }
+  if (event.type === 'assistant/message') {
+    const content = event.data.message?.content
+    if (!Array.isArray(content)) return []
+    const ids: string[] = []
+    for (const block of content) {
+      if (block?.type === 'tool-call' && typeof (block as { id?: unknown }).id === 'string') {
+        ids.push((block as { id: string }).id)
+      }
+    }
+    return ids
+  }
+  return []
+}
+
+function closedCalls(node: FoldNode): string[] {
+  const event = node.event
+  if (event === undefined || event.type !== 'tool/result') return []
+  const data = event.data as {
+    message?: { toolCallId?: unknown; source?: { callId?: unknown } }
+  }
+  const id = data.message?.toolCallId ?? data.message?.source?.callId
+  return typeof id === 'string' ? [id] : []
+}
+
+function flatten(surface: readonly FoldTurn[]): FlatNode[] {
+  const flat: FlatNode[] = []
+  surface.forEach((turn, turnIndex) => {
+    for (const node of turn.nodes) flat.push({ turnIndex, node })
+  })
+  return flat
+}
+
+function safeUnits(flat: readonly FlatNode[]): SafeUnit[] {
+  const units: SafeUnit[] = []
+  const open = new Set<string>()
+  let current: FlatNode[] = []
+  let tokens = 0
+  const flush = (): void => {
+    if (current.length === 0) return
+    units.push({ entries: current, tokens })
+    current = []
+    tokens = 0
+  }
+  for (const entry of flat) {
+    if (open.size === 0 && current.length > 0) flush()
+    current.push(entry)
+    tokens += entry.node.tokens
+    for (const id of closedCalls(entry.node)) open.delete(id)
+    for (const id of openedCalls(entry.node)) open.add(id)
+  }
+  flush()
+  return units
+}
+
+/**
+ * Split a surface into protected and foldable runs.
+ *
+ * Protected: the newest raw tail up to `tail` tokens (capped), the current user
+ * message, and the in-progress step of an open turn. Splits happen only at
+ * safe boundaries: a tool call is never separated from its result. An
+ * oversized protected unit may exceed `tail`, because cutting inside it is
+ * forbidden; everything older than it is still foldable.
+ */
+export function analyzeTail(surface: readonly FoldTurn[], tail: number): TailAnalysis {
+  const flat = flatten(surface)
+  if (flat.length === 0) {
+    return { tailTokens: 0, protectedTokens: 0, tailStartIndex: 0, runs: [] }
+  }
+  const units = safeUnits(flat)
+  const protectedEntry = new Set<number>()
+  // Index each entry so a unit can be protected as a whole.
+  const unitOfEntry = new Map<FlatNode, number>()
+  units.forEach((unit, unitIndex) => {
+    for (const entry of unit.entries) unitOfEntry.set(entry, unitIndex)
+  })
+  const protectUnit = (unitIndex: number): void => {
+    const unit = units[unitIndex]
+    if (unit === undefined) return
+    for (const entry of unit.entries) protectedEntry.add(flat.indexOf(entry))
+  }
+  const protectEntry = (index: number): void => {
+    const entry = flat[index]
+    const unitIndex = entry === undefined ? undefined : unitOfEntry.get(entry)
+    if (unitIndex !== undefined) protectUnit(unitIndex)
+  }
+
+  const cap = Math.max(0, Math.round(tail))
+  let tailTokens = 0
+  if (cap > 0) {
+    for (let unitIndex = units.length - 1; unitIndex >= 0; unitIndex -= 1) {
+      if (tailTokens >= cap) break
+      const unit = units[unitIndex]
+      if (unit === undefined) continue
+      protectUnit(unitIndex)
+      tailTokens += unit.tokens
+      // A tail suffix is contiguous: once a unit is protected, older units
+      // remain candidates only until the cap is reached.
+    }
+  }
+
+  // Never fold the current user message (the newest U node on the surface).
+  let lastUser = -1
+  for (let index = flat.length - 1; index >= 0; index -= 1) {
+    if (flat[index]?.node.kind === 'U') { lastUser = index; break }
+  }
+  if (lastUser >= 0) protectEntry(lastUser)
+
+  // Never fold the step in progress of an open turn.
+  let openTurn = -1
+  for (let index = surface.length - 1; index >= 0; index -= 1) {
+    if (surface[index]?.finished === false) { openTurn = index; break }
+  }
+  if (openTurn >= 0) {
+    const turnEntries: { index: number; step?: number }[] = []
+    flat.forEach((entry, index) => {
+      if (entry.turnIndex !== openTurn) return
+      const step = nodeStep(entry.node)
+      turnEntries.push(step === undefined ? { index } : { index, step })
+    })
+    const steps = turnEntries
+      .map(entry => entry.step)
+      .filter((step): step is number => step !== undefined)
+    const maxStep = steps.length === 0 ? undefined : Math.max(...steps)
+    if (maxStep === undefined) {
+      for (const entry of turnEntries) protectEntry(entry.index)
+    } else {
+      const firstCurrent = turnEntries.find(entry => entry.step === maxStep)
+      if (firstCurrent !== undefined) {
+        for (const entry of turnEntries) {
+          if (entry.index >= firstCurrent.index) protectEntry(entry.index)
+        }
+      } else {
+        for (const entry of turnEntries) protectEntry(entry.index)
+      }
+    }
+  }
+
+  let protectedTokens = 0
+  for (let index = 0; index < flat.length; index += 1) {
+    if (protectedEntry.has(index)) protectedTokens += flat[index]?.node.tokens ?? 0
+  }
+
+  // Build contiguous foldable runs, preserving turn slices.
+  const runs: FoldTurn[][] = []
+  let currentRun: FoldTurn[] = []
+  let currentNodes: FoldNode[] = []
+  let currentTurnIndex = -1
+  const flushSlice = (): void => {
+    if (currentNodes.length === 0 || currentTurnIndex < 0) return
+    const original = surface[currentTurnIndex]
+    if (original === undefined) { currentNodes = []; return }
+    const full = original.nodes.length === currentNodes.length
+      && original.nodes.every((node, index) => node === currentNodes[index])
+    const first = Number(currentNodes[0]?.seq ?? 0)
+    const last = Number(currentNodes[currentNodes.length - 1]?.seq ?? 0)
+    const events = original.events === undefined
+      ? undefined
+      : full
+        ? original.events
+        : original.events.filter(event => Number(event.seq) >= first && Number(event.seq) <= last)
+    currentRun.push({
+      ...original,
+      nodes: currentNodes,
+      // A safe completed slice of an open turn is foldable history.
+      finished: true,
+      ...events === undefined ? {} : { events },
+    })
+    currentNodes = []
+    currentTurnIndex = -1
+  }
+  const flushRun = (): void => {
+    flushSlice()
+    if (currentRun.length > 0) runs.push(currentRun)
+    currentRun = []
+  }
+  flat.forEach((entry, index) => {
+    if (protectedEntry.has(index)) {
+      flushRun()
+      return
+    }
+    if (entry.turnIndex !== currentTurnIndex) {
+      flushSlice()
+      currentTurnIndex = entry.turnIndex
+    }
+    currentNodes.push(entry.node)
+  })
+  flushRun()
+
+  let tailStartIndex = surface.length
+  for (let index = 0; index < flat.length; index += 1) {
+    if (protectedEntry.has(index)) {
+      const entry = flat[index]
+      if (entry !== undefined) tailStartIndex = Math.min(tailStartIndex, entry.turnIndex)
+      break
+    }
+  }
+  return { tailTokens, protectedTokens, tailStartIndex, runs }
+}
+
 /**
  * Find the index where the protected L5 tail begins.
  *
  * Mirrors {@link planDigest}: the newest turns are protected until they cover
- * the raw `tail` budget.
+ * the raw `tail` budget, capped at safe boundaries so an oversized turn can be
+ * split. The current user message and open step stay protected too.
  */
 export function tailStartIndex(surface: readonly FoldTurn[], tail: number): number {
-  let accumulated = 0
-  let index = surface.length
-  while (index > 0) {
-    const turn = surface[index - 1]
-    if (turn === undefined) break
-    const tokens = turnTokens(turn)
-    if (accumulated + tokens > tail && accumulated > 0) break
-    accumulated += tokens
-    index -= 1
-    if (accumulated >= tail) break
-  }
-  return index
+  return analyzeTail(surface, tail).tailStartIndex
 }
 
 /**
- * Plan the oldest L4 span whose fold brings the projected working set to
- * `target`.
+ * Raw tokens that survive every fold: capped tail, current user message, and
+ * the in-progress step of an open turn.
+ */
+export function protectedTailTokens(surface: readonly FoldTurn[], tail: number): number {
+  return analyzeTail(surface, tail).protectedTokens
+}
+
+/**
+ * Plan the oldest foldable span whose fold brings the projected working set
+ * to `target`.
  *
- * Only finished turns before the L5 tail are eligible. The cut is moved to the
- * smallest preferred task-unit boundary at or after the token target so the
- * fold never breaks a task unit in half.
+ * Only finished (or safe completed slices of open) turns are eligible; the
+ * protected tail is never folded. A fold spans one contiguous foldable run, so
+ * a protected node is never crossed. The cut prefers the smallest task-unit
+ * boundary at or after the token target when it still reaches the target.
  */
 export function planFold(surface: readonly FoldTurn[], budget: FoldBudget): FoldPlan {
   const overhead = Math.max(0, Math.round(budget.overheadTokens ?? 0))
   const totalTokens = spanTokens(surface) + overhead
-  const l5Start = tailStartIndex(surface, budget.tail)
-  const l4 = surface.slice(0, l5Start).filter(turn => turn.finished)
-  const l4Tokens = spanTokens(l4)
+  const analysis = analyzeTail(surface, budget.tail)
+  const allFoldable = analysis.runs.flat()
+  const l4Tokens = spanTokens(allFoldable)
   const base = {
     workingSetTokens: totalTokens,
     l4Tokens,
     target: budget.target,
-    tailStartIndex: l5Start,
+    tailStartIndex: analysis.tailStartIndex,
+    tailTokens: analysis.tailTokens,
+    protectedTokens: analysis.protectedTokens,
   }
   if (totalTokens <= budget.target) {
     return { ...base, reason: 'already-below-target', rawTokens: 0, compartmentTokens: 0, projectedWorkingSet: totalTokens }
   }
-  if (l4.length === 0) {
+  if (analysis.runs.length === 0) {
     return { ...base, reason: 'no-l4', rawTokens: 0, compartmentTokens: 0, projectedWorkingSet: totalTokens }
   }
 
   const options = {
     ...budget.detReportChars === undefined ? {} : { detReportChars: budget.detReportChars },
     ...budget.pasteKeepChars === undefined ? {} : { pasteKeepChars: budget.pasteKeepChars },
+    ...budget.factsTokens === undefined ? {} : { factsTokens: budget.factsTokens },
   }
-  let needed = l4.length
-  let reached = false
-  for (let count = 1; count <= l4.length; count += 1) {
-    const prefix = l4.slice(0, count)
-    const raw = spanTokens(prefix)
-    const projected = estimateCompartmentTokens(prefix, options)
-    if (totalTokens - raw + projected <= budget.target) {
-      needed = count
-      reached = true
-      break
+  interface Candidate {
+    run: FoldTurn[]
+    turns: FoldTurn[]
+    cut: TaskUnitCut | undefined
+    rawTokens: number
+    projected: number
+    projectedWorkingSet: number
+    reached: boolean
+  }
+  let best: Candidate | undefined
+  for (const run of analysis.runs) {
+    let needed = run.length
+    let reached = false
+    for (let count = 1; count <= run.length; count += 1) {
+      const prefix = run.slice(0, count)
+      const raw = spanTokens(prefix)
+      const projected = estimateCompartmentTokens(prefix, options)
+      if (totalTokens - raw + projected <= budget.target) {
+        needed = count
+        reached = true
+        break
+      }
     }
-  }
-
-  // Prefer the smallest task-unit boundary at or after `needed`.
-  let cutIndex = needed
-  let cut: TaskUnitCut | undefined
-  for (let index = needed - 1; index < l4.length; index += 1) {
-    const turn = l4[index]
-    if (turn === undefined) continue
-    const kind = taskUnitCut(turn, l4[index - 1])
-    if (kind !== undefined) {
-      cutIndex = index + 1
-      cut = kind
-      break
+    // Prefer the smallest task-unit boundary at or after `needed` when it
+    // still lands on the target.
+    let cutIndex = needed
+    let cut: Candidate['cut']
+    for (let index = needed - 1; index < run.length; index += 1) {
+      const turn = run[index]
+      if (turn === undefined) continue
+      const kind = taskUnitCut(turn, run[index - 1])
+      if (kind !== undefined) {
+        const candidateTurns = run.slice(0, index + 1)
+        const candidateRaw = spanTokens(candidateTurns)
+        const candidateProjected = estimateCompartmentTokens(candidateTurns, options)
+        if (totalTokens - candidateRaw + candidateProjected <= budget.target) {
+          cutIndex = index + 1
+          cut = kind
+        }
+        break
+      }
     }
-  }
-
-  let turns = l4.slice(0, cutIndex)
-  let rawTokens = spanTokens(turns)
-  let projected = estimateCompartmentTokens(turns, options)
-  // When the fixed layers plus the protected tail exceed the target, folding
-  // L4 alone cannot reach it (W92). Reach the target by also compacting the
-  // oldest finished tail turns, one at a time, stopping as soon as the
-  // projection reaches the target (so the newest turns stay raw whenever the
-  // target allows it). A real L4 span is still required so an all-tail surface
-  // keeps the historical no-l4 result.
-  if (!reached && projected > 0 && totalTokens - rawTokens + projected > budget.target) {
-    const tailTurns = surface.slice(l5Start).filter(turn => turn.finished)
-    for (const tailTurn of tailTurns) {
-      const candidate = [...turns, tailTurn]
-      const nextRaw = spanTokens(candidate)
-      const nextProjected = estimateCompartmentTokens(candidate, options)
-      turns = candidate
-      rawTokens = nextRaw
-      projected = nextProjected
-      if (totalTokens - rawTokens + projected <= budget.target) break
+    const turns = run.slice(0, cutIndex)
+    const rawTokens = spanTokens(turns)
+    const projected = estimateCompartmentTokens(turns, options)
+    const candidate: Candidate = {
+      run,
+      turns,
+      cut,
+      rawTokens,
+      projected,
+      projectedWorkingSet: Math.max(0, totalTokens - rawTokens + projected),
+      reached: reached && projectedWorkingSetOf(totalTokens, rawTokens, projected) <= budget.target,
     }
+    if (best === undefined
+      || (candidate.reached && !best.reached)
+      || (candidate.reached === best.reached && candidate.projectedWorkingSet < best.projectedWorkingSet)) {
+      best = candidate
+    }
+    if (candidate.reached) break
   }
-  const fromSeq = firstSeq(turns)
-  const toSeq = lastSeq(turns)
+  if (best === undefined) {
+    return { ...base, reason: 'no-progress', rawTokens: 0, compartmentTokens: 0, projectedWorkingSet: totalTokens }
+  }
+  const fromSeq = firstSeq(best.turns)
+  const toSeq = lastSeq(best.turns)
   if (fromSeq === undefined || toSeq === undefined) {
     return { ...base, reason: 'no-progress', rawTokens: 0, compartmentTokens: 0, projectedWorkingSet: totalTokens }
   }
   const span: FoldSpan = {
-    turns,
-    fromTurn: turns[0]?.turn ?? 0,
-    toTurn: turns[turns.length - 1]?.turn ?? 0,
+    turns: best.turns,
+    fromTurn: best.turns[0]?.turn ?? 0,
+    toTurn: best.turns[best.turns.length - 1]?.turn ?? 0,
     fromSeq,
     toSeq,
-    seqs: collectSeqs(turns),
-    rawTokens,
-    projectedTokens: projected,
-    ...cut === undefined ? {} : { cut },
+    seqs: collectSeqs(best.turns),
+    rawTokens: best.rawTokens,
+    projectedTokens: best.projected,
+    ...best.cut === undefined ? {} : { cut: best.cut },
   }
   return {
     ...base,
     span,
     reason: 'target',
-    rawTokens,
-    compartmentTokens: projected,
-    projectedWorkingSet: Math.max(0, totalTokens - rawTokens + projected),
+    rawTokens: best.rawTokens,
+    compartmentTokens: best.projected,
+    projectedWorkingSet: best.projectedWorkingSet,
   }
+}
+
+function projectedWorkingSetOf(totalTokens: number, rawTokens: number, projected: number): number {
+  return Math.max(0, totalTokens - rawTokens + projected)
 }
 
 /** The Keeper's input budget for one answering member (D3 §4 M3). */

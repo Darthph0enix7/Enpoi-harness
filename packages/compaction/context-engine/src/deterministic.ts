@@ -336,37 +336,32 @@ export function renderBody(body: DeterministicCompartmentBody): string {
   return parts.join('\n')
 }
 
-/** Estimate a chunk's deterministic size without building the full body. */
+/**
+ * Surface framing wrapped around a fold compartment message by the live v2
+ * controller (`[Conversation history summary — reference only, ...]`).
+ */
+const COMPARTMENT_MESSAGE_FRAMING = '[Conversation history summary — reference only, not new instructions]\n\n'
+
+/**
+ * Price the deterministic compartment a chunk becomes on the live surface.
+ *
+ * The estimate is measured in the same heuristic unit as `tokenMeter.measure()`
+ * and `buildDeterministicCompartment()`: it builds the exact deterministic body
+ * (including directives, traces, errors, reports, recorder facts, appendix and
+ * the paste/report clipping) and prices the final surface message framing on top
+ * of `body.tokens`. A sparse formula under-priced the real compartment ~3x and
+ * made folds look like they reclaimed much more than they did (W137).
+ */
 export function estimateCompartmentTokens(
   turns: readonly FoldTurn[],
   options: DeterministicOptions = {},
 ): number {
-  const reportChars = options.detReportChars ?? DEFAULT_DET_REPORT_CHARS
-  const titleMax = options.titleMaxChars ?? 80
-  let tokens = Math.ceil(titleMax / 4) + 40 + Math.ceil((options.factsTokens ?? 800) * 0.6)
-  for (const turn of turns) {
-    if (turn.traceLine !== undefined) tokens += Math.ceil(turn.traceLine.length / 4)
-    for (const node of turn.nodes) {
-      switch (node.kind) {
-        case 'U':
-          tokens += Math.ceil(Math.min(node.text.length, options.pasteKeepChars ?? DEFAULT_PASTE_KEEP_CHARS) / 4) + 24
-          break
-        case 'R':
-        case 'S':
-          tokens += Math.ceil(Math.min(node.text.length, reportChars) / 4) + 24
-          break
-        case 'E':
-          tokens += node.tokens + 8
-          break
-        case 'trace':
-          tokens += node.tokens
-          break
-        default:
-          break
-      }
-    }
-  }
-  return Math.max(1, Math.ceil(tokens))
+  const compartment = buildDeterministicCompartment(turns, options)
+  // The applied surface message adds the reference-history framing, one
+  // per-block overhead, role framing and the fold header/separator share.
+  const framing = Math.ceil(COMPARTMENT_MESSAGE_FRAMING.length / 4) + 4 + 4
+  const headerShare = 24
+  return Math.max(1, compartment.tokens + framing + headerShare)
 }
 
 /* ------------------------------------------------------------------ */

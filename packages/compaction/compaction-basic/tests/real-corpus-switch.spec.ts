@@ -8,6 +8,7 @@
  * invariants. The corpus is optional: the suite skips when it is absent.
  */
 
+import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -73,7 +74,12 @@ interface Loaded {
 function loadStored(path: string): Loaded {
   const buffer = readFileSync(path)
   const text = path.endsWith('.zstd')
-    ? zstdDecompressSync(buffer).toString('utf8')
+    ? (() => {
+      // The corpus uses multi-frame zstd; Node's one-shot decoder stops at the
+      // first frame, so prefer the CLI when available.
+      const cli = spawnSync('zstd', ['-dc', path], { maxBuffer: 1024 * 1024 * 1024 })
+      return cli.status === 0 ? cli.stdout.toString('utf8') : zstdDecompressSync(buffer).toString('utf8')
+    })()
     : buffer.toString('utf8')
   const lines = text.split('\n').filter(line => line.trim().length > 0)
   const header = JSON.parse(lines[0]!) as { type: string; id: string; version: number }

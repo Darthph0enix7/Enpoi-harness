@@ -74,13 +74,13 @@ describe('fixed-layer floor', () => {
     const effective = raiseBudgetForFixedLayers(budget, fixed, 8_192)
     expect(effective.raised).toBe(true)
     expect(effective.fixedTokens).toBe(30_000)
-    expect(effective.effectiveSoft).toBe(30_000 + 8_192)
-    expect(effective.budget.soft).toBe(30_000 + 8_192)
+    expect(effective.effectiveSoft).toBe(30_000 + 16_384)
+    expect(effective.budget.soft).toBe(30_000 + 16_384)
     expect(effective.budget.hard).toBeGreaterThan(effective.budget.soft)
     // The target is only floored at the fixed layers, never lifted to
     // "just below soft": a fixed-dominated surface must fold every eligible
     // turn instead of shaving a few tokens (W59 fold churn).
-    expect(effective.budget.target).toBe(fixed)
+    expect(effective.budget.target).toBe(fixed + 8_192)
     expect(effective.budget.target).toBeLessThan(effective.budget.soft)
   })
 
