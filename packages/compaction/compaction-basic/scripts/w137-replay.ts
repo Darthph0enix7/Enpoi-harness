@@ -534,6 +534,22 @@ function simulateWindow(
       const effective = raiseBudgetForFixedLayers(
         budget, fixedNew, settings.budget.minWorkingTokens, protectedTailScaled,
       )
+      let planTail = effective.budget.tail
+      if (effective.shrunkTailTokens > 0) {
+        let low = 0
+        let high = Math.max(0, Math.floor(budget.tail))
+        let best = 0
+        while (low <= high) {
+          const mid = Math.floor((low + high) / 2)
+          if (analyzeTail(scaledSurface, mid).protectedTokens <= effective.protectedTailTokens) {
+            best = mid
+            low = mid + 1
+          } else {
+            high = mid - 1
+          }
+        }
+        planTail = best
+      }
       if (measured < effective.budget.soft) continue
       const hard = measured >= effective.budget.hard
       if (!hard) {
@@ -542,7 +558,7 @@ function simulateWindow(
       }
       const plan = planFold(scaledSurface, {
         target: effective.budget.target,
-        tail: effective.budget.tail,
+        tail: planTail,
         overheadTokens: fixedNew,
         detReportChars: options.detReportChars,
         pasteKeepChars: options.pasteKeepChars,

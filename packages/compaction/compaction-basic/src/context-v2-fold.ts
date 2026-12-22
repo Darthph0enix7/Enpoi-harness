@@ -1175,6 +1175,23 @@ export class ContextV2Fold {
     }
   }
 
+  /** Largest tail cap whose protected units fit the shrunk tail budget. */
+  private shrunkTailCap(turns: readonly FoldTurn[], capMax: number, targetProtected: number): number {
+    let low = 0
+    let high = Math.max(0, Math.floor(capMax))
+    let best = 0
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2)
+      if (analyzeTail(turns, mid).protectedTokens <= targetProtected) {
+        best = mid
+        low = mid + 1
+      } else {
+        high = mid - 1
+      }
+    }
+    return best
+  }
+
   /** Forget all state for a session (reset / detach). */
   reset(session: Session): void {
     this.runs.get(session)?.abort?.abort()
@@ -1393,9 +1410,12 @@ export class ContextV2Fold {
         return false
       }
     }
+    const planTail = effective.shrunkTailTokens > 0
+      ? this.shrunkTailCap(turns, budget.tail, effective.protectedTailTokens)
+      : effective.budget.tail
     const plan = planFold(turns, {
       target: effective.budget.target,
-      tail: effective.budget.tail,
+      tail: planTail,
       soft: effective.budget.soft,
       hard: effective.budget.hard,
       detReportChars: settings.compartments.detReportChars,
@@ -1778,9 +1798,12 @@ export class ContextV2Fold {
       // A forced recovery path below the effective soft never folds a healthy
       // surface away just because the fixed floor sits above the target.
       if (measurement.totalTokens < effective.budget.soft) return false
+      const planTail = effective.shrunkTailTokens > 0
+        ? this.shrunkTailCap(turns, budget.tail, effective.protectedTailTokens)
+        : effective.budget.tail
       const plan = planFold(turns, {
         target: Math.min(effective.budget.target, Math.max(1, effective.budget.soft)),
-        tail: effective.budget.tail,
+        tail: planTail,
         soft: effective.budget.soft,
         hard: effective.budget.hard,
         detReportChars: settings.compartments.detReportChars,
@@ -2740,9 +2763,12 @@ export class ContextV2Fold {
     const effective = raiseBudgetForFixedLayers(
       budget, fixedTokens, settings.budget.minWorkingTokens, protectedTail,
     )
+    const planTail = effective.shrunkTailTokens > 0
+      ? this.shrunkTailCap(turns, budget.tail, effective.protectedTailTokens)
+      : effective.budget.tail
     const plan = planFold(turns, {
       target: effective.budget.target,
-      tail: effective.budget.tail,
+      tail: planTail,
       soft: effective.budget.soft,
       hard: effective.budget.hard,
       detReportChars: settings.compartments.detReportChars,
