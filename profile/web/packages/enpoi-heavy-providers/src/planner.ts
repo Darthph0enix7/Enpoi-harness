@@ -13,7 +13,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { listingText, readModelListing, type ListingEntry, type ListingModel } from '@deepseek-ai/dsh-llm-pi-ai'
-import { parseReleaseSource, platformInstallVariant, platformUnsupported, resolveHeavyInstall } from './manifests.js'
+import { parseReleaseSource, platformInstallVariant, platformUnsupported, resolveHeavyInstall, resolveRemovalSteps } from './manifests.js'
 import { acquireProviderLock } from './provider-lock.js'
 import {
   clearProviderLifecycle,
@@ -2354,7 +2354,7 @@ async function runTeardown(
   let output = ''
   let ok = true
   let failedStep: string | undefined
-  for (const step of manifest.removal.steps) {
+  for (const step of resolveRemovalSteps(manifest.removal, process.platform)) {
     try {
       const outcome = await deps.runStep(step)
       output += `$ ${step.label}\n${outcome.output}\n`
@@ -2431,14 +2431,15 @@ async function removeProviderLocked(
   }
 
   let teardown: RemovalSummary['teardown'] = { ran: false, ok: true, output: '' }
+  const removalSteps = resolveRemovalSteps(manifest.removal, process.platform)
   if (options.uninstall === true) {
     if (!owned) {
-      if (manifest.removal.steps.length > 0) {
+      if (removalSteps.length > 0) {
         warnings.push(
           `local teardown skipped for ${manifest.id}: no verified harness ownership receipt; the vendor service was not touched`,
         )
       }
-    } else if (manifest.removal.steps.length > 0) {
+    } else if (removalSteps.length > 0) {
       teardown = await runTeardown(deps, manifest)
       if (!teardown.ok) warnings.push(`local install kept: teardown did not complete, lifecycle record preserved for retry`)
     }

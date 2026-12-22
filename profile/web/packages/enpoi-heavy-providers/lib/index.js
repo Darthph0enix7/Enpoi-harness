@@ -1,7 +1,7 @@
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
@@ -85,6 +85,8 @@ var HeavyProviderLockedError = class extends Error {
     this.owner = owner;
     this.name = "HeavyProviderLockedError";
   }
+  path;
+  owner;
 };
 var HeavyProviderLockUnreadableError = class extends Error {
   /**
@@ -96,6 +98,7 @@ var HeavyProviderLockUnreadableError = class extends Error {
     this.path = path;
     this.name = "HeavyProviderLockUnreadableError";
   }
+  path;
 };
 var liveTokens = /* @__PURE__ */ new Map();
 function errorCode(error) {
@@ -274,6 +277,9 @@ var HeavyProviderLock = class {
     this.owner = owner;
     this.content = content;
   }
+  path;
+  owner;
+  content;
   released = false;
   /**
    * Remove this lock only when the generation still carries this exact
@@ -664,6 +670,9 @@ function resolveHeavyInstall(local, platform) {
     diskHint: variant.diskHint ?? local.diskHint,
     steps: variant.steps
   };
+}
+function resolveRemovalSteps(removal, platform) {
+  return platform === "win32" && removal.win32Steps !== void 0 ? removal.win32Steps : removal.steps;
 }
 var HEAVY_ENV = {
   /** User home directory. */
@@ -1130,6 +1139,17 @@ var HEAVY_MANIFESTS = [
           command: 'case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ;; *) exit 0;; esac; taskkill //F //IM FreeLLMAPI.exe 2>/dev/null || true; rm -rf "$APPDATA/FreeLLMAPI" "$LOCALAPPDATA/Programs/FreeLLMAPI" "$HOME/Downloads/FreeLLMAPI-Setup.exe"'
         }
       ],
+      win32Steps: [
+        {
+          label: "Stop the FreeLLMAPI desktop app",
+          optional: true,
+          command: "Get-Process -Name FreeLLMAPI -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; exit 0"
+        },
+        {
+          label: "Remove the Windows desktop app and its data",
+          command: "$paths = @((Join-Path $env:APPDATA 'FreeLLMAPI'), (Join-Path $env:LOCALAPPDATA 'Programs\\FreeLLMAPI'), (Join-Path $env:USERPROFILE 'Downloads\\FreeLLMAPI-Setup.exe')); foreach ($p in $paths) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue }; exit 0"
+        }
+      ],
       warnings: [
         "`docker compose down -v` deletes volume freellmapi_freellmapi-data \u2014 every upstream key and the unified key die with it",
         "~/freellmapi/.env holds ENCRYPTION_KEY; back it up if the volume data is kept anywhere"
@@ -1244,6 +1264,17 @@ var HEAVY_MANIFESTS = [
           label: "Remove npm npx cache residue",
           optional: true,
           command: `rm -rf "{home}/.npm/_npx"/*/node_modules/${ANTIGRAVITY_PACKAGE} 2>/dev/null || true; exit 0`
+        }
+      ],
+      win32Steps: [
+        {
+          label: "Remove the config directory (accounts.json OAuth tokens, usage history, presets)",
+          command: 'Remove-Item -LiteralPath "{config}\\antigravity-proxy" -Recurse -Force -ErrorAction SilentlyContinue; exit 0'
+        },
+        {
+          label: "Remove npm npx cache residue",
+          optional: true,
+          command: 'Remove-Item -Path "{home}\\.npm\\_npx\\*\\node_modules\\antigravity-claude-proxy" -Recurse -Force -ErrorAction SilentlyContinue; exit 0'
         }
       ],
       warnings: [
@@ -1442,6 +1473,13 @@ var HEAVY_MANIFESTS = [
           command: `echo "Meridian and the Claude Code CLI stay installed; remove them yourself with: npm uninstall -g ${MERIDIAN_PACKAGE} ${MERIDIAN_CLAUDE_CLI_PACKAGE}"`
         }
       ],
+      win32Steps: [
+        {
+          label: `Leave the global npm packages installed (${MERIDIAN_PACKAGE} and ${MERIDIAN_CLAUDE_CLI_PACKAGE} are not uninstalled)`,
+          optional: true,
+          command: `Write-Output "Meridian and the Claude Code CLI stay installed; remove them yourself with: npm uninstall -g ${MERIDIAN_PACKAGE} ${MERIDIAN_CLAUDE_CLI_PACKAGE}"; exit 0`
+        }
+      ],
       warnings: [
         "Meridian and the Claude Code CLI stay installed as npm global packages \u2014 uninstall them yourself when no other tool uses them",
         "~/.config/meridian (profiles, settings, model pricing) and ~/.cache/meridian (sessions) are left in place; they hold no credentials, but delete them by hand if the install is not coming back",
@@ -1528,6 +1566,8 @@ var HEAVY_MANIFESTS = [
     },
     removal: {
       steps: [CLIPROXYAPI_REMOVE_STEP],
+      // No supported Windows local install exists, so the POSIX helper never runs there.
+      win32Steps: [],
       warnings: [
         "Removal stops the receipt-owned user service and removes the verified binary plus the receipt-owned unit; config.yaml (management key, mode 0600), bootstrap.json, and the auths directory (upstream account credentials) stay under $DSH_HOME/providers/cliproxyapi and must be deleted by hand to remove them",
         "Any other harness or client pointed at the same CLIProxyAPI instance stops working when the service is removed",
@@ -1639,7 +1679,7 @@ function manifestProblems(manifests = HEAVY_MANIFESTS) {
     if (manifest.auth.kind !== "none" && (manifest.auth.apiKeyEnv === void 0 || !/^[A-Z_][A-Z0-9_]*$/.test(manifest.auth.apiKeyEnv))) {
       problems.push(`${where}: apiKeyEnv must be an uppercase credential reference`);
     }
-    for (const step of [...variants.flatMap((variant) => variant?.steps ?? []), ...manifest.removal.steps]) {
+    for (const step of [...variants.flatMap((variant) => variant?.steps ?? []), ...manifest.removal.steps, ...manifest.removal.win32Steps ?? []]) {
       if (step.command.trim() === "") problems.push(`${where}: a step command is empty (${step.label})`);
     }
   }
@@ -2860,7 +2900,7 @@ async function runTeardown(deps, manifest) {
   let output = "";
   let ok = true;
   let failedStep;
-  for (const step of manifest.removal.steps) {
+  for (const step of resolveRemovalSteps(manifest.removal, process.platform)) {
     try {
       const outcome = await deps.runStep(step);
       output += `$ ${step.label}
@@ -2918,14 +2958,15 @@ async function removeProviderLocked(deps, manifest, options) {
     }
   }
   let teardown = { ran: false, ok: true, output: "" };
+  const removalSteps = resolveRemovalSteps(manifest.removal, process.platform);
   if (options.uninstall === true) {
     if (!owned) {
-      if (manifest.removal.steps.length > 0) {
+      if (removalSteps.length > 0) {
         warnings.push(
           `local teardown skipped for ${manifest.id}: no verified harness ownership receipt; the vendor service was not touched`
         );
       }
-    } else if (manifest.removal.steps.length > 0) {
+    } else if (removalSteps.length > 0) {
       teardown = await runTeardown(deps, manifest);
       if (!teardown.ok) warnings.push(`local install kept: teardown did not complete, lifecycle record preserved for retry`);
     }
@@ -3085,6 +3126,8 @@ var zh = {
   "freellmapi.removal.2": "\u5220\u9664\u514B\u9686\u76EE\u5F55",
   "freellmapi.removal.3": "\u5220\u9664 macOS \u684C\u9762\u5E94\u7528\u53CA\u5176\u6570\u636E",
   "freellmapi.removal.4": "\u5220\u9664 Windows \u684C\u9762\u5E94\u7528\u53CA\u5176\u6570\u636E",
+  "freellmapi.removal.win32.0": "\u505C\u6B62 FreeLLMAPI \u684C\u9762\u5E94\u7528",
+  "freellmapi.removal.win32.1": "\u5220\u9664 Windows \u684C\u9762\u5E94\u7528\u53CA\u5176\u6570\u636E",
   "antigravity.default.0": "\u5B89\u88C5\u4EE3\u7406\u5305",
   "antigravity.default.1": "\u5199\u5165 systemd \u7528\u6237\u5355\u5143",
   "antigravity.default.2": "\u542F\u7528\u5E76\u542F\u52A8\u8BE5\u5355\u5143",
@@ -3105,6 +3148,8 @@ var zh = {
   "antigravity.removal.3": "\u5220\u9664 macOS \u4EE3\u7406\u65E5\u5FD7",
   "antigravity.removal.4": "\u5220\u9664\u914D\u7F6E\u76EE\u5F55\uFF08accounts.json OAuth \u4EE4\u724C\u3001\u7528\u91CF\u5386\u53F2\u3001\u9884\u8BBE\uFF09",
   "antigravity.removal.5": "\u6E05\u7406 npm npx \u7F13\u5B58\u6B8B\u7559",
+  "antigravity.removal.win32.0": "\u5220\u9664\u914D\u7F6E\u76EE\u5F55\uFF08accounts.json OAuth \u4EE4\u724C\u3001\u7528\u91CF\u5386\u53F2\u3001\u9884\u8BBE\uFF09",
+  "antigravity.removal.win32.1": "\u6E05\u7406 npm npx \u7F13\u5B58\u6B8B\u7559",
   "commandcode.default.0": "\u94FE\u63A5\u5E76\u6784\u5EFA DSH \u63D0\u4F9B\u65B9\u5305",
   "commandcode.linux.0": "\u94FE\u63A5\u5E76\u6784\u5EFA DSH \u63D0\u4F9B\u65B9\u5305",
   "commandcode.darwin.0": "\u94FE\u63A5\u5E76\u6784\u5EFA DSH \u63D0\u4F9B\u65B9\u5305",
@@ -3140,6 +3185,7 @@ var zh = {
   "meridian.removal.1": "\u5220\u9664\u7528\u6237\u670D\u52A1\u6587\u4EF6",
   "meridian.removal.2": "\u5220\u9664 macOS \u4EE3\u7406\u65E5\u5FD7",
   "meridian.removal.3": "\u4FDD\u7559\u5168\u5C40 npm \u5305\uFF08\u4E0D\u5378\u8F7D @rynfar/meridian \u4E0E @anthropic-ai/claude-code\uFF09",
+  "meridian.removal.win32.0": "\u4FDD\u7559\u5168\u5C40 npm \u5305\uFF08\u4E0D\u5378\u8F7D @rynfar/meridian \u4E0E @anthropic-ai/claude-code\uFF09",
   "summary.cliproxyapi": "\u53EF\u9009\u7684\u591A\u8D26\u53F7\u8BA2\u9605\u7F51\u5173\uFF1A\u5728\u7BA1\u7406\u9762\u677F\u4E2D\u914D\u7F6E\u7684 CLI \u8D26\u53F7\u524D\u63D0\u4F9B\u4E00\u4E2A OpenAI \u517C\u5BB9\u7AEF\u70B9\u3002",
   "reuse.cliproxyapi.label": "\u4F7F\u7528\u68C0\u6D4B\u5230\u7684\u5B9E\u4F8B",
   "reuse.cliproxyapi.note": "\u96F6\u5B89\u88C5\uFF1A\u4F7F\u7528\u672C\u673A\u5DF2\u5728\u8FD0\u884C\u7684 CLIProxyAPI \u5B9E\u4F8B\u3002\u5BA2\u6237\u7AEF API \u5BC6\u94A5\u53EF\u9009\uFF0C\u9762\u677F\u4E0D\u4F1A\u81EA\u52A8\u767B\u5F55\u3002",
@@ -3191,6 +3237,8 @@ var en = {
   "freellmapi.removal.2": "Remove the clone directory",
   "freellmapi.removal.3": "Remove the macOS desktop app and its data",
   "freellmapi.removal.4": "Remove the Windows desktop app and its data",
+  "freellmapi.removal.win32.0": "Stop the FreeLLMAPI desktop app",
+  "freellmapi.removal.win32.1": "Remove the Windows desktop app and its data",
   "antigravity.default.0": "Install the proxy package",
   "antigravity.default.1": "Write the systemd user unit",
   "antigravity.default.2": "Enable and start the unit",
@@ -3211,6 +3259,8 @@ var en = {
   "antigravity.removal.3": "Remove the macOS agent logs",
   "antigravity.removal.4": "Remove the config directory (accounts.json OAuth tokens, usage history, presets)",
   "antigravity.removal.5": "Remove npm npx cache residue",
+  "antigravity.removal.win32.0": "Remove the config directory (accounts.json OAuth tokens, usage history, presets)",
+  "antigravity.removal.win32.1": "Remove npm npx cache residue",
   "commandcode.default.0": "Link and build the DSH provider package",
   "commandcode.linux.0": "Link and build the DSH provider package",
   "commandcode.darwin.0": "Link and build the DSH provider package",
@@ -3246,6 +3296,7 @@ var en = {
   "meridian.removal.1": "Remove the user service file",
   "meridian.removal.2": "Remove the macOS agent logs",
   "meridian.removal.3": "Leave the global npm packages installed (@rynfar/meridian and @anthropic-ai/claude-code are not uninstalled)",
+  "meridian.removal.win32.0": "Leave the global npm packages installed (@rynfar/meridian and @anthropic-ai/claude-code are not uninstalled)",
   "summary.cliproxyapi": "Optional multi-account subscription gateway: one OpenAI-compatible endpoint in front of the CLI accounts you configure in its dashboard.",
   "reuse.cliproxyapi.label": "Use a detected instance",
   "reuse.cliproxyapi.note": "Zero install: uses a CLIProxyAPI instance already running on this device. The client API key is optional and the dashboard is not signed in automatically.",
@@ -3297,7 +3348,8 @@ function localizeHeavyManifest(manifest, locale) {
     },
     removal: {
       ...manifest.removal,
-      steps: localizeSteps(locale, manifest.id, "removal", manifest.removal.steps)
+      steps: localizeSteps(locale, manifest.id, "removal", manifest.removal.steps),
+      ...manifest.removal.win32Steps === void 0 ? {} : { win32Steps: localizeSteps(locale, manifest.id, "removal.win32", manifest.removal.win32Steps) }
     }
   };
 }

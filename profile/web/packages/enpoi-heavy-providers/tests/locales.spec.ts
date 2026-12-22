@@ -38,6 +38,9 @@ describe('heavy-provider locale copy', () => {
       manifest.removal.steps.forEach((_step, index) => {
         expect(dictionary[`${manifest.id}.removal.${index}`], `${manifest.id} removal step ${String(index)}`).toBeDefined()
       })
+      manifest.removal.win32Steps?.forEach((_step, index) => {
+        expect(dictionary[`${manifest.id}.removal.win32.${index}`], `${manifest.id} win32 removal step ${String(index)}`).toBeDefined()
+      })
     }
   })
 
@@ -52,6 +55,10 @@ describe('heavy-provider locale copy', () => {
     expect(localized.local.install.default.steps.map(step => step.label))
       .toEqual(['克隆 FreeLLMAPI', '生成 ENCRYPTION_KEY', '启动服务栈', '等待网关就绪'])
     expect(localized.removal.steps[0]?.label).toBe(zh['freellmapi.removal.0'])
+    expect(localized.removal.win32Steps?.map(step => step.label)).toEqual([
+      zh['freellmapi.removal.win32.0'],
+      zh['freellmapi.removal.win32.1'],
+    ])
     // Machine copy is deliberately untouched: quirks, warnings, hints, commands.
     expect(localized.quirks).toEqual(canonical.quirks)
     expect(localized.removal.warnings).toEqual(canonical.removal.warnings)

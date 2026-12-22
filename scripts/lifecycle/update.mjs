@@ -31,6 +31,7 @@ import {
   stagedApplyBackupPath,
 } from './state.mjs'
 import { normalizeContext } from './install.mjs'
+import { resolveLatestReleaseTag, resolveReleaseSource } from './release-fetch.mjs'
 import {
   createBackup,
   defaultHealthProof,
@@ -91,16 +92,32 @@ function acquireUpdateLock(ctx, options) {
 }
 
 /** `dsh update --check`: compare the installed version with the latest known release. */
-export function checkUpdate(ctx, options = {}) {
+export async function checkUpdate(ctx, options = {}) {
   ctx = normalizeContext(ctx)
   const state = readInstallState(ctx.prefix, { fs: ctx.fs })
   const current = typeof state?.version === 'string' ? state.version : null
-  const latest = options.latestVersion ?? options.latest ?? null
+  let latest = options.latestVersion ?? options.latest ?? null
+  let releaseTag = null
+  let warning
+  if (latest === null && options.fetchLatest === true) {
+    const resolved = await resolveLatestReleaseTag({
+      env: ctx.env,
+      fetchImpl: options.fetchImpl ?? ctx.fetchImpl,
+    })
+    if (resolved.ok) {
+      releaseTag = resolved.tag
+      latest = resolved.tag.startsWith('v') ? resolved.tag.slice(1) : resolved.tag
+    } else {
+      warning = resolved.error
+    }
+  }
   return {
     ok: true,
     current,
     latest: latest ?? current,
     available: Boolean(latest && current !== null && current !== latest),
+    ...(releaseTag === null ? {} : { releaseTag }),
+    ...(warning === undefined ? {} : { warning }),
   }
 }
 
@@ -135,12 +152,26 @@ async function produceStaged(ctx, options) {
     setPhase(ctx, 'cancelled')
     return { ok: false, cancelled: true, error: 'update cancelled before staging' }
   }
-  const sourceTree = options.sourceTree ?? options.source
-  if (!sourceTree) return { ok: false, error: 'update: a source tree (--source) is required for this engine build' }
+  let sourceTree = options.sourceTree ?? options.source
+  let release
+  if (!sourceTree) {
+    release = await resolveReleaseSource(ctx, {
+      ...options,
+      fetchImpl: options.fetchImpl ?? ctx.fetchImpl,
+      downloadImpl: options.downloadImpl ?? ctx.downloadImpl,
+      releaseTag: options.releaseTag,
+    })
+    if (!release.ok) return { ok: false, error: release.error }
+    sourceTree = release.sourceTree
+  }
   const valid = validateTree(sourceTree, { fs: fsImpl, requireMarker: false })
-  if (!valid.ok) return { ok: false, error: `update: source tree is incomplete (${Object.entries(valid.checks).filter(([, ok]) => !ok).map(([name]) => name).join(', ')})` }
-  const version = options.targetVersion ?? options.version ?? readTreeVersion(sourceTree)
+  if (valid.ok === false) {
+    release?.cleanup?.()
+    return { ok: false, error: `update: source tree is incomplete (${Object.entries(valid.checks).filter(([, ok]) => !ok).map(([name]) => name).join(', ')})` }
+  }
+  const version = options.targetVersion ?? options.version ?? release?.version ?? readTreeVersion(sourceTree)
   if (typeof version !== 'string' || version === '' || version.includes('/') || version.includes('\\') || version.startsWith('.')) {
+    release?.cleanup?.()
     return { ok: false, error: 'update: invalid target version' }
   }
   const channel = options.channel ?? state.channel ?? 'stable'
@@ -153,7 +184,12 @@ async function produceStaged(ctx, options) {
   try {
     fsImpl.writeFileSync(`${stageDir}.owner`, `${JSON.stringify({ pid: ctx.pid, host: ctx.hostname, version, startedAt: nowIso(ctx.now()) })}\n`)
   } catch { /* advisory */ }
-  const staged = stageTree(sourceTree, stageDir, { fs: fsImpl, now: ctx.now() })
+  let staged
+  try {
+    staged = stageTree(sourceTree, stageDir, { fs: fsImpl, now: ctx.now() })
+  } finally {
+    release?.cleanup?.()
+  }
   if (!staged.ok) return { ok: false, error: `update: ${staged.error}` }
 
   setPhase(ctx, 'backup', { version, target: version, step: 2 })
@@ -410,7 +446,7 @@ function foldStagedCleanup(ctx, options = {}) {
  */
 export async function runUpdate(ctx, options = {}) {
   ctx = normalizeContext(ctx)
-  if (options.check === true) return checkUpdate(ctx, options)
+  if (options.check === true) return checkUpdate(ctx, { ...options, fetchLatest: options.fetchLatest ?? true })
   if (options.cancel === true) return cancelUpdate(ctx, options)
 
   const lockPath = updateLockPath(ctx.prefix)

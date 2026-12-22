@@ -274,6 +274,8 @@ export interface HeavyProviderManifest {
   /** Teardown path; warnings are the explicit confirmations the UI must show. */
   removal: {
     steps: readonly HeavyProviderStep[]
+    /** Windows-native replacement teardown steps; absent means `steps` is platform-neutral. */
+    win32Steps?: readonly HeavyProviderStep[]
     warnings: readonly string[]
   }
   /**
@@ -727,6 +729,17 @@ export const FALLBACK_HEAVY_PROVIDER_MANIFESTS: readonly HeavyProviderManifest[]
           command: 'case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ;; *) exit 0;; esac; taskkill //F //IM FreeLLMAPI.exe 2>/dev/null || true; rm -rf "$APPDATA/FreeLLMAPI" "$LOCALAPPDATA/Programs/FreeLLMAPI" "$HOME/Downloads/FreeLLMAPI-Setup.exe"',
         },
       ],
+      win32Steps: [
+        {
+          label: 'Stop the FreeLLMAPI desktop app',
+          optional: true,
+          command: 'Get-Process -Name FreeLLMAPI -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; exit 0',
+        },
+        {
+          label: 'Remove the Windows desktop app and its data',
+          command: "$paths = @((Join-Path $env:APPDATA 'FreeLLMAPI'), (Join-Path $env:LOCALAPPDATA 'Programs\\FreeLLMAPI'), (Join-Path $env:USERPROFILE 'Downloads\\FreeLLMAPI-Setup.exe')); foreach ($p in $paths) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue }; exit 0",
+        },
+      ],
       warnings: [
         '`docker compose down -v` deletes volume freellmapi_freellmapi-data — every upstream key and the unified key die with it',
         '~/freellmapi/.env holds ENCRYPTION_KEY; back it up if the volume data is kept anywhere',
@@ -822,6 +835,17 @@ export const FALLBACK_HEAVY_PROVIDER_MANIFESTS: readonly HeavyProviderManifest[]
           label: 'Remove npm npx cache residue',
           optional: true,
           command: 'rm -rf "{home}/.npm/_npx"/*/node_modules/antigravity-claude-proxy 2>/dev/null || true; exit 0',
+        },
+      ],
+      win32Steps: [
+        {
+          label: 'Remove the config directory (accounts.json OAuth tokens, usage history, presets)',
+          command: 'Remove-Item -LiteralPath "{config}\\antigravity-proxy" -Recurse -Force -ErrorAction SilentlyContinue; exit 0',
+        },
+        {
+          label: 'Remove npm npx cache residue',
+          optional: true,
+          command: 'Remove-Item -Path "{home}\\.npm\\_npx\\*\\node_modules\\antigravity-claude-proxy" -Recurse -Force -ErrorAction SilentlyContinue; exit 0',
         },
       ],
       warnings: [
@@ -1005,6 +1029,13 @@ export const FALLBACK_HEAVY_PROVIDER_MANIFESTS: readonly HeavyProviderManifest[]
           command: `echo "Meridian and the Claude Code CLI stay installed; remove them yourself with: npm uninstall -g ${MERIDIAN_PACKAGE} ${MERIDIAN_CLAUDE_CLI_PACKAGE}"`,
         },
       ],
+      win32Steps: [
+        {
+          label: `Leave the global npm packages installed (${MERIDIAN_PACKAGE} and ${MERIDIAN_CLAUDE_CLI_PACKAGE} are not uninstalled)`,
+          optional: true,
+          command: `Write-Output "Meridian and the Claude Code CLI stay installed; remove them yourself with: npm uninstall -g ${MERIDIAN_PACKAGE} ${MERIDIAN_CLAUDE_CLI_PACKAGE}"; exit 0`,
+        },
+      ],
       warnings: [
         'Meridian and the Claude Code CLI stay installed as npm global packages — uninstall them yourself when no other tool uses them',
         '~/.config/meridian (profiles, settings, model pricing) and ~/.cache/meridian (sessions) are left in place; they hold no credentials, but delete them by hand if the install is not coming back',
@@ -1086,6 +1117,8 @@ export const FALLBACK_HEAVY_PROVIDER_MANIFESTS: readonly HeavyProviderManifest[]
     },
     removal: {
       steps: [CLIPROXYAPI_REMOVE_STEP],
+      // No supported Windows local install exists, so the POSIX helper never runs there.
+      win32Steps: [],
       warnings: [
         'Removal stops the receipt-owned user service and removes the verified binary plus the receipt-owned unit; config.yaml (management key, mode 0600), bootstrap.json, and the auths directory (upstream account credentials) stay under $DSH_HOME/providers/cliproxyapi and must be deleted by hand to remove them',
         'Any other harness or client pointed at the same CLIProxyAPI instance stops working when the service is removed',

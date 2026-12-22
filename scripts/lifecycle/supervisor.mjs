@@ -10,8 +10,10 @@ import { spawn as nodeSpawn, spawnSync } from 'node:child_process'
 import fsDefault from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { mkdirp, readJson, rmWithRetry, writeJsonAtomic } from './adapters/fs.mjs'
+import { mkdirp, readJson, rmWithRetry, sleepSync, writeJsonAtomic } from './adapters/fs.mjs'
 import {
+  drainDonePath,
+  drainRequestPath,
   readSupervisorState,
   restartRequestPath,
   stopRequestPath,
@@ -132,6 +134,47 @@ export function resolveChildSpecs(options) {
   return specs
 }
 
+/** Default pid liveness check (works on Windows and POSIX). */
+function defaultIsPidAlive(pid) {
+  try { process.kill(pid, 0); return true } catch (error) { return error?.code === 'EPERM' }
+}
+
+/** Write `state/drain.request` naming the child pid and reason. */
+export function writeDrainRequest(dshHome, pid, reason = 'drain', options = {}) {
+  const fsImpl = options.fs ?? fsDefault
+  const file = drainRequestPath(dshHome)
+  mkdirp(path.dirname(file), { fs: fsImpl })
+  try { fsImpl.rmSync(drainDonePath(dshHome), { force: true }) } catch { /* stale marker absent */ }
+  const payload = {
+    pid,
+    reason,
+    requestedAt: new Date((options.now ?? Date.now)()).toISOString(),
+  }
+  writeJsonAtomic(file, payload, { fs: fsImpl })
+  return payload
+}
+
+/**
+ * Bounded wait for a draining child: returns true when it wrote a matching
+ * `state/drain.done` or exited, false at the deadline (caller then kills).
+ */
+export function waitForDrainExit(dshHome, pid, timeoutMs, options = {}) {
+  const fsImpl = options.fs ?? fsDefault
+  const now = options.now ?? Date.now
+  const sleep = options.sleep ?? sleepSync
+  const isPidAlive = options.isPidAlive ?? defaultIsPidAlive
+  const doneFile = drainDonePath(dshHome)
+  const deadline = now() + timeoutMs
+  for (;;) {
+    const done = readJson(doneFile, { fs: fsImpl })
+    if (done && typeof done === 'object' && done.pid === pid) return true
+    if (!isPidAlive(pid)) return true
+    const remaining = deadline - now()
+    if (remaining <= 0) return false
+    sleep(Math.min(100, remaining))
+  }
+}
+
 /**
  * The supervisor state machine. `tick()` is deterministic (injected clock and
  * spawn), which is what the unit tests drive.
@@ -147,6 +190,13 @@ export class Supervisor {
     this.now = options.now ?? Date.now
     this.fs = options.fs ?? fsDefault
     this.platform = options.platform ?? process.platform
+    this.drainTimeoutMs = options.drainTimeoutMs ?? 15_000
+    this.isPidAlive = options.isPidAlive ?? defaultIsPidAlive
+    this.requestDrain = options.requestDrain ?? ((pid, reason) => writeDrainRequest(this.home, pid, reason, { fs: this.fs, now: this.now }))
+    this.waitForExit = options.waitForExit ?? ((pid, timeoutMs) => waitForDrainExit(this.home, pid, timeoutMs, {
+      fs: this.fs,
+      isPidAlive: this.isPidAlive,
+    }))
     this.pollMs = options.pollMs ?? 1000
     this.backoffMs = options.backoffMs ?? 2000
     this.maxBackoffMs = options.maxBackoffMs ?? 60_000
@@ -230,11 +280,42 @@ export class Supervisor {
     return started
   }
 
-  /** Kill the current children (tree kill) and start a fresh generation. */
+  /**
+   * On Windows, ask the child to drain gracefully first (control file +
+   * bounded wait). Returns true when it drained (so no tree kill is needed).
+   */
+  drainBeforeKill(record, reason) {
+    if (this.platform !== 'win32' || typeof record.pid !== 'number') return false
+    try {
+      this.requestDrain(record.pid, reason)
+    } catch (error) {
+      this.logEvent(`drain request for pid ${String(record.pid)} failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    let drained = false
+    try {
+      drained = this.waitForExit(record.pid, this.drainTimeoutMs) === true
+    } catch (error) {
+      this.logEvent(`drain wait for pid ${String(record.pid)} failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (!drained) {
+      try {
+        const requestPath = drainRequestPath(this.home)
+        const pending = readJson(requestPath, { fs: this.fs })
+        if (pending?.pid === record.pid) this.fs.rmSync(requestPath, { force: true })
+      } catch { /* best effort */ }
+      return false
+    }
+    this.logEvent(`child ${record.name} (pid ${String(record.pid)}) drained before ${reason}`)
+    return true
+  }
+
+  /** Drain (Windows) or kill the current children, then start a fresh generation. */
   restartChild(reason = 'restart request') {
     const previous = this.children
     this.children = []
     for (const record of previous) {
+      const drained = this.drainBeforeKill(record, reason)
+      if (drained) continue
       if (typeof record.pid === 'number') {
         try { this.killImpl(record.pid) } catch { /* gone */ }
       }
@@ -300,6 +381,8 @@ export class Supervisor {
     const current = this.children
     this.children = []
     for (const record of current) {
+      const drained = this.drainBeforeKill(record, 'stop')
+      if (drained) continue
       if (typeof record.pid === 'number') {
         try { this.killImpl(record.pid) } catch { /* gone */ }
       }

@@ -15,11 +15,19 @@ set "WORKSPACE=%DSH_TUI_WORKSPACE%"
 if "%WORKSPACE%"=="" set "WORKSPACE=%CD%"
 cd /d "%WORKSPACE%"
 
-where node >nul 2>nul
-if errorlevel 1 (
+set "DSH_NODE="
+if exist "%~dp0runtime\node\current\node.exe" set "DSH_NODE=%~dp0runtime\node\current\node.exe"
+if not defined DSH_NODE for /d %%D in ("%~dp0runtime\node\*") do if exist "%%~fD\node.exe" set "DSH_NODE=%%~fD\node.exe"
+if not defined DSH_NODE if exist "%~dp0..\..\..\..\runtime\node\current\node.exe" set "DSH_NODE=%~dp0..\..\..\..\runtime\node\current\node.exe"
+if not defined DSH_NODE for /d %%D in ("%~dp0..\..\..\..\runtime\node\*") do if exist "%%~fD\node.exe" set "DSH_NODE=%%~fD\node.exe"
+if not defined DSH_NODE if exist "%~dp0..\..\..\runtime\node\current\node.exe" set "DSH_NODE=%~dp0..\..\..\runtime\node\current\node.exe"
+if not defined DSH_NODE for /d %%D in ("%~dp0..\..\..\runtime\node\*") do if exist "%%~fD\node.exe" set "DSH_NODE=%%~fD\node.exe"
+if not defined DSH_NODE where node >nul 2>nul
+if not defined DSH_NODE if errorlevel 1 (
   echo [dsh-tui] 未找到 node.exe。请先安装 Node.js 24+ 1>&2
   exit /b 1
 )
+if not defined DSH_NODE set "DSH_NODE=node"
 
 set "LAUNCHER=%~dp0bin\dsh-tui.js"
 if not exist "%LAUNCHER%" (
@@ -43,5 +51,5 @@ shift
 goto :parse
 
 :run
-@node "%LAUNCHER%" %ARGS%
+"%DSH_NODE%" "%LAUNCHER%" %ARGS%
 endlocal

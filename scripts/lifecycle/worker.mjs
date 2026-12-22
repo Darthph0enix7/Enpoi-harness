@@ -24,7 +24,7 @@ import {
 import { readInstallState, writeInstallState } from './state.mjs'
 import { normalizeContext } from './install.mjs'
 import { runCommandPlan } from './core.mjs'
-import { SUPERVISOR_LAUNCHER } from './shims.mjs'
+import { SUPERVISOR_LAUNCHER, SUPERVISOR_VBS } from './shims.mjs'
 
 export const WORKER_DEFAULT_PORT = 3290
 export const WORKER_DEFAULT_UNIT = 'enpoi-worker.service'
@@ -44,13 +44,19 @@ export function workerHomeDefault(env = process.env, homedir) {
 export function workerTaskPlan(options) {
   const task = options.task ?? workerTaskName(options.prefix, options.home)
   const args = [
-    options.supervisorScript,
     '--prefix', options.prefix,
     '--dsh-home', options.home,
     '--port', String(options.port),
     '--worker',
   ]
-  const commandLine = [options.node, ...args].map(quoteWindowsArg).join(' ')
+  const supervisorScript = options.supervisorScript
+  const vbsIndex = typeof supervisorScript === 'string' ? Math.max(supervisorScript.lastIndexOf('/'), supervisorScript.lastIndexOf('\\')) : -1
+  const supervisorVbs = typeof supervisorScript !== 'string'
+    ? undefined
+    : vbsIndex === -1 ? SUPERVISOR_VBS : `${supervisorScript.slice(0, vbsIndex + 1)}${SUPERVISOR_VBS}`
+  const commandLine = supervisorVbs === undefined
+    ? [options.node, options.supervisorScript, ...args].map(quoteWindowsArg).join(' ')
+    : ['wscript.exe', '//B', '//Nologo', supervisorVbs, ...args].map(quoteWindowsArg).join(' ')
   return {
     via: 'schtasks',
     task,
