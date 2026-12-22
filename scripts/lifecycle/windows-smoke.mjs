@@ -478,9 +478,10 @@ async function main() {
   if (installed.status !== 0) throw new Error('install failed')
   const version = activeVersion(prefix)
   if (version !== expectedVersion) throw new Error(`active.json version ${String(version)} != tree ${expectedVersion}`)
-  for (const name of ['dsh.cmd', 'dsh.ps1', 'enpoi.cmd', 'dsh-peer.cmd', 'dsh-launch.mjs', 'dsh-supervisor.mjs']) {
+  for (const name of ['dsh.cmd', 'ds.cmd', 'enpoi.cmd', 'dsh-peer.cmd', 'dsh-launch.mjs', 'dsh-supervisor.mjs']) {
     if (!fs.existsSync(path.join(binDir, name))) throw new Error(`install did not emit ${name}`)
   }
+  if (fs.existsSync(path.join(binDir, 'dsh.ps1'))) throw new Error('install must not emit unsigned dsh.ps1 (blocked by default PowerShell ExecutionPolicy)')
   if (!fs.existsSync(path.join(harness, version, 'scripts', 'lifecycle', 'cli.mjs'))) throw new Error('installed tree missing lifecycle engine')
   console.log(`windows-smoke: installed ${version} at ${prefix}`)
 
@@ -489,6 +490,11 @@ async function main() {
   const dshCmd = path.join(binDir, 'dsh.cmd')
   const versionRun = run('dsh.cmd --version', dshCmd, ['--version'], { shell: process.platform === 'win32', env, cwd: tree })
   if (!versionRun.stdout.includes(expectedVersion)) throw new Error(`dsh.cmd --version did not report ${expectedVersion}: ${versionRun.stdout}`)
+  if (process.platform === 'win32') {
+    const psEnv = { ...env, Path: `${binDir};${env.Path ?? env.PATH ?? ''}`, PATH: `${binDir};${env.PATH ?? env.Path ?? ''}` }
+    const psVer = run('powershell bare dsh --version', 'powershell.exe', ['-NoProfile', '-Command', 'dsh --version; ds --version'], { env: psEnv, cwd: tree })
+    if (!psVer.stdout.includes(expectedVersion)) throw new Error(`stock powershell dsh/ds --version did not report ${expectedVersion}: ${psVer.stdout}`)
+  }
   const doctorRun = run('dsh.cmd doctor --json', dshCmd, ['doctor', '--json'], { shell: process.platform === 'win32', env, cwd: tree, allowFailure: true, echo: false, timeout: 180_000 })
   if (doctorRun.stdout.trim() === '') throw new Error(`dsh.cmd doctor produced no output (status ${String(doctorRun.status)})`)
   try {

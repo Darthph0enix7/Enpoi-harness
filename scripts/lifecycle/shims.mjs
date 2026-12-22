@@ -1,7 +1,13 @@
 /**
- * Windows shims: `dsh.cmd`, `dsh.ps1`, `enpoi.cmd`, `dsh-peer.cmd` plus a
+ * Windows shims: `dsh.cmd`, `ds.cmd`, `enpoi.cmd`, `dsh-peer.cmd` plus a
  * stable `dsh-launch.mjs` that reads `harness/active.json` on every invocation
  * (falling back to `harness/current`) so switching versions never breaks shims.
+ *
+ * We intentionally do NOT emit an unsigned `dsh.ps1`: on stock Windows 10/11
+ * (default `Restricted` PowerShell ExecutionPolicy), PowerShell prefers `.ps1`
+ * over `.cmd` and fails with `PSSecurityException` when running `dsh`. The
+ * `.cmd` shims work identically in Command Prompt, Windows PowerShell 5.1, and
+ * PowerShell 7 with zero ExecutionPolicy changes.
  */
 import fsDefault from 'node:fs'
 import path from 'node:path'
@@ -11,7 +17,8 @@ import { normalizePlatform } from './adapters/env.mjs'
 export const SHIM_LAUNCHER = 'dsh-launch.mjs'
 export const SUPERVISOR_LAUNCHER = 'dsh-supervisor.mjs'
 export const SUPERVISOR_VBS = 'dsh-supervisor.vbs'
-export const SHIM_FILES = ['dsh.cmd', 'dsh.ps1', 'enpoi.cmd', 'dsh-peer.cmd', SHIM_LAUNCHER, SUPERVISOR_LAUNCHER, SUPERVISOR_VBS]
+export const SHIM_FILES = ['dsh.cmd', 'ds.cmd', 'dsh.ps1', 'enpoi.cmd', 'dsh-peer.cmd', SHIM_LAUNCHER, SUPERVISOR_LAUNCHER, SUPERVISOR_VBS]
+const LEGACY_SHIM_FILES = ['dsh.ps1']
 const LIFECYCLE_COMMANDS = new Set(['update', 'repair', 'uninstall', 'clean'])
 
 /** The generated Node launcher (stable across harness version switches). */
@@ -249,13 +256,17 @@ export function emitShims(binDir, prefix, options = {}) {
   mkdirp(binDir, options)
   const contents = new Map([
     ['dsh.cmd', renderCmdShim()],
-    ['dsh.ps1', renderPs1Shim()],
+    ['ds.cmd', renderCmdShim()],
     ['enpoi.cmd', renderEnpoiCmd()],
     ['dsh-peer.cmd', renderDshPeerCmd()],
     [SHIM_LAUNCHER, renderShimLauncher(prefix)],
     [SUPERVISOR_LAUNCHER, renderSupervisorLauncher(prefix)],
     [SUPERVISOR_VBS, renderSupervisorVbs(prefix)],
   ])
+  const fsImpl = options.fs ?? fsDefault
+  for (const legacy of LEGACY_SHIM_FILES) {
+    try { fsImpl.rmSync(path.join(binDir, legacy), { force: true }) } catch { /* absent */ }
+  }
   const files = []
   for (const [name, content] of contents) {
     const file = path.join(binDir, name)

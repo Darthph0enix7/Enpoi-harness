@@ -376,23 +376,23 @@ describe('pointer', () => {
 })
 
 describe('shims', () => {
-  it('emits dsh.cmd/dsh.ps1/enpoi.cmd/dsh-peer.cmd plus a dynamic launcher', () => {
+  it('emits dsh.cmd/ds.cmd/enpoi.cmd/dsh-peer.cmd (no unsigned dsh.ps1) plus a dynamic launcher', () => {
     const root = scratch()
     const binDir = join(root, 'bin')
     const prefix = join(root, 'prefix')
+    mkdirSync(binDir, { recursive: true })
+    writeFileSync(join(binDir, 'dsh.ps1'), '# legacy unsigned shim\n')
     const emitted = shims.emitShims(binDir, prefix)
     expect(emitted.files.map((file: string) => file.split(/[\\/]/).pop()).sort()).toEqual([
-      'dsh-launch.mjs', 'dsh-peer.cmd', 'dsh-supervisor.mjs', 'dsh-supervisor.vbs', 'dsh.cmd', 'dsh.ps1', 'enpoi.cmd',
+      'ds.cmd', 'dsh-launch.mjs', 'dsh-peer.cmd', 'dsh-supervisor.mjs', 'dsh-supervisor.vbs', 'dsh.cmd', 'enpoi.cmd',
     ])
+    expect(existsSync(join(binDir, 'dsh.ps1'))).toBe(false)
     const cmd = readFileSync(join(binDir, 'dsh.cmd'), 'utf8')
     expect(cmd).toContain('\r\n')
     expect(cmd).toContain('dsh-launch.mjs')
     expect(cmd).toContain('runtime\\node\\current\\node.exe')
     expect(cmd).toContain('if not defined DSH_NODE set "DSH_NODE=node"')
-    const ps1 = readFileSync(join(binDir, 'dsh.ps1'), 'utf8')
-    expect(ps1).toContain('& $node $launcher @args')
-    expect(ps1).toContain('exit $LASTEXITCODE')
-    expect(ps1).not.toContain('??')
+    expect(readFileSync(join(binDir, 'ds.cmd'), 'utf8')).toBe(cmd)
     expect(readFileSync(join(binDir, 'enpoi.cmd'), 'utf8')).toContain(' tui')
     expect(readFileSync(join(binDir, 'dsh-peer.cmd'), 'utf8')).toContain(' --peer')
     const launcher = readFileSync(join(binDir, 'dsh-launch.mjs'), 'utf8')
@@ -647,7 +647,7 @@ describe('install lifecycle', () => {
     const pathPlan = plans[0]!
     expect(pathPlan.command).toBe('powershell.exe')
     expect(pathPlan.args.join(' ')).toContain(ctx.binDir)
-    for (const name of ['dsh.cmd', 'dsh.ps1', 'enpoi.cmd', 'dsh-peer.cmd', 'dsh-launch.mjs']) {
+    for (const name of ['dsh.cmd', 'ds.cmd', 'enpoi.cmd', 'dsh-peer.cmd', 'dsh-launch.mjs']) {
       expect(existsSync(join(ctx.binDir, name)), name).toBe(true)
     }
     expect(result.service).toMatchObject({ ok: true, skipped: true })

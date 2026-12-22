@@ -10,7 +10,7 @@ lifecycle to the cross-platform Node engine:
 
     node <tree>\scripts\lifecycle\cli.mjs install --source <tree> ...
 
-The engine owns active.json, install-state.json, the shims (dsh.cmd, dsh.ps1,
+The engine owns active.json, install-state.json, the shims (dsh.cmd, ds.cmd,
 enpoi.cmd, dsh-peer.cmd), the User PATH entry and the Scheduled Task service.
 This file is intentionally ASCII-only so Windows PowerShell 5.1 parses it
 without a BOM.
@@ -404,7 +404,7 @@ function Main {
   Write-Host ""
   Write-Host "dsh: installed $versionText"
   Write-Host "  prefix:   $Prefix"
-  Write-Host "  shims:    $BinDir (dsh.cmd, dsh.ps1, enpoi.cmd, dsh-peer.cmd)"
+  Write-Host "  shims:    $BinDir (dsh.cmd, ds.cmd, enpoi.cmd, dsh-peer.cmd)"
   Write-Host "  dsh home: $DshHome"
   if (-not [string]::IsNullOrWhiteSpace($cliVersion)) { Write-Host "  version:  $cliVersion" }
   if (-not $vcOk) {
