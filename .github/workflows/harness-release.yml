@@ -323,7 +323,8 @@ jobs:
               EXCLUDES+=("/XD" "$(cygpath -w "$SRC_POSIX/$d")")
             done
             rc=0
-            robocopy "$SRC_WIN" "$DST_WIN" /E /NFL /NDL /NJH /NJS /NP /MT:16 "${EXCLUDES[@]}" || rc=$?
+            # MSYS would otherwise rewrite /E, /MT:16 ... into drive paths.
+            MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' robocopy "$SRC_WIN" "$DST_WIN" /E /NFL /NDL /NJH /NJS /NP /MT:16 "${EXCLUDES[@]}" || rc=$?
             if [ "$rc" -ge 8 ]; then echo "robocopy failed ($rc)" >&2; exit 1; fi
           else
             # Hardlinks keep the stage near-zero extra disk on the runner; fall
