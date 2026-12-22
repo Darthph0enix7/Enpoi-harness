@@ -298,6 +298,41 @@ describe('Windows ARM64 and SIMD probes', () => {
     expect(info.simd).toEqual(['avx', 'avx2', 'fma'])
   })
 
+  it('uses a pwsh intrinsic probe for FMA when AVX2 is present and FMA is unknown', async () => {
+    const calls: string[] = []
+    const info = await probeHardware({
+      platform: 'win32', arch: 'x64', home: 'C:\\Users\\tester', env: {}, now: () => 'now',
+      exec: async (file) => {
+        calls.push(file)
+        if (file === 'pwsh') return 'fma\n'
+        return JSON.stringify({
+          cpu: [{ Name: 'Intel Core i7', NumberOfCores: 8, NumberOfLogicalProcessors: 16 }],
+          memory: { TotalVisibleMemorySizeKB: 33554432, FreePhysicalMemoryKB: 16777216 },
+          disk: [{ FreeSpace: 100 * 1024 * 1024 * 1024 }],
+          features: [39, 40],
+        })
+      },
+    })
+    expect(calls).toEqual(['powershell', 'pwsh'])
+    expect(info.simd).toEqual(['avx', 'avx2', 'fma'])
+  })
+
+  it('leaves FMA absent when the pwsh probe is unavailable or fails', async () => {
+    const info = await probeHardware({
+      platform: 'win32', arch: 'x64', home: 'C:\\Users\\tester', env: {}, now: () => 'now',
+      exec: async (file) => {
+        if (file === 'pwsh') throw new Error('missing')
+        return JSON.stringify({
+          cpu: [{ Name: 'Intel Core i7', NumberOfCores: 8, NumberOfLogicalProcessors: 16 }],
+          memory: { TotalVisibleMemorySizeKB: 33554432, FreePhysicalMemoryKB: 16777216 },
+          disk: [{ FreeSpace: 100 * 1024 * 1024 * 1024 }],
+          features: [39, 40],
+        })
+      },
+    })
+    expect(info.simd).toEqual(['avx', 'avx2'])
+  })
+
   it('fails open on malformed PowerShell JSON', async () => {
     const info = await probeHardware({
       platform: 'win32', arch: 'x64', home: 'C:\\Users\\tester', env: {}, now: () => 'now',

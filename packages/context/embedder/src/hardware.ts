@@ -337,6 +337,16 @@ export async function probeHardware(overrides: Partial<ProbeIo> = {}): Promise<H
     }
   }
   const win = parseWindowsCim(report, io.arch)
+  // Windows PowerShell 5.1 (.NET Framework) cannot expose the FMA intrinsic;
+  // when AVX2 was detected but FMA is still unknown, try pwsh (.NET) once for a
+  // real `Fma.IsSupported` reading. Never infer FMA from AVX2.
+  if (normalizeArch(io.arch) === 'x64' && win.simd.includes('avx2') && !win.simd.includes('fma')) {
+    const fma = await execOrEmpty(io, 'pwsh', [
+      '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+      'try { if ([System.Runtime.Intrinsics.X86.Fma]::IsSupported) { "fma" } } catch {}',
+    ])
+    if (fma.trim() === 'fma') win.simd = [...new Set([...win.simd, 'fma'])].sort()
+  }
   return {
     os: io.platform,
     arch: normalizeArch(io.arch),
