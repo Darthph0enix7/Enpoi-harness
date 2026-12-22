@@ -17,6 +17,33 @@ import { fileURLToPath } from 'node:url'
 const DOC_FILES = /^(readme\.(md|markdown)|changelog\.(md|markdown)|history\.(md|markdown)|changes\.(md|markdown))$/i
 const SPEC_FILE = /\.(spec|test)\.(ts|tsx|mts|cts|js|mjs|cjs)$/i
 const TUI_REPORT_FILES = /^(WAVE.*-REPORT\.md|.*-REPORT\.md|SYNC-FIXES-MERGE\.md|TRY-IT\.md|ADAPTER\.md|AGENTS\.md|CLAUDE\.md|CODE_OF_CONDUCT.*\.md|HOST-API-GAPS\.md|README.*\.md)$/
+const DROP_HOISTED = [
+  'electron-winstaller',
+  'lefthook',
+  'oxlint',
+  'oxlint-tsgolint',
+  'typescript',
+  'rolldown',
+  'onnxruntime-web',
+  'simple-icons',
+  'mermaid',
+  '@openai/codex',
+  '@anthropic-ai/claude-agent-sdk',
+  '@deepseek-ai/libreoffice-kit-wasm',
+  '@oxlint',
+  '@rolldown',
+  '@mermaid-js',
+]
+
+const DROP_HOISTED_PREFIXES = [
+  'lefthook-',
+  'oxlint-',
+  'rolldown-',
+  'tencentcloud-sdk-nodejs-',
+  'codex-',
+  'mermaid-',
+]
+
 const DROP_PNPM = [
   /^electron-winstaller@/,
   /^lefthook(@|-.*@)/,
@@ -206,7 +233,7 @@ export function pruneWindowsRelease(treeInput, options = {}) {
     walkFiles(fsImpl, nm, (file) => {
       if (DOC_FILES.test(path.basename(file))) rm(fsImpl, file, stats)
     })
-    // Optional vendor/doc dependencies.
+    // Optional vendor/doc dependencies (isolated `.pnpm/` layout).
     const pnpm = path.join(nm, '.pnpm')
     if (lstatSafe(fsImpl, pnpm)?.isDirectory()) {
       let entries = []
@@ -218,6 +245,27 @@ export function pruneWindowsRelease(treeInput, options = {}) {
         if (DROP_PNPM.some(pattern => pattern.test(entry))) { rm(fsImpl, full, stats); continue }
         if (/^@img\+sharp-(libvips-)?/.test(entry) && !entry.startsWith(`@img+sharp-${targetKey}@`) && !entry.startsWith(`@img+sharp-libvips-${targetKey}@`)) {
           rm(fsImpl, full, stats)
+        }
+      }
+    }
+    // Same dev/build/foreign-platform drops for hoisted `node_modules/`.
+    for (const relPkg of DROP_HOISTED) {
+      rm(fsImpl, path.join(nm, ...relPkg.split('/')), stats)
+    }
+    let topEntries = []
+    try { topEntries = fsImpl.readdirSync(nm) } catch { topEntries = [] }
+    for (const entry of topEntries) {
+      if (DROP_HOISTED_PREFIXES.some(prefix => entry.startsWith(prefix))) {
+        rm(fsImpl, path.join(nm, entry), stats)
+      }
+    }
+    const imgDir = path.join(nm, '@img')
+    if (lstatSafe(fsImpl, imgDir)?.isDirectory()) {
+      let imgEntries = []
+      try { imgEntries = fsImpl.readdirSync(imgDir) } catch { imgEntries = [] }
+      for (const entry of imgEntries) {
+        if (/^sharp-(libvips-)?/.test(entry) && entry !== `sharp-${targetKey}` && entry !== `sharp-libvips-${targetKey}`) {
+          rm(fsImpl, path.join(imgDir, entry), stats)
         }
       }
     }

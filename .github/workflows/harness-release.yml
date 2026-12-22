@@ -205,6 +205,10 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      # pnpm 11 reads `pnpm_config_*` (not `npm_config_*`). Keep every pnpm
+      # invocation in the Windows cell hoisted so later steps never re-link
+      # back to isolated mode.
+      pnpm_config_node_linker: ${{ matrix.os == 'win32' && 'hoisted' || '' }}
       # The desktop shell's Electron binary is never used by the CLI/web
       # runtime; skipping its download keeps CI fast and the artifact smaller.
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
@@ -264,7 +268,7 @@ jobs:
         env:
           # Windows release: copy workspace packages instead of symlinking.
           DSH_TUI_COPY_LINKS: ${{ matrix.os == 'win32' && '1' || '' }}
-          npm_config_node_linker: ${{ matrix.os == 'win32' && 'hoisted' || '' }}
+          pnpm_config_node_linker: ${{ matrix.os == 'win32' && 'hoisted' || '' }}
         run: bash scripts/build-enpoi-tui.sh
 
       # Every workspace package a shipped composition mounts by name must be in

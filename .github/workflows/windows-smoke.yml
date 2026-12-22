@@ -39,6 +39,11 @@ jobs:
       COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
       DSH_TELEMETRY_DISABLED: "1"
+      # pnpm 11 reads `pnpm_config_*` (not `npm_config_*`). Setting it at the
+      # job level guarantees `pnpm install`, `pnpm exec`, `pnpm run`, and
+      # `build-enpoi-tui.sh` all stay hoisted — otherwise `pnpm exec` silently
+      # re-links the workspace back to isolated mode (11k symlinks / 10 GB!).
+      pnpm_config_node_linker: hoisted
     steps:
       - uses: actions/checkout@v4
         with:
@@ -67,7 +72,7 @@ jobs:
         shell: bash
         env:
           DSH_TUI_COPY_LINKS: "1"
-          npm_config_node_linker: hoisted
+          pnpm_config_node_linker: hoisted
         run: bash scripts/build-enpoi-tui.sh
 
       - name: Prune workspace in place for win32
@@ -89,6 +94,10 @@ jobs:
           test -f "$TREE/apps/enpoi-tui/lib/types/index.js"
           if [ -L "$TREE/apps/enpoi-tui/node_modules/@deepseek-ai/dsh-web" ]; then
             echo "TUI workspace package is still a symlink" >&2
+            exit 1
+          fi
+          if [ -L "$TREE/node_modules/zod" ]; then
+            echo "root node_modules reverted to isolated symlinks (expected hoisted)" >&2
             exit 1
           fi
           test -d "$TREE/node_modules"

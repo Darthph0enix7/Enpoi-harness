@@ -169,8 +169,12 @@ async function main() {
     const probeCmd = path.join(probeDir, 'echo-args.cmd')
     fs.writeFileSync(probeCmd, '@echo off\r\nnode -e "console.log(JSON.stringify(process.argv.slice(1)))" %*\r\n')
     const testArgs = ['hello world', 'a&b', 'c|d', 'e<f>g']
-    const quoted = testArgs.map(v => `"${v.replace(/(\\*)"/gu, '$1$1\\"').replace(/(\\+)$/u, '$1$1')}"`).join(' ')
-    const probeOut = spawnSync('cmd.exe', ['/d', '/s', '/c', `"${probeCmd}" ${quoted}`], {
+    // Exercise the real `buildBatchCommandLine` contract (cmd.exe /d /s /c "..."),
+    // where /s strips the OUTER pair of quotes around the batch line.
+    const batchLine = [probeCmd, ...testArgs]
+      .map(v => `"${v.replace(/(\\*)"/gu, '$1$1\\"').replace(/(\\+)$/u, '$1$1')}"`)
+      .join(' ')
+    const probeOut = spawnSync('cmd.exe', ['/d', '/s', '/c', `"${batchLine}"`], {
       encoding: 'utf8',
       windowsVerbatimArguments: true,
       windowsHide: true,

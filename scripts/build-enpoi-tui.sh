@@ -35,6 +35,7 @@ cd "$APP"
 # junctions) so the Windows zip carries no links and packing stays linear.
 LINKER_FLAGS=()
 if [ "$COPY_LINKS" = 1 ]; then
+  export pnpm_config_node_linker=hoisted
   LINKER_FLAGS=(--config.node-linker=hoisted)
 fi
 
