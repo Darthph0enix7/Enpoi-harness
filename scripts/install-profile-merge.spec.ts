@@ -1346,6 +1346,129 @@ describe('pre-switch failure restore', () => {
   })
 })
 
+describe('profile plugin files on a failed update', () => {
+  interface Fixture {
+    home: string
+    profile: string
+    shipped: string
+    backup: string
+    run: (body: string) => { status: number | null; output: string }
+  }
+
+  function fixture(): Fixture {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-profile-tree-'))
+    const home = join(dir, 'dsh')
+    const profile = join(home, 'profiles', 'web')
+    const shipped = join(dir, 'shipped')
+    const backup = join(dir, 'backup')
+    const write = (base: string, files: Record<string, string>): void => {
+      for (const [rel, content] of Object.entries(files)) {
+        mkdirSync(dirname(join(base, rel)), { recursive: true })
+        writeFileSync(join(base, rel), content)
+      }
+    }
+    write(profile, {
+      'package.json': '{}\n',
+      '.shipped-files.tsv': 'old manifest\n',
+      'packages/a/lib/index.js': 'old a',
+      'packages/jarvis/src/index.ts': 'operator edit',
+    })
+    write(shipped, {
+      'package.json': '{}\n',
+      'packages/a/lib/index.js': 'new a',
+      'packages/b/lib/index.js': 'new b',
+      'packages/jarvis/src/index.ts': 'new jarvis',
+    })
+    mkdirSync(join(backup, 'root'), { recursive: true })
+    const run = (body: string): { status: number | null; output: string } => {
+      const result = spawnSync('bash', ['-c', [
+        'export DSH_INSTALL_LIB_ONLY=1',
+        '. "$INSTALL_SH" 2>/dev/null',
+        'VERBOSE=1',
+        'DSH_HOME="$HOME_VALUE"',
+        'PROFILE_DIR="$PROFILE_VALUE"',
+        body,
+      ].join('\n')], {
+        env: { ...process.env, INSTALL_SH: installSh, BACKUP: backup, HOME_VALUE: home, PROFILE_VALUE: profile, SHIPPED: shipped },
+        encoding: 'utf8',
+      })
+      return { status: result.status, output: `${result.stdout}${result.stderr}` }
+    }
+    return { home, profile, shipped, backup, run }
+  }
+
+  it('puts every replaced plugin file back and removes the added ones', () => {
+    const f = fixture()
+    const result = f.run([
+      'profile_tree_begin "$BACKUP"',
+      'copy_profile_tree "$SHIPPED" "$PROFILE_DIR" refresh 2>&1',
+      'printf "MID=%s\\n" "$(cat "$PROFILE_DIR/packages/a/lib/index.js")"',
+      'restore_pre_switch "$BACKUP" "migrations" 2>&1',
+    ].join('\n'))
+    expect(result.output).toContain('MID=new a')
+    expect(result.status).toBe(0)
+    expect(readFileSync(join(f.profile, 'packages/a/lib/index.js'), 'utf8')).toBe('old a')
+    expect(existsSync(join(f.profile, 'packages/b/lib/index.js'))).toBe(false)
+    expect(readFileSync(join(f.profile, 'packages/jarvis/src/index.ts'), 'utf8')).toBe('operator edit')
+    expect(readdirSync(join(f.profile, 'packages/jarvis/src'))).toEqual(['index.ts'])
+    expect(readFileSync(join(f.profile, '.shipped-files.tsv'), 'utf8')).toBe('old manifest\n')
+  })
+
+  it('restores a copy that stopped halfway', () => {
+    const f = fixture()
+    f.run([
+      'profile_tree_begin "$BACKUP"',
+      'cp() { command cp "$@" || return 1; case "$*" in *"$PROFILE_DIR/packages/"*) return 1;; esac; }',
+      'copy_profile_tree "$SHIPPED" "$PROFILE_DIR" refresh 2>&1',
+      'unset -f cp',
+      'restore_pre_switch "$BACKUP" "the profile refresh" 2>&1',
+    ].join('\n'))
+    expect(readFileSync(join(f.profile, 'packages/a/lib/index.js'), 'utf8')).toBe('old a')
+    expect(existsSync(join(f.profile, 'packages/b/lib/index.js'))).toBe(false)
+  })
+
+  it('keeps a file the operator changed after the update finished writing', () => {
+    const f = fixture()
+    const result = f.run([
+      'profile_tree_begin "$BACKUP"',
+      'copy_profile_tree "$SHIPPED" "$PROFILE_DIR" refresh 2>&1',
+      'profile_tree_seal',
+      'printf "later edit" > "$PROFILE_DIR/packages/a/lib/index.js"',
+      'restore_profile_tree "$BACKUP/profile-tree" 2>&1',
+    ].join('\n'))
+    expect(readFileSync(join(f.profile, 'packages/a/lib/index.js'), 'utf8')).toBe('later edit')
+    expect(existsSync(join(f.profile, 'packages/b/lib/index.js'))).toBe(false)
+    expect(result.output).toContain('packages/a/lib/index.js')
+  })
+
+  it('puts back a plugin of your own that the update rebuilt', () => {
+    const f = fixture()
+    const own = join(f.profile, 'packages/own/lib/index.js')
+    mkdirSync(dirname(own), { recursive: true })
+    writeFileSync(own, 'own old build')
+    writeFileSync(join(f.profile, 'build-plugins.sh'), 'printf "own new build" > "$1/packages/own/lib/index.js"\nexit 1\n')
+    f.run([
+      'run_logged() { shift 3; "$@"; }',
+      'profile_tree_begin "$BACKUP"',
+      'run_profile_plugin_build 2>&1',
+      'printf "MID=%s\\n" "$(cat "$PROFILE_DIR/packages/own/lib/index.js")" > "$BACKUP/mid"',
+      'restore_pre_switch "$BACKUP" "migrations" 2>&1',
+    ].join('\n'))
+    expect(readFileSync(join(f.backup, 'mid'), 'utf8')).toBe('MID=own new build\n')
+    expect(readFileSync(own, 'utf8')).toBe('own old build')
+  })
+
+  it('is wired into both rollbacks and lifts the reload hold only after restoring', () => {
+    const install = readFileSync(installSh, 'utf8')
+    const body = (name: string): string => new RegExp(`\\n${name}\\(\\) \\{[\\s\\S]*?\\n\\}`).exec(install)?.[0] ?? ''
+    expect(body('do_update').match(/profile_tree_begin "\$backup"/g)).toHaveLength(2)
+    expect(body('do_update')).toMatch(/profile_tree_seal[\s\S]*?UPDATE_PREPARE" = 1/)
+    expect(body('rollback')).toMatch(/restore_profile_tree[\s\S]*?restart_service/)
+    expect(body('restore_staged_profile_backup')).toContain('restore_profile_tree "$backup_dir/profile-tree"')
+    expect(body('do_update')).toMatch(/restore_pre_switch "\$backup" "the profile refresh"\n\s*installer_hold_end/)
+  })
+})
+
 describe('atomic current switch', () => {
   it('chains GNU mv -T, BSD mv -h, and Node rename without removing the link first', () => {
     const install = readFileSync(installSh, 'utf8')

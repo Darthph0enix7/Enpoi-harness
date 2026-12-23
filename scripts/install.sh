@@ -943,7 +943,7 @@ USAGE
 # (attach/cancel contract) from the exit status; it and the launchd release
 # are definition-guarded because the trap is registered before the functions
 # and must never break a library-only source.
-trap 'exit_rc=$?; if [ -n "${INSTALLER_HOLD_FILE:-}" ]; then rm -f "$INSTALLER_HOLD_FILE" 2>/dev/null || true; fi; if command -v recover_stopped_service_on_exit >/dev/null 2>&1; then recover_stopped_service_on_exit; fi; if [ "${RUN_MARKER_ACTIVE:-0}" = 1 ] && command -v run_marker_exit_hook >/dev/null 2>&1; then run_marker_exit_hook "$exit_rc"; fi; if [ -n "${STAGED:-}" ]; then rm -rf "$STAGED"; fi; if [ -n "${PROFILE_STAGE:-}" ]; then rm -rf "$PROFILE_STAGE"; fi; if [ -n "${PRE_SWITCH_RESTORE:-}" ]; then restore_pre_switch "$PRE_SWITCH_RESTORE" "the update"; fi; if [ -n "${UPDATE_LOCK_DIR:-}" ]; then rm -rf "$UPDATE_LOCK_DIR" 2>/dev/null; fi; if [ -n "${UPDATE_LOCK_FILE:-}" ]; then exec 9>&- 2>/dev/null || true; fi; if [ -n "${CURRENT_RUN_LOGGED_PID:-}" ]; then kill -TERM "$CURRENT_RUN_LOGGED_PID" 2>/dev/null || true; fi; if command -v release_update_job_at_exit >/dev/null 2>&1; then release_update_job_at_exit; fi' EXIT
+trap 'exit_rc=$?; if command -v recover_stopped_service_on_exit >/dev/null 2>&1; then recover_stopped_service_on_exit; fi; if [ "${RUN_MARKER_ACTIVE:-0}" = 1 ] && command -v run_marker_exit_hook >/dev/null 2>&1; then run_marker_exit_hook "$exit_rc"; fi; if [ -n "${STAGED:-}" ]; then rm -rf "$STAGED"; fi; if [ -n "${PROFILE_STAGE:-}" ]; then rm -rf "$PROFILE_STAGE"; fi; if [ -n "${PRE_SWITCH_RESTORE:-}" ]; then restore_pre_switch "$PRE_SWITCH_RESTORE" "the update"; fi; if [ -n "${INSTALLER_HOLD_FILE:-}" ]; then rm -f "$INSTALLER_HOLD_FILE" 2>/dev/null || true; fi; if [ -n "${UPDATE_LOCK_DIR:-}" ]; then rm -rf "$UPDATE_LOCK_DIR" 2>/dev/null; fi; if [ -n "${UPDATE_LOCK_FILE:-}" ]; then exec 9>&- 2>/dev/null || true; fi; if [ -n "${CURRENT_RUN_LOGGED_PID:-}" ]; then kill -TERM "$CURRENT_RUN_LOGGED_PID" 2>/dev/null || true; fi; if command -v release_update_job_at_exit >/dev/null 2>&1; then release_update_job_at_exit; fi' EXIT
 
 # ── Argument parsing ────────────────────────────────────────────────────────
 need_value() { [ "$#" -ge 2 ] || die "option $1 needs a value"; }
@@ -2945,6 +2945,13 @@ apply_build_rebrand() { # tree
 run_profile_plugin_build() {
   local script="$PROFILE_DIR/build-plugins.sh"
   if [ -f "$script" ]; then
+    # The build may rewrite any plugin bundle, including ones the release does
+    # not ship: save them all so a failed update can put them back.
+    local bundle
+    for bundle in "$PROFILE_DIR"/packages/*/lib/index.js; do
+      [ -f "$bundle" ] || continue
+      profile_tree_note "${bundle#"$PROFILE_DIR"/}" || { warn "could not back up $bundle before the plugin build"; return 1; }
+    done
     # The shipped profile tree of the tree being installed is the release's
     # source-of-truth for a package's shipped inputs. The verifier uses it to
     # restore a user-edited shipped file (keeping the edit as a `.user-<ts>`
@@ -3242,6 +3249,77 @@ assert_fresh_patch() { # patch-file -> 0 when the document carries no operator s
   return 0
 }
 
+# Release-owned profile files are saved before an update replaces them, so a
+# failed update never leaves new plugins beside the old harness. Layout under
+# the update's backup dir: profile-tree/journal (one profile-relative path per
+# line), profile-tree/files/<rel> (the previous bytes; missing = was absent) and
+# profile-tree/after.tsv (hashes once the update finished writing).
+PROFILE_TREE_DIR=""
+profile_tree_begin() { # backup_dir
+  local rel
+  PROFILE_TREE_DIR=""
+  [ -n "${1:-}" ] && [ -f "$PROFILE_DIR/package.json" ] || return 0
+  if ! mkdir -p "$1/profile-tree/files" || ! : > "$1/profile-tree/journal"; then
+    warn "could not prepare the profile plugin backup in $1; a failed update cannot put plugins back"
+    return 0
+  fi
+  PROFILE_TREE_DIR="$1/profile-tree"
+  for rel in .shipped-files.tsv .shipped-defaults.json .bundle-fingerprints.json .pnpm-deps.hash; do
+    profile_tree_note "$rel" || return 0
+  done
+  return 0
+}
+
+profile_tree_note() { # profile-relative path about to be written
+  [ -n "${PROFILE_TREE_DIR:-}" ] || return 0
+  if [ -f "$PROFILE_DIR/$1" ] && [ ! -e "$PROFILE_TREE_DIR/files/$1" ]; then
+    mkdir -p "$(dirname "$PROFILE_TREE_DIR/files/$1")" && cp -p "$PROFILE_DIR/$1" "$PROFILE_TREE_DIR/files/$1" || return 1
+  fi
+  printf '%s\n' "$1" >> "$PROFILE_TREE_DIR/journal"
+}
+
+# Record what the finished update wrote: a later rollback restores only files
+# that still hold these bytes, never an edit made afterwards.
+profile_tree_seal() {
+  local rel
+  [ -n "${PROFILE_TREE_DIR:-}" ] || return 0
+  sort -u "$PROFILE_TREE_DIR/journal" | while IFS= read -r rel; do
+    [ -f "$PROFILE_DIR/$rel" ] || continue
+    printf '%s\t%s\n' "$(sha256_of "$PROFILE_DIR/$rel")" "$rel"
+  done > "$PROFILE_TREE_DIR/after.tsv.tmp" && mv "$PROFILE_TREE_DIR/after.tsv.tmp" "$PROFILE_TREE_DIR/after.tsv" \
+    || warn "could not record the updated plugin files; a rollback restores them without checking for later edits"
+  return 0
+}
+
+restore_profile_tree() { # profile-tree dir
+  local dir="${1:-}" rel live saved after failed=0 restored=0
+  [ -n "$dir" ] && [ -f "$dir/journal" ] || return 0
+  while IFS= read -r rel; do
+    case "$rel" in ''|/*|..|../*|*/..|*/../*) continue;; esac
+    live="$PROFILE_DIR/$rel"
+    saved="$dir/files/$rel"
+    if [ -f "$saved" ]; then
+      cmp -s "$saved" "$live" && continue
+    else
+      [ -e "$live" ] || continue
+    fi
+    if [ -f "$dir/after.tsv" ] && [ -f "$live" ]; then
+      after="$(awk -F '\t' -v rel="$rel" '$2 == rel { print $1; exit }' "$dir/after.tsv")"
+      if [ "$after" != "$(sha256_of "$live")" ]; then
+        warn "rollback: keeping $live (changed after the update wrote it)"
+        continue
+      fi
+    fi
+    if [ -f "$saved" ]; then
+      mkdir -p "$(dirname "$live")" && cp -p "$saved" "$live.restore.$$" && mv -f "$live.restore.$$" "$live"
+    else
+      rm -f "$live"
+    fi && restored=$((restored + 1)) || { rm -f "$live.restore.$$"; warn "rollback: could not restore $live from $saved"; failed=1; }
+  done < <(sort -u "$dir/journal")
+  [ "$restored" -eq 0 ] || log "restored $restored profile plugin file(s) from $dir"
+  return "$failed"
+}
+
 copy_profile_tree() { # src dst mode(seed|refresh)
   # seed: first install, all shipped files land (the dir is fresh).
   # refresh: user state survives — settings.yaml, cordis.patch.yml (the
@@ -3317,6 +3395,7 @@ copy_profile_tree() { # src dst mode(seed|refresh)
       case "$rel" in
         fish|fish/*)
           d="$dst/$rel"
+          [ -d "$src/$rel" ] || profile_tree_note "$rel" || return 1
           if [ -d "$src/$rel" ]; then
             mkdir -p "$d" || return 1
           elif [ ! -f "$d" ]; then
@@ -3337,6 +3416,7 @@ copy_profile_tree() { # src dst mode(seed|refresh)
       mkdir -p "$d" || return 1
     else
       mkdir -p "$(dirname "$d")" || return 1
+      if [ "$mode" = refresh ]; then profile_tree_note "$rel" || return 1; fi
       # Build outputs and bookkeeping describe this installation, not operator
       # content: they always follow the shipped copy. The glob list comes from
       # the shipped generated-paths.txt manifest.
@@ -3364,6 +3444,7 @@ copy_profile_tree() { # src dst mode(seed|refresh)
           ts="$(date +%Y%m%d-%H%M%S)"
           backup="$d.dsh-shipped-$ts"
           [ -e "$backup" ] && backup="$backup-$$"
+          profile_tree_note "${backup#"$dst"/}" || return 1
           if cp -p "$src/$rel" "$backup" 2>/dev/null; then
             warn "$d has local edits and was kept; the updated $rel is at $backup and lives in the profile tree at $src"
           else
@@ -7180,6 +7261,8 @@ restore_profile_strays() {
 
 restore_pre_switch() { # backup [label]
   local b="$1" label="${2:-the update}"
+  restore_profile_tree "${PROFILE_TREE_DIR:-}" || warn "pre-switch restore of the profile plugins did not complete; do not restart before running the update again"
+  PROFILE_TREE_DIR=""
   restore_profile_strays
   [ -n "$b" ] && [ -d "$b/root" ] || return 0
   log "$label failed before the switch; restoring user files from $b"
@@ -9250,6 +9333,8 @@ rollback() { # prev backup failed_version
   # (the real-device `identity mismatch` + self-heal). Rewrite it for the
   # RESTORED tree now.
   restore_state_for_tree "$prev"
+  # Before any restart: the old tree must come up with its own plugins.
+  restore_profile_tree "${PROFILE_TREE_DIR:-}" || restore_rc=1
   # The direct path restarted the unit onto the failed tree before the
   # self-check; restart it back so the live service runs the restored tree too.
   # A rollback running inside the managed unit must not restart it here: the
@@ -10368,7 +10453,11 @@ restore_staged_profile_backup() { # backup_record_path [admitted_contents]
   if [ -f "$profile_dir/package.json" ] || [ -d "$profile_dir/node_modules" ]; then
     warn "rollback: node_modules left untouched; to reconcile dependencies, run: (cd '$profile_dir' && pnpm install --prefer-offline --config.confirmModulesPurge=false)"
   fi
-  if [ -f "$profile_dir/build-plugins.sh" ] || [ -d "$profile_dir/packages" ]; then
+  if [ -f "$backup_dir/profile-tree/journal" ]; then
+    restore_profile_tree "$backup_dir/profile-tree" || failed=1
+  fi
+  if ! grep -q '^packages/' "$backup_dir/profile-tree/journal" 2>/dev/null \
+    && { [ -f "$profile_dir/build-plugins.sh" ] || [ -d "$profile_dir/packages" ]; }; then
     warn "rollback: plugin bundles left untouched; to rebuild them, run: (cd '$profile_dir' && bash '$profile_dir/build-plugins.sh' '$profile_dir')"
   fi
 
@@ -10935,6 +11024,7 @@ do_update() {
     mkdir -p "$backup" 2>/dev/null || warn "could not create backup dir $backup"
     backup_user_files "$backup"
     PRE_SWITCH_RESTORE="$backup"
+    profile_tree_begin "$backup"
     prepare_profile
     step "home: seeding $DSH_HOME and profile dependencies"
     seed_home
@@ -11031,6 +11121,7 @@ do_update() {
   # Arming this makes the EXIT trap restore the pristine snapshot if a die()
   # path exits before the switch; the explicit calls below disarm it.
   PRE_SWITCH_RESTORE="$backup"
+  profile_tree_begin "$backup"
   log "user-file backups: $backup"
 
   # Every path prints the same nine numbered phases. The engine is resolved
@@ -11144,9 +11235,9 @@ do_update() {
   step "profile: $PROFILE"
   substep_info "refreshing profile: fetch → copy → merges → pairings"
   if ! prepare_profile; then
-    installer_hold_end
     warn "profile refresh failed before switching; $current remains active"
     restore_pre_switch "$backup" "the profile refresh"
+    installer_hold_end
     write_diagnostics profile-failed
     emit_json update 0
     exit 1
@@ -11172,6 +11263,8 @@ do_update() {
     emit_json update 0
     exit 1
   fi
+
+  profile_tree_seal
 
   # ── Two-phase prepare stop ──
   # Everything durable is done: tree built/verified, profile refreshed, deps
