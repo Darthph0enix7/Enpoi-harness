@@ -146,6 +146,19 @@ jobs:
           cat "$RUNNER_TEMP/pack-stats.json"
           ls -lh "$OUT"
 
+      # Lets a real Windows device install this exact build without a release.
+      - name: Keep the x64 zip for device testing
+        if: matrix.arch == 'x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-harness-win32-x64
+          path: |
+            ${{ runner.temp }}/dsh-harness-win32-x64.zip
+            ${{ runner.temp }}/dsh-harness-win32-x64.zip.sha256
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
       - name: Extract zip (bsdtar ZIP64) and verify zero symlinks
         shell: pwsh
         run: |
