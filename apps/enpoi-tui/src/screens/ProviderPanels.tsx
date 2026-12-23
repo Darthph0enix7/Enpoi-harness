@@ -738,6 +738,15 @@ export function ProviderDetailPanel({ provider, onClose, onChanged }: {
   )
 }
 
+/**
+ * One Add Provider row: the name, plus a status only when it says something
+ * the reader can act on. Everything technical is in the selected row's footer.
+ */
+function addRowText(item: KnownProvider): string {
+  if (item.configured) return `${item.name} · configured`
+  return item.detectionTone === 'success' ? `${item.name} · ${item.detection}` : item.name
+}
+
 interface AddForm {
   id: string
   name: string
@@ -1081,7 +1090,7 @@ export function ProviderAddDialog({ rows, onClose, onCreated, onOpen, unavailabl
             : (
               <Box key={`${row.item.id}:${first + offset}`} height={1} flexShrink={0} overflow="hidden">
                 <Text color={row.item === selected ? 'suggestion' : row.item.detectionTone} bold={row.item === selected}>
-                  {row.item === selected ? '❯ ' : '  '}{row.item.icon} {truncateWidth(`${row.item.name}${row.item.id === 'custom' ? '' : ` (${row.item.id})`}${row.item.configured ? ' · configured' : ''} — ${row.item.detection} — ${row.item.description}`, Math.max(1, columns - 6))}
+                  {row.item === selected ? '❯ ' : '  '}{row.item.icon} {truncateWidth(addRowText(row.item), Math.max(1, columns - 6))}
                 </Text>
               </Box>
             ))}
@@ -1103,7 +1112,7 @@ export function ProviderAddDialog({ rows, onClose, onCreated, onOpen, unavailabl
           : <Text color="suggestion">{`${editor.title}: `}{editor.secret === true ? '•'.repeat(Math.min(editor.value.length, 32)) : editor.value}█</Text>}
       </Box>
       <Divider bleed />
-      <Box height={1}><Text dimColor italic>{truncateWidth(editor === undefined ? 'Same catalog names, categories, detection and install lifecycle as Settings → Models in the Web.' : `Enter save${editor.emptyLabel === undefined ? '' : ` · ${editor.emptyLabel}`} · Esc cancel`, Math.max(1, columns - 1))}</Text></Box>
+      <Box height={1}><Text dimColor italic>{truncateWidth(editor === undefined ? (selected === undefined ? 'No provider matches this search.' : `${selected.detection} · ${selected.description}`) : `Enter save${editor.emptyLabel === undefined ? '' : ` · ${editor.emptyLabel}`} · Esc cancel`, Math.max(1, columns - 1))}</Text></Box>
     </Box>
   )
 }
