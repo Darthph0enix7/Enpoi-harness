@@ -427,8 +427,6 @@ interface SettingsSeam {
   /** 0.1.7+ seam: one descriptor per configurable entry, carrying the projected value. */
   describe(): Array<{ ns: SettingsNamespace; revision: number; value?: unknown }>
   mutate(ns: SettingsNamespace, ops: readonly SettingsPathOp[], expectedRevision?: number): Promise<void>
-  /** Published settings artifact reader, when the settings service exposes one. */
-  readArtifact?: (key: string) => { readonly value?: unknown } | undefined
 }
 
 interface ProviderProfile {
@@ -2615,7 +2613,6 @@ export function referencedRouteModels(
   orchestration: unknown,
   route: string,
   subagentSelections: unknown = undefined,
-  resolvedGroups: unknown = undefined,
 ): RouteModelReference[] {
   const found: RouteModelReference[] = []
   const pushRoute = (entry: unknown, providerKey: 'provider', modelKey: 'model' | 'modelId', reason: string): void => {
@@ -2627,28 +2624,6 @@ export function referencedRouteModels(
     }
   }
   pushRoute(defaultModel, 'provider', 'model', 'agent-default-model')
-  // A group-only default/persona names no member, so protect every resolved
-  // member of each published group (the shipped `free` group included) for
-  // this route: a normal sync must not prune a member the group needs.
-  if (resolvedGroups !== null && typeof resolvedGroups === 'object' && !Array.isArray(resolvedGroups)) {
-    for (const [groupId, raw] of Object.entries(resolvedGroups as Record<string, unknown>)) {
-      if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue
-      const group = raw as { members?: unknown; links?: unknown; selectorMatches?: unknown }
-      for (const link of Array.isArray(group.members) ? group.members : []) {
-        pushRoute(link, 'provider', 'model', `group:${groupId}`)
-      }
-      for (const link of Array.isArray(group.links) ? group.links : []) {
-        pushRoute(link, 'provider', 'model', `group:${groupId}`)
-      }
-      for (const match of Array.isArray(group.selectorMatches) ? group.selectorMatches : []) {
-        if (match === null || typeof match !== 'object' || Array.isArray(match)) continue
-        const links = (match as { links?: unknown }).links
-        for (const link of Array.isArray(links) ? links : []) {
-          pushRoute(link, 'provider', 'model', `group:${groupId}`)
-        }
-      }
-    }
-  }
   if (orchestration !== null && typeof orchestration === 'object' && !Array.isArray(orchestration)) {
     const document = orchestration as { chains?: unknown, personas?: unknown, uiPreferences?: unknown }
     const chains = document.chains
@@ -3482,13 +3457,6 @@ export function apply(ctx: Context, config: Config): void {
    * @returns the route-local references with their reasons.
    */
   function routeReferences(settings: SettingsSeam, route: string): RouteModelReference[] {
-    const groups = (() => {
-      try {
-        return settings.readArtifact?.('modelChains.resolved')?.value
-      } catch {
-        return undefined
-      }
-    })()
     return referencedRouteModels(
       readSettingsDocument(settings, AGENT_DEFAULT_MODEL_NS),
       readSettingsDocument(settings, ORCHESTRATION_NAMESPACE),
@@ -3496,7 +3464,6 @@ export function apply(ctx: Context, config: Config): void {
       SUBAGENT_MODEL_SELECTION_NAMESPACES
         .map(ns => readSettingsDocument(settings, ns))
         .filter((document): document is Record<string, unknown> => document !== undefined),
-      groups,
     )
   }
 
