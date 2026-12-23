@@ -19,6 +19,7 @@ import {
 import { readContextSettings, resolveV2Budget } from '@deepseek-ai/dsh-compaction-basic/src/context-v2.ts'
 import {
   createDeveloperMessage,
+  createSystemMessage,
   createUserMessage,
   LlmAdapter,
   reportAttemptActivity,
@@ -37,6 +38,7 @@ import type { SessionEvent, SessionId, SessionSeq } from '@deepseek-ai/dsh-sessi
 import { KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
 import { assertReleasedV5Relationships } from '@deepseek-ai/dsh-session-format-v4-to-v5'
 import type { KeeperOutput } from '@deepseek-ai/dsh-context-engine'
+import { writeAndReopenLog } from './persistence-helpers.ts'
 
 const MODEL = 'mock'
 const RESULT_TEXT = 'result line '.repeat(100)
@@ -120,6 +122,7 @@ async function harness(
   compartments?: Record<string, unknown>,
   injectDeveloper = false,
   orchestration?: Record<string, unknown>,
+  injectSystemAt?: { turn: number; call: number },
 ): Promise<Harness> {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
@@ -163,6 +166,18 @@ async function harness(
               source: { kind: 'tool-registry' },
               content: [],
             }),
+          }, { surfaceOp: 'append' })
+        }
+      }
+      if (injectSystemAt !== undefined
+        && input.turn === injectSystemAt.turn && input.call === injectSystemAt.call) {
+        const session = exec.agent?.session
+        const lastStep = session?.snapshotEvents().filter(event => event.type === 'step/start').at(-1)
+        if (session !== undefined && lastStep?.type === 'step/start') {
+          session.append('system/message', {
+            turn: lastStep.data.turn,
+            step: lastStep.data.step,
+            message: createSystemMessage('BARRIER system update inside the foldable span'),
           }, { surfaceOp: 'append' })
         }
       }
@@ -2045,5 +2060,537 @@ describe('context v2 fold W137 regressions', () => {
       expect(summary.data.shadowedSeqs.some(seq => firstSpanSeqs.has(Number(seq)))).toBe(false)
     }
     expect(() => assertSnapshotRelationships(h.agent.session)).not.toThrow()
+  })
+})
+
+describe('context v2 fold restart rebuilds deterministic compartment bodies', () => {
+  async function appliedSurfaceTexts(
+    turns: number,
+    calls: number,
+    restart: boolean,
+    expectedSpans: number,
+  ): Promise<string[]> {
+    const h = await harness(turnScript(turns, calls))
+    await drive(h, turns)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner: failingRunner })
+    const settings = readContextSettings(h.ctx)
+    const budget = budgetOf(h)
+    expect(await controller.prepare(h.agent, budget, settings, { force: true, awaitKeeper: true })).toBe(true)
+    const prepared = h.events.find(event => event.type === 'context/fold-prepared')
+    if (prepared?.type !== 'context/fold-prepared') throw new Error('no prepared fold')
+    const spans = prepared.data.prepared.spans ?? [prepared.data.prepared.span]
+    expect(spans.length).toBe(expectedSpans)
+    let session = h.agent.session
+    if (restart) {
+      const reopened = await writeAndReopenLog(
+        brandString<SessionId>('restart-log'),
+        session.snapshotEvents(),
+      )
+      session = Session.create(brandString<SessionId>('restart-session'), reopened)
+      const restarted = new ContextV2Fold(h.ctx, { keeperRunner: failingRunner })
+      restarted.restore(session)
+      expect(restarted.maybeApply(session, {
+        rootTurnEnded: true,
+        workingSetTokens: 1,
+        hard: 1_000_000,
+      })).toBe(true)
+    } else {
+      expect(controller.maybeApply(session, {
+        rootTurnEnded: true,
+        workingSetTokens: 1,
+        hard: 1_000_000,
+      })).toBe(true)
+    }
+    return session.surface.nodes
+      .map(seq => session.eventAt(seq))
+      .filter((event): event is SessionEvent => event !== undefined)
+      .map((event) => {
+        if (event.type === 'user/message') {
+          return event.data.content.map(block => block.type === 'text' ? block.text : '').join('')
+        }
+        if (event.type === 'assistant/message' || event.type === 'tool/result') {
+          return event.data.message.content.map(block => block.type === 'text' ? block.text : '').join('')
+        }
+        if (event.type === 'system/message') {
+          return event.data.message.content.map(block => block.type === 'text' ? block.text : '').join('')
+        }
+        return ''
+      })
+  }
+
+  it('rebuilds the full body for one span after a restart', async () => {
+    const uninterrupted = await appliedSurfaceTexts(1, 8, false, 1)
+    const restarted = await appliedSurfaceTexts(1, 8, true, 1)
+    expect(restarted).toEqual(uninterrupted)
+    expect(restarted.join('\n')).toContain('folded deterministically')
+  })
+
+  it('rebuilds the full bodies for several spans after a restart', async () => {
+    const uninterrupted = await appliedSurfaceTexts(4, 3, false, 2)
+    const restarted = await appliedSurfaceTexts(4, 3, true, 2)
+    expect(restarted).toEqual(uninterrupted)
+    expect(restarted.join('\n')).toContain('folded deterministically')
+  })
+})
+
+describe('context v2 fold atomic apply and crash-prefix repair (W137 release)', () => {
+  function surfaceText(session: Session): string {
+    return session.surface.nodes.map(seq => session.eventAt(seq)).filter((event): event is SessionEvent => event !== undefined)
+      .map((event) => {
+        if (event.type === 'user/message') {
+          return event.data.content.map(block => block.type === 'text' ? block.text : '').join('')
+        }
+        if (event.type === 'assistant/message' || event.type === 'tool/result') {
+          return event.data.message.content.map(block => block.type === 'text' ? block.text : '').join('')
+        }
+        if (event.type === 'system/message') {
+          return event.data.message.content.map(block => block.type === 'text' ? block.text : '').join('')
+        }
+        return ''
+      }).join('\n')
+  }
+
+  function accountedSeqs(events: readonly SessionEvent[]): Set<number> {
+    const seen = new Set<number>()
+    for (const event of events) {
+      const raw = event as unknown as { sourceEventSeqs?: readonly number[] }
+      for (const seq of raw.sourceEventSeqs ?? []) seen.add(Number(seq))
+      if (event.type === 'user/message') {
+        for (const seq of (event.data.source as { of?: readonly number[] }).of ?? []) seen.add(Number(seq))
+      }
+      if (event.type === 'compaction/summary') {
+        for (const seq of event.data.shadowedSeqs) seen.add(Number(seq))
+        seen.add(Number(event.data.shadowedRange.start))
+        seen.add(Number(event.data.shadowedRange.end))
+      }
+    }
+    return seen
+  }
+
+  function nextTurnNumber(session: Session): number {
+    return session.snapshotEvents().filter(event => event.type === 'turn/start').length + 1
+  }
+
+  function appendLargeProbeTurn(session: Session): void {
+    const firstTurn = nextTurnNumber(session)
+    session.append('turn/start', { turn: firstTurn })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: `probe next fold ${String(firstTurn)} `.repeat(2_000) }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    session.append('turn/end', { turn: firstTurn, reason: { kind: 'completed' } })
+    const tailTurn = firstTurn + 1
+    session.append('turn/start', { turn: tailTurn })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: `probe tail ${String(tailTurn)}` }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    session.append('turn/end', { turn: tailTurn, reason: { kind: 'completed' } })
+  }
+
+  async function nextFoldWorks(h: Harness, session: Session): Promise<void> {
+    appendLargeProbeTurn(session)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner: failingRunner })
+    const agent = { session } as unknown as Agent
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(agent, budgetOf(h), settings, { force: true, awaitKeeper: true })).toBe(true)
+    expect(controller.maybeApply(session, {
+      rootTurnEnded: true,
+      workingSetTokens: 1,
+      hard: 1_000_000,
+    })).toBe(true)
+    expect(() => assertSnapshotRelationships(session)).not.toThrow()
+  }
+
+  function assertSurfaceConsistent(
+    session: Session,
+    preSurface: readonly SessionSeq[],
+    prompts: readonly string[],
+    label = '',
+  ): void {
+    const nodes = session.surface.nodes.map(Number)
+    expect(new Set(nodes).size).toBe(nodes.length)
+    const live = new Set(nodes)
+    const accounted = accountedSeqs(session.snapshotEvents())
+    for (const seq of preSurface) {
+      expect(live.has(Number(seq)) || accounted.has(Number(seq))).toBe(true)
+    }
+    const text = surfaceText(session)
+    const liveHuman = session.surface.nodes
+      .map(seq => session.eventAt(seq))
+      .filter((event): event is SessionEvent<'user/message'> => event?.type === 'user/message'
+        && event.data.source.kind === 'user')
+      .map(event => event.data.content.map(block => block.type === 'text' ? block.text : '').join(''))
+    for (const prompt of prompts) {
+      expect(text.includes(prompt), `${label} lost prompt=${prompt} text=${text}`).toBe(true)
+      expect(liveHuman.filter(value => value === prompt).length, `${label} duplicate prompt=${prompt}`).toBeLessThanOrEqual(1)
+    }
+  }
+
+  async function reopenPrefix(prefix: readonly SessionEvent[], id: string): Promise<Session> {
+    const session = Session.create(brandString<SessionId>(id), prefix)
+    expect(() => assertSnapshotRelationships(session)).not.toThrow()
+    return session
+  }
+
+  it('applies a multi-span fold as one atomic batch when an append refuses', async () => {
+    for (const target of ['compaction/summary', 'compaction/prune', 'user/message', 'compaction/end'] as const) {
+      const h = await harness(turnScript(4))
+      await drive(h, 4)
+      const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+      expect(await controller.prepare(h.agent, budgetOf(h), readContextSettings(h.ctx), {
+        force: true,
+        awaitKeeper: true,
+      })).toBe(true)
+      const session = h.agent.session
+      const beforeSeq = session.seq
+      const beforeSurface = [...session.surface.nodes]
+      const original = session.append.bind(session)
+      const spy = ((type: unknown, ...rest: unknown[]) => {
+        const types = typeof type === 'string' ? [type] : Array.isArray(type)
+          ? type.map(input => (input as readonly [string])[0])
+          : []
+        if (types.includes(target)) throw new Error(`refused ${target}`)
+        return (original as (...args: unknown[]) => unknown)(type, ...rest)
+      }) as typeof session.append
+      ;(session as unknown as { append: typeof session.append }).append = spy
+      try {
+        expect(() => controller.maybeApply(session, {
+          rootTurnEnded: true,
+          workingSetTokens: 1,
+          hard: 1_000_000,
+        })).toThrow(`refused ${target}`)
+      } finally {
+        ;(session as unknown as { append: typeof session.append }).append = original
+      }
+      expect(session.seq).toBe(beforeSeq)
+      expect([...session.surface.nodes]).toEqual(beforeSurface)
+      const reopened = await writeAndReopenLog(brandString<SessionId>(`atomic-${target}`), session.snapshotEvents())
+      expect(reopened.length).toBe(session.snapshotEvents().length)
+      const next = await reopenPrefix(session.snapshotEvents(), `atomic-next-${target}`)
+      await nextFoldWorks(h, next)
+    }
+  })
+
+  it('drops a refused plan so the next prepare can fold again', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    const prepare = async () => controller.prepare(h.agent, budgetOf(h), readContextSettings(h.ctx), {
+      force: true,
+      awaitKeeper: true,
+    })
+    const observation = { rootTurnEnded: true, workingSetTokens: 1, hard: 1_000_000 }
+    expect(await prepare()).toBe(true)
+    const session = h.agent.session
+    const original = session.append.bind(session)
+    ;(session as unknown as { append: typeof session.append }).append = ((type: unknown, ...rest: unknown[]) => {
+      if (Array.isArray(type)) throw new Error('refused batch')
+      return (original as (...args: unknown[]) => unknown)(type, ...rest)
+    }) as typeof session.append
+    try {
+      expect(() => controller.maybeApply(session, observation)).toThrow('refused batch')
+      expect(controller.maybeApply(session, observation)).toBe(false)
+    } finally {
+      ;(session as unknown as { append: typeof session.append }).append = original
+    }
+    expect(await prepare()).toBe(true)
+    expect(controller.maybeApply(session, observation)).toBe(true)
+  })
+
+  it('upgrades a late Keeper as one atomic batch when an append refuses', async () => {
+    for (const target of ['context/compartment', 'user/message', 'compaction/end'] as const) {
+      const h = await harness(turnScript(4))
+      await drive(h, 4)
+      let release: (() => void) | undefined
+      const gate = new Promise<void>((resolve) => { release = resolve })
+      const controller = new ContextV2Fold(h.ctx, {
+        keeperRunner: async (input) => {
+          await gate
+          return { ok: true, output: keeperOutput(input.chunk), provider: MODEL, model: MODEL }
+        },
+      })
+      expect(await controller.prepare(h.agent, budgetOf(h), readContextSettings(h.ctx), {
+        force: true,
+      })).toBe(true)
+      expect(controller.maybeApply(h.agent, {
+        rootTurnEnded: false,
+        workingSetTokens: 1,
+        hard: 1_000_000,
+        now: Date.now() + 601_000,
+      })).toBe(true)
+      const session = h.agent.session
+      const beforeSeq = session.seq
+      const beforeSurface = [...session.surface.nodes]
+      const beforeRows = session.snapshotEvents()
+        .filter(event => event.type === 'context/compartment')
+        .map(event => event.type === 'context/compartment'
+          ? { id: event.data.compartment.id, supersededBy: event.data.compartment.supersededBy }
+          : undefined)
+      const original = session.append.bind(session)
+      const spy = ((type: unknown, ...rest: unknown[]) => {
+        const types = typeof type === 'string' ? [type] : Array.isArray(type)
+          ? type.map(input => (input as readonly [string])[0])
+          : []
+        if (types.includes(target)) throw new Error(`refused ${target}`)
+        return (original as (...args: unknown[]) => unknown)(type, ...rest)
+      }) as typeof session.append
+      ;(session as unknown as { append: typeof session.append }).append = spy
+      try {
+        release?.()
+        await controller.whenPrepared(session)
+      } finally {
+        ;(session as unknown as { append: typeof session.append }).append = original
+      }
+      expect(session.seq).toBe(beforeSeq)
+      expect([...session.surface.nodes]).toEqual(beforeSurface)
+      const afterRows = session.snapshotEvents()
+        .filter(event => event.type === 'context/compartment')
+        .map(event => event.type === 'context/compartment'
+          ? { id: event.data.compartment.id, supersededBy: event.data.compartment.supersededBy }
+          : undefined)
+      expect(afterRows).toEqual(beforeRows)
+      const reopened = await writeAndReopenLog(brandString<SessionId>(`late-atomic-${target}`), session.snapshotEvents())
+      expect(reopened.length).toBe(session.snapshotEvents().length)
+      const next = await reopenPrefix(session.snapshotEvents(), `late-atomic-next-${target}`)
+      await nextFoldWorks(h, next)
+    }
+  })
+
+  it('reopens and continues after every crash cut of a multi-span apply', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    expect(await controller.prepare(h.agent, budgetOf(h), readContextSettings(h.ctx), {
+      force: true,
+      awaitKeeper: true,
+    })).toBe(true)
+    const session = h.agent.session
+    const before = session.snapshotEvents()
+    const preSurface = [...session.surface.nodes]
+    const prompts = before
+      .filter((event): event is SessionEvent<'user/message'> => event.type === 'user/message'
+        && event.data.source.kind === 'user')
+      .map(event => event.data.content.map(block => block.type === 'text' ? block.text : '').join(''))
+    expect(controller.maybeApply(session, {
+      rootTurnEnded: true,
+      workingSetTokens: 1,
+      hard: 1_000_000,
+    })).toBe(true)
+    const full = session.snapshotEvents()
+    expect(full.length).toBeGreaterThan(before.length)
+    for (let cut = before.length; cut <= full.length; cut += 1) {
+      const prefix = full.slice(0, cut)
+      const reopened = await reopenPrefix(prefix, `crash-apply-${String(cut)}`)
+      const restarted = new ContextV2Fold(h.ctx, { keeperRunner: failingRunner })
+      restarted.restore(reopened)
+      if (restarted.stateOf(reopened).state === 'ready'
+        || restarted.stateOf(reopened).state === 'deterministic-ready') {
+        restarted.maybeApply(reopened, {
+          rootTurnEnded: true,
+          workingSetTokens: 1,
+          hard: 1_000_000,
+        })
+      }
+      expect(() => assertSnapshotRelationships(reopened)).not.toThrow()
+      assertSurfaceConsistent(reopened, preSurface, prompts, `cut-${String(cut)}/${String(full.length)}`)
+      await nextFoldWorks(h, reopened)
+    }
+  }, 120_000)
+
+  it('reopens and continues after every crash cut of a late Keeper upgrade', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const controller = new ContextV2Fold(h.ctx, {
+      keeperRunner: async (input) => {
+        await gate
+        return { ok: true, output: keeperOutput(input.chunk), provider: MODEL, model: MODEL }
+      },
+    })
+    expect(await controller.prepare(h.agent, budgetOf(h), readContextSettings(h.ctx), {
+      force: true,
+    })).toBe(true)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: false,
+      workingSetTokens: 1,
+      hard: 1_000_000,
+      now: Date.now() + 601_000,
+    })).toBe(true)
+    const session = h.agent.session
+    const before = session.snapshotEvents()
+    const preSurface = [...session.surface.nodes]
+    const prompts = before
+      .filter((event): event is SessionEvent<'user/message'> => event.type === 'user/message'
+        && event.data.source.kind === 'user')
+      .map(event => event.data.content.map(block => block.type === 'text' ? block.text : '').join(''))
+    release?.()
+    await controller.whenPrepared(session)
+    const full = session.snapshotEvents()
+    expect(full.length).toBeGreaterThan(before.length)
+    for (let cut = before.length; cut <= full.length; cut += 1) {
+      const prefix = full.slice(0, cut)
+      const reopened = await reopenPrefix(prefix, `crash-late-${String(cut)}`)
+      const restarted = new ContextV2Fold(h.ctx, { keeperRunner: failingRunner })
+      restarted.restore(reopened)
+      expect(() => assertSnapshotRelationships(reopened)).not.toThrow()
+      assertSurfaceConsistent(reopened, preSurface, prompts, `cut-${String(cut)}/${String(full.length)}`)
+      await nextFoldWorks(h, reopened)
+    }
+  }, 120_000)
+
+  it('keeps each summariser link effort and passes the seat effort as operator effort', async () => {
+    const h = await harness(turnScript(4), 1_500, false, false, 0, undefined, false, keeperOrchestration(
+      { chain: 'free' },
+      { compaction: { provider: 'three', model: 'c', chain: 'seat', effort: 'high' } },
+    ))
+    await drive(h, 4)
+    h.ctx.reflect.provide('modelChains', {
+      resolve: (id: string) => id === 'seat'
+        ? { links: [{ provider: 'three', model: 'c', effort: 'low' }, { provider: 'four', model: 'd', effort: 'medium' }] }
+        : undefined,
+    })
+    const calls: { options: GenerateOptions; links: unknown }[] = []
+    const llm = h.ctx.llm as unknown as { callValidated: (...args: never[]) => Promise<unknown> }
+    llm.callValidated = async (options: GenerateOptions, _validate: unknown, config: { chainLinks: unknown }) => {
+      calls.push({ options, links: config.chainLinks })
+      return { ok: false, reason: 'scripted', category: 'provider' }
+    }
+    const controller = new ContextV2Fold(h.ctx)
+    expect(await controller.prepare(
+      h.agent, budgetOf(h), readContextSettings(h.ctx), { force: true, awaitKeeper: true },
+    )).toBe(true)
+    expect(calls.length).toBeGreaterThan(0)
+    expect(calls[0]?.options.operatorReasoningEffort).toBe('high')
+    expect(calls[0]?.options.reasoningEffort).toBeUndefined()
+    expect(calls[0]?.links).toEqual(expect.arrayContaining([
+      { provider: 'three', model: 'c', effort: 'low' },
+      { provider: 'four', model: 'd', effort: 'medium' },
+    ]))
+  })
+})
+
+describe('context v2 fold deferred orphan repair and combined invariants (W137 release)', () => {
+  it('defers orphan compaction repair when restore runs inside a session event publication', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    expect(await controller.prepare(h.agent, budgetOf(h), readContextSettings(h.ctx), {
+      force: true,
+      awaitKeeper: true,
+    })).toBe(true)
+    const session = h.agent.session
+    const openId = brandString<import('@deepseek-ai/dsh-compaction').CompactionId>('orphan-reentrant')
+    const nextTurn = session.snapshotEvents().filter(event => event.type === 'turn/start').length + 1
+    session.append('turn/start', { turn: nextTurn })
+    session.append('compaction/start', { compactionId: openId, turn: nextTurn })
+    const restarted = new ContextV2Fold(h.ctx, { keeperRunner })
+    let thrown: unknown
+    h.ctx.on('session/event', (observed, event) => {
+      if (observed !== session || event.type !== 'request/header') return
+      try {
+        restarted.restore(session)
+      } catch (error: unknown) {
+        thrown = error
+      }
+    })
+    const header = session.requestHeader()
+    expect(header).toBeDefined()
+    session.append('request/header', { header: header!, reason: 'resume' })
+    expect(thrown).toBeUndefined()
+    expect(session.snapshotEvents().some(event => event.type === 'compaction/end'
+      && event.data.compactionId === openId
+      && event.data.error !== undefined)).toBe(false)
+    await Promise.resolve()
+    expect(session.snapshotEvents().some(event => event.type === 'compaction/end'
+      && event.data.compactionId === openId
+      && event.data.error !== undefined)).toBe(true)
+    session.append('turn/end', { turn: nextTurn, reason: { kind: 'completed' } })
+    expect(() => assertSnapshotRelationships(session)).not.toThrow()
+  })
+
+  it('keeps tool pairs whole through stubs, barrier trimming and tier merge in one multi-span fold', async () => {
+    const h = await harness(turnScript(4), 1_500, false, false, 0, {
+      budgetRatio: 0.00001,
+      tierMinAgeEpochs: 0,
+      tierMaxDepth: 2,
+    }, false, undefined, { turn: 0, call: 1 })
+    await drive(h, 4)
+    const session = h.agent.session
+    const firstResult = session.snapshotEvents().find(event => event.type === 'tool/result')
+    expect(firstResult?.type).toBe('tool/result')
+    if (firstResult?.type !== 'tool/result') return
+    const stubTurn = session.snapshotEvents().filter(event => event.type === 'turn/start').length + 1
+    session.append('turn/start', { turn: stubTurn })
+    session.append('tool/result', {
+      ...firstResult.data,
+      message: {
+        ...firstResult.data.message,
+        content: [{
+          type: 'text',
+          text: `[tool dig · 1 lines/10 tok · ok · → expand seq ${String(firstResult.seq)}]`,
+        }],
+      },
+    } as never, {
+      surfaceOp: { op: 'replace', startSeq: firstResult.seq, endSeq: firstResult.seq },
+      sourceEventSeqs: [firstResult.seq],
+    })
+    session.append('turn/end', { turn: stubTurn, reason: { kind: 'completed' } })
+    const preSurface = [...session.surface.nodes]
+    const pendingCalls = new Map<string, number[]>()
+    const pairs: { call: number; result: number }[] = []
+    for (const seq of preSurface) {
+      const event = session.eventAt(seq)
+      if (event?.type === 'assistant/message') {
+        for (const block of event.data.message.content) {
+          if (block.type !== 'tool-call') continue
+          const list = pendingCalls.get(block.id) ?? []
+          list.push(Number(seq))
+          pendingCalls.set(block.id, list)
+        }
+      } else if (event?.type === 'tool/result') {
+        const call = pendingCalls.get(event.data.message.toolCallId)?.shift()
+        if (call !== undefined) pairs.push({ call, result: Number(seq) })
+      }
+    }
+    expect(pairs.length).toBeGreaterThan(0)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budget, settings, { force: true, awaitKeeper: true })).toBe(true)
+    const prepared = h.events.find(event => event.type === 'context/fold-prepared')
+    if (prepared?.type !== 'context/fold-prepared') throw new Error('no prepared fold')
+    const spans = prepared.data.prepared.spans ?? [prepared.data.prepared.span]
+    expect(spans.length).toBeGreaterThan(1)
+    const barrier = session.snapshotEvents().find(event => event.type === 'system/message'
+      && event.data.message.content.some(block => block.type === 'text' && block.text.includes('BARRIER')))
+    expect(barrier).toBeDefined()
+    expect(spans.every(span => !span.seqs.some(seq => Number(seq) === Number(barrier?.seq)))).toBe(true)
+    expect(controller.maybeApply(session, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+    expect(h.events.some(event => event.type === 'context/compartment'
+      && (event.data.compartment.tier === 'tier-merged' || event.data.compartment.tier === 'tier-stub'))).toBe(true)
+    const postSurface = new Set(session.surface.nodes.map(Number))
+    for (const pair of pairs) {
+      expect(postSurface.has(pair.call), `call ${String(pair.call)}/result ${String(pair.result)} split`).toBe(
+        postSurface.has(pair.result),
+      )
+    }
+    const live = new Set(session.surface.nodes.map(Number))
+    const accounted = new Set<number>()
+    for (const event of session.snapshotEvents()) {
+      for (const seq of (event as unknown as { sourceEventSeqs?: readonly number[] }).sourceEventSeqs ?? []) {
+        accounted.add(Number(seq))
+      }
+      if (event.type === 'user/message') {
+        for (const seq of (event.data.source as { of?: readonly number[] }).of ?? []) accounted.add(Number(seq))
+      }
+    }
+    expect(live.has(Number(barrier?.seq)) || accounted.has(Number(barrier?.seq))).toBe(true)
+    expect(() => assertSnapshotRelationships(session)).not.toThrow()
   })
 })

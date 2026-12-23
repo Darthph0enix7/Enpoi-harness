@@ -38,6 +38,7 @@ import {
   findCacheBreaks,
   serializeRequest,
 } from '../../../core/agent-loop/tests/request-append-only.ts'
+import { writeAndReopenLog } from './persistence-helpers.ts'
 
 const MODEL = 'mock'
 const RESULT_TEXT = 'result line '.repeat(100)
@@ -627,6 +628,43 @@ describe('context v2 engine paths', () => {
       && event.data.compartment.tier === 'keeper')).toBe(true)
     expect(h.events.some(event => event.type === 'compaction/start')
       && h.events.some(event => event.type === 'compaction/end')).toBe(true)
+  })
+
+  it('writes a reopenable model-switch log even when a turn is open', async () => {
+    const h = await harness(turnScript(6), {
+      [`${MODEL}/${MODEL}`]: { soft: 1_500, tail: 300 },
+      [`${MODEL}/small`]: { soft: 3_000, hard: 8_000, target: 1_500, tail: 100 },
+    }, 200_000, parsedKeeperReply)
+    await drive(h, 6)
+    provideChains(h, [{ provider: MODEL, model: 'small' }])
+    const engine = await engineOf(h)
+    const header = h.agent.session.requestHeader()
+    expect(header).toBeDefined()
+    const nextTurn = h.agent.session.snapshotEvents().filter(event => event.type === 'turn/start').length + 1
+    h.agent.session.append('turn/start', { turn: nextTurn })
+    const switched = { ...header!, config: { ...header!.config, model: 'small' } }
+    await engine.compactV2ModelSwitch(h.agent, switched.config, switched, new AbortController().signal)
+    const events = h.agent.session.snapshotEvents()
+    const reopened = await writeAndReopenLog(brandString<SessionId>('model-switch-reopen'), events)
+    expect(reopened.length).toBe(events.length)
+    expect(reopened.some(event => event.type === 'context/compartment')).toBe(true)
+  })
+
+  it('does not fold a same-group member change whose window still fits the history', async () => {
+    const h = await harness(turnScript(4), {
+      [`${MODEL}/${MODEL}`]: { soft: 1_500, tail: 300 },
+      [`${MODEL}/big`]: { soft: 100_000, hard: 150_000, target: 50_000, tail: 300 },
+    })
+    await drive(h, 4)
+    const engine = await engineOf(h)
+    const header = h.agent.session.requestHeader()
+    expect(header).toBeDefined()
+    const before = h.events.length
+    const switched = { ...header!, config: { ...header!.config, model: 'big' } }
+    await engine.compactV2ModelSwitch(h.agent, switched.config, switched, new AbortController().signal)
+    const added = h.events.slice(before)
+    expect(added.some(event => event.type === 'context/compartment')).toBe(false)
+    expect(added.some(event => event.type === 'compaction/start')).toBe(false)
   })
 
   it('handles the provider overflow path with deterministic compartments and no LLM', async () => {

@@ -1,12 +1,15 @@
 /**
- * Lossless repair for the two mechanical relationship-corruption classes the
+ * Lossless repair for the three mechanical relationship-corruption classes the
  * loader can prove safe to rewrite:
  *
  * - a `compaction/summary` / `compaction/prune` span whose `shadowedSeqs` no
  *   longer names the exact positional surface slice (the W55 v2-fold bug), and
  * - a step-owned `system/message` / `developer/message` / `assistant/attempt`
  *   re-appended outside its owning turn/step, which is preserved as an opaque
- *   `plugin:` ignorable record with no surface effect.
+ *   `plugin:` ignorable record with no surface effect, and
+ * - an ignorable model-switch progress bracket that never held a summary. It
+ *   changed nothing on the surface but breaks the compaction relationships, so
+ *   its rows are preserved as the same opaque record.
  *
  * Every other byte of every other record is preserved. Unresolvable damage is
  * reported as `unresolved` so callers can refuse to rewrite.
@@ -38,7 +41,7 @@ export interface RepairEventRow {
 export interface SessionLogRepairChange {
   readonly seq: number
   readonly type: string
-  readonly action: 'reorder-shadowedSeqs' | 'rewrite-shadowedSeqs' | 'neutralize-step-orphan'
+  readonly action: 'reorder-shadowedSeqs' | 'rewrite-shadowedSeqs' | 'neutralize-step-orphan' | 'neutralize-compaction-progress'
   readonly from?: readonly number[]
   readonly to?: readonly number[]
 }
@@ -91,6 +94,26 @@ function count(value: unknown, subject: string): number {
   return value
 }
 
+/** Preserve one row as an opaque ignorable record without a surface effect. */
+function neutralize(event: RepairEventRow): void {
+  event.type = NEUTRALIZED_REPAIR_EVENT_TYPE
+  event.ignorable = true
+  delete event.surfaceOp
+  delete event.sourceEventSeqs
+}
+
+/** Ids of ignorable model-switch progress brackets that never held a summary. */
+function progressBracketIds(events: readonly RepairEventRow[]): ReadonlySet<unknown> {
+  const ids = new Set<unknown>()
+  for (const event of events) {
+    const id = event.data?.['compactionId']
+    if (event.type === 'compaction/start' && event.ignorable === true
+      && typeof id === 'string' && isObject(event.data?.['modelSwitch'])) ids.add(id)
+    else if (event.type === 'compaction/summary') ids.delete(id)
+  }
+  return ids
+}
+
 /**
  * Inspect decoded event rows and mechanically rewrite the known corruption
  * classes in place.
@@ -103,8 +126,14 @@ export function repairSessionRelationships(events: readonly RepairEventRow[]): S
   const unresolved: SessionLogRepairUnresolved[] = []
   let openTurn: number | null = null
   let openStep: number | null = null
+  const progress = progressBracketIds(events)
   for (const event of events) {
     const type = event.type
+    if ((type === 'compaction/start' || type === 'compaction/end') && progress.has(event.data?.['compactionId'])) {
+      neutralize(event)
+      changes.push({ seq: event.seq, type, action: 'neutralize-compaction-progress' })
+      continue
+    }
     if (type === 'turn/start') {
       openTurn = count(event.data?.['turn'], 'turn/start turn')
       openStep = null
@@ -116,12 +145,8 @@ export function repairSessionRelationships(events: readonly RepairEventRow[]): S
     if (STEP_OWNED_TYPES.has(type)) {
       const data = isObject(event.data) ? event.data : {}
       if (data['turn'] !== openTurn || data['step'] !== openStep) {
-        const originalType = type
-        event.type = NEUTRALIZED_REPAIR_EVENT_TYPE
-        event.ignorable = true
-        delete event.surfaceOp
-        delete event.sourceEventSeqs
-        changes.push({ seq: event.seq, type: originalType, action: 'neutralize-step-orphan' })
+        neutralize(event)
+        changes.push({ seq: event.seq, type, action: 'neutralize-step-orphan' })
         continue
       }
     }

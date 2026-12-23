@@ -469,7 +469,10 @@ export function analyzeTail(surface: readonly FoldTurn[], tail: number): TailAna
     currentRun = []
   }
   for (const unit of units) {
-    const protectedUnit = unit.entries.some(entry => protectedEntry.has(flat.indexOf(entry)))
+    const protectedUnit = unit.entries.some((entry) => {
+      const index = entryIndex.get(entry)
+      return index !== undefined && protectedEntry.has(index)
+    })
     if (protectedUnit) {
       flushRun()
       continue
