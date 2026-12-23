@@ -160,6 +160,11 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
       // terminal surface in this release.
       if (invocation.profile === 'tui' && invocation.patches.length === 0 && invocation.fromDefaultProfile === undefined) {
         const { runEnpoiTui } = await import('./enpoi-tui.ts')
+        const informational = invocation.args.some(arg => ['-h', '--help', '-v', '--version'].includes(arg))
+        if (!informational && process.stdout.isTTY === true) {
+          const { ensureHostForTui } = await import('./attach.ts')
+          await ensureHostForTui()
+        }
         process.exit(await runEnpoiTui(invocation.args))
       }
       // Fork: `dsh web` attaches to an already-serving instance before any

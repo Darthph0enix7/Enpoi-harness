@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { hasFlag, optionValue, resolveAttachEndpoint, runAttach } from '../src/attach.ts'
+import { ensureHostForTui, hasFlag, optionValue, resolveAttachEndpoint, runAttach } from '../src/attach.ts'
 
 const dirs: string[] = []
 
@@ -347,5 +347,65 @@ describe('managed service delegation', () => {
       stderr: sink(),
     })).toBe('serve')
     expect(inspected).toBe(0)
+  })
+})
+
+describe('ensureHostForTui', () => {
+  const record = (path: string): void => {
+    writeFileSync(path, JSON.stringify({ url: 'http://127.0.0.1:3080/?token=svc', host: '127.0.0.1', port: 3080, pid: 99 }))
+  }
+
+  it('waits for a service that is still booting', async () => {
+    const path = join(tempDir(), 'web-url.json')
+    const err = sink()
+    let probes = 0
+    const ready = await ensureHostForTui({
+      env: {}, statePath: path, installStatePath: join(tempDir(), 'absent.json'),
+      managedService: () => { setTimeout(() => { record(path) }, 20); return { kind: 'active', unit: 'u' } },
+      pidAlive: () => true, probe: async () => { probes += 1; return true }, stderr: err,
+    })
+    expect(ready).toBe(true)
+    expect(probes).toBe(1)
+    expect(err.text()).toContain('waiting for the background service')
+    expect(err.text()).not.toContain('token')
+  })
+
+  it('starts a stopped service', async () => {
+    const path = join(tempDir(), 'web-url.json')
+    let started = 0
+    const ready = await ensureHostForTui({
+      env: {}, statePath: path, installStatePath: join(tempDir(), 'absent.json'),
+      managedService: () => ({ kind: 'stopped', unit: 'u' }),
+      startService: () => { started += 1; record(path); return 0 },
+      pidAlive: () => true, probe: async () => true, stderr: sink(),
+    })
+    expect(ready).toBe(true)
+    expect(started).toBe(1)
+  })
+
+  it('stays silent for a live Host, an explicit Host, and a checkout without a service', async () => {
+    const live = join(tempDir(), 'web-url.json')
+    record(live)
+    const err = sink()
+    const base = { installStatePath: join(tempDir(), 'absent.json'), pidAlive: () => true, stderr: err }
+    const never = (): never => { throw new Error('must not inspect the service') }
+    expect(await ensureHostForTui({ ...base, env: {}, statePath: live, probe: async () => true, managedService: never })).toBe(true)
+    expect(await ensureHostForTui({ ...base, env: { ENPOI_HOST_URL: 'http://h/' }, statePath: live, probe: async () => false, managedService: never })).toBe(true)
+    expect(await ensureHostForTui({ ...base, env: {}, statePath: join(tempDir(), 'none.json'), probe: async () => false, managedService: () => ({ kind: 'none' }) })).toBe(false)
+    expect(err.text()).toBe('')
+  })
+
+  it('leaves another home\'s service alone and names the remedy when the wait runs out', async () => {
+    const installStatePath = join(tempDir(), 'install-state.json')
+    writeFileSync(installStatePath, JSON.stringify({ dshHome: join(tempDir(), 'other-home') }))
+    const never = (): never => { throw new Error('must not inspect the service') }
+    const missing = join(tempDir(), 'none.json')
+    expect(await ensureHostForTui({ env: {}, statePath: missing, installStatePath, managedService: never, stderr: sink() })).toBe(false)
+    const err = sink()
+    expect(await ensureHostForTui({
+      env: {}, statePath: missing, installStatePath: join(tempDir(), 'absent.json'), managedReadyTimeoutMs: 0,
+      managedService: () => ({ kind: 'active', unit: 'u' }), probe: async () => false, stderr: err,
+    })).toBe(false)
+    expect(err.text()).toContain('`dsh service status`')
   })
 })

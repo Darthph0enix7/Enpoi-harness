@@ -25,6 +25,8 @@
 import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { request } from 'node:http'
+import { resolve as resolvePath } from 'node:path'
+import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { webStatePath } from '@deepseek-ai/dsh-web-app/state'
 import { installStatePath, probeManagedService, readInstallState, resolveManagedPort, runService, type InstallState, type ManagedServiceState } from './service.ts'
 
@@ -43,8 +45,8 @@ const PROBE_TIMEOUT_MS = 250
 /** Hosts that mean "this machine" for endpoint matching. */
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1'])
 
-/** How long the launcher waits for a managed service to announce its attach state. */
-const MANAGED_READY_TIMEOUT_MS = 15_000
+/** How long the launcher waits for a managed service; a laptop's first boot takes about 20 s. */
+const MANAGED_READY_TIMEOUT_MS = 60_000
 
 /** Readiness poll interval while waiting on a managed service. */
 const MANAGED_READY_POLL_MS = 250
@@ -334,4 +336,49 @@ export async function runAttach(args: readonly string[], options: AttachOptions 
   stderr.write('dsh web: serving in the terminal; this server is unsupervised and stops when the terminal closes\n')
   writeTailnetLine()
   return 'serve'
+}
+
+/**
+ * Make sure the terminal UI has a Host to attach to: start a stopped managed
+ * service and wait out a booting one. The TUI reports a missing Host itself,
+ * so a false result never blocks the launch.
+ * @param options - injected seams; every field defaults to production behavior.
+ * @returns whether a Host is ready to attach to.
+ */
+export async function ensureHostForTui(options: AttachOptions = {}): Promise<boolean> {
+  const env = options.env ?? process.env
+  if ((env.ENPOI_HOST_URL ?? '').trim() !== '') return true
+  const statePath = options.statePath ?? webStatePath()
+  const pidAlive = options.pidAlive ?? defaultPidAlive
+  const probe = options.probe ?? defaultProbe
+  const stderr = options.stderr ?? process.stderr
+  const ready = async (): Promise<boolean> => {
+    let raw: string
+    try { raw = readFileSync(statePath, 'utf8') } catch { return false }
+    const state = parseState(raw)
+    return state !== undefined && pidAlive(state.pid) && await probe(state.host, state.port)
+  }
+  if (await ready()) return true
+  // The recorded service serves its own home; a scratch DSH_HOME must not wait for it.
+  const recordedHome = readInstallState(options.installStatePath)?.dshHome
+  if (recordedHome !== undefined && resolvePath(recordedHome) !== resolvePath(resolveDshHome())) return false
+  const managed = (options.managedService ?? (() => probeManagedService()))()
+  if (managed.kind === 'stopped') {
+    stderr.write('dsh: starting the background service\n')
+    const start = options.startService ?? (() => runService(['start'], { stdout: stderr, stderr }))
+    if (await start() !== 0) {
+      stderr.write('dsh: could not start the background service; run `dsh service start`\n')
+      return false
+    }
+  } else if (managed.kind === 'active') {
+    stderr.write('dsh: waiting for the background service to finish starting\n')
+  } else return false
+  const deadline = Date.now() + (options.managedReadyTimeoutMs ?? MANAGED_READY_TIMEOUT_MS)
+  for (;;) {
+    if (await ready()) return true
+    if (Date.now() >= deadline) break
+    await new Promise<void>((resolve) => { setTimeout(resolve, MANAGED_READY_POLL_MS) })
+  }
+  stderr.write('dsh: the background service did not answer in time; check it with `dsh service status`\n')
+  return false
 }
