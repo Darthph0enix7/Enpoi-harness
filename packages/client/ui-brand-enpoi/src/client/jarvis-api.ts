@@ -212,41 +212,51 @@ export async function jarvisRpc<T>(method: string, args: Record<string, unknown>
   }
 }
 
-/** Namespace ids the opt-in Jarvis plugin registers when it is mounted. */
-const JARVIS_NAMESPACES = new Set(['enpoi-jarvis', 'jarvis', 'dsh-enpoi-jarvis'])
+/** Settings namespaces (profile entry ids) the opt-in Jarvis plugin is mounted under. */
+const JARVIS_NAMESPACES = ['enpoi-jarvis', 'jarvis', 'dsh-enpoi-jarvis'] as const
+
+/** What the Host says about Jarvis; `unknown` means it gave no clear answer. */
+export type JarvisProbeState = 'enabled' | 'disabled' | 'absent' | 'unknown'
 
 /**
- * Whether the opt-in Jarvis plugin is mounted in this Host. Reads the always
- * available `settings.describe` endpoint (HTTP 200 even when Jarvis is absent)
- * instead of probing `enpoiJarvis.status`, whose unmounted namespace answers
- * 404 and would log a failed request / console error on every poll.
- * @returns true only when a jarvis settings namespace is described.
+ * Read one settings namespace's master switch. `settings.describeNamespace`
+ * answers HTTP 200 without a value for an absent namespace, so this check never
+ * logs a failed request and never transfers the other namespaces.
+ * @param ns - namespace to look up.
+ * @returns the state the namespace describes.
  */
-export async function jarvisMounted(): Promise<boolean> {
+async function namespaceState(ns: string): Promise<JarvisProbeState> {
   rpcSeq += 1
-  const rpcId = `jarvis-mount-${rpcSeq}`
   try {
-    const res = await fetch('/api/settings.describe', {
+    const res = await fetch('/api/settings.describeNamespace', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         type: 'client-request',
-        method: 'settings.describe',
-        rpcId,
-        payload: { args: {} },
+        method: 'settings.describeNamespace',
+        rpcId: `jarvis-mount-${rpcSeq}`,
+        payload: { args: { ns } },
       }),
     })
-    if (!res.ok) return false
-    const json = await res.json() as {
-      result?: { ok?: boolean; value?: { namespaces?: Array<{ ns?: unknown }> } }
-    }
-    if (json.result?.ok !== true) return false
-    const namespaces = json.result.value?.namespaces
-    if (!Array.isArray(namespaces)) return false
-    return namespaces.some(row => typeof row?.ns === 'string' && JARVIS_NAMESPACES.has(row.ns))
+    if (!res.ok) return 'unknown'
+    const json = await res.json() as { result?: { ok?: boolean; value?: { value?: { enabled?: unknown } } | null } }
+    if (json.result?.ok !== true) return 'unknown'
+    const view = json.result.value
+    if (view === undefined || view === null) return 'absent'
+    return view.value?.enabled === false ? 'disabled' : 'enabled'
   } catch {
-    return false
+    return 'unknown'
   }
+}
+
+/**
+ * Whether the opt-in Jarvis plugin is mounted and switched on in this Host,
+ * read from its settings only.
+ * @returns the configured state.
+ */
+export async function jarvisConfigured(): Promise<JarvisProbeState> {
+  const states = await Promise.all(JARVIS_NAMESPACES.map(namespaceState))
+  return (['enabled', 'disabled', 'unknown'] as const).find(state => states.includes(state)) ?? 'absent'
 }
 
 /**

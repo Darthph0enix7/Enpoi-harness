@@ -63,7 +63,7 @@ import {
 import { PermissionsSettings } from './PermissionsSettings.tsx'
 import { DynamicSettings } from './dynamic/DynamicSettings.tsx'
 import { JarvisSettings } from './JarvisSettings.tsx'
-import { JarvisTabController, probeJarvisEnabled } from './jarvis-tab.ts'
+import { JarvisTabController, probeJarvis } from './jarvis-tab.ts'
 import { de as jarvisDe, en as jarvisEn, es as jarvisEs, fr as jarvisFr, ja as jarvisJa, pt as jarvisPt, ru as jarvisRu, zh as jarvisZh, type JarvisLocaleKey } from './jarvis-locales.ts'
 import { en as dynamicSkillsEn, zh as dynamicSkillsZh, type DynamicSkillsKey } from './dynamic/skills-locales.ts'
 import { McpMountsChip } from './McpMountsChip.tsx'
@@ -291,7 +291,7 @@ export function apply(ctx: Context): void {
   // (probe enpoiJarvis.status; enable/disable appears without a reload).
   ctx.effect(() => {
     const controller = new JarvisTabController({
-      probe: probeJarvisEnabled,
+      probe: probeJarvis,
       register: () => ctx.slots.inject('settings.section', () => ctx.slots.register({
         name: 'settings.section',
         id: 'jarvis',

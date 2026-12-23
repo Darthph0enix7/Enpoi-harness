@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { JarvisTabController, probeJarvisEnabled } from '../src/client/jarvis-tab.ts'
-import { jarvisRpc } from '../src/client/jarvis-api.ts'
+import { JarvisTabController, probeJarvis, type JarvisProbeState } from '../src/client/jarvis-tab.ts'
 
 function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
@@ -17,7 +16,7 @@ describe('JarvisTabController', () => {
     let registrations = 0
     let disposals = 0
     const controller = new JarvisTabController({
-      probe: async () => enabled,
+      probe: async () => enabled ? 'enabled' : 'absent',
       register: () => {
         registrations += 1
         return () => { disposals += 1 }
@@ -41,22 +40,49 @@ describe('JarvisTabController', () => {
     expect(controller.mounted).toBe(true)
   })
 
-  it('treats a failing probe as disabled and clears the entry', async () => {
-    let dispose = 0
-    let fail = false
+  it('keeps the tab and keeps polling when a probe cannot tell', async () => {
+    let state: JarvisProbeState = 'enabled'
+    let disposals = 0
+    let cleared = 0
     const controller = new JarvisTabController({
       probe: async () => {
-        if (fail) throw new Error('gateway down')
-        return true
+        if (state === 'unknown') throw new Error('gateway down')
+        return state
       },
-      register: () => () => { dispose += 1 },
+      register: () => () => { disposals += 1 },
+      setInterval: () => 1,
+      clearInterval: () => { cleared += 1 },
     })
+    const stop = controller.start()
     await controller.sync()
     expect(controller.mounted).toBe(true)
-    fail = true
+    state = 'unknown'
+    expect(await controller.sync()).toBe(true)
+    expect(disposals).toBe(0)
+    expect(cleared).toBe(0)
+    state = 'absent'
     expect(await controller.sync()).toBe(false)
-    expect(dispose).toBe(1)
-    expect(controller.mounted).toBe(false)
+    expect(disposals).toBe(1)
+    expect(cleared).toBe(1)
+    stop()
+  })
+
+  it('stops polling while Jarvis is switched off and resumes when it is enabled', async () => {
+    let state: JarvisProbeState = 'disabled'
+    let intervals = 0
+    const controller = new JarvisTabController({
+      probe: async () => state,
+      register: () => () => {},
+      setInterval: () => { intervals += 1; return 1 },
+      clearInterval: () => {},
+    })
+    const stop = controller.start()
+    expect(await controller.sync()).toBe(false)
+    expect(intervals).toBe(0)
+    state = 'enabled'
+    expect(await controller.sync()).toBe(true)
+    expect(intervals).toBe(1)
+    stop()
   })
 
   it('start() polls while mounted and its disposer removes the tab and stops the timer', async () => {
@@ -66,7 +92,7 @@ describe('JarvisTabController', () => {
     let tick: (() => void) | undefined
     let cleared = 0
     const controller = new JarvisTabController({
-      probe: async () => enabled,
+      probe: async () => enabled ? 'enabled' : 'absent',
       register: () => { registrations += 1; return () => { disposals += 1 } },
       setInterval: (fn) => { tick = fn; return 1 },
       clearInterval: () => { cleared += 1 },
@@ -94,7 +120,7 @@ describe('JarvisTabController', () => {
     let cleared = 0
     let tick: (() => void) | undefined
     const controller = new JarvisTabController({
-      probe: async () => mounted,
+      probe: async () => mounted ? 'enabled' : 'absent',
       register: () => () => {},
       setInterval: (fn) => { intervals += 1; tick = fn; return 1 },
       clearInterval: () => { cleared += 1 },
@@ -117,52 +143,60 @@ describe('JarvisTabController', () => {
   })
 })
 
-describe('probeJarvisEnabled', () => {
-  it('never calls enpoiJarvis.status when the jarvis namespace is not mounted', async () => {
+describe('probeJarvis', () => {
+  /** Answer namespace reads from `present` and status from `status`; record every method. */
+  function host(present: readonly string[], status: () => Response, enabled = true): string[] {
     const calls: string[] = []
-    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
-      const body = JSON.parse(String(init.body)) as { method: string }
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as { method: string; payload: { args: { ns?: string } } }
       calls.push(body.method)
-      if (url.endsWith('settings.describe')) {
-        return jsonResponse({ result: { ok: true, value: { namespaces: [{ ns: 'enpoi-orchestration', value: {} }] } } })
+      if (body.method === 'settings.describeNamespace') {
+        const ns = body.payload.args.ns ?? ''
+        return jsonResponse({ result: { ok: true, ...present.includes(ns) ? { value: { ns, value: { enabled } } } : {} } })
       }
-      return new Response('not found', { status: 404 })
+      return status()
     }))
-    expect(await probeJarvisEnabled()).toBe(false)
-    expect(calls).toEqual(['settings.describe'])
+    return calls
+  }
+  const answer = (enabled: boolean) => () => jsonResponse({ result: { ok: true, value: { enabled } } })
+  const missing = () => new Response('not found', { status: 404 })
+
+  it('never calls enpoiJarvis.status or reads all settings when Jarvis is absent', async () => {
+    const calls = host([], missing)
+    expect(await probeJarvis(false)).toBe('absent')
+    expect(new Set(calls)).toEqual(new Set(['settings.describeNamespace']))
   })
 
-  it('probes enpoiJarvis.status only when the jarvis namespace is mounted', async () => {
-    const calls: string[] = []
-    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
-      const body = JSON.parse(String(init.body)) as { method: string }
-      calls.push(body.method)
-      if (url.endsWith('settings.describe')) {
-        return jsonResponse({ result: { ok: true, value: { namespaces: [{ ns: 'enpoi-jarvis', value: {} }] } } })
-      }
-      if (url.endsWith('enpoiJarvis.status')) return jsonResponse({ result: { ok: true, value: { enabled: true } } })
-      return jsonResponse({ result: { ok: false, error: { code: 'gateway/bad-request', message: 'missing' } } })
-    }))
-    expect(await probeJarvisEnabled()).toBe(true)
-    expect(calls).toEqual(['settings.describe', 'enpoiJarvis.status'])
+  it('reads the status once the namespace is described, under either entry id', async () => {
+    for (const id of ['enpoi-jarvis', 'jarvis']) {
+      const calls = host([id], answer(true))
+      expect(await probeJarvis(false)).toBe('enabled')
+      expect(calls.at(-1)).toBe('enpoiJarvis.status')
+    }
   })
 
-  it('returns false when the plugin is disabled or the status probe fails', async () => {
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      if (url.endsWith('settings.describe')) {
-        return jsonResponse({ result: { ok: true, value: { namespaces: [{ ns: 'enpoi-jarvis', value: {} }] } } })
-      }
-      return jsonResponse({ result: { ok: true, value: { enabled: false } } })
-    }))
-    expect(await probeJarvisEnabled()).toBe(false)
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      if (url.endsWith('settings.describe')) {
-        return jsonResponse({ result: { ok: true, value: { namespaces: [{ ns: 'enpoi-jarvis', value: {} }] } } })
-      }
-      return new Response('not found', { status: 404 })
-    }))
-    expect(await probeJarvisEnabled()).toBe(false)
-    const api = await jarvisRpc('status')
-    expect(api.ok).toBe(false)
+  it('polls only the status while Jarvis is known to be mounted', async () => {
+    const calls = host(['enpoi-jarvis'], answer(false))
+    expect(await probeJarvis(true)).toBe('disabled')
+    expect(calls).toEqual(['enpoiJarvis.status'])
+  })
+
+  it('never requests the status when Jarvis was started switched off', async () => {
+    const calls = host(['enpoi-jarvis'], missing, false)
+    expect(await probeJarvis(false)).toBe('disabled')
+    expect(new Set(calls)).toEqual(new Set(['settings.describeNamespace']))
+  })
+
+  it('reports absent when a mounted Jarvis is removed', async () => {
+    host([], missing)
+    expect(await probeJarvis(true)).toBe('absent')
+  })
+
+  it('reports unknown for transport and status failures', async () => {
+    host(['enpoi-jarvis'], missing)
+    expect(await probeJarvis(true)).toBe('unknown')
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('fetch failed') }))
+    expect(await probeJarvis(false)).toBe('unknown')
+    expect(await probeJarvis(true)).toBe('unknown')
   })
 })
