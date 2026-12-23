@@ -425,6 +425,10 @@ export function createWindowsService(options = {}) {
         const confirmed = waitUntil(() => {
           const current = readSupervisorState(dshHome)
           if (!current || current.status !== 'running') return false
+          // The request file must be gone: the supervisor consumes it before
+          // bumping the generation. A crash-restart bump alone does not prove
+          // this request was honored.
+          if (fs.existsSync(restartRequestPath(dshHome))) return false
           if (current.generation !== baseline.generation) return true
           if (current.pid !== baseline.pid) return true
           if (current.childPid !== baseline.childPid) return true
@@ -434,7 +438,6 @@ export function createWindowsService(options = {}) {
           const error = `dsh service: restart of ${task} was not confirmed (supervisor pid ${String(status.pid)} did not change generation)`
           return { ok: false, status: 1, plans, error, message: error }
         }
-        try { fs.rmSync(restartRequestPath(dshHome), { force: true }) } catch { /* consumed */ }
         return { ok: true, status: 0, plans, restarted: true, message: `dsh service: ${task} restarted` }
       }
       if (status.live && status.pid !== undefined) {
