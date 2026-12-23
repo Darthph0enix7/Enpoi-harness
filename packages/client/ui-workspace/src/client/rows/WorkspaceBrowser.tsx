@@ -314,6 +314,8 @@ type SessionTreeProps = Pick<
   loadMoreSessions: () => void
   /** Host aggregate root-Session counts per normalized cwd. */
   cwdCounts?: Readonly<Record<string, number>> | undefined
+  /** Workspaces with their complete registered membership; `workspaces` holds loaded rows only. */
+  registeredWorkspaces: readonly WorkspaceView[]
 }
 
 /**
@@ -393,6 +395,33 @@ function useRenderableWindow(
   }, [renderableCount, hasMoreSessions, list, loadMoreSessions])
 }
 
+/**
+ * Pull further windows while an open Workspace shows fewer rows than its
+ * watermark although registered members are still missing from the loaded
+ * window. The catalog is ordered across Workspaces, so one busy Workspace can
+ * fill the whole first window and leave every other one looking empty. One row
+ * beyond the watermark is wanted so the overflow button knows more exist.
+ */
+function useOpenGroupWindow(
+  list: SessionListState,
+  groups: readonly GroupNode[],
+  registeredWorkspaces: readonly WorkspaceView[],
+  watermarks: Readonly<Record<string, number>>,
+  hasMoreSessions: boolean,
+  loadMoreSessions: () => void,
+): void {
+  const short = list.phase === 'ready' && hasMoreSessions && groups.some((group) => {
+    if (!group.expanded || group.workspaceId === undefined) return false
+    const loaded = group.sessions.filter(session => !session.blank).length
+    if (loaded > (watermarks[group.key] ?? SESSION_WATERMARK_BASE)) return false
+    return registeredWorkspaces.find(workspace => workspace.workspaceId === group.workspaceId)
+      ?.sessionIds.some(id => list.byId[id] === undefined) === true
+  })
+  useEffect(() => {
+    if (short) loadMoreSessions()
+  }, [short, list, loadMoreSessions])
+}
+
 /** The scrolling session tree; unmounting drops the sessions subscription and the session watermarks. */
 function SessionTree({
   list, useSessionStatus, startSession, open, workspaces, ungroupedSessionIds,
@@ -405,7 +434,7 @@ function SessionTree({
   setSessionOrder, home, t,
   revealSessionId, onSessionRevealed, shortcuts,
   hasMoreSessions, loadMoreSessions,
-  cwdCounts,
+  cwdCounts, registeredWorkspaces,
 }: SessionTreeProps) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const statuses = useSessionStatus(s => s)
@@ -508,6 +537,7 @@ function SessionTree({
   const sessionWatermarks = raiseWatermarks(storedWatermarks, requiredWatermarks)
   // Raising during render keeps the watermark monotonic without committing a lower frame first.
   if (sessionWatermarks !== storedWatermarks) setStoredWatermarks(marks => raiseWatermarks(marks, requiredWatermarks))
+  useOpenGroupWindow(list, groups, registeredWorkspaces, sessionWatermarks, hasMoreSessions, loadMoreSessions)
   const dropWatermarks = (drop: (key: string) => boolean): void => {
     if (!Object.keys(storedWatermarks).some(drop)) return
     setStoredWatermarks(marks => Object.fromEntries(Object.entries(marks).filter(([key]) => !drop(key))))
@@ -1631,6 +1661,7 @@ export function WorkspaceBrowser({
                 home={home}
                 t={t}
                 cwdCounts={list.cwdCounts}
+                registeredWorkspaces={storedWorkspaces}
               />
             ))}
       </div>

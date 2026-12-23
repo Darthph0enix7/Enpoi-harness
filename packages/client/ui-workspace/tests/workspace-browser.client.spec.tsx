@@ -2927,6 +2927,51 @@ describe('WorkspaceBrowser session window paging', () => {
     expect(loadMoreSessions).toHaveBeenCalledOnce()
   })
 
+  it('keeps pulling for an open Workspace whose rows sit behind a busier one', () => {
+    const loadMoreSessions = vi.fn()
+    const busy = filledWindow(16)
+    const preferences = createWorkspaceViewStore().create()
+    preferences.actions.setGroupBy('workspace')
+    preferences.actions.setGroupExpanded('quiet', true)
+    const workspaces = hook(workspaceState([
+      workspace('busy', busy.map(row => row.id)),
+      workspace('quiet', ['quiet-1', 'quiet-2']),
+    ]))
+    const b = mount({
+      loadMoreSessions,
+      useStore: bindSnapshotSelector(preferences),
+      actions: preferences.actions,
+      useWorkspaces: workspaces,
+      useSessions: hook(sessionState(busy, { hasMore: true })),
+    })
+    expect(loadMoreSessions).toHaveBeenCalledOnce()
+
+    // Every registered row of the open Workspace has landed: nothing left to pull for it.
+    loadMoreSessions.mockClear()
+    rerender(b, {
+      useSessions: hook(sessionState([...busy, summary('quiet-1', 2), summary('quiet-2', 1)], { hasMore: true })),
+    })
+    expect(loadMoreSessions).not.toHaveBeenCalled()
+  })
+
+  it('does not pull for a folded Workspace', () => {
+    const loadMoreSessions = vi.fn()
+    const busy = filledWindow(16)
+    const preferences = createWorkspaceViewStore().create()
+    preferences.actions.setGroupBy('workspace')
+    preferences.actions.setGroupExpanded('quiet', false)
+    mount({
+      loadMoreSessions,
+      useStore: bindSnapshotSelector(preferences),
+      actions: preferences.actions,
+      useWorkspaces: hook(workspaceState([
+        workspace('busy', busy.map(row => row.id)), workspace('quiet', ['quiet-1']),
+      ])),
+      useSessions: hook(sessionState(busy, { hasMore: true })),
+    })
+    expect(loadMoreSessions).not.toHaveBeenCalled()
+  })
+
   it('reports a failed list pull instead of rendering an empty rail', () => {
     const b = mount({
       useSessions: hook(sessionState([], {
