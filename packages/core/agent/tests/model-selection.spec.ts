@@ -5,6 +5,7 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import {
   AgentModel,
   agentEvents,
+  liveDefaultModelOptions,
   installModelSelection,
   modelSelectionProjectionDefinition,
   type Agent,
@@ -192,6 +193,44 @@ describe('installModelSelection()', () => {
       () => Promise.resolve({ provider: 'alpha', model: 'a1', chain: 'stable' } as LlmCallConfig),
     )).resolves.toEqual({ provider: 'beta', model: 'b1' })
 
+    await ctx.fiber.dispose()
+  })
+
+  it('pins the step modelSelection passed to assembly instead of re-reading the live selection', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(SystemPrompt)
+    const selection: ModelSelectionRef = {
+      current: { provider: 'alpha', model: 'a1' },
+      assembled: undefined,
+    }
+    installModelSelection(ctx, selection)
+    const agent = createAgent()
+    const signal = new AbortController().signal
+
+    const assembled = await ctx.systemPrompt.assemble({
+      modelSelection: { provider: 'alpha', model: 'a2' },
+    })
+    expect(assembled.variables).toMatchObject({ provider: 'alpha', model: 'a2' })
+    await expect(agentEvents(ctx, agent).waterfall(
+      'agent/request', { turn: 1, step: 0, signal },
+      () => Promise.resolve({ provider: 'seed', model: 'seed' } as LlmCallConfig),
+    )).resolves.toEqual({ provider: 'alpha', model: 'a2' })
+    await ctx.fiber.dispose()
+  })
+
+  it('resolves a group head without promoting its link effort into a selection effort', async () => {
+    const ctx = new Context()
+    const options = liveDefaultModelOptions(
+      {
+        get: (name: string) => name === 'modelChains'
+          ? { resolve: () => ({ links: [{ provider: 'kilo', model: 'member/free', effort: 'high' }] }) }
+          : undefined,
+      },
+      { currentSelection: () => ({ provider: 'kilo', model: 'member/free' }) },
+    )
+    expect(options.resolveGroupHead?.('free')).toEqual({ provider: 'kilo', model: 'member/free' })
+    expect(ctx).toBeInstanceOf(Context)
     await ctx.fiber.dispose()
   })
 

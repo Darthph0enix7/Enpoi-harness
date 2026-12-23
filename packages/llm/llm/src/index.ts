@@ -11,6 +11,7 @@ import Schema from '@deepseek-ai/schemastery'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {
+  ChainRecoveryState,
   GenerateOptions,
   RequestMessage,
   LlmConfigurableProvider,
@@ -908,6 +909,103 @@ function addReportedUsage(total: TokenUsage | undefined, next: TokenUsage | unde
     ...cacheWriteTokens === undefined ? {} : { cacheWriteTokens },
     ...reasoningTokens === undefined ? {} : { reasoningTokens },
   }
+}
+
+/** Route key used by the shared step recovery record. */
+function linkRouteKey(link: { readonly provider: string; readonly model: string }): string {
+  return `${link.provider}/${link.model}`
+}
+
+/**
+ * Initialize or reuse the step-scoped recovery record. Direct callers get one
+ * record for their call; the agent loop shares one across every retry layer of
+ * a step. The absolute active-call deadline is set once, so a reissued step
+ * never receives a fresh search budget.
+ */
+function ensureChainRecovery(
+  options: GenerateOptions,
+  attemptBudgetMs: number,
+  retryBudgetMs: number,
+): ChainRecoveryState {
+  const recovery: ChainRecoveryState = options.chainRecovery ?? {
+    attempted: new Set<string>(),
+    permanent: new Set<string>(),
+  }
+  if (recovery.deadlineAt === undefined) {
+    recovery.deadlineAt = attemptBudgetMs > 0 && Number.isFinite(attemptBudgetMs)
+      ? performance.now() + attemptBudgetMs
+      : Number.POSITIVE_INFINITY
+  }
+  if (recovery.retryDeadlineAt === undefined) {
+    recovery.retryDeadlineAt = retryBudgetMs > 0 && Number.isFinite(retryBudgetMs)
+      ? performance.now() + retryBudgetMs
+      : Number.POSITIVE_INFINITY
+  }
+  return recovery
+}
+
+/**
+ * Clamp one link's pre-commit silence budget to the absolute active-call
+ * deadline. The total budget bounds searching for a working member, never an
+ * actively answering (committed) stream; a non-positive result means the
+ * search deadline already elapsed.
+ */
+function clampPrecommitBudget(budgetMs: number, deadlineAt: number | undefined): number {
+  if (deadlineAt === undefined || !Number.isFinite(deadlineAt)) return budgetMs
+  const remaining = deadlineAt - performance.now()
+  if (!(budgetMs > 0)) return remaining
+  return Math.min(budgetMs, remaining)
+}
+
+/** Result of racing caller-owned validation against abort and a deadline. */
+type ValidationRaceOutcome =
+  | { readonly kind: 'ok'; readonly validation: LlmCallValidationResult }
+  | { readonly kind: 'aborted' }
+  | { readonly kind: 'timeout' }
+  | { readonly kind: 'error'; readonly error: unknown }
+
+/** Race one async/sync validator against caller abort and an optional deadline. */
+function raceValidation(
+  run: () => LlmCallValidationResult | Promise<LlmCallValidationResult>,
+  signal: AbortSignal | undefined,
+  deadlineAt: number | undefined,
+): Promise<ValidationRaceOutcome> {
+  return new Promise<ValidationRaceOutcome>((resolve) => {
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const finish = (outcome: ValidationRaceOutcome): void => {
+      if (settled) return
+      settled = true
+      if (timer !== undefined) clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      resolve(outcome)
+    }
+    const onAbort = (): void => { finish({ kind: 'aborted' }) }
+    if (signal?.aborted === true) {
+      finish({ kind: 'aborted' })
+      return
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (deadlineAt !== undefined) {
+      const remaining = deadlineAt - performance.now()
+      if (remaining <= 0) {
+        finish({ kind: 'timeout' })
+        return
+      }
+      timer = setTimeout(() => { finish({ kind: 'timeout' }) }, Math.min(remaining, 2_147_483_647))
+    }
+    let result: LlmCallValidationResult | Promise<LlmCallValidationResult>
+    try {
+      result = run()
+    } catch (error: unknown) {
+      finish({ kind: 'error', error })
+      return
+    }
+    void Promise.resolve(result).then(
+      validation => finish({ kind: 'ok', validation }),
+      (error: unknown) => finish({ kind: 'error', error }),
+    )
+  })
 }
 
 /** One link's terminal outcome inside the chain loop. */
@@ -2460,10 +2558,9 @@ export class LlmRuntime extends TypertRemoteService {
     const baseOrder = named > 0
       ? [...deduped.slice(named), ...deduped.slice(0, named)]
       : deduped
-    const retryBudgetEnd = performance.now() + this.chainRetryBudgetMs
-    const attemptBudgetEnd = this.chainAttemptBudgetMs > 0 && Number.isFinite(this.chainAttemptBudgetMs)
-      ? performance.now() + this.chainAttemptBudgetMs
-      : Number.POSITIVE_INFINITY
+    const recovery = ensureChainRecovery(options, this.chainAttemptBudgetMs, this.chainRetryBudgetMs)
+    const retryBudgetEnd = recovery.retryDeadlineAt as number
+    const attemptBudgetEnd = recovery.deadlineAt as number
     const callerAborted = (): boolean => options.signal?.aborted === true
     const recordFailure = (link: ModelChainLink, failure: LlmFailure): RouteFailureCategory | undefined => {
       const override = config.classifyFailure?.(failure)
@@ -2511,6 +2608,7 @@ export class LlmRuntime extends TypertRemoteService {
           ...options,
           provider: link.provider,
           model: link.model,
+          chainRecovery: recovery,
         }
         let linkFailure: {
           reason: string
@@ -2519,8 +2617,16 @@ export class LlmRuntime extends TypertRemoteService {
           failure?: LlmFailure
         } | undefined
         for (let repair = 0; repair <= maxRepairs; repair += 1) {
+          if (callerAborted()) {
+            return {
+              ok: false,
+              reason: 'aborted',
+              ...(cumulativeUsage === undefined ? {} : { usage: cumulativeUsage }),
+            }
+          }
+          if (repair > 0 && attemptBudgetEnd - performance.now() <= 0) break
           const controller = new AbortController()
-          const stream = this.chainLink(request, undefined, link, firstByteMs, idleMs, controller)
+          const stream = this.chainLink(request, undefined, link, firstByteMs, idleMs, controller, attemptBudgetEnd)
           const blockParts: string[] = []
           const deltaParts: string[] = []
           const collect = (chunk: StreamChunk): void => {
@@ -2546,7 +2652,35 @@ export class LlmRuntime extends TypertRemoteService {
             const reason = outcome.finish.reason
             if (reason.kind !== 'error' && reason.kind !== 'aborted') {
               const text = blockParts.length > 0 ? blockParts.join('\n') : deltaParts.join('')
-              const validation = await validate(text, reason.kind)
+              // A link that answered before the search deadline expired keeps
+              // its validation window; a still-pending search deadline races
+              // validation so a hung validator cannot hold the step past it.
+              const validationRemaining = attemptBudgetEnd - performance.now()
+              const validationDeadline = validationRemaining > 0 && Number.isFinite(validationRemaining)
+                ? attemptBudgetEnd
+                : undefined
+              const validationOutcome = await raceValidation(
+                () => validate(text, reason.kind),
+                options.signal,
+                validationDeadline,
+              )
+              if (validationOutcome.kind === 'aborted') {
+                return {
+                  ok: false,
+                  reason: 'aborted',
+                  ...(cumulativeUsage === undefined ? {} : { usage: cumulativeUsage }),
+                }
+              }
+              if (validationOutcome.kind === 'timeout') {
+                linkFailure = {
+                  reason: 'validated call deadline exceeded while validating the reply',
+                  category: 'provider',
+                  failure: { message: 'validated call deadline exceeded while validating the reply', code: 'TIMEOUT' },
+                }
+                break
+              }
+              if (validationOutcome.kind === 'error') throw validationOutcome.error
+              const validation = validationOutcome.validation
               if (validation.ok) {
                 this.reportRouteSuccess(link.provider, link.model)
                 return {
@@ -2570,7 +2704,8 @@ export class LlmRuntime extends TypertRemoteService {
                 failure,
                 ...(validation.errors === undefined ? {} : { errors: validation.errors }),
               }
-              if (repair < maxRepairs && config.repair !== undefined && !callerAborted()) {
+              if (repair < maxRepairs && config.repair !== undefined && !callerAborted()
+                && attemptBudgetEnd - performance.now() > 0) {
                 const repaired = config.repair(request, validation)
                 if (repaired !== undefined) {
                   request = repaired
@@ -2758,7 +2893,7 @@ export class LlmRuntime extends TypertRemoteService {
       // (title, tool optimization, Jarvis job) cools the route for interactive
       // requests too, and vice versa.
       let terminal: Extract<StreamChunk, { type: 'finish' }> | undefined
-      for await (const chunk of this.adapterStream(options, prepared)) {
+      for await (const chunk of this.adapterStream(this.withoutChainState(options), prepared)) {
         if (chunk.type === 'finish') terminal = chunk
         yield chunk
       }
@@ -2851,11 +2986,19 @@ export class LlmRuntime extends TypertRemoteService {
     chain: ResolvedModelChain,
   ): AsyncGenerator<StreamChunk> {
     // Monotonic clocks only: a wall-clock adjustment must not stretch a
-    // failover or retry budget while links are being tried.
-    const retryBudgetEnd = performance.now() + this.chainRetryBudgetMs
-    const attemptBudgetEnd = this.chainAttemptBudgetMs > 0 && Number.isFinite(this.chainAttemptBudgetMs)
-      ? performance.now() + this.chainAttemptBudgetMs
-      : Number.POSITIVE_INFINITY
+    // failover or retry budget while links are being tried. The recovery
+    // record may be shared with outer agent-step retries, so its absolute
+    // deadlines are initialized once per step, never per reissued request.
+    const recovery = ensureChainRecovery(options, this.chainAttemptBudgetMs, this.chainRetryBudgetMs)
+    const retryBudgetEnd = recovery.retryDeadlineAt as number
+    const attemptBudgetEnd = recovery.deadlineAt as number
+    const previouslyAttempted = new Set(recovery.attempted)
+    const namedProvider = options.provider ?? ''
+    const namedModel = options.model ?? ''
+    const namedKey = namedProvider !== '' && namedModel !== '' ? `${namedProvider}/${namedModel}` : undefined
+    const filteredLinks = chain.links.filter(link =>
+      !previouslyAttempted.has(linkRouteKey(link)) || linkRouteKey(link) === namedKey)
+    const callChain: ResolvedModelChain = filteredLinks.length === 0 ? chain : { ...chain, links: filteredLinks }
     const firstByteMs = chain.firstByteTimeoutMs ?? options.chainDeadlines?.firstByteTimeoutMs ?? this.firstByteTimeoutMs
     const idleMs = chain.idleTimeoutMs ?? options.chainDeadlines?.idleTimeoutMs ?? this.idleTimeoutMs
     const maxRounds = Math.max(1, Math.floor(
@@ -2864,13 +3007,15 @@ export class LlmRuntime extends TypertRemoteService {
     let retryRound = 0
     /** One cumulative report across links and passes; per-link costs stay provider facts. */
     let reportedUsage: TokenUsage | undefined
+    /** Whether an earlier failed link reported usage into the cumulative total. */
+    let failedUsageReported = false
     const attempted: { link: ModelChainLink; failure: LlmFailure }[] = []
     /** Links whose failure can never clear by retrying them in this request. */
     const permanentLinks = new Set<string>()
     /** Providers condemned for the whole request (AUTH / free-tier gate). */
     const permanentProviders = new Set<string>()
     while (true) {
-      const order = await this.chainAttemptOrder(options, chain)
+      const order = await this.chainAttemptOrder(options, callChain)
       const passStart = attempted.length
       // Every member in this pass gets at least its own first-byte window: a
       // fixed pass budget would let two silent members starve the rest of the
@@ -2914,7 +3059,8 @@ export class LlmRuntime extends TypertRemoteService {
         // The chain budget gates whether this link starts; a started link owns
         // its full silence budget.
         const controller = new AbortController()
-        const linkStream = this.chainLink(options, prepared, link, firstByteMs, idleMs, controller)
+        recovery.attempted.add(linkRouteKey(link))
+        const linkStream = this.chainLink(options, prepared, link, firstByteMs, idleMs, controller, attemptBudgetEnd)
         let outcome: ChainLinkOutcome | undefined
         try {
           let linkStep = await linkStream.next()
@@ -2942,16 +3088,22 @@ export class LlmRuntime extends TypertRemoteService {
             this.noteRouteFailure(link, withRoute(terminal.failure, linkRoute(link)), chain.id)
           }
           // One cumulative report precedes the single terminal finish; the held
-          // per-link usage chunks never reach the consumer on their own.
+          // per-link usage chunks never reach the consumer on their own. When a
+          // failed attempt polluted that total, the finish also carries the
+          // answering attempt's own sample for context metering.
           if (reportedUsage !== undefined) yield { type: 'usage', usage: reportedUsage }
-          yield outcome.finish
+          yield failedUsageReported
+            ? { ...outcome.finish, answeringUsage: outcome.usage ?? null }
+            : outcome.finish
           return
         }
+        if (outcome.usage !== undefined) failedUsageReported = true
         const failure = withRoute(outcome.failure, linkRoute(link))
         attempted.push({ link, failure })
         this.noteRouteFailure(link, failure, chain.id)
         if (!this.chainFailureRetryable(failure)) {
           permanentLinks.add(`${link.provider}/${link.model}`)
+          recovery.permanent.add(linkRouteKey(link))
         }
         if (CHAIN_PROVIDER_SKIP_CODES.has(failure.code)) {
           skippedProviders.add(link.provider)
@@ -3338,7 +3490,20 @@ export class LlmRuntime extends TypertRemoteService {
     firstByteMs: number,
     idleMs: number,
     controller: AbortController,
+    deadlineAt?: number,
   ): AsyncGenerator<StreamChunk, ChainLinkOutcome, void> {
+    options.chainRecovery?.attempted.add(linkRouteKey(link))
+    const precommitMs = clampPrecommitBudget(firstByteMs, deadlineAt)
+    if (precommitMs <= 0) {
+      return {
+        kind: 'failed',
+        failure: {
+          message: `link ${link.provider}/${link.model} exceeded the active-call budget before producing output`,
+          code: 'TIMEOUT',
+        },
+        retryable: true,
+      }
+    }
     const caller = options.signal
     const abortFromCaller = (): void => { controller.abort(caller?.reason) }
     let committed = false
@@ -3350,6 +3515,15 @@ export class LlmRuntime extends TypertRemoteService {
     let rejectStall: ((reason: unknown) => void) | undefined
     const stallPromise = new Promise<never>((_, reject) => { rejectStall = reject })
     void stallPromise.catch(() => undefined)
+    /** Rejects any in-flight demand immediately on caller abort, even when the adapter ignores its signal. */
+    let rejectAbort: ((reason: unknown) => void) | undefined
+    const abortPromise = new Promise<never>((_, reject) => { rejectAbort = reject })
+    void abortPromise.catch(() => undefined)
+    const onAttemptAbort = (): void => {
+      rejectAbort?.(controller.signal.reason ?? new LlmError('attempt aborted', 'ABORTED'))
+    }
+    controller.signal.addEventListener('abort', onAttemptAbort, { once: true })
+    if (controller.signal.aborted) onAttemptAbort()
     /**
      * Arm the phase-appropriate deadline: the first-byte ceiling before any
      * semantic chunk, the idle (inter-chunk) ceiling after commit. Every
@@ -3361,7 +3535,9 @@ export class LlmRuntime extends TypertRemoteService {
      */
     const arm = (): void => {
       clearTimeout(timer)
-      const budgetMs = committed ? idleMs : firstByteMs
+      // The total search budget bounds only the pre-commit phase; a committed
+      // stream keeps its own idle clock and is never cut by the total budget.
+      const budgetMs = committed ? idleMs : precommitMs
       if (!(budgetMs > 0)) return
       const code = committed ? IDLE_TIMEOUT_CODE : 'TIMEOUT'
       const message = committed
@@ -3383,6 +3559,7 @@ export class LlmRuntime extends TypertRemoteService {
     /** Release the clock, the caller bridge, and the activity subscription once. */
     const disarm = (): void => {
       clearTimeout(timer)
+      controller.signal.removeEventListener('abort', onAttemptAbort)
       caller?.removeEventListener('abort', abortFromCaller)
       unsubscribe()
     }
@@ -3394,10 +3571,7 @@ export class LlmRuntime extends TypertRemoteService {
       effort = await Promise.race([
         this.selectLinkEffort(options, link, controller.signal),
         stallPromise,
-        new Promise<never>((_, reject) => {
-          if (controller.signal.aborted) reject(controller.signal.reason)
-          else controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true })
-        }),
+        abortPromise,
       ])
     } catch (error: unknown) {
       disarm()
@@ -3408,11 +3582,20 @@ export class LlmRuntime extends TypertRemoteService {
           retryable: caller?.aborted !== true,
         }
       }
-      return {
-        kind: 'failed',
-        failure: normalizeLlmFailure(caller?.aborted === true ? caller.reason : error),
-        retryable: false,
+      const normalized = normalizeLlmFailure(caller?.aborted === true ? caller.reason : error)
+      const failure = caller?.aborted === true && normalized.code === 'UNKNOWN'
+        ? { ...normalized, code: 'ABORTED' }
+        : normalized
+      if (caller?.aborted === true) {
+        return {
+          kind: 'answered',
+          finish: {
+            type: 'finish',
+            reason: { kind: 'aborted', failure: withRoute(failure, linkRoute(link)) },
+          },
+        }
       }
+      return { kind: 'failed', failure, retryable: false }
     }
     // The start member's prepared config carries the model default that the
     // group rule also selected when no operator/link effort applies; reuse it
@@ -3422,7 +3605,7 @@ export class LlmRuntime extends TypertRemoteService {
       && prepared.config.provider === link.provider && prepared.config.model === link.model) {
       effort = prepared.config.reasoningEffort
     }
-    const linkRequest = this.linkRequest(options, link, effort, controller.signal, { firstByteMs, idleMs })
+    const linkRequest = this.linkRequest(options, link, effort, controller.signal, { firstByteMs: precommitMs, idleMs })
     // A prepared dispatch serves only the exact config it prepared. A link can
     // change effort or sampling, so any mismatch dispatches fresh.
     const usePrepared = prepared !== undefined && callConfigEquals(linkRequest, prepared.config)
@@ -3432,15 +3615,23 @@ export class LlmRuntime extends TypertRemoteService {
       for (;;) {
         let result: IteratorResult<StreamChunk>
         try {
-          // Race the adapter demand with this attempt's own deadline so a
-          // provider that ignores its abort signal still fails over on time.
-          result = await Promise.race([iterator.next(), stallPromise])
+          // Race the adapter demand with this attempt's own deadline and the
+          // caller abort so a provider that ignores its abort signal still
+          // fails over on time and cancellation always wins.
+          result = await Promise.race([iterator.next(), stallPromise, abortPromise])
         } catch (error: unknown) {
           try { void iterator.return?.(undefined)?.catch?.(() => undefined) } catch { /* teardown is best effort */ }
-          if (stalled === undefined) throw error
+          if (stalled === undefined && !controller.signal.aborted) throw error
+          const reason = stalled !== undefined
+            ? error
+            : caller?.aborted === true ? (caller.reason ?? controller.signal.reason) : controller.signal.reason
+          const normalized = normalizeLlmFailure(reason)
+          const failure = caller?.aborted === true && normalized.code === 'UNKNOWN'
+            ? { ...normalized, code: 'ABORTED' }
+            : normalized
           result = {
             done: false,
-            value: { type: 'finish', reason: { kind: 'aborted', failure: normalizeLlmFailure(error) } },
+            value: { type: 'finish', reason: { kind: 'aborted', failure } },
           }
         }
         if (result.done) {
@@ -3611,10 +3802,12 @@ export class LlmRuntime extends TypertRemoteService {
       ? options.operatorReasoningEffort ?? undefined
       : options.reasoningEffort
     const linkEffort = link.effort === undefined ? undefined : ReasoningEffortId(link.effort)
-    if (operator === undefined && linkEffort === undefined) return undefined
+    const memberSelector = options.selectMemberEffort
+    if (operator === undefined && linkEffort === undefined && memberSelector === undefined) return undefined
     try {
       const info = await this.resolveModelInfo(link.provider, link.model, signal)
-      return chooseMemberEffort(operator, linkEffort, info.reasoning)
+      const memberChoice = memberSelector?.(info)
+      return chooseMemberEffort(operator ?? memberChoice, linkEffort, info.reasoning)
     } catch {
       return undefined
     }
@@ -3635,6 +3828,9 @@ export class LlmRuntime extends TypertRemoteService {
     const base = { ...options }
     delete base.reasoningEffort
     delete base.operatorReasoningEffort
+    // The step-scoped recovery record stays on the request envelope; an
+    // adapter must never receive (or deep-freeze) the mutable shared state.
+    delete base.chainRecovery
     // Share the chain runtime's per-member budgets with a pooled adapter so
     // the pool and the chain run on the same clock instead of fighting with
     // separate timers.
@@ -3657,6 +3853,18 @@ export class LlmRuntime extends TypertRemoteService {
     }
     const frozen = Object.isFrozen(options) ? deepFreeze(next) : next
     return isAgentLoopRequest(options) ? markAgentLoopRequest(frozen) : frozen
+  }
+
+  /**
+   * Drop the mutable step-scoped recovery record before a direct adapter
+   * dispatch: an adapter must never receive (or deep-freeze) shared state that
+   * the next attempt of the same step still updates.
+   */
+  private withoutChainState(options: GenerateOptions): GenerateOptions {
+    if (options.chainRecovery === undefined) return options
+    const { chainRecovery: _chainRecovery, ...rest } = options
+    const next: GenerateOptions = Object.isFrozen(options) ? Object.freeze(rest) : rest
+    return isAgentLoopRequest(options) ? markAgentLoopRequest(next) : next
   }
 
   /** Whether one link's pre-commit failure should move the chain to its next link. */

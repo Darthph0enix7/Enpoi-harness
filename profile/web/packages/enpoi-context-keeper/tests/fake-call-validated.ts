@@ -32,12 +32,18 @@ export function attachCallValidated<T extends {
     const maxRepairs = config.maxRepairs ?? 1
     const reasons: string[] = []
     let firstCategory: string | undefined
+    const operator = options['operatorReasoningEffort'] !== undefined
+      ? options['operatorReasoningEffort']
+      : options['reasoningEffort']
     for (const link of links) {
+      const effort = operator !== undefined && operator !== null
+        ? operator
+        : link.effort
       let request: Record<string, unknown> = {
         ...options,
         provider: link.provider,
         model: link.model,
-        ...(link.effort === undefined ? {} : { reasoningEffort: link.effort }),
+        ...(effort === undefined ? {} : { reasoningEffort: effort }),
       }
       for (let repair = 0; repair <= maxRepairs; repair += 1) {
         const parts: string[] = []

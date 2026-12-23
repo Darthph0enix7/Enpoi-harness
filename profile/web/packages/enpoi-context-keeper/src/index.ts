@@ -605,17 +605,16 @@ export function resolveKeeperRoute(ctx: Context, config: Config): ResolvedRoute 
     const chain = resolveChainSnapshot(ctx, entry?.chain)
     if (chain !== undefined) {
       const ordered = chainLinksOrdered(ctx, chain.links)
+      const operatorEffort = entry?.reasoningEffort
       let active: RouteChainLink
       if (entry !== undefined && entry.provider && entry.model) {
         // An owner's named member starts the pass, as in the runtime contract;
-        // the group's remaining links follow and wrap around it.
-        const linkEffort = ordered.find(link => link.provider === entry.provider && link.model === entry.model)?.effort
-        const effort = entry.reasoningEffort ?? linkEffort
-        active = {
-          provider: entry.provider,
-          model: entry.model,
-          ...(effort !== undefined ? { effort } : {}),
-        }
+        // the group's remaining links follow and wrap around it. The link keeps
+        // its own declared effort; the operator's effort travels separately.
+        const matched = ordered.find(link => link.provider === entry.provider && link.model === entry.model)
+        active = matched !== undefined
+          ? { ...matched }
+          : { provider: entry.provider, model: entry.model }
         const activeState = readCatalogRouteState(settings, entry.provider, entry.model)
         if (activeState === 'missing' || activeState === 'deprecated') {
           const next = ordered[0]
@@ -625,10 +624,7 @@ export function resolveKeeperRoute(ctx: Context, config: Config): ResolvedRoute 
           }
         }
       } else {
-        const head = ordered[0]!
-        active = entry?.reasoningEffort !== undefined
-          ? { ...head, effort: entry.reasoningEffort }
-          : head
+        active = { ...ordered[0]! }
       }
       const links: RouteChainLink[] = [
         active,
@@ -638,7 +634,7 @@ export function resolveKeeperRoute(ctx: Context, config: Config): ResolvedRoute 
         provider: active.provider,
         model: active.model,
         ...fallback,
-        ...(active.effort ? { reasoningEffort: active.effort } : {}),
+        ...(operatorEffort !== undefined ? { reasoningEffort: operatorEffort } : {}),
         chainId: chain.id,
         chainLinks: links,
       }
@@ -671,15 +667,12 @@ export function resolveKeeperRoute(ctx: Context, config: Config): ResolvedRoute 
       && config.model !== undefined && config.model !== ''
       ? ordered.find(link => link.provider === config.provider && link.model === config.model)
       : undefined
-    const configEffort = configLink?.effort ?? head.effort
     const active: RouteChainLink = config.provider !== undefined && config.provider !== ''
       && config.model !== undefined && config.model !== ''
-      ? {
-          provider: config.provider,
-          model: config.model,
-          ...(configEffort === undefined ? {} : { effort: configEffort }),
-        }
-      : head
+      ? (configLink !== undefined
+          ? { ...configLink }
+          : { provider: config.provider, model: config.model })
+      : { ...head }
     const links: RouteChainLink[] = [
       active,
       ...ordered.filter(link => !(link.provider === active.provider && link.model === active.model)),
@@ -688,7 +681,6 @@ export function resolveKeeperRoute(ctx: Context, config: Config): ResolvedRoute 
       provider: active.provider,
       model: active.model,
       ...fallback,
-      ...(active.effort ? { reasoningEffort: active.effort } : {}),
       chainId: configChain.id,
       chainLinks: links,
     }
@@ -3387,9 +3379,12 @@ export async function summarize(
       usage?: import('@deepseek-ai/dsh-llm').TokenUsage
     }>
   }
+  const operatorEffort = route.reasoningEffort
   const base: GenerateOptions = {
     provider: allAttempts[0]?.provider ?? route.provider,
     model: allAttempts[0]?.model ?? route.model,
+    ...(operatorEffort === undefined ? {} : { reasoningEffort: operatorEffort }),
+    operatorReasoningEffort: operatorEffort ?? null,
     messages,
     system: systemPrompt,
     maxTokens: configuredCap,

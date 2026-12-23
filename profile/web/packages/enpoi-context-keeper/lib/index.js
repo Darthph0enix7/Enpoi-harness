@@ -4930,15 +4930,11 @@ function resolveKeeperRoute(ctx, config) {
     const chain = resolveChainSnapshot(ctx, entry?.chain);
     if (chain !== void 0) {
       const ordered = chainLinksOrdered(ctx, chain.links);
+      const operatorEffort = entry?.reasoningEffort;
       let active;
       if (entry !== void 0 && entry.provider && entry.model) {
-        const linkEffort = ordered.find((link) => link.provider === entry.provider && link.model === entry.model)?.effort;
-        const effort = entry.reasoningEffort ?? linkEffort;
-        active = {
-          provider: entry.provider,
-          model: entry.model,
-          ...effort !== void 0 ? { effort } : {}
-        };
+        const matched = ordered.find((link) => link.provider === entry.provider && link.model === entry.model);
+        active = matched !== void 0 ? { ...matched } : { provider: entry.provider, model: entry.model };
         const activeState = readCatalogRouteState(settings, entry.provider, entry.model);
         if (activeState === "missing" || activeState === "deprecated") {
           const next = ordered[0];
@@ -4948,8 +4944,7 @@ function resolveKeeperRoute(ctx, config) {
           }
         }
       } else {
-        const head = ordered[0];
-        active = entry?.reasoningEffort !== void 0 ? { ...head, effort: entry.reasoningEffort } : head;
+        active = { ...ordered[0] };
       }
       const links = [
         active,
@@ -4959,7 +4954,7 @@ function resolveKeeperRoute(ctx, config) {
         provider: active.provider,
         model: active.model,
         ...fallback,
-        ...active.effort ? { reasoningEffort: active.effort } : {},
+        ...operatorEffort !== void 0 ? { reasoningEffort: operatorEffort } : {},
         chainId: chain.id,
         chainLinks: links
       };
@@ -4983,12 +4978,7 @@ function resolveKeeperRoute(ctx, config) {
     const ordered = chainLinksOrdered(ctx, configChain.links);
     const head = ordered[0];
     const configLink = config.provider !== void 0 && config.provider !== "" && config.model !== void 0 && config.model !== "" ? ordered.find((link) => link.provider === config.provider && link.model === config.model) : void 0;
-    const configEffort = configLink?.effort ?? head.effort;
-    const active = config.provider !== void 0 && config.provider !== "" && config.model !== void 0 && config.model !== "" ? {
-      provider: config.provider,
-      model: config.model,
-      ...configEffort === void 0 ? {} : { effort: configEffort }
-    } : head;
+    const active = config.provider !== void 0 && config.provider !== "" && config.model !== void 0 && config.model !== "" ? configLink !== void 0 ? { ...configLink } : { provider: config.provider, model: config.model } : { ...head };
     const links = [
       active,
       ...ordered.filter((link) => !(link.provider === active.provider && link.model === active.model))
@@ -4997,7 +4987,6 @@ function resolveKeeperRoute(ctx, config) {
       provider: active.provider,
       model: active.model,
       ...fallback,
-      ...active.effort ? { reasoningEffort: active.effort } : {},
       chainId: configChain.id,
       chainLinks: links
     };
@@ -6812,9 +6801,12 @@ async function summarize(ctx, config, session, input, signal, route, systemPromp
     ...attempt.reasoningEffort === void 0 ? {} : { effort: attempt.reasoningEffort }
   }));
   const llm = ctx.llm;
+  const operatorEffort = route.reasoningEffort;
   const base = {
     provider: allAttempts[0]?.provider ?? route.provider,
     model: allAttempts[0]?.model ?? route.model,
+    ...operatorEffort === void 0 ? {} : { reasoningEffort: operatorEffort },
+    operatorReasoningEffort: operatorEffort ?? null,
     messages,
     system: systemPrompt,
     maxTokens: configuredCap,

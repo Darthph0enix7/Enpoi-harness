@@ -379,7 +379,7 @@ export class ApiSessionAgentController {
             model: head.model,
             chain: selection.chain,
             ...(selection.reasoningEffort === undefined
-              ? head.effort === undefined ? {} : { reasoningEffort: ReasoningEffortId(head.effort) }
+              ? {}
               : { reasoningEffort: selection.reasoningEffort }),
           }
         }

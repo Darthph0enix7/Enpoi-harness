@@ -711,6 +711,7 @@ async function generateParallel(
             // escalates internally). Skipped only for the exotic case of a
             // persona active link that the chain does not declare.
             ...(seatChain !== undefined && (linkIndex > 0 || seatChain.carryId) ? { chainId: seatChain.id } : {}),
+            ...(seatChain?.operatorEffort !== undefined ? { operatorEffort: seatChain.operatorEffort } : {}),
           }, args.signal)
           args.fibers.set(seat.id, fiber)
         } else {

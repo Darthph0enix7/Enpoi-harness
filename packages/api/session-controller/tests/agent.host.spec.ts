@@ -301,6 +301,26 @@ describe('ApiSession model selection', () => {
     expect(agents.consumeSelection(grouped, 'kilo', 'recovered/free', undefined, 'free')).toBe(true)
   })
 
+  it('keeps a group-only selection on the owner effort, not a member link effort', async () => {
+    const { ctx, agents } = await harness()
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { id, links: [{ provider: 'kilo', model: 'first/free', effort: 'high' }] }
+        : undefined,
+    } as never)
+    const grouped = agent(ctx, header('group-link-effort'))
+    agents.selectForNextRequest(grouped, { provider: '', model: '', chain: 'free' })
+    expect(agents.selectionFor(grouped).current).toEqual({
+      provider: 'kilo', model: 'first/free', chain: 'free',
+    })
+    agents.selectForNextRequest(grouped, {
+      provider: '', model: '', chain: 'free', reasoningEffort: 'low' as never,
+    })
+    expect(agents.selectionFor(grouped).current).toEqual({
+      provider: 'kilo', model: 'first/free', chain: 'free', reasoningEffort: 'low',
+    })
+  })
+
   it('falls back to the live default when a group-only selection has no resolvable member', async () => {
     const { ctx, agents } = await harness()
     // No modelChains service mounted at all.

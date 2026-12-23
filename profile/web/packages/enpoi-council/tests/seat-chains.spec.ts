@@ -79,6 +79,7 @@ interface SpawnRecord {
   provider?: string
   model?: string
   chain?: string
+  reasoningEffort?: string
 }
 
 function makeCtx(script: string[], opts: {
@@ -138,7 +139,7 @@ function makeCtx(script: string[], opts: {
         delivery?: string
         prompt?: Array<{ text?: string }>
         persona?: string
-        agentOptions?: { provider?: string; model?: string; chain?: string }
+        agentOptions?: { provider?: string; model?: string; chain?: string; reasoningEffort?: string }
       }) => {
         spawnSeq += 1
         const childId = `child-${String(spawnSeq).padStart(4, '0')}-aaaa-bbbb-cccc-dddddddddddd`
@@ -151,6 +152,7 @@ function makeCtx(script: string[], opts: {
           provider: spec.agentOptions?.provider,
           model: spec.agentOptions?.model,
           chain: spec.agentOptions?.chain,
+          reasoningEffort: spec.agentOptions?.reasoningEffort,
         })
         return { childId, name: spec.label, dispose: async () => undefined, result: Promise.resolve({}) }
       },
@@ -249,14 +251,30 @@ describe('council persona chain resolution + explicit link spawn', () => {
     expect(chain!.onCut).toBe('failover')
     expect(chain!.carryId).toBe(true)
     // The persona's provider/model is the active link; p1/m1 is not repeated.
+    // Its operator effort stays separate from each link's own declared effort.
     expect(chain!.links).toEqual([
-      { provider: 'p1', model: 'm1', reasoningEffort: 'low' },
+      { provider: 'p1', model: 'm1' },
       { provider: 'p2', model: 'm2' },
     ])
+    expect(chain!.operatorEffort).toBe('low')
     // Dangling/disabled ids fail open to undefined.
     const dangling = { ...ctx, get: (ns: string) => ns === 'settings' ? { get: () => ({ personas: { skeptic: { chain: 'ghost' } } }) } : undefined }
     expect(resolvePersonaChain(dangling as never, 'skeptic')).toBeUndefined()
   })
+
+  it('carries the persona operator effort into child agentOptions without leaking a link effort', async () => {
+    const { ctx, parent, spawns } = makeCtx(FULL_SCRIPT, {
+      personas: { skeptic: { chain: 'stable', reasoningEffort: 'low' } },
+    })
+    await runCouncil(ctx as never, parent as never, {
+      spec: ROUNDTABLE_SPEC,
+      query: 'Session-state storage: SQLite vs Redis',
+      params: { ...BASE_PARAMS, quorumFraction: 0 },
+      signal: new AbortController().signal,
+    })
+    const skeptic = spawns.find(s => s.label.includes('seat: skeptic'))
+    expect(skeptic).toMatchObject({ provider: 'p1', model: 'm1', chain: 'stable', reasoningEffort: 'low' })
+  }, 20_000)
 
   it('spawns on an explicit link when startSeatFiber is given one, carrying the chain id', async () => {
     const { startSeatFiber } = await import('../src/core/fiber.ts')
@@ -281,5 +299,40 @@ describe('council persona chain resolution + explicit link spawn', () => {
       chainId: 'stable',
     }, new AbortController().signal)
     expect(captured).toEqual([{ provider: 'p2', model: 'm2', chain: 'stable' }])
+  })
+
+  it('passes a concrete link effort only when no chain is carried', async () => {
+    const { startSeatFiber } = await import('../src/core/fiber.ts')
+    const captured: Array<{ provider?: string; model?: string; chain?: string; reasoningEffort?: string }> = []
+    const ctx = {
+      get: (ns: string) => ns === 'settings' ? { get: () => ({ personas: {} }) } : undefined,
+      subagents: {
+        startActivation: async (spec: { agentOptions?: { provider?: string; model?: string; chain?: string; reasoningEffort?: string } }) => {
+          captured.push(spec.agentOptions ?? {})
+          return { childId: 'child-0001-aaaa-bbbb-cccc-dddddddddddd', name: 'seat', dispose: async () => undefined, result: Promise.resolve({}) }
+        },
+      },
+    }
+    const parent = { session: { id: 'p', seq: 1, append: () => undefined } }
+    const base = {
+      seatId: 'skeptic',
+      label: 'seat: skeptic',
+      persona: 'persona',
+      initialPrompt: 'prompt',
+      denyTools: [],
+      model: { provider: 'p2', model: 'm2', reasoningEffort: 'high' },
+    }
+    await startSeatFiber(ctx as never, parent as never, base, new AbortController().signal)
+    await startSeatFiber(ctx as never, parent as never, {
+      ...base, chainId: 'stable', operatorEffort: 'low',
+    }, new AbortController().signal)
+    await startSeatFiber(ctx as never, parent as never, {
+      ...base, chainId: 'stable',
+    }, new AbortController().signal)
+    expect(captured).toEqual([
+      { provider: 'p2', model: 'm2', reasoningEffort: 'high' },
+      { provider: 'p2', model: 'm2', chain: 'stable', reasoningEffort: 'low' },
+      { provider: 'p2', model: 'm2', chain: 'stable' },
+    ])
   })
 })

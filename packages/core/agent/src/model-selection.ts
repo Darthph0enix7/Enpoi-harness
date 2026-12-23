@@ -192,7 +192,6 @@ export function liveDefaultModelOptions(
         return {
           provider: head.provider,
           model: head.model,
-          ...head.effort === undefined ? {} : { reasoningEffort: brandString<ReasoningEffortId>(head.effort) },
         }
       }
       const fallback = source.currentSelection()
@@ -310,8 +309,11 @@ export class AgentModel implements Model {
  */
 export function installModelSelection(agentCtx: Context, selection?: ModelSelectionRef): () => void {
   if (selection === undefined) return () => {}
-  const disposeAssembly = agentCtx.on('system-prompt/assemble', async (_assembly, _context, next) => {
-    const selected = selection.current
+  const disposeAssembly = agentCtx.on('system-prompt/assemble', async (_assembly, context, next) => {
+    // One resolved selection per step: an agent step passes its captured
+    // modelSelection into assembly, so a live group head change between step
+    // preparation and this hook cannot split the step's route and effort.
+    const selected = context.modelSelection ?? selection.current
     const assembled = await next()
     selection.assembled = selected
     if (selected === undefined) return assembled

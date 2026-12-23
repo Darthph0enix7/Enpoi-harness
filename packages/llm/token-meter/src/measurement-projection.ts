@@ -66,10 +66,16 @@ export function advanceMeasurement(state: MeasurementState, event: SessionEvent)
       }
       let assistantTokens: number
       let usage: TokenUsage | null = null
-      if (event.data.usage !== undefined && state.headerSeq !== null) {
+      // A failover billing total includes failed attempts; the durable event
+      // carries the answering attempt's own sample separately when they differ.
+      // Older logs have no such field and keep using their recorded usage.
+      const sample = Object.hasOwn(event.data, 'answeringUsage')
+        ? event.data.answeringUsage ?? undefined
+        : event.data.usage
+      if (sample !== undefined && state.headerSeq !== null) {
         const content = assembleAssistantStream(event.data.stream).blocks()
         assistantTokens = content.length === 0 ? 0 : estimateContent(content) + ROLE_OVERHEAD
-        usage = event.data.usage
+        usage = sample
       } else {
         const message = deriveEventMessage(event)
         assistantTokens = message === null ? 0 : estimateMessage(message)

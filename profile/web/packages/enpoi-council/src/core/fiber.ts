@@ -298,6 +298,11 @@ export interface PersonaChainConfig {
   links: PersonaModelConfig[]
   onCut: 'failover' | 'continue'
   /**
+   * Operator-chosen effort for this seat, kept separate from each link's own
+   * declared effort so the shared resolver applies it per member.
+   */
+  operatorEffort?: string
+  /**
    * Whether the persona's ACTIVE link is the chain's head, so the fork's
    * `AgentOptions.chain` can be carried without its link resolution overriding
    * the seat's own first route (it starts at the request's named link).
@@ -330,15 +335,17 @@ export function resolvePersonaChain(ctx: Context, persona: string): PersonaChain
       ...(link.effort !== undefined ? { reasoningEffort: link.effort } : {}),
     })
     const chainHead = toModel(snapshot.links[0]!)
+    const operatorEffort = entry?.reasoningEffort
     const active: PersonaModelConfig = entry !== undefined && entry.provider && entry.model
-      ? {
-          provider: entry.provider,
-          model: entry.model,
-          ...(entry.reasoningEffort ? { reasoningEffort: entry.reasoningEffort } : {}),
-        }
-      : entry?.reasoningEffort
-        ? { ...chainHead, reasoningEffort: entry.reasoningEffort }
-        : chainHead
+      ? (() => {
+          const matched = snapshot.links.find(link => link.provider === entry.provider && link.model === entry.model)
+          return {
+            provider: entry.provider,
+            model: entry.model,
+            ...(matched?.effort === undefined ? {} : { reasoningEffort: matched.effort }),
+          }
+        })()
+      : chainHead
     const links: PersonaModelConfig[] = [
       active,
       ...snapshot.links.map(toModel).filter(link => !(link.provider === active.provider && link.model === active.model)),
@@ -348,6 +355,7 @@ export function resolvePersonaChain(ctx: Context, persona: string): PersonaChain
       id: snapshot.id,
       links,
       onCut: snapshot.onCut ?? 'failover',
+      ...(operatorEffort === undefined ? {} : { operatorEffort }),
       carryId: head.provider === active.provider && head.model === active.model,
     }
   } catch (err: unknown) {
@@ -430,6 +438,8 @@ export async function startSeatFiber(
      * when the spawned link is the chain head.
      */
     chainId?: string
+    /** Operator-chosen effort for this seat, separate from each link's effort. */
+    operatorEffort?: string
   },
   signal: AbortSignal,
 ): Promise<SeatFiber> {
@@ -442,6 +452,13 @@ export async function startSeatFiber(
     opts.seatId,
   )
   const denyTools = [...new Set([...opts.denyTools, ...roleDenies])]
+  // With a carried chain, the child's own group runtime resolves each member's
+  // effort (operator intent first, then the link's own effort); only the
+  // operator's effort travels in agentOptions. A single concrete route has no
+  // chain lookup, so its resolved link/persona effort travels directly.
+  const seatEffort = opts.chainId !== undefined
+    ? opts.operatorEffort
+    : opts.operatorEffort ?? personaModel?.reasoningEffort
   // A caller-delivered activation: the seat's completion notice never reaches
   // the council parent, and the council reads each seat's turn from its log.
   const started = await ctx.subagents.startActivation({
@@ -459,6 +476,7 @@ export async function startSeatFiber(
         provider: personaModel.provider,
         model: personaModel.model,
         ...(opts.chainId !== undefined ? { chain: opts.chainId } : {}),
+        ...(seatEffort === undefined ? {} : { reasoningEffort: seatEffort }),
       },
     } : {}),
     signal,

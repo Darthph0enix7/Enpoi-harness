@@ -593,6 +593,67 @@ describe('executeSessionTitleLlm', () => {
   })
 })
 
+describe('session-title explicit route and per-member effort', () => {
+  it('keeps an explicitly configured pair chainless even when the free group exists', async () => {
+    const { ctx, adapter } = await withScript(SCRIPT)
+    const freeAdapter = new RecordingAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['free-route'], freeAdapter)
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { id, links: [{ provider: 'free-route', model: 'ready/free' }] }
+        : undefined,
+    })
+    const providerRequest = request(ctx)
+    const result = await executeSessionTitleLlm(
+      ctx,
+      resolveSessionTitleLlmConfig({ ...CONFIG, provider: 'current-route', model: 'current-model' }),
+      providerRequest,
+      TITLE_PROVIDER,
+      prepared(providerRequest),
+    )
+    expect(result.model).toEqual({ provider: 'current-route', model: 'current-model' })
+    expect(adapter.requests).toHaveLength(1)
+    expect(adapter.requests[0]).not.toHaveProperty('chain')
+    expect(freeAdapter.requests).toHaveLength(0)
+  })
+
+  it('applies the provider effort selector per member instead of the head member choice', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(LlmRuntime)
+    const first = new class extends RecordingAdapter {
+      override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+        this.requests.push(options)
+        yield { type: 'finish', reason: { kind: 'error', failure: { message: 'busy', code: 'RATE_LIMIT' } } }
+      }
+    }(SCRIPT, undefined, ['off', 'high'])
+    const second = new RecordingAdapter(SCRIPT, undefined, ['low', 'off'])
+    ctx.llm.registerAdapter(['first'], first)
+    ctx.llm.registerAdapter(['second'], second)
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { id, links: [
+          { provider: 'first', model: 'm1' },
+          { provider: 'second', model: 'm2' },
+        ] }
+        : undefined,
+    })
+    const providerRequest = request(ctx)
+    await executeSessionTitleLlm(
+      ctx,
+      resolveSessionTitleLlmConfig(CONFIG),
+      providerRequest,
+      TITLE_PROVIDER,
+      prepared(providerRequest, { selectReasoningEffort: FLOOR_SELECTOR }),
+    )
+    // Each member's own least advertised effort; the head's `off` must not
+    // become group-wide operator intent for the fallback member.
+    expect(first.requests[0]?.reasoningEffort).toBe('off')
+    expect(second.requests[0]?.reasoningEffort).toBe('low')
+  })
+})
+
 describe('session-title group routing', () => {
   it('defaults to the free model group and resolves its first ready member', async () => {
     const { ctx, adapter } = await withScript(SCRIPT)

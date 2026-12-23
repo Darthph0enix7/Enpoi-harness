@@ -108,6 +108,36 @@ describe('step model-group escalation', () => {
     })
   })
 
+  it('keeps billing usage cumulative while recording the answering attempt sample', async () => {
+    const adapter = new MockAdapter([
+      [
+        { type: 'usage', usage: { inputTokens: 100, outputTokens: 0 } },
+        { type: 'finish', reason: { kind: 'error', failure: { message: 'busy', code: 'RATE_LIMIT' } } },
+      ],
+      textResponse('ok'),
+    ])
+    const ctx = await harness(adapter, { chainRetryBudgetMs: 0 })
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'stable'
+        ? { id, links: [{ provider: 'mock', model: 'alpha' }, { provider: 'mock', model: 'beta' }] }
+        : undefined,
+    } satisfies ModelChainResolver)
+    const agent = await ctx.agentLoop.create(SessionId('chain-answering-usage'), {
+      provider: 'mock', model: 'alpha', chain: 'stable',
+    })
+    send(agent)
+    await agent.whenIdle()
+    const message = agent.session.snapshotEvents().find(event => event.type === 'assistant/message')
+    expect(message).toMatchObject({
+      type: 'assistant/message',
+      data: {
+        usage: { inputTokens: 110, outputTokens: 2 },
+        answeringUsage: { inputTokens: 10, outputTokens: 2 },
+        message: { source: { provider: 'mock', model: 'beta' } },
+      },
+    })
+  })
+
   it('keeps the single-model route when no group registry is mounted', async () => {
     const adapter = new MockAdapter([fail('busy', CONSUMER_ONLY), textResponse('ok')])
     const ctx = await harness(adapter)
@@ -413,6 +443,230 @@ describe('stream stall failover with per-attempt deadlines (w106)', () => {
     expect(reason.error.code).toBe(MODEL_CHAIN_EXHAUSTED_CODE)
     expect(reason.error.message).toContain('mock/alpha')
     expect(reason.error.message).toContain('mock/beta')
+  })
+})
+
+describe('stall retry cursor and shared step budget', () => {
+  it('tries the earlier members when the last named member stalls after output', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const adapter = new MockAdapter([
+      {
+        hangAfter: [
+          { type: 'block-start', index: 0, blockType: 'text' },
+          { type: 'text-delta', index: 0, text: 'partial from gamma' },
+        ],
+      },
+      textResponse('answered by alpha'),
+    ])
+    const ctx = await harness(adapter, { firstByteTimeoutMs: 50, idleTimeoutMs: 50, chainRetryBudgetMs: 0 })
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'stable'
+        ? { id, links: [
+          { provider: 'mock', model: 'alpha' },
+          { provider: 'mock', model: 'beta' },
+          { provider: 'mock', model: 'gamma' },
+        ] }
+        : undefined,
+    } satisfies ModelChainResolver)
+    const agent = await ctx.agentLoop.create(SessionId('stall-named-last'), {
+      provider: 'mock', model: 'gamma', chain: 'stable',
+    })
+    send(agent)
+    await agent.whenIdle()
+    expect(adapter.requests.map(request => request.model)).toEqual(['gamma', 'alpha'])
+    const events = agent.session.snapshotEvents()
+    expect(events.find(event => event.type === LLM_CHAIN_SWITCHED_EVENT)?.data).toMatchObject({
+      from: { provider: 'mock', model: 'gamma' },
+      to: { provider: 'mock', model: 'alpha' },
+    })
+    expect(events.find(event => event.type === 'assistant/message')).toMatchObject({
+      data: { message: { source: { provider: 'mock', model: 'alpha' } } },
+    })
+    expect(events.find(event => event.type === 'turn/end')).toMatchObject({
+      data: { reason: { kind: 'completed' } },
+    })
+  })
+
+  it('advances from the member that actually ran after an internal escalation stall', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const adapter = new MockAdapter([
+      () => { throw new LlmError('rate limited', 'RATE_LIMIT') },
+      {
+        hangAfter: [
+          { type: 'block-start', index: 0, blockType: 'text' },
+          { type: 'text-delta', index: 0, text: 'partial from alpha' },
+        ],
+      },
+      textResponse('answered by beta'),
+    ])
+    const ctx = await harness(adapter, { firstByteTimeoutMs: 50, idleTimeoutMs: 50, chainRetryBudgetMs: 0 })
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'stable'
+        ? { id, links: [
+          { provider: 'mock', model: 'alpha' },
+          { provider: 'mock', model: 'beta' },
+          { provider: 'mock', model: 'gamma' },
+        ] }
+        : undefined,
+    } satisfies ModelChainResolver)
+    const agent = await ctx.agentLoop.create(SessionId('stall-actual-member'), {
+      provider: 'mock', model: 'gamma', chain: 'stable',
+    })
+    send(agent)
+    await agent.whenIdle()
+    expect(adapter.requests.map(request => request.model)).toEqual(['gamma', 'alpha', 'beta'])
+    expect(agent.session.snapshotEvents().find(event => event.type === 'assistant/message')).toMatchObject({
+      data: { message: { source: { provider: 'mock', model: 'beta' } } },
+    })
+  })
+
+  it('does not grant a retried step a fresh active-call budget', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const calls: string[] = []
+    class NeverAdapter extends MockAdapter {
+      override async * stream(options: import('@deepseek-ai/dsh-llm').GenerateOptions) {
+        calls.push(options.model)
+        this.requests.push(options)
+        await new Promise<never>(() => {})
+      }
+    }
+    const adapter = new NeverAdapter([textResponse('never')])
+    const ctx = await harness(adapter, {
+      chainAttemptBudgetMs: 30,
+      firstByteTimeoutMs: 30,
+      chainRetryBudgetMs: 0,
+      chainRounds: 1,
+    })
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'stable'
+        ? { id, links: [
+          { provider: 'mock', model: 'alpha' },
+          { provider: 'mock', model: 'beta' },
+        ] }
+        : undefined,
+    } satisfies ModelChainResolver)
+    const agent = await ctx.agentLoop.create(SessionId('shared-step-budget'), {
+      provider: 'mock', model: 'alpha', chain: 'stable',
+    })
+    let retries = 0
+    ctx.on('agent/request-error', async () => {
+      retries += 1
+      return retries === 1 ? { kind: 'retry' as const, sameRoute: true as const } : undefined
+    })
+    send(agent)
+    await agent.whenIdle()
+    expect(calls).toEqual(['alpha'])
+    expect(retries).toBeGreaterThanOrEqual(1)
+  })
+
+  it('keeps a deliberate quota-park wait outside the active-call budget', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const adapter = new MockAdapter([
+      () => { throw new LlmError('parked route', 'MIDDLEWARE_FAILURE') },
+      textResponse('after park'),
+    ])
+    const ctx = await harness(adapter, {
+      chainAttemptBudgetMs: 60,
+      firstByteTimeoutMs: 60,
+      chainRetryBudgetMs: 0,
+    })
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'stable'
+        ? { id, links: [{ provider: 'mock', model: 'alpha' }] }
+        : undefined,
+    } satisfies ModelChainResolver)
+    const agent = await ctx.agentLoop.create(SessionId('parked-budget'), {
+      provider: 'mock', model: 'alpha', chain: 'stable',
+    })
+    let retries = 0
+    ctx.on('agent/request-error', async () => {
+      retries += 1
+      await new Promise(resolve => setTimeout(resolve, 90))
+      return { kind: 'retry' as const, sameRoute: true as const }
+    })
+    send(agent)
+    await agent.whenIdle()
+    expect(retries).toBe(1)
+    expect(adapter.requests.map(request => request.model)).toEqual(['alpha', 'alpha'])
+    expect(agent.session.snapshotEvents().find(event => event.type === 'assistant/message')).toMatchObject({
+      data: { message: { source: { provider: 'mock', model: 'alpha' } } },
+    })
+  })
+})
+
+describe('retry after the whole group was tried', () => {
+  const group = {
+    resolve: (id: string) => id === 'stable'
+      ? { id, links: [
+        { provider: 'mock', model: 'alpha' },
+        { provider: 'mock', model: 'beta' },
+        { provider: 'mock', model: 'gamma' },
+      ] }
+      : undefined,
+  } satisfies ModelChainResolver
+
+  /** Every member is limited in the first pass; afterwards only beta answers. */
+  class RecoveringAdapter extends MockAdapter {
+    readonly calls: string[] = []
+    override async * stream(options: import('@deepseek-ai/dsh-llm').GenerateOptions) {
+      this.calls.push(options.model)
+      if (this.calls.length <= 3 || options.model !== 'beta') throw new LlmError('limited', 'RATE_LIMIT')
+      yield* textResponse('beta recovered')
+    }
+  }
+
+  for (const sameRoute of [true, false]) {
+    it(`tries every member again after ${sameRoute ? 'a quota wait' : 'a normal retry'}`, async () => {
+      vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+      const adapter = new RecoveringAdapter([])
+      const ctx = await harness(adapter, { chainRetryBudgetMs: 0, chainRounds: 1 })
+      ctx.provide('modelChains', group)
+      const agent = await ctx.agentLoop.create(SessionId(`group-again-${String(sameRoute)}`), {
+        provider: 'mock', model: 'alpha', chain: 'stable',
+      })
+      let retries = 0
+      ctx.on('agent/request-error', async () => {
+        retries += 1
+        if (retries > 1) return undefined
+        return sameRoute ? { kind: 'retry' as const, sameRoute: true as const } : { kind: 'retry' as const }
+      })
+      send(agent)
+      await agent.whenIdle()
+      expect(adapter.calls.slice(0, 3)).toEqual(['alpha', 'beta', 'gamma'])
+      expect(adapter.calls.slice(3)).toContain('beta')
+      expect(agent.session.snapshotEvents().find(event => event.type === 'assistant/message')).toMatchObject({
+        data: { message: { source: { provider: 'mock', model: 'beta' } } },
+      })
+    })
+  }
+})
+
+describe('group that resolves only on the retry', () => {
+  it('keeps the recovery record away from the adapter and usable by the next attempt', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const adapter = new MockAdapter([fail('limited', 'RATE_LIMIT'), textResponse('ok')])
+    const ctx = await harness(adapter, { chainRetryBudgetMs: 0, chainRounds: 1 })
+    let ready = false
+    ctx.provide('modelChains', {
+      resolve: (id: string) => ready && id === 'stable'
+        ? { id, links: [{ provider: 'mock', model: 'alpha' }, { provider: 'mock', model: 'beta' }] }
+        : undefined,
+    } satisfies ModelChainResolver)
+    const agent = await ctx.agentLoop.create(SessionId('group-late'), {
+      provider: 'mock', model: 'alpha', chain: 'stable',
+    })
+    ctx.on('agent/request-error', async () => {
+      if (ready) return undefined
+      ready = true
+      return { kind: 'retry' as const, sameRoute: true as const }
+    })
+    send(agent)
+    await agent.whenIdle()
+    expect(adapter.requests).toHaveLength(2)
+    for (const request of adapter.requests) expect(request).not.toHaveProperty('chainRecovery')
+    expect(agent.session.snapshotEvents().find(event => event.type === 'turn/end')).toMatchObject({
+      data: { reason: { kind: 'completed' } },
+    })
   })
 })
 

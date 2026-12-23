@@ -1387,7 +1387,7 @@ describe('model-group failover', () => {
     expect(chunks).toEqual([
       ...answered.slice(0, -1),
       { type: 'usage', usage: { inputTokens: 2, outputTokens: 1 } },
-      answered[answered.length - 1]!,
+      { ...answered[answered.length - 1]!, answeringUsage: null },
     ])
     expect(assemble(chunks).usage).toEqual({ inputTokens: 2, outputTokens: 1 })
     expect(stderr.text()).toContain('link 1 chain-a/m-a → RETRYABLE (STREAM_CUT) → link 2 chain-b/m-b')
@@ -1536,7 +1536,7 @@ describe('model-group failover', () => {
     expect(chunks).toEqual([
       ...answered.slice(0, -1),
       { type: 'usage', usage: { inputTokens: 9_005, outputTokens: 1_002 } },
-      answered[answered.length - 1]!,
+      { ...answered[answered.length - 1]!, answeringUsage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } },
     ])
     expect(chunks.filter(chunk => chunk.type === 'usage')).toHaveLength(1)
     expect(assemble(chunks).usage).toEqual({ inputTokens: 9_005, outputTokens: 1_002 })
@@ -1846,6 +1846,31 @@ describe('model-group failover', () => {
     expect(stderr.text()).not.toContain('[model-chain] committed-slow')
   })
 
+  it('never cuts a committed answer when the active-call search budget is small', async () => {
+    vi.useFakeTimers()
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, {
+      chainRetryBudgetMs: 0,
+      chainAttemptBudgetMs: 20,
+      firstByteTimeoutMs: 20,
+      idleTimeoutMs: 10_000,
+    })
+    const committed = new CommitThenSilentAdapter(100)
+    ctx.llm.registerAdapter(['chain-a'], committed)
+    provideChains(ctx, id => id === 'committed-budget' ? group('committed-budget', ['chain-a', 'm-a']) : undefined)
+    captureStderr()
+    const draining = collect(ctx.llm.stream({
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'committed-budget',
+      messages: [],
+    }))
+    await vi.advanceTimersByTimeAsync(100)
+    const chunks = await draining
+    expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
+    expect(committed.calls).toHaveLength(1)
+  })
+
   it('starts a late link with its full silence budget instead of the chain remainder', async () => {
     vi.useFakeTimers()
     const ctx = new Context()
@@ -1965,6 +1990,143 @@ describe('model-group failover', () => {
       model: 'm-a',
     })
     expect(answering.calls).toHaveLength(0)
+  })
+
+  it('clamps a started link to the remaining active-call budget before commit', async () => {
+    vi.useFakeTimers()
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, {
+      chainRetryBudgetMs: 0,
+      chainAttemptBudgetMs: 40,
+      firstByteTimeoutMs: 60_000,
+    })
+    const hanging = new UncooperativeHangAdapter()
+    const answering = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], hanging)
+    ctx.llm.registerAdapter(['chain-b'], answering)
+    provideChains(ctx, id => id === 'bounded' ? group('bounded', ['chain-a', 'm-a'], ['chain-b', 'm-b']) : undefined)
+    captureStderr()
+
+    const draining = collect(ctx.llm.stream({
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'bounded',
+      messages: [],
+    }))
+    await vi.advanceTimersByTimeAsync(40)
+    const chunks = await draining
+
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error' } })
+    expect(hanging.calls).toHaveLength(1)
+    expect(answering.calls).toHaveLength(0)
+  })
+
+  it('races callValidated validation against its deadline', async () => {
+    vi.useFakeTimers()
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, {
+      chainRetryBudgetMs: 0,
+      chainAttemptBudgetMs: 30,
+      firstByteTimeoutMs: 60_000,
+    })
+    const answering = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], answering)
+    captureStderr()
+
+    const pending = ctx.llm.callValidated(
+      { provider: 'chain-a', model: 'm-a', messages: [] },
+      () => new Promise(() => {}),
+      { chainLinks: [{ provider: 'chain-a', model: 'm-a' }], chain: 'validated-deadline', maxRepairs: 0 },
+    )
+    await vi.advanceTimersByTimeAsync(30)
+    const result = await pending
+    expect(result.ok).toBe(false)
+    expect(result.reason).toContain('deadline')
+  })
+
+  it('does not start a repair after the active-call budget elapsed', async () => {
+    vi.useFakeTimers()
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, {
+      chainRetryBudgetMs: 0,
+      chainAttemptBudgetMs: 30,
+      firstByteTimeoutMs: 60_000,
+    })
+    const slow = new class extends ScriptedAdapter {
+      override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+        this.calls.push(options)
+        await new Promise<void>(resolve => setTimeout(resolve, 25))
+        yield* SCRIPT
+      }
+    }(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], slow)
+    captureStderr()
+
+    const pending = ctx.llm.callValidated(
+      { provider: 'chain-a', model: 'm-a', messages: [] },
+      async () => {
+        await new Promise<void>(resolve => setTimeout(resolve, 10))
+        return { ok: false, reason: 'bad reply', code: 'INVALID_RESPONSE' }
+      },
+      {
+        chainLinks: [{ provider: 'chain-a', model: 'm-a' }],
+        chain: 'validated-repair-budget',
+        maxRepairs: 1,
+        repair: request => request,
+      },
+    )
+    await vi.advanceTimersByTimeAsync(35)
+    const result = await pending
+    expect(result.ok).toBe(false)
+    expect(slow.calls).toHaveLength(1)
+  })
+
+  it('lets a caller abort win over an adapter demand that ignores abort', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const stuck = new UncooperativeHangAdapter()
+    ctx.llm.registerAdapter(['chain-a'], stuck)
+    provideChains(ctx, id => id === 'cancelled-stuck' ? group('cancelled-stuck', ['chain-a', 'm-a'], ['chain-b', 'm-b']) : undefined)
+    captureStderr()
+    const controller = new AbortController()
+    const draining = collect(ctx.llm.stream({
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'cancelled-stuck',
+      messages: [],
+      signal: controller.signal,
+    }))
+    await vi.waitFor(() => { expect(stuck.calls).toHaveLength(1) })
+    controller.abort(new Error('caller stopped'))
+    const outcome = await Promise.race([
+      draining,
+      new Promise<'timeout'>(resolve => setTimeout(() => resolve('timeout'), 500)),
+    ])
+    expect(outcome).not.toBe('timeout')
+    const finish = (outcome as StreamChunk[]).at(-1)
+    expect(finish).toMatchObject({ type: 'finish', reason: { kind: 'aborted' } })
+  })
+
+  it('lets a caller abort win over a hanging callValidated validator', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const answering = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], answering)
+    captureStderr()
+    const controller = new AbortController()
+    const pending = ctx.llm.callValidated(
+      { provider: 'chain-a', model: 'm-a', messages: [], signal: controller.signal },
+      () => new Promise(() => {}),
+      { chainLinks: [{ provider: 'chain-a', model: 'm-a' }], chain: 'validated-abort', maxRepairs: 0 },
+    )
+    await vi.waitFor(() => { expect(answering.calls).toHaveLength(1) })
+    controller.abort(new Error('caller stopped'))
+    const outcome = await Promise.race([
+      pending,
+      new Promise<'timeout'>(resolve => setTimeout(() => resolve('timeout'), 500)),
+    ])
+    expect(outcome).not.toBe('timeout')
+    expect(outcome).toMatchObject({ ok: false, reason: 'aborted' })
   })
 
   it('scales the pass budget with member count so a silent member never starves the rest', async () => {

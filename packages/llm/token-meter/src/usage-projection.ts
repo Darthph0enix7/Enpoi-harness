@@ -96,6 +96,14 @@ function usageOf(event: SessionEvent): TokenUsage | undefined {
   return lastAssistantStreamChunk(event.data.stream, 'usage')?.usage
 }
 
+/** The answering attempt's own usage sample for context occupancy, when known. */
+function contextUsageOf(event: SessionEvent): TokenUsage | undefined {
+  if (event.type === 'assistant/message' && Object.hasOwn(event.data, 'answeringUsage')) {
+    return event.data.answeringUsage ?? undefined
+  }
+  return usageOf(event)
+}
+
 /** The context-pressure state schema and source of its inferred type. */
 const pricedSurfaceNodeSchema = z.object({
   seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(SessionSeq),
@@ -200,7 +208,7 @@ export const contextPressureProjectionDefinition = {
         }
       }
     }
-    const usage = usageOf(event)
+    const usage = contextUsageOf(event)
     if (usage !== undefined) {
       const pressureTokens = pressureFrom(usage)
       if (pressureTokens !== next.pressureTokens || next.sampledSurfaceTokens !== next.surfaceTokens) {
