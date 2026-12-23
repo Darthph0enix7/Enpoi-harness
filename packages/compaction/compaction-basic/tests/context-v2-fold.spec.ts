@@ -1148,6 +1148,35 @@ describe('context v2 keeper deadlines and failover (W102)', () => {
     ])
   })
 
+  it('keeps each link effort on its own link and never sends the first one as the chosen effort', async () => {
+    const h = await harness(turnScript(4), 1_500, false, false, 0, undefined, false, keeperOrchestration(
+      { chain: 'free' }, { compaction: { chain: 'seat' } },
+    ))
+    await drive(h, 4)
+    h.ctx.reflect.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { links: [{ provider: 'one', model: 'a', effort: 'low' }, { provider: 'two', model: 'b', effort: 'high' }] }
+        : id === 'seat' ? { links: [{ provider: 'three', model: 'c', effort: 'medium' }] } : undefined,
+    })
+    const calls: { options: GenerateOptions; links: unknown }[] = []
+    const llm = h.ctx.llm as unknown as { callValidated: (...args: never[]) => Promise<unknown> }
+    llm.callValidated = async (options: GenerateOptions, _validate: unknown, config: { chainLinks: unknown }) => {
+      calls.push({ options, links: config.chainLinks })
+      return { ok: false, reason: 'scripted', category: 'provider' }
+    }
+    const controller = new ContextV2Fold(h.ctx)
+    expect(await controller.prepare(
+      h.agent, budgetOf(h), readContextSettings(h.ctx), { force: true, awaitKeeper: true },
+    )).toBe(true)
+    expect(calls.length).toBeGreaterThan(0)
+    expect(calls[0]?.options.reasoningEffort).toBeUndefined()
+    expect(calls[0]?.links).toEqual(expect.arrayContaining([
+      { provider: 'one', model: 'a', effort: 'low' },
+      { provider: 'two', model: 'b', effort: 'high' },
+      { provider: 'three', model: 'c', effort: 'medium' },
+    ]))
+  })
+
   it('fails over from a first link that never yields and lands Keeper well before the hold', async () => {
     const h = await harness(turnScript(4), 1_500, false, false, 0, undefined, false, keeperOrchestration({
       chain: 'free',

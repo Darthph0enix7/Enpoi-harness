@@ -92,6 +92,14 @@ describe('computeRetentionPins', () => {
     expect(manifest.has(99)).toBe(false)
   })
 
+  it('pins every seq a compaction/prune record shadowed', () => {
+    const manifest = computeRetentionPins([
+      { type: 'compaction/prune', seq: 9, data: { shadowedSeqs: [3, 4] } },
+    ], [])
+    expect(categoriesOf(manifest, 3)).toContain('compaction-shadowed')
+    expect(categoriesOf(manifest, 4)).toContain('compaction-shadowed')
+  })
+
   it('folds the surface from the log when the caller supplies none', () => {
     const events = pinnedLog()
     const manifest = computeRetentionPins(events)

@@ -139,6 +139,19 @@ export const contextCompactionsProjectionDefinition = {
             }
             : draftFrom(event),
         }
+      case 'compaction/prune':
+        // A multi-span fold records its first span on the summary and each
+        // further span as a prune inside the same open transaction.
+        return state.open?.summarized === true
+          ? {
+            view: state.view,
+            open: {
+              ...state.open,
+              shadowedNodes: state.open.shadowedNodes + event.data.shadowedSeqs.length,
+              shadowedTokens: state.open.shadowedTokens + event.data.shadowedTokenCount,
+            },
+          }
+          : state
       case 'compaction/end': {
         const open = state.open?.compactionId === event.data.compactionId ? state.open : undefined
         if (event.data.error !== undefined) {

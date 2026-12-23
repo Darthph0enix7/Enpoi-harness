@@ -36,7 +36,10 @@ export interface CompactionSeatRoute {
    * LLM runtime can fail over across the group's remaining members.
    */
   readonly chain?: string
-  /** Chosen effort passed through unchanged; the LLM runtime decides per link. */
+  /**
+   * Effort the owner chose for the seat. A group link's own effort is not
+   * copied here: it belongs to that link only, and the LLM runtime applies it.
+   */
   readonly effort?: string
 }
 
@@ -239,7 +242,7 @@ function warnSeatGroupUnusable(ctx: Context, chainId: string, reason: string): v
  * @param chainId - group id the seat named.
  * @returns the first usable link, or `undefined` when the group supplies none.
  */
-function resolveSeatGroup(ctx: Context, chainId: string): { provider: string; model: string; effort?: string } | undefined {
+function resolveSeatGroup(ctx: Context, chainId: string): { provider: string; model: string } | undefined {
   const service = ctx.get('modelChains') as CompactionModelChainsHandle | undefined
   if (service === undefined || typeof service.resolve !== 'function') {
     warnSeatGroupUnusable(ctx, chainId, 'cannot resolve: no model-chains service is mounted')
@@ -262,10 +265,7 @@ function resolveSeatGroup(ctx: Context, chainId: string): { provider: string; mo
     if (!isRecord(candidate)) continue
     const provider = nonEmptyString(candidate.provider)
     const model = nonEmptyString(candidate.model)
-    const effort = nonEmptyString(candidate.effort) ?? nonEmptyString(candidate.reasoningEffort)
-    if (provider !== undefined && model !== undefined) {
-      return effort === undefined ? { provider, model } : { provider, model, effort }
-    }
+    if (provider !== undefined && model !== undefined) return { provider, model }
   }
   warnSeatGroupUnusable(ctx, chainId, 'resolves to zero usable members')
   return undefined
@@ -308,11 +308,10 @@ export function resolveCompactionSeat(ctx: Context): CompactionSeatRoute | undef
         + (link === undefined ? 'inheriting the session model' : `falling through to "${link.provider}/${link.model}"`),
       )
       if (link === undefined) return undefined
-      const effort = seatEffort ?? link.effort
       return {
         ...link,
         ...chain === undefined ? {} : { chain },
-        ...effort === undefined ? {} : { effort },
+        ...seatEffort === undefined ? {} : { effort: seatEffort },
       }
     }
     return {
@@ -325,10 +324,9 @@ export function resolveCompactionSeat(ctx: Context): CompactionSeatRoute | undef
   if (chain === undefined) return undefined
   const link = resolveSeatGroup(ctx, chain)
   if (link === undefined) return undefined
-  const effort = seatEffort ?? link.effort
   return {
     ...link,
     ...chain === undefined ? {} : { chain },
-    ...effort === undefined ? {} : { effort },
+    ...seatEffort === undefined ? {} : { effort: seatEffort },
   }
 }

@@ -1070,11 +1070,12 @@ export async function resolveKeeperRoute(
   let summarizer: { provider: string; model: string; effort?: string }[] = []
   if (seat !== undefined) {
     const seatChain = seat.chain === undefined ? [] : await chainLinks(ctx, seat.chain, signal)
-    summarizer = dedupeLinks([{
-      provider: seat.provider,
-      model: seat.model,
-      ...(seat.effort === undefined ? {} : { effort: seat.effort }),
-    }, ...seatChain])
+    const seatLink = seatChain.find(link => link.provider === seat.provider && link.model === seat.model)
+    const seatEffort = seat.effort
+    // The owner's seat effort covers every seat member; without one each link
+    // keeps its own.
+    summarizer = dedupeLinks([seatLink ?? { provider: seat.provider, model: seat.model }, ...seatChain])
+      .map(link => seatEffort === undefined ? link : { ...link, effort: seatEffort })
   }
   let sessionLinks: { provider: string; model: string; effort?: string }[] = []
   const route = session.requestHeader()?.config as {
@@ -1414,6 +1415,11 @@ export class ContextV2Fold {
       return false
     }
     return true
+  }
+
+  /** Whether the Keeper is still upgrading this session's held plan. */
+  keeperRunning(session: Session): boolean {
+    return this.runs.get(session)?.keeperPending === true
   }
 
   /** Current machine state (diagnostics/tests). */
@@ -3343,7 +3349,6 @@ export class ContextV2Fold {
     const options: GenerateOptions = {
       provider: firstLink.provider,
       model: firstLink.model,
-      ...(firstLink.effort === undefined ? {} : { reasoningEffort: firstLink.effort as import('@deepseek-ai/dsh-llm').ReasoningEffortId }),
       messages: messagesFor(baseUser),
       maxTokens: Math.max(1, Math.floor(input.settings.keeper.maxOutputTokens)),
       ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),

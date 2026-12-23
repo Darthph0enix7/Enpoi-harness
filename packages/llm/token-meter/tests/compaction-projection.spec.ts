@@ -211,6 +211,35 @@ describe('contextCompactions session projection', () => {
     })
   })
 
+  it('adds the further spans of one multi-span fold and ignores prunes outside it', async () => {
+    const { ctx, session } = await harness()
+    const nodes = [0, 1, 2].map(index => session.append(
+      'user/message',
+      createUserMessage({ content: [{ type: 'text', text: `span ${String(index)}` }], source: { kind: 'user' } }),
+      { surfaceOp: 'append' },
+    ).seq)
+    const prune = (seq: typeof nodes[number], tokens: number): void => {
+      session.append('compaction/prune', {
+        shadowedRange: { start: seq, end: seq }, shadowedSeqs: [seq], shadowedTokenCount: tokens,
+      })
+    }
+    prune(nodes[2]!, 1_000)
+    session.append('compaction/start', { compactionId: CompactionId('multi'), turn: null })
+    session.append('compaction/summary', {
+      compactionId: CompactionId('multi'),
+      summary: [{ type: 'text', text: 'checkpoint' }],
+      shadowedRange: { start: nodes[0]!, end: nodes[0]! },
+      shadowedSeqs: [nodes[0]!],
+      shadowedTokenCount: 100,
+      provider: 'mock',
+      model: 'mock-model',
+    })
+    prune(nodes[2]!, 30)
+    session.append('compaction/end', { compactionId: CompactionId('multi'), turn: null })
+    prune(nodes[1]!, 1_000)
+    expect(projected(ctx, session)).toMatchObject({ count: 1, last: { shadowedNodes: 2, shadowedTokens: 130 } })
+  })
+
   it('drops a success end that produced no summary without counting it', async () => {
     const { ctx, session } = await harness()
     session.append('compaction/start', { compactionId: CompactionId('c1'), turn: 1 })

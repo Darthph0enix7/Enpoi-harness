@@ -267,7 +267,8 @@ describe('compaction settings reads', () => {
     withDocument(ctx, { personas: { compaction: { chain: 'auto', effort: 'high' } } })
     expect(resolveCompactionSeat(ctx)).toEqual({ provider: 'p', model: 'm', chain: 'auto', effort: 'high' })
     withDocument(ctx, { personas: { compaction: { chain: 'auto' } } })
-    expect(resolveCompactionSeat(ctx)).toEqual({ provider: 'p', model: 'm', chain: 'auto', effort: 'link-low' })
+    // A link's own effort belongs to that link, never to the whole group.
+    expect(resolveCompactionSeat(ctx)).toEqual({ provider: 'p', model: 'm', chain: 'auto' })
   })
 
   it('resolves an explicit seat route and inherits without a model-chains service', () => {
@@ -460,7 +461,7 @@ describe('summariser seat model groups', () => {
     expect(conversationAdapter.lastOptions).toBeUndefined()
   })
 
-  it('passes a group-only seat and its chosen effort unchanged to the summary call', async () => {
+  it('sends a group member its own link effort on the summary call', async () => {
     const ctx = createContext()
     const conversationAdapter = new RecordingAdapter(100_000)
     const seatAdapter = new RecordingAdapter(100_000)
@@ -473,9 +474,7 @@ describe('summariser seat model groups', () => {
       parameters: { compaction: { thresholdRatio: 0.005, retainTokens: 1 } },
       personas: { compaction: { chain: 'auto' } },
     })
-    expect(resolveCompactionSeat(ctx)).toEqual({
-      provider: SEAT_PROVIDER, model: SEAT, chain: 'auto', effort: 'member-low',
-    })
+    expect(resolveCompactionSeat(ctx)).toEqual({ provider: SEAT_PROVIDER, model: SEAT, chain: 'auto' })
     const result = await compactable(ctx).compactIfNeeded(
       agent(conversation(6, 'effort fixture '.repeat(60).trim())),
       'pressure',

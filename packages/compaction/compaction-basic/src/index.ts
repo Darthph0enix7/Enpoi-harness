@@ -1197,16 +1197,17 @@ export class BasicCompactionEngine extends CompactionEngine {
       // span; discard only when the span changed. A still-valid held plan is
       // applied before any fresh deterministic fallback (W137 review point 1).
       const planKept = reliefChanged ? this.v2Fold.reconcileHeldPlan(session) : true
-      let current = this.ctx.tokenMeter.measure(session).totalTokens
-      let applied = false
+      const current = this.ctx.tokenMeter.measure(session).totalTokens
+      // Relief alone cleared the hard limit while the Keeper is still working:
+      // landing the floor now would only be rewritten by its late upgrade.
+      if (planKept && current < effective.budget.hard && this.v2Fold.keeperRunning(session)) return
+      // Otherwise land a settled plan with this same cache break.
       if (planKept) {
-        applied = this.v2Fold.maybeApply(agent, {
+        this.v2Fold.maybeApply(agent, {
           workingSetTokens: Math.max(current, effective.budget.hard),
           hard: effective.budget.hard,
         })
-        if (applied) current = this.ctx.tokenMeter.measure(session).totalTokens
       }
-      if (current < effective.budget.soft) return
       // A held plan may reclaim less than the pressure gap. Keep folding a
       // fresh deterministic floor while the surface is at/above hard and each
       // round still makes progress (W137 review point 5).
