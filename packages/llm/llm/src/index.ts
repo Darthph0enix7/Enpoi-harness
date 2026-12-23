@@ -944,11 +944,20 @@ function ensureChainRecovery(
   return recovery
 }
 
+/** Smallest remaining search budget worth starting a member with; timers can fire a fraction early. */
+const MIN_SEARCH_BUDGET_MS = 1
+
+/** Whether the absolute search deadline has elapsed. An absent or infinite deadline never does. */
+function searchBudgetElapsed(deadlineAt: number | undefined): boolean {
+  return deadlineAt !== undefined && Number.isFinite(deadlineAt)
+    && deadlineAt - performance.now() < MIN_SEARCH_BUDGET_MS
+}
+
 /**
  * Clamp one link's pre-commit silence budget to the absolute active-call
  * deadline. The total budget bounds searching for a working member, never an
- * actively answering (committed) stream; a non-positive result means the
- * search deadline already elapsed.
+ * actively answering (committed) stream; a non-positive result means no
+ * silence limit applies. Callers check {@link searchBudgetElapsed} first.
  */
 function clampPrecommitBudget(budgetMs: number, deadlineAt: number | undefined): number {
   if (deadlineAt === undefined || !Number.isFinite(deadlineAt)) return budgetMs
@@ -2602,7 +2611,7 @@ export class LlmRuntime extends TypertRemoteService {
         }
         const key = `${link.provider}/${link.model}`
         if (round > 0 && permanent.has(key)) continue
-        if (attemptBudgetEnd - performance.now() <= 0) break
+        if (searchBudgetElapsed(attemptBudgetEnd)) break
         attemptedThisRound += 1
         let request: GenerateOptions = {
           ...options,
@@ -2624,7 +2633,7 @@ export class LlmRuntime extends TypertRemoteService {
               ...(cumulativeUsage === undefined ? {} : { usage: cumulativeUsage }),
             }
           }
-          if (repair > 0 && attemptBudgetEnd - performance.now() <= 0) break
+          if (repair > 0 && searchBudgetElapsed(attemptBudgetEnd)) break
           const controller = new AbortController()
           const stream = this.chainLink(request, undefined, link, firstByteMs, idleMs, controller, attemptBudgetEnd)
           const blockParts: string[] = []
@@ -2705,7 +2714,7 @@ export class LlmRuntime extends TypertRemoteService {
                 ...(validation.errors === undefined ? {} : { errors: validation.errors }),
               }
               if (repair < maxRepairs && config.repair !== undefined && !callerAborted()
-                && attemptBudgetEnd - performance.now() > 0) {
+                && !searchBudgetElapsed(attemptBudgetEnd)) {
                 const repaired = config.repair(request, validation)
                 if (repaired !== undefined) {
                   request = repaired
@@ -2745,7 +2754,7 @@ export class LlmRuntime extends TypertRemoteService {
         }
       }
       if (attemptedThisRound === 0 || retryableThisRound === 0 || round + 1 >= rounds) break
-      if (attemptBudgetEnd - performance.now() <= 0) break
+      if (searchBudgetElapsed(attemptBudgetEnd)) break
       // Wait before the next pass only for a member that can still recover:
       // background callers fail here when a member is about to come back from
       // a short rate limit or reset. A permanent member of the same group
@@ -3040,7 +3049,7 @@ export class LlmRuntime extends TypertRemoteService {
         if (candidate === undefined) continue
         const link = candidate.link
         if (permanentLinks.has(`${link.provider}/${link.model}`) || permanentProviders.has(link.provider)) continue
-        if (attemptBudgetEnd - performance.now() <= 0) {
+        if (searchBudgetElapsed(attemptBudgetEnd)) {
           budgetElapsed = true
           attemptBudgetElapsed = true
           passTerminal = true
@@ -3493,8 +3502,7 @@ export class LlmRuntime extends TypertRemoteService {
     deadlineAt?: number,
   ): AsyncGenerator<StreamChunk, ChainLinkOutcome, void> {
     options.chainRecovery?.attempted.add(linkRouteKey(link))
-    const precommitMs = clampPrecommitBudget(firstByteMs, deadlineAt)
-    if (precommitMs <= 0) {
+    if (searchBudgetElapsed(deadlineAt)) {
       return {
         kind: 'failed',
         failure: {
@@ -3504,6 +3512,7 @@ export class LlmRuntime extends TypertRemoteService {
         retryable: true,
       }
     }
+    const precommitMs = clampPrecommitBudget(firstByteMs, deadlineAt)
     const caller = options.signal
     const abortFromCaller = (): void => { controller.abort(caller?.reason) }
     let committed = false

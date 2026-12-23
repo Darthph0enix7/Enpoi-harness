@@ -670,6 +670,60 @@ describe('group that resolves only on the retry', () => {
   })
 })
 
+describe('search budget edges', () => {
+  const pair = {
+    resolve: (id: string) => id === 'stable'
+      ? { id, links: [{ provider: 'mock', model: 'alpha' }, { provider: 'mock', model: 'beta' }] }
+      : undefined,
+  } satisfies ModelChainResolver
+
+  it('still runs a member when both the first-byte limit and the total budget are off', async () => {
+    const adapter = new MockAdapter([textResponse('ok')])
+    const ctx = await harness(adapter, {
+      firstByteTimeoutMs: 0, chainAttemptBudgetMs: 0, chainRetryBudgetMs: 0, chainRounds: 1,
+    })
+    ctx.provide('modelChains', pair)
+    const agent = await ctx.agentLoop.create(SessionId('limits-off'), {
+      provider: 'mock', model: 'alpha', chain: 'stable',
+    })
+    send(agent)
+    await agent.whenIdle()
+    expect(adapter.requests.map(request => request.model)).toEqual(['alpha'])
+    expect(agent.session.snapshotEvents().find(event => event.type === 'turn/end')).toMatchObject({
+      data: { reason: { kind: 'completed' } },
+    })
+  })
+
+  it('does not start another member on the sliver an early timer leaves', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    let now = 1_000
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+    try {
+      const calls: string[] = []
+      class SliverAdapter extends MockAdapter {
+        override async * stream(options: import('@deepseek-ai/dsh-llm').GenerateOptions) {
+          calls.push(options.model)
+          now = 1_000 + 30 - 0.04
+          throw new LlmError('limited', 'RATE_LIMIT')
+          yield* textResponse('never')
+        }
+      }
+      const ctx = await harness(new SliverAdapter([]), {
+        firstByteTimeoutMs: 30, chainAttemptBudgetMs: 30, chainRetryBudgetMs: 0, chainRounds: 1,
+      })
+      ctx.provide('modelChains', pair)
+      const agent = await ctx.agentLoop.create(SessionId('sliver'), {
+        provider: 'mock', model: 'alpha', chain: 'stable',
+      })
+      send(agent)
+      await agent.whenIdle()
+      expect(calls).toEqual(['alpha'])
+    } finally {
+      clock.mockRestore()
+    }
+  })
+})
+
 describe('default group intent recording', () => {
   it('records the group-only intent at the first request, never on open or resume', async () => {
     const adapter = new MockAdapter([textResponse('ok'), textResponse('ok again')])
