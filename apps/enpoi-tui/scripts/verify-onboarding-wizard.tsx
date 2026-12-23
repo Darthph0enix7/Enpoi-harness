@@ -531,6 +531,15 @@ for (let step = 0; step < ONBOARDING_STEPS.length; step++) {
 }
 {
   const ev: Ev[] = []
+  const w = await openWizard(ev, { step: 7 })
+  await settled(() => w.screen().includes('第 8 / 8 步'))
+  await w.send('\r')
+  check('F2b plain Enter on the last step finishes the guide and starts nothing',
+    await settled(() => last(ev, 'close')?.value === 'done'), JSON.stringify(ev))
+  w.close()
+}
+{
+  const ev: Ev[] = []
   const w = await openWizard(ev, { step: 0 })
   await w.send('\u001b[C')
   check('F3 → 走到下一步（第 2 / 8 步）',
@@ -1580,6 +1589,7 @@ const oauthRow = (provider: string) => ({
     await settled(() => w.screen().includes('上下文摘要') && w.screen().includes('上下文守护')
       && w.screen().includes('白板') && w.screen().includes('保存后台助手并继续')),
     w.screen())
+  for (let i = 0; i < 3; i += 1) await w.send('\u001b[A')
   await w.send('\r')
   check('M3b 后台助手第一行 Enter 切换开关状态',
     await settled(() => w.screen().includes('[关]')), w.screen())
@@ -1587,6 +1597,15 @@ const oauthRow = (provider: string) => ({
   await w.send('\r')
   check('M3c 继续行 Enter 无 Host 时直接前进（第 8 / 8 步）',
     await settled(() => w.screen().includes('第 8 / 8 步')), w.screen().slice(0, 120))
+  w.close()
+}
+{
+  const ev: Ev[] = []
+  const w = await openWizard(ev, { step: 6 })
+  await settled(() => w.screen().includes('保存后台助手并继续'))
+  await w.send('\r')
+  check('M3d plain Enter on step 7 continues and toggles nothing',
+    await settled(() => w.screen().includes('第 8 / 8 步')), w.screen())
   w.close()
 }
 {
@@ -1603,6 +1622,20 @@ const oauthRow = (provider: string) => ({
   await w.send('\r')
   check('M4b 预选的 Free 分组 Enter 直接选中整组（送到通道的仍是 chain:free 组行）',
     await settled(() => channel.calls.includes('switchModel:chain:free/m1')), JSON.stringify(channel.calls))
+  check('M4c Enter on the model goes on to step 4 instead of selecting it again',
+    await settled(() => w.screen().includes('第 4 / 8 步')), w.screen().slice(0, 200))
+  w.close()
+}
+{
+  const ev: Ev[] = []
+  const channel = makeChannel({ switchModel: async () => false })
+  const w = await openWizard(ev, { step: 2, channel })
+  await settled(() => w.screen().includes('DeepSeek'))
+  await w.send('\r')
+  await settled(() => w.screen().includes('deepseek-chat') || w.screen().includes('deepseek-reasoner'))
+  await w.send('\r')
+  await w.idle()
+  check('M4d a refused model switch stays on step 3', w.screen().includes('第 3 / 8 步'), w.screen().slice(0, 200))
   w.close()
 }
 

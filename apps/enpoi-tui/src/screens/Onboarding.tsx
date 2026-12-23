@@ -582,8 +582,13 @@ export function Onboarding({
   // ── 第五步：向导总览 + sysadmin 机器画像 ───────────────────────────────
   const [analysis, setAnalysis] = React.useState<AnalysisPhase>({ kind: 'loading' })
   const [analysisBusy, setAnalysisBusy] = React.useState(false)
-  const [analysisFocus, setAnalysisFocus] = React.useState(0)
+  // Focus follows the action, not its row number: the list changes while the
+  // status loads, and a number could slide from "continue" onto "discard".
+  const [analysisFocusId, setAnalysisFocusId] = React.useState<AnalysisActionId>('continue')
   const analysisActions = analysisActionsFor(analysis)
+  const analysisFocus = Math.max(0, analysisActions.includes(analysisFocusId)
+    ? analysisActions.indexOf(analysisFocusId)
+    : analysisActions.indexOf('continue'))
   // ── Parity steps: security (sandbox default), web, intelligence ───────
   const [securityOptions, setSecurityOptions] = React.useState<readonly { readonly value: string; readonly name: string }[]>(() => [
     { value: 'read-only', name: securityOptionLabel('read-only') },
@@ -606,7 +611,8 @@ export function Onboarding({
   const [helperChoice, setHelperChoice] = React.useState<OnboardingHelperChoice>({ compaction: true, keeper: true, whiteboard: true })
   const [helperStored, setHelperStored] = React.useState<StoredHelperState>(() => helperStateFromOrchestration(undefined))
   const [helperLoad, setHelperLoad] = React.useState<'loading' | 'ready' | 'unavailable'>('loading')
-  const [helperIndex, setHelperIndex] = React.useState(0)
+  // Starts on "save and continue", so a plain Enter never flips a switch.
+  const [helperIndex, setHelperIndex] = React.useState(3)
   const [helperBusy, setHelperBusy] = React.useState(false)
   const helperBusyRef = React.useRef(false)
   const applyAnalysis = React.useCallback((result: AnalysisResult): void => {
@@ -626,11 +632,6 @@ export function Onboarding({
     const timer = setInterval(read, 1200)
     return () => { cancelled = true; clearInterval(timer) }
   }, [applyAnalysis, step])
-  // Keep the cursor on an existing row when the action list shrinks (a run
-  // moving running → ready swaps Start away).
-  React.useEffect(() => {
-    setAnalysisFocus(previous => Math.min(previous, Math.max(0, analysisActions.length - 1)))
-  }, [analysisActions.length])
   // Security step: read the Host's permission catalog + current default once
   // on entry. A Host without the endpoint renders the standard choices and
   // skips the write, so the guide is never blocked by the feature being absent.
@@ -755,6 +756,8 @@ export function Onboarding({
       setLookPane('lang')
       setFocusIndex(lookFocusRef.current('lang'))
     } else setFocusIndex(0)
+    if (ONBOARDING_STEPS[clamped] === 'intelligence') setHelperIndex(3)
+    if (ONBOARDING_STEPS[clamped] === 'analysis') setAnalysisFocusId('continue')
     setNotice(undefined)
     setStepIndex(clamped)
   }, [])
@@ -767,6 +770,20 @@ export function Onboarding({
     }
     goToStep(stepIndex + 1)
   }, [finish, goToStep, stepIndex])
+
+  const stepRef = React.useRef(step)
+  stepRef.current = step
+  /** Enter on a model: use it and go on; a refused switch stays on the step. */
+  const chooseModel = (provider: string, id: string, name: string): void => {
+    void channel.switchModel(provider, id).then((ok) => {
+      if (!aliveRef.current) return
+      // The user may have moved on while the switch was running.
+      if (ok && stepRef.current === 'model') advance()
+      setNotice(ok
+        ? t('onboarding-model-switched', { name })
+        : t('onboarding-model-switch-failed', { name }), ok ? 'success' : 'error')
+    })
+  }
 
   const applySecurity = React.useCallback((index: number): void => {
     if (securityBusyRef.current) return
@@ -1551,11 +1568,7 @@ export function Onboarding({
           if (group.chain) {
             // A model group is selected as a group: choosing it saves and sends
             // the group selector itself, with no pinned member.
-            void channel.switchModel(group.provider, group.model).then((ok) => {
-              setNotice(ok
-                ? t('onboarding-model-switched', { name: group.label })
-                : t('onboarding-model-switch-failed', { name: group.label }), ok ? 'success' : 'error')
-            })
+            chooseModel(group.provider, group.model, group.label)
             return
           }
           setModelGroup(group.key)
@@ -1565,11 +1578,7 @@ export function Onboarding({
         const active = groups.find(group => group.key === modelGroup)
         const model = active?.models[focusIndex]
         if (model === undefined) return
-        void channel.switchModel(model.provider, model.id).then((ok) => {
-          setNotice(ok
-            ? t('onboarding-model-switched', { name: model.name })
-            : t('onboarding-model-switch-failed', { name: model.name }), ok ? 'success' : 'error')
-        })
+        chooseModel(model.provider, model.id, model.name)
         return
       }
       return
@@ -1664,8 +1673,8 @@ export function Onboarding({
     // 永远是"继续 / 完成"，所以分析不可用或失败也关不掉出口。
     if (step === 'analysis') {
       if (key.upArrow || key.downArrow) {
-        setAnalysisFocus(previous =>
-          Math.max(0, Math.min(previous + (key.upArrow ? -1 : 1), Math.max(0, analysisActions.length - 1))))
+        const next = analysisActions[Math.max(0, Math.min(analysisFocus + (key.upArrow ? -1 : 1), analysisActions.length - 1))]
+        if (next !== undefined) setAnalysisFocusId(next)
         return
       }
       if (isPlainReturn(key)) {
@@ -2107,13 +2116,13 @@ export function Onboarding({
             </Box>
             <Box flexDirection="column">
               {analysisActions.map((id, index) => (
-                <Box key={id} flexDirection="column" onMouseEnter={() => setAnalysisFocus(index)}>
+                <Box key={id} flexDirection="column" onMouseEnter={() => setAnalysisFocusId(id)}>
                   <ListItem
                     isFocused={analysisFocus === index}
                     declareCursor={false}
                     onClick={(event: ClickEvent) => {
                       event.stopImmediatePropagation()
-                      setAnalysisFocus(index)
+                      setAnalysisFocusId(id)
                       runAnalysisAction(id)
                     }}
                   >
