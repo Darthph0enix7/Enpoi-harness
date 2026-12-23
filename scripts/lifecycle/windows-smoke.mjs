@@ -277,6 +277,21 @@ async function waitForWeb(port, timeoutMs = 180_000) {
   throw new Error(`windows-smoke: web did not answer on port ${String(port)} within ${String(timeoutMs)}ms (${last})`)
 }
 
+function serviceDiagnostics(prefix, home) {
+  const parts = []
+  for (const file of [
+    path.join(home, 'state', 'supervisor.json'),
+    path.join(prefix, 'harness', 'active.json'),
+    path.join(prefix, 'logs', 'install.log'),
+    path.join(home, 'logs', 'supervisor.log'),
+    path.join(home, 'logs', 'web.log'),
+  ]) {
+    try { parts.push(`--- ${file} ---\n${fs.readFileSync(file, 'utf8').slice(-4000)}`) } catch { parts.push(`--- ${file} (absent) ---`) }
+  }
+  try { parts.push(`--- supervisors ---\n${supervisorProcessIds(prefix).join(', ')}`) } catch { /* ignore */ }
+  return parts.join('\n')
+}
+
 async function waitForSupervisorRunning(stateFile, timeoutMs, label) {
   const deadline = Date.now() + timeoutMs
   let last
@@ -1000,9 +1015,13 @@ async function main() {
   ], { env, allowFailure: true, timeout: 240_000 })
   if (failedServiceUpdate.status === 0) throw new Error('windows-smoke: failing-service update unexpectedly succeeded')
   if (activeVersion(prefix) !== rollbackBase) {
-    throw new Error(`windows-smoke: failed-service update did not roll back to ${rollbackBase} (active ${String(activeVersion(prefix))})`)
+    throw new Error(`windows-smoke: failed-service update did not roll back to ${rollbackBase} (active ${String(activeVersion(prefix))})\n${serviceDiagnostics(prefix, home)}`)
   }
-  await waitForWeb(servicePort)
+  try {
+    await waitForWeb(servicePort, 60_000)
+  } catch (error) {
+    throw new Error(`${error instanceof Error ? error.message : String(error)}\n${serviceDiagnostics(prefix, home)}`)
+  }
   assertNoControlFiles(home, 'failed-service rollback')
   await assertSingleSupervisor(prefix, 'failed-service rollback')
   if (failedTreeNames(harness).length !== 0) throw new Error(`windows-smoke: failed-service rollback left failed trees: ${failedTreeNames(harness).join(', ')}`)
