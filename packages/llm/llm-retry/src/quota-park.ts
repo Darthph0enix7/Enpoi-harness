@@ -15,7 +15,7 @@
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import type { Agent, RequestErrorAction } from '@deepseek-ai/dsh-agent'
-import { createUserMessage, type LlmFailure } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, isPlanPeriodQuotaExceededError, type LlmFailure } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 
 /** Cordis plugin name. */
@@ -294,6 +294,9 @@ function failureHint(
   if (delayMs !== undefined && Number.isFinite(delayMs) && delayMs > 0) {
     return { delayMs, source: failure.providerRetryAfterSource ?? 'provider-reset' }
   }
+  // A billing-period plan allowance has no stated reset instant; a long local
+  // cooldown on the route/pool is not a park target to auto-retry against.
+  if (isPlanPeriodQuotaExceededError(failure.message)) return undefined
   // Structured credential-pool failure: its summary carries the soonest reset
   // epoch across identities. Only quota/rate-limit windows describe a reset
   // worth parking on; auth/subscription cooldowns are dead-key hygiene.

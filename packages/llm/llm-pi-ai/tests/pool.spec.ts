@@ -825,4 +825,30 @@ describe('plan allowance failures', () => {
     expect(classifyFailure('429 Your Vercel Token Pass 5-hour limit is used up.', { status: 429 })).toBe('QUOTA')
     expect(classifyFailure('403 This request requires an active Vercel Token Pass.', { status: 403 })).toBe('ENTITLEMENT')
   })
+
+  it('cools monthly plan exhaustion for the long billing-period window and clears it on success', () => {
+    const now = 10_000_000
+    const e = engine({ now: () => now })
+    const message = '403 Your Vercel Token Pass credits are used up until your next billing cycle.'
+    const recorded = e.recordFailure('p', 'k', 'm', 'QUOTA', message, 403, { category: 'quota' })
+    expect(recorded.cooldownUntil).toBe(now + 6 * 3600_000)
+    expect(e.cooldownRemaining('p', 'k', 'm')).toBe(6 * 3600_000)
+    e.recordSuccess('p', 'k', 'm')
+    expect(e.cooldownRemaining('p', 'k', 'm')).toBe(0)
+  })
+
+  it('parses a UTC reset instant from a 5-hour limit message when no header hint was supplied', () => {
+    const target = new Date(Date.now() + 2 * 60 * 60_000)
+    target.setUTCSeconds(0, 0)
+    const message = `Your Vercel Token Pass 5-hour limit is used up. Resets at ${target.toISOString()}`
+    const parsed = parseResetMs(message)
+    expect(parsed).toBeDefined()
+    expect(parsed!).toBeGreaterThan(60 * 60_000)
+    expect(parsed!).toBeLessThanOrEqual(3 * 60 * 60_000)
+  })
+
+  it('keeps entitlement wording distinct from monthly quota wording', () => {
+    expect(classifyFailure('403 This API key is scoped to Vercel Token Pass and can only be used with Token Pass models.', { status: 403 })).toBe('ENTITLEMENT')
+    expect(classifyFailure('403 Your Vercel Token Pass credits are used up until your next billing cycle.', { status: 403 })).toBe('QUOTA')
+  })
 })

@@ -35,6 +35,63 @@ it('returns the whole listing when the route includes nothing explicitly', async
   expect(await discoverModels(request, stored([]))).toHaveLength(2)
 })
 
+it('keeps the featured Vercel Token Pass models with their reasoning ladder', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+    object: 'list',
+    data: [
+      {
+        id: 'deepseek/deepseek-v4.1-flash',
+        context_window: 1_048_576,
+        max_tokens: 32_768,
+        modalities: { input: ['text', 'image', 'pdf'], output: ['text'] },
+        supported_parameters: ['max_tokens', 'tools', 'reasoning'],
+        reasoning_options: [
+          { type: 'toggle' },
+          { type: 'effort', values: ['none', 'low', 'high', 'max'] },
+        ],
+      },
+      {
+        id: 'zai/glm-5.3',
+        context_window: 1_000_000,
+        max_tokens: 1_000_000,
+        modalities: { input: ['text'], output: ['text'] },
+        supported_parameters: ['tools', 'reasoning'],
+        reasoning_options: [{ type: 'effort', values: ['low', 'high', 'max'] }],
+      },
+      { id: 'zai/glm-5.3-fast' },
+    ],
+  }), { headers: { 'content-type': 'application/json' } })))
+
+  const models = await discoverModels(
+    { provider: 'vercel-token-pass', baseURL: 'https://ai-gateway.vercel.sh/v1', api: 'openai-completions' },
+    stored(['deepseek/deepseek-v4.1-flash', 'zai/glm-5.3']),
+  )
+  expect(models).toEqual([
+    {
+      id: 'deepseek/deepseek-v4.1-flash',
+      name: 'deepseek/deepseek-v4.1-flash',
+      contextWindow: 1_048_576,
+      maxTokens: 32_768,
+      inputModalities: ['text', 'image', 'pdf'],
+      tools: true,
+      reasoning: true,
+      reasoningEfforts: { off: 'none', low: 'low', high: 'high', max: 'max' },
+      source: 'endpoint',
+    },
+    {
+      id: 'zai/glm-5.3',
+      name: 'zai/glm-5.3',
+      contextWindow: 1_000_000,
+      maxTokens: 1_000_000,
+      inputModalities: ['text'],
+      tools: true,
+      reasoning: true,
+      reasoningEfforts: { low: 'low', high: 'high', max: 'max' },
+      source: 'endpoint',
+    },
+  ])
+})
+
 it('stores the include list and leaves it absent on other routes', () => {
   const providers = LlmPiAi.Config({
     providers: {

@@ -503,6 +503,32 @@ describe('quota-park', () => {
     h.cleanup()
   })
 
+  it('does not park on a monthly billing-period plan allowance failure', async () => {
+    const h = harness()
+    const controller = new AbortController()
+    const session = fakeSession('root-monthly')
+    const agent = fakeAgent('root-monthly', session, controller)
+    h.agents.set(agent.id, agent)
+    const next = vi.fn(async () => undefined)
+    const result = await h.requestError(payload(agent, controller, failure({
+      code: 'QUOTA',
+      message: '403 Your Vercel Token Pass credits are used up until your next billing cycle.',
+      pool: {
+        category: 'quota',
+        scope: 'key',
+        resetAt: NOW + 6 * 3600_000,
+        attempts: [{ identity: 'k1', category: 'quota', detail: 'monthly allowance used up' }],
+      },
+    }), { provider: 'vercel-token-pass', model: 'zai/glm-5.3' }), next)
+    // The 6h cooldown is a local default, not a provider reset to park against.
+    expect(result).toBeUndefined()
+    expect(next).toHaveBeenCalledTimes(1)
+    expect(session.events.some(event => event.type === 'quota/parked')).toBe(false)
+    await vi.advanceTimersByTimeAsync(6 * 3600_000)
+    expect(session.events.some(event => event.type === 'quota/parked')).toBe(false)
+    h.cleanup()
+  })
+
   it('does not park on a pool auth cooldown reset', async () => {
     const h = harness()
     const controller = new AbortController()

@@ -1803,3 +1803,48 @@ describe('Windows home resolution preference', () => {
       .toBe(join('/users/home', '.dsh'))
   })
 })
+
+describe('Vercel Token Pass enrichment', () => {
+  it('maps vercel-token-pass to models.dev vercel for list-price cost and fallback metadata', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'dsh-vercel-pass-'))
+    directories.push(directory)
+    process.env.DSH_MODELS_DEV_PATH = writeFreshCatalog(directory, {
+      vercel: {
+        models: {
+          'zai/glm-5.3': {
+            name: 'GLM 5.3',
+            reasoning: true,
+            reasoning_options: [{ type: 'effort', values: ['low', 'high', 'max'] }],
+            modalities: { input: ['text'], output: ['text'] },
+            limit: { context: 1_000_000, output: 131_072 },
+            cost: { input: 1.4, output: 4.4, cache_read: 0.14 },
+          },
+        },
+      },
+    })
+    vi.resetModules()
+    const fresh = await import('../src/index.ts')
+    expect(fresh.DEFAULT_ROUTE_PROVIDER_MAP['vercel-token-pass']).toEqual(['vercel'])
+    const live = fresh.normalizeListingEntry({
+      id: 'zai/glm-5.3',
+      context_window: 1_000_000,
+      max_tokens: 131_072,
+      modalities: { input: ['text'], output: ['text'] },
+      supported_parameters: ['max_tokens', 'temperature', 'tools', 'reasoning'],
+      reasoning_options: [{ type: 'effort', values: ['low', 'high', 'max'] }],
+    })!
+    const merged = fresh.mergeConfiguredModels('vercel-token-pass', undefined, [live], undefined)
+    expect(merged.models).toHaveLength(1)
+    expect(merged.models[0]).toMatchObject({
+      id: 'zai/glm-5.3',
+      name: 'GLM 5.3',
+      contextWindow: 1_000_000,
+      maxTokens: 131_072,
+      input: ['text'],
+      tools: true,
+      reasoning: true,
+      reasoningEfforts: { low: 'low', high: 'high', max: 'max' },
+      cost: { input: 1.4, output: 4.4, cache_read: 0.14 },
+    })
+  })
+})

@@ -1240,6 +1240,46 @@ describe('mapStopReason / mapUsage', () => {
     }
   })
 
+  it('explains a monthly plan allowance failure in the user-facing message', () => {
+    const errorMessage = '403 {"error":{"message":"Your Vercel Token Pass credits are used up until your next billing cycle.","type":"no_providers_available"}}'
+    const mapped = mapStopReason(assistant({ stopReason: 'error', errorMessage }))
+    expect(mapped).toMatchObject({ kind: 'error', failure: { code: 'QUOTA' } })
+    if (mapped.kind !== 'error') throw new Error('expected error')
+    expect(mapped.failure.message).toContain('Your Vercel Token Pass credits are used up until your next billing cycle.')
+    expect(mapped.failure.message).toContain('usage allowance for this billing period is used up')
+  })
+
+  it('prefers the Retry-After header over a UTC reset phrase in the same error text', () => {
+    expect(mapStopReason(
+      assistant({
+        stopReason: 'error',
+        errorMessage: '429: {"error":{"message":"Your Vercel Token Pass 5-hour limit is used up. Resets at 2026-12-23T17:00:00Z.","type":"rate_limit_exceeded"}}',
+      }),
+      undefined,
+      { status: 429, retryAfterHeader: '18000' },
+    )).toMatchObject({
+      kind: 'error',
+      failure: { code: 'QUOTA', status: 429, providerRetryAfterMs: 18_000_000, providerRetryAfterSource: 'retry-after' },
+    })
+  })
+
+  it('uses the UTC reset phrase when no Retry-After header is captured', () => {
+    const resetAt = new Date(Date.now() + 2 * 60 * 60_000)
+    const stamp = resetAt.toISOString()
+    const mapped = mapStopReason(assistant({
+      stopReason: 'error',
+      errorMessage: `429: {"error":{"message":"Your Vercel Token Pass 5-hour limit is used up. Resets at ${stamp}.","type":"rate_limit_exceeded"}}`,
+    }))
+    expect(mapped).toMatchObject({
+      kind: 'error',
+      failure: { code: 'QUOTA', providerRetryAfterMs: expect.any(Number), providerRetryAfterSource: 'message:reset-time' },
+    })
+    if (mapped.kind === 'error') {
+      expect(mapped.failure.providerRetryAfterMs).toBeGreaterThan(60 * 60_000)
+      expect(mapped.failure.providerRetryAfterMs).toBeLessThan(3 * 60 * 60_000)
+    }
+  })
+
   it('maps live subscription-ended, expired-key, and retired-model wordings to their own classes', () => {
     const subscription = "permission_error: The OpenCode Go subscription for this API key's workspace has ended."
     expect(mapStopReason(assistant({ stopReason: 'error', errorMessage: subscription })))

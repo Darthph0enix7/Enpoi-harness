@@ -1778,6 +1778,22 @@ export function ProviderDetailPanel(props: ProviderDetailPanelProps): ReactNode 
 
   const isConfigured = keyState?.configured === true
   const poolIdentityCount = poolConfig?.identities?.length ?? 0
+  // Route-level plan usage (for example a subscription allowance read from the
+  // provider's credits endpoint) arrives as a status row keyed by the route id
+  // when the route has no explicit key pool.
+  const planUsage = poolIdentityCount === 0
+    ? poolStatusList.find(status => status.id === providerId)?.quota
+    : undefined
+  const planUsagePercent = planUsage?.remainingFraction === undefined || planUsage.remainingFraction === null
+    ? undefined
+    : Math.round(planUsage.remainingFraction * 100)
+  const planUsageReset = planUsage?.resetTime === undefined || planUsage.resetTime === null
+    ? undefined
+    : (() => {
+      const text = String(planUsage.resetTime)
+      const parsed = Date.parse(text)
+      return Number.isNaN(parsed) ? text : new Date(parsed).toISOString().replace('T', ' ').slice(0, 16) + ' UTC'
+    })()
   // Dashboard links for a non-heavy provider that declares one; the heavy card
   // (below) renders the heavy manifest's own detected/local dashboards.
   const heavyProvider = resolveHeavyManifest(providerId)
@@ -1807,6 +1823,13 @@ export function ProviderDetailPanel(props: ProviderDetailPanelProps): ReactNode 
                     {t('heavyDashboard')} ↗
                   </a>
                 ))}
+              </p>
+            )}
+            {(planUsagePercent !== undefined || planUsageReset !== undefined) && (
+              <p className={styles['detailSub']}>
+                {planUsagePercent !== undefined ? t('poolQuotaRemaining', { percent: planUsagePercent }) : null}
+                {planUsagePercent !== undefined && planUsageReset !== undefined ? ' • ' : null}
+                {planUsageReset !== undefined ? `${t('quotaResets')} ${planUsageReset}` : null}
               </p>
             )}
           </div>

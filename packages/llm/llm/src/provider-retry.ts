@@ -76,10 +76,15 @@ export function parseProviderRetryAfterHint(sources: ProviderRetryAfterSources):
     if (delay !== undefined) return delay
   }
   if (typeof sources.message === 'string') {
-    const textDelay = resetsInTextMs(sources.message)
-    if (textDelay !== undefined) {
-      const delayMs = clampMs(textDelay)
+    const relative = resetsInTextMs(sources.message)
+    if (relative !== undefined) {
+      const delayMs = clampMs(relative)
       if (delayMs !== undefined) return { delayMs, source: 'message:resets-in' }
+    }
+    const absolute = resetTimeTextMs(sources.message, now)
+    if (absolute !== undefined) {
+      const delayMs = clampMs(absolute)
+      if (delayMs !== undefined) return { delayMs, source: 'message:reset-time' }
     }
   }
   return undefined
@@ -236,6 +241,77 @@ export function resetsInTextMs(message: string): number | undefined {
   const first = /^(\d+(?:\.\d+)?\s*(?:milliseconds|millisecond|ms|months|month|weeks|week|days|day|hours|hour|hrs|hr|minutes|minute|mins|min|seconds|second|secs|sec|d|h|m|w|s)\b(?:\s+\d+(?:\.\d+)?\s*(?:days|day|hours|hour|hrs|hr|minutes|minute|mins|min|seconds|second|secs|sec|d|h|m|s)\b)*)/i.exec(tail.trimStart())
   if (first === null) return undefined
   return durationTextMs(first[1] ?? '')
+}
+
+/** Text immediately introducing a reset instant (`resets at`, `until`, `reset time:`). */
+// oxlint-disable-next-line @stylistic/max-len -- one readable reset anchor literal.
+const RESET_TIME_ANCHOR = /(?:(?<!cooldown\s)until|resets?|reset(?:ting)?(?:\s+time)?|available(?:\s+again)?|try\s+again)\s*(?:at|on|is|:)?\s*/i
+
+/** Month names used by RFC 2822 / HTTP-date reset instants. */
+// oxlint-disable-next-line @stylistic/max-len -- one readable RFC 2822 date literal.
+const RFC_DATE = /(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\s*,?\s*\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{4}[^\n]{0,20}/i
+
+/** ISO-8601 date-time with an explicit UTC marker or numeric offset. */
+const ISO_DATE = /\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?\s*(?:Z|[+-]\d{2}:?\d{2}|(?:UTC|GMT))?/i
+
+/** A bare clock time with an explicit UTC/GMT marker (`14:00`, `14:00:30`, `2:00 PM`). */
+const UTC_CLOCK = /(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(?:(am|pm)\s*)?(?:\(\s*)?(?:UTC|GMT)(?:\s*\))?/i
+
+/**
+ * Recover a reset delay from an absolute time phrase in provider error text.
+ * The exact wording is not standardized: providers write ISO-8601 (`2026-10-31T14:00:00Z`),
+ * RFC 2822 / HTTP-date (`Sat, 31 Oct 2026 14:00:00 GMT`), and human UTC clocks
+ * (`resets at 14:00 UTC`, `until 14:00:30 UTC`). Only times introduced by a
+ * reset/until/availability phrase count, so unrelated dates in an error are
+ * never mistaken for a reset. A bare clock time already past rolls to the next
+ * UTC day, matching the next daily occurrence.
+ * @param message - flattened provider error text.
+ * @param now - clock in epoch milliseconds; defaults to `Date.now`.
+ * @returns positive delay in milliseconds until the reset, or undefined when no reset time is stated.
+ */
+export function resetTimeTextMs(message: string, now = Date.now()): number | undefined {
+  const anchor = RESET_TIME_ANCHOR.exec(message)
+  if (anchor === null) return undefined
+  const tail = message.slice(anchor.index + anchor[0].length).trimStart()
+  const rfc = RFC_DATE.exec(tail)
+  if (rfc !== null) {
+    const parsed = Date.parse(rfc[0].trim())
+    if (!Number.isNaN(parsed)) return positiveDelay(parsed - now)
+  }
+  const iso = ISO_DATE.exec(tail)
+  if (iso !== null) {
+    let isoText = iso[0].trim()
+    if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(isoText)) {
+      // Explicit UTC/GMT suffix or a zone-less date-time stated as a reset is UTC.
+      isoText = isoText.replace(/\s+(?:UTC|GMT)$/i, '') + 'Z'
+    }
+    const parsed = Date.parse(isoText.replace(/\s+UTC$/i, 'Z'))
+    if (!Number.isNaN(parsed)) return positiveDelay(parsed - now)
+  }
+  const clock = UTC_CLOCK.exec(tail)
+  if (clock !== null) {
+    const hourRaw = Number.parseInt(clock[1] ?? '', 10)
+    const minute = Number.parseInt(clock[2] ?? '', 10)
+    const second = clock[3] === undefined ? 0 : Number.parseInt(clock[3], 10)
+    const meridiem = clock[4]?.toLowerCase()
+    let hour = hourRaw
+    if (meridiem !== undefined) {
+      if (hour < 1 || hour > 12) return undefined
+      hour = meridiem === 'pm' ? (hour % 12) + 12 : hour % 12
+    }
+    if (!Number.isFinite(hour) || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return undefined
+    const base = new Date(now)
+    const target = Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate(), hour, minute, second)
+    let delay = target - now
+    if (delay <= 0) delay += 86_400_000
+    return positiveDelay(delay)
+  }
+  return undefined
+}
+
+/** Keep only a positive delay. */
+function positiveDelay(delayMs: number): number | undefined {
+  return Number.isFinite(delayMs) && delayMs > 0 ? delayMs : undefined
 }
 
 /** Read one envelope's reset fields in precedence order. */

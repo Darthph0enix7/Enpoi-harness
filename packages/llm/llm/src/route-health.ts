@@ -297,6 +297,8 @@ export class RouteHealthLedger {
       readonly code?: string
       readonly providerRetryAfterMs?: number
       readonly resetAt?: number
+      /** Explicit cooldown when no reset instant or provider hint applies (e.g. a billing-period quota). */
+      readonly cooldownMs?: number
     } = {},
   ): boolean {
     this.recordClassified(provider, model, category, options)
@@ -312,6 +314,7 @@ export class RouteHealthLedger {
       readonly code?: string
       readonly providerRetryAfterMs?: number
       readonly resetAt?: number
+      readonly cooldownMs?: number
     },
   ): void {
     const key = `${provider}/${model}`
@@ -326,11 +329,15 @@ export class RouteHealthLedger {
     const resetAt = options.resetAt !== undefined && Number.isFinite(options.resetAt) && options.resetAt > at
       ? options.resetAt
       : undefined
+    const explicitCooldown = options.cooldownMs !== undefined
+      && Number.isFinite(options.cooldownMs) && options.cooldownMs >= 0
+      ? options.cooldownMs
+      : undefined
     const cooldown = resetAt !== undefined
       ? resetAt - at
       : (failureClass === 'rate_limit' || failureClass === 'quota') && hint !== undefined
         ? hint
-        : this.cooldownOf(failureClass)
+        : explicitCooldown ?? this.cooldownOf(failureClass)
     this.records.set(key, Object.freeze({
       provider,
       model,

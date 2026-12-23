@@ -1639,6 +1639,9 @@ function catalogCacheAgeMs(now, env = process.env, platform = process.platform) 
   }
 }
 var DEFAULT_ROUTE_PROVIDER_MAP = Object.freeze({
+  // A plan route that shares the gateway's list prices carries the gateway's
+  // models.dev metadata for cost and any undisclosed model facts.
+  "vercel-token-pass": ["vercel"],
   "opencode-go": ["opencode-go", "opencode"],
   "opencode": ["opencode", "opencode-go"],
   "antigravity": ["google", "anthropic"],

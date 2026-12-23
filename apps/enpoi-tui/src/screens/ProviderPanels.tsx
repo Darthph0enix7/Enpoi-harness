@@ -126,6 +126,31 @@ function cooldownLabel(status: ProviderPoolStatus | undefined, now: number): str
   return seconds >= 60 ? `cooling ${Math.ceil(seconds / 60)}m` : `cooling ${seconds}s`
 }
 
+/** Format a route-level quota reset instant as a UTC clock when it parses. */
+function planResetLabel(resetTime: string | number | null | undefined): string | undefined {
+  if (resetTime === undefined || resetTime === null) return undefined
+  const parsed = typeof resetTime === 'number' ? resetTime : Date.parse(resetTime)
+  if (!Number.isFinite(parsed)) return String(resetTime)
+  return `${new Date(parsed).toISOString().slice(0, 16).replace('T', ' ')} UTC`
+}
+
+/** One route-level plan usage row when the provider status reports quota without a pool. */
+function planUsageRow(status: ProviderPoolStatus | undefined): ActionRow | undefined {
+  const quota = status?.quota
+  if (quota === undefined) return undefined
+  const percent = quota.remainingFraction === undefined || quota.remainingFraction === null
+    ? undefined
+    : `${Math.round(quota.remainingFraction * 100)}% remaining`
+  const reset = planResetLabel(quota.resetTime)
+  if (percent === undefined && reset === undefined) return undefined
+  return {
+    id: 'plan-usage',
+    label: 'Plan usage',
+    detail: [percent, reset === undefined ? undefined : `resets ${reset}`].filter((part): part is string => part !== undefined).join(' · '),
+    tone: 'subtle',
+  }
+}
+
 /** The Web identity status pill reduced to text and a tone. */
 function identityState(identity: ProviderPoolIdentity, status: ProviderPoolStatus | undefined, now: number): { text: string; tone: ActionRow['tone'] } {
   if (identity.enabled === false) return { text: 'off', tone: 'subtle' }
@@ -551,6 +576,8 @@ export function ProviderDetailPanel({ provider, onClose, onChanged }: {
         { id: 'protocol', label: 'API protocol', detail: target.api ?? '(adapter default)', activate: () => { setChoiceIndex(Math.max(0, PROTOCOLS.findIndex(option => option.value === target.api))); setChoice({ title: `${target.provider} wire protocol`, hint: 'Same protocol presets as the Web custom-provider card.', options: PROTOCOLS, onPick: (value) => { setChoice(undefined); run(`protocol ${target.provider}`, () => setProviderField(target, 'api', value)) } }) } },
       )
     }
+    const planUsage = planUsageRow(statuses.find(candidate => candidate.id === target.provider))
+    if (planUsage !== undefined) out.push(planUsage)
     out.push(
       { id: 'test', label: 'Test connection', detail: 'llm/discoverModels · no secret stored', activate: () => beginDiscover(target) },
       { id: 'discover', label: 'Discover / refresh models', detail: 'provider-sync re-lists and persists the canonical membership', activate: () => beginSyncModels(target) },

@@ -2461,3 +2461,36 @@ it('refreshes against inherited base models instead of treating the user overlay
   const ops = mutate.mock.calls[0]?.[1] as Array<{ op: string; path: string[]; value: Array<{ id: string }> }>
   expect(ops[0]?.value.map(model => model.id)).toEqual(['server-b', 'base-a'])
 })
+
+it('shows route-level plan usage for a provider that has no key pool', async () => {
+  const provider = 'vercel-token-pass'
+  const ns = namespace(provider, MODELS)
+  const api = wire(ns)
+  ;(api.llm as unknown as { poolStatus: unknown }).poolStatus = vi.fn(async () => ({
+    ok: true as const,
+    value: [{
+      id: provider,
+      credentialRef: 'VERCEL_TOKEN_PASS_API_KEY',
+      cooldownUntil: 0,
+      consecutiveFailures: 0,
+      state: 'ready',
+      quota: {
+        remainingFraction: 0.5,
+        resetTime: '2026-12-23T17:00:00.000Z',
+        source: 'credits:token-pass-window',
+      },
+    }],
+  }))
+  render(<ProviderDetailPanel
+    row={row(provider)}
+    namespace={ns}
+    schema={settingsSchema}
+    api={api}
+    t={t}
+    readOnly={false}
+    onDelete={vi.fn()}
+    onSaved={vi.fn()}
+  />)
+  await waitFor(() => { expect(screen.getByText(/Quota remaining: 50%/)).toBeTruthy() })
+  expect(screen.getByText(/Resets in 2026-12-23 17:00 UTC/)).toBeTruthy()
+})

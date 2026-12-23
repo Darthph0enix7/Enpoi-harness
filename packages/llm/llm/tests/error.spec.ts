@@ -86,3 +86,23 @@ describe('isRequestSizeFailure', () => {
     expect(isRequestSizeFailure(circular)).toBe(false)
   })
 })
+
+describe('isPlanPeriodQuotaExceededError', () => {
+  it('recognizes an allowance that only resets at the next billing boundary', async () => {
+    const { isPlanPeriodQuotaExceededError, PLAN_QUOTA_COOLDOWN_MS } = await import('@deepseek-ai/dsh-llm')
+    for (const detail of [
+      'Your Vercel Token Pass credits are used up until your next billing cycle.',
+      'plan allowance is used up until the next billing period',
+      'monthly allowance exhausted',
+      'usage quota resets at the start of your next billing cycle',
+    ]) expect(isPlanPeriodQuotaExceededError(detail)).toBe(true)
+    // A short 5-hour/window limit or ordinary quota wording is not a billing-period allowance.
+    for (const detail of [
+      'Your Vercel Token Pass 5-hour limit is used up.',
+      'quota exhausted for this request',
+      'insufficient credits',
+      'rate limit reached',
+    ]) expect(isPlanPeriodQuotaExceededError(detail)).toBe(false)
+    expect(PLAN_QUOTA_COOLDOWN_MS).toBe(6 * 60 * 60_000)
+  })
+})

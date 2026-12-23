@@ -1124,3 +1124,78 @@ describe('pooled attempt executor reliability', () => {
     expect(server.requests).toHaveLength(6)
   })
 })
+
+describe('Vercel Token Pass pooled cooling through the adapter', () => {
+  const providers = (baseURL: string) => ({
+    'vercel-token-pass': {
+      api: 'openai-completions',
+      baseURL: `${baseURL}/v1`,
+      compat: { vercelGatewayRouting: { only: ['token-pass'] } },
+      models: [{ id: 'zai/glm-5.3', contextWindow: 1_000_000, maxTokens: 131_072 }],
+      pool: {
+        identities: [
+          { id: 'k1', credentialRef: 'KEY_A', priority: 1 },
+          { id: 'k2', credentialRef: 'KEY_B', priority: 2 },
+        ],
+      },
+    },
+  })
+
+  async function run(serverUrl: string, engine: PoolEngine): Promise<LlmError> {
+    const adapter = pooledAdapter(providers(serverUrl), engine, { KEY_A: 'key-a', KEY_B: 'key-b' })
+    try {
+      for await (const _chunk of adapter.stream({
+        provider: 'vercel-token-pass',
+        model: 'zai/glm-5.3',
+        messages: [],
+      })) { /* drain */ }
+    } catch (error: unknown) {
+      if (error instanceof LlmError) return error
+      throw error
+    }
+    throw new Error('expected the request to fail')
+  }
+
+  it('cools every key until the 5-hour reset given by Retry-After', async () => {
+    const body = JSON.stringify({
+      error: {
+        message: 'Your Vercel Token Pass 5-hour limit is used up. Resets at 2026-12-23T17:00:00Z.',
+        type: 'rate_limit_exceeded',
+      },
+    })
+    const server = await mockServer([
+      { status: 429, headers: { 'retry-after': '18000' }, body },
+      { status: 429, headers: { 'retry-after': '18000' }, body },
+    ])
+    const engine = await engineOf()
+    const error = await run(server.url, engine)
+    expect(error.failure).toMatchObject({
+      code: 'PROVIDER_POOL_EXHAUSTED',
+      providerRetryAfterMs: 18_000_000,
+      providerRetryAfterSource: 'retry-after',
+    })
+    expect(error.failure.pool).toMatchObject({ category: 'quota' })
+    expect(engine.cooldownRemaining('vercel-token-pass', 'k1', 'zai/glm-5.3')).toBeGreaterThan(17_999_000)
+    expect(engine.cooldownRemaining('vercel-token-pass', 'k2', 'zai/glm-5.3')).toBeGreaterThan(17_999_000)
+  })
+
+  it('cools every key for the long billing-period window on the 403 monthly exhaustion', async () => {
+    const body = JSON.stringify({
+      error: {
+        message: 'Your Vercel Token Pass credits are used up until your next billing cycle.',
+        type: 'no_providers_available',
+      },
+    })
+    const server = await mockServer([
+      { status: 403, body },
+      { status: 403, body },
+    ])
+    const engine = await engineOf()
+    const error = await run(server.url, engine)
+    expect(error.failure.code).toBe('PROVIDER_POOL_EXHAUSTED')
+    expect(error.failure.pool).toMatchObject({ category: 'quota' })
+    expect(error.failure.message).toContain('usage allowance for this billing period is used up')
+    expect(engine.cooldownRemaining('vercel-token-pass', 'k1', 'zai/glm-5.3')).toBeGreaterThan(6 * 3600_000 - 5_000)
+    expect(engine.cooldownRemaining('vercel-token-pass', 'k2', 'zai/glm-5.3')).toBeGreaterThan(6 * 3600_000 - 5_000)
+  })
+})

@@ -260,6 +260,42 @@ export function isQuotaExceededError(detail: string): boolean {
 }
 
 /**
+ * Default cooldown for a plan-period allowance that is used up with no stated
+ * reset instant: six hours, matching the long account-state cooldowns the
+ * credential pools and route-health ledger already use for subscription,
+ * entitlement, and expired-credential failures. A later successful request
+ * clears it.
+ */
+export const PLAN_QUOTA_COOLDOWN_MS = 6 * 60 * 60_000
+
+/**
+ * Provider-neutral explanation carried for a plan-period allowance failure:
+ * the plan's monthly allowance is spent and only the next billing period
+ * restores it. Generic wording, no vendor name.
+ */
+export const PLAN_QUOTA_EXPLANATION =
+  "the plan's usage allowance for this billing period is used up;"
+  + ' it resets at the start of the next billing period.'
+
+/**
+ * Recognize wording that names a plan's billing-period allowance rather than a
+ * short request window: the allowance is used up until the next billing period,
+ * or a monthly/billing-period quota is exhausted. A 5-hour or per-minute limit
+ * stays rate/quota vocabulary and is not matched here.
+ * @param detail - provider error code/type/message text joined into one string.
+ * @returns true when the detail identifies a billing-period plan allowance exhaustion.
+ */
+export function isPlanPeriodQuotaExceededError(detail: string): boolean {
+  // oxlint-disable-next-line @stylistic/max-len -- one readable billing-period quota phrase literal.
+  const periodQuotaUsed = /\b(?:monthly|billing[\s_-]+period)\s+(?:allowance|quota|credits?|usage[\s_-]+limit)\b[^\n]{0,60}\b(?:used\s+up|exhausted|reached|exceeded)\b/i
+  // oxlint-disable-next-line @stylistic/max-len -- one readable billing-period quota reset phrase literal.
+  const periodQuotaResets = /\b(?:monthly|billing[\s_-]+period)\s+(?:allowance|quota|credits?)\b[^\n]{0,60}\b(?:resets?|renews?)\b/i
+  return /\bnext\s+billing\s+(?:cycle|period)\b/i.test(detail)
+    || periodQuotaUsed.test(detail)
+    || periodQuotaResets.test(detail)
+}
+
+/**
  * Render a thrown value with its full `cause` chain and AggregateError
  * members, so transport wrappers like undici's `TypeError: fetch failed`
  * surface the underlying failure instead of masking it. Plain structured

@@ -5,6 +5,7 @@ import LlmRuntime, {
   DEFAULT_ROUTE_HEALTH_POLICY,
   EMPTY_RESPONSE_CODE,
   LlmAdapter,
+  PLAN_QUOTA_COOLDOWN_MS,
   resolveRouteHealthPolicy,
   RouteHealthLedger,
   type GenerateOptions,
@@ -176,6 +177,20 @@ describe('RouteHealthLedger', () => {
     expect(health.snapshot().find(entry => entry.provider === 'q')).toMatchObject({
       class: 'quota', coolingUntil: POLICY.subscriptionCooldownMs,
     })
+  })
+
+  it('applies a long cooldown to a plan-period quota and clears it on success', () => {
+    const health = ledger(() => 1_000)
+    expect(health.recordCategory('plan', 'm', 'quota', {
+      code: 'QUOTA', cooldownMs: PLAN_QUOTA_COOLDOWN_MS,
+    })).toBe(true)
+    expect(health.snapshot()[0]).toMatchObject({
+      provider: 'plan', model: 'm', class: 'quota', code: 'QUOTA',
+      coolingUntil: 1_000 + PLAN_QUOTA_COOLDOWN_MS,
+    })
+    // A later successful request clears it.
+    expect(health.recordSuccess('plan', 'm')).toBe(true)
+    expect(health.snapshot()).toEqual([])
   })
 
   it('ignores failure codes that carry no cooldown', () => {
