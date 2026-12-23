@@ -3589,6 +3589,7 @@ function apply(ctx2, _config = {}, seams = {}) {
         },
         ...attempt?.modelCall === true ? { modelCall: true } : { modelCall: false },
         ...options.resetAt === void 0 ? {} : { resetAt: options.resetAt },
+        ...attempt?.refusedSurfaceKey === void 0 ? {} : { surfaceKey: attempt.refusedSurfaceKey },
         ...attempt?.startedAt === void 0 ? {} : { durationMs: Math.max(0, now() - attempt.startedAt) }
       });
     }
@@ -4045,6 +4046,7 @@ function apply(ctx2, _config = {}, seams = {}) {
           plannerInputChars: plannerRequestChars(input)
         });
         if (projection.reductionChars <= 0 || !evaluation.ok) {
+          attempt.refusedSurfaceKey = surfaceKeyOf(attached, mcpRows, existing, prepared.snapshot);
           throw new PlanRefusal(
             `automatic plan refused: projected tool schema reduction ${String(Math.round(projection.reductionChars))} chars does not reduce the surface enough to pay back its cost (${evaluation.reason}; saving ${String(Math.round(evaluation.expectedSavingTokens))} tokens vs cost ${String(Math.round(evaluation.totalCostTokens))} tokens)`
           );
@@ -4366,7 +4368,8 @@ function apply(ctx2, _config = {}, seams = {}) {
           );
           return { ok: false, changed: false, summary: "", reason, notice: "" };
         }
-        reportFailure("failed", reason, agent.session, attempt);
+        const refused = attempt.refusedSurfaceKey !== void 0;
+        reportFailure(refused ? "refused" : "failed", reason, agent.session, attempt, { quiet: refused });
         return { ok: false, changed: false, summary: "", reason, notice: "" };
       }
     } finally {

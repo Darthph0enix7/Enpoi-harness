@@ -211,6 +211,8 @@ function surfaceKeyOf(
 }
 
 interface AttemptState {
+  /** Tool-list key of a plan refused on payback: the next automatic run skips until the list changes. */
+  refusedSurfaceKey?: string
   readonly trigger: string
   before?: ToolStats
   after?: ToolStats
@@ -518,6 +520,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
         }),
         ...(attempt?.modelCall === true ? { modelCall: true } : { modelCall: false }),
         ...(options.resetAt === undefined ? {} : { resetAt: options.resetAt }),
+        ...(attempt?.refusedSurfaceKey === undefined ? {} : { surfaceKey: attempt.refusedSurfaceKey }),
         ...(attempt?.startedAt === undefined ? {} : { durationMs: Math.max(0, now() - attempt.startedAt) }),
       })
     }
@@ -1022,6 +1025,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
           plannerInputChars: plannerRequestChars(input),
         })
         if (projection.reductionChars <= 0 || !evaluation.ok) {
+          attempt.refusedSurfaceKey = surfaceKeyOf(attached, mcpRows, existing, prepared.snapshot)
           throw new PlanRefusal(
             `automatic plan refused: projected tool schema reduction ${String(Math.round(projection.reductionChars))} chars does not reduce the surface enough to pay back its cost (${evaluation.reason}; saving ${String(Math.round(evaluation.expectedSavingTokens))} tokens vs cost ${String(Math.round(evaluation.totalCostTokens))} tokens)`,
           )
@@ -1348,7 +1352,9 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
           )
           return { ok: false, changed: false, summary: '', reason, notice: '' }
         }
-        reportFailure('failed', reason, agent.session, attempt)
+        // A payback refusal is the gate working, not a fault to report.
+        const refused = attempt.refusedSurfaceKey !== undefined
+        reportFailure(refused ? 'refused' : 'failed', reason, agent.session, attempt, { quiet: refused })
         return { ok: false, changed: false, summary: '', reason, notice: '' }
       }
     } finally {

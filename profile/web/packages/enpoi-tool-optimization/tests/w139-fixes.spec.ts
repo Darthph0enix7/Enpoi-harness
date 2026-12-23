@@ -398,6 +398,26 @@ describe('W139 point 2: automatic plan must reduce the schema before apply', () 
     expect(last.reason).toMatch(/pay back|does not reduce/i)
   })
 
+  it('does not pay for the planner again after a refused plan while the tool list is unchanged', async () => {
+    const h = await mount({
+      document: { toolOptimization: { minSchemaChars: 100, cooldownMs: 0 } },
+      extraTools: [...bigFleetTools(12_500), ...bigDebugTools(30_000)],
+      planner: async () => JSON.stringify({ attach: ['debug'], note: 'bigger surface' }),
+    })
+    const root = rootSession('plan-refused-once', h.clock)
+    h.addAgent(root)
+    seedMeasuredHistory(root, { requests: 50, promptTokens: 1_000, outputTokens: 10 })
+    h.attachedRef.attached = ['fleet']
+    h.emit(root, 'tool-groups/change', { attached: ['fleet'] })
+    h.emit(root, 'compaction/end', { compactionId: 'f1' })
+    await h.flush()
+    expect(h.plannerCalls).toHaveLength(1)
+    seedMeasuredHistory(root, { requests: 50, promptTokens: 1_000, outputTokens: 10 })
+    h.emit(root, 'compaction/end', { compactionId: 'f2' })
+    await h.flush()
+    expect(h.plannerCalls).toHaveLength(1)
+  })
+
   it('still applies an automatic plan that reduces the schema enough to pay back', async () => {
     const h = await mount({
       document: { toolOptimization: { minSchemaChars: 100, cooldownMs: 0 } },
