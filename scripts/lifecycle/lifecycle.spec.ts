@@ -894,6 +894,19 @@ describe('supervisor', () => {
     handle.stop()
   })
 
+  it('resolves the active tree at spawn time so a restart after rollback uses the old version', () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const home = join(root, 'home')
+    mkdirSync(join(prefix, 'harness'), { recursive: true })
+    writeFileSync(join(prefix, 'harness', 'active.json'), JSON.stringify({ version: '1.0.0', dir: '1.0.0' }))
+    const first = supervisorMod.resolveSupervisorChildSpecs({ prefix, home, port: 3080, profile: 'web', trustedHosts: [], env: {}, childEnv: {}, workers: [], worker: false })
+    expect(first[0].args[0]).toBe(join(prefix, 'harness', '1.0.0', 'apps', 'cli', 'lib', 'bin.js'))
+    writeFileSync(join(prefix, 'harness', 'active.json'), JSON.stringify({ version: '2.0.0', dir: '2.0.0' }))
+    const second = supervisorMod.resolveSupervisorChildSpecs({ prefix, home, port: 3080, profile: 'web', trustedHosts: [], env: {}, childEnv: {}, workers: [], worker: false })
+    expect(second[0].args[0]).toBe(join(prefix, 'harness', '2.0.0', 'apps', 'cli', 'lib', 'bin.js'))
+  })
+
   it('allows only one supervisor instance per home', () => {
     const root = scratch()
     const home = join(root, 'home')

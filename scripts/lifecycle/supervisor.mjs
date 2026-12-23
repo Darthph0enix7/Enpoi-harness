@@ -469,6 +469,41 @@ function optionsHost(supervisor) {
   return supervisor.hostOverride ?? process.env.COMPUTERNAME ?? process.env.HOSTNAME ?? ''
 }
 
+/** Resolve child specs from the current active pointer (called on every spawn). */
+export function resolveSupervisorChildSpecs(options) {
+  const active = readJson(path.join(options.prefix, 'harness', 'active.json'))
+  const versionDir = active?.dir ?? active?.version ?? 'current'
+  const tree = path.join(options.prefix, 'harness', versionDir)
+  const binPath = path.join(tree, 'apps', 'cli', 'lib', 'bin.js')
+  const specs = options.worker === true
+    ? [{
+        name: 'worker',
+        args: [binPath, '--profile', 'worker', '--patch', path.join(options.home, 'worker.overlay.yml'), '--peer-port', String(options.port ?? 3080)],
+        env: {
+          ...(options.env ?? process.env),
+          ...(options.childEnv ?? {}),
+          DSH_HOME: options.home,
+          DSH_WORKER_HOME: options.home,
+          DSH_WORKER_SOURCE_HOME: options.workerSourceHome ?? '',
+          DSH_PERMISSION_MODE: 'workspace-write',
+        },
+      }]
+    : resolveChildSpecs({
+        bin: binPath,
+        port: options.port,
+        profile: options.profile ?? 'web',
+        trustedHosts: options.trustedHosts ?? [],
+        env: options.env ?? process.env,
+        childEnv: options.childEnv ?? {},
+        workers: options.workers ?? [],
+      })
+  for (const spec of specs) {
+    if (typeof options.onData === 'function') spec.onData = options.onData
+    spec.stdio = ['ignore', 'pipe', 'pipe']
+  }
+  return specs
+}
+
 /**
  * Entrypoint for the supervisor process (`cli.mjs supervisor`).
  * Reads the active tree, install state trusted hosts and recorded workers,
@@ -481,9 +516,6 @@ export function runSupervisor(argv = process.argv.slice(2), options = {}) {
   const statePath = path.join(prefix, 'harness', 'install-state.json')
   const state = readJson(statePath) ?? {}
   const home = dshHome || state.dshHome
-  const active = readJson(path.join(prefix, 'harness', 'active.json'))
-  const versionDir = active?.dir ?? active?.version ?? 'current'
-  const tree = path.join(prefix, 'harness', versionDir)
   const port = Number(args.port ?? state.webPort ?? 3080)
   const trustedHosts = state.tailnet?.enabled === true ? (state.tailnet.trustedHosts ?? []) : []
   const logsDir = path.join(home, 'logs')
@@ -505,32 +537,19 @@ export function runSupervisor(argv = process.argv.slice(2), options = {}) {
     DSH_HOME: home,
     PATH: `${path.dirname(process.execPath)}${path.delimiter}${path.join(prefix, 'bin')}${path.delimiter}${process.env.PATH ?? ''}`,
   }
-  const binPath = path.join(tree, 'apps', 'cli', 'lib', 'bin.js')
-  const specs = args.worker === true
-    ? [{
-        name: 'worker',
-        args: [binPath, '--profile', 'worker', '--patch', path.join(home, 'worker.overlay.yml'), '--peer-port', String(port)],
-        env: {
-          ...childEnv,
-          DSH_HOME: home,
-          DSH_WORKER_HOME: home,
-          DSH_WORKER_SOURCE_HOME: state.dshHome ? path.join(state.dshHome, 'profiles', 'web') : '',
-          DSH_PERMISSION_MODE: 'workspace-write',
-        },
-      }]
-    : resolveChildSpecs({
-        bin: binPath,
-        port,
-        profile: args.profile ?? 'web',
-        trustedHosts,
-        env: childEnv,
-        childEnv: { DSH_HOME: home },
-        workers: state.workers ?? [],
-      })
-  for (const spec of specs) {
-    spec.onData = (chunk) => webLog.write(chunk)
-    spec.stdio = ['ignore', 'pipe', 'pipe']
-  }
+  const specsForSpawn = () => resolveSupervisorChildSpecs({
+    prefix,
+    home,
+    port,
+    profile: args.profile ?? 'web',
+    trustedHosts,
+    env: childEnv,
+    childEnv: { DSH_HOME: home },
+    workers: state.workers ?? [],
+    worker: args.worker === true,
+    workerSourceHome: state.dshHome ? path.join(state.dshHome, 'profiles', 'web') : '',
+    onData: (chunk) => webLog.write(chunk),
+  })
   let handle
   const finish = (code = 0) => {
     if (handle !== undefined) handle.stop()
@@ -542,7 +561,7 @@ export function runSupervisor(argv = process.argv.slice(2), options = {}) {
     home,
     port,
     profile: args.profile ?? 'web',
-    childSpecs: specs,
+    childSpecs: specsForSpawn,
     log: (line) => supervisorLog.write(`${line}\n`),
     onStopped: () => finish(0),
   })
