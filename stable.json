@@ -1,8 +1,19 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-23T15:20:18.185Z",
+  "generatedAt": "2026-12-23T22:58:18.337Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.75",
+      "commit": "16c98b8",
+      "releasedAt": "2026-12-23T21:31:49.000Z",
+      "notes": [
+        "fix(update): restore profile plugins before the old version restarts on Windows",
+        "fix(update): put profile plugins back when an update fails",
+        "fix(sidebar): keep loading until every open workspace shows its sessions",
+        "fix(update): rebuild edited profile plugins with an esbuild that actually runs"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.74",
       "commit": "8ad3e80",
@@ -664,15 +675,6 @@
         "test: give real-subprocess fixtures a host-aware timeout budget",
         "test(ui-account-notifications): compose the Desktop client",
         "test(ui-theme): document the fork's style-contract exemption set"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.28",
-      "commit": "4d2e7d6",
-      "releasedAt": "2026-12-09T10:51:03.000Z",
-      "notes": [
-        "fix(release): number releases by highest existing tag + 1, never by count",
-        "fix(web): never mount the peer Remote in the Client assembly (boot hung on 'Loading plugins…'); release smoke boots the client in Chrome"
       ]
     }
   ]
