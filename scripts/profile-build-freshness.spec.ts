@@ -253,6 +253,26 @@ describe.skipIf(win32)('profile plugin bundle freshness', () => {
     expect(readFileSync(join(f.packageDir, 'src', backups[0] ?? ''), 'utf8')).toBe(edited)
   })
 
+  it('uses the native esbuild when the release launcher beside it is broken', () => {
+    const f = fixture()
+    rmSync(f.esbuild)
+    // esbuild replaces its JavaScript entry with the native program after pnpm
+    // wrote the launcher, so the launcher hands a native program to node.
+    const harness = join(f.root, 'harness')
+    const store = join(harness, 'node_modules/.pnpm/node_modules')
+    mkdirSync(join(store, '.bin'), { recursive: true })
+    writeFileSync(join(store, '.bin/esbuild'), '#!/bin/sh\necho "SyntaxError: Invalid or unexpected token" >&2\nexit 1\n')
+    chmodSync(join(store, '.bin/esbuild'), 0o755)
+    mkdirSync(join(store, 'esbuild/bin'), { recursive: true })
+    writeFileSync(join(store, 'esbuild/bin/esbuild'), fakeEsbuild)
+    chmodSync(join(store, 'esbuild/bin/esbuild'), 0o755)
+
+    const result = runBuild(f, { HARNESS_ROOT: harness })
+    expect(result.stdout).toContain('OK   enpoi-one')
+    expect(result.status).toBe(0)
+    expect(invocations(f)).toHaveLength(1)
+  })
+
   it('still fails without esbuild when the prebuilt bundle itself is not verified', () => {
     const f = fixture()
     const shipped = shippedMirror(f)

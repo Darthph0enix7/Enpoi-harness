@@ -121,25 +121,30 @@ if [ -n "${ESBUILD_BIN:-}" ]; then
     echo "FAIL ESBUILD_BIN is not a file: $ESBUILD_BIN" >&2
     exit 1
   fi
-elif [ -x "$PROFILE_ROOT/node_modules/.bin/esbuild" ]; then
-  ESBUILD_CMD=("$PROFILE_ROOT/node_modules/.bin/esbuild")
-elif [ -n "${HARNESS_ROOT:-}" ] && [ -x "$HARNESS_ROOT/node_modules/.bin/esbuild" ]; then
-  ESBUILD_CMD=("$HARNESS_ROOT/node_modules/.bin/esbuild")
-# pnpm's hoisted fallback store: the release workflow installs only the root
-# workspace, so profile-local bins are absent on the runner; the root store
-# still links every hoisted bin (esbuild ships as a vite/vitest dependency).
-elif [ -n "${HARNESS_ROOT:-}" ] && [ -x "$HARNESS_ROOT/node_modules/.pnpm/node_modules/.bin/esbuild" ]; then
-  ESBUILD_CMD=("$HARNESS_ROOT/node_modules/.pnpm/node_modules/.bin/esbuild")
-elif [ -x "$PROFILE_ROOT/../../harness/current/node_modules/.bin/esbuild" ]; then
-  ESBUILD_CMD=("$PROFILE_ROOT/../../harness/current/node_modules/.bin/esbuild")
-elif [ -f "$PROFILE_ROOT/node_modules/esbuild/bin/esbuild" ]; then
-  ESBUILD_CMD=("$NODE_BIN" "$PROFILE_ROOT/node_modules/esbuild/bin/esbuild")
-elif [ -n "${HARNESS_ROOT:-}" ] && [ -f "$HARNESS_ROOT/node_modules/esbuild/bin/esbuild" ]; then
-  ESBUILD_CMD=("$NODE_BIN" "$HARNESS_ROOT/node_modules/esbuild/bin/esbuild")
-elif [ -f "$PROFILE_ROOT/../../harness/current/node_modules/esbuild/bin/esbuild" ]; then
-  ESBUILD_CMD=("$NODE_BIN" "$PROFILE_ROOT/../../harness/current/node_modules/esbuild/bin/esbuild")
-elif command -v esbuild >/dev/null 2>&1; then
-  ESBUILD_CMD=("$(command -v esbuild)")
+else
+  # A candidate counts only when it runs: esbuild swaps its JavaScript entry for
+  # the native program after pnpm wrote the launcher, and such a launcher hands
+  # a native program to node. pnpm's hoisted store is covered too, because the
+  # release workflow installs only the root workspace.
+  for esbuild_root in "$PROFILE_ROOT" "${HARNESS_ROOT:-}" "$PROFILE_ROOT/../../harness/current"; do
+    [ -n "$esbuild_root" ] || continue
+    for esbuild_rel in .bin/esbuild esbuild/bin/esbuild \
+      .pnpm/node_modules/.bin/esbuild .pnpm/node_modules/esbuild/bin/esbuild; do
+      candidate="$esbuild_root/node_modules/$esbuild_rel"
+      [ -f "$candidate" ] || continue
+      if [ -x "$candidate" ] && "$candidate" --version >/dev/null 2>&1; then
+        ESBUILD_CMD=("$candidate")
+        break 2
+      fi
+      if "$NODE_BIN" "$candidate" --version >/dev/null 2>&1; then
+        ESBUILD_CMD=("$NODE_BIN" "$candidate")
+        break 2
+      fi
+    done
+  done
+  if [ ${#ESBUILD_CMD[@]} -eq 0 ] && command -v esbuild >/dev/null 2>&1; then
+    ESBUILD_CMD=("$(command -v esbuild)")
+  fi
 fi
 
 # Compiler identity is recorded with each built bundle. A verify run compares
