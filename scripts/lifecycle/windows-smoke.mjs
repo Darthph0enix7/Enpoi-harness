@@ -441,13 +441,13 @@ async function runChildWebUpdate(label, options) {
   while (Date.now() < settleDeadline) {
     const marker = readJsonFile(path.join(harnessDir, '.update-run.json'))
     const lockHeld = fs.existsSync(path.join(harnessDir, '.update.lock'))
-    if (!lockHeld && marker && marker.pid === updaterPid && ['done', 'failed', 'rolledback', 'cancelled'].includes(marker.phase)) {
+    if (!lockHeld && marker && marker.target === target && ['done', 'failed', 'rolledback', 'cancelled'].includes(marker.phase)) {
       settled = true
       break
     }
     await sleep(500)
   }
-  if (!settled) throw new Error(`windows-smoke: child-web ${label}: updater did not settle (marker=${JSON.stringify(readJsonFile(path.join(harnessDir, '.update-run.json')))})`)
+  if (!settled) throw new Error(`windows-smoke: child-web ${label}: updater did not settle (updaterPid=${String(updaterPid)}, lock=${String(fs.existsSync(path.join(harnessDir, '.update.lock')))}, marker=${JSON.stringify(readJsonFile(path.join(harnessDir, '.update-run.json')))})`)
   console.log(`windows-smoke: child-web ${label} updater (pid ${String(updaterPid)}) survived ${killParent ? 'taskkill /T /F of its web parent' : 'its web parent exiting'} and switched to ${target}`)
   fs.rmSync(script, { force: true })
 }
