@@ -14,6 +14,9 @@
  * @module dsh-llm-pi-ai/plan-usage
  */
 
+import { isPlanPeriodQuotaExceededError } from '@deepseek-ai/dsh-llm'
+import type { StreamChunk } from '@deepseek-ai/dsh-llm'
+
 /** Normalized quota facts a plan-usage probe returns. */
 export interface PlanUsageQuota {
   /** Remaining share of the active window or monthly allowance, 0–1, when computable. */
@@ -146,4 +149,52 @@ export async function probePlanUsage(probe: PlanUsageProbe): Promise<PlanUsageQu
     return undefined
   }
   return readTokenPassQuota(body)
+}
+
+/** Budget for the reset lookup, short because a failed request is waiting on it. */
+const RESET_LOOKUP_TIMEOUT_MS = 3_000
+
+/**
+ * Add the exact reset to a used-up billing-period allowance. The provider's
+ * error names no reset time, but its usage endpoint does. Every other chunk
+ * passes through untouched, and a failed lookup leaves the failure as it was.
+ * @param chunks - one attempt's stream.
+ * @param route - endpoint, routing switches, and headers of the route.
+ * @param apiKey - credential the attempt used.
+ * @returns the same stream, with the reset on such a failure.
+ */
+export async function* withPlanReset(
+  chunks: AsyncIterable<StreamChunk>,
+  route: { readonly baseURL?: string; readonly compat?: unknown; readonly headers?: Readonly<Record<string, string>> },
+  apiKey: string | undefined,
+): AsyncGenerator<StreamChunk> {
+  for await (const chunk of chunks) {
+    if (chunk.type !== 'finish' || chunk.reason.kind !== 'error'
+      || chunk.reason.failure.providerRetryAfterMs !== undefined
+      || apiKey === undefined || route.baseURL === undefined
+      || !isPlanPeriodQuotaExceededError(chunk.reason.failure.message)
+      || !hasVercelCreditsProbe(route)) {
+      yield chunk
+      continue
+    }
+    const usage = await probePlanUsage({
+      baseURL: route.baseURL,
+      apiKey,
+      timeoutMs: RESET_LOOKUP_TIMEOUT_MS,
+      ...route.headers === undefined ? {} : { headers: route.headers },
+    }).catch(() => undefined)
+    // Only the month's own reset answers this failure, not the 5-hour window's.
+    const delayMs = usage?.source === 'credits:token-pass' && usage.resetTime !== undefined
+      ? Date.parse(usage.resetTime) - Date.now()
+      : 0
+    yield delayMs > 0
+      ? {
+        ...chunk,
+        reason: {
+          ...chunk.reason,
+          failure: { ...chunk.reason.failure, providerRetryAfterMs: delayMs, providerRetryAfterSource: 'plan-usage' },
+        },
+      }
+      : chunk
+  }
 }

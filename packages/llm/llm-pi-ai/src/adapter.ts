@@ -110,6 +110,7 @@ import type { PiReplayTarget } from './replay.ts'
 import type { PiAiRequestHeaderContext } from './types.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { captureResponse } from './response-capture.ts'
+import { withPlanReset } from './plan-usage.ts'
 import { toStreamChunks } from './stream.ts'
 import { bindThinkingToPrefix } from './prefix-binding.ts'
 import type { PrefixDigests } from './prefix-binding.ts'
@@ -894,10 +895,10 @@ export class PiAiAdapter extends LlmAdapter {
           },
           activitySignal: signal,
         })
-        return toStreamChunks(snapshot.models.streamSimple(model, sentContext, {
+        return withPlanReset(toStreamChunks(snapshot.models.streamSimple(model, sentContext, {
           ...attemptOptions(apiKeyOverride, identityId, capture.fetch),
           signal,
-        }), model.contextWindow, signal, model.id, capture.facts, responseDigest)[Symbol.asyncIterator]()
+        }), model.contextWindow, signal, model.id, capture.facts, responseDigest), profile, apiKeyOverride)
       }
 
       // Pool rotation is internal to one stream settlement. Only the identity
@@ -1510,14 +1511,14 @@ export class PiAiAdapter extends LlmAdapter {
         ...attemptOptions(apiKey, undefined, capture.fetch),
         signal: watchdog.signal,
       })
-      const iterator = toStreamChunks(
+      const iterator = withPlanReset(toStreamChunks(
         events,
         model.contextWindow,
         options.signal,
         model.id,
         capture.facts,
         responseDigest,
-      )[Symbol.asyncIterator]()
+      ), profile, apiKey)
       let exhausted = false
       try {
         while (true) {

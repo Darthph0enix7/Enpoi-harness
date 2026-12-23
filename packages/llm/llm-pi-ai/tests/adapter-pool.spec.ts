@@ -1188,7 +1188,9 @@ describe('Vercel Token Pass pooled cooling through the adapter', () => {
     })
     const server = await mockServer([
       { status: 403, body },
+      { status: 404, body: '{}' },
       { status: 403, body },
+      { status: 404, body: '{}' },
     ])
     const engine = await engineOf()
     const error = await run(server.url, engine)
@@ -1197,5 +1199,32 @@ describe('Vercel Token Pass pooled cooling through the adapter', () => {
     expect(error.failure.message).toContain('usage allowance for this billing period is used up')
     expect(engine.cooldownRemaining('vercel-token-pass', 'k1', 'zai/glm-5.3')).toBeGreaterThan(6 * 3600_000 - 5_000)
     expect(engine.cooldownRemaining('vercel-token-pass', 'k2', 'zai/glm-5.3')).toBeGreaterThan(6 * 3600_000 - 5_000)
+  })
+
+  it('uses the exact monthly reset from the usage endpoint when the 403 states none', async () => {
+    const body = JSON.stringify({
+      error: {
+        message: 'Your Vercel Token Pass credits are used up until your next billing cycle.',
+        type: 'no_providers_available',
+      },
+    })
+    const resetsAt = new Date(Date.now() + 10 * 24 * 3600_000).toISOString()
+    const credits = JSON.stringify({ token_pass: {
+      granted: '5', remaining: '0', resets_at: resetsAt,
+      window: { limit: '1', used: '0', started_at: null, resets_at: null },
+    } })
+    const server = await mockServer([
+      { status: 403, body },
+      { status: 200, body: credits },
+      { status: 403, body },
+      { status: 200, body: credits },
+    ])
+    const engine = await engineOf()
+    const error = await run(server.url, engine)
+    expect(server.paths.filter(path => path === '/v1/credits')).toHaveLength(2)
+    expect(error.failure.providerRetryAfterSource).toBe('plan-usage')
+    expect(error.failure.providerRetryAfterMs).toBeGreaterThan(10 * 24 * 3600_000 - 60_000)
+    // A pooled key is retried at least daily, whatever the stated reset.
+    expect(engine.cooldownRemaining('vercel-token-pass', 'k1', 'zai/glm-5.3')).toBeGreaterThan(24 * 3600_000 - 60_000)
   })
 })
