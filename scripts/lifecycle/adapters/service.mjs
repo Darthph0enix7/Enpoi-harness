@@ -62,15 +62,34 @@ export function xmlEscape(value) {
     .replaceAll("'", '&apos;')
 }
 
-/** Current user (DOMAIN\user) for the logon trigger and principal. */
+/** SID of the current Windows user, or undefined when it cannot be read. */
+function currentUserSid(options) {
+  if (normalizePlatform(options.platform ?? process.platform) !== 'win32') return undefined
+  const whoami = options.whoami ?? (() => spawnSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], {
+    windowsHide: true, encoding: 'utf8', timeout: 10_000,
+  }))
+  const result = whoami()
+  if (result.error || result.status !== 0) return undefined
+  return /"(S-1-[0-9-]+)"\s*$/u.exec(String(result.stdout ?? ''))?.[1]
+}
+
+/**
+ * Current user for the logon trigger and principal. The SID always resolves;
+ * USERDOMAIN does not: an SSH session on a machine outside a domain reports
+ * the workgroup there, and Task Scheduler refuses that name.
+ */
 export function taskUserId(options = {}) {
   if (typeof options.userId === 'string' && options.userId !== '') return options.userId
+  const sid = currentUserSid(options)
+  if (sid !== undefined) return sid
   let user = options.username
   if (typeof user !== 'string' || user === '') {
     try { user = os.userInfo().username } catch { user = '' }
   }
   if (typeof user !== 'string' || user === '') user = process.env.USERNAME ?? ''
-  const domain = options.userDomain ?? process.env.USERDOMAIN ?? ''
+  const inDomain = (options.userDnsDomain ?? process.env.USERDNSDOMAIN ?? '') !== ''
+  const computer = options.computerName ?? process.env.COMPUTERNAME ?? ''
+  const domain = !inDomain && computer !== '' ? computer : options.userDomain ?? process.env.USERDOMAIN ?? ''
   return domain !== '' && user !== '' ? `${domain}\\${user}` : user
 }
 
@@ -608,7 +627,10 @@ export function createWindowsService(options = {}) {
       } finally {
         plan.cleanup?.()
       }
-      if (!created.ok && !opts.ignoreFailure) return created
+      if (!created.ok && !opts.ignoreFailure) {
+        const error = (created.stderr || created.stdout || 'schtasks /Create /XML failed').trim().replace(/\s+/gu, ' ')
+        return { ...created, error }
+      }
       if (opts.noStart !== true) {
         removeControlFiles(dshHome)
         const lingering = cleanupLingering()

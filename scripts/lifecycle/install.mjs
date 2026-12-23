@@ -218,7 +218,7 @@ export async function runInstall(ctx, options = {}) {
       serviceResult = { ok: installed.ok, task: adapter.task, ...installed }
       serviceUnit = adapter.task
       if (!installed.ok) {
-        return { ok: false, error: `install: could not install the ${adapter.task} Scheduled Task`, service: serviceResult }
+        return { ok: false, error: `install: could not install the ${adapter.task} Scheduled Task${installed.error ? `: ${installed.error}` : ''}`, service: serviceResult }
       }
     }
   }

@@ -291,6 +291,29 @@ describe('adapters/service', () => {
     expect(serviceAdapter.deleteTaskPlan(task).args).toEqual(['/Delete', '/TN', task, '/F'])
   })
 
+  it('names the task user by SID, because USERDOMAIN can be a workgroup Windows cannot resolve', () => {
+    const sid = 'S-1-5-21-3210070894-3025387806-754611435-1002'
+    const whoami = (stdout: string, status = 0) => () => ({ status, stdout, stderr: '' })
+    const base = { platform: 'win32', username: 'adam', userDomain: 'WORKGROUP', computerName: 'SERVER1' }
+    expect(serviceAdapter.taskUserId({ ...base, whoami: whoami(`"server1\\adam","${sid}"\r\n`) })).toBe(sid)
+    // Without a SID, a local account is qualified by the computer, never by the workgroup.
+    expect(serviceAdapter.taskUserId({ ...base, whoami: whoami('', 1) })).toBe('SERVER1\\adam')
+    expect(serviceAdapter.taskUserId({ ...base, userDomain: 'CORP', userDnsDomain: 'corp.example', whoami: whoami('', 1) })).toBe('CORP\\adam')
+    expect(serviceAdapter.taskUserId({ ...base, userId: 'HOST\\adam', whoami: whoami(`"x","${sid}"`) })).toBe('HOST\\adam')
+  })
+
+  it('reports why Windows refused the Scheduled Task', () => {
+    const root = scratch()
+    const adapter = serviceAdapter.createWindowsService({
+      platform: 'win32', node: 'C:\\node\\node.exe', prefix: join(root, 'prefix'), dshHome: join(root, 'home'), port: 3080,
+      supervisorScript: 'C:\\prefix\\bin\\dsh-supervisor.mjs', tmpDir: root, userId: 'HOST\\adam',
+      run: () => ({ ok: false, status: 1, stdout: '', stderr: 'ERROR: No mapping between account names\r\n(9,32):UserId:' }),
+    })
+    const installed = adapter.install({ noStart: true })
+    expect(installed.ok).toBe(false)
+    expect(installed.error).toBe('ERROR: No mapping between account names (9,32):UserId:')
+  })
+
   it('escapes user names, paths and XML special characters in the task XML', () => {
     const xml = serviceAdapter.renderTaskXml({
       task: 'dsh-web-test',
