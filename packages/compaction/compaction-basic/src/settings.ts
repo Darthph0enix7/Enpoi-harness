@@ -36,6 +36,21 @@ export interface CompactionSeatRoute {
    * LLM runtime can fail over across the group's remaining members.
    */
   readonly chain?: string
+  /** Chosen effort passed through unchanged; the LLM runtime decides per link. */
+  readonly effort?: string
+}
+
+/** Live compaction execution mode; anything except `mechanical` is `llm`. */
+export type CompactionMode = 'llm' | 'mechanical'
+
+/**
+ * Read `parameters.compaction.mode` live. `'mechanical'` is the only
+ * non-LLM value; missing, invalid or other values mean `'llm'`.
+ */
+export function readCompactionMode(ctx: Context): CompactionMode {
+  const raw = readOrchestrationDocument(ctx)?.parameters?.compaction
+  if (!isRecord(raw)) return 'llm'
+  return raw.mode === 'mechanical' ? 'mechanical' : 'llm'
 }
 
 /**
@@ -224,7 +239,7 @@ function warnSeatGroupUnusable(ctx: Context, chainId: string, reason: string): v
  * @param chainId - group id the seat named.
  * @returns the first usable link, or `undefined` when the group supplies none.
  */
-function resolveSeatGroup(ctx: Context, chainId: string): { provider: string; model: string } | undefined {
+function resolveSeatGroup(ctx: Context, chainId: string): { provider: string; model: string; effort?: string } | undefined {
   const service = ctx.get('modelChains') as CompactionModelChainsHandle | undefined
   if (service === undefined || typeof service.resolve !== 'function') {
     warnSeatGroupUnusable(ctx, chainId, 'cannot resolve: no model-chains service is mounted')
@@ -247,7 +262,10 @@ function resolveSeatGroup(ctx: Context, chainId: string): { provider: string; mo
     if (!isRecord(candidate)) continue
     const provider = nonEmptyString(candidate.provider)
     const model = nonEmptyString(candidate.model)
-    if (provider !== undefined && model !== undefined) return { provider, model }
+    const effort = nonEmptyString(candidate.effort) ?? nonEmptyString(candidate.reasoningEffort)
+    if (provider !== undefined && model !== undefined) {
+      return effort === undefined ? { provider, model } : { provider, model, effort }
+    }
   }
   warnSeatGroupUnusable(ctx, chainId, 'resolves to zero usable members')
   return undefined
@@ -276,6 +294,7 @@ export function resolveCompactionSeat(ctx: Context): CompactionSeatRoute | undef
   const chain = nonEmptyString(entry.chain)
   const provider = nonEmptyString(entry.provider)
   const model = nonEmptyString(entry.model)
+  const seatEffort = nonEmptyString(entry.effort) ?? nonEmptyString(entry.reasoningEffort)
   if (provider !== undefined && model !== undefined) {
     const state = catalogRouteState(ctx, provider, model)
     if (state === 'missing' || state === 'deprecated') {
@@ -288,11 +307,28 @@ export function resolveCompactionSeat(ctx: Context): CompactionSeatRoute | undef
         `compaction summariser route "${provider}/${model}" is stale (${reason}); `
         + (link === undefined ? 'inheriting the session model' : `falling through to "${link.provider}/${link.model}"`),
       )
-      return link === undefined ? undefined : { ...link, ...chain === undefined ? {} : { chain } }
+      if (link === undefined) return undefined
+      const effort = seatEffort ?? link.effort
+      return {
+        ...link,
+        ...chain === undefined ? {} : { chain },
+        ...effort === undefined ? {} : { effort },
+      }
     }
-    return chain === undefined ? { provider, model } : { provider, model, chain }
+    return {
+      provider,
+      model,
+      ...chain === undefined ? {} : { chain },
+      ...seatEffort === undefined ? {} : { effort: seatEffort },
+    }
   }
   if (chain === undefined) return undefined
   const link = resolveSeatGroup(ctx, chain)
-  return link === undefined ? undefined : { ...link, ...chain === undefined ? {} : { chain } }
+  if (link === undefined) return undefined
+  const effort = seatEffort ?? link.effort
+  return {
+    ...link,
+    ...chain === undefined ? {} : { chain },
+    ...effort === undefined ? {} : { effort },
+  }
 }

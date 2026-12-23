@@ -309,7 +309,10 @@ export function analyzeTail(surface: readonly FoldTurn[], tail: number): TailAna
   }
   const units = safeUnits(flat)
   const protectedEntry = new Set<number>()
-  // Index each entry so a unit can be protected as a whole.
+  // Index each entry once so protecting a unit and the protected-token sum are
+  // both linear in the surface (no flat.indexOf per node).
+  const entryIndex = new Map<FlatNode, number>()
+  flat.forEach((entry, index) => entryIndex.set(entry, index))
   const unitOfEntry = new Map<FlatNode, number>()
   units.forEach((unit, unitIndex) => {
     for (const entry of unit.entries) unitOfEntry.set(entry, unitIndex)
@@ -317,7 +320,10 @@ export function analyzeTail(surface: readonly FoldTurn[], tail: number): TailAna
   const protectUnit = (unitIndex: number): void => {
     const unit = units[unitIndex]
     if (unit === undefined) return
-    for (const entry of unit.entries) protectedEntry.add(flat.indexOf(entry))
+    for (const entry of unit.entries) {
+      const index = entryIndex.get(entry)
+      if (index !== undefined) protectedEntry.add(index)
+    }
   }
   const protectEntry = (index: number): void => {
     const entry = flat[index]

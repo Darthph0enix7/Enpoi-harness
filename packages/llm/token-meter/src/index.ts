@@ -53,6 +53,14 @@ export type * from './breakdown-projection.ts'
 export type * from './compaction-projection.ts'
 export type { ContextDigestEventData, ContextV2Projection } from './v2-projection.ts'
 
+/** Latest usage anchor facts for one provider/model route. */
+interface TrustedUsageFact {
+  header: EpochHeader
+  nodes: readonly MeterSurfaceNode[]
+  usageTotal: number
+  event: Extract<SessionEvent, { type: 'assistant/message' }>
+}
+
 /** Rebuildable positional prices, excluded from projection checkpoints. */
 interface ReplayState {
   consumedEvents: SessionLogOffsetType
@@ -60,8 +68,10 @@ interface ReplayState {
   header: { seq: SessionSeqType | null; value: EpochHeader } | undefined
   anchorHeader: { seq: SessionSeqType | null; value: EpochHeader } | undefined
   anchorNodes: readonly MeterSurfaceNode[]
-  /** Last trusted provider-usage / heuristic ratio per provider/model route. */
+  /** Cached provider-usage / heuristic ratio per provider/model route. */
   trustedScales: Map<string, number>
+  /** Latest usage anchor facts per route, resolved lazily to a ratio. */
+  trustedFacts: Map<string, TrustedUsageFact>
   /** Preserve synchronous construction-time reads before registration completes. */
   pendingMeasurement: MeasurementState
 }
@@ -202,7 +212,7 @@ export class TokenMeter extends Service {
     const surface = priceSurface(state.surface, pricing, fileText, nativeInputs)
     const anchor = measurement.anchor
 
-    const trusted = state.trustedScales.get(routeKey(header) ?? '')
+    const currentKey = routeKey(header)
     let baseline: TokenMeasurementBaseline | undefined
     let baselineScale = 1
     let anchorSurfaceTokens = 0
@@ -214,14 +224,30 @@ export class TokenMeter extends Service {
       const usage = anchor.usage
       const usageTotal = usage === null ? 0 : usageTokens(usage)
       if (usage !== null && usageTotal >= estimatedAnchorTokens) {
+        // A matching real provider total is used as reported; an older trusted
+        // ratio may only update the node scale, never raise this baseline.
         baseline = { kind: 'usage', tokens: usageTotal, usage }
-        baselineScale = validTokenScale(usageTotal, estimatedAnchorTokens) ?? trusted ?? 1
+        baselineScale = validTokenScale(usageTotal, estimatedAnchorTokens) ?? 1
         anchorSurfaceTokens = anchorPriced.nodes.reduce(
           (total, node) => total + scaleTokens(node.tokens, baselineScale),
           0,
         ) + scaleTokens(anchor.assistantTokens, baselineScale)
+      } else if (usage !== null) {
+        // Provider reported a smaller total than the heuristic: clear the
+        // stored ratio for this route and keep the conservative unscaled
+        // estimate rather than inflating it with an older ratio (W137).
+        if (currentKey !== undefined) {
+          state.trustedScales.delete(currentKey)
+          state.trustedFacts.delete(currentKey)
+        }
+        baselineScale = 1
+        estimatedBaseline = true
+        baseline = { kind: 'estimated', tokens: estimatedAnchorTokens }
+        anchorSurfaceTokens = anchorHeuristic
       } else {
-        baselineScale = trusted ?? 1
+        baselineScale = currentKey === undefined
+          ? 1
+          : this._trustedScale(state, session, currentKey) ?? 1
         estimatedBaseline = true
         baseline = {
           kind: 'estimated',
@@ -233,7 +259,9 @@ export class TokenMeter extends Service {
       // A header change on the same provider/model keeps the last trusted
       // ratio (tools attached/detached, system prompt changed); a different
       // route starts at 1 until its own usage anchor arrives (W137 review).
-      baselineScale = trusted ?? 1
+      baselineScale = currentKey === undefined
+        ? 1
+        : this._trustedScale(state, session, currentKey) ?? 1
       estimatedBaseline = true
     }
 
@@ -338,6 +366,38 @@ export class TokenMeter extends Service {
     return state.anchorHeader?.value
   }
 
+  /**
+   * Resolve the trusted provider-usage / heuristic ratio for one route from
+   * its latest usage anchor facts, cached until the next usage anchor.
+   * A usage total below the heuristic estimate or outside the guard clears the
+   * route's stored ratio instead of inflating later estimates.
+   */
+  private _trustedScale(state: ReplayState, session: Session, key: string): number | undefined {
+    const cached = state.trustedScales.get(key)
+    if (cached !== undefined) return cached
+    const fact = state.trustedFacts.get(key)
+    if (fact === undefined) return undefined
+    const pricing = this._routeImagePricing(fact.header)
+    const nativeInputs = this._routeNativeFileInputs(session, fact.header)
+    const anchorSurface = priceSurface(fact.nodes, pricing, this._fileRequestText(), nativeInputs).surfaceTokens
+    const content = assembleAssistantStream(fact.event.data.stream).blocks()
+    const assistantTokens = content.length === 0 ? 0 : estimateContent(content) + ROLE_OVERHEAD
+    const estimated = estimateToolsTokens(fact.header) + anchorSurface + assistantTokens
+    if (fact.usageTotal < estimated) {
+      state.trustedFacts.delete(key)
+      state.trustedScales.delete(key)
+      return undefined
+    }
+    const ratio = validTokenScale(fact.usageTotal, estimated)
+    if (ratio === undefined) {
+      state.trustedFacts.delete(key)
+      state.trustedScales.delete(key)
+      return undefined
+    }
+    state.trustedScales.set(key, ratio)
+    return ratio
+  }
+
   /** Catch rebuildable prices up to the current durable tail. */
   private _sync(session: Session, useProjection = true): { prices: ReplayState; measurement: MeasurementState } {
     let state = this.states.get(session)
@@ -349,6 +409,7 @@ export class TokenMeter extends Service {
         anchorHeader: undefined,
         anchorNodes: [],
         trustedScales: new Map(),
+        trustedFacts: new Map(),
         pendingMeasurement: measurementProjectionDefinition.init(),
       }
       this.states.set(session, state)
@@ -367,7 +428,7 @@ export class TokenMeter extends Service {
         if (event.type === 'assistant/message') planSurfaceTokens(state.surface, event)
         advanceMeasurement(measurement, event)
       }
-      this._foldEvent(state, event, session)
+      this._foldEvent(state, event)
       if (next !== undefined) state.pendingMeasurement = next
       state.consumedEvents = SessionLogOffset(state.consumedEvents + 1)
     }
@@ -383,7 +444,7 @@ export class TokenMeter extends Service {
   }
 
   /** Update only discardable positional prices and the pre-assistant view. */
-  private _foldEvent(state: ReplayState, event: SessionEvent, session: Session): void {
+  private _foldEvent(state: ReplayState, event: SessionEvent): void {
     if (event.type === 'request/header') state.header = { seq: event.seq, value: canonicalHeader(event.data.header) }
     if (event.type === 'image/offload') {
       const offloaded = new Map(event.data.targets.map(target => [target.seq, new Set(target.imageIndexes)]))
@@ -398,27 +459,24 @@ export class TokenMeter extends Service {
     }
     const plan = isSurfaceEvent(event) ? planSurfaceTokens(state.surface, event) : undefined
     if (event.type === 'assistant/message') {
-      // Record the usage/heuristic ratio as a trusted scale for this
-      // provider/model route; later header changes keep it until a new usage
-      // anchor arrives (W137 review).
-      if (event.data.usage !== undefined && state.header !== undefined) {
-        const header = state.header.value
-        const content = assembleAssistantStream(event.data.stream).blocks()
-        const assistantTokens = content.length === 0 ? 0 : estimateContent(content) + ROLE_OVERHEAD
-        const headerPricing = this._routeImagePricing(header)
-        const headerNative = this._routeNativeFileInputs(session, header)
-        const anchorSurface = priceSurface(state.surface, headerPricing, this._fileRequestText(), headerNative).surfaceTokens
-        const estimated = estimateToolsTokens(header) + anchorSurface + assistantTokens
-        const usageTotal = usageTokens(event.data.usage)
-        // Same conservativeness as the usage baseline: only a provider total
-        // at least the full heuristic estimate is a trusted scale; a smaller
-        // one would shrink pressure below the heuristic floor.
-        const ratio = usageTotal >= estimated ? validTokenScale(usageTotal, estimated) : undefined
-        const key = routeKey(header)
-        if (ratio !== undefined && key !== undefined) state.trustedScales.set(key, ratio)
-      }
-      state.anchorNodes = [...state.surface]
+      const snapshot = [...state.surface]
+      state.anchorNodes = snapshot
       state.anchorHeader = state.header
+      // Remember the latest usage anchor per route; its ratio and heuristic
+      // estimate are computed lazily only when a later measure needs them, so
+      // replaying a large session stays linear (W137 review point 3).
+      if (event.data.usage !== undefined && state.header !== undefined) {
+        const key = routeKey(state.header.value)
+        if (key !== undefined) {
+          state.trustedScales.delete(key)
+          state.trustedFacts.set(key, {
+            header: state.header.value,
+            nodes: snapshot,
+            usageTotal: usageTokens(event.data.usage),
+            event: event as Extract<SessionEvent, { type: 'assistant/message' }>,
+          })
+        }
+      }
     }
     if (plan !== undefined) commitSurfaceTokens(state.surface, plan)
   }

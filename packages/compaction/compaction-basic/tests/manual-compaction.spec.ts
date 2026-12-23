@@ -996,3 +996,18 @@ describe('compactNow transaction and failure classification', () => {
       event.type === 'revert/iteration' && event.data.variantSeq === variant.seq)).toBe(true)
   })
 })
+
+describe('manual compaction in mechanical mode (W137 review point 7)', () => {
+  it('uses the mechanical fallback without calling the summarizer model', async () => {
+    const harness = await loopHarness()
+    harness.ctx.reflect.provide('settings', {
+      describe: () => [{ ns: 'enpoi-orchestration', value: { parameters: { compaction: { mode: 'mechanical' } } } }],
+    })
+    await seedHistory(harness)
+    const result = await harness.compact.compactNow(harness.agent, SIGNAL)
+    expect(result).not.toBeNull()
+    expect(harness.compact.calls).toHaveLength(0)
+    expect(harness.adapter.requests).toHaveLength(1)
+    expect(harness.agent.session.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(true)
+  })
+})

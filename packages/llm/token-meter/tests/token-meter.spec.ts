@@ -410,6 +410,46 @@ describe('replay anchors and surface folds', () => {
     expect(anchored.tokenScale).toBeGreaterThan(2.5)
   })
 
+  it('never raises a matching provider total below the heuristic with an older ratio and clears it', () => {
+    const { service, session } = scaledAnchorSession(2)
+    expect(service.measure(session).tokenScale).toBeGreaterThan(1.5)
+    // Grow the surface so the heuristic estimate is far above the new usage.
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'large context '.repeat(400) }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    appendSuccessfulCall(session, header('deepseek-v4-flash'), {
+      turn: 2,
+      step: 1,
+      providerText: 'tiny',
+      usage: { inputTokens: 50, outputTokens: 0 },
+    })
+    const lowered = service.measure(session)
+    expect(lowered.tokenScale).toBe(1)
+    expect(lowered.baseline.kind).toBe('estimated')
+    expect(lowered.nodes.reduce((sum, node) => sum + node.tokens, 0)).toBe(lowered.surfaceTokens)
+    expect(lowered.nodes.every(node => node.tokens === node.heuristicTokens)).toBe(true)
+
+    // The old ratio was cleared: a header change on the same route uses 1.
+    session.append('request/header', {
+      header: header('deepseek-v4-flash', { tools: [READ_TOOL] }),
+      reason: 'initial',
+    })
+    expect(service.measure(session).tokenScale).toBe(1)
+
+    // A newer usage anchor at or above the estimate updates the ratio again.
+    const probe = service.measure(session).totalTokens
+    appendSuccessfulCall(session, header('deepseek-v4-flash'), {
+      turn: 3,
+      step: 1,
+      providerText: 'bigger',
+      usage: { inputTokens: probe * 2, outputTokens: 0 },
+    })
+    const updated = service.measure(session)
+    expect(updated.baseline.kind).toBe('usage')
+    expect(updated.tokenScale).toBeGreaterThan(1.5)
+  })
+
   it('rebuilds the trusted ratio after a restart with the same provider/model', () => {
     const { service, session } = scaledAnchorSession(2)
     const ratio = service.measure(session).tokenScale

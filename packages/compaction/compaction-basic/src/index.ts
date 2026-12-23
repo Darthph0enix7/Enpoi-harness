@@ -46,7 +46,7 @@ import {
   selectCompactableRange,
 } from './region.ts'
 import type { PinLeadingOptions, RecallFraming } from './region.ts'
-import { readCompactionSettings, resolveCompactionSeat } from './settings.ts'
+import { readCompactionMode, readCompactionSettings, resolveCompactionSeat } from './settings.ts'
 import { appendCompactionTelemetry, classifyPolicySource } from './telemetry.ts'
 import {
   applyContextV2,
@@ -82,11 +82,6 @@ export type {
   ResolvedTargetPolicy,
 } from './types.ts'
 
-/**
- * Failure code recorded on the mechanical checkpoint when a summariser route's
- * circuit is open. It names the state rather than a provider refusal, so a
- * post-hoc reader can tell "we stopped paying" from "the provider said no".
- */
 /** Ops for continuing deterministic hard recovery after a held fold. */
 export interface HardRecoveryOps {
   measure: () => number
@@ -116,6 +111,11 @@ export function runHardRecoveryLoop(ops: HardRecoveryOps): number {
   return current
 }
 
+/**
+ * Failure code recorded on the mechanical checkpoint when a summariser route's
+ * circuit is open. It names the state rather than a provider refusal, so a
+ * post-hoc reader can tell "we stopped paying" from "the provider said no".
+ */
 export const SUMMARIZER_CIRCUIT_OPEN_CODE = 'SUMMARIZER_CIRCUIT_OPEN'
 
 /** Re-exported framing failure codes; see the summariser for their exact conditions. */
@@ -806,6 +806,7 @@ export class BasicCompactionEngine extends CompactionEngine {
         summarizationProvider: seat.provider,
         summarizationModel: seat.model,
         ...seat.chain === undefined ? {} : { summarizationChain: seat.chain },
+        ...seat.effort === undefined ? {} : { summarizationEffort: seat.effort },
       }
     const preferredRoute = resolveSummarizationTarget(preferred, agent)
     if (preferredRoute === undefined) {
@@ -1193,18 +1194,19 @@ export class BasicCompactionEngine extends CompactionEngine {
       const reliefChanged = relief !== undefined
         && relief.totalTokensAfter < relief.totalTokensBefore
       // Keep a held plan (and its Keeper work) when relief did not touch its
-      // span; discard only when the span changed (W137 review point 5).
-      if (reliefChanged) this.v2Fold.reconcileHeldPlan(session)
+      // span; discard only when the span changed. A still-valid held plan is
+      // applied before any fresh deterministic fallback (W137 review point 1).
+      const planKept = reliefChanged ? this.v2Fold.reconcileHeldPlan(session) : true
       let current = this.ctx.tokenMeter.measure(session).totalTokens
-      if (reliefChanged && current < effective.budget.soft) return
       let applied = false
-      if (!reliefChanged) {
+      if (planKept) {
         applied = this.v2Fold.maybeApply(agent, {
-          workingSetTokens: current,
+          workingSetTokens: Math.max(current, effective.budget.hard),
           hard: effective.budget.hard,
         })
         if (applied) current = this.ctx.tokenMeter.measure(session).totalTokens
       }
+      if (current < effective.budget.soft) return
       // A held plan may reclaim less than the pressure gap. Keep folding a
       // fresh deterministic floor while the surface is at/above hard and each
       // round still makes progress (W137 review point 5).
@@ -1552,7 +1554,7 @@ export class BasicCompactionEngine extends CompactionEngine {
       // outcome. Step pressure keeps the stub so the session stays promptable.
       try {
         result = await this.compactRegion(range.start, range.end, agent, signal, {
-          allowMechanicalFallback: !requireBelowThreshold,
+          allowMechanicalFallback: !requireBelowThreshold || readCompactionMode(this.ctx) === 'mechanical',
           telemetry,
         })
       } catch (error: unknown) {
@@ -1787,7 +1789,7 @@ export class BasicCompactionEngine extends CompactionEngine {
             {
               owner: null,
               stability: 'selected-span',
-              allowMechanicalFallback: false,
+              allowMechanicalFallback: readCompactionMode(this.ctx) === 'mechanical',
               ...sourceCommandId === undefined ? {} : { sourceCommandId },
               telemetry,
               flush: async () => {
@@ -1821,7 +1823,15 @@ export class BasicCompactionEngine extends CompactionEngine {
   private regionDependencies(): Parameters<typeof compactSurfaceRegion>[0] {
     return {
       meter: this.ctx.tokenMeter,
-      summarize: (input, owner, abort) => this.summarize(input, owner, abort),
+      summarize: (input, owner, abort) => {
+        if (readCompactionMode(this.ctx) === 'mechanical') {
+          return Promise.reject(new LlmError(
+            'compaction mode is mechanical: no summarizer model call is permitted',
+            'MECHANICAL_COMPACTION_MODE',
+          ))
+        }
+        return this.summarize(input, owner, abort)
+      },
       recover: (error, agent, sourceEventSeqs, signal) => this.ctx.waterfall('compaction/summary-error', {
         session: agent.session,
         sourceEventSeqs,

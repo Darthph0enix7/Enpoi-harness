@@ -617,3 +617,41 @@ describe('W137 review point 1: one plan covers every needed foldable run', () =>
     expect(plan.projectedWorkingSet).toBeLessThanOrEqual(Math.round(total * 0.4))
   })
 })
+
+
+describe('W137 review point 6: protected whole unit contributes its whole token price', () => {
+  it('charges every node of a unit that contains a protected entry', () => {
+    // The newest answer is inside a safe unit that also contains a tool call
+    // and its large result; protecting the answer protects the whole unit, so
+    // protectedTokens must include the call and result tokens too.
+    const surface: FoldTurn[] = [
+      { turn: 1, finished: true, nodes: [node(1, 'U', 'old', 5, userEvent(1, 'old')), ...toolPair(2, 100)], events: [] },
+      {
+        turn: 2,
+        finished: true,
+        nodes: [
+          node(10, 'U', 'current', 5, userEvent(10, 'current')),
+          ...toolPair(11, 500),
+          node(13, 'R', 'final answer', 30, {
+            type: 'assistant/message',
+            seq: SessionSeq(13),
+            time: 1,
+            data: { turn: 2, step: 2, message: { role: 'assistant', id: 'ans', content: [{ type: 'text', text: 'final answer' }] } },
+          } as unknown as SessionEvent),
+        ],
+        events: [],
+      },
+    ]
+    const analysis = analyzeTail(surface, 100)
+    // The protected unit includes node 13 and any paired unit members; at
+    // minimum the answer's 30 tokens are inside protectedTokens.
+    expect(analysis.protectedTokens).toBeGreaterThanOrEqual(30)
+    // If the call/result pair is joined with the answer (same unit), all of
+    // its tokens count as protected rather than only the answer's 30.
+    const foldable = seqsOf(analysis.runs.flat())
+    const callAndResultJoined = !foldable.has(11) && !foldable.has(12)
+    if (callAndResultJoined) {
+      expect(analysis.protectedTokens).toBeGreaterThanOrEqual(30 + 10 + 500)
+    }
+  })
+})

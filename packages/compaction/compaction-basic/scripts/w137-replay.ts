@@ -317,6 +317,8 @@ interface Metrics {
   tailUnderHalf: number
   tailUnderHalfOversized: number
   tailUnderHalfShort: number
+  promptBefore: number[]
+  peakPrompt: number
 }
 
 function emptyMetrics(): Metrics {
@@ -325,6 +327,7 @@ function emptyMetrics(): Metrics {
     maxProtectedTail: 0, softFolds: 0, hardFolds: 0, softReached: 0, softBelow: 0,
     retainedTurns: [], retainedTokens: [], tailOnly: 0,
     tailUnderHalf: 0, tailUnderHalfOversized: 0, tailUnderHalfShort: 0,
+    promptBefore: [], peakPrompt: 0,
   }
 }
 
@@ -343,6 +346,7 @@ function fmt(metrics: Metrics): string {
   return [
     `folds=${String(metrics.folds)}`,
     `avgFreed=${String(Math.round(avg(metrics.frees)))}`,
+    `medFreed=${String(median(metrics.frees))}`,
     `minFreed=${String(metrics.frees.length === 0 ? 0 : Math.round(Math.min(...metrics.frees)))}`,
     `avgPlanned=${String(Math.round(avg(metrics.planned)))}`,
     `avgPredicted/Actual=${avg(metrics.frees) === 0 ? '0' : (avg(metrics.planned) / avg(metrics.frees)).toFixed(2)}`,
@@ -356,6 +360,7 @@ function fmt(metrics: Metrics): string {
     `retainedTokens avg=${String(Math.round(avg(metrics.retainedTokens)))} med=${String(median(metrics.retainedTokens))} min=${String(metrics.retainedTokens.length === 0 ? 0 : Math.min(...metrics.retainedTokens))} max=${String(metrics.retainedTokens.length === 0 ? 0 : Math.max(...metrics.retainedTokens))}`,
     `tailOnly=${(ratio(metrics.tailOnly) * 100).toFixed(0)}%`,
     `tailUnderHalf=${String(metrics.tailUnderHalf)} (oversized=${String(metrics.tailUnderHalfOversized)}, short=${String(metrics.tailUnderHalfShort)})`,
+    `promptAvg=${String(Math.round(avg(metrics.promptBefore)))} promptPeak=${String(metrics.peakPrompt)}`,
   ].join(' ')
 }
 
@@ -463,8 +468,10 @@ function simulateWindow(
     target: number,
     soft: number,
     protectedTail: number,
+    promptBefore: number,
   ): void => {
     metrics.folds += 1
+    metrics.promptBefore.push(promptBefore)
     if (hard) metrics.hardFolds += 1
     else metrics.softFolds += 1
     metrics.frees.push(actualFreed)
@@ -554,6 +561,7 @@ function simulateWindow(
   /** One fold decision at the current checkpoint. */
   const decide = (kind: 'step' | 'turnEnd', currentTurn: number): void => {
     let measured = refreshProvider()
+    metrics.peakPrompt = Math.max(metrics.peakPrompt, measured)
     const computePolicy = (m: number) => {
       if (mode === 'old') {
         const rawSurface = spanTokens(surface)
@@ -717,7 +725,7 @@ function simulateWindow(
       lastFoldTurn = currentTurn
       skipBelow = undefined
       const after = refreshProvider()
-      recordFold(hard, plannedFreed, beforeApply - after, policy.target, policy.soft, protectedTail)
+      recordFold(hard, plannedFreed, beforeApply - after, policy.target, policy.soft, protectedTail, beforeApply)
     }
     runPlan()
   }
@@ -772,9 +780,16 @@ function main(): void {
   process.stdout.write(`log events=${String(events.length)} rejected=${String(rejected)} turns=${String(turns.length)} `
     + `fixedRaw=${String(fixed.total)} (tools=${String(fixed.tools)} system=${String(fixed.system)} keeper=${String(fixed.keeper)} board=${String(fixed.board)}) `
     + `providerRatio=${String(ratio)} logMidTurnRewrites=${String(midTurnRewrites)}\n`)
-  for (const window of [128_000, 200_000, 1_000_000]) {
-    const oldResult = simulateWindow(turns, window, fixed.total, ratio, settings, 'old')
-    const freshResult = simulateWindow(turns, window, fixed.total, ratio, settings, 'fresh')
+  const windows = process.env.W137_WINDOWS === undefined
+    ? [128_000, 200_000, 1_000_000]
+    : process.env.W137_WINDOWS.split(',').map(value => Number(value))
+  for (const window of windows) {
+    const windowSettings = structuredClone(settings)
+    if (process.env.W137_SCALE_MIN_WORKING === '1') {
+      windowSettings.budget.minWorkingTokens = Math.max(8_192, Math.min(32_768, Math.round(window * 0.25)))
+    }
+    const oldResult = simulateWindow(turns, window, fixed.total, ratio, windowSettings, 'old')
+    const freshResult = simulateWindow(turns, window, fixed.total, ratio, windowSettings, 'fresh')
     process.stdout.write(`\nwindow=${String(window)} soft=${String(freshResult.budget.soft)} hard=${String(freshResult.budget.hard)} `
       + `target=${String(freshResult.budget.target)} tail=${String(freshResult.budget.tail)}\n`)
     process.stdout.write(`  old   : ${fmt(oldResult.old)}\n`)

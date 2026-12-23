@@ -42,7 +42,7 @@ import type {
 } from '@deepseek-ai/dsh-compaction'
 import { appendCompactionTelemetry } from './telemetry.ts'
 import { readContextSettings } from './context-v2.ts'
-import { resolveCompactionSeat } from './settings.ts'
+import { readCompactionMode, resolveCompactionSeat } from './settings.ts'
 import { assertNoActiveCompaction } from './region.ts'
 import {
   analyzeTail,
@@ -239,7 +239,7 @@ export interface KeeperRouteResolution {
   /** `configured` = `context.keeper.chain`; `summarizer` = `personas.compaction`; `session` = the conversation route. */
   readonly source: KeeperRouteSource
   /** Ordered usable links the Keeper tries in order. */
-  readonly links: ReadonlyArray<{ readonly provider: string; readonly model: string }>
+  readonly links: ReadonlyArray<{ readonly provider: string; readonly model: string; readonly effort?: string }>
   /** Group id the configured or summariser seat named, when one did. */
   readonly chain?: string
 }
@@ -958,11 +958,11 @@ const KEEPER_CHAIN_READY_TIMEOUT_MS = 2_000
 
 /** Structural view of the optional `modelChains` service this runner resolves through. */
 interface KeeperModelChainsHandle {
-  resolve?: (id: string) => { links?: readonly { provider: string; model: string }[] } | undefined
+  resolve?: (id: string) => { links?: readonly { provider: string; model: string; effort?: string }[] } | undefined
   resolveWhenReady?: (
     id: string,
     options?: { timeoutMs?: number; signal?: AbortSignal },
-  ) => Promise<{ links?: readonly { provider: string; model: string }[] } | undefined>
+  ) => Promise<{ links?: readonly { provider: string; model: string; effort?: string }[] } | undefined>
 }
 
 /**
@@ -976,9 +976,9 @@ async function chainLinks(
   ctx: Context,
   id: string,
   signal?: AbortSignal,
-): Promise<{ provider: string; model: string }[]> {
+): Promise<{ provider: string; model: string; effort?: string }[]> {
   const service = ctx.get('modelChains') as KeeperModelChainsHandle | undefined
-  let links: readonly { provider: string; model: string }[] = []
+  let links: readonly { provider: string; model: string; effort?: string }[] = []
   try {
     if (typeof service?.resolveWhenReady === 'function') {
       const ready = await withMetadataDeadline(
@@ -1012,15 +1012,19 @@ async function chainLinks(
   }
   return links
     .filter(link => link.provider.length > 0 && link.model.length > 0)
-    .map(link => ({ provider: link.provider, model: link.model }))
+    .map(link => ({
+      provider: link.provider,
+      model: link.model,
+      ...(typeof link.effort === 'string' && link.effort.length > 0 ? { effort: link.effort } : {}),
+    }))
 }
 
 /** Drop duplicate provider/model pairs, preserving first-seen order. */
 function dedupeLinks(
-  links: ReadonlyArray<{ provider: string; model: string }>,
-): { provider: string; model: string }[] {
+  links: ReadonlyArray<{ provider: string; model: string; effort?: string }>,
+): { provider: string; model: string; effort?: string }[] {
   const seen = new Set<string>()
-  const out: { provider: string; model: string }[] = []
+  const out: { provider: string; model: string; effort?: string }[] = []
   for (const link of links) {
     const key = `${link.provider}/${link.model}`
     if (seen.has(key)) continue
@@ -1063,12 +1067,16 @@ export async function resolveKeeperRoute(
   // Keeper must walk on to the next live link instead of dropping straight to
   // the deterministic floor (W92).
   const seat = resolveCompactionSeat(ctx)
-  let summarizer: { provider: string; model: string }[] = []
+  let summarizer: { provider: string; model: string; effort?: string }[] = []
   if (seat !== undefined) {
     const seatChain = seat.chain === undefined ? [] : await chainLinks(ctx, seat.chain, signal)
-    summarizer = dedupeLinks([{ provider: seat.provider, model: seat.model }, ...seatChain])
+    summarizer = dedupeLinks([{
+      provider: seat.provider,
+      model: seat.model,
+      ...(seat.effort === undefined ? {} : { effort: seat.effort }),
+    }, ...seatChain])
   }
-  let sessionLinks: { provider: string; model: string }[] = []
+  let sessionLinks: { provider: string; model: string; effort?: string }[] = []
   const route = session.requestHeader()?.config as {
     provider?: string
     model?: string
@@ -1623,7 +1631,10 @@ export class ContextV2Fold {
     // deterministic floor: their folds must not spend the root Keeper chain.
     const childUsesDeterministic = session.header.parentSession !== undefined
       && settings.subagents.keeper === 'deterministic'
-    runtime.keeperPending = settings.keeper.enabled && !childUsesDeterministic
+    // `parameters.compaction.mode: mechanical` keeps every v2 fold on the
+    // deterministic floor live, even when the Keeper seat is enabled.
+    const mechanicalMode = readCompactionMode(this.ctx) === 'mechanical'
+    runtime.keeperPending = settings.keeper.enabled && !childUsesDeterministic && !mechanicalMode
     if (runtime.holdTimer !== undefined) clearTimeout(runtime.holdTimer)
     runtime.holdTimer = undefined
     if (runtime.keeperPending) {
@@ -1679,6 +1690,7 @@ export class ContextV2Fold {
     signal: AbortSignal,
   ): Promise<void> {
     this.ctx.logger?.debug(`context v2 Keeper: start ${String(chunks.length)} chunk(s) chain=${settings.keeper.chain}`)
+    if (readCompactionMode(this.ctx) === 'mechanical') return
     if (!settings.keeper.enabled) {
       runtime.machine = foldReducer(runtime.machine, {
         type: 'prepareFailed',
@@ -1741,6 +1753,7 @@ export class ContextV2Fold {
           }, { ignorable: true })
         } catch { /* best-effort usage receipt */ }
       }
+      if (readCompactionMode(this.ctx) === 'mechanical') return
       let result = await runner(runInput, signal)
       recordUsage(result)
       // Injected scripted runners keep their one external repair retry; the
@@ -2161,9 +2174,18 @@ export class ContextV2Fold {
     const turn = openTurn ?? null
     const firstKeeper = orderedKeeperValues(runtime.keeper, currentPayload)[0]
     interface GroupPlan {
+      spanIndex: number
       span: ContextFoldPreparedSpan
       info: { rangeStart: number; rangeEnd: number; shadowedSeqs: number[]; reAppend: SessionEvent[] }
       compartments: { compartment: DeterministicCompartment; chunk: ContextFoldPreparedChunk }[]
+      rows: {
+        chunkIndex: number
+        deterministic: DeterministicCompartment
+        body: string
+        keeperOut: KeeperOutput | undefined
+        provider: string | undefined
+        model: string | undefined
+      }[]
       keeperCount: number
       tierLabel: string
       text: string
@@ -2174,6 +2196,7 @@ export class ContextV2Fold {
     spanInfos.forEach(({ span, info }, spanIndex) => {
       const chunks = groupChunks(currentPayload.chunks, spanIndex)
       const groupCompartments: { compartment: DeterministicCompartment; chunk: ContextFoldPreparedChunk }[] = []
+      const groupRows: GroupPlan['rows'] = []
       let groupKeeperCount = 0
       for (const chunk of chunks) {
         const deterministic = runtime.deterministic.get(chunk.index)
@@ -2184,11 +2207,14 @@ export class ContextV2Fold {
         const keeperPresent = keeper !== undefined || chunk.keeper !== undefined
         if (keeperPresent) { keeperCount += 1; groupKeeperCount += 1 }
         groupCompartments.push({ compartment: deterministic, chunk })
-        const body = compartmentText(deterministic, keeper?.output ?? chunk.keeper)
-        rows.set(chunk.index, this.appendCompartmentRow(
-          session, deterministic, body, keeper?.output ?? chunk.keeper,
-          keeper?.provider, keeper?.model, epoch,
-        ))
+        groupRows.push({
+          chunkIndex: chunk.index,
+          deterministic,
+          body: compartmentText(deterministic, keeper?.output ?? chunk.keeper),
+          keeperOut: keeper?.output ?? chunk.keeper,
+          provider: keeper?.provider,
+          model: keeper?.model,
+        })
       }
       if (groupCompartments.length === 0) return
       const groupTier = groupKeeperCount === groupCompartments.length
@@ -2204,39 +2230,84 @@ export class ContextV2Fold {
           return compartmentText(compartment, keeper?.output ?? chunk.keeper)
         }),
       ].join('\n\n')
-      groupPlans.push({ span, info, compartments: groupCompartments, keeperCount: groupKeeperCount, tierLabel: groupTier, text })
+      groupPlans.push({
+        spanIndex, span, info, compartments: groupCompartments, rows: groupRows,
+        keeperCount: groupKeeperCount, tierLabel: groupTier, text,
+      })
     })
     if (compartments.length === 0) return false
     const tierLabel = allKeeperCount > 0 && keeperCount === allKeeperCount
       ? 'Keeper'
       : keeperCount === 0 ? 'deterministic' : 'mixed'
+    // All checks that can refuse the fold run before the first append so a
+    // refused fold never leaves orphan rows or a half-open transaction (W137).
     const surfaceNow = session.surface.nodes
-    const summaryStartPos = surfaceNow.findIndex(seq => Number(seq) === Math.min(...spanInfos.map(entry => entry.info.rangeStart)))
-    const summaryEndPos = surfaceNow.findIndex(seq => Number(seq) === Math.max(...spanInfos.map(entry => entry.info.rangeEnd)))
-    if (summaryStartPos < 0 || summaryEndPos < summaryStartPos) return false
-    const summaryShadowedSeqs = surfaceNow.slice(summaryStartPos, summaryEndPos + 1).map(seq => Number(seq))
-    const summaryRangeStart = spanInfos[0]?.span.fromSeq
-    const summaryRangeEnd = spanInfos[spanInfos.length - 1]?.span.toSeq
-    if (summaryRangeStart === undefined || summaryRangeEnd === undefined) return false
-    if (!foldSpanMatchesSurface(session.surface.nodes, Number(summaryRangeStart), Number(summaryRangeEnd), summaryShadowedSeqs)) {
+    const firstGroup = groupPlans[0]
+    const lastGroup = groupPlans[groupPlans.length - 1]
+    if (firstGroup === undefined || lastGroup === undefined) return false
+    const summaryStartPos = surfaceNow.findIndex(seq => Number(seq) === firstGroup.info.rangeStart)
+    const summaryEndPos = surfaceNow.findIndex(seq => Number(seq) === lastGroup.info.rangeEnd)
+    const firstSummaryPrune = firstGroup.info.shadowedSeqs[0]
+    const firstSummaryEnd = firstGroup.info.shadowedSeqs[firstGroup.info.shadowedSeqs.length - 1]
+    if (summaryStartPos < 0 || summaryEndPos < summaryStartPos
+      || firstSummaryPrune === undefined || firstSummaryEnd === undefined) {
       runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
       runtime.lastPayload = undefined
       runtime.deterministic = new Map()
       runtime.keeper = new Map()
       return false
     }
+    const summaryShadowedSeqs = firstGroup.info.shadowedSeqs
+    if (!foldSpanMatchesSurface(
+      session.surface.nodes, firstGroup.info.rangeStart, firstGroup.info.rangeEnd, summaryShadowedSeqs,
+    )) {
+      runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
+      runtime.lastPayload = undefined
+      runtime.deterministic = new Map()
+      runtime.keeper = new Map()
+      return false
+    }
+    for (const group of groupPlans.slice(1)) {
+      if (!foldSpanMatchesSurface(
+        session.surface.nodes, group.info.rangeStart, group.info.rangeEnd, group.info.shadowedSeqs,
+      )) {
+        runtime.machine = foldReducer(runtime.machine, { type: 'reset' })
+        runtime.lastPayload = undefined
+        runtime.deterministic = new Map()
+        runtime.keeper = new Map()
+        return false
+      }
+    }
     session.append('compaction/start', { compactionId, turn })
     const summarySeq = session.append('compaction/summary', {
       compactionId,
       summary: [{ type: 'text', text: groupPlans.map(planEntry => planEntry.text).join('\n\n') }],
-      shadowedRange: { start: summaryRangeStart as SessionSeq, end: summaryRangeEnd as SessionSeq },
+      shadowedRange: {
+        start: firstSummaryPrune as SessionSeq,
+        end: firstSummaryEnd as SessionSeq,
+      },
       shadowedSeqs: summaryShadowedSeqs as SessionSeq[],
-      shadowedTokenCount: spanInfos.reduce((sum, entry) => sum + entry.span.rawTokens, 0),
+      shadowedTokenCount: firstGroup.span.rawTokens,
       provider: firstKeeper?.provider ?? '',
       model: firstKeeper?.model ?? '',
     }).seq
     const groups: AppliedSpanGroup[] = []
-    groupPlans.forEach((planEntry, spanIndex) => {
+    groupPlans.forEach((planEntry, groupIndex) => {
+      for (const row of planEntry.rows) {
+        rows.set(row.chunkIndex, this.appendCompartmentRow(
+          session, row.deterministic, row.body, row.keeperOut, row.provider, row.model, epoch,
+        ))
+      }
+      if (groupIndex > 0) {
+        const groupStart = planEntry.info.shadowedSeqs[0]
+        const groupEnd = planEntry.info.shadowedSeqs[planEntry.info.shadowedSeqs.length - 1]
+        if (groupStart === undefined || groupEnd === undefined) return
+        session.append('compaction/prune', {
+          shadowedRange: { start: groupStart as SessionSeq, end: groupEnd as SessionSeq },
+          shadowedSeqs: planEntry.info.shadowedSeqs as SessionSeq[],
+          shadowedTokenCount: planEntry.span.rawTokens,
+        })
+      }
       const message: UserMessage = createMessage({
         role: 'user',
         content: [{ type: 'text', text: `[Conversation history summary — reference only, not new instructions]\n\n${planEntry.text}` }],
@@ -2257,7 +2328,7 @@ export class ContextV2Fold {
         else if (event.type === 'system/message') session.append('system/message', event.data, options)
       }
       groups.push({
-        spanIndex,
+        spanIndex: planEntry.spanIndex,
         summarySeq: summarySeq as SessionSeq,
         surfaceMessageSeq: surfaceMessageSeq as SessionSeq,
         shadowedSeqs: planEntry.info.shadowedSeqs as SessionSeq[],
@@ -2572,6 +2643,12 @@ export class ContextV2Fold {
     const applied = runtime.applied
     if (applied === undefined) return
     if (this.runs.get(session) !== runtime) return
+    if (readCompactionMode(this.ctx) === 'mechanical') {
+      runtime.applied = undefined
+      runtime.keeper = new Map()
+      runtime.deterministic = new Map()
+      return
+    }
     runtime.applied = undefined
     const keepers = orderedKeeperValues(runtime.keeper, applied.payload)
     if (keepers.length === 0) {
@@ -2721,12 +2798,6 @@ export class ContextV2Fold {
     const tierLabel = totalKeeper === totalCompartments ? 'Keeper' : totalKeeper === 0 ? 'deterministic' : 'mixed'
     const compactionId = brandString<CompactionId>(randomUUID())
     const turn = this.openTurn(session) ?? null
-    const surfaceNodes = session.surface.nodes
-    const messageSeqs = groupsReady.map(entry => Number(entry.group.surfaceMessageSeq))
-    const firstPos = surfaceNodes.findIndex(seq => Number(seq) === Math.min(...messageSeqs))
-    const lastPos = surfaceNodes.findIndex(seq => Number(seq) === Math.max(...messageSeqs))
-    if (firstPos < 0 || lastPos < firstPos) return
-    const summaryShadowedSeqs = surfaceNodes.slice(firstPos, lastPos + 1).map(seq => Number(seq))
     const firstKeeper = keepers[0]
     const groupTexts = groupsReady.map(({ group, compartments, keeperCount }) => {
       const span = spanList[group.spanIndex] ?? applied.payload.span
@@ -2748,21 +2819,27 @@ export class ContextV2Fold {
         }),
       ].join('\n\n')
     })
-    const firstMessageSeq = messageSeqs[0]
-    const lastMessageSeq = messageSeqs[messageSeqs.length - 1]
-    if (firstMessageSeq === undefined || lastMessageSeq === undefined) return
+    const firstGroup = groupsReady[0]
+    if (firstGroup === undefined) return
+    const firstMessageSeq = firstGroup.group.surfaceMessageSeq
     session.append('compaction/start', { compactionId, turn })
     const summarySeq = session.append('compaction/summary', {
       compactionId,
       summary: [{ type: 'text', text: groupTexts.join('\n\n') }],
-      shadowedRange: { start: firstMessageSeq as SessionSeq, end: lastMessageSeq as SessionSeq },
-      shadowedSeqs: summaryShadowedSeqs as SessionSeq[],
-      shadowedTokenCount: applied.payload.span.rawTokens,
+      shadowedRange: { start: firstMessageSeq, end: firstMessageSeq },
+      shadowedSeqs: [firstMessageSeq],
+      shadowedTokenCount: (spanList[firstGroup.group.spanIndex] ?? applied.payload.span).rawTokens,
       provider: firstKeeper?.provider ?? '',
       model: firstKeeper?.model ?? '',
     }).seq
-    groupsReady.forEach(({ group, compartments }, index) => {
-      const span = spanList[group.spanIndex] ?? applied.payload.span
+    groupsReady.forEach(({ group }, index) => {
+      if (index > 0) {
+        session.append('compaction/prune', {
+          shadowedRange: { start: group.surfaceMessageSeq, end: group.surfaceMessageSeq },
+          shadowedSeqs: [group.surfaceMessageSeq],
+          shadowedTokenCount: 0,
+        })
+      }
       const text = groupTexts[index] ?? groupTexts[0] ?? ''
       const message: UserMessage = createMessage({
         role: 'user',
@@ -2773,8 +2850,6 @@ export class ContextV2Fold {
         surfaceOp: { op: 'replace', startSeq: group.surfaceMessageSeq, endSeq: group.surfaceMessageSeq },
         sourceEventSeqs: [group.surfaceMessageSeq, summarySeq as number] as SessionSeq[],
       })
-      void span
-      void compartments
     })
     this.appendKeeperBlock(session, applied.payload, runtime, settings)
     session.append('compaction/end', { compactionId, turn })
@@ -3212,6 +3287,9 @@ export class ContextV2Fold {
     signal: AbortSignal,
     runtime?: FoldRuntime,
   ): Promise<KeeperChunkResult> {
+    if (readCompactionMode(this.ctx) === 'mechanical') {
+      return { ok: false, reason: 'mechanical compaction mode', category: 'provider' }
+    }
     const links = runtime?.keeperRoute?.links ?? []
     const firstLink = links[0]
     if (firstLink === undefined) {
@@ -3265,6 +3343,7 @@ export class ContextV2Fold {
     const options: GenerateOptions = {
       provider: firstLink.provider,
       model: firstLink.model,
+      ...(firstLink.effort === undefined ? {} : { reasoningEffort: firstLink.effort as import('@deepseek-ai/dsh-llm').ReasoningEffortId }),
       messages: messagesFor(baseUser),
       maxTokens: Math.max(1, Math.floor(input.settings.keeper.maxOutputTokens)),
       ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
@@ -3293,7 +3372,11 @@ export class ContextV2Fold {
         }
       },
       {
-        chainLinks: links.map(link => ({ provider: link.provider, model: link.model })),
+        chainLinks: links.map(link => ({
+          provider: link.provider,
+          model: link.model,
+          ...(link.effort === undefined ? {} : { effort: link.effort }),
+        })),
         chain: input.settings.keeper.chain || 'keeper',
         maxRepairs: 1,
         classifyFailure: (failure) => {
