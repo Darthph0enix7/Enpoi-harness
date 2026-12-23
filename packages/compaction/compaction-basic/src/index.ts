@@ -455,6 +455,10 @@ export class BasicCompactionEngine extends CompactionEngine {
   private readonly warnedPressureSustainedTargets = new Set<string>()
   private readonly overflowRetries = new WeakMap<Agent, number>()
   private readonly overflowAgents = new WeakMap<Session, Agent>()
+  /** Agent that last ran the v2 pass for a session, for the pass after its turn. */
+  private readonly v2Agents = new WeakMap<Session, Agent>()
+  /** Latest after-turn pass per session; an older one still waiting stands down. */
+  private readonly v2TurnPasses = new WeakMap<Session, symbol>()
   /** Registered at construction; `summarize()` awaits it, so no read precedes readiness. */
   private readonly answeredRoute: Promise<ProjectionHandle<AnsweredRoute>>
   /** Compaction ids whose first post-cut request has not reported cache counters yet. */
@@ -683,27 +687,11 @@ export class BasicCompactionEngine extends CompactionEngine {
         // Appending inside the publication boundary re-enters it, so the fold
         // apply runs on the next microtask, after the turn is fully closed.
         queueMicrotask(() => {
-          try {
-            if (this.v2Fold.maybeApply(session)) return
-            // A held fold waits for the background Keeper to upgrade the
-            // deterministic floor; apply as soon as it settles (or failed) at
-            // the current safe point, never forcing mid-turn (W137).
-            void this.v2Fold.whenPrepared(session).then(() => {
-              queueMicrotask(() => {
-                try {
-                  this.v2Fold.maybeApply(session)
-                } catch (error: unknown) {
-                  this.ctx.logger.warn(
-                    `context v2 fold apply after keeper settle failed: ${error instanceof Error ? error.message : String(error)}`,
-                  )
-                }
-              })
-            })
-          } catch (error: unknown) {
+          void this.compactAfterTurn(session).catch((error: unknown) => {
             this.ctx.logger.warn(
-              `context v2 fold apply at turn end failed: ${error instanceof Error ? error.message : String(error)}`,
+              `context v2 pass after the turn failed: ${error instanceof Error ? error.message : String(error)}`,
             )
-          }
+          })
         })
         return
       }
@@ -1127,6 +1115,49 @@ export class BasicCompactionEngine extends CompactionEngine {
   }
 
   /**
+   * Compact a finished turn that ended at or above `soft`, down to `target`.
+   *
+   * A held plan lands first, with its Keeper work. Old tool results are then
+   * stubbed, and whatever still sits above the target is folded. No request
+   * runs in between, so all of it costs one prompt-cache break. A turn that
+   * starts meanwhile stops the pass; a prepared plan stays held for its end.
+   * @param session - session whose turn just closed.
+   */
+  private async compactAfterTurn(session: Session): Promise<void> {
+    const pass = Symbol('context v2 after turn')
+    this.v2TurnPasses.set(session, pass)
+    const current = (): boolean => this.v2TurnPasses.get(session) === pass && !this.v2Fold.turnIsOpen(session)
+    /** Land the held plan now, or once its Keeper settles. */
+    const land = async (): Promise<boolean> => {
+      if (this.v2Fold.maybeApply(session)) return true
+      await this.v2Fold.whenPrepared(session)
+      return current() && this.v2Fold.maybeApply(session)
+    }
+    let landed = await land()
+    const agent = this.v2Agents.get(session)
+    // A child is released after its turn; its next turn starts with this pass.
+    if (agent === undefined || session.header.parentSession !== undefined || !current()) return
+    const header = session.requestHeader()
+    if (header === undefined || header.config.provider === '' || header.config.model === '') return
+    const info = await this.ctx.llm.resolveModelInfo(header.config.provider, header.config.model)
+    const budget = this.v2Budget(info, header)
+    if (budget === undefined) return
+    // Two rounds: the regular fold, then what a plan made mid-turn left behind.
+    for (let round = 0; round < 2; round += 1) {
+      if (!current() || !contextV2Enabled(this.ctx, session)) return
+      const settings = readContextSettings(this.ctx)
+      const effective = this.v2Fold.resolveBudget(session, budget, settings).budget
+      const before = this.ctx.tokenMeter.measure(session).totalTokens
+      if (before < (landed ? effective.target : effective.soft)) return
+      const relief = applyContextV2(this.ctx, session, effective, Date.now(), undefined, { stubsOnly: true, relief: true })
+      const toTarget = landed || relief !== undefined
+      if (!await this.v2Fold.prepare(agent, budget, settings, { trigger: 'soft', toTarget })) return
+      if (!await land()) return
+      landed = true
+    }
+  }
+
+  /**
    * Run the live v2 digest/stub pass when the operator selected it. Everything
    * after the route's window resolves is synchronous, so no request can
    * interleave between the priced plan and its surface replacements.
@@ -1137,6 +1168,7 @@ export class BasicCompactionEngine extends CompactionEngine {
    */
   private async runContextV2(agent: Agent, signal: AbortSignal, step = 1): Promise<void> {
     if (!contextV2Enabled(this.ctx, agent.session)) return
+    this.v2Agents.set(agent.session, agent)
     const header = agent.session.requestHeader()
     if (header === undefined) return
     const target = header.config
@@ -1202,6 +1234,11 @@ export class BasicCompactionEngine extends CompactionEngine {
           )
         },
       })
+      // The cache is broken already: fold on to the target instead of stopping
+      // just under hard. A Keeper still upgrading the applied floor keeps it.
+      if (!this.v2Fold.keeperRunning(session)) {
+        this.v2Fold.applyDeterministic(agent, effective.budget, settings, 'hard', { toTarget: true })
+      }
       return
     }
 
@@ -1228,8 +1265,11 @@ export class BasicCompactionEngine extends CompactionEngine {
       return
     }
 
-    // Apply moment (turn ended): cheap L5 relief first, fold only if the
-    // stubbing pass cannot bring the surface back under soft.
+    // First step of a turn, nothing sent yet: land a settled plan, then stub,
+    // then plan the rest. The request never waits for the Keeper; a plan it is
+    // still working on stays held for the end of this turn.
+    const landHeld = (): boolean => this.v2Fold.maybeApply(agent, { rootTurnEnded: true })
+    const landed = landHeld()
     const relief = applyContextV2(this.ctx, session, effective.budget, Date.now(), note, { stubsOnly: true, relief: true })
     if (relief !== undefined) {
       this.ctx.logger.info(
@@ -1237,15 +1277,8 @@ export class BasicCompactionEngine extends CompactionEngine {
         + `${relief.totalTokensBefore}→${relief.totalTokensAfter} tokens`,
       )
     }
-    const afterRelief = this.ctx.tokenMeter.measure(session)
-    if (afterRelief.totalTokens < effective.budget.soft) {
-      this.v2Fold.discard(session)
-      return
-    }
-    this.v2Fold.maybeApply(agent, { workingSetTokens: afterRelief.totalTokens, hard: effective.budget.hard })
-    if (await this.v2Fold.prepare(agent, effective.budget, settings, { trigger: 'soft', signal })) {
-      this.v2Fold.maybeApply(agent, { workingSetTokens: afterRelief.totalTokens, hard: effective.budget.hard })
-    }
+    const toTarget = landed || (relief?.stubs ?? 0) > 0
+    if (await this.v2Fold.prepare(agent, effective.budget, settings, { trigger: 'soft', signal, toTarget })) landHeld()
   }
 
   /**

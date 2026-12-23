@@ -492,6 +492,8 @@ describe('context v2 hard relief keeps and applies a valid held plan (W137 revie
       }))
       await h.agent.whenIdle()
     }
+    // Let the pass after the last turn finish under the old limits first.
+    await new Promise(resolve => setTimeout(resolve, 50))
     const override = contextSettingsDoc.budget.overrides[`${MODEL}/${MODEL}`]
     if (override === undefined) throw new Error('missing override')
     override.soft = 3_000
@@ -529,7 +531,11 @@ describe('context v2 hard relief keeps and applies a valid held plan (W137 revie
     const originalDiscard = controller.discard.bind(controller)
     const originalDeterministic = controller.applyDeterministic.bind(controller)
     controller.discard = (session) => { discards += 1; originalDiscard(session) }
-    controller.applyDeterministic = (...args) => { deterministic += 1; return originalDeterministic(...args) }
+    // The follow-up fold down to the target is not a fallback for the held plan.
+    controller.applyDeterministic = (...args) => {
+      if (args[4]?.toTarget !== true) deterministic += 1
+      return originalDeterministic(...args)
+    }
     const beforeReliefEvents = h.events.length
     await compact.runContextV2(h.agent, new AbortController().signal, 2)
     const relief = h.events.slice(beforeReliefEvents).filter(event => event.type === 'context/digest')
@@ -562,6 +568,8 @@ describe('context v2 hard relief keeps and applies a valid held plan (W137 revie
       }))
       await h.agent.whenIdle()
     }
+    // Let the pass after the last turn finish under the old limits first.
+    await new Promise(resolve => setTimeout(resolve, 50))
     const override = contextSettingsDoc.budget.overrides[`${MODEL}/${MODEL}`]
     if (override === undefined) throw new Error('missing override')
     override.soft = 3_000
@@ -605,7 +613,11 @@ describe('context v2 hard relief keeps and applies a valid held plan (W137 revie
     const originalDiscard = controller.discard.bind(controller)
     const originalDeterministic = controller.applyDeterministic.bind(controller)
     controller.discard = (session) => { discards += 1; originalDiscard(session) }
-    controller.applyDeterministic = (...args) => { deterministic += 1; return originalDeterministic(...args) }
+    // The follow-up fold down to the target is not a fallback for the held plan.
+    controller.applyDeterministic = (...args) => {
+      if (args[4]?.toTarget !== true) deterministic += 1
+      return originalDeterministic(...args)
+    }
     expect(h.ctx.tokenMeter.measure(h.agent.session).totalTokens).toBeGreaterThanOrEqual(5_700)
     const beforeReliefEvents = h.events.length
     await compact.runContextV2(h.agent, new AbortController().signal, 2)
@@ -619,5 +631,125 @@ describe('context v2 hard relief keeps and applies a valid held plan (W137 revie
     expect(controller.stateOf(h.agent.session).state).toBe('ready')
     release?.()
     await controller.whenPrepared(h.agent.session)
+  })
+})
+
+/** One step that writes a long text and then calls the tool, so the turn continues. */
+function textCallChunks(id: string, text: string): StreamChunk[] {
+  const callId = brandString<ToolCallId>(id)
+  return [
+    { type: 'block-start', index: 0, blockType: 'text' },
+    { type: 'block-end', index: 0, block: { type: 'text', text } },
+    { type: 'block-start', index: 1, blockType: 'tool-call' },
+    { type: 'tool-call-delta', index: 1, id: callId, name: 'dig', argumentsDelta: '{}' },
+    { type: 'block-end', index: 1, block: { type: 'tool-call', id: callId, name: 'dig', arguments: '{}' } },
+    { type: 'usage', usage: { inputTokens: 10, outputTokens: 5 } },
+    { type: 'finish', reason: { kind: 'tool-calls' } },
+  ]
+}
+
+describe('context v2 compacts to the target, not just under a limit', () => {
+  const SOFT = 20_000
+  const TARGET = 10_000
+  /** Room for the compartment itself and estimate drift above the target. */
+  const LANDED = 12_500
+  const words = (tokens: number): string => 'y'.repeat(tokens * 4)
+
+  async function limited(script: StreamChunk[][], hard: number, extra: Record<string, unknown> = {}) {
+    const h = await harness(script, 'v2', SOFT, hard)
+    const doc = h.settings.parameters.context as unknown as {
+      keeper?: { enabled?: boolean }
+      budget: { overrides: Record<string, Record<string, unknown>> }
+    }
+    doc.keeper = { enabled: false }
+    const override = doc.budget.overrides[`${MODEL}/${MODEL}`]
+    if (override === undefined) throw new Error('missing override')
+    Object.assign(override, { target: TARGET, tail: 2_000 }, extra)
+    const say = async (text: string): Promise<void> => {
+      h.agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
+      await h.agent.whenIdle()
+    }
+    const total = (): number => h.ctx.tokenMeter.measure(h.agent.session).totalTokens
+    const settle = async (): Promise<void> => {
+      await new Promise(resolve => setTimeout(resolve, 150))
+      await h.agent.whenIdle()
+    }
+    return { h, override, say, total, settle }
+  }
+
+  it('compacts after the turn whose last answer crossed the soft limit, without another message', async () => {
+    const t = await limited([
+      ...Array.from({ length: 10 }, () => textChunks(words(1_500))),
+      textChunks(words(7_000)),
+    ], 90_000)
+    for (let turn = 0; turn < 11; turn += 1) await t.say(`prompt ${String(turn)}`)
+    await t.settle()
+    expect(t.h.events.filter(event => event.type === 'compaction/summary').length).toBeGreaterThan(0)
+    expect(t.total()).toBeLessThanOrEqual(LANDED)
+  })
+
+  it('answers a message sent while the Keeper works, then lands the plan after that turn', async () => {
+    const t = await limited([
+      ...Array.from({ length: 10 }, () => textChunks(words(1_500))),
+      textChunks(words(7_000)),
+      textChunks('quick answer'),
+    ], 90_000)
+    ;(t.h.settings.parameters.context as { keeper?: { enabled?: boolean } }).keeper = { enabled: true }
+    const gate = Promise.withResolvers<undefined>()
+    const compact = t.h.ctx.get('compaction') as unknown as { v2Fold: { runKeeper: () => Promise<unknown> } }
+    let keeperRuns = 0
+    compact.v2Fold.runKeeper = () => { keeperRuns += 1; return gate.promise }
+    const folds = (): number => t.h.events.filter(event => event.type === 'compaction/summary').length
+    for (let turn = 0; turn < 11; turn += 1) await t.say(`prompt ${String(turn)}`)
+    await t.settle()
+    expect(keeperRuns).toBe(1)
+    expect(folds()).toBe(0)
+    await t.say('sent while the Keeper works')
+    expect(t.h.events.filter(event => event.type === 'assistant/message')).toHaveLength(12)
+    expect(folds()).toBe(0)
+    gate.resolve(undefined)
+    await t.settle()
+    expect(folds()).toBeGreaterThan(0)
+    expect(t.total()).toBeLessThanOrEqual(LANDED)
+  })
+
+  it('reaches the target after a long turn that kept growing past the first plan', async () => {
+    const t = await limited([
+      ...Array.from({ length: 10 }, () => textChunks(words(1_800))),
+      ...Array.from({ length: 8 }, (_, index) => textCallChunks(`grow-${String(index)}`, words(4_000))),
+      textChunks('done'),
+    ], 90_000)
+    for (let turn = 0; turn < 11; turn += 1) await t.say(`prompt ${String(turn)}`)
+    await t.settle()
+    expect(t.total()).toBeLessThanOrEqual(LANDED)
+  })
+
+  it('keeps folding to the target when stubbing alone lands just under the soft limit', async () => {
+    const t = await limited([
+      ...Array.from({ length: 24 }, (_, index) => callChunks(`stub-${String(index)}`, 'dig', { index })),
+      textChunks('done'),
+      ...Array.from({ length: 10 }, () => textChunks(words(1_500))),
+      textChunks('next'),
+    ], 90_000, { tailToolKeep: 0, digestBatch: 1_000_000 })
+    for (let turn = 0; turn < 12; turn += 1) await t.say(`prompt ${String(turn)}`)
+    await t.settle()
+    expect(t.total()).toBeLessThanOrEqual(LANDED)
+  })
+
+  it('folds to the target at the hard limit even when stubbing alone clears it', async () => {
+    const t = await limited([
+      ...Array.from({ length: 24 }, (_, index) => callChunks(`stub-${String(index)}`, 'dig', { index })),
+      textChunks('done'),
+      ...Array.from({ length: 10 }, () => textChunks(words(1_500))),
+    ], 190_000, { soft: 100_000, target: 50_000, tailToolKeep: 0, digestBatch: 1_000_000 })
+    for (let turn = 0; turn < 11; turn += 1) await t.say(`prompt ${String(turn)}`)
+    await t.settle()
+    const before = t.total()
+    Object.assign(t.override, { soft: 14_000, target: 7_000, hard: before - 500 })
+    const compact = t.h.ctx.get('compaction') as unknown as {
+      runContextV2(agent: Agent, signal: AbortSignal, step?: number): Promise<void>
+    }
+    await compact.runContextV2(t.h.agent, new AbortController().signal, 2)
+    expect(t.total()).toBeLessThanOrEqual(9_500)
   })
 })

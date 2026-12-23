@@ -1602,7 +1602,14 @@ export class ContextV2Fold {
     agent: Agent,
     budget: ResolvedBudget,
     settings: ContextSettings,
-    options: { trigger?: ContextFoldPrepareTrigger; signal?: AbortSignal; force?: boolean; awaitKeeper?: boolean } = {},
+    options: {
+      trigger?: ContextFoldPrepareTrigger
+      signal?: AbortSignal
+      force?: boolean
+      awaitKeeper?: boolean
+      /** Finish a pass that already rewrote the surface: fold on to `target` even below `soft`. */
+      toTarget?: boolean
+    } = {},
   ): Promise<boolean> {
     const session = agent.session
     const runtime = this.runtime(session)
@@ -1612,7 +1619,7 @@ export class ContextV2Fold {
     if (runtime.machine.state === 'preparing' || runtime.machine.state === 'ready'
       || runtime.machine.state === 'deterministic-ready' || runtime.machine.state === 'applying') return false
     const measurement = this.ctx.tokenMeter.measure(session)
-    if (!options.force && measurement.totalTokens < budget.soft) return false
+    if (!options.force && measurement.totalTokens < (options.toTarget === true ? budget.target : budget.soft)) return false
     // A fixed-dominated surface skipped the last soft plan; do not rescan the
     // whole log every step until enough new content exists to make the next
     // fold worth its cache break.
@@ -1633,10 +1640,12 @@ export class ContextV2Fold {
     // No pressure above the effective soft means there is nothing worth
     // folding; this also covers a forced prepare invoked below the raised
     // fixed-layer floor.
-    if (measurement.totalTokens < effective.budget.soft) return false
-    if (!options.force && trigger === 'soft') {
+    if (options.toTarget === true) {
+      if (measurement.totalTokens <= effective.budget.target) return false
+    } else if (measurement.totalTokens < effective.budget.soft) return false
+    if (!options.force && options.toTarget !== true && trigger === 'soft') {
       // Churn guard: a fold is only worth its cache break once per few turns.
-      const currentTurn = this.turnOpen(session)
+      const currentTurn = this.appliedTurn(session)
       if (measurement.totalTokens < effective.budget.hard
         && runtime.lastFoldTurn !== undefined && currentTurn !== undefined
         && currentTurn - runtime.lastFoldTurn < Math.max(1, settings.budget.minFoldIntervalTurns)) {
@@ -1687,7 +1696,8 @@ export class ContextV2Fold {
     const projectedAfter = measurement.totalTokens - planMeta.reclaimTokens
     const softCeiling = effective.budget.soft * (1 - settings.budget.minFoldReclaimRatio)
     const shallow = planMeta.reclaimTokens < minReclaim || projectedAfter > softCeiling
-    if (!options.force && trigger === 'soft' && shallow) {
+    if (options.toTarget === true && planMeta.reclaimTokens < minReclaim) return false
+    if (!options.force && options.toTarget !== true && trigger === 'soft' && shallow) {
       // Fixed layers plus the protected tail leave no meaningful reclaim
       // below soft. Skip and wait until the surface has grown by at least one
       // meaningful reclaim (or the hard limit arrives) instead of re-folding
@@ -2015,6 +2025,7 @@ export class ContextV2Fold {
     budget: ResolvedBudget,
     settings: ContextSettings,
     trigger: ContextFoldPrepareTrigger,
+    options: { toTarget?: boolean } = {},
   ): boolean {
     const session = agent.session
     const runtime = this.runtime(session)
@@ -2031,7 +2042,9 @@ export class ContextV2Fold {
       )
       // A forced recovery path below the effective soft never folds a healthy
       // surface away just because the fixed floor sits above the target.
-      if (measurement.totalTokens < effective.budget.soft) return false
+      if (options.toTarget === true) {
+        if (measurement.totalTokens <= effective.budget.target) return false
+      } else if (measurement.totalTokens < effective.budget.soft) return false
       const planTail = effective.shrunkTailTokens > 0
         ? this.shrunkTailCap(turns, budget.tail, effective.protectedTailTokens)
         : effective.budget.tail
@@ -2066,6 +2079,9 @@ export class ContextV2Fold {
         ),
         fixedFloor: this.floorBreakdown(session, measurement, turns),
       }
+      if (options.toTarget === true && runtime.planMeta.reclaimTokens < Math.max(1, Math.round(
+        effective.budget.soft * settings.budget.minFoldReclaimRatio,
+      ))) return false
       runtime.skipBelowTokens = undefined
       runtime.skipAfterSeq = undefined
       runtime.lastDominance = undefined
