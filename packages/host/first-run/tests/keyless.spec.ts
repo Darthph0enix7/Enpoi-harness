@@ -149,7 +149,30 @@ describe('healKeylessDefault', () => {
     }
   }
 
-  it('replaces a dead default seat, persona, and appends the route model', async () => {
+  it('never replaces an explicit single pick or persona whose model left the catalogue', async () => {
+    const dead = 'retired/model:free'
+    const { settings, writes } = fakeSettings({
+      'agent-default-model': { provider: KILO_ROUTE_ID, model: dead },
+      [ORCHESTRATION_NAMESPACE]: {
+        personas: {
+          keeper: { provider: KILO_ROUTE_ID, model: dead },
+        },
+      },
+      'llm-pi-ai': {
+        providers: {
+          [KILO_ROUTE_ID]: { models: [{ id: dead }] },
+        },
+      },
+    })
+    await healKeylessDefault(settings, KILO_ROUTE_ID, {
+      model: KILO_MODEL_ID, name: 'Live', source: 'catalog', fetchedAt: 1,
+      catalogIds: [KILO_MODEL_ID],
+    })
+    expect(writes).toEqual([])
+    expect(settings.describeNamespace('agent-default-model')?.user).toEqual({ provider: KILO_ROUTE_ID, model: dead })
+  })
+
+  it('leaves a stored single-model seat and personas alone even when their model left the catalogue', async () => {
     const dead = 'retired/model:free'
     const { settings, writes } = fakeSettings({
       'agent-default-model': { provider: KILO_ROUTE_ID, model: dead, chain: 'free' },
@@ -165,22 +188,11 @@ describe('healKeylessDefault', () => {
         },
       },
     })
-    const healed = await healKeylessDefault(settings, KILO_ROUTE_ID, {
+    expect(await healKeylessDefault(settings, KILO_ROUTE_ID, {
       model: KILO_MODEL_ID, name: 'Live', source: 'catalog', fetchedAt: 1,
       catalogIds: [KILO_MODEL_ID, 'kept/model:free'],
-    })
-    expect(healed).toBe(dead)
-    expect(writes).toEqual([
-      { ns: 'agent-default-model', patch: { model: KILO_MODEL_ID } },
-      {
-        ns: ORCHESTRATION_NAMESPACE,
-        patch: { personas: { keeper: { provider: KILO_ROUTE_ID, model: KILO_MODEL_ID, chain: 'free' } } },
-      },
-      {
-        ns: 'llm-pi-ai',
-        patch: { providers: { [KILO_ROUTE_ID]: { models: [{ id: dead }, { id: KILO_MODEL_ID, name: 'Live', cost: { input: 0, output: 0 } }] } } },
-      },
-    ])
+    })).toBeUndefined()
+    expect(writes).toEqual([])
   })
 
   it('leaves live choices, other providers, and an offline resolution alone', async () => {

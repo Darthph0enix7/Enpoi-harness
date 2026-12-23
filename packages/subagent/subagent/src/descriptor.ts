@@ -41,12 +41,24 @@ declare module '@deepseek-ai/dsh-session/types' {
 }
 
 /**
- * The current descriptor format version, stamped into every appended
- * `subagent/descriptor` event and required verbatim by {@link foldSubagentDescriptor}.
- * Supporting another composition input is a deliberate version change, never
- * an implicit extra field.
+ * The current descriptor format version, written only when a descriptor
+ * carries one of its added fields. A descriptor without group fields is
+ * stamped version 3 so a 2.73 reader can still resume the child after a
+ * rollback; the writer bumps to version 4 only when `agentChain` or
+ * `agentGroupOnly` is present. Supporting another composition input is a
+ * deliberate version change, never an implicit extra field.
  */
 export const SUBAGENT_DESCRIPTOR_VERSION = 4
+
+/** Descriptor version used when no version-4 group field is declared. */
+export const SUBAGENT_DESCRIPTOR_VERSION_V3 = 3
+
+/** Whether a continuable destination input needs version 4. */
+function descriptorVersionOf(input: ContinuableSubagentDescriptorInput): number {
+  return input.agentChain !== undefined || input.agentGroupOnly !== undefined
+    ? SUBAGENT_DESCRIPTOR_VERSION
+    : SUBAGENT_DESCRIPTOR_VERSION_V3
+}
 
 /** Fields shared by every supported `subagent/descriptor` payload. */
 interface SubagentDescriptorBase {
@@ -186,7 +198,7 @@ function parseSubagentDescriptor(value: unknown): SubagentDescriptorData | undef
   if (typeof version !== 'number') {
     throw new Error('persisted subagent descriptor version must be a number')
   }
-  if (version !== SUBAGENT_DESCRIPTOR_VERSION && version !== 3 && version !== 2) return undefined
+  if (version !== SUBAGENT_DESCRIPTOR_VERSION && version !== SUBAGENT_DESCRIPTOR_VERSION_V3 && version !== 2) return undefined
 
   const mode = value['mode']
   if (mode !== 'one-shot' && mode !== 'continuable') {
@@ -204,7 +216,7 @@ function parseSubagentDescriptor(value: unknown): SubagentDescriptorData | undef
   if (mode === 'one-shot') {
     const label = optionalString(value, 'label')
     return {
-      version: SUBAGENT_DESCRIPTOR_VERSION,
+      version,
       mode,
       provider,
       ...label !== undefined ? { label } : {},
@@ -241,7 +253,7 @@ function parseSubagentDescriptor(value: unknown): SubagentDescriptorData | undef
     throw new Error('persisted subagent descriptor reportMode must be "bounded" or "full-inline"')
   }
   return {
-    version: SUBAGENT_DESCRIPTOR_VERSION,
+    version,
     mode,
     provider,
     label,
@@ -267,7 +279,7 @@ export function snapshotSubagentDescriptor(
   input: ContinuableSubagentDescriptorInput,
 ): ContinuableSubagentDescriptorData {
   const candidate: ContinuableSubagentDescriptorData = {
-    version: SUBAGENT_DESCRIPTOR_VERSION,
+    version: descriptorVersionOf(input),
     mode: input.mode,
     provider: input.provider,
     label: input.label,

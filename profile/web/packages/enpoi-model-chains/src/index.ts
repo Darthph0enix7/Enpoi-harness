@@ -336,7 +336,7 @@ export interface ModelChain {
   id: string
   /** Operator-facing label, when declared. */
   label?: string
-  /** Ordered links; never empty, never containing a malformed entry. */
+  /** Ordered links; may be empty when a declared group has no currently usable member. */
   links: ReadonlyArray<Readonly<ModelChainLink>>
   /** Group selectors evaluated at resolve time (explicit links stay first). */
   selectors?: ReadonlyArray<Readonly<ChainSelector>>
@@ -721,6 +721,11 @@ export function readRawChains(ctx: Context): Record<string, unknown> {
   }
 }
 
+/** Warning line for a declared group that currently has no usable member. */
+function emptyChainWarning(chainId: string): string {
+  return `[enpoi-model-chains] chain "${chainId}": no model is available — no usable links or selector matches; keeping the declared group empty until a member returns\n`
+}
+
 /** `provider/model` key used for dedupe and announcements. */
 function linkKey(link: Readonly<ModelChainLink>): string {
   return `${link.provider}/${link.model}`
@@ -1043,6 +1048,7 @@ export class ModelChainsResolver implements ModelChainsService {
       const names = candidates.map(linkKey).join(', ')
       warnings.push(`[enpoi-model-chains] chain "${chain.id}": ${String(candidates.length)} new selector match(es) awaiting adoption (adopt: false): ${names}\n`)
     }
+    if (links.length === 0) warnings.push(emptyChainWarning(chain.id))
     if (announce) {
       const previous = this.lastResolved.get(chain.id)
       if (previous !== undefined) {
@@ -1098,11 +1104,8 @@ export class ModelChainsResolver implements ModelChainsService {
       if (links.length === 0 && chain.fallbackLinks !== undefined) {
         links = this.filterLinks(key, chain.fallbackLinks, warnings)
       }
+      if (links.length === 0) warnings.push(emptyChainWarning(key))
       if (warnings.length > 0) this.reportWarnings(key, warnings)
-      if (links.length === 0) {
-        this.warn(`[enpoi-model-chains] chain "${key}" has no usable links — ignored\n`)
-        return undefined
-      }
       if (links.length === chain.links.length) return chain
       const frozenLinks = Object.freeze(links.map(link => Object.freeze(link)))
       this.lastResolved.set(key, frozenLinks)
@@ -1110,11 +1113,6 @@ export class ModelChainsResolver implements ModelChainsService {
     }
     const expanded = this.expandChain(chain, true)
     this.reportWarnings(key, expanded.warnings)
-    if (expanded.links.length === 0) {
-      this.selectorWarned.add(key)
-      this.warn(`[enpoi-model-chains] chain "${key}" has no usable links or selector matches — ignored\n`)
-      return undefined
-    }
     const frozenLinks = Object.freeze(expanded.links.map(link => Object.freeze(link)))
     this.lastResolved.set(key, frozenLinks)
     return Object.freeze({ ...chain, links: frozenLinks })
@@ -1162,26 +1160,28 @@ export class ModelChainsResolver implements ModelChainsService {
    */
   async resolveWhenReady(id: string, options: ChainReadinessOptions = {}): Promise<ModelChain | undefined> {
     const immediate = this.resolve(id)
-    if (immediate !== undefined) return immediate
-    if (!this.declared(id)) return undefined
+    if (immediate !== undefined && immediate.links.length > 0) return immediate
+    if (!this.declared(id)) return immediate
     const wait = this.options.waitForCatalogueChange
-    if (wait === undefined) return undefined
+    if (wait === undefined) return immediate
     const timeoutMs = Math.max(0, options.timeoutMs ?? DEFAULT_CHAIN_READINESS_TIMEOUT_MS)
     const deadline = performance.now() + timeoutMs
     const signal = options.signal
     while (signal?.aborted !== true) {
       const remaining = deadline - performance.now()
-      if (remaining <= 0) return undefined
+      if (remaining <= 0) break
       const moved = await wait(remaining, signal)
-      if (!moved || signal?.aborted === true) return undefined
+      if (!moved || signal?.aborted === true) break
       // A sibling catalogue listener refreshes `catalogRules`; yield one
       // microtask so this resolve expands against the refreshed view.
       this.invalidateResolvedGroups()
       await Promise.resolve()
       const resolved = this.resolve(id)
-      if (resolved !== undefined) return resolved
+      if (resolved !== undefined && resolved.links.length > 0) return resolved
     }
-    return undefined
+    // The group is still declared with no usable member: return the empty
+    // group so callers keep the selection on the group and report it plainly.
+    return this.resolve(id)
   }
 
   /**

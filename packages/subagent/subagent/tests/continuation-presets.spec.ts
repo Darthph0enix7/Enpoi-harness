@@ -21,7 +21,7 @@ import { managerState, subagentManager } from './manager-internals.ts'
 import * as SubagentFork from '@deepseek-ai/dsh-subagent-fork-in-process'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
-import SubagentRuntime, { SUBAGENT_DESCRIPTOR_VERSION, snapshotSubagentDescriptor } from '../src/index.ts'
+import SubagentRuntime, { snapshotSubagentDescriptor } from '../src/index.ts'
 import { TestSessionQuery } from './test-session-query.ts'
 import { loadStoredSession } from './persistence-helpers.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -188,7 +188,7 @@ describe('continuable child presets', () => {
     expect(selected).toBeLessThan(descriptor)
     expect(descriptor).toBeLessThan(own.findIndex(event => event.type === 'turn/start'))
     expect(own[descriptor]?.data).toEqual({
-      version: SUBAGENT_DESCRIPTOR_VERSION,
+      version: 3,
       mode: 'continuable',
       provider: 'separate',
       label: 'preset work',

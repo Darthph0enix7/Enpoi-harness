@@ -324,14 +324,15 @@ it('uses the frozen baseline only without a group service or group members', asy
     model: 'baidu/ernie-5.5-flash-preview:free',
     chain: 'free',
   })
-  // Group service mounted, but the cold catalogue resolves no members yet.
+  // Group service mounted, but the group currently resolves no members: the
+  // selection stays on the group instead of naming a different single model.
   const cold = new Context()
   onTestFinished(() => cold.fiber.dispose())
   cold.provide('modelChains', { resolve: () => ({ id: 'free', links: [] }), declared: () => true })
   await cold.plugin(DefaultModel, { provider: '', model: '', chain: 'free' })
   expect(cold.agentDefaultModel.currentSelection()).toEqual({
-    provider: 'kilo',
-    model: 'baidu/ernie-5.5-flash-preview:free',
+    provider: '',
+    model: '',
     chain: 'free',
   })
 })
@@ -405,6 +406,50 @@ it('keeps a named free model without a chain as that single model', async () => 
     model: 'particle-ai/particle-1:free',
     reasoningEffort: 'high',
   })
+})
+
+it('keeps an explicit single pick whose model is missing and reports it unavailable', async () => {
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  ctx.provide('settings', {
+    get: (ns: string) => ns === 'llm-pi-ai'
+      ? { providers: { acme: { models: [{ id: 'kept' }] }, kilo: { models: [{ id: 'free-a' }] } } }
+      : undefined,
+  })
+  ctx.provide('modelChains', {
+    resolve: (id: string) => id === 'free' ? { links: [{ provider: 'kilo', model: 'free-a' }] } : undefined,
+    declared: () => true,
+  })
+  const reports: { kind?: string; message?: string }[] = []
+  ctx.provide('diagnostics', { report: (request: { kind?: string; message?: string }) => { reports.push(request) } })
+  await ctx.plugin(DefaultModel, { provider: 'acme', model: 'gone' })
+  // Never silently answer with another single model for an explicit pick.
+  expect(ctx.agentDefaultModel.currentSelection()).toEqual({ provider: 'acme', model: 'gone' })
+  expect(ctx.agentDefaultModel.currentStoredSelection()).toEqual({ provider: 'acme', model: 'gone' })
+  expect(reports.some(row => String(row.message).includes('acme/gone')
+    && /unavailable/.test(String(row.message)))).toBe(true)
+})
+
+it('keeps a group-only default on the group while its group has no usable member', async () => {
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  ctx.provide('modelChains', {
+    resolve: (id: string) => id === 'free' ? { id, links: [] } : undefined,
+    declared: (id: string) => id === 'free',
+  })
+  await ctx.plugin(DefaultModel, { provider: '', model: '', chain: 'free' })
+  expect(ctx.agentDefaultModel.currentSelection()).toEqual({ provider: '', model: '', chain: 'free' })
+  expect(ctx.agentDefaultModel.currentStoredSelection()).toEqual({ provider: '', model: '', chain: 'free' })
+  // The group recovers on its own when a member returns.
+  const recovering = new Context()
+  onTestFinished(() => recovering.fiber.dispose())
+  const links = [{ provider: 'kilo', model: 'free-a' }]
+  recovering.provide('modelChains', {
+    resolve: (id: string) => id === 'free' ? { id, links } : undefined,
+    declared: (id: string) => id === 'free',
+  })
+  await recovering.plugin(DefaultModel, { provider: '', model: '', chain: 'free' })
+  expect(recovering.agentDefaultModel.currentSelection()).toEqual({ provider: 'kilo', model: 'free-a', chain: 'free' })
 })
 
 it('still resolves the shipped group-only default before the catalogue loads', async () => {

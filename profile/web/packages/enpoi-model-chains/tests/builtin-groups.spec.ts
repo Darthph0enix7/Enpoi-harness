@@ -173,10 +173,11 @@ describe('built-in group resolution', () => {
   it('declares a selector group even before the catalogue matches it', () => {
     // The free group is declared, so a seat write during first boot keeps its
     // `chain` reference instead of treating the empty selector as retired.
-    // A group with no fallback stays un-routable until the catalogue answers.
+    // A group with no fallback stays a declared, empty group until the
+    // catalogue answers.
     const selectorOnly = { free: { selectors: SHIPPED_FREE_CHAIN.selectors ?? [] } }
     const { resolver } = makeResolver({}, { links: [], builtin: selectorOnly })
-    expect(resolver.resolve('free')).toBeUndefined()
+    expect(resolver.resolve('free')).toMatchObject({ id: 'free', links: [] })
     expect(resolver.declared('free')).toBe(true)
     expect(resolver.declared('stable')).toBe(false)
     expect(resolver.declared('')).toBe(false)
@@ -201,6 +202,36 @@ describe('built-in group resolution', () => {
       warn: () => {},
     })
     expect(resolver.resolve('free')!.links.map(link => link.model).sort()).toEqual(seeded.map(entry => entry.id).sort())
+  })
+
+  it('keeps the group declared with a clear empty state when no member is eligible and recovers', () => {
+    // Discovery ran and the provider no longer offers any free member: the
+    // selector matches nothing and the frozen fallback links are all stale.
+    const doc: { chains: Record<string, unknown> } = { chains: {} }
+    let links: Array<{ provider: string; model: string }> = []
+    const resolver = new ModelChainsResolver(() => doc.chains, {
+      expandSelector: () => ({ links }),
+      builtinChains: {
+        free: {
+          ...SHIPPED_FREE_CHAIN,
+          fallbackLinks: [{ provider: 'kilo', model: 'gone' }],
+        },
+      },
+      routeState: (provider, model) => provider === 'kilo' && model === 'gone' ? 'missing' : 'available',
+      warn: () => {},
+    })
+    const empty = resolver.resolve('free')
+    expect(empty).toBeDefined()
+    expect(empty?.links).toEqual([])
+    expect(resolver.declared('free')).toBe(true)
+    const group = resolver.resolvedGroups()['free']!
+    expect(group.members).toEqual([])
+    expect(group.warnings.some(line => /no model is available/.test(line))).toBe(true)
+    // The group recovers by itself when the catalogue offers a member again.
+    links = [{ provider: 'groq', model: 'free-tool' }]
+    resolver.invalidateResolvedGroups()
+    expect(resolver.resolve('free')?.links).toEqual([{ provider: 'groq', model: 'free-tool' }])
+    expect(resolver.resolvedGroups()['free']!.members).toEqual([{ provider: 'groq', model: 'free-tool' }])
   })
 
   it('serves the frozen Free members while discovery is still loading', () => {
