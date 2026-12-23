@@ -31,3 +31,13 @@ it('projects extendBuiltins as a live field for the delegation tool', () => {
   expect(isVolatile(config.extendBuiltins)).toBe(true)
   expect(config.extendBuiltins.get()).toEqual(edits)
 })
+
+it('validates parameters.compaction.mode and defaults it to llm', () => {
+  const defaulted = OrchestrationSettingsSchema({ parameters: {} })
+  expect((defaulted.parameters.get() as { compaction?: { mode?: string } }).compaction?.mode).toBe('llm')
+  const mechanical = OrchestrationSettingsSchema({ parameters: { compaction: { mode: 'mechanical' } } })
+  expect((mechanical.parameters.get() as { compaction?: { mode?: string } }).compaction?.mode).toBe('mechanical')
+  // An invalid mode is treated as the default LLM mode, not a boot failure.
+  const invalid = OrchestrationSettingsSchema({ parameters: { compaction: { mode: 'off' } } })
+  expect((invalid.parameters.get() as { compaction?: { mode?: string } }).compaction?.mode).toBe('llm')
+})

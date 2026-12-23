@@ -24794,6 +24794,22 @@ var CapabilitiesSchema = Schema.object({
   skills: Schema.dict(Schema.boolean()).default({}),
   mcp: Schema.dict(Schema.boolean()).default({})
 });
+var CompactionParametersSchema = Schema.object({
+  mode: Schema.union(["llm", "mechanical"]).default("llm")
+});
+function parameterRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value : void 0;
+}
+function normalizeParameters(value) {
+  const record2 = parameterRecord(value) ?? {};
+  const compaction = parameterRecord(record2["compaction"]) ?? {};
+  const mode = compaction["mode"] === "mechanical" ? "mechanical" : "llm";
+  return { ...record2, compaction: { ...compaction, mode } };
+}
+var ParametersSchema = Schema.transform(
+  Schema.dict(Schema.any()).default({}),
+  (value) => normalizeParameters(value)
+);
 var OrchestrationSettingsSchema = Schema.object({
   capabilities: live(CapabilitiesSchema.default({})),
   mcpServers: live(Schema.dict(Schema.any()).default({})),
@@ -24813,7 +24829,7 @@ var OrchestrationSettingsSchema = Schema.object({
   // manual overrides. Owned by dsh-enpoi-catalog-rules and declared here so the
   // namespace contract admits the key rather than relying on unknown-key survival.
   catalogRules: live(Schema.dict(Schema.any()).default({})),
-  parameters: live(Schema.dict(Schema.any()).default({})),
+  parameters: live(ParametersSchema.default({})),
   // UI preferences (favorites, hidden models, model assignments, …) shared by
   // every client through `settings/document-updated`. The whole record stays
   // opaque so sibling keys survive the form projection.
@@ -26238,10 +26254,12 @@ export {
   COMPRESSOR_RETRIEVE_DENIAL,
   COMPRESSOR_RETRIEVE_TOOL,
   CapabilitiesSchema,
+  CompactionParametersSchema,
   Config,
   KNOWN_CAPABILITIES,
   OrchestrationSettingsSchema,
   PROTECTED_CAPABILITIES,
+  ParametersSchema,
   apply,
   createCompressorOwnershipStore,
   evaluateCompressorRetrieve,
@@ -26249,5 +26267,6 @@ export {
   initialCapabilitiesState,
   inject,
   name,
+  normalizeParameters,
   pruneRemovedMcpPolicyRows
 };

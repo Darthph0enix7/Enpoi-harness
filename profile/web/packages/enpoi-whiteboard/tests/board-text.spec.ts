@@ -341,6 +341,73 @@ describe('board tools', () => {
     expect(provider!({ session: root, role: 'fixer' })).toBe('')
   })
 
+  it('reads board and briefing settings from parameters.context with document.context as fallback', () => {
+    const fromParameters = boardBudgetSettings({
+      parameters: {
+        context: {
+          board: { ratio: 0.1, min: 1000, max: 4000, softTokens: 12_000, subagentsWrite: true },
+          budget: { softRatio: 0.25 },
+        },
+      },
+    })
+    expect(fromParameters).toMatchObject({ ratio: 0.1, min: 1000, max: 4000, softTokens: 12_000, subagentsWrite: true, softRatio: 0.25 })
+    // The legacy top-level location still works when parameters.context is absent.
+    expect(boardBudgetSettings({ context: { board: { ratio: 0.2 }, budget: { softRatio: 0.4 } } }))
+      .toMatchObject({ ratio: 0.2, softRatio: 0.4 })
+
+    let provider: ((request: { session?: unknown; role?: string }) => string) | undefined
+    const subagents = { setBriefingProvider: (fn: typeof provider) => { provider = fn; return () => { provider = undefined } } }
+    const settings = makeSettings({
+      board: { version: 1, boards: { 'proj-1': { version: 2, text: '# Briefing\nVision: one hub', updatedAt: 1 } } },
+      parameters: { context: { subagents: { briefingRoles: ['fixer'], briefingTokens: 2048 } } },
+    })
+    const root = { id: 'sess-root', header: { cwd: '/p' }, append: vi.fn() }
+    const registry = { list: () => [{ id: 'proj-1', path: '/p' }] }
+    const { ctx } = makeCtx(settings, { 'sess-root': root }, false, 64_000, registry, subagents)
+    applyBoard(ctx as never, {})
+    expect(provider!({ session: root, role: 'explorer' })).toBe('')
+    expect(provider!({ session: root, role: 'fixer' })).toContain('Vision: one hub')
+
+    settings.document = {
+      ...settings.document,
+      parameters: { context: { subagents: { briefing: false } } },
+    }
+    expect(provider!({ session: root, role: 'fixer' })).toBe('')
+  })
+
+  it('suppresses root injection and child briefing live when the board group is disabled', () => {
+    let provider: ((request: { session?: unknown; role?: string }) => string) | undefined
+    const subagents = { setBriefingProvider: (fn: typeof provider) => { provider = fn; return () => { provider = undefined } } }
+    const settings = makeSettings({
+      board: { version: 1, boards: { 'proj-1': { version: 2, text: '# Briefing\nVision: one hub', updatedAt: 1 } } },
+    })
+    const root = { id: 'sess-root', header: { cwd: '/p' }, append: vi.fn() }
+    const registry = { list: () => [{ id: 'proj-1', path: '/p' }] }
+    const { ctx, contribution } = makeCtx(settings, { 'sess-root': root }, true, 64_000, registry, subagents)
+    applyBoard(ctx as never, {})
+    const text = contribution()
+    expect(text).toBeDefined()
+    const assembly = { session: root }
+    expect(text!(assembly)).toContain('Vision: one hub')
+    expect(provider!({ session: root, role: 'explorer' })).toContain('Vision: one hub')
+
+    settings.document = { ...settings.document, toolGroups: { groups: { board: { enabled: false } } } }
+    expect(text!(assembly)).toBe('')
+    expect(provider!({ session: root, role: 'explorer' })).toBe('')
+
+    settings.document = { ...settings.document, toolGroups: { groups: { whiteboard: { enabled: false } } } }
+    expect(text!(assembly)).toBe('')
+    expect(provider!({ session: root, role: 'explorer' })).toBe('')
+
+    settings.document = { ...settings.document, toolGroups: { groups: { board: { enabled: true } } } }
+    expect(text!(assembly)).toContain('Vision: one hub')
+    expect(provider!({ session: root, role: 'explorer' })).toContain('Vision: one hub')
+
+    settings.document = { ...settings.document, toolGroups: undefined }
+    expect(text!(assembly)).toContain('Vision: one hub')
+    expect(provider!({ session: root, role: 'explorer' })).toContain('Vision: one hub')
+  })
+
   it('retires the legacy whiteboard_* aliases from the tool surface', () => {
     const settings = makeSettings()
     const root = rootSession()

@@ -38,7 +38,7 @@ const MIN_TPS_DECODE_MS = 500
 /** The channel state slice the projector writes. */
 export interface ProjectionState extends Mutable<Pick<ChannelUi,
   | 'thinkingFold' | 'activeToolCount' | 'spinnerMode' | 'goal' | 'contextSegments' | 'tokens' | 'mainCost'
-  | 'model' | 'lastUsage' | 'turnUsage' | 'turnOutcome' | 'lastUserText' | 'responseChars' | 'tps' | 'cancelPending' | 'working'
+  | 'model' | 'provider' | 'lastUsage' | 'turnUsage' | 'turnOutcome' | 'lastUserText' | 'responseChars' | 'tps' | 'cancelPending' | 'working'
   | 'compaction' | 'turnStart' | 'contextWindow' | 'reasoningEffort' | 'sessionTitle' | 'agentPreset' | 'sessionColor'
   | 'costReport' | 'workingDirectory'
 >> {
@@ -1411,10 +1411,26 @@ export function createChannelProjection(state: ProjectionState, deps: ChannelPro
         // The backend's own account of the session it opened: the model it
         // actually runs (status line) and its context window when known.
         if (event.model !== '') state.model = event.model
+        if (event.provider !== undefined && event.provider !== '') state.provider = event.provider
         if (event.contextWindow !== undefined) state.contextWindow = event.contextWindow
         return
       case 'model.changed':
         if (event.model !== '') state.model = event.model
+        // A group-only selection carries a blank model plus its chain: clear
+        // the stale member id so nothing inside the projection keeps pointing
+        // at the old model; the footer label comes from the backend display().
+        else if (event.chain !== undefined && event.chain !== '') state.model = ''
+        // A chain selection reports its synthetic `chain:<id>` provider so the
+        // picker highlights the group row and the footer reads the group label.
+        // An explicit single-model selection clears the group provider back to
+        // the concrete one (a legacy event without chain keeps `provider`).
+        if (event.chain === null) {
+          if (event.provider !== undefined && event.provider !== '') state.provider = event.provider
+        } else if (event.chain !== undefined && event.chain !== '') {
+          state.provider = `chain:${event.chain}`
+        } else if (event.provider !== undefined && event.provider !== '') {
+          state.provider = event.provider
+        }
         return
       case 'effort.changed':
         // Backend-set effort (`/effort` on the Claude backend; DSH arrives

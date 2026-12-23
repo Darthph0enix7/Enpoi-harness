@@ -3,7 +3,7 @@
  *
  * 钉住的契约：
  *
- *   A. 骨架：五步各自渲染得出内容，头部进度是 `第 N / 5 步`；步骤条只在
+ *   A. 骨架：八步各自渲染得出内容，头部进度是 `第 N / 8 步`；步骤条只在
  *      够宽够高时画（窄了整条撤，进度改由头部承担，信息不丢）。
  *   B. 第一步（access）：凭证只报"有没有"、余额串走 `formatBalance`、失败
  *      分类走 `connFailText`；Enter 是"重新检查"（再打一次 describeCredential）。
@@ -237,12 +237,14 @@ const called = (channel: { calls: readonly string[] }, prefix: string): boolean 
   channel.calls.some(c => c.startsWith(prefix))
 
 // ── A. 骨架 ─────────────────────────────────────────────────────────────────
-check('A1 步骤表就是五步（access/look/model/keys/analysis）',
-  ONBOARDING_STEPS.length === 5 && ONBOARDING_STEPS[0] === 'access' && ONBOARDING_STEPS[3] === 'keys' && ONBOARDING_STEPS[4] === 'analysis')
-for (let step = 0; step < 5; step++) {
+check('A1 步骤表八步（access/look/model/keys/security/web/intelligence/analysis）',
+  ONBOARDING_STEPS.length === 8 && ONBOARDING_STEPS[0] === 'access' && ONBOARDING_STEPS[3] === 'keys'
+  && ONBOARDING_STEPS[4] === 'security' && ONBOARDING_STEPS[5] === 'web'
+  && ONBOARDING_STEPS[6] === 'intelligence' && ONBOARDING_STEPS[7] === 'analysis')
+for (let step = 0; step < ONBOARDING_STEPS.length; step++) {
   const ev: Ev[] = []
   const w = await openWizard(ev, { step })
-  const want = `第 ${step + 1} / 5 步`
+  const want = `第 ${step + 1} / ${ONBOARDING_STEPS.length} 步`
   check(`A2.${step + 1} 第 ${step + 1} 步渲染出进度与正文`,
     await settled(() => w.screen().includes(want) && w.screen().trim().split('\n').length >= 5),
     w.screen().slice(0, 200))
@@ -251,21 +253,21 @@ for (let step = 0; step < 5; step++) {
 {
   const ev: Ev[] = []
   const wide = await openWizard(ev, { step: 0 })
-  check('A3 够宽时步骤条画出来（五步标题横排）',
+  check('A3 够宽时步骤条画出来（八步标题横排）',
     await settled(() => wide.screen().includes('账号与模型接入') && wide.screen().includes('快捷键与招式')))
   wide.close()
   const ev2: Ev[] = []
   const narrow = await openWizard(ev2, { step: 0, columns: STEP_BAR_MIN_COLUMNS - 8 })
   await narrow.idle()
   check('A4 窄终端：步骤条整条撤，但头部进度还在（信息不丢）',
-    !narrow.screen().includes('账号与模型接入') && narrow.screen().includes('第 1 / 5 步'),
+    !narrow.screen().includes('账号与模型接入') && narrow.screen().includes('第 1 / 8 步'),
     narrow.screen().slice(0, 200))
   narrow.close()
   const ev3: Ev[] = []
   const short = await openWizard(ev3, { step: 0, rows: STEP_BAR_MIN_ROWS - 2 })
   await short.idle()
   check('A5 矮终端：步骤条同样整条撤（高度轴与宽度轴同一条规则）',
-    !short.screen().includes('账号与模型接入') && short.screen().includes('第 1 / 5 步'),
+    !short.screen().includes('账号与模型接入') && short.screen().includes('第 1 / 8 步'),
     short.screen().slice(0, 160))
   short.close()
 }
@@ -459,8 +461,8 @@ for (let step = 0; step < 5; step++) {
   const ev: Ev[] = []
   const w = await openWizard(ev, { step: 3 })
   await w.send('\r')
-  check('E3 第一张是键位卡（没有命令）：Enter 不假装能试，只前进到第五步',
-    (await settled(() => w.screen().includes('第 5 / 5 步'))) && last(ev, 'close') === undefined && last(ev, 'runCommand') === undefined,
+  check('E3 第一张是键位卡（没有命令）：Enter 不假装能试，只前进到下一步',
+    (await settled(() => w.screen().includes('第 5 / 8 步'))) && last(ev, 'close') === undefined && last(ev, 'runCommand') === undefined,
     JSON.stringify(ev))
   w.close()
 }
@@ -476,8 +478,8 @@ for (let step = 0; step < 5; step++) {
 }
 {
   const ev: Ev[] = []
-  const w = await openWizard(ev, { step: 4 })
-  await settled(() => w.screen().includes('第 5 / 5 步'))
+  const w = await openWizard(ev, { step: 7 })
+  await settled(() => w.screen().includes('第 8 / 8 步'))
   // 第五步的 Enter 执行当前动作；最后一行永远是"继续 / 完成"。
   await w.send('\u001b[B')
   await w.send('\r')
@@ -489,26 +491,32 @@ for (let step = 0; step < 5; step++) {
   const ev: Ev[] = []
   const w = await openWizard(ev, { step: 0 })
   await w.send('\u001b[C')
-  check('F3 → 走到下一步（第 2 / 5 步）',
-    await settled(() => w.screen().includes('第 2 / 5 步')), w.screen().slice(0, 120))
+  check('F3 → 走到下一步（第 2 / 8 步）',
+    await settled(() => w.screen().includes('第 2 / 8 步')), w.screen().slice(0, 120))
   await w.send('\u001b[D')
-  check('F4 ← 退回上一步（第 1 / 5 步）',
-    await settled(() => w.screen().includes('第 1 / 5 步')), w.screen().slice(0, 120))
+  check('F4 ← 退回上一步（第 1 / 8 步）',
+    await settled(() => w.screen().includes('第 1 / 8 步')), w.screen().slice(0, 120))
   w.close()
 }
 {
   const ev: Ev[] = []
   const w = await openWizard(ev, { step: 3 })
-  await settled(() => w.screen().includes('第 4 / 5 步') && w.screen().includes('命令菜单'))
+  await settled(() => w.screen().includes('第 4 / 8 步') && w.screen().includes('命令菜单'))
   await w.send('\u001b[C')
-  // 第五步是向导总览 + 机器画像；再往右才夹到最后一格（`step` 不能变成
-  // undefined，那会渲染出一个空白步）。
-  check('F5 → 进到第五步（向导与机器画像）',
-    await settled(() => w.screen().includes('第 5 / 5 步') && w.screen().includes('向导与机器画像')),
+  check('F5 → 进到安全步骤（第 5 / 8 步）',
+    await settled(() => w.screen().includes('第 5 / 8 步') && w.screen().includes('安全与沙箱')),
     w.screen().slice(0, 160))
   await w.send('\u001b[C')
-  check('F5b 最后一步再按 → 不越界：还停在第 5 步且正文还在',
-    await settled(() => w.screen().includes('第 5 / 5 步') && w.screen().includes('向导与机器画像')),
+  await w.send('\u001b[C')
+  await w.send('\u001b[C')
+  // 最后一步是向导总览 + 机器画像；再往右才夹到最后一格（`step` 不能变成
+  // undefined，那会渲染出一个空白步）。
+  check('F5a → 进到最后一步（向导与机器画像）',
+    await settled(() => w.screen().includes('第 8 / 8 步') && w.screen().includes('向导与机器画像')),
+    w.screen().slice(0, 160))
+  await w.send('\u001b[C')
+  check('F5b 最后一步再按 → 不越界：还停在第 8 步且正文还在',
+    await settled(() => w.screen().includes('第 8 / 8 步') && w.screen().includes('向导与机器画像')),
     w.screen().slice(0, 160))
   w.close()
 }
@@ -858,11 +866,11 @@ const oauthRow = (provider: string) => ({
   // J7：卸载-重挂后步骤保持（真实触发是问答面板接管整屏）。
   const ev: Ev[] = []
   const first = await openWizard(ev, { step: 2 })
-  await settled(() => first.screen().includes('第 3 / 5 步'))
+  await settled(() => first.screen().includes('第 3 / 8 步'))
   first.close()
   const second = await openWizard(ev, { keepDraft: true })
   check('J7 draft 让重挂回到第 3 步（不是从第一步重问）',
-    await settled(() => second.screen().includes('第 3 / 5 步')), second.screen())
+    await settled(() => second.screen().includes('第 3 / 8 步')), second.screen())
   second.close()
   clearOnboardingDraft()
 }
@@ -1257,7 +1265,7 @@ const oauthRow = (provider: string) => ({
   check('J18 前置：30 个新模型进了选默认层', await settled(() => s.screen().includes('xai-model-00')), s.screen())
   // 只看焦点行不够：整帧溢出时 xterm 滚到底，末行焦点照样"可见"，但页头已经被
   // 顶出屏幕。窗口化的不变量是两者同屏——整帧装得下，焦点行也在里面。
-  const fits = (needle: string) => (): boolean => s.screen().includes(needle) && s.screen().includes('第 1 / 5 步')
+  const fits = (needle: string) => (): boolean => s.screen().includes(needle) && s.screen().includes('第 1 / 8 步')
   for (let index = 0; index < 29; index++) await s.send('\u001b[B')
   check('J18a 焦点行（第 30 个）在 80×24 视口内，页头也还在',
     await settled(fits('❯ xai-model-29')), s.screen())
@@ -1497,6 +1505,74 @@ const oauthRow = (provider: string) => ({
   check('L4 Enpoi 接入步骤不弹 unavailable 警告',
     await settled(() => notifications.length === 0),
     JSON.stringify(notifications))
+  w.close()
+}
+
+// ── M. 新补齐的步骤（security / web / intelligence）与 Free 分组 ─────────
+{
+  const ev: Ev[] = []
+  const w = await openWizard(ev, { step: 4 })
+  check('M1 安全步骤渲染标题与无 Host 时的兜底说明',
+    await settled(() => w.screen().includes('新会话的默认沙箱模式') && w.screen().includes('没有开放权限预设')),
+    w.screen())
+  await w.send('\r')
+  check('M1b 安全步骤无 Host 时 Enter 直接前进（第 6 / 8 步）',
+    await settled(() => w.screen().includes('第 6 / 8 步')), w.screen().slice(0, 120))
+  w.close()
+}
+{
+  const ev: Ev[] = []
+  const w = await openWizard(ev, { step: 5 })
+  check('M2 网页步骤渲染标题与无 Host 时的兜底说明',
+    await settled(() => w.screen().includes('网页搜索与读取') && w.screen().includes('没有开放网页设置')),
+    w.screen())
+  await w.send('\r')
+  check('M2b 网页步骤无 Host 时 Enter 直接前进（第 7 / 8 步）',
+    await settled(() => w.screen().includes('第 7 / 8 步')), w.screen().slice(0, 120))
+  w.close()
+}
+{
+  const ev: Ev[] = []
+  const w = await openWizard(ev, { step: 6 })
+  check('M3 后台助手步骤画出三张开关与继续行',
+    await settled(() => w.screen().includes('上下文摘要') && w.screen().includes('上下文守护')
+      && w.screen().includes('白板') && w.screen().includes('保存后台助手并继续')),
+    w.screen())
+  await w.send('\r')
+  check('M3b 后台助手第一行 Enter 切换开关状态',
+    await settled(() => w.screen().includes('[关]')), w.screen())
+  for (let i = 0; i < 3; i += 1) await w.send('\u001b[B')
+  await w.send('\r')
+  check('M3c 继续行 Enter 无 Host 时直接前进（第 8 / 8 步）',
+    await settled(() => w.screen().includes('第 8 / 8 步')), w.screen().slice(0, 120))
+  w.close()
+}
+{
+  const ev: Ev[] = []
+  const chainModels = [
+    { provider: 'chain:free', id: 'm1', name: 'Free', group: 'free', groupLabel: 'Free', chainHead: true },
+    { provider: 'kilo', id: 'm1', name: 'Free / M1', group: 'free', groupLabel: 'Free' },
+    { provider: 'kilo', id: 'm2', name: 'Free / M2', group: 'free', groupLabel: 'Free' },
+  ]
+  const channel = makeChannel({ backendCapabilities: { backendId: 'enpoi' }, provider: 'chain:free', model: 'm1', listModels: async () => chainModels })
+  const w = await openWizard(ev, { step: 2, channel })
+  check('M4 Enpoi 模型步骤把 Free 分组按标签显示（不是 chain:free）',
+    await settled(() => w.screen().includes('Free') && !w.screen().includes('chain:free')), w.screen())
+  await w.send('\r')
+  check('M4b 预选的 Free 分组 Enter 直接选中整组（送到通道的仍是 chain:free 组行）',
+    await settled(() => channel.calls.includes('switchModel:chain:free/m1')), JSON.stringify(channel.calls))
+  w.close()
+}
+
+{
+  const ev: Ev[] = []
+  const channel = makeChannel({ listModels: async () => [] })
+  const w = await openWizard(ev, { step: 2, channel })
+  check('M5 零模型时模型步骤给出可跳过说明且不崩溃',
+    await settled(() => w.screen().includes('没有读到可用模型')), w.screen())
+  await w.send('\u001b[C')
+  check('M5b 零模型时仍可 → 前进到下一步（第 4 / 8 步）',
+    await settled(() => w.screen().includes('第 4 / 8 步')), w.screen().slice(0, 120))
   w.close()
 }
 

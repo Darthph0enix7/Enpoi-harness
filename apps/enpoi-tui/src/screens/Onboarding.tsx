@@ -16,14 +16,20 @@ import { LoadingState } from '../components/design-system/LoadingState.js'
 import {
   ONBOARDING_STEPS,
   STEP_BAR_MIN_COLUMNS,
+  helperStateFromOrchestration,
+  intelligenceWriteOps,
   STEP_BAR_MIN_ROWS,
   TUTORIAL_CARDS,
   connFailText,
   credentialSourceText,
   formatBalance,
   modelGroupsOf,
+  selectedModelGroupIndex,
   stepDescKey,
   stepTitleKey,
+  type OnboardingHelperChoice,
+  type OnboardingModelGroup,
+  type StoredHelperState,
   type OnboardingStep,
   type TutorialCard,
 } from '../components/onboardingModel.js'
@@ -60,6 +66,8 @@ import type { OAuthProviderStatus } from '../adapter/ports/channel-settings.js'
 import type { ProviderWizardOutcome } from '../dsh-adapter/providerWizard.js'
 import type { TuiThemeHost } from '../dsh-adapter/themes.js'
 import type { TuiWorkspaceTarget } from '../workspaces.js'
+import { attachAvailable, describeNamespace, hostRpc, mutateFenced } from '../adapter/enpoi-admin.js'
+import { readPermissionCatalog, readPermissionDefault, readPermissionNamespace, setPermissionDefault } from '../adapter/enpoi-permission.js'
 
 /** 一次连通性检查的状态机（第一步）。`idle` 只在一瞬间存在——挂载即开跑。 */
 type ConnState =
@@ -105,6 +113,73 @@ type AnalysisPhase =
 
 /** 第五步动作行。前进出口永远在最后一行，分析失败也挡不住引导。 */
 type AnalysisActionId = 'start' | 'accept' | 'reject' | 'retry' | 'continue'
+
+/** One Host web-search offer the web step renders. */
+type WebSearchProviderId = 'exa' | 'brave' | 'tavily' | 'searxng' | 'deepseek-official'
+
+interface WebSearchOfferRow {
+  readonly id: WebSearchProviderId
+  readonly nameKey: string
+  readonly keyRef?: string
+  readonly needsBaseURL?: boolean
+  readonly sharedModelKey?: boolean
+}
+
+/** The search-provider catalogue, matching the Web wizard's offers. */
+const WEB_SEARCH_OFFERS: readonly WebSearchOfferRow[] = [
+  { id: 'exa', nameKey: 'onboarding-web-exa', keyRef: 'EXA_API_KEY' },
+  { id: 'brave', nameKey: 'onboarding-web-brave', keyRef: 'BRAVE_API_KEY' },
+  { id: 'tavily', nameKey: 'onboarding-web-tavily', keyRef: 'TAVILY_API_KEY' },
+  { id: 'searxng', nameKey: 'onboarding-web-searxng', needsBaseURL: true },
+  { id: 'deepseek-official', nameKey: 'onboarding-web-deepseek', sharedModelKey: true },
+]
+
+/** Credential reference the DeepSeek native search offer reuses. */
+const DEEPSEEK_WEB_KEY_REF = 'DEEPSEEK_API_KEY'
+
+/** Host `webSetup/status` result, structurally. */
+interface WebSetupStatusView {
+  readonly searchProvider: string | null
+  readonly fetchProvider: string | null
+  readonly mounted: readonly { readonly kind: string; readonly provider: string }[]
+  readonly credentials: Readonly<Record<string, { readonly configured: boolean; readonly source?: string; readonly writable?: boolean }>>
+}
+
+/** One row rendered by the web step's search or fetch pane. */
+interface WebChoiceRow {
+  readonly id: string
+  readonly label: string
+  readonly desc: string
+}
+
+type WebLoadState =
+  | { readonly phase: 'loading' }
+  | { readonly phase: 'error'; readonly message: string }
+  | { readonly phase: 'unavailable'; readonly message: string }
+  | { readonly phase: 'ready'; readonly status: WebSetupStatusView }
+
+interface WebInputState {
+  readonly kind: 'key' | 'url'
+  readonly provider: WebSearchProviderId
+  readonly name: string
+  readonly draft: string
+}
+
+/** Localized name of one sandbox mode; host-provided names pass through. */
+function securityOptionLabel(value: string, hostName?: string): string {
+  switch (value) {
+    case 'read-only': return t('onboarding-security-option-read-only')
+    case 'workspace-write': return t('onboarding-security-option-workspace-write')
+    case 'danger-full-access': return t('onboarding-security-option-danger-full-access')
+    case 'auto': return t('onboarding-security-option-auto')
+    default: return hostName !== undefined && hostName !== '' ? hostName : value
+  }
+}
+
+/** Masked text for a key input: one bullet per code point, never the value. */
+function maskedDraft(draft: string): string {
+  return [...draft].map(() => '•').join('')
+}
 
 /** 把一次 Host 结果规整成渲染状态（纯映射，供 effect 与动作复用）。 */
 function analysisPhaseOf(result: AnalysisResult): AnalysisPhase {
@@ -164,17 +239,6 @@ function analysisStatusLine(phase: AnalysisPhase): { readonly text: string; read
  */
 const CANCEL_COMBO = 'Esc · Ctrl+C'
 
-/** 模型区的行数（分组层 = provider 数；列表层 = 该 provider 的模型数）。 */
-function modelRowCount(
-  models: readonly LlmModelInfo[] | null,
-  group: string | undefined,
-  providers: readonly LlmProviderInfo[],
-): number {
-  const listed = models ?? []
-  if (group === undefined) return modelGroupsOf(listed, providers).length
-  return listed.filter(model => model.provider === group).length
-}
-
 /** 登录状态的一句话（复用 /login 的四条既有文案，不另造一套词）。 */
 function oauthStateText(row: OAuthProviderStatus): string {
   if (row.signedIn) {
@@ -189,9 +253,12 @@ function oauthStateText(row: OAuthProviderStatus): string {
  * 底部提示行：子层有子层自己的键位（选账号 / 选默认 / 返回），别拿骨架那句
  * "←/→ 换步骤"去糊弄一个正在子层里的人。
  */
-function hintKeyFor(step: OnboardingStep, phase: AccessPhase, onLast: boolean): 'onboarding-hint' | 'onboarding-hint-last' | 'onboarding-access-signin-hint' | 'onboarding-access-adopt-hint' | 'onboarding-analysis-hint' {
+function hintKeyFor(step: OnboardingStep, phase: AccessPhase, onLast: boolean): 'onboarding-hint' | 'onboarding-hint-last' | 'onboarding-access-signin-hint' | 'onboarding-access-adopt-hint' | 'onboarding-analysis-hint' | 'onboarding-security-hint' | 'onboarding-web-hint' | 'onboarding-intelligence-hint' {
   if (step === 'access' && phase === 'signin') return 'onboarding-access-signin-hint'
   if (step === 'access' && phase === 'adopt') return 'onboarding-access-adopt-hint'
+  if (step === 'security') return 'onboarding-security-hint'
+  if (step === 'web') return 'onboarding-web-hint'
+  if (step === 'intelligence') return 'onboarding-intelligence-hint'
   if (step === 'analysis') return 'onboarding-analysis-hint'
   return onLast ? 'onboarding-hint-last' : 'onboarding-hint'
 }
@@ -498,6 +565,30 @@ export function Onboarding({
   const [analysisBusy, setAnalysisBusy] = React.useState(false)
   const [analysisFocus, setAnalysisFocus] = React.useState(0)
   const analysisActions = analysisActionsFor(analysis)
+  // ── Parity steps: security (sandbox default), web, intelligence ───────
+  const [securityOptions, setSecurityOptions] = React.useState<readonly { readonly value: string; readonly name: string }[]>(() => [
+    { value: 'read-only', name: securityOptionLabel('read-only') },
+    { value: 'workspace-write', name: securityOptionLabel('workspace-write') },
+    { value: 'danger-full-access', name: securityOptionLabel('danger-full-access') },
+  ])
+  const [securityIndex, setSecurityIndex] = React.useState(0)
+  const [securityAvailable, setSecurityAvailable] = React.useState<boolean | undefined>(undefined)
+  const [securityStoredValue, setSecurityStoredValue] = React.useState<string | undefined>(undefined)
+  const [securityBusy, setSecurityBusy] = React.useState(false)
+  const securityBusyRef = React.useRef(false)
+  const [webLoad, setWebLoad] = React.useState<WebLoadState>({ phase: 'loading' })
+  const [webReload, setWebReload] = React.useState(0)
+  const [webPane, setWebPane] = React.useState<'search' | 'fetch'>('search')
+  const [webSearchIndex, setWebSearchIndex] = React.useState(0)
+  const [webFetchIndex, setWebFetchIndex] = React.useState(0)
+  const [webInput, setWebInput] = React.useState<WebInputState | undefined>(undefined)
+  const [webBusy, setWebBusy] = React.useState(false)
+  const [helperChoice, setHelperChoice] = React.useState<OnboardingHelperChoice>({ compaction: true, keeper: true, whiteboard: true })
+  const [helperStored, setHelperStored] = React.useState<StoredHelperState>(() => helperStateFromOrchestration(undefined))
+  const [helperLoad, setHelperLoad] = React.useState<'loading' | 'ready' | 'unavailable'>('loading')
+  const [helperIndex, setHelperIndex] = React.useState(0)
+  const [helperBusy, setHelperBusy] = React.useState(false)
+  const helperBusyRef = React.useRef(false)
   const applyAnalysis = React.useCallback((result: AnalysisResult): void => {
     if (!aliveRef.current) return
     setAnalysis(analysisPhaseOf(result))
@@ -520,13 +611,116 @@ export function Onboarding({
   React.useEffect(() => {
     setAnalysisFocus(previous => Math.min(previous, Math.max(0, analysisActions.length - 1)))
   }, [analysisActions.length])
+  // Security step: read the Host's permission catalog + current default once
+  // on entry. A Host without the endpoint renders the standard choices and
+  // skips the write, so the guide is never blocked by the feature being absent.
+  React.useEffect(() => {
+    if (step !== 'security') return
+    if (!enpoiBackend || !attachAvailable()) {
+      setSecurityOptions([
+        { value: 'read-only', name: securityOptionLabel('read-only') },
+        { value: 'workspace-write', name: securityOptionLabel('workspace-write') },
+        { value: 'danger-full-access', name: securityOptionLabel('danger-full-access') },
+      ])
+      setSecurityAvailable(false)
+      return
+    }
+    let alive = true
+    setSecurityAvailable(undefined)
+    void Promise.all([
+      readPermissionCatalog().catch(() => undefined),
+      readPermissionDefault().catch(() => undefined),
+      readPermissionNamespace().catch(() => undefined),
+    ]).then(([catalog, current, namespace]) => {
+      if (!alive) return
+      const namespaceValue = namespace?.value
+      const storedPreset = namespaceValue !== null && typeof namespaceValue === 'object' && !Array.isArray(namespaceValue)
+        ? (namespaceValue as Record<string, unknown>)['defaultPreset']
+        : undefined
+      setSecurityStoredValue(typeof storedPreset === 'string' && storedPreset !== '' ? storedPreset : undefined)
+      if (catalog !== undefined && catalog.options.length > 0) {
+        // Keep the same three sandbox choices the Web wizard offers; the host
+        // catalog may also list session-only modes (auto review, system
+        // analysis) that are not setup defaults.
+        const sandboxChoices = ['read-only', 'workspace-write', 'danger-full-access'] as const
+        const eligible = catalog.options.filter(option => option.defaultEligible)
+        const source = eligible.length > 0 ? eligible : catalog.options
+        const standard = sandboxChoices.flatMap(value => {
+          const found = source.find(option => option.value === value)
+          return found === undefined ? [] : [found]
+        })
+        const list = (standard.length > 0 ? standard : source)
+          .map(option => ({ value: option.value, name: securityOptionLabel(option.value, option.name) }))
+        setSecurityOptions(list)
+        const target = current ?? catalog.defaultPreset
+        const index = list.findIndex(option => option.value === target)
+        setSecurityIndex(index >= 0 ? index : 0)
+        setSecurityAvailable(true)
+      } else {
+        setSecurityAvailable(false)
+      }
+    })
+    return () => { alive = false }
+  }, [enpoiBackend, step])
+  // Web step: read the current search/fetch selection on entry (and on retry).
+  React.useEffect(() => {
+    if (step !== 'web') return
+    setWebInput(undefined)
+    setWebPane('search')
+    setWebBusy(false)
+    if (!enpoiBackend || !attachAvailable()) {
+      setWebLoad({ phase: 'unavailable', message: t('onboarding-web-unavailable') })
+      return
+    }
+    let alive = true
+    setWebLoad({ phase: 'loading' })
+    void hostRpc<WebSetupStatusView>('webSetup/status', {}).then((status) => {
+      if (!alive) return
+      setWebLoad({ phase: 'ready', status })
+      setWebSearchIndex(0)
+      setWebFetchIndex(0)
+    }).catch((error: unknown) => {
+      if (!alive) return
+      setWebLoad({ phase: 'error', message: error instanceof Error ? error.message : String(error) })
+    })
+    return () => { alive = false }
+  }, [enpoiBackend, step, webReload])
+  // Intelligence step: start from the stored helper switches and seat presence
+  // so a re-run never presents fixed choices or overwrites the owner's seats.
+  React.useEffect(() => {
+    if (step !== 'intelligence') return
+    let alive = true
+    helperBusyRef.current = false
+    setHelperBusy(false)
+    if (!enpoiBackend || !attachAvailable()) {
+      const stored = helperStateFromOrchestration(undefined)
+      setHelperStored(stored)
+      setHelperChoice({ compaction: stored.compaction, keeper: stored.keeper, whiteboard: stored.whiteboard })
+      setHelperLoad('unavailable')
+      return
+    }
+    setHelperLoad('loading')
+    void describeNamespace('enpoi-orchestration').then((view) => {
+      if (!alive) return
+      const stored = helperStateFromOrchestration(view?.value)
+      setHelperStored(stored)
+      setHelperChoice({ compaction: stored.compaction, keeper: stored.keeper, whiteboard: stored.whiteboard })
+      setHelperLoad('ready')
+    }).catch(() => {
+      if (!alive) return
+      const stored = helperStateFromOrchestration(undefined)
+      setHelperStored(stored)
+      setHelperChoice({ compaction: stored.compaction, keeper: stored.keeper, whiteboard: stored.whiteboard })
+      setHelperLoad('unavailable')
+    })
+    return () => { alive = false }
+  }, [enpoiBackend, step])
 
   const finish = React.useCallback((outcome: 'skipped' | 'done'): void => {
     // 关屏即作废在跑的那一单：目录读取可能还在路上，它的迟到回调不许复活
     // draft、也不许再 `start()`。
     actionOwnerRef.current = undefined
-    // 两条出口都收掉进度：跳过的下一次启动还要从第一步重问，完成的更不该
-    // 留着旧的 draft 去影响 `/setup`。
+    // 两条出口都收掉进度：`/setup` 重开或下次启动不该留着旧 draft。
     clearOnboardingDraft()
     onClose(outcome)
   }, [onClose])
@@ -548,6 +742,242 @@ export function Onboarding({
     }
     goToStep(stepIndex + 1)
   }, [finish, goToStep, stepIndex])
+
+  const applySecurity = React.useCallback((index: number): void => {
+    if (securityBusyRef.current) return
+    if (securityAvailable === undefined) return
+    const option = securityOptions[index]
+    if (securityAvailable !== true || option === undefined) { advance(); return }
+    // Unchanged stored value: advance without a write (re-run with nothing
+    // changed must leave the settings document byte-identical).
+    if (securityStoredValue === option.value) { advance(); return }
+    securityBusyRef.current = true
+    setSecurityBusy(true)
+    void setPermissionDefault(option.value).then(() => {
+      if (!aliveRef.current) return
+      securityBusyRef.current = false
+      setSecurityBusy(false)
+      setSecurityStoredValue(option.value)
+      advance()
+      setNotice(t('onboarding-security-applied', { name: option.name }))
+    }).catch((error: unknown) => {
+      if (!aliveRef.current) return
+      securityBusyRef.current = false
+      setSecurityBusy(false)
+      // Stay on the step so the user can retry or skip it (Esc / other choice).
+      setNotice(t('onboarding-security-failed', { error: error instanceof Error ? error.message : String(error) }), 'error')
+    })
+  }, [advance, securityAvailable, securityOptions, securityStoredValue, setNotice])
+
+  const webStatus = webLoad.phase === 'ready' ? webLoad.status : undefined
+  const searchProviderLabelOf = (id: string | null): string => {
+    if (id === null || id === '') return t('onboarding-web-none')
+    const offer = WEB_SEARCH_OFFERS.find(candidate => candidate.id === id)
+    return offer === undefined ? id : t(offer.nameKey as never)
+  }
+  const fetchProviderLabelOf = (id: string | null): string => {
+    if (id === null || id === '' || id === 'none') return t('onboarding-web-none')
+    if (id === 'http') return t('onboarding-web-fetch-http')
+    if (id === 'jina') return t('onboarding-web-fetch-jina')
+    return id
+  }
+  const webSearchChoices: WebChoiceRow[] = (() => {
+    if (webStatus === undefined) return []
+    const rows: WebChoiceRow[] = []
+    if (webStatus.searchProvider !== null) {
+      rows.push({
+        id: 'keep',
+        label: t('onboarding-web-keep', { provider: searchProviderLabelOf(webStatus.searchProvider) }),
+        desc: t('onboarding-web-keep-desc'),
+      })
+    }
+    for (const offer of WEB_SEARCH_OFFERS) {
+      if (offer.sharedModelKey === true && webStatus.credentials[DEEPSEEK_WEB_KEY_REF]?.configured !== true) continue
+      const name = t(offer.nameKey as never)
+      rows.push({
+        id: offer.id,
+        label: name,
+        desc: offer.sharedModelKey === true
+          ? t('onboarding-web-deepseek-desc')
+          : t('onboarding-web-provider-desc', { provider: name }),
+      })
+    }
+    rows.push({ id: 'none', label: t('onboarding-web-off'), desc: t('onboarding-web-off-desc') })
+    return rows
+  })()
+  const webFetchChoices: WebChoiceRow[] = (() => {
+    if (webStatus === undefined) return []
+    const rows: WebChoiceRow[] = []
+    if (webStatus.fetchProvider !== null) {
+      rows.push({
+        id: 'keep',
+        label: t('onboarding-web-fetch-keep', { provider: fetchProviderLabelOf(webStatus.fetchProvider) }),
+        desc: t('onboarding-web-keep-desc'),
+      })
+    }
+    rows.push({ id: 'http', label: t('onboarding-web-fetch-http'), desc: '' })
+    if (webStatus.mounted.some(entry => entry.kind === 'fetch' && entry.provider === 'jina')) {
+      rows.push({ id: 'jina', label: t('onboarding-web-fetch-jina'), desc: '' })
+    }
+    rows.push({ id: 'none', label: t('onboarding-web-fetch-none'), desc: '' })
+    return rows
+  })()
+
+  const applyWeb = (request: Record<string, unknown>, successText: string): void => {
+    if (webBusy) return
+    setWebBusy(true)
+    void hostRpc<{ ok?: boolean; error?: string; pendingRestart?: { message?: string; ns?: string } }>('webSetup/applySetup', { request })
+      .then((result) => {
+        if (!aliveRef.current) return
+        setWebBusy(false)
+        if (result.pendingRestart !== undefined) {
+          advance()
+          setNotice(t('onboarding-web-pending'), 'warning')
+          return
+        }
+        if (result.ok === false) {
+          setNotice(t('onboarding-web-failed', { error: result.error ?? '' }), 'error')
+          return
+        }
+        advance()
+        setNotice(successText)
+      })
+      .catch((error: unknown) => {
+        if (!aliveRef.current) return
+        setWebBusy(false)
+        setNotice(t('onboarding-web-failed', { error: error instanceof Error ? error.message : String(error) }), 'error')
+      })
+  }
+
+  const submitWebSearch = (provider: WebSearchProviderId | null, apiKey?: string, baseURL?: string): void => {
+    if (webStatus === undefined) return
+    const fetchProvider = webStatus.fetchProvider ?? webStatus.mounted.find(entry => entry.kind === 'fetch')?.provider ?? null
+    const fetchEnabled = fetchProvider !== null && fetchProvider !== 'none'
+    const request: Record<string, unknown> = {
+      search: {
+        provider,
+        ...(apiKey === undefined || apiKey === '' ? {} : { apiKey }),
+        ...(baseURL === undefined || baseURL === '' ? {} : { baseURL }),
+      },
+      ...(fetchProvider === null ? {} : { fetch: { provider: fetchProvider } }),
+      toolToggles: { search: provider !== null, fetch: fetchEnabled },
+    }
+    applyWeb(
+      request,
+      provider === null
+        ? t('onboarding-web-applied', { provider: t('onboarding-web-off') })
+        : t('onboarding-web-applied', { provider: searchProviderLabelOf(provider) }),
+    )
+  }
+
+  const submitWebInput = (): void => {
+    if (webInput === undefined || webBusy) return
+    const draft = webInput.draft.trim()
+    if (draft === '') {
+      setNotice(t('onboarding-web-field-required'), 'error')
+      return
+    }
+    if (webInput.kind === 'url') {
+      try {
+        const parsed = new URL(draft)
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('scheme')
+      } catch {
+        setNotice(t('onboarding-web-invalid', { reason: t('onboarding-web-url-prompt') }), 'error')
+        return
+      }
+    }
+    setWebBusy(true)
+    const validationRequest = webInput.kind === 'url'
+      ? { kind: 'search', provider: webInput.provider, baseURL: draft }
+      : { kind: 'search', provider: webInput.provider, apiKey: draft }
+    void hostRpc<{ ok?: boolean; error?: string }>('webSetup/validateProvider', { request: validationRequest })
+      .then((validation) => {
+        if (!aliveRef.current) return
+        setWebBusy(false)
+        if (validation.ok !== true) {
+          setNotice(t('onboarding-web-invalid', {
+            reason: validation.error !== undefined && validation.error !== '' ? validation.error : t('onboarding-web-invalid-unknown'),
+          }), 'error')
+          return
+        }
+        const pending = webInput
+        setWebInput(undefined)
+        submitWebSearch(pending.provider, pending.kind === 'key' ? draft : undefined, pending.kind === 'url' ? draft : undefined)
+      })
+      .catch((error: unknown) => {
+        if (!aliveRef.current) return
+        setWebBusy(false)
+        setNotice(t('onboarding-web-invalid', { reason: error instanceof Error ? error.message : String(error) }), 'error')
+      })
+  }
+
+  const chooseWebSearch = (row: WebChoiceRow | undefined): void => {
+    if (row === undefined || webBusy || webStatus === undefined) return
+    if (row.id === 'keep') { advance(); return }
+    if (row.id === 'none') { submitWebSearch(null); return }
+    const offer = WEB_SEARCH_OFFERS.find(candidate => candidate.id === row.id)
+    if (offer === undefined) return
+    const name = t(offer.nameKey as never)
+    if (offer.needsBaseURL === true) {
+      setWebInput({ kind: 'url', provider: offer.id, name, draft: '' })
+      return
+    }
+    if (offer.sharedModelKey === true) {
+      submitWebSearch(offer.id)
+      return
+    }
+    const configured = offer.keyRef !== undefined && webStatus.credentials[offer.keyRef]?.configured === true
+    if (configured) { submitWebSearch(offer.id); return }
+    setWebInput({ kind: 'key', provider: offer.id, name, draft: '' })
+  }
+
+  const chooseWebFetch = (row: WebChoiceRow | undefined): void => {
+    if (row === undefined || webBusy || webStatus === undefined) return
+    if (row.id === 'keep') { advance(); return }
+    const provider = row.id === 'none' ? null : row.id
+    const request: Record<string, unknown> = {
+      fetch: { provider },
+      toolToggles: { search: webStatus.searchProvider !== null, fetch: provider !== null },
+    }
+    applyWeb(
+      request,
+      t('onboarding-web-fetch-applied', {
+        provider: provider === null ? t('onboarding-web-fetch-none') : fetchProviderLabelOf(provider),
+      }),
+    )
+  }
+
+  const submitHelpers = (): void => {
+    if (helperBusyRef.current || helperLoad === 'loading') return
+    if (helperLoad === 'unavailable') { advance(); return }
+    const ops = intelligenceWriteOps(helperChoice, helperStored)
+    if (ops.length === 0) { advance(); return }
+    helperBusyRef.current = true
+    setHelperBusy(true)
+    void mutateFenced('enpoi-orchestration', () => ops).then(() => {
+      if (!aliveRef.current) return
+      helperBusyRef.current = false
+      setHelperBusy(false)
+      setHelperStored({
+        ...helperStored,
+        compaction: helperChoice.compaction,
+        keeper: helperChoice.keeper,
+        whiteboard: helperChoice.whiteboard,
+        compactionSeatPresent: helperStored.compactionSeatPresent,
+        keeperSeatPresent: helperStored.keeperSeatPresent || helperChoice.keeper,
+        toolsKeeper: helperChoice.keeper,
+        contextKeeperEnabled: helperChoice.keeper,
+        boardEnabled: helperChoice.whiteboard,
+      })
+      advance()
+      setNotice(t('onboarding-intelligence-applied'))
+    }).catch((error: unknown) => {
+      if (!aliveRef.current) return
+      helperBusyRef.current = false
+      setHelperBusy(false)
+      setNotice(t('onboarding-intelligence-failed', { error: error instanceof Error ? error.message : String(error) }), 'error')
+    })
+  }
 
   /** 第五步动作行的执行器：Start/Accept/Reject 真的打 Host，Retry 只重读。 */
   const runAnalysisAction = React.useCallback((id: AnalysisActionId): void => {
@@ -856,14 +1286,30 @@ export function Onboarding({
     writeOnboardingDraft({ step: stepIndex, focus: focusIndex, focusId: accessFocusId })
   }, [accessFocusId, focusIndex, stepIndex])
 
+  const modelGroupRows = React.useMemo(() => modelGroupsOf(models ?? [], providers), [models, providers])
+  const modelGroupRowsRef = React.useRef(modelGroupRows)
+  modelGroupRowsRef.current = modelGroupRows
+  const modelFocusSeededRef = React.useRef(false)
+  React.useEffect(() => {
+    if (step !== 'model' || zone !== 'model' || modelGroup !== undefined) {
+      modelFocusSeededRef.current = false
+      return
+    }
+    if (models === null || modelFocusSeededRef.current) return
+    modelFocusSeededRef.current = true
+    setFocusIndex(selectedModelGroupIndex(modelGroupRows, channel.provider ?? '', channel.model ?? ''))
+  }, [channel.model, channel.provider, modelGroup, modelGroupRows, models, step, zone])
   /**
-   * 第三步模型区的行数（分组层 = provider 数；列表层 = 该 provider 的模型数）。
+   * 第三步模型区的行数（分组层 = 分组行数；列表层 = 该分组的模型数）。
    * 第一步的动作列表与选默认层各有自己的行数（`accessActionIds` / `adopt.plan.added`），不走这里。
    */
+  const activeModelGroup = modelGroup === undefined ? undefined : modelGroupRows.find(group => group.key === modelGroup)
   const rowCount = step === 'look'
     ? (lookPane === 'lang' ? LANGS.length : themeOptions.length)
     : step === 'model'
-      ? (zone === 'model' ? modelRowCount(models, modelGroup, providers) : zone === 'effort' ? efforts.length : 1)
+      ? (zone === 'model'
+          ? (modelGroup === undefined ? modelGroupRows.length : activeModelGroup?.models.length ?? 0)
+          : zone === 'effort' ? efforts.length : 1)
       : TUTORIAL_CARDS.length
 
   useInput((input, key, event) => {
@@ -937,6 +1383,32 @@ export function Onboarding({
       }
       return
     }
+    // The web step's inline key/URL prompt owns the keyboard while open:
+    // Esc returns to the list instead of skipping the guide, Enter submits.
+    if (step === 'web' && webInput !== undefined) {
+      if (key.escape) {
+        setWebInput(undefined)
+        event.stopImmediatePropagation()
+        return
+      }
+      if (key.backspace || key.delete) {
+        setWebInput(previous => previous === undefined
+          ? previous
+          : { ...previous, draft: [...previous.draft].slice(0, -1).join('') })
+        event.stopImmediatePropagation()
+        return
+      }
+      if (isPlainReturn(key)) {
+        submitWebInput()
+        event.stopImmediatePropagation()
+        return
+      }
+      if (input !== '' && !key.ctrl && !key.meta && !key.tab && !key.upArrow && !key.downArrow && !key.leftArrow && !key.rightArrow) {
+        setWebInput(previous => previous === undefined ? previous : { ...previous, draft: previous.draft + input })
+      }
+      event.stopImmediatePropagation()
+      return
+    }
     if (key.escape) {
       // 模型分组钻进去之后，Esc 先退一层。这条判定必须排在"跳过整个向导"**之前**：
       // 它原来写在 model 分支里（在全局 Esc 之后）永远轮不到，钻进去就成了单向门。
@@ -972,6 +1444,7 @@ export function Onboarding({
       if (step === 'model') {
         setZone(previous => previous === 'model' ? 'effort' : previous === 'effort' ? 'workspace' : 'model')
       }
+      if (step === 'web') setWebPane(previous => (previous === 'search' ? 'fetch' : 'search'))
       event.stopImmediatePropagation()
       return
     }
@@ -1037,21 +1510,98 @@ export function Onboarding({
         return
       }
       if (isPlainReturn(key)) {
-        const groups = modelGroupsOf(models ?? [], providers)
+        const groups = modelGroupRowsRef.current
         if (modelGroup === undefined) {
           const group = groups[focusIndex]
           if (group === undefined) return
-          setModelGroup(group.provider)
+          if (group.chain) {
+            // A model group is selected as a group: choosing it saves and sends
+            // the group selector itself, with no pinned member.
+            void channel.switchModel(group.provider, group.model).then((ok) => {
+              setNotice(ok
+                ? t('onboarding-model-switched', { name: group.label })
+                : t('onboarding-model-switch-failed', { name: group.label }), ok ? 'success' : 'error')
+            })
+            return
+          }
+          setModelGroup(group.key)
           setFocusIndex(0)
           return
         }
-        const model = (models ?? []).filter(entry => entry.provider === modelGroup)[focusIndex]
+        const active = groups.find(group => group.key === modelGroup)
+        const model = active?.models[focusIndex]
         if (model === undefined) return
         void channel.switchModel(model.provider, model.id).then((ok) => {
           setNotice(ok
             ? t('onboarding-model-switched', { name: model.name })
             : t('onboarding-model-switch-failed', { name: model.name }), ok ? 'success' : 'error')
         })
+        return
+      }
+      return
+    }
+
+    if (step === 'security') {
+      if (securityAvailable === undefined || securityBusy) {
+        event.stopImmediatePropagation()
+        return
+      }
+      if (key.upArrow || key.downArrow) {
+        const max = Math.max(0, securityOptions.length - 1)
+        setSecurityIndex(previous => Math.max(0, Math.min(previous + (key.upArrow ? -1 : 1), max)))
+        return
+      }
+      if (isPlainReturn(key)) {
+        applySecurity(securityIndex)
+        event.stopImmediatePropagation()
+        return
+      }
+      return
+    }
+
+    if (step === 'web') {
+      if (webLoad.phase !== 'ready') {
+        if (isPlainReturn(key)) {
+          if (webLoad.phase === 'error') setWebReload(previous => previous + 1)
+          else if (webLoad.phase === 'unavailable') advance()
+          event.stopImmediatePropagation()
+        }
+        return
+      }
+      const list = webPane === 'search' ? webSearchChoices : webFetchChoices
+      if (key.upArrow || key.downArrow) {
+        const max = Math.max(0, list.length - 1)
+        const move = (previous: number): number => Math.max(0, Math.min(previous + (key.upArrow ? -1 : 1), max))
+        if (webPane === 'search') setWebSearchIndex(move)
+        else setWebFetchIndex(move)
+        return
+      }
+      if (isPlainReturn(key)) {
+        const index = webPane === 'search' ? webSearchIndex : webFetchIndex
+        const row = list[Math.min(index, Math.max(0, list.length - 1))]
+        if (webPane === 'search') chooseWebSearch(row)
+        else chooseWebFetch(row)
+        event.stopImmediatePropagation()
+        return
+      }
+      return
+    }
+
+    if (step === 'intelligence') {
+      if (helperLoad === 'loading') {
+        event.stopImmediatePropagation()
+        return
+      }
+      if (key.upArrow || key.downArrow) {
+        setHelperIndex(previous => Math.max(0, Math.min(previous + (key.upArrow ? -1 : 1), 3)))
+        return
+      }
+      if (isPlainReturn(key)) {
+        if (helperIndex === 0) setHelperChoice(previous => ({ ...previous, compaction: !previous.compaction }))
+        else if (helperIndex === 1) setHelperChoice(previous => ({ ...previous, keeper: !previous.keeper }))
+        else if (helperIndex === 2) setHelperChoice(previous => ({ ...previous, whiteboard: !previous.whiteboard }))
+        else submitHelpers()
+        event.stopImmediatePropagation()
         return
       }
       return
@@ -1254,7 +1804,9 @@ export function Onboarding({
                   setLookPane('theme')
                 }}
               />
-              <Box><Text dimColor>{'  ' + t('onboarding-look-preview-note')}</Text></Box>
+              {columns >= 100 && (
+                <Box><Text dimColor>{'  ' + t('onboarding-look-preview-note')}</Text></Box>
+              )}
             </Box>
             {lookPane === 'lang' ? (
               <LangPicker
@@ -1283,7 +1835,7 @@ export function Onboarding({
           <ModelStep
             channel={channel}
             models={models}
-            providers={providers}
+            groups={modelGroupRows}
             modelGroup={modelGroup}
             zone={zone}
             focusIndex={focusIndex}
@@ -1292,9 +1844,16 @@ export function Onboarding({
             workspaceLabel={channel.displayCwd}
             onFocus={setFocusIndex}
             onZone={setZone}
-            onDrill={(provider) => {
-              setModelGroup(provider)
+            onDrill={(key) => {
+              setModelGroup(key)
               setFocusIndex(0)
+            }}
+            onSelectGroup={(group) => {
+              void channel.switchModel(group.provider, group.model).then((ok) => {
+                setNotice(ok
+                  ? t('onboarding-model-switched', { name: group.label })
+                  : t('onboarding-model-switch-failed', { name: group.label }), ok ? 'success' : 'error')
+              })
             }}
             onBack={() => {
               setModelGroup(undefined)
@@ -1317,6 +1876,170 @@ export function Onboarding({
             }}
             onOpenWorkspace={openWorkspacePicker}
           />
+        )}
+        {step === 'security' && (
+          <Box flexDirection="column">
+            <Text bold>{t('onboarding-security-heading')}</Text>
+            {securityAvailable === undefined && (
+              <Box marginTop={1}><LoadingState message={t('onboarding-security-loading')} dimColor /></Box>
+            )}
+            {securityAvailable === false && (
+              <Box marginTop={1}><Text dimColor wrap="truncate-end">{t('onboarding-security-unavailable')}</Text></Box>
+            )}
+            {securityAvailable === true && (
+              <Box flexDirection="column" marginTop={1}>
+                <Box marginBottom={1}>
+                  <Text dimColor wrap="truncate-end">{t('onboarding-security-current', { name: securityOptions[securityIndex]?.name ?? '' })}</Text>
+                </Box>
+                {securityBusy && <LoadingState message={t('onboarding-security-saving')} dimColor />}
+                {securityOptions.map((option, index) => (
+                  <Box key={option.value} onMouseEnter={() => setSecurityIndex(index)}>
+                    <ListItem
+                      isFocused={securityIndex === index}
+                      isSelected={securityIndex === index}
+                      declareCursor={false}
+                      onClick={(event: ClickEvent) => {
+                        event.stopImmediatePropagation()
+                        setSecurityIndex(index)
+                        applySecurity(index)
+                      }}
+                    >
+                      {option.name}
+                    </ListItem>
+                  </Box>
+                ))}
+              </Box>
+            )}
+          </Box>
+        )}
+        {step === 'web' && (
+          <Box flexDirection="column">
+            {webLoad.phase === 'loading' && <LoadingState message={t('onboarding-web-loading')} dimColor />}
+            {webLoad.phase === 'unavailable' && <Text dimColor wrap="truncate-end">{webLoad.message}</Text>}
+            {webLoad.phase === 'error' && (
+              <Box flexDirection="column">
+                <Text color="error" wrap="truncate-end">{webLoad.message}</Text>
+                <Text dimColor wrap="truncate-end">{t('onboarding-web-retry-hint')}</Text>
+              </Box>
+            )}
+            {webLoad.phase === 'ready' && (
+              <Box flexDirection="column">
+                <Box>
+                  <Text dimColor wrap="truncate-end">
+                    {t('onboarding-web-current', {
+                      search: searchProviderLabelOf(webLoad.status.searchProvider),
+                      fetch: fetchProviderLabelOf(webLoad.status.fetchProvider),
+                    })}
+                  </Text>
+                </Box>
+                <Box flexDirection="row" gap={4} marginTop={1} marginBottom={1}>
+                  <PaneTab
+                    label={t('onboarding-web-search-pane')}
+                    active={webPane === 'search'}
+                    onClick={(event) => {
+                      event.stopImmediatePropagation()
+                      setWebPane('search')
+                    }}
+                  />
+                  <PaneTab
+                    label={t('onboarding-web-fetch-pane')}
+                    active={webPane === 'fetch'}
+                    onClick={(event) => {
+                      event.stopImmediatePropagation()
+                      setWebPane('fetch')
+                    }}
+                  />
+                </Box>
+                {webInput !== undefined ? (
+                  <Box flexDirection="column">
+                    <Text wrap="truncate-end">
+                      {t(webInput.kind === 'url' ? 'onboarding-web-url-prompt' : 'onboarding-web-key-prompt', { provider: webInput.name })}
+                    </Text>
+                    <Text color="accent">
+                      {'> ' + (webInput.kind === 'key' ? maskedDraft(webInput.draft) : webInput.draft)}
+                    </Text>
+                  </Box>
+                ) : (
+                  <Box flexDirection="column">
+                    {(webPane === 'search' ? webSearchChoices : webFetchChoices).map((row, index) => {
+                      const focus = webPane === 'search' ? webSearchIndex : webFetchIndex
+                      return (
+                        <Box
+                          key={row.id}
+                          flexDirection="column"
+                          onMouseEnter={() => {
+                            if (webPane === 'search') setWebSearchIndex(index)
+                            else setWebFetchIndex(index)
+                          }}
+                        >
+                          <ListItem
+                            isFocused={focus === index}
+                            declareCursor={false}
+                            onClick={(event: ClickEvent) => {
+                              event.stopImmediatePropagation()
+                              if (webPane === 'search') {
+                                setWebSearchIndex(index)
+                                chooseWebSearch(row)
+                              } else {
+                                setWebFetchIndex(index)
+                                chooseWebFetch(row)
+                              }
+                            }}
+                          >
+                            {row.label}
+                          </ListItem>
+                          {row.desc !== '' && <Text dimColor wrap="truncate-end">{'    ' + row.desc}</Text>}
+                        </Box>
+                      )
+                    })}
+                  </Box>
+                )}
+              </Box>
+            )}
+            {webBusy && <Box marginTop={1}><LoadingState message={t('onboarding-web-saving')} dimColor /></Box>}
+          </Box>
+        )}
+        {step === 'intelligence' && (
+          <Box flexDirection="column">
+            {helperLoad === 'loading' && (
+              <Box marginBottom={1}><LoadingState message={t('onboarding-intelligence-loading')} dimColor /></Box>
+            )}
+            {helperLoad === 'unavailable' && (
+              <Box marginBottom={1}>
+                <Text dimColor wrap="truncate-end">{t('onboarding-intelligence-unavailable')}</Text>
+              </Box>
+            )}
+            {([
+              { id: 'compaction', title: t('onboarding-intelligence-compaction-title'), desc: t('onboarding-intelligence-compaction-desc'), on: helperChoice.compaction },
+              { id: 'keeper', title: t('onboarding-intelligence-keeper-title'), desc: t('onboarding-intelligence-keeper-desc'), on: helperChoice.keeper },
+              { id: 'whiteboard', title: t('onboarding-intelligence-whiteboard-title'), desc: t('onboarding-intelligence-whiteboard-desc'), on: helperChoice.whiteboard },
+              { id: 'continue', title: t('onboarding-intelligence-continue'), desc: t('onboarding-intelligence-continue-desc'), on: undefined as boolean | undefined },
+            ] as const).map((row, index) => (
+              <Box key={row.id} flexDirection="column" marginBottom={1} onMouseEnter={() => setHelperIndex(index)}>
+                <ListItem
+                  isFocused={helperIndex === index}
+                  declareCursor={false}
+                  onClick={(event: ClickEvent) => {
+                    event.stopImmediatePropagation()
+                    setHelperIndex(index)
+                    if (row.id === 'compaction') setHelperChoice(previous => ({ ...previous, compaction: !previous.compaction }))
+                    else if (row.id === 'keeper') setHelperChoice(previous => ({ ...previous, keeper: !previous.keeper }))
+                    else if (row.id === 'whiteboard') setHelperChoice(previous => ({ ...previous, whiteboard: !previous.whiteboard }))
+                    else submitHelpers()
+                  }}
+                >
+                  {row.title}
+                  {row.on !== undefined && (
+                    <Text color={row.on ? 'success' : undefined}>
+                      {'  [' + t(row.on ? 'onboarding-intelligence-on' : 'onboarding-intelligence-off') + ']'}
+                    </Text>
+                  )}
+                </ListItem>
+                <Text dimColor wrap="truncate-end">{'    ' + row.desc}</Text>
+              </Box>
+            ))}
+            {helperBusy && <LoadingState message={t('onboarding-intelligence-saving')} dimColor />}
+          </Box>
         )}
         {step === 'keys' && (
           <TutorialCards
@@ -1622,7 +2345,7 @@ function AdoptPanel({
 function ModelStep({
   channel,
   models,
-  providers,
+  groups,
   modelGroup,
   zone,
   focusIndex,
@@ -1632,6 +2355,7 @@ function ModelStep({
   onFocus,
   onZone,
   onDrill,
+  onSelectGroup,
   onBack,
   onModel,
   onEffort,
@@ -1639,7 +2363,7 @@ function ModelStep({
 }: {
   channel: Channel
   models: readonly LlmModelInfo[] | null
-  providers: readonly LlmProviderInfo[]
+  groups: readonly OnboardingModelGroup[]
   modelGroup: string | undefined
   zone: ModelZone
   focusIndex: number
@@ -1648,16 +2372,19 @@ function ModelStep({
   workspaceLabel: string
   onFocus: (index: number) => void
   onZone: (zone: ModelZone) => void
-  onDrill: (provider: string) => void
+  onDrill: (key: string) => void
+  onSelectGroup: (group: OnboardingModelGroup) => void
   onBack: () => void
   onModel: (model: LlmModelInfo) => void
   onEffort: (index: number) => void
   onOpenWorkspace: () => void
 }): React.ReactNode {
   if (models === null) return <Text dimColor>{t('onboarding-model-loading')}</Text>
-  const groups = modelGroupsOf(models, providers)
-  const rows = modelGroup === undefined ? groups : models.filter(model => model.provider === modelGroup)
   if (models.length === 0) return <Text dimColor>{t('onboarding-model-empty')}</Text>
+  const activeGroup = modelGroup === undefined ? undefined : groups.find(group => group.key === modelGroup)
+  const rows: readonly (OnboardingModelGroup | LlmModelInfo)[] = activeGroup === undefined ? groups : activeGroup.models
+  const selectedGroup = selectedModelGroupIndex(groups, channel.provider ?? '', channel.model ?? '')
+  const headerLabel = activeGroup?.label ?? groups[selectedGroup]?.label ?? groups.find(group => group.chain && group.provider === channel.provider)?.label ?? channel.modelDisplay ?? channel.provider
   return (
     <Box flexDirection="column">
       <Box flexDirection="column">
@@ -1665,7 +2392,7 @@ function ModelStep({
           <Text color={zone === 'model' ? 'suggestion' : undefined} bold>
             {t('picker-title-model')}
           </Text>
-          <Text dimColor>{'  ' + (modelGroup === undefined ? channel.provider : modelGroup)}</Text>
+          <Text dimColor>{'  ' + headerLabel}</Text>
         </Box>
         {(() => {
           // 与 /model（ModelPicker）同一条窗口化路：按焦点切片，而不是硬截
@@ -1680,11 +2407,12 @@ function ModelStep({
           return rows.slice(start, end).map((row, index) => {
             const absoluteIndex = start + index
             const isGroup = modelGroup === undefined
-            const label = isGroup ? (row as { label: string }).label : (row as LlmModelInfo).name
-            const key = isGroup ? (row as { provider: string }).provider : (row as LlmModelInfo).id
+            const label = isGroup ? (row as OnboardingModelGroup).label : (row as LlmModelInfo).name
+            const key = isGroup ? (row as OnboardingModelGroup).key : (row as LlmModelInfo).id
             const selected = isGroup
-              ? (row as { provider: string }).provider === channel.provider
-              : (row as LlmModelInfo).id === channel.model
+              ? selectedGroup === absoluteIndex
+              : ((row as LlmModelInfo).provider === channel.provider && (row as LlmModelInfo).id === channel.model)
+                || (activeGroup?.chain === true && (row as LlmModelInfo).id === channel.model)
             return (
               <Box key={key} onMouseEnter={() => { onZone('model'); onFocus(absoluteIndex) }}>
                 <ListItem
@@ -1697,8 +2425,11 @@ function ModelStep({
                     event.stopImmediatePropagation()
                     onZone('model')
                     onFocus(absoluteIndex)
-                    if (isGroup) onDrill((row as { provider: string }).provider)
-                    else onModel(row as LlmModelInfo)
+                    if (isGroup) {
+                      const group = row as OnboardingModelGroup
+                      if (group.chain) onSelectGroup(group)
+                      else onDrill(group.key)
+                    } else onModel(row as LlmModelInfo)
                   }}
                 >
                   {label}

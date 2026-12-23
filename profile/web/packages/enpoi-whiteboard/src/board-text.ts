@@ -154,13 +154,28 @@ export function estimateTokens(text: string): number {
 }
 
 /**
- * Read `context.board.*` from the orchestration document, applying shipped
- * defaults. Every knob is data; an invalid value falls back to its default.
+ * The live Context System settings object in one orchestration document.
+ * Settings → Context writes `parameters.context.*`; the legacy top-level
+ * `context` key is still read as a fallback when `parameters.context` is
+ * absent (older documents/tests). Unknown shapes fall through to undefined.
+ * @param document - the live `enpoi-orchestration` document.
+ * @returns the effective context settings record, if any.
+ */
+export function orchestrationContextOf(document: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  const parameters = isRecord(document?.parameters) ? document.parameters : undefined
+  if (isRecord(parameters?.context)) return parameters.context
+  return isRecord(document?.context) ? document.context : undefined
+}
+
+/**
+ * Read `parameters.context.board.*` (legacy `context.board.*` fallback) from
+ * the orchestration document, applying shipped defaults. Every knob is data;
+ * an invalid value falls back to its default.
  * @param document - the live `enpoi-orchestration` document, if readable.
  * @returns the normalized budget/authoring settings.
  */
 export function boardBudgetSettings(document: Record<string, unknown> | undefined): BoardBudgetSettings {
-  const context = isRecord(document?.context) ? document.context : undefined
+  const context = orchestrationContextOf(document)
   const board = isRecord(context?.board) ? context.board : undefined
   const budget = isRecord(context?.budget) ? context.budget : undefined
   const number = (value: unknown, fallback: number, floor: number): number =>

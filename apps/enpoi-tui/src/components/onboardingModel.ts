@@ -11,7 +11,7 @@ import type { LlmModelInfo, LlmProviderInfo } from '../adapter/ports/channel-vie
 import type { BalanceResult } from '../adapter/ports/channel-catalog.js'
 
 /** 引导的五个配置域，按"先解决拦路的事、再解决好不好看、最后解决怎么用"排。 */
-export const ONBOARDING_STEPS = ['access', 'look', 'model', 'keys', 'analysis'] as const
+export const ONBOARDING_STEPS = ['access', 'look', 'model', 'keys', 'security', 'web', 'intelligence', 'analysis'] as const
 export type OnboardingStep = (typeof ONBOARDING_STEPS)[number]
 
 /**
@@ -72,7 +72,135 @@ const STEP_TEXT: Readonly<Record<OnboardingStep, { readonly title: string; reado
   look: { title: 'onboarding-step-look-title', desc: 'onboarding-step-look-desc' },
   model: { title: 'onboarding-step-model-title', desc: 'onboarding-step-model-desc' },
   keys: { title: 'onboarding-step-keys-title', desc: 'onboarding-step-keys-desc' },
+  security: { title: 'onboarding-step-security-title', desc: 'onboarding-step-security-desc' },
+  web: { title: 'onboarding-step-web-title', desc: 'onboarding-step-web-desc' },
+  intelligence: { title: 'onboarding-step-intelligence-title', desc: 'onboarding-step-intelligence-desc' },
   analysis: { title: 'onboarding-step-analysis-title', desc: 'onboarding-step-analysis-desc' },
+}
+
+/** Shipped free model group the setup seats and default selections use. */
+export const ONBOARDING_FREE_CHAIN = 'free'
+
+/** Background-helper choices the intelligence step writes. */
+export interface OnboardingHelperChoice {
+  readonly compaction: boolean
+  readonly keeper: boolean
+  readonly whiteboard: boolean
+}
+
+/** One path-addressed settings mutation for the new setup steps. */
+export type OnboardingSettingsOp =
+  | { readonly op: 'set'; readonly path: readonly (string | number)[]; readonly value: unknown }
+  | { readonly op: 'unset'; readonly path: readonly (string | number)[] }
+
+/** Stored helper state read from the `enpoi-orchestration` document. */
+export interface StoredHelperState {
+  readonly compaction: boolean
+  readonly keeper: boolean
+  readonly whiteboard: boolean
+  readonly compactionSeatPresent: boolean
+  readonly keeperSeatPresent: boolean
+  /** Effective legacy keeper switch (`capabilities.tools.keeper`, default true). */
+  readonly toolsKeeper: boolean
+  /** Effective v2 fold-keeper switch (`parameters.context.keeper.enabled`, default true). */
+  readonly contextKeeperEnabled: boolean
+  /** Effective board group toggle (`toolGroups.groups.board.enabled`, legacy alias read, default true). */
+  readonly boardEnabled: boolean
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
+function hasSeatAssignment(value: unknown): boolean {
+  const seat = asRecord(value)
+  if (seat === undefined) return false
+  const filled = (field: unknown): boolean => typeof field === 'string' && field !== ''
+  return (filled(seat['provider']) && filled(seat['model'])) || filled(seat['chain'])
+}
+
+function boardGroupEnabled(doc: Record<string, unknown> | undefined): boolean {
+  const groups = asRecord(asRecord(doc?.['toolGroups'])?.['groups'])
+  const board = asRecord(groups?.['board'])
+  const legacy = asRecord(groups?.['whiteboard'])
+  if (board !== undefined) {
+    if (typeof board['enabled'] === 'boolean') return board['enabled']
+    return true
+  }
+  if (legacy !== undefined && typeof legacy['enabled'] === 'boolean') return legacy['enabled']
+  return true
+}
+
+/**
+ * Read the background-helper switches and seat presence from the stored
+ * orchestration document. The summarizer switch is `parameters.compaction.mode`
+ * (`llm` default / `mechanical` = no summarizer model call); Keeper is on only
+ * when both its legacy and v2 switches are on; the board group is on unless
+ * disabled. Missing values use the shipped defaults (all on).
+ * @param value - the `enpoi-orchestration` settings value, or undefined.
+ * @returns effective stored helper state.
+ */
+export function helperStateFromOrchestration(value: unknown): StoredHelperState {
+  const doc = asRecord(value)
+  const capabilities = asRecord(doc?.['capabilities'])
+  const tools = asRecord(capabilities?.['tools'])
+  const compaction = asRecord(asRecord(doc?.['parameters'])?.['compaction'])
+  const contextKeeper = asRecord(asRecord(asRecord(doc?.['parameters'])?.['context'])?.['keeper'])
+  const personas = asRecord(doc?.['personas'])
+  const compactionSeatPresent = hasSeatAssignment(personas?.['compaction'])
+  const keeperSeatPresent = hasSeatAssignment(personas?.['keeper'])
+  const toolsKeeper = tools?.['keeper'] !== false
+  const contextKeeperEnabled = contextKeeper?.['enabled'] !== false
+  const boardEnabled = boardGroupEnabled(doc)
+  return {
+    compaction: compaction?.['mode'] !== 'mechanical',
+    keeper: toolsKeeper && contextKeeperEnabled,
+    whiteboard: boardEnabled,
+    compactionSeatPresent,
+    keeperSeatPresent,
+    toolsKeeper,
+    contextKeeperEnabled,
+    boardEnabled,
+  }
+}
+
+/**
+ * The `enpoi-orchestration` ops for the background-helper step, writing only
+ * what the user changed or what is missing. Unchanged toggles never normalize
+ * the owner's other switch. The summarizer writes only
+ * `parameters.compaction.mode` (`llm` / `mechanical`) and never touches the
+ * owner's `personas.compaction` seat; Keeper off writes each of its switches
+ * that differs; whiteboard off writes the canonical board group toggle.
+ * @param choice - which helpers stay on.
+ * @param stored - stored helper state to diff against (defaults: nothing stored).
+ * @returns the path operations in application order.
+ */
+export function intelligenceWriteOps(
+  choice: OnboardingHelperChoice,
+  stored: StoredHelperState = helperStateFromOrchestration(undefined),
+): OnboardingSettingsOp[] {
+  const ops: OnboardingSettingsOp[] = []
+  const freeGroupSeat = { provider: '', model: '', chain: ONBOARDING_FREE_CHAIN }
+  if (choice.compaction !== stored.compaction) {
+    ops.push({ op: 'set', path: ['parameters', 'compaction', 'mode'], value: choice.compaction ? 'llm' : 'mechanical' })
+  }
+  if (choice.keeper !== stored.keeper) {
+    if (stored.toolsKeeper !== choice.keeper) {
+      ops.push({ op: 'set', path: ['capabilities', 'tools', 'keeper'], value: choice.keeper })
+    }
+    if (stored.contextKeeperEnabled !== choice.keeper) {
+      ops.push({ op: 'set', path: ['parameters', 'context', 'keeper', 'enabled'], value: choice.keeper })
+    }
+  }
+  if (choice.whiteboard !== stored.whiteboard) {
+    ops.push({ op: 'set', path: ['toolGroups', 'groups', 'board', 'enabled'], value: choice.whiteboard })
+  }
+  if (choice.keeper && !stored.keeperSeatPresent) {
+    ops.push({ op: 'set', path: ['personas', 'keeper'], value: freeGroupSeat })
+  }
+  return ops
 }
 
 /**
@@ -93,25 +221,117 @@ export function stepDescKey(step: OnboardingStep): string {
   return STEP_TEXT[step].desc
 }
 
-/** provider 分组（首现顺序，名字用注册表的，取不到就退回 route key）。 */
+/**
+ * One top-level row of the onboarding model step: either a model-chain group
+ * (`chain: true`, selecting the group itself) or a provider bucket.
+ */
+export interface OnboardingModelGroup {
+  /** Stable row key. */
+  readonly key: string
+  /** Provider value handed to `channel.switchModel` (a chain group is `chain:<id>`). */
+  readonly provider: string
+  /** Catalog model id sent with the group selector (first member). */
+  readonly model: string
+  /** Display label: the Host's group label for a chain group, the registry name for a provider. */
+  readonly label: string
+  /** True when Enter selects the whole model group instead of one model. */
+  readonly chain: boolean
+  /** Models listed when the row is drilled into. */
+  readonly models: readonly LlmModelInfo[]
+  readonly count: number
+}
+
+/**
+ * Group the model catalogue for the onboarding model step. A resolved model
+ * group (the Host's `chainHead` row plus its grouped members) is one row
+ * labelled with the Host's group label — the shipped "Free" group is the
+ * preselected default, never shown as a raw `chain:free` id. Plain provider
+ * rows follow, labelled from the provider registry (route key fallback).
+ * @param models - the flat catalogue from `channel.listModels()`.
+ * @param providers - provider registry rows (empty on backends without one).
+ * @returns rows in catalogue order.
+ */
 export function modelGroupsOf(
   models: readonly LlmModelInfo[],
   providers: readonly LlmProviderInfo[],
-): readonly { provider: string; label: string; count: number }[] {
-  const order: string[] = []
-  const counts = new Map<string, number>()
+): readonly OnboardingModelGroup[] {
+  const headedGroups = new Set(models.flatMap(model =>
+    model.chainHead === true && model.group !== undefined ? [model.group] : []))
+  const members = new Map<string, LlmModelInfo[]>()
   for (const model of models) {
-    if (!counts.has(model.provider)) {
-      order.push(model.provider)
-      counts.set(model.provider, 0)
-    }
-    counts.set(model.provider, counts.get(model.provider)! + 1)
+    if (model.chainHead === true || model.group === undefined || !headedGroups.has(model.group)) continue
+    const list = members.get(model.group)
+    if (list === undefined) members.set(model.group, [model])
+    else list.push(model)
   }
-  return order.map(provider => ({
-    provider,
-    label: providers.find(info => info.id === provider)?.name ?? provider,
-    count: counts.get(provider)!,
-  }))
+  const rows: OnboardingModelGroup[] = []
+  const emittedGroups = new Set<string>()
+  const providerRows = new Map<string, { row: OnboardingModelGroup; models: LlmModelInfo[] }>()
+  for (const model of models) {
+    if (model.chainHead === true && model.group !== undefined) {
+      if (emittedGroups.has(model.group)) continue
+      emittedGroups.add(model.group)
+      const groupMembers = members.get(model.group) ?? []
+      rows.push({
+        key: `chain:${model.group}`,
+        provider: model.provider.startsWith('chain:') ? model.provider : `chain:${model.group}`,
+        model: model.id,
+        label: model.groupLabel ?? (model.name !== '' ? model.name : model.group),
+        chain: true,
+        models: groupMembers,
+        count: groupMembers.length,
+      })
+      continue
+    }
+    // A grouped member is shown inside its chain row, not as a separate provider.
+    if (model.group !== undefined && headedGroups.has(model.group)) continue
+    const existing = providerRows.get(model.provider)
+    if (existing !== undefined) {
+      existing.models.push(model)
+      continue
+    }
+    const list = [model]
+    const row: OnboardingModelGroup = {
+      key: model.provider,
+      provider: model.provider,
+      model: model.id,
+      label: providers.find(info => info.id === model.provider)?.name ?? model.provider,
+      chain: false,
+      models: list,
+      count: 1,
+    }
+    providerRows.set(model.provider, { row, models: list })
+    rows.push(row)
+  }
+  return rows.map(row => {
+    const entry = providerRows.get(row.provider)
+    return entry === undefined ? row : { ...entry.row, models: entry.models, count: entry.models.length }
+  })
+}
+
+/**
+ * The row that should carry the selected state for the current channel route.
+ * A chain selection (`channel.provider === 'chain:<id>'`) highlights the group
+ * row; a concrete route highlights its provider row or member.
+ * @param groups - rows from {@link modelGroupsOf}.
+ * @param provider - current channel provider (`chain:<id>` for a group).
+ * @param model - current channel model id.
+ * @returns the matching row index, or 0 when nothing matches.
+ */
+export function selectedModelGroupIndex(
+  groups: readonly OnboardingModelGroup[],
+  provider: string,
+  model: string,
+): number {
+  const chain = provider.startsWith('chain:') ? provider : undefined
+  if (chain !== undefined) {
+    const index = groups.findIndex(group => group.chain && group.provider === chain)
+    if (index >= 0) return index
+  }
+  const direct = groups.findIndex(group => group.provider === provider && (group.model === model || group.models.some(member => member.id === model && member.provider === provider)))
+  if (direct >= 0) return direct
+  const member = groups.findIndex(group => group.models.some(entry => entry.provider === provider && entry.id === model))
+  return member >= 0 ? member : 0
 }
 
 /**

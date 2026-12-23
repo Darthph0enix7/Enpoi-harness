@@ -206,7 +206,8 @@ import { useExternalVersion } from '../hooks/useExternalVersion.js'
 import { TrajectoryScene } from './TrajectoryScene.js'
 import { markHomeSeen } from '../homePrefs.js'
 import { clearOnboardingDraft } from '../onboardingDraft.js'
-import { markOnboardingDone } from '../onboardingPrefs.js'
+import { onboardingOfferBlocked } from '../onboardingOffer.js'
+import { persistOnboardingCompletion } from '../onboardingServer.js'
 import { Launchpad, launchpadVisible, type LaunchpadAction, type LaunchpadSessionBar } from './Launchpad.js'
 import { LaunchpadDraftEditor } from '../components/LaunchpadDraftEditor.js'
 import { resolveLaunchpadActions } from '../components/launchpadActions.js'
@@ -486,6 +487,7 @@ export function Chat({
   openHomeOnBoot,
   launchpadOnBoot,
   onboardingOnBoot,
+  onboardingOffer,
   starPrompt,
 }: {
   channel: Channel
@@ -647,6 +649,12 @@ export function Chat({
    * which is upstream of "what do I want to do first".
    */
   onboardingOnBoot?: boolean
+  /**
+   * Deferred first-run verdict from the Host/backend startup. The UI renders
+   * immediately; when this resolves to `offer: true` the guide opens over it.
+   * Errors are ignored (no guide). Takes precedence alongside the boolean.
+   */
+  onboardingOffer?: Promise<{ readonly offer: boolean }>
   /**
    * Test seam for the startup star modal (usage milestones 99h / 999
    * launches): `null` disables the modal outright; `dir` points the usage
@@ -1467,6 +1475,9 @@ export function Chat({
    * 横幅说的正是这件事。
    */
   const [onboardingPending, setOnboardingPending] = React.useState(onboardingOnBoot === true && !recoveryRemountOnBoot)
+  // Deferred verdict: the first frame is already up; the effect below (after
+  // every screen/draft state exists) decides whether the guide may still open
+  // or should yield to work the user already started.
   /**
    * 品牌档（`branding.ts`）：设置项 `dsh-tui.brand`（`auto` = 跟后端）与当前
    * 后端 id（`backendCapabilities.backendId`，boot 时即定）的合成。开屏词、
@@ -2240,29 +2251,41 @@ export function Chat({
   /**
    * Leave the first-run guide.
    *
-   * `done` writes the one-shot marker; `skipped` deliberately does NOT — the
-   * user has not answered, and a later launch is exactly when they might.
-   * Both cases land on the launchpad rather than the transcript: the wizard
-   * interrupted a launch, so the launch resumes where it left off.
+   * Both `done` and `skipped` persist the shared completion marker (the
+   * Host's `ui-settings-general.onboardingCompleted` when attached, with the
+   * local file as offline fallback/cache), so the guide never reopens on its
+   * own; `/setup` still opens it explicitly. Both cases land on the launchpad
+   * rather than the transcript: the wizard interrupted a launch, so the launch
+   * resumes where it left off.
    *
-   * The write is best-effort by design (`markOnboardingDone` returns false
-   * when the data directory is unwritable); a read-only install gets one more
-   * offer next launch, which is the recoverable end of the trade.
+   * The write is best-effort by design; a refused write keeps the guide
+   * reachable next launch and says so on the notice line.
    */
   const closeOnboarding = React.useCallback((outcome: 'skipped' | 'done'): void => {
     setOnboardingOpen(false)
     // The guide's in-process progress (step, diff baseline, in-flight action)
     // is only meaningful while it is on screen; a later `/setup` starts fresh.
     clearOnboardingDraft()
+    // Both exits persist the shared completion marker (the Host's
+    // `onboardingCompleted` when attached, the local file otherwise): a guide
+    // that was finished OR skipped never reopens on its own, and the Web
+    // wizard sees the same marker. `/setup` still reopens it explicitly.
+    const persist = persistOnboardingCompletion()
+    setOnboardingPending(false)
     if (outcome === 'done') {
-      const written = markOnboardingDone()
-      setOnboardingPending(false)
-      channel.notify(t(written ? 'onboarding-finished' : 'onboarding-write-failed'), {
-        color: written ? 'success' : 'warning',
-        timeoutMs: written ? 3000 : 6000,
+      void persist.then(({ persisted }) => {
+        channel.notify(t(persisted ? 'onboarding-finished' : 'onboarding-write-failed'), {
+          color: persisted ? 'success' : 'warning',
+          timeoutMs: persisted ? 3000 : 6000,
+        })
       })
     } else {
-      channel.notify(t('onboarding-skipped'), { timeoutMs: 4000 })
+      void persist.then(({ persisted }) => {
+        channel.notify(t(persisted ? 'onboarding-skipped-saved' : 'onboarding-write-failed'), {
+          color: persisted ? undefined : 'warning',
+          timeoutMs: persisted ? 4000 : 6000,
+        })
+      })
     }
   }, [channel])
 
@@ -2612,6 +2635,77 @@ export function Chat({
   // non-empty; the double-press exit only arms on an empty input).
   const ownPromptControllerRef = React.useRef<PromptController | null>(null)
   const promptControllerRef = promptControllerRefProp ?? ownPromptControllerRef
+
+  // Snapshot of everything that means "the user already started something"
+  // while the deferred first-run verdict was in flight. Updated every render;
+  // the promise callback reads the latest values.
+  const onboardingActivityRef = React.useRef({
+    launchpadDraft: '', overlayOpen: false, helpOpen: false, launchpadEditorOpen: false,
+    promptEditorOpen: false, btwSceneOpen: false, supervisorOpen: false, settingsOpen: false,
+    treeOpen: false, jobsPanelOpen: false, subagentDashboardOpen: false, sceneOpen: false,
+    feedbackOpen: false, starModalOpen: false, overlayBtwOpen: false, working: false,
+    pending: 0, userRows: false, agentId: channel.agentId, sessionId: channel.sessionId, ready: channel.ready,
+  })
+  onboardingActivityRef.current = {
+    launchpadDraft,
+    overlayOpen: overlay.kind !== 'none',
+    helpOpen,
+    launchpadEditorOpen,
+    promptEditorOpen,
+    btwSceneOpen,
+    supervisorOpen,
+    settingsOpen,
+    treeOpen,
+    jobsPanelOpen,
+    subagentDashboardOpen,
+    sceneOpen,
+    feedbackOpen,
+    starModalOpen: starModal !== null,
+    overlayBtwOpen: btwOverlayOpen,
+    working: channel.working,
+    pending: channel.pending.length,
+    userRows: channel.rows.some(row => row.kind === 'user'),
+    agentId: channel.agentId,
+    sessionId: channel.sessionId,
+    ready: channel.ready,
+  }
+  // Deferred verdict: open the guide only when setup is still needed AND the
+  // user has not already typed, sent, opened a dialog or resumed a session.
+  // Otherwise leave their work untouched and offer `/setup` non-blockingly.
+  React.useEffect(() => {
+    if (onboardingOffer === undefined) return undefined
+    let alive = true
+    const boot = { agentId: channel.agentId, sessionId: channel.sessionId, ready: channel.ready }
+    void onboardingOffer.then((result) => {
+      if (!alive || recoveryRemountOnBoot || result.offer !== true) return
+      const activity = onboardingActivityRef.current
+      const typed = (promptControllerRef.current?.hasText() ?? false) || activity.launchpadDraft.trim() !== ''
+      const resumed = boot.ready === true && activity.ready === true
+        && (activity.agentId !== boot.agentId || activity.sessionId !== boot.sessionId)
+      const blocked = onboardingOfferBlocked({
+        typed,
+        sent: activity.userRows,
+        working: activity.working,
+        dialogOpen: activity.overlayOpen || activity.helpOpen || activity.feedbackOpen
+          || activity.starModalOpen || activity.overlayBtwOpen,
+        screenOpen: activity.launchpadEditorOpen || activity.promptEditorOpen || activity.btwSceneOpen
+          || activity.supervisorOpen || activity.settingsOpen || activity.treeOpen
+          || activity.jobsPanelOpen || activity.subagentDashboardOpen || activity.sceneOpen,
+        resumed,
+        pending: activity.pending > 0,
+      })
+      if (blocked) {
+        // Non-blocking offer: the launchpad's first-run banner plus a notice
+        // line naming /setup. The draft, turn and open screen stay untouched.
+        setOnboardingPending(true)
+        channel.notify(t('onboarding-offer-later'), { timeoutMs: 12000 })
+        return
+      }
+      setOnboardingPending(true)
+      setOnboardingOpen(true)
+    }).catch(() => undefined)
+    return () => { alive = false }
+  }, [onboardingOffer, recoveryRemountOnBoot])
   /**
    * Owner of the unsent draft. Every screen this component renders INSTEAD of
    * the conversation (the session screen, the tree, settings, the jobs and

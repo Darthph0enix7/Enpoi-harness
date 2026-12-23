@@ -6,7 +6,7 @@
  * gated by `onboardingCompleted`, and the Setup settings section reopens it.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
@@ -19,10 +19,11 @@ import { AddProviderModal } from './AddProviderModal.tsx'
 import { WelcomeWebStep } from './WelcomeWebStep.tsx'
 import { deriveDefaultRoute, type DefaultRouteFacts } from './default-route.ts'
 import { parseWebSearchPlanOverrides } from './web-search-plans.ts'
-import { ORCHESTRATION_NS } from './model-groups.ts'
+import { ORCHESTRATION_NS, getModelGroupsSnapshot, refreshModelGroups, subscribeModelGroups } from './model-groups.ts'
 import {
-  WIZARD_FREE_PROVIDER, WIZARD_STEPS, intelligenceWrites, sandboxWrite, skippedSteps,
-  type IntelligenceChoice, type SandboxMode, type WizardStepId, type WizardWrite,
+  WIZARD_FREE_CHAIN, WIZARD_FREE_PROVIDER, WIZARD_STEPS, helperStateFromOrchestration,
+  intelligenceWrites, providerDefaultWrites, sandboxWrite, skippedSteps,
+  type IntelligenceChoice, type SandboxMode, type StoredHelperState, type WizardStepId, type WizardWrite,
 } from './welcome-wizard.ts'
 import type { WelcomeWizardState, WelcomeWizardStore } from './welcome-wizard.ts'
 import type { en } from './locales.ts'
@@ -99,9 +100,14 @@ export function WelcomeWizard(props: WelcomeWizardProps): ReactNode {
   const { complete, useWizard, useModels, store, modelsController, operations, api, schema, t } = props
   const state = useWizard(snapshot => snapshot)
   const models = useModels(snapshot => snapshot)
+  const modelGroups = useSyncExternalStore(subscribeModelGroups, getModelGroupsSnapshot)
   const [sandbox, setSandbox] = useState<SandboxMode>('workspace-write')
+  const [sandboxStored, setSandboxStored] = useState<SandboxMode | undefined>(undefined)
   const [choice, setChoice] = useState<IntelligenceChoice>({ compaction: true, keeper: true, whiteboard: true })
-  const [compactionLlm, setCompactionLlm] = useState(true)
+  const [helperStored, setHelperStored] = useState<StoredHelperState>(() => helperStateFromOrchestration(undefined))
+  const [writeBusy, setWriteBusy] = useState(false)
+  const writeBusyRef = useRef(false)
+  const storedLoadedRef = useRef(false)
   const [addOpen, setAddOpen] = useState(false)
   const [stop, setStop] = useState(0)
   // The tour is its own overlay layer: while it runs the wizard dialog is not
@@ -123,6 +129,37 @@ export function WelcomeWizard(props: WelcomeWizardProps): ReactNode {
   useEffect(() => {
     if (models.status === 'idle') void modelsController.load()
   }, [modelsController, models.status])
+
+  useEffect(() => {
+    if (state.visible) void refreshModelGroups()
+  }, [state.visible])
+
+  // Start every step from the stored values. The shipped defaults apply only
+  // when nothing is stored; reopening the guide reloads the stored choices so
+  // a re-run never silently changes a value the owner already chose.
+  useEffect(() => {
+    if (!state.visible) {
+      storedLoadedRef.current = false
+      return
+    }
+    if (storedLoadedRef.current || models.status !== 'ready') return
+    storedLoadedRef.current = true
+    const permission = models.namespaces.get('permission')?.value
+    const preset = permission !== null && typeof permission === 'object' && !Array.isArray(permission)
+      ? (permission as Record<string, unknown>)['defaultPreset']
+      : undefined
+    if (preset === 'read-only' || preset === 'workspace-write' || preset === 'danger-full-access') {
+      setSandbox(preset)
+      setSandboxStored(preset)
+    }
+    const storedHelpers = helperStateFromOrchestration(models.namespaces.get(ORCHESTRATION_NS)?.value)
+    setHelperStored(storedHelpers)
+    setChoice({
+      compaction: storedHelpers.compaction,
+      keeper: storedHelpers.keeper,
+      whiteboard: storedHelpers.whiteboard,
+    })
+  }, [models.namespaces, models.status, state.visible])
 
   // A completed installation releases the coordinator's slot immediately; a
   // step still deciding renders nothing and blocks nothing.
@@ -187,6 +224,21 @@ export function WelcomeWizard(props: WelcomeWizardProps): ReactNode {
     () => deriveDefaultRoute({ rows: models.rows, namespaces: models.namespaces, schema }),
     [models.rows, models.namespaces, schema],
   )
+  // The stored default model row: its group id (after the group-only contract)
+  // or the shipped free group when the document carries none yet.
+  const defaultModelNamespace = models.namespaces.get('agent-default-model')
+  const storedDefaultModel = useMemo(() => {
+    const raw = defaultModelNamespace?.value
+    return raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : undefined
+  }, [defaultModelNamespace])
+  const storedDefaultChain = typeof storedDefaultModel?.['chain'] === 'string' && storedDefaultModel['chain'] !== ''
+    ? storedDefaultModel['chain']
+    : undefined
+  const defaultChain = storedDefaultChain
+    ?? (modelGroups.some(group => group.id === WIZARD_FREE_CHAIN) ? WIZARD_FREE_CHAIN : undefined)
+  const defaultGroupLabel = defaultChain === undefined
+    ? undefined
+    : modelGroups.find(group => group.id === defaultChain)?.label ?? defaultChain
   // Operator overrides for the web-search plan rows ride the same settings
   // record the provider-catalog overrides do.
   const webPlans = useMemo(
@@ -194,8 +246,10 @@ export function WelcomeWizard(props: WelcomeWizardProps): ReactNode {
     [models.namespaces],
   )
   const helperRoute = useMemo(
-    () => `${defaultRoute.name} · ${defaultRoute.model}`,
-    [defaultRoute],
+    () => defaultGroupLabel === undefined
+      ? `${defaultRoute.name} · ${defaultRoute.model}`
+      : `${defaultRoute.name} · ${defaultGroupLabel}`,
+    [defaultGroupLabel, defaultRoute],
   )
   // The web step's shared-key offer reuses the live DeepSeek credential state:
   // the row's resolved reference, or the conventional derived one, as the
@@ -212,28 +266,73 @@ export function WelcomeWizard(props: WelcomeWizardProps): ReactNode {
   const stepIndex = WIZARD_STEPS.indexOf(step)
 
   const finish = (): void => {
-    void store.finish().then(() => { store.close() })
+    void store.finish().then((persisted) => { if (persisted) store.close() })
   }
   const continueStep = (): void => { store.dispatch({ type: 'continue' }) }
-
-  /** Persist one step's writes without holding the step transition. A refusal
-   * becomes a note on the step that caused it, so it never shows on later
-   * steps and clears as soon as the user navigates. */
-  const persistWrites = (writes: readonly WizardWrite[], origin: WizardStepId): void => {
+  // Skipping the whole tour closes the guide for good: it writes the same
+  // completion marker as Finish, so it never returns on the next load.
+  const skipWholeTour = (): void => {
+    store.skipWholeTour()
+    void store.finish().then((persisted) => { if (persisted) store.close() })
+  }
+  /** Persist one step's writes before advancing. A refusal stays on the step
+   * that caused it with the Host's diagnostic, and marks nothing configured.
+   * A synchronous ref guard makes two quick clicks one step transition. */
+  const persistAndContinue = (
+    writes: readonly WizardWrite[],
+    origin: WizardStepId,
+    onApplied?: () => void,
+  ): void => {
+    if (writeBusyRef.current) return
+    if (writes.length === 0) {
+      // Nothing changed or missing: advance without writing at all.
+      onApplied?.()
+      continueStep()
+      return
+    }
+    writeBusyRef.current = true
+    setWriteBusy(true)
     void applyWrites(operations, writes).then((failure) => {
-      if (failure !== null) store.noteWriteFailure(origin, failure)
+      writeBusyRef.current = false
+      setWriteBusy(false)
+      if (failure !== null) {
+        store.noteWriteFailure(origin, failure)
+        return
+      }
+      onApplied?.()
+      store.dispatch({ type: 'configured' })
+      continueStep()
     })
   }
+  // Accepting the shipped default saves the group-only shape only when the
+  // stored default row is missing or wholly blank; a stored route (including
+  // a deliberate single model) is kept exactly as stored.
+  const providerContinue = (): void => {
+    const writes = defaultModelNamespace === undefined || defaultChain === undefined
+      ? []
+      : providerDefaultWrites(storedDefaultModel, defaultChain)
+    persistAndContinue(writes, 'provider')
+  }
   const securityContinue = (): void => {
-    store.dispatch({ type: 'configured' })
-    continueStep()
-    persistWrites([sandboxWrite(sandbox)], 'security')
+    const writes = sandboxStored === sandbox ? [] : [sandboxWrite(sandbox)]
+    persistAndContinue(writes, 'security', () => { setSandboxStored(sandbox) })
   }
   const intelligenceContinue = (): void => {
-    const effective: IntelligenceChoice = { ...choice, compaction: choice.compaction && compactionLlm }
-    store.dispatch({ type: 'configured' })
-    continueStep()
-    persistWrites(intelligenceWrites(effective), 'intelligence')
+    const effective: IntelligenceChoice = { ...choice }
+    const writes = intelligenceWrites(effective, helperStored)
+    persistAndContinue(writes, 'intelligence', () => {
+      setHelperStored({
+        ...helperStored,
+        compaction: effective.compaction,
+        keeper: effective.keeper,
+        whiteboard: effective.whiteboard,
+        compactionSeatPresent: helperStored.compactionSeatPresent,
+        keeperSeatPresent: helperStored.keeperSeatPresent || effective.keeper,
+        toolsKeeper: effective.keeper,
+        contextKeeperEnabled: effective.keeper,
+        boardEnabled: effective.whiteboard,
+      })
+    })
   }
   const agentsAnalyse = (): void => {
     store.dispatch({ type: 'configured' })
@@ -310,20 +409,21 @@ export function WelcomeWizard(props: WelcomeWizardProps): ReactNode {
         <div className={styles.panel}>
           <p className={styles.eyebrow}>{t('wizEyebrow').replace('{n}', String(stepIndex + 1)).replace('{name}', t(stepNameKey(step)))}</p>
           {step === 'welcome' && (
-            <WelcomeStep t={t} onContinue={continueStep} onSkipAll={() => { store.skipWholeTour() }} />
+            <WelcomeStep t={t} onContinue={continueStep} onSkipAll={skipWholeTour} />
           )}
           {step === 'security' && (
-            <SecurityStep t={t} mode={sandbox} onMode={setSandbox} onContinue={securityContinue} onBack={() => { store.dispatch({ type: 'goto', step: 'welcome' }) }} />
+            <SecurityStep t={t} mode={sandbox} busy={writeBusy} onMode={setSandbox} onContinue={securityContinue} onSkip={() => { store.dispatch({ type: 'skip' }) }} onBack={() => { store.dispatch({ type: 'goto', step: 'welcome' }) }} />
           )}
           {step === 'provider' && (
             <ProviderStep
               t={t}
               route={defaultRoute}
+              defaultGroup={defaultGroupLabel}
               providers={configuredProviders}
               installed={defaultRow !== undefined}
               configured={defaultRow?.configured === true}
               onAdd={() => { setAddOpen(true) }}
-              onContinue={continueStep}
+              onContinue={providerContinue}
               onBack={() => { store.dispatch({ type: 'goto', step: 'security' }) }}
             />
           )}
@@ -351,9 +451,8 @@ export function WelcomeWizard(props: WelcomeWizardProps): ReactNode {
               helperRoute={helperRoute}
               choice={choice}
               onChoice={setChoice}
-              compactionLlm={compactionLlm}
-              onCompactionLlm={setCompactionLlm}
               onContinue={intelligenceContinue}
+              onSkip={() => { store.dispatch({ type: 'skip' }) }}
               onBack={() => { store.dispatch({ type: 'goto', step: 'web' }) }}
             />
           )}
@@ -466,11 +565,13 @@ function WelcomeStep({ t, onContinue, onSkipAll }: { t: T; onContinue: () => voi
   )
 }
 
-function SecurityStep({ t, mode, onMode, onContinue, onBack }: {
+function SecurityStep({ t, mode, busy, onMode, onContinue, onSkip, onBack }: {
   t: T
   mode: SandboxMode
+  busy: boolean
   onMode: (mode: SandboxMode) => void
   onContinue: () => void
+  onSkip: () => void
   onBack: () => void
 }): ReactNode {
   return (
@@ -500,16 +601,19 @@ function SecurityStep({ t, mode, onMode, onContinue, onBack }: {
       <p className={styles.fineprint}>{t('wizSandboxFineprint')}</p>
       <div className={styles.actions}>
         <Button onClick={onBack}><KeyHint glyph="←" side="before" />{t('wizBack')}</Button>
-        <Button variant="primary" onClick={onContinue}>{t('wizContinue')}<KeyHint glyph="→" side="after" /></Button>
+        <Button variant="primary" onClick={onContinue} disabled={busy}>{t('wizContinue')}<KeyHint glyph="→" side="after" /></Button>
+        <Button onClick={onSkip}>{t('wizWebSkip')}</Button>
       </div>
     </div>
   )
 }
 
-function ProviderStep({ t, route, providers, installed, configured, onAdd, onContinue, onBack }: {
+function ProviderStep({ t, route, defaultGroup, providers, installed, configured, onAdd, onContinue, onBack }: {
   t: T
   /** Live facts of the shipped default route, preset-backed before the join settles. */
   route: DefaultRouteFacts
+  /** Label of the preselected default model group (the shipped Free group). */
+  defaultGroup: string | undefined
   /** Live routes the panel lists; the step's own add refreshes this list. */
   providers: readonly { id: string; name: string; configured: boolean }[]
   installed: boolean
@@ -533,6 +637,9 @@ function ProviderStep({ t, route, providers, installed, configured, onAdd, onCon
           {route.free ? ` · ${t('wizProviderFreeTier')}` : ` · ${t('wizProviderKeyRequired')}`}
         </span>
         <span>{route.free ? t('wizProviderFree') : t('wizProviderDefaultHint')}</span>
+        {defaultGroup !== undefined && (
+          <strong data-wiz-default-group>{t('wizProviderDefaultGroup', { group: defaultGroup })}</strong>
+        )}
       </div>
       <div className={styles.providerPanel} data-wiz-providers>
         {providers.map(provider => (
@@ -556,15 +663,14 @@ function ProviderStep({ t, route, providers, installed, configured, onAdd, onCon
   )
 }
 
-function IntelligenceStep({ t, helperRoute, choice, onChoice, compactionLlm, onCompactionLlm, onContinue, onBack }: {
+function IntelligenceStep({ t, helperRoute, choice, onChoice, onContinue, onSkip, onBack }: {
   t: T
   /** The seat route the helper writes point at, as data. */
   helperRoute: string
   choice: IntelligenceChoice
   onChoice: (choice: IntelligenceChoice) => void
-  compactionLlm: boolean
-  onCompactionLlm: (value: boolean) => void
   onContinue: () => void
+  onSkip: () => void
   onBack: () => void
 }): ReactNode {
   const allOff = !choice.compaction && !choice.keeper && !choice.whiteboard
@@ -578,14 +684,9 @@ function IntelligenceStep({ t, helperRoute, choice, onChoice, compactionLlm, onC
           sub={t('wizCompactionSub')}
           on={choice.compaction}
           onToggle={() => { onChoice({ ...choice, compaction: !choice.compaction }) }}
-          chip={compactionLlm ? t('wizCompactionChipLlm', { route: helperRoute }) : t('wizCompactionChipMechanical')}
-          tone={compactionLlm ? 'llm' : 'off'}
-        >
-          <div className={styles.segments} role="radiogroup" aria-label={t('wizCompactionTitle')}>
-            <button type="button" role="radio" aria-checked={compactionLlm} data-active={compactionLlm} onClick={() => { onCompactionLlm(true) }}>{t('wizCompactionLlm')}</button>
-            <button type="button" role="radio" aria-checked={!compactionLlm} data-active={!compactionLlm} onClick={() => { onCompactionLlm(false) }}>{t('wizCompactionMechanical')}</button>
-          </div>
-        </Toggle>
+          chip={choice.compaction ? t('wizCompactionChipLlm', { route: helperRoute }) : t('wizCompactionChipMechanical')}
+          tone={choice.compaction ? 'llm' : 'off'}
+        />
         <Toggle
           title={t('wizKeeperTitle')}
           sub={t('wizKeeperSub')}
@@ -607,12 +708,13 @@ function IntelligenceStep({ t, helperRoute, choice, onChoice, compactionLlm, onC
       <div className={styles.actions}>
         <Button onClick={onBack}><KeyHint glyph="←" side="before" />{t('wizBack')}</Button>
         <Button variant="primary" onClick={onContinue}>{allOff ? t('wizContinueOff') : t('wizContinue')}<KeyHint glyph="→" side="after" /></Button>
+        <Button onClick={onSkip}>{t('wizWebSkip')}</Button>
       </div>
     </div>
   )
 }
 
-function Toggle({ title, sub, on, onToggle, chip, tone, children }: {
+function Toggle({ title, sub, on, onToggle, chip, tone }: {
   title: string
   sub: string
   on: boolean
@@ -620,7 +722,6 @@ function Toggle({ title, sub, on, onToggle, chip, tone, children }: {
   chip: string
   /** Chip emphasis: 'llm' is the amber model-call note, 'off' the green no-call note. */
   tone: 'llm' | 'off'
-  children?: ReactNode
 }): ReactNode {
   return (
     <div className={styles.toggle} data-on={on}>
@@ -632,7 +733,6 @@ function Toggle({ title, sub, on, onToggle, chip, tone, children }: {
       </div>
       <p>{sub}</p>
       <span className={styles.chip} data-tone={tone}>{chip}</span>
-      {on && children !== undefined ? children : null}
     </div>
   )
 }

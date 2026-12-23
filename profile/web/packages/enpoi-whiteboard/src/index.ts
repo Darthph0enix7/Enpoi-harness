@@ -49,6 +49,7 @@ import {
   migrateLegacyWhiteboard,
   normalizeBoardStore,
   readBoardRecord,
+  orchestrationContextOf,
   renderBoardInjection,
   resolveBoardBudgetTokens,
   writeBoardRecord,
@@ -594,7 +595,7 @@ function budgetFor(
   if (window !== undefined) {
     // Same resolver the compaction engine uses, so the board block is a true
     // slice of the session soft budget (D3 §3), not a local approximation.
-    const contextSettings = resolveContextSettings(document?.context)
+    const contextSettings = resolveContextSettings(orchestrationContextOf(document))
     return resolveBudget({ window, settings: contextSettings }).board
   }
   return resolveBoardBudgetTokens(undefined, settings)
@@ -1004,9 +1005,27 @@ function latestKeeperText(session: SessionLike | undefined): string | undefined 
   return keeperBlock ?? checkpoint
 }
 
+/**
+ * Whether the board tool group is enabled (`toolGroups.groups.board.enabled`,
+ * with the legacy `whiteboard` alias read when the board key is absent).
+ * Defaults to on; changing it takes effect on the next injection/briefing
+ * evaluation without a restart, and the stored board is kept while off.
+ */
+export function boardEnabled(document: Record<string, unknown> | undefined): boolean {
+  const groups = isObjectRecord(document?.toolGroups) && isObjectRecord(document.toolGroups.groups)
+    ? document.toolGroups.groups
+    : undefined
+  const board = groups !== undefined && isObjectRecord(groups.board) ? groups.board : undefined
+  if (board !== undefined) {
+    return typeof board.enabled === 'boolean' ? board.enabled : true
+  }
+  const legacy = groups !== undefined && isObjectRecord(groups.whiteboard) ? groups.whiteboard : undefined
+  return legacy !== undefined && typeof legacy.enabled === 'boolean' ? legacy.enabled : true
+}
+
 /** Effective `context.subagents.*` briefing knobs. */
 function briefingSettings(document: Record<string, unknown> | undefined): BriefingSettings {
-  const context = isObjectRecord(document?.context) ? document.context : undefined
+  const context = orchestrationContextOf(document)
   const subagents = isObjectRecord(context?.subagents) ? context.subagents : {}
   const tokens = subagents.briefingTokens
   const roles = Array.isArray(subagents.briefingRoles)
@@ -1027,6 +1046,7 @@ function renderProjectBriefing(ctx: Context, request: { session?: SessionLike; r
     const identity = rootIdentitySync(ctx, session)
     if (session === undefined || identity === undefined) return ''
     const document = documentOf(ctx)
+    if (!boardEnabled(document)) return ''
     const settings = briefingSettings(document)
     if (!briefingRoleEnabled(settings, request.role)) return ''
     const current = currentBoard(document, identity)
@@ -1102,6 +1122,7 @@ function installInjection(ctx: Context): void {
           const identity = rootIdentitySync(scope, assembly?.session)
           if (identity === undefined || identity.isChild) return ''
           const document = documentOf(scope)
+          if (!boardEnabled(document)) return ''
           const current = currentBoard(document, identity)
           return renderBoardInjection(current.text, current.version)
         } catch {

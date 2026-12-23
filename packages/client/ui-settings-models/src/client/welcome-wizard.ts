@@ -35,11 +35,10 @@ export const WIZARD_SETTINGS_NAMESPACE = WELCOME_NOTICE_SETTINGS_NAMESPACE
 export const WIZARD_COMPLETED_FIELD = 'onboardingCompleted'
 
 /**
- * Route id, free model, and fallback group the background helpers use for
- * their seats. `baidu/ernie-5.5-flash-preview:free` is the measured working
- * free id (2026-11-28: tools and structured output, unlike the retired
- * `poolside/laguna-s-2.1:free` or the rotating `kilo-auto/free`); the
- * first-run seed resolves and writes the same pair.
+ * Route id and fallback group the default-route facts name. The shipped
+ * first-run route is resolved through the generated provider catalog, never
+ * pinned into a helper seat: a background seat names only the shipped free
+ * group, so the runtime's group resolver decides the live member.
  */
 export const WIZARD_FREE_PROVIDER = 'kilo'
 export const WIZARD_FREE_MODEL = 'baidu/ernie-5.5-flash-preview:free'
@@ -89,6 +88,25 @@ export type WizardAction =
   | { type: 'configured' }
   | { type: 'restart' }
 
+/**
+ * The settings write the provider step performs when the user accepts the
+ * shipped default: the stored default is group-only (`provider: '', model:
+ * '', chain: '<id>'`), so the group decides the live member and no member is
+ * pinned into the seat row.
+ * @param chain - the default model group id.
+ * @returns the path operations against `agent-default-model`.
+ */
+export function defaultModelGroupWrite(chain: string): WizardWrite {
+  return {
+    ns: 'agent-default-model',
+    ops: [
+      { op: 'set', path: ['provider'], value: '' },
+      { op: 'set', path: ['model'], value: '' },
+      { op: 'set', path: ['chain'], value: chain },
+    ],
+  }
+}
+
 /** The settings write the security step performs for one sandbox preset.
  * The namespace is the profile entry id (`permission` in the base bundle),
  * never the package name `@deepseek-ai/dsh-permission-presets`. */
@@ -96,35 +114,132 @@ export function sandboxWrite(mode: SandboxMode): WizardWrite {
   return { ns: 'permission', ops: [{ op: 'set', path: ['defaultPreset'], value: mode }] }
 }
 
+/** Stored background-helper state read from the `enpoi-orchestration` document. */
+export interface StoredHelperState {
+  readonly compaction: boolean
+  readonly keeper: boolean
+  readonly whiteboard: boolean
+  readonly compactionSeatPresent: boolean
+  readonly keeperSeatPresent: boolean
+  /** Effective legacy keeper switch (`capabilities.tools.keeper`, default true). */
+  readonly toolsKeeper: boolean
+  /** Effective v2 fold-keeper switch (`parameters.context.keeper.enabled`, default true). */
+  readonly contextKeeperEnabled: boolean
+  /** Effective board group toggle (`toolGroups.groups.board.enabled`, legacy alias read, default true). */
+  readonly boardEnabled: boolean
+}
+
+function recordOf(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
+function hasSeatAssignment(value: unknown): boolean {
+  const seat = recordOf(value)
+  if (seat === undefined) return false
+  const filled = (field: unknown): boolean => typeof field === 'string' && field !== ''
+  return (filled(seat['provider']) && filled(seat['model'])) || filled(seat['chain'])
+}
+
+function boardGroupEnabled(doc: Record<string, unknown> | undefined): boolean {
+  const groups = recordOf(recordOf(doc?.['toolGroups'])?.['groups'])
+  const board = recordOf(groups?.['board'])
+  const legacy = recordOf(groups?.['whiteboard'])
+  if (board !== undefined) {
+    if (typeof board['enabled'] === 'boolean') return board['enabled']
+    return true
+  }
+  if (legacy !== undefined && typeof legacy['enabled'] === 'boolean') return legacy['enabled']
+  return true
+}
+
 /**
- * The settings writes the intelligence step performs. The compaction and
- * keeper seats point at the free Kilo route, never at the session's main
- * model; switching compaction off clears its seat so the documented inherit
- * default returns.
- * @param choice - which helpers stay on.
- * @returns the writes in application order.
+ * Read the background-helper switches and seat presence from the stored
+ * orchestration document. The summarizer switch is `parameters.compaction.mode`
+ * (`llm` default / `mechanical` = no summarizer model call); Keeper is on only
+ * when both its legacy and v2 switches are on; the board group is on unless
+ * disabled. Missing values use the shipped defaults (all on).
+ * @param value - the `enpoi-orchestration` settings value, or undefined.
+ * @returns effective stored helper state.
  */
-export function intelligenceWrites(choice: IntelligenceChoice): WizardWrite[] {
-  const ns = 'enpoi-orchestration'
-  const writes: WizardWrite[] = [
-    { ns, ops: [{ op: 'set', path: ['capabilities', 'tools', 'keeper'], value: choice.keeper }] },
-    { ns, ops: [{ op: 'set', path: ['toolGroups', 'groups', 'whiteboard', 'enabled'], value: choice.whiteboard }] },
-  ]
-  if (choice.compaction) {
-    writes.push({
-      ns,
-      ops: [{ op: 'set', path: ['personas', 'compaction'], value: { provider: WIZARD_FREE_PROVIDER, model: WIZARD_FREE_MODEL, chain: WIZARD_FREE_CHAIN } }],
-    })
-  } else {
-    writes.push({ ns, ops: [{ op: 'unset', path: ['personas', 'compaction'] }] })
+export function helperStateFromOrchestration(value: unknown): StoredHelperState {
+  const doc = recordOf(value)
+  const tools = recordOf(recordOf(doc?.['capabilities'])?.['tools'])
+  const compaction = recordOf(recordOf(doc?.['parameters'])?.['compaction'])
+  const contextKeeper = recordOf(recordOf(recordOf(doc?.['parameters'])?.['context'])?.['keeper'])
+  const personas = recordOf(doc?.['personas'])
+  const compactionSeatPresent = hasSeatAssignment(personas?.['compaction'])
+  const keeperSeatPresent = hasSeatAssignment(personas?.['keeper'])
+  const toolsKeeper = tools?.['keeper'] !== false
+  const contextKeeperEnabled = contextKeeper?.['enabled'] !== false
+  const boardEnabled = boardGroupEnabled(doc)
+  return {
+    compaction: compaction?.['mode'] !== 'mechanical',
+    keeper: toolsKeeper && contextKeeperEnabled,
+    whiteboard: boardEnabled,
+    compactionSeatPresent,
+    keeperSeatPresent,
+    toolsKeeper,
+    contextKeeperEnabled,
+    boardEnabled,
   }
-  if (choice.keeper) {
-    writes.push({
-      ns,
-      ops: [{ op: 'set', path: ['personas', 'keeper'], value: { provider: WIZARD_FREE_PROVIDER, model: WIZARD_FREE_MODEL, chain: WIZARD_FREE_CHAIN } }],
-    })
+}
+
+/**
+ * The settings writes the intelligence step performs, writing only what the
+ * user changed or what is missing. Unchanged toggles never normalize the
+ * owner's other switch. The summarizer writes only `parameters.compaction.mode`
+ * (`llm` / `mechanical`) and never touches the owner's `personas.compaction`
+ * seat; Keeper off writes each of its switches that differs; whiteboard off
+ * writes the canonical board group toggle.
+ * @param choice - which helpers stay on.
+ * @param stored - stored helper state to diff against (defaults: nothing stored).
+ * @returns the non-empty writes in application order.
+ */
+export function intelligenceWrites(
+  choice: IntelligenceChoice,
+  stored: StoredHelperState = helperStateFromOrchestration(undefined),
+): WizardWrite[] {
+  const ops: SettingsPathOpView[] = []
+  const freeGroupSeat = { provider: '', model: '', chain: WIZARD_FREE_CHAIN }
+  if (choice.compaction !== stored.compaction) {
+    ops.push({ op: 'set', path: ['parameters', 'compaction', 'mode'], value: choice.compaction ? 'llm' : 'mechanical' })
   }
-  return writes
+  if (choice.keeper !== stored.keeper) {
+    if (stored.toolsKeeper !== choice.keeper) {
+      ops.push({ op: 'set', path: ['capabilities', 'tools', 'keeper'], value: choice.keeper })
+    }
+    if (stored.contextKeeperEnabled !== choice.keeper) {
+      ops.push({ op: 'set', path: ['parameters', 'context', 'keeper', 'enabled'], value: choice.keeper })
+    }
+  }
+  if (choice.whiteboard !== stored.whiteboard) {
+    ops.push({ op: 'set', path: ['toolGroups', 'groups', 'board', 'enabled'], value: choice.whiteboard })
+  }
+  if (choice.keeper && !stored.keeperSeatPresent) {
+    ops.push({ op: 'set', path: ['personas', 'keeper'], value: freeGroupSeat })
+  }
+  return ops.length === 0 ? [] : [{ ns: 'enpoi-orchestration', ops }]
+}
+
+/**
+ * The default-model writes the provider step performs when the user accepts
+ * the shipped default. A stored default route (including a deliberate single
+ * model, even the shipped one) is kept exactly as stored; only a missing or
+ * wholly blank default row is filled with the group-only shape.
+ * @param stored - the stored `agent-default-model` value, if any.
+ * @param chain - the default model group id.
+ * @returns the write list (empty when nothing should change).
+ */
+export function providerDefaultWrites(stored: unknown, chain: string): WizardWrite[] {
+  if (chain === '') return []
+  const row = recordOf(stored)
+  const filled = (field: unknown): boolean => typeof field === 'string' && field !== ''
+  if (row !== undefined && (filled(row['provider']) || filled(row['model']) || filled(row['chain']))) {
+    return []
+  }
+  return [defaultModelGroupWrite(chain)]
 }
 
 /** Fresh wizard state: the welcome step, every later step at its default. */
@@ -329,7 +444,7 @@ export class WelcomeWizardStore {
     })
   }
 
-  /** Skip the whole tour from the welcome step: steps 2 to 6 are marked skipped. */
+  /** Skip the whole tour from the welcome step: every later step is marked skipped. */
   skipWholeTour(): void {
     this.store.update((state) => {
       state.wizard = skipWholeTour()

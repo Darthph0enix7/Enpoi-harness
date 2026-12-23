@@ -370,8 +370,13 @@ function boardChars(text) {
 function estimateTokens(text) {
   return Math.ceil(boardChars(text) / CHARS_PER_TOKEN);
 }
+function orchestrationContextOf(document) {
+  const parameters = isRecord2(document?.parameters) ? document.parameters : void 0;
+  if (isRecord2(parameters?.context)) return parameters.context;
+  return isRecord2(document?.context) ? document.context : void 0;
+}
 function boardBudgetSettings(document) {
-  const context = isRecord2(document?.context) ? document.context : void 0;
+  const context = orchestrationContextOf(document);
   const board = isRecord2(context?.board) ? context.board : void 0;
   const budget = isRecord2(context?.budget) ? context.budget : void 0;
   const number = (value2, fallback, floor) => typeof value2 === "number" && Number.isFinite(value2) && value2 >= floor ? value2 : fallback;
@@ -855,7 +860,7 @@ function budgetFor(ctx, exec, identity, config, document, settings) {
   if (settings.softTokens !== void 0) return resolveBoardBudgetTokens(settings.softTokens, settings);
   const window = contextWindowFor(ctx, exec);
   if (window !== void 0) {
-    const contextSettings = resolveContextSettings(document?.context);
+    const contextSettings = resolveContextSettings(orchestrationContextOf(document));
     return resolveBudget({ window, settings: contextSettings }).board;
   }
   return resolveBoardBudgetTokens(void 0, settings);
@@ -1173,8 +1178,17 @@ function latestKeeperText(session) {
   }
   return keeperBlock ?? checkpoint;
 }
+function boardEnabled(document) {
+  const groups = isObjectRecord(document?.toolGroups) && isObjectRecord(document.toolGroups.groups) ? document.toolGroups.groups : void 0;
+  const board = groups !== void 0 && isObjectRecord(groups.board) ? groups.board : void 0;
+  if (board !== void 0) {
+    return typeof board.enabled === "boolean" ? board.enabled : true;
+  }
+  const legacy = groups !== void 0 && isObjectRecord(groups.whiteboard) ? groups.whiteboard : void 0;
+  return legacy !== void 0 && typeof legacy.enabled === "boolean" ? legacy.enabled : true;
+}
 function briefingSettings(document) {
-  const context = isObjectRecord(document?.context) ? document.context : void 0;
+  const context = orchestrationContextOf(document);
   const subagents = isObjectRecord(context?.subagents) ? context.subagents : {};
   const tokens = subagents.briefingTokens;
   const roles = Array.isArray(subagents.briefingRoles) ? subagents.briefingRoles.filter((role) => typeof role === "string" && role.length > 0) : void 0;
@@ -1191,6 +1205,7 @@ function renderProjectBriefing(ctx, request) {
     const identity = rootIdentitySync(ctx, session);
     if (session === void 0 || identity === void 0) return "";
     const document = documentOf(ctx);
+    if (!boardEnabled(document)) return "";
     const settings = briefingSettings(document);
     if (!briefingRoleEnabled(settings, request.role)) return "";
     const current = currentBoard(document, identity);
@@ -1237,6 +1252,7 @@ function installInjection(ctx) {
           const identity = rootIdentitySync(scope, assembly?.session);
           if (identity === void 0 || identity.isChild) return "";
           const document = documentOf(scope);
+          if (!boardEnabled(document)) return "";
           const current = currentBoard(document, identity);
           return renderBoardInjection(current.text, current.version);
         } catch {
@@ -1406,6 +1422,7 @@ function apply(ctx, config = {}) {
 export {
   Config,
   apply,
+  boardEnabled,
   boardReadForSession,
   boardReadValue,
   inject,

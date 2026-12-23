@@ -100,6 +100,48 @@ export const CapabilitiesSchema = Schema.object({
   mcp: Schema.dict(Schema.boolean()).default({}),
 })
 
+/** Summarizer mode: `llm` (default) calls the summarizer model; `mechanical` means no summarizer model call in either engine. */
+export type CompactionMode = 'llm' | 'mechanical'
+
+/** Summarizer mode schema, used for validation of the one typed parameter leaf. */
+export const CompactionParametersSchema = Schema.object({
+  mode: Schema.union(['llm', 'mechanical'] as const).default('llm'),
+})
+
+/** Whether a value is a plain record (not null, not an array). */
+function parameterRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
+}
+
+/**
+ * Normalize one orchestration parameters record: validate `compaction.mode`
+ * and treat any invalid or missing value as `'llm'`, while preserving every
+ * other key (context, council, keeper, budgets, custom plugin parameters) so
+ * the settings form projection never closes the record.
+ * @param value - the raw parameters record.
+ * @returns the parameters with `compaction.mode` normalized.
+ */
+export function normalizeParameters(value: unknown): Record<string, unknown> {
+  const record = parameterRecord(value) ?? {}
+  const compaction = parameterRecord(record['compaction']) ?? {}
+  const mode = compaction['mode'] === 'mechanical' ? 'mechanical' : 'llm'
+  return { ...record, compaction: { ...compaction, mode } }
+}
+
+/**
+ * Orchestration parameters schema: an **open** record whose `compaction.mode`
+ * is validated (`'llm'` | `'mechanical'`; anything else becomes `'llm'`).
+ * Staying a dict is deliberate: the settings form projection keeps only
+ * declared keys of object schemas, so an object schema here would hide every
+ * sibling parameter from readers and writes.
+ */
+export const ParametersSchema = Schema.transform(
+  Schema.dict(Schema.any()).default({}),
+  (value: unknown) => normalizeParameters(value),
+)
+
 /** One MCP server catalog entry (`enpoi-orchestration.mcpServers.<id>`). */
 export interface OrchestrationMcpServer {
   serverName?: string
@@ -163,7 +205,7 @@ export interface OrchestrationConfig {
   chains: Volatile<Record<string, unknown>>
   /** Dynamic catalogue rules (doc 82 §E5): visibility, privacy, group selectors. */
   catalogRules: Volatile<Record<string, unknown>>
-  /** Orchestration parameters (council/keeper/oracle/memory/verifyGate). */
+  /** Orchestration parameters (council/keeper/oracle/memory/verifyGate); `compaction.mode` is validated (`llm` | `mechanical`). */
   parameters: Volatile<Record<string, unknown>>
   /** UI preferences (favorites, hidden models, hidden surfaces, provider order). */
   uiPreferences: Volatile<Record<string, unknown>>
@@ -215,7 +257,7 @@ export const OrchestrationSettingsSchema = Schema.object({
   // manual overrides. Owned by dsh-enpoi-catalog-rules and declared here so the
   // namespace contract admits the key rather than relying on unknown-key survival.
   catalogRules: live(Schema.dict(Schema.any()).default({})),
-  parameters: live(Schema.dict(Schema.any()).default({})),
+  parameters: live(ParametersSchema.default({})),
   // UI preferences (favorites, hidden models, model assignments, …) shared by
   // every client through `settings/document-updated`. The whole record stays
   // opaque so sibling keys survive the form projection.

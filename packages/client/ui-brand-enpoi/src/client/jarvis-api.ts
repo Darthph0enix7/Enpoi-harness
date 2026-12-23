@@ -212,6 +212,53 @@ export async function jarvisRpc<T>(method: string, args: Record<string, unknown>
   }
 }
 
+/** Settings namespaces (profile entry ids) the opt-in Jarvis plugin is mounted under. */
+const JARVIS_NAMESPACES = ['enpoi-jarvis', 'jarvis', 'dsh-enpoi-jarvis'] as const
+
+/** What the Host says about Jarvis; `unknown` means it gave no clear answer. */
+export type JarvisProbeState = 'enabled' | 'disabled' | 'absent' | 'unknown'
+
+/**
+ * Read one settings namespace's master switch. `settings.describeNamespace`
+ * answers HTTP 200 without a value for an absent namespace, so this check never
+ * logs a failed request and never transfers the other namespaces.
+ * @param ns - namespace to look up.
+ * @returns the state the namespace describes.
+ */
+async function namespaceState(ns: string): Promise<JarvisProbeState> {
+  rpcSeq += 1
+  try {
+    const res = await fetch('/api/settings.describeNamespace', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'client-request',
+        method: 'settings.describeNamespace',
+        rpcId: `jarvis-mount-${rpcSeq}`,
+        payload: { args: { ns } },
+      }),
+    })
+    if (!res.ok) return 'unknown'
+    const json = await res.json() as { result?: { ok?: boolean; value?: { value?: { enabled?: unknown } } | null } }
+    if (json.result?.ok !== true) return 'unknown'
+    const view = json.result.value
+    if (view === undefined || view === null) return 'absent'
+    return view.value?.enabled === false ? 'disabled' : 'enabled'
+  } catch {
+    return 'unknown'
+  }
+}
+
+/**
+ * Whether the opt-in Jarvis plugin is mounted and switched on in this Host,
+ * read from its settings only.
+ * @returns the configured state.
+ */
+export async function jarvisConfigured(): Promise<JarvisProbeState> {
+  const states = await Promise.all(JARVIS_NAMESPACES.map(namespaceState))
+  return (['enabled', 'disabled', 'unknown'] as const).find(state => states.includes(state)) ?? 'absent'
+}
+
 /**
  * Apply path ops to one settings value (optimistic local mirror).
  * @param value - current namespace value.

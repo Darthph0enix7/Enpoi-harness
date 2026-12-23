@@ -148,6 +148,13 @@ export declare function projectIdentityFor(registry: WorkspaceRegistryLike | und
 };
 /** Read the board for one root tree. */
 export declare function boardReadValue(ctx: Context, identity: RootIdentity, config?: ResolvedConfig): BoardReadValue;
+/**
+ * Whether the board tool group is enabled (`toolGroups.groups.board.enabled`,
+ * with the legacy `whiteboard` alias read when the board key is absent).
+ * Defaults to on; changing it takes effect on the next injection/briefing
+ * evaluation without a restart, and the stored board is kept while off.
+ */
+export declare function boardEnabled(document: Record<string, unknown> | undefined): boolean;
 /** Resolve one session id to its root tree and read the board (Remote-facing). */
 export declare function boardReadForSession(ctx: Context, sessionId: string): Promise<BoardReadValue>;
 /**

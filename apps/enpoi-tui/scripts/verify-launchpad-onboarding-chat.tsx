@@ -13,10 +13,10 @@
  *      同批的 Ctrl+C 按"已交接的草稿"清空，不按空输入退出；换屏那一刻插件
  *      对话框已 pending 时，同批按键等输入解除暂停后再重放，不丢文字。
  *   D. 覆盖层动作（模型 / 主题 / 语言）不收落地页。
- *   E. 记账：向导里 Esc（跳过）**不写** onboarding.json；→→→Enter 走完才写。
+ *   E. 记账：向导里 Esc（跳过）与走完一样写入共享完成标记（无 Host 时写本地 onboarding.json），不再重问。
  *   F. 最小模式：落地页整体不存在（launchpadVisible 真的接在渲染链上）。
- *   G. 首启 Tips 行（launchpad-first-run，首启专用文案）不再 stale：完成引导后
- *      它立刻换回平时的 launchpad-tip（跳过则保留首启那句，因为没记账）。
+ *   G. 首启 Tips 行（launchpad-first-run，首启专用文案）不再 stale：完成或跳过引导后
+ *      它立刻换回平时的 launchpad-tip。
  *   H. 向导招式卡的"试一下"：会开整屏界面的命令同样先把向导收掉，不留滞留状态。
  *   R. AC-4 的**真集成面**：长名 preset 载荷 → 真 SGR motion 悬停到被截断的
  *      preset 段 → 卡片显示完整名 → 指针移开卡片消失。这一组钉的是 `Chat.tsx`
@@ -826,28 +826,28 @@ for (const fullscreen of [false, true]) {
   await chat.unmount()
 }
 
-// ── E. 记账：skipped 不写、done 才写 ──────────────────────────────────────
+// ── E. 记账：skipped 与 done 都写入完成标记 ──────────────────────────────
 {
   const prefsDir = join(fakeHome, '.dsh-tui')
   const chat = await mountChat({ onboardingOnBoot: true })
   await settled(() => chat.screen().includes(WIZARD_MARK))
   await chat.send('\u001b')
   await settled(() => !chat.screen().includes(WIZARD_MARK))
-  check('E1 Esc 跳过：onboarding.json 不存在（不记账）',
-    readOnboardingPrefs(prefsDir).completed === false, JSON.stringify(readOnboardingPrefs(prefsDir)))
+  check('E1 Esc 跳过：写入 onboarding.json（不再自动重问）',
+    await settled(() => readOnboardingPrefs(prefsDir).completed === true), JSON.stringify(readOnboardingPrefs(prefsDir)))
   await chat.unmount()
 }
 {
   const prefsDir = join(fakeHome, '.dsh-tui')
   const chat = await mountChat({ onboardingOnBoot: true })
   await settled(() => chat.screen().includes(WIZARD_MARK))
-  for (let i = 0; i < 4; i++) await chat.send('\u001b[C')
-  await settled(() => chat.screen().includes('第 5 / 5 步'))
+  for (let i = 0; i < 7; i++) await chat.send('\u001b[C')
+  await settled(() => chat.screen().includes('第 8 / 8 步'))
   await chat.send('\u001b[B') // 焦点落到最后一个动作行：继续 / 完成
   await chat.send('\r')
   check('E2 走到最后一步、选“继续 / 完成”按 Enter：写进 onboarding.json',
     await settled(() => readOnboardingPrefs(prefsDir).completed === true), JSON.stringify(readOnboardingPrefs(prefsDir)))
-  check('E3 完成后向导收掉（回到落地页）', await settled(() => !chat.screen().includes('第 5 / 5 步')))
+  check('E3 完成后向导收掉（回到落地页）', await settled(() => !chat.screen().includes('第 8 / 8 步') && chat.screen().includes('说点什么')))
   check('E4 首启 Tips 文案随之消失（不再 stale，换回平时那句）',
     !chat.screen().includes('第一次用 dsh-TUI'), chat.screen().slice(0, 200))
   await chat.unmount()
@@ -860,8 +860,9 @@ for (const fullscreen of [false, true]) {
   // 落地页没有 toast 区：跳过提示先借 Tips 行显示（4s），过期后首启文案回来。
   check('E5 跳过提示显示在落地页 Tips 行',
     await settled(() => chat.screen().includes('已跳过首次引导')), chat.screen().slice(0, 200))
-  check('E5 提示过期后落地页仍带首启 Tips 文案（没记账，下次还会问）',
-    await settled(() => chat.screen().includes('第一次用 dsh-TUI'), { timeoutMs: 8000 }), chat.screen().slice(0, 200))
+  check('E5b 跳过也记账：首启 Tips 不再回来（下次启动也不再问）',
+    await settled(() => !chat.screen().includes('第一次用 dsh-TUI'), { timeoutMs: 8000 })
+      && readOnboardingPrefs(join(fakeHome, '.dsh-tui')).completed === true, chat.screen().slice(0, 200))
   await chat.unmount()
 }
 
@@ -881,11 +882,11 @@ for (const fullscreen of [false, true]) {
   const chat = await mountChat({ onboardingOnBoot: true })
   await settled(() => chat.screen().includes(WIZARD_MARK))
   for (let i = 0; i < 3; i++) await chat.send('\u001b[C')
-  await settled(() => chat.screen().includes('第 4 / 5 步'))
+  await settled(() => chat.screen().includes('第 4 / 8 步'))
   await chat.send('\u001b[B') // 第二张 = 帮助与快捷键（命令卡）
   await chat.send('\r')
   check('H1 试一下会开整屏界面的命令：向导先收掉（不留滞留状态）',
-    await settled(() => !chat.screen().includes('第 4 / 5 步')), chat.screen().slice(0, 300))
+    await settled(() => !chat.screen().includes('第 4 / 8 步')), chat.screen().slice(0, 300))
   check('H2 落回对话页而不是空白/卡死（命令真的跑了）',
     await settled(() => chat.screen().includes('deepseek-chat')), chat.screen().slice(0, 200))
   await chat.unmount()

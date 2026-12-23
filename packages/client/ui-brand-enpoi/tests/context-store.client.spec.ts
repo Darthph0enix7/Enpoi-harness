@@ -145,6 +145,24 @@ describe('context-store writes', () => {
     ])
   })
 
+  it('edits and resets the compaction group without rewriting its mode or the whole group', async () => {
+    const { store, fetchMock } = await load()
+    store.setContextParam('compaction', 'thresholdRatio', 0.55)
+    await settleFor(() => mutateBodies(fetchMock).length >= 1)
+    expect(mutateBodies(fetchMock)[0]!.payload.args.ops).toEqual([
+      { op: 'set', path: ['parameters', 'compaction', 'thresholdRatio'], value: 0.55 },
+    ])
+    store.resetContextGroup('compaction')
+    await settleFor(() => mutateBodies(fetchMock).length >= 2)
+    const ops = mutateBodies(fetchMock)[1]!.payload.args.ops
+    expect(ops.every(op => op.op === 'set' && op.path.length === 3 && op.path[0] === 'parameters' && op.path[1] === 'compaction')).toBe(true)
+    expect(ops.map(op => op.path[2])).toEqual([
+      'thresholdRatio', 'retainRatio', 'headroomTokens', 'retainTokens',
+      'pruneThresholdChars', 'pruneHeadChars', 'pruneTailChars',
+    ])
+    expect(ops.some(op => op.path[2] === 'mode')).toBe(false)
+  })
+
   it('re-reads and retries a conflicted write with the fresh revision', async () => {
     const { store, fetchMock } = await load({ conflictOnce: true })
     store.setKeeperChain('free')

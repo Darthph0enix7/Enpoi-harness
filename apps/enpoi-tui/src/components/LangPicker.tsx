@@ -31,7 +31,7 @@ export function LangPicker({
         <Select
           options={LANGS.map(lang => ({
             value: lang,
-            label: lang === 'zh' ? '中文' : 'English',
+            label: t(lang === 'zh' ? 'lang-name-zh' : 'lang-name-en'),
             description: t(lang === 'zh' ? 'lang-zh-desc' : 'lang-en-desc'),
           }))}
           focusIndex={focusIndex}
