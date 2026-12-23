@@ -343,6 +343,7 @@ describe('launchPlan', () => {
       join(lifecycleDir, 'launch-detached.mjs'),
       input(root).pidFile,
       input(root).logPath,
+      step.command,
       join(lifecycleDir, 'cli.mjs'),
       'update', '--channel', 'stable', '--prepare',
     ])
@@ -357,6 +358,7 @@ describe('launchPlan', () => {
       join(lifecycleDir, 'launch-detached.mjs'),
       input(root).pidFile,
       input(root).logPath,
+      step.command,
       join(lifecycleDir, 'cli.mjs'),
       'update', '--apply',
     ])
@@ -506,6 +508,7 @@ describe('launchUpdater', () => {
       join(lifecycleDir, 'launch-detached.mjs'),
       join(root, 'home', 'update-check', 'run.pid'),
       join(root, 'home', 'update-check', 'run.log'),
+      nodeExe,
       join(lifecycleDir, 'cli.mjs'),
       'update', '--channel', 'stable', '--prepare',
     ])

@@ -923,10 +923,11 @@ function launchPlan(input, environment) {
   const platform = input.platform ?? process.platform;
   if (platform === "win32") {
     const cli = lifecycleCliPath(input.prefix);
+    const node = environment.nodePath ?? process.execPath;
     return [{
       rung: "node-engine",
-      command: environment.nodePath ?? process.execPath,
-      args: [join3(dirname2(cli), DETACHED_LAUNCHER), input.pidFile, input.logPath, cli, "update", ...engineArgs(input)]
+      command: node,
+      args: [join3(dirname2(cli), DETACHED_LAUNCHER), input.pidFile, input.logPath, node, cli, "update", ...engineArgs(input)]
     }];
   }
   const has = input.hasCommand ?? ((command) => commandOnPath(command, process.env.PATH));

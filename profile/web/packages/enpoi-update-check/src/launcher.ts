@@ -479,10 +479,11 @@ export function launchPlan(input: LaunchPlanInput, environment: LaunchEnvironmen
     // out of the web process tree, so a `taskkill /T` of the web child (or the
     // supervisor) cannot kill the updater mid-switch.
     const cli = lifecycleCliPath(input.prefix)
+    const node = environment.nodePath ?? process.execPath
     return [{
       rung: 'node-engine',
-      command: environment.nodePath ?? process.execPath,
-      args: [join(dirname(cli), DETACHED_LAUNCHER), input.pidFile, input.logPath, cli, 'update', ...engineArgs(input)],
+      command: node,
+      args: [join(dirname(cli), DETACHED_LAUNCHER), input.pidFile, input.logPath, node, cli, 'update', ...engineArgs(input)],
     }]
   }
   const has = input.hasCommand ?? ((command: string) => commandOnPath(command, process.env.PATH))
