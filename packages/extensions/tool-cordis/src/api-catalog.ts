@@ -125,6 +125,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'Owns the default model selection independently of any Host or transport. Each operation reads the owning Config references.',
     methods: [
       {
+        signature: 'currentStoredSelection(): ModelSelection',
+        description: 'Read the stored default selection without resolving a live group member. A group-only default keeps its blank provider and model plus the group id; an explicit operator selection is returned as resolved.',
+        parameters: [],
+        returns: 'a detached stored-shaped selection.',
+      },
+      {
         signature: 'currentSelection(): ModelSelection',
         description: 'Read the current default model selection.',
         parameters: [],
@@ -7779,7 +7785,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'AgentOptions',
-    declaration: 'export interface AgentOptions {\n    provider?: string;\n    model?: string;\n    chain?: string | undefined;\n    reasoningEffort?: ReasoningEffortId | undefined;\n    maxTokens?: number;\n}',
+    declaration: 'export interface AgentOptions {\n    provider?: string;\n    model?: string;\n    chain?: string | undefined;\n    reasoningEffort?: ReasoningEffortId | undefined;\n    resolveGroupHead?: (chain: string) => {\n        provider: string;\n        model: string;\n        reasoningEffort?: ReasoningEffortId | undefined;\n        chain?: string | undefined;\n    } | undefined;\n    groupIntent?: () => {\n        readonly provider: string;\n        readonly model: string;\n        readonly chain?: string | undefined;\n        readonly reasoningEffort?: ReasoningEffortId | undefined;\n    } | null;\n    maxTokens?: number;\n}',
   },
   {
     name: 'AgentPresetComposition',
@@ -9567,7 +9573,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'GenerateOptions',
-    declaration: 'export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {\n    provider: string;\n    model: string;\n    chain?: string;\n    chainDeadlines?: {\n        readonly firstByteTimeoutMs?: number;\n        readonly idleTimeoutMs?: number;\n        readonly rounds?: number;\n    };\n    reasoningEffort?: ReasoningEffortId;\n    messages: RequestMessage[];\n    system?: string;\n    tools?: ToolSchema[];\n    toolHistory?: ToolHistory;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: Purpose;\n    attemptDeadlines?: AttemptDeadlineOptions;\n}',
+    declaration: 'export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {\n    provider: string;\n    model: string;\n    chain?: string;\n    chainDeadlines?: {\n        readonly firstByteTimeoutMs?: number;\n        readonly idleTimeoutMs?: number;\n        readonly rounds?: number;\n    };\n    reasoningEffort?: ReasoningEffortId;\n    operatorReasoningEffort?: ReasoningEffortId | null;\n    messages: RequestMessage[];\n    system?: string;\n    tools?: ToolSchema[];\n    toolHistory?: ToolHistory;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: Purpose;\n    attemptDeadlines?: AttemptDeadlineOptions;\n}',
   },
   {
     name: 'GenericCallView',
@@ -13983,7 +13989,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'TokenMeasurement',
-    declaration: 'export interface TokenMeasurement {\n    readonly logRevision: SessionLogOffset;\n    readonly baseline: TokenMeasurementBaseline;\n    readonly surfaceDeltaTokens: number;\n    readonly totalTokens: number;\n    readonly surfaceTokens: number;\n    readonly nodes: readonly TokenSurfaceNode[];\n}',
+    declaration: 'export interface TokenMeasurement {\n    readonly logRevision: SessionLogOffset;\n    readonly baseline: TokenMeasurementBaseline;\n    readonly surfaceDeltaTokens: number;\n    readonly tokenScale: number;\n    readonly totalTokens: number;\n    readonly surfaceTokens: number;\n    readonly nodes: readonly TokenSurfaceNode[];\n}',
   },
   {
     name: 'TokenMeasurementBaseline',

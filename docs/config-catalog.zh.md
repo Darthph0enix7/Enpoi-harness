@@ -63,7 +63,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-agent-default-model`
 
 - `refs`: `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/core/agent-default-model/src/index.ts:30`](../packages/core/agent-default-model/src/index.ts)
+- `source`: [`packages/core/agent-default-model/src/index.ts:32`](../packages/core/agent-default-model/src/index.ts)
 
 ```ts config-catalog
 /** Default model selection supplied by plugin configuration. */
@@ -2247,7 +2247,7 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-feedback-triage`
 
-- `source`: [`packages/feedback/feedback-triage/src/index.ts:301`](../packages/feedback/feedback-triage/src/index.ts)
+- `source`: [`packages/feedback/feedback-triage/src/index.ts:298`](../packages/feedback/feedback-triage/src/index.ts)
 
 ```ts config-catalog
 /** Validated deployment choices for the triage session. */
@@ -2586,7 +2586,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-host-connections`
 
 - `refs`: `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/host/connections/src/index.ts:85`](../packages/host/connections/src/index.ts)
+- `source`: [`packages/host/connections/src/index.ts:86`](../packages/host/connections/src/index.ts)
 
 ```ts config-catalog
 /** Config: the persisted remote switch, exposed as `connections.remote.enabled`. */
@@ -2660,7 +2660,7 @@ export interface Config {
 
 - `inject`: `settings`
 - `refs`: `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/host/first-run/src/index.ts:84`](../packages/host/first-run/src/index.ts)
+- `source`: [`packages/host/first-run/src/index.ts:90`](../packages/host/first-run/src/index.ts)
 
 ```ts config-catalog
 /** Plugin config: the seeded route, and the marker read back on later boots. */
@@ -2916,7 +2916,7 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-llm`
 
-- `source`: [`packages/llm/llm/src/index.ts:296`](../packages/llm/llm/src/index.ts)
+- `source`: [`packages/llm/llm/src/index.ts:297`](../packages/llm/llm/src/index.ts)
 
 ```ts config-catalog
 /**
@@ -2942,6 +2942,13 @@ export interface Config {
    * and preserves today's immediate `MODEL_CHAIN_EXHAUSTED`; default ~2 min.
    */
   chainRetryBudgetMs?: number
+  /**
+   * Total wall-clock budget for attempting links across every pass of one
+   * request, including time spent on a link already started. `0` disables
+   * the cap. Default 10 min, enough for four providers to receive three
+   * first-byte attempts each under the shipped deadlines.
+   */
+  chainAttemptBudgetMs?: number
   /** First local backoff between chain passes; doubles per pass, default ~2 s. */
   chainRetryInitialDelayMs?: number
   /** Ceiling for one local backoff between chain passes, default ~30 s. */

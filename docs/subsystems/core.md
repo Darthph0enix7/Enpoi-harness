@@ -541,6 +541,14 @@ Owns the default model selection independently of any Host or transport. Each op
 
 ```ts cordis-catalog
 /**
+ * Read the stored default selection without resolving a live group member.
+ * A group-only default keeps its blank provider and model plus the group id;
+ * an explicit operator selection is returned as resolved.
+ * @returns a detached stored-shaped selection.
+ */
+currentStoredSelection(): ModelSelection
+
+/**
  * Read the current default model selection.
  * @returns a detached provider, model, and optional reasoning selection.
  */
