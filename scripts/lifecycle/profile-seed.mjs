@@ -328,6 +328,46 @@ export function mergeProfileManifest(shipped, live) {
   return { manifest: merged, changed, added, updated, kept, bundlesAdded, bundlesAdopted, bundlesNote }
 }
 
+/**
+ * Record what a profile refresh is about to replace, so a rolled-back update
+ * can start the old harness with its own plugins.
+ * @param {string} dir - scratch directory for the previous bytes.
+ * @param {object} options - `{ fs? }`
+ * @returns `{ note(destination), restore(), discard() }`; `restore` returns the failures.
+ */
+export function createProfileUndo(dir, options = {}) {
+  const fsImpl = options.fs ?? fsDefault
+  const entries = new Map()
+  return {
+    note(destination) {
+      if (entries.has(destination)) return
+      const saved = path.join(dir, String(entries.size))
+      const present = exists(destination, { fs: fsImpl })
+      if (present) {
+        mkdirp(dir, { fs: fsImpl })
+        if (isDirectory(fsImpl, destination)) copyTreeDeref(destination, saved, { fs: fsImpl })
+        else fsImpl.copyFileSync(destination, saved)
+      }
+      entries.set(destination, present ? saved : undefined)
+    },
+    restore() {
+      const failed = []
+      for (const [destination, saved] of [...entries].reverse()) {
+        try {
+          if (saved === undefined || isDirectory(fsImpl, saved)) removePath(fsImpl, destination)
+          if (saved === undefined) continue
+          if (isDirectory(fsImpl, saved)) copyTreeDeref(saved, destination, { fs: fsImpl })
+          else copyFileFromReal(fsImpl, saved, destination)
+        } catch (error) {
+          failed.push({ path: destination, error: error instanceof Error ? error.message : String(error) })
+        }
+      }
+      return failed
+    },
+    discard() { removePath(fsImpl, dir) },
+  }
+}
+
 function copyProfileTree(fsImpl, shippedDir, liveDir, mode, options) {
   const stats = { copied: 0, upgraded: 0, kept: 0, parked: 0, generated: 0 }
   const previous = mode === 'refresh' ? readManifest(fsImpl, liveDir) : new Map()
@@ -353,6 +393,7 @@ function copyProfileTree(fsImpl, shippedDir, liveDir, mode, options) {
       if (REFRESH_SEED_IF_ABSENT.has(rel) && isFile(fsImpl, destination)) continue
     }
     const want = hashFile(fsImpl, entry.real)
+    options.undo?.note(destination)
     if (mode === 'refresh' && isFile(fsImpl, destination)) {
       const have = hashFile(fsImpl, destination)
       if (have !== want) {
@@ -372,6 +413,7 @@ function copyProfileTree(fsImpl, shippedDir, liveDir, mode, options) {
             options.log(`profile refresh: upgraded ${rel} (shipped default changed)`)
           } else {
             const backup = uniqueBackupPath(fsImpl, `${destination}.dsh-shipped-${options.stamp}`)
+            options.undo?.note(backup)
             try {
               copyFileFromReal(fsImpl, entry.real, backup)
               stats.parked += 1
@@ -390,6 +432,7 @@ function copyProfileTree(fsImpl, shippedDir, liveDir, mode, options) {
 
   next.sort((left, right) => left.rel.localeCompare(right.rel))
   const content = next.length === 0 ? '' : `${next.map(entry => `${entry.hash}\t${entry.rel}`).join('\n')}\n`
+  options.undo?.note(path.join(liveDir, SHIPPED_MANIFEST))
   writeFileAtomic(path.join(liveDir, SHIPPED_MANIFEST), content, { fs: fsImpl, pid: options.pid })
   return stats
 }
@@ -458,11 +501,13 @@ function syncNodeModules(fsImpl, liveDir, shippedDir, mode, options) {
         stats.nodeModulesUnchanged += 1
         continue
       }
+      options.undo?.note(destination)
       removePath(fsImpl, destination)
       copyTreeDeref(source, destination, { fs: fsImpl })
       stats.nodeModulesUpdated += 1
       options.log(`profile ${mode}: updated node_modules/${pkg}`)
     } else {
+      options.undo?.note(destination)
       copyTreeDeref(source, destination, { fs: fsImpl })
       stats.nodeModulesAdded += 1
       options.log(`profile ${mode}: seeded node_modules/${pkg}`)
@@ -488,6 +533,7 @@ function mergeLivePackageJson(fsImpl, shippedDir, liveDir, options) {
   }
   const merged = mergeProfileManifest(shipped, live)
   if (merged.changed) {
+    options.undo?.note(livePath)
     writeFileAtomic(livePath, `${JSON.stringify(merged.manifest, null, 2)}\n`, { fs: fsImpl, pid: options.pid })
     const counts = [
       `${String(merged.added.length)} added`,

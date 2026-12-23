@@ -10,7 +10,7 @@ import { createEnv, userPathPlan } from './adapters/env.mjs'
 import { acquireLock, defaultPidAlive, isOwnerAlive, releaseLock, updateLockPath } from './adapters/lock.mjs'
 import { exists, mkdirp, renameWithRetry, rmWithRetry } from './adapters/fs.mjs'
 import { resolveActiveTree, switchActive, writeActivePointer, updateCompatLink } from './pointer.mjs'
-import { seedOrRefreshProfile } from './profile-seed.mjs'
+import { createProfileUndo, seedOrRefreshProfile } from './profile-seed.mjs'
 import { emitShims, SUPERVISOR_LAUNCHER } from './shims.mjs'
 import {
   clearStagedApply,
@@ -486,7 +486,9 @@ export async function applyStagedUpdate(ctx, options = {}) {
       platform: ctx.platform,
       arch: ctx.arch,
     })
+    const profileUndo = createProfileUndo(uniquePath(path.join(harness, `.profile-undo-${timestampCompact(ctx.now())}`)), { fs: fsImpl })
     const profileSeed = seedOrRefreshProfile({
+      undo: profileUndo,
       shippedDir: path.join(targetDir, 'profile', 'web'),
       dshHome: ctx.dshHome,
       fs: fsImpl,
@@ -563,6 +565,20 @@ export async function applyStagedUpdate(ctx, options = {}) {
       setPhase(ctx, 'rolling-back', { version, target: version })
       let failedTree
       let rollbackIncomplete = false
+      // The failed version must not run while its files are swapped back.
+      if (wasRunning && typeof adapter.stop === 'function') {
+        try { adapter.stop() } catch { /* the restart below reports the outcome */ }
+      }
+      const profileFailed = profileUndo.restore()
+      if (profileFailed.length > 0) {
+        rollbackIncomplete = true
+        for (const entry of profileFailed) appendUpdateLog(ctx, `rollback could not restore ${entry.path}: ${entry.error}`)
+        writeStagedApplyRollback(ctx.prefix, {
+          version, previousVersion, reason: health.reason, restoreFailed: profileFailed, at: nowIso(ctx.now()),
+        }, { fs: fsImpl })
+      } else {
+        try { profileUndo.discard() } catch { /* leftover scratch only */ }
+      }
       try {
         const aside = uniquePath(path.join(harness, `${treeDirName}.failed-${timestampCompact(ctx.now())}`))
         renameWithRetry(targetDir, aside, { fs: fsImpl, ...(ctx.retry ?? {}) })
@@ -632,6 +648,7 @@ export async function applyStagedUpdate(ctx, options = {}) {
     }
 
     // ── Success ─────────────────────────────────────────────────────────
+    try { profileUndo.discard() } catch { /* leftover scratch only */ }
     clearStagedApplyRollback(ctx.prefix, { fs: fsImpl })
     clearStagedApply(ctx.prefix, { fs: fsImpl })
 

@@ -1621,6 +1621,63 @@ describe('update lifecycle', () => {
     expect(events.filter(event => event === 'restart')).toHaveLength(2)
   })
 
+  it('puts the profile plugins back before the old version starts again', async () => {
+    const root = scratch()
+    const { ctx } = await installedPrefix(root, '1.0.0')
+    const live = join(ctx.dshHome, 'profiles', 'web')
+    const put = (base: string, files: Record<string, string>): void => {
+      for (const [rel, content] of Object.entries(files)) {
+        const file = join(base, ...rel.split('/'))
+        mkdirSync(dirname(file), { recursive: true })
+        writeFileSync(file, content)
+      }
+    }
+    rmSync(live, { recursive: true, force: true })
+    put(live, {
+      'package.json': '{"name":"web","dependencies":{"a":"1"}}\n',
+      '.shipped-files.tsv': 'old manifest\n',
+      'packages/a/lib/index.js': 'old a',
+      'packages/own/src/index.ts': 'operator edit',
+      'node_modules/dep/index.js': 'old dep',
+    })
+    const source2 = makeTree(join(root, 'release-2.0.0'), '2.0.0')
+    put(join(source2, 'profile', 'web'), {
+      'package.json': '{"name":"web","dependencies":{"a":"2","b":"1"}}\n',
+      'packages/a/lib/index.js': 'new a',
+      'packages/b/lib/index.js': 'new b',
+      'packages/own/src/index.ts': 'shipped own',
+      'node_modules/dep/index.js': 'new dep',
+      'node_modules/added/index.js': 'added',
+    })
+    const read = (rel: string): string => readFileSync(join(live, ...rel.split('/')), 'utf8')
+    const seen: string[] = []
+    ctx.service = {
+      supported: true,
+      task: 'dsh-web-test',
+      manager: 'schtasks',
+      status: () => ({ ok: true, running: true }),
+      stop: () => ({ ok: true }),
+      restart: () => { seen.push(read('packages/a/lib/index.js')); return { ok: true } },
+      start: () => ({ ok: true }),
+      uninstall: () => ({ ok: true }),
+    }
+    const result = await updateMod.runUpdate(ctx, {
+      sourceTree: source2,
+      updatePath: false,
+      serviceHealthProof: (_url: string) => pointer.readActivePointer(ctx.prefix)?.version === '1.0.0',
+    })
+    expect(result.rolledBack, JSON.stringify(result)).toBe(true)
+    expect(seen).toEqual(['new a', 'old a'])
+    expect(read('package.json')).toBe('{"name":"web","dependencies":{"a":"1"}}\n')
+    expect(read('.shipped-files.tsv')).toBe('old manifest\n')
+    expect(read('node_modules/dep/index.js')).toBe('old dep')
+    expect(read('packages/own/src/index.ts')).toBe('operator edit')
+    expect(readdirSync(join(live, 'packages', 'own', 'src'))).toEqual(['index.ts'])
+    expect(existsSync(join(live, 'packages', 'b', 'lib', 'index.js'))).toBe(false)
+    expect(existsSync(join(live, 'node_modules', 'added'))).toBe(false)
+    expect(readdirSafe(join(ctx.prefix, 'harness')).filter(name => name.startsWith('.profile-undo'))).toEqual([])
+  })
+
   it('refreshes an existing task on update without starting a stopped service and reports failures', async () => {
     const root = scratch()
     const { ctx } = await installedPrefix(root, '1.0.0')
