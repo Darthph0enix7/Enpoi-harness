@@ -14,7 +14,7 @@
  * Run: node --import tsx/esm scripts/verify-onboarding-parity.ts
  */
 import { resolve } from 'node:path'
-import { modelGroupsOf, selectedModelGroupIndex, helperStateFromOrchestration, intelligenceWriteOps, ONBOARDING_FREE_CHAIN } from '../src/components/onboardingModel.js'
+import { modelGroupsOf, selectedModelGroupIndex, helperChoiceOf, helperStateFromOrchestration, intelligenceWriteOps, ONBOARDING_FREE_CHAIN } from '../src/components/onboardingModel.js'
 import {
   currentRefOf, displayModelOf, groupSelection, isGroupOnly, representativeSelection,
   selectionEventProvider, withDefaultChain,
@@ -65,11 +65,21 @@ check('representativeSelection fills provider/model for metadata only',
 
 const allOnStored = helperStateFromOrchestration({ personas: {} })
 const allOn = intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, allOnStored)
-check('intelligenceWriteOps writes only the missing keeper seat when all helpers are on and switches default on', allOn.length === 1)
+check('an unchanged Keeper with no stored seat writes nothing (an absent seat resolves the Free group)',
+  allOn.length === 0, JSON.stringify(allOn))
+const turnedOn = intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, helperStateFromOrchestration({
+  capabilities: { tools: { keeper: false } },
+  parameters: { context: { keeper: { enabled: false } } },
+  personas: {},
+}))
 const seat = { provider: '', model: '', chain: ONBOARDING_FREE_CHAIN }
-check('enabled helper seats are the free group, never a pinned model (summarizer seat untouched)',
-  allOn.every(op => !(op.path[0] === 'personas' && op.path[1] === 'compaction'))
-  && JSON.stringify(allOn[0]) === JSON.stringify({ op: 'set', path: ['personas', 'keeper'], value: seat }))
+check('an explicit Keeper on fills the missing seat as free-group leaf writes',
+  turnedOn.some(op => JSON.stringify(op) === JSON.stringify({ op: 'set', path: ['personas', 'keeper', 'provider'], value: seat.provider }))
+  && turnedOn.some(op => JSON.stringify(op) === JSON.stringify({ op: 'set', path: ['personas', 'keeper', 'model'], value: seat.model }))
+  && turnedOn.some(op => JSON.stringify(op) === JSON.stringify({ op: 'set', path: ['personas', 'keeper', 'chain'], value: seat.chain }))
+  && turnedOn.every(op => !(op.path.length === 2 && op.path[0] === 'personas' && op.path[1] === 'keeper'))
+  && turnedOn.every(op => !(op.path[0] === 'personas' && op.path[1] === 'compaction')),
+  JSON.stringify(turnedOn))
 const allOnUnchanged = helperStateFromOrchestration({
   capabilities: { tools: { keeper: true } },
   parameters: { context: { keeper: { enabled: true } } },
@@ -83,7 +93,7 @@ check('intelligenceWriteOps writes nothing when nothing changed',
   intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, allOnUnchanged).length === 0)
 const compactionOff = intelligenceWriteOps({ compaction: false, keeper: true, whiteboard: false }, allOnStored)
 check('a disabled helper seat is left alone and compaction off writes the mode switch',
-  compactionOff.length === 3
+  compactionOff.length === 2
   && compactionOff.some(op => JSON.stringify(op) === JSON.stringify({ op: 'set', path: ['parameters', 'compaction', 'mode'], value: 'mechanical' }))
   && compactionOff.every(op => op.path[0] !== 'personas' || op.path[1] !== 'compaction'))
 check('whiteboard off still writes its own toggle',
@@ -91,6 +101,80 @@ check('whiteboard off still writes its own toggle',
 check('keeper off writes both the legacy and v2 fold switches',
   intelligenceWriteOps({ compaction: true, keeper: false, whiteboard: true }, allOnUnchanged)
     .filter(op => op.path[0] === 'capabilities' || op.path[0] === 'parameters').length === 2)
+
+// Point 3: mixed switch state means one Keeper implementation still runs.
+const mixedKeeper = helperStateFromOrchestration({
+  capabilities: { tools: { keeper: true } },
+  parameters: { context: { keeper: { enabled: false } } },
+  personas: { keeper: { provider: 'owner', model: 'own' } },
+})
+check('a mixed Keeper state is shown as running (OR of the two switches)', mixedKeeper.keeper === true)
+check('leaving a mixed Keeper state untouched writes nothing',
+  intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, mixedKeeper).length === 0)
+const mixedOff = intelligenceWriteOps({ compaction: true, keeper: false, whiteboard: true }, mixedKeeper)
+check('an explicit off from a mixed Keeper state disables the switch still on',
+  mixedOff.some(op => JSON.stringify(op) === JSON.stringify({ op: 'set', path: ['capabilities', 'tools', 'keeper'], value: false }))
+  && !mixedOff.some(op => op.path[0] === 'personas'),
+  JSON.stringify(mixedOff))
+const bothOff = helperStateFromOrchestration({
+  capabilities: { tools: { keeper: false } },
+  parameters: { context: { keeper: { enabled: false } } },
+  personas: { keeper: { provider: '', model: '', chain: 'free' } },
+})
+const bothOn = intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, bothOff)
+check('an explicit on from both off enables both switches',
+  bothOn.some(op => JSON.stringify(op) === JSON.stringify({ op: 'set', path: ['capabilities', 'tools', 'keeper'], value: true }))
+  && bothOn.some(op => JSON.stringify(op) === JSON.stringify({ op: 'set', path: ['parameters', 'context', 'keeper', 'enabled'], value: true })),
+  JSON.stringify(bothOn))
+
+// Point 2: only the user's changed choices are applied, against the latest document.
+const baselineAllOn = helperStateFromOrchestration({
+  capabilities: { tools: { keeper: true } },
+  parameters: { context: { keeper: { enabled: true } } },
+  toolGroups: { groups: { board: { enabled: true } } },
+  personas: {},
+})
+const freshOwnerPick = {
+  capabilities: { tools: { keeper: true } },
+  parameters: { context: { keeper: { enabled: true } } },
+  toolGroups: { groups: { board: { enabled: true } } },
+  personas: { keeper: { provider: 'owner', model: 'own', chain: '' } },
+}
+check('a Keeper pick made elsewhere while the guide is open is not overwritten',
+  intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, baselineAllOn, freshOwnerPick).length === 0,
+  JSON.stringify(intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, baselineAllOn, freshOwnerPick)))
+check('changing only whiteboard leaves a concurrent Keeper pick untouched',
+  JSON.stringify(intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: false }, baselineAllOn, freshOwnerPick))
+    === JSON.stringify([{ op: 'set', path: ['toolGroups', 'groups', 'board', 'enabled'], value: false }]),
+  JSON.stringify(intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: false }, baselineAllOn, freshOwnerPick)))
+// Keeper was turned off elsewhere while the user changed only the whiteboard:
+// after that save, going back and continuing must not turn Keeper on again.
+const savedElsewhere = {
+  capabilities: { tools: { keeper: false } },
+  parameters: { context: { keeper: { enabled: false } } },
+  toolGroups: { groups: { board: { enabled: false } } },
+}
+const savedState = helperStateFromOrchestration(savedElsewhere)
+check('continuing again after a save leaves a change made elsewhere alone',
+  intelligenceWriteOps(helperChoiceOf(savedState), savedState, savedElsewhere).length === 0
+  && intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: false }, savedState, savedElsewhere).length > 0)
+const freshPartialSeat = {
+  capabilities: { tools: { keeper: false } },
+  parameters: { context: { keeper: { enabled: false } } },
+  personas: { keeper: { reasoningEffort: 'high' } },
+}
+const partialFill = intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, bothOff, freshPartialSeat)
+check('filling a partial Keeper seat uses leaf writes and preserves sibling fields',
+  partialFill.every(op => !(op.path.length === 2 && op.path[0] === 'personas' && op.path[1] === 'keeper'))
+  && partialFill.some(op => JSON.stringify(op) === JSON.stringify({ op: 'set', path: ['personas', 'keeper', 'chain'], value: 'free' })),
+  JSON.stringify(partialFill))
+const staleSandbox = { defaultPreset: 'danger-full-access' }
+const sandboxPlanner = await import('../src/components/onboardingModel.js') as unknown as Record<string, unknown>
+check('sandbox planner does not overwrite an external pick when the user did not change it',
+  typeof sandboxPlanner['sandboxWriteOps'] === 'function'
+  && (sandboxPlanner['sandboxWriteOps'] as (fresh: unknown, choice: unknown) => unknown[])(staleSandbox, {
+    mode: 'workspace-write', baseline: 'workspace-write', storedPresent: false,
+  }).length === 0)
 
 check('server marker parse matches the shared Web version',
   serverOnboardingCompleted({ [SERVER_ONBOARDING_FIELD]: SERVER_ONBOARDING_VERSION })

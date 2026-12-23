@@ -1,19 +1,19 @@
 // @vitest-environment jsdom
 import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { RemoteError, bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
 import { Context } from '@deepseek-ai/cordis'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { SettingsSchemaService } from '@deepseek-ai/dsh-client-ui-settings/src/client/schema.ts'
-import type { SettingsNamespaceView } from '@deepseek-ai/dsh-api-remotes/client'
+import type { SettingsNamespaceView, SettingsPathOpView } from '@deepseek-ai/dsh-api-remotes/client'
 import { createSettingsSchemaOperations } from '../src/client/schema-operations.ts'
 import { WelcomeWizard } from '../src/client/WelcomeWizard.tsx'
 import type { WelcomeWizardProps } from '../src/client/WelcomeWizard.tsx'
 import { WelcomeWizardStore, WIZARD_COMPLETED_FIELD, WIZARD_VERSION, type WizardScope, type WizardScopeSnapshot } from '../src/client/welcome-wizard.ts'
 import { createModelsOperations } from '../src/client/operations.ts'
 import type { ModelsOperations } from '../src/client/operations.ts'
-import type { ModelsSettingsState, ProviderRow } from '../src/client/store.ts'
+import type { ModelsSettingsState, ModelsWire, ProviderRow } from '../src/client/store.ts'
 import type { WebSetupOperations, WebSetupStatus } from '../src/client/web-setup.ts'
 import { zh } from '../src/client/locales.ts'
 
@@ -35,6 +35,37 @@ const VIEW: SettingsNamespaceView = {
 }
 
 afterEach(cleanup)
+
+beforeAll(() => {
+  localStorage.setItem('dsh_model_groups_v1', JSON.stringify([{
+    id: 'free', label: 'Free',
+    links: [{ provider: 'kilo', model: 'm1:free' }],
+    members: [{ provider: 'kilo', model: 'm1:free' }],
+    selectors: [], selectorMatches: [], candidates: [], warnings: [],
+    attempts: 2, onCut: 'failover', disabled: false, source: 'builtin',
+  }]))
+})
+
+/** Apply settings path ops to one document value, for the fake host store. */
+function applyPathOps(value: unknown, ops: readonly { op: string; path: readonly (string | number)[]; value?: unknown }[]): unknown {
+  let root: unknown = structuredClone(value ?? {})
+  for (const op of ops) {
+    if (op.path.length === 0) continue
+    if (root === null || typeof root !== 'object' || Array.isArray(root)) root = {}
+    let cursor = root as Record<string, unknown>
+    for (const key of op.path.slice(0, -1)) {
+      const next = cursor[String(key)]
+      if (next === null || typeof next !== 'object' || Array.isArray(next)) {
+        cursor[String(key)] = {}
+      }
+      cursor = cursor[String(key)] as Record<string, unknown>
+    }
+    const leaf = op.path[op.path.length - 1]!
+    if (op.op === 'unset') Reflect.deleteProperty(cursor, String(leaf))
+    else cursor[String(leaf)] = op.value
+  }
+  return root
+}
 
 /**
  * The host's web-setup answer every spec starts from, unless it overrides one.
@@ -67,6 +98,8 @@ const DEEPSEEK_ROW: ProviderRow = {
 interface MountOptions {
   rows?: ModelsSettingsState['rows']
   namespaces?: ReadonlyMap<string, SettingsNamespaceView>
+  /** Fresh host-side documents the fenced describe reads; defaults to namespaces. */
+  hostNamespaces?: ReadonlyMap<string, SettingsNamespaceView>
   webStatus?: WebSetupStatus
   readStatus?: WebSetupOperations['status']
   validate?: WebSetupOperations['validateProvider']
@@ -96,6 +129,38 @@ function mount(options: MountOptions = {}) {
   const writeSettings = vi.fn<ModelsOperations['writeSettings']>(
     options.writeSettings ?? (async () => ({ kind: 'written' as const, view: VIEW })),
   )
+  const host = new Map<string, SettingsNamespaceView>(options.hostNamespaces ?? options.namespaces ?? [])
+  const describe = vi.fn(async () => ({
+    ok: true as const,
+    value: { writable: true, hasDocument: true, namespaces: [...host.values()] },
+  }))
+  const mutate = vi.fn(async (ns: string, ops: readonly SettingsPathOpView[], expectedRevision: number | undefined) => {
+    const current = host.get(ns)
+    if (expectedRevision !== undefined && current !== undefined && current.revision !== expectedRevision) {
+      return {
+        ok: false as const,
+        error: new RemoteError('settings/conflict', 'stale', { ns, expected: expectedRevision, actual: current.revision }),
+      }
+    }
+    const outcome = await writeSettings(ns, [...ops], expectedRevision)
+    if (outcome.kind === 'conflict') {
+      return {
+        ok: false as const,
+        error: new RemoteError('settings/conflict', outcome.message, {
+          ns, expected: expectedRevision ?? -1, actual: current?.revision ?? -1,
+        }),
+      }
+    }
+    if (outcome.kind !== 'written') {
+      return { ok: false as const, error: new RemoteError('settings/rejected', outcome.message, { ns }) }
+    }
+    const base = current ?? { ...VIEW, ns, value: {}, revision: 0 }
+    const nextValue = applyPathOps(base.value, ops)
+    const next: SettingsNamespaceView = { ...base, ns, value: nextValue as SettingsNamespaceView['value'], revision: base.revision + 1 }
+    host.set(ns, next)
+    return { ok: true as const, value: next }
+  })
+  const api = { settings: { describe, mutate }, credentials: {}, llm: {} } as unknown as ModelsWire
   const removeCredential = vi.fn<ModelsOperations['removeCredential']>(async () => undefined)
   const readStatus = vi.fn<WebSetupOperations['status']>(
     options.readStatus ?? (async () => ({ kind: 'status' as const, status: options.webStatus ?? WEB_STATUS })),
@@ -140,9 +205,9 @@ function mount(options: MountOptions = {}) {
     useContextMenu: unusedHook,
     store,
     useWizard: bindSnapshotSelector(store.store),
-    modelsController: { load: vi.fn(async () => {}) } as never,
+    modelsController: { load: vi.fn(async () => {}), applyWritten: vi.fn(async () => {}) } as never,
     operations,
-    api: {} as never,
+    api,
     schema: createSettingsSchemaOperations(schemaService),
     useModels: bindSnapshotSelector(modelsStore),
     t: key => zh[key],
@@ -151,6 +216,7 @@ function mount(options: MountOptions = {}) {
     ...render(<WelcomeWizard {...props} />),
     store, analysis, operations: writeSettings, set, complete,
     readStatus, validateProvider, applySetup, removeCredential, modelsStore,
+    host,
   }
 }
 
@@ -249,7 +315,7 @@ describe('WelcomeWizard', () => {
     const go = screen.getByRole('button', { name: zh.wizContinue })
     fireEvent.click(go)
     fireEvent.click(go)
-    expect(h.operations).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(h.operations).toHaveBeenCalledTimes(1))
     await act(async () => { release?.() })
     await screen.findByText(zh.wizProviderHeading)
     expect(h.operations).toHaveBeenCalledTimes(1)
@@ -301,10 +367,10 @@ describe('WelcomeWizard', () => {
     await screen.findByText(zh.wizTourHeading)
     expect(h.operations).toHaveBeenCalledWith('enpoi-orchestration', [
       { op: 'set', path: ['parameters', 'compaction', 'mode'], value: 'llm' },
-    ], undefined)
+    ], 1)
   })
 
-  it('keeps a partially configured keeper off without normalizing its other switch', async () => {
+  it('shows a mixed keeper state as on and writes nothing when left unchanged', async () => {
     const h = mount({ namespaces: new Map([['enpoi-orchestration', namespaceView('enpoi-orchestration', {
       capabilities: { tools: { keeper: true } },
       parameters: { context: { keeper: { enabled: false } } },
@@ -316,7 +382,7 @@ describe('WelcomeWizard', () => {
     })]]) })
     await screen.findByRole('dialog', { name: zh.wizTitle })
     fireEvent.click(screen.getByRole('button', { name: zh.wizNameIntelligence }))
-    expect(screen.getByRole('switch', { name: zh.wizKeeperTitle }).getAttribute('aria-checked')).toBe('false')
+    expect(screen.getByRole('switch', { name: zh.wizKeeperTitle }).getAttribute('aria-checked')).toBe('true')
     fireEvent.click(screen.getByRole('button', { name: zh.wizContinue }))
     await screen.findByText(zh.wizTourHeading)
     expect(h.operations).not.toHaveBeenCalled()
@@ -572,6 +638,225 @@ describe('WelcomeWizard', () => {
     expect(forward?.getAttribute('aria-hidden')).toBe('true')
     expect(screen.getByRole('button', { name: zh.wizBack })).toBeTruthy()
     expect(screen.getByRole('button', { name: zh.wizContinue })).toBeTruthy()
+  })
+})
+
+
+describe('WelcomeWizard guide writes', () => {
+  const orchestration = (value: SettingsNamespaceView['value'], revision = 1) => ({
+    ...namespaceView('enpoi-orchestration', value), revision,
+  })
+
+  it('writes nothing on an unchanged rerun when the Keeper is already on and no seat is stored', async () => {
+    const h = mount({
+      namespaces: new Map([['enpoi-orchestration', orchestration({
+        capabilities: { tools: { keeper: true } },
+        parameters: { context: { keeper: { enabled: true } } },
+        toolGroups: { groups: { board: { enabled: true } } },
+        personas: {},
+      })]]),
+    })
+    await screen.findByRole('dialog', { name: zh.wizTitle })
+    fireEvent.click(screen.getByRole('button', { name: zh.wizNameIntelligence }))
+    fireEvent.click(await screen.findByRole('button', { name: zh.wizContinue }))
+    await screen.findByText(zh.wizTourHeading)
+    expect(h.operations).not.toHaveBeenCalled()
+  })
+
+  it('fills a missing Keeper seat with leaf writes when the user turns Keeper on', async () => {
+    const h = mount({
+      namespaces: new Map([['enpoi-orchestration', orchestration({
+        capabilities: { tools: { keeper: false } },
+        parameters: { context: { keeper: { enabled: false } } },
+        toolGroups: { groups: { board: { enabled: true } } },
+        personas: {},
+      })]]),
+    })
+    await screen.findByRole('dialog', { name: zh.wizTitle })
+    fireEvent.click(screen.getByRole('button', { name: zh.wizNameIntelligence }))
+    fireEvent.click(screen.getByRole('switch', { name: zh.wizKeeperTitle }))
+    fireEvent.click(await screen.findByRole('button', { name: zh.wizContinue }))
+    await screen.findByText(zh.wizTourHeading)
+    expect(h.operations).toHaveBeenCalledWith('enpoi-orchestration', [
+      { op: 'set', path: ['capabilities', 'tools', 'keeper'], value: true },
+      { op: 'set', path: ['parameters', 'context', 'keeper', 'enabled'], value: true },
+      { op: 'set', path: ['personas', 'keeper', 'provider'], value: '' },
+      { op: 'set', path: ['personas', 'keeper', 'model'], value: '' },
+      { op: 'set', path: ['personas', 'keeper', 'chain'], value: 'free' },
+    ], 1)
+    const stored = h.host.get('enpoi-orchestration')?.value as Record<string, unknown>
+    expect(stored['personas']).toEqual({ keeper: { provider: '', model: '', chain: 'free' } })
+  })
+
+  it('shows a mixed Keeper state as running and leaves it untouched without writes', async () => {
+    const h = mount({
+      namespaces: new Map([['enpoi-orchestration', orchestration({
+        capabilities: { tools: { keeper: true } },
+        parameters: { context: { keeper: { enabled: false } } },
+        toolGroups: { groups: { board: { enabled: true } } },
+        personas: { keeper: { provider: 'owner', model: 'own' } },
+      })]]),
+    })
+    await screen.findByRole('dialog', { name: zh.wizTitle })
+    fireEvent.click(screen.getByRole('button', { name: zh.wizNameIntelligence }))
+    expect(screen.getByRole('switch', { name: zh.wizKeeperTitle }).getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: zh.wizContinue }))
+    await screen.findByText(zh.wizTourHeading)
+    expect(h.operations).not.toHaveBeenCalled()
+  })
+
+  it('an explicit off from a mixed Keeper state disables both switches', async () => {
+    const h = mount({
+      namespaces: new Map([['enpoi-orchestration', orchestration({
+        capabilities: { tools: { keeper: true } },
+        parameters: { context: { keeper: { enabled: false } } },
+        toolGroups: { groups: { board: { enabled: true } } },
+        personas: { keeper: { provider: '', model: '', chain: 'free' } },
+      })]]),
+    })
+    await screen.findByRole('dialog', { name: zh.wizTitle })
+    fireEvent.click(screen.getByRole('button', { name: zh.wizNameIntelligence }))
+    fireEvent.click(screen.getByRole('switch', { name: zh.wizKeeperTitle }))
+    fireEvent.click(await screen.findByRole('button', { name: zh.wizContinue }))
+    await screen.findByText(zh.wizTourHeading)
+    const stored = h.host.get('enpoi-orchestration')?.value as { capabilities: { tools: { keeper: boolean } }; parameters: { context: { keeper: { enabled: boolean } } } }
+    expect(stored.capabilities.tools.keeper).toBe(false)
+    expect(stored.parameters.context.keeper.enabled).toBe(false)
+  })
+
+  it('an explicit on from both off switches enables both switches', async () => {
+    const h = mount({
+      namespaces: new Map([['enpoi-orchestration', orchestration({
+        capabilities: { tools: { keeper: false } },
+        parameters: { context: { keeper: { enabled: false } } },
+        toolGroups: { groups: { board: { enabled: true } } },
+        personas: { keeper: { provider: '', model: '', chain: 'free' } },
+      })]]),
+    })
+    await screen.findByRole('dialog', { name: zh.wizTitle })
+    fireEvent.click(screen.getByRole('button', { name: zh.wizNameIntelligence }))
+    fireEvent.click(screen.getByRole('switch', { name: zh.wizKeeperTitle }))
+    fireEvent.click(await screen.findByRole('button', { name: zh.wizContinue }))
+    await screen.findByText(zh.wizTourHeading)
+    const stored = h.host.get('enpoi-orchestration')?.value as { capabilities: { tools: { keeper: boolean } }; parameters: { context: { keeper: { enabled: boolean } } } }
+    expect(stored.capabilities.tools.keeper).toBe(true)
+    expect(stored.parameters.context.keeper.enabled).toBe(true)
+  })
+
+  it('keeps a Keeper pick made elsewhere while the guide is open when the user changes only another helper', async () => {
+    const baseline = orchestration({
+      capabilities: { tools: { keeper: true } },
+      parameters: { context: { keeper: { enabled: true } } },
+      toolGroups: { groups: { board: { enabled: true } } },
+      personas: {},
+    })
+    const external = orchestration({
+      capabilities: { tools: { keeper: true } },
+      parameters: { context: { keeper: { enabled: true } } },
+      toolGroups: { groups: { board: { enabled: true } } },
+      personas: { keeper: { provider: 'owner', model: 'own', chain: '' } },
+    }, 4)
+    const h = mount({
+      namespaces: new Map([['enpoi-orchestration', baseline]]),
+      hostNamespaces: new Map([['enpoi-orchestration', external]]),
+    })
+    await screen.findByRole('dialog', { name: zh.wizTitle })
+    fireEvent.click(screen.getByRole('button', { name: zh.wizNameIntelligence }))
+    fireEvent.click(screen.getByRole('switch', { name: zh.wizWhiteboardTitle }))
+    fireEvent.click(await screen.findByRole('button', { name: zh.wizContinue }))
+    await screen.findByText(zh.wizTourHeading)
+    expect(h.operations).toHaveBeenCalledWith('enpoi-orchestration', [
+      { op: 'set', path: ['toolGroups', 'groups', 'board', 'enabled'], value: false },
+    ], 4)
+    const stored = h.host.get('enpoi-orchestration')?.value as { personas: { keeper: Record<string, unknown> } }
+    expect(stored.personas.keeper).toMatchObject({ provider: 'owner', model: 'own' })
+  })
+
+  it('preserves sibling fields of a partial Keeper seat when filling the free group leaves', async () => {
+    const partialSeat = (revision: number) => orchestration({
+      capabilities: { tools: { keeper: false } },
+      parameters: { context: { keeper: { enabled: false } } },
+      toolGroups: { groups: { board: { enabled: true } } },
+      personas: { keeper: { reasoningEffort: 'high' } },
+    }, revision)
+    const h = mount({
+      namespaces: new Map([['enpoi-orchestration', partialSeat(1)]]),
+      hostNamespaces: new Map([['enpoi-orchestration', partialSeat(1)]]),
+    })
+    await screen.findByRole('dialog', { name: zh.wizTitle })
+    fireEvent.click(screen.getByRole('button', { name: zh.wizNameIntelligence }))
+    fireEvent.click(screen.getByRole('switch', { name: zh.wizKeeperTitle }))
+    fireEvent.click(await screen.findByRole('button', { name: zh.wizContinue }))
+    await screen.findByText(zh.wizTourHeading)
+    const stored = h.host.get('enpoi-orchestration')?.value as { personas: { keeper: Record<string, unknown> } }
+    expect(stored.personas.keeper).toMatchObject({ reasoningEffort: 'high', chain: 'free' })
+    const ops = h.operations.mock.calls[0]?.[1] as { path: string[] }[]
+    expect(ops.some(op => op.path.length === 2 && op.path[0] === 'personas')).toBe(false)
+  })
+
+  it('does not overwrite a sandbox pick made elsewhere while the guide is open', async () => {
+    const h = mount({
+      namespaces: new Map(),
+      hostNamespaces: new Map([['permission', { ...namespaceView('permission', { defaultPreset: 'danger-full-access' }), revision: 1 }]]),
+    })
+    fireEvent.click(await screen.findByRole('button', { name: zh.wizStart }))
+    expect(screen.getByText(zh.wizSecurityHeading)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: zh.wizContinue }))
+    await screen.findByText(zh.wizProviderHeading)
+    expect(h.operations).not.toHaveBeenCalled()
+    expect(h.host.get('permission')?.value).toEqual({ defaultPreset: 'danger-full-access' })
+  })
+
+  it('re-reads and replans with the fresh revision after a settings conflict', async () => {
+    const permission = { ...namespaceView('permission', { defaultPreset: 'workspace-write' }), revision: 1 }
+    let attempts = 0
+    const revisions: (number | undefined)[] = []
+    const holder: { mounted?: ReturnType<typeof mount> } = {}
+    const h = mount({
+      namespaces: new Map([['permission', permission]]),
+      hostNamespaces: new Map([['permission', permission]]),
+      writeSettings: async (_ns, _ops, expectedRevision) => {
+        attempts += 1
+        revisions.push(expectedRevision)
+        if (attempts === 1) {
+          const external = { ...namespaceView('permission', { defaultPreset: 'read-only' }), revision: 2 }
+          holder.mounted!.host.set('permission', external)
+          return { kind: 'conflict' as const, message: 'stale' }
+        }
+        return { kind: 'written' as const, view: { ...permission, revision: 3 } }
+      },
+    })
+    holder.mounted = h
+    fireEvent.click(await screen.findByRole('button', { name: zh.wizStart }))
+    fireEvent.click(screen.getByText(zh.wizSandboxFull).closest('button')!)
+    fireEvent.click(screen.getByRole('button', { name: zh.wizContinue }))
+    await screen.findByText(zh.wizProviderHeading)
+    expect(h.operations).toHaveBeenCalledTimes(2)
+    expect(revisions).toEqual([1, 2])
+    expect(h.host.get('permission')?.value).toEqual({ defaultPreset: 'danger-full-access' })
+  })
+
+  it('does not overwrite a default-model pick made elsewhere while the guide is open', async () => {
+    const baseline = { ...namespaceView('agent-default-model', {}), revision: 1 }
+    const external = { ...namespaceView('agent-default-model', { provider: 'owner', model: 'own-model' }), revision: 4 }
+    const permission = { ...namespaceView('permission', { defaultPreset: 'workspace-write' }), revision: 1 }
+    const h = mount({
+      namespaces: new Map([
+        ['permission', permission],
+        ['agent-default-model', baseline],
+      ]),
+      hostNamespaces: new Map([
+        ['permission', permission],
+        ['agent-default-model', external],
+      ]),
+    })
+    fireEvent.click(await screen.findByRole('button', { name: zh.wizStart }))
+    fireEvent.click(await screen.findByRole('button', { name: zh.wizContinue }))
+    await screen.findByText(zh.wizProviderHeading)
+    fireEvent.click(screen.getByRole('button', { name: zh.wizContinue }))
+    await screen.findByText(zh.wizWebHeading)
+    expect(h.operations).not.toHaveBeenCalled()
+    expect(h.host.get('agent-default-model')?.value).toEqual({ provider: 'owner', model: 'own-model' })
   })
 })
 

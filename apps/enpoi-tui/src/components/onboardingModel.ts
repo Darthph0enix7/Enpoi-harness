@@ -133,12 +133,48 @@ function boardGroupEnabled(doc: Record<string, unknown> | undefined): boolean {
   return true
 }
 
+/** Stored sandbox preset in one `permission` namespace value, if present. */
+export function permissionPresetOf(value: unknown): string | undefined {
+  const preset = asRecord(value)?.['defaultPreset']
+  return typeof preset === 'string' && preset !== '' ? preset : undefined
+}
+
+/** The security step's choice with its loaded control baseline. */
+export interface SandboxWriteChoice {
+  readonly mode: string
+  readonly baseline: string
+  readonly storedPresent: boolean
+}
+
+/**
+ * Plan the security step against the latest `permission` namespace value.
+ * Only an explicit change (or filling a truly absent fresh default when none
+ * was stored at load) writes; a concurrent pick elsewhere is never replaced
+ * by an untouched step, and the write is one leaf `defaultPreset` op.
+ * @param freshValue - the fresh `permission` namespace value.
+ * @param choice - the user's control value and the loaded baseline.
+ * @returns the leaf operations to apply (empty for no change).
+ */
+export function sandboxWriteOps(freshValue: unknown, choice: SandboxWriteChoice): OnboardingSettingsOp[] {
+  const fresh = permissionPresetOf(freshValue)
+  const changed = choice.mode !== choice.baseline
+  if (!changed) {
+    if (choice.storedPresent) return []
+    if (fresh !== undefined) return []
+  } else if (fresh === choice.mode) {
+    return []
+  }
+  return [{ op: 'set', path: ['defaultPreset'], value: choice.mode }]
+}
+
 /**
  * Read the background-helper switches and seat presence from the stored
  * orchestration document. The summarizer switch is `parameters.compaction.mode`
- * (`llm` default / `mechanical` = no summarizer model call); Keeper is on only
- * when both its legacy and v2 switches are on; the board group is on unless
- * disabled. Missing values use the shipped defaults (all on).
+ * (`llm` default / `mechanical` = no summarizer model call); Keeper is shown on
+ * when either implementation's switch is on (`capabilities.tools.keeper` for
+ * the legacy plugin, `parameters.context.keeper.enabled` for the v2 fold); the
+ * board group is on unless disabled. Missing values use the shipped defaults
+ * (all on).
  * @param value - the `enpoi-orchestration` settings value, or undefined.
  * @returns effective stored helper state.
  */
@@ -156,7 +192,7 @@ export function helperStateFromOrchestration(value: unknown): StoredHelperState 
   const boardEnabled = boardGroupEnabled(doc)
   return {
     compaction: compaction?.['mode'] !== 'mechanical',
-    keeper: toolsKeeper && contextKeeperEnabled,
+    keeper: toolsKeeper || contextKeeperEnabled,
     whiteboard: boardEnabled,
     compactionSeatPresent,
     keeperSeatPresent,
@@ -167,38 +203,67 @@ export function helperStateFromOrchestration(value: unknown): StoredHelperState 
 }
 
 /**
+ * The switch positions that show one stored state. Used on load and after a
+ * save, so a change made elsewhere is displayed instead of later being
+ * mistaken for the user's own choice.
+ * @param stored - helper state read from the orchestration document.
+ * @returns the matching on-screen choice.
+ */
+export function helperChoiceOf(stored: StoredHelperState): OnboardingHelperChoice {
+  return { compaction: stored.compaction, keeper: stored.keeper, whiteboard: stored.whiteboard }
+}
+
+/** Leaf ops that fill the default Free-group Keeper seat, preserving siblings. */
+function keeperSeatFillOps(freshValue: unknown): OnboardingSettingsOp[] {
+  const seat = asRecord(asRecord(asRecord(freshValue)?.['personas'])?.['keeper'])
+  const ops: OnboardingSettingsOp[] = []
+  for (const field of ['provider', 'model', 'chain'] as const) {
+    const value = field === 'chain' ? ONBOARDING_FREE_CHAIN : ''
+    if (seat?.[field] !== value) {
+      ops.push({ op: 'set', path: ['personas', 'keeper', field], value })
+    }
+  }
+  return ops
+}
+
+/**
  * The `enpoi-orchestration` ops for the background-helper step, writing only
- * what the user changed or what is missing. Unchanged toggles never normalize
- * the owner's other switch. The summarizer writes only
+ * what the user changed against the latest document. Unchanged toggles never
+ * normalize the owner's other switch. The summarizer writes only
  * `parameters.compaction.mode` (`llm` / `mechanical`) and never touches the
  * owner's `personas.compaction` seat; Keeper off writes each of its switches
  * that differs; whiteboard off writes the canonical board group toggle.
  * @param choice - which helpers stay on.
- * @param stored - stored helper state to diff against (defaults: nothing stored).
+ * @param stored - stored helper state loaded at step open.
+ * @param freshValue - the fresh orchestration document value; when omitted,
+ * the stored baseline is treated as fresh.
  * @returns the path operations in application order.
  */
 export function intelligenceWriteOps(
   choice: OnboardingHelperChoice,
   stored: StoredHelperState = helperStateFromOrchestration(undefined),
+  ...freshArgs: [freshValue?: unknown]
 ): OnboardingSettingsOp[] {
+  const hasFresh = freshArgs.length > 0
+  const freshValue = freshArgs[0]
+  const fresh = hasFresh ? helperStateFromOrchestration(freshValue) : stored
   const ops: OnboardingSettingsOp[] = []
-  const freeGroupSeat = { provider: '', model: '', chain: ONBOARDING_FREE_CHAIN }
-  if (choice.compaction !== stored.compaction) {
+  if (choice.compaction !== stored.compaction && fresh.compaction !== choice.compaction) {
     ops.push({ op: 'set', path: ['parameters', 'compaction', 'mode'], value: choice.compaction ? 'llm' : 'mechanical' })
   }
   if (choice.keeper !== stored.keeper) {
-    if (stored.toolsKeeper !== choice.keeper) {
+    if (fresh.toolsKeeper !== choice.keeper) {
       ops.push({ op: 'set', path: ['capabilities', 'tools', 'keeper'], value: choice.keeper })
     }
-    if (stored.contextKeeperEnabled !== choice.keeper) {
+    if (fresh.contextKeeperEnabled !== choice.keeper) {
       ops.push({ op: 'set', path: ['parameters', 'context', 'keeper', 'enabled'], value: choice.keeper })
     }
+    if (choice.keeper && !fresh.keeperSeatPresent) {
+      ops.push(...keeperSeatFillOps(hasFresh ? freshValue : undefined))
+    }
   }
-  if (choice.whiteboard !== stored.whiteboard) {
+  if (choice.whiteboard !== stored.whiteboard && fresh.whiteboard !== choice.whiteboard) {
     ops.push({ op: 'set', path: ['toolGroups', 'groups', 'board', 'enabled'], value: choice.whiteboard })
-  }
-  if (choice.keeper && !stored.keeperSeatPresent) {
-    ops.push({ op: 'set', path: ['personas', 'keeper'], value: freeGroupSeat })
   }
   return ops
 }

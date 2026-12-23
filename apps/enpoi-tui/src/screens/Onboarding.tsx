@@ -16,8 +16,11 @@ import { LoadingState } from '../components/design-system/LoadingState.js'
 import {
   ONBOARDING_STEPS,
   STEP_BAR_MIN_COLUMNS,
+  helperChoiceOf,
   helperStateFromOrchestration,
   intelligenceWriteOps,
+  permissionPresetOf,
+  sandboxWriteOps,
   STEP_BAR_MIN_ROWS,
   TUTORIAL_CARDS,
   connFailText,
@@ -67,7 +70,7 @@ import type { ProviderWizardOutcome } from '../dsh-adapter/providerWizard.js'
 import type { TuiThemeHost } from '../dsh-adapter/themes.js'
 import type { TuiWorkspaceTarget } from '../workspaces.js'
 import { attachAvailable, describeNamespace, hostRpc, mutateFenced } from '../adapter/enpoi-admin.js'
-import { readPermissionCatalog, readPermissionDefault, readPermissionNamespace, setPermissionDefault } from '../adapter/enpoi-permission.js'
+import { readPermissionCatalog, readPermissionDefault, readPermissionNamespace } from '../adapter/enpoi-permission.js'
 
 /** 一次连通性检查的状态机（第一步）。`idle` 只在一瞬间存在——挂载即开跑。 */
 type ConnState =
@@ -574,6 +577,7 @@ export function Onboarding({
   const [securityIndex, setSecurityIndex] = React.useState(0)
   const [securityAvailable, setSecurityAvailable] = React.useState<boolean | undefined>(undefined)
   const [securityStoredValue, setSecurityStoredValue] = React.useState<string | undefined>(undefined)
+  const [securityBaselineValue, setSecurityBaselineValue] = React.useState<string>('workspace-write')
   const [securityBusy, setSecurityBusy] = React.useState(false)
   const securityBusyRef = React.useRef(false)
   const [webLoad, setWebLoad] = React.useState<WebLoadState>({ phase: 'loading' })
@@ -654,7 +658,9 @@ export function Onboarding({
         setSecurityOptions(list)
         const target = current ?? catalog.defaultPreset
         const index = list.findIndex(option => option.value === target)
-        setSecurityIndex(index >= 0 ? index : 0)
+        const selectedIndex = index >= 0 ? index : 0
+        setSecurityIndex(selectedIndex)
+        setSecurityBaselineValue(list[selectedIndex]?.value ?? 'workspace-write')
         setSecurityAvailable(true)
       } else {
         setSecurityAvailable(false)
@@ -695,7 +701,7 @@ export function Onboarding({
     if (!enpoiBackend || !attachAvailable()) {
       const stored = helperStateFromOrchestration(undefined)
       setHelperStored(stored)
-      setHelperChoice({ compaction: stored.compaction, keeper: stored.keeper, whiteboard: stored.whiteboard })
+      setHelperChoice(helperChoiceOf(stored))
       setHelperLoad('unavailable')
       return
     }
@@ -704,13 +710,13 @@ export function Onboarding({
       if (!alive) return
       const stored = helperStateFromOrchestration(view?.value)
       setHelperStored(stored)
-      setHelperChoice({ compaction: stored.compaction, keeper: stored.keeper, whiteboard: stored.whiteboard })
+      setHelperChoice(helperChoiceOf(stored))
       setHelperLoad('ready')
     }).catch(() => {
       if (!alive) return
       const stored = helperStateFromOrchestration(undefined)
       setHelperStored(stored)
-      setHelperChoice({ compaction: stored.compaction, keeper: stored.keeper, whiteboard: stored.whiteboard })
+      setHelperChoice(helperChoiceOf(stored))
       setHelperLoad('unavailable')
     })
     return () => { alive = false }
@@ -750,14 +756,20 @@ export function Onboarding({
     if (securityAvailable !== true || option === undefined) { advance(); return }
     // Unchanged stored value: advance without a write (re-run with nothing
     // changed must leave the settings document byte-identical).
-    if (securityStoredValue === option.value) { advance(); return }
+    if (securityStoredValue !== undefined && securityStoredValue === option.value) { advance(); return }
+    const choice = {
+      mode: option.value,
+      baseline: securityBaselineValue,
+      storedPresent: securityStoredValue !== undefined,
+    }
     securityBusyRef.current = true
     setSecurityBusy(true)
-    void setPermissionDefault(option.value).then(() => {
+    void mutateFenced('permission', view => sandboxWriteOps(view.value, choice)).then((view) => {
       if (!aliveRef.current) return
       securityBusyRef.current = false
       setSecurityBusy(false)
-      setSecurityStoredValue(option.value)
+      setSecurityStoredValue(permissionPresetOf(view.value) ?? option.value)
+      setSecurityBaselineValue(option.value)
       advance()
       setNotice(t('onboarding-security-applied', { name: option.name }))
     }).catch((error: unknown) => {
@@ -767,7 +779,7 @@ export function Onboarding({
       // Stay on the step so the user can retry or skip it (Esc / other choice).
       setNotice(t('onboarding-security-failed', { error: error instanceof Error ? error.message : String(error) }), 'error')
     })
-  }, [advance, securityAvailable, securityOptions, securityStoredValue, setNotice])
+  }, [advance, securityAvailable, securityBaselineValue, securityOptions, securityStoredValue, setNotice])
 
   const webStatus = webLoad.phase === 'ready' ? webLoad.status : undefined
   const searchProviderLabelOf = (id: string | null): string => {
@@ -950,25 +962,23 @@ export function Onboarding({
   const submitHelpers = (): void => {
     if (helperBusyRef.current || helperLoad === 'loading') return
     if (helperLoad === 'unavailable') { advance(); return }
-    const ops = intelligenceWriteOps(helperChoice, helperStored)
-    if (ops.length === 0) { advance(); return }
+    if (helperChoice.compaction === helperStored.compaction
+      && helperChoice.keeper === helperStored.keeper
+      && helperChoice.whiteboard === helperStored.whiteboard) {
+      advance()
+      return
+    }
     helperBusyRef.current = true
     setHelperBusy(true)
-    void mutateFenced('enpoi-orchestration', () => ops).then(() => {
+    void mutateFenced('enpoi-orchestration', view =>
+      intelligenceWriteOps(helperChoice, helperStored, view.value),
+    ).then((view) => {
       if (!aliveRef.current) return
       helperBusyRef.current = false
       setHelperBusy(false)
-      setHelperStored({
-        ...helperStored,
-        compaction: helperChoice.compaction,
-        keeper: helperChoice.keeper,
-        whiteboard: helperChoice.whiteboard,
-        compactionSeatPresent: helperStored.compactionSeatPresent,
-        keeperSeatPresent: helperStored.keeperSeatPresent || helperChoice.keeper,
-        toolsKeeper: helperChoice.keeper,
-        contextKeeperEnabled: helperChoice.keeper,
-        boardEnabled: helperChoice.whiteboard,
-      })
+      const saved = helperStateFromOrchestration(view.value)
+      setHelperStored(saved)
+      setHelperChoice(helperChoiceOf(saved))
       advance()
       setNotice(t('onboarding-intelligence-applied'))
     }).catch((error: unknown) => {
