@@ -188,6 +188,8 @@ export function AgentModelsBody({
     }
     return stored
   }, [context.summarizer, groups])
+  const keeperDefaultLabel = groups.find(group => group.id === context.keeperChain)?.label
+    ?? context.keeperChain
   const keeperPending = context.keeperChain.length > 0
     && !context.keeperChain.includes('/')
     && keeperCurrent === null
@@ -234,7 +236,7 @@ export function AgentModelsBody({
                   : keeper
                     ? keeperPending
                       ? t('agentResolving')
-                      : context.keeperChain || (seat.defaultLabel ?? t('agentInherit'))
+                      : keeperDefaultLabel || (seat.defaultLabel ?? t('agentInherit'))
                     : summarizer
                       ? summarizerPending
                         ? t('agentResolving')
@@ -248,7 +250,7 @@ export function AgentModelsBody({
                 const placeholder = isExplicitlyAssigned
                   ? `${assigned.provider}/${assigned.model}`
                   : keeper
-                    ? (keeperPending ? t('agentResolving') : (context.keeperChain || seat.defaultLabel)) ?? t('agentInherit')
+                    ? (keeperPending ? t('agentResolving') : (keeperDefaultLabel || seat.defaultLabel)) ?? t('agentInherit')
                     : summarizer
                       ? (summarizerPending ? t('agentResolving') : seat.defaultLabel) ?? t('agentInherit')
                       : seat.defaultLabel ?? t('agentInherit')

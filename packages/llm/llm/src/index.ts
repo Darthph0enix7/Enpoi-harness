@@ -47,7 +47,8 @@ import { freezeMessage } from './message.ts'
 import { MODEL_CHAIN_EXHAUSTED_CODE, POLICY_REFUSAL_CODE, resolveRetryPolicy } from './retry-policy.ts'
 import type { ResolvedRetryPolicy } from './retry-policy.ts'
 import { onAttemptActivity } from './attempt-activity.ts'
-import type { ProviderRequestId, ReasoningEffortId } from './brand.ts'
+import type { ProviderRequestId } from './brand.ts'
+import { ReasoningEffortId } from './brand.ts'
 import { callConfigEquals, isAgentLoopRequest, markAgentLoopRequest } from './call-config.ts'
 import type { ConfigureCall, LlmCallConfig, LlmCallConfigAdapterDefaults } from './call-config.ts'
 import {
@@ -308,6 +309,13 @@ export interface Config {
    * and preserves today's immediate `MODEL_CHAIN_EXHAUSTED`; default ~2 min.
    */
   chainRetryBudgetMs?: number
+  /**
+   * Total wall-clock budget for attempting links across every pass of one
+   * request, including time spent on a link already started. `0` disables
+   * the cap. Default 10 min, enough for four providers to receive three
+   * first-byte attempts each under the shipped deadlines.
+   */
+  chainAttemptBudgetMs?: number
   /** First local backoff between chain passes; doubles per pass, default ~2 s. */
   chainRetryInitialDelayMs?: number
   /** Ceiling for one local backoff between chain passes, default ~30 s. */
@@ -354,6 +362,7 @@ export const Config: Schema<Config> = Schema.object({
   rateLimitCooldownMs: Schema.natural().default(60_000),
   serverCooldownMs: Schema.natural().default(3 * 60_000),
   chainRetryBudgetMs: Schema.natural().default(2 * 60_000),
+  chainAttemptBudgetMs: Schema.natural().default(10 * 60_000),
   chainRetryInitialDelayMs: Schema.natural().default(2_000),
   chainRetryMaxDelayMs: Schema.natural().default(30_000),
   chainReadinessTimeoutMs: Schema.natural().default(10_000),
@@ -377,6 +386,9 @@ const DEFAULT_IDLE_TIMEOUT_MS = 90_000
 
 /** Shipped number of full passes across a group's members before failing. */
 const DEFAULT_CHAIN_ROUNDS = 2
+
+/** Shipped total attempt wall-clock cap across all passes of one chain request. */
+const DEFAULT_CHAIN_ATTEMPT_BUDGET_MS = 10 * 60_000
 
 /**
  * Wall-clock budget for starting another link in one request's chain. Reaching
@@ -455,8 +467,34 @@ const CHAIN_TRANSIENT_CODES: ReadonlySet<string> = new Set([
   ACCOUNT_QUOTA_EXCEEDED_CODE,
   'SERVER',
   'TIMEOUT',
+  'TRANSPORT',
   'PROVIDER_POOL_EXHAUSTED',
+  'PROVIDER_MODEL_OUTAGE',
+  STREAM_CLOSED_CODE,
+  STREAM_CUT_CODE,
+  EMPTY_RESPONSE_CODE,
 ])
+
+/**
+ * Choose one member's effort under the group rule: the operator's chosen
+ * effort when this model offers it, otherwise the group link's own effort when
+ * offered, otherwise undefined so the model's default applies.
+ * @param operator - operator-chosen effort, when any.
+ * @param linkEffort - the group link's declared effort, when any.
+ * @param reasoning - exact model reasoning metadata, when advertised.
+ * @returns the effort to send to this member, or undefined for its default.
+ */
+function chooseMemberEffort(
+  operator: ReasoningEffortId | undefined,
+  linkEffort: ReasoningEffortId | undefined,
+  reasoning: LlmResolvedModelInfo['reasoning'],
+): ReasoningEffortId | undefined {
+  const offers = (effort: ReasoningEffortId): boolean =>
+    reasoning !== undefined && reasoning.efforts.some(candidate => candidate.id === effort)
+  if (operator !== undefined && offers(operator)) return operator
+  if (linkEffort !== undefined && offers(linkEffort)) return linkEffort
+  return undefined
+}
 
 /** Failures whose repeated appearance across one provider's members is a provider-wide gate. */
 const CHAIN_PROVIDER_WIDE_CODES: ReadonlySet<string> = new Set([
@@ -1170,6 +1208,8 @@ export class LlmRuntime extends TypertRemoteService {
   private routeHealthAnnounced: string | undefined
   /** Total wait budget for retrying a transiently exhausted chain. */
   private readonly chainRetryBudgetMs: number
+  /** Total wall-clock attempt budget across every pass of one chain request. */
+  private readonly chainAttemptBudgetMs: number
   /** First local backoff between chain passes. */
   private readonly chainRetryInitialDelayMs: number
   /** Ceiling for one local backoff between chain passes. */
@@ -1187,6 +1227,7 @@ export class LlmRuntime extends TypertRemoteService {
     super(ctx, 'llm')
     this.health = new RouteHealthLedger(resolveRouteHealthPolicy(config))
     this.chainRetryBudgetMs = config.chainRetryBudgetMs ?? 2 * 60_000
+    this.chainAttemptBudgetMs = config.chainAttemptBudgetMs ?? DEFAULT_CHAIN_ATTEMPT_BUDGET_MS
     this.chainRetryInitialDelayMs = config.chainRetryInitialDelayMs ?? 2_000
     this.chainRetryMaxDelayMs = config.chainRetryMaxDelayMs ?? 30_000
     this.chainReadinessTimeoutMs = config.chainReadinessTimeoutMs ?? 10_000
@@ -2025,15 +2066,37 @@ export class LlmRuntime extends TypertRemoteService {
       ? config
       : { ...configure(deepFreeze(structuredClone(controls)), deepFreeze(modelInfo)), provider, model }
     signal?.throwIfAborted()
-    const resolved = this.resolveCallWithInfo(proposed, modelInfo)
+    const chainId = (proposed as LlmCallConfig & { chain?: string }).chain
+    let proposedForResolve: LlmCallConfig = proposed
+    let chainEffortFromOperator = false
+    let resolvedChain: ResolvedModelChain | undefined
+    if (chainId !== undefined) {
+      // Resolve the group once for this prepare/stream pair. Any request
+      // carrying a chain never fails because of an effort: an unsupported
+      // operator effort falls back to the link effort or the member default,
+      // also while the group is unresolved (cold start, deleted or empty).
+      resolvedChain = await this.resolveChain(chainId, signal)
+      const linkEffort = resolvedChain?.links.find(candidate =>
+        candidate.provider === provider && candidate.model === model)?.effort
+      const chosen = chooseMemberEffort(
+        proposed.reasoningEffort,
+        linkEffort === undefined ? undefined : ReasoningEffortId(linkEffort),
+        modelInfo.reasoning,
+      )
+      const { reasoningEffort: _proposedEffort, ...withoutEffort } = proposed
+      proposedForResolve = chosen === undefined ? withoutEffort : { ...withoutEffort, reasoningEffort: chosen }
+      chainEffortFromOperator = proposed.reasoningEffort !== undefined && chosen === proposed.reasoningEffort
+    }
+    const resolved = this.resolveCallWithInfo(proposedForResolve, modelInfo)
     const resolvedConfig = deepFreeze(structuredClone(resolved.config))
     const context = resolved.context === undefined
       ? undefined
       : deepFreeze(structuredClone(resolved.context))
+    const effortIsAdapterDefault = chainId !== undefined && proposedForResolve !== proposed
+      ? resolvedConfig.reasoningEffort !== undefined && !chainEffortFromOperator
+      : proposed.reasoningEffort === undefined && resolvedConfig.reasoningEffort !== undefined
     const adapterDefaults = deepFreeze<LlmCallConfigAdapterDefaults>({
-      ...proposed.reasoningEffort === undefined && resolvedConfig.reasoningEffort !== undefined
-        ? { reasoningEffort: true }
-        : {},
+      ...effortIsAdapterDefault ? { reasoningEffort: true } : {},
       ...proposed.maxTokens === undefined && resolvedConfig.maxTokens !== undefined
         ? { maxTokens: true }
         : {},
@@ -2076,6 +2139,7 @@ export class LlmRuntime extends TypertRemoteService {
           config: resolvedConfig,
           modelInfo,
           dispatch: options => adapterCall.stream(options),
+          ...chainId === undefined ? {} : { chainId, chain: resolvedChain },
         })
       },
     })
@@ -2374,15 +2438,32 @@ export class LlmRuntime extends TypertRemoteService {
       seen.add(key)
       deduped.push(link)
     }
-    const chainId = config.chain ?? options.chain ?? 'validated'
+    const groupId = config.chain ?? options.chain
+    const chainId = groupId ?? 'validated'
     if (deduped.length === 0) {
-      return { ok: false, reason: 'no route is resolvable for the validated call', category: 'provider' }
+      return {
+        ok: false,
+        reason: groupId === undefined
+          ? 'no route is resolvable for the validated call'
+          : `model chain "${groupId}" resolved no usable members for the validated call`,
+        category: 'provider',
+      }
     }
     const firstByteMs = options.chainDeadlines?.firstByteTimeoutMs ?? this.firstByteTimeoutMs
     const idleMs = options.chainDeadlines?.idleTimeoutMs ?? this.idleTimeoutMs
     const rounds = Math.max(1, Math.floor(options.chainDeadlines?.rounds ?? this.chainRounds))
     const maxRepairs = Math.max(0, Math.floor(config.maxRepairs ?? 1))
-    const ordered = this.health.order(deduped, link => link)
+    // A named member is a start point: later members first, then wrap to the
+    // earlier ones. A blank/unnamed selection walks the group in its own order.
+    const named = deduped.findIndex(link =>
+      link.provider === options.provider && link.model === options.model)
+    const baseOrder = named > 0
+      ? [...deduped.slice(named), ...deduped.slice(0, named)]
+      : deduped
+    const retryBudgetEnd = performance.now() + this.chainRetryBudgetMs
+    const attemptBudgetEnd = this.chainAttemptBudgetMs > 0 && Number.isFinite(this.chainAttemptBudgetMs)
+      ? performance.now() + this.chainAttemptBudgetMs
+      : Number.POSITIVE_INFINITY
     const callerAborted = (): boolean => options.signal?.aborted === true
     const recordFailure = (link: ModelChainLink, failure: LlmFailure): RouteFailureCategory | undefined => {
       const override = config.classifyFailure?.(failure)
@@ -2408,8 +2489,12 @@ export class LlmRuntime extends TypertRemoteService {
     let firstFailure: { provider: string; model: string; reason: string; category: RouteFailureCategory | 'provider'; errors?: readonly unknown[] } | undefined
     for (let round = 0; round < rounds; round += 1) {
       const roundLabel = rounds > 1 ? ` round ${String(round + 1)}` : ''
+      // Re-read the ledger each round: a cooldown recorded by this round's
+      // failures demotes that member, and a recovered member moves back up.
+      const ordered = this.health.order(baseOrder, link => link)
       let attemptedThisRound = 0
       let retryableThisRound = 0
+      const roundFailures: { link: ModelChainLink; failure: LlmFailure; retryable: boolean }[] = []
       for (const link of ordered) {
         if (options.signal?.aborted === true) {
           return {
@@ -2420,13 +2505,19 @@ export class LlmRuntime extends TypertRemoteService {
         }
         const key = `${link.provider}/${link.model}`
         if (round > 0 && permanent.has(key)) continue
+        if (attemptBudgetEnd - performance.now() <= 0) break
         attemptedThisRound += 1
         let request: GenerateOptions = {
           ...options,
           provider: link.provider,
           model: link.model,
         }
-        let linkFailure: { reason: string; category: RouteFailureCategory | 'provider'; errors?: readonly unknown[] } | undefined
+        let linkFailure: {
+          reason: string
+          category: RouteFailureCategory | 'provider'
+          errors?: readonly unknown[]
+          failure?: LlmFailure
+        } | undefined
         for (let repair = 0; repair <= maxRepairs; repair += 1) {
           const controller = new AbortController()
           const stream = this.chainLink(request, undefined, link, firstByteMs, idleMs, controller)
@@ -2473,7 +2564,12 @@ export class LlmRuntime extends TypertRemoteService {
                 code: validation.code ?? 'INVALID_RESPONSE',
               }, linkRoute(link))
               this.noteRouteFailure(link, failure, chainId)
-              linkFailure = { reason: message, category: 'invalid', ...(validation.errors === undefined ? {} : { errors: validation.errors }) }
+              linkFailure = {
+                reason: message,
+                category: 'invalid',
+                failure,
+                ...(validation.errors === undefined ? {} : { errors: validation.errors }),
+              }
               if (repair < maxRepairs && config.repair !== undefined && !callerAborted()) {
                 const repaired = config.repair(request, validation)
                 if (repaired !== undefined) {
@@ -2485,12 +2581,12 @@ export class LlmRuntime extends TypertRemoteService {
             }
             const failure = withRoute(reason.failure, linkRoute(link))
             const category = callerAborted() ? undefined : recordFailure(link, failure)
-            linkFailure = { reason: failure.message, category: category ?? 'provider' }
+            linkFailure = { reason: failure.message, category: category ?? 'provider', failure }
             break
           }
           const failure = withRoute(outcome.failure, linkRoute(link))
           const category = callerAborted() ? undefined : recordFailure(link, failure)
-          linkFailure = { reason: failure.message, category: category ?? 'provider' }
+          linkFailure = { reason: failure.message, category: category ?? 'provider', failure }
           break
         }
         const failed = linkFailure ?? { reason: 'no output', category: 'provider' as const }
@@ -2507,13 +2603,56 @@ export class LlmRuntime extends TypertRemoteService {
         if (failed.category === 'invalid' || failed.category === 'auth' || failed.category === 'subscription') {
           permanent.add(key)
         }
-        if (failed.category === 'timeout' || failed.category === 'idle'
-          || failed.category === 'rate_limit' || failed.category === 'provider_5xx'
-          || failed.category === 'provider' || failed.category === 'quota') {
-          retryableThisRound += 1
+        if (failed.failure !== undefined) {
+          const retryable = this.chainFailureRetryable(failed.failure, failed.category)
+          if (retryable) retryableThisRound += 1
+          roundFailures.push({ link, failure: failed.failure, retryable })
         }
       }
-      if (attemptedThisRound === 0 || retryableThisRound === 0) break
+      if (attemptedThisRound === 0 || retryableThisRound === 0 || round + 1 >= rounds) break
+      if (attemptBudgetEnd - performance.now() <= 0) break
+      // Wait before the next pass only for a member that can still recover:
+      // background callers fail here when a member is about to come back from
+      // a short rate limit or reset. A permanent member of the same group
+      // never pushes the wait past the retry budget.
+      const retryableFailures = roundFailures.filter(entry => entry.retryable)
+      if (retryableFailures.length === 0) break
+      const wait = this.chainRetryWaitMs(retryableFailures, round)
+      if (wait === undefined) break
+      const retryRemaining = retryBudgetEnd - performance.now()
+      const soonestResetMs = this.chainRetrySoonestResetMs(retryableFailures)
+      let waitMs = wait
+      if (waitMs >= retryRemaining) {
+        // A known provider reset beyond the budget cannot be waited out; give
+        // up. Without a known reset the member is usable now, so run the next
+        // round immediately instead of letting the local floor consume it.
+        if (soonestResetMs !== undefined && soonestResetMs >= retryRemaining) break
+        waitMs = soonestResetMs === undefined
+          ? 0
+          : Math.min(soonestResetMs, Math.max(0, retryRemaining - 1))
+      }
+      if (waitMs > 0) {
+        const last = retryableFailures.at(-1)
+        if (last === undefined) break
+        this.appendChainWaiting(options, {
+          chain: chainId,
+          round: round + 1,
+          code: last.failure.code,
+          provider: last.link.provider,
+          model: last.link.model,
+          attempts: attemptedThisRound,
+          waitMs,
+          waitUntil: Date.now() + waitMs,
+          message: chainWaitMessage(last.failure.code, waitMs),
+        })
+        if (!await this.waitForChainRetry(waitMs, options.signal)) {
+          return {
+            ok: false,
+            reason: 'aborted',
+            ...(cumulativeUsage === undefined ? {} : { usage: cumulativeUsage }),
+          }
+        }
+      }
     }
     return {
       ok: false,
@@ -2592,8 +2731,29 @@ export class LlmRuntime extends TypertRemoteService {
     options: GenerateOptions,
     prepared?: PreparedDispatch,
   ): AsyncGenerator<StreamChunk> {
-    const chain = options.chain === undefined ? undefined : await this.resolveChain(options.chain, options.signal)
+    const blankSelection = (options.provider ?? '').length === 0 && (options.model ?? '').length === 0
+    const chain = options.chain === undefined
+      ? undefined
+      : prepared?.chainId === options.chain
+        ? prepared.chain
+        : await this.resolveChain(options.chain, options.signal)
     if (chain === undefined) {
+      if (blankSelection) {
+        // A group-only selection has no route of its own to fall back to, and
+        // an empty provider must never reach an adapter.
+        const id = options.chain ?? ''
+        yield {
+          type: 'finish',
+          reason: {
+            kind: 'error',
+            failure: {
+              message: `model chain "${id}" resolved no usable members`,
+              code: MODEL_CHAIN_EXHAUSTED_CODE,
+            },
+          },
+        }
+        return
+      }
       // Single-model dispatch also feeds the shared ledger: a direct caller
       // (title, tool optimization, Jarvis job) cools the route for interactive
       // requests too, and vice versa.
@@ -2676,10 +2836,11 @@ export class LlmRuntime extends TypertRemoteService {
   }
 
   /**
-   * Try the request's own route first, then the group's links in order. The
-   * request route is an implicit first member when the group does not list it;
-   * when it is listed, links before it are not re-run (a consumer's retry
-   * advances that selection). Members whose known context window is smaller
+   * Try the request's own route first, then the group's links in order. A
+   * blank selection lets the group decide its own order (cooling members
+   * last). An unnamed request route is an implicit first member; a named
+   * member starts the pass, continues with the later links, then wraps to the
+   * earlier ones once per pass. Members whose known context window is smaller
    * than the estimated request are skipped unless every candidate is too
    * small. Budgets are pre-commit only: once a link commits, its generation
    * runs to its own end and only a terminal chunk is yielded.
@@ -2692,6 +2853,9 @@ export class LlmRuntime extends TypertRemoteService {
     // Monotonic clocks only: a wall-clock adjustment must not stretch a
     // failover or retry budget while links are being tried.
     const retryBudgetEnd = performance.now() + this.chainRetryBudgetMs
+    const attemptBudgetEnd = this.chainAttemptBudgetMs > 0 && Number.isFinite(this.chainAttemptBudgetMs)
+      ? performance.now() + this.chainAttemptBudgetMs
+      : Number.POSITIVE_INFINITY
     const firstByteMs = chain.firstByteTimeoutMs ?? options.chainDeadlines?.firstByteTimeoutMs ?? this.firstByteTimeoutMs
     const idleMs = chain.idleTimeoutMs ?? options.chainDeadlines?.idleTimeoutMs ?? this.idleTimeoutMs
     const maxRounds = Math.max(1, Math.floor(
@@ -2701,25 +2865,46 @@ export class LlmRuntime extends TypertRemoteService {
     /** One cumulative report across links and passes; per-link costs stay provider facts. */
     let reportedUsage: TokenUsage | undefined
     const attempted: { link: ModelChainLink; failure: LlmFailure }[] = []
+    /** Links whose failure can never clear by retrying them in this request. */
+    const permanentLinks = new Set<string>()
+    /** Providers condemned for the whole request (AUTH / free-tier gate). */
+    const permanentProviders = new Set<string>()
     while (true) {
       const order = await this.chainAttemptOrder(options, chain)
       const passStart = attempted.length
-      const budgetEnd = performance.now() + CHAIN_BUDGET_MS
+      // Every member in this pass gets at least its own first-byte window: a
+      // fixed pass budget would let two silent members starve the rest of the
+      // group before a healthy member is ever tried.
+      const passBudgetMs = firstByteMs > 0 && Number.isFinite(firstByteMs)
+        ? Math.max(CHAIN_BUDGET_MS, firstByteMs * order.length)
+        : CHAIN_BUDGET_MS
+      const budgetEnd = performance.now() + passBudgetMs
       let budgetElapsed = false
+      let attemptBudgetElapsed = false
       // A provider condemned by AUTH, the free-tier gate, or a repeated
       // provider-wide transient failure stays condemned for the rest of this
-      // pass. It is cleared before the next pass because the wait may have
+      // pass. Provider-wide gates persist across passes; a repeated transient
+      // gate is cleared before the next pass because the wait may have
       // repaired the provider.
-      const skippedProviders = new Set<string>()
+      const skippedProviders = new Set<string>(permanentProviders)
       const providerGateCounts = new Map<string, Map<string, number>>()
       let passTerminal = false
+      let terminalFailure = false
       for (let step = 0; step < order.length; step += 1) {
         const candidate = order[step]
         if (candidate === undefined) continue
         const link = candidate.link
-        const remaining = budgetEnd - performance.now()
+        if (permanentLinks.has(`${link.provider}/${link.model}`) || permanentProviders.has(link.provider)) continue
+        if (attemptBudgetEnd - performance.now() <= 0) {
+          budgetElapsed = true
+          attemptBudgetElapsed = true
+          passTerminal = true
+          break
+        }
+        const remaining = Math.min(budgetEnd, attemptBudgetEnd) - performance.now()
         if (remaining <= 0) {
           budgetElapsed = true
+          if (attemptBudgetEnd <= performance.now()) attemptBudgetElapsed = true
           passTerminal = true
           break
         }
@@ -2765,16 +2950,25 @@ export class LlmRuntime extends TypertRemoteService {
         const failure = withRoute(outcome.failure, linkRoute(link))
         attempted.push({ link, failure })
         this.noteRouteFailure(link, failure, chain.id)
-        if (CHAIN_PROVIDER_SKIP_CODES.has(failure.code)) skippedProviders.add(link.provider)
+        if (!this.chainFailureRetryable(failure)) {
+          permanentLinks.add(`${link.provider}/${link.model}`)
+        }
+        if (CHAIN_PROVIDER_SKIP_CODES.has(failure.code)) {
+          skippedProviders.add(link.provider)
+          permanentProviders.add(link.provider)
+        }
         this.recordProviderWideGate(link.provider, failure.code, providerGateCounts, skippedProviders)
-        const nextStep = this.nextChainStep(order, step, skippedProviders)
+        const nextStep = this.nextChainStep(order, step, skippedProviders, permanentLinks)
         const nextCandidate = nextStep === undefined ? undefined : order[nextStep]
         const next = nextCandidate?.link
+        const nextRemaining = Math.min(budgetEnd, attemptBudgetEnd) - performance.now()
         if (!outcome.retryable || nextStep === undefined || next === undefined
-          || nextCandidate === undefined || budgetEnd - performance.now() <= 0) {
-          if (outcome.retryable && nextCandidate !== undefined && budgetEnd - performance.now() <= 0) {
+          || nextCandidate === undefined || nextRemaining <= 0) {
+          if (outcome.retryable && nextCandidate !== undefined && nextRemaining <= 0) {
             budgetElapsed = true
+            if (attemptBudgetEnd <= performance.now()) attemptBudgetElapsed = true
           }
+          if (!outcome.retryable) terminalFailure = true
           passTerminal = true
           break
         }
@@ -2786,17 +2980,24 @@ export class LlmRuntime extends TypertRemoteService {
         writeChainEscalation(chain.id, candidate.position, link, nextCandidate.position, next, failure)
         step = nextStep - 1
       }
+      // Skipping permanent members can exhaust the order without a break;
+      // that pass is finished, not terminal, so the retry decision runs.
+      passTerminal = true
 
       // Every link in this pass failed with a transient code: wait for the
       // provider's own reset and run the chain again instead of killing the
       // turn while a shared upstream pool refuels. A terminal outcome or an
       // exhausted wait budget keeps today's immediate failure.
       const passFailures = attempted.slice(passStart)
-      const retryablePass = passFailures.length > 0
-        && passFailures.every(entry => CHAIN_TRANSIENT_CODES.has(entry.failure.code))
+      // A permanent failure on one member must not cancel the wait for a
+      // sibling whose failure is transient; only the permanently failed
+      // member is skipped on later passes.
+      const retryableFailures = passFailures.filter(entry => this.chainFailureRetryable(entry.failure))
+      const retryablePass = !terminalFailure && retryableFailures.length > 0
       // Rounds cap: after `maxRounds` full passes across the members the
       // chain surfaces one error listing every attempt instead of looping.
-      if (!passTerminal || !retryablePass || retryRound + 1 >= maxRounds) {
+      if (terminalFailure || !passTerminal || !retryablePass || retryRound + 1 >= maxRounds
+        || attemptBudgetElapsed) {
         if (reportedUsage !== undefined) yield { type: 'usage', usage: reportedUsage }
         yield chainFailureChunk(chain.id, attempted, budgetElapsed)
         return
@@ -2813,17 +3014,24 @@ export class LlmRuntime extends TypertRemoteService {
         yield chainFailureChunk(chain.id, attempted, budgetElapsed)
         return
       }
-      const wait = this.chainRetryWaitMs(passFailures, retryRound)
+      const wait = this.chainRetryWaitMs(retryableFailures, retryRound)
       const retryRemaining = retryBudgetEnd - performance.now()
       if (wait === undefined) {
         if (reportedUsage !== undefined) yield { type: 'usage', usage: reportedUsage }
         yield chainFailureChunk(chain.id, attempted, budgetElapsed)
         return
       }
-      if (wait >= retryRemaining) {
-        if (reportedUsage !== undefined) yield { type: 'usage', usage: reportedUsage }
-        yield chainFailureChunk(chain.id, attempted, true)
-        return
+      const soonestResetMs = this.chainRetrySoonestResetMs(retryableFailures)
+      let waitMs = wait
+      if (waitMs >= retryRemaining) {
+        if (soonestResetMs !== undefined && soonestResetMs >= retryRemaining) {
+          if (reportedUsage !== undefined) yield { type: 'usage', usage: reportedUsage }
+          yield chainFailureChunk(chain.id, attempted, true)
+          return
+        }
+        waitMs = soonestResetMs === undefined
+          ? 0
+          : Math.min(soonestResetMs, Math.max(0, retryRemaining - 1))
       }
       const last = passFailures.at(-1)
       if (last === undefined) {
@@ -2831,31 +3039,33 @@ export class LlmRuntime extends TypertRemoteService {
         yield chainFailureChunk(chain.id, attempted, budgetElapsed)
         return
       }
-      this.appendChainWaiting(options, {
-        chain: chain.id,
-        round: retryRound + 1,
-        code: last.failure.code,
-        provider: last.link.provider,
-        model: last.link.model,
-        attempts: passFailures.length,
-        waitMs: wait,
-        waitUntil: Date.now() + wait,
-        message: chainWaitMessage(last.failure.code, wait),
-      })
-      const completed = await this.waitForChainRetry(wait, options.signal)
-      if (!completed) {
-        if (reportedUsage !== undefined) yield { type: 'usage', usage: reportedUsage }
-        yield {
-          type: 'finish',
-          reason: {
-            kind: 'aborted',
-            failure: {
-              message: 'model chain wait cancelled',
-              code: 'ABORTED',
+      if (waitMs > 0) {
+        this.appendChainWaiting(options, {
+          chain: chain.id,
+          round: retryRound + 1,
+          code: last.failure.code,
+          provider: last.link.provider,
+          model: last.link.model,
+          attempts: passFailures.length,
+          waitMs,
+          waitUntil: Date.now() + waitMs,
+          message: chainWaitMessage(last.failure.code, waitMs),
+        })
+        const completed = await this.waitForChainRetry(waitMs, options.signal)
+        if (!completed) {
+          if (reportedUsage !== undefined) yield { type: 'usage', usage: reportedUsage }
+          yield {
+            type: 'finish',
+            reason: {
+              kind: 'aborted',
+              failure: {
+                message: 'model chain wait cancelled',
+                code: 'ABORTED',
+              },
             },
-          },
+          }
+          return
         }
-        return
       }
       retryRound += 1
     }
@@ -2889,11 +3099,59 @@ export class LlmRuntime extends TypertRemoteService {
   }
 
   /**
-   * Compute the wait before another full chain pass: the largest of the local
-   * exponential floor, the provider's Retry-After hint, and the remaining
-   * route-health cooldown of any link this pass touched. An absent/invalid
-   * wait returns `undefined`, which keeps the immediate exhaustion path.
-   * @param failures - links that failed in the pass just finished.
+   * One definition of “worth another round” shared by the retry decision and
+   * the wait: the explicit transient set, idle stalls, HTTP 5xx codes, and the
+   * route-health classes that describe transient provider state. An explicit
+   * caller-classified `provider` failure is retryable in the validated-call
+   * path, preserving its historical second round. Refusals never qualify.
+   * @param failure - the attempt failure.
+   * @param category - optional already-classified category (validated calls).
+   * @returns whether retrying the member later could plausibly succeed.
+   */
+  private chainFailureRetryable(
+    failure: LlmFailure,
+    category?: RouteFailureCategory | 'provider',
+  ): boolean {
+    if (CHAIN_TERMINAL_CODES.has(failure.code)) return false
+    if (category === 'invalid' || category === 'auth' || category === 'subscription') return false
+    if (CHAIN_TRANSIENT_CODES.has(failure.code)) return true
+    if (failure.code === IDLE_TIMEOUT_CODE) return true
+    if (/^HTTP_5\d\d$/u.test(failure.code)) return true
+    const failureClass = category ?? routeHealthClassOf(failure.code, failure.pool?.category)
+    return failureClass === 'timeout' || failureClass === 'idle'
+      || failureClass === 'rate_limit' || failureClass === 'provider_5xx'
+      || failureClass === 'quota' || failureClass === 'provider'
+  }
+
+  /**
+   * Soonest known provider reset among retryable failures, or undefined when
+   * at least one failed member has no known reset (that member is usable now
+   * for an optimistic retry).
+   * @param failures - retryable links that failed in the pass.
+   * @returns milliseconds until the earliest reset, when every member states one.
+   */
+  private chainRetrySoonestResetMs(
+    failures: readonly { link: ModelChainLink; failure: LlmFailure }[],
+  ): number | undefined {
+    if (failures.length === 0) return undefined
+    let soonest: number | undefined
+    for (const entry of failures) {
+      const hint = entry.failure.providerRetryAfterMs
+      if (hint === undefined || !Number.isFinite(hint) || hint <= 0) return undefined
+      if (soonest === undefined || hint < soonest) soonest = hint
+    }
+    return soonest
+  }
+
+  /**
+   * Compute the wait before another full chain pass: the local exponential
+   * floor, or the soonest known provider reset among the failed members —
+   * whichever is longer. A member with no provider reset is usable now (its
+   * in-memory cooldown only demotes it in the attempt order and never blocks
+   * an optimistic retry), so a permanent 3-minute local cooldown cannot push
+   * the wait past the retry budget. An absent/invalid wait returns `undefined`,
+   * which keeps the immediate exhaustion path.
+   * @param failures - retryable links that failed in the pass just finished.
    * @param round - zero-based retry pass number (local floor doubles each pass).
    * @returns the wait in milliseconds, or `undefined` when no wait applies.
    */
@@ -2903,12 +3161,14 @@ export class LlmRuntime extends TypertRemoteService {
   ): number | undefined {
     if (this.chainRetryBudgetMs <= 0) return undefined
     const exponent = Math.min(round, 16)
-    let wait = Math.min(this.chainRetryInitialDelayMs * 2 ** exponent, this.chainRetryMaxDelayMs)
+    const local = Math.min(this.chainRetryInitialDelayMs * 2 ** exponent, this.chainRetryMaxDelayMs)
+    let soonest: number | undefined
     for (const entry of failures) {
       const hint = entry.failure.providerRetryAfterMs
-      if (hint !== undefined && Number.isFinite(hint) && hint > 0) wait = Math.max(wait, hint)
-      wait = Math.max(wait, this.health.cooldownRemainingMs(entry.link))
+      const ready = hint !== undefined && Number.isFinite(hint) && hint > 0 ? hint : 0
+      if (soonest === undefined || ready < soonest) soonest = ready
     }
+    const wait = Math.max(local, soonest ?? 0)
     return Number.isFinite(wait) && wait > 0 ? Math.ceil(wait) : undefined
   }
 
@@ -2959,27 +3219,44 @@ export class LlmRuntime extends TypertRemoteService {
    * moves cooling members last without adding or dropping any: a group whose
    * every member is cooling keeps its declared order and is attempted anyway.
    *
-   * A request that already names a member (the operator picked one inside the
-   * group) starts there and does NOT wrap back to the links before it: the
-   * documented dispatch contract is "earlier links are never re-run"
-   * (docs/creator/03-providers-and-models.md), because a pick is a start-point
-   * decision and a consumer retry advances the selection instead of replaying
-   * routes it already left.
+   * A selection with blank provider and model means "the group decides":
+   * every declared member is used in the group's own order with cooling
+   * members last. A request that names a member starts there, continues with
+   * the later members, then wraps to the earlier ones; each member is still
+   * visited at most once per pass. An unnamed route is an implicit first
+   * member before the group's links.
    */
   private async chainAttemptOrder(
     options: GenerateOptions,
     chain: ResolvedModelChain,
   ): Promise<readonly ChainAttempt[]> {
+    const provider = options.provider ?? ''
+    const model = options.model ?? ''
+    const blankSelection = provider.length === 0 && model.length === 0
     const named = chain.links.findIndex(link =>
-      link.provider === options.provider && link.model === options.model)
-    const candidates: ChainAttempt[] = named < 0
-      ? [
-        { link: { provider: options.provider, model: options.model }, position: 1 },
-        ...chain.links.map((link, offset) => ({ link, position: offset + 2 })),
+      link.provider === provider && link.model === model)
+    let candidates: ChainAttempt[]
+    if (blankSelection) {
+      candidates = chain.links.map((link, offset) => ({ link, position: offset + 1 }))
+    } else if (named < 0) {
+      const implicit = provider.length > 0 && model.length > 0
+        ? [{ link: { provider, model }, position: 1 }]
+        : []
+      const offset = implicit.length
+      candidates = [
+        ...implicit,
+        ...chain.links.map((link, index) => ({ link, position: index + offset + 1 })),
       ]
-      : chain.links
-        .slice(named)
-        .map((link, offset) => ({ link, position: named + offset + 1 }))
+    } else {
+      candidates = chain.links.map((link, index) => ({
+        link,
+        position: index + 1,
+      }))
+      candidates = [
+        ...candidates.slice(named),
+        ...candidates.slice(0, named),
+      ]
+    }
     const estimated = estimateRequestTokens(options)
     const eligible: ChainAttempt[] = []
     for (const candidate of candidates) {
@@ -3028,11 +3305,14 @@ export class LlmRuntime extends TypertRemoteService {
     order: readonly ChainAttempt[],
     step: number,
     skippedProviders: ReadonlySet<string>,
+    permanentLinks: ReadonlySet<string> = new Set(),
   ): number | undefined {
     let index = step + 1
     while (index < order.length) {
       const candidate = order[index]
-      if (candidate === undefined || !skippedProviders.has(candidate.link.provider)) break
+      if (candidate === undefined) break
+      const link = candidate.link
+      if (!skippedProviders.has(link.provider) && !permanentLinks.has(`${link.provider}/${link.model}`)) break
       index += 1
     }
     return index < order.length ? index : undefined
@@ -3109,7 +3389,40 @@ export class LlmRuntime extends TypertRemoteService {
     arm()
     if (caller?.aborted === true) controller.abort(caller.reason)
     else caller?.addEventListener('abort', abortFromCaller, { once: true })
-    const linkRequest = this.linkRequest(options, link, controller.signal, { firstByteMs, idleMs })
+    let effort: ReasoningEffortId | undefined
+    try {
+      effort = await Promise.race([
+        this.selectLinkEffort(options, link, controller.signal),
+        stallPromise,
+        new Promise<never>((_, reject) => {
+          if (controller.signal.aborted) reject(controller.signal.reason)
+          else controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true })
+        }),
+      ])
+    } catch (error: unknown) {
+      disarm()
+      if (stalled !== undefined) {
+        return {
+          kind: 'failed',
+          failure: { message: stalled.message, code: stalled.code },
+          retryable: caller?.aborted !== true,
+        }
+      }
+      return {
+        kind: 'failed',
+        failure: normalizeLlmFailure(caller?.aborted === true ? caller.reason : error),
+        retryable: false,
+      }
+    }
+    // The start member's prepared config carries the model default that the
+    // group rule also selected when no operator/link effort applies; reuse it
+    // so the registration-bound prepared dispatch stays valid and what is sent
+    // matches the logged header.
+    if (effort === undefined && prepared !== undefined
+      && prepared.config.provider === link.provider && prepared.config.model === link.model) {
+      effort = prepared.config.reasoningEffort
+    }
+    const linkRequest = this.linkRequest(options, link, effort, controller.signal, { firstByteMs, idleMs })
     // A prepared dispatch serves only the exact config it prepared. A link can
     // change effort or sampling, so any mismatch dispatches fresh.
     const usePrepared = prepared !== undefined && callConfigEquals(linkRequest, prepared.config)
@@ -3284,6 +3597,30 @@ export class LlmRuntime extends TypertRemoteService {
   }
 
   /**
+   * Pick the effort one group member is sent under the group rule: the
+   * operator's chosen effort when the member offers it, otherwise the link's
+   * own effort when offered, otherwise the member's default. A metadata
+   * failure never fails the request; the member falls back to its default.
+   */
+  private async selectLinkEffort(
+    options: GenerateOptions,
+    link: ModelChainLink,
+    signal: AbortSignal,
+  ): Promise<ReasoningEffortId | undefined> {
+    const operator = options.operatorReasoningEffort !== undefined
+      ? options.operatorReasoningEffort ?? undefined
+      : options.reasoningEffort
+    const linkEffort = link.effort === undefined ? undefined : ReasoningEffortId(link.effort)
+    if (operator === undefined && linkEffort === undefined) return undefined
+    try {
+      const info = await this.resolveModelInfo(link.provider, link.model, signal)
+      return chooseMemberEffort(operator, linkEffort, info.reasoning)
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
    * Build one link's request: the link's route/effort swap over the original
    * request, the link-scoped abort signal, and the loop-request identity kept
    * when the caller's request carried it.
@@ -3291,18 +3628,13 @@ export class LlmRuntime extends TypertRemoteService {
   private linkRequest(
     options: GenerateOptions,
     link: ModelChainLink,
+    effort: ReasoningEffortId | undefined,
     signal: AbortSignal,
     deadlines?: { readonly firstByteMs?: number; readonly idleMs?: number },
   ): GenerateOptions {
-    const onRequestLink = link.provider === options.provider && link.model === options.model
-    const effort = link.effort !== undefined
-      ? link.effort as ReasoningEffortId
-      : onRequestLink ? options.reasoningEffort : undefined
-    // The caller's effort belongs to the caller's own route: a link that
-    // declares none and is not that route resolves its model's own default
-    // rather than inheriting an id its adapter may not advertise.
     const base = { ...options }
     delete base.reasoningEffort
+    delete base.operatorReasoningEffort
     // Share the chain runtime's per-member budgets with a pooled adapter so
     // the pool and the chain run on the same clock instead of fighting with
     // separate timers.
@@ -3380,6 +3712,10 @@ interface PreparedDispatch {
   readonly config: LlmCallConfig
   readonly modelInfo: LlmResolvedModelInfo
   readonly dispatch: (options: GenerateOptions) => AsyncIterable<StreamChunk>
+  /** Group id resolved during prepare, when the prepared config carried one. */
+  readonly chainId?: string
+  /** Resolution of {@link chainId}; undefined means it resolved no usable links. */
+  readonly chain?: ResolvedModelChain | undefined
 }
 
 export default LlmRuntime

@@ -38,7 +38,6 @@ import { applyFenced, fencedFailureText } from './fenced-mutate.ts'
 import { canonicalizeHiddenMap, withHiddenList } from './hidden-map.ts'
 import { forgetHiddenProvider } from './hidden-models.ts'
 import type { ModelsWire } from './store.ts'
-import { WIZARD_FREE_MODEL, WIZARD_FREE_PROVIDER } from './welcome-wizard.ts'
 import type { en } from './locales.ts'
 
 /** Settings namespace owning the default (main-session) model selection. */
@@ -157,10 +156,11 @@ export function buildOrchestrationPlan(document: unknown, removedProvider: strin
 }
 
 /**
- * Plan the `agent-default-model` rewrite. The selection resets to the built-in
- * keyless Kilo route under the default baseline, to blanks under `off`, and a
- * `chain` naming a dropped group is cleared. A selection that does not name
- * the route and keeps a live group is left untouched.
+ * Plan the `agent-default-model` rewrite. The selection resets to the shipped
+ * `free` model group (provider and model blank) under the default baseline, to
+ * blanks under `off`, and a `chain` naming a dropped group is cleared. A
+ * selection that does not name the route and keeps a live group is left
+ * untouched.
  * @param value - the described `agent-default-model` value.
  * @param removedProvider - the deleted provider route id.
  * @param droppedChains - group ids the same cleanup pass deletes.
@@ -178,9 +178,15 @@ export function buildAgentDefaultModelOps(
   if (selection['provider'] !== removedProvider) return ops
   const baseline = selection['baseline'] === 'off' ? 'off' : 'kilo'
   ops.push(
-    { op: 'set', path: ['provider'], value: baseline === 'off' ? '' : WIZARD_FREE_PROVIDER },
-    { op: 'set', path: ['model'], value: baseline === 'off' ? '' : WIZARD_FREE_MODEL },
+    { op: 'set', path: ['provider'], value: '' },
+    { op: 'set', path: ['model'], value: '' },
   )
+  // Keep a live group the owner named; only a missing or dropped group resets
+  // to the shipped free group under the default baseline.
+  const chainDropped = chain !== undefined && droppedChains.has(chain)
+  if (baseline === 'kilo' && (chain === undefined || chainDropped) && !droppedChains.has('free')) {
+    ops.push({ op: 'set', path: ['chain'], value: 'free' })
+  }
   return ops
 }
 

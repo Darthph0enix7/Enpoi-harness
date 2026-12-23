@@ -663,6 +663,69 @@ describe('SubagentRuntime.startActivation', () => {
     expect(childEfforts).toEqual(['max', 'max'])
   })
 
+  it('persists a group-only route and chosen effort and reapplies both on cold resume', async () => {
+    const effort = brandString<ReasoningEffortId>('max')
+    const adapter = new MockAdapter([
+      textResponse('group answer'),
+      textResponse('resumed group answer'),
+    ], {
+      efforts: [{ id: effort, name: 'Max' }],
+      defaultEffort: effort,
+    })
+    const { ctx, parent } = await setupWith(adapter)
+    parkParent(ctx, parent)
+    const resolver = vi.fn(() => ({ provider: 'mock', model: 'mock' }))
+    const parentRecorded = { provider: '', model: '', chain: 'free', reasoningEffort: effort }
+    parent.session.append('model/selection', parentRecorded)
+    parent.session.append('request/header', {
+      header: { config: { provider: 'mock', model: 'mock', chain: 'free', reasoningEffort: effort } as never },
+      reason: 'initial',
+    })
+    ;(parent.options as { resolveGroupHead?: unknown }).resolveGroupHead = resolver
+    ;(parent as unknown as { model?: unknown }).model = { recordedSelection: () => parentRecorded }
+    const childOptions: Array<{
+      provider?: string | undefined
+      model?: string | undefined
+      chain?: string | undefined
+      reasoningEffort?: string | undefined
+      resolver?: unknown
+    }> = []
+    ctx.on('agent/created', ({ agent }) => {
+      if (agent === parent) return
+      childOptions.push({
+        provider: agent.options.provider,
+        model: agent.options.model,
+        chain: agent.options.chain,
+        reasoningEffort: agent.options.reasoningEffort,
+        resolver: agent.options.resolveGroupHead,
+      })
+    })
+
+    const started = await ctx.subagents.startActivation({
+      delivery: 'parent',
+      ...startSpec(parent),
+      prompt: message('group task'),
+      parent,
+    })
+    await waitNoActivation(ctx, started.childId)
+    const loaded = await loadStoredSession(ctx.sessionPersistence, started.childId)
+    expect(loaded.events.find(event => event.type === 'subagent/descriptor')?.data)
+      .toMatchObject({ agentProvider: '', agentModel: '', agentChain: 'free', agentGroupOnly: true, agentReasoningEffort: 'max' })
+    const createdSelection = loaded.events.find(event => event.type === 'model/selection')
+    expect(createdSelection?.data).toEqual({ provider: '', model: '', chain: 'free', reasoningEffort: 'max' })
+    expect(childOptions[0]).toMatchObject({ provider: '', model: '', chain: 'free', reasoningEffort: 'max' })
+    expect(typeof childOptions[0]?.resolver).toBe('function')
+
+    await queuePrompt(ctx, started.childId, message('resume group task'))
+    await waitNoActivation(ctx, started.childId)
+    expect(childOptions).toHaveLength(2)
+    expect(childOptions[1]).toMatchObject({ provider: '', model: '', chain: 'free', reasoningEffort: 'max' })
+    expect(typeof childOptions[1]?.resolver).toBe('function')
+    const reloaded = await loadStoredSession(ctx.sessionPersistence, started.childId)
+    expect(reloaded.events.find(event => event.type === 'model/selection')?.data)
+      .toEqual({ provider: '', model: '', chain: 'free', reasoningEffort: 'max' })
+  })
+
   it('rolls the child back completely when the caller signal aborts before acceptance', async () => {
     const { ctx, parent } = await setup([textResponse('unused')])
     const controller = new AbortController()

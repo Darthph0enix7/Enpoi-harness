@@ -75,6 +75,9 @@
         # counts as output. Stays within common model output limits.
         maxOutputTokens: 4096
         timeoutMs: 60000
+        # Titles ride the shipped free model group; the group decides which
+        # member answers. A deployment may override chain/provider/model.
+        chain: free
 
     - id: user-questions
       name: '@deepseek-ai/dsh-user-questions'
@@ -87,17 +90,15 @@
 
     # The transport-independent default for Agents created by entry points.
     # Settings may supply a saved selection; consumers read it at creation time.
-    # The shipped baseline is the keyless Kilo Gateway free tier, so a Session
-    # with nothing selected still starts on a provider that answers without a key.
-    # `baidu/ernie-5.5-flash-preview:free` is the measured working free id
-    # (2026-11-28: tools and structured output); the retired
-    # `poolside/laguna-s-2.1:free` returns 404. The `free` group is the fallback
-    # rung the first-run seed also writes.
+    # The default names only the shipped `free` model group: the group decides
+    # which member serves each request by rate limits, health, and priority. No
+    # model is pinned here; the first-run seed still writes the keyless Kilo
+    # Gateway route so the group has members.
     - id: agent-default-model
       name: '@deepseek-ai/dsh-agent-default-model'
       config:
-        provider: kilo
-        model: baidu/ernie-5.5-flash-preview:free
+        provider: ''
+        model: ''
         chain: free
 
     # First-run defaults. On a fresh settings document with no provider

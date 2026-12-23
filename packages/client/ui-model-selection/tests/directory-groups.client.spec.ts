@@ -104,6 +104,21 @@ describe('ModelDirectory group selections', () => {
     expect(directory.store.getSnapshot().current).toEqual({ ...ANTI, chain: 'stable' })
   })
 
+  it('keeps a group-only selection pending as the group, not a resolved member', async () => {
+    let settle: (value: unknown) => void = () => {}
+    const selectModel = vi.fn(() => new Promise((resolve) => { settle = resolve }))
+    const { directory } = fakeDirectory(selectModel)
+
+    const pending = directory.select({ provider: '', model: '', chain: 'free' })
+    // Optimistically the group stays the selection; no member appears.
+    expect(directory.store.getSnapshot().current).toEqual({ provider: '', model: '', chain: 'free' })
+    expect(selectModel).toHaveBeenCalledWith({ sessionId: SESSION, provider: '', model: '', chain: 'free' })
+    settle({ ok: true, value: { selected: { provider: '', model: '', chain: 'free' } } })
+    await pending
+    expect(directory.store.getSnapshot().current).toEqual({ provider: '', model: '', chain: 'free' })
+    expect(directory.store.getSnapshot().status).toBe('ready')
+  })
+
   it('rolls back the optimistic group selection when both attempts fail', async () => {
     const selectModel = vi.fn()
       .mockResolvedValueOnce({ ok: false, error: { code: 'invalid/request', message: 'unknown field chain' } })

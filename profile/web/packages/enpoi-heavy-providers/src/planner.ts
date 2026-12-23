@@ -2126,10 +2126,14 @@ function planDefaultModelCleanup(
   if (document.provider !== id) return { ops, rewritten }
   const baseline = document.baseline === 'off' ? 'off' : 'kilo'
   ops.push(
-    { op: 'set', path: ['provider'], value: baseline === 'off' ? '' : DEFAULT_BASELINE_PROVIDER },
-    { op: 'set', path: ['model'], value: baseline === 'off' ? '' : DEFAULT_BASELINE_MODEL },
+    { op: 'set', path: ['provider'], value: '' },
+    { op: 'set', path: ['model'], value: '' },
   )
-  rewritten.push('agent-default-model: reset')
+  const chainDropped = chain !== undefined && droppedChains.has(chain)
+  if (baseline === 'kilo' && (chain === undefined || chainDropped) && !droppedChains.has('free')) {
+    ops.push({ op: 'set', path: ['chain'], value: 'free' })
+  }
+  rewritten.push('agent-default-model: reset to the free model group')
   return { ops, rewritten }
 }
 

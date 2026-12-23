@@ -155,10 +155,12 @@ export class ModelDirectoryResolver extends Service {
     const effort = selection?.reasoningEffort ?? reasoning?.defaultEffort
     const retainedEffort = effort === undefined ? undefined
       : reasoning?.efforts.find(level => level.id === effort)?.name ?? effort
+    const groupOnly = selection !== null
+      && selection.provider === '' && selection.model === '' && selection.chain !== undefined
     const routable = selection === null
       ? null
-      : catalog.value?.groups.some(group => group.id === selection.provider
-        && group.models.some(model => model.id === selection.model)) ?? false
+      : groupOnly || (catalog.value?.groups.some(group => group.id === selection.provider
+        && group.models.some(model => model.id === selection.model)) ?? false)
     const next: ModelDirectoryState = {
       current: selection,
       ...retainedEffort === undefined ? {} : { retainedEffort },

@@ -8,9 +8,12 @@
     - id: enpoi-context-keeper
       name: 'dsh-enpoi-context-keeper'
       config:
-        # Default route is keyless Kilo; fallback is explicit-only (no hardcoded secondary).
-        provider: kilo
-        model: baidu/ernie-5.5-flash-preview:free
+        # Default route is the shipped `free` model group; the group decides
+        # which member serves a wake. The keyless Kilo route is seeded by
+        # first-run so the group has members.
+        provider: ''
+        model: ''
+        chain: free
         leaseMs: 45000
         maxInputEvents: 80
         maxOutputTokens: 2048

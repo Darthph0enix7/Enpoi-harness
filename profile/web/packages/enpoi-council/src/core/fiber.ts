@@ -329,13 +329,16 @@ export function resolvePersonaChain(ctx: Context, persona: string): PersonaChain
       model: link.model,
       ...(link.effort !== undefined ? { reasoningEffort: link.effort } : {}),
     })
+    const chainHead = toModel(snapshot.links[0]!)
     const active: PersonaModelConfig = entry !== undefined && entry.provider && entry.model
       ? {
           provider: entry.provider,
           model: entry.model,
           ...(entry.reasoningEffort ? { reasoningEffort: entry.reasoningEffort } : {}),
         }
-      : toModel(snapshot.links[0]!)
+      : entry?.reasoningEffort
+        ? { ...chainHead, reasoningEffort: entry.reasoningEffort }
+        : chainHead
     const links: PersonaModelConfig[] = [
       active,
       ...snapshot.links.map(toModel).filter(link => !(link.provider === active.provider && link.model === active.model)),

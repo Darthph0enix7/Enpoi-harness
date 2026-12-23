@@ -78,7 +78,13 @@ export const KILO_PERSONA_IDS: readonly string[] = ['keeper', 'compaction']
 /** Settings namespace owning the fleet document the personas live in. */
 export const ORCHESTRATION_NAMESPACE = 'enpoi-orchestration'
 /** Marker value written after a successful seed. */
-export const FIRST_RUN_SEED_VERSION = '2026-09-28.1'
+/**
+ * Marker value written after a successful seed or group-only migration. The
+ * value is bumped when a one-time migration must run once per profile: an
+ * existing install carrying an older marker runs the migration and records the
+ * new value, so a later operator pick is never rewritten on a subsequent boot.
+ */
+export const FIRST_RUN_SEED_VERSION = '2026-12-22.2'
 
 /** Plugin config: the seeded route, and the marker read back on later boots. */
 export interface Config {
@@ -190,7 +196,14 @@ export function kiloPersonaSeeds(
   chain: string = KILO_FREE_CHAIN_ID,
 ): Record<string, { provider: string; model: string; chain?: string }> {
   const seeds: Record<string, { provider: string; model: string; chain?: string }> = {}
-  for (const id of KILO_PERSONA_IDS) seeds[id] = { provider, model, ...chain === '' ? {} : { chain } }
+  // A group-only seat names the group, never one member: the group decides
+  // which model serves each request. Without a configured group the concrete
+  // pair is the only route left, so it is written instead.
+  for (const id of KILO_PERSONA_IDS) {
+    seeds[id] = chain === ''
+      ? { provider, model }
+      : { provider: '', model: '', chain }
+  }
   return seeds
 }
 
@@ -256,7 +269,8 @@ function hasRoute(user: unknown, provider: string): boolean {
 /** Whether one stored persona assignment names a provider and a model. */
 function hasPersonaAssignment(value: unknown): boolean {
   const entry = recordOf(value)
-  return entry !== undefined && filled(entry.provider) && filled(entry.model)
+  return entry !== undefined
+    && ((filled(entry.provider) && filled(entry.model)) || filled(entry.chain))
 }
 
 /**
@@ -292,21 +306,30 @@ export async function seedFirstRun(
     const seatPatch: Record<string, string> = {}
     const providerFilled = filled(seat?.provider)
     const modelFilled = filled(seat?.model)
-    if (!providerFilled) seatPatch.provider = options.provider
-    if (!modelFilled) seatPatch.model = options.model
-    // Provider/model is the first attempt; the chain is the shipped free group
-    // appended behind it. The runtime starts at the named link and escalates
-    // through the group's selector matches on a retryable failure. A projection
-    // that already names the seeded pair without a group is the composition's
-    // default, not an operator choice: on the first boot the seed adds the free
-    // group instead of leaving the seat on the bare model. A blank configured
-    // group means "no fallback": omit the key, and keep a group the operator
-    // stored.
+    // A fresh seat names the model group only: the group decides which member
+    // serves each request. A projection that already names the seeded pair
+    // without a group is the composition's default, not an operator choice, so
+    // the seed rewrites it group-only. A blank configured group means "no
+    // group": keep the concrete pair instead. An operator's own provider or
+    // model is never overwritten.
     const storedChain = seat !== undefined && filled(seat.chain) ? seat.chain : undefined
-    if (storedChain === undefined && options.chain !== '') {
-      const ownsSeatRoute = (!providerFilled || seat?.provider === options.provider)
-        && (!modelFilled || seat?.model === options.model || seat?.model === KILO_MODEL_ID)
-      if (ownsSeatRoute) seatPatch.chain = options.chain
+    const ownsSeatRoute = (!providerFilled || seat?.provider === options.provider)
+      && (!modelFilled || seat?.model === options.model || seat?.model === KILO_MODEL_ID)
+    if (storedChain === undefined && ownsSeatRoute) {
+      if (options.chain === '') {
+        if (!providerFilled) seatPatch.provider = options.provider
+        if (!modelFilled) seatPatch.model = options.model
+      } else {
+        seatPatch.provider = ''
+        seatPatch.model = ''
+        seatPatch.chain = options.chain
+      }
+    } else if (storedChain !== undefined && options.chain !== ''
+      && seat?.provider === options.provider && isSeedOwnedFreeModel(seat?.model, [options.model])) {
+      // A row seeded before group-only defaults kept the concrete pair beside
+      // the group; rewrite it to name only the group.
+      seatPatch.provider = ''
+      seatPatch.model = ''
     }
     if (Object.keys(seatPatch).length > 0) {
       await settings.update('agent-default-model', seatPatch)
@@ -352,47 +375,72 @@ function isSeedOwnedFreeModel(model: unknown, configured: readonly string[]): mo
 }
 
 /**
- * Re-attach the shipped model group to a seeded default seat/persona row whose
- * `chain` went missing. A profile patch row replaces the entry's whole config
- * (no inheritance), so a write whose `chain` was pruned while the model-chain
- * service was unavailable — or a seed written before the chain shipped — would
- * otherwise leave the seat on the bare model forever after the marker is set.
- * Only the seed-owned route/model pair is touched: an operator's route, model,
- * or explicit group is never changed, and a blank configured group (no
- * fallback) is respected.
+ * Rewrite seed-owned default rows to group-only. A row is seed-owned only when
+ * it names the seeded keyless provider, a free model, and the shipped free
+ * group; it then keeps only the group id. The default seat also rewrites a
+ * chainless free kilo row because older builds treated that exact row as the
+ * Free group (`implicitFree`), keeping any reasoning effort. An operator's
+ * provider, paid model, another group, or a deliberate single-model pick made
+ * after this migration is left untouched. A chainless free persona row is
+ * still left alone and reported.
  * @param settings - live settings service.
- * @param options - seeded provider, group id, and extra model ids the seed may write.
- * @returns true when a missing chain was written back.
+ * @param options - seeded provider, group id, extra model ids, and logger.
+ * @returns true when at least one row was rewritten.
  */
-export async function healDefaultChain(
+export async function migrateGroupOnlyDefaults(
   settings: SeedSettings,
-  options: { provider: string; chain: string; models?: readonly string[] },
+  options: {
+    provider: string
+    chain: string
+    models?: readonly string[]
+    logger?: { info: (message: string, ...args: unknown[]) => void }
+  },
 ): Promise<boolean> {
   if (options.chain === '') return false
   const configured = options.models ?? []
-  let healed = false
+  const isSeedRow = (entry: Record<string, unknown>): boolean =>
+    entry.provider === options.provider && isSeedOwnedFreeModel(entry.model, configured)
+  let wrote = false
+  const ambiguous: string[] = []
   const seat = recordOf(settings.describeNamespace('agent-default-model')?.user)
-  if (seat !== undefined && seat.provider === options.provider
-    && isSeedOwnedFreeModel(seat.model, configured) && !filled(seat.chain)) {
-    await settings.update('agent-default-model', { chain: options.chain })
-    healed = true
+  if (seat !== undefined && isSeedRow(seat)) {
+    if (seat.chain === options.chain) {
+      if (seat.provider !== '' || seat.model !== '') {
+        await settings.update('agent-default-model', { provider: '', model: '', chain: options.chain })
+        wrote = true
+      }
+    } else if (!filled(seat.chain)) {
+      // Older builds' implicitFree treated this exact chainless free kilo row
+      // as the Free group, so it migrates to the group-only form; the partial
+      // patch keeps any operator-chosen reasoningEffort.
+      await settings.update('agent-default-model', { provider: '', model: '', chain: options.chain })
+      wrote = true
+    }
   }
   const personas = recordOf(recordOf(settings.describeNamespace(ORCHESTRATION_NAMESPACE)?.user)?.personas)
   if (personas !== undefined) {
-    const missing: Record<string, { chain: string }> = {}
-    for (const id of KILO_PERSONA_IDS) {
-      const entry = recordOf(personas[id])
-      if (entry !== undefined && entry.provider === options.provider
-        && isSeedOwnedFreeModel(entry.model, configured) && !filled(entry.chain)) {
-        missing[id] = { chain: options.chain }
-      }
+    const patch: Record<string, unknown> = {}
+    for (const [id, raw] of Object.entries(personas)) {
+      const entry = recordOf(raw)
+      if (entry === undefined || !isSeedRow(entry)) continue
+      if (entry.chain === options.chain) {
+        if (entry.provider !== '' || entry.model !== '') {
+          patch[id] = { ...entry, provider: '', model: '', chain: options.chain }
+        }
+      } else if (!filled(entry.chain)) ambiguous.push(`personas.${id}`)
     }
-    if (Object.keys(missing).length > 0) {
-      await settings.update(ORCHESTRATION_NAMESPACE, { personas: missing })
-      healed = true
+    if (Object.keys(patch).length > 0) {
+      await settings.update(ORCHESTRATION_NAMESPACE, { personas: patch })
+      wrote = true
     }
   }
-  return healed
+  for (const path of ambiguous) {
+    options.logger?.info(
+      'first-run: left "%s" alone: a seed-owned free row without a chain cannot be told apart from a deliberate single free pick',
+      path,
+    )
+  }
+  return wrote
 }
 
 /**
@@ -475,7 +523,8 @@ export function apply(ctx: Context, config: Config): void {
   // The marker is an internal fact, not a user-editable setting.
   ctx.effect(() => ctx.settings.configure({ auto: false }, ctx.fiber), 'first-run: hide the seed marker')
   if (!config.enabled) return
-  const seedPending = (config.seedVersion.get() ?? '') === ''
+  const storedMarker = config.seedVersion.get() ?? ''
+  const seedPending = storedMarker === ''
   void ctx[Context.root].loader.await()
     .then(async () => {
       // The provider's free catalogue moves; resolve the shipped keyless
@@ -518,13 +567,18 @@ export function apply(ctx: Context, config: Config): void {
       if (resolved !== undefined) {
         await healKeylessDefault(ctx.settings, config.provider, resolved, ctx.logger)
       }
-      const healedChain = await healDefaultChain(ctx.settings, {
+      // The group-only migration runs once per profile, recorded by the seed
+      // marker. A pick the operator makes afterwards is never rewritten.
+      if (storedMarker === FIRST_RUN_SEED_VERSION) return
+      const migrated = await migrateGroupOnlyDefaults(ctx.settings, {
         provider: config.provider,
         chain: config.chain,
         models: [config.model, ...resolved === undefined ? [] : [resolved.model]],
+        logger: ctx.logger,
       })
-      if (healedChain) {
-        ctx.logger.info('first-run: re-attached model group "%s" to the seeded default seat', config.chain)
+      await ctx.settings.update('first-run', { seedVersion: FIRST_RUN_SEED_VERSION })
+      if (migrated) {
+        ctx.logger.info('first-run: rewrote seed-owned default rows to the "%s" model group', config.chain)
       }
     })
     .catch((error: unknown) => {

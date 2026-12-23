@@ -7,7 +7,9 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent, AgentOptions, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
+import { isGroupOnlySelection, type Agent, type AgentOptions, type CreateAgentOptions, type ModelSelection } from '@deepseek-ai/dsh-agent'
+import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm/types'
+import { resolveGroupRouteHead } from '@deepseek-ai/dsh-util-values'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { PERSONA_PREFIX_SECTION } from '@deepseek-ai/dsh-system-prompt'
@@ -59,6 +61,44 @@ export function resolveChildDepth(parent: Agent, maxDepth: number | undefined): 
 }
 
 /**
+ * Return a live group-head resolver for an Agent, preferring its own resolver
+ * and otherwise resolving through the optional `modelChains` service on its
+ * context (falling back to the Agent's concrete route when no member resolves).
+ * The returned function is never serialized or persisted.
+ * @param agent - Agent whose context/model-group service may answer.
+ * @param ctx - optional service context when the Agent has none.
+ * @returns a resolver, or undefined when neither a resolver nor a context exists.
+ */
+export function groupHeadResolverFor(
+  agent: Agent,
+  ctx?: { get: (name: string) => unknown },
+): AgentOptions['resolveGroupHead'] {
+  const direct = agent.options.resolveGroupHead
+  if (direct !== undefined) return direct
+  const source = ctx ?? (agent as unknown as { ctx?: { get: (name: string) => unknown } }).ctx
+  if (source === undefined) return undefined
+  return (chain: string) => {
+    const head = resolveGroupRouteHead(source as never, chain)
+    if (head !== undefined) {
+      return {
+        provider: head.provider,
+        model: head.model,
+        ...head.effort === undefined ? {} : { reasoningEffort: head.effort as ReasoningEffortId },
+      }
+    }
+    const provider = agent.options.provider
+    const model = agent.options.model
+    if (provider === undefined || provider === '' || model === undefined || model === '') return undefined
+    return {
+      provider,
+      model,
+      ...agent.options.chain === undefined ? {} : { chain: agent.options.chain },
+      ...agent.options.reasoningEffort === undefined ? {} : { reasoningEffort: agent.options.reasoningEffort },
+    }
+  }
+}
+
+/**
  * Resolve the parent values inherited by a child. The latest request header
  * owns provider, model, and reasoning effort after request-time selection;
  * creation options remain the fallback before the first request and retain
@@ -67,15 +107,48 @@ export function resolveChildDepth(parent: Agent, maxDepth: number | undefined): 
  * @returns detached Agent options for child-option merging.
  */
 export function parentAgentOptionsForDelegation(parent: Agent): AgentOptions {
+  // The live resolver is a function and is never spread into inherited
+  // options; it is attached explicitly only when the child inherits a group.
+  const parentResolver = groupHeadResolverFor(parent)
+  const { resolveGroupHead: _parentResolver, ...parentOptionFields } = parent.options
   const requestConfig = parent.session.requestHeader()?.config
-  if (requestConfig === undefined) return { ...parent.options }
+  // Read the existing modelSelection projection instead of scanning the event
+  // log: long Sessions can hold over 100k events.
+  const lastSelection = (parent as unknown as {
+    model?: { recordedSelection?: () => ModelSelection | null }
+  }).model?.recordedSelection?.() ?? undefined
+  // A parent on a group-only selection (blank provider/model plus chain)
+  // passes the group itself to the child, so the child's requests also let
+  // the group decide. A member pick inside a group passes that member.
+  if (lastSelection !== undefined && isGroupOnlySelection(lastSelection)
+    && (requestConfig === undefined
+      || (requestConfig as { chain?: string }).chain === lastSelection.chain)) {
+    const {
+      provider: _createdProvider,
+      model: _createdModel,
+      reasoningEffort: _createdReasoningEffort,
+      chain: _createdChain,
+      ...createdOptions
+    } = parentOptionFields
+    return {
+      ...createdOptions,
+      provider: '',
+      model: '',
+      chain: lastSelection.chain,
+      ...lastSelection.reasoningEffort === undefined
+        ? {}
+        : { reasoningEffort: lastSelection.reasoningEffort },
+      ...parentResolver === undefined ? {} : { resolveGroupHead: parentResolver },
+    }
+  }
+  if (requestConfig === undefined) return parentOptionFields
   const {
     provider: _createdProvider,
     model: _createdModel,
     reasoningEffort: _createdReasoningEffort,
     chain: _createdChain,
     ...createdOptions
-  } = parent.options
+  } = parentOptionFields
   // The model-group id is route state too: a child that inherits this route
   // must carry the same group or its own step failover falls back to a single
   // model. `LlmCallConfig` does not declare the fork's optional field, so read
@@ -116,23 +189,51 @@ export function resolveChildAgentOptions(
   const parentModel = parentOptions.model
   const parentReasoningEffort = parentOptions.reasoningEffort
   const parentMaxTokens = parentOptions.maxTokens
+  const parentResolver = groupHeadResolverFor(parent)
+  // Never carry a caller-supplied resolver through the requested overrides;
+  // the child gets the parent's live resolver explicitly when it rides a group.
+  const { resolveGroupHead: _requestedResolver, ...requestedFields } = requested ?? {}
   const resolved: AgentOptions = {
     ...parentProvider !== undefined ? { provider: parentProvider } : {},
     ...parentModel !== undefined ? { model: parentModel } : {},
     ...parentReasoningEffort !== undefined ? { reasoningEffort: parentReasoningEffort } : {},
     ...parentMaxTokens !== undefined ? { maxTokens: parentMaxTokens } : {},
-    ...requested,
+    ...requestedFields,
     subagentDepth: childDepth,
   }
+  // A group-only parent has no concrete provider/model side to inherit. If the
+  // caller overrides only one side of the pair, complete it from the parent's
+  // live group head so the child never starts on a half-blank route.
+  const parentGroupOnly = isGroupOnlySelection(parentOptions)
+  const providerMissing = requestedFields.provider === undefined || requestedFields.provider === ''
+  const modelMissing = requestedFields.model === undefined || requestedFields.model === ''
+  if (parentGroupOnly && providerMissing !== modelMissing) {
+    const head = parentResolver?.(parentOptions.chain as string)
+    if (head === undefined) {
+      throw new SubagentError(
+        'child route override must name both provider and model: the group-only parent has no resolvable member for the missing side',
+        'INVALID_CHILD_ROUTE',
+      )
+    }
+    if (providerMissing) resolved.provider = head.provider
+    else resolved.model = head.model
+  }
   const routeChanged = resolved.provider !== parentProvider || resolved.model !== parentModel
-  if (routeChanged && requested?.reasoningEffort === undefined) delete resolved.reasoningEffort
+  if (routeChanged && requestedFields.reasoningEffort === undefined) delete resolved.reasoningEffort
   // An explicit group always wins; otherwise the child rides the parent's
   // group only while it still rides the parent's route.
-  const chain = requested?.chain !== undefined
-    ? requested.chain
+  const chain = requestedFields.chain !== undefined
+    ? requestedFields.chain
     : routeChanged ? undefined : parentOptions.chain
   if (chain === undefined) delete resolved.chain
   else resolved.chain = chain
+  // A child on a group-only selection resolves each request through the live
+  // resolver. A concrete member or single-model child needs no resolver.
+  if (isGroupOnlySelection(resolved) && parentResolver !== undefined) {
+    resolved.resolveGroupHead = parentResolver
+  } else {
+    delete resolved.resolveGroupHead
+  }
   return resolved
 }
 

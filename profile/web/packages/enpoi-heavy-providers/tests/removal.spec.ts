@@ -497,8 +497,9 @@ it('reference cleanup resets the default and subagent selections only when they 
 
   const defaultOps = mutations.find(entry => entry.ns === 'agent-default-model')?.ops ?? []
   expect(defaultOps).toEqual([
-    { op: 'set', path: ['provider'], value: 'kilo' },
-    { op: 'set', path: ['model'], value: 'baidu/ernie-5.5-flash-preview:free' },
+    { op: 'set', path: ['provider'], value: '' },
+    { op: 'set', path: ['model'], value: '' },
+    { op: 'set', path: ['chain'], value: 'free' },
   ])
   const subagentOps = mutations.find(entry => entry.ns === 'subagent-model-selection-settings')?.ops ?? []
   expect(subagentOps).toEqual([
@@ -557,4 +558,28 @@ it('antigravity removal sweeps every npm prefix, the launchd logs, the state dir
   expect(warnings).toContain('lingering is left enabled')
   expect(warnings).toContain('~/.npm/_cacache')
   expect(warnings).toContain('never touched')
+})
+
+it('keeps a live group the owner named when the default provider is removed', async () => {
+  const { deps, mutations } = world('freellmapi')
+  const original = deps.settings!
+  const extra: Record<string, Record<string, unknown>> = {
+    'agent-default-model': { provider: 'freellmapi', model: 'auto', chain: 'stable', baseline: 'kilo' },
+  }
+  deps.settings = {
+    describe: () => [
+      ...original.describe!(),
+      ...Object.entries(extra).map(([ns, value], index) => ({ ns, revision: 20 + index, value })),
+    ],
+    mutate: async (ns, ops, revision) => {
+      if (ns in extra) { mutations.push({ ns, ops }); return }
+      await original.mutate(ns, ops, revision)
+    },
+  }
+  await removeProvider(deps, manifestById('freellmapi')!, {})
+  const defaultOps = mutations.find(entry => entry.ns === 'agent-default-model')?.ops ?? []
+  expect(defaultOps).toEqual([
+    { op: 'set', path: ['provider'], value: '' },
+    { op: 'set', path: ['model'], value: '' },
+  ])
 })

@@ -42,6 +42,33 @@ export interface AgentOptions {
   chain?: string | undefined
   /** Adapter-owned reasoning effort for the selected provider/model route. */
   reasoningEffort?: ReasoningEffortId | undefined
+  /**
+   * Resolve the first ready member of a model group, skipping cooling routes.
+   * Used when the recorded selection is group-only (blank provider and model
+   * plus `chain`) so each request lets the group decide.
+   * @param chain - model-group id.
+   * @returns the ready member, or undefined when the group has none.
+   */
+  resolveGroupHead?: (chain: string) => {
+    provider: string
+    model: string
+    reasoningEffort?: ReasoningEffortId | undefined
+    /** Route group to record; defaults to the requested group. */
+    chain?: string | undefined
+  } | undefined
+  /**
+   * Stored default selection when it names only a model group (blank provider
+   * and model plus a chain). The agent loop records it once at the first
+   * request so every entry point keeps the group intent without writing on
+   * open or resume.
+   * @returns the group-only selection, or null when the default is concrete.
+   */
+  groupIntent?: () => {
+    readonly provider: string
+    readonly model: string
+    readonly chain?: string | undefined
+    readonly reasoningEffort?: ReasoningEffortId | undefined
+  } | null
   /** Maximum output tokens for each conversation-model request. */
   maxTokens?: number
 }

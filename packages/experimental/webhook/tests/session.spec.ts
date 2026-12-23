@@ -74,6 +74,9 @@ function harness(options: HarnessOptions = {}): SessionHarness {
   }
   const fake = {
     logger: { warn: vi.fn() },
+    get(name: string) {
+      return (this as unknown as Record<string, unknown>)[name]
+    },
     permissionPresets: {
       resolve(name: string) {
         calls.push(`permission-resolve:${name}`)
@@ -215,9 +218,37 @@ describe('webhook Session creation', () => {
   it('passes the default route and reasoning effort as initial Agent options', async () => {
     const test = harness()
     await create(test)
-    expect(test.agentOptions).toEqual({
+    expect(test.agentOptions).toMatchObject({
       provider: 'default-provider', model: 'default-model', reasoningEffort: 'high',
     })
+    expect(test.agentOptions?.groupIntent?.()).toBeNull()
+  })
+
+  it('passes the stored group-only intent and a live resolver when the default names a model group', async () => {
+    const test = harness()
+    let cooling = false
+    Object.assign(test.ctx as unknown as Record<string, unknown>, {
+      modelChains: {
+        resolve: (id: string) => id === 'free'
+          ? { id, links: [{ provider: 'kilo', model: 'alpha' }, { provider: 'kilo', model: 'beta' }] }
+          : undefined,
+      },
+      llm: {
+        listProviders: () => [],
+        routeHealth: () => cooling ? [{ provider: 'kilo', model: 'alpha', coolingUntil: Date.now() + 60_000 }] : [],
+      },
+    })
+    Object.assign(test.ctx.agentDefaultModel as object, {
+      currentSelection: () => ({ provider: 'kilo', model: 'alpha', chain: 'free', reasoningEffort: 'high' }),
+      currentStoredSelection: () => ({ provider: '', model: '', chain: 'free', reasoningEffort: 'high' }),
+    })
+    await create(test)
+    expect(test.agentOptions?.groupIntent?.()).toEqual({
+      provider: '', model: '', chain: 'free', reasoningEffort: 'high',
+    })
+    expect(test.agentOptions?.resolveGroupHead?.('free')).toEqual({ provider: 'kilo', model: 'alpha' })
+    cooling = true
+    expect(test.agentOptions?.resolveGroupHead?.('free')).toEqual({ provider: 'kilo', model: 'beta' })
   })
 
   it.each([

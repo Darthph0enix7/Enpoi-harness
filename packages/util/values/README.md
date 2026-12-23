@@ -100,3 +100,5 @@ The JSON validator keeps one cursor per active container, reads one child at a t
 None.
 
 </details>
+
+`resolveGroupRouteHead`, `selectGroupRouteLink`, `orderGroupRouteLinks`, and `coolingRouteKeysOf` resolve a model group's first ready member through the optional `modelChains` registry, skipping cooling routes. Host packages and profile plugins share these helpers so group-only defaults route consistently.

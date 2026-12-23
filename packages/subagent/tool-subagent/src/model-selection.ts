@@ -207,9 +207,25 @@ export async function preflightChildLlmRoute(
   signal: AbortSignal,
   inheritParentReasoningEffort = true,
 ): Promise<void> {
-  const provider = requested?.provider ?? parentOptions.provider
-  const model = requested?.model ?? parentOptions.model
-  if (provider === undefined || model === undefined) {
+  let provider = requested?.provider ?? parentOptions.provider
+  let model = requested?.model ?? parentOptions.model
+  // A group-only parent contributes no concrete side. Complete a one-sided
+  // child override from the parent's live group head, matching the manager.
+  const parentGroupOnly = parentOptions.provider === '' && parentOptions.model === ''
+    && parentOptions.chain !== undefined
+  const providerMissing = requested?.provider === undefined || requested?.provider === ''
+  const modelMissing = requested?.model === undefined || requested?.model === ''
+  if (parentGroupOnly && providerMissing !== modelMissing) {
+    const head = parentOptions.resolveGroupHead?.(parentOptions.chain as string)
+    if (head === undefined) {
+      throw new ToolContextUnavailableError(
+        'cannot select a child model without a provider: the group-only parent has no resolvable member',
+      )
+    }
+    if (providerMissing) provider = head.provider
+    else model = head.model
+  }
+  if (provider === undefined || provider === '' || model === undefined || model === '') {
     throw new ToolContextUnavailableError('cannot select child LLM values without an effective provider and model')
   }
   const routeChanged = provider !== parentOptions.provider || model !== parentOptions.model

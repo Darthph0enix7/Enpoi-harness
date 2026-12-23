@@ -241,7 +241,7 @@ describe('runSystemInvestigation', () => {
     expect(result).toEqual({ profile: PROFILE, document: DOCUMENT })
     const createOptions = test.agents.create.mock.calls[0]?.[0] as Record<string, unknown>
     expect(createOptions['meta']).toMatchObject({ cwd: test.workspace, agentPreset: 'sysadmin' })
-    expect(createOptions['agentOptions']).toEqual({
+    expect(createOptions['agentOptions']).toMatchObject({
       provider: 'kilo',
       model: 'baidu/ernie-5.5-flash-preview:free',
       chain: 'free',
@@ -468,5 +468,51 @@ describe('runSystemInvestigation', () => {
       if (previousHome === undefined) delete process.env.DSH_HOME
       else process.env.DSH_HOME = previousHome
     }
+  })
+})
+
+describe('runSystemInvestigation group-only route', () => {
+  it('resolves the free group head live and skips cooling members', async () => {
+    const test = run({ writeOnAttempt: () => true })
+    let cooling = true
+    test.ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { id, links: [
+          { provider: 'kilo', model: 'cooling/free' },
+          { provider: 'kilo', model: 'ready/free' },
+        ] }
+        : undefined,
+    } as never)
+    test.ctx.provide('llm', {
+      listProviders: () => [],
+      routeHealth: () => cooling
+        ? [{ provider: 'kilo', model: 'cooling/free', coolingUntil: Date.now() + 60_000 }]
+        : [],
+    } as never)
+    await runSystemInvestigation({
+      ctx: test.ctx,
+      workspace: test.workspace,
+      ...RUN_OPTIONS,
+      provider: '',
+      model: '',
+    }, {
+      onStage: () => {},
+      signal: new AbortController().signal,
+    })
+    const createOptions = test.agents.create.mock.calls[0]?.[0] as Record<string, unknown>
+    expect(createOptions['agentOptions']).toMatchObject({
+      provider: 'kilo',
+      model: 'ready/free',
+      chain: 'free',
+    })
+    const agentOptions = createOptions['agentOptions'] as {
+      groupIntent?: () => unknown
+      resolveGroupHead?: (chain: string) => unknown
+    }
+    expect(agentOptions.groupIntent?.()).toEqual({ provider: '', model: '', chain: 'free' })
+    expect(agentOptions.resolveGroupHead?.('free')).toEqual({ provider: 'kilo', model: 'ready/free' })
+    cooling = false
+    expect(agentOptions.resolveGroupHead?.('free')).toEqual({ provider: 'kilo', model: 'cooling/free' })
+    await test.ctx.fiber.dispose()
   })
 })

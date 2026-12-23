@@ -916,15 +916,14 @@ export class PoolEngine {
     entry.sameClassFailures = sameClassFailures
     let cooldownMs = this.#cooldownOf(failureClass)
     if (failureClass === 'QUOTA') {
-      // A parsed reset hint is authoritative — the gateway told us exactly
-      // when its window rolls over, so cooling longer would idle a working
-      // key. Generic 429 rate limits (category `rate_limit`) keep the short
-      // default even when text mentions a reset; quota exhaustion honors the
-      // parsed/header window clamped to [30s, 24h].
-      const hint = options?.resetHintMs ?? (options?.category === 'rate_limit' ? undefined : parseResetMs(message))
-      if (options?.category === 'rate_limit') {
-        cooldownMs = this.#cooldownOf('QUOTA')
-      } else if (hint !== undefined) {
+      // A parsed reset hint — a real Retry-After/rate-limit header or a body
+      // reset phrase — is authoritative for quota and rate-limit exhaustion
+      // alike: the gateway told us when its window rolls over, so cooling a
+      // different duration would either retry too early or idle a working key.
+      // The window is clamped to [30s, 24h]; no hint keeps the class default.
+      const rawHint = options?.resetHintMs ?? parseResetMs(message)
+      const hint = rawHint !== undefined && Number.isFinite(rawHint) && rawHint > 0 ? rawHint : undefined
+      if (hint !== undefined) {
         cooldownMs = Math.min(Math.max(hint, 30_000), 24 * 3600_000)
       }
     }

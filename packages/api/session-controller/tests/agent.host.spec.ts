@@ -286,6 +286,75 @@ describe('ApiSession model selection', () => {
     const untouched = agent(ctx, header('uninstalled-model'))
     expect(agents.consumeSelection(untouched, 'fixture', 'fixture-model', undefined)).toBe(false)
   })
+
+  it('resolves a group-only pending selection live on every read and consumes it by chain', async () => {
+    const { ctx, agents } = await harness()
+    let links = [{ provider: 'kilo', model: 'first/free' }, { provider: 'kilo', model: 'second/free' }]
+    ctx.provide('modelChains', { resolve: (id: string) => id === 'free' ? { id, links } : undefined } as never)
+    const grouped = agent(ctx, header('group-only-selection'))
+    const selection = agents.selectionFor(grouped)
+    agents.selectForNextRequest(grouped, { provider: '', model: '', chain: 'free' })
+    expect(selection.current).toEqual({ provider: 'kilo', model: 'first/free', chain: 'free' })
+    // The higher-priority member recovered: the same group selection reads it.
+    links = [{ provider: 'kilo', model: 'recovered/free' }, { provider: 'kilo', model: 'first/free' }]
+    expect(selection.current).toEqual({ provider: 'kilo', model: 'recovered/free', chain: 'free' })
+    expect(agents.consumeSelection(grouped, 'kilo', 'recovered/free', undefined, 'free')).toBe(true)
+  })
+
+  it('falls back to the live default when a group-only selection has no resolvable member', async () => {
+    const { ctx, agents } = await harness()
+    // No modelChains service mounted at all.
+    const unloaded = agent(ctx, header('group-unloaded'))
+    agents.selectForNextRequest(unloaded, { provider: '', model: '', chain: 'free' })
+    expect(agents.selectionFor(unloaded).current).toEqual({ provider: 'fixture', model: 'fixture-model' })
+    // The live AgentModel resolver uses the same fallback rule.
+    expect(agents.agentOptions().resolveGroupHead?.('free')).toEqual({
+      provider: 'fixture', model: 'fixture-model',
+    })
+    // Group deleted or disabled: the registry answers undefined.
+    ctx.provide('modelChains', { resolve: () => undefined } as never)
+    const deleted = agent(ctx, header('group-deleted'))
+    agents.selectForNextRequest(deleted, { provider: '', model: '', chain: 'ghost' })
+    expect(agents.selectionFor(deleted).current).toEqual({ provider: 'fixture', model: 'fixture-model' })
+  })
+
+  it('builds live default options with a cooling-aware resolver', async () => {
+    const { ctx, agents } = await harness()
+    let cooling = false
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { id, links: [{ provider: 'kilo', model: 'alpha' }, { provider: 'kilo', model: 'beta' }] }
+        : undefined,
+    } as never)
+    ctx.provide('llm', {
+      listProviders: () => [],
+      routeHealth: () => cooling ? [{ provider: 'kilo', model: 'alpha', coolingUntil: Date.now() + 60_000 }] : [],
+    } as never)
+    Object.assign(ctx.agentDefaultModel, {
+      currentSelection: () => ({ provider: 'kilo', model: 'alpha', chain: 'free' }),
+      currentStoredSelection: () => ({ provider: '', model: '', chain: 'free' }),
+    })
+    const options = agents.agentOptions()
+    expect(options.resolveGroupHead?.('free')).toEqual({ provider: 'kilo', model: 'alpha' })
+    cooling = true
+    expect(options.resolveGroupHead?.('free')).toEqual({ provider: 'kilo', model: 'beta' })
+    expect(options.groupIntent?.()).toEqual({ provider: '', model: '', chain: 'free' })
+  })
+
+  it('supplies the stored group intent to the agent loop only for a group-only default', async () => {
+    const { ctx, agents } = await harness()
+    let stored: { provider: string; model: string; chain?: string; reasoningEffort?: string } = {
+      provider: '', model: '', chain: 'stable', reasoningEffort: 'high',
+    }
+    Object.assign(ctx.agentDefaultModel, { currentStoredSelection: () => stored })
+    expect(agents.agentOptions().groupIntent?.()).toEqual({
+      provider: '', model: '', chain: 'stable', reasoningEffort: 'high',
+    })
+    stored = { provider: 'kilo', model: 'member/free' }
+    expect(agents.agentOptions().groupIntent?.()).toBeNull()
+    stored = { provider: 'kilo', model: 'member/free', chain: 'free' }
+    expect(agents.agentOptions().groupIntent?.()).toBeNull()
+  })
 })
 
 describe('ApiSession create or adoption', () => {

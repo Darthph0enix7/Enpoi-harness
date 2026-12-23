@@ -126,6 +126,7 @@ function seatRoute(data: FleetData, seatId: string): string {
   if (selection === undefined || selection === null) return 'inherit'
   if (selection.chain !== undefined) {
     const chain = data.chains.find(entry => entry.id === selection.chain)
+    if (selection.provider === '' && selection.model === '') return `group ${chain?.label ?? selection.chain}`
     return `group ${chain?.label ?? selection.chain} · ${selection.provider}/${selection.model}`
   }
   return fleetRouteLabel(selection)

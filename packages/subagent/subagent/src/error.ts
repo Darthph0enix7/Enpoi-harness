@@ -31,6 +31,8 @@ export type SubagentErrorCode =
   | 'INVALID_MODEL_SELECTION_SETTINGS'
   /** The current Host model-selection setting does not authorize the requested child provider or route. */
   | 'MODEL_ROUTE_NOT_ALLOWED'
+  /** A child route override left one side of provider/model blank with no resolvable group head. */
+  | 'INVALID_CHILD_ROUTE'
   /** The requested LLM provider is not registered with the LLM runtime. */
   | 'LLM_PROVIDER_NOT_FOUND'
   /** The child's target model cannot accept image input. */

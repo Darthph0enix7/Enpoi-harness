@@ -63,15 +63,11 @@ const PATCH = process.argv[2] ?? join(PROFILE, 'cordis.patch.yml')
 const BUILTIN_CHAIN_IDS = ['free']
 
 /**
- * Route the repair-on-write path inserts when a settings save dropped the
- * `agent-default-model` row: the keyless Kilo baseline the plugin resolves a
- * blank selection to (`BASELINE_PROVIDER`/`BASELINE_MODEL` in
- * packages/core/agent-default-model), never the retired paid `opencode-go`
- * pin. `baidu/ernie-5.5-flash-preview:free` is the measured working free id; the
- * retired `kilo-auto/free` answered 200 with empty content. The repair pins
- * no chain.
+ * Group the repair-on-write path inserts when a settings save dropped the
+ * `agent-default-model` row: the shipped `free` model group, with provider and
+ * model blank so the group decides which member serves each request.
  */
-const BASELINE = { provider: 'kilo', model: 'baidu/ernie-5.5-flash-preview:free' }
+const DEFAULT_GROUP = 'free'
 
 // A fresh profile has no patch yet (initProfile writes the template later).
 if (!existsSync(PATCH)) {
@@ -259,9 +255,9 @@ if (rowBody(text, 'agent-default-model') === undefined) {
     console.error('disable-free-tier: no agent-default-model row and no insertion point — cannot repair the default seat (continuing)')
     process.exit(0)
   }
-  const row = `\n- id: agent-default-model\n  name: "@deepseek-ai/dsh-agent-default-model"\n  config:\n    provider: ${BASELINE.provider}\n    model: ${BASELINE.model}\n`
+  const row = `\n- id: agent-default-model\n  name: "@deepseek-ai/dsh-agent-default-model"\n  config:\n    provider: ""\n    model: ""\n    chain: ${DEFAULT_GROUP}\n`
   text = text.slice(0, secondRow) + row + text.slice(secondRow)
-  changed.push(`seat: inserted the agent-default-model row (${BASELINE.provider}/${BASELINE.model})`)
+  changed.push(`seat: inserted the agent-default-model row (model group ${DEFAULT_GROUP})`)
 }
 
 if (text !== original) writeFileSync(PATCH, text)
@@ -295,10 +291,12 @@ if (seat !== undefined) {
   const provider = scalarOf(seat, 'provider', 4) ?? inlineField('provider')
   const model = scalarOf(seat, 'model', 4) ?? inlineField('model')
   const chainId = scalarOf(seat, 'chain', 4) ?? inlineField('chain')
-  const pair = provider !== undefined && model !== undefined
+  // A blank provider or model is not a concrete pair: only the group (a
+  // resolvable chain) can route it. A blank pair without a chain is invalid.
+  const pair = provider !== undefined && provider !== '' && model !== undefined && model !== ''
   if (pair && isGatedFree(provider, model)) failures.push(`agent-default-model names gated free model ${model}`)
-  const chained = chainId !== undefined && isResolvableChain(chainId, declared)
-  if (chainId !== undefined && !chained) failures.push(`a config still references unusable chain ${chainId}`)
+  const chained = chainId !== undefined && chainId !== '' && isResolvableChain(chainId, declared)
+  if (chainId !== undefined && chainId !== '' && !chained) failures.push(`a config still references unusable chain ${chainId}`)
   if (!pair && !chained) failures.push('agent-default-model names no resolvable target (provider+model or chain)')
 }
 

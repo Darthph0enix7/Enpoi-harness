@@ -16,7 +16,7 @@ import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
+import { liveDefaultModelOptions, type Agent, type AgentHandle, type DefaultModelSelectionSource } from '@deepseek-ai/dsh-agent'
 // Empty type imports carry the `agents`, `agentPresets`, `sessionTitle`, and
 // `session/event` merges read below.
 import type {} from '@deepseek-ai/dsh-agent'
@@ -29,6 +29,8 @@ import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import { KILO_MODEL_ID, KILO_ROUTE_ID } from './index.ts'
+import { resolveGroupRouteHead } from '@deepseek-ai/dsh-util-values'
 
 /** Checklist sections one investigation reports, in order, plus the write phase. */
 export const INVESTIGATION_STAGES = [
@@ -233,6 +235,60 @@ export interface InvestigationOptions {
   readonly timeoutMinutes: number
 }
 
+/**
+ * Resolve the route one investigation session starts on. A group-only default
+ * (blank provider/model) takes the group's first ready member at read time,
+ * skipping cooling routes; the frozen baseline pair answers only when no group
+ * service is mounted or the group has no members yet. The resolved route is
+ * never written back as a pin.
+ */
+function investigationRoute(
+  ctx: Context,
+  provider: string,
+  model: string,
+  chain: string | undefined,
+): { provider: string; model: string; chain?: string } {
+  if (provider !== '' && model !== '') {
+    return { provider, model, ...chain === undefined ? {} : { chain } }
+  }
+  const head = resolveGroupRouteHead(ctx, chain)
+  if (head !== undefined) {
+    return {
+      provider: head.provider,
+      model: head.model,
+      ...chain === undefined ? {} : { chain },
+    }
+  }
+  return {
+    provider: provider === '' ? KILO_ROUTE_ID : provider,
+    model: model === '' ? KILO_MODEL_ID : model,
+    ...chain === undefined ? {} : { chain },
+  }
+}
+
+/**
+ * Build the live Agent options for one investigation session. A blank
+ * provider/model with a chain follows the group's first ready member on every
+ * request and records the group intent; an explicit route stays concrete.
+ * @param ctx - context exposing the optional group/health services.
+ * @param options - investigation route options.
+ * @returns live Agent options.
+ */
+export function investigationAgentOptions(
+  ctx: Context,
+  options: { provider: string; model: string; chain?: string | undefined },
+): ReturnType<typeof liveDefaultModelOptions> {
+  const groupOnly = options.provider === '' && options.model === '' && options.chain !== undefined
+  const current = () => investigationRoute(ctx, options.provider, options.model, options.chain)
+  const source: DefaultModelSelectionSource = {
+    currentSelection: () => ({ ...current() }),
+    currentStoredSelection: () => groupOnly
+      ? { provider: '', model: '', chain: options.chain as string }
+      : { ...current() },
+  }
+  return liveDefaultModelOptions(ctx, source)
+}
+
 /** Normalize an abort reason into an Error without replacing a real one. */
 function abortError(reason: unknown): Error {
   return reason instanceof Error ? reason : new Error(String(reason))
@@ -364,11 +420,7 @@ export async function runSystemInvestigation(
       sessionId,
       signal,
       meta: { cwd: options.workspace, agentPreset: preset.id },
-      agentOptions: {
-        provider: options.provider,
-        model: options.model,
-        ...options.chain === undefined ? {} : { chain: options.chain },
-      },
+      agentOptions: investigationAgentOptions(options.ctx, options),
       setup: async (agentCtx) => {
         await presets.mount(agentCtx, preset.id)
       },

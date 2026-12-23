@@ -132,8 +132,9 @@ describe('cleanupRemovedRoute', () => {
     const [agentNs, agentOps] = [mutate.mock.calls[1]![0], mutate.mock.calls[1]![1]] as const
     expect(agentNs).toBe(AGENT_DEFAULT_MODEL_NS)
     expect(agentOps).toEqual([
-      { op: 'set', path: ['provider'], value: 'kilo' },
-      { op: 'set', path: ['model'], value: 'baidu/ernie-5.5-flash-preview:free' },
+      { op: 'set', path: ['provider'], value: '' },
+      { op: 'set', path: ['model'], value: '' },
+      { op: 'set', path: ['chain'], value: 'free' },
     ])
     const [subagentNs, subagentOps] = [mutate.mock.calls[2]![0], mutate.mock.calls[2]![1]] as const
     expect(subagentNs).toBe(SUBAGENT_MODEL_SELECTION_NS)
@@ -301,10 +302,16 @@ describe('route reference builders', () => {
     expect(buildOrchestrationPlan({ uiPreferences: { favorites: 'x', hiddenModels: 'x', providerOrder: 'x' } }, 'gone').ops).toEqual([])
     expect(buildAgentDefaultModelOps(null, 'gone', new Set())).toEqual([])
     expect(buildAgentDefaultModelOps({ provider: 'gone' }, 'gone', new Set())).toEqual([
-      { op: 'set', path: ['provider'], value: 'kilo' },
-      { op: 'set', path: ['model'], value: 'baidu/ernie-5.5-flash-preview:free' },
+      { op: 'set', path: ['provider'], value: '' },
+      { op: 'set', path: ['model'], value: '' },
+      { op: 'set', path: ['chain'], value: 'free' },
     ])
     expect(buildAgentDefaultModelOps({ provider: 'kept', chain: 'kept' }, 'gone', new Set())).toEqual([])
+    // A live group the owner named is kept; only provider/model blank.
+    expect(buildAgentDefaultModelOps({ provider: 'gone', model: 'm', chain: 'stable' }, 'gone', new Set())).toEqual([
+      { op: 'set', path: ['provider'], value: '' },
+      { op: 'set', path: ['model'], value: '' },
+    ])
     expect(buildSubagentSelectionOps(null, 'gone')).toEqual([])
     expect(buildSubagentSelectionOps({ allowedModels: [{ provider: 'kept', model: 'k' }] }, 'gone')).toEqual([])
     expect(buildSubagentSelectionOps({ enabled: false, allowedModels: [{ provider: 'gone', model: 'm' }] }, 'gone')).toEqual([

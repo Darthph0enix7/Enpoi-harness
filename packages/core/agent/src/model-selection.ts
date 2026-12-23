@@ -6,6 +6,7 @@ import type { LlmCallConfig } from '@deepseek-ai/dsh-llm'
 import type { Model, AgentOptions } from './runtime-types.ts'
 import type { ModelSelection } from './types.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { resolveGroupRouteHead } from '@deepseek-ai/dsh-util-values'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm/types'
 import type { Session, EpochHeader } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
@@ -74,6 +75,13 @@ function sameModelSelection(left: ModelSelection | null, right: ModelSelection |
     && sameRoute(left, right) && left.reasoningEffort === right.reasoningEffort)
 }
 
+/** Whether a selection names only a model group: blank provider and model plus a chain. */
+export function isGroupOnlySelection<
+  T extends { readonly provider?: string | undefined; readonly model?: string | undefined; readonly chain?: string | undefined },
+>(selection: T): selection is T & { readonly provider: ''; readonly model: ''; readonly chain: string } {
+  return selection.provider === '' && selection.model === '' && selection.chain !== undefined && selection.chain !== ''
+}
+
 /** Selection a recorded request used, omitting an effort the adapter defaulted. */
 function selectionOfHeader({ config, adapterDefaults }: EpochHeader): ModelSelection {
   const chain = (config as LlmCallConfig & { chain?: string }).chain
@@ -86,11 +94,14 @@ function selectionOfHeader({ config, adapterDefaults }: EpochHeader): ModelSelec
 }
 
 const selectionSchema = z.object({
-  provider: z.string().min(1),
-  model: z.string().min(1),
+  provider: z.string(),
+  model: z.string(),
   chain: z.string().min(1).exactOptional(),
   reasoningEffort: z.string().min(1).transform(brandString<ReasoningEffortId>).exactOptional(),
-}).nullable()
+}).refine(
+  value => (value.provider !== '' && value.model !== '') || (value.provider === '' && value.model === '' && value.chain !== undefined),
+  { message: 'provider and model must both be non-empty, or both blank with a chain' },
+).nullable()
 
 /**
  * Session selection fold: recorded selections become
@@ -107,6 +118,18 @@ export const modelSelectionProjectionDefinition: Required<ProjectionDefinition<'
     }
     if (event.type !== 'request/header') return state
     const lastUsed = selectionOfHeader(event.data.header)
+    // A group-only pending selection is satisfied by any request header that
+    // carries its chain; the group intent stays recorded instead of pinning
+    // the member that happened to answer.
+    if (state.pending !== null && isGroupOnlySelection(state.pending)
+      && lastUsed.chain === state.pending.chain) {
+      return { lastUsed: state.pending, pending: null }
+    }
+    // A session already on a group keeps that intent across every later header.
+    if (state.pending === null && state.lastUsed !== null && isGroupOnlySelection(state.lastUsed)
+      && lastUsed.chain === state.lastUsed.chain) {
+      return state
+    }
     const pending = sameModelSelection(state.pending, lastUsed) ? null : state.pending
     return sameModelSelection(state.lastUsed, lastUsed) && pending === state.pending ? state : { lastUsed, pending }
   },
@@ -114,6 +137,74 @@ export const modelSelectionProjectionDefinition: Required<ProjectionDefinition<'
     viewSchema: z.object({ lastUsed: selectionSchema, next: selectionSchema }),
     view: state => ({ lastUsed: state.lastUsed, next: state.pending ?? state.lastUsed }),
   },
+}
+
+/** A default-model service exposing the live selection and its stored form. */
+export interface DefaultModelSelectionSource {
+  /** Resolve the live default selection (current head, group id, effort). */
+  currentSelection(): ModelSelection
+  /** Read the stored default selection without resolving a group member. */
+  currentStoredSelection?(): ModelSelection
+}
+
+/** Minimal context exposing optional services for the live group resolver. */
+export interface LiveModelOptionsContext {
+  /** Read one service by name. */
+  get: (name: string) => unknown
+}
+
+/**
+ * Build live Agent options from a default-model source. The returned getters
+ * follow the source on every read, a stored group-only default supplies the
+ * durable group intent recorded at the first request, and the resolver picks
+ * the group's first ready member (skipping cooling routes) with the live
+ * default as fallback. Entry points use this one helper instead of spreading a
+ * selection resolved once.
+ * @param ctx - context exposing the optional `modelChains` and `llm` services.
+ * @param source - default-model service (or an equivalent live source).
+ * @returns AgentOptions with live route getters, group intent, and resolver.
+ */
+export function liveDefaultModelOptions(
+  ctx: LiveModelOptionsContext,
+  source: DefaultModelSelectionSource,
+): AgentOptions {
+  // Read once at construction so the default route is validated immediately;
+  // the getters stay live for later reads.
+  void source.currentSelection()
+  return {
+    get provider() { return source.currentSelection().provider },
+    get model() { return source.currentSelection().model },
+    get chain() { return source.currentSelection().chain },
+    get reasoningEffort() { return source.currentSelection().reasoningEffort },
+    groupIntent: () => {
+      const stored = source.currentStoredSelection?.()
+      if (stored === undefined || !isGroupOnlySelection(stored)) return null
+      return {
+        provider: '',
+        model: '',
+        chain: stored.chain,
+        ...stored.reasoningEffort === undefined ? {} : { reasoningEffort: stored.reasoningEffort },
+      }
+    },
+    resolveGroupHead: (chain: string) => {
+      const head = resolveGroupRouteHead(ctx, chain)
+      if (head !== undefined) {
+        return {
+          provider: head.provider,
+          model: head.model,
+          ...head.effort === undefined ? {} : { reasoningEffort: brandString<ReasoningEffortId>(head.effort) },
+        }
+      }
+      const fallback = source.currentSelection()
+      if (fallback.provider === '' || fallback.model === '') return undefined
+      return {
+        provider: fallback.provider,
+        model: fallback.model,
+        ...fallback.chain === undefined ? {} : { chain: fallback.chain },
+        ...fallback.reasoningEffort === undefined ? {} : { reasoningEffort: fallback.reasoningEffort },
+      }
+    },
+  }
 }
 
 /**
@@ -131,9 +222,34 @@ export class AgentModel implements Model {
 
   current(): Readonly<ModelSelection> | undefined {
     const recorded = this.recordedSelection()
-    if (recorded !== null) return { ...recorded }
+    if (recorded !== null) {
+      if (isGroupOnlySelection(recorded)) {
+        const head = this.options.resolveGroupHead?.(recorded.chain as string)
+        if (head !== undefined) {
+          return toSelection(
+            head.provider,
+            head.model,
+            recorded.reasoningEffort,
+            head.chain ?? recorded.chain,
+          )
+        }
+        const { provider, model, reasoningEffort } = this.options
+        if (provider && model) {
+          return toSelection(provider, model, recorded.reasoningEffort ?? reasoningEffort, recorded.chain)
+        }
+        return undefined
+      }
+      return { ...recorded }
+    }
     const { provider, model, reasoningEffort, chain } = this.options
-    return provider && model ? toSelection(provider, model, reasoningEffort, chain) : undefined
+    if (provider && model) return toSelection(provider, model, reasoningEffort, chain)
+    if ((provider === '' || provider === undefined) && (model === '' || model === undefined) && chain !== undefined) {
+      const head = this.options.resolveGroupHead?.(chain)
+      if (head !== undefined) {
+        return toSelection(head.provider, head.model, reasoningEffort, head.chain ?? chain)
+      }
+    }
+    return undefined
   }
 
   select(selection: Readonly<ModelSelection>): void {
@@ -144,9 +260,33 @@ export class AgentModel implements Model {
     )
   }
 
-  private recordedSelection(): ModelSelection | null {
+  /**
+   * Read the durable recorded selection (pending or last used) from the
+   * model-selection projection, without resolving a group member.
+   * @returns the recorded selection, or null when none exists.
+   */
+  recordedSelection(): ModelSelection | null {
     const state = this.readState()
     return state.pending ?? state.lastUsed
+  }
+
+  /**
+   * Read the durable group-only intent for this Agent: a recorded group-only
+   * selection, or the stored default group intent supplied by the entry point
+   * before any selection is recorded. A named member pick returns null.
+   * @returns the group-only selection to record at the first request, or null.
+   */
+  groupSelection(): ModelSelection | null {
+    const recorded = this.recordedSelection()
+    if (recorded !== null) return isGroupOnlySelection(recorded) ? recorded : null
+    const intent = this.options.groupIntent?.()
+    if (intent === undefined || intent === null || !isGroupOnlySelection(intent)) return null
+    return {
+      provider: '',
+      model: '',
+      chain: intent.chain,
+      ...intent.reasoningEffort === undefined ? {} : { reasoningEffort: intent.reasoningEffort },
+    }
   }
 }
 

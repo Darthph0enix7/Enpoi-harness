@@ -31,7 +31,7 @@ import {
   INVESTIGATION_STAGES, investigationWorkspacePath, runSystemInvestigation,
   type InvestigationOutcome, type InvestigationStage,
 } from './investigation.ts'
-import { KILO_FREE_CHAIN_ID, KILO_MODEL_ID, KILO_ROUTE_ID } from './index.ts'
+import { KILO_FREE_CHAIN_ID } from './index.ts'
 
 /** Route prefix this plugin owns. */
 export const ANALYSIS_ROUTE = '/system-analysis'
@@ -296,11 +296,11 @@ export interface AnalysisConfig {
 export const Config: z<AnalysisConfig> = z.object({
   routes: z.boolean().default(true),
   preset: z.string().default('sysadmin'),
-  // The analysis rides the same free default the first-run seed writes: the
-  // measured working free model as the first attempt, and the shipped `free`
-  // group behind it, so an opt-in run is as resilient as the chat default.
-  provider: z.string().default(KILO_ROUTE_ID),
-  model: z.string().default(KILO_MODEL_ID),
+  // The analysis defaults to the shipped `free` model group, so the group
+  // decides which member serves the run; a concrete provider/model remains an
+  // operator override.
+  provider: z.string().default(''),
+  model: z.string().default(''),
   chain: z.string().default(KILO_FREE_CHAIN_ID),
   // The investigation is read-only toward the host; the system-analysis preset
   // confines writes to its own scratch workspace and raises no approval prompt, so the unattended run cannot stall.

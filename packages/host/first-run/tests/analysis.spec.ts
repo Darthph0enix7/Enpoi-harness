@@ -13,18 +13,17 @@ describe('analysis plugin config', () => {
     expect(Config({} as AnalysisConfig)).toMatchObject({ permissionPreset: 'system-analysis' })
   })
 
-  it('routes the investigation on the same free default as the chat seed', () => {
-    // Primary is the measured working free model; the shipped `free` group is
-    // the fallback, so the opt-in run is as resilient as the session default.
+  it('routes the investigation on the shipped free model group by default', () => {
     expect(Config({} as AnalysisConfig)).toMatchObject({
       preset: 'sysadmin',
-      provider: KILO_ROUTE_ID,
-      model: KILO_MODEL_ID,
+      provider: '',
+      model: '',
       chain: KILO_FREE_CHAIN_ID,
       timeoutMinutes: 15,
       routes: true,
     })
     expect(KILO_MODEL_ID).toBe('baidu/ernie-5.5-flash-preview:free')
+    expect(KILO_ROUTE_ID).toBe('kilo')
   })
 })
 

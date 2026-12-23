@@ -12,6 +12,7 @@ import { homedir, tmpdir } from "node:os";
 import { openMemoryDb } from "dsh-enpoi-memory";
 import { makePipeline } from "dsh-enpoi-memory";
 import { readCatalogRouteState, readOrchestrationDocument } from "dsh-enpoi-contracts";
+import { coolingRouteKeysOf, orderGroupRouteLinks } from "@deepseek-ai/dsh-util-values";
 import { join } from "node:path";
 import Schema from "@deepseek-ai/schemastery";
 
@@ -4687,9 +4688,13 @@ function v2Brief(session) {
   ].join("\n");
 }
 var DEFAULT_KEEPER_ROUTE = {
-  provider: "kilo",
-  model: "baidu/ernie-5.5-flash-preview:free",
+  provider: "",
+  model: "",
   chain: "free"
+};
+var KEEPER_BASELINE_ROUTE = {
+  provider: "kilo",
+  model: "baidu/ernie-5.5-flash-preview:free"
 };
 var Config = Schema.object({
   provider: live(Schema.string().default(DEFAULT_KEEPER_ROUTE.provider)),
@@ -4908,6 +4913,13 @@ function reportStaleKeeperRoute(ctx, message) {
   } catch {
   }
 }
+function chainLinksOrdered(ctx, links) {
+  return orderGroupRouteLinks(links, coolingRouteKeysOf(ctx)).map((link) => ({
+    provider: link.provider,
+    model: link.model,
+    ...link.effort === void 0 ? {} : { effort: link.effort }
+  }));
+}
 function resolveKeeperRoute(ctx, config) {
   config = plainConfig(config);
   const fallback = config.fallbackProvider !== void 0 && config.fallbackModel !== void 0 ? { fallbackProvider: config.fallbackProvider, fallbackModel: config.fallbackModel } : {};
@@ -4917,28 +4929,37 @@ function resolveKeeperRoute(ctx, config) {
     const entry = doc?.personas?.["keeper"];
     const chain = resolveChainSnapshot(ctx, entry?.chain);
     if (chain !== void 0) {
-      let active2 = entry !== void 0 && entry.provider && entry.model ? {
-        provider: entry.provider,
-        model: entry.model,
-        ...entry.reasoningEffort ? { effort: entry.reasoningEffort } : {}
-      } : { ...chain.links[0] };
-      const activeState = entry !== void 0 && entry.provider && entry.model ? readCatalogRouteState(settings, entry.provider, entry.model) : "available";
-      if (activeState === "missing" || activeState === "deprecated") {
-        const next = chain.links[0];
-        if (next !== void 0) {
-          reportStaleKeeperRoute(ctx, `keeper route "${active2.provider}/${active2.model}" is stale (${activeState === "deprecated" ? "deprecated in the live catalogue" : "not in the live catalogue"}); falling through to chain "${chain.id}" member "${next.provider}/${next.model}"`);
-          active2 = { ...next };
+      const ordered = chainLinksOrdered(ctx, chain.links);
+      let active;
+      if (entry !== void 0 && entry.provider && entry.model) {
+        const linkEffort = ordered.find((link) => link.provider === entry.provider && link.model === entry.model)?.effort;
+        const effort = entry.reasoningEffort ?? linkEffort;
+        active = {
+          provider: entry.provider,
+          model: entry.model,
+          ...effort !== void 0 ? { effort } : {}
+        };
+        const activeState = readCatalogRouteState(settings, entry.provider, entry.model);
+        if (activeState === "missing" || activeState === "deprecated") {
+          const next = ordered[0];
+          if (next !== void 0) {
+            reportStaleKeeperRoute(ctx, `keeper route "${active.provider}/${active.model}" is stale (${activeState === "deprecated" ? "deprecated in the live catalogue" : "not in the live catalogue"}); falling through to chain "${chain.id}" member "${next.provider}/${next.model}"`);
+            active = { ...next };
+          }
         }
+      } else {
+        const head = ordered[0];
+        active = entry?.reasoningEffort !== void 0 ? { ...head, effort: entry.reasoningEffort } : head;
       }
       const links = [
-        active2,
-        ...chain.links.filter((link) => !(link.provider === active2.provider && link.model === active2.model))
+        active,
+        ...ordered.filter((link) => !(link.provider === active.provider && link.model === active.model))
       ];
       return {
-        provider: active2.provider,
-        model: active2.model,
+        provider: active.provider,
+        model: active.model,
         ...fallback,
-        ...active2.effort ? { reasoningEffort: active2.effort } : {},
+        ...active.effort ? { reasoningEffort: active.effort } : {},
         chainId: chain.id,
         chainLinks: links
       };
@@ -4957,32 +4978,41 @@ function resolveKeeperRoute(ctx, config) {
     }
   } catch {
   }
+  const configChain = resolveChainSnapshot(ctx, config.chain);
+  if (configChain !== void 0) {
+    const ordered = chainLinksOrdered(ctx, configChain.links);
+    const head = ordered[0];
+    const configLink = config.provider !== void 0 && config.provider !== "" && config.model !== void 0 && config.model !== "" ? ordered.find((link) => link.provider === config.provider && link.model === config.model) : void 0;
+    const configEffort = configLink?.effort ?? head.effort;
+    const active = config.provider !== void 0 && config.provider !== "" && config.model !== void 0 && config.model !== "" ? {
+      provider: config.provider,
+      model: config.model,
+      ...configEffort === void 0 ? {} : { effort: configEffort }
+    } : head;
+    const links = [
+      active,
+      ...ordered.filter((link) => !(link.provider === active.provider && link.model === active.model))
+    ];
+    return {
+      provider: active.provider,
+      model: active.model,
+      ...fallback,
+      ...active.effort ? { reasoningEffort: active.effort } : {},
+      chainId: configChain.id,
+      chainLinks: links
+    };
+  }
   let provider = config.provider ?? DEFAULT_KEEPER_ROUTE.provider;
   let model = config.model ?? DEFAULT_KEEPER_ROUTE.model;
-  const configChain = resolveChainSnapshot(ctx, config.chain);
+  if (provider === "" || model === "") {
+    provider = KEEPER_BASELINE_ROUTE.provider;
+    model = KEEPER_BASELINE_ROUTE.model;
+  }
   const configState = readCatalogRouteState(settings, provider, model);
   if (configState === "missing" || configState === "deprecated") {
-    const next = configChain?.links[0];
-    if (next !== void 0) {
-      reportStaleKeeperRoute(ctx, `keeper default route "${provider}/${model}" is stale (${configState === "deprecated" ? "deprecated in the live catalogue" : "not in the live catalogue"}); falling through to chain "${configChain?.id ?? config.chain ?? ""}" member "${next.provider}/${next.model}"`);
-      provider = next.provider;
-      model = next.model;
-    } else {
-      reportStaleKeeperRoute(ctx, `keeper default route "${provider}/${model}" is stale (${configState === "deprecated" ? "deprecated in the live catalogue" : "not in the live catalogue"}); no ready chain member, keeping the configured route`);
-    }
+    reportStaleKeeperRoute(ctx, `keeper default route "${provider}/${model}" is stale (${configState === "deprecated" ? "deprecated in the live catalogue" : "not in the live catalogue"}); no ready chain member, keeping the configured route`);
   }
-  if (configChain === void 0) return { provider, model, ...fallback };
-  const active = { provider, model };
-  return {
-    provider,
-    model,
-    ...fallback,
-    chainId: configChain.id,
-    chainLinks: [
-      active,
-      ...configChain.links.filter((link) => !(link.provider === provider && link.model === model))
-    ]
-  };
+  return { provider, model, ...fallback };
 }
 function keeperAttempts(route) {
   if (route.chainLinks !== void 0 && route.chainLinks.length > 0) {
@@ -6870,6 +6900,7 @@ export {
   CheckpointService,
   Config,
   DEFAULT_KEEPER_ROUTE,
+  KEEPER_BASELINE_ROUTE,
   KEEPER_CACHE_CAP,
   KEEPER_COMPACTION_HYDRATE_EVENTS,
   KEEPER_COMPACTION_ID_MEMORY,

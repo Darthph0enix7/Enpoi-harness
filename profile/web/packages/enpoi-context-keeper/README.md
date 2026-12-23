@@ -34,7 +34,8 @@ Every field is a live-editable `.volatile()` value; `enpoi-orchestration.paramet
 
 | Field | Default | Meaning |
 |---|---:|---|
-| `provider` / `model` | `kilo` / `baidu/ernie-5.5-flash-preview:free` | Primary keeper route |
+| `provider` / `model` | empty | Concrete override; empty lets the model group decide |
+| `chain` | `free` | Model group whose ordered links serve keeper wakes; the group decides which member answers |
 | `fallbackProvider` / `fallbackModel` | absent | Optional second route; both must be set |
 | `leaseMs` | 45000 | Bound on one wake |
 | `maxInputEvents` | 80 | Active-surface events retained in one framed input |
@@ -47,6 +48,8 @@ Every field is a live-editable `.volatile()` value; `enpoi-orchestration.paramet
 | `checkpointStaleEvents` | 12 | Structural events before a staleness-floor refresh |
 | `checkpointStaleHours` | 24 | Hours before a staleness-floor refresh |
 | `checkpointMaxChars` | 2400 | Complete emitted checkpoint block bound, validated 256–12000 |
+
+An owner-named member starts the pass (its `reasoningEffort`, when set, applies) and the group's remaining links wrap around it. A group-only row starts at the group's first ready member and still applies any `reasoningEffort` set on the row.
 
 The keeper can be disabled through `enpoi-orchestration.capabilities.tools.keeper`; when disabled, prose distillation, claims extraction, and checkpoint refreshes are skipped.
 

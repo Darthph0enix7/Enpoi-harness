@@ -169,16 +169,16 @@ describe('fresh-home boot composition', () => {
     expect(seedOutcome).toBe('seeded')
     const providers = (seeded['llm-pi-ai'] as { providers?: Record<string, { keyless?: boolean }> } | undefined)?.providers
     expect(providers?.[KILO_ROUTE_ID]?.keyless).toBe(true)
-    // The measured working free model is the first attempt; the shipped free
-    // group is the fallback rung behind it.
+    // The stored default names only the shipped free model group; the group
+    // decides which member serves each request.
     expect(seeded['agent-default-model']).toEqual({
-      provider: KILO_ROUTE_ID,
-      model: KILO_MODEL_ID,
+      provider: '',
+      model: '',
       chain: KILO_FREE_CHAIN_ID,
     })
   })
 
-  it('seeds the keeper/compaction personas onto the Kilo route (never the template)', () => {
+  it('seeds the keeper/compaction personas onto the free model group (never the template)', () => {
     // The tracked template carries no personas: they name a provider, so they
     // are route state the first-run seed writes once per home.
     expect(patchText).not.toContain('personas:')
@@ -189,8 +189,8 @@ describe('fresh-home boot composition', () => {
     expect(Object.keys(personas ?? {}).sort()).toEqual(['compaction', 'keeper'])
     for (const [id, entry] of Object.entries(personas ?? {})) {
       expect(entry, `persona ${id}`).toEqual({
-        provider: KILO_ROUTE_ID,
-        model: KILO_MODEL_ID,
+        provider: '',
+        model: '',
         chain: KILO_FREE_CHAIN_ID,
       })
     }
@@ -213,8 +213,8 @@ describe('fresh-home boot composition', () => {
     // defaults below are what a fresh boot runs with.
     expect(document.capabilities).toBeUndefined()
     expect(document.personas).toEqual({
-      keeper: { provider: KILO_ROUTE_ID, model: KILO_MODEL_ID, chain: KILO_FREE_CHAIN_ID },
-      compaction: { provider: KILO_ROUTE_ID, model: KILO_MODEL_ID, chain: KILO_FREE_CHAIN_ID },
+      keeper: { provider: '', model: '', chain: KILO_FREE_CHAIN_ID },
+      compaction: { provider: '', model: '', chain: KILO_FREE_CHAIN_ID },
     })
     const registry = listRoleRegistry({ describe: () => [{ ns: 'enpoi-orchestration', value: document }] })
     expect(Object.keys(registry).sort()).toEqual(['designer', 'explorer', 'fixer', 'librarian', 'oracle'])

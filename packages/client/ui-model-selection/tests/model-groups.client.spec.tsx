@@ -137,8 +137,8 @@ describe('ModelSelect groups section', () => {
 
     await waitFor(() => {
       expect(select).toHaveBeenCalledWith({
-        provider: 'antigravity',
-        model: 'gemini-3.8-flash-tiered',
+        provider: '',
+        model: '',
         chain: 'stable',
       })
     })
@@ -166,7 +166,7 @@ describe('ModelSelect groups section', () => {
     fireEvent.click(trigger())
     expect(concreteRow().closest('[data-model-selected]')).not.toBeNull()
     fireEvent.click(screen.getByRole('button', { name: stable }))
-    expect(select).toHaveBeenLastCalledWith({ ...concrete, chain: 'stable' })
+    expect(select).toHaveBeenLastCalledWith({ provider: '', model: '', chain: 'stable' })
 
     fireEvent.click(trigger())
     expect(row(stable).hasAttribute('data-model-selected')).toBe(true)
@@ -176,7 +176,7 @@ describe('ModelSelect groups section', () => {
 
     fireEvent.click(trigger())
     fireEvent.click(screen.getByRole('button', { name: backup }))
-    expect(select).toHaveBeenLastCalledWith({ ...concrete, chain: 'backup' })
+    expect(select).toHaveBeenLastCalledWith({ provider: '', model: '', chain: 'backup' })
 
     fireEvent.click(trigger())
     expect(row(backup).hasAttribute('data-model-selected')).toBe(true)
@@ -222,7 +222,7 @@ describe('ModelSelect groups section', () => {
     expect(fetchMock.mock.calls.some(call => String(call[0]).includes('settings.describe') && !String(call[0]).includes('describeArtifact'))).toBe(false)
   })
 
-  it('carries the head link effort into a group assignment selection', async () => {
+  it('stores a group assignment without the head link effort', async () => {
     await seed({
       boosted: artifactGroup('boosted', {
         label: 'Boosted',
@@ -244,13 +244,12 @@ describe('ModelSelect groups section', () => {
     fireEvent.change(screen.getByPlaceholderText(t('search.placeholder')), { target: { value: 'boosted' } })
     fireEvent.click(await screen.findByText('Boosted'))
 
-    // The runtime applies the head link's effort to this route; the recorded
-    // selection must name it so the logged request header matches.
+    // A group pick stores no effort; the head link's effort applies only when
+    // that member serves the request.
     await waitFor(() => {
       expect(select).toHaveBeenCalledWith({
-        provider: 'antigravity',
-        model: 'gemini-3.8-flash-tiered',
-        reasoningEffort: 'high',
+        provider: '',
+        model: '',
         chain: 'boosted',
       })
     })
@@ -298,7 +297,7 @@ describe('ModelSelect groups section', () => {
     fireEvent.click(row)
 
     await waitFor(() => {
-      expect(select).toHaveBeenCalledWith({ provider: 'groq', model: 'free-tool', chain: 'free' })
+      expect(select).toHaveBeenCalledWith({ provider: '', model: '', chain: 'free' })
     })
   })
 
@@ -417,5 +416,59 @@ describe('ModelSelect groups section', () => {
     expect(effort!.textContent).toContain('High')
     // The chain stays the visible route label; only the effort ladder is borrowed.
     expect(screen.getByRole('button', { name: /Free/ })).toBeTruthy()
+  })
+
+  it('shows and changes the effort menu for a group-only selection, keeping the group', async () => {
+    await seed({
+      free: artifactGroup('free', {
+        label: 'Free',
+        links: [{ provider: 'kilo', model: 'head/free' }],
+        members: [{ provider: 'kilo', model: 'head/free' }],
+        source: 'builtin',
+      }),
+    })
+    const select = vi.fn(async () => ({ ok: true as const, value: undefined }))
+    render(<ModelSelect
+      locked={false}
+      available
+      directory={createSnapshotStore<ModelDirectoryState>({
+        current: { provider: '', model: '', chain: 'free' },
+        routable: true,
+        groups: [{
+          id: 'kilo',
+          name: 'Kilo',
+          models: [{
+            id: 'head/free',
+            name: 'Head Free',
+            reasoning: {
+              efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }],
+              defaultEffort: 'high',
+            },
+          }],
+        }],
+        failures: [],
+        pending: null,
+        status: 'ready',
+        error: null,
+      })}
+      load={vi.fn()}
+      select={select}
+      t={t}
+    />)
+
+    const effort = document.querySelector('[data-effort-trigger]')
+    expect(effort).not.toBeNull()
+    expect(effort!.textContent).toContain('High')
+    expect(screen.getByRole('button', { name: /Free/ })).toBeTruthy()
+    fireEvent.click(effort!)
+    fireEvent.click(await screen.findByText('Low'))
+    await waitFor(() => {
+      expect(select).toHaveBeenCalledWith({
+        provider: '',
+        model: '',
+        chain: 'free',
+        reasoningEffort: 'low',
+      })
+    })
   })
 })

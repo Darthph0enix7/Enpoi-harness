@@ -32,7 +32,7 @@ import type {
   ReasoningEffortId,
 } from '@deepseek-ai/dsh-llm'
 import { deadline, MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
-import { assertNever, deepFreeze } from '@deepseek-ai/dsh-util-values'
+import { assertNever, deepFreeze, resolveGroupRouteHead } from '@deepseek-ai/dsh-util-values'
 import type { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionTitleProviderId } from '@deepseek-ai/dsh-session-title/types'
 import type {
@@ -194,14 +194,33 @@ export interface SessionTitleLlmResponse {
   readonly usage?: import('@deepseek-ai/dsh-llm').TokenUsage
 }
 
-/** Resolve the explicit pair or the exact route captured from `request/header`. */
+/**
+ * First ready member of a model group, skipping cooling routes. Read live from
+ * the optional `modelChains` registry; a missing service, unknown group, or
+ * empty group answers undefined.
+ */
+function groupHead(
+  ctx: Context,
+  chain: string,
+): { provider: string; model: string; effort?: string } | undefined {
+  return resolveGroupRouteHead(ctx, chain)
+}
+
+/**
+ * Resolve the explicit pair, the configured group's first ready member, or the
+ * exact route captured from `request/header` as the last resort.
+ */
 function resolveRoute(
+  ctx: Context,
   config: ResolvedSessionTitleLlmConfig,
+  chain: string,
   request: SessionTitleProviderRequest,
 ): SessionTitleModelIdentity {
   if (config.provider !== undefined && config.model !== undefined) {
     return { provider: config.provider, model: config.model }
   }
+  const head = groupHead(ctx, chain)
+  if (head !== undefined) return { provider: head.provider, model: head.model }
   if (request.route === undefined) {
     throw new Error('session-title-llm: no logged request route is available; configure provider and model together')
   }
@@ -272,13 +291,10 @@ export async function executeSessionTitleLlm(
   if (inputBytes > config.maxInputBytes) {
     throw new Error(`session-title-llm: input is ${inputBytes} bytes, exceeding maxInputBytes ${config.maxInputBytes}`)
   }
-  const route = resolveRoute(config, request)
-  // The auxiliary title request is still a model call: it rides the same
-  // group as the conversation (or the shipped free group when the session has
-  // no route yet), so a shared-pool 429 fails over instead of losing the title.
-  const headerChain = (request.session.requestHeader()?.config as { chain?: unknown } | undefined)?.chain
-  const chain = config.chain
-    ?? (typeof headerChain === 'string' && headerChain.length > 0 ? headerChain : 'free')
+  // Titles default to the shipped `free` model group so the group decides
+  // which member serves the call; a configured `chain` stays configurable.
+  const chain = config.chain ?? 'free'
+  const route = resolveRoute(ctx, config, chain, request)
   const messages: Message[] = [createUserMessage({
     content: [{ type: 'text', text: prepared.input }],
     source: { kind: 'dsh-session-title-llm' },

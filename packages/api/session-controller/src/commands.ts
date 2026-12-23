@@ -4,11 +4,18 @@ import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { continuationProjectionDefinition, type ContinuationState } from './continuation.ts'
 
 import { modelAvailable } from './catalog.ts'
+import { resolveGroupRouteHead } from '@deepseek-ai/dsh-util-values'
+
+const resolveChainHead = (ctx: Context, chain: string): { provider: string; model: string } | undefined => {
+  const head = resolveGroupRouteHead(ctx, chain)
+  return head === undefined ? undefined : { provider: head.provider, model: head.model }
+}
+
 import { randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { Agent, ModelSelection as AgentModelSelection } from '@deepseek-ai/dsh-agent'
+import { isGroupOnlySelection, type Agent, type ModelSelection as AgentModelSelection } from '@deepseek-ai/dsh-agent'
 import { AttachmentError, canonicalDurablePromptParts } from '@deepseek-ai/dsh-attachment'
 import type {
   AttachmentAdmissionPart, ImageAttachmentRef,
@@ -433,26 +440,64 @@ export class SessionCommandController {
     const agent = await this.resolveAgent(request.sessionId)
     return this.agents.serializeImageAdmission(agent, async () => {
       try {
-        await this.requireModel(request)
-        const resolved = await this.ctx.llm.resolveCallConfig({
-          provider: request.provider,
-          model: request.model,
-          ...(request.reasoningEffort === undefined
-            ? {}
-            : { reasoningEffort: ReasoningEffortId(request.reasoningEffort) }),
-        })
         // An empty group id is an absent assignment, never a durable value no
         // group registry can resolve.
         const chain = request.chain === undefined || request.chain.trim() === ''
           ? undefined
           : request.chain
-        const selected: AgentModelSelection = {
-          provider: resolved.provider,
-          model: resolved.model,
-          ...(chain === undefined ? {} : { chain }),
-          ...(resolved.reasoningEffort === undefined
+        // A half-blank route is neither a concrete model nor a group pick.
+        if ((request.provider === '') !== (request.model === '')) {
+          throw new RemoteError(
+            'gateway/bad-request',
+            'provider and model must both be set, or both be blank with a chain',
+            {},
+          )
+        }
+        const groupOnly = isGroupOnlySelection({ provider: request.provider, model: request.model, chain })
+        if (request.provider === '' && request.model === '' && !groupOnly) {
+          throw new RemoteError(
+            'gateway/bad-request',
+            'a blank provider and model needs a model group chain',
+            {},
+          )
+        }
+        // A group-only selection (blank provider/model) resolves its first
+        // ready member live; the group id stays carried so the runtime wraps
+        // the whole group around the start point.
+        let requestProvider = request.provider
+        let requestModel = request.model
+        if (groupOnly) {
+          const head = resolveChainHead(this.ctx, chain as string)
+          if (head !== undefined) {
+            requestProvider = head.provider
+            requestModel = head.model
+          }
+        }
+        await this.requireModel({ provider: requestProvider, model: requestModel })
+        if (groupOnly && request.reasoningEffort !== undefined) {
+          await this.requireGroupEffort(chain as string, ReasoningEffortId(request.reasoningEffort))
+        }
+        const resolved = await this.ctx.llm.resolveCallConfig({
+          provider: requestProvider,
+          model: requestModel,
+          // A group pick's effort is validated across every member; the start
+          // member's own default is not stored or used to reject the pick.
+          ...(request.reasoningEffort === undefined || groupOnly
             ? {}
-            : { reasoningEffort: resolved.reasoningEffort }),
+            : { reasoningEffort: ReasoningEffortId(request.reasoningEffort) }),
+        })
+        // A group pick is stored group-only: blank provider and model plus the
+        // group id, so the group decides each request. It stores no effort
+        // unless the operator chose one; the resolved model's default belongs
+        // to that member, not to the group. A member pick keeps its concrete
+        // route.
+        const selected: AgentModelSelection = {
+          provider: groupOnly ? '' : resolved.provider,
+          model: groupOnly ? '' : resolved.model,
+          ...(chain === undefined ? {} : { chain }),
+          ...(groupOnly
+            ? request.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(request.reasoningEffort) }
+            : resolved.reasoningEffort === undefined ? {} : { reasoningEffort: resolved.reasoningEffort }),
         }
         this.agents.selectForNextRequest(agent, selected)
         if (request.persistDefault !== false) {
@@ -556,7 +601,6 @@ export class SessionCommandController {
     const childId = brandString<SessionId>(`session-${randomUUID()}`)
     const composition = await this.agents.composeAgent(this.agents.presetForObservation(source))
     try {
-      const { provider, model, chain } = this.ctx.agentDefaultModel.currentSelection()
       await this.ctx.agents.create({
         sessionId: childId,
         seed,
@@ -569,7 +613,7 @@ export class SessionCommandController {
             ? {}
             : { agentPreset: composition.agentPreset }),
         },
-        agentOptions: { provider, model, ...chain === undefined ? {} : { chain } },
+        agentOptions: this.agents.agentOptions(),
         setup: composition.setup,
       })
     } catch (error) {
@@ -796,6 +840,34 @@ export class SessionCommandController {
       return { accepted: true }
     }
     return hasImage ? this.agents.serializeImageAdmission(agent, admit) : admit()
+  }
+
+  /**
+   * Accept an operator-chosen effort when any member of the model group
+   * offers it; reject clearly when no member does.
+   * @param chain - model-group id.
+   * @param effort - operator-chosen reasoning effort.
+   */
+  private async requireGroupEffort(chain: string, effort: ReasoningEffortId): Promise<void> {
+    const registry = this.ctx.get('modelChains') as {
+      resolve?: (id: string) => { links?: ReadonlyArray<{ provider?: unknown; model?: unknown }> } | undefined
+    } | undefined
+    const links = registry?.resolve?.(chain)?.links ?? []
+    for (const link of links) {
+      if (typeof link.provider !== 'string' || link.provider === ''
+        || typeof link.model !== 'string' || link.model === '') continue
+      try {
+        const info = await this.ctx.llm.resolveModelInfo(link.provider, link.model)
+        if (info.reasoning?.efforts.some(level => level.id === effort) === true) return
+      } catch {
+        // A member whose metadata is unavailable cannot be confirmed; others may.
+      }
+    }
+    throw new RemoteError(
+      'session/model-unavailable',
+      `no member of model group "${chain}" offers reasoning effort "${effort}"`,
+      { provider: '', model: '' },
+    )
   }
 
   private async requireModel(selection: Pick<AgentModelSelection, 'provider' | 'model'>): Promise<void> {

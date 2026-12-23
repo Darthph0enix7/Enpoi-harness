@@ -10,6 +10,8 @@ import type {
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import { isGroupOnlySelection, liveDefaultModelOptions, type DefaultModelSelectionSource } from '@deepseek-ai/dsh-agent'
+import { resolveGroupRouteHead } from '@deepseek-ai/dsh-util-values'
 import type { SessionInspection } from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -352,14 +354,51 @@ export class ApiSessionAgentController {
       ? undefined
       : agentModelSelection(projectionState.pending)
     const defaultModel = this.ctx.agentDefaultModel
+    const ctx = this.ctx
+    // A group-only selection resolves its first ready member live on every
+    // read, so a session on a group lets the group decide each request.
+    // One shared group rule for a Session selection and for AgentModel: a
+    // live ready member wins; when no member resolves (no group service, cold
+    // catalogue, deleted or disabled group) the live default answers, never a
+    // blank route. The fallback is read on demand and never stored.
+    const fallbackSelection = (): AgentModelSelection => {
+      const fallback = defaultModel.currentSelection()
+      return {
+        provider: fallback.provider,
+        model: fallback.model,
+        ...(fallback.chain === undefined ? {} : { chain: fallback.chain }),
+        ...(fallback.reasoningEffort === undefined ? {} : { reasoningEffort: fallback.reasoningEffort }),
+      }
+    }
+    const resolveInstalled = (selection: AgentModelSelection): AgentModelSelection => {
+      if (isGroupOnlySelection(selection)) {
+        const head = resolveGroupRouteHead(ctx, selection.chain)
+        if (head !== undefined) {
+          return {
+            provider: head.provider,
+            model: head.model,
+            chain: selection.chain,
+            ...(selection.reasoningEffort === undefined
+              ? head.effort === undefined ? {} : { reasoningEffort: ReasoningEffortId(head.effort) }
+              : { reasoningEffort: selection.reasoningEffort }),
+          }
+        }
+        const fallback = fallbackSelection()
+        if (fallback.provider !== '' && fallback.model !== '') return fallback
+      }
+      return selection
+    }
     const selection: InstalledSelection = {
       get current(): AgentModelSelection {
-        if (picked !== undefined) return picked
+        if (picked !== undefined) return resolveInstalled(picked)
+        const state = ctx.sessionProjections.stateOf(agent.session, 'modelSelection') as ModelSelectionProjectionState | undefined
+        const durable = state?.lastUsed
+        if (durable !== undefined && durable !== null) return resolveInstalled(agentModelSelection(durable))
         const loggedHeader = agent.session.requestHeader()
         if (loggedHeader === undefined) return defaultModel.currentSelection()
         const logged = loggedHeader.config
         const chain = chainOfRequestConfig(logged)
-        return {
+        return resolveInstalled({
           provider: logged.provider,
           model: logged.model,
           ...chain === undefined ? {} : { chain },
@@ -369,7 +408,7 @@ export class ApiSessionAgentController {
             || loggedHeader.adapterDefaults?.reasoningEffort === true
             ? {}
             : { reasoningEffort: logged.reasoningEffort }),
-        }
+        })
       },
       set current(next: AgentModelSelection) {
         picked = next
@@ -380,7 +419,12 @@ export class ApiSessionAgentController {
         reasoningEffort: string | undefined,
         chain?: string,
       ): boolean {
-        if (picked?.provider !== provider
+        if (picked === undefined) return false
+        if (isGroupOnlySelection(picked) && picked.chain === chain) {
+          picked = undefined
+          return true
+        }
+        if (picked.provider !== provider
           || picked.model !== model
           || picked.reasoningEffort !== reasoningEffort
           || picked.chain !== chain) return false
@@ -718,15 +762,12 @@ export class ApiSessionAgentController {
     this.selectionFor(agent)
   }
 
-  private agentOptions(): AgentOptions {
-    const defaults = this.ctx.agentDefaultModel
-    // A Session that records no selection or request follows default changes.
-    return {
-      get provider() { return defaults.currentSelection().provider },
-      get model() { return defaults.currentSelection().model },
-      get chain() { return defaults.currentSelection().chain },
-      get reasoningEffort() { return defaults.currentSelection().reasoningEffort },
-    }
+  /** Live AgentOptions shared by created, resumed, and forked Sessions. */
+  agentOptions(): AgentOptions {
+    return liveDefaultModelOptions(
+      this.ctx,
+      this.ctx.agentDefaultModel as unknown as DefaultModelSelectionSource,
+    )
   }
 
   /**

@@ -20,7 +20,7 @@ import type {
   PreStepDecision,
   RequestErrorAction,
 } from '@deepseek-ai/dsh-agent'
-import { AgentModel, agentEvents, assembleContextFor } from '@deepseek-ai/dsh-agent'
+import { AgentModel, agentEvents, assembleContextFor, isGroupOnlySelection } from '@deepseek-ai/dsh-agent'
 import type {
   AnsweringLink, GenerateOptions, LlmCallConfig, Message, ModelChainLink, ModelChainResolver, PreparedLlmCall,
   ResolvedRetryPolicy,
@@ -127,17 +127,13 @@ function chainOf(config: LlmCallConfig): string | undefined {
  * @returns the link-routed config.
  */
 function routeToLink(config: LlmCallConfig, link: ModelChainLink): LlmCallConfig {
-  const effort = link.effort !== undefined
-    ? ReasoningEffortId(link.effort)
-    : link.provider === config.provider && link.model === config.model
-      ? config.reasoningEffort
-      : undefined
-  const { reasoningEffort: _inheritedEffort, ...inherited } = config as LlmCallConfig & { chain?: string }
+  // The link's route changes here; effort stays the operator's choice (or
+  // absent) so the LLM runtime applies the per-member effort rule once. The
+  // runtime reads the link's own effort from the group row for this member.
   return {
-    ...inherited,
+    ...config,
     provider: link.provider,
     model: link.model,
-    ...effort === undefined ? {} : { reasoningEffort: effort },
   }
 }
 
@@ -638,6 +634,7 @@ export class ReactLoopAgent implements Agent {
     signal.throwIfAborted()
 
     const { assembly } = decision
+    this.recordInitialGroupIntent()
     let firstAttempt = true
     let attemptIndex = 0
     let chainResolved = false
@@ -733,7 +730,10 @@ export class ReactLoopAgent implements Agent {
           })
       }
       firstAttempt = false
-      const request = this.buildRequest(config, preparedCall, assembly.tools, { turn, step }, startsRequestSeries, signal)
+      const request = this.buildRequest(
+        config, preparedCall, assembly.tools, { turn, step }, startsRequestSeries, signal,
+        decision.selection.reasoningEffort,
+      )
       const live = new AssistantStreamAttempt(
         this.session.id,
         ++this.assistantAttemptCounter,
@@ -1100,6 +1100,26 @@ export class ReactLoopAgent implements Agent {
     )
   }
 
+  /**
+   * Record the default group-only intent once, at the first request of a
+   * blank Session. Opening or resuming never calls this, so their logs stay
+   * unchanged; explicit picks already recorded a selection.
+   */
+  private recordInitialGroupIntent(): void {
+    if (this.session.requestHeader() !== undefined) return
+    for (let seq = 0; seq < this.session.seq; seq += 1) {
+      if (this.session.eventAt(seq as never)?.type === 'model/selection') return
+    }
+    const intent = this.model.groupSelection()
+    if (intent === null || intent.chain === undefined) return
+    this.session.append('model/selection', {
+      provider: '',
+      model: '',
+      chain: intent.chain,
+      ...intent.reasoningEffort === undefined ? {} : { reasoningEffort: intent.reasoningEffort },
+    })
+  }
+
   /** Resolve request config for the step's selection and bind its adapter before admitting model-visible input. */
   private async prepareRequest(
     turn: number,
@@ -1179,6 +1199,34 @@ export class ReactLoopAgent implements Agent {
     config: LlmCallConfig,
     preparedCall: PreparedLlmCall,
   ): void {
+    const durable = this.model.recordedSelection()
+    // A group-only selection is never replaced by the member that happened to
+    // answer or by the link this step fell back to. While the group has members
+    // or is still declared (its catalogue may be loading) the durable intent
+    // stays group-only; only a group that is gone records the concrete fallback
+    // route (without the dead chain).
+    if (durable !== null && isGroupOnlySelection(durable)) {
+      let groupExists = false
+      try {
+        const service = this.ctx.get('modelChains') as ModelChainResolver | undefined
+        groupExists = (service?.resolve(durable.chain)?.links.length ?? 0) > 0
+          || service?.declared?.(durable.chain) === true
+      } catch {
+        groupExists = false
+      }
+      if (groupExists) return
+      if (config.provider === '' || config.model === '') return
+      const fallbackEffort = preparedCall.adapterDefaults.reasoningEffort === true
+        ? undefined
+        : config.reasoningEffort
+      const healed: ModelSelection = {
+        provider: config.provider,
+        model: config.model,
+        ...fallbackEffort === undefined ? {} : { reasoningEffort: fallbackEffort },
+      }
+      this.model.select(healed)
+      return
+    }
     const recorded = this.model.current()
     if (recorded === undefined
       || recorded.provider !== selection.provider || recorded.model !== selection.model
@@ -1209,6 +1257,7 @@ export class ReactLoopAgent implements Agent {
     position: { turn: number; step: number },
     startsRequestSeries: boolean,
     signal: AbortSignal,
+    operatorEffort: ReasoningEffortId | undefined,
   ): GenerateOptions {
     const { session } = this
     const surfaceGeneration = session.surface.contentGeneration
@@ -1299,6 +1348,7 @@ export class ReactLoopAgent implements Agent {
     Object.freeze(boundaryMessages)
     const request = markAgentLoopRequest(Object.freeze({
       ...header.config,
+      ...chainOf(header.config) === undefined ? {} : { operatorReasoningEffort: operatorEffort ?? null },
       messages: boundaryMessages,
       toolHistory: session.toolHistory(),
       ...header.tools !== undefined ? { tools: header.tools } : {},

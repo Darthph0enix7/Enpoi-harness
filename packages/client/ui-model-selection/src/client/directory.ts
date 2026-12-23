@@ -289,7 +289,8 @@ export class ModelDirectory {
       return
     }
     const selection = held ?? projected?.next ?? catalog.value.default
-    const routable = catalog.value.groups.some(group => group.id === selection.provider
+    const groupOnly = selection.provider === '' && selection.model === '' && selection.chain !== undefined
+    const routable = groupOnly || catalog.value.groups.some(group => group.id === selection.provider
       && group.models.some(model => model.id === selection.model))
     this.commit({
       current: selection,

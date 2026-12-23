@@ -123,15 +123,17 @@ describe('enpoi-context-keeper route resolution', () => {
   it('defaults to the keyless kilo seed with no fallback link when no Config route is supplied', () => {
     const ctx = makeCtx({ personas: {} })
     const route = resolveKeeperRoute(ctx as never, {} as Config)
-    expect(route.provider).toBe(DEFAULT_KEEPER_ROUTE.provider)
-    expect(route.model).toBe(DEFAULT_KEEPER_ROUTE.model)
+    // The Config *schema* defaults `chain` to the shipped `free` group; an
+    // unparsed empty object names no group and this fake registry cannot
+    // resolve `free`, so the frozen baseline pair answers the read.
+    expect(DEFAULT_KEEPER_ROUTE).toEqual({ provider: '', model: '', chain: 'free' })
+    expect(route.provider).toBe('kilo')
+    expect(route.model).toBe('baidu/ernie-5.5-flash-preview:free')
     expect(route.fallbackProvider).toBeUndefined()
     expect(route.fallbackModel).toBeUndefined()
-    // The Config *schema* defaults `chain` to the shipped `free` group; an
-    // unparsed empty object names no group, so the route stays single here.
     expect(keeperAttempts(route)).toEqual([{
-      provider: DEFAULT_KEEPER_ROUTE.provider,
-      model: DEFAULT_KEEPER_ROUTE.model,
+      provider: 'kilo',
+      model: 'baidu/ernie-5.5-flash-preview:free',
     }])
   })
 

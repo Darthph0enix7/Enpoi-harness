@@ -592,3 +592,34 @@ describe('executeSessionTitleLlm', () => {
     await rejected
   })
 })
+
+describe('session-title group routing', () => {
+  it('defaults to the free model group and resolves its first ready member', async () => {
+    const { ctx, adapter } = await withScript(SCRIPT)
+    const freeAdapter = new RecordingAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['free-route'], freeAdapter)
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { id, links: [
+          { provider: 'free-route', model: 'cooling/free' },
+          { provider: 'free-route', model: 'ready/free' },
+        ] }
+        : undefined,
+    })
+    ctx.provide('llm-health', {})
+    // Attach route health to the live runtime so the cooling member is skipped.
+    const llm = ctx.get('llm') as unknown as { routeHealth?: () => unknown[] }
+    llm.routeHealth = () => [{ provider: 'free-route', model: 'cooling/free', coolingUntil: Date.now() + 60_000 }]
+    const providerRequest = request(ctx)
+    const result = await executeSessionTitleLlm(
+      ctx,
+      resolveSessionTitleLlmConfig(CONFIG),
+      providerRequest,
+      TITLE_PROVIDER,
+      prepared(providerRequest),
+    )
+    expect(result.model).toEqual({ provider: 'free-route', model: 'ready/free' })
+    expect(freeAdapter.requests[0]).toMatchObject({ provider: 'free-route', model: 'ready/free', chain: 'free' })
+    expect(adapter.requests).toHaveLength(0)
+  })
+})

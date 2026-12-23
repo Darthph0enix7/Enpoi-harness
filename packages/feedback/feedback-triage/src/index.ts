@@ -16,7 +16,7 @@ import { mkdirSync, rmSync } from 'node:fs'
 import { Service } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
-import type { AgentHandle } from '@deepseek-ai/dsh-agent'
+import { liveDefaultModelOptions, type AgentHandle, type DefaultModelSelectionSource } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type {} from '@deepseek-ai/dsh-session'
@@ -24,6 +24,7 @@ import type {} from '@deepseek-ai/dsh-session-title'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { resolveGroupRouteHead } from '@deepseek-ai/dsh-util-values'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {
   FeedbackPayloadSections,
@@ -224,11 +225,7 @@ export async function runFeedbackTriage(
       sessionId,
       signal: bound,
       meta: { cwd: options.workspace, agentPreset: preset.id },
-      agentOptions: {
-        provider: options.provider,
-        model: options.model,
-        ...options.chain === undefined ? {} : { chain: options.chain },
-      },
+      agentOptions: triageAgentOptions(ctx, options),
       setup: async (agentCtx) => {
         await presets.mount(agentCtx, preset.id)
       },
@@ -314,18 +311,77 @@ export interface Config {
 }
 
 /**
- * Route the triage session runs on when nothing overrides it. Measured against
- * the live Kilo gateway on 2026-11-28: `baidu/ernie-5.5-flash-preview:free`
- * answered with tools and structured output, while the retired
- * `poolside/laguna-s-2.1:free` returns 404 and `kilo-auto/free` rotates to an
- * arbitrary model. The first-run seed resolves the live choice and writes the
- * same pair.
+ * Route the triage session runs on when nothing overrides it: the shipped
+ * `free` model group, so the group decides which member serves the run. A
+ * concrete provider/model stays configurable.
  */
 export const DEFAULT_TRIAGE_ROUTE = {
-  provider: 'kilo',
-  model: 'baidu/ernie-5.5-flash-preview:free',
+  provider: '',
+  model: '',
   chain: 'free',
 } as const
+
+/**
+ * Offline fallback used only when no group service is mounted or the group has
+ * no members yet. It is the measured working free seat the first-run seed
+ * writes and is never persisted by triage.
+ */
+export const FALLBACK_TRIAGE_ROUTE = {
+  provider: 'kilo',
+  model: 'baidu/ernie-5.5-flash-preview:free',
+} as const
+
+/**
+ * Resolve the concrete route for one triage session. A group-only selection
+ * takes the group's first ready member at read time, skipping cooling routes;
+ * the frozen fallback answers only without a group service or members.
+ */
+export function resolveTriageRoute(
+  ctx: Context,
+  provider: string,
+  model: string,
+  chain: string | undefined,
+): { provider: string; model: string; chain?: string } {
+  if (provider !== '' && model !== '') {
+    return { provider, model, ...chain === undefined ? {} : { chain } }
+  }
+  const head = resolveGroupRouteHead(ctx, chain)
+  if (head !== undefined) {
+    return {
+      provider: head.provider,
+      model: head.model,
+      ...chain === undefined ? {} : { chain },
+    }
+  }
+  return {
+    provider: provider === '' ? FALLBACK_TRIAGE_ROUTE.provider : provider,
+    model: model === '' ? FALLBACK_TRIAGE_ROUTE.model : model,
+    ...chain === undefined ? {} : { chain },
+  }
+}
+
+/**
+ * Build the live Agent options for one triage session. A blank provider/model
+ * with a chain follows the group's first ready member on every request and
+ * records the group intent; an explicit route stays concrete.
+ * @param ctx - context exposing the optional group/health services.
+ * @param options - triage route options.
+ * @returns live Agent options.
+ */
+export function triageAgentOptions(
+  ctx: Context,
+  options: Pick<TriageOptions, 'provider' | 'model' | 'chain'>,
+): ReturnType<typeof liveDefaultModelOptions> {
+  const groupOnly = options.provider === '' && options.model === '' && options.chain !== undefined
+  const current = () => resolveTriageRoute(ctx, options.provider, options.model, options.chain)
+  const source: DefaultModelSelectionSource = {
+    currentSelection: () => ({ ...current() }),
+    currentStoredSelection: () => groupOnly
+      ? { provider: '', model: '', chain: options.chain as string }
+      : { ...current() },
+  }
+  return liveDefaultModelOptions(ctx, source)
+}
 
 /** Config schema with the first-run system-analysis defaults. */
 export const Config = Schema.object({

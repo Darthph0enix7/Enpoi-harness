@@ -64,6 +64,8 @@ interface BenchOptions {
   prelive?: boolean
   /** Header facts for that pre-registered live Agent. */
   preliveMeta?: { cwd?: string; origin?: 'subagent'; agentPreset?: string }
+  /** AgentDefaultModel plugin configuration (defaults to a concrete test route). */
+  defaultModelConfig?: Record<string, unknown>
   /** Run when the runner awaits idle, e.g. to append to the attached log. */
   onWhenIdle?: (agent: Agent) => void
   /** Release child cleanup after the observed parent activity ends. */
@@ -200,7 +202,7 @@ async function bench(script: Script, options: BenchOptions = {}): Promise<{
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentDefaultModelConfig, { provider: 'test-provider', model: 'test-model' })
+  await ctx.plugin(AgentDefaultModelConfig, options.defaultModelConfig ?? { provider: 'test-provider', model: 'test-model' })
   ctx.agents.setFactory({
     async createAgent(ownerCtx: Context, createOptions: CreateAgentOptions): Promise<AgentHandle> {
       const session = ctx.sessions.create(createOptions.sessionId, {
@@ -1337,5 +1339,34 @@ describe('headless runner', () => {
     expect(new Config({})).toEqual({})
     expect(new Config({ task: 'x', sessionId: 'session-x', json: true }))
       .toEqual({ task: 'x', sessionId: 'session-x', json: true })
+  })
+})
+
+describe('headless group default options', () => {
+  it('builds live group options whose resolver moves to another member when the head is cooling', async () => {
+    let cooling = false
+    let captured: Agent | undefined
+    const test = await bench({
+      afterPrompt(session, message, agent) {
+        captured = agent
+        appendTurn(session, 1, message, 'done', true)
+      },
+    }, { defaultModelConfig: { provider: '', model: '', chain: 'free' } })
+    test.ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { id, links: [{ provider: 'kilo', model: 'alpha' }, { provider: 'kilo', model: 'beta' }] }
+        : undefined,
+    } as never)
+    test.ctx.provide('llm', {
+      listProviders: () => [],
+      routeHealth: () => cooling ? [{ provider: 'kilo', model: 'alpha', coolingUntil: Date.now() + 60_000 }] : [],
+    } as never)
+    try {
+      expect(await test.run()).toMatchObject({ code: 0 })
+      expect(captured?.options.groupIntent?.()).toEqual({ provider: '', model: '', chain: 'free' })
+      expect(captured?.options.resolveGroupHead?.('free')).toEqual({ provider: 'kilo', model: 'alpha' })
+      cooling = true
+      expect(captured?.options.resolveGroupHead?.('free')).toEqual({ provider: 'kilo', model: 'beta' })
+    } finally { await test.ctx.fiber.dispose() }
   })
 })

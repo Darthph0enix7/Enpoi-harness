@@ -508,6 +508,19 @@ describe('dsh-tool-subagent model selection', () => {
     expect(result.error?.info).toEqual({ name: 'ToolArgsError', code: 'INVALID_ARGS' })
   })
 
+  it('completes a one-sided child override from a group-only parent head in preflight', async () => {
+    const ctx = await setup({ provider: 'mock' })
+    ctx.llm.registerAdapter(['mock'], new MockAdapter([]))
+    const parentOptions = {
+      provider: '',
+      model: '',
+      chain: 'free',
+      resolveGroupHead: () => ({ provider: 'mock', model: 'mock' }),
+    }
+    await expect(preflightChildLlmRoute(ctx.llm, parentOptions, { model: 'mock' }, new AbortController().signal))
+      .resolves.toBeUndefined()
+  })
+
   it('rejects preflight without an effective provider and model', async () => {
     const ctx = await setup({ provider: 'mock' })
     await expect(preflightChildLlmRoute(ctx.llm, {}, undefined, AbortSignal.abort()))
