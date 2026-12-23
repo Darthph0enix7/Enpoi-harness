@@ -44,6 +44,7 @@ import {
   timestampCompact,
   uniquePath,
   validateTree,
+  waitForHttpAlive,
   writeStateRecord,
 } from './core.mjs'
 import {
@@ -66,17 +67,30 @@ function runMarkerFields(ctx, extra) {
     steps: 6,
     phase: 'running',
     startedAt: nowIso(ctx.now()),
-    logPath: path.join(ctx.prefix, 'logs', 'install.log'),
+    logPath: updateLogPath(ctx),
     version: '',
     target: '',
     ...extra,
   }
 }
 
+function updateLogPath(ctx) {
+  return path.join(ctx.prefix, 'logs', 'install.log')
+}
+
+function appendUpdateLog(ctx, message) {
+  try {
+    const file = updateLogPath(ctx)
+    mkdirp(path.dirname(file), { fs: ctx.fs })
+    ctx.fs.appendFileSync(file, `[${nowIso(ctx.now())}] ${message}\n`)
+  } catch { /* logging must never fail the update */ }
+}
+
 function setPhase(ctx, phase, extra = {}) {
   try {
     writeUpdateRunMarker(ctx.prefix, { phase, ...extra }, { fs: ctx.fs, now: ctx.now() })
   } catch { /* the marker is diagnostic */ }
+  appendUpdateLog(ctx, `phase=${phase}${typeof extra.version === 'string' ? ` version=${extra.version}` : ''}${typeof extra.step === 'number' ? ` step=${String(extra.step)}` : ''}`)
 }
 
 function acquireUpdateLock(ctx, options) {
@@ -405,6 +419,27 @@ export async function applyStagedUpdate(ctx, options = {}) {
     const keepFailed = options.keepFailed ?? envKeepFailed(ctx.env)
     const port = Number.isInteger(state.webPort) ? state.webPort : 3080
     const adapter = serviceFor(ctx, { supervisorScript: path.join(ctx.binDir, SUPERVISOR_LAUNCHER), port })
+    const warnings = []
+    if (adapter.supported && typeof adapter.ensureTaskSettings === 'function') {
+      try {
+        const refreshed = adapter.ensureTaskSettings()
+        if (refreshed?.ok === false) {
+          const message = `service task settings refresh failed: ${refreshed.error ?? 'unknown error'}`
+          warnings.push(message)
+          ctx.log(message)
+          appendUpdateLog(ctx, message)
+        }
+      } catch (error) {
+        const message = `service task settings refresh failed: ${error instanceof Error ? error.message : String(error)}`
+        warnings.push(message)
+        ctx.log(message)
+        appendUpdateLog(ctx, message)
+      }
+    }
+    const statusBefore = adapter.supported && typeof adapter.status === 'function'
+      ? (() => { try { return adapter.status() } catch { return undefined } })()
+      : undefined
+    const wasRunning = statusBefore?.running === true
 
     setPhase(ctx, 'switching', { version, target: version, step: 4 })
 
@@ -437,7 +472,7 @@ export async function applyStagedUpdate(ctx, options = {}) {
       previousVersion,
       skipCompatLink: options.skipCompatLink === true,
     })
-    emitShims(ctx.binDir, ctx.prefix, { fs: fsImpl, pid: ctx.pid })
+    emitShims(ctx.binDir, ctx.prefix, { fs: fsImpl, pid: ctx.pid, node: ctx.node })
     if (ctx.platform === 'win32' && options.updatePath !== false && options.noPath !== true) {
       runCommandPlan(ctx, userPathPlan('add', ctx.binDir, { platform: ctx.platform }))
     }
@@ -463,12 +498,65 @@ export async function applyStagedUpdate(ctx, options = {}) {
     })
 
     setPhase(ctx, 'verifying', { version, target: version, step: 5 })
-    const health = await defaultHealthProof(ctx, {
-      healthUrl: options.healthUrl,
+    const serviceHealthUrl = options.healthUrl ?? `http://127.0.0.1:${String(port)}/health`
+    const serviceHealthTimeoutMs = options.healthTimeoutMs ?? 120_000
+    const proveServiceAlive = async () => {
+      if (typeof options.serviceHealthProof === 'function') {
+        return Boolean(await options.serviceHealthProof(serviceHealthUrl, { timeoutMs: serviceHealthTimeoutMs }))
+      }
+      return waitForHttpAlive(serviceHealthUrl, {
+        timeoutMs: serviceHealthTimeoutMs,
+        pollMs: options.serviceHealthPollMs ?? 1000,
+        fetchImpl: options.fetchImpl ?? ctx.fetchImpl,
+      })
+    }
+    const startService = () => {
+      try {
+        if (typeof adapter.restart === 'function') return adapter.restart()
+        if (typeof adapter.start === 'function') return adapter.start()
+        return { ok: false, error: 'service adapter has no start/restart' }
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+    const structural = await defaultHealthProof(ctx, {
+      healthUrl: wasRunning ? undefined : options.healthUrl,
       healthProof: typeof options.healthProof === 'function' ? options.healthProof : undefined,
       timeoutMs: options.healthTimeoutMs,
       fetchImpl: options.fetchImpl,
     })
+    let serviceResult
+    if (wasRunning) {
+      const started = startService()
+      const startOk = started?.ok !== false
+      const alive = startOk ? await proveServiceAlive() : false
+      serviceResult = {
+        wasRunning,
+        started: startOk,
+        alive,
+        url: serviceHealthUrl,
+        ...(startOk ? {} : { error: started?.error ?? 'service start failed' }),
+      }
+      appendUpdateLog(ctx, startOk
+        ? `service health ${alive ? 'PASS' : 'FAIL'}: ${serviceHealthUrl}`
+        : `service start failed: ${String(serviceResult.error)}`)
+    } else {
+      serviceResult = { wasRunning, started: false, alive: false }
+    }
+    const serviceOk = !wasRunning || (serviceResult.started === true && serviceResult.alive === true)
+    const health = {
+      ok: structural.ok && serviceOk,
+      checks: {
+        ...structural.checks,
+        ...(wasRunning ? { serviceStarted: serviceResult.started, serviceAlive: serviceResult.alive } : {}),
+      },
+      ...(structural.ok ? {} : { reason: structural.reason }),
+      ...(!structural.ok || serviceOk ? {} : {
+        reason: serviceResult.started === true
+          ? `service health probe failed: ${serviceHealthUrl}`
+          : `service start failed: ${String(serviceResult.error ?? 'unknown')}`,
+      }),
+    }
 
     if (!health.ok) {
       // ── Rollback on failed health proof ─────────────────────────────────
@@ -517,11 +605,13 @@ export async function applyStagedUpdate(ctx, options = {}) {
         writeInstallState(ctx.prefix, previousStateRaw, { fs: fsImpl, now: ctx.now() })
       }
       try { foldStagedCleanup(ctx, { ...options, clearRollback: !rollbackIncomplete }) } catch { /* best effort */ }
-      if (adapter.supported && previous !== undefined) {
-        try {
-          if (typeof adapter.restart === 'function') adapter.restart()
-          else if (typeof adapter.start === 'function') adapter.start()
-        } catch { /* best effort restart of the old version */ }
+      let rollbackService
+      if (adapter.supported && wasRunning) {
+        const restarted = startService()
+        const startOk = restarted?.ok !== false
+        const alive = startOk ? await proveServiceAlive() : false
+        rollbackService = { started: startOk, alive }
+        appendUpdateLog(ctx, `rollback service ${startOk && alive ? 'up' : 'not confirmed'}`)
       }
       const failedPruned = pruneFailedVersions(ctx, { keep: keepFailed })
       const cache = pruneCache(ctx)
@@ -534,6 +624,9 @@ export async function applyStagedUpdate(ctx, options = {}) {
         reason: health.reason,
         health,
         failedTree,
+        service: serviceResult,
+        ...(rollbackService === undefined ? {} : { rollbackService }),
+        ...(warnings.length === 0 ? {} : { warnings }),
         pruned: { failed: failedPruned, cache, versions: pruneOldVersions(ctx, { keep: keepVersions, active: previousVersion }) },
       }
     }
@@ -541,11 +634,6 @@ export async function applyStagedUpdate(ctx, options = {}) {
     // ── Success ─────────────────────────────────────────────────────────
     clearStagedApplyRollback(ctx.prefix, { fs: fsImpl })
     clearStagedApply(ctx.prefix, { fs: fsImpl })
-    if (adapter.supported && typeof adapter.restart === 'function') {
-      try { adapter.restart() } catch { /* warning only; health already proved the tree */ }
-    } else if (adapter.supported && typeof adapter.start === 'function') {
-      try { adapter.start() } catch { /* ignore */ }
-    }
 
     const pruned = {
       versions: pruneOldVersions(ctx, { keep: keepVersions, active: version, previous: previousVersion }),
@@ -563,6 +651,8 @@ export async function applyStagedUpdate(ctx, options = {}) {
       compatLink: switched.link,
       profileSeed,
       health,
+      service: serviceResult,
+      ...(warnings.length === 0 ? {} : { warnings }),
       pruned,
     }
   } catch (error) {
@@ -616,6 +706,7 @@ export async function runUpdate(ctx, options = {}) {
     try {
       writeUpdateRunMarker(ctx.prefix, runMarkerFields(ctx, { mode }), { fs: ctx.fs, now: ctx.now() })
     } catch { /* marker is diagnostic */ }
+    appendUpdateLog(ctx, `update start mode=${mode}`)
     const staged = await produceStaged(ctx, options)
     if (!staged.ok) {
       if (!staged.cancelled) setPhase(ctx, 'failed')

@@ -11,12 +11,15 @@ import fsDefault from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { mkdirp, readJson, rmWithRetry, sleepSync, writeJsonAtomic } from './adapters/fs.mjs'
+import { acquireLock, releaseLock } from './adapters/lock.mjs'
 import {
+  cleanupLingeringSupervisors,
   drainDonePath,
   drainRequestPath,
   readSupervisorState,
   restartRequestPath,
   stopRequestPath,
+  supervisorLockPath,
   supervisorStatePath,
 } from './adapters/service.mjs'
 
@@ -66,18 +69,57 @@ export function readRestartRequest(dshHome, options = {}) {
   return readJson(restartRequestPath(dshHome), options)
 }
 
+function controlRequestTime(payload, file, fsImpl) {
+  if (payload && typeof payload === 'object') {
+    if (typeof payload.requestedAt === 'string') {
+      const parsed = Date.parse(payload.requestedAt)
+      if (Number.isFinite(parsed)) return parsed
+    }
+    if (typeof payload.requestedAt === 'number' && Number.isFinite(payload.requestedAt)) return payload.requestedAt
+  }
+  try { return fsImpl.statSync(file).mtimeMs } catch { return undefined }
+}
+
 export function consumeControl(dshHome, options = {}) {
   const fsImpl = options.fs ?? fsDefault
   const state = { stop: false, restart: undefined }
+  const discardBefore = typeof options.discardBefore === 'number' ? options.discardBefore : undefined
+  const stale = (payload, file) => {
+    if (discardBefore === undefined) return false
+    const when = controlRequestTime(payload, file, fsImpl)
+    return when !== undefined && when < discardBefore
+  }
   if (fsImpl.existsSync(stopRequestPath(dshHome))) {
-    try { fsImpl.rmSync(stopRequestPath(dshHome), { force: true }) } catch { /* best effort */ }
-    state.stop = true
+    const file = stopRequestPath(dshHome)
+    const payload = readJson(file, { fs: fsImpl })
+    try { fsImpl.rmSync(file, { force: true }) } catch { /* best effort */ }
+    if (!stale(payload, file)) state.stop = true
   }
   if (fsImpl.existsSync(restartRequestPath(dshHome))) {
-    state.restart = readRestartRequest(dshHome, { fs: fsImpl }) ?? { requestedAt: new Date(options.now ?? Date.now()).toISOString() }
-    try { fsImpl.rmSync(restartRequestPath(dshHome), { force: true }) } catch { /* best effort */ }
+    const file = restartRequestPath(dshHome)
+    const payload = readJson(file, { fs: fsImpl })
+    try { fsImpl.rmSync(file, { force: true }) } catch { /* best effort */ }
+    if (!stale(payload, file)) {
+      state.restart = payload ?? { requestedAt: new Date(options.now ?? Date.now()).toISOString() }
+    }
   }
   return state
+}
+
+export function acquireSupervisorInstance(home, options = {}) {
+  return acquireLock(supervisorLockPath(home), {
+    fs: options.fs ?? fsDefault,
+    pid: options.pid ?? process.pid,
+    host: options.host,
+    now: options.now ?? Date.now(),
+    isPidAlive: options.isPidAlive,
+    staleMs: options.staleMs,
+  })
+}
+
+export function releaseSupervisorInstance(lock, options = {}) {
+  if (!lock || lock.ok !== true || !lock.owner || typeof lock.path !== 'string') return false
+  return releaseLock(lock.path, lock.owner, { fs: options.fs ?? fsDefault })
 }
 
 /** Default child-tree kill: taskkill /T /F on Windows, process-group TERM elsewhere. */
@@ -209,9 +251,11 @@ export class Supervisor {
     this.backoffLevel = 0
     this.nextRestartAt = 0
     this.stopping = false
-    this.startedAt = new Date(this.now()).toISOString()
+    this.startedAtMs = typeof options.startedAtMs === 'number' ? options.startedAtMs : this.now()
+    this.startedAt = new Date(this.startedAtMs).toISOString()
     this.timer = undefined
     this.tickCount = 0
+    this.onStopped = options.onStopped
   }
 
   stateFile() {
@@ -297,14 +341,15 @@ export class Supervisor {
     } catch (error) {
       this.logEvent(`drain wait for pid ${String(record.pid)} failed: ${error instanceof Error ? error.message : String(error)}`)
     }
-    if (!drained) {
-      try {
-        const requestPath = drainRequestPath(this.home)
-        const pending = readJson(requestPath, { fs: this.fs })
-        if (pending?.pid === record.pid) this.fs.rmSync(requestPath, { force: true })
-      } catch { /* best effort */ }
-      return false
-    }
+    try {
+      const requestPath = drainRequestPath(this.home)
+      const pending = readJson(requestPath, { fs: this.fs })
+      if (pending?.pid === record.pid) this.fs.rmSync(requestPath, { force: true })
+      const donePath = drainDonePath(this.home)
+      const done = readJson(donePath, { fs: this.fs })
+      if (done?.pid === record.pid) this.fs.rmSync(donePath, { force: true })
+    } catch { /* best effort */ }
+    if (!drained) return false
     this.logEvent(`child ${record.name} (pid ${String(record.pid)}) drained before ${reason}`)
     return true
   }
@@ -353,7 +398,7 @@ export class Supervisor {
   tick() {
     this.tickCount += 1
     if (this.stopping) return 'stopped'
-    const control = consumeControl(this.home, { fs: this.fs, now: this.now() })
+    const control = consumeControl(this.home, { fs: this.fs, now: this.now(), discardBefore: this.startedAtMs })
     if (control.stop) {
       this.stop()
       return 'stopped'
@@ -398,11 +443,19 @@ export class Supervisor {
   /** Start the polling loop (production). */
   run() {
     this.start()
-    this.timer = setInterval(() => { this.tick() }, this.pollMs)
+    this.timer = setInterval(() => {
+      const result = this.tick()
+      if (result === 'stopped') {
+        if (this.timer !== undefined) clearInterval(this.timer)
+        this.timer = undefined
+        if (typeof this.onStopped === 'function') this.onStopped()
+      }
+    }, this.pollMs)
     if (typeof this.timer.unref === 'function') this.timer.ref()
     return {
       stop: () => {
         if (this.timer !== undefined) clearInterval(this.timer)
+        this.timer = undefined
         this.stop()
       },
     }
@@ -417,6 +470,41 @@ function optionsHost(supervisor) {
   return supervisor.hostOverride ?? process.env.COMPUTERNAME ?? process.env.HOSTNAME ?? ''
 }
 
+/** Resolve child specs from the current active pointer (called on every spawn). */
+export function resolveSupervisorChildSpecs(options) {
+  const active = readJson(path.join(options.prefix, 'harness', 'active.json'))
+  const versionDir = active?.dir ?? active?.version ?? 'current'
+  const tree = path.join(options.prefix, 'harness', versionDir)
+  const binPath = path.join(tree, 'apps', 'cli', 'lib', 'bin.js')
+  const specs = options.worker === true
+    ? [{
+        name: 'worker',
+        args: [binPath, '--profile', 'worker', '--patch', path.join(options.home, 'worker.overlay.yml'), '--peer-port', String(options.port ?? 3080)],
+        env: {
+          ...(options.env ?? process.env),
+          ...(options.childEnv ?? {}),
+          DSH_HOME: options.home,
+          DSH_WORKER_HOME: options.home,
+          DSH_WORKER_SOURCE_HOME: options.workerSourceHome ?? '',
+          DSH_PERMISSION_MODE: 'workspace-write',
+        },
+      }]
+    : resolveChildSpecs({
+        bin: binPath,
+        port: options.port,
+        profile: options.profile ?? 'web',
+        trustedHosts: options.trustedHosts ?? [],
+        env: options.env ?? process.env,
+        childEnv: options.childEnv ?? {},
+        workers: options.workers ?? [],
+      })
+  for (const spec of specs) {
+    if (typeof options.onData === 'function') spec.onData = options.onData
+    spec.stdio = ['ignore', 'pipe', 'pipe']
+  }
+  return specs
+}
+
 /**
  * Entrypoint for the supervisor process (`cli.mjs supervisor`).
  * Reads the active tree, install state trusted hosts and recorded workers,
@@ -429,60 +517,67 @@ export function runSupervisor(argv = process.argv.slice(2), options = {}) {
   const statePath = path.join(prefix, 'harness', 'install-state.json')
   const state = readJson(statePath) ?? {}
   const home = dshHome || state.dshHome
-  const active = readJson(path.join(prefix, 'harness', 'active.json'))
-  const versionDir = active?.dir ?? active?.version ?? 'current'
-  const tree = path.join(prefix, 'harness', versionDir)
   const port = Number(args.port ?? state.webPort ?? 3080)
   const trustedHosts = state.tailnet?.enabled === true ? (state.tailnet.trustedHosts ?? []) : []
   const logsDir = path.join(home, 'logs')
   mkdirp(logsDir)
   const supervisorLog = new RotatingLog(path.join(logsDir, 'supervisor.log'), { maxBytes: options.maxLogBytes ?? 5 * 1024 * 1024 })
   const webLog = new RotatingLog(path.join(logsDir, 'web.log'), { maxBytes: options.maxLogBytes ?? 10 * 1024 * 1024 })
+  const instance = acquireSupervisorInstance(home, {
+    fs: fsDefault,
+    pid: process.pid,
+    host: process.env.COMPUTERNAME ?? process.env.HOSTNAME,
+  })
+  if (instance.ok !== true) {
+    supervisorLog.write(`[${new Date().toISOString()}] another supervisor (pid ${String(instance.holder?.pid ?? 'unknown')}) already owns ${home}; exiting\n`)
+    if (options.exitOnBusy === false) return undefined
+    process.exit(1)
+  }
+  const lingering = cleanupLingeringSupervisors({
+    prefix,
+    dshHome: home,
+    exceptPid: process.pid,
+    listProcesses: options.listProcesses,
+    isPidAlive: options.isPidAlive,
+  })
+  if (lingering.killed.length > 0) {
+    supervisorLog.write(`[${new Date().toISOString()}] terminated lingering supervisor(s) for this install: ${lingering.killed.join(', ')}\n`)
+  }
   const childEnv = {
     ...process.env,
     DSH_HOME: home,
     PATH: `${path.dirname(process.execPath)}${path.delimiter}${path.join(prefix, 'bin')}${path.delimiter}${process.env.PATH ?? ''}`,
   }
-  const binPath = path.join(tree, 'apps', 'cli', 'lib', 'bin.js')
-  const specs = args.worker === true
-    ? [{
-        name: 'worker',
-        args: [binPath, '--profile', 'worker', '--patch', path.join(home, 'worker.overlay.yml'), '--peer-port', String(port)],
-        env: {
-          ...childEnv,
-          DSH_HOME: home,
-          DSH_WORKER_HOME: home,
-          DSH_WORKER_SOURCE_HOME: state.dshHome ? path.join(state.dshHome, 'profiles', 'web') : '',
-          DSH_PERMISSION_MODE: 'workspace-write',
-        },
-      }]
-    : resolveChildSpecs({
-        bin: binPath,
-        port,
-        profile: args.profile ?? 'web',
-        trustedHosts,
-        env: childEnv,
-        childEnv: { DSH_HOME: home },
-        workers: state.workers ?? [],
-      })
-  for (const spec of specs) {
-    spec.onData = (chunk) => webLog.write(chunk)
-    spec.stdio = ['ignore', 'pipe', 'pipe']
+  const specsForSpawn = () => resolveSupervisorChildSpecs({
+    prefix,
+    home,
+    port,
+    profile: args.profile ?? 'web',
+    trustedHosts,
+    env: childEnv,
+    childEnv: { DSH_HOME: home },
+    workers: state.workers ?? [],
+    worker: args.worker === true,
+    workerSourceHome: state.dshHome ? path.join(state.dshHome, 'profiles', 'web') : '',
+    onData: (chunk) => webLog.write(chunk),
+  })
+  let handle
+  const finish = (code = 0) => {
+    if (handle !== undefined) handle.stop()
+    releaseSupervisorInstance(instance, { fs: fsDefault })
+    process.exit(code)
   }
   const supervisor = new Supervisor({
     prefix,
     home,
     port,
     profile: args.profile ?? 'web',
-    childSpecs: specs,
+    childSpecs: specsForSpawn,
     log: (line) => supervisorLog.write(`${line}\n`),
+    onStopped: () => finish(0),
   })
   supervisor.writeState()
-  const handle = supervisor.run()
-  const finish = (code = 0) => {
-    handle.stop()
-    process.exit(code)
-  }
+  handle = supervisor.run()
   // Stop only on explicit `state/supervisor.stop` control file or SIGINT/SIGTERM.
   // Never hook stdin `end`/`close`: detached/Scheduled-Task launches pass NUL /
   // `stdio: 'ignore'`, where `process.stdin.isTTY` is `undefined` (not `false`)

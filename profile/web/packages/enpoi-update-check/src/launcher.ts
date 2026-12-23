@@ -56,7 +56,7 @@
 
 import { execFileSync, spawn as nodeSpawn, type SpawnOptions } from 'node:child_process'
 import { accessSync, constants, readFileSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 
 /** Launch rungs, in ladder order per platform. */
@@ -64,6 +64,9 @@ export type LaunchRung = 'systemd-run' | 'launchctl' | 'setsid' | 'spawn' | 'nod
 
 /** Every launchd label this plugin submits starts with this prefix. */
 export const UPDATE_JOB_LABEL_PREFIX = 'com.dsh.update.'
+
+/** Stable sibling of the lifecycle CLI that reparents a Windows updater. */
+export const DETACHED_LAUNCHER = 'launch-detached.mjs'
 
 /**
  * The launchd label for one run. A submitted job carries KeepAlive, so the
@@ -471,12 +474,16 @@ export function lifecycleCliPath(prefix: string): string {
 export function launchPlan(input: LaunchPlanInput, environment: LaunchEnvironment): LaunchPlanStep[] {
   const platform = input.platform ?? process.platform
   if (platform === 'win32') {
-    // Windows has no POSIX `sh` wrapper: run the Node lifecycle engine directly
-    // (`node.exe scripts/lifecycle/cli.mjs update ...`), detached and hidden.
+    // Windows has no POSIX `sh` wrapper. Spawn a tiny detached bootstrap that
+    // launches the Node lifecycle engine and exits: the updater is reparented
+    // out of the web process tree, so a `taskkill /T` of the web child (or the
+    // supervisor) cannot kill the updater mid-switch.
+    const cli = lifecycleCliPath(input.prefix)
+    const node = environment.nodePath ?? process.execPath
     return [{
       rung: 'node-engine',
-      command: environment.nodePath ?? 'node',
-      args: [lifecycleCliPath(input.prefix), 'update', ...engineArgs(input)],
+      command: node,
+      args: [join(dirname(cli), DETACHED_LAUNCHER), input.pidFile, input.logPath, node, cli, 'update', ...engineArgs(input)],
     }]
   }
   const has = input.hasCommand ?? ((command: string) => commandOnPath(command, process.env.PATH))

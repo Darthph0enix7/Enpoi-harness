@@ -7,9 +7,9 @@
 import cryptoModule from 'node:crypto'
 import fsDefault from 'node:fs'
 import path from 'node:path'
-import { quoteWindowsArg } from './adapters/env.mjs'
 import { exists, mkdirp, readJson } from './adapters/fs.mjs'
 import {
+  buildTaskInstallPlan,
   defaultTaskName,
   deleteTaskPlan,
   endTaskPlan,
@@ -40,7 +40,7 @@ export function workerHomeDefault(env = process.env, homedir) {
   return path.join(env.USERPROFILE ?? homedir ?? process.env.HOME ?? '.', '.dsh-worker')
 }
 
-/** Task plan that starts the worker supervisor in worker mode. */
+/** Task plan that starts the worker supervisor in worker mode (shared XML builder). */
 export function workerTaskPlan(options) {
   const task = options.task ?? workerTaskName(options.prefix, options.home)
   const args = [
@@ -54,15 +54,17 @@ export function workerTaskPlan(options) {
   const supervisorVbs = typeof supervisorScript !== 'string'
     ? undefined
     : vbsIndex === -1 ? SUPERVISOR_VBS : `${supervisorScript.slice(0, vbsIndex + 1)}${SUPERVISOR_VBS}`
-  const commandLine = supervisorVbs === undefined
-    ? [options.node, options.supervisorScript, ...args].map(quoteWindowsArg).join(' ')
-    : ['wscript.exe', '//B', '//Nologo', supervisorVbs, ...args].map(quoteWindowsArg).join(' ')
-  return {
-    via: 'schtasks',
+  const command = supervisorVbs === undefined ? options.node : (options.wscript ?? 'wscript.exe')
+  const commandArgs = supervisorVbs === undefined
+    ? [options.supervisorScript, ...args]
+    : ['//B', '//Nologo', supervisorVbs, ...args]
+  return buildTaskInstallPlan({
+    ...options,
     task,
-    command: 'schtasks.exe',
-    args: ['/Create', '/TN', task, '/TR', commandLine, '/SC', 'ONLOGON', '/RL', 'LIMITED', '/F'],
-  }
+    command,
+    args: commandArgs,
+    description: options.description ?? `Enpoi Harness hidden worker supervisor (${task})`,
+  })
 }
 
 export function parseWorkerOptions(args, options = {}) {
@@ -256,7 +258,12 @@ function taskOptionsFor(ctx, options) {
 
 function deployWorkerTask(ctx, options, { start = true } = {}) {
   const plan = workerTaskPlan(taskOptionsFor(ctx, options))
-  const created = runCommandPlan(ctx, plan)
+  let created
+  try {
+    created = runCommandPlan(ctx, plan)
+  } finally {
+    plan.cleanup?.()
+  }
   if (!created.ok) return { ok: false, error: `could not create worker task ${plan.task}`, plan, created }
   const record = { home: options.home, unit: plan.task, port: options.port }
   recordWorker(ctx, record)

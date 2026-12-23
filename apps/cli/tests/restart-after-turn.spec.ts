@@ -431,6 +431,31 @@ describe('runRestart', () => {
     expect(out.join('\n')).toContain('restarting scratch.service now via systemd-run')
   })
 
+  it('confirms a Windows --now restart and exits nonzero with a clear message when it fails', () => {
+    const dir = home()
+    const out: string[] = []
+    const err: string[] = []
+    let seen = 0
+    const ok = runRestart(['--now'], sink(out), {
+      home: dir,
+      platform: 'win32',
+      runServiceRestart: () => {
+        seen += 1
+        return { code: 0, stdout: 'dsh service: restart confirmed\n', stderr: '' }
+      },
+    })
+    expect(seen).toBe(1)
+    expect(ok).toBe(0)
+    expect(out.join('\n')).toContain('restarting')
+    const failed = runRestart(['--now'], { stdout: text => out.push(text), stderr: text => err.push(text) }, {
+      home: dir,
+      platform: 'win32',
+      runServiceRestart: () => ({ code: 1, stdout: '', stderr: 'dsh service: restart was not confirmed\n' }),
+    })
+    expect(failed).toBe(1)
+    expect(err.join('\n')).toContain('restart was not confirmed')
+  })
+
   it('prints usage and exits nonzero for bad arguments', () => {
     const err: string[] = []
     expect(runRestart(['--after-turn'], { stdout: () => {}, stderr: text => err.push(text) }, { home: home(), env: {} })).toBe(1)
@@ -454,7 +479,7 @@ describe('detachedRestartPlan', () => {
     const win = detachedRestartPlan('dsh-web', 'win32')
     expect(win.via).toBe('supervisor')
     expect(win.command).toBe(process.execPath)
-    expect(win.args.slice(1)).toEqual(['restart-request'])
+    expect(win.args.slice(1)).toEqual(['service', 'restart'])
     expect(win.args[0]).toContain(join('scripts', 'lifecycle', 'cli.mjs'))
     // No bogus `Restart-Service -Name dsh-web.service` plan remains.
     expect(win.args.join(' ')).not.toContain('Restart-Service')

@@ -531,21 +531,63 @@ export interface ManagedServiceProbeDeps {
   statePath?: string
   /** Unit-state override (tests); `undefined` means the probe could not answer. */
   probeUnit?: (kind: 'systemd' | 'launchd' | 'task', unit: string) => boolean | undefined
+  /** Process command-line reader override (tests); production reads CIM/proc. */
+  readCommandLine?: (pid: number) => string | undefined
 }
 
 /** A wedged service manager must never stall the launcher's interactive path. */
 const SERVICE_PROBE_TIMEOUT_MS = 2000
 
-/**
- * Whether the Windows supervisor snapshot at `path` reports a live child.
- * @param path - `<dshHome>/state/supervisor.json`.
- * @returns true when running, false when stopped, undefined when unreadable.
- */
-function probeWindowsSupervisor(path: string | undefined): boolean | undefined {
-  if (path === undefined) return undefined
-  let parsed: { pid?: unknown; status?: unknown; childPid?: unknown }
+function normalizeMatchPath(value: string): string {
+  return value.toLowerCase().replaceAll('\\', '/').replace(/\/+/gu, '/').replace(/\/$/u, '')
+}
+
+function isSupervisorCommandLine(commandLine: string | undefined, prefix: unknown, dshHome: unknown): boolean {
+  if (typeof commandLine !== 'string' || commandLine.trim() === '') return false
+  const command = normalizeMatchPath(commandLine)
+  const supervisorToken = command.includes('dsh-supervisor')
+    || /(?:^|[/\s"'])supervisor\.mjs(?:$|[\s"'])/u.test(command)
+    || (command.includes('cli.mjs') && /(?:^|\s)supervisor(?:\s|$)/u.test(command))
+  if (!supervisorToken) return false
+  const paths = [prefix, dshHome]
+    .filter((value): value is string => typeof value === 'string' && value !== '')
+    .map(normalizeMatchPath)
+  return paths.length === 0 || paths.every(value => command.includes(value))
+}
+
+function readProcessCommandLine(pid: number): string | undefined {
+  if (!Number.isInteger(pid) || pid <= 0) return undefined
+  if (process.platform === 'win32') {
+    const result = spawnSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      `(Get-CimInstance Win32_Process -Filter "ProcessId=${String(pid)}" | Select-Object -ExpandProperty CommandLine)`,
+    ], { encoding: 'utf8', windowsHide: true, timeout: SERVICE_PROBE_TIMEOUT_MS })
+    if (result.error === undefined && result.status === 0) {
+      const line = String(result.stdout ?? '').trim()
+      if (line !== '') return line
+    }
+    return undefined
+  }
   try {
-    parsed = JSON.parse(readFileSync(path, 'utf8')) as { pid?: unknown; status?: unknown; childPid?: unknown }
+    const line = readFileSync(`/proc/${String(pid)}/cmdline`, 'utf8').replaceAll('\0', ' ').trim()
+    return line === '' ? undefined : line
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Whether the Windows supervisor snapshot at `path` reports a live child whose
+ * process is alive and is actually our supervisor (a recycled pid is not).
+ * @param path - `<dshHome>/state/supervisor.json`.
+ * @param deps - probe seams (command-line reader override for tests).
+ * @returns true when running, false when stopped/stale, undefined when unreadable.
+ */
+function probeWindowsSupervisor(path: string | undefined, deps: ManagedServiceProbeDeps = {}): boolean | undefined {
+  if (path === undefined) return undefined
+  let parsed: { pid?: unknown; status?: unknown; childPid?: unknown; prefix?: unknown; dshHome?: unknown }
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8')) as { pid?: unknown; status?: unknown; childPid?: unknown; prefix?: unknown; dshHome?: unknown }
   } catch {
     return undefined
   }
@@ -553,12 +595,15 @@ function probeWindowsSupervisor(path: string | undefined): boolean | undefined {
   if (typeof parsed.pid === 'number') {
     try {
       process.kill(parsed.pid, 0)
-      return true
     } catch {
       return false
     }
+    const commandLine = deps.readCommandLine !== undefined
+      ? deps.readCommandLine(parsed.pid)
+      : readProcessCommandLine(parsed.pid)
+    return isSupervisorCommandLine(commandLine, parsed.prefix, parsed.dshHome)
   }
-  return typeof parsed.childPid === 'number'
+  return false
 }
 
 /**
@@ -568,8 +613,8 @@ function probeWindowsSupervisor(path: string | undefined): boolean | undefined {
  * @param path - the Windows supervisor state path (kind `task` only).
  * @returns true when active, false when inactive, undefined when the probe cannot answer.
  */
-function probeUnitActive(kind: 'systemd' | 'launchd' | 'task', unit: string, path?: string): boolean | undefined {
-  if (kind === 'task') return probeWindowsSupervisor(path)
+function probeUnitActive(kind: 'systemd' | 'launchd' | 'task', unit: string, path?: string, deps: ManagedServiceProbeDeps = {}): boolean | undefined {
+  if (kind === 'task') return probeWindowsSupervisor(path, deps)
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0
   const [command, args] = kind === 'launchd'
     ? ['launchctl', ['print', `gui/${String(uid)}/${unit}`]]
@@ -600,7 +645,7 @@ export function probeManagedService(deps: ManagedServiceProbeDeps = {}): Managed
   if (!existsSync(unit.path)) return { kind: 'missing', unit: unit.unit }
   const active = deps.probeUnit !== undefined
     ? deps.probeUnit(unit.kind, unit.unit)
-    : probeUnitActive(unit.kind, unit.unit, unit.path)
+    : probeUnitActive(unit.kind, unit.unit, unit.path, deps)
   if (active === undefined) return { kind: 'unknown' }
   return active ? { kind: 'active', unit: unit.unit } : { kind: 'stopped', unit: unit.unit }
 }

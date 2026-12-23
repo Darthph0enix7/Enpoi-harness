@@ -524,10 +524,13 @@ function profileBundleReport(profileRoot) {
   if (names.length === 0) return { status: 'warn', detail: `${fingerprintPath} records no package bundles` }
   const broken = []
   const stale = []
+  // Release-owned worker bundles are deliberately absent from the human web
+  // profile (profile-seed excludes them), so their map entries are not stale.
+  const deliberatelyUninstalled = new Set(['enpoi-jarvis-worker', 'enpoi-job-guard', 'enpoi-worker-credentials'])
   for (const name of names) {
     const packageDir = join(profileRoot, 'packages', name)
     if (!existsSync(packageDir)) {
-      stale.push(name)
+      if (!deliberatelyUninstalled.has(name)) stale.push(name)
       continue
     }
     const bundle = join(packageDir, 'lib', 'index.js')
