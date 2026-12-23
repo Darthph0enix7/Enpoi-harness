@@ -9,6 +9,7 @@
  */
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { spawn as nodeSpawn, spawnSync } from 'node:child_process'
 import { mkdirp, readJson, sleepSync, writeJsonAtomic } from './fs.mjs'
@@ -50,21 +51,127 @@ export function taskRunCommand(options) {
   return [command, ...args].map(quoteWindowsArg).join(' ')
 }
 
-/** Create/replace the logon Scheduled Task. */
-export function installTaskPlan(options) {
-  const task = options.task ?? defaultTaskName(options.prefix)
+/** Escape one value for XML text/attribute content. */
+export function xmlEscape(value) {
+  return String(value ?? '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/gu, '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;')
+}
+
+/** Current user (DOMAIN\user) for the logon trigger and principal. */
+export function taskUserId(options = {}) {
+  if (typeof options.userId === 'string' && options.userId !== '') return options.userId
+  let user = options.username
+  if (typeof user !== 'string' || user === '') {
+    try { user = os.userInfo().username } catch { user = '' }
+  }
+  if (typeof user !== 'string' || user === '') user = process.env.USERNAME ?? ''
+  const domain = options.userDomain ?? process.env.USERDOMAIN ?? ''
+  return domain !== '' && user !== '' ? `${domain}\\${user}` : user
+}
+
+/**
+ * Build the Scheduled Task XML: logon trigger for the current user, least
+ * privilege, allowed/kept on batteries, normal priority, no execution time
+ * limit, and the hidden wscript supervisor action.
+ */
+export function renderTaskXml(options = {}) {
+  const task = options.task ?? ''
+  const userId = taskUserId(options)
+  const escapedUser = xmlEscape(userId)
+  const command = options.command ?? 'wscript.exe'
+  const args = Array.isArray(options.args) ? options.args : []
+  const argumentsLine = args.map(quoteWindowsArg).join(' ')
+  const description = options.description ?? `Enpoi Harness hidden supervisor (${task})`
+  return [
+    '<?xml version="1.0" encoding="UTF-16"?>',
+    '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
+    '  <RegistrationInfo>',
+    `    <Description>${xmlEscape(description)}</Description>`,
+    '  </RegistrationInfo>',
+    '  <Triggers>',
+    '    <LogonTrigger>',
+    '      <Enabled>true</Enabled>',
+    `      <UserId>${escapedUser}</UserId>`,
+    '    </LogonTrigger>',
+    '  </Triggers>',
+    '  <Principals>',
+    '    <Principal id="Author">',
+    `      <UserId>${escapedUser}</UserId>`,
+    '      <LogonType>InteractiveToken</LogonType>',
+    '      <RunLevel>LeastPrivilege</RunLevel>',
+    '    </Principal>',
+    '  </Principals>',
+    '  <Settings>',
+    '    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>',
+    '    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>',
+    '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>',
+    '    <AllowHardTerminate>true</AllowHardTerminate>',
+    '    <StartWhenAvailable>true</StartWhenAvailable>',
+    '    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>',
+    '    <IdleSettings>',
+    '      <StopOnIdleEnd>false</StopOnIdleEnd>',
+    '      <RestartOnIdle>false</RestartOnIdle>',
+    '    </IdleSettings>',
+    '    <AllowStartOnDemand>true</AllowStartOnDemand>',
+    '    <Enabled>true</Enabled>',
+    '    <Hidden>false</Hidden>',
+    '    <RunOnlyIfIdle>false</RunOnlyIfIdle>',
+    '    <WakeToRun>false</WakeToRun>',
+    '    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>',
+    '    <Priority>4</Priority>',
+    '  </Settings>',
+    '  <Actions Context="Author">',
+    '    <Exec>',
+    `      <Command>${xmlEscape(command)}</Command>`,
+    `      <Arguments>${xmlEscape(argumentsLine)}</Arguments>`,
+    '    </Exec>',
+    '  </Actions>',
+    '</Task>',
+    '',
+  ].join('\n')
+}
+
+/** Write the task XML as UTF-16LE with BOM (Task Scheduler native export). */
+export function writeTaskXmlFile(xml, options = {}) {
+  const dir = options.tmpDir ?? os.tmpdir()
+  mkdirp(dir)
+  const file = path.join(dir, `dsh-task-${crypto.randomUUID()}.xml`)
+  fs.writeFileSync(file, `\ufeff${xml}`, 'utf16le')
+  return file
+}
+
+/** Generic /Create /XML plan with temp-file cleanup, shared by web and worker tasks. */
+export function buildTaskInstallPlan(options = {}) {
+  const task = options.task
+  const xml = renderTaskXml(options)
+  const xmlPath = writeTaskXmlFile(xml, options)
   return {
     via: 'schtasks',
+    task,
     command: 'schtasks.exe',
-    args: [
-      '/Create',
-      '/TN', task,
-      '/TR', taskRunCommand(options),
-      '/SC', 'ONLOGON',
-      '/RL', 'LIMITED',
-      '/F',
-    ],
+    args: ['/Create', '/TN', task, '/XML', xmlPath, '/F'],
+    xml,
+    xmlPath,
+    cleanup: () => { try { fs.rmSync(xmlPath, { force: true }) } catch { /* best effort */ } },
   }
+}
+
+/** Create/replace the logon Scheduled Task from XML (battery/priority/timeout safe). */
+export function installTaskPlan(options) {
+  const task = options.task ?? defaultTaskName(options.prefix)
+  const { command, args } = supervisorCommand(options)
+  return buildTaskInstallPlan({
+    ...options,
+    task,
+    command,
+    args,
+    description: options.description ?? `Enpoi Harness hidden supervisor (${task})`,
+  })
 }
 
 export function runTaskPlan(task) {
@@ -187,6 +294,52 @@ export function isSupervisorCommandLine(commandLine, options = {}) {
     return command.includes(normalizeMatchPath(options.supervisorScript))
   }
   return true
+}
+
+/** List node.exe processes with their command lines (Windows only). */
+export function defaultListProcesses(options = {}) {
+  if (process.platform !== 'win32') return []
+  const script = "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    windowsHide: true, encoding: 'utf8', timeout: 10_000,
+  })
+  if (result.error || result.status !== 0) return []
+  try {
+    const parsed = JSON.parse(String(result.stdout ?? '').trim() || '[]')
+    const rows = Array.isArray(parsed) ? parsed : [parsed]
+    return rows
+      .map(row => ({ pid: Number(row?.ProcessId), commandLine: typeof row?.CommandLine === 'string' ? row.CommandLine : '' }))
+      .filter(row => Number.isInteger(row.pid) && row.pid > 0)
+  } catch {
+    return []
+  }
+}
+
+/** Terminate lingering supervisor processes proven to belong to this exact install. */
+export function cleanupLingeringSupervisors(options = {}) {
+  const list = options.listProcesses ?? (() => defaultListProcesses(options))
+  const alive = options.isPidAlive ?? defaultIsPidAlive
+  const run = options.run ?? ((plan) => defaultRun(plan.command, plan.args, options.spawnOptions))
+  const except = new Set(options.exceptPid === undefined ? [] : [options.exceptPid])
+  let processes = []
+  try { processes = list() ?? [] } catch { processes = [] }
+  const killed = []
+  const plans = []
+  for (const processInfo of processes) {
+    const pid = Number(processInfo?.pid)
+    if (!Number.isInteger(pid) || pid <= 0 || except.has(pid)) continue
+    if (!alive(pid)) continue
+    let commandLine = typeof processInfo?.commandLine === 'string' && processInfo.commandLine !== '' ? processInfo.commandLine : undefined
+    if (commandLine === undefined && typeof options.readCommandLine === 'function') {
+      try { commandLine = options.readCommandLine(pid) } catch { commandLine = undefined }
+    }
+    if (!isSupervisorCommandLine(commandLine, { prefix: options.prefix, dshHome: options.dshHome })) continue
+    const plan = stopTreePlan(pid)
+    try { run(plan) } catch { /* best effort */ }
+    plans.push(plan)
+    killed.push(pid)
+  }
+  return { killed, plans }
 }
 
 function optionClock(options) {
@@ -316,7 +469,15 @@ export function createWindowsService(options = {}) {
   const supervisorScript = options.supervisorScript
   const port = options.port
   const profile = options.profile ?? 'web'
-  const commandOptions = { node, supervisorScript, prefix, dshHome, port, profile, task }
+  const commandOptions = {
+    node, supervisorScript, prefix, dshHome, port, profile, task,
+    ...(options.wscript === undefined ? {} : { wscript: options.wscript }),
+    ...(options.userId === undefined ? {} : { userId: options.userId }),
+    ...(options.username === undefined ? {} : { username: options.username }),
+    ...(options.userDomain === undefined ? {} : { userDomain: options.userDomain }),
+    ...(options.tmpDir === undefined ? {} : { tmpDir: options.tmpDir }),
+    ...(options.description === undefined ? {} : { description: options.description }),
+  }
   const clock = () => optionClock(options)
   const isPidAlive = options.isPidAlive ?? defaultIsPidAlive
   const stopTimeoutMs = options.stopTimeoutMs ?? SUPERVISOR_STOP_TIMEOUT_MS
@@ -355,6 +516,36 @@ export function createWindowsService(options = {}) {
       }
     }
   }
+  const cleanupLingering = (exceptPid) => cleanupLingeringSupervisors({
+    prefix,
+    dshHome,
+    exceptPid,
+    platform,
+    listProcesses: options.listProcesses,
+    isPidAlive,
+    readCommandLine: options.readCommandLine,
+    run: (plan) => execPlan(plan),
+  })
+  const ensureTaskSettings = () => {
+    const queryPlan = queryTaskPlan(task)
+    const query = execPlan(queryPlan)
+    if (!query.ok) return { ok: true, status: 0, task, skipped: true, refreshed: false, reason: 'no task', plans: [queryPlan] }
+    const plan = installTaskPlan(commandOptions)
+    try {
+      const created = execPlan(plan)
+      const ok = created.ok
+      return {
+        ok,
+        status: created.status,
+        task,
+        refreshed: ok,
+        plans: [queryPlan, plan],
+        ...(ok ? {} : { error: `dsh service: could not refresh ${task} task settings: ${created.stderr || created.stdout || 'schtasks /Create /XML failed'}` }),
+      }
+    } finally {
+      plan.cleanup?.()
+    }
+  }
   const performStop = () => {
     const status = inspect()
     const plans = []
@@ -373,11 +564,13 @@ export function createWindowsService(options = {}) {
       }
       removeControlFiles(dshHome)
       markSupervisorStopped(dshHome, clock())
-      return { ok: true, status: 0, plans, stopped: true }
+      const lingering = cleanupLingering()
+      return { ok: true, status: 0, plans: [...plans, ...lingering.plans], stopped: true, killed: lingering.killed }
     }
     removeControlFiles(dshHome)
     markSupervisorStopped(dshHome, clock())
-    return { ok: true, status: 0, plans, stopped: true, alreadyStopped: true }
+    const lingering = cleanupLingering()
+    return { ok: true, status: 0, plans: [...plans, ...lingering.plans], stopped: true, alreadyStopped: true, killed: lingering.killed }
   }
   return {
     platform,
@@ -386,19 +579,28 @@ export function createWindowsService(options = {}) {
     supervisorCommand: () => supervisorCommand(commandOptions),
     install: (opts = {}) => {
       const plan = installTaskPlan(commandOptions)
-      const created = execPlan(plan)
+      let created
+      try {
+        created = execPlan(plan)
+      } finally {
+        plan.cleanup?.()
+      }
       if (!created.ok && !opts.ignoreFailure) return created
       if (opts.noStart !== true) {
         removeControlFiles(dshHome)
+        const lingering = cleanupLingering()
         const started = execPlan(runTaskPlan(task))
-        return { ...created, started: started.ok, plans: [plan, runTaskPlan(task)] }
+        return { ...created, started: started.ok, plans: [plan, ...lingering.plans, runTaskPlan(task)] }
       }
       return { ...created, plans: [plan] }
     },
+    ensureTaskSettings,
     start: () => {
+      const refresh = ensureTaskSettings()
       removeControlFiles(dshHome)
+      const lingering = cleanupLingering()
       const started = startTaskOrSpawn()
-      if (!started.ok) return started
+      if (!started.ok) return { ...started, plans: [...lingering.plans, ...(started.plans ?? [])], refresh }
       const confirmed = waitUntil(() => inspect().running, startTimeoutMs, options)
       if (!confirmed) {
         return {
@@ -407,21 +609,32 @@ export function createWindowsService(options = {}) {
           status: 1,
           error: `dsh service: start of ${task} was not confirmed (no live supervisor for ${dshHome})`,
           message: `dsh service: ${task} start was not confirmed`,
+          refresh,
         }
       }
-      return { ...started, ok: true, status: 0, started: true, message: `dsh service: ${task} started` }
+      return {
+        ...started,
+        ok: true,
+        status: 0,
+        started: true,
+        refresh,
+        ...(refresh.ok === false ? { warning: refresh.error } : {}),
+        message: `dsh service: ${task} started`,
+      }
     },
     stop: () => performStop(),
     restart: () => {
+      const refresh = ensureTaskSettings()
       const status = inspect()
       if (status.live && status.pid !== undefined && status.state?.status !== 'stopped') {
+        const lingering = cleanupLingering(status.pid)
         const baseline = {
           pid: status.state.pid,
           generation: status.state.generation,
           childPid: status.state.childPid,
         }
         writeRestartRequest(dshHome, { now: clock(), reason: 'service restart' })
-        const plans = [restartRequestPath(dshHome)]
+        const plans = [...lingering.plans, restartRequestPath(dshHome)]
         const confirmed = waitUntil(() => {
           const current = readSupervisorState(dshHome)
           if (!current || current.status !== 'running') return false
@@ -436,9 +649,9 @@ export function createWindowsService(options = {}) {
         }, restartTimeoutMs, options)
         if (!confirmed) {
           const error = `dsh service: restart of ${task} was not confirmed (supervisor pid ${String(status.pid)} did not change generation)`
-          return { ok: false, status: 1, plans, error, message: error }
+          return { ok: false, status: 1, plans, error, message: error, refresh }
         }
-        return { ok: true, status: 0, plans, restarted: true, message: `dsh service: ${task} restarted` }
+        return { ok: true, status: 0, plans, restarted: true, refresh, message: `dsh service: ${task} restarted` }
       }
       if (status.live && status.pid !== undefined) {
         const killPlan = stopTreePlan(status.pid)
@@ -447,18 +660,19 @@ export function createWindowsService(options = {}) {
       }
       removeControlFiles(dshHome)
       markSupervisorStopped(dshHome, clock())
+      const lingering = cleanupLingering()
       const started = startTaskOrSpawn()
-      const plans = [...started.plans]
+      const plans = [...lingering.plans, ...started.plans]
       if (!started.ok) {
         const error = `dsh service: could not start ${task}: ${started.error ?? 'start failed'}`
-        return { ok: false, status: started.status ?? 1, plans, error, message: error }
+        return { ok: false, status: started.status ?? 1, plans, error, message: error, refresh }
       }
       const confirmed = waitUntil(() => inspect().running, startTimeoutMs, options)
       if (!confirmed) {
         const error = `dsh service: restart of ${task} was not confirmed (no live supervisor for ${dshHome})`
-        return { ok: false, status: 1, plans, error, message: error }
+        return { ok: false, status: 1, plans, error, message: error, refresh }
       }
-      return { ok: true, status: 0, plans, restarted: true, message: `dsh service: ${task} restarted` }
+      return { ok: true, status: 0, plans, restarted: true, refresh, message: `dsh service: ${task} restarted` }
     },
     status: () => {
       const status = inspect()

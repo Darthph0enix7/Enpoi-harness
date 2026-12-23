@@ -75,7 +75,7 @@ export async function runRepair(ctx, options = {}) {
     }
   }
   // 3. Shims (always regenerated; they resolve active.json dynamically).
-  const shims = emitShims(ctx.binDir, ctx.prefix, { fs: fsImpl, pid: ctx.pid })
+  const shims = emitShims(ctx.binDir, ctx.prefix, { fs: fsImpl, pid: ctx.pid, node: ctx.node })
   fixed.push(`emitted ${shims.files.length} shim file(s)`)
   // 4. PATH entry on Windows.
   if (ctx.platform === 'win32' && options.updatePath !== false) {

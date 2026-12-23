@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { mkdirp, readJson, rmWithRetry, sleepSync, writeJsonAtomic } from './adapters/fs.mjs'
 import { acquireLock, releaseLock } from './adapters/lock.mjs'
 import {
+  cleanupLingeringSupervisors,
   drainDonePath,
   drainRequestPath,
   readSupervisorState,
@@ -531,6 +532,16 @@ export function runSupervisor(argv = process.argv.slice(2), options = {}) {
     supervisorLog.write(`[${new Date().toISOString()}] another supervisor (pid ${String(instance.holder?.pid ?? 'unknown')}) already owns ${home}; exiting\n`)
     if (options.exitOnBusy === false) return undefined
     process.exit(1)
+  }
+  const lingering = cleanupLingeringSupervisors({
+    prefix,
+    dshHome: home,
+    exceptPid: process.pid,
+    listProcesses: options.listProcesses,
+    isPidAlive: options.isPidAlive,
+  })
+  if (lingering.killed.length > 0) {
+    supervisorLog.write(`[${new Date().toISOString()}] terminated lingering supervisor(s) for this install: ${lingering.killed.join(', ')}\n`)
   }
   const childEnv = {
     ...process.env,

@@ -189,7 +189,7 @@ export async function runInstall(ctx, options = {}) {
   })
 
   // 4. Bin shims (Windows) — always emitted so a version switch never breaks them.
-  const shims = emitShims(ctx.binDir, prefix, { fs: fsImpl, pid: ctx.pid })
+  const shims = emitShims(ctx.binDir, prefix, { fs: fsImpl, pid: ctx.pid, node: ctx.node })
 
   // 5. Optional PATH update (Windows User PATH via PowerShell; no setx).
   let pathResult = { updated: false, skipped: true }

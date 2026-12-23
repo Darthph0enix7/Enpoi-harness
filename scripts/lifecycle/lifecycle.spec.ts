@@ -253,6 +253,7 @@ describe('adapters/service', () => {
     const task = serviceAdapter.defaultTaskName('C:\\Users\\A\\AppData\\Local\\dsh')
     expect(task).toBe(serviceAdapter.defaultTaskName('c:/users/a/appdata/local/dsh/'))
     expect(task.startsWith('dsh-web-')).toBe(true)
+    const root = scratch()
     const plan = serviceAdapter.installTaskPlan({
       node: 'C:\\dsh\\runtime\\node\\24.22.3\\node.exe',
       supervisorScript: 'C:\\dsh\\bin\\dsh-supervisor.mjs',
@@ -260,20 +261,174 @@ describe('adapters/service', () => {
       dshHome: 'C:\\Users\\a\\.dsh',
       port: 3080,
       task,
+      userId: 'HOST\\adam',
+      tmpDir: root,
     })
     expect(plan.command).toBe('schtasks.exe')
     expect(plan.args).toContain('/Create')
-    expect(plan.args).toContain('/SC')
-    expect(plan.args).toContain('ONLOGON')
+    expect(plan.args).toContain('/XML')
+    expect(plan.args).toContain('/F')
     expect(plan.args).toContain(task)
-    const tr = plan.args[plan.args.indexOf('/TR') + 1]
-    expect(tr).toContain('wscript.exe')
-    expect(tr).toContain('//B')
-    expect(tr).toContain('dsh-supervisor.vbs')
-    expect(tr).not.toContain('dsh-supervisor.mjs')
-    expect(tr).toContain('--prefix')
+    expect(plan.args).not.toContain('/TR')
+    expect(existsSync(plan.xmlPath)).toBe(true)
+    const xml = readFileSync(plan.xmlPath, 'utf16le')
+    expect(xml).toContain('<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>')
+    expect(xml).toContain('<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>')
+    expect(xml).toContain('<Priority>4</Priority>')
+    expect(xml).toContain('<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>')
+    expect(xml).toContain('<RunLevel>LeastPrivilege</RunLevel>')
+    expect(xml).toContain('<LogonType>InteractiveToken</LogonType>')
+    expect(xml).toContain('<LogonTrigger>')
+    expect(xml).toContain('<UserId>HOST\\adam</UserId>')
+    expect(xml).toContain('<Command>wscript.exe</Command>')
+    expect(xml).toContain('//B //Nologo')
+    expect(xml).toContain('dsh-supervisor.vbs')
+    expect(xml).not.toContain('dsh-supervisor.mjs')
+    expect(xml).toContain('--prefix')
+    plan.cleanup()
+    expect(existsSync(plan.xmlPath)).toBe(false)
     expect(serviceAdapter.stopTreePlan(77)).toMatchObject({ command: 'taskkill.exe', args: ['/PID', '77', '/T', '/F'] })
     expect(serviceAdapter.deleteTaskPlan(task).args).toEqual(['/Delete', '/TN', task, '/F'])
+  })
+
+  it('escapes user names, paths and XML special characters in the task XML', () => {
+    const xml = serviceAdapter.renderTaskXml({
+      task: 'dsh-web-test',
+      command: 'wscript.exe',
+      args: ['//B', '//Nologo', 'C:\\Program Files\\A & B\\dsh-supervisor.vbs', '--prefix', 'C:\\Users\\José <x>\\dsh', '--dsh-home', 'C:\\Users\\José & Co\\.dsh'],
+      userId: 'DOMAIN\\José & <x>',
+      description: 'Enpoi <test> & "quotes"',
+    })
+    expect(xml).toContain('DOMAIN\\José &amp; &lt;x&gt;')
+    expect(xml).toContain('C:\\Program Files\\A &amp; B\\dsh-supervisor.vbs')
+    expect(xml).toContain('C:\\Users\\José &lt;x&gt;\\dsh')
+    expect(xml).toContain('Enpoi &lt;test&gt; &amp; &quot;quotes&quot;')
+    expect(xml).toContain('<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>')
+    expect(xml).toContain('<Priority>4</Priority>')
+  })
+
+  it('refreshes an existing task with the current XML settings without starting it', () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const home = join(root, 'home')
+    const calls: Array<{ command?: string; args?: readonly string[] }> = []
+    const adapter = serviceAdapter.createWindowsService({
+      platform: 'win32', node: 'C:\\node\\node.exe', prefix, dshHome: home, port: 3080,
+      supervisorScript: 'C:\\prefix\\bin\\dsh-supervisor.mjs', tmpDir: root, userId: 'HOST\\adam',
+      run: (plan: { command?: string; args?: readonly string[] }) => {
+        calls.push(plan)
+        if (plan.args?.[0] === '/Query') return { ok: true, status: 0, stdout: 'TASK', stderr: '' }
+        return { ok: true, status: 0, stdout: '', stderr: '' }
+      },
+    })
+    const refreshed = adapter.ensureTaskSettings()
+    expect(refreshed.ok, JSON.stringify(refreshed)).toBe(true)
+    expect(refreshed.refreshed).toBe(true)
+    expect(calls.some(plan => plan.args?.[0] === '/Create' && plan.args.includes('/XML'))).toBe(true)
+    expect(calls.some(plan => plan.args?.[0] === '/Run')).toBe(false)
+    const create = calls.find(plan => plan.args?.[0] === '/Create')!
+    const xmlPath = create.args?.[create.args.indexOf('/XML') + 1] ?? ''
+    expect(existsSync(xmlPath)).toBe(false)
+  })
+
+  it('does not create a task for a user who has none and does not start a stopped service on refresh', () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const home = join(root, 'home')
+    const calls: Array<{ command?: string; args?: readonly string[] }> = []
+    const adapter = serviceAdapter.createWindowsService({
+      platform: 'win32', node: 'C:\\node\\node.exe', prefix, dshHome: home, port: 3080,
+      supervisorScript: 'C:\\prefix\\bin\\dsh-supervisor.mjs', tmpDir: root, userId: 'HOST\\adam',
+      run: (plan: { command?: string; args?: readonly string[] }) => {
+        calls.push(plan)
+        if (plan.args?.[0] === '/Query') return { ok: false, status: 1, stdout: '', stderr: 'not found' }
+        return { ok: true, status: 0, stdout: '', stderr: '' }
+      },
+    })
+    const refreshed = adapter.ensureTaskSettings()
+    expect(refreshed.ok).toBe(true)
+    expect(refreshed.skipped).toBe(true)
+    expect(refreshed.refreshed).toBe(false)
+    expect(calls.some(plan => plan.args?.[0] === '/Create')).toBe(false)
+    expect(calls.some(plan => plan.args?.[0] === '/Run')).toBe(false)
+  })
+
+  it('keeps the working task and reports a failed settings refresh', () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const home = join(root, 'home')
+    const calls: Array<{ command?: string; args?: readonly string[] }> = []
+    const adapter = serviceAdapter.createWindowsService({
+      platform: 'win32', node: 'C:\\node\\node.exe', prefix, dshHome: home, port: 3080,
+      supervisorScript: 'C:\\prefix\\bin\\dsh-supervisor.mjs', tmpDir: root, userId: 'HOST\\adam',
+      run: (plan: { command?: string; args?: readonly string[] }) => {
+        calls.push(plan)
+        if (plan.args?.[0] === '/Query') return { ok: true, status: 0, stdout: 'TASK', stderr: '' }
+        if (plan.args?.[0] === '/Create') return { ok: false, status: 1, stdout: '', stderr: 'access denied' }
+        return { ok: true, status: 0, stdout: '', stderr: '' }
+      },
+    })
+    const refreshed = adapter.ensureTaskSettings()
+    expect(refreshed.ok).toBe(false)
+    expect(refreshed.refreshed).toBe(false)
+    expect(String(refreshed.error ?? '')).toContain('access denied')
+    expect(calls.some(plan => plan.args?.[0] === '/Delete')).toBe(false)
+  })
+
+  it('service start refreshes an existing task before starting it', () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const home = join(root, 'home')
+    mkdirSync(join(home, 'state'), { recursive: true })
+    const statePath = serviceAdapter.supervisorStatePath(home)
+    const alive = new Set<number>([500])
+    const calls: Array<{ command?: string; args?: readonly string[] }> = []
+    const adapter = serviceAdapter.createWindowsService({
+      platform: 'win32', node: 'C:\\node\\node.exe', prefix, dshHome: home, port: 3080,
+      supervisorScript: 'C:\\prefix\\bin\\dsh-supervisor.mjs', tmpDir: root, userId: 'HOST\\adam',
+      isPidAlive: (pid: number) => alive.has(pid),
+      readCommandLine: (pid: number) => pid === 500
+        ? `node C:\\prefix\\bin\\dsh-supervisor.mjs --prefix ${prefix} --dsh-home ${home}`
+        : undefined,
+      run: (plan: { command?: string; args?: readonly string[] }) => {
+        calls.push(plan)
+        if (plan.args?.[0] === '/Query') return { ok: true, status: 0, stdout: 'TASK', stderr: '' }
+        if (plan.args?.[0] === '/Run') {
+          writeFileSync(statePath, JSON.stringify({ schema: 1, pid: 500, status: 'running', generation: 1, childPid: 501, prefix, dshHome: home }))
+        }
+        return { ok: true, status: 0, stdout: '', stderr: '' }
+      },
+    })
+    const started = adapter.start()
+    expect(started.ok, JSON.stringify(started)).toBe(true)
+    expect(started.refresh.refreshed).toBe(true)
+    const createIndex = calls.findIndex(plan => plan.args?.[0] === '/Create')
+    const runIndex = calls.findIndex(plan => plan.args?.[0] === '/Run')
+    expect(createIndex).toBeGreaterThanOrEqual(0)
+    expect(calls[createIndex]!.args).toContain('/XML')
+    expect(runIndex).toBeGreaterThan(createIndex)
+  })
+
+  it('cleans lingering supervisors for this exact install and never kills a foreign process', () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const home = join(root, 'home')
+    const alive = new Set([900, 901, 902])
+    const calls: Array<{ command?: string; args?: readonly string[] }> = []
+    const result = serviceAdapter.cleanupLingeringSupervisors({
+      prefix, dshHome: home,
+      exceptPid: 902,
+      isPidAlive: (pid: number) => alive.has(pid),
+      listProcesses: () => [
+        { pid: 900, commandLine: `node C:\\prefix\\bin\\dsh-supervisor.mjs --prefix ${prefix} --dsh-home ${home}` },
+        { pid: 901, commandLine: 'node C:\\other\\bin\\dsh-supervisor.mjs --prefix C:\\other --dsh-home C:\\otherhome' },
+        { pid: 902, commandLine: `node C:\\prefix\\bin\\dsh-supervisor.mjs --prefix ${prefix} --dsh-home ${home}` },
+        { pid: 903, commandLine: 'node C:\\foreign\\server.js' },
+      ],
+      run: (plan: { command?: string; args?: readonly string[] }) => { calls.push(plan); return { ok: true, status: 0, stdout: '', stderr: '' } },
+    })
+    expect(result.killed).toEqual([900])
+    expect(calls).toEqual([serviceAdapter.stopTreePlan(900)])
   })
 
   it('creates, starts, stops and uninstalls the Windows Scheduled Task via injected run', () => {
@@ -1422,6 +1577,54 @@ describe('update lifecycle', () => {
     expect(events.filter(event => event === 'restart')).toHaveLength(2)
   })
 
+  it('refreshes an existing task on update without starting a stopped service and reports failures', async () => {
+    const root = scratch()
+    const { ctx } = await installedPrefix(root, '1.0.0')
+    const events: string[] = []
+    ctx.service = {
+      supported: true,
+      task: 'dsh-web-test',
+      manager: 'schtasks',
+      status: () => ({ ok: true, running: false }),
+      ensureTaskSettings: () => { events.push('refresh'); return { ok: true, refreshed: true } },
+      stop: () => { events.push('stop'); return { ok: true } },
+      restart: () => { events.push('restart'); return { ok: true } },
+      start: () => { events.push('start'); return { ok: true } },
+      uninstall: () => ({ ok: true }),
+    }
+    const result = await updateMod.runUpdate(ctx, {
+      sourceTree: makeTree(join(root, 'release-2.0.0'), '2.0.0'),
+      updatePath: false,
+    })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(events).toEqual(['refresh', 'stop'])
+    expect(pointer.readActivePointer(ctx.prefix).version).toBe('2.0.0')
+
+    const root2 = scratch()
+    const { ctx: ctx2 } = await installedPrefix(root2, '1.0.0')
+    const warnings: string[] = []
+    ctx2.log = (line: string) => { warnings.push(line) }
+    ctx2.service = {
+      supported: true,
+      task: 'dsh-web-test',
+      manager: 'schtasks',
+      status: () => ({ ok: true, running: true }),
+      ensureTaskSettings: () => ({ ok: false, refreshed: false, error: 'access denied' }),
+      stop: () => ({ ok: true }),
+      restart: () => ({ ok: true }),
+      start: () => ({ ok: true }),
+      uninstall: () => ({ ok: true }),
+    }
+    const result2 = await updateMod.runUpdate(ctx2, {
+      sourceTree: makeTree(join(root2, 'release-2.0.0'), '2.0.0'),
+      updatePath: false,
+      serviceHealthProof: () => true,
+    })
+    expect(result2.ok, JSON.stringify(result2)).toBe(true)
+    expect(result2.warnings.join('\n')).toContain('access denied')
+    expect(warnings.join('\n')).toContain('access denied')
+  })
+
   it('leaves a previously stopped service stopped', async () => {
     const root = scratch()
     const { ctx } = await installedPrefix(root, '1.0.0')
@@ -1691,8 +1894,15 @@ describe('worker lifecycle (win32)', () => {
     })
     expect(plan.task.startsWith('dsh-worker-')).toBe(true)
     expect(plan.args).toContain('/Create')
-    expect(plan.args.join(' ')).toContain('--worker')
-    expect(plan.args.join(' ')).toContain('--port 3291')
+    expect(plan.args).toContain('/XML')
+    const xml = readFileSync(plan.xmlPath, 'utf16le')
+    expect(xml).toContain('--worker')
+    expect(xml).toContain('--port')
+    expect(xml).toContain('3291')
+    expect(xml).toContain('<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>')
+    expect(xml).toContain('<Priority>4</Priority>')
+    expect(xml).toContain('dsh-supervisor.vbs')
+    plan.cleanup?.()
     const installed = await workerMod.runWorkerCommand(ctx, ['install', '--home', workerHome, '--port', '3291', '--token', 'a'.repeat(32)])
     expect(installed.ok, JSON.stringify(installed)).toBe(true)
     expect(existsSync(join(workerHome, 'hub.bearer'))).toBe(true)
@@ -2184,6 +2394,13 @@ describe('cli helpers', () => {
     expect(vbs).not.toMatch(/For Each sub In/i)
     expect(vbs).toContain('For Each subDir In folder.SubFolders')
     expect(vbs).toContain('String(bs * 2, "\\")')
+  })
+
+  it('VBS launcher prefers the bundled runtime and then the recorded node executable over PATH', () => {
+    const vbs = shims.renderSupervisorVbs('C:\\dsh', 'C:\\Program Files\\nodejs\\node.exe')
+    expect(vbs).toContain('preferredNode = "C:\\Program Files\\nodejs\\node.exe"')
+    expect(vbs).toContain('If preferredNode <> "" And fso.FileExists(preferredNode) Then nodeExe = preferredNode')
+    expect(vbs).toContain('If Not fso.FileExists(nodeExe) Then nodeExe = "node.exe"')
   })
 
   it('parses global flags and infers nothing from a source checkout path', async () => {

@@ -419,6 +419,23 @@ export async function applyStagedUpdate(ctx, options = {}) {
     const keepFailed = options.keepFailed ?? envKeepFailed(ctx.env)
     const port = Number.isInteger(state.webPort) ? state.webPort : 3080
     const adapter = serviceFor(ctx, { supervisorScript: path.join(ctx.binDir, SUPERVISOR_LAUNCHER), port })
+    const warnings = []
+    if (adapter.supported && typeof adapter.ensureTaskSettings === 'function') {
+      try {
+        const refreshed = adapter.ensureTaskSettings()
+        if (refreshed?.ok === false) {
+          const message = `service task settings refresh failed: ${refreshed.error ?? 'unknown error'}`
+          warnings.push(message)
+          ctx.log(message)
+          appendUpdateLog(ctx, message)
+        }
+      } catch (error) {
+        const message = `service task settings refresh failed: ${error instanceof Error ? error.message : String(error)}`
+        warnings.push(message)
+        ctx.log(message)
+        appendUpdateLog(ctx, message)
+      }
+    }
     const statusBefore = adapter.supported && typeof adapter.status === 'function'
       ? (() => { try { return adapter.status() } catch { return undefined } })()
       : undefined
@@ -455,7 +472,7 @@ export async function applyStagedUpdate(ctx, options = {}) {
       previousVersion,
       skipCompatLink: options.skipCompatLink === true,
     })
-    emitShims(ctx.binDir, ctx.prefix, { fs: fsImpl, pid: ctx.pid })
+    emitShims(ctx.binDir, ctx.prefix, { fs: fsImpl, pid: ctx.pid, node: ctx.node })
     if (ctx.platform === 'win32' && options.updatePath !== false && options.noPath !== true) {
       runCommandPlan(ctx, userPathPlan('add', ctx.binDir, { platform: ctx.platform }))
     }
@@ -609,6 +626,7 @@ export async function applyStagedUpdate(ctx, options = {}) {
         failedTree,
         service: serviceResult,
         ...(rollbackService === undefined ? {} : { rollbackService }),
+        ...(warnings.length === 0 ? {} : { warnings }),
         pruned: { failed: failedPruned, cache, versions: pruneOldVersions(ctx, { keep: keepVersions, active: previousVersion }) },
       }
     }
@@ -634,6 +652,7 @@ export async function applyStagedUpdate(ctx, options = {}) {
       profileSeed,
       health,
       service: serviceResult,
+      ...(warnings.length === 0 ? {} : { warnings }),
       pruned,
     }
   } catch (error) {

@@ -327,7 +327,7 @@ function taskSettings(task) {
   const result = spawnSync('schtasks.exe', ['/Query', '/TN', task, '/XML'], { encoding: 'utf8', windowsHide: true, timeout: 30_000 })
   if (result.error !== undefined || result.status !== 0) return { ok: false, error: result.error?.message ?? String(result.stderr ?? '').trim() }
   const xml = String(result.stdout ?? '')
-  const field = (name) => new RegExp(`<${name}>([^<]*)</${name}>`, 'iu').exec(xml)?.[1]
+  const field = (name) => new RegExp(`<${name}>([^<]*)</${name}>`, 'iu').exec(xml)?.[1]?.trim()
   return {
     ok: true,
     disallowStartIfOnBatteries: field('DisallowStartIfOnBatteries'),
@@ -401,78 +401,72 @@ async function assertSingleSupervisor(prefix, label) {
   throw new Error(`windows-smoke: ${label}: expected exactly one supervisor for ${prefix}, found ${ids.length} (${ids.join(', ')})`)
 }
 
+function assertTaskSettings(settings, task) {
+  const expected = {
+    disallowStartIfOnBatteries: 'false',
+    stopIfGoingOnBatteries: 'false',
+    priority: '4',
+    executionTimeLimit: 'PT0S',
+    runLevel: 'LeastPrivilege',
+    logonType: 'InteractiveToken',
+  }
+  if (!settings?.ok) throw new Error(`windows-smoke: could not read back task settings for ${String(task)}: ${JSON.stringify(settings)}`)
+  for (const [key, want] of Object.entries(expected)) {
+    if (settings[key] !== want) {
+      throw new Error(`windows-smoke: task ${String(task)} setting ${key}=${JSON.stringify(settings[key])} expected ${JSON.stringify(want)} (${JSON.stringify(settings)})`)
+    }
+  }
+  if (typeof settings.userId !== 'string' || settings.userId === '') {
+    throw new Error(`windows-smoke: task ${String(task)} has no logon UserId (${JSON.stringify(settings)})`)
+  }
+}
+
 async function startServiceForSmoke(prefix, home, port, env, node, engine, tree) {
   const statePath = path.join(prefix, 'harness', 'install-state.json')
   const state = readJsonFile(statePath)
   if (!state) throw new Error(`windows-smoke: service start: missing ${statePath}`)
   fs.writeFileSync(statePath, JSON.stringify({ ...state, webPort: port }, null, 2))
   const stateFile = path.join(home, 'state', 'supervisor.json')
-  const task = state.serviceUnit ?? state.task ?? undefined
   const taskStart = Date.now()
   const installed = run('service install', node, [engine, 'service', 'install', '--prefix', prefix, '--dsh-home', home], {
     env, allowFailure: true, echo: true, timeout: 120_000,
   })
   const installMs = Date.now() - taskStart
-  const serviceUnit = readJsonFile(statePath)?.serviceUnit ?? task
-  const settings = serviceUnit === undefined ? { ok: false, error: 'no task recorded' } : taskSettings(serviceUnit)
-  console.log(`windows-smoke: service install (${serviceUnit ?? 'no-task'}) ms=${String(installMs)} settings=${JSON.stringify(settings)}`)
-  if (installed.status === 0) {
-    let taskSup = null
-    let taskError
-    try {
-      taskSup = await waitForSupervisorRunning(stateFile, 45_000, 'task service start')
-    } catch (error) {
-      taskError = error
-    }
-    const supMs = taskSup === null ? null : Date.now() - taskStart
-    const supPriority = taskSup === null ? null : processPriority(taskSup.pid)
-    const webPriority = taskSup === null ? null : processPriority(taskSup.childPid)
-    let webMs = null
-    if (taskSup !== null) {
-      try {
-        webMs = await waitForWebTimed(port, 45_000)
-      } catch (error) {
-        taskError = error
-      }
-    }
-    const taskMetrics = {
-      mode: 'task',
-      supervisorMs: supMs,
-      webMs,
-      supervisorPid: taskSup?.pid ?? null,
-      webPid: taskSup?.childPid ?? null,
-      supervisorPriority: supPriority,
-      webPriority,
-      settings,
-    }
-    console.log(`windows-smoke: task-start metrics ${JSON.stringify(taskMetrics)}`)
-    if (taskError === undefined) return taskMetrics
-    console.warn(`windows-smoke: task-start MISS (${taskError instanceof Error ? taskError.message : String(taskError)})\n${serviceDiagnostics(prefix, home)}`)
-  } else {
-    console.warn(`windows-smoke: service install failed (status ${String(installed.status)}); falling back to a hidden supervisor spawn`)
+  const serviceUnit = readJsonFile(statePath)?.serviceUnit ?? undefined
+  if (installed.status !== 0 || serviceUnit === undefined) {
+    throw new Error(`windows-smoke: Scheduled Task install failed (status ${String(installed.status)}, task ${String(serviceUnit)})\n${serviceDiagnostics(prefix, home)}`)
   }
-  run('service uninstall', node, [engine, 'service', 'uninstall', '--prefix', prefix, '--dsh-home', home], {
-    env, allowFailure: true, echo: false, timeout: 120_000,
-  })
-  const directStart = Date.now()
-  const supervisor = spawn(node, [engine, 'supervisor', '--prefix', prefix, '--dsh-home', home, '--port', String(port)], {
-    cwd: tree, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: true,
-  })
-  supervisor.unref()
-  const directSup = await waitForSupervisorRunning(stateFile, 60_000, 'direct service start')
-  const directSupMs = Date.now() - directStart
-  const directWebMs = await waitForWebTimed(port, 60_000)
-  const directMetrics = {
-    mode: 'direct',
-    supervisorMs: directSupMs,
-    webMs: directWebMs,
-    supervisorPid: directSup.pid,
-    webPid: directSup.childPid,
-    supervisorPriority: processPriority(directSup.pid),
-    webPriority: processPriority(directSup.childPid),
+  const settings = taskSettings(serviceUnit)
+  console.log(`windows-smoke: service install (${serviceUnit}) ms=${String(installMs)} settings=${JSON.stringify(settings)}`)
+  assertTaskSettings(settings, serviceUnit)
+  let taskSup
+  try {
+    taskSup = await waitForSupervisorRunning(stateFile, 45_000, 'task service start')
+  } catch (error) {
+    throw new Error(`${error instanceof Error ? error.message : String(error)}\n${serviceDiagnostics(prefix, home)}`)
   }
-  console.log(`windows-smoke: direct-start metrics ${JSON.stringify(directMetrics)}`)
-  return directMetrics
+  const supMs = Date.now() - taskStart
+  const supPriority = processPriority(taskSup.pid)
+  const webPriority = processPriority(taskSup.childPid)
+  let webMs
+  try {
+    webMs = await waitForWebTimed(port, 45_000)
+  } catch (error) {
+    throw new Error(`windows-smoke: Scheduled Task start missed its limit: ${error instanceof Error ? error.message : String(error)}\n${serviceDiagnostics(prefix, home)}`)
+  }
+  const taskMetrics = {
+    mode: 'task',
+    installMs,
+    supervisorMs: supMs,
+    webMs,
+    supervisorPid: taskSup.pid,
+    webPid: taskSup.childPid,
+    supervisorPriority: supPriority,
+    webPriority,
+    settings,
+  }
+  console.log(`windows-smoke: task-start metrics ${JSON.stringify(taskMetrics)}`)
+  return taskMetrics
 }
 
 function writeChildWebLauncher(prefix, label, launcherModule) {
@@ -929,6 +923,7 @@ async function main() {
   const port = await findFreePort()
   const stateFile = path.join(home, 'state', 'supervisor.json')
   const supervisorLog = []
+  const directStart = Date.now()
   const supervisor = spawn(node, [engine, 'supervisor', '--prefix', prefix, '--dsh-home', home, '--port', String(port)], {
     cwd: tree,
     env,
@@ -945,7 +940,7 @@ async function main() {
       baseline = readJsonFile(stateFile)
       if (baseline && baseline.status === 'running' && Number.isInteger(baseline.generation) && baseline.childPid) break
       if (supervisor.exitCode !== null) break
-      await sleep(1000)
+      await sleep(100)
     }
     if (!baseline || !baseline.childPid) {
       const dump = ['supervisor.log', 'web.log'].map((name) => {
@@ -954,7 +949,18 @@ async function main() {
       }).join('\n')
       throw new Error(`supervisor did not start a child (exitCode=${String(supervisor.exitCode)}, state=${JSON.stringify(baseline)})\n${supervisorLog.join('')}\n${dump}`)
     }
-    await waitForWeb(port)
+    const directSupMs = Date.now() - directStart
+    const directWebMs = await waitForWebTimed(port, 180_000)
+    const directMetrics = {
+      mode: 'direct',
+      supervisorMs: directSupMs,
+      webMs: directWebMs,
+      supervisorPid: baseline.pid,
+      webPid: baseline.childPid,
+      supervisorPriority: processPriority(baseline.pid),
+      webPriority: processPriority(baseline.childPid),
+    }
+    console.log(`windows-smoke: direct-start metrics ${JSON.stringify(directMetrics)}`)
     console.log(`windows-smoke: supervisor gen ${String(baseline.generation)} child ${String(baseline.childPid)} healthy on :${String(port)}`)
     // Restart request through the engine CLI (writes state/restart.request).
     run('restart-request', node, [engine, 'restart-request', '--prefix', prefix, '--dsh-home', home], { env })
