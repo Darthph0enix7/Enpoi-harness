@@ -61,6 +61,12 @@ interface TrustedUsageFact {
   event: Extract<SessionEvent, { type: 'assistant/message' }>
 }
 
+/** Provider/model route that actually answered one assistant settlement. */
+interface AnsweringRoute {
+  readonly provider: string
+  readonly model: string
+}
+
 /** Rebuildable positional prices, excluded from projection checkpoints. */
 interface ReplayState {
   consumedEvents: SessionLogOffsetType
@@ -68,6 +74,8 @@ interface ReplayState {
   header: { seq: SessionSeqType | null; value: EpochHeader } | undefined
   anchorHeader: { seq: SessionSeqType | null; value: EpochHeader } | undefined
   anchorNodes: readonly MeterSurfaceNode[]
+  /** Route that produced the latest assistant usage sample, when named. */
+  anchorRoute: AnsweringRoute | undefined
   /** Cached provider-usage / heuristic ratio per provider/model route. */
   trustedScales: Map<string, number>
   /** Latest usage anchor facts per route, resolved lazily to a ratio. */
@@ -109,6 +117,19 @@ function routeKey(header: EpochHeader | undefined): string | undefined {
 function scaleTokens(tokens: number, scale: number): number {
   if (scale === 1) return tokens
   return Math.max(0, Math.round(tokens * scale))
+}
+
+/** Route named by an assistant message source, when both halves are present. */
+function answeringRouteOf(event: Extract<SessionEvent, { type: 'assistant/message' }>): AnsweringRoute | undefined {
+  const source = event.data.message.source
+  if (source.provider === '' || source.model === '') return undefined
+  return { provider: source.provider, model: source.model }
+}
+
+/** The request envelope adjusted to the route that actually answered. */
+function headerForRoute(header: EpochHeader, route: AnsweringRoute): EpochHeader {
+  if (header.config.provider === route.provider && header.config.model === route.model) return header
+  return { ...header, config: { ...header.config, provider: route.provider, model: route.model } }
 }
 
 /** Compare optional envelopes so a headerless estimate can track later surface deltas. */
@@ -217,7 +238,11 @@ export class TokenMeter extends Service {
     let baselineScale = 1
     let anchorSurfaceTokens = 0
     let estimatedBaseline = false
-    if (anchor !== null && optionalHeaderEquals(this._cachedHeader(state, anchor.headerSeq), header)) {
+    const cachedAnchorHeader = anchor === null ? undefined : this._cachedHeader(state, anchor.headerSeq)
+    const anchorHeader = cachedAnchorHeader !== undefined && state.anchorRoute !== undefined
+      ? headerForRoute(cachedAnchorHeader, state.anchorRoute)
+      : cachedAnchorHeader
+    if (anchor !== null && optionalHeaderEquals(anchorHeader, header)) {
       const anchorPriced = priceSurface(state.anchorNodes, pricing, fileText, nativeInputs)
       const anchorHeuristic = anchorPriced.surfaceTokens + anchor.assistantTokens
       const estimatedAnchorTokens = estimateToolsTokens(header) + anchorHeuristic
@@ -408,6 +433,7 @@ export class TokenMeter extends Service {
         header: undefined,
         anchorHeader: undefined,
         anchorNodes: [],
+        anchorRoute: undefined,
         trustedScales: new Map(),
         trustedFacts: new Map(),
         pendingMeasurement: measurementProjectionDefinition.init(),
@@ -462,17 +488,28 @@ export class TokenMeter extends Service {
       const snapshot = [...state.surface]
       state.anchorNodes = snapshot
       state.anchorHeader = state.header
+      const answering = answeringRouteOf(event as Extract<SessionEvent, { type: 'assistant/message' }>)
+      state.anchorRoute = answering
+      // A failover billing total includes failed attempts; use the answering
+      // attempt's own sample when the event carries it (older logs keep their
+      // recorded usage). A null sample means the answering attempt reported
+      // none, so this anchor cannot calibrate any route.
+      const sample = Object.hasOwn(event.data, 'answeringUsage')
+        ? event.data.answeringUsage ?? undefined
+        : event.data.usage
       // Remember the latest usage anchor per route; its ratio and heuristic
       // estimate are computed lazily only when a later measure needs them, so
-      // replaying a large session stays linear (W137 review point 3).
-      if (event.data.usage !== undefined && state.header !== undefined) {
-        const key = routeKey(state.header.value)
+      // replaying a large session stays linear (W137 review point 3). Calibrate
+      // only the route that actually answered, never the proposed header route.
+      if (sample !== undefined && state.header !== undefined) {
+        const header = answering === undefined ? state.header.value : headerForRoute(state.header.value, answering)
+        const key = routeKey(header)
         if (key !== undefined) {
           state.trustedScales.delete(key)
           state.trustedFacts.set(key, {
-            header: state.header.value,
+            header,
             nodes: snapshot,
-            usageTotal: usageTokens(event.data.usage),
+            usageTotal: usageTokens(sample),
             event: event as Extract<SessionEvent, { type: 'assistant/message' }>,
           })
         }

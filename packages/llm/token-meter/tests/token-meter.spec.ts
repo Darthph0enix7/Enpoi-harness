@@ -62,6 +62,8 @@ interface SuccessfulCallOptions {
   providerText?: string
   durableText?: string
   usage?: TokenUsage
+  answeringUsage?: TokenUsage | null
+  sourceRoute?: { provider: string; model: string }
 }
 
 function appendSuccessfulCall(
@@ -95,12 +97,13 @@ function appendSuccessfulCall(
       source: {
         kind: 'model',
         ...{
-          provider: value.config.provider,
-          model: value.config.model,
+          provider: options.sourceRoute?.provider ?? value.config.provider,
+          model: options.sourceRoute?.model ?? value.config.model,
         },
       },
     }),
     ...options.usage === undefined ? {} : { usage: options.usage },
+    ...options.answeringUsage === undefined ? {} : { answeringUsage: options.answeringUsage },
   }, { surfaceOp: 'append' })
   session.append('step/end', { turn, step })
 }
@@ -320,6 +323,62 @@ describe('replay anchors and surface folds', () => {
     expect(() => {
       ;((result.baseline as { usage: { inputTokens: number } }).usage.inputTokens) = 1
     }).toThrow(TypeError)
+  })
+
+  it('uses only the answering attempt sample and calibrates only the route that answered', () => {
+    const service = meter()
+    const session = Session.create(brandString<SessionId>('failover-usage'))
+    appendSystem(session, 'system context '.repeat(200))
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'question '.repeat(200) }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    const probe = service.measure(session).totalTokens
+    const answering = { inputTokens: Math.round(probe * 2), outputTokens: 0 }
+    const failed = { inputTokens: Math.round(probe * 3), outputTokens: 0 }
+    appendSuccessfulCall(session, header('route-a'), {
+      providerText: 'answer',
+      usage: { inputTokens: failed.inputTokens + answering.inputTokens, outputTokens: 0 },
+      answeringUsage: answering,
+      sourceRoute: { provider: 'mock', model: 'route-b' },
+    })
+
+    // The proposed header still names route-a; route-b answered, so route-a
+    // must not take the sample or a calibration.
+    const onProposed = service.measure(session)
+    expect(onProposed.baseline.kind).toBe('estimated')
+    expect(onProposed.tokenScale).toBe(1)
+
+    // The route that answered gets the answering sample, never the cumulative
+    // billing total.
+    const onAnswering = service.measure(session, header('route-b'))
+    expect(onAnswering.baseline).toMatchObject({ kind: 'usage', tokens: answering.inputTokens })
+    expect(onAnswering.tokenScale).toBeGreaterThan(1.5)
+    expect(onAnswering.tokenScale).toBeLessThan(2.5)
+
+    // A later envelope change on the answering route keeps that route's scale.
+    const estimated = service.measure(session, header('route-b', { tools: [READ_TOOL] }))
+    expect(estimated.baseline.kind).toBe('estimated')
+    expect(estimated.tokenScale).toBeCloseTo(onAnswering.tokenScale, 6)
+  })
+
+  it('keeps measuring an older failover log that carries only cumulative usage', () => {
+    const service = meter()
+    const session = Session.create(brandString<SessionId>('legacy-failover-usage'))
+    appendSystem(session, 'system context '.repeat(200))
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'question '.repeat(200) }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    appendSuccessfulCall(session, header('route-a'), {
+      providerText: 'answer',
+      usage: { inputTokens: 100_000, outputTokens: 0 },
+      sourceRoute: { provider: 'mock', model: 'route-b' },
+    })
+    // The legacy event names route-b as the answer; route-a must not trust the
+    // total as its own sample.
+    expect(service.measure(session).baseline.kind).toBe('estimated')
+    expect(service.measure(session, header('route-b')).baseline.kind).toBe('usage')
   })
 
   function scaledAnchorSession(usageMultiplier: number): { service: TokenMeter; session: Session } {

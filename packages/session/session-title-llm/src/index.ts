@@ -213,13 +213,13 @@ function groupHead(
 function resolveRoute(
   ctx: Context,
   config: ResolvedSessionTitleLlmConfig,
-  chain: string,
+  chain: string | undefined,
   request: SessionTitleProviderRequest,
 ): SessionTitleModelIdentity {
   if (config.provider !== undefined && config.model !== undefined) {
     return { provider: config.provider, model: config.model }
   }
-  const head = groupHead(ctx, chain)
+  const head = chain === undefined ? undefined : groupHead(ctx, chain)
   if (head !== undefined) return { provider: head.provider, model: head.model }
   if (request.route === undefined) {
     throw new Error('session-title-llm: no logged request route is available; configure provider and model together')
@@ -293,7 +293,10 @@ export async function executeSessionTitleLlm(
   }
   // Titles default to the shipped `free` model group so the group decides
   // which member serves the call; a configured `chain` stays configurable.
-  const chain = config.chain ?? 'free'
+  // An explicitly configured provider/model pair is a single route unless a
+  // chain was configured beside it.
+  const explicitPair = config.provider !== undefined && config.model !== undefined
+  const chain = config.chain ?? (explicitPair ? undefined : 'free')
   const route = resolveRoute(ctx, config, chain, request)
   const messages: Message[] = [createUserMessage({
     content: [{ type: 'text', text: prepared.input }],
@@ -315,12 +318,19 @@ export async function executeSessionTitleLlm(
   const perAttemptMs = Math.max(1, Math.floor(config.timeoutMs / 2))
   const options: GenerateOptions = deepFreeze({
     ...call.config,
-    chain,
-    chainDeadlines: {
+    ...chain === undefined ? {} : { chain },
+    // The title selector is a per-member choice, never group-wide operator
+    // intent; the head's resolved effort must not override another member's
+    // link effort when the group fails over.
+    ...chain === undefined ? {} : {
+      operatorReasoningEffort: null,
+      selectMemberEffort: prepared.selectReasoningEffort,
+    },
+    ...chain === undefined ? {} : { chainDeadlines: {
       firstByteTimeoutMs: perAttemptMs,
       idleTimeoutMs: perAttemptMs,
       rounds: 2,
-    },
+    } },
     messages,
     system: prepared.system,
     sessionId: request.session.id,

@@ -22,7 +22,7 @@ import type {
 } from '@deepseek-ai/dsh-agent'
 import { AgentModel, agentEvents, assembleContextFor, isGroupOnlySelection } from '@deepseek-ai/dsh-agent'
 import type {
-  AnsweringLink, GenerateOptions, LlmCallConfig, Message, ModelChainLink, ModelChainResolver, PreparedLlmCall,
+  AnsweringLink, ChainRecoveryState, GenerateOptions, LlmCallConfig, Message, ModelChainLink, ModelChainResolver, PreparedLlmCall,
   ResolvedRetryPolicy,
 } from '@deepseek-ai/dsh-llm'
 import {
@@ -636,27 +636,25 @@ export class ReactLoopAgent implements Agent {
     const { assembly } = decision
     this.recordInitialGroupIntent()
     let firstAttempt = true
-    let attemptIndex = 0
     let chainResolved = false
     let chain: ChainSnapshot | undefined
-    let chainStart: number | undefined
-    let lastRoute: { provider: string; model: string } | undefined
+    /** One step-scoped recovery record shared by every retry layer of this step. */
+    const recovery: ChainRecoveryState = {
+      attempted: new Set<string>(),
+      permanent: new Set<string>(),
+    }
+    /** Explicit link for the next attempt, or undefined to keep the prepared route. */
+    let nextLink: ModelChainLink | undefined
     /** Routes whose committed stream stalled and were retried on a later member. */
     const stalledAttempts: { provider: string; model: string; reason: string }[] = []
     while (true) {
-      const link = this.chainLinkAt(chain, chainStart, attemptIndex)
+      const link = nextLink
       const { config, preparedCall } = await this.prepareRequest(turn, step, decision.selection, signal, link)
       if (!chainResolved) {
         chainResolved = true
         chain = this.snapshotChain(config)
-        // A route the group does not name escalates from the group's first link
-        // on a retry instead of skipping it; a named route resumes after itself.
-        chainStart = chain === undefined
-          ? undefined
-          : Math.max(-1, chain.links.findIndex(candidate =>
-            candidate.provider === config.provider && candidate.model === config.model))
       }
-      lastRoute = { provider: config.provider, model: config.model }
+      recovery.attempted.add(`${config.provider}/${config.model}`)
       const currentContext = this.loopCtx.systemPrompt.refreshContext(assembly, {
         ...assembleContextFor(this, signal), modelSelection: decision.selection,
       })
@@ -732,7 +730,7 @@ export class ReactLoopAgent implements Agent {
       firstAttempt = false
       const request = this.buildRequest(
         config, preparedCall, assembly.tools, { turn, step }, startsRequestSeries, signal,
-        decision.selection.reasoningEffort,
+        decision.selection.reasoningEffort, recovery,
       )
       const live = new AssistantStreamAttempt(
         this.session.id,
@@ -747,6 +745,7 @@ export class ReactLoopAgent implements Agent {
       // it on the terminal chunk when its own group loop escalated away from
       // the proposed route; absent means the proposed route answered.
       let answeredLink: AnsweringLink | undefined
+      let answeringUsage: import('@deepseek-ai/dsh-llm').TokenUsage | null | undefined
       try {
         const stream = preparedCall?.stream(request) ?? this.loopCtx.llm.stream(request)
         signal.throwIfAborted()
@@ -754,7 +753,10 @@ export class ReactLoopAgent implements Agent {
         started = true
         for await (const chunk of stream) {
           signal.throwIfAborted()
-          if (chunk.type === 'finish' && chunk.answeringLink !== undefined) answeredLink = chunk.answeringLink
+          if (chunk.type === 'finish') {
+            if (chunk.answeringLink !== undefined) answeredLink = chunk.answeringLink
+            if (chunk.answeringUsage !== undefined) answeringUsage = chunk.answeringUsage
+          }
           live.push(chunk)
         }
         signal.throwIfAborted()
@@ -778,6 +780,7 @@ export class ReactLoopAgent implements Agent {
                 }),
                 interrupted: true,
                 ...live.usage === undefined ? {} : { usage: live.usage },
+                ...answeringUsage === undefined ? {} : { answeringUsage },
                 stream: live.stream,
               }, { surfaceOp: 'append' }).seq)
             } else {
@@ -817,18 +820,19 @@ export class ReactLoopAgent implements Agent {
           // attempt settlement above and the step restarts with a clean
           // assembler. A visible notice names the member that took over.
           if (finish.failure.code === IDLE_TIMEOUT_CODE && chain !== undefined && !signal.aborted) {
-            const nextAttempt = attemptIndex + 1
-            const stallNext = this.chainLinkAt(chain, chainStart, nextAttempt)
-            if (stallNext !== undefined && lastRoute !== undefined
-              && (stallNext.provider !== lastRoute.provider || stallNext.model !== lastRoute.model)) {
-              stalledAttempts.push({ ...lastRoute, reason: finish.failure.message })
+            // Advance from the member that actually ran and stalled, skipping
+            // every member already attempted in this step, wrapping around the
+            // snapshot so a named last member still reaches the earlier links.
+            const stallNext = this.nextChainLink(chain, failed, recovery)
+            if (stallNext !== undefined) {
+              stalledAttempts.push({ provider: failed.provider, model: failed.model, reason: finish.failure.message })
               const message = `switched to ${stallNext.model} after stall`
               try {
                 this.session.append(LLM_CHAIN_SWITCHED_EVENT, {
                   chain: chain.id,
                   turn,
                   step,
-                  from: { provider: lastRoute.provider, model: lastRoute.model },
+                  from: { provider: failed.provider, model: failed.model },
                   to: { provider: stallNext.provider, model: stallNext.model },
                   message,
                 }, { ignorable: true })
@@ -837,9 +841,9 @@ export class ReactLoopAgent implements Agent {
               }
               process.stderr.write(
                 `[model-chain] ${chain.id}: step ${turn}/${step} stall → `
-                + `link ${String((chainStart ?? 0) + nextAttempt + 1)} ${stallNext.provider}/${stallNext.model}\n`,
+                + `link ${String(chain.links.indexOf(stallNext) + 1)} ${stallNext.provider}/${stallNext.model}\n`,
               )
-              attemptIndex = nextAttempt
+              nextLink = stallNext
               continue
             }
             stalledAttempts.push({ ...failed, reason: finish.failure.message })
@@ -853,6 +857,7 @@ export class ReactLoopAgent implements Agent {
               )
             }
           }
+          const recoveryStartedAt = performance.now()
           const action = await this.dispatch.waterfall(
             'agent/request-error', {
               turn,
@@ -865,6 +870,7 @@ export class ReactLoopAgent implements Agent {
             },
             () => Promise.resolve<RequestErrorAction>(undefined),
           )
+          const recoveryElapsed = performance.now() - recoveryStartedAt
           signal.throwIfAborted()
           if (action?.kind !== 'retry') {
             if (stalledAttempts.length > 0 && chain !== undefined) {
@@ -878,14 +884,30 @@ export class ReactLoopAgent implements Agent {
             }
             throw LlmError.fromFailure(finish.failure)
           }
-          if (action.sameRoute !== true) attemptIndex += 1
-          const nextLink = this.chainLinkAt(chain, chainStart, attemptIndex)
-          if (chain !== undefined && nextLink !== undefined
-            && (nextLink.provider !== lastRoute.provider || nextLink.model !== lastRoute.model)) {
-            process.stderr.write(
-              `[model-chain] ${chain.id}: step ${turn}/${step} retry → `
-              + `link ${String((chainStart ?? 0) + attemptIndex + 1)} ${nextLink.provider}/${nextLink.model}\n`,
-            )
+          if (action.sameRoute === true) {
+            // A deliberate quota-park wait is outside the active-call budget:
+            // pause its absolute clock for the parked interval and retry the
+            // same route position.
+            if (recovery.deadlineAt !== undefined && Number.isFinite(recovery.deadlineAt)) {
+              recovery.deadlineAt += recoveryElapsed
+            }
+            if (recovery.retryDeadlineAt !== undefined && Number.isFinite(recovery.retryDeadlineAt)) {
+              recovery.retryDeadlineAt += recoveryElapsed
+            }
+            nextLink = link
+          } else if (chain !== undefined) {
+            const actual = { provider: failed.provider, model: failed.model }
+            nextLink = this.nextChainLink(chain, actual, recovery)
+              ?? chain.links[chain.links.length - 1]
+            if (nextLink !== undefined
+              && (nextLink.provider !== actual.provider || nextLink.model !== actual.model)) {
+              process.stderr.write(
+                `[model-chain] ${chain.id}: step ${turn}/${step} retry → `
+                + `link ${String(chain.links.indexOf(nextLink) + 1)} ${nextLink.provider}/${nextLink.model}\n`,
+              )
+            }
+          } else {
+            nextLink = undefined
           }
           continue
         }
@@ -906,6 +928,7 @@ export class ReactLoopAgent implements Agent {
             step,
             message,
             ...live.usage === undefined ? {} : { usage: live.usage },
+            ...answeringUsage === undefined ? {} : { answeringUsage },
             stream: live.stream,
           }, { surfaceOp: 'append' }).seq,
         )
@@ -973,21 +996,31 @@ export class ReactLoopAgent implements Agent {
   }
 
   /**
-   * Resolve the group link one step attempt runs.
+   * Next unattempted group link after the member that actually ran, wrapping
+   * around the step's frozen snapshot. A member recorded as attempted in this
+   * step (by an inner chain pass or an earlier outer retry) is skipped.
    * @param chain - step snapshot, or undefined when the step carries no usable group.
-   * @param start - snapshot index the step's own route names, or -1 when it names none.
-   * @param attemptIndex - zero-based attempt counter, one per request-error retry.
-   * @returns the link to route this attempt to, or undefined to keep the proposed route.
+   * @param after - route that actually ran and failed/stalled.
+   * @param recovery - step-scoped attempted-member record.
+   * @returns the next link, or undefined when every member was already tried.
    */
-  private chainLinkAt(
+  private nextChainLink(
     chain: ChainSnapshot | undefined,
-    start: number | undefined,
-    attemptIndex: number,
+    after: { readonly provider: string; readonly model: string },
+    recovery: ChainRecoveryState,
   ): ModelChainLink | undefined {
-    if (chain === undefined || start === undefined) return undefined
-    const index = start + attemptIndex
-    if (index < 0) return undefined
-    return chain.links[Math.min(index, chain.links.length - 1)]
+    if (chain === undefined) return undefined
+    const start = chain.links.findIndex(link =>
+      link.provider === after.provider && link.model === after.model)
+    for (let offset = 1; offset <= chain.links.length; offset += 1) {
+      const index = start < 0 ? offset - 1 : (start + offset) % chain.links.length
+      const candidate = chain.links[index]
+      if (candidate === undefined) continue
+      const key = `${candidate.provider}/${candidate.model}`
+      if (recovery.attempted.has(key) || recovery.permanent.has(key)) continue
+      return candidate
+    }
+    return undefined
   }
 
   /**
@@ -1258,6 +1291,7 @@ export class ReactLoopAgent implements Agent {
     startsRequestSeries: boolean,
     signal: AbortSignal,
     operatorEffort: ReasoningEffortId | undefined,
+    recovery?: ChainRecoveryState,
   ): GenerateOptions {
     const { session } = this
     const surfaceGeneration = session.surface.contentGeneration
@@ -1349,6 +1383,7 @@ export class ReactLoopAgent implements Agent {
     const request = markAgentLoopRequest(Object.freeze({
       ...header.config,
       ...chainOf(header.config) === undefined ? {} : { operatorReasoningEffort: operatorEffort ?? null },
+      ...chainOf(header.config) === undefined || recovery === undefined ? {} : { chainRecovery: recovery },
       messages: boundaryMessages,
       toolHistory: session.toolHistory(),
       ...header.tools !== undefined ? { tools: header.tools } : {},

@@ -1050,6 +1050,14 @@ export type StreamChunk =
      * own route answered, so consumers that ignore it behave exactly as before.
      */
     answeringLink?: AnsweringLink
+    /**
+     * Enpoi Harness failover accounting: the answering attempt's own usage
+     * sample when earlier failed attempts also reported usage (the terminal
+     * usage chunk stays the cumulative billing total). `null` marks an
+     * answering attempt that reported no usage while an earlier one did.
+     * Absent when the cumulative total already equals the answering attempt.
+     */
+    answeringUsage?: TokenUsage | null
   }
 
 /**
@@ -1206,6 +1214,18 @@ export interface LlmRequestPurposeMap {}
 /** Declared auxiliary request purpose; ordinary conversation requests leave it absent. */
 export type LlmRequestPurpose = Extract<keyof LlmRequestPurposeMap, string>
 
+/** Shared absolute deadlines and attempted-member record for one step's recovery layers. */
+export interface ChainRecoveryState {
+  /** Monotonic deadline (`performance.now()` scale) for searching for a working member. */
+  deadlineAt?: number
+  /** Monotonic deadline for waiting between chain passes. */
+  retryDeadlineAt?: number
+  /** Route keys (`provider/model`) attempted in this step. */
+  attempted: Set<string>
+  /** Route keys that can never succeed again in this step. */
+  permanent: Set<string>
+}
+
 /**
  * A single model request, fully assembled.
  * @typeParam Purpose - declared purpose keys for callers; forwarding adapters may accept `string`.
@@ -1240,6 +1260,21 @@ export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {
    * callers treat {@link reasoningEffort} as the operator's choice.
    */
   operatorReasoningEffort?: ReasoningEffortId | null
+  /**
+   * Step-scoped recovery state shared across the chain, repair, retry, and
+   * agent-step layers of one step: one absolute active-call deadline and one
+   * record of attempted members. Deliberate quota parking pauses the clock
+   * separately; an actively answering link is never cut by this budget.
+   */
+  chainRecovery?: ChainRecoveryState
+  /**
+   * Per-member effort selection for a model group (for example a provider's
+   * own title-call selector). Evaluated against each member's resolved model
+   * metadata; the member's own link effort and model default remain fallbacks.
+   * Not operator intent: another member never inherits the first member's
+   * choice.
+   */
+  selectMemberEffort?: (model: Readonly<LlmResolvedModelInfo>) => ReasoningEffortId | undefined
   /**
    * Ordered conversation messages, exactly as the provider sees them. A
    * loop-built request passes the derived history (dsh-agent-loop), whose

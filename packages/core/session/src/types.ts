@@ -407,6 +407,12 @@ export interface SessionEventMap {
     /** Exact timed model stream, compacted without joining delta boundaries. */
     stream: AssistantStreamRecord[]
     usage?: TokenUsage
+    /**
+     * The answering attempt's own usage sample when `usage` is a cumulative
+     * failover billing total. `null` marks an answering attempt that reported
+     * no usage. Absent on single-attempt calls and older logs.
+     */
+    answeringUsage?: TokenUsage | null
     interrupted?: true
   }
   /**

@@ -111,7 +111,7 @@ describe('keeper chain route resolution', () => {
     expect(route.model).toBe('m2')
     expect(route.reasoningEffort).toBe('low')
     expect(route.chainLinks).toEqual([
-      { provider: 'p2', model: 'm2', effort: 'low' },
+      { provider: 'p2', model: 'm2', effort: 'high' },
       { provider: 'p1', model: 'm1' },
     ])
   })
@@ -125,7 +125,7 @@ describe('keeper chain route resolution', () => {
     expect(route.model).toBe('m1')
     expect(route.reasoningEffort).toBe('low')
     expect(route.chainLinks).toEqual([
-      { provider: 'p1', model: 'm1', effort: 'low' },
+      { provider: 'p1', model: 'm1' },
       { provider: 'p2', model: 'm2', effort: 'high' },
     ])
   })
@@ -190,6 +190,40 @@ describe('keeper chain link iteration (summarize)', () => {
     expect(result.route).toBe('p2/m2')
     expect(result.text).toContain('test goal')
     expect(written.some(line => line.includes('[model-chain] stable: recovered on link 2 (p2/m2)'))).toBe(true)
+  })
+
+  it('passes the seat effort as operator intent and keeps each link effort on its link', async () => {
+    const ctx = makeCtx({ stream: async function* () {
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    } })
+    const captured: { options: Record<string, unknown>; links: unknown }[] = []
+    const llm = ctx.llm as unknown as { callValidated: (...args: never[]) => Promise<unknown> }
+    llm.callValidated = async (options: Record<string, unknown>, _validate: unknown, config: { chainLinks: unknown }) => {
+      captured.push({ options, links: config.chainLinks })
+      return { ok: false, reason: 'scripted', category: 'provider' }
+    }
+    await expect(summarize(
+      ctx as never,
+      baseConfig,
+      makeSession() as never,
+      'recent events',
+      new AbortController().signal,
+      {
+        provider: 'p1', model: 'm1', fallbackProvider: 'f', fallbackModel: 'fm',
+        reasoningEffort: 'low',
+        chainId: 'stable', chainLinks: CHAIN.links,
+      },
+      'system',
+      false,
+    )).rejects.toThrow(/all summary routes failed/)
+    expect(captured).toHaveLength(1)
+    expect(captured[0]?.options.reasoningEffort).toBe('low')
+    expect(captured[0]?.options.operatorReasoningEffort).toBe('low')
+    expect(captured[0]?.links).toEqual([
+      { provider: 'p1', model: 'm1' },
+      { provider: 'p2', model: 'm2', effort: 'high' },
+    ])
   })
 
   it('retries a cut link at the escalated cap, then advances when it cuts again', async () => {

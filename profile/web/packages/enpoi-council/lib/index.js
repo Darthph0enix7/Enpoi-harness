@@ -272,11 +272,15 @@ function resolvePersonaChain(ctx, persona) {
       ...link.effort !== void 0 ? { reasoningEffort: link.effort } : {}
     });
     const chainHead = toModel(snapshot.links[0]);
-    const active = entry !== void 0 && entry.provider && entry.model ? {
-      provider: entry.provider,
-      model: entry.model,
-      ...entry.reasoningEffort ? { reasoningEffort: entry.reasoningEffort } : {}
-    } : entry?.reasoningEffort ? { ...chainHead, reasoningEffort: entry.reasoningEffort } : chainHead;
+    const operatorEffort = entry?.reasoningEffort;
+    const active = entry !== void 0 && entry.provider && entry.model ? (() => {
+      const matched = snapshot.links.find((link) => link.provider === entry.provider && link.model === entry.model);
+      return {
+        provider: entry.provider,
+        model: entry.model,
+        ...matched?.effort === void 0 ? {} : { reasoningEffort: matched.effort }
+      };
+    })() : chainHead;
     const links = [
       active,
       ...snapshot.links.map(toModel).filter((link) => !(link.provider === active.provider && link.model === active.model))
@@ -286,6 +290,7 @@ function resolvePersonaChain(ctx, persona) {
       id: snapshot.id,
       links,
       onCut: snapshot.onCut ?? "failover",
+      ...operatorEffort === void 0 ? {} : { operatorEffort },
       carryId: head.provider === active.provider && head.model === active.model
     };
   } catch (err) {
@@ -317,6 +322,7 @@ async function startSeatFiber(ctx, parent, opts, signal) {
     opts.seatId
   );
   const denyTools = [.../* @__PURE__ */ new Set([...opts.denyTools, ...roleDenies])];
+  const seatEffort = opts.chainId !== void 0 ? opts.operatorEffort : opts.operatorEffort ?? personaModel?.reasoningEffort;
   const started = await ctx.subagents.startActivation({
     provider: "spawn",
     label: opts.label,
@@ -331,7 +337,8 @@ async function startSeatFiber(ctx, parent, opts, signal) {
       agentOptions: {
         provider: personaModel.provider,
         model: personaModel.model,
-        ...opts.chainId !== void 0 ? { chain: opts.chainId } : {}
+        ...opts.chainId !== void 0 ? { chain: opts.chainId } : {},
+        ...seatEffort === void 0 ? {} : { reasoningEffort: seatEffort }
       }
     } : {},
     signal
@@ -21728,7 +21735,8 @@ async function generateParallel(ctx, parent, spec, args) {
             // chain's own (the fork starts at the request's named link, then
             // escalates internally). Skipped only for the exotic case of a
             // persona active link that the chain does not declare.
-            ...seatChain !== void 0 && (linkIndex > 0 || seatChain.carryId) ? { chainId: seatChain.id } : {}
+            ...seatChain !== void 0 && (linkIndex > 0 || seatChain.carryId) ? { chainId: seatChain.id } : {},
+            ...seatChain?.operatorEffort !== void 0 ? { operatorEffort: seatChain.operatorEffort } : {}
           }, args.signal);
           args.fibers.set(seat.id, fiber);
         } else {
