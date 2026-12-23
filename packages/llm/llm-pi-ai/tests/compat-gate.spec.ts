@@ -30,6 +30,9 @@ it('answers which protocols take one field', () => {
     'azure-openai-responses',
     'openai-codex-responses',
     'bedrock-converse-stream',
+    'mistral-conversations',
+    'google-generative-ai',
+    'google-vertex',
   ])
   expect(compatProtocols('notACompatField')).toEqual([])
 })

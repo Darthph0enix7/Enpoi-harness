@@ -43,6 +43,7 @@ import type {
   Api,
   BedrockCompat,
   ChatTemplateKwargValue,
+  GoogleCompat,
   Model,
   ModelCost,
   ModelThinkingLevel,
@@ -359,6 +360,10 @@ export interface PiAiCompatProfile {
   requiresToolResultName?: boolean
   /** Whether a user message after tool results needs an assistant message between; `openai-completions`. */
   requiresAssistantAfterToolResult?: boolean
+  /** Whether replayed assistant messages without text send `""` instead of `null`; `openai-completions`. */
+  requiresNonNullAssistantContent?: boolean
+  /** Whether requests without tools send `tools: []` when tool history exists; `openai-completions`. */
+  requiresToolsWithToolHistory?: boolean
   /** Whether thinking blocks must travel as text in `<thinking>` delimiters; `openai-completions`. */
   requiresThinkingAsText?: boolean
   /** Whether replayed assistant messages need an empty `reasoning_content` while reasoning is on; `openai-completions`. */
@@ -390,6 +395,8 @@ export interface PiAiCompatProfile {
   supportsStrictMode?: boolean
   /** Prompt-cache marker convention; `openai-completions`. */
   cacheControlFormat?: NonNullable<OpenAICompletionsCompat['cacheControlFormat']>
+  /** Whether `prompt_cache_key` is auto, always, or never sent; `openai-completions` and the three Responses protocols. */
+  promptCacheKeyMode?: NonNullable<OpenAICompletionsCompat['promptCacheKeyMode']>
   /**
    * Upstream providers a Vercel AI Gateway route may use: `only` restricts,
    * `order` prefers. Sent as `providerOptions.gateway`; `openai-completions`.
@@ -412,6 +419,12 @@ export interface PiAiCompatProfile {
   allowEmptySignature?: boolean
   /** Whether the endpoint accepts Anthropic strict tool schemas; `anthropic-messages`. */
   supportsStrictTools?: boolean
+  /** Whether the endpoint supports Anthropic message threads, which continue a session's conversation; `anthropic-messages`. */
+  supportsMessageThreads?: boolean
+  /** How Gemini accepts its thinking setting: `level` or `budget`; `google-generative-ai` and `google-vertex`. */
+  thinkingConfig?: NonNullable<GoogleCompat['thinkingConfig']>
+  /** Whether Gemini function calls and responses must carry the tool call ID; `google-generative-ai` and `google-vertex`. */
+  requiresToolCallId?: boolean
 }
 
 /** Compile-time constraint that `T` is `never`. */
@@ -434,7 +447,7 @@ export type EveryOfferedFieldIsDocumented = AssertNever<Exclude<OfferedCompatFie
 type AssertTrue<T extends true> = T
 
 /** Every compat type a gate classifies, merged so one `Pick` reaches all offered fields. */
-type UpstreamCompat = OpenAICompletionsCompat & OpenAIResponsesCompat & AnthropicMessagesCompat & BedrockCompat
+type UpstreamCompat = OpenAICompletionsCompat & OpenAIResponsesCompat & AnthropicMessagesCompat & BedrockCompat & GoogleCompat
 
 /**
  * Proof that each documented field carries its upstream type, not a hand-copied
@@ -445,9 +458,11 @@ type UpstreamCompat = OpenAICompletionsCompat & OpenAIResponsesCompat & Anthropi
  * refuses a value the provider accepts, which is how an upgrade that widens a
  * union would otherwise leave configuration silently behind.
  */
+type OfferedUpstreamCompat = { [K in OfferedCompatField]: Exclude<UpstreamCompat[K], undefined> }
+
 export type EveryProfileFieldMatchesUpstream = AssertTrue<
-  PiAiCompatProfile extends Partial<Pick<UpstreamCompat, OfferedCompatField>>
-    ? Partial<Pick<UpstreamCompat, OfferedCompatField>> extends PiAiCompatProfile ? true : false
+  PiAiCompatProfile extends Partial<OfferedUpstreamCompat>
+    ? Partial<OfferedUpstreamCompat> extends PiAiCompatProfile ? true : false
     : false
 >
 

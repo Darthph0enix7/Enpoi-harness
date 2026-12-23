@@ -166,6 +166,8 @@ function protocolOf(npm) {
 // operator settings override can change either per provider.
 /** Routes whose free tier serves anonymous requests with no credential. */
 const KEYLESS_PRESET_IDS = new Set(['kilo', 'ollama', 'lmstudio', 'llama-cpp', 'vllm', 'localai'])
+/** Ids owned by the heavy-provider manifest table; keep in sync with HEAVY_PRESET_IDS in heavy-providers.ts so a vendor added to models.dev does not shadow its installable heavy row. */
+const HEAVY_PRESET_IDS = new Set(['freellmapi', 'antigravity', 'commandcode', 'meridian', 'cliproxyapi'])
 /** Popular group order in the Add-Provider picker (1-based rank = position). */
 const POPULAR_PRESET_IDS = ['opencode', 'opencode-go', 'anthropic', 'github-copilot', 'openai', 'google', 'openrouter', 'vercel']
 
@@ -192,6 +194,17 @@ const BASE_URL_PRESET_IDS = {
  */
 const EXTRA_PRESETS = [
   {
+    // Local Ollama is not published by the models.dev cache; keep the shipped
+    // localhost preset so the picker still offers the keyless local route.
+    id: 'ollama',
+    name: 'Ollama (Local)',
+    env: ['OLLAMA_API_KEY'],
+    protocol: 'openai-completions',
+    baseURL: 'http://127.0.0.1:11434/v1',
+    keyless: true,
+    doc: 'https://ollama.com',
+  },
+  {
     // https://vercel.com/docs/ai-gateway/token-pass/models-and-routing
     // `only` keeps a standard key from falling back to paid gateway credits.
     id: 'vercel-token-pass',
@@ -217,6 +230,7 @@ const EXTRA_PRESETS = [
 // ── 5. Build presets ─────────────────────────────────────────────────────────
 const presets = []
 for (const id of providerIds) {
+  if (HEAVY_PRESET_IDS.has(id)) continue
   const p = modelsDev[id]
   if (!p || typeof p !== 'object') continue
   const name = typeof p.name === 'string' ? p.name : id

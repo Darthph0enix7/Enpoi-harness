@@ -507,7 +507,7 @@ it('offers /models discovery and the manual list when a config-only route resolv
         discoverModels,
         listConfigurableProviders: vi.fn(async () => ({
           ok: true as const,
-          value: [{ provider: 'opencode', displayName: 'OpenCode Zen', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'opencode'], declared: true }],
+          value: [{ provider: 'opencode', displayName: 'OpenCode', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'opencode'], declared: true }],
         })),
         listProviders: vi.fn(),
         poolStatus: vi.fn(),
@@ -520,7 +520,7 @@ it('offers /models discovery and the manual list when a config-only route resolv
     onClose={onClose}
   />)
 
-  fireEvent.click(screen.getAllByText('OpenCode Zen')[0]!)
+  fireEvent.click(screen.getAllByText('OpenCode')[0]!)
   fireEvent.click(screen.getByRole('button', { name: en.create }))
 
   await waitFor(() => { expect(document.querySelector('[data-add-recovery]')).not.toBeNull() })
@@ -593,7 +593,7 @@ it('retries /models from the recovery panel and rewrites the full profile', asyn
         discoverModels,
         listConfigurableProviders: vi.fn(async () => ({
           ok: true as const,
-          value: [{ provider: 'opencode', displayName: 'OpenCode Zen', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'opencode'], declared: true }],
+          value: [{ provider: 'opencode', displayName: 'OpenCode', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'opencode'], declared: true }],
         })),
         listProviders: vi.fn(),
         poolStatus: vi.fn(),
@@ -606,7 +606,7 @@ it('retries /models from the recovery panel and rewrites the full profile', asyn
     onClose={onClose}
   />)
 
-  fireEvent.click(screen.getAllByText('OpenCode Zen')[0]!)
+  fireEvent.click(screen.getAllByText('OpenCode')[0]!)
   fireEvent.click(screen.getByRole('button', { name: en.create }))
   await waitFor(() => { expect(document.querySelector('[data-add-recovery]')).not.toBeNull() })
   fireEvent.click(screen.getByRole('button', { name: en.addDiscoverRetry }))
@@ -640,7 +640,7 @@ it('keeps a repairable recovery panel when the profile write itself names missin
     onClose={onClose}
   />)
 
-  fireEvent.click(screen.getAllByText('OpenCode Zen')[0]!)
+  fireEvent.click(screen.getAllByText('OpenCode')[0]!)
   fireEvent.click(screen.getByRole('button', { name: en.create }))
 
   await waitFor(() => { expect(document.querySelector('[data-add-recovery]')).not.toBeNull() })
@@ -662,7 +662,7 @@ it('closes without recovery when the installed catalog describes the route', asy
         discoverModels,
         listConfigurableProviders: vi.fn(async () => ({
           ok: true as const,
-          value: [{ provider: 'opencode', displayName: 'OpenCode Zen', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'opencode'], declared: false }],
+          value: [{ provider: 'opencode', displayName: 'OpenCode', settingsNs: 'llm-pi-ai', settingsPath: ['providers', 'opencode'], declared: false }],
         })),
         listProviders: vi.fn(),
         poolStatus: vi.fn(),
@@ -675,7 +675,7 @@ it('closes without recovery when the installed catalog describes the route', asy
     onClose={onClose}
   />)
 
-  fireEvent.click(screen.getAllByText('OpenCode Zen')[0]!)
+  fireEvent.click(screen.getAllByText('OpenCode')[0]!)
   fireEvent.click(screen.getByRole('button', { name: en.create }))
   await waitFor(() => { expect(onClose).toHaveBeenCalledWith(true) })
   expect(document.querySelector('[data-add-recovery]')).toBeNull()
@@ -694,7 +694,7 @@ it('names a required key plainly, and does not ask a keyless preset for one', ()
     onClose={vi.fn()}
   />)
 
-  fireEvent.click(screen.getAllByText('OpenCode Zen')[0]!)
+  fireEvent.click(screen.getAllByText('OpenCode')[0]!)
   expect(screen.getByText(en.addNeedsKeyHint)).toBeTruthy()
   fireEvent.change(screen.getByPlaceholderText('Env ref: OPENCODE_API_KEY'), { target: { value: 'sk-test' } })
   expect(screen.queryByText(en.addNeedsKeyHint)).toBeNull()
@@ -724,7 +724,7 @@ it('keeps the recovery panel usable when the retrying write rejects', async () =
     onClose={onClose}
   />)
 
-  fireEvent.click(screen.getAllByText('OpenCode Zen')[0]!)
+  fireEvent.click(screen.getAllByText('OpenCode')[0]!)
   fireEvent.click(screen.getByRole('button', { name: en.create }))
   await waitFor(() => { expect(document.querySelector('[data-add-recovery]')).not.toBeNull() })
 
@@ -762,7 +762,7 @@ it('keeps the recovery panel when the route still carries a catalog diagnostic',
           ok: true as const,
           value: [{
             provider: 'opencode',
-            displayName: 'OpenCode Zen',
+            displayName: 'OpenCode',
             settingsNs: 'llm-pi-ai',
             settingsPath: ['providers', 'opencode'],
             declared: false,
@@ -780,7 +780,7 @@ it('keeps the recovery panel when the route still carries a catalog diagnostic',
     onClose={onClose}
   />)
 
-  fireEvent.click(screen.getAllByText('OpenCode Zen')[0]!)
+  fireEvent.click(screen.getAllByText('OpenCode')[0]!)
   fireEvent.click(screen.getByRole('button', { name: en.create }))
   await waitFor(() => { expect(document.querySelector('[data-add-recovery]')).not.toBeNull() })
   expect(onClose).not.toHaveBeenCalled()

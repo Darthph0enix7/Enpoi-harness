@@ -1,0 +1,33 @@
+diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
+--- a/dist/api/openai-completions.js
++++ b/dist/api/openai-completions.js
+@@ -273,6 +273,11 @@
+                 if (!block.name && name) {
+                     block.name = name;
+                 }
++                // Gemini OpenAI-compatible endpoints require this signature on replay.
++                const geminiThoughtSignature = toolCall.extra_content?.google?.thought_signature;
++                if (typeof geminiThoughtSignature === "string" && geminiThoughtSignature.length > 0) {
++                    block.thoughtSignature = geminiThoughtSignature;
++                }
+                 if (toolCall.custom && !toolCall.function && state.input.kind !== "custom") {
+                     const customInputProperty = grammarToolInputProperties.get(block.name) ?? "input";
+                     block.arguments = { [customInputProperty]: "" };
+@@ -967,6 +972,9 @@
+                             },
+                         };
+                     }
++                    const geminiThoughtSignature = tc.thoughtSignature && !decodeLegacyToolCallReasoningDetail(tc.thoughtSignature)
++                        ? tc.thoughtSignature
++                        : undefined;
+                     return {
+                         id: tc.id,
+                         type: "function",
+@@ -974,6 +982,7 @@
+                             name: tc.name,
+                             arguments: JSON.stringify(tc.arguments),
+                         },
++                        ...(geminiThoughtSignature && { extra_content: { google: { thought_signature: geminiThoughtSignature } } }),
+                     };
+                 });
+             }

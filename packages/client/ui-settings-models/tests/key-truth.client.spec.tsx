@@ -198,7 +198,7 @@ function renderModal(describe: ModelsWire['credentials']['describe']) {
     readOnly={false}
     onClose={vi.fn()}
   />)
-  fireEvent.click(screen.getAllByText('OpenCode Zen')[0]!)
+  fireEvent.click(screen.getAllByText('OpenCode')[0]!)
   return view
 }
 

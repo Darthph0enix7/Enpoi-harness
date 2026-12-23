@@ -1039,7 +1039,7 @@ describe('provider profile lifecycle', () => {
     try {
       expect((await ctx.llm.resolveModelInfo('amazon-bedrock', 'amazon.nova-2-lite-v1:0')).reasoning)
         .toBeUndefined()
-      expect((await ctx.llm.resolveModelInfo('azure', 'gpt-5')).reasoning)
+      expect((await ctx.llm.resolveModelInfo('azure', 'gpt-4o')).reasoning)
         .toBeUndefined()
       await expect(assemble(ctx, {
         provider: 'amazon-bedrock',
@@ -1181,12 +1181,12 @@ describe('provider profile lifecycle', () => {
           api: 'openai-completions',
           baseURL: `${server.url}/v1`,
           models: [
-            // pi-ai sends the system prompt as `developer` to a reasoning
-            // model whenever its URL detection says the endpoint is OpenAI —
-            // which is what an unrecognized private URL resolves to. Most
-            // OpenAI-compatible gateways reject that role.
+            // pi-ai 1.11.0 sends the system prompt as `developer` only to
+            // OpenAI's own API; an unrecognized private URL defaults to
+            // `system`, and an explicit switch can still choose either role.
             { id: 'acme-think', reasoningEfforts: { off: null, high: 'high' }, compat: { supportsDeveloperRole: false } },
             { id: 'acme-guess', reasoningEfforts: { off: null, high: 'high' } },
+            { id: 'acme-developer', reasoningEfforts: { off: null, high: 'high' }, compat: { supportsDeveloperRole: true } },
           ],
         },
       },
@@ -1204,9 +1204,11 @@ describe('provider profile lifecycle', () => {
     }
 
     expect(await roles('acme-think')).toEqual(['system'])
-    // The switch is the only thing that changes it: the same route, same
-    // endpoint, same reasoning declaration still gets pi-ai's guess.
-    expect(await roles('acme-guess')).toEqual(['developer'])
+    // Upstream 1.11.0 stopped guessing `developer` for private gateways:
+    // the same route, endpoint, and reasoning declaration now defaults to
+    // `system`, while an explicit `true` still selects `developer`.
+    expect(await roles('acme-guess')).toEqual(['system'])
+    expect(await roles('acme-developer')).toEqual(['developer'])
   })
 
   it('sends a declared off value as the effort parameter instead of omitting it', async () => {
@@ -1664,15 +1666,15 @@ it.each([
     resolveApiKey: () => Promise.resolve('test-key'), resolveAttachments: () => store, auth: memoryAuth(),
   })
   const ref = { ...IMAGE_REF, width: 1146, height: 3657 }
-  expect(adapter.imageRequestTarget('anthropic', 'claude-sonnet-4-5', ref)).toEqual(expected)
-  const prepared = await adapter.prepareCall('anthropic', 'claude-sonnet-4-5')
+  expect(adapter.imageRequestTarget('anthropic', 'claude-sonnet-4-6', ref)).toEqual(expected)
+  const prepared = await adapter.prepareCall('anthropic', 'claude-sonnet-4-6')
   providers = { anthropic: { ...providers['anthropic'], requestImageMaxDimension: 777, requestImageMaxBytes: 333 } }
-  expect(adapter.imageRequestTarget('anthropic', 'claude-sonnet-4-5', ref)).toMatchObject({
+  expect(adapter.imageRequestTarget('anthropic', 'claude-sonnet-4-6', ref)).toMatchObject({
     height: 777, maxImageBytes: 333, imageTargetBytes: 333,
   })
   const messages = Array.from({ length: 22 }, () => createUserMessage({ content: [{ type: 'image', attachment: ref }], source: { kind: 'user' } }))
   const chunks: unknown[] = []
-  for await (const chunk of prepared.stream({ provider: 'anthropic', model: 'claude-sonnet-4-5', messages })) chunks.push(chunk)
+  for await (const chunk of prepared.stream({ provider: 'anthropic', model: 'claude-sonnet-4-6', messages })) chunks.push(chunk)
   expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
   expect(read).toHaveBeenCalledTimes(1)
   expect(read.mock.calls[0]?.[1]).toEqual(expected)

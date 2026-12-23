@@ -6,7 +6,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import type { Provider } from '@earendil-works/pi-ai'
-import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
+import { builtinProviders, getBuiltinModels, getBuiltinProviders } from '@earendil-works/pi-ai/providers/all'
 
 interface ProviderData {
   env: readonly string[]
@@ -85,13 +85,29 @@ export async function resolverEnv(provider: Provider): Promise<string[]> {
 }
 
 /**
+ * Catalog metadata for a built-in provider that needs the app's own OAuth client
+ * and is therefore absent from `builtinProviders()`.
+ * @param id - Built-in provider id.
+ * @returns Display metadata derived without constructing the provider.
+ */
+function oauthOnlyProviderData(id: string): ProviderData {
+  if (id !== 'google-ai-ultra') throw new Error(`${id}: no provider metadata`)
+  const urls = getBuiltinModels('google-ai-ultra').map(model => model.baseUrl)
+  const fixed = urls.length > 0 && urls.every(url => url === urls[0]) ? urls[0] : undefined
+  return {
+    env: [],
+    ...fixed === undefined || fixed.includes('{') ? {} : { defaultBaseURL: fixed },
+  }
+}
+
+/**
  * Generate metadata without resolving real credentials or streaming a request.
  * @param providers - Public installed catalog, or isolated providers for verification.
  * @returns Display metadata keyed by provider id.
  */
-export async function generateProviderData(providers: readonly Provider[] = builtinProviders()): Promise<Record<string, ProviderData>> {
+export async function generateProviderData(providers?: readonly Provider[]): Promise<Record<string, ProviderData>> {
   const data: Record<string, ProviderData> = {}
-  for (const provider of providers) {
+  for (const provider of providers ?? builtinProviders()) {
     let env: readonly string[]
     try { env = await resolverEnv(provider) }
     catch (error) {
@@ -116,7 +132,12 @@ export async function generateProviderData(providers: readonly Provider[] = buil
       ...baseURLEnv.length === 0 ? {} : { baseURLEnv },
     }
   }
-  return data
+  if (providers !== undefined) return data
+  const catalogIds = getBuiltinProviders()
+  for (const id of catalogIds) {
+    if (data[id] === undefined) data[id] = oauthOnlyProviderData(id)
+  }
+  return Object.fromEntries(catalogIds.map(id => [id, data[id]!]))
 }
 
 /**

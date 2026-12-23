@@ -9,7 +9,7 @@
  */
 
 import presets from './provider-presets.ts'
-import { FALLBACK_HEAVY_PROVIDER_MANIFESTS, heavyDashboardUrls, type HeavyProviderManifest } from './heavy-providers.ts'
+import { FALLBACK_HEAVY_PROVIDER_MANIFESTS, HEAVY_PRESET_IDS, heavyDashboardUrls, type HeavyProviderManifest } from './heavy-providers.ts'
 import { heavyManifestState, resolveHeavyManifest } from './heavy-manifest-source.ts'
 import type { ProviderPresetOverrides } from './provider-overrides.ts'
 
@@ -121,8 +121,10 @@ export function heavyTemplate(manifest: HeavyProviderManifest): ProviderTemplate
   }
 }
 
-/** The generated mainstream presets, verbatim from the data module. */
-const SHIPPED_MAINSTREAM_TEMPLATES: ProviderTemplate[] = presets as unknown as ProviderTemplate[]
+/** The generated mainstream presets, verbatim from the data module, without
+ *  providers the heavy manifest table owns. */
+const SHIPPED_MAINSTREAM_TEMPLATES: ProviderTemplate[] = (presets as unknown as ProviderTemplate[])
+  .filter(template => !HEAVY_PRESET_IDS.has(template.id))
 
 /**
  * The shipped pre-connection listing: mainstream presets plus the labelled
