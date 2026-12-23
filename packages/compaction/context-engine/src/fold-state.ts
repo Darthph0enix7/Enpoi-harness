@@ -175,7 +175,7 @@ export function shouldApply(state: FoldMachineState, observation: ApplyObservati
 /** Result of the stale-span check. */
 export interface StaleCheck {
   stale: boolean
-  reason?: 'missing-seq' | 'already-folded' | 'changed-span'
+  reason?: 'missing-seq' | 'already-folded' | 'changed-span' | 'changed-content'
 }
 
 /**
@@ -188,6 +188,7 @@ export function checkSpanStale(
   prepared: FoldPreparedPayload,
   currentSeqs: readonly number[],
   foldedSeqs?: ReadonlySet<number>,
+  currentDigest?: string,
 ): StaleCheck {
   const current = new Set(currentSeqs)
   for (const seq of prepared.span.seqs) {
@@ -196,6 +197,10 @@ export function checkSpanStale(
   }
   if (currentSeqs.length !== prepared.span.seqs.length) {
     return { stale: true, reason: 'changed-span' }
+  }
+  if (prepared.span.digest !== undefined && currentDigest !== undefined
+    && prepared.span.digest !== currentDigest) {
+    return { stale: true, reason: 'changed-content' }
   }
   return { stale: false }
 }

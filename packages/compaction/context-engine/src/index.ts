@@ -129,6 +129,7 @@ export {
   estimateCompartmentTokens,
   buildAppendix,
   buildDeterministicCompartment,
+  createCompartmentEstimator,
   dateRangeOf,
   extractIdentifiers,
   planEscalation,
@@ -139,6 +140,7 @@ export type {
   DeterministicAppendix,
   DeterministicCompartment,
   DeterministicCompartmentBody,
+  CompartmentEstimator,
   DeterministicOptions,
   DeterministicReport,
   EscalationCompartment,
@@ -150,9 +152,11 @@ export type {
 } from './deterministic.ts'
 
 export {
+  analyzeTail,
   chunkSpan,
   keeperInputBudget,
   planFold,
+  protectedTailTokens,
   tailStartIndex,
   taskUnitCut,
 } from './fold-plan.ts'
@@ -160,6 +164,7 @@ export type {
   FoldBudget,
   FoldPlan,
   FoldPlanReason,
+  TailAnalysis,
 } from './fold-plan.ts'
 
 export {

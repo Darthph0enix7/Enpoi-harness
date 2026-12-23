@@ -38,6 +38,8 @@ export interface TailStubOptions {
   stubbedSeqs?: ReadonlySet<SessionSeq>
   /** Arguments summary bound (characters); defaults to 48. */
   argsMaxChars?: number
+  /** Provider-truth scale for the rendered stub text (default 1). */
+  tokenScale?: number
 }
 
 /** One planned tool-result stub. */
@@ -230,6 +232,7 @@ export function planTailStub(
     }
   }
 
+  const tokenScale = options.tokenScale ?? 1
   const tailToolKeep = Math.max(0, Math.floor(budget.tailToolKeep))
   const kept = Math.min(tailToolKeep, candidates.length)
   const eligible = candidates.slice(0, candidates.length - kept)
@@ -247,7 +250,7 @@ export function planTailStub(
       resultIsError(candidate.node),
       argsMaxChars,
     )
-    const tokensAfter = estimateTextTokens(text)
+    const tokensAfter = Math.max(1, Math.round(estimateTextTokens(text) * tokenScale))
     stubTokens += candidate.node.tokens
     replacementTokens += tokensAfter
     stubs.push({

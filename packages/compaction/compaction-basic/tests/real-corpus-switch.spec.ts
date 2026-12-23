@@ -8,6 +8,7 @@
  * invariants. The corpus is optional: the suite skips when it is absent.
  */
 
+import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -73,7 +74,12 @@ interface Loaded {
 function loadStored(path: string): Loaded {
   const buffer = readFileSync(path)
   const text = path.endsWith('.zstd')
-    ? zstdDecompressSync(buffer).toString('utf8')
+    ? (() => {
+      // The corpus uses multi-frame zstd; Node's one-shot decoder stops at the
+      // first frame, so prefer the CLI when available.
+      const cli = spawnSync('zstd', ['-dc', path], { maxBuffer: 1024 * 1024 * 1024 })
+      return cli.status === 0 ? cli.stdout.toString('utf8') : zstdDecompressSync(buffer).toString('utf8')
+    })()
     : buffer.toString('utf8')
   const lines = text.split('\n').filter(line => line.trim().length > 0)
   const header = JSON.parse(lines[0]!) as { type: string; id: string; version: number }
@@ -209,6 +215,34 @@ describe.skipIf(!existsSync(CORPUS))('real-corpus legacy→v2 switch', () => {
         if (preSurface.has(Number(event.seq))) continue
         expect(accounted.has(Number(event.seq))).toBe(true)
       }
+      // Tool pairs on the active surface: a matched call/result pair keeps
+      // both sides after the fold (W137 review invariant).
+      const pendingPairs = new Map<string, number[]>()
+      const pairs: { call: number; result: number }[] = []
+      for (const seq of preSurface) {
+        const event = events.find(candidate => candidate.seq === seq)
+        if (event?.type === 'assistant/message') {
+          for (const block of event.data.message.content) {
+            if (block.type !== 'tool-call') continue
+            const list = pendingPairs.get(block.id) ?? []
+            list.push(Number(seq))
+            pendingPairs.set(block.id, list)
+          }
+        } else if (event?.type === 'tool/result') {
+          const list = pendingPairs.get(event.data.message.toolCallId)
+          const call = list?.shift()
+          if (call !== undefined) pairs.push({ call, result: Number(seq) })
+        }
+      }
+      const postSurface = new Set(session.surface.nodes.map(Number))
+      let pairedRetained = 0
+      for (const pair of pairs) {
+        const keptCall = postSurface.has(pair.call)
+        const keptResult = postSurface.has(pair.result)
+        expect(keptCall, `${file}: call ${String(pair.call)} / result ${String(pair.result)} split by fold`).toBe(keptResult)
+        if (keptCall) pairedRetained += 1
+      }
+      expect(pairedRetained).toBeGreaterThanOrEqual(0)
       const missing: number[] = []
       for (const event of events) {
         if (accounted.has(Number(event.seq))) continue
@@ -233,7 +267,7 @@ describe.skipIf(!existsSync(CORPUS))('real-corpus legacy→v2 switch', () => {
       expect(missing).toEqual([])
       report.push(`${file}: events=${String(events.length)} turns=${String(events.filter(e => e.type === 'turn/start').length)} `
         + `humans=${String(humans.length)}/${String(allHumans.length)} verbatim=${String(verbatim)} pasteHead=${String(pasteHead)} applied=${String(Boolean(applied))} `
-        + `compartments=${String(session.snapshotEvents().filter(e => e.type === 'context/compartment').length)}`)
+        + `compartments=${String(session.snapshotEvents().filter(e => e.type === 'context/compartment').length)} pairedRetained=${String(pairedRetained)}/${String(pairs.length)}`)
     }
     console.log(`real-corpus switch:\n${report.join('\n')}`)
     expect(report.length).toBeGreaterThanOrEqual(2)

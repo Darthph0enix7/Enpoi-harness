@@ -50,7 +50,7 @@ export type RetentionPinCategory =
   | 'offload-target'
   /** An `image/offload` decision event's own record; deleting it would re-enable the target. */
   | 'offload-decision'
-  /** A seq listed in a `compaction/summary.shadowedSeqs`. */
+  /** A seq listed in a `compaction/summary` or `compaction/prune` `shadowedSeqs`. */
   | 'compaction-shadowed'
   /** A compaction checkpoint node or a seq it cites. */
   | 'compaction-checkpoint'
@@ -157,7 +157,8 @@ function numberArray(value: unknown): number[] {
  *
  * Pins: every `revert/iteration` and `revert/branch` marker field, every
  * current surface node and its `sourceEventSeqs`, every `image/offload`
- * decision and its targets, every `compaction/summary.shadowedSeqs`, every
+ * decision and its targets, every `compaction/summary` and `compaction/prune`
+ * `shadowedSeqs`, every
  * compaction checkpoint and the seqs it cites, and every `revert/state`
  * boundary target.
  * @param events - dense zero-based durable events.
@@ -236,10 +237,10 @@ export function computeRetentionPins(
           `image/offload decision at seq ${String(seq)}`,
         )
       }
-    } else if (type === 'compaction/summary') {
+    } else if (type === 'compaction/summary' || type === 'compaction/prune') {
       const fields = data as { readonly shadowedSeqs?: unknown }
       for (const shadowed of numberArray(fields.shadowedSeqs)) {
-        pin(manifest, shadowed, 'compaction-shadowed', `compaction/summary at seq ${String(seq)}`)
+        pin(manifest, shadowed, 'compaction-shadowed', `${type} at seq ${String(seq)}`)
       }
     } else if (type === 'user/message') {
       const kind: unknown = (data as { readonly source?: { readonly kind?: unknown } } | undefined)?.source?.kind

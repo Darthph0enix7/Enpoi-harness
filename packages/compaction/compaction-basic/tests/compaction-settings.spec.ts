@@ -10,6 +10,7 @@ import {
   resolveConfig,
 } from '@deepseek-ai/dsh-compaction-basic/src/config.ts'
 import {
+  readCompactionMode,
   readCompactionSettings,
   resolveCompactionSeat,
 } from '@deepseek-ai/dsh-compaction-basic/src/settings.ts'
@@ -66,7 +67,7 @@ function createContext(): Context {
 /** One group snapshot as the optional `modelChains` service answers it. */
 interface StubGroup {
   readonly id: string
-  readonly links: ReadonlyArray<{ provider: string; model: string }>
+  readonly links: ReadonlyArray<{ provider: string; model: string; effort?: string }>
   /** Legacy document keys the settings schema still accepts; the core loop ignores them. */
   readonly attempts?: number
   readonly onCut?: 'failover' | 'continue'
@@ -102,6 +103,12 @@ class RecordingAdapter extends LlmAdapter {
       id: model,
       name: model,
       context: { contextWindow: this.contextWindow },
+      reasoning: {
+        efforts: [
+          { id: 'high' as never, name: 'High' },
+          { id: 'member-low' as never, name: 'Member low' },
+        ],
+      },
     })
   }
 
@@ -236,6 +243,34 @@ describe('compaction settings reads', () => {
     expect(resolveCompactionSeat(ctx)).toBeUndefined()
   })
 
+  it('reads parameters.compaction.mode live and treats unknown values as llm', () => {
+    const ctx = createContext()
+    expect(readCompactionMode(ctx)).toBe('llm')
+    withDocument(ctx, { parameters: { compaction: { mode: 'mechanical' } } })
+    expect(readCompactionMode(ctx)).toBe('mechanical')
+    withDocument(ctx, { parameters: { compaction: { mode: 'anything-else' } } })
+    expect(readCompactionMode(ctx)).toBe('llm')
+    withDocument(ctx, { parameters: { compaction: { mode: 42 } } })
+    expect(readCompactionMode(ctx)).toBe('llm')
+    withDocument(ctx, { parameters: { compaction: 'mechanical' } })
+    expect(readCompactionMode(ctx)).toBe('llm')
+  })
+
+  it('passes a group-only seat and its chosen effort through unchanged', () => {
+    const ctx = createContext()
+    provideModelChains(ctx, {
+      auto: { id: 'auto', links: [
+        { provider: 'p', model: 'm', effort: 'link-low' },
+        { provider: 'q', model: 'n' },
+      ] },
+    })
+    withDocument(ctx, { personas: { compaction: { chain: 'auto', effort: 'high' } } })
+    expect(resolveCompactionSeat(ctx)).toEqual({ provider: 'p', model: 'm', chain: 'auto', effort: 'high' })
+    withDocument(ctx, { personas: { compaction: { chain: 'auto' } } })
+    // A link's own effort belongs to that link, never to the whole group.
+    expect(resolveCompactionSeat(ctx)).toEqual({ provider: 'p', model: 'm', chain: 'auto' })
+  })
+
   it('resolves an explicit seat route and inherits without a model-chains service', () => {
     const ctx = createContext()
     expect(resolveCompactionSeat(ctx)).toBeUndefined()
@@ -288,6 +323,39 @@ describe('compaction settings reads', () => {
       .toMatchObject({ thresholdRatio: 0.9, retainRatio: 0.16 })
     expect(applySettingsOverrides(defaults, { thresholdRatio: 0.4 }))
       .toMatchObject({ thresholdRatio: 0.4 })
+  })
+})
+
+describe('compaction mode mechanical', () => {
+  it('bypasses the summarizer model for pressure, overflow and model switch', async () => {
+    const ctx = createContext()
+    const adapter = new RecordingAdapter(100_000)
+    ctx.llm.registerAdapter([MODEL], adapter)
+    withDocument(ctx, {
+      parameters: { compaction: { mode: 'mechanical', thresholdRatio: 0.005, retainTokens: 1 } },
+    })
+    const compact = new BasicCompactionEngine(ctx, {
+      auto: false,
+      headroomTokens: 0,
+      maxTokens: 1000,
+      thresholdRatio: 1,
+      retainTokens: 900,
+      mechanicalFallbackFreeShare: 0.99,
+    })
+    const pressure = await compact.compactIfNeeded(agent(conversation(6, 'mechanical fixture '.repeat(60).trim())), 'pressure', SIGNAL)
+    expect(pressure).not.toBeNull()
+    expect(adapter.lastOptions).toBeUndefined()
+    const overflow = await compact.compactIfNeeded(agent(conversation(6, 'mechanical fixture '.repeat(60).trim())), 'context-overflow', SIGNAL)
+    expect(overflow).not.toBeNull()
+    expect(adapter.lastOptions).toBeUndefined()
+    const switchSession = conversation(6, 'mechanical fixture '.repeat(60).trim())
+    const header = switchSession.requestHeader()
+    if (header === undefined) throw new Error('missing header')
+    const switched = await (compact as unknown as {
+      compactPressure(owner: Agent, h: typeof header, signal: AbortSignal, requireBelow: boolean): Promise<unknown>
+    }).compactPressure(agent(switchSession), header, SIGNAL, true)
+    expect(switched).not.toBeNull()
+    expect(adapter.lastOptions).toBeUndefined()
   })
 })
 
@@ -391,6 +459,31 @@ describe('summariser seat model groups', () => {
     expect(result).not.toBeNull()
     expect(seatAdapter.lastOptions).toMatchObject({ provider: SEAT_PROVIDER, model: SEAT, chain: 'auto' })
     expect(conversationAdapter.lastOptions).toBeUndefined()
+  })
+
+  it('sends a group member its own link effort on the summary call', async () => {
+    const ctx = createContext()
+    const conversationAdapter = new RecordingAdapter(100_000)
+    const seatAdapter = new RecordingAdapter(100_000)
+    ctx.llm.registerAdapter([MODEL], conversationAdapter)
+    ctx.llm.registerAdapter([SEAT_PROVIDER], seatAdapter)
+    provideModelChains(ctx, {
+      auto: { id: 'auto', links: [{ provider: SEAT_PROVIDER, model: SEAT, effort: 'member-low' } as never] },
+    })
+    withDocument(ctx, {
+      parameters: { compaction: { thresholdRatio: 0.005, retainTokens: 1 } },
+      personas: { compaction: { chain: 'auto' } },
+    })
+    expect(resolveCompactionSeat(ctx)).toEqual({ provider: SEAT_PROVIDER, model: SEAT, chain: 'auto' })
+    const result = await compactable(ctx).compactIfNeeded(
+      agent(conversation(6, 'effort fixture '.repeat(60).trim())),
+      'pressure',
+      SIGNAL,
+    )
+    expect(result).not.toBeNull()
+    expect(seatAdapter.lastOptions).toMatchObject({
+      provider: SEAT_PROVIDER, model: SEAT, chain: 'auto', reasoningEffort: 'member-low',
+    })
   })
 
   it('inherits the conversation route with a stated reason when the group has no members', async () => {

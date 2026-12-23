@@ -181,6 +181,27 @@ describe('request projection pricing', () => {
     expect(after.totalTokens).toBe(5050 + after.surfaceDeltaTokens)
   })
 
+  it('scales a post-anchor routed image price by the provider usage ratio', async () => {
+    const { meter, session } = await harness(() => fixedPricing)
+    const context = createUserMessage({
+      content: [{ type: 'text', text: 'routed context '.repeat(500) }],
+      source: { kind: 'user' },
+    })
+    session.append('user/message', context, { surfaceOp: 'append' })
+    const probe = meter.measure(session).totalTokens
+    appendSuccessfulCall(session, header('vision'), { inputTokens: probe * 2, outputTokens: 0 })
+    const before = meter.measure(session)
+    expect(before.tokenScale).toBeGreaterThan(1.5)
+    const message = imageMessage('fresh')
+    session.append('user/message', message, { surfaceOp: 'append' })
+    const after = meter.measure(session)
+    const node = after.nodes.at(-1)!
+    const routed = routedMessageTokens(message)
+    expect(node.heuristicTokens).toBe(estimateMessage(message))
+    expect(node.tokens).toBe(Math.round(routed * before.tokenScale))
+    expect(after.surfaceDeltaTokens - before.surfaceDeltaTokens).toBe(node.tokens)
+  })
+
   it('reprices the surface under the substitution pricing of a text-only route', async () => {
     const placeholder = '[image omitted for the text-only route]'
     const substitution: LlmImageRequestPricing = {

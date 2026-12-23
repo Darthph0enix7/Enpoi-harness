@@ -36,6 +36,24 @@ export interface CompactionSeatRoute {
    * LLM runtime can fail over across the group's remaining members.
    */
   readonly chain?: string
+  /**
+   * Effort the owner chose for the seat. A group link's own effort is not
+   * copied here: it belongs to that link only, and the LLM runtime applies it.
+   */
+  readonly effort?: string
+}
+
+/** Live compaction execution mode; anything except `mechanical` is `llm`. */
+export type CompactionMode = 'llm' | 'mechanical'
+
+/**
+ * Read `parameters.compaction.mode` live. `'mechanical'` is the only
+ * non-LLM value; missing, invalid or other values mean `'llm'`.
+ */
+export function readCompactionMode(ctx: Context): CompactionMode {
+  const raw = readOrchestrationDocument(ctx)?.parameters?.compaction
+  if (!isRecord(raw)) return 'llm'
+  return raw.mode === 'mechanical' ? 'mechanical' : 'llm'
 }
 
 /**
@@ -276,6 +294,7 @@ export function resolveCompactionSeat(ctx: Context): CompactionSeatRoute | undef
   const chain = nonEmptyString(entry.chain)
   const provider = nonEmptyString(entry.provider)
   const model = nonEmptyString(entry.model)
+  const seatEffort = nonEmptyString(entry.effort) ?? nonEmptyString(entry.reasoningEffort)
   if (provider !== undefined && model !== undefined) {
     const state = catalogRouteState(ctx, provider, model)
     if (state === 'missing' || state === 'deprecated') {
@@ -288,11 +307,26 @@ export function resolveCompactionSeat(ctx: Context): CompactionSeatRoute | undef
         `compaction summariser route "${provider}/${model}" is stale (${reason}); `
         + (link === undefined ? 'inheriting the session model' : `falling through to "${link.provider}/${link.model}"`),
       )
-      return link === undefined ? undefined : { ...link, ...chain === undefined ? {} : { chain } }
+      if (link === undefined) return undefined
+      return {
+        ...link,
+        ...chain === undefined ? {} : { chain },
+        ...seatEffort === undefined ? {} : { effort: seatEffort },
+      }
     }
-    return chain === undefined ? { provider, model } : { provider, model, chain }
+    return {
+      provider,
+      model,
+      ...chain === undefined ? {} : { chain },
+      ...seatEffort === undefined ? {} : { effort: seatEffort },
+    }
   }
   if (chain === undefined) return undefined
   const link = resolveSeatGroup(ctx, chain)
-  return link === undefined ? undefined : { ...link, ...chain === undefined ? {} : { chain } }
+  if (link === undefined) return undefined
+  return {
+    ...link,
+    ...chain === undefined ? {} : { chain },
+    ...seatEffort === undefined ? {} : { effort: seatEffort },
+  }
 }

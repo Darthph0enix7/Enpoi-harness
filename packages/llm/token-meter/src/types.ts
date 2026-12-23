@@ -26,6 +26,12 @@ export interface TokenMeasurement {
   readonly baseline: TokenMeasurementBaseline
   /** Signed repricing of current surface content relative to the baseline anchor. */
   readonly surfaceDeltaTokens: number
+  /**
+   * Provider-truth scale applied to route-priced surface nodes and signed
+   * deltas when the baseline is provider usage (the anchor's usage/estimate
+   * ratio, guarded against absurd values); `1` for an estimated baseline.
+   */
+  readonly tokenScale: number
   /** Non-negative current request-and-response pressure. */
   readonly totalTokens: number
   /** Total route-priced request tokens across the current surface; equals the sum of the node prices. */

@@ -180,6 +180,7 @@ describe('TokenMeter pricing', () => {
       totalTokens: 0,
       surfaceTokens: 0,
       nodes: [],
+      tokenScale: 1,
     })
     expect(Object.isFrozen(result)).toBe(true)
     expect(Object.isFrozen(result.baseline)).toBe(true)
@@ -319,6 +320,163 @@ describe('replay anchors and surface folds', () => {
     expect(() => {
       ;((result.baseline as { usage: { inputTokens: number } }).usage.inputTokens) = 1
     }).toThrow(TypeError)
+  })
+
+  function scaledAnchorSession(usageMultiplier: number): { service: TokenMeter; session: Session } {
+    const service = meter()
+    const session = Session.create(brandString<SessionId>('provider-scale'))
+    appendSystem(session, 'system context '.repeat(200))
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'question '.repeat(200) }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    const probe = service.measure(session).totalTokens
+    appendSuccessfulCall(session, header('deepseek-v4-flash'), {
+      providerText: 'answer',
+      usage: { inputTokens: Math.round(probe * usageMultiplier), outputTokens: 0 },
+    })
+    return { service, session }
+  }
+
+  it('scales signed surface additions and removals by the anchor usage/estimate ratio', () => {
+    const { service, session } = scaledAnchorSession(2)
+    const before = service.measure(session)
+    expect(before.baseline.kind).toBe('usage')
+    expect(before.tokenScale).toBeGreaterThan(1.5)
+    expect(before.tokenScale).toBeLessThan(2.5)
+    expect(before.nodes.reduce((sum, node) => sum + node.tokens, 0)).toBe(before.surfaceTokens)
+    expect(before.nodes.reduce((sum, node) => sum + node.heuristicTokens, 0))
+      .not.toBe(before.surfaceTokens)
+
+    const message = createUserMessage({ content: [{ type: 'text', text: 'added context '.repeat(120) }], source: { kind: 'user' } })
+    const heuristicAdded = service.estimateMessage(message)
+    session.append('user/message', message, { surfaceOp: 'append' })
+    const added = service.measure(session)
+    const addedNode = added.nodes.at(-1)!
+    expect(addedNode.tokens).toBe(Math.round(heuristicAdded * before.tokenScale))
+    expect(added.surfaceDeltaTokens - before.surfaceDeltaTokens).toBe(addedNode.tokens)
+    expect(added.surfaceTokens).toBe(before.surfaceTokens + addedNode.tokens)
+    expect(added.nodes.reduce((sum, node) => sum + node.tokens, 0)).toBe(added.surfaceTokens)
+
+    const seq = session.surface.nodes.at(-1)!
+    const short = createUserMessage({ content: [{ type: 'text', text: 'tiny' }], source: { kind: 'user' } })
+    session.append('user/message', short, {
+      surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq },
+      sourceEventSeqs: [seq],
+    })
+    const removed = service.measure(session)
+    const removedDelta = removed.surfaceTokens - added.surfaceTokens
+    expect(removedDelta).toBeLessThan(0)
+    expect(Math.abs(removedDelta)).toBeGreaterThan(heuristicAdded * 1.5)
+  })
+
+  it('keeps the trusted ratio across tool attach/detach on the same provider/model', () => {
+    const { service, session } = scaledAnchorSession(2)
+    const anchored = service.measure(session)
+    const ratio = anchored.tokenScale
+    expect(ratio).toBeGreaterThan(1.5)
+
+    // Attach a tool group: header changes (tools differ), same provider/model.
+    const attachedHeader = header('deepseek-v4-flash', { tools: [READ_TOOL] })
+    session.append('request/header', { header: attachedHeader, reason: 'initial' })
+    const attached = service.measure(session)
+    expect(attached.baseline.kind).toBe('estimated')
+    expect(attached.tokenScale).toBeCloseTo(ratio, 6)
+    expect(attached.totalTokens).toBeGreaterThan(0)
+    expect(attached.nodes.reduce((sum, node) => sum + node.tokens, 0)).toBe(attached.surfaceTokens)
+
+    // Detach it again: still the same trusted ratio.
+    session.append('request/header', { header: header('deepseek-v4-flash'), reason: 'initial' })
+    const detached = service.measure(session)
+    expect(detached.tokenScale).toBeCloseTo(ratio, 6)
+  })
+
+  it('resets the trusted ratio on a model switch until the new model has usage', () => {
+    const { service, session } = scaledAnchorSession(2)
+    expect(service.measure(session).tokenScale).toBeGreaterThan(1.5)
+    const other = header('deepseek-other')
+    session.append('request/header', { header: other, reason: 'initial' })
+    const switched = service.measure(session)
+    expect(switched.tokenScale).toBe(1)
+    expect(switched.baseline.kind).toBe('estimated')
+
+    const probe = switched.totalTokens
+    appendSuccessfulCall(session, other, {
+      providerText: 'other answer',
+      usage: { inputTokens: Math.round(probe * 3), outputTokens: 0 },
+    })
+    const anchored = service.measure(session)
+    expect(anchored.baseline.kind).toBe('usage')
+    expect(anchored.tokenScale).toBeGreaterThan(2.5)
+  })
+
+  it('never raises a matching provider total below the heuristic with an older ratio and clears it', () => {
+    const { service, session } = scaledAnchorSession(2)
+    expect(service.measure(session).tokenScale).toBeGreaterThan(1.5)
+    // Grow the surface so the heuristic estimate is far above the new usage.
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'large context '.repeat(400) }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    appendSuccessfulCall(session, header('deepseek-v4-flash'), {
+      turn: 2,
+      step: 1,
+      providerText: 'tiny',
+      usage: { inputTokens: 50, outputTokens: 0 },
+    })
+    const lowered = service.measure(session)
+    expect(lowered.tokenScale).toBe(1)
+    expect(lowered.baseline.kind).toBe('estimated')
+    expect(lowered.nodes.reduce((sum, node) => sum + node.tokens, 0)).toBe(lowered.surfaceTokens)
+    expect(lowered.nodes.every(node => node.tokens === node.heuristicTokens)).toBe(true)
+
+    // The old ratio was cleared: a header change on the same route uses 1.
+    session.append('request/header', {
+      header: header('deepseek-v4-flash', { tools: [READ_TOOL] }),
+      reason: 'initial',
+    })
+    expect(service.measure(session).tokenScale).toBe(1)
+
+    // A newer usage anchor at or above the estimate updates the ratio again.
+    const probe = service.measure(session).totalTokens
+    appendSuccessfulCall(session, header('deepseek-v4-flash'), {
+      turn: 3,
+      step: 1,
+      providerText: 'bigger',
+      usage: { inputTokens: probe * 2, outputTokens: 0 },
+    })
+    const updated = service.measure(session)
+    expect(updated.baseline.kind).toBe('usage')
+    expect(updated.tokenScale).toBeGreaterThan(1.5)
+  })
+
+  it('rebuilds the trusted ratio after a restart with the same provider/model', () => {
+    const { service, session } = scaledAnchorSession(2)
+    const ratio = service.measure(session).tokenScale
+    expect(ratio).toBeGreaterThan(1.5)
+    // Simulate a restart: a new service replays the durable log from seq 0.
+    const restarted = meter()
+    const measured = restarted.measure(session)
+    expect(measured.tokenScale).toBeCloseTo(ratio, 6)
+    expect(measured.baseline.kind).toBe('usage')
+  })
+
+  it('keeps scale 1 for estimated baselines and absurd usage ratios', () => {
+    const estimatedService = meter()
+    const estimatedSession = Session.create(brandString<SessionId>('estimated-scale'))
+    appendSystem(estimatedSession, 'system context '.repeat(200))
+    const estimated = estimatedService.measure(estimatedSession)
+    expect(estimated.baseline.kind).toBe('estimated')
+    expect(estimated.tokenScale).toBe(1)
+    expect(estimated.nodes.reduce((sum, node) => sum + node.tokens, 0)).toBe(estimated.surfaceTokens)
+
+    const absurd = scaledAnchorSession(100)
+    const measured = absurd.service.measure(absurd.session)
+    expect(measured.baseline.kind).toBe('usage')
+    expect(measured.tokenScale).toBe(1)
+    expect(measured.nodes.reduce((sum, node) => sum + node.tokens, 0)).toBe(
+      measured.nodes.reduce((sum, node) => sum + node.heuristicTokens, 0),
+    )
   })
 
   it('selects a heuristic anchor when provider usage would undercut its scale', () => {

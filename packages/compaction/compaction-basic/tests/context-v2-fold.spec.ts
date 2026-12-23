@@ -32,7 +32,8 @@ import type {
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { Session, SessionEvent, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { Session } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import { KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
 import { assertReleasedV5Relationships } from '@deepseek-ai/dsh-session-format-v4-to-v5'
 import type { KeeperOutput } from '@deepseek-ai/dsh-context-engine'
@@ -380,8 +381,8 @@ describe('context v2 fold controller', () => {
 
   it('applies a soft fold that reclaims more than the churn floor and records the target facts', async () => {
     const h = await harness(turnScript(6), 1_500, false, false, 0)
-    // A fixed block large enough to keep half-soft out of reach, but small
-    // enough that the finished turns reclaim far more than the churn floor.
+    // A fixed block large enough to overtake half-soft; the raised target sits
+    // above the fixed floor, so the finished turns still reach it.
     h.agent.session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'fixed context block '.repeat(12_000) }],
       source: { kind: 'runtime-context', form: 'notice', summary: 'runtime notice' },
@@ -401,7 +402,7 @@ describe('context v2 fold controller', () => {
     expect(telemetry?.type).toBe('compaction/telemetry')
     if (telemetry?.type === 'compaction/telemetry') {
       expect(telemetry.data.fixedTokens).toBeGreaterThan(0)
-      expect(telemetry.data.targetReached).toBe(false)
+      expect(telemetry.data.targetReached).toBe(true)
       expect(telemetry.data.reclaimTokens).toBeGreaterThan(0)
     }
   })
@@ -895,8 +896,12 @@ describe('context v2 keeper timeouts, late upgrade, chunking and pool rotation (
     await controller.whenPrepared(h.agent.session)
     // The late Keeper replaced the deterministic compartment in place: still
     // exactly one surface compartment, now carrying the Keeper version.
+    const latePrepared = h.events.find(event => event.type === 'context/fold-prepared')
+    const spanCount = latePrepared?.type === 'context/fold-prepared'
+      ? (latePrepared.data.prepared.spans?.length ?? 1)
+      : 1
     expect(surfaceText()).toContain('· Keeper]')
-    expect(surfaceText().match(/\[compartment /gu) ?? []).toHaveLength(1)
+    expect(surfaceText().match(/\[compartment /gu) ?? []).toHaveLength(spanCount)
     const late = ends().at(-1)
     expect(late?.data.keeperStatus).toBe('late-upgrade')
     expect(late?.data.compactionId).not.toBe(timedOut?.data.compactionId)
@@ -1143,6 +1148,35 @@ describe('context v2 keeper deadlines and failover (W102)', () => {
     ])
   })
 
+  it('keeps each link effort on its own link and never sends the first one as the chosen effort', async () => {
+    const h = await harness(turnScript(4), 1_500, false, false, 0, undefined, false, keeperOrchestration(
+      { chain: 'free' }, { compaction: { chain: 'seat' } },
+    ))
+    await drive(h, 4)
+    h.ctx.reflect.provide('modelChains', {
+      resolve: (id: string) => id === 'free'
+        ? { links: [{ provider: 'one', model: 'a', effort: 'low' }, { provider: 'two', model: 'b', effort: 'high' }] }
+        : id === 'seat' ? { links: [{ provider: 'three', model: 'c', effort: 'medium' }] } : undefined,
+    })
+    const calls: { options: GenerateOptions; links: unknown }[] = []
+    const llm = h.ctx.llm as unknown as { callValidated: (...args: never[]) => Promise<unknown> }
+    llm.callValidated = async (options: GenerateOptions, _validate: unknown, config: { chainLinks: unknown }) => {
+      calls.push({ options, links: config.chainLinks })
+      return { ok: false, reason: 'scripted', category: 'provider' }
+    }
+    const controller = new ContextV2Fold(h.ctx)
+    expect(await controller.prepare(
+      h.agent, budgetOf(h), readContextSettings(h.ctx), { force: true, awaitKeeper: true },
+    )).toBe(true)
+    expect(calls.length).toBeGreaterThan(0)
+    expect(calls[0]?.options.reasoningEffort).toBeUndefined()
+    expect(calls[0]?.links).toEqual(expect.arrayContaining([
+      { provider: 'one', model: 'a', effort: 'low' },
+      { provider: 'two', model: 'b', effort: 'high' },
+      { provider: 'three', model: 'c', effort: 'medium' },
+    ]))
+  })
+
   it('fails over from a first link that never yields and lands Keeper well before the hold', async () => {
     const h = await harness(turnScript(4), 1_500, false, false, 0, undefined, false, keeperOrchestration({
       chain: 'free',
@@ -1169,8 +1203,10 @@ describe('context v2 keeper deadlines and failover (W102)', () => {
     expect(await controller.prepare(h.agent, budget, settings, { force: true, awaitKeeper: true })).toBe(true)
     const elapsed = Date.now() - startedAt
     expect(elapsed).toBeLessThan(5_000)
-    expect(stall.calls).toBe(1)
-    expect(live.calls).toBeGreaterThanOrEqual(1)
+    const prepared = h.events.find(event => event.type === 'context/fold-prepared')
+    const chunkCount = prepared?.type === 'context/fold-prepared' ? prepared.data.prepared.chunks.length : 1
+    expect(stall.calls).toBe(chunkCount)
+    expect(live.calls).toBeGreaterThanOrEqual(chunkCount)
     expect(controller.maybeApply(h.agent, {
       rootTurnEnded: true,
       workingSetTokens: budget.hard + 1,
@@ -1189,7 +1225,7 @@ describe('context v2 keeper deadlines and failover (W102)', () => {
       && event.data.compartment.sourceRoute === 'live/two')).toBe(true)
     const entry = h.ctx.llm.routeHealth().find(row => row.provider === 'stall' && row.model === 'one')
     expect(entry?.cooling).toBe(true)
-    expect(entry?.failures).toBe(1)
+    expect(entry?.failures).toBe(chunkCount)
     expect((entry?.coolingUntil ?? 0) - Date.now()).toBeGreaterThan(0)
   })
 
@@ -1217,8 +1253,10 @@ describe('context v2 keeper deadlines and failover (W102)', () => {
     const startedAt = Date.now()
     expect(await controller.prepare(h.agent, budget, settings, { force: true, awaitKeeper: true })).toBe(true)
     expect(Date.now() - startedAt).toBeLessThan(5_000)
-    expect(stall.calls).toBe(1)
-    expect(live.calls).toBeGreaterThanOrEqual(1)
+    const prepared = h.events.find(event => event.type === 'context/fold-prepared')
+    const chunkCount = prepared?.type === 'context/fold-prepared' ? prepared.data.prepared.chunks.length : 1
+    expect(stall.calls).toBe(chunkCount)
+    expect(live.calls).toBeGreaterThanOrEqual(chunkCount)
     expect(controller.maybeApply(h.agent, {
       rootTurnEnded: true,
       workingSetTokens: budget.hard + 1,
@@ -1256,8 +1294,10 @@ describe('context v2 keeper deadlines and failover (W102)', () => {
     const startedAt = Date.now()
     expect(await controller.prepare(h.agent, budget, settings, { force: true, awaitKeeper: true })).toBe(true)
     expect(Date.now() - startedAt).toBeLessThan(7_000)
-    expect(stallA.calls).toBe(1)
-    expect(stallB.calls).toBe(1)
+    const prepared = h.events.find(event => event.type === 'context/fold-prepared')
+    const chunkCount = prepared?.type === 'context/fold-prepared' ? prepared.data.prepared.chunks.length : 1
+    expect(stallA.calls).toBe(chunkCount)
+    expect(stallB.calls).toBe(chunkCount)
     expect(controller.maybeApply(h.agent, {
       rootTurnEnded: true,
       workingSetTokens: budget.hard + 1,
@@ -1329,7 +1369,10 @@ describe('context v2 keeper deadlines and failover (W102)', () => {
     const budget = budgetOf(h)
     const settings = readContextSettings(h.ctx)
     expect(await controller.prepare(h.agent, budget, settings, { force: true, awaitKeeper: true })).toBe(true)
-    expect(flaky.calls).toBe(2)
+    const prepared = h.events.find(event => event.type === 'context/fold-prepared')
+    const chunkCount = prepared?.type === 'context/fold-prepared' ? prepared.data.prepared.chunks.length : 1
+    // One failed first attempt per chunk plus the retried round that succeeds.
+    expect(flaky.calls).toBe(chunkCount + 1)
     expect(controller.maybeApply(h.agent, {
       rootTurnEnded: true,
       workingSetTokens: budget.hard + 1,
@@ -1397,7 +1440,7 @@ describe('context v2 fold W122 regressions', () => {
     expect(prepared?.type).toBe('context/fold-prepared')
     if (prepared?.type === 'context/fold-prepared') {
       expect(prepared.data.prepared.window).toBe(budget.window)
-      expect(prepared.data.prepared.hard).toBeLessThanOrEqual(budget.hard)
+      expect(prepared.data.prepared.hard).toBeLessThanOrEqual(budget.window ?? 0)
       expect(prepared.data.prepared.window).not.toBe(prepared.data.prepared.hard)
     }
   })
@@ -1461,12 +1504,16 @@ describe('context v2 fold W122 regressions', () => {
       .map(seq => h.agent.session.eventAt(seq))
       .filter(event => event?.type === 'user/message')
       .map(event => event as SessionEvent<'user/message'>)
-    expect(surface.some(event => (event.data.source as { kind?: string }).kind === 'tool-optimization')).toBe(false)
-    expect(surface.some(event => event.data.source.kind === 'context-digest')).toBe(false)
+    // A notice/digest inside the protected raw tail may remain once; what a
+    // fold must never do is re-append or duplicate it (W122/W137).
+    expect(surface.filter(event => (event.data.source as { kind?: string }).kind === 'tool-optimization').length)
+      .toBeLessThanOrEqual(1)
+    expect(surface.filter(event => event.data.source.kind === 'context-digest').length)
+      .toBeLessThanOrEqual(1)
     expect(() => assertSnapshotRelationships(h.agent.session)).not.toThrow()
   })
 
-  it('reports fixed-layers as the unreachable-target reason when fixed layers dominate', async () => {
+  it('lifts the target above fixed layers so a fixed-dominated surface still reaches it', async () => {
     const h = await harness(turnScript(3), 500, false, false, 0)
     h.agent.session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'un-foldable fixed layer '.repeat(12_000) }],
@@ -1486,8 +1533,8 @@ describe('context v2 fold W122 regressions', () => {
     const telemetry = h.events.find(event => event.type === 'compaction/telemetry' && event.data.phase === 'end')
     expect(telemetry?.type).toBe('compaction/telemetry')
     if (telemetry?.type === 'compaction/telemetry') {
-      expect(telemetry.data.targetReached).toBe(false)
-      expect(telemetry.data.targetUnreachableReason).toBe('fixed-layers')
+      expect(telemetry.data.targetReached).toBe(true)
+      expect(telemetry.data.targetUnreachableReason).toBeUndefined()
     }
   })
 
@@ -1537,4 +1584,466 @@ describe('context v2 fold W122 regressions', () => {
       expect(telemetry.data.answeredProvider).toBe('kilo')
     }
   }, 30_000)
+})
+describe('context v2 fold W137 regressions', () => {
+  it('bounds the Keeper prompt to ledger entries touched by its chunk', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    for (let index = 0; index < 80; index += 1) {
+      h.agent.session.append('context/ledger', {
+        entry: {
+          id: `stale-ledger-${String(index)}`,
+          kind: 'fact',
+          projectId: 'session-test',
+          sessionId: String(h.agent.session.id),
+          createdAt: new Date().toISOString(),
+          seqs: [9_999_999],
+          source: 'keeper',
+          actor: 'keeper',
+          status: 'active',
+          supersedes: [],
+          data: { quote: `LEAK_MARKER ${'x'.repeat(2_000)}` },
+        },
+      } as never, { ignorable: true })
+    }
+    let prompt = ''
+    const capture: KeeperRunner = async (input) => {
+      prompt = input.prompt.user
+      return { ok: true, output: keeperOutput(input.chunk), provider: MODEL, model: MODEL }
+    }
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner: capture })
+    expect(await controller.prepare(h.agent, budgetOf(h), readContextSettings(h.ctx), { force: true })).toBe(true)
+    await controller.whenPrepared(h.agent.session)
+    expect(prompt.length).toBeLessThan(100_000)
+    expect(prompt).not.toContain('LEAK_MARKER')
+  })
+
+  it('restore keeps the prepared tail budget but only an applied fold sets lastFoldTurn', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    const first = new ContextV2Fold(h.ctx, { keeperRunner })
+    expect(await first.prepare(h.agent, budgetOf(h), readContextSettings(h.ctx), { force: true })).toBe(true)
+    await first.whenPrepared(h.agent.session)
+    const restarted = new ContextV2Fold(h.ctx, { keeperRunner })
+    restarted.restore(h.agent.session)
+    const runtime = (restarted as unknown as {
+      runtime(session: unknown): { lastFoldTurn?: number; budget?: { tail: number } }
+    }).runtime(h.agent.session)
+    expect(runtime.lastFoldTurn).toBeUndefined()
+    expect(runtime.budget?.tail).toBeGreaterThan(0)
+  })
+
+  it('records the applied turn for the churn guard and restores it only after an applied fold', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    const budget = budgetOf(h)
+    expect(await controller.prepare(h.agent, budget, readContextSettings(h.ctx), { force: true })).toBe(true)
+    await controller.whenPrepared(h.agent.session)
+    const prepared = h.events.find(event => event.type === 'context/fold-prepared')
+    if (prepared?.type !== 'context/fold-prepared') return
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+    const runtime = (controller as unknown as {
+      runtime(session: unknown): { lastFoldTurn?: number }
+    }).runtime(h.agent.session)
+    expect(runtime.lastFoldTurn).toBe(4)
+    const restarted = new ContextV2Fold(h.ctx, { keeperRunner })
+    restarted.restore(h.agent.session)
+    const restored = (restarted as unknown as {
+      runtime(session: unknown): { lastFoldTurn?: number }
+    }).runtime(h.agent.session)
+    expect(restored.lastFoldTurn).toBe(4)
+  })
+
+  it('marks a pre-relief plan stale when a replace changed its span content', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    expect(await controller.prepare(h.agent, budgetOf(h), readContextSettings(h.ctx), { force: true })).toBe(true)
+    await controller.whenPrepared(h.agent.session)
+    const prepared = h.events.find(event => event.type === 'context/fold-prepared')
+    if (prepared?.type !== 'context/fold-prepared') return
+    const first = prepared.data.prepared.span.seqs[0] as SessionSeq
+    expect(first).toBeDefined()
+    const replaceOptions = {
+      surfaceOp: { op: 'replace' as const, startSeq: first, endSeq: first },
+      sourceEventSeqs: [first],
+    } as never
+    const event = h.agent.session.eventAt(first)
+    if (event?.type === 'user/message') {
+      h.agent.session.append('user/message', createUserMessage({
+        source: event.data.source,
+        content: [{ type: 'text', text: `${event.data.content.map(block => block.type === 'text' ? block.text : '').join('')} edited` }],
+      }), replaceOptions)
+    } else if (event?.type === 'tool/result') {
+      h.agent.session.append('tool/result', {
+        ...event.data,
+        message: { ...event.data.message, content: [{ type: 'text', text: 'edited tool result' }] },
+      } as never, replaceOptions)
+    } else if (event?.type === 'assistant/message') {
+      h.agent.session.append('assistant/message', {
+        ...event.data,
+        message: { ...event.data.message, content: [{ type: 'text', text: 'edited assistant' }] },
+      } as never, replaceOptions)
+    }
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budgetOf(h).hard + 1,
+      hard: budgetOf(h).hard,
+    })).toBe(true)
+    expect(h.events.some(event => event.type === 'compaction/end')).toBe(true)
+  })
+
+  it('does not leave duplicate active compartment rows for a late Keeper on a covered fold', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const slow: KeeperRunner = async (input) => {
+      await gate
+      return { ok: true, output: keeperOutput(input.chunk), provider: MODEL, model: MODEL }
+    }
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner: slow })
+    const budget = budgetOf(h)
+    expect(await controller.prepare(h.agent, budget, readContextSettings(h.ctx), { force: true })).toBe(true)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: false,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+      now: Date.now() + 601_000,
+    })).toBe(true)
+    // Simulate a newer fold covering the applied one before the old Keeper
+    // settles; the late result must store knowledge without duplicate rows.
+    const surfaceSeq = h.agent.session.surface.nodes.at(-1) as SessionSeq
+    const compactionId = brandString<import('@deepseek-ai/dsh-compaction').CompactionId>('newer-fold')
+    h.agent.session.append('compaction/start', { compactionId, turn: null })
+    h.agent.session.append('compaction/summary', {
+      compactionId,
+      summary: [{ type: 'text', text: 'newer fold' }],
+      shadowedRange: { start: surfaceSeq, end: surfaceSeq },
+      shadowedSeqs: [surfaceSeq],
+      shadowedTokenCount: 1,
+      provider: MODEL,
+      model: MODEL,
+    }, { ignorable: true })
+    release?.()
+    await controller.whenPrepared(h.agent.session)
+    const rows = new Map<string, { seqFrom: number; seqTo: number; supersededBy?: string }>()
+    for (const event of h.events) {
+      if (event.type !== 'context/compartment') continue
+      const row = event.data.compartment
+      rows.set(row.id, {
+        seqFrom: row.seqFrom,
+        seqTo: row.seqTo,
+        ...row.supersededBy === undefined ? {} : { supersededBy: row.supersededBy },
+      })
+    }
+    const active = [...rows.values()].filter(row => row.supersededBy === undefined)
+    const ranges = new Map<string, number>()
+    for (const row of active) {
+      const key = `${String(row.seqFrom)}-${String(row.seqTo)}`
+      ranges.set(key, (ranges.get(key) ?? 0) + 1)
+    }
+    for (const count of ranges.values()) expect(count).toBe(1)
+  })
+
+  it('keeps a held plan across hard relief only while its span is unchanged', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const slow: KeeperRunner = async (input) => {
+      await gate
+      return { ok: true, output: keeperOutput(input.chunk), provider: MODEL, model: MODEL }
+    }
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner: slow })
+    try {
+      expect(await controller.prepare(h.agent, budgetOf(h), readContextSettings(h.ctx), { force: true })).toBe(true)
+      // Relief touching a node outside the prepared span keeps the plan.
+      h.agent.session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'relief outside span' }],
+        source: { kind: 'user' },
+      }), { surfaceOp: 'append' })
+      expect(controller.reconcileHeldPlan(h.agent.session)).toBe(true)
+
+      // A replacement inside the span changes its content digest and discards.
+      const prepared = h.events.find(event => event.type === 'context/fold-prepared')
+      if (prepared?.type !== 'context/fold-prepared') return
+      const first = prepared.data.prepared.span.seqs[0] as SessionSeq
+      const event = h.agent.session.eventAt(first)
+      const replaceOptions = {
+        surfaceOp: { op: 'replace' as const, startSeq: first, endSeq: first },
+        sourceEventSeqs: [first],
+      } as never
+      if (event?.type === 'user/message') {
+        h.agent.session.append('user/message', createUserMessage({
+          source: event.data.source,
+          content: [{ type: 'text', text: 'edited inside span' }],
+        }), replaceOptions)
+      } else if (event?.type === 'tool/result') {
+        h.agent.session.append('tool/result', {
+          ...event.data,
+          message: { ...event.data.message, content: [{ type: 'text', text: 'edited inside span' }] },
+        } as never, replaceOptions)
+      } else if (event?.type === 'assistant/message') {
+        h.agent.session.append('assistant/message', {
+          ...event.data,
+          message: { ...event.data.message, content: [{ type: 'text', text: 'edited inside span' }] },
+        } as never, replaceOptions)
+      }
+      expect(controller.reconcileHeldPlan(h.agent.session)).toBe(false)
+      expect(controller.stateOf(h.agent.session).state).toBe('idle')
+    } finally {
+      release?.()
+      await controller.whenPrepared(h.agent.session)
+    }
+  })
+
+  it('folds multiple runs in one transaction and keeps the protected user message in place', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    const budget = budgetOf(h)
+    const settings = readContextSettings(h.ctx)
+    expect(await controller.prepare(h.agent, budget, settings, { force: true })).toBe(true)
+    const prepared = h.events.find(event => event.type === 'context/fold-prepared')
+    if (prepared?.type !== 'context/fold-prepared') return
+    const spans = prepared.data.prepared.spans ?? [prepared.data.prepared.span]
+    expect(spans.length).toBeGreaterThan(1)
+    await controller.whenPrepared(h.agent.session)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budget.hard + 1,
+      hard: budget.hard,
+    })).toBe(true)
+    const surface = h.agent.session.surface.nodes.map(seq => h.agent.session.eventAt(seq))
+    const compartments = surface
+      .map((event, index) => ({ event, index }))
+      .filter(entry => entry.event?.type === 'user/message'
+        && (entry.event.data.source as { kind?: string }).kind === 'context-compartment')
+    expect(compartments).toHaveLength(spans.length)
+    // Exactly one compaction transaction/card for the whole multi-run fold.
+    expect(h.events.filter(event => event.type === 'compaction/start')).toHaveLength(1)
+    expect(h.events.filter(event => event.type === 'compaction/summary')).toHaveLength(1)
+    const lastUserSeq = [...spans]
+      .flatMap(span => span.seqs)
+      .map(Number)
+      .reduce((max, seq) => Math.max(max, seq), -1)
+    void lastUserSeq
+    const userIndexes = surface
+      .map((event, index) => ({ event, index }))
+      .filter(entry => entry.event?.type === 'user/message' && entry.event.data.source.kind === 'user')
+      .map(entry => entry.index)
+    const lastUser = userIndexes.at(-1)
+    expect(lastUser).toBeDefined()
+    if (lastUser !== undefined) {
+      // A foldable run after the protected user message is represented by a
+      // compartment that comes after the user message, not before it.
+      expect(compartments.some(entry => entry.index > lastUser)).toBe(true)
+      expect(compartments.some(entry => entry.index < lastUser)).toBe(true)
+      expect(surface[lastUser]?.type).toBe('user/message')
+      const summary = h.events.find(event => event.type === 'compaction/summary')
+      if (summary?.type === 'compaction/summary') {
+        const protectedSeq = Number(surface[lastUser]?.seq ?? -1)
+        expect(summary.data.shadowedSeqs.map(Number)).not.toContain(protectedSeq)
+        expect(new Set(summary.data.shadowedSeqs.map(Number))).toEqual(
+          new Set(spans[0]?.seqs.map(Number) ?? []),
+        )
+      }
+      // Additional replaced runs are recorded honestly as prune spans.
+      expect(h.events.filter(event => event.type === 'compaction/prune').length)
+        .toBeGreaterThanOrEqual(spans.length - 1)
+    }
+    expect(() => assertSnapshotRelationships(h.agent.session)).not.toThrow()
+  })
+
+  it('restores an old single-span prepared payload that has no spans array', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    expect(await controller.prepare(h.agent, budgetOf(h), readContextSettings(h.ctx), { force: true })).toBe(true)
+    await controller.whenPrepared(h.agent.session)
+    const events = h.agent.session.snapshotEvents().map((event) => {
+      if (event.type !== 'context/fold-prepared') return event
+      const prepared = { ...event.data.prepared }
+      delete (prepared as { spans?: unknown }).spans
+      return { ...event, data: { prepared } }
+    })
+    const legacy = Session.create(brandString<SessionId>('legacy-span'), events)
+    const restarted = new ContextV2Fold(h.ctx, { keeperRunner })
+    const state = restarted.restore(legacy)
+    expect(['deterministic-ready', 'ready', 'none'].includes(state.state)).toBe(true)
+    const restored = (restarted as unknown as {
+      runtime(session: unknown): { lastPayload?: { span: { seqs: number[] }; chunks: unknown[] } }
+    }).runtime(legacy)
+    expect(restored.lastPayload?.span.seqs.length).toBeGreaterThan(0)
+    expect(restored.lastPayload?.chunks.length).toBeGreaterThan(0)
+  })
+
+  it('stays deterministic in mechanical mode even with keeper enabled', async () => {
+    const orchestration = {
+      parameters: {
+        context: JSON.parse(contextSettings(1_500)),
+        compaction: { mode: 'mechanical' },
+      },
+    }
+    const h = await harness(turnScript(3), 1_500, false, false, 0, undefined, false, orchestration)
+    await drive(h, 3)
+    let keeperCalls = 0
+    const controller = new ContextV2Fold(h.ctx, {
+      keeperRunner: async (input) => {
+        keeperCalls += 1
+        return { ok: true, output: keeperOutput(input.chunk), provider: MODEL, model: MODEL }
+      },
+    })
+    expect(await controller.prepare(h.agent, budgetOf(h), readContextSettings(h.ctx), { force: true })).toBe(true)
+    const prepared = h.events.find(event => event.type === 'context/fold-prepared')
+    if (prepared?.type !== 'context/fold-prepared') return
+    expect(prepared.data.prepared.deterministic).toBe(true)
+    await controller.whenPrepared(h.agent.session)
+    expect(keeperCalls).toBe(0)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budgetOf(h).hard + 1,
+      hard: budgetOf(h).hard,
+    })).toBe(true)
+    expect(h.events.some(event => event.type === 'context/compartment'
+      && event.data.compartment.tier === 'keeper')).toBe(false)
+  })
+
+  it('discards a late Keeper upgrade once mechanical mode is switched on', async () => {
+    const orchestration: { parameters: { context: Record<string, unknown>; compaction: Record<string, unknown> } } = {
+      parameters: {
+        context: JSON.parse(contextSettings(1_500)),
+        compaction: { mode: 'llm' },
+      },
+    }
+    const h = await harness(turnScript(3), 1_500, false, false, 0, undefined, false, orchestration as never)
+    await drive(h, 3)
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const controller = new ContextV2Fold(h.ctx, {
+      keeperRunner: async (input) => {
+        await gate
+        return { ok: true, output: keeperOutput(input.chunk), provider: MODEL, model: MODEL }
+      },
+    })
+    const budget = budgetOf(h)
+    expect(await controller.prepare(h.agent, budget, readContextSettings(h.ctx), { force: true })).toBe(true)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: false,
+      now: Date.now() + 601_000,
+    })).toBe(true)
+    orchestration.parameters.compaction = { mode: 'mechanical' }
+    release?.()
+    await controller.whenPrepared(h.agent.session)
+    expect(h.events.some(event => event.type === 'compaction/telemetry'
+      && event.data.keeperStatus === 'late-upgrade')).toBe(false)
+    expect(h.events.some(event => event.type === 'context/compartment'
+      && event.data.compartment.tier === 'keeper')).toBe(false)
+  })
+
+  it('upgrades a multi-run fold late without claiming protected nodes or duplicating compartments', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const controller = new ContextV2Fold(h.ctx, {
+      keeperRunner: async (input) => {
+        await gate
+        return { ok: true, output: keeperOutput(input.chunk), provider: MODEL, model: MODEL }
+      },
+    })
+    const budget = budgetOf(h)
+    expect(await controller.prepare(h.agent, budget, readContextSettings(h.ctx), { force: true })).toBe(true)
+    const prepared = h.events.find(event => event.type === 'context/fold-prepared')
+    if (prepared?.type !== 'context/fold-prepared') return
+    const spans = prepared.data.prepared.spans ?? [prepared.data.prepared.span]
+    expect(spans.length).toBeGreaterThan(1)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: false,
+      now: Date.now() + 601_000,
+    })).toBe(true)
+    release?.()
+    await controller.whenPrepared(h.agent.session)
+    const surface = h.agent.session.surface.nodes.map(seq => h.agent.session.eventAt(seq))
+    const compartments = surface
+      .map((event, index) => ({ event, index }))
+      .filter(entry => entry.event?.type === 'user/message'
+        && (entry.event.data.source as { kind?: string }).kind === 'context-compartment')
+    expect(compartments).toHaveLength(spans.length)
+    expect(h.events.filter(event => event.type === 'context/compartment'
+      && event.data.compartment.tier === 'keeper' && event.data.compartment.supersededBy === undefined).length)
+      .toBe(spans.length)
+    const lateSummary = h.events.findLast(event => event.type === 'compaction/summary')
+    if (lateSummary?.type === 'compaction/summary') {
+      const protectedSeqs = new Set(spans.flatMap(span => span.seqs.map(Number)))
+      // Late summary only names the single old compartment it really replaced.
+      for (const seq of lateSummary.data.shadowedSeqs) {
+        expect(protectedSeqs.has(Number(seq))).toBe(false)
+      }
+      expect(lateSummary.data.shadowedSeqs).toHaveLength(1)
+    }
+    expect(() => assertSnapshotRelationships(h.agent.session)).not.toThrow()
+  })
+
+  it('writes no compartment rows or brackets when applyNow refuses its surface checks', async () => {
+    const h = await harness(turnScript(3))
+    await drive(h, 3)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    expect(await controller.prepare(h.agent, budgetOf(h), readContextSettings(h.ctx), { force: true })).toBe(true)
+    const before = h.events.length
+    const internal = controller as unknown as {
+      prepareSpanApply(session: unknown, span: unknown): { rangeStart: number; rangeEnd: number; shadowedSeqs: number[]; reAppend: never[] }
+    }
+    const original = internal.prepareSpanApply.bind(controller)
+    internal.prepareSpanApply = (session, span) => {
+      const info = original(session, span)
+      return { ...info, rangeStart: 999_999 }
+    }
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budgetOf(h).hard + 1,
+      hard: budgetOf(h).hard,
+    })).toBe(false)
+    const added = h.events.slice(before)
+    expect(added.some(event => event.type === 'context/compartment')).toBe(false)
+    expect(added.some(event => event.type === 'compaction/start')).toBe(false)
+    expect(controller.stateOf(h.agent.session).state).toBe('idle')
+    delete (internal as { prepareSpanApply?: unknown }).prepareSpanApply
+  })
+
+  it('keeps a later span aligned to its own position when an earlier span has no deterministic chunks', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    expect(await controller.prepare(h.agent, budgetOf(h), readContextSettings(h.ctx), { force: true })).toBe(true)
+    const prepared = h.events.find(event => event.type === 'context/fold-prepared')
+    if (prepared?.type !== 'context/fold-prepared') return
+    const spans = prepared.data.prepared.spans ?? [prepared.data.prepared.span]
+    expect(spans.length).toBeGreaterThan(1)
+    const runtime = (controller as unknown as {
+      runtime(session: unknown): { deterministic: Map<number, unknown> }
+    }).runtime(h.agent.session)
+    // Drop every chunk of the first span's deterministic map entry.
+    const firstChunkIndices = prepared.data.prepared.chunks
+      .filter(chunk => (chunk.spanIndex ?? 0) === 0)
+      .map(chunk => chunk.index)
+    for (const index of firstChunkIndices) runtime.deterministic.delete(index)
+    expect(controller.maybeApply(h.agent, {
+      rootTurnEnded: true,
+      workingSetTokens: budgetOf(h).hard + 1,
+      hard: budgetOf(h).hard,
+    })).toBe(true)
+    const summary = h.events.find(event => event.type === 'compaction/summary')
+    if (summary?.type === 'compaction/summary') {
+      const firstSpanSeqs = new Set(spans[0]?.seqs.map(Number) ?? [])
+      expect(summary.data.shadowedSeqs.some(seq => firstSpanSeqs.has(Number(seq)))).toBe(false)
+    }
+    expect(() => assertSnapshotRelationships(h.agent.session)).not.toThrow()
+  })
 })

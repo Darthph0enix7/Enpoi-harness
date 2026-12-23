@@ -9,7 +9,8 @@ import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
-import { applyContextV2, resolveV2Budget } from '@deepseek-ai/dsh-compaction-basic/src/context-v2.ts'
+import { runHardRecoveryLoop } from '@deepseek-ai/dsh-compaction-basic/src/index.ts'
+import { applyContextV2, readContextSettings, resolveV2Budget } from '@deepseek-ai/dsh-compaction-basic/src/context-v2.ts'
 import type { SummaryResult } from '@deepseek-ai/dsh-compaction-basic/src/summarizer.ts'
 import {
   createUserMessage,
@@ -174,7 +175,11 @@ async function harness(
 }
 
 function serialized(adapter: ScriptedAdapter): SerializedRequest[] {
-  return adapter.requests.map(request => serializeRequest(request))
+  // Auxiliary Keeper calls are separate compaction requests, not the main
+  // conversation's prompt-cache chain.
+  return adapter.requests
+    .filter(request => request.purpose === undefined)
+    .map(request => serializeRequest(request))
 }
 
 function surfaceMessages(agent: Agent): Message[] {
@@ -226,7 +231,7 @@ describe('context v2 live wiring', () => {
       script.push(callChunks(`soft-${String(call)}`, 'dig', { call }))
     }
     script.push(textChunks('done'))
-    const h = await harness(script, 'v2', 1_000)
+    const h = await harness(script, 'v2', 1_000, 100_000)
     let openTurn: number | undefined
     let crossed = false
     const rewrites: number[] = []
@@ -296,6 +301,7 @@ describe('context v2 live wiring', () => {
       provider: header.config.provider,
       model: header.config.model,
     })
+    applyContextV2(h.ctx, h.agent.session, budget)
     const again = applyContextV2(h.ctx, h.agent.session, budget)
     expect(again).toBeUndefined()
   })
@@ -308,7 +314,7 @@ describe('context v2 live wiring', () => {
       }
       script.push(textChunks(`answer ${String(turn)}`))
     }
-    const h = await harness(script, 'v2', 1_500, 4_000)
+    const h = await harness(script, 'v2', 4_000, 5_000)
     for (let turn = 0; turn < 4; turn += 1) {
       h.agent.followup(createUserMessage({
         content: [{ type: 'text', text: `prompt ${String(turn)}` }],
@@ -394,5 +400,224 @@ describe('context v2 live wiring', () => {
     })
     expect(stubbed).toBe(false)
     expect(h.agent.session.surface.nodes.length).toBeGreaterThan(0)
+  })
+})
+describe('context v2 W137 cache-safe maintenance', () => {
+  it('defers below-soft digest/stub batches from mid-turn to the next turn boundary', async () => {
+    const script: StreamChunk[][] = []
+    for (let call = 0; call < 80; call += 1) {
+      script.push(callChunks(`first-${String(call)}`, 'dig', { call }))
+    }
+    script.push(textChunks('first done'))
+    script.push(textChunks('second done'))
+    const h = await harness(script, 'v2', 100_000, 200_000)
+    const firstTurnReplaces: number[] = []
+    let turn = 0
+    h.ctx.on('session/event', (_session, event) => {
+      if (event.type === 'turn/start') { turn = event.data.turn; return }
+      if (turn === 1 && typeof event.surfaceOp === 'object' && event.surfaceOp.op === 'replace') {
+        firstTurnReplaces.push(event.seq)
+      }
+    })
+    h.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'first long turn' }],
+      source: { kind: 'user' },
+    }))
+    await h.agent.whenIdle()
+    // Below the soft limit, a long turn must not rewrite tool results between
+    // its steps.
+    expect(firstTurnReplaces).toEqual([])
+    const digestsBefore = h.events.filter(event => event.type === 'context/digest').length
+    h.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'second turn' }],
+      source: { kind: 'user' },
+    }))
+    await h.agent.whenIdle()
+    // The next between-turns point performs the deferred batch once.
+    const digestsAfter = h.events.filter(event => event.type === 'context/digest').length
+    expect(digestsAfter).toBeGreaterThan(digestsBefore)
+  })
+})
+describe('context v2 hard recovery after a held fold (W137 review point 5)', () => {
+  it('measures again and folds a fresh deterministic floor while still at hard', () => {
+    const values = [1_500, 1_200, 900, 800]
+    let reads = 0
+    const discarded: number[] = []
+    let folds = 0
+    const progress: string[] = []
+    const final = runHardRecoveryLoop({
+      measure: () => values[Math.min(reads++, values.length - 1)] ?? 800,
+      discard: () => { discarded.push(folds) },
+      applyDeterministic: () => { folds += 1; return folds <= 2 },
+      hard: 1_000,
+      onProgress: (before, after) => { progress.push(`${String(before)}->${String(after)}`) },
+    })
+    expect(final).toBe(900)
+    expect(folds).toBe(2)
+    expect(discarded).toEqual([0, 1])
+    expect(progress).toEqual(['1500->1200', '1200->900'])
+  })
+
+  it('stops when a deterministic fold makes no progress', () => {
+    let folds = 0
+    const final = runHardRecoveryLoop({
+      measure: () => 1_200,
+      discard: () => {},
+      applyDeterministic: () => { folds += 1; return true },
+      hard: 1_000,
+    })
+    expect(final).toBe(1_200)
+    expect(folds).toBe(1)
+  })
+})
+describe('context v2 hard relief keeps and applies a valid held plan (W137 review point 1)', () => {
+  it('reconciles relief outside the span, applies the ready plan, then falls back only if needed', async () => {
+    const script: StreamChunk[][] = [
+      ...Array.from({ length: 4 }, (_, index) => textChunks(`old answer ${String(index)} ${'y'.repeat(5_000)}`)),
+      callChunks('held-call-0', 'dig', { index: 0 }),
+      callChunks('held-call-1', 'dig', { index: 1 }),
+      callChunks('held-call-2', 'dig', { index: 2 }),
+      textChunks('final answer'),
+    ]
+    const h = await harness(script, 'v2', 100_000, 150_000)
+    const contextSettingsDoc = h.settings.parameters.context as unknown as {
+      keeper?: { enabled?: boolean }
+      budget: { overrides: Record<string, Record<string, unknown>> }
+    }
+    contextSettingsDoc.keeper = { enabled: false }
+    for (let turn = 0; turn < 5; turn += 1) {
+      h.agent.followup(createUserMessage({
+        content: [{ type: 'text', text: `prompt ${String(turn)}` }],
+        source: { kind: 'user' },
+      }))
+      await h.agent.whenIdle()
+    }
+    const override = contextSettingsDoc.budget.overrides[`${MODEL}/${MODEL}`]
+    if (override === undefined) throw new Error('missing override')
+    override.soft = 3_000
+    override.hard = 4_000
+    override.tail = 600
+    override.tailToolKeep = 0
+    const compact = h.ctx.get('compaction') as unknown as {
+      v2Fold: import('@deepseek-ai/dsh-compaction-basic/src/context-v2-fold.ts').ContextV2Fold
+      runContextV2(agent: Agent, signal: AbortSignal, step?: number): Promise<void>
+    }
+    const controller = compact.v2Fold
+    const header = h.agent.session.requestHeader()
+    if (header === undefined) throw new Error('missing header')
+    const budget = resolveV2Budget(h.ctx, {
+      window: 200_000,
+      outputReserve: 2_000,
+      provider: header.config.provider,
+      model: header.config.model,
+    })
+    expect(await controller.prepare(h.agent, budget, readContextSettings(h.ctx), { force: true })).toBe(true)
+    const prepared = h.events.find(event => event.type === 'context/fold-prepared')
+    if (prepared?.type !== 'context/fold-prepared') throw new Error('missing prepared payload')
+    const spanSeqs = new Set((prepared.data.prepared.spans ?? [prepared.data.prepared.span])
+      .flatMap(span => span.seqs.map(Number)))
+    const stubbable = h.agent.session.surface.nodes
+      .map(seq => h.agent.session.eventAt(seq))
+      .filter(event => event?.type === 'tool/result')
+      .map(event => Number(event.seq))
+    expect(stubbable.length).toBeGreaterThan(0)
+    // The prepared span covers old text turns; the tool results are outside it
+    // and therefore relief can rewrite them without invalidating the plan.
+    expect(stubbable.every(seq => !spanSeqs.has(seq))).toBe(true)
+    let discards = 0
+    let deterministic = 0
+    const originalDiscard = controller.discard.bind(controller)
+    const originalDeterministic = controller.applyDeterministic.bind(controller)
+    controller.discard = (session) => { discards += 1; originalDiscard(session) }
+    controller.applyDeterministic = (...args) => { deterministic += 1; return originalDeterministic(...args) }
+    const beforeReliefEvents = h.events.length
+    await compact.runContextV2(h.agent, new AbortController().signal, 2)
+    const relief = h.events.slice(beforeReliefEvents).filter(event => event.type === 'context/digest')
+    expect(relief.some(event => event.data.stubs > 0)).toBe(true)
+    // The held plan survived relief outside its span and was applied; the
+    // recovery loop had no reason to discard it or request a fresh fold.
+    expect(discards).toBe(0)
+    expect(deterministic).toBe(0)
+    expect(h.events.some(event => event.type === 'compaction/start')).toBe(true)
+    expect(h.events.some(event => event.type === 'compaction/summary')).toBe(true)
+  })
+
+  it('keeps waiting for a running Keeper when relief alone cleared the hard limit', async () => {
+    const script: StreamChunk[][] = [
+      ...Array.from({ length: 4 }, (_, index) => textChunks(`old answer ${String(index)} ${'y'.repeat(5_000)}`)),
+      callChunks('held-call-0', 'dig', { index: 0 }),
+      callChunks('held-call-1', 'dig', { index: 1 }),
+      callChunks('held-call-2', 'dig', { index: 2 }),
+      textChunks('final answer'),
+    ]
+    const h = await harness(script, 'v2', 100_000, 150_000)
+    const contextSettingsDoc = h.settings.parameters.context as unknown as {
+      keeper?: { enabled?: boolean }
+      budget: { overrides: Record<string, Record<string, unknown>> }
+    }
+    for (let turn = 0; turn < 5; turn += 1) {
+      h.agent.followup(createUserMessage({
+        content: [{ type: 'text', text: `prompt ${String(turn)}` }],
+        source: { kind: 'user' },
+      }))
+      await h.agent.whenIdle()
+    }
+    const override = contextSettingsDoc.budget.overrides[`${MODEL}/${MODEL}`]
+    if (override === undefined) throw new Error('missing override')
+    override.soft = 3_000
+    override.hard = 5_700
+    override.tail = 600
+    override.tailToolKeep = 0
+    const compact = h.ctx.get('compaction') as unknown as {
+      v2Fold: import('@deepseek-ai/dsh-compaction-basic/src/context-v2-fold.ts').ContextV2Fold
+      runContextV2(agent: Agent, signal: AbortSignal, step?: number): Promise<void>
+    }
+    const controller = compact.v2Fold
+    const header = h.agent.session.requestHeader()
+    if (header === undefined) throw new Error('missing header')
+    const budget = resolveV2Budget(h.ctx, {
+      window: 200_000,
+      outputReserve: 2_000,
+      provider: header.config.provider,
+      model: header.config.model,
+    })
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    ;(controller as unknown as { keeperRunner: unknown }).keeperRunner = async () => {
+      await gate
+      return { ok: false, reason: 'released', category: 'provider' }
+    }
+    expect(await controller.prepare(h.agent, budget, readContextSettings(h.ctx), { force: true })).toBe(true)
+    const prepared = h.events.find(event => event.type === 'context/fold-prepared')
+    if (prepared?.type !== 'context/fold-prepared') throw new Error('missing prepared payload')
+    const spanSeqs = new Set((prepared.data.prepared.spans ?? [prepared.data.prepared.span])
+      .flatMap(span => span.seqs.map(Number)))
+    const stubbable = h.agent.session.surface.nodes
+      .map(seq => h.agent.session.eventAt(seq))
+      .filter(event => event?.type === 'tool/result')
+      .map(event => Number(event.seq))
+    expect(stubbable.length).toBeGreaterThan(0)
+    // The prepared span covers old text turns; the tool results are outside it
+    // and therefore relief can rewrite them without invalidating the plan.
+    expect(stubbable.every(seq => !spanSeqs.has(seq))).toBe(true)
+    let discards = 0
+    let deterministic = 0
+    const originalDiscard = controller.discard.bind(controller)
+    const originalDeterministic = controller.applyDeterministic.bind(controller)
+    controller.discard = (session) => { discards += 1; originalDiscard(session) }
+    controller.applyDeterministic = (...args) => { deterministic += 1; return originalDeterministic(...args) }
+    expect(h.ctx.tokenMeter.measure(h.agent.session).totalTokens).toBeGreaterThanOrEqual(5_700)
+    const beforeReliefEvents = h.events.length
+    await compact.runContextV2(h.agent, new AbortController().signal, 2)
+    const relief = h.events.slice(beforeReliefEvents).filter(event => event.type === 'context/digest')
+    expect(relief.some(event => event.data.stubs > 0)).toBe(true)
+    expect(h.ctx.tokenMeter.measure(h.agent.session).totalTokens).toBeLessThan(5_700)
+    expect(discards).toBe(0)
+    expect(deterministic).toBe(0)
+    // Applying now would land the floor and rewrite it again for the Keeper.
+    expect(h.events.some(event => event.type === 'compaction/start')).toBe(false)
+    expect(controller.stateOf(h.agent.session).state).toBe('ready')
+    release?.()
+    await controller.whenPrepared(h.agent.session)
   })
 })

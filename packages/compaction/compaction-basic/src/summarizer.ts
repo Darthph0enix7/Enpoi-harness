@@ -17,7 +17,8 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {
-  ContentBlock, FinishReason, GenerateOptions, Message, RequestMessage, RequestUserInput, TokenUsage, ToolCallId, ToolSchema,
+  ContentBlock, FinishReason, GenerateOptions, Message, ReasoningEffortId,
+  RequestMessage, RequestUserInput, TokenUsage, ToolCallId, ToolSchema,
 } from '@deepseek-ai/dsh-llm'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionSeq } from '@deepseek-ai/dsh-session'
@@ -33,6 +34,8 @@ export interface SummaryConfig {
    * LLM runtime can fail over across the group's remaining members.
    */
   readonly summarizationChain?: string
+  /** Seat-chosen reasoning effort passed through for the runtime to map per member. */
+  readonly summarizationEffort?: string
   readonly maxTokens: number
 }
 
@@ -879,6 +882,9 @@ export async function summarizeWithLlm(
       provider: target.provider,
       model: target.model,
       ...config.summarizationChain === undefined ? {} : { chain: config.summarizationChain },
+      ...config.summarizationEffort === undefined
+        ? {}
+        : { reasoningEffort: config.summarizationEffort as ReasoningEffortId },
       messages,
       toolHistory: agent.session.toolHistory(),
       ...input.tools === undefined ? {} : { tools: [...input.tools] },
