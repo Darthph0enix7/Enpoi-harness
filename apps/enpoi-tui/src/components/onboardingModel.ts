@@ -202,6 +202,17 @@ export function helperStateFromOrchestration(value: unknown): StoredHelperState 
   }
 }
 
+/**
+ * The switch positions that show one stored state. Used on load and after a
+ * save, so a change made elsewhere is displayed instead of later being
+ * mistaken for the user's own choice.
+ * @param stored - helper state read from the orchestration document.
+ * @returns the matching on-screen choice.
+ */
+export function helperChoiceOf(stored: StoredHelperState): OnboardingHelperChoice {
+  return { compaction: stored.compaction, keeper: stored.keeper, whiteboard: stored.whiteboard }
+}
+
 /** Leaf ops that fill the default Free-group Keeper seat, preserving siblings. */
 function keeperSeatFillOps(freshValue: unknown): OnboardingSettingsOp[] {
   const seat = asRecord(asRecord(asRecord(freshValue)?.['personas'])?.['keeper'])

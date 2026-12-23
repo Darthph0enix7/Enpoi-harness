@@ -16,6 +16,7 @@ import { LoadingState } from '../components/design-system/LoadingState.js'
 import {
   ONBOARDING_STEPS,
   STEP_BAR_MIN_COLUMNS,
+  helperChoiceOf,
   helperStateFromOrchestration,
   intelligenceWriteOps,
   permissionPresetOf,
@@ -700,7 +701,7 @@ export function Onboarding({
     if (!enpoiBackend || !attachAvailable()) {
       const stored = helperStateFromOrchestration(undefined)
       setHelperStored(stored)
-      setHelperChoice({ compaction: stored.compaction, keeper: stored.keeper, whiteboard: stored.whiteboard })
+      setHelperChoice(helperChoiceOf(stored))
       setHelperLoad('unavailable')
       return
     }
@@ -709,13 +710,13 @@ export function Onboarding({
       if (!alive) return
       const stored = helperStateFromOrchestration(view?.value)
       setHelperStored(stored)
-      setHelperChoice({ compaction: stored.compaction, keeper: stored.keeper, whiteboard: stored.whiteboard })
+      setHelperChoice(helperChoiceOf(stored))
       setHelperLoad('ready')
     }).catch(() => {
       if (!alive) return
       const stored = helperStateFromOrchestration(undefined)
       setHelperStored(stored)
-      setHelperChoice({ compaction: stored.compaction, keeper: stored.keeper, whiteboard: stored.whiteboard })
+      setHelperChoice(helperChoiceOf(stored))
       setHelperLoad('unavailable')
     })
     return () => { alive = false }
@@ -975,7 +976,9 @@ export function Onboarding({
       if (!aliveRef.current) return
       helperBusyRef.current = false
       setHelperBusy(false)
-      setHelperStored(helperStateFromOrchestration(view.value))
+      const saved = helperStateFromOrchestration(view.value)
+      setHelperStored(saved)
+      setHelperChoice(helperChoiceOf(saved))
       advance()
       setNotice(t('onboarding-intelligence-applied'))
     }).catch((error: unknown) => {

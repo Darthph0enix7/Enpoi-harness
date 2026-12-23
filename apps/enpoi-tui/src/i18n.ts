@@ -3215,7 +3215,7 @@ const dict = {
   'onboarding-intelligence-whiteboard-title': { zh: '白板（Whiteboard）', en: 'Whiteboard' },
   'onboarding-intelligence-whiteboard-desc': { zh: '固定的草稿板（路径、规则、事实、任务），每回合重新注入；关闭后隐藏工具并停止注入，但保留已存内容', en: 'Pinned scratchpad (paths, rules, facts, tasks) re-injected each turn; off hides its tools and stops the re-injection while keeping the stored board' },
   'onboarding-intelligence-continue': { zh: '保存后台助手并继续', en: 'Save helpers and continue' },
-  'onboarding-intelligence-continue-desc': { zh: '只写入你改动或缺失的项：摘要器只写模式，守护缺失的席位才填入免费分组，已分配的席位保持原样', en: 'Writes only what you changed or what is missing: the summarizer writes only its mode, a missing Keeper seat uses the free group, and assigned seats stay untouched' },
+  'onboarding-intelligence-continue-desc': { zh: '只写入你改动的项：摘要器只写模式；开启守护时，缺失的席位填入免费分组；已分配的席位保持原样', en: 'Writes only what you changed: the summarizer writes only its mode, turning the Keeper on fills a missing seat with the free group, and assigned seats stay untouched' },
   'onboarding-intelligence-on': { zh: '开', en: 'on' },
   'onboarding-intelligence-off': { zh: '关', en: 'off' },
   'onboarding-intelligence-loading': { zh: '正在读取后台助手设置…', en: 'Reading background-helper settings…' },
