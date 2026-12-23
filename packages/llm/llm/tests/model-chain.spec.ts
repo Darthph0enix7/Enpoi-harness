@@ -2883,20 +2883,22 @@ describe('model-group failover', () => {
     expect(chunks).toStrictEqual(SCRIPT)
   })
 
-  it('skips the rest of a provider after an entitlement gate', async () => {
+  it('still tries another model of the provider after an entitlement gate', async () => {
+    // A plan can exclude one model and include the next one of the same route.
     const ctx = new Context()
     await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
-    const gated = new FailingAdapter(new LlmError(
-      '403 This API key is scoped to Vercel Token Pass and can only be used with Token Pass models.',
-      ENTITLEMENT_GATED_CODE,
-    ))
-    const answering = new ScriptedAdapter(SCRIPT)
-    ctx.llm.registerAdapter(['chain-a'], gated)
-    ctx.llm.registerAdapter(['chain-b'], answering)
+    const requested: string[] = []
+    class OneGatedModel extends ScriptedAdapter {
+      override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+        requested.push(options.model)
+        if (options.model === 'm-a') throw new LlmError('403 your plan does not include this model', ENTITLEMENT_GATED_CODE)
+        yield* super.stream(options)
+      }
+    }
+    ctx.llm.registerAdapter(['chain-a'], new OneGatedModel(SCRIPT))
     provideChains(ctx, id => id === 'entitled-route'
-      ? group('entitled-route', ['chain-a', 'm-a'], ['chain-a', 'm-a2'], ['chain-b', 'm-b'])
+      ? group('entitled-route', ['chain-a', 'm-a'], ['chain-a', 'm-a2'])
       : undefined)
-    const stderr = captureStderr()
 
     const chunks = await collect(ctx.llm.stream({
       provider: 'chain-a',
@@ -2905,9 +2907,8 @@ describe('model-group failover', () => {
       messages: [],
     }))
 
-    expect(chunks).toEqual(answeredBy('chain-b', 'm-b'))
-    expect(gated.calls).toHaveLength(1)
-    expect(stderr.text()).toContain('link 1 chain-a/m-a → RETRYABLE (ENTITLEMENT_GATED) → link 3 chain-b/m-b')
+    expect(chunks).toEqual(answeredBy('chain-a', 'm-a2'))
+    expect(requested).toEqual(['m-a', 'm-a2'])
   })
 
   it('moves a 5-hour limit to the next member immediately and cools the route until its reset', async () => {

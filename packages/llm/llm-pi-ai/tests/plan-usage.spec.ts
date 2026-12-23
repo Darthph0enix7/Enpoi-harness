@@ -122,3 +122,34 @@ describe('Vercel AI Gateway plan usage in pool status', () => {
     expect(server.headers[0]?.authorization).toBe('Bearer key-a')
   })
 })
+
+describe('the binding Token Pass limit', () => {
+  const monthly = '2027-01-23T08:00:00.000Z'
+  const windowReset = '2026-12-23T19:00:00.000Z'
+
+  it('reports the month and its reset while no 5-hour window is active', () => {
+    // Shape of a live reply from an account with an unused pass.
+    expect(readTokenPassQuota({
+      balance: '5',
+      token_pass: {
+        granted: '5', remaining: '5', resets_at: monthly,
+        window: { limit: '1', resets_at: null, started_at: null, used: '0' },
+      },
+      total_used: '0.00000114',
+    })).toEqual({ remainingFraction: 1, resetTime: monthly, source: 'credits:token-pass' })
+  })
+
+  it('reports a used-up month although the 5-hour window still has room', () => {
+    expect(readTokenPassQuota({ token_pass: {
+      granted: '5', remaining: '0', resets_at: monthly,
+      window: { limit: '1', resets_at: windowReset, started_at: '2026-12-23T14:00:00.000Z', used: '0.2' },
+    } })).toEqual({ remainingFraction: 0, resetTime: monthly, source: 'credits:token-pass' })
+  })
+
+  it('reports the 5-hour window when it is the tighter limit', () => {
+    expect(readTokenPassQuota({ token_pass: {
+      granted: '5', remaining: '4', resets_at: monthly,
+      window: { limit: '1', resets_at: windowReset, started_at: '2026-12-23T14:00:00.000Z', used: '1' },
+    } })).toEqual({ remainingFraction: 0, resetTime: windowReset, source: 'credits:token-pass-window' })
+  })
+})

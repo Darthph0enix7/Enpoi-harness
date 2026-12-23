@@ -445,7 +445,6 @@ const CHAIN_ESCALATION_CODES: ReadonlySet<string> = new Set([
  */
 const CHAIN_PROVIDER_SKIP_CODES: ReadonlySet<string> = new Set([
   'AUTH',
-  ENTITLEMENT_GATED_CODE,
   FREE_TIER_GATED_CODE,
 ])
 

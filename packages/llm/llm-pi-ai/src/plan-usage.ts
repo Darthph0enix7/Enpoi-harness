@@ -8,9 +8,8 @@
  * only public usage surface; the dashboard tab renders the same facts.
  *
  * The response shape is normalized into the harness's existing identity quota
- * vocabulary so every status surface shows it without a new field: the active
- * 5-hour window is the binding limit when present, otherwise the monthly
- * allowance. A plan with no active pass (`token_pass: null`) reports nothing.
+ * vocabulary so every status surface shows it without a new field: whichever of
+ * the active 5-hour window and the monthly allowance leaves less credit. A plan with no active pass (`token_pass: null`) reports nothing.
  *
  * @module dsh-llm-pi-ai/plan-usage
  */
@@ -78,16 +77,19 @@ export function readTokenPassQuota(body: unknown): PlanUsageQuota | undefined {
   const limit = amount(window?.limit)
   const used = amount(window?.used)
   const windowReset = resetInstant(window?.resets_at)
-  if (limit !== undefined && limit > 0 && used !== undefined) {
-    return {
-      remainingFraction: share((limit - used) / limit),
-      ...windowReset === undefined ? {} : { resetTime: windowReset },
-      source: 'credits:token-pass-window',
-    }
-  }
   const granted = amount(pass.granted)
   const remaining = amount(pass.remaining)
   const monthlyReset = resetInstant(pass.resets_at)
+  // An idle window (no reset instant) limits nothing yet. An active one binds
+  // only while it leaves less credit than the month; both use the same unit.
+  if (limit !== undefined && limit > 0 && used !== undefined && windowReset !== undefined
+    && (remaining === undefined || limit - used < remaining)) {
+    return {
+      remainingFraction: share((limit - used) / limit),
+      resetTime: windowReset,
+      source: 'credits:token-pass-window',
+    }
+  }
   return {
     ...granted !== undefined && granted > 0 && remaining !== undefined
       ? { remainingFraction: share(remaining / granted) }
