@@ -805,3 +805,8 @@ export function createLlmPlanner(
 export function readSettings(ctx: StoreContext): ToolOptimizationSettings {
   return readToolOptimizationSettings(readOrchestrationDocument(ctx.get('settings') as SettingsDocumentReader | undefined))
 }
+
+/** Character size of the exact planner request (system prompt + serialized input). */
+export function plannerRequestChars(input: PlannerInput): number {
+  return PLANNER_SYSTEM_PROMPT.length + JSON.stringify(input).length
+}

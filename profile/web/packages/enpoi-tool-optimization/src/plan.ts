@@ -345,10 +345,12 @@ export function parsePlan(raw: unknown): ToolPlan {
   return { attach, detach, mcpMount, mcpUnmount, createSkill, createScript, remove, note }
 }
 
-/** One MCP server row as validation reads it. */
+/** One MCP server row as validation reads it (optional surface metadata for projection). */
 export interface PlanMcpRow {
   readonly id: string
   readonly state: string
+  readonly serverName?: string
+  readonly toolCount?: number
 }
 
 /** Everything validation reads; no service calls. */

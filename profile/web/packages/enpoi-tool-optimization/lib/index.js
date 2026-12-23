@@ -1940,12 +1940,12 @@ async function buildPlannerInput(ctx2, agent, settings, tools, fold, now = Date.
     };
   });
   let toolCount = 0;
-  let schemaChars = 0;
+  let schemaChars2 = 0;
   try {
     const toolsService = ctx2.get("tools");
     const schemas = toolsService?.schemas?.(agent) ?? [];
     toolCount = schemas.length;
-    schemaChars = JSON.stringify(schemas).length;
+    schemaChars2 = JSON.stringify(schemas).length;
   } catch {
   }
   const permission = readPermissionMode(ctx2, session);
@@ -1954,7 +1954,7 @@ async function buildPlannerInput(ctx2, agent, settings, tools, fold, now = Date.
   return {
     foldSummary,
     lastUserMessages,
-    currentSurface: { toolCount, schemaChars, recentToolCalls },
+    currentSurface: { toolCount, schemaChars: schemaChars2, recentToolCalls },
     toolGroups,
     attachedGroups: attached,
     mcpServers: mcpServers ?? [],
@@ -2197,6 +2197,9 @@ function createLlmPlanner(ctx2, settings, session) {
       plannerFailureCodeOf(lastError)
     );
   };
+}
+function plannerRequestChars(input) {
+  return PLANNER_SYSTEM_PROMPT.length + JSON.stringify(input).length;
 }
 
 // src/analyze.ts
@@ -2835,6 +2838,434 @@ async function runAnalysis(deps, rawInput) {
   };
 }
 
+// src/apply-lock.ts
+var ApplyLock = class {
+  states = /* @__PURE__ */ new WeakMap();
+  /**
+   * Acquire the exclusive apply turn for one session object.
+   * @param session - session object identity (not its id: a resumed session gets a fresh lock).
+   * @param options - optional abort signal and disposed check.
+   * @returns idempotent release callback; must be called in `finally`.
+   */
+  acquire(session, options = {}) {
+    if (options.isDisposed?.() === true) return Promise.reject(new Error("session was disposed before apply"));
+    if (options.signal?.aborted === true) return Promise.reject(new Error("tool optimization apply was aborted"));
+    const state = this.stateOf(session);
+    if (!state.locked) {
+      state.locked = true;
+      return Promise.resolve(this.releaser(state));
+    }
+    return new Promise((resolve, reject) => {
+      const waiter = { resolve, reject, signal: options.signal };
+      if (options.signal !== void 0) {
+        const onAbort = () => {
+          const index = state.waiters.indexOf(waiter);
+          if (index >= 0) state.waiters.splice(index, 1);
+          reject(new Error("tool optimization apply was aborted"));
+        };
+        waiter.onAbort = onAbort;
+        options.signal.addEventListener("abort", onAbort, { once: true });
+      }
+      state.waiters.push(waiter);
+    }).then(() => this.releaser(state));
+  }
+  /** Cancel every queued waiter for one disposed session object. */
+  cancelWaiters(session, error) {
+    const state = this.states.get(session);
+    if (state === void 0) return;
+    const waiters = state.waiters.splice(0);
+    for (const waiter of waiters) {
+      this.cleanup(waiter);
+      try {
+        waiter.reject(error);
+      } catch {
+      }
+    }
+  }
+  stateOf(session) {
+    let state = this.states.get(session);
+    if (state === void 0) {
+      state = { locked: false, waiters: [] };
+      this.states.set(session, state);
+    }
+    return state;
+  }
+  cleanup(waiter) {
+    if (waiter.signal !== void 0 && waiter.onAbort !== void 0) {
+      waiter.signal.removeEventListener("abort", waiter.onAbort);
+      waiter.onAbort = void 0;
+    }
+  }
+  releaser(state) {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      for (; ; ) {
+        const next = state.waiters.shift();
+        if (next === void 0) {
+          state.locked = false;
+          return;
+        }
+        this.cleanup(next);
+        if (next.signal?.aborted === true) continue;
+        next.resolve();
+        return;
+      }
+    };
+  }
+};
+
+// src/payback.ts
+var CACHED_INPUT_DISCOUNT = 0.1;
+var DEFAULT_CHARS_PER_TOKEN = 4;
+function finiteNonNegative(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+function readSessionCostProfile(session) {
+  let requests = 0;
+  let latestPromptTokens = 0;
+  let totalPromptTokens = 0;
+  let totalOutputTokens = 0;
+  let totalCacheReadTokens = 0;
+  let calibrationChars = 0;
+  let calibrationTokens = 0;
+  let foldRequests = 0;
+  const positiveFoldRequestCounts = [];
+  let plannerCalls = 0;
+  let maxPlannerInputTokens = 0;
+  let maxPlannerOutputTokens = 0;
+  for (let index = 0; index < session.seq; index += 1) {
+    const event = session.eventAt(index);
+    if (event === void 0) continue;
+    if (event.type === "assistant/message") {
+      const data = eventData(event);
+      const usage = data?.["usage"];
+      if (usage === null || typeof usage !== "object") continue;
+      const record = usage;
+      const input = finiteNonNegative(record["inputTokens"]);
+      const cacheRead = finiteNonNegative(record["cacheReadTokens"]);
+      const cacheWrite = finiteNonNegative(record["cacheWriteTokens"]);
+      const output = finiteNonNegative(record["outputTokens"]);
+      const prompt = input + cacheRead + cacheWrite;
+      requests += 1;
+      foldRequests += 1;
+      latestPromptTokens = prompt;
+      totalPromptTokens += prompt;
+      totalOutputTokens += output;
+      totalCacheReadTokens += cacheRead;
+      if (output > 0) {
+        try {
+          calibrationChars += JSON.stringify(data?.["message"] ?? "").length;
+          calibrationTokens += output;
+        } catch {
+        }
+      }
+      continue;
+    }
+    if (event.type === "compaction/end") {
+      const data = eventData(event);
+      if (data?.["error"] === void 0) {
+        if (foldRequests > 0) positiveFoldRequestCounts.push(foldRequests);
+        foldRequests = 0;
+      }
+      continue;
+    }
+    if (event.type === "llm/background-usage") {
+      const data = eventData(event);
+      if (data?.["source"] !== "tool-optimization") continue;
+      const usage = data["usage"];
+      if (usage === null || typeof usage !== "object") continue;
+      const record = usage;
+      const prompt = finiteNonNegative(record["inputTokens"]) + finiteNonNegative(record["cacheReadTokens"]) + finiteNonNegative(record["cacheWriteTokens"]);
+      const output = finiteNonNegative(record["outputTokens"]);
+      plannerCalls += 1;
+      if (prompt > maxPlannerInputTokens) maxPlannerInputTokens = prompt;
+      if (output > maxPlannerOutputTokens) maxPlannerOutputTokens = output;
+    }
+  }
+  const sortedFolds = [...positiveFoldRequestCounts].sort((left, right) => left - right);
+  let cautiousFutureRequests = 0;
+  if (sortedFolds.length > 0) {
+    cautiousFutureRequests = sortedFolds[Math.floor((sortedFolds.length - 1) * 0.25)] ?? 0;
+  } else if (requests > 0) {
+    cautiousFutureRequests = Math.floor(requests / 2);
+  }
+  const measuredRatio = calibrationTokens > 0 && calibrationChars > 0 ? calibrationChars / calibrationTokens : 0;
+  const charsPerToken = measuredRatio >= 1 && measuredRatio <= 12 ? measuredRatio : DEFAULT_CHARS_PER_TOKEN;
+  const averageOutputTokens = requests > 0 ? totalOutputTokens / requests : 0;
+  const averagePromptTokens = requests > 0 ? totalPromptTokens / requests : 0;
+  const cacheReadShare = totalPromptTokens > 0 ? totalCacheReadTokens / totalPromptTokens : 0;
+  return {
+    requests,
+    latestPromptTokens,
+    averagePromptTokens,
+    averageOutputTokens,
+    cacheReadShare,
+    charsPerToken,
+    positiveFoldRequestCounts: sortedFolds,
+    cautiousFutureRequests: Math.max(0, Math.floor(cautiousFutureRequests)),
+    plannerCalls,
+    maxPlannerInputTokens,
+    maxPlannerOutputTokens
+  };
+}
+function evaluateAutomaticPayback(input) {
+  const { profile } = input;
+  const reductionChars = Math.max(0, finiteNonNegative(input.reductionChars));
+  const charsPerToken = profile.charsPerToken > 0 ? profile.charsPerToken : DEFAULT_CHARS_PER_TOKEN;
+  const savingTokensPerRequest = reductionChars / charsPerToken * CACHED_INPUT_DISCOUNT;
+  const futureRequests = profile.cautiousFutureRequests;
+  const expectedSavingTokens = savingTokensPerRequest * futureRequests;
+  const computedPlannerInputTokens = Math.max(0, Math.ceil(finiteNonNegative(input.plannerInputChars) / charsPerToken));
+  const plannerInputTokens = Math.max(computedPlannerInputTokens, profile.maxPlannerInputTokens);
+  const plannerOutputTokens = profile.plannerCalls > 0 ? profile.maxPlannerOutputTokens : Math.ceil(profile.averageOutputTokens);
+  const cacheRewriteTokens = Math.max(0, Math.floor(profile.latestPromptTokens));
+  const totalCostTokens = plannerInputTokens + plannerOutputTokens + cacheRewriteTokens;
+  let reason = "ok";
+  if (reductionChars <= 0) reason = "no-removable-schema";
+  else if (profile.requests <= 0 || futureRequests <= 0) reason = "no-measured-requests";
+  else if (expectedSavingTokens <= totalCostTokens) reason = "cost-exceeds-saving";
+  return {
+    ok: reason === "ok",
+    reason,
+    savingChars: reductionChars,
+    charsPerToken,
+    cachedInputDiscount: CACHED_INPUT_DISCOUNT,
+    savingTokensPerRequest,
+    futureRequests,
+    expectedSavingTokens,
+    plannerInputTokens,
+    plannerOutputTokens,
+    cacheRewriteTokens,
+    totalCostTokens,
+    measuredRequests: profile.requests
+  };
+}
+function paybackTelemetry(evaluation) {
+  return {
+    reason: evaluation.reason,
+    savingChars: Math.round(evaluation.savingChars),
+    savingTokensPerRequest: Math.round(evaluation.savingTokensPerRequest),
+    cachedInputDiscount: evaluation.cachedInputDiscount,
+    futureRequests: evaluation.futureRequests,
+    expectedSavingTokens: Math.round(evaluation.expectedSavingTokens),
+    plannerInputTokens: Math.round(evaluation.plannerInputTokens),
+    plannerOutputTokens: Math.round(evaluation.plannerOutputTokens),
+    cacheRewriteTokens: Math.round(evaluation.cacheRewriteTokens),
+    totalCostTokens: Math.round(evaluation.totalCostTokens),
+    charsPerToken: Math.round(evaluation.charsPerToken * 100) / 100
+  };
+}
+
+// src/surface.ts
+function schemaName(schema) {
+  if (schema === null || typeof schema !== "object") return void 0;
+  const name2 = schema.name;
+  return typeof name2 === "string" ? name2 : void 0;
+}
+function schemaChars(schema) {
+  try {
+    return JSON.stringify(schema).length;
+  } catch {
+    return 0;
+  }
+}
+async function readSurfaceSnapshot(ctx2, agent) {
+  try {
+    const tools = ctx2.get("tools");
+    if (typeof tools?.schemas !== "function") return { schemas: [], count: 0, chars: 0 };
+    let toolSet;
+    if (typeof tools.resolve === "function") {
+      try {
+        let selection = { provider: "", model: "" };
+        try {
+          selection = agent.model?.current?.() ?? selection;
+        } catch {
+        }
+        toolSet = await tools.resolve({ agent, modelSelection: selection, signal: new AbortController().signal });
+      } catch {
+        toolSet = void 0;
+      }
+    }
+    try {
+      const schemas = toolSet === void 0 ? tools.schemas(agent) : tools.schemas(agent, toolSet);
+      return { schemas, count: schemas.length, chars: JSON.stringify(schemas).length };
+    } finally {
+      try {
+        toolSet?.dispose?.();
+      } catch {
+      }
+    }
+  } catch {
+    return { schemas: [], count: 0, chars: 0 };
+  }
+}
+function readRawSchemas(ctx2, agent) {
+  const tools = ctx2.get("tools");
+  if (typeof tools?.schemas !== "function") return [];
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const push = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const schema of list) {
+      const name2 = schemaName(schema);
+      if (name2 === void 0) continue;
+      if (seen.has(name2)) continue;
+      seen.add(name2);
+      out.push(schema);
+    }
+  };
+  try {
+    push(tools.schemas());
+  } catch {
+  }
+  try {
+    push(tools.schemas(agent));
+  } catch {
+  }
+  return out;
+}
+function mcpServerOfToolName(name2) {
+  if (!name2.startsWith("mcp__")) return void 0;
+  const rest = name2.slice("mcp__".length);
+  const separator = rest.indexOf("__");
+  return separator <= 0 ? void 0 : rest.slice(0, separator);
+}
+function mcpServerNameOf(row) {
+  return row.serverName ?? row.id.replace(/-mcp$/, "");
+}
+function groupMatchesSchema(group, name2) {
+  return group.members.some((member) => toolMemberMatches(member, name2));
+}
+function groupSchemaChars(schemas, group) {
+  let chars = 0;
+  for (const schema of schemas) {
+    const name2 = schemaName(schema);
+    if (name2 !== void 0 && groupMatchesSchema(group, name2)) chars += schemaChars(schema);
+  }
+  return chars;
+}
+function mcpSchemaChars(schemas, server) {
+  let chars = 0;
+  for (const schema of schemas) {
+    const name2 = schemaName(schema);
+    if (name2 !== void 0 && mcpServerOfToolName(name2) === server) chars += schemaChars(schema);
+  }
+  return chars;
+}
+function largestRemovableSchemaChars(input) {
+  const attachedSet = new Set(input.attached);
+  const calledNames = Object.keys(input.recentCalls).filter((name2) => (input.recentCalls[name2] ?? 0) > 0);
+  let largest = 0;
+  for (const group of input.catalog.groups) {
+    if (group.mode !== "on-demand" || !group.enabled || !attachedSet.has(group.id)) continue;
+    if (!(groupVisibleTo(group, input.seat) || groupAllowedForSeat(input.catalog, group, input.seat))) continue;
+    const used = calledNames.some((name2) => group.members.some((member) => toolMemberMatches(member, name2)));
+    if (used) continue;
+    const chars = groupSchemaChars(input.schemas, group);
+    if (chars > largest) largest = chars;
+  }
+  for (const row of input.mcpRows ?? []) {
+    if (row.state !== "mounted") continue;
+    const server = mcpServerNameOf(row);
+    const used = calledNames.some((name2) => mcpServerOfToolName(name2) === server);
+    if (used) continue;
+    const chars = mcpSchemaChars(input.schemas, server);
+    if (chars > largest) largest = chars;
+  }
+  return largest;
+}
+function projectPlanSurface(input) {
+  const { snapshot, validated } = input;
+  const detachedIds = new Set(validated.attachedBefore.filter((id) => !validated.attachedAfter.includes(id)));
+  const attachedNewIds = new Set(validated.attachedAfter.filter((id) => !validated.attachedBefore.includes(id)));
+  const detachedGroups = [...detachedIds].map((id) => input.catalog.byId.get(id)).filter((group) => group !== void 0);
+  const attachedGroups = [...attachedNewIds].map((id) => input.catalog.byId.get(id)).filter((group) => group !== void 0);
+  const mcpRows = input.mcpRowsBefore ?? [];
+  const unmountServers = /* @__PURE__ */ new Set();
+  for (const id of validated.mcpUnmount) {
+    const row = mcpRows.find((candidate) => candidate.id === id);
+    unmountServers.add(row === void 0 ? id.replace(/-mcp$/, "") : mcpServerNameOf(row));
+  }
+  const mountRows = validated.mcpMount.map((id) => mcpRows.find((candidate) => candidate.id === id)).filter((row) => row !== void 0);
+  const removesScriptTool = input.itemsBefore.scripts.length > 0 && input.itemsAfter.scripts.length === 0;
+  const addsScriptTool = input.itemsBefore.scripts.length === 0 && input.itemsAfter.scripts.length > 0;
+  const isRemoved = (schema) => {
+    const name2 = schemaName(schema);
+    if (name2 === void 0) return false;
+    if (removesScriptTool && name2 === "run_session_script") return true;
+    for (const group of detachedGroups) if (groupMatchesSchema(group, name2)) return true;
+    const server = mcpServerOfToolName(name2);
+    if (server !== void 0 && unmountServers.has(server)) return true;
+    return false;
+  };
+  const remaining = snapshot.schemas.filter((schema) => !isRemoved(schema));
+  const remainingNames = /* @__PURE__ */ new Set();
+  for (const schema of remaining) {
+    const name2 = schemaName(schema);
+    if (name2 !== void 0) remainingNames.add(name2);
+  }
+  const added = [];
+  let syntheticAddedChars = 0;
+  let syntheticAddedCount = 0;
+  const addIfMissing = (schema) => {
+    const name2 = schemaName(schema);
+    if (name2 === void 0 || remainingNames.has(name2)) return false;
+    remainingNames.add(name2);
+    added.push(schema);
+    return true;
+  };
+  const averageSchemaChars = snapshot.schemas.length > 0 ? snapshot.schemas.reduce((sum, schema) => sum + schemaChars(schema), 0) / snapshot.schemas.length : 0;
+  for (const group of attachedGroups) {
+    let addedCount = 0;
+    for (const schema of input.rawSchemas) {
+      const name2 = schemaName(schema);
+      if (name2 !== void 0 && groupMatchesSchema(group, name2) && addIfMissing(schema)) addedCount += 1;
+    }
+    const hasWildcard = group.members.some((member) => member.includes("*"));
+    const expectedCount = hasWildcard ? Math.max(addedCount, 1) : group.members.length;
+    const unknownCount = Math.max(0, expectedCount - addedCount);
+    if (unknownCount > 0) {
+      syntheticAddedChars += unknownCount * averageSchemaChars;
+      syntheticAddedCount += unknownCount;
+    }
+  }
+  for (const row of mountRows) {
+    const server = mcpServerNameOf(row);
+    let addedCount = 0;
+    for (const schema of input.rawSchemas) {
+      const name2 = schemaName(schema);
+      if (name2 !== void 0 && mcpServerOfToolName(name2) === server && addIfMissing(schema)) addedCount += 1;
+    }
+    const expectedCount = Math.max(0, Math.floor(row.toolCount ?? 0));
+    const unknownCount = Math.max(0, expectedCount - addedCount);
+    if (unknownCount > 0) {
+      syntheticAddedChars += unknownCount * averageSchemaChars;
+      syntheticAddedCount += unknownCount;
+    }
+  }
+  if (addsScriptTool) {
+    for (const schema of input.rawSchemas) {
+      if (schemaName(schema) === "run_session_script") addIfMissing(schema);
+    }
+  }
+  const projected = [...remaining, ...added];
+  const projectedChars = JSON.stringify(projected).length + syntheticAddedChars;
+  const projectedCount = projected.length + syntheticAddedCount;
+  const removedChars = Math.max(0, snapshot.chars - JSON.stringify(remaining).length);
+  const addedChars = Math.max(0, projectedChars - JSON.stringify(remaining).length);
+  return {
+    projectedChars,
+    projectedCount,
+    deltaChars: projectedChars - snapshot.chars,
+    reductionChars: snapshot.chars - projectedChars,
+    averageSchemaChars,
+    addedChars,
+    removedChars
+  };
+}
+
 // src/index.ts
 var name = "enpoi-tool-optimization";
 var inject = ["tools"];
@@ -2853,34 +3284,15 @@ function toolGroupControlHandler(ctx2, agent) {
   return handlers.get(preset) ?? handlers.get(seatOfAgent(agent));
 }
 async function schemaStats(ctx2, agent) {
-  try {
-    const tools = ctx2.get("tools");
-    if (typeof tools?.schemas !== "function") return { count: 0, chars: 0 };
-    let toolSet;
-    if (typeof tools.resolve === "function") {
-      try {
-        let selection = { provider: "", model: "" };
-        try {
-          selection = agent.model?.current?.() ?? selection;
-        } catch {
-        }
-        toolSet = await tools.resolve({ agent, modelSelection: selection, signal: new AbortController().signal });
-      } catch {
-        toolSet = void 0;
-      }
-    }
-    try {
-      const schemas = toolSet === void 0 ? tools.schemas(agent) : tools.schemas(agent, toolSet);
-      return { count: schemas.length, chars: JSON.stringify(schemas).length };
-    } finally {
-      try {
-        toolSet?.dispose?.();
-      } catch {
-      }
-    }
-  } catch {
-    return { count: 0, chars: 0 };
-  }
+  const snapshot = await readSurfaceSnapshot(ctx2, agent);
+  return { count: snapshot.count, chars: snapshot.chars };
+}
+function sameStringSet(left, right) {
+  const a = new Set(left);
+  const b = new Set(right);
+  if (a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
 }
 function surfaceKeyOf(attached, mcpRows, items, stats) {
   return JSON.stringify({
@@ -3128,6 +3540,12 @@ function apply(ctx2, _config = {}, seams = {}) {
   };
   const blockedUntil = /* @__PURE__ */ new Map();
   const automaticInFlight = /* @__PURE__ */ new Map();
+  const applyLock = new ApplyLock();
+  const manualEpochs = /* @__PURE__ */ new WeakMap();
+  const manualEpochOf = (session) => manualEpochs.get(session) ?? 0;
+  const bumpManualEpoch = (session) => {
+    manualEpochs.set(session, manualEpochOf(session) + 1);
+  };
   const disposedSessions = /* @__PURE__ */ new WeakSet();
   const isDisposed = (session) => disposedSessions.has(session);
   const pruneBlockedUntil = () => {
@@ -3209,8 +3627,8 @@ function apply(ctx2, _config = {}, seams = {}) {
     }
     return 0;
   };
-  const hasPlausibleGain = (session, catalog, seat, attached, schemaChars, effective) => {
-    if (schemaChars >= effective.minSchemaChars) return true;
+  const hasPlausibleGain = (session, catalog, seat, attached, schemaChars2, effective) => {
+    if (schemaChars2 >= effective.minSchemaChars) return true;
     const attachedSet = new Set(attached);
     const onDemandAttached = catalog.groups.filter((group) => group.mode === "on-demand" && group.enabled && attachedSet.has(group.id) && (groupVisibleTo(group, seat) || groupAllowedForSeat(catalog, group, seat)));
     if (onDemandAttached.length === 0) return false;
@@ -3230,7 +3648,9 @@ function apply(ctx2, _config = {}, seams = {}) {
       if (!Array.isArray(rows)) return void 0;
       return rows.filter((row) => typeof row.id === "string").map((row) => ({
         id: row.id,
-        state: typeof row.state === "string" ? row.state : "unknown"
+        state: typeof row.state === "string" ? row.state : "unknown",
+        ...typeof row.serverName === "string" && row.serverName !== "" ? { serverName: row.serverName } : {},
+        ...typeof row.toolCount === "number" && Number.isFinite(row.toolCount) ? { toolCount: row.toolCount } : {}
       }));
     } catch {
       return void 0;
@@ -3384,7 +3804,8 @@ function apply(ctx2, _config = {}, seams = {}) {
     if (!optimizeEligible(agent)) {
       return { ok: false, changed: false, summary: "", reason: "tool optimization runs only on root orchestrator/sysadmin/creator sessions", notice: "" };
     }
-    const before = await schemaStats(storeCtx, agent);
+    const beforeSnapshot = await readSurfaceSnapshot(storeCtx, agent);
+    const before = { count: beforeSnapshot.count, chars: beforeSnapshot.chars };
     attempt.before = before;
     let document = readOrchestrationDocument3(storeCtx.get("settings"));
     let catalog = resolveToolGroups(document);
@@ -3402,7 +3823,7 @@ function apply(ctx2, _config = {}, seams = {}) {
     let permission = readPermissionMode(storeCtx, session);
     let mcpRows = mcpRowsOf2(session);
     const surfaceKey = surfaceKeyOf(attached, mcpRows, existing, before);
-    const skipAutomatic = (reason) => {
+    const skipAutomatic = (reason, extra = {}) => {
       appendTelemetry(session, {
         ok: true,
         trigger: options.trigger,
@@ -3417,7 +3838,8 @@ function apply(ctx2, _config = {}, seams = {}) {
         durationMs: Math.max(0, now() - startedAt),
         permissionPreset: permission.preset,
         actions: { attach: [], detach: [], mcpMount: [], mcpUnmount: [], createSkill: [], createScript: [], remove: [] },
-        summary: ""
+        summary: "",
+        ...extra
       });
       return {
         ok: true,
@@ -3434,6 +3856,12 @@ function apply(ctx2, _config = {}, seams = {}) {
       };
     };
     const automatic = options.plan === void 0 && (options.trigger === "after-fold" || options.trigger === "next-turn");
+    const paybackGateEnabled = effectiveSettings.minSchemaChars > 0;
+    let plannerInput;
+    const ensurePlannerInput = async () => {
+      plannerInput ??= await buildPlannerInput(storeCtx, agent, effectiveSettings, existing, currentFold, now());
+      return plannerInput;
+    };
     if (options.dryRun !== true && automatic) {
       pruneBlockedUntil();
       const blocked = Math.max(blockedUntil.get(session.id) ?? 0, telemetryResetAt(session));
@@ -3447,9 +3875,35 @@ function apply(ctx2, _config = {}, seams = {}) {
       if (!hasPlausibleGain(session, catalog, seat, attached, before.chars, effectiveSettings)) {
         return skipAutomatic("no-plausible-gain");
       }
+      if (paybackGateEnabled) {
+        const input = await ensurePlannerInput();
+        const profile = readSessionCostProfile(session);
+        const recentCalls = readRecentToolCalls(session, effectiveSettings.recentTurns);
+        const largestSavingChars = largestRemovableSchemaChars({
+          schemas: beforeSnapshot.schemas,
+          catalog,
+          seat,
+          attached,
+          recentCalls,
+          mcpRows
+        });
+        const evaluation = evaluateAutomaticPayback({
+          profile,
+          reductionChars: largestSavingChars,
+          plannerInputChars: plannerRequestChars(input)
+        });
+        if (!evaluation.ok) {
+          const skipped = evaluation.reason === "no-removable-schema" ? "no-plausible-gain" : "no-payback";
+          return skipAutomatic(skipped, {
+            paybackReason: evaluation.reason,
+            payback: paybackTelemetry(evaluation)
+          });
+        }
+      }
     }
     let rawPlan;
     let routeUsed;
+    const epochAtPlanStart = manualEpochOf(session);
     if (options.plan !== void 0) {
       rawPlan = options.plan;
     } else {
@@ -3460,7 +3914,7 @@ function apply(ctx2, _config = {}, seams = {}) {
       attempt.route = routeUsed;
       attempt.routeLabel = routeLabelOf(routeUsed);
       attempt.modelCall = true;
-      const input = await buildPlannerInput(storeCtx, agent, effectiveSettings, existing, currentFold, now());
+      const input = await ensurePlannerInput();
       const planner = seams.planner ?? createLlmPlanner(storeCtx, effectiveSettings, session);
       rawPlan = await planner(input, routeUsed);
     }
@@ -3472,48 +3926,68 @@ function apply(ctx2, _config = {}, seams = {}) {
       return { ok: false, changed: false, summary: "", reason: "tool optimization is disabled", notice: "" };
     }
     const parsed = parsePlan(rawPlan);
-    const preExisting = store.readItems(session);
-    const globalSkillNames = await globalSkillNamesOf2(agent, new Set(preExisting.skills.map((item) => item.name)));
-    if (isDisposed(session)) {
-      return { ok: false, changed: false, summary: "", reason: "session was disposed during tool optimization", notice: "" };
-    }
-    effectiveSettings = settings();
-    if (!effectiveSettings.enabled) {
-      return { ok: false, changed: false, summary: "", reason: "tool optimization is disabled", notice: "" };
-    }
-    document = readOrchestrationDocument3(storeCtx.get("settings"));
-    catalog = resolveToolGroups(document);
-    seat = seatOfAgent(agent);
-    attached = attachedGroupsOf(storeCtx, agent, catalog);
-    existing = store.readItems(session);
-    currentFold = store.currentFold(session);
-    permission = readPermissionMode(storeCtx, session);
-    mcpRows = mcpRowsOf2(session);
-    const builtinToolNames = builtinToolNamesOf2();
-    const detachedRows = recentlyDetachedGroupsOf(session, catalog, seat, effectiveSettings.recentDetachMs, now());
-    const reattachBlocked = /* @__PURE__ */ new Map();
-    if (options.trigger !== "manual") {
-      for (const row of detachedRows) {
-        if (row.hasEvidence) continue;
-        reattachBlocked.set(row.id, `group "${row.id}" was detached recently (${String(row.minutesAgo)} min ago); re-attach needs evidence of need (a denied or attempted call to its tools)`);
-      }
-    }
-    const validated = validatePlan(parsed, {
-      settings: effectiveSettings,
-      catalog,
-      seat,
-      attached,
-      mcpRows,
-      existing,
-      globalSkillNames,
-      builtinToolNames,
-      restrictive: permission.restrictive,
-      permissionMode: permission.preset || permission.sandbox || "restrictive",
-      currentFold,
-      reattachBlocked
-    });
     const routeLabel = routeUsed === void 0 ? "" : routeLabelOf(routeUsed);
+    const disposedResult = () => ({
+      ok: false,
+      changed: false,
+      summary: "",
+      reason: "session was disposed during tool optimization",
+      notice: ""
+    });
+    const disabledResult = () => ({
+      ok: false,
+      changed: false,
+      summary: "",
+      reason: "tool optimization is disabled",
+      notice: ""
+    });
+    const prepareValidation = async () => {
+      effectiveSettings = settings();
+      if (!effectiveSettings.enabled) return { state: "disabled" };
+      const preItems = store.readItems(session);
+      const globalSkillNames = await globalSkillNamesOf2(agent, new Set(preItems.skills.map((item) => item.name)));
+      const snapshot = await readSurfaceSnapshot(storeCtx, agent);
+      if (isDisposed(session)) return { state: "disposed" };
+      effectiveSettings = settings();
+      if (!effectiveSettings.enabled) return { state: "disabled" };
+      document = readOrchestrationDocument3(storeCtx.get("settings"));
+      catalog = resolveToolGroups(document);
+      seat = seatOfAgent(agent);
+      attached = attachedGroupsOf(storeCtx, agent, catalog);
+      existing = store.readItems(session);
+      currentFold = store.currentFold(session);
+      permission = readPermissionMode(storeCtx, session);
+      mcpRows = mcpRowsOf2(session);
+      const builtinToolNames = builtinToolNamesOf2();
+      const detachedRows = recentlyDetachedGroupsOf(session, catalog, seat, effectiveSettings.recentDetachMs, now());
+      const reattachBlocked = /* @__PURE__ */ new Map();
+      if (options.trigger !== "manual") {
+        for (const row of detachedRows) {
+          if (row.hasEvidence) continue;
+          reattachBlocked.set(row.id, `group "${row.id}" was detached recently (${String(row.minutesAgo)} min ago); re-attach needs evidence of need (a denied or attempted call to its tools)`);
+        }
+      }
+      const validated = validatePlan(parsed, {
+        settings: effectiveSettings,
+        catalog,
+        seat,
+        attached,
+        mcpRows,
+        existing,
+        globalSkillNames,
+        builtinToolNames,
+        restrictive: permission.restrictive,
+        permissionMode: permission.preset || permission.sandbox || "restrictive",
+        currentFold,
+        reattachBlocked
+      });
+      return { state: "ok", globalSkillNames, builtinToolNames, snapshot, validated };
+    };
     if (options.dryRun === true) {
+      const prepared = await prepareValidation();
+      if (prepared.state === "disposed") return disposedResult();
+      if (prepared.state === "disabled") return disabledResult();
+      const validated = prepared.validated;
       return {
         ok: true,
         changed: validated.changed,
@@ -3530,160 +4004,263 @@ function apply(ctx2, _config = {}, seams = {}) {
         }
       };
     }
-    const assertActive = () => {
-      if (isDisposed(session)) throw new PlanRefusal("session was disposed during tool optimization");
-      if (!settings().enabled) throw new PlanRefusal("tool optimization was disabled during tool optimization");
-    };
-    let appliedNextItems = validated.nextItems;
-    let after = before;
-    if (validated.changed) {
-      const sessionValue = asSession(session);
-      const attachIds = validated.attachedAfter.filter((id) => !validated.attachedBefore.includes(id));
-      const detachIds = validated.attachedBefore.filter((id) => !validated.attachedAfter.includes(id));
-      const mcpService = storeCtx.get("mcpMounts");
-      const handler = attachIds.length > 0 || detachIds.length > 0 ? toolGroupControlHandler(storeCtx, agent) : void 0;
-      if (validated.mcpMount.length > 0 && typeof mcpService?.mount !== "function") {
-        throw new PlanRefusal("MCP mount service is unavailable");
+    if (isDisposed(session)) return disposedResult();
+    let releaseApply;
+    try {
+      releaseApply = await applyLock.acquire(session, {
+        signal: options.signal,
+        isDisposed: () => isDisposed(session)
+      });
+    } catch (error) {
+      if (isDisposed(session)) return disposedResult();
+      throw error;
+    }
+    try {
+      if (isDisposed(session)) return disposedResult();
+      const prepared = await prepareValidation();
+      if (prepared.state === "disposed") return disposedResult();
+      if (prepared.state === "disabled") return disabledResult();
+      const { globalSkillNames, builtinToolNames, validated } = prepared;
+      if (automatic && manualEpochOf(session) !== epochAtPlanStart) {
+        return skipAutomatic("stale-manual", {
+          modelCall: options.plan === void 0,
+          route: routeLabel,
+          routeLabel
+        });
       }
-      if (validated.mcpUnmount.length > 0 && typeof mcpService?.unmount !== "function") {
-        throw new PlanRefusal("MCP unmount service is unavailable");
-      }
-      if ((attachIds.length > 0 || detachIds.length > 0) && handler === void 0) {
-        throw new PlanRefusal("tool group control handler is unavailable for this session");
-      }
-      const rollbacks = [];
-      const runRollbacks = async () => {
-        for (const rollback of rollbacks.reverse()) {
-          try {
-            await rollback();
-          } catch (error) {
-            logLine(`rollback failed: ${String(error)}`);
-          }
+      if (automatic && effectiveSettings.minSchemaChars > 0) {
+        const input = plannerInput ?? await ensurePlannerInput();
+        const projection = projectPlanSurface({
+          snapshot: prepared.snapshot,
+          rawSchemas: readRawSchemas(storeCtx, agent),
+          catalog,
+          validated,
+          mcpRowsBefore: mcpRows,
+          itemsBefore: existing,
+          itemsAfter: validated.nextItems
+        });
+        const evaluation = evaluateAutomaticPayback({
+          profile: readSessionCostProfile(session),
+          reductionChars: projection.reductionChars,
+          plannerInputChars: plannerRequestChars(input)
+        });
+        if (projection.reductionChars <= 0 || !evaluation.ok) {
+          throw new PlanRefusal(
+            `automatic plan refused: projected tool schema reduction ${String(Math.round(projection.reductionChars))} chars does not reduce the surface enough to pay back its cost (${evaluation.reason}; saving ${String(Math.round(evaluation.expectedSavingTokens))} tokens vs cost ${String(Math.round(evaluation.totalCostTokens))} tokens)`
+          );
         }
+      }
+      const assertActive = () => {
+        if (isDisposed(session)) throw new PlanRefusal("session was disposed during tool optimization");
+        if (!settings().enabled) throw new PlanRefusal("tool optimization was disabled during tool optimization");
+        if (options.signal?.aborted === true) throw new PlanRefusal("tool optimization apply was aborted");
       };
-      try {
-        assertActive();
-        for (const id of validated.mcpMount) {
-          if (typeof mcpService?.mount !== "function") throw new PlanRefusal("MCP mount service is unavailable");
-          const outcome = await mcpService.mount(sessionValue, id);
-          if (outcome?.ok !== true) throw new PlanRefusal(`MCP mount "${id}" failed: ${outcome?.reason ?? "unknown error"}`);
-          rollbacks.push(async () => {
-            if (typeof mcpService.unmount !== "function") return;
-            const undo = await mcpService.unmount(sessionValue, id);
-            if (undo?.ok !== true) throw new Error(`MCP unmount rollback "${id}" failed`);
-          });
+      let appliedNextItems = validated.nextItems;
+      let after = before;
+      if (validated.changed) {
+        const sessionValue = asSession(session);
+        const attachIds = validated.attachedAfter.filter((id) => !validated.attachedBefore.includes(id));
+        const detachIds = validated.attachedBefore.filter((id) => !validated.attachedAfter.includes(id));
+        const mcpService = storeCtx.get("mcpMounts");
+        const handler = attachIds.length > 0 || detachIds.length > 0 ? toolGroupControlHandler(storeCtx, agent) : void 0;
+        if (validated.mcpMount.length > 0 && typeof mcpService?.mount !== "function") {
+          throw new PlanRefusal("MCP mount service is unavailable");
         }
-        for (const id of validated.mcpUnmount) {
-          if (typeof mcpService?.unmount !== "function") throw new PlanRefusal("MCP unmount service is unavailable");
-          const outcome = await mcpService.unmount(sessionValue, id);
-          if (outcome?.ok !== true) throw new PlanRefusal(`MCP unmount "${id}" failed: ${outcome?.reason ?? "unknown error"}`);
-          rollbacks.push(async () => {
-            if (typeof mcpService.mount !== "function") return;
-            const undo = await mcpService.mount(sessionValue, id);
-            if (undo?.ok !== true) throw new Error(`MCP mount rollback "${id}" failed`);
-          });
+        if (validated.mcpUnmount.length > 0 && typeof mcpService?.unmount !== "function") {
+          throw new PlanRefusal("MCP unmount service is unavailable");
         }
-        assertActive();
-        if (handler !== void 0) {
-          const applied = await handler(agent, {
-            ...attachIds.length > 0 ? { attach: attachIds } : {},
-            ...detachIds.length > 0 ? { detach: detachIds } : {},
-            rebuildPresentation: true
-          });
-          if (applied === void 0) throw new PlanRefusal("tool group control returned no applied set");
-          rollbacks.push(async () => {
-            const inverseAttach = validated.attachedBefore.filter((id) => !validated.attachedAfter.includes(id));
-            const inverseDetach = validated.attachedAfter.filter((id) => !validated.attachedBefore.includes(id));
-            if (inverseAttach.length === 0 && inverseDetach.length === 0) return;
-            await handler(agent, {
-              ...inverseAttach.length > 0 ? { attach: inverseAttach } : {},
-              ...inverseDetach.length > 0 ? { detach: inverseDetach } : {},
+        if ((attachIds.length > 0 || detachIds.length > 0) && handler === void 0) {
+          throw new PlanRefusal("tool group control handler is unavailable for this session");
+        }
+        const rollbacks = [];
+        const runRollbacks = async () => {
+          for (const rollback of rollbacks.reverse()) {
+            try {
+              await rollback();
+            } catch (error) {
+              logLine(`rollback failed: ${String(error)}`);
+            }
+          }
+        };
+        const checkMcpRow = (id, expected) => {
+          const rows = mcpRowsOf2(session);
+          const row = rows?.find((candidate) => candidate.id === id);
+          if (row === void 0) throw new PlanRefusal(`MCP server "${id}" changed before apply: no longer configured`);
+          if (row.state !== expected) {
+            throw new PlanRefusal(`MCP server "${id}" changed before apply (expected ${expected}, now ${row.state})`);
+          }
+        };
+        try {
+          assertActive();
+          for (const id of validated.mcpMount) {
+            if (typeof mcpService?.mount !== "function") throw new PlanRefusal("MCP mount service is unavailable");
+            checkMcpRow(id, "available");
+            const outcome = await mcpService.mount(sessionValue, id);
+            if (outcome?.ok !== true) throw new PlanRefusal(`MCP mount "${id}" failed: ${outcome?.reason ?? "unknown error"}`);
+            rollbacks.push(async () => {
+              if (typeof mcpService.unmount !== "function") return;
+              const current = mcpRowsOf2(session)?.find((candidate) => candidate.id === id);
+              if (current !== void 0 && current.state !== "mounted") return;
+              const undo = await mcpService.unmount(sessionValue, id);
+              if (undo?.ok !== true) throw new Error(`MCP unmount rollback "${id}" failed`);
+            });
+          }
+          for (const id of validated.mcpUnmount) {
+            if (typeof mcpService?.unmount !== "function") throw new PlanRefusal("MCP unmount service is unavailable");
+            checkMcpRow(id, "mounted");
+            const outcome = await mcpService.unmount(sessionValue, id);
+            if (outcome?.ok !== true) throw new PlanRefusal(`MCP unmount "${id}" failed: ${outcome?.reason ?? "unknown error"}`);
+            rollbacks.push(async () => {
+              if (typeof mcpService.mount !== "function") return;
+              const current = mcpRowsOf2(session)?.find((candidate) => candidate.id === id);
+              if (current !== void 0 && current.state === "mounted") return;
+              const undo = await mcpService.mount(sessionValue, id);
+              if (undo?.ok !== true) throw new Error(`MCP mount rollback "${id}" failed`);
+            });
+          }
+          assertActive();
+          if (handler !== void 0) {
+            const freshCatalog = resolveToolGroups(readOrchestrationDocument3(storeCtx.get("settings")));
+            const attachedNow = attachedGroupsOf(storeCtx, agent, freshCatalog);
+            if (!sameStringSet(attachedNow, validated.attachedBefore)) {
+              throw new PlanRefusal("tool group state changed before apply");
+            }
+            const groupBefore = [...attachedNow];
+            const applied = await handler(agent, {
+              ...attachIds.length > 0 ? { attach: attachIds } : {},
+              ...detachIds.length > 0 ? { detach: detachIds } : {},
               rebuildPresentation: true
             });
-          });
-        }
-        assertActive();
-        const latestPermission = readPermissionMode(storeCtx, session);
-        const latestSettings = settings();
-        if (!latestSettings.enabled) throw new PlanRefusal("tool optimization was disabled during tool optimization");
-        const latestItems = store.readItems(session);
-        const latestFold = store.currentFold(session);
-        const itemOnlyPlan = { ...parsed, attach: [], detach: [], mcpMount: [], mcpUnmount: [] };
-        const itemValidated = validatePlan(itemOnlyPlan, {
-          settings: latestSettings,
-          catalog,
-          seat,
-          attached: validated.attachedAfter,
-          mcpRows: mcpRowsOf2(session),
-          existing: latestItems,
-          globalSkillNames,
-          builtinToolNames: builtinToolNamesOf2(),
-          restrictive: latestPermission.restrictive,
-          permissionMode: latestPermission.preset || latestPermission.sandbox || "restrictive",
-          currentFold: latestFold
-        });
-        appliedNextItems = itemValidated.nextItems;
-        const itemsChanged = itemValidated.nextItems.skills.length !== latestItems.skills.length || itemValidated.nextItems.scripts.length !== latestItems.scripts.length || JSON.stringify(itemValidated.nextItems) !== JSON.stringify(latestItems);
-        if (itemsChanged) {
-          store.appendItems(session, itemValidated.nextItems);
-          rollbacks.push(() => {
-            store.appendItems(session, latestItems);
-          });
-          try {
-            invalidateSkills?.();
-          } catch {
+            if (applied === void 0) throw new PlanRefusal("tool group control returned no applied set");
+            const groupAfter = Array.isArray(applied.attached) ? [...applied.attached] : [...validated.attachedAfter];
+            rollbacks.push(async () => {
+              const inverseAttach = groupBefore.filter((id) => !groupAfter.includes(id));
+              const inverseDetach = groupAfter.filter((id) => !groupBefore.includes(id));
+              if (inverseAttach.length === 0 && inverseDetach.length === 0) return;
+              await handler(agent, {
+                ...inverseAttach.length > 0 ? { attach: inverseAttach } : {},
+                ...inverseDetach.length > 0 ? { detach: inverseDetach } : {},
+                rebuildPresentation: true
+              });
+            });
           }
+          assertActive();
+          const latestPermission = readPermissionMode(storeCtx, session);
+          const latestSettings = settings();
+          if (!latestSettings.enabled) throw new PlanRefusal("tool optimization was disabled during tool optimization");
+          const latestItems = store.readItems(session);
+          const latestFold = store.currentFold(session);
+          const itemOnlyPlan = { ...parsed, attach: [], detach: [], mcpMount: [], mcpUnmount: [] };
+          const itemValidated = validatePlan(itemOnlyPlan, {
+            settings: latestSettings,
+            catalog,
+            seat,
+            attached: validated.attachedAfter,
+            mcpRows: mcpRowsOf2(session),
+            existing: latestItems,
+            globalSkillNames,
+            builtinToolNames: builtinToolNamesOf2(),
+            restrictive: latestPermission.restrictive,
+            permissionMode: latestPermission.preset || latestPermission.sandbox || "restrictive",
+            currentFold: latestFold
+          });
+          appliedNextItems = itemValidated.nextItems;
+          const itemsChanged = itemValidated.nextItems.skills.length !== latestItems.skills.length || itemValidated.nextItems.scripts.length !== latestItems.scripts.length || JSON.stringify(itemValidated.nextItems) !== JSON.stringify(latestItems);
+          if (itemsChanged) {
+            store.appendItems(session, itemValidated.nextItems);
+            rollbacks.push(() => {
+              store.appendItems(session, latestItems);
+            });
+            try {
+              invalidateSkills?.();
+            } catch {
+            }
+          }
+        } catch (error) {
+          await runRollbacks();
+          throw error;
         }
-      } catch (error) {
-        await runRollbacks();
-        throw error;
+        const notice = renderNotice(validated.summary, parsed.note);
+        try {
+          asSession(session).append("user/message", createUserMessage3({
+            content: [{ type: "text", text: notice }],
+            source: { kind: "tool-optimization", form: "notice", summary: "Tools optimized" }
+          }), { surfaceOp: "append" });
+        } catch (error) {
+          logLine(`notice append failed: ${String(error)}`);
+        }
+        after = await schemaStats(storeCtx, agent);
+        attempt.after = after;
+        if (routeUsed !== void 0) blockedUntil.delete(session.id);
+        const mcpRowsAfter = mcpRowsOf2(session) ?? mcpRows;
+        const telemetryActions = {
+          attach: attachIds,
+          detach: detachIds,
+          mcpMount: validated.mcpMount,
+          mcpUnmount: validated.mcpUnmount,
+          createSkill: parsed.createSkill.map((item) => item.name),
+          createScript: parsed.createScript.map((item) => item.name),
+          remove: parsed.remove,
+          droppedAttach: validated.droppedAttach
+        };
+        appendTelemetry(session, {
+          ok: true,
+          trigger: options.trigger,
+          changed: true,
+          route: routeLabel,
+          modelCall: options.plan === void 0,
+          surfaceKey: surfaceKeyOf(validated.attachedAfter, mcpRowsAfter, appliedNextItems, after),
+          beforeTools: before.count,
+          afterTools: after.count,
+          beforeSchemaChars: before.chars,
+          afterSchemaChars: after.chars,
+          durationMs: Math.max(0, now() - startedAt),
+          permissionPreset: permission.preset,
+          actions: telemetryActions,
+          droppedAttach: validated.droppedAttach,
+          summary: validated.summary
+        });
+        return {
+          ok: true,
+          changed: true,
+          summary: validated.summary,
+          reason: "",
+          notice,
+          plan: parsed,
+          ...routeLabel === "" ? {} : { route: routeLabel },
+          metrics: {
+            beforeTools: before.count,
+            afterTools: after.count,
+            beforeSchemaChars: before.chars,
+            afterSchemaChars: after.chars
+          }
+        };
       }
-      const notice = renderNotice(validated.summary, parsed.note);
-      try {
-        asSession(session).append("user/message", createUserMessage3({
-          content: [{ type: "text", text: notice }],
-          source: { kind: "tool-optimization", form: "notice", summary: "Tools optimized" }
-        }), { surfaceOp: "append" });
-      } catch (error) {
-        logLine(`notice append failed: ${String(error)}`);
-      }
-      after = await schemaStats(storeCtx, agent);
       attempt.after = after;
       if (routeUsed !== void 0) blockedUntil.delete(session.id);
-      const mcpRowsAfter = mcpRowsOf2(session) ?? mcpRows;
-      const telemetryActions = {
-        attach: attachIds,
-        detach: detachIds,
-        mcpMount: validated.mcpMount,
-        mcpUnmount: validated.mcpUnmount,
-        createSkill: parsed.createSkill.map((item) => item.name),
-        createScript: parsed.createScript.map((item) => item.name),
-        remove: parsed.remove,
-        droppedAttach: validated.droppedAttach
-      };
       appendTelemetry(session, {
         ok: true,
         trigger: options.trigger,
-        changed: true,
+        changed: false,
         route: routeLabel,
         modelCall: options.plan === void 0,
-        surfaceKey: surfaceKeyOf(validated.attachedAfter, mcpRowsAfter, appliedNextItems, after),
+        surfaceKey: surfaceKeyOf(attached, mcpRows, existing, after),
         beforeTools: before.count,
         afterTools: after.count,
         beforeSchemaChars: before.chars,
         afterSchemaChars: after.chars,
         durationMs: Math.max(0, now() - startedAt),
         permissionPreset: permission.preset,
-        actions: telemetryActions,
+        actions: { attach: [], detach: [], mcpMount: [], mcpUnmount: [], createSkill: [], createScript: [], remove: [], droppedAttach: validated.droppedAttach },
         droppedAttach: validated.droppedAttach,
-        summary: validated.summary
+        summary: ""
       });
       return {
         ok: true,
-        changed: true,
-        summary: validated.summary,
+        changed: false,
+        summary: "",
         reason: "",
-        notice,
+        notice: "",
         plan: parsed,
         ...routeLabel === "" ? {} : { route: routeLabel },
         metrics: {
@@ -3693,41 +4270,9 @@ function apply(ctx2, _config = {}, seams = {}) {
           afterSchemaChars: after.chars
         }
       };
+    } finally {
+      releaseApply?.();
     }
-    attempt.after = after;
-    if (routeUsed !== void 0) blockedUntil.delete(session.id);
-    appendTelemetry(session, {
-      ok: true,
-      trigger: options.trigger,
-      changed: false,
-      route: routeLabel,
-      modelCall: options.plan === void 0,
-      surfaceKey: surfaceKeyOf(attached, mcpRows, existing, after),
-      beforeTools: before.count,
-      afterTools: after.count,
-      beforeSchemaChars: before.chars,
-      afterSchemaChars: after.chars,
-      durationMs: Math.max(0, now() - startedAt),
-      permissionPreset: permission.preset,
-      actions: { attach: [], detach: [], mcpMount: [], mcpUnmount: [], createSkill: [], createScript: [], remove: [], droppedAttach: validated.droppedAttach },
-      droppedAttach: validated.droppedAttach,
-      summary: ""
-    });
-    return {
-      ok: true,
-      changed: false,
-      summary: "",
-      reason: "",
-      notice: "",
-      plan: parsed,
-      ...routeLabel === "" ? {} : { route: routeLabel },
-      metrics: {
-        beforeTools: before.count,
-        afterTools: after.count,
-        beforeSchemaChars: before.chars,
-        afterSchemaChars: after.chars
-      }
-    };
   };
   const runOptimizationSafe = async (agent, options) => {
     if (agent === void 0) {
@@ -3778,49 +4323,54 @@ function apply(ctx2, _config = {}, seams = {}) {
       automaticToken = Symbol("tool-optimization-automatic-run");
       automaticInFlight.set(session.id, automaticToken);
     }
+    const manualNonDry = options.trigger === "manual" && options.dryRun !== true;
+    if (manualNonDry) bumpManualEpoch(agent.session);
     try {
-      return await runOptimization(agent, options, attempt);
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      const reset = deterministicResetHintOf2(error);
-      const code = plannerFailureCodeOf(error);
-      const freeRoute = attempt.route !== void 0 && isFreeGroupRoute(attempt.route);
-      const freeUnavailable = freeRoute && (reset !== void 0 || code === MODEL_CHAIN_EXHAUSTED_CODE2);
-      if (freeUnavailable) {
-        const effective = settings();
-        const delay = reset?.delayMs ?? effective.freeUnavailableCooldownMs;
-        const resetAt = now() + Math.max(0, delay);
-        if (delay > 0) {
-          pruneBlockedUntil();
-          blockedUntil.set(agent.session.id, resetAt);
+      try {
+        return await runOptimization(agent, options, attempt);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        const reset = deterministicResetHintOf2(error);
+        const code = plannerFailureCodeOf(error);
+        const freeRoute = attempt.route !== void 0 && isFreeGroupRoute(attempt.route);
+        const freeUnavailable = freeRoute && (reset !== void 0 || code === MODEL_CHAIN_EXHAUSTED_CODE2);
+        if (freeUnavailable) {
+          const effective = settings();
+          const delay = reset?.delayMs ?? effective.freeUnavailableCooldownMs;
+          const resetAt = now() + Math.max(0, delay);
+          if (delay > 0) {
+            pruneBlockedUntil();
+            blockedUntil.set(agent.session.id, resetAt);
+          }
+          reportFailure(
+            reset !== void 0 ? "skipped-quota" : "skipped-free",
+            `${reset !== void 0 ? `${reset.source}; ` : ""}retry after ${String(Math.ceil(delay / 1e3))}s: ${reason}`,
+            agent.session,
+            attempt,
+            { quiet: true, resetAt }
+          );
+          return { ok: false, changed: false, summary: "", reason, notice: "" };
         }
-        reportFailure(
-          reset !== void 0 ? "skipped-quota" : "skipped-free",
-          `${reset !== void 0 ? `${reset.source}; ` : ""}retry after ${String(Math.ceil(delay / 1e3))}s: ${reason}`,
-          agent.session,
-          attempt,
-          { quiet: true, resetAt }
-        );
+        if (reset !== void 0) {
+          const resetAt = now() + Math.max(0, reset.delayMs);
+          if (reset.delayMs > 0) {
+            pruneBlockedUntil();
+            blockedUntil.set(agent.session.id, resetAt);
+          }
+          reportFailure(
+            "skipped-quota",
+            `${reset.source}; retry after ${Math.ceil(reset.delayMs / 1e3)}s: ${reason}`,
+            agent.session,
+            attempt,
+            { resetAt }
+          );
+          return { ok: false, changed: false, summary: "", reason, notice: "" };
+        }
+        reportFailure("failed", reason, agent.session, attempt);
         return { ok: false, changed: false, summary: "", reason, notice: "" };
       }
-      if (reset !== void 0) {
-        const resetAt = now() + Math.max(0, reset.delayMs);
-        if (reset.delayMs > 0) {
-          pruneBlockedUntil();
-          blockedUntil.set(agent.session.id, resetAt);
-        }
-        reportFailure(
-          "skipped-quota",
-          `${reset.source}; retry after ${Math.ceil(reset.delayMs / 1e3)}s: ${reason}`,
-          agent.session,
-          attempt,
-          { resetAt }
-        );
-        return { ok: false, changed: false, summary: "", reason, notice: "" };
-      }
-      reportFailure("failed", reason, agent.session, attempt);
-      return { ok: false, changed: false, summary: "", reason, notice: "" };
     } finally {
+      if (manualNonDry) bumpManualEpoch(agent.session);
       if (automaticToken !== void 0 && automaticInFlight.get(agent.session.id) === automaticToken) {
         automaticInFlight.delete(agent.session.id);
       }
@@ -3981,7 +4531,11 @@ function apply(ctx2, _config = {}, seams = {}) {
       if (!optimizeEligible(agent)) {
         return { ok: false, changed: false, summary: "", reason: "optimize_tools is available only to root orchestrator/sysadmin/creator sessions" };
       }
-      const result = await runOptimizationSafe(agent, { trigger: "manual", plan: args });
+      const result = await runOptimizationSafe(agent, {
+        trigger: "manual",
+        plan: args,
+        ...exec?.signal === void 0 ? {} : { signal: exec.signal }
+      });
       return { ok: result.ok, changed: result.changed, summary: result.summary, reason: result.reason };
     }
   });
@@ -4201,7 +4755,10 @@ function apply(ctx2, _config = {}, seams = {}) {
       return next();
     }));
     ctx2.on("session/disposed", ((session) => {
-      if (session !== null && typeof session === "object") disposedSessions.add(session);
+      if (session !== null && typeof session === "object") {
+        disposedSessions.add(session);
+        applyLock.cancelWaiters(session, new PlanRefusal("session was disposed during tool optimization"));
+      }
       if (typeof session?.id === "string") {
         pendingNextTurn.delete(session.id);
         automaticInFlight.delete(session.id);
@@ -4218,7 +4775,8 @@ function apply(ctx2, _config = {}, seams = {}) {
     optimize: (agent, options) => runOptimizationSafe(noteAgent(agent), {
       trigger: options?.trigger ?? "manual",
       ...options?.plan === void 0 ? {} : { plan: options.plan },
-      ...options?.dryRun === void 0 ? {} : { dryRun: options.dryRun }
+      ...options?.dryRun === void 0 ? {} : { dryRun: options.dryRun },
+      ...options?.signal === void 0 ? {} : { signal: options.signal }
     }),
     analyze: (agent, input) => runAnalysisSafe(noteAgent(agent), input ?? {}),
     settings,

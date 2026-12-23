@@ -132,6 +132,7 @@ function createFakeCtx() {
 interface MountOptions {
   document?: Record<string, unknown>
   planner?: (input: PlannerInput, route: { provider: string; model: string; chain?: string }) => Promise<unknown>
+  extraTools?: readonly { name: string; description?: string; parameters?: unknown }[]
   analysisPlanner?: (input: unknown, route: unknown, options: { signal: AbortSignal }) => Promise<unknown>
   mcpRows?: { id: string; state: string; mode: string; enabled: boolean; toolCount: number }[]
   failMountIds?: readonly string[]
@@ -188,6 +189,15 @@ async function mount(options: MountOptions = {}) {
         }],
       }
     },
+  }
+  for (const extra of options.extraTools ?? []) {
+    registered.set(extra.name, {
+      definition: {
+        name: extra.name,
+        description: extra.description ?? '',
+        parameters: extra.parameters ?? { type: 'object', properties: {} },
+      },
+    })
   }
   const settings = { get: (ns: string) => ns === 'enpoi-orchestration' ? document : undefined }
   const skills = {
@@ -337,13 +347,28 @@ describe('W138 item 1: deterministic automatic gate', () => {
     expect(h.plannerCalls).toHaveLength(2)
   })
 
-  it('requires enough schema size or an unused attached on-demand group', async () => {
+  it('requires enough schema size or a payback-positive unused attached on-demand group', async () => {
     const h = await mount({
       document: { toolOptimization: { minSchemaChars: 50_000, cooldownMs: 0 } },
+      extraTools: ['send_message', 'list_agents', 'wait_agent', 'interrupt_agent'].map(name => ({
+        name,
+        description: `${name} ${'x'.repeat(12_500)}`,
+        parameters: { type: 'object', properties: {} },
+      })),
       planner: async () => JSON.stringify({ note: 'nothing' }),
     })
     const root = rootSession('g-size', 'orchestrator', h.clock)
     h.addAgent(root)
+    for (let index = 0; index < 50; index += 1) {
+      root.append('assistant/message', {
+        turn: 1,
+        step: index + 1,
+        message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+        stream: [],
+        usage: { inputTokens: 1_000, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      }, { ignorable: true })
+    }
+    root.append('compaction/end', { compactionId: 'seed-fold' }, { ignorable: true })
     h.emit(root, 'compaction/end', { compactionId: 'f1' })
     await h.flush()
     expect(h.plannerCalls).toHaveLength(0)
@@ -1092,7 +1117,7 @@ describe('W138 follow-up 4: one automatic run in flight per session', () => {
 })
 
 describe('W138 follow-up 5: validate and apply against fresh state after planning', () => {
-  it('keeps a manual attach and a manual script creation made during a running automatic call', async () => {
+  it('drops an older automatic plan as stale when a manual attach and script creation run during its call', async () => {
     const pending: Array<(value: unknown) => void> = []
     const h = await mount({
       document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
@@ -1122,10 +1147,13 @@ describe('W138 follow-up 5: validate and apply against fresh state after plannin
     }))
     await new Promise(resolve => setTimeout(resolve, 0))
     await new Promise(resolve => setTimeout(resolve, 0))
-    expect(h.attachedRef.attached.slice().sort()).toEqual(['fleet', 'peer'])
+    expect(h.attachedRef.attached).toEqual(['fleet'])
     const state = h.service().state(root)
-    expect(state.skills.map((item: any) => item.name)).toEqual(['auto-skill'])
+    expect(state.skills).toEqual([])
     expect(state.scripts.map((item: any) => item.name)).toEqual(['manual-script'])
+    const skipped = root.events.filter((event: FakeEvent) => event.type === 'tool-optimization/telemetry')
+      .find((event: FakeEvent) => (event.data as any).skipped === 'stale-manual')
+    expect(skipped?.data).toMatchObject({ ok: true, changed: false, skipped: 'stale-manual' })
   })
 
   it('applies nothing when the optimizer is disabled during the call', async () => {
