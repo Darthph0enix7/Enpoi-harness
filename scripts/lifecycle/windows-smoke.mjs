@@ -407,7 +407,6 @@ function assertTaskSettings(settings, task) {
     stopIfGoingOnBatteries: 'false',
     priority: '4',
     executionTimeLimit: 'PT0S',
-    runLevel: 'LeastPrivilege',
     logonType: 'InteractiveToken',
   }
   if (!settings?.ok) throw new Error(`windows-smoke: could not read back task settings for ${String(task)}: ${JSON.stringify(settings)}`)
@@ -415,6 +414,10 @@ function assertTaskSettings(settings, task) {
     if (settings[key] !== want) {
       throw new Error(`windows-smoke: task ${String(task)} setting ${key}=${JSON.stringify(settings[key])} expected ${JSON.stringify(want)} (${JSON.stringify(settings)})`)
     }
+  }
+  // Task Scheduler omits RunLevel when it is the default LeastPrivilege.
+  if (settings.runLevel !== undefined && settings.runLevel !== 'LeastPrivilege') {
+    throw new Error(`windows-smoke: task ${String(task)} RunLevel=${JSON.stringify(settings.runLevel)} expected LeastPrivilege (${JSON.stringify(settings)})`)
   }
   if (typeof settings.userId !== 'string' || settings.userId === '') {
     throw new Error(`windows-smoke: task ${String(task)} has no logon UserId (${JSON.stringify(settings)})`)
