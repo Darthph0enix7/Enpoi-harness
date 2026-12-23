@@ -168,7 +168,7 @@ async function openWizard(events: Ev[], options: OpenOptions = {}) {
   const term = new XTerm({ cols: columns, rows, scrollback: 0, allowProposedApi: true })
   const out = new FakeStdout(term)
   const input = new FakeStdin()
-  const app = await render(
+  const tree = () => (
     <ThemeProvider theme="dark">
       {/* 与 Chat 的非全屏分支同构：inline 模式下 ink 的第一帧会整体上移
           一行（表头被自己的重绘覆盖），套上 AlternateScreen 视口才是准的。 */}
@@ -183,7 +183,10 @@ async function openWizard(events: Ev[], options: OpenOptions = {}) {
         onApplyLang={(lang) => { events.push({ type: 'applyLang', value: lang }) }}
       />
       </AlternateScreen>
-    </ThemeProvider>,
+    </ThemeProvider>
+  )
+  const app = await render(
+    tree(),
     {
       stdin: input as never,
       stdout: out as never,
@@ -218,7 +221,7 @@ async function openWizard(events: Ev[], options: OpenOptions = {}) {
     await settle(() => out.painted.length > before, { timeoutMs: 400 })
   }
   const idle = async (): Promise<void> => { await settle(() => viewportLines(term).some(l => l.trim() !== '')) }
-  return { term, channel, screen, send, click, idle, close: () => { app.unmount() } }
+  return { term, channel, screen, send, click, idle, rerender: () => { app.rerender(tree()) }, close: () => { app.unmount() } }
 }
 
 /** 目标文本的终端列号（双宽字符按显示宽度算；`findText` 给的是字符串下标）。 */
@@ -327,6 +330,45 @@ for (let step = 0; step < ONBOARDING_STEPS.length; step++) {
   await w.send('\r')
   check('C5 语言面板上 ↓ + Enter 真的应用语言（键盘路径，不是只有鼠标）',
     last(ev, 'applyLang')?.value === 'en', JSON.stringify(ev.slice(-3)))
+  w.close()
+}
+
+// ── C-L. Enter on the language step keeps the language already in use ───────
+{
+  const { setLang } = await import('../src/i18n.js')
+  setLang('en')
+  const ev: Ev[] = []
+  const w = await openWizard(ev, { step: 0 })
+  await settled(() => w.screen().includes('Step 1 of 8'))
+  await w.send('\u001b[C')
+  await settled(() => w.screen().includes('Step 2 of 8'))
+  await w.send('\r')
+  check('CL1 arriving on step 2 and pressing Enter keeps English',
+    last(ev, 'applyLang')?.value === 'en', JSON.stringify(ev.slice(-3)))
+  w.close()
+  setLang('zh')
+}
+
+// ── C-R. The guide opened before the session was ready ──────────────────────
+{
+  let reads = 0
+  const channel = makeChannel({
+    backendCapabilities: { backendId: 'enpoi' }, ready: false,
+    listModels: async () => { reads++; return channel.ready === false ? [] : MODELS },
+  }) as ReturnType<typeof makeChannel> & { ready: boolean }
+  const ev: Ev[] = []
+  const w = await openWizard(ev, { step: 0, channel })
+  await w.idle()
+  check('CR1 no "0 models" verdict while the session is still opening',
+    reads === 0 && !w.screen().includes('0 个可用模型'), `reads=${reads}\n${w.screen()}`)
+  channel.ready = true
+  w.rerender()
+  check('CR2 the models appear once the session is ready',
+    await settled(() => w.screen().includes(`${MODELS.length} 个可用模型`)), w.screen())
+  await w.send('\u001b[C')
+  await w.send('\u001b[C')
+  check('CR3 the model step lists them too',
+    await settled(() => w.screen().includes('第 3 / 8 步') && !w.screen().includes('没有读到可用模型')), w.screen())
   w.close()
 }
 

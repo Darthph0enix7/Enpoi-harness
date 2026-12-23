@@ -182,4 +182,18 @@ function synthesizedWin32(text: string): string[] {
 }
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILURES`)
+// ── OpenSSH/ConPTY splits navigation keys into one record per character ──
+for (const [sequence, name] of [
+  ['\x1b[A', 'up'], ['\x1b[B', 'down'], ['\x1b[C', 'right'], ['\x1b[D', 'left'],
+  ['\x1b[H', 'home'], ['\x1b[F', 'end'], ['\x1b[3~', 'delete'], ['\x1b[5~', 'pageup'], ['\x1b[Z', 'tab'],
+] as const) {
+  const records = synthesizedWin32(sequence)
+  for (const [shape, chunks] of [['one read', [records.join('')]], ['split reads', records]] as const) {
+    const out = drive([...chunks, null])
+    check(`Q ${name} key split into records stays one key (${shape})`,
+      out.length === 1 && out[0]?.kind === 'key' && out[0].name === name,
+      out.map(describe).join(', '))
+  }
+}
+
 process.exit(failures === 0 ? 0 : 1)

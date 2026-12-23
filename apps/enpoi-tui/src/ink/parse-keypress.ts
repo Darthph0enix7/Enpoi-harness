@@ -1540,7 +1540,10 @@ function parseReassembledWin32Protocol(sequence: string): ParsedInput | null {
   if (SGR_MOUSE_RE.test(sequence) || (sequence.length === 6 && sequence.startsWith('\x1b[M'))) {
     return parseKeypress(sequence)
   }
-  return null
+  // Windows OpenSSH delivers arrows and other navigation keys this way too.
+  // Released as separate keys they would read as Escape plus stray text.
+  const key = parseKeypress(sequence)
+  return key.name ? key : null
 }
 
 /** Release every key held for the current candidate sequence. */

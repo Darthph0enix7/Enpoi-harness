@@ -379,10 +379,24 @@ export function Onboarding({
     actionOwnerRef.current = undefined
   }, [])
 
+  /**
+   * The Enpoi attach backend. Its Host owns accounts, providers and the model
+   * catalog, so the DSH-only seams (`providerSetup()`, `describeCredential`,
+   * `balanceInfo`) are absent on that composition: admitting a provider there
+   * opens the Host's Providers page (`Chat`'s onProviderAddProvider) instead
+   * of the `/provider` wizard, and the connectivity check reads the catalog
+   * rather than probing a DeepSeek key the backend never uses.
+   */
+  const enpoiBackend = (channel.backendCapabilities as { backendId?: string } | undefined)?.backendId === 'enpoi'
+
   // ── 第一步：凭证 + 连通性 + 账号/模型接入 ────────────────────────────
   const [credential, setCredential] = React.useState<CredentialStatus | undefined>(undefined)
   const [conn, setConn] = React.useState<ConnState>({ kind: 'idle' })
   const [checkNonce, setCheckNonce] = React.useState(0)
+  // The guide can open before the Host session does. Until then the channel has
+  // no model catalogue, so wait for it; later settings pushes can extend it.
+  const sessionOpening = enpoiBackend && channel.ready === false && channel.startupFailure === undefined
+  const settingsRevision = enpoiBackend ? channel.settingsRevision ?? 0 : 0
   /** dsh-auth 的登录状态；`undefined` = 本组合没挂这个插件。 */
   const [oauth, setOauth] = React.useState<readonly OAuthProviderStatus[] | undefined>(undefined)
   /** 打开选账号层时重读登录状态的阀门（不连带重跑余额检查）。 */
@@ -414,15 +428,6 @@ export function Onboarding({
   // 每次渲染现读：channel 对象本身不换，按它 memo 会把"挂载时还没解析出来"的
   // 结果冻结在整个引导期间。
   const setupHost = channel.providerSetup?.()
-  /**
-   * The Enpoi attach backend. Its Host owns accounts, providers and the model
-   * catalog, so the DSH-only seams (`providerSetup()`, `describeCredential`,
-   * `balanceInfo`) are absent on that composition: admitting a provider there
-   * opens the Host's Providers page (`Chat`'s onProviderAddProvider) instead
-   * of the `/provider` wizard, and the connectivity check reads the catalog
-   * rather than probing a DeepSeek key the backend never uses.
-   */
-  const enpoiBackend = (channel.backendCapabilities as { backendId?: string } | undefined)?.backendId === 'enpoi'
   // 登录行的可见性与执行走**同一个**接缝：Chat 的 `onboardingSignIn` 取的是
   // `providerSetup()?.oauth`，而 `oauthProviderStatuses()` 只要求 dsh-auth——
   // 只看后者，"有 dsh-auth、没有 /provider 宿主服务"的组合会画出一行点了就报未挂载的死入口。
@@ -468,7 +473,9 @@ export function Onboarding({
   React.useEffect(() => {
     let alive = true
     setCredential(undefined)
-    setConn({ kind: 'running' })
+    // A settings push re-reads quietly; it must not flash the spinner.
+    setConn(previous => enpoiBackend && previous.kind === 'ok' ? previous : { kind: 'running' })
+    if (sessionOpening) return undefined
     void (async () => {
       if (enpoiBackend) {
         // The Host owns providers and models: there is no DEEPSEEK_API_KEY
@@ -504,7 +511,7 @@ export function Onboarding({
     return () => {
       alive = false
     }
-  }, [channel, checkNonce, enpoiBackend])
+  }, [channel, checkNonce, enpoiBackend, sessionOpening, settingsRevision])
   // 登录状态单独读：重新检查、打开选账号层都会重读；`oauthMounted` 也在依赖里——
   // dsh-auth 晚于首帧组合进来时，登录行不必等用户点"重新检查"才出现。
   React.useEffect(() => {
@@ -521,12 +528,17 @@ export function Onboarding({
   // ── 第二步：语言 + 主题 ──────────────────────────────────────────────
   const [themeName, setTheme] = useTheme()
   const [lookPane, setLookPane] = React.useState<LookPane>('lang')
-  const [langIndex, setLangIndex] = React.useState(() => Math.max(0, LANGS.indexOf(getLang() as Lang)))
   const themeOptions = React.useMemo(() => getThemeOptions(themeHost), [themeHost])
-  const [themeIndex, setThemeIndex] = React.useState(() => {
-    const index = themeOptions.findIndex(option => option.value === themeName)
-    return index >= 0 ? index : 0
-  })
+  /** The row in use: Enter applies the focused row, so focus must start there. */
+  const lookFocusOf = (pane: LookPane): number => Math.max(0, pane === 'lang'
+    ? LANGS.indexOf(getLang() as Lang)
+    : themeOptions.findIndex(option => option.value === themeName))
+  const lookFocusRef = React.useRef(lookFocusOf)
+  lookFocusRef.current = lookFocusOf
+  const openLookPane = (pane: LookPane): void => {
+    setLookPane(pane)
+    setFocusIndex(lookFocusOf(pane))
+  }
 
   // ── 第三步：模型 / 强度 / 工作区 ─────────────────────────────────────
   const [zone, setZone] = React.useState<ModelZone>('model')
@@ -539,6 +551,7 @@ export function Onboarding({
   const [workspaceIndex, setWorkspaceIndex] = React.useState(0)
   const [modelGroup, setModelGroup] = React.useState<string | undefined>(undefined)
   React.useEffect(() => {
+    if (sessionOpening) return undefined
     let alive = true
     void (async () => {
       const listed = await channel.listModels().catch(() => [] as readonly LlmModelInfo[])
@@ -561,7 +574,7 @@ export function Onboarding({
     return () => {
       alive = false
     }
-  }, [channel, catalogNonce, enpoiBackend])
+  }, [channel, catalogNonce, enpoiBackend, sessionOpening, settingsRevision])
 
   // ── 第四步：招式卡 ──────────────────────────────────────────────────
   const [tried, setTried] = React.useState<ReadonlySet<string>>(() => new Set())
@@ -738,7 +751,10 @@ export function Onboarding({
     // 夹到**最后一格**，不是 `length`：越界会让 `step` 变成 undefined，
     // 正文整块消失、只剩一个没有内容的空步（`→` 在最后一步上就会踩到）。
     const clamped = Math.max(0, Math.min(next, ONBOARDING_STEPS.length - 1))
-    setFocusIndex(0)
+    if (ONBOARDING_STEPS[clamped] === 'look') {
+      setLookPane('lang')
+      setFocusIndex(lookFocusRef.current('lang'))
+    } else setFocusIndex(0)
     setNotice(undefined)
     setStepIndex(clamped)
   }, [])
@@ -1458,7 +1474,7 @@ export function Onboarding({
       return
     }
     if (key.tab) {
-      if (step === 'look') setLookPane(previous => (previous === 'lang' ? 'theme' : 'lang'))
+      if (step === 'look') openLookPane(lookPane === 'lang' ? 'theme' : 'lang')
       if (step === 'model') {
         setZone(previous => previous === 'model' ? 'effort' : previous === 'effort' ? 'workspace' : 'model')
       }
@@ -1811,7 +1827,7 @@ export function Onboarding({
                 active={lookPane === 'lang'}
                 onClick={(event) => {
                   event.stopImmediatePropagation()
-                  setLookPane('lang')
+                  openLookPane('lang')
                 }}
               />
               <PaneTab
@@ -1819,7 +1835,7 @@ export function Onboarding({
                 active={lookPane === 'theme'}
                 onClick={(event) => {
                   event.stopImmediatePropagation()
-                  setLookPane('theme')
+                  openLookPane('theme')
                 }}
               />
               {columns >= 100 && (
