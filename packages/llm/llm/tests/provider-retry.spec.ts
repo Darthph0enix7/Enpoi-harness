@@ -122,3 +122,53 @@ describe('provider reset shapes', () => {
     expect(deterministicResetHintOf(new Error('plain'))).toBeUndefined()
   })
 })
+
+describe('absolute reset times in provider error text', () => {
+  it.each([
+    // ISO-8601 with Z and explicit offset, as documented by Vercel Token Pass UTC reset wording.
+    ['ISO-8601 Z', 'limit is used up. Resets at 2026-10-31T14:00:00Z.', 2 * 60 * 60_000],
+    ['ISO-8601 offset', 'limit is used up. Resets at 2026-10-31T16:00:00+02:00.', 2 * 60 * 60_000],
+    ['ISO-8601 milliseconds', 'Resets at 2026-10-31T14:00:00.000Z', 2 * 60 * 60_000],
+    ['RFC 2822 GMT', 'Resets at Sat, 31 Oct 2026 14:00:00 GMT', 2 * 60 * 60_000],
+    ['RFC 2822 UTC', 'Resets at Sat, 31 Oct 2026 14:00:00 UTC', 2 * 60 * 60_000],
+    ['HTTP date', 'Resets at Sat, 31 Oct 2026 14:00:00 GMT', 2 * 60 * 60_000],
+    ['at HH:MM UTC', 'Your Vercel Token Pass 5-hour limit is used up. Your limit resets at 14:00 UTC.', 2 * 60 * 60_000],
+    ['until HH:MM UTC', 'used up until 14:00 UTC', 2 * 60 * 60_000],
+    ['at HH:MM:SS UTC', 'Your limit resets at 14:00:30 UTC.', 2 * 60 * 60_000 + 30_000],
+    ['HH:MM UTC with parenthesized zone', 'Resets at 14:00 (UTC).', 2 * 60 * 60_000],
+    ['same-day time is in the future', 'Resets at 14:00 UTC', 2 * 60 * 60_000],
+    ['earlier UTC time rolls to the next day', 'Resets at 10:00 UTC', 22 * 60 * 60_000],
+  ] as const)('%s', (_name, message, expected) => {
+    expect(parseProviderRetryAfterHint({
+      message,
+      now: NOW,
+      retryAfterHeader: undefined,
+      headers: undefined,
+    })).toEqual({ delayMs: expected, source: 'message:reset-time' })
+    expect(parseProviderRetryAfterMs({ message, now: NOW })).toBe(expected)
+  })
+
+  it('prefers a Retry-After header over the UTC reset time in the same message', () => {
+    expect(parseProviderRetryAfterHint({
+      retryAfterHeader: '120',
+      message: 'Your Vercel Token Pass 5-hour limit is used up. Resets at 2026-10-31T14:00:00Z.',
+      now: NOW,
+    })).toEqual({ delayMs: 120_000, source: 'retry-after' })
+  })
+
+  it('never mistakes unrelated prose or times without a UTC marker for a reset', () => {
+    for (const message of [
+      'rate limit exceeded; retry after 5 minutes',
+      'quota exhausted at 14:00 without a zone',
+      'model released 2026-10-31T14:00:00Z',
+      'error at 14:00 PST',
+      'context window 14:00 UTC',
+      // The harness's own pool-exhaustion diagnostic says `cooldown until <ISO>`;
+      // it is a local cooldown, not a provider reset instant.
+      'llm-pi-ai: provider "p" exhausted its credential pool after 1 attempt(s): 429 Too many requests'
+        + ' (soonest cooldown 30s, prio-1 k1 cooldown until 2026-10-31T12:00:30.000Z; k1 cooldown until 2026-10-31T12:00:30.000Z)',
+    ]) {
+      expect(parseProviderRetryAfterMs({ message, now: NOW })).toBeUndefined()
+    }
+  })
+})

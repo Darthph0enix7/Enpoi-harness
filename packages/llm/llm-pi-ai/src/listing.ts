@@ -117,6 +117,8 @@ export interface ListingEntry {
   supported_parameters?: unknown
   /** Raw registry ladder of `{ effort, ... }` descriptors or plain strings. */
   supported_reasoning_levels?: unknown
+  /** Effort options some gateways publish as `[{ type: 'effort', values: [...] }, { type: 'toggle' }]`. */
+  reasoning_options?: unknown
 }
 
 /** The capability fields one listing entry discloses. */
@@ -303,6 +305,14 @@ interface ListedLevels {
   readonly declared: boolean
 }
 
+/**
+ * Canonical level id for one advertised effort: `none` is the conventional
+ * spelling for the canonical `off` level, and keeps its exact wire spelling.
+ */
+function canonicalLevelId(id: string): string {
+  return id.toLowerCase() === 'none' ? 'off' : id
+}
+
 /** The wire spelling of one advertised effort, or `undefined` when it is not offered. */
 function effortWire(id: string, raw: unknown): string | undefined {
   if (typeof raw === 'string') return raw
@@ -320,9 +330,10 @@ function listedEffortMap(raw: unknown): ListedLevels | undefined {
   const map = record(raw)
   if (map === undefined) return undefined
   const levels = new Map<string, string>()
-  for (const [id, descriptor] of Object.entries(map)) {
-    if (id.length === 0 || id === 'supported') continue
-    const wire = effortWire(id, descriptor)
+  for (const [rawId, descriptor] of Object.entries(map)) {
+    if (rawId.length === 0 || rawId === 'supported') continue
+    const id = canonicalLevelId(rawId)
+    const wire = effortWire(rawId, descriptor)
     if (wire !== undefined && !levels.has(id)) levels.set(id, wire)
   }
   return { levels, declared: true }
@@ -333,16 +344,51 @@ function listedEffortArray(raw: readonly unknown[]): ListedLevels {
   const levels = new Map<string, string>()
   for (const value of raw) {
     if (typeof value === 'string') {
-      if (value.length > 0 && !levels.has(value)) levels.set(value, value)
+      if (value.length === 0) continue
+      const id = canonicalLevelId(value)
+      if (!levels.has(id)) levels.set(id, value)
       continue
     }
     const descriptor = record(value)
     if (descriptor === undefined || descriptor.supported === false) continue
-    const id = listingText(descriptor.effort)
-    if (id === undefined) continue
-    const wire = listingText(descriptor.value, descriptor.wire, descriptor.wire_value) ?? id
+    const rawId = listingText(descriptor.effort)
+    if (rawId === undefined) continue
+    const id = canonicalLevelId(rawId)
+    const wire = listingText(descriptor.value, descriptor.wire, descriptor.wire_value) ?? rawId
     if (!levels.has(id)) levels.set(id, wire)
   }
+  return { levels, declared: true }
+}
+
+/**
+ * Read `reasoning_options`: an array of option descriptors. An `effort` option
+ * carries its selectable values in disclosure order; a `toggle` option means
+ * reasoning can be turned off without a wire token (canonical `off` with an
+ * empty spelling) unless an effort value already names the off token (`none`).
+ * Unknown option shapes are ignored without discarding a declared ladder.
+ */
+function listedReasoningOptions(raw: unknown): ListedLevels | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const levels = new Map<string, string>()
+  let declared = false
+  let toggle = false
+  for (const value of raw) {
+    const option = record(value)
+    if (option === undefined) continue
+    if (Array.isArray(option.values)) {
+      declared = true
+      for (const candidate of option.values) {
+        if (typeof candidate !== 'string' || candidate.length === 0) continue
+        const id = canonicalLevelId(candidate)
+        if (!levels.has(id)) levels.set(id, candidate)
+      }
+    } else if (option.type === 'toggle') {
+      declared = true
+      toggle = true
+    }
+  }
+  if (!declared) return undefined
+  if (toggle && !levels.has('off')) levels.set('off', '')
   return { levels, declared: true }
 }
 
@@ -383,10 +429,19 @@ function reasoningLevels(entry: ListingEntry, capabilities: Readonly<Record<stri
   const supportedLevels = listedLevels(entry.supported_reasoning_levels)
   if (supportedLevels !== undefined) found.push(supportedLevels)
 
+  const reasoningOptions = listedReasoningOptions(entry.reasoning_options)
+  if (reasoningOptions !== undefined) found.push(reasoningOptions)
+  const capabilityOptions = listedReasoningOptions(capabilities?.reasoning_options)
+  if (capabilityOptions !== undefined) found.push(capabilityOptions)
+
   const reasoning = record(entry.reasoning)
   if (reasoning !== undefined) {
     const explicit = listedLevels(reasoning.efforts ?? reasoning.levels ?? reasoning.values)
+    const supported = Array.isArray(reasoning.supported_efforts)
+      ? listedEffortArray(reasoning.supported_efforts)
+      : undefined
     if (explicit !== undefined) found.push(explicit)
+    else if (supported !== undefined) found.push(supported)
     else {
       // A `reasoning` object may be a bare level map, optionally beside its
       // own status marker; metadata-shaped objects (OpenRouter's
@@ -454,6 +509,11 @@ function listedReasoning(
   if (capabilityTags !== undefined && (capabilityTags.has('thinking') || capabilityTags.has('reasoning'))) {
     return true
   }
+  if (listedReasoningOptions(entry.reasoning_options) !== undefined) return true
+  const reasoning = record(entry.reasoning)
+  if (reasoning !== undefined
+    && (Array.isArray(reasoning.supported_efforts) || Array.isArray(reasoning.efforts)
+      || Array.isArray(reasoning.levels))) return true
   if (!Array.isArray(entry.supported_parameters)) return undefined
   return entry.supported_parameters.includes('reasoning')
 }

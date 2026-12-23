@@ -61,6 +61,9 @@ import {
   HarnessError,
   IDLE_TIMEOUT_CODE,
   INVALID_CREDENTIAL_CODE,
+  isPlanPeriodQuotaExceededError,
+  PLAN_QUOTA_COOLDOWN_MS,
+  QUOTA_EXCEEDED_CODE,
   STREAM_CLOSED_CODE,
 } from './error.ts'
 import type { LlmFailureCode } from './error.ts'
@@ -442,6 +445,7 @@ const CHAIN_ESCALATION_CODES: ReadonlySet<string> = new Set([
  */
 const CHAIN_PROVIDER_SKIP_CODES: ReadonlySet<string> = new Set([
   'AUTH',
+  ENTITLEMENT_GATED_CODE,
   FREE_TIER_GATED_CODE,
 ])
 
@@ -771,9 +775,26 @@ function retryAfterHintOf(failure: LlmFailure): { delayMs: number; source: strin
   const pool = failure.pool
   if (pool === undefined || pool.resetAt === undefined) return undefined
   if (pool.category !== 'quota' && pool.category !== 'rate_limit') return undefined
+  // A billing-period allowance cooldown is a local default, not a provider
+  // reset instant: it must not become a park target or a claimed reset time.
+  if (isPlanPeriodQuotaFailure(failure)) return undefined
   const delayMs = pool.resetAt - Date.now()
   if (!Number.isFinite(delayMs) || delayMs <= 0) return undefined
   return { delayMs, source: `pool:${pool.category}` }
+}
+
+/**
+ * Whether one failure is a billing-period plan allowance exhaustion: the
+ * shared wording matched on a quota failure (a direct quota code or a pooled
+ * exhaustion whose dominant category is quota).
+ * @param failure - classified attempt failure.
+ * @returns true when the allowance resets only at the next billing boundary.
+ */
+function isPlanPeriodQuotaFailure(failure: LlmFailure): boolean {
+  if (!isPlanPeriodQuotaExceededError(failure.message)) return false
+  return failure.code === QUOTA_EXCEEDED_CODE
+    || failure.code === ACCOUNT_QUOTA_EXCEEDED_CODE
+    || failure.pool?.category === 'quota'
 }
 
 /** Spread-ready retry hint fields for an attempt record or chain failure. */
@@ -2469,10 +2490,16 @@ export class LlmRuntime extends TypertRemoteService {
     const code = report.code ?? report.category?.toUpperCase()
     const category = report.category ?? (code === undefined ? undefined : routeHealthClassOf(code, report.poolCategory))
     if (category === undefined || code === undefined) return undefined
+    // A billing-period plan allowance resets at an unstated boundary, so its
+    // cooldown is a long local default rather than a fabricated provider reset.
+    const planPeriodQuota = category === 'quota'
+      && report.message !== undefined
+      && isPlanPeriodQuotaExceededError(report.message)
     this.health.recordCategory(report.provider, report.model, category, {
       code,
       ...(report.providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs: report.providerRetryAfterMs }),
       ...(report.resetAt === undefined ? {} : { resetAt: report.resetAt }),
+      ...(planPeriodQuota ? { cooldownMs: PLAN_QUOTA_COOLDOWN_MS } : {}),
     })
     const entry = this.health.snapshot().find(row => row.provider === report.provider && row.model === report.model)
     this.publishRouteHealth()
@@ -2484,7 +2511,7 @@ export class LlmRuntime extends TypertRemoteService {
       ...(report.message === undefined ? {} : { message: report.message }),
       ...(report.resetAt !== undefined
         ? { resetAt: report.resetAt }
-        : entry === undefined ? {} : { resetAt: entry.coolingUntil }),
+        : planPeriodQuota || entry === undefined ? {} : { resetAt: entry.coolingUntil }),
       ...(report.providerRetryAfterMs === undefined ? {} : { retryAfterMs: report.providerRetryAfterMs }),
       ...(report.chain === undefined ? {} : { chain: report.chain }),
     })
@@ -2744,7 +2771,8 @@ export class LlmRuntime extends TypertRemoteService {
           category: failed.category,
           ...(failed.errors === undefined ? {} : { errors: failed.errors }),
         }
-        if (failed.category === 'invalid' || failed.category === 'auth' || failed.category === 'subscription') {
+        const planPeriodQuota = failed.failure !== undefined && isPlanPeriodQuotaFailure(failed.failure)
+        if (failed.category === 'invalid' || failed.category === 'auth' || failed.category === 'subscription' || planPeriodQuota) {
           permanent.add(key)
         }
         if (failed.failure !== undefined) {
@@ -3114,7 +3142,7 @@ export class LlmRuntime extends TypertRemoteService {
           permanentLinks.add(`${link.provider}/${link.model}`)
           recovery.permanent.add(linkRouteKey(link))
         }
-        if (CHAIN_PROVIDER_SKIP_CODES.has(failure.code)) {
+        if (CHAIN_PROVIDER_SKIP_CODES.has(failure.code) || isPlanPeriodQuotaFailure(failure)) {
           skippedProviders.add(link.provider)
           permanentProviders.add(link.provider)
         }
@@ -3275,6 +3303,8 @@ export class LlmRuntime extends TypertRemoteService {
   ): boolean {
     if (CHAIN_TERMINAL_CODES.has(failure.code)) return false
     if (category === 'invalid' || category === 'auth' || category === 'subscription') return false
+    // A billing-period allowance cannot recover on a local retry pass.
+    if (isPlanPeriodQuotaFailure(failure)) return false
     if (CHAIN_TRANSIENT_CODES.has(failure.code)) return true
     if (failure.code === IDLE_TIMEOUT_CODE) return true
     if (/^HTTP_5\d\d$/u.test(failure.code)) return true

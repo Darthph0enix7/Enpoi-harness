@@ -1679,3 +1679,159 @@ it.each([
   expect(JSON.stringify(server.requests[0])).toContain(`${expected.width}x${expected.height}`)
   expect(ref).toMatchObject({ width: 1146, height: 3657 })
 })
+
+describe('Vercel Token Pass through the real pi-ai adapter path', () => {
+  const TOKEN_PASS_MODELS: LlmPiAi.PiAiModelProfile[] = [
+    {
+      id: 'zai/glm-5.3',
+      name: 'GLM 5.3',
+      contextWindow: 1_000_000,
+      maxTokens: 131_072,
+      input: ['text'],
+      reasoning: true,
+      reasoningEfforts: { low: 'low', high: 'high', max: 'max' },
+    },
+    {
+      id: 'deepseek/deepseek-v4.1-flash',
+      name: 'DeepSeek V4.1 Flash',
+      contextWindow: 1_048_576,
+      maxTokens: 32_768,
+      input: ['text', 'image'],
+      reasoning: true,
+      reasoningEfforts: { off: 'none', low: 'low', high: 'high', max: 'max' },
+    },
+  ]
+
+  async function tokenPassContext(baseURL: string): Promise<Context> {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(LlmPiAi, {
+      providers: {
+        'vercel-token-pass': {
+          apiKeyEnv: 'PI_TEST_KEY',
+          api: 'openai-completions',
+          baseURL: `${baseURL}/v1`,
+          compat: { vercelGatewayRouting: { only: ['token-pass'] } },
+          models: TOKEN_PASS_MODELS,
+        },
+      },
+    })
+    return ctx
+  }
+
+  it('uses the Retry-After header from a 429 5-hour limit as the exact reset window', async () => {
+    const server = await mockServer([{
+      status: 429,
+      headers: { 'retry-after': '18000' },
+      body: JSON.stringify({
+        error: {
+          message: 'Your Vercel Token Pass 5-hour limit is used up. Resets at 2026-12-23T17:00:00Z.',
+          type: 'rate_limit_exceeded',
+        },
+      }),
+    }])
+    const ctx = await tokenPassContext(server.url)
+    const result = await assemble(ctx, { provider: 'vercel-token-pass', model: 'zai/glm-5.3', messages: [] })
+    expect(result.finish).toMatchObject({
+      kind: 'error',
+      failure: {
+        code: 'QUOTA',
+        status: 429,
+        providerRetryAfterMs: 18_000_000,
+        providerRetryAfterSource: 'retry-after',
+      },
+    })
+  })
+
+  it('parses the UTC reset instant in a 429 5-hour limit when Retry-After is absent', async () => {
+    const reset = new Date(Date.now() + 2 * 60 * 60_000)
+    reset.setUTCSeconds(0, 0)
+    const server = await mockServer([{
+      status: 429,
+      body: JSON.stringify({
+        error: {
+          message: `Your Vercel Token Pass 5-hour limit is used up. Resets at ${reset.toISOString()}.`,
+          type: 'rate_limit_exceeded',
+        },
+      }),
+    }])
+    const ctx = await tokenPassContext(server.url)
+    const result = await assemble(ctx, { provider: 'vercel-token-pass', model: 'zai/glm-5.3', messages: [] })
+    expect(result.finish).toMatchObject({
+      kind: 'error',
+      failure: { code: 'QUOTA', status: 429, providerRetryAfterSource: 'message:reset-time' },
+    })
+    if (result.finish.kind !== 'error') throw new Error('expected error')
+    expect(result.finish.failure.providerRetryAfterMs).toBeGreaterThan(60 * 60_000)
+    expect(result.finish.failure.providerRetryAfterMs).toBeLessThanOrEqual(2 * 60 * 60_000)
+  })
+
+  it('reports a 403 monthly allowance failure as quota with a clear monthly message', async () => {
+    const server = await mockServer([{
+      status: 403,
+      body: JSON.stringify({
+        error: {
+          message: 'Your Vercel Token Pass credits are used up until your next billing cycle.',
+          type: 'no_providers_available',
+        },
+      }),
+    }])
+    const ctx = await tokenPassContext(server.url)
+    const result = await assemble(ctx, { provider: 'vercel-token-pass', model: 'zai/glm-5.3', messages: [] })
+    expect(result.finish).toMatchObject({ kind: 'error', failure: { code: 'QUOTA', status: 403 } })
+    if (result.finish.kind !== 'error') throw new Error('expected error')
+    expect(result.finish.failure.message).toContain('Your Vercel Token Pass credits are used up until your next billing cycle.')
+    expect(result.finish.failure.message).toContain('usage allowance for this billing period is used up')
+  })
+
+  it.each([
+    'This API key is scoped to Vercel Token Pass and can only be used with Token Pass models.',
+    'This request requires an active Vercel Token Pass.',
+  ])('classifies a 403 no-pass/scoped-key refusal as entitlement: %s', async (message) => {
+    const server = await mockServer([{
+      status: 403,
+      body: JSON.stringify({ error: { message, type: 'no_providers_available' } }),
+    }])
+    const ctx = await tokenPassContext(server.url)
+    const result = await assemble(ctx, { provider: 'vercel-token-pass', model: 'zai/glm-5.3', messages: [] })
+    expect(result.finish).toMatchObject({ kind: 'error', failure: { code: 'ENTITLEMENT_GATED', status: 403 } })
+    if (result.finish.kind !== 'error') throw new Error('expected error')
+    expect(result.finish.failure.message).toContain(message)
+    expect(result.finish.failure.message).toContain('plan does not include')
+  })
+
+  it('reaches the picker ladder and sends the selected effort plus provider lock on the wire', async () => {
+    const server = await mockServer([{ events: textEvents }, { events: textEvents }, { events: textEvents }])
+    const ctx = await tokenPassContext(server.url)
+
+    await expect(ctx.llm.resolveModelInfo('vercel-token-pass', 'zai/glm-5.3')).resolves.toMatchObject({
+      reasoning: { efforts: [{ id: 'low' }, { id: 'high' }, { id: 'max' }] },
+    })
+    await expect(ctx.llm.resolveModelInfo('vercel-token-pass', 'deepseek/deepseek-v4.1-flash')).resolves.toMatchObject({
+      reasoning: { efforts: [{ id: 'off' }, { id: 'low' }, { id: 'high' }, { id: 'max' }] },
+    })
+
+    await assemble(ctx, {
+      provider: 'vercel-token-pass',
+      model: 'zai/glm-5.3',
+      reasoningEffort: brandString<ReasoningEffortId>('max'),
+      messages: [],
+    })
+    expect(server.requests[0]).toMatchObject({
+      model: 'zai/glm-5.3',
+      reasoning_effort: 'max',
+      providerOptions: { gateway: { only: ['token-pass'] } },
+    })
+
+    await assemble(ctx, {
+      provider: 'vercel-token-pass',
+      model: 'deepseek/deepseek-v4.1-flash',
+      reasoningEffort: brandString<ReasoningEffortId>('off'),
+      messages: [],
+    })
+    expect(server.requests[1]).toMatchObject({
+      reasoning_effort: 'none',
+      providerOptions: { gateway: { only: ['token-pass'] } },
+    })
+  })
+})

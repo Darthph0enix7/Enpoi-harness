@@ -297,7 +297,7 @@ describe('reasoning ladders', () => {
     expect(listingCapabilities({})).toEqual({})
   })
 
-  it('reads a bare reasoning map but treats metadata-shaped reasoning objects as claims only', () => {
+  it('reads a bare reasoning map and a supported_efforts ladder published beside its metadata', () => {
     expect(listingCapabilities({ reasoning: { low: 'low', high: 'high' } })).toEqual({
       reasoningEfforts: { low: 'low', high: 'high' },
     })
@@ -307,7 +307,67 @@ describe('reasoning ladders', () => {
         supported_efforts: ['low', 'high'],
         default_effort: 'high',
       },
-    })).toEqual({})
+    })).toEqual({
+      reasoning: true,
+      reasoningEfforts: { low: 'low', high: 'high' },
+    })
+  })
+
+  it('reads Vercel Token Pass reasoning_options, mapping none to the canonical off wire value', () => {
+    const row = {
+      id: 'zai/glm-5.3',
+      context_window: 1000000,
+      max_tokens: 1000000,
+      modalities: { input: ['text'], output: ['text'] },
+      supported_parameters: ['max_tokens', 'tools', 'reasoning'],
+      reasoning_options: [{ type: 'effort', values: ['low', 'high', 'max'] }],
+    }
+    expect(listingCapabilities(row)).toEqual({
+      contextWindow: 1000000,
+      maxTokens: 1000000,
+      inputModalities: ['text'],
+      tools: true,
+      reasoning: true,
+      reasoningEfforts: { low: 'low', high: 'high', max: 'max' },
+    })
+    expect(listingCapabilities({
+      id: 'deepseek/deepseek-v4.1-flash',
+      context_window: 1048576,
+      max_tokens: 32768,
+      modalities: { input: ['text', 'image', 'pdf'] },
+      supported_parameters: ['tools', 'reasoning'],
+      reasoning_options: [
+        { type: 'toggle' },
+        { type: 'effort', values: ['none', 'low', 'high', 'max'] },
+      ],
+    })).toMatchObject({
+      reasoning: true,
+      reasoningEfforts: { off: 'none', low: 'low', high: 'high', max: 'max' },
+    })
+    expect(listingCapabilities({
+      id: 'amazon/ergo-1.0',
+      reasoning_options: [{ type: 'effort', values: ['low', 'medium', 'high', 'xhigh', 'max'] }],
+    })).toEqual({
+      reasoning: true,
+      reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    })
+  })
+
+  it('reads the /endpoints reasoning.supported_efforts ladder and a toggle-only option', () => {
+    expect(listingCapabilities({
+      id: 'deepseek/deepseek-v4.1-flash',
+      reasoning: { mandatory: false, supported_efforts: ['none', 'low', 'high', 'max'] },
+    })).toEqual({
+      reasoning: true,
+      reasoningEfforts: { off: 'none', low: 'low', high: 'high', max: 'max' },
+    })
+    expect(listingCapabilities({
+      id: 'toggle-only',
+      reasoning_options: [{ type: 'toggle' }],
+    })).toEqual({
+      reasoning: true,
+      reasoningEfforts: { off: '' },
+    })
   })
 
   it('keeps Gemini low/high and Claude max as exact separate ladders', () => {

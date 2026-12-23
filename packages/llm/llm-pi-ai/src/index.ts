@@ -82,6 +82,7 @@ import { assertServiceable, Config, resolveProfiles } from './config.ts'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { discoverModels } from './discovery.ts'
 import type { StoredModelDiscoveryProfile } from './discovery.ts'
+import { hasVercelCreditsProbe, probePlanUsage, type PlanUsageQuota } from './plan-usage.ts'
 import { discoveredModelsStamp } from './discovered.ts'
 import { registerPiAiFlows } from './login.ts'
 import { PoolEngine } from './pool.ts'
@@ -406,11 +407,57 @@ export function apply(ctx: Context, config: Config): void {
     () => storedDiscoveryProfile(request.provider),
     { timeoutMs: config.modelDiscoveryTimeoutMs, maxResponseBytes: config.modelDiscoveryMaxResponseBytes },
   ))
+  // Plan usage is a remote vendor read, cached briefly so the status poll
+  // (Web/TUI every 15 s) does not hammer the credits endpoint.
+  const planUsageCache = new Map<string, { at: number; value: PlanUsageQuota | undefined }>()
+  const PLAN_USAGE_TTL_MS = 60_000
+  const planUsageOf = async (provider: string, profile: ResolvedPiAiProviderProfile): Promise<PlanUsageQuota | undefined> => {
+    if (!hasVercelCreditsProbe(profile)) return undefined
+    const baseURL = profile.baseURL
+    if (baseURL === undefined || baseURL.length === 0) return undefined
+    const cacheKey = `${provider}\u0000${baseURL}`
+    const cached = planUsageCache.get(cacheKey)
+    const now = Date.now()
+    if (cached !== undefined && now - cached.at < PLAN_USAGE_TTL_MS) return cached.value
+    const ref = profile.pool?.identities.find(identity => identity.enabled !== false)?.credentialRef
+      ?? profile.apiKeyEnv
+    let value: PlanUsageQuota | undefined
+    if (ref !== undefined) {
+      const apiKey = await resolveCredential(ref)
+      if (apiKey !== undefined) {
+        try {
+          value = await probePlanUsage({
+            baseURL,
+            apiKey,
+            ...profile.headers === undefined ? {} : { headers: profile.headers },
+          })
+        } catch {
+          value = undefined
+        }
+      }
+    }
+    planUsageCache.set(cacheKey, { at: now, value })
+    return value
+  }
   ctx.llm.registerPoolOperations(settingsNs, {
     async status(provider: string) {
       const profile = profiles().get(provider)
       await poolEngine.hydrate(provider)
-      return poolEngine.identitiesStatus(provider, profile?.pool?.identities ?? [])
+      const rows = poolEngine.identitiesStatus(provider, profile?.pool?.identities ?? [])
+      if (profile === undefined) return rows
+      const usage = await planUsageOf(provider, profile)
+      if (usage === undefined) return rows
+      if (rows.length === 0) {
+        return [{
+          id: provider,
+          credentialRef: String(profile.apiKeyEnv ?? ''),
+          cooldownUntil: 0,
+          consecutiveFailures: 0,
+          state: 'ready' as const,
+          quota: usage,
+        }]
+      }
+      return rows.map(row => ({ ...row, quota: { ...row.quota, ...usage } }))
     },
     async resetCooldown(provider: string, identityId?: string) {
       poolEngine.resetCooldown(provider, identityId)

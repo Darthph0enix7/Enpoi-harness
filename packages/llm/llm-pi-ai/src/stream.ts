@@ -13,9 +13,9 @@ import {
   STREAM_CLOSED_CODE, CONTEXT_WINDOW_EXCEEDED_CODE, EMPTY_RESPONSE_CODE, ENTITLEMENT_GATED_CODE,
   ENTITLEMENT_GATED_EXPLANATION, FREE_TIER_GATED_CODE, FREE_TIER_GATED_EXPLANATION,
   isContextWindowExceededError, isCredentialExpiredError, isEntitlementGatedError,
-  isFreeTierGatedError, isModelUnavailableError, isQuotaExceededError,
-  isSubscriptionEndedError, LlmError, parseProviderRetryAfterHint,
-  POLICY_REFUSAL_CODE, QUOTA_EXCEEDED_CODE,
+  isFreeTierGatedError, isModelUnavailableError, isPlanPeriodQuotaExceededError,
+  isQuotaExceededError, isSubscriptionEndedError, LlmError, parseProviderRetryAfterHint,
+  PLAN_QUOTA_EXPLANATION, POLICY_REFUSAL_CODE, QUOTA_EXCEEDED_CODE,
 } from '@deepseek-ai/dsh-llm'
 import type { FinishReason, StreamChunk, TokenUsage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { isContextOverflow } from '@earendil-works/pi-ai/utils/overflow'
@@ -329,15 +329,21 @@ function envelopeRefusal(text: string): boolean {
 /**
  * Resolve the provider reset hint for one terminal error.
  *
- * The body envelope wins when both sources carry a hint: it belongs to the
+ * A structured body envelope wins when it carries a hint: it belongs to the
  * exact failed attempt and gateways put their own queue delay in
- * `retry_after_ms`, while `Retry-After` may be stamped by an intermediary that
- * is not the principal enforcing the limit. The captured header is the
- * fallback for a hint the body does not repeat; the core parser interprets both.
+ * `retry_after_ms`. Next comes the captured HTTP header (`Retry-After` and the
+ * rate-limit reset headers), which gives the exact window in seconds and is
+ * preferred over a reset time parsed from prose. The flattened message text is
+ * the final fallback for providers that state `Resets in ...` or a UTC instant
+ * in the error sentence itself.
  */
 function providerResetHint(text: string, facts: HttpResponseFacts | undefined): ReturnType<typeof parseProviderRetryAfterHint> {
-  return parseProviderRetryAfterHint({ message: text, headers: facts?.resetHeaders })
-    ?? parseProviderRetryAfterHint({ retryAfterHeader: facts?.retryAfterHeader })
+  return parseProviderRetryAfterHint({ body: text })
+    ?? parseProviderRetryAfterHint({
+      retryAfterHeader: facts?.retryAfterHeader,
+      headers: facts?.resetHeaders,
+    })
+    ?? parseProviderRetryAfterHint({ message: text })
 }
 
 /**
@@ -454,7 +460,9 @@ export function mapStopReason(
         ? `${text} — ${FREE_TIER_GATED_EXPLANATION}`
         : code === ENTITLEMENT_GATED_CODE
           ? `${text} — ${ENTITLEMENT_GATED_EXPLANATION}`
-          : detail ?? text
+          : code === QUOTA_EXCEEDED_CODE && isPlanPeriodQuotaExceededError(text)
+            ? `${text} — ${PLAN_QUOTA_EXPLANATION}`
+            : detail ?? text
       // pi-ai flattens a pre-stream HTTP failure to text, so the response body
       // becomes the message envelope here; the captured header is the only
       // remaining source for a `Retry-After` the SDK consumed.

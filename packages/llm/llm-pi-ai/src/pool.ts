@@ -25,8 +25,11 @@ import {
   isEntitlementGatedError,
   isFreeTierGatedError,
   isModelUnavailableError,
+  isPlanPeriodQuotaExceededError,
   isSubscriptionEndedError,
+  PLAN_QUOTA_COOLDOWN_MS,
   POLICY_REFUSAL_CODE,
+  resetTimeTextMs,
   resetsInTextMs,
 } from '@deepseek-ai/dsh-llm'
 import type {
@@ -342,8 +345,9 @@ function ruleMatches(compiled: CompiledRule, message: string): boolean {
  */
 export function parseResetMs(message: string): number | undefined {
   // Shared with the provider-retry parser (and the harness reset display) so
-  // every seat reads the same "Resets in …" phrase identically.
-  const parsed = resetsInTextMs(message)
+  // every seat reads the same "Resets in …" phrase and UTC reset instant
+  // identically.
+  const parsed = resetsInTextMs(message) ?? resetTimeTextMs(message)
   return parsed === undefined ? undefined : Math.min(Math.max(parsed, 30_000), 24 * 3600_000)
 }
 
@@ -925,6 +929,10 @@ export class PoolEngine {
       const hint = rawHint !== undefined && Number.isFinite(rawHint) && rawHint > 0 ? rawHint : undefined
       if (hint !== undefined) {
         cooldownMs = Math.min(Math.max(hint, 30_000), 24 * 3600_000)
+      } else if (isPlanPeriodQuotaExceededError(message)) {
+        // A billing-period allowance resets at an unstated boundary: park the
+        // credential for the long default instead of the 30 s reply-retry window.
+        cooldownMs = Math.max(cooldownMs, PLAN_QUOTA_COOLDOWN_MS)
       }
     }
     if (DEAD_BACKOFF_CLASSES.has(failureClass) && sameClassFailures > 1) {

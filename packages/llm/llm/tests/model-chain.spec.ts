@@ -2883,6 +2883,98 @@ describe('model-group failover', () => {
     expect(chunks).toStrictEqual(SCRIPT)
   })
 
+  it('skips the rest of a provider after an entitlement gate', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const gated = new FailingAdapter(new LlmError(
+      '403 This API key is scoped to Vercel Token Pass and can only be used with Token Pass models.',
+      ENTITLEMENT_GATED_CODE,
+    ))
+    const answering = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['chain-a'], gated)
+    ctx.llm.registerAdapter(['chain-b'], answering)
+    provideChains(ctx, id => id === 'entitled-route'
+      ? group('entitled-route', ['chain-a', 'm-a'], ['chain-a', 'm-a2'], ['chain-b', 'm-b'])
+      : undefined)
+    const stderr = captureStderr()
+
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'chain-a',
+      model: 'm-a',
+      chain: 'entitled-route',
+      messages: [],
+    }))
+
+    expect(chunks).toEqual(answeredBy('chain-b', 'm-b'))
+    expect(gated.calls).toHaveLength(1)
+    expect(stderr.text()).toContain('link 1 chain-a/m-a → RETRYABLE (ENTITLEMENT_GATED) → link 3 chain-b/m-b')
+  })
+
+  it('moves a 5-hour limit to the next member immediately and cools the route until its reset', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    const limited = new FailingAdapter(new LlmError(
+      '429 Your Vercel Token Pass 5-hour limit is used up. Resets at 2026-12-23T17:00:00Z.',
+      'QUOTA',
+      { status: 429, providerRetryAfterMs: 18_000_000, providerRetryAfterSource: 'retry-after' },
+    ))
+    const answering = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['limited-route'], limited)
+    ctx.llm.registerAdapter(['backup-route'], answering)
+    provideChains(ctx, id => id === 'five-hour'
+      ? group('five-hour', ['limited-route', 'm-a'], ['backup-route', 'm-b'])
+      : undefined)
+    captureStderr()
+
+    const before = Date.now()
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'limited-route',
+      model: 'm-a',
+      chain: 'five-hour',
+      messages: [],
+    }))
+
+    expect(chunks).toEqual(answeredBy('backup-route', 'm-b'))
+    expect(limited.calls).toHaveLength(1)
+    expect(answering.calls).toHaveLength(1)
+    const cooling = ctx.llm.routeHealth().find(entry => entry.provider === 'limited-route' && entry.model === 'm-a')
+    expect(cooling).toMatchObject({ class: 'quota', code: 'QUOTA' })
+    expect(cooling!.coolingUntil - before).toBeGreaterThanOrEqual(18_000_000 - 1_000)
+    expect(cooling!.coolingUntil - before).toBeLessThanOrEqual(18_000_000 + 1_000)
+  })
+
+  it('moves a monthly plan allowance failure on without retrying the same route and cools it long', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const monthly = new LlmError(
+      '403 {"error":{"message":"Your Vercel Token Pass credits are used up until your next billing cycle.","type":"no_providers_available"}}',
+      'QUOTA',
+    )
+    const failing = new FailingAdapter(monthly)
+    const answering = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['plan-route'], failing)
+    ctx.llm.registerAdapter(['backup-route'], answering)
+    provideChains(ctx, id => id === 'monthly-plan'
+      ? group('monthly-plan', ['plan-route', 'm-a'], ['plan-route', 'm-a2'], ['backup-route', 'm-b'])
+      : undefined)
+    captureStderr()
+
+    const before = Date.now()
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'plan-route',
+      model: 'm-a',
+      chain: 'monthly-plan',
+      messages: [],
+    }))
+
+    // The group moves to the next provider, never another model on the same exhausted route.
+    expect(chunks).toEqual(answeredBy('backup-route', 'm-b'))
+    expect(failing.calls).toHaveLength(1)
+    const cooling = ctx.llm.routeHealth().find(entry => entry.provider === 'plan-route' && entry.model === 'm-a')
+    expect(cooling).toMatchObject({ class: 'quota', code: 'QUOTA' })
+    expect(cooling!.coolingUntil - before).toBeGreaterThanOrEqual(6 * 3600_000 - 1_000)
+  })
+
   it('escalates an identity entitlement gate to the next chain link', async () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
