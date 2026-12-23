@@ -3448,6 +3448,15 @@ describe('prepared group effort and unresolved group', () => {
     } as never)
     expect(unresolved.config.reasoningEffort).toBe('standard')
     expect(unresolved.adapterDefaults.reasoningEffort).toBe(true)
+    // An effort this member does offer survives an unresolved group.
+    const offered = await ctx.llm.prepareCall({
+      provider: 'chain-a',
+      model: 'm-a',
+      reasoningEffort: ReasoningEffortId('standard'),
+      chain: 'missing-group',
+    } as never)
+    expect(offered.config.reasoningEffort).toBe('standard')
+    expect(offered.adapterDefaults.reasoningEffort).toBeUndefined()
     // A concrete single model without a chain still rejects clearly.
     await expect(ctx.llm.prepareCall({
       provider: 'chain-a',

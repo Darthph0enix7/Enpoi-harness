@@ -543,6 +543,36 @@ describe('group-only selection rescue', () => {
     expect(agent.model.current()).toMatchObject({ provider: 'mock', model: 'beta', chain: 'free' })
   })
 
+  it('keeps the group-only selection while a declared group is still loading', async () => {
+    const adapter = new DeadRouteAdapter([textResponse('ok')], new Set(['alpha']))
+    const ctx = await harness(adapter)
+    // A selector group resolves no links until the catalogue loads, but it is declared.
+    ctx.provide('modelChains', {
+      resolve: () => undefined,
+      declared: (id: string) => id === 'free',
+    } satisfies ModelChainResolver)
+    const { agent } = await ctx.agents.create({
+      sessionId: SessionId('group-rescue-loading'),
+      agentOptions: {
+        provider: 'mock',
+        model: 'beta',
+        chain: 'free',
+        resolveGroupHead: () => ({ provider: 'mock', model: 'alpha' }),
+      },
+      setup: (_ctx, created) => {
+        created.model.select({ provider: '', model: '', chain: 'free' })
+      },
+    })
+    send(agent)
+    await agent.whenIdle()
+    const events = agent.session.snapshotEvents()
+    expect(events.find(event => event.type === 'request/header')).toMatchObject({
+      data: { header: { config: { provider: 'mock', model: 'beta' } } },
+    })
+    const selections = events.filter(event => event.type === 'model/selection')
+    expect(selections.at(-1)?.data).toEqual({ provider: '', model: '', chain: 'free' })
+  })
+
   it('records the concrete fallback route when the group itself is empty', async () => {
     const adapter = new DeadRouteAdapter([textResponse('ok')], new Set(['alpha']))
     const ctx = await harness(adapter)

@@ -2073,18 +2073,16 @@ export class LlmRuntime extends TypertRemoteService {
     if (chainId !== undefined) {
       // Resolve the group once for this prepare/stream pair. Any request
       // carrying a chain never fails because of an effort: an unsupported
-      // operator effort falls back to the member default, and an unresolved
-      // group (cold start, deleted or empty) also uses the member default.
+      // operator effort falls back to the link effort or the member default,
+      // also while the group is unresolved (cold start, deleted or empty).
       resolvedChain = await this.resolveChain(chainId, signal)
       const linkEffort = resolvedChain?.links.find(candidate =>
         candidate.provider === provider && candidate.model === model)?.effort
-      const chosen = resolvedChain === undefined
-        ? undefined
-        : chooseMemberEffort(
-          proposed.reasoningEffort,
-          linkEffort === undefined ? undefined : ReasoningEffortId(linkEffort),
-          modelInfo.reasoning,
-        )
+      const chosen = chooseMemberEffort(
+        proposed.reasoningEffort,
+        linkEffort === undefined ? undefined : ReasoningEffortId(linkEffort),
+        modelInfo.reasoning,
+      )
       const { reasoningEffort: _proposedEffort, ...withoutEffort } = proposed
       proposedForResolve = chosen === undefined ? withoutEffort : { ...withoutEffort, reasoningEffort: chosen }
       chainEffortFromOperator = proposed.reasoningEffort !== undefined && chosen === proposed.reasoningEffort

@@ -1201,19 +1201,20 @@ export class ReactLoopAgent implements Agent {
   ): void {
     const durable = this.model.recordedSelection()
     // A group-only selection is never replaced by the member that happened to
-    // answer or by the link this step fell back to. While the group still has
-    // members the durable intent stays group-only; only a group that is gone
-    // or empty records the concrete fallback route (without the dead chain).
+    // answer or by the link this step fell back to. While the group has members
+    // or is still declared (its catalogue may be loading) the durable intent
+    // stays group-only; only a group that is gone records the concrete fallback
+    // route (without the dead chain).
     if (durable !== null && isGroupOnlySelection(durable)) {
-      let hasMembers = false
+      let groupExists = false
       try {
         const service = this.ctx.get('modelChains') as ModelChainResolver | undefined
-        const resolved = service?.resolve?.(durable.chain)
-        hasMembers = (resolved?.links?.length ?? 0) > 0
+        groupExists = (service?.resolve(durable.chain)?.links.length ?? 0) > 0
+          || service?.declared?.(durable.chain) === true
       } catch {
-        hasMembers = false
+        groupExists = false
       }
-      if (hasMembers) return
+      if (groupExists) return
       if (config.provider === '' || config.model === '') return
       const fallbackEffort = preparedCall.adapterDefaults.reasoningEffort === true
         ? undefined

@@ -1167,6 +1167,13 @@ export interface ModelChainResolver {
    * @returns the ordered group, or `undefined` when it stays empty.
    */
   resolveWhenReady?(id: string, options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<ResolvedModelChain | undefined>
+  /**
+   * Whether an id names a declared, enabled group even when it resolves no
+   * links right now, such as a selector group whose catalogue is still loading.
+   * @param id - group id carried by {@link GenerateOptions.chain}.
+   * @returns true for a declared, enabled group.
+   */
+  declared?(id: string): boolean
 }
 
 /** User input for one LLM request; it has no durable Session identity or source. */
