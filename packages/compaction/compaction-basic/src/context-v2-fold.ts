@@ -24,10 +24,10 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
-import { createMessage, type GenerateOptions, type Message, type TokenUsage, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { createMessage, type GenerateOptions, type Message, type ReasoningEffortId, type TokenUsage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import type { CompartmentRecord, KeeperBlockVersion, LedgerEntry } from '@deepseek-ai/dsh-context-store'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { Session, SessionEvent, SessionSeq } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent, SessionEventInput, SessionEventMap, SessionEventType, SessionSeq } from '@deepseek-ai/dsh-session'
 import { deriveEventMessage } from '@deepseek-ai/dsh-session/surface'
 import { estimateToolsTokens } from '@deepseek-ai/dsh-token-meter/estimate'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -242,6 +242,8 @@ export interface KeeperRouteResolution {
   readonly links: ReadonlyArray<{ readonly provider: string; readonly model: string; readonly effort?: string }>
   /** Group id the configured or summariser seat named, when one did. */
   readonly chain?: string
+  /** Owner-chosen effort for the summariser seat; the runtime applies it per member. */
+  readonly operatorEffort?: string
 }
 
 /**
@@ -355,6 +357,93 @@ interface AppliedFold {
   appliedAt: number
   /** Rows materialized by the deterministic apply, keyed by chunk index. */
   rows: Map<number, CompartmentRecord>
+}
+
+const BATCH_SURFACE_TYPES = new Set<string>([
+  'system/message', 'user/message', 'developer/message', 'assistant/message', 'tool/result',
+])
+
+/**
+ * One all-or-nothing fold transaction: every event is built and validated as a
+ * batch before Session.append commits the whole sequence together. While the
+ * batch is pending, its synthetic events answer surface reads (tier merge) so
+ * planning sees the surface the batch will publish.
+ */
+class EventBatch {
+  readonly inputs: SessionEventInput[] = []
+  private readonly synthetic = new Map<number, SessionEvent>()
+
+  constructor(
+    private readonly session: Session,
+    private readonly clock: () => number,
+  ) {}
+
+  get baseSeq(): number {
+    return Number(this.session.seq)
+  }
+
+  get nextSeq(): number {
+    return this.baseSeq + this.inputs.length
+  }
+
+  push<T extends SessionEventType>(
+    type: T,
+    data: SessionEventMap[T],
+    opts?: Record<string, unknown>,
+  ): SessionSeq {
+    const seq = this.nextSeq
+    const input = (opts === undefined ? [type, data] : [type, data, opts]) as unknown as SessionEventInput
+    this.inputs.push(input)
+    const surfaceOp = opts?.['surfaceOp']
+    const sourceEventSeqs = opts?.['sourceEventSeqs']
+    const ignorable = opts?.['ignorable']
+    const event = {
+      type,
+      seq,
+      time: this.clock(),
+      data,
+      ...(surfaceOp === undefined ? {} : { surfaceOp }),
+      ...(sourceEventSeqs === undefined ? {} : { sourceEventSeqs }),
+      ...(ignorable === true ? { ignorable: true } : {}),
+    } as unknown as SessionEvent
+    this.synthetic.set(seq, event)
+    return seq as SessionSeq
+  }
+
+  eventAt(seq: SessionSeq): SessionEvent | undefined {
+    const value = Number(seq)
+    if (value < this.baseSeq) return this.session.eventAt(seq)
+    return this.synthetic.get(value)
+  }
+
+  pendingEvents(): readonly SessionEvent[] {
+    return [...this.synthetic.values()]
+  }
+
+  surfaceNodes(): SessionSeq[] {
+    const nodes = [...this.session.surface.nodes]
+    for (const event of this.synthetic.values()) {
+      if (!BATCH_SURFACE_TYPES.has(event.type)) continue
+      const op = (event as unknown as { surfaceOp?: unknown }).surfaceOp
+      if (op === 'append') {
+        nodes.push(event.seq)
+        continue
+      }
+      if (typeof op !== 'object' || op === null) continue
+      const record = op as { op?: unknown; startSeq?: unknown; endSeq?: unknown }
+      if (record.op !== 'replace') continue
+      const start = nodes.findIndex(seq => Number(seq) === Number(record.startSeq))
+      const end = nodes.findIndex(seq => Number(seq) === Number(record.endSeq))
+      if (start < 0 || end < start) continue
+      nodes.splice(start, end - start + 1, event.seq)
+    }
+    return nodes
+  }
+
+  commit(): readonly SessionEvent[] {
+    if (this.inputs.length === 0) return []
+    return this.session.append(this.inputs)
+  }
 }
 
 /**
@@ -750,12 +839,15 @@ interface SurfaceCompartment extends MergeableCompartment {
   of: number[]
 }
 
-/** Read the live L2 compartment block from the surface, oldest first. */
-function surfaceCompartments(session: Session): SurfaceCompartment[] {
+/** Read the live L2 compartment block from one surface view, oldest first. */
+function surfaceCompartmentsOf(
+  nodes: readonly SessionSeq[],
+  eventAt: (seq: SessionSeq) => SessionEvent | undefined,
+): SurfaceCompartment[] {
   const result: SurfaceCompartment[] = []
   let compartmentIndex = 0
-  session.surface.nodes.forEach((seq) => {
-    const event = session.eventAt(seq)
+  nodes.forEach((seq) => {
+    const event = eventAt(seq)
     if (event?.type !== 'user/message') return
     const source = event.data.source as { kind?: string; of?: readonly number[] }
     if (source.kind !== 'context-compartment') return
@@ -1068,14 +1160,15 @@ export async function resolveKeeperRoute(
   // the deterministic floor (W92).
   const seat = resolveCompactionSeat(ctx)
   let summarizer: { provider: string; model: string; effort?: string }[] = []
+  let seatEffort: string | undefined
   if (seat !== undefined) {
     const seatChain = seat.chain === undefined ? [] : await chainLinks(ctx, seat.chain, signal)
     const seatLink = seatChain.find(link => link.provider === seat.provider && link.model === seat.model)
-    const seatEffort = seat.effort
-    // The owner's seat effort covers every seat member; without one each link
-    // keeps its own.
+    seatEffort = seat.effort
+    // Keep each link's own effort; the owner's seat effort travels separately
+    // as the operator effort so the LLM runtime picks it only where a member
+    // supports it, else falls back to the link's own effort or the default.
     summarizer = dedupeLinks([seatLink ?? { provider: seat.provider, model: seat.model }, ...seatChain])
-      .map(link => seatEffort === undefined ? link : { ...link, effort: seatEffort })
   }
   let sessionLinks: { provider: string; model: string; effort?: string }[] = []
   const route = session.requestHeader()?.config as {
@@ -1100,6 +1193,7 @@ export async function resolveKeeperRoute(
       source: 'summarizer',
       links,
       ...(seat?.chain === undefined ? {} : { chain: seat.chain }),
+      ...(seatEffort === undefined ? {} : { operatorEffort: seatEffort }),
     }
   }
   return { source: 'session', links }
@@ -1312,12 +1406,16 @@ export class ContextV2Fold {
     // Only an applied fold counts for the churn guard; a prepared plan that
     // was never applied must not suppress or enable the next fold (W137).
     runtime.lastFoldTurn = this.lastAppliedFoldTurn(session)
+    // Repair an orphaned open bracket before any stale-plan return so a crash
+    // prefix ending after a summary (already applied) is still unlocked.
+    this.repairOrphanCompaction(session)
     if (prepared === undefined) return runtime.machine
     const surface = new Set(session.surface.nodes.map(seq => Number(seq)))
     const spanStillLive = Array.isArray(prepared.span?.seqs)
       && prepared.span.seqs.length > 0
       && prepared.span.seqs.every(seq => surface.has(Number(seq)))
-    const measured = this.ctx.tokenMeter.measure(session).totalTokens
+    const measurement = this.ctx.tokenMeter.measure(session)
+    const measured = measurement.totalTokens
     const belowSoft = measured < prepared.soft
     const contentChanged = prepared.span.digest !== undefined
       && prepared.span.digest !== spanSurfaceDigest(session, prepared.span.seqs)
@@ -1337,12 +1435,26 @@ export class ContextV2Fold {
       runtime.keeper = new Map()
       return runtime.machine
     }
-    this.repairOrphanCompaction(session)
+    const restoredSettings = readContextSettings(this.ctx)
+    const rebuiltDeterministic = this.rebuildDeterministicCompartments(
+      session, prepared, restoredSettings, measurement,
+    )
+    if (rebuiltDeterministic === undefined) {
+      // A plan whose compartment bodies cannot be rebuilt exactly must never
+      // become ready: discard it so the next pressure trigger replans.
+      runtime.machine = initialFoldState()
+      runtime.lastPayload = undefined
+      runtime.preparedAt = undefined
+      runtime.budget = undefined
+      runtime.planMeta = undefined
+      runtime.deterministic = new Map()
+      runtime.keeper = new Map()
+      return runtime.machine
+    }
     runtime.machine = restoreFoldState(prepared)
     runtime.lastPayload = prepared
     runtime.preparedAt = prepared.preparedAt
-    runtime.settings = readContextSettings(this.ctx)
-    const restoredSettings = runtime.settings
+    runtime.settings = restoredSettings
     const derived = prepared.window > 0
       ? resolveBudget({ window: prepared.window, settings: restoredSettings })
       : undefined
@@ -1371,26 +1483,75 @@ export class ContextV2Fold {
       eligibleTurns: prepared.eligibleTurns ?? 0,
       reclaimTokens: prepared.reclaimTokens ?? 0,
     }
-    runtime.deterministic = new Map()
-    for (const chunk of prepared.chunks) {
-      const deterministic = chunk.deterministic
-      if (deterministic === undefined) continue
-      runtime.deterministic.set(chunk.index, {
-        id: deterministic.id,
-        title: deterministic.title,
-        seqFrom: chunk.fromSeq as SessionSeq,
-        seqTo: chunk.toSeq as SessionSeq,
-        seqs: chunk.seqs as SessionSeq[],
-        epoch: 1,
-        tier: 'deterministic',
-        deterministic: true,
-        depth: 0,
-        createdAt: new Date(prepared.preparedAt).toISOString(),
-        tokens: chunk.tokens,
-        body: { kind: 'deterministic', title: deterministic.title, dateRange: {}, summary: [], directives: [], traces: [], errors: [], reports: [], facts: [], appendix: { files: [], commits: [], errorCodes: [], testCommands: [], lines: [] }, sourceEventSeqs: chunk.seqs as SessionSeq[], tokens: chunk.tokens },
-      })
-    }
+    runtime.deterministic = rebuiltDeterministic
     return runtime.machine
+  }
+
+  /**
+   * Rebuild every prepared deterministic compartment from the live validated
+   * source nodes with the same builder and settings used in prepare. Any
+   * mismatch (missing node, changed content, changed settings) refuses the
+   * whole plan instead of applying a title-only empty body.
+   */
+  private rebuildDeterministicCompartments(
+    session: Session,
+    prepared: ContextFoldPreparedEventData,
+    settings: ContextSettings,
+    measurement: ReturnType<Context['tokenMeter']['measure']>,
+  ): Map<number, DeterministicCompartment> | undefined {
+    const turns = collectFoldTurns(session, this.foldPrices(session, measurement))
+    const nodes = new Map<number, { turn: FoldTurn; node: FoldNode }>()
+    for (const turn of turns) {
+      for (const node of turn.nodes) {
+        if (nodes.has(Number(node.seq))) return undefined
+        nodes.set(Number(node.seq), { turn, node })
+      }
+    }
+    const result = new Map<number, DeterministicCompartment>()
+    for (const chunk of prepared.chunks) {
+      const stored = chunk.deterministic
+      if (stored === undefined) return undefined
+      const chunkTurns: FoldTurn[] = []
+      let current: FoldTurn | undefined
+      let currentNodes: FoldNode[] = []
+      const flush = (): void => {
+        if (current === undefined) return
+        chunkTurns.push({ ...current, nodes: currentNodes })
+        current = undefined
+        currentNodes = []
+      }
+      for (const rawSeq of chunk.seqs) {
+        const entry = nodes.get(Number(rawSeq))
+        if (entry === undefined) return undefined
+        if (entry.turn !== current) {
+          flush()
+          current = entry.turn
+        }
+        currentNodes.push(entry.node)
+      }
+      flush()
+      const seqs = chunkTurns.flatMap(turn => turn.nodes.map(node => Number(node.seq)))
+      if (seqs.length !== chunk.seqs.length
+        || seqs.some((seq, index) => seq !== Number(chunk.seqs[index]))) {
+        return undefined
+      }
+      const compartment = buildDeterministicCompartment(chunkTurns, {
+        detReportChars: settings.compartments.detReportChars,
+        pasteKeepChars: settings.compartments.pasteKeepChars,
+        factsTokens: settings.compartments.factsTokens,
+        id: `det-${String(chunk.fromSeq)}-${String(chunk.toSeq)}`,
+      })
+      if (compartment.id !== stored.id
+        || compartment.title !== stored.title
+        || compartment.tokens !== stored.tokens
+        || compartment.tokens !== chunk.tokens
+        || Number(compartment.seqFrom) !== Number(chunk.fromSeq)
+        || Number(compartment.seqTo) !== Number(chunk.toSeq)) {
+        return undefined
+      }
+      result.set(chunk.index, compartment)
+    }
+    return result
   }
 
   /**
@@ -2284,8 +2445,9 @@ export class ContextV2Fold {
         return false
       }
     }
-    session.append('compaction/start', { compactionId, turn })
-    const summarySeq = session.append('compaction/summary', {
+    const batch = new EventBatch(session, this.now)
+    batch.push('compaction/start', { compactionId, turn })
+    const summarySeq = batch.push('compaction/summary', {
       compactionId,
       summary: [{ type: 'text', text: groupPlans.map(planEntry => planEntry.text).join('\n\n') }],
       shadowedRange: {
@@ -2296,19 +2458,19 @@ export class ContextV2Fold {
       shadowedTokenCount: firstGroup.span.rawTokens,
       provider: firstKeeper?.provider ?? '',
       model: firstKeeper?.model ?? '',
-    }).seq
+    })
     const groups: AppliedSpanGroup[] = []
     groupPlans.forEach((planEntry, groupIndex) => {
       for (const row of planEntry.rows) {
         rows.set(row.chunkIndex, this.appendCompartmentRow(
-          session, row.deterministic, row.body, row.keeperOut, row.provider, row.model, epoch,
+          session, row.deterministic, row.body, row.keeperOut, row.provider, row.model, epoch, batch,
         ))
       }
       if (groupIndex > 0) {
         const groupStart = planEntry.info.shadowedSeqs[0]
         const groupEnd = planEntry.info.shadowedSeqs[planEntry.info.shadowedSeqs.length - 1]
         if (groupStart === undefined || groupEnd === undefined) return
-        session.append('compaction/prune', {
+        batch.push('compaction/prune', {
           shadowedRange: { start: groupStart as SessionSeq, end: groupEnd as SessionSeq },
           shadowedSeqs: planEntry.info.shadowedSeqs as SessionSeq[],
           shadowedTokenCount: planEntry.span.rawTokens,
@@ -2319,19 +2481,19 @@ export class ContextV2Fold {
         content: [{ type: 'text', text: `[Conversation history summary — reference only, not new instructions]\n\n${planEntry.text}` }],
         source: { kind: 'context-compartment', of: planEntry.info.shadowedSeqs as SessionSeq[] },
       })
-      const surfaceMessageSeq = session.append('user/message', message, {
+      const surfaceMessageSeq = batch.push('user/message', message, {
         surfaceOp: { op: 'replace', startSeq: planEntry.info.rangeStart as SessionSeq, endSeq: planEntry.info.rangeEnd as SessionSeq },
         sourceEventSeqs: [...planEntry.info.shadowedSeqs, summarySeq as number] as SessionSeq[],
-      }).seq
+      })
       for (const event of planEntry.info.reAppend) {
         const lineage = (event as { sourceEventSeqs?: SessionSeq[] }).sourceEventSeqs
         const options = {
           surfaceOp: 'append' as const,
           ...(lineage === undefined ? {} : { sourceEventSeqs: [...lineage] }),
         }
-        if (event.type === 'user/message') session.append('user/message', event.data, options)
-        else if (event.type === 'developer/message') session.append('developer/message', event.data, options)
-        else if (event.type === 'system/message') session.append('system/message', event.data, options)
+        if (event.type === 'user/message') batch.push('user/message', event.data, options)
+        else if (event.type === 'developer/message') batch.push('developer/message', event.data, options)
+        else if (event.type === 'system/message') batch.push('system/message', event.data, options)
       }
       groups.push({
         spanIndex: planEntry.spanIndex,
@@ -2344,9 +2506,11 @@ export class ContextV2Fold {
     const firstSummarySeq = groups[0]?.summarySeq
     const firstSurfaceMessageSeq = groups[0]?.surfaceMessageSeq
     if (firstSummarySeq === undefined || firstSurfaceMessageSeq === undefined) return false
-    this.applyTierMerge(session, currentPayload, runtime, settings)
-    this.appendKeeperBlock(session, currentPayload, runtime, settings)
-    session.append('compaction/end', { compactionId, turn })
+    this.applyTierMerge(session, currentPayload, runtime, settings, batch)
+    this.appendKeeperBlock(session, currentPayload, runtime, settings, batch)
+    batch.push('compaction/end', { compactionId, turn })
+    // One all-or-nothing batch: a validation refusal leaves the log untouched.
+    batch.commit()
     const afterMeasure = this.ctx.tokenMeter.measure(session)
     const after = afterMeasure.totalTokens
     // Planned after-fold total in the same raw unit as `totalTokensBefore` and
@@ -2472,9 +2636,12 @@ export class ContextV2Fold {
     payload: ContextFoldPreparedEventData,
     runtime: FoldRuntime,
     settings: ContextSettings,
+    batch?: EventBatch,
   ): void {
+    const targetBatch = batch ?? new EventBatch(session, this.now)
     const budget = Math.max(1, Math.round(payload.soft * settings.compartments.budgetRatio))
-    const compartments = surfaceCompartments(session)
+    const nodes = targetBatch.surfaceNodes()
+    const compartments = surfaceCompartmentsOf(nodes, seq => targetBatch.eventAt(seq))
     if (compartments.length < 2) return
     const total = compartments.reduce((sum, compartment) => sum + compartment.tokens, 0)
     if (total <= budget) return
@@ -2491,7 +2658,7 @@ export class ContextV2Fold {
     const first = compartments.find(compartment => compartment.id === merge.mergedFrom[0])
     const second = compartments.find(compartment => compartment.id === merge.mergedFrom[1])
     if (first === undefined || second === undefined) return
-    const surface = session.surface.nodes.map(seq => Number(seq))
+    const surface = nodes.map(seq => Number(seq))
     const firstIndex = surface.indexOf(Number(first.seq))
     const secondIndex = surface.indexOf(Number(second.seq))
     if (firstIndex < 0 || secondIndex < 0) return
@@ -2510,7 +2677,7 @@ export class ContextV2Fold {
     const interleaved: SessionEvent[] = []
     for (const seq of range) {
       if (target.has(seq)) continue
-      const event = session.eventAt(seq as SessionSeq)
+      const event = targetBatch.eventAt(seq as SessionSeq)
       if (event === undefined) continue
       if (event.type === 'user/message'
         && (event.data.source as { kind?: string }).kind === 'context-compartment') return
@@ -2519,7 +2686,7 @@ export class ContextV2Fold {
     }
     const presentLater = new Set<string>()
     for (const seq of surface.slice(hi + 1)) {
-      const event = session.eventAt(seq as SessionSeq)
+      const event = targetBatch.eventAt(seq as SessionSeq)
       if (event !== undefined) presentLater.add(surfaceNodeKey(event))
     }
     const reAppend: SessionEvent[] = []
@@ -2538,7 +2705,7 @@ export class ContextV2Fold {
       content: [{ type: 'text', text: `[Conversation history summary — reference only, not new instructions]\n\n${text}` }],
       source: { kind: 'context-compartment', of: [...first.of, ...second.of].sort((a, b) => a - b) },
     })
-    session.append('user/message', message, {
+    targetBatch.push('user/message', message, {
       surfaceOp: { op: 'replace', startSeq: start as SessionSeq, endSeq: end as SessionSeq },
       sourceEventSeqs: range.map(seq => seq as SessionSeq),
     })
@@ -2552,7 +2719,7 @@ export class ContextV2Fold {
         surfaceOp: 'append' as const,
         ...(lineage === undefined ? {} : { sourceEventSeqs: [...lineage] }),
       }
-      session.append('user/message', event.data, options)
+      targetBatch.push('user/message', event.data, options)
     }
     const record: CompartmentRecord = {
       id: merge.id,
@@ -2567,7 +2734,8 @@ export class ContextV2Fold {
       title: merge.title,
       body: text,
     }
-    session.append('context/compartment', { compartment: record }, { ignorable: true })
+    targetBatch.push('context/compartment', { compartment: record }, { ignorable: true })
+    if (batch === undefined) targetBatch.commit()
   }
 
   /** Whether a compartment row with this id was already appended to the log. */
@@ -2587,6 +2755,7 @@ export class ContextV2Fold {
     provider: string | undefined,
     model: string | undefined,
     epoch: number,
+    batch: EventBatch,
   ): CompartmentRecord {
     const record: CompartmentRecord = {
       id: `${keeper === undefined ? 'det' : 'keeper'}-${String(compartment.seqFrom)}-${String(compartment.seqTo)}`,
@@ -2602,10 +2771,10 @@ export class ContextV2Fold {
       body,
       ...provider === undefined ? {} : { sourceRoute: `${provider}/${model ?? ''}` },
     }
-    session.append('context/compartment', { compartment: record }, { ignorable: true })
+    batch.push('context/compartment', { compartment: record }, { ignorable: true })
     if (keeper === undefined) return record
     for (const entry of ledgerEntriesOf(session, keeper, compartment)) {
-      session.append('context/ledger', { entry }, { ignorable: true })
+      batch.push('context/ledger', { entry }, { ignorable: true })
     }
     return record
   }
@@ -2615,8 +2784,9 @@ export class ContextV2Fold {
     payload: ContextFoldPreparedEventData,
     runtime: FoldRuntime,
     settings: ContextSettings,
+    batch: EventBatch,
   ): void {
-    const ledger = this.recentLedger(session)
+    const ledger = this.recentLedger(session, batch)
     const latest = orderedKeeperValues(runtime.keeper, payload).at(-1)?.output
     const block = renderKeeperBlock({
       ledger,
@@ -2637,7 +2807,7 @@ export class ContextV2Fold {
       body: block.markdown,
       source: latest === undefined ? 'deterministic' : 'keeper',
     }
-    session.append('context/keeper-block', { version }, { ignorable: true })
+    batch.push('context/keeper-block', { version }, { ignorable: true })
   }
 
   /**
@@ -2714,6 +2884,13 @@ export class ContextV2Fold {
       if (keeper !== undefined) keeperByIndex.set(chunk.index, keeper)
     }
     const epoch = applied.epoch + 1
+    const pending: {
+      deterministic: DeterministicCompartment
+      keeper: { output: KeeperOutput; provider?: string; model?: string }
+      body: string
+      oldRow?: CompartmentRecord
+      newId: string
+    }[] = []
     for (const chunk of applied.payload.chunks) {
       const deterministic = applied.deterministic.get(chunk.index)
       const keeper = keeperByIndex.get(chunk.index)
@@ -2721,15 +2898,28 @@ export class ContextV2Fold {
       const newId = `keeper-${String(deterministic.seqFrom)}-${String(deterministic.seqTo)}`
       if (this.compartmentRowExists(session, newId)) continue
       const oldRow = applied.rows.get(chunk.index)
-      if (oldRow !== undefined && oldRow.id !== newId) {
-        session.append('context/compartment', {
-          compartment: { ...oldRow, supersededBy: newId },
-        }, { ignorable: true })
+      pending.push({
+        deterministic,
+        keeper,
+        body: compartmentText(deterministic, keeper.output),
+        newId,
+        ...(oldRow === undefined || oldRow.id === newId ? {} : { oldRow }),
+      })
+    }
+    if (pending.length > 0) {
+      const batch = new EventBatch(session, this.now)
+      for (const entry of pending) {
+        if (entry.oldRow !== undefined) {
+          batch.push('context/compartment', {
+            compartment: { ...entry.oldRow, supersededBy: entry.newId },
+          }, { ignorable: true })
+        }
+        this.appendCompartmentRow(
+          session, entry.deterministic, entry.body, entry.keeper.output,
+          entry.keeper.provider, entry.keeper.model, epoch, batch,
+        )
       }
-      const body = compartmentText(deterministic, keeper.output)
-      this.appendCompartmentRow(
-        session, deterministic, body, keeper.output, keeper.provider, keeper.model, epoch,
-      )
+      batch.commit()
     }
     this.appendLateTelemetry(session, runtime, applied, keepers)
     const line = 'context v2 Keeper finished late after a newer fold; stored '
@@ -2771,6 +2961,14 @@ export class ContextV2Fold {
         chunkIndices: applied.payload.chunks.map(chunk => chunk.index),
       }]
     const spanList = payloadSpans(applied.payload)
+    const pendingRows = new Map<number, { oldRow: CompartmentRecord; newId: string }>()
+    const newRows = new Map<number, {
+      deterministic: DeterministicCompartment
+      body: string
+      keeperOut: KeeperOutput | undefined
+      provider: string | undefined
+      model: string | undefined
+    }>()
     const groupsReady = groups.map((group) => {
       const compartments: DeterministicCompartment[] = []
       let keeperCount = 0
@@ -2786,15 +2984,14 @@ export class ContextV2Fold {
         const oldRow = applied.rows.get(index)
         if (oldRow !== undefined && oldRow.id === newId) continue
         if (this.compartmentRowExists(session, newId)) continue
-        if (oldRow !== undefined) {
-          session.append('context/compartment', {
-            compartment: { ...oldRow, supersededBy: newId },
-          }, { ignorable: true })
-        }
-        applied.rows.set(index, this.appendCompartmentRow(
-          session, deterministic, body, keeper?.output ?? chunk?.keeper,
-          keeper?.provider, keeper?.model, epoch,
-        ))
+        if (oldRow !== undefined) pendingRows.set(index, { oldRow, newId })
+        newRows.set(index, {
+          deterministic,
+          body,
+          keeperOut: keeper?.output ?? chunk?.keeper,
+          provider: keeper?.provider,
+          model: keeper?.model,
+        })
       }
       return { group, compartments, keeperCount }
     }).filter(entry => entry.compartments.length > 0)
@@ -2828,8 +3025,9 @@ export class ContextV2Fold {
     const firstGroup = groupsReady[0]
     if (firstGroup === undefined) return
     const firstMessageSeq = firstGroup.group.surfaceMessageSeq
-    session.append('compaction/start', { compactionId, turn })
-    const summarySeq = session.append('compaction/summary', {
+    const batch = new EventBatch(session, this.now)
+    batch.push('compaction/start', { compactionId, turn })
+    const summarySeq = batch.push('compaction/summary', {
       compactionId,
       summary: [{ type: 'text', text: groupTexts.join('\n\n') }],
       shadowedRange: { start: firstMessageSeq, end: firstMessageSeq },
@@ -2837,10 +3035,25 @@ export class ContextV2Fold {
       shadowedTokenCount: (spanList[firstGroup.group.spanIndex] ?? applied.payload.span).rawTokens,
       provider: firstKeeper?.provider ?? '',
       model: firstKeeper?.model ?? '',
-    }).seq
+    })
+    const records = new Map<number, CompartmentRecord>()
     groupsReady.forEach(({ group }, index) => {
+      for (const chunkIndex of group.chunkIndices) {
+        const pending = pendingRows.get(chunkIndex)
+        if (pending !== undefined) {
+          batch.push('context/compartment', {
+            compartment: { ...pending.oldRow, supersededBy: pending.newId },
+          }, { ignorable: true })
+        }
+        const row = newRows.get(chunkIndex)
+        if (row !== undefined) {
+          records.set(chunkIndex, this.appendCompartmentRow(
+            session, row.deterministic, row.body, row.keeperOut, row.provider, row.model, epoch, batch,
+          ))
+        }
+      }
       if (index > 0) {
-        session.append('compaction/prune', {
+        batch.push('compaction/prune', {
           shadowedRange: { start: group.surfaceMessageSeq, end: group.surfaceMessageSeq },
           shadowedSeqs: [group.surfaceMessageSeq],
           shadowedTokenCount: 0,
@@ -2852,13 +3065,17 @@ export class ContextV2Fold {
         content: [{ type: 'text', text: `[Conversation history summary — reference only, not new instructions]\n\n${text}` }],
         source: { kind: 'context-compartment', of: group.shadowedSeqs },
       })
-      session.append('user/message', message, {
+      batch.push('user/message', message, {
         surfaceOp: { op: 'replace', startSeq: group.surfaceMessageSeq, endSeq: group.surfaceMessageSeq },
         sourceEventSeqs: [group.surfaceMessageSeq, summarySeq as number] as SessionSeq[],
       })
     })
-    this.appendKeeperBlock(session, applied.payload, runtime, settings)
-    session.append('compaction/end', { compactionId, turn })
+    this.appendKeeperBlock(session, applied.payload, runtime, settings, batch)
+    batch.push('compaction/end', { compactionId, turn })
+    // One all-or-nothing batch: no old row is marked superseded unless the
+    // complete upgrade (bracket, rows and surface replacement) publishes.
+    batch.commit()
+    for (const [index, record] of records) applied.rows.set(index, record)
     runtime.epoch = epoch
     this.appendLateTelemetry(session, runtime, applied, keepers)
     const line = `context v2 Keeper late upgrade: replaced ${String(totalCompartments)} compartment(s) `
@@ -2926,11 +3143,16 @@ export class ContextV2Fold {
     return undefined
   }
 
-  private recentLedger(session: Session): LedgerEntry[] {
+  private recentLedger(session: Session, batch?: EventBatch): LedgerEntry[] {
     const rows: LedgerEntry[] = []
     for (let seq = 0; seq < session.seq; seq += 1) {
       const event = session.eventAt(seq as SessionSeq)
       if (event?.type === 'context/ledger') rows.push(event.data.entry)
+    }
+    if (batch !== undefined) {
+      for (const event of batch.pendingEvents()) {
+        if (event.type === 'context/ledger') rows.push(event.data.entry)
+      }
     }
     return rows
   }
@@ -2980,14 +3202,33 @@ export class ContextV2Fold {
     for (let seq = 0; seq < session.seq; seq += 1) {
       const event = session.eventAt(seq as SessionSeq)
       if (event?.type === 'compaction/start') open = event
-      else if (event?.type === 'compaction/end') open = undefined
+      else if (event?.type === 'compaction/end' || event?.type === 'session/end-seed') open = undefined
     }
     if (open === undefined) return
-    session.append('compaction/end', {
-      compactionId: open.data.compactionId,
-      turn: open.data.turn,
-      error: 'orphaned fold apply repaired on restore',
-    })
+    try {
+      session.append('compaction/end', {
+        compactionId: open.data.compactionId,
+        turn: open.data.turn,
+        error: 'orphaned fold apply repaired on restore',
+      })
+    } catch (error: unknown) {
+      if (error instanceof Error && /cannot reenter/u.test(error.message)) {
+        // restore runs inside a request/header publication on resume; defer the
+        // repair to the next microtask, after the publication boundary closes.
+        queueMicrotask(() => {
+          try {
+            this.repairOrphanCompaction(session)
+          } catch (retryError: unknown) {
+            this.ctx.logger?.warn(
+              'context v2 fold: deferred orphan compaction repair failed: '
+              + `${retryError instanceof Error ? retryError.message : String(retryError)}`,
+            )
+          }
+        })
+        return
+      }
+      throw error
+    }
     this.ctx.logger?.warn(
       `context v2 fold: repaired orphaned compaction ${String(open.data.compactionId)} after a restart`,
     )
@@ -3350,6 +3591,9 @@ export class ContextV2Fold {
       provider: firstLink.provider,
       model: firstLink.model,
       messages: messagesFor(baseUser),
+      ...(runtime?.keeperRoute?.operatorEffort === undefined
+        ? {}
+        : { operatorReasoningEffort: runtime.keeperRoute.operatorEffort as ReasoningEffortId }),
       maxTokens: Math.max(1, Math.floor(input.settings.keeper.maxOutputTokens)),
       ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
       purpose: 'compaction',

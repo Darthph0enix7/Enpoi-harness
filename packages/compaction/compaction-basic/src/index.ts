@@ -4,11 +4,10 @@
  * @module @deepseek-ai/dsh-compaction-basic
  */
 
-import { randomUUID } from 'node:crypto'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { CompactionEngine, ManualCompactionError } from '@deepseek-ai/dsh-compaction'
-import type { CompactionId, CompactionResult, CompactionTelemetryTrigger, CompactionTrigger } from '@deepseek-ai/dsh-compaction'
+import type { CompactionResult, CompactionTelemetryTrigger, CompactionTrigger } from '@deepseek-ai/dsh-compaction'
 import type { EpochHeader, Session, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
@@ -21,7 +20,6 @@ import {
 } from '@deepseek-ai/dsh-llm'
 import type { LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
-import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type { CommandId } from '@deepseek-ai/dsh-commands/types'
 // Type-only: makes the optional sibling services available to `ctx.get()`.
@@ -1079,13 +1077,8 @@ export class BasicCompactionEngine extends CompactionEngine {
     // The switch is a synchronous user-waiting compaction: run the Keeper and
     // land a real compartment (loop until the new soft limit fits), with the
     // configured overall deadline. The deterministic floor is the fallback.
-    const progressId = brandString<CompactionId>(randomUUID())
-    const turn = null
-    agent.session.append('compaction/start', {
-      compactionId: progressId,
-      turn,
-      modelSwitch: { provider: config.provider, model: config.model },
-    }, { ignorable: true })
+    // Only a real fold writes a durable compaction bracket (with its real owner
+    // turn and summary); transient progress never enters the durable log.
     const move = new AbortController()
     const onAbort = (): void => { move.abort(signal.reason) }
     if (signal.aborted) move.abort(signal.reason)
@@ -1094,16 +1087,6 @@ export class BasicCompactionEngine extends CompactionEngine {
     const timer = timeoutMs > 0
       ? setTimeout(() => { move.abort(new Error('model switch Keeper deadline exceeded')) }, timeoutMs)
       : undefined
-    let progressOpen = true
-    const closeProgress = (error?: string): void => {
-      if (!progressOpen) return
-      progressOpen = false
-      agent.session.append('compaction/end', {
-        compactionId: progressId,
-        turn,
-        ...(error === undefined ? {} : { error }),
-      }, { ignorable: true })
-    }
     try {
       const rounds = 8
       for (let round = 0; round < rounds && after > budget.soft; round += 1) {
@@ -1114,9 +1097,6 @@ export class BasicCompactionEngine extends CompactionEngine {
           signal: move.signal,
           awaitKeeper: true,
         })
-        // The fold transaction owns the next compaction bracket; the transient
-        // progress card must close before its apply-time active-compaction check.
-        closeProgress()
         if (!prepared) break
         this.v2Fold.maybeApply(agent, {
           modelSwitch: true,
@@ -1134,7 +1114,6 @@ export class BasicCompactionEngine extends CompactionEngine {
     } finally {
       if (timer !== undefined) clearTimeout(timer)
       signal.removeEventListener('abort', onAbort)
-      closeProgress(move.signal.aborted ? 'model switch compaction cancelled' : undefined)
     }
     signal.throwIfAborted()
     if (after > budget.hard) {
