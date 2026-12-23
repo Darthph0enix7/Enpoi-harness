@@ -181,3 +181,29 @@ jobs:
           $HomeDir = Join-Path $env:RUNNER_TEMP "dsh-smoke-home-$Arch"
           node scripts/lifecycle/windows-smoke.mjs --tree $env:EXTRACTED_TREE --prefix $Prefix --home $HomeDir --arch $Arch --zip $Zip
           if ($LASTEXITCODE -ne 0) { throw "windows smoke failed (exit $LASTEXITCODE)" }
+
+      # The published release's own updater drives these upgrades, so they show
+      # what its users have to do to reach this build.
+      - name: Upgrade from the published 2.73 release
+        if: success() || failure()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLD_TAG: v0.2.3-enpoi.2.73
+        run: |
+          $Arch = '${{ matrix.arch }}'
+          if (-not $env:EXTRACTED_TREE) { throw 'no extracted release tree' }
+          $Work = Join-Path $env:RUNNER_TEMP 'dsh-upgrade'
+          New-Item -ItemType Directory -Force -Path $Work | Out-Null
+          gh release download $env:OLD_TAG --repo $env:GITHUB_REPOSITORY --pattern "*win32-$Arch.zip" --dir $Work
+          if ($LASTEXITCODE -ne 0) { throw 'could not download the old release' }
+          $Zip = (Get-ChildItem -LiteralPath $Work -Filter '*.zip' | Select-Object -First 1).FullName
+          $OldRoot = Join-Path $Work 'old'
+          node --input-type=module -e "import { extractArchive } from './scripts/lifecycle/adapters/archive.mjs'; const r = extractArchive(process.argv[1], process.argv[2]); if (!r.ok) throw new Error(r.error ?? 'extract failed');" $Zip $OldRoot
+          if ($LASTEXITCODE -ne 0) { throw 'old release extraction failed' }
+          Remove-Item -LiteralPath $Zip -Force
+          $Old = $OldRoot
+          if (-not (Test-Path -LiteralPath (Join-Path $Old 'package.json'))) { $Old = (Get-ChildItem -LiteralPath $OldRoot -Directory | Select-Object -First 1).FullName }
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
+          node scripts/lifecycle/windows-upgrade-smoke.mjs --old $Old --new $env:EXTRACTED_TREE --work $Work
+          if ($LASTEXITCODE -ne 0) { throw "upgrade smoke failed (exit $LASTEXITCODE)" }
