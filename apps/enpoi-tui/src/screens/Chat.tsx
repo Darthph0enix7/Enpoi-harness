@@ -1028,7 +1028,15 @@ export function Chat({
     }).catch(() => 'failed' as ProviderWizardOutcome)
   }, [channel, questionStore, refreshProviderCatalog, switchModelRecorded])
 
+  /**
+   * Resolves the guide's provider action once the Providers page it opened is
+   * closed. While set, the guide stays open underneath and yields the screen.
+   */
+  const guideProvidersRef = React.useRef<((outcome: ProviderWizardOutcome) => void) | undefined>(undefined)
   const openProvidersAdd = React.useCallback((): void => {
+    // Always an explicit user action, so the page may cover the launchpad;
+    // without this it waits underneath until the launchpad closes.
+    launchpadCoverRef.current = true
     setHelpOpen(false)
     setHostSettingsPage('providers')
     setProviderAddRequest(previous => previous + 1)
@@ -7673,7 +7681,7 @@ export function Chat({
    * chat screen uses, so a switch made inside the wizard is already live when
    * the user lands on the launcher.
    */
-  if (onboardingOpen) {
+  if (onboardingOpen && !(settingsOpen && guideProvidersRef.current !== undefined)) {
     const node = (
       <Onboarding
         channel={channel}
@@ -7682,7 +7690,10 @@ export function Chat({
         onApplyLang={applyLang}
         onProviderSignIn={onboardingSignIn}
         onProviderAddProvider={enpoiBackend
-          ? async () => { closeOnboarding('skipped'); openProvidersAdd(); return 'added' as ProviderWizardOutcome }
+          ? () => new Promise<ProviderWizardOutcome>((resolve) => {
+              guideProvidersRef.current = resolve
+              openProvidersAdd()
+            })
           : runProviderSetup}
         onRunCommand={(name) => {
           // 与落地页的 onAction 同一条规则：打开整屏界面的命令要先把向导收掉。
@@ -7823,6 +7834,9 @@ export function Chat({
       }
       setSettingsOpen(false)
       setHostSettingsPage('general')
+      const resumeGuide = guideProvidersRef.current
+      guideProvidersRef.current = undefined
+      resumeGuide?.('updated')
     }
     const openFromGeneral = (page: HostSettingsPageId): void => {
       setSettingsReturnPage('general')
@@ -7852,7 +7866,15 @@ export function Chat({
             channel={channel}
             page={hostSettingsPage}
             onPage={setHostSettingsPage}
-            onOpenUpdate={() => { setSettingsOpen(false); setHostUpdateOpen(true) }}
+            onOpenUpdate={() => {
+              // Leaving for the update screen also leaves the guide, which would cover it.
+              if (guideProvidersRef.current !== undefined) {
+                guideProvidersRef.current = undefined
+                closeOnboarding('skipped')
+              }
+              setSettingsOpen(false)
+              setHostUpdateOpen(true)
+            }}
             onClose={closeSettings}
           />
         )

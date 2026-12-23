@@ -249,7 +249,7 @@ function makeChannel(over: Record<string, unknown> = {}) {
       return true
     },
     switchWorkspace: async () => true,
-    listSessions: () => [],
+    listSessions: () => Promise.resolve([]),
     setResumeTarget: () => {},
     // 权限名册（runtime）：/permission 选择器的数据源；写路径走 external 命令。
     permissionCurrent: 'default',
@@ -359,7 +359,7 @@ async function mountChat(flags: Flags, over: Record<string, unknown> = {}, chatP
 }
 
 const LAUNCHPAD_MARK = '说点什么，或输入 /' + ' 看命令…'
-const WIZARD_MARK = '第 1 / 5 步'
+const WIZARD_MARK = '第 1 / 8 步'
 /** 帮助盖屏的标记：HelpMenu 快捷键列头与命令区标题。 */
 const HELP_MARK = '? 查看本帮助'
 /** 最近使用标签标记 /model 浮层；模型名也会出现在启动页参数行。 */
@@ -453,6 +453,41 @@ const heroIdentical = (before: readonly string[], after: readonly string[]): boo
       && !chat.screen().includes(WIZARD_MARK)),
     chat.screen().slice(0, 200))
   await chat.unmount()
+}
+
+// ── Y. Enpoi first run: the guide's provider action (reported on Windows) ──
+// Enter on step 1 used to close the guide and open the Providers page UNDER the
+// launchpad; the page then surfaced only after the first message was sent.
+{
+  const enpoi = { backendCapabilities: { backendId: 'enpoi', backendLabel: 'Enpoi', commands: LOCAL_COMMANDS.map(command => command.name) } }
+  const first = await mountChat({ onboardingOnBoot: true, launchpadOnBoot: true }, enpoi)
+  await settled(() => first.screen().includes(WIZARD_MARK))
+  await first.send('\r')
+  check('Y1 Enter on step 1 continues to step 2 instead of opening a provider form',
+    await settled(() => first.screen().includes('第 2 / 8 步')), first.screen())
+  await first.send('\x1b')
+  await settled(() => first.screen().includes('说点什么'))
+  await first.type('hello')
+  await first.send('\r')
+  await settled(() => first.calls.includes('submit:hello'))
+  await new Promise(resolve => setTimeout(resolve, 500))
+  check('Y2 the first message lands in the conversation, with no page on top',
+    first.calls.includes('submit:hello') && first.screen().includes('deepseek-chat'), first.screen())
+  await first.unmount()
+
+  const add = await mountChat({ onboardingOnBoot: true, launchpadOnBoot: true }, enpoi)
+  await settled(() => add.screen().includes(WIZARD_MARK))
+  await add.click('添加模型提供方')
+  check('Y3 "add a provider" shows the Providers page at once, not the launchpad',
+    await settled(() => !add.screen().includes(WIZARD_MARK) && !add.screen().includes('说点什么')
+      && add.screen().trim() !== ''), add.screen())
+  for (let i = 0; i < 4 && !add.screen().includes(WIZARD_MARK); i++) {
+    await add.send('\x1b')
+    await settle(() => add.screen().includes(WIZARD_MARK), { timeoutMs: 700 })
+  }
+  check('Y4 closing the Providers page returns to the guide step it was opened from',
+    add.screen().includes(WIZARD_MARK), add.screen())
+  await add.unmount()
 }
 
 // ── B. 提交首句 ──

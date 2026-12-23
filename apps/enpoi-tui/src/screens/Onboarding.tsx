@@ -429,12 +429,15 @@ export function Onboarding({
   const oauthMounted = setupHost?.oauth !== undefined
   const canSignIn = onProviderSignIn !== undefined && oauthMounted && (oauth?.length ?? 0) > 0
   const canConfigure = onProviderAddProvider !== undefined && (setupHost !== undefined || enpoiBackend)
+  // The Enpoi Host ships a working Free group, so a provider is optional there:
+  // continuing comes first and a plain Enter never opens a provider form.
   const accessActionIds = React.useMemo<readonly AccessActionId[]>(() => [
+    ...(enpoiBackend ? ['next' as const] : []),
     ...(canSignIn ? ['signin' as const] : []),
     ...(canConfigure ? ['add' as const] : []),
     'recheck',
-    'next',
-  ], [canConfigure, canSignIn])
+    ...(enpoiBackend ? [] : ['next' as const]),
+  ], [canConfigure, canSignIn, enpoiBackend])
   const [accessFocusId, setAccessFocusId] = React.useState<AccessActionId | undefined>(() => {
     // 焦点按**动作 id**恢复，不按下标：清单是异步长出来的（先有"重新检查/跳过"，
     // 几帧后才长出"登录/加 key"），下标在清单变长后会指向另一个动作。
@@ -1067,14 +1070,19 @@ export function Onboarding({
             desc: t('onboarding-access-action-recheck-desc'),
           }
         case 'next':
-          return {
-            label: t('onboarding-access-action-next'),
-            desc: t('onboarding-access-action-next-desc'),
-          }
+          return enpoiBackend
+            ? {
+                label: t('onboarding-access-action-continue'),
+                desc: t('onboarding-access-action-continue-desc'),
+              }
+            : {
+                label: t('onboarding-access-action-next'),
+                desc: t('onboarding-access-action-next-desc'),
+              }
       }
     }
     return accessActionIds.map(id => ({ id, ...describe(id) }))
-  }, [accessActionIds, inFlight, oauth])
+  }, [accessActionIds, enpoiBackend, inFlight, oauth])
 
   /**
    * 动作结束之后的唯一收口：读回动作前的目录基线 → 差分 → 0/1/N 决策（加 key 只报结果）。

@@ -3284,6 +3284,11 @@ const dict = {
     zh: '重读凭证、登录状态与可用模型',
     en: 'Re-read credentials, sign-in state and available models',
   },
+  'onboarding-access-action-continue': { zh: '继续', en: 'Continue' },
+  'onboarding-access-action-continue-desc': {
+    zh: '不加提供方也能用；模型在后面的步骤里选，之后可用 /providers 添加',
+    en: 'No provider needed to start; you choose the model in a later step and can add providers anytime with /providers',
+  },
   'onboarding-access-action-next': { zh: '跳过这一步', en: 'Skip this step' },
   'onboarding-access-action-next-desc': {
     zh: '之后随时可用 /providers 或 /auth 配置',
