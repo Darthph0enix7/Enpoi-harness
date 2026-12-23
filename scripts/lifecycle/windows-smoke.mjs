@@ -289,7 +289,7 @@ function serviceDiagnostics(prefix, home) {
     try { parts.push(`--- ${file} ---\n${fs.readFileSync(file, 'utf8').slice(-4000)}`) } catch { parts.push(`--- ${file} (absent) ---`) }
   }
   try { parts.push(`--- supervisors ---\n${supervisorProcessIds(prefix).join(', ')}`) } catch { /* ignore */ }
-  return parts.join('\n')
+  return redactSecrets(parts.join('\n'))
 }
 
 async function waitForSupervisorRunning(stateFile, timeoutMs, label) {
@@ -298,9 +298,66 @@ async function waitForSupervisorRunning(stateFile, timeoutMs, label) {
   while (Date.now() < deadline) {
     last = readJsonFile(stateFile)
     if (last && last.status === 'running' && Number.isInteger(last.pid) && last.childPid) return last
-    await sleep(500)
+    await sleep(100)
   }
   throw new Error(`windows-smoke: ${label}: supervisor did not reach running (state=${JSON.stringify(last)})`)
+}
+
+function redactSecrets(text) {
+  return String(text ?? '')
+    .replace(/sk-[A-Za-z0-9_-]{8,}/gu, '[REDACTED]')
+    .replace(/gh[pousr]_[A-Za-z0-9]{8,}/gu, '[REDACTED]')
+    .replace(/github_pat_[A-Za-z0-9_]{8,}/gu, '[REDACTED]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/giu, 'Bearer [REDACTED]')
+    .replace(/((?:api[_-]?key|token|secret|password)\s*[:=]\s*["']?)[^\s"']+/giu, '$1[REDACTED]')
+}
+
+function processPriority(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return null
+  const result = spawnSync('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-Command',
+    `$p = Get-Process -Id ${String(pid)} -ErrorAction SilentlyContinue; if ($p) { Write-Output ($p.PriorityClass.ToString() + '|' + $p.BasePriority) }`,
+  ], { encoding: 'utf8', windowsHide: true, timeout: 30_000 })
+  if (result.error !== undefined || result.status !== 0) return null
+  const line = String(result.stdout ?? '').trim()
+  return line === '' ? null : line
+}
+
+function taskSettings(task) {
+  const result = spawnSync('schtasks.exe', ['/Query', '/TN', task, '/XML'], { encoding: 'utf8', windowsHide: true, timeout: 30_000 })
+  if (result.error !== undefined || result.status !== 0) return { ok: false, error: result.error?.message ?? String(result.stderr ?? '').trim() }
+  const xml = String(result.stdout ?? '')
+  const field = (name) => new RegExp(`<${name}>([^<]*)</${name}>`, 'iu').exec(xml)?.[1]
+  return {
+    ok: true,
+    disallowStartIfOnBatteries: field('DisallowStartIfOnBatteries'),
+    stopIfGoingOnBatteries: field('StopIfGoingOnBatteries'),
+    priority: field('Priority'),
+    executionTimeLimit: field('ExecutionTimeLimit'),
+    runLevel: field('RunLevel'),
+    logonType: field('LogonType'),
+    userId: field('UserId'),
+  }
+}
+
+async function waitForWebTimed(port, timeoutMs, pollMs = 250) {
+  const start = Date.now()
+  const deadline = start + timeoutMs
+  const healthUrl = `http://127.0.0.1:${String(port)}/health`
+  const rootUrl = `http://127.0.0.1:${String(port)}/`
+  let last = ''
+  while (Date.now() < deadline) {
+    if (await httpHealth(healthUrl, { timeoutMs: 1000 })) return Date.now() - start
+    try {
+      const response = await fetch(rootUrl, { redirect: 'manual' })
+      if (response.status > 0 && response.status < 500) return Date.now() - start
+      last = `root status ${String(response.status)}`
+    } catch (error) {
+      last = error instanceof Error ? error.message : String(error)
+    }
+    await sleep(pollMs)
+  }
+  throw new Error(`windows-smoke: web did not answer on port ${String(port)} within ${String(timeoutMs)}ms (${last})`)
 }
 
 const CONTROL_FILES = ['supervisor.stop', 'restart.request', 'drain.request', 'drain.done']
@@ -350,28 +407,72 @@ async function startServiceForSmoke(prefix, home, port, env, node, engine, tree)
   if (!state) throw new Error(`windows-smoke: service start: missing ${statePath}`)
   fs.writeFileSync(statePath, JSON.stringify({ ...state, webPort: port }, null, 2))
   const stateFile = path.join(home, 'state', 'supervisor.json')
+  const task = state.serviceUnit ?? state.task ?? undefined
+  const taskStart = Date.now()
   const installed = run('service install', node, [engine, 'service', 'install', '--prefix', prefix, '--dsh-home', home], {
     env, allowFailure: true, echo: true, timeout: 120_000,
   })
+  const installMs = Date.now() - taskStart
+  const serviceUnit = readJsonFile(statePath)?.serviceUnit ?? task
+  const settings = serviceUnit === undefined ? { ok: false, error: 'no task recorded' } : taskSettings(serviceUnit)
+  console.log(`windows-smoke: service install (${serviceUnit ?? 'no-task'}) ms=${String(installMs)} settings=${JSON.stringify(settings)}`)
   if (installed.status === 0) {
+    let taskSup = null
+    let taskError
     try {
-      await waitForSupervisorRunning(stateFile, 45_000, 'task service start')
-      await waitForWeb(port, 45_000)
-      return { mode: 'task' }
+      taskSup = await waitForSupervisorRunning(stateFile, 45_000, 'task service start')
     } catch (error) {
-      console.warn(`windows-smoke: Scheduled Task start did not bring the service up (${error instanceof Error ? error.message : String(error)}); falling back to a hidden supervisor spawn`)
+      taskError = error
     }
+    const supMs = taskSup === null ? null : Date.now() - taskStart
+    const supPriority = taskSup === null ? null : processPriority(taskSup.pid)
+    const webPriority = taskSup === null ? null : processPriority(taskSup.childPid)
+    let webMs = null
+    if (taskSup !== null) {
+      try {
+        webMs = await waitForWebTimed(port, 45_000)
+      } catch (error) {
+        taskError = error
+      }
+    }
+    const taskMetrics = {
+      mode: 'task',
+      supervisorMs: supMs,
+      webMs,
+      supervisorPid: taskSup?.pid ?? null,
+      webPid: taskSup?.childPid ?? null,
+      supervisorPriority: supPriority,
+      webPriority,
+      settings,
+    }
+    console.log(`windows-smoke: task-start metrics ${JSON.stringify(taskMetrics)}`)
+    if (taskError === undefined) return taskMetrics
+    console.warn(`windows-smoke: task-start MISS (${taskError instanceof Error ? taskError.message : String(taskError)})\n${serviceDiagnostics(prefix, home)}`)
+  } else {
+    console.warn(`windows-smoke: service install failed (status ${String(installed.status)}); falling back to a hidden supervisor spawn`)
   }
   run('service uninstall', node, [engine, 'service', 'uninstall', '--prefix', prefix, '--dsh-home', home], {
     env, allowFailure: true, echo: false, timeout: 120_000,
   })
+  const directStart = Date.now()
   const supervisor = spawn(node, [engine, 'supervisor', '--prefix', prefix, '--dsh-home', home, '--port', String(port)], {
     cwd: tree, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: true,
   })
   supervisor.unref()
-  await waitForSupervisorRunning(stateFile, 60_000, 'direct service start')
-  await waitForWeb(port)
-  return { mode: 'direct', pid: supervisor.pid }
+  const directSup = await waitForSupervisorRunning(stateFile, 60_000, 'direct service start')
+  const directSupMs = Date.now() - directStart
+  const directWebMs = await waitForWebTimed(port, 60_000)
+  const directMetrics = {
+    mode: 'direct',
+    supervisorMs: directSupMs,
+    webMs: directWebMs,
+    supervisorPid: directSup.pid,
+    webPid: directSup.childPid,
+    supervisorPriority: processPriority(directSup.pid),
+    webPriority: processPriority(directSup.childPid),
+  }
+  console.log(`windows-smoke: direct-start metrics ${JSON.stringify(directMetrics)}`)
+  return directMetrics
 }
 
 function writeChildWebLauncher(prefix, label, launcherModule) {
@@ -948,7 +1049,7 @@ async function main() {
   await waitForWeb(servicePort)
   assertNoControlFiles(home, 'service start')
   await assertSingleSupervisor(prefix, 'service start')
-  console.log(`windows-smoke: service started via ${serviceStarted.mode} (gen ${String(serviceBefore.generation)}) on :${String(servicePort)}`)
+  console.log(`windows-smoke: service started via ${serviceStarted.mode} (gen ${String(serviceBefore.generation)}) on :${String(servicePort)} metrics=${JSON.stringify(serviceStarted)}`)
 
   const serviceUpdateTarget = `${expectedVersion}-svc.1`
   run('service update', node, [
