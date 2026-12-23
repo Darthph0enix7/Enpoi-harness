@@ -539,9 +539,9 @@ describe('subagent descriptors', () => {
       .toEqual({ ...minimal, label: 'child work' })
     expect(snapshotSubagentDescriptor({
       mode: 'continuable', provider: 'spawn', label: 'child',
-    })).toEqual({ version: SUBAGENT_DESCRIPTOR_VERSION, mode: 'continuable', provider: 'spawn', label: 'child' })
+    })).toEqual({ version: 3, mode: 'continuable', provider: 'spawn', label: 'child' })
     const complete = {
-      version: SUBAGENT_DESCRIPTOR_VERSION,
+      version: 3,
       mode: 'continuable' as const,
       provider: 'spawn',
       label: 'complete child',
@@ -589,6 +589,47 @@ describe('subagent descriptors', () => {
       label: 'bad',
       toolFilter: { deny: [Symbol('not-json')] as unknown as string[] },
     })).toThrow('not losslessly JSON-serializable')
+  })
+
+  it('writes descriptor version 3 without group fields and version 4 with them, reading 2, 3, and 4', () => {
+    expect(snapshotSubagentDescriptor({
+      mode: 'continuable',
+      provider: 'spawn',
+      label: 'child',
+      agentProvider: 'mock',
+      agentModel: 'mock',
+    })).toMatchObject({ version: 3 })
+    expect(snapshotSubagentDescriptor({
+      mode: 'continuable',
+      provider: 'spawn',
+      label: 'child',
+      agentChain: 'free',
+    })).toMatchObject({ version: 4, agentChain: 'free' })
+    expect(snapshotSubagentDescriptor({
+      mode: 'continuable',
+      provider: 'spawn',
+      label: 'child',
+      agentGroupOnly: true,
+    })).toMatchObject({ version: 4, agentGroupOnly: true })
+    for (const version of [2, 3, 4]) {
+      expect(foldSubagentDescriptor([
+        event({
+          version,
+          mode: 'continuable',
+          provider: 'spawn',
+          label: 'child',
+          agentProvider: 'mock',
+          agentModel: 'mock',
+        }),
+      ])).toEqual({
+        version,
+        mode: 'continuable',
+        provider: 'spawn',
+        label: 'child',
+        agentProvider: 'mock',
+        agentModel: 'mock',
+      })
+    }
   })
 
   it.each([

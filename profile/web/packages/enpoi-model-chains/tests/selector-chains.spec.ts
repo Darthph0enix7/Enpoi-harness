@@ -73,11 +73,11 @@ describe('enpoi-model-chains selector resolution', () => {
     expect(warnings).toHaveLength(1) // written once, deduped across resolves
   })
 
-  it('fails open with a warning when a selector-only chain matches nothing', () => {
+  it('keeps a selector-only chain declared and empty when nothing matches', () => {
     const empty: SelectorExpander = () => ({ links: [] })
     const { resolver, warnings } = makeResolver({ free: { selectors: [{ when: { zeroPrice: true } }] } }, empty)
-    expect(resolver.resolve('free')).toBeUndefined()
-    expect(warnings.some(line => line.includes('has no usable links or selector matches'))).toBe(true)
+    expect(resolver.resolve('free')).toMatchObject({ id: 'free', links: [] })
+    expect(warnings.some(line => line.includes('no model is available'))).toBe(true)
   })
 })
 
@@ -225,7 +225,7 @@ describe('enpoi-model-chains bounded catalogue readiness', () => {
     )
     expect(await resolver.resolveWhenReady('ghost', { timeoutMs: 1_000 })).toBeUndefined()
     expect(waits).toBe(0)
-    expect(await resolver.resolveWhenReady('free', { timeoutMs: 1_000 })).toBeUndefined()
+    expect(await resolver.resolveWhenReady('free', { timeoutMs: 1_000 })).toMatchObject({ links: [] })
     expect(waits).toBe(1)
   })
 

@@ -136,6 +136,7 @@ interface SettingsReaderLike {
 /** Structural view of the optional modelChains registry. */
 interface ChainRegistryLike {
   resolve?: (id: string) => { links?: ReadonlyArray<{ provider?: unknown; model?: unknown; effort?: unknown }> } | undefined
+  declared?: (id: string) => boolean
 }
 
 /** Structural view of the diagnostics incident sink. */
@@ -248,23 +249,41 @@ export class AgentDefaultModelConfig extends Service {
 
   /**
    * Diagnose a default route that is absent or deprecated in the live
-   * catalogue and report one diagnostics row naming the stale reference.
+   * catalogue and report one diagnostics row naming the stale reference. An
+   * explicit single-model pick is reported as unavailable (it is never routed
+   * elsewhere); a chain-bearing pick reports the chain fallthrough.
    * @param route - the resolved default route.
    * @param state - catalogue verdict.
+   * @param single - true for an explicit pick with no model group.
    */
-  private diagnoseStaleRoute(route: ModelSelection, state: 'missing' | 'deprecated'): void {
+  private diagnoseStaleRoute(route: ModelSelection, state: 'missing' | 'deprecated', single: boolean): void {
     const key = `${route.provider}/${route.model}`
-    const memo = `${key}\u0000${route.chain ?? ''}`
+    const memo = `${key}\u0000${route.chain ?? ''}\u0000${single ? 'single' : 'chain'}`
     if (this.warnedStale.has(memo)) return
     this.warnedStale.add(memo)
     const reason = state === 'deprecated' ? 'deprecated in the live catalogue' : 'not in the live catalogue'
-    const message = `agent-default-model: default route "${key}" is stale (${reason}); falling through to the next chain member or session default${route.chain === undefined ? '' : ` (chain "${route.chain}")`}`
+    const message = single
+      ? `agent-default-model: selected model "${key}" is unavailable (${reason}); choose an available model — the stored selection is unchanged`
+      : `agent-default-model: default route "${key}" is stale (${reason}); falling through to the next chain member or session default${route.chain === undefined ? '' : ` (chain "${route.chain}")`}`
     this.ownerContext.logger.warn(message)
     try {
       const diagnostics = this.ownerContext.get('diagnostics') as DiagnosticsLike | undefined
       diagnostics?.report?.({ kind: 'model-routes/stale-default', message })
     } catch {
       // Diagnostics are observability only.
+    }
+  }
+
+  /** Whether the live model-chain registry declares a group id. */
+  private groupDeclared(chainId: string | undefined): boolean {
+    if (chainId === undefined) return false
+    const registry = this.ownerContext.get('modelChains') as ChainRegistryLike | undefined
+    if (registry === undefined) return false
+    try {
+      if (registry.declared?.(chainId) === true) return true
+      return registry.resolve?.(chainId) !== undefined
+    } catch {
+      return false
     }
   }
 
@@ -329,7 +348,19 @@ export class AgentDefaultModelConfig extends Service {
         this.diagnoseMissingRoute(resolved.provider)
         return resolved
       }
-      // No group service is mounted, or the group has no members yet: use the
+      // A declared group with no usable member keeps the selection on the
+      // group: the request fails over the empty group instead of silently
+      // choosing a different single model. The group recovers on the next
+      // catalogue refresh without touching the stored selection.
+      if (this.groupDeclared(chain)) {
+        return selection({
+          provider: '',
+          model: '',
+          ...chain === undefined ? {} : { chain },
+          ...reasoningEffort === undefined ? {} : { reasoningEffort },
+        })
+      }
+      // No group service is mounted, or the group is not declared: use the
       // frozen baseline pair for this read only. It is never written back.
       const fallback = selection({
         provider: BASELINE_PROVIDER,
@@ -354,7 +385,15 @@ export class AgentDefaultModelConfig extends Service {
     })
     const state = catalogRouteState(this.ownerContext.get('settings') as SettingsReaderLike | undefined, resolved.provider, resolved.model)
     if (state === 'missing' || state === 'deprecated') {
-      this.diagnoseStaleRoute(resolved, state)
+      if (resolved.chain === undefined) {
+        // An explicit single-model pick stays that model: never silently
+        // answer with a different one. The diagnostics row tells the user the
+        // model is unavailable; the stored configuration is unchanged.
+        this.diagnoseStaleRoute(resolved, state, true)
+        this.diagnoseMissingRoute(resolved.provider)
+        return resolved
+      }
+      this.diagnoseStaleRoute(resolved, state, false)
       // Fall through gracefully: next ready chain member, then the baseline
       // pair/group. The stored configuration is never rewritten here.
       const rescued = this.firstChainLink(resolved.chain)

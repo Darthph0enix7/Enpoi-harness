@@ -36,7 +36,7 @@ describe('model-chains stale member skipping', () => {
     expect(stale).toHaveLength(1)
   })
 
-  it('resolves to undefined when every member is stale (caller falls through)', () => {
+  it('keeps the declared group empty when every member is stale', () => {
     const stale: string[] = []
     const resolver = new ModelChainsResolver(() => ({
       dead: { links: [{ provider: 'opencode-go', model: 'subq-savant-1.4-free' }] },
@@ -45,7 +45,8 @@ describe('model-chains stale member skipping', () => {
       warn: () => {},
       onStaleMember: info => { stale.push(`${info.provider}/${info.model}`) },
     })
-    expect(resolver.resolve('dead')).toBeUndefined()
+    const empty = resolver.resolve('dead')
+    expect(empty).toMatchObject({ id: 'dead', links: [] })
     expect(stale).toEqual(['opencode-go/subq-savant-1.4-free'])
   })
 

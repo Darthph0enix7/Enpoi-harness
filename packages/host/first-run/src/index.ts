@@ -444,67 +444,23 @@ export async function migrateGroupOnlyDefaults(
 }
 
 /**
- * Replace a stored keyless default whose model the live catalogue no longer
- * lists. Only the seed-owned route is touched: a seat or persona naming another
- * provider, or naming a model the listing still carries, is left alone. The
- * dead id stays in the route's model list (operator data is never deleted) and
- * the resolved replacement is appended so the route can serve it immediately.
- * @param settings - live settings service.
- * @param provider - seeded keyless route id.
- * @param resolved - live resolution carrying the catalogue ids it saw.
- * @param logger - optional boot logger; the healing reason is always recorded.
- * @returns the dead model id that was replaced, or undefined when nothing was.
+ * Retired boot-time healing hook. The default seat and personas now name the
+ * Free model group instead of one member, so a delisted member never has to be
+ * repaired; a row that still names a single model is an operator pick and is
+ * never rewritten. Kept as a no-op export for callers of the old entry point.
+ * @param _settings - live settings service; untouched.
+ * @param _provider - seeded route id; untouched.
+ * @param _resolved - live resolution; ignored.
+ * @param _logger - optional boot logger; unused.
+ * @returns always undefined (nothing was replaced).
  */
 export async function healKeylessDefault(
-  settings: SeedSettings,
-  provider: string,
-  resolved: KeylessDefault,
-  logger?: { info: (message: string, ...args: unknown[]) => void },
+  _settings: SeedSettings,
+  _provider: string,
+  _resolved: KeylessDefault,
+  _logger?: { info: (message: string, ...args: unknown[]) => void },
 ): Promise<string | undefined> {
-  if (resolved.catalogIds === undefined) return undefined
-  const live = new Set(resolved.catalogIds)
-  const dead = (value: unknown): value is string => filled(value) && !live.has(value)
-  const seat = recordOf(settings.describeNamespace('agent-default-model')?.user)
-  let healed: string | undefined
-  if (recordOf(seat)?.provider === provider && dead(seat?.model) && seat.model !== resolved.model) {
-    healed = seat.model
-    await settings.update('agent-default-model', { model: resolved.model })
-  }
-  const fleetSection = settings.describeNamespace(ORCHESTRATION_NAMESPACE)
-  if (fleetSection !== undefined) {
-    const storedPersonas = recordOf(recordOf(fleetSection.user)?.personas)
-    const replacements = Object.fromEntries(KILO_PERSONA_IDS.flatMap((id) => {
-      const entry = recordOf(storedPersonas?.[id])
-      if (entry?.provider !== provider || !dead(entry.model) || entry.model === resolved.model) return []
-      healed ??= entry.model
-      return [[id, { ...entry, model: resolved.model }]]
-    }))
-    if (Object.keys(replacements).length > 0) {
-      await settings.update(ORCHESTRATION_NAMESPACE, { personas: replacements })
-    }
-  }
-  const route = recordOf(recordOf(recordOf(settings.describeNamespace('llm-pi-ai')?.user)?.providers)?.[provider])
-  if (route !== undefined && Array.isArray(route.models)
-    && !route.models.some(model => recordOf(model)?.id === resolved.model)) {
-    await settings.update('llm-pi-ai', {
-      providers: {
-        [provider]: {
-          models: [...route.models, {
-            id: resolved.model,
-            ...resolved.name === undefined ? {} : { name: resolved.name },
-            cost: { input: 0, output: 0 },
-          }],
-        },
-      },
-    })
-  }
-  if (healed !== undefined) {
-    logger?.info(
-      'first-run: replaced dead keyless default "%s" with "%s": the provider catalogue no longer lists it',
-      healed, resolved.model,
-    )
-  }
-  return healed
+  return undefined
 }
 
 /** Stable Cordis plugin name. */
@@ -563,9 +519,6 @@ export function apply(ctx: Context, config: Config): void {
         }
         else if (outcome === 'unavailable') ctx.logger.debug('first-run: settings namespaces are not mounted; seed skipped')
         return
-      }
-      if (resolved !== undefined) {
-        await healKeylessDefault(ctx.settings, config.provider, resolved, ctx.logger)
       }
       // The group-only migration runs once per profile, recorded by the seed
       // marker. A pick the operator makes afterwards is never rewritten.

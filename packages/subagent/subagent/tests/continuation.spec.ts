@@ -616,7 +616,7 @@ describe('SubagentRuntime.startActivation', () => {
     expect(descriptorIndex).toBeLessThan(turnStartIndex)
     const descriptor = loaded.events[descriptorIndex] as SessionEvent<'subagent/descriptor'>
     expect(descriptor.data).toEqual({
-      version: SUBAGENT_DESCRIPTOR_VERSION,
+      version: 3,
       mode: 'continuable',
       provider: 'spawn',
       label: 'child task',
@@ -873,7 +873,7 @@ describe('SubagentRuntime.startActivation', () => {
     const descriptor = child.session.snapshotEvents().find(event => event.type === 'subagent/descriptor')
 
     expect(descriptor?.data).toEqual({
-      version: SUBAGENT_DESCRIPTOR_VERSION,
+      version: 3,
       mode: 'continuable',
       provider: 'spawn',
       label: 'child task',

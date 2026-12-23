@@ -235,6 +235,10 @@ function readRawChains(ctx) {
     return {};
   }
 }
+function emptyChainWarning(chainId) {
+  return `[enpoi-model-chains] chain "${chainId}": no model is available \u2014 no usable links or selector matches; keeping the declared group empty until a member returns
+`;
+}
 function linkKey(link) {
   return `${link.provider}/${link.model}`;
 }
@@ -527,6 +531,7 @@ var ModelChainsResolver = class {
       warnings.push(`[enpoi-model-chains] chain "${chain.id}": ${String(candidates.length)} new selector match(es) awaiting adoption (adopt: false): ${names}
 `);
     }
+    if (links.length === 0) warnings.push(emptyChainWarning(chain.id));
     if (announce) {
       const previous = this.lastResolved.get(chain.id);
       if (previous !== void 0) {
@@ -580,12 +585,8 @@ var ModelChainsResolver = class {
       if (links.length === 0 && chain.fallbackLinks !== void 0) {
         links = this.filterLinks(key, chain.fallbackLinks, warnings);
       }
+      if (links.length === 0) warnings.push(emptyChainWarning(key));
       if (warnings.length > 0) this.reportWarnings(key, warnings);
-      if (links.length === 0) {
-        this.warn(`[enpoi-model-chains] chain "${key}" has no usable links \u2014 ignored
-`);
-        return void 0;
-      }
       if (links.length === chain.links.length) return chain;
       const frozenLinks2 = Object.freeze(links.map((link) => Object.freeze(link)));
       this.lastResolved.set(key, frozenLinks2);
@@ -593,12 +594,6 @@ var ModelChainsResolver = class {
     }
     const expanded = this.expandChain(chain, true);
     this.reportWarnings(key, expanded.warnings);
-    if (expanded.links.length === 0) {
-      this.selectorWarned.add(key);
-      this.warn(`[enpoi-model-chains] chain "${key}" has no usable links or selector matches \u2014 ignored
-`);
-      return void 0;
-    }
     const frozenLinks = Object.freeze(expanded.links.map((link) => Object.freeze(link)));
     this.lastResolved.set(key, frozenLinks);
     return Object.freeze({ ...chain, links: frozenLinks });
@@ -642,24 +637,24 @@ var ModelChainsResolver = class {
    */
   async resolveWhenReady(id, options = {}) {
     const immediate = this.resolve(id);
-    if (immediate !== void 0) return immediate;
-    if (!this.declared(id)) return void 0;
+    if (immediate !== void 0 && immediate.links.length > 0) return immediate;
+    if (!this.declared(id)) return immediate;
     const wait = this.options.waitForCatalogueChange;
-    if (wait === void 0) return void 0;
+    if (wait === void 0) return immediate;
     const timeoutMs = Math.max(0, options.timeoutMs ?? DEFAULT_CHAIN_READINESS_TIMEOUT_MS);
     const deadline = performance.now() + timeoutMs;
     const signal = options.signal;
     while (signal?.aborted !== true) {
       const remaining = deadline - performance.now();
-      if (remaining <= 0) return void 0;
+      if (remaining <= 0) break;
       const moved = await wait(remaining, signal);
-      if (!moved || signal?.aborted === true) return void 0;
+      if (!moved || signal?.aborted === true) break;
       this.invalidateResolvedGroups();
       await Promise.resolve();
       const resolved = this.resolve(id);
-      if (resolved !== void 0) return resolved;
+      if (resolved !== void 0 && resolved.links.length > 0) return resolved;
     }
-    return void 0;
+    return this.resolve(id);
   }
   /**
    * Preview one chain id without changing what the next resolve answers.
