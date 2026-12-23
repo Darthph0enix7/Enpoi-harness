@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   WIZARD_COMPLETED_FIELD, WIZARD_STEPS, WIZARD_VERSION, WelcomeWizardStore, initialWizardState,
-  defaultModelGroupWrite, helperStateFromOrchestration, intelligenceWrites, providerDefaultWrites,
-  sandboxWrite, skippedSteps, skipWholeTour, wizardReducer,
+  defaultModelGroupWrite, helperStateFromOrchestration, intelligenceWriteOps, intelligenceWrites,
+  providerDefaultOps, providerDefaultWrites, sandboxWrite, sandboxWriteOps,
+  skippedSteps, skipWholeTour, wizardReducer,
   type WizardAnalysisView, type WizardScope, type WizardScopeSnapshot,
 } from '../src/client/welcome-wizard.ts'
 import { en, zh } from '../src/client/locales.ts'
@@ -77,13 +78,27 @@ describe('welcome wizard state machine', () => {
     })
   })
 
-  it('fills a missing keeper seat with the free group and never writes the summarizer seat', () => {
+  it('writes nothing when the Keeper is already on and only the seat is absent', () => {
     const stored = helperStateFromOrchestration({ personas: {} })
+    expect(stored.keeper).toBe(true)
+    expect(intelligenceWrites({ compaction: true, keeper: true, whiteboard: true }, stored)).toEqual([])
+  })
+
+  it('fills a missing keeper seat as free-group leaf writes when Keeper is turned on', () => {
+    const stored = helperStateFromOrchestration({
+      capabilities: { tools: { keeper: false } },
+      parameters: { context: { keeper: { enabled: false } } },
+      personas: {},
+    })
     const writes = intelligenceWrites({ compaction: true, keeper: true, whiteboard: true }, stored)
     expect(writes).toHaveLength(1)
     expect(writes[0]?.ns).toBe('enpoi-orchestration')
     expect(writes[0]?.ops).toEqual([
-      { op: 'set', path: ['personas', 'keeper'], value: { provider: '', model: '', chain: 'free' } },
+      { op: 'set', path: ['capabilities', 'tools', 'keeper'], value: true },
+      { op: 'set', path: ['parameters', 'context', 'keeper', 'enabled'], value: true },
+      { op: 'set', path: ['personas', 'keeper', 'provider'], value: '' },
+      { op: 'set', path: ['personas', 'keeper', 'model'], value: '' },
+      { op: 'set', path: ['personas', 'keeper', 'chain'], value: 'free' },
     ])
   })
 
@@ -132,17 +147,16 @@ describe('welcome wizard state machine', () => {
     ])
   })
 
-  it('leaves a disabled helper seat alone', () => {
+  it('leaves both helper seats alone when only the summarizer and board toggles change', () => {
     const stored = helperStateFromOrchestration({ personas: {} })
     const writes = intelligenceWrites({ compaction: false, keeper: true, whiteboard: false }, stored)
     const ops = writes.flatMap(write => write.ops)
     expect(ops).toContainEqual({ op: 'set', path: ['toolGroups', 'groups', 'board', 'enabled'], value: false })
     expect(ops).toContainEqual({ op: 'set', path: ['parameters', 'compaction', 'mode'], value: 'mechanical' })
-    expect(ops.some(op => op.path[0] === 'personas' && op.path[1] === 'compaction')).toBe(false)
-    expect(ops).toContainEqual({ op: 'set', path: ['personas', 'keeper'], value: { provider: '', model: '', chain: 'free' } })
+    expect(ops.some(op => op.path[0] === 'personas')).toBe(false)
   })
 
-  it('writes nothing when a partially configured keeper is left off', () => {
+  it('shows a mixed keeper state as on, writes nothing unchanged, and turns both off on an explicit off', () => {
     const partial = helperStateFromOrchestration({
       capabilities: { tools: { keeper: true } },
       parameters: { context: { keeper: { enabled: false } } },
@@ -151,19 +165,68 @@ describe('welcome wizard state machine', () => {
         keeper: { provider: 'owner', model: 'm' },
       },
     })
-    expect(partial.keeper).toBe(false)
-    expect(intelligenceWrites({ compaction: true, keeper: false, whiteboard: true }, partial)).toEqual([])
+    expect(partial.keeper).toBe(true)
+    expect(intelligenceWrites({ compaction: true, keeper: true, whiteboard: true }, partial)).toEqual([])
+    expect(intelligenceWrites({ compaction: true, keeper: false, whiteboard: true }, partial).flatMap(w => w.ops))
+      .toEqual([{ op: 'set', path: ['capabilities', 'tools', 'keeper'], value: false }])
     const reverse = helperStateFromOrchestration({
       capabilities: { tools: { keeper: false } },
       parameters: { context: { keeper: { enabled: true } } },
-      personas: {
-        compaction: { provider: '', model: '', chain: 'free' },
-        keeper: { provider: 'owner', model: 'm' },
-      },
+      personas: { keeper: { provider: 'owner', model: 'm' } },
     })
-    expect(intelligenceWrites({ compaction: true, keeper: false, whiteboard: true }, reverse)).toEqual([])
-    expect(intelligenceWrites({ compaction: true, keeper: true, whiteboard: true }, partial).flatMap(w => w.ops))
-      .toEqual([{ op: 'set', path: ['parameters', 'context', 'keeper', 'enabled'], value: true }])
+    expect(reverse.keeper).toBe(true)
+    expect(intelligenceWrites({ compaction: true, keeper: true, whiteboard: true }, reverse)).toEqual([])
+    expect(intelligenceWrites({ compaction: true, keeper: false, whiteboard: true }, reverse).flatMap(w => w.ops))
+      .toEqual([{ op: 'set', path: ['parameters', 'context', 'keeper', 'enabled'], value: false }])
+  })
+
+  it('applies only explicitly changed choices against the fresh document as leaf writes', () => {
+    const baseline = helperStateFromOrchestration({
+      capabilities: { tools: { keeper: true } },
+      parameters: { context: { keeper: { enabled: true } } },
+      toolGroups: { groups: { board: { enabled: true } } },
+      personas: {},
+    })
+    const fresh = {
+      capabilities: { tools: { keeper: true } },
+      parameters: { context: { keeper: { enabled: true } } },
+      toolGroups: { groups: { board: { enabled: true } } },
+      personas: { keeper: { provider: 'owner', model: 'own', chain: '' } },
+    }
+    expect(intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, baseline, fresh)).toEqual([])
+    expect(intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: false }, baseline, fresh))
+      .toEqual([{ op: 'set', path: ['toolGroups', 'groups', 'board', 'enabled'], value: false }])
+    const bothOff = helperStateFromOrchestration({
+      capabilities: { tools: { keeper: false } },
+      parameters: { context: { keeper: { enabled: false } } },
+      personas: {},
+    })
+    const partialSeat = {
+      capabilities: { tools: { keeper: false } },
+      parameters: { context: { keeper: { enabled: false } } },
+      personas: { keeper: { reasoningEffort: 'high' } },
+    }
+    const fill = intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, bothOff, partialSeat)
+    expect(fill).toEqual([
+      { op: 'set', path: ['capabilities', 'tools', 'keeper'], value: true },
+      { op: 'set', path: ['parameters', 'context', 'keeper', 'enabled'], value: true },
+      { op: 'set', path: ['personas', 'keeper', 'provider'], value: '' },
+      { op: 'set', path: ['personas', 'keeper', 'model'], value: '' },
+      { op: 'set', path: ['personas', 'keeper', 'chain'], value: 'free' },
+    ])
+  })
+
+  it('plans sandbox and default-model writes against the fresh document only for explicit choices', () => {
+    expect(sandboxWriteOps({ defaultPreset: 'danger-full-access' }, {
+      mode: 'workspace-write', baseline: 'workspace-write', storedPresent: false,
+    })).toEqual([])
+    expect(sandboxWriteOps({ defaultPreset: 'read-only' }, {
+      mode: 'danger-full-access', baseline: 'read-only', storedPresent: true,
+    })).toEqual([{ op: 'set', path: ['defaultPreset'], value: 'danger-full-access' }])
+    expect(providerDefaultOps({ provider: 'owner', model: 'own' }, { chain: 'free', baselineBlank: true })).toEqual([])
+    expect(providerDefaultOps({}, { chain: 'free', baselineBlank: true }))
+      .toEqual(defaultModelGroupWrite('free').ops)
+    expect(providerDefaultOps({}, { chain: 'free', baselineBlank: false })).toEqual([])
   })
 
   it('writes parameters.compaction.mode for the summarizer switch, never the owner seat', () => {

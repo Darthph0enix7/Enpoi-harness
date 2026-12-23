@@ -10,6 +10,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import type { ReactNode } from 'react'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { SettingsPathOpView } from '@deepseek-ai/dsh-api-remotes/client'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ModelsSettingsState, ModelsSettingsStore, ModelsWire } from './store.ts'
 import { protocolChoices, providerKeyConfigured } from './store.ts'
@@ -20,10 +21,11 @@ import { WelcomeWebStep } from './WelcomeWebStep.tsx'
 import { deriveDefaultRoute, type DefaultRouteFacts } from './default-route.ts'
 import { parseWebSearchPlanOverrides } from './web-search-plans.ts'
 import { ORCHESTRATION_NS, getModelGroupsSnapshot, refreshModelGroups, subscribeModelGroups } from './model-groups.ts'
+import { applyFenced, fencedFailureText } from './fenced-mutate.ts'
 import {
   WIZARD_FREE_CHAIN, WIZARD_FREE_PROVIDER, WIZARD_STEPS, helperStateFromOrchestration,
-  intelligenceWrites, providerDefaultWrites, sandboxWrite, skippedSteps,
-  type IntelligenceChoice, type SandboxMode, type StoredHelperState, type WizardStepId, type WizardWrite,
+  intelligenceWriteOps, providerDefaultOps, providerDefaultWrites, sandboxWriteOps, skippedSteps,
+  type IntelligenceChoice, type SandboxMode, type StoredHelperState, type WizardStepId,
 } from './welcome-wizard.ts'
 import type { WelcomeWizardState, WelcomeWizardStore } from './welcome-wizard.ts'
 import type { en } from './locales.ts'
@@ -86,13 +88,10 @@ const SANDBOX_OPTIONS: ReadonlyArray<{ mode: SandboxMode; titleKey: keyof typeof
   { mode: 'danger-full-access', titleKey: 'wizSandboxFull', body: 'wizSandboxFullBody' },
 ]
 
-/** Run one step's writes and return the first refusal message, or null. */
-async function applyWrites(operations: ModelsOperations, writes: readonly WizardWrite[]): Promise<string | null> {
-  for (const write of writes) {
-    const outcome = await operations.writeSettings(write.ns, write.ops, undefined)
-    if (outcome.kind !== 'written') return outcome.message
-  }
-  return null
+/** One step's fenced plan: namespace plus ops derived from the fresh value. */
+interface WizardPlan {
+  ns: string
+  plan: (freshValue: unknown) => SettingsPathOpView[]
 }
 
 /** The eight-step overlay. */
@@ -103,6 +102,8 @@ export function WelcomeWizard(props: WelcomeWizardProps): ReactNode {
   const modelGroups = useSyncExternalStore(subscribeModelGroups, getModelGroupsSnapshot)
   const [sandbox, setSandbox] = useState<SandboxMode>('workspace-write')
   const [sandboxStored, setSandboxStored] = useState<SandboxMode | undefined>(undefined)
+  const [sandboxBaseline, setSandboxBaseline] = useState<SandboxMode>('workspace-write')
+  const [providerBaseline, setProviderBaseline] = useState<{ value: unknown } | undefined>(undefined)
   const [choice, setChoice] = useState<IntelligenceChoice>({ compaction: true, keeper: true, whiteboard: true })
   const [helperStored, setHelperStored] = useState<StoredHelperState>(() => helperStateFromOrchestration(undefined))
   const [writeBusy, setWriteBusy] = useState(false)
@@ -151,7 +152,14 @@ export function WelcomeWizard(props: WelcomeWizardProps): ReactNode {
     if (preset === 'read-only' || preset === 'workspace-write' || preset === 'danger-full-access') {
       setSandbox(preset)
       setSandboxStored(preset)
+      setSandboxBaseline(preset)
+    } else {
+      setSandbox('workspace-write')
+      setSandboxStored(undefined)
+      setSandboxBaseline('workspace-write')
     }
+    const defaultModelNamespace = models.namespaces.get('agent-default-model')
+    setProviderBaseline(defaultModelNamespace === undefined ? undefined : { value: defaultModelNamespace.value })
     const storedHelpers = helperStateFromOrchestration(models.namespaces.get(ORCHESTRATION_NS)?.value)
     setHelperStored(storedHelpers)
     setChoice({
@@ -275,16 +283,17 @@ export function WelcomeWizard(props: WelcomeWizardProps): ReactNode {
     store.skipWholeTour()
     void store.finish().then((persisted) => { if (persisted) store.close() })
   }
-  /** Persist one step's writes before advancing. A refusal stays on the step
-   * that caused it with the Host's diagnostic, and marks nothing configured.
-   * A synchronous ref guard makes two quick clicks one step transition. */
+  /** Apply one step's fenced plans against the latest documents before
+   * advancing. A refusal stays on the step that caused it with the Host's
+   * diagnostic, and marks nothing configured. A synchronous ref guard makes
+   * two quick clicks one step transition. */
   const persistAndContinue = (
-    writes: readonly WizardWrite[],
+    plans: readonly WizardPlan[],
     origin: WizardStepId,
     onApplied?: () => void,
   ): void => {
     if (writeBusyRef.current) return
-    if (writes.length === 0) {
+    if (plans.length === 0) {
       // Nothing changed or missing: advance without writing at all.
       onApplied?.()
       continueStep()
@@ -292,7 +301,14 @@ export function WelcomeWizard(props: WelcomeWizardProps): ReactNode {
     }
     writeBusyRef.current = true
     setWriteBusy(true)
-    void applyWrites(operations, writes).then((failure) => {
+    void (async () => {
+      for (const { ns, plan } of plans) {
+        const outcome = await applyFenced(api, ns, view => ({ ops: plan(view?.value) }))
+        if (outcome.error !== null) return fencedFailureText(t, outcome.error)
+        if (outcome.view !== undefined) await modelsController.applyWritten(outcome.view)
+      }
+      return null
+    })().then((failure) => {
       writeBusyRef.current = false
       setWriteBusy(false)
       if (failure !== null) {
@@ -305,22 +321,46 @@ export function WelcomeWizard(props: WelcomeWizardProps): ReactNode {
     })
   }
   // Accepting the shipped default saves the group-only shape only when the
-  // stored default row is missing or wholly blank; a stored route (including
-  // a deliberate single model) is kept exactly as stored.
+  // stored default row was missing or wholly blank at load and is still blank
+  // in the latest document; a stored route (including a deliberate single
+  // model) is kept exactly as stored.
   const providerContinue = (): void => {
-    const writes = defaultModelNamespace === undefined || defaultChain === undefined
-      ? []
-      : providerDefaultWrites(storedDefaultModel, defaultChain)
-    persistAndContinue(writes, 'provider')
+    if (providerBaseline === undefined || defaultChain === undefined) {
+      continueStep()
+      return
+    }
+    const baselineBlank = providerDefaultWrites(providerBaseline.value, defaultChain).length > 0
+    if (!baselineBlank) {
+      continueStep()
+      return
+    }
+    const chain = defaultChain
+    persistAndContinue([
+      { ns: 'agent-default-model', plan: fresh => providerDefaultOps(fresh, { chain, baselineBlank }) },
+    ], 'provider')
   }
   const securityContinue = (): void => {
-    const writes = sandboxStored === sandbox ? [] : [sandboxWrite(sandbox)]
-    persistAndContinue(writes, 'security', () => { setSandboxStored(sandbox) })
+    if (sandboxStored !== undefined && sandbox === sandboxStored && sandboxBaseline === sandbox) {
+      continueStep()
+      return
+    }
+    const selected = sandbox
+    const choice = { mode: selected, baseline: sandboxBaseline, storedPresent: sandboxStored !== undefined }
+    persistAndContinue([
+      { ns: 'permission', plan: fresh => sandboxWriteOps(fresh, choice) },
+    ], 'security', () => { setSandboxStored(selected); setSandboxBaseline(selected) })
   }
   const intelligenceContinue = (): void => {
     const effective: IntelligenceChoice = { ...choice }
-    const writes = intelligenceWrites(effective, helperStored)
-    persistAndContinue(writes, 'intelligence', () => {
+    if (effective.compaction === helperStored.compaction
+      && effective.keeper === helperStored.keeper
+      && effective.whiteboard === helperStored.whiteboard) {
+      continueStep()
+      return
+    }
+    persistAndContinue([
+      { ns: 'enpoi-orchestration', plan: fresh => intelligenceWriteOps(effective, helperStored, fresh) },
+    ], 'intelligence', () => {
       setHelperStored({
         ...helperStored,
         compaction: effective.compaction,

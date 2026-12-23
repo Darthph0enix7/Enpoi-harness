@@ -144,12 +144,21 @@ const pick = { provider: 'kilo', model: 'b:free' }
     JSON.stringify(whiteboardOff))
 
   const missingSeats = helperStateFromOrchestration({ personas: {} })
-  const enabledMissing = intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, missingSeats)
-  check('5.3 a missing keeper seat is filled with the free group and the summarizer seat is untouched',
-    enabledMissing.filter(op => op.op === 'set' && op.path[0] === 'personas').length === 1
-    && !enabledMissing.some(op => op.path[0] === 'personas' && op.path[1] === 'compaction')
-    && enabledMissing.some(op => eq(op, { op: 'set', path: ['personas', 'keeper'], value: { provider: '', model: '', chain: ONBOARDING_FREE_CHAIN } })),
-    JSON.stringify(enabledMissing))
+  const unchangedMissing = intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, missingSeats)
+  check('5.3 an unchanged Keeper with a missing seat writes nothing (absent seat resolves the Free group)',
+    unchangedMissing.length === 0, JSON.stringify(unchangedMissing))
+  const explicitOn = intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, helperStateFromOrchestration({
+    capabilities: { tools: { keeper: false } },
+    parameters: { context: { keeper: { enabled: false } } },
+    personas: {},
+  }))
+  check('5.4 an explicit Keeper on fills the missing seat as free-group leaf writes',
+    explicitOn.filter(op => op.op === 'set' && op.path[0] === 'personas').length === 3
+    && !explicitOn.some(op => op.path[0] === 'personas' && op.path[1] === 'compaction')
+    && explicitOn.some(op => eq(op, { op: 'set', path: ['personas', 'keeper', 'provider'], value: '' }))
+    && explicitOn.some(op => eq(op, { op: 'set', path: ['personas', 'keeper', 'model'], value: '' }))
+    && explicitOn.some(op => eq(op, { op: 'set', path: ['personas', 'keeper', 'chain'], value: ONBOARDING_FREE_CHAIN })),
+    JSON.stringify(explicitOn))
 
   const compactionOff = intelligenceWriteOps({ compaction: false, keeper: true, whiteboard: true }, unchanged)
   check('3.8 compaction off leaves the owner seat intact (never unsets it)',
@@ -179,7 +188,8 @@ const pick = { provider: 'kilo', model: 'b:free' }
     JSON.stringify({ provider: h.state.provider, model: h.state.model }))
 }
 {
-  // 2. an unchanged toggle never normalizes the owner's other switch.
+  // 2. mixed switches: one implementation still runs, so the guide shows on;
+  // leaving it untouched writes nothing, an explicit off disables the live switch.
   const partialKeeper = helperStateFromOrchestration({
     capabilities: { tools: { keeper: true } },
     parameters: { context: { keeper: { enabled: false } } },
@@ -188,10 +198,10 @@ const pick = { provider: 'kilo', model: 'b:free' }
       keeper: { provider: 'owner', model: 'm' },
     },
   })
-  check('R2.1 keeper shows off when either switch is off', partialKeeper.keeper === false)
-  check('R2.2 continuing with keeper unchanged writes nothing',
-    intelligenceWriteOps({ compaction: true, keeper: false, whiteboard: true }, partialKeeper).length === 0,
-    JSON.stringify(intelligenceWriteOps({ compaction: true, keeper: false, whiteboard: true }, partialKeeper)))
+  check('R2.1 mixed keeper switches show as running (OR of the two switches)', partialKeeper.keeper === true)
+  check('R2.2 continuing with a mixed keeper untouched writes nothing',
+    intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, partialKeeper).length === 0,
+    JSON.stringify(intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, partialKeeper)))
   const partialKeeperReverse = helperStateFromOrchestration({
     capabilities: { tools: { keeper: false } },
     parameters: { context: { keeper: { enabled: true } } },
@@ -200,12 +210,27 @@ const pick = { provider: 'kilo', model: 'b:free' }
       keeper: { provider: 'owner', model: 'm' },
     },
   })
-  check('R2.3 the reverse mismatch also writes nothing unchanged',
-    intelligenceWriteOps({ compaction: true, keeper: false, whiteboard: true }, partialKeeperReverse).length === 0)
-  const enabledFromPartial = intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, partialKeeper)
-  check('R2.4 turning keeper on writes only the switch that was off',
-    eq(enabledFromPartial, [{ op: 'set', path: ['parameters', 'context', 'keeper', 'enabled'], value: true }]),
-    JSON.stringify(enabledFromPartial))
+  check('R2.3 the reverse mismatch is also shown on and writes nothing unchanged',
+    partialKeeperReverse.keeper === true
+    && intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, partialKeeperReverse).length === 0)
+  check('R2.4 an explicit off from a mixed keeper disables the switch still on',
+    eq(intelligenceWriteOps({ compaction: true, keeper: false, whiteboard: true }, partialKeeper),
+      [{ op: 'set', path: ['capabilities', 'tools', 'keeper'], value: false }]),
+    JSON.stringify(intelligenceWriteOps({ compaction: true, keeper: false, whiteboard: true }, partialKeeper)))
+  const bothOff = helperStateFromOrchestration({
+    capabilities: { tools: { keeper: false } },
+    parameters: { context: { keeper: { enabled: false } } },
+    personas: {
+      compaction: { provider: '', model: '', chain: 'free' },
+      keeper: { provider: 'owner', model: 'm' },
+    },
+  })
+  check('R2.5 an explicit on from both off enables both switches',
+    eq(intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, bothOff), [
+      { op: 'set', path: ['capabilities', 'tools', 'keeper'], value: true },
+      { op: 'set', path: ['parameters', 'context', 'keeper', 'enabled'], value: true },
+    ]),
+    JSON.stringify(intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, bothOff)))
 }
 {
   // 3. compaction mode controls the switch; the owner persona is never touched.
@@ -239,6 +264,59 @@ const pick = { provider: 'kilo', model: 'b:free' }
   for (const key of ['typed', 'sent', 'working', 'dialogOpen', 'screenOpen', 'resumed', 'pending'] as const) {
     check(`R5.2 ${key} blocks the blocking guide offer`, onboardingOfferBlocked({ ...idle, [key]: true }) === true)
   }
+}
+
+// ── point 2: baseline vs fresh document rule (shared by TUI and Web) ─────────
+{
+  const baseline = helperStateFromOrchestration({
+    capabilities: { tools: { keeper: true } },
+    parameters: { context: { keeper: { enabled: true } } },
+    toolGroups: { groups: { board: { enabled: true } } },
+    personas: {},
+  })
+  const freshOwnerPick = {
+    capabilities: { tools: { keeper: true } },
+    parameters: { context: { keeper: { enabled: true } } },
+    toolGroups: { groups: { board: { enabled: true } } },
+    personas: { keeper: { provider: 'owner', model: 'own', chain: '' } },
+  }
+  check('P2.1 a Keeper pick made elsewhere is not overwritten by an unchanged step',
+    intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, baseline, freshOwnerPick).length === 0,
+    JSON.stringify(intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, baseline, freshOwnerPick)))
+  check('P2.2 changing only whiteboard writes only that leaf against the fresh document',
+    eq(intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: false }, baseline, freshOwnerPick),
+      [{ op: 'set', path: ['toolGroups', 'groups', 'board', 'enabled'], value: false }]),
+    JSON.stringify(intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: false }, baseline, freshOwnerPick)))
+  const bothOff = helperStateFromOrchestration({
+    capabilities: { tools: { keeper: false } },
+    parameters: { context: { keeper: { enabled: false } } },
+    personas: {},
+  })
+  const freshPartial = {
+    capabilities: { tools: { keeper: false } },
+    parameters: { context: { keeper: { enabled: false } } },
+    personas: { keeper: { reasoningEffort: 'high' } },
+  }
+  const partialOps = intelligenceWriteOps({ compaction: true, keeper: true, whiteboard: true }, bothOff, freshPartial)
+  check('P2.3 filling a partial Keeper seat writes leaves and preserves sibling fields',
+    partialOps.every(op => !(op.path.length === 2 && op.path[0] === 'personas' && op.path[1] === 'keeper'))
+    && partialOps.some(op => eq(op, { op: 'set', path: ['personas', 'keeper', 'chain'], value: 'free' }))
+    && !partialOps.some(op => op.path[0] === 'personas' && op.path[1] === 'keeper' && op.path[2] === 'reasoningEffort'),
+    JSON.stringify(partialOps))
+  const web = await import('../../../packages/client/ui-settings-models/src/client/welcome-wizard.js') as unknown as Record<string, unknown>
+  check('P2.4 Web and TUI helpers agree on mixed-state truth and fresh-document planning',
+    (web['helperStateFromOrchestration'] as (value: unknown) => { keeper: boolean })({
+      capabilities: { tools: { keeper: true } },
+      parameters: { context: { keeper: { enabled: false } } },
+    }).keeper === true
+    && typeof web['sandboxWriteOps'] === 'function'
+    && typeof web['providerDefaultOps'] === 'function'
+    && (web['providerDefaultOps'] as (value: unknown, choice: unknown) => unknown[])(
+      { provider: 'owner', model: 'own' }, { chain: 'free', baselineBlank: true },
+    ).length === 0
+    && (web['sandboxWriteOps'] as (value: unknown, choice: unknown) => unknown[])(
+      { defaultPreset: 'danger-full-access' }, { mode: 'workspace-write', baseline: 'workspace-write', storedPresent: false },
+    ).length === 0)
 }
 
 // ── point 4: boardEnabled agrees across whiteboard, tool-groups, TUI and web ──
