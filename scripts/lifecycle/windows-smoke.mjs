@@ -435,18 +435,19 @@ async function runChildWebUpdate(label, options) {
   await assertSingleSupervisor(prefix, `child-web ${label}`)
   // Let the detached updater finish pruning and release the update lock before
   // the next smoke step starts another update.
+  const harnessDir = path.join(prefix, 'harness')
   const settleDeadline = Date.now() + 180_000
   let settled = false
   while (Date.now() < settleDeadline) {
-    const marker = readJsonFile(path.join(harness, '.update-run.json'))
-    const lockHeld = fs.existsSync(path.join(harness, '.update.lock'))
+    const marker = readJsonFile(path.join(harnessDir, '.update-run.json'))
+    const lockHeld = fs.existsSync(path.join(harnessDir, '.update.lock'))
     if (!lockHeld && marker && marker.pid === updaterPid && ['done', 'failed', 'rolledback', 'cancelled'].includes(marker.phase)) {
       settled = true
       break
     }
     await sleep(500)
   }
-  if (!settled) throw new Error(`windows-smoke: child-web ${label}: updater did not settle (marker=${JSON.stringify(readJsonFile(path.join(harness, '.update-run.json')))})`)
+  if (!settled) throw new Error(`windows-smoke: child-web ${label}: updater did not settle (marker=${JSON.stringify(readJsonFile(path.join(harnessDir, '.update-run.json')))})`)
   console.log(`windows-smoke: child-web ${label} updater (pid ${String(updaterPid)}) survived ${killParent ? 'taskkill /T /F of its web parent' : 'its web parent exiting'} and switched to ${target}`)
   fs.rmSync(script, { force: true })
 }
