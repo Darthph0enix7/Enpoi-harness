@@ -431,6 +431,27 @@ describe('adapters/service', () => {
     expect(calls).toEqual([serviceAdapter.stopTreePlan(900)])
   })
 
+  it('leaves the worker supervisor and similarly named installs alone', () => {
+    const prefix = 'C:\\Users\\a b\\AppData\\Local\\dsh'
+    const home = 'C:\\Users\\a b\\.dsh'
+    const line = (p: string, h: string, extra = ''): string =>
+      `"C:\\node\\node.exe" "${p}\\bin\\dsh-supervisor.mjs" --prefix "${p}" --dsh-home "${h}"${extra}`
+    const clean = (dshHome: string): number[] => serviceAdapter.cleanupLingeringSupervisors({
+      prefix, dshHome,
+      isPidAlive: () => true,
+      listProcesses: () => [
+        { pid: 910, commandLine: line(prefix, home) },
+        { pid: 911, commandLine: line(prefix, `${home}-worker`, ' --worker') },
+        { pid: 912, commandLine: line(`${prefix}-beta`, `${home}-beta`) },
+        { pid: 913, commandLine: line(`${prefix} copy`, `${home} copy`) },
+        { pid: 914, commandLine: line(prefix, `${home}\\nested`) },
+      ],
+      run: () => ({ ok: true, status: 0, stdout: '', stderr: '' }),
+    }).killed
+    expect(clean(home)).toEqual([910])
+    expect(clean(`${home}-worker`)).toEqual([911])
+  })
+
   it('creates, starts, stops and uninstalls the Windows Scheduled Task via injected run', () => {
     const root = scratch()
     const prefix = join(root, 'prefix')

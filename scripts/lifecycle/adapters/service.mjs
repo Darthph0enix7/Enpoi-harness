@@ -280,6 +280,29 @@ function normalizeMatchPath(value) {
   return String(value).toLowerCase().replaceAll('\\', '/').replace(/\/+/gu, '/').replace(/\/$/u, '')
 }
 
+/**
+ * Whether a command line belongs to exactly this prefix and home. A substring
+ * is not enough: `.dsh` is also the start of `.dsh-worker` and `.dsh-beta`.
+ */
+function commandLineNamesPaths(commandLine, options) {
+  const tokens = [...commandLine.matchAll(/(?:"[^"]*"|[^\s"])+/gu)].map(match => match[0].replaceAll('"', ''))
+  const valueOf = (flag) => {
+    const index = tokens.findIndex(token => token === flag || token.startsWith(`${flag}=`))
+    if (index < 0) return undefined
+    return tokens[index] === flag ? tokens[index + 1] ?? '' : tokens[index].slice(flag.length + 1)
+  }
+  return [['--prefix', options.prefix], ['--dsh-home', options.dshHome]].every(([flag, expected]) => {
+    if (typeof expected !== 'string' || expected === '') return true
+    const wanted = normalizeMatchPath(expected)
+    const value = valueOf(flag)
+    if (value !== undefined) return normalizeMatchPath(value) === wanted
+    return tokens.some((token) => {
+      const candidate = normalizeMatchPath(token)
+      return candidate === wanted || candidate.startsWith(`${wanted}/`)
+    })
+  })
+}
+
 /** Whether a command line names this install's supervisor (never kill a reused pid). */
 export function isSupervisorCommandLine(commandLine, options = {}) {
   if (typeof commandLine !== 'string' || commandLine.trim() === '') return false
@@ -289,7 +312,7 @@ export function isSupervisorCommandLine(commandLine, options = {}) {
     || (command.includes('cli.mjs') && /(?:^|\s)supervisor(?:\s|$)/u.test(command))
   if (!supervisorToken) return false
   const paths = [options.prefix, options.dshHome].filter(value => typeof value === 'string' && value !== '').map(normalizeMatchPath)
-  if (paths.length > 0) return paths.every(value => command.includes(value))
+  if (paths.length > 0) return commandLineNamesPaths(commandLine, options)
   if (typeof options.supervisorScript === 'string' && options.supervisorScript !== '') {
     return command.includes(normalizeMatchPath(options.supervisorScript))
   }
