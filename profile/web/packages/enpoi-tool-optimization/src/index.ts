@@ -18,14 +18,17 @@
 
 import { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
-import { createUserMessage, deterministicResetHintOf } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, deterministicResetHintOf, MODEL_CHAIN_EXHAUSTED_CODE } from '@deepseek-ai/dsh-llm'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-tools'
 import { readOrchestrationDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import {
+  groupAllowedForSeat,
+  groupVisibleTo,
   preAttachFor,
   resolveToolGroups,
+  toolMemberMatches,
   type ResolvedToolGroups,
 } from '../../enpoi-tool-groups/src/catalog.js'
 import {
@@ -40,10 +43,16 @@ import {
   type ToolPlan,
 } from './plan.ts'
 import {
+  attachedGroupsOf,
   buildPlannerInput,
   createLlmPlanner,
+  isFreeGroupRoute,
+  plannerFailureCodeOf,
   readPermissionMode,
+  readRecentToolCalls,
+  recentlyDetachedGroupsOf,
   resolvePlannerRoute,
+  routeLabelOf,
   seatOfAgent,
   type PlannerCall,
   type PlannerInput,
@@ -156,14 +165,73 @@ function toolGroupControlHandler(ctx: StoreContext, agent: AgentLike): ToolGroup
   return handlers.get(preset) ?? handlers.get(seatOfAgent(agent))
 }
 
-function schemaStats(ctx: StoreContext, agent: AgentLike): { count: number; chars: number } {
+interface ToolStats {
+  readonly count: number
+  readonly chars: number
+}
+
+/**
+ * Project the model-facing schema stats through the same step admission the
+ * model receives (conditional `when` tools excluded), falling back to the raw
+ * view when the tools service cannot resolve a selection.
+ */
+async function schemaStats(ctx: StoreContext, agent: AgentLike): Promise<ToolStats> {
   try {
-    const tools = ctx.get('tools') as { schemas?: (scope?: unknown) => readonly unknown[] } | undefined
-    const schemas = tools?.schemas?.(agent) ?? []
-    return { count: schemas.length, chars: JSON.stringify(schemas).length }
+    const tools = ctx.get('tools') as
+      | {
+        schemas?: (scope?: unknown, toolSet?: unknown) => readonly unknown[]
+        resolve?: (context: { agent?: unknown; modelSelection?: unknown; signal: AbortSignal }) => Promise<{ dispose?: () => void } | undefined>
+      }
+      | undefined
+    if (typeof tools?.schemas !== 'function') return { count: 0, chars: 0 }
+    let toolSet: { dispose?: () => void } | undefined
+    if (typeof tools.resolve === 'function') {
+      try {
+        let selection: unknown = { provider: '', model: '' }
+        try { selection = agent.model?.current?.() ?? selection } catch { /* fallback selection */ }
+        toolSet = await tools.resolve({ agent, modelSelection: selection, signal: new AbortController().signal })
+      } catch {
+        toolSet = undefined
+      }
+    }
+    try {
+      const schemas = toolSet === undefined ? tools.schemas(agent) : tools.schemas(agent, toolSet)
+      return { count: schemas.length, chars: JSON.stringify(schemas).length }
+    } finally {
+      try { toolSet?.dispose?.() } catch { /* selection teardown is best effort */ }
+    }
   } catch {
     return { count: 0, chars: 0 }
   }
+}
+
+function surfaceKeyOf(
+  attached: readonly string[],
+  mcpRows: readonly PlanMcpRow[] | undefined,
+  items: SessionToolItems,
+  stats: ToolStats,
+): string {
+  return JSON.stringify({
+    attached: [...attached].sort(),
+    mcp: (mcpRows ?? []).map(row => [row.id, row.state]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+    items: {
+      skills: items.skills.map(item => [item.name, item.description, item.body.length]),
+      scripts: items.scripts.map(item => [item.name, item.description, item.language, item.body.length]),
+    },
+    tools: stats.count,
+    chars: stats.chars,
+  })
+}
+
+interface AttemptState {
+  readonly trigger: string
+  before?: ToolStats
+  after?: ToolStats
+  route?: PlannerRoute
+  routeLabel: string
+  modelCall: boolean
+  startedAt: number
+  surfaceKey?: string
 }
 
 /** Shell dialect used for session scripts on the current platform. */
@@ -242,9 +310,9 @@ const ANALYSIS_SCRIPT_ROW = {
   additionalProperties: false,
   properties: {
     name: { type: 'string' }, description: { type: 'string' }, language: { type: 'string' },
-    body: { type: 'string' }, readOnly: { type: 'boolean' },
+    body: { type: 'string' },
   },
-  required: ['name', 'description', 'language', 'body', 'readOnly'],
+  required: ['name', 'description', 'language', 'body'],
 }
 const ANALYSIS_EVIDENCE_STATS = {
   type: 'object',
@@ -405,23 +473,15 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
     return candidate
   }
 
-  const reportFailure = (kind: string, message: string, session?: SessionLike): void => {
-    try { logLine(`tool-optimization/${kind}: ${message}`) } catch { /* logging never gates */ }
-    try {
-      const diagnostics = storeCtx.get('diagnostics') as
-        | { report?: (request: { kind?: string; message?: string }) => unknown }
-        | undefined
-      diagnostics?.report?.({ kind: `tool-optimization/${kind}`, message })
-    } catch { /* diagnostics is observability only */ }
-    if (session !== undefined) {
-      try {
-        session.append(TELEMETRY_EVENT, {
-          version: 1,
-          ok: false,
-          reason: message,
-          at: now(),
-        }, { ignorable: true })
-      } catch { /* best effort */ }
+  const blockedUntil = new Map<string, number>()
+  const automaticInFlight = new Map<string, symbol>()
+  const disposedSessions = new WeakSet<object>()
+  const isDisposed = (session: SessionLike): boolean => disposedSessions.has(session)
+  /** Drop expired reset windows; an active window is kept even across dispose/resume. */
+  const pruneBlockedUntil = (): void => {
+    const current = now()
+    for (const [id, until] of blockedUntil) {
+      if (until <= current) blockedUntil.delete(id)
     }
   }
 
@@ -431,6 +491,103 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
     } catch (error: unknown) {
       logLine(`telemetry append failed: ${String(error)}`)
     }
+  }
+
+  const reportFailure = (
+    kind: string,
+    message: string,
+    session?: SessionLike,
+    attempt?: AttemptState,
+    options: { readonly quiet?: boolean; readonly resetAt?: number } = {},
+  ): void => {
+    try { logLine(`tool-optimization/${kind}: ${message}`) } catch { /* logging never gates */ }
+    if (options.quiet !== true) {
+      try {
+        const diagnostics = storeCtx.get('diagnostics') as
+          | { report?: (request: { kind?: string; message?: string }) => unknown }
+          | undefined
+        diagnostics?.report?.({ kind: `tool-optimization/${kind}`, message })
+      } catch { /* diagnostics is observability only */ }
+    }
+    if (session !== undefined) {
+      const before = attempt?.before
+      const after = attempt?.after ?? before
+      appendTelemetry(session, {
+        ok: false,
+        reason: message,
+        ...(attempt === undefined ? {} : { trigger: attempt.trigger }),
+        ...(attempt?.routeLabel === undefined ? {} : { route: attempt.routeLabel }),
+        ...(before === undefined ? {} : {
+          beforeTools: before.count,
+          beforeSchemaChars: before.chars,
+          afterTools: after?.count ?? before.count,
+          afterSchemaChars: after?.chars ?? before.chars,
+        }),
+        ...(attempt?.modelCall === true ? { modelCall: true } : { modelCall: false }),
+        ...(options.resetAt === undefined ? {} : { resetAt: options.resetAt }),
+        ...(attempt?.startedAt === undefined ? {} : { durationMs: Math.max(0, now() - attempt.startedAt) }),
+      })
+    }
+  }
+
+  const gateBaselineSurfaceKey = (session: SessionLike): string | undefined => {
+    for (let index = session.seq - 1; index >= 0; index -= 1) {
+      const event = session.eventAt(index)
+      if (event?.type !== TELEMETRY_EVENT) continue
+      const data = eventData(event)
+      if (data === undefined) continue
+      if (typeof data['skipped'] === 'string') continue
+      if (typeof data['surfaceKey'] === 'string') return data['surfaceKey']
+    }
+    return undefined
+  }
+
+  const lastModelCallAt = (session: SessionLike): number => {
+    for (let index = session.seq - 1; index >= 0; index -= 1) {
+      const event = session.eventAt(index)
+      if (event?.type !== TELEMETRY_EVENT) continue
+      const data = eventData(event)
+      if (data === undefined) continue
+      if (typeof data['skipped'] === 'string') continue
+      if (data['modelCall'] === true) return typeof data['at'] === 'number' ? data['at'] : 0
+      if (data['modelCall'] === undefined && data['trigger'] !== 'manual') {
+        return typeof data['at'] === 'number' ? data['at'] : 0
+      }
+    }
+    return 0
+  }
+
+  const telemetryResetAt = (session: SessionLike): number => {
+    for (let index = session.seq - 1; index >= 0; index -= 1) {
+      const event = session.eventAt(index)
+      if (event?.type !== TELEMETRY_EVENT) continue
+      const data = eventData(event)
+      if (data !== undefined && typeof data['resetAt'] === 'number') return data['resetAt']
+    }
+    return 0
+  }
+
+  const hasPlausibleGain = (
+    session: SessionLike,
+    catalog: ResolvedToolGroups,
+    seat: string,
+    attached: readonly string[],
+    schemaChars: number,
+    effective: ToolOptimizationSettings,
+  ): boolean => {
+    if (schemaChars >= effective.minSchemaChars) return true
+    const attachedSet = new Set(attached)
+    const onDemandAttached = catalog.groups.filter(group =>
+      group.mode === 'on-demand' && group.enabled && attachedSet.has(group.id)
+      && (groupVisibleTo(group, seat) || groupAllowedForSeat(catalog, group, seat)))
+    if (onDemandAttached.length === 0) return false
+    const recentCalls = readRecentToolCalls(session, effective.recentTurns)
+    const calledNames = Object.keys(recentCalls)
+    for (const group of onDemandAttached) {
+      const used = calledNames.some(name => group.members.some(member => toolMemberMatches(member, name)))
+      if (!used) return true
+    }
+    return false
   }
 
   const mcpRowsOf = (sessionLike: SessionLike): PlanMcpRow[] | undefined => {
@@ -609,20 +766,26 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
   const runOptimization = async (
     agent: AgentLike,
     options: { readonly trigger: string; readonly plan?: unknown; readonly dryRun?: boolean },
+    attempt: AttemptState,
   ): Promise<OptimizationResult> => {
     const startedAt = now()
+    attempt.startedAt = startedAt
     const session = agent.session
-    const effectiveSettings = settings()
+    let effectiveSettings = settings()
     if (!effectiveSettings.enabled) {
       return { ok: false, changed: false, summary: '', reason: 'tool optimization is disabled', notice: '' }
     }
     if (!isRootSession(session)) {
       return { ok: false, changed: false, summary: '', reason: 'tool optimization runs only on root sessions', notice: '' }
     }
-    const before = schemaStats(storeCtx, agent)
-    const document = readOrchestrationDocument(storeCtx.get('settings') as SettingsDocumentReader | undefined)
-    const catalog: ResolvedToolGroups = resolveToolGroups(document)
-    const seat = seatOfAgent(agent)
+    if (!optimizeEligible(agent)) {
+      return { ok: false, changed: false, summary: '', reason: 'tool optimization runs only on root orchestrator/sysadmin/creator sessions', notice: '' }
+    }
+    const before = await schemaStats(storeCtx, agent)
+    attempt.before = before
+    let document = readOrchestrationDocument(storeCtx.get('settings') as SettingsDocumentReader | undefined)
+    let catalog: ResolvedToolGroups = resolveToolGroups(document)
+    let seat = seatOfAgent(agent)
     let attached: readonly string[]
     try {
       const projections = storeCtx.get('sessionProjections') as
@@ -633,13 +796,57 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
     } catch {
       attached = preAttachFor(catalog, seat)
     }
-    const existing = store.readItems(session)
-    const currentFold = store.currentFold(session)
-    const permission = readPermissionMode(storeCtx, session)
-    const mcpRows = mcpRowsOf(session)
-    const globalSkillNames = await globalSkillNamesOf(agent, new Set(existing.skills.map(item => item.name)))
-    const builtinToolNames = builtinToolNamesOf()
-
+    let existing = store.readItems(session)
+    let currentFold = store.currentFold(session)
+    let permission = readPermissionMode(storeCtx, session)
+    let mcpRows = mcpRowsOf(session)
+    const surfaceKey = surfaceKeyOf(attached, mcpRows, existing, before)
+    const skipAutomatic = (reason: string): OptimizationResult => {
+      appendTelemetry(session, {
+        ok: true,
+        trigger: options.trigger,
+        changed: false,
+        skipped: reason,
+        modelCall: false,
+        route: '',
+        beforeTools: before.count,
+        afterTools: before.count,
+        beforeSchemaChars: before.chars,
+        afterSchemaChars: before.chars,
+        durationMs: Math.max(0, now() - startedAt),
+        permissionPreset: permission.preset,
+        actions: { attach: [], detach: [], mcpMount: [], mcpUnmount: [], createSkill: [], createScript: [], remove: [] },
+        summary: '',
+      })
+      return {
+        ok: true,
+        changed: false,
+        summary: '',
+        reason: '',
+        notice: '',
+        metrics: {
+          beforeTools: before.count,
+          afterTools: before.count,
+          beforeSchemaChars: before.chars,
+          afterSchemaChars: before.chars,
+        },
+      }
+    }
+    const automatic = options.plan === undefined && (options.trigger === 'after-fold' || options.trigger === 'next-turn')
+    if (options.dryRun !== true && automatic) {
+      pruneBlockedUntil()
+      const blocked = Math.max(blockedUntil.get(session.id) ?? 0, telemetryResetAt(session))
+      if (blocked > now()) return skipAutomatic('reset-window')
+      const lastCall = lastModelCallAt(session)
+      if (effectiveSettings.cooldownMs > 0 && lastCall > 0 && now() - lastCall < effectiveSettings.cooldownMs) {
+        return skipAutomatic('cooldown')
+      }
+      const lastKey = gateBaselineSurfaceKey(session)
+      if (lastKey !== undefined && lastKey === surfaceKey) return skipAutomatic('surface-unchanged')
+      if (!hasPlausibleGain(session, catalog, seat, attached, before.chars, effectiveSettings)) {
+        return skipAutomatic('no-plausible-gain')
+      }
+    }
     let rawPlan: unknown
     let routeUsed: PlannerRoute | undefined
     if (options.plan !== undefined) {
@@ -651,11 +858,51 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
           ? `toolOptimization.route "${effectiveSettings.route}" is not a provider/model route`
           : 'no session route is available for the optimizer model call')
       }
-      const input: PlannerInput = await buildPlannerInput(storeCtx, agent, effectiveSettings, existing, currentFold)
+      attempt.route = routeUsed
+      attempt.routeLabel = routeLabelOf(routeUsed)
+      attempt.modelCall = true
+      const input: PlannerInput = await buildPlannerInput(storeCtx, agent, effectiveSettings, existing, currentFold, now())
       const planner = seams.planner ?? createLlmPlanner(storeCtx, effectiveSettings, session)
       rawPlan = await planner(input, routeUsed)
     }
+    if (isDisposed(session)) {
+      return { ok: false, changed: false, summary: '', reason: 'session was disposed during tool optimization', notice: '' }
+    }
+    effectiveSettings = settings()
+    if (!effectiveSettings.enabled) {
+      return { ok: false, changed: false, summary: '', reason: 'tool optimization is disabled', notice: '' }
+    }
     const parsed = parsePlan(rawPlan)
+    const preExisting = store.readItems(session)
+    const globalSkillNames = await globalSkillNamesOf(agent, new Set(preExisting.skills.map(item => item.name)))
+    // Re-read every live fact after the awaits so validation and apply act on
+    // the current session state, not the snapshot taken before the model call.
+    if (isDisposed(session)) {
+      return { ok: false, changed: false, summary: '', reason: 'session was disposed during tool optimization', notice: '' }
+    }
+    effectiveSettings = settings()
+    if (!effectiveSettings.enabled) {
+      return { ok: false, changed: false, summary: '', reason: 'tool optimization is disabled', notice: '' }
+    }
+    document = readOrchestrationDocument(storeCtx.get('settings') as SettingsDocumentReader | undefined)
+    catalog = resolveToolGroups(document)
+    seat = seatOfAgent(agent)
+    attached = attachedGroupsOf(storeCtx, agent, catalog)
+    existing = store.readItems(session)
+    currentFold = store.currentFold(session)
+    permission = readPermissionMode(storeCtx, session)
+    mcpRows = mcpRowsOf(session)
+    const builtinToolNames = builtinToolNamesOf()
+    const detachedRows = recentlyDetachedGroupsOf(session, catalog, seat, effectiveSettings.recentDetachMs, now())
+    const reattachBlocked = new Map<string, string>()
+    // Manual optimize_tools requests are explicit evidence of need; only
+    // automatic runs need a denied/attempted call before re-attaching.
+    if (options.trigger !== 'manual') {
+      for (const row of detachedRows) {
+        if (row.hasEvidence) continue
+        reattachBlocked.set(row.id, `group "${row.id}" was detached recently (${String(row.minutesAgo)} min ago); re-attach needs evidence of need (a denied or attempted call to its tools)`)
+      }
+    }
     const validated = validatePlan(parsed, {
       settings: effectiveSettings,
       catalog,
@@ -668,8 +915,9 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
       restrictive: permission.restrictive,
       permissionMode: permission.preset || permission.sandbox || 'restrictive',
       currentFold,
+      reattachBlocked,
     })
-    const routeLabel = routeUsed === undefined ? '' : `${routeUsed.provider}/${routeUsed.model}`
+    const routeLabel = routeUsed === undefined ? '' : routeLabelOf(routeUsed)
     if (options.dryRun === true) {
       return {
         ok: true,
@@ -688,6 +936,11 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
       }
     }
 
+    const assertActive = (): void => {
+      if (isDisposed(session)) throw new PlanRefusal('session was disposed during tool optimization')
+      if (!settings().enabled) throw new PlanRefusal('tool optimization was disabled during tool optimization')
+    }
+    let appliedNextItems: SessionToolItems = validated.nextItems
     let after = before
     if (validated.changed) {
       const sessionValue = asSession(session)
@@ -699,32 +952,97 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
           unmount?: (session: unknown, id: string) => Promise<{ ok?: boolean; reason?: string }>
         }
         | undefined
-      for (const id of validated.mcpMount) {
-        if (typeof mcpService?.mount !== 'function') throw new PlanRefusal('MCP mount service is unavailable')
-        const outcome = await mcpService.mount(sessionValue, id)
-        if (outcome?.ok !== true) throw new PlanRefusal(`MCP mount "${id}" failed: ${outcome?.reason ?? 'unknown error'}`)
+      const handler = attachIds.length > 0 || detachIds.length > 0 ? toolGroupControlHandler(storeCtx, agent) : undefined
+      // Precheck every seam before mutating anything: a missing seam must not
+      // leave MCP mounts half applied.
+      if (validated.mcpMount.length > 0 && typeof mcpService?.mount !== 'function') {
+        throw new PlanRefusal('MCP mount service is unavailable')
       }
-      for (const id of validated.mcpUnmount) {
-        if (typeof mcpService?.unmount !== 'function') throw new PlanRefusal('MCP unmount service is unavailable')
-        const outcome = await mcpService.unmount(sessionValue, id)
-        if (outcome?.ok !== true) throw new PlanRefusal(`MCP unmount "${id}" failed: ${outcome?.reason ?? 'unknown error'}`)
+      if (validated.mcpUnmount.length > 0 && typeof mcpService?.unmount !== 'function') {
+        throw new PlanRefusal('MCP unmount service is unavailable')
       }
-      if (attachIds.length > 0 || detachIds.length > 0) {
-        const handler = toolGroupControlHandler(storeCtx, agent)
-        if (handler === undefined) throw new PlanRefusal('tool group control handler is unavailable for this session')
-        const applied = await handler(agent as unknown as Agent, {
-          ...attachIds.length > 0 ? { attach: attachIds } : {},
-          ...detachIds.length > 0 ? { detach: detachIds } : {},
-          rebuildPresentation: true,
+      if ((attachIds.length > 0 || detachIds.length > 0) && handler === undefined) {
+        throw new PlanRefusal('tool group control handler is unavailable for this session')
+      }
+      const rollbacks: Array<() => Promise<void> | void> = []
+      const runRollbacks = async (): Promise<void> => {
+        for (const rollback of rollbacks.reverse()) {
+          try { await rollback() } catch (error: unknown) { logLine(`rollback failed: ${String(error)}`) }
+        }
+      }
+      try {
+        assertActive()
+        for (const id of validated.mcpMount) {
+          if (typeof mcpService?.mount !== 'function') throw new PlanRefusal('MCP mount service is unavailable')
+          const outcome = await mcpService.mount(sessionValue, id)
+          if (outcome?.ok !== true) throw new PlanRefusal(`MCP mount "${id}" failed: ${outcome?.reason ?? 'unknown error'}`)
+          rollbacks.push(async () => {
+            if (typeof mcpService.unmount !== 'function') return
+            const undo = await mcpService.unmount(sessionValue, id)
+            if (undo?.ok !== true) throw new Error(`MCP unmount rollback "${id}" failed`)
+          })
+        }
+        for (const id of validated.mcpUnmount) {
+          if (typeof mcpService?.unmount !== 'function') throw new PlanRefusal('MCP unmount service is unavailable')
+          const outcome = await mcpService.unmount(sessionValue, id)
+          if (outcome?.ok !== true) throw new PlanRefusal(`MCP unmount "${id}" failed: ${outcome?.reason ?? 'unknown error'}`)
+          rollbacks.push(async () => {
+            if (typeof mcpService.mount !== 'function') return
+            const undo = await mcpService.mount(sessionValue, id)
+            if (undo?.ok !== true) throw new Error(`MCP mount rollback "${id}" failed`)
+          })
+        }
+        assertActive()
+        if (handler !== undefined) {
+          const applied = await handler(agent as unknown as Agent, {
+            ...attachIds.length > 0 ? { attach: attachIds } : {},
+            ...detachIds.length > 0 ? { detach: detachIds } : {},
+            rebuildPresentation: true,
+          })
+          if (applied === undefined) throw new PlanRefusal('tool group control returned no applied set')
+          rollbacks.push(async () => {
+            const inverseAttach = validated.attachedBefore.filter(id => !validated.attachedAfter.includes(id))
+            const inverseDetach = validated.attachedAfter.filter(id => !validated.attachedBefore.includes(id))
+            if (inverseAttach.length === 0 && inverseDetach.length === 0) return
+            await handler(agent as unknown as Agent, {
+              ...inverseAttach.length > 0 ? { attach: inverseAttach } : {},
+              ...inverseDetach.length > 0 ? { detach: inverseDetach } : {},
+              rebuildPresentation: true,
+            })
+          })
+        }
+        assertActive()
+        const latestPermission = readPermissionMode(storeCtx, session)
+        const latestSettings = settings()
+        if (!latestSettings.enabled) throw new PlanRefusal('tool optimization was disabled during tool optimization')
+        const latestItems = store.readItems(session)
+        const latestFold = store.currentFold(session)
+        const itemOnlyPlan: ToolPlan = { ...parsed, attach: [], detach: [], mcpMount: [], mcpUnmount: [] }
+        const itemValidated = validatePlan(itemOnlyPlan, {
+          settings: latestSettings,
+          catalog,
+          seat,
+          attached: validated.attachedAfter,
+          mcpRows: mcpRowsOf(session),
+          existing: latestItems,
+          globalSkillNames,
+          builtinToolNames: builtinToolNamesOf(),
+          restrictive: latestPermission.restrictive,
+          permissionMode: latestPermission.preset || latestPermission.sandbox || 'restrictive',
+          currentFold: latestFold,
         })
-        if (applied === undefined) throw new PlanRefusal('tool group control returned no applied set')
-      }
-      const itemsChanged = validated.nextItems.skills.length !== existing.skills.length
-        || validated.nextItems.scripts.length !== existing.scripts.length
-        || JSON.stringify(validated.nextItems) !== JSON.stringify(existing)
-      if (itemsChanged) {
-        store.appendItems(session, validated.nextItems)
-        try { invalidateSkills?.() } catch { /* invalidation is best-effort */ }
+        appliedNextItems = itemValidated.nextItems
+        const itemsChanged = itemValidated.nextItems.skills.length !== latestItems.skills.length
+          || itemValidated.nextItems.scripts.length !== latestItems.scripts.length
+          || JSON.stringify(itemValidated.nextItems) !== JSON.stringify(latestItems)
+        if (itemsChanged) {
+          store.appendItems(session, itemValidated.nextItems)
+          rollbacks.push(() => { store.appendItems(session, latestItems) })
+          try { invalidateSkills?.() } catch { /* invalidation is best-effort */ }
+        }
+      } catch (error: unknown) {
+        await runRollbacks()
+        throw error
       }
       const notice = renderNotice(validated.summary, parsed.note)
       try {
@@ -735,7 +1053,10 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
       } catch (error: unknown) {
         logLine(`notice append failed: ${String(error)}`)
       }
-      after = schemaStats(storeCtx, agent)
+      after = await schemaStats(storeCtx, agent)
+      attempt.after = after
+      if (routeUsed !== undefined) blockedUntil.delete(session.id)
+      const mcpRowsAfter = mcpRowsOf(session) ?? mcpRows
       const telemetryActions = {
         attach: attachIds,
         detach: detachIds,
@@ -744,12 +1065,15 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
         createSkill: parsed.createSkill.map(item => item.name),
         createScript: parsed.createScript.map(item => item.name),
         remove: parsed.remove,
+        droppedAttach: validated.droppedAttach,
       }
       appendTelemetry(session, {
         ok: true,
         trigger: options.trigger,
         changed: true,
         route: routeLabel,
+        modelCall: options.plan === undefined,
+        surfaceKey: surfaceKeyOf(validated.attachedAfter, mcpRowsAfter, appliedNextItems, after),
         beforeTools: before.count,
         afterTools: after.count,
         beforeSchemaChars: before.chars,
@@ -757,6 +1081,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
         durationMs: Math.max(0, now() - startedAt),
         permissionPreset: permission.preset,
         actions: telemetryActions,
+        droppedAttach: validated.droppedAttach,
         summary: validated.summary,
       })
       return {
@@ -775,18 +1100,23 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
         },
       }
     }
+    attempt.after = after
+    if (routeUsed !== undefined) blockedUntil.delete(session.id)
     appendTelemetry(session, {
       ok: true,
       trigger: options.trigger,
       changed: false,
       route: routeLabel,
+      modelCall: options.plan === undefined,
+      surfaceKey: surfaceKeyOf(attached, mcpRows, existing, after),
       beforeTools: before.count,
       afterTools: after.count,
       beforeSchemaChars: before.chars,
       afterSchemaChars: after.chars,
       durationMs: Math.max(0, now() - startedAt),
       permissionPreset: permission.preset,
-      actions: { attach: [], detach: [], mcpMount: [], mcpUnmount: [], createSkill: [], createScript: [], remove: [] },
+      actions: { attach: [], detach: [], mcpMount: [], mcpUnmount: [], createSkill: [], createScript: [], remove: [], droppedAttach: validated.droppedAttach },
+      droppedAttach: validated.droppedAttach,
       summary: '',
     })
     return {
@@ -813,19 +1143,97 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
     if (agent === undefined) {
       return { ok: false, changed: false, summary: '', reason: 'no live agent for session', notice: '' }
     }
+    const attempt: AttemptState = {
+      trigger: options.trigger,
+      routeLabel: '',
+      modelCall: false,
+      startedAt: now(),
+    }
+    const automatic = options.plan === undefined && (options.trigger === 'after-fold' || options.trigger === 'next-turn')
+    let automaticToken: symbol | undefined
+    if (automatic) {
+      const session = agent.session
+      if (automaticInFlight.has(session.id)) {
+        const before = await schemaStats(storeCtx, agent)
+        appendTelemetry(session, {
+          ok: true,
+          trigger: options.trigger,
+          changed: false,
+          skipped: 'run-in-flight',
+          modelCall: false,
+          route: '',
+          beforeTools: before.count,
+          afterTools: before.count,
+          beforeSchemaChars: before.chars,
+          afterSchemaChars: before.chars,
+          durationMs: Math.max(0, now() - attempt.startedAt),
+          permissionPreset: readPermissionMode(storeCtx, session).preset,
+          actions: { attach: [], detach: [], mcpMount: [], mcpUnmount: [], createSkill: [], createScript: [], remove: [] },
+          summary: '',
+        })
+        return {
+          ok: true,
+          changed: false,
+          summary: '',
+          reason: '',
+          notice: '',
+          metrics: {
+            beforeTools: before.count,
+            afterTools: before.count,
+            beforeSchemaChars: before.chars,
+            afterSchemaChars: before.chars,
+          },
+        }
+      }
+      automaticToken = Symbol('tool-optimization-automatic-run')
+      automaticInFlight.set(session.id, automaticToken)
+    }
     try {
-      return await runOptimization(agent, options)
+      return await runOptimization(agent, options, attempt)
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : String(error)
       const reset = deterministicResetHintOf(error)
-      if (reset !== undefined) {
-        // Background seat: deterministic quota reset skips silently with a
-        // diagnostic instead of blocking the fold or retrying in place.
-        reportFailure('skipped-quota', `${reset.source}; retry after ${Math.ceil(reset.delayMs / 1000)}s: ${reason}`, agent.session)
+      const code = plannerFailureCodeOf(error)
+      const freeRoute = attempt.route !== undefined && isFreeGroupRoute(attempt.route)
+      const freeUnavailable = freeRoute && (reset !== undefined || code === MODEL_CHAIN_EXHAUSTED_CODE)
+      if (freeUnavailable) {
+        const effective = settings()
+        const delay = reset?.delayMs ?? effective.freeUnavailableCooldownMs
+        const resetAt = now() + Math.max(0, delay)
+        if (delay > 0) {
+          pruneBlockedUntil()
+          blockedUntil.set(agent.session.id, resetAt)
+        }
+        reportFailure(
+          reset !== undefined ? 'skipped-quota' : 'skipped-free',
+          `${reset !== undefined ? `${reset.source}; ` : ''}retry after ${String(Math.ceil(delay / 1000))}s: ${reason}`,
+          agent.session,
+          attempt,
+          { quiet: true, resetAt },
+        )
         return { ok: false, changed: false, summary: '', reason, notice: '' }
       }
-      reportFailure('failed', reason, agent.session)
+      if (reset !== undefined) {
+        const resetAt = now() + Math.max(0, reset.delayMs)
+        if (reset.delayMs > 0) {
+          pruneBlockedUntil()
+          blockedUntil.set(agent.session.id, resetAt)
+        }
+        reportFailure(
+          'skipped-quota',
+          `${reset.source}; retry after ${Math.ceil(reset.delayMs / 1000)}s: ${reason}`,
+          agent.session,
+          attempt,
+          { resetAt },
+        )
+        return { ok: false, changed: false, summary: '', reason, notice: '' }
+      }
+      reportFailure('failed', reason, agent.session, attempt)
       return { ok: false, changed: false, summary: '', reason, notice: '' }
+    } finally {
+      if (automaticToken !== undefined && automaticInFlight.get(agent.session.id) === automaticToken) {
+        automaticInFlight.delete(agent.session.id)
+      }
     }
   }
 
@@ -874,6 +1282,51 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
     }
   }
 
+  // ── session-script listing in the system prompt ────────────────────────────
+  let scriptSectionRegistered = false
+  const registerScriptSection = (systemPrompt: { section?: (section: Record<string, unknown>) => unknown } | undefined): void => {
+    if (scriptSectionRegistered || typeof systemPrompt?.section !== 'function') return
+    scriptSectionRegistered = true
+    try {
+      systemPrompt.section({
+        name: 'tool-optimization:session-scripts',
+        order: 2960,
+        interpolate: false,
+        omitWhenEmpty: true,
+        text: (context: { readonly scope?: unknown }) => {
+          try {
+            const root = store.rootSessionOf(context?.scope)
+            if (root === undefined) return ''
+            const scripts = store.readItems(root).scripts
+            if (scripts.length === 0) return ''
+            return [
+              'Session scripts available to run_session_script:',
+              ...scripts.map(script => `- ${script.name}: ${script.description}`),
+            ].join('\n')
+          } catch {
+            return ''
+          }
+        },
+      })
+    } catch (error: unknown) {
+      scriptSectionRegistered = false
+      logLine(`session-script prompt section registration failed: ${String(error)}`)
+    }
+  }
+  const systemPromptNow = (storeCtx.get('systemPrompt')
+    ?? (ctx as unknown as { systemPrompt?: unknown }).systemPrompt) as
+    | { section?: (section: Record<string, unknown>) => unknown }
+    | undefined
+  if (systemPromptNow !== undefined) registerScriptSection(systemPromptNow)
+  else {
+    try {
+      const inject = (ctx as unknown as { inject?: (deps: readonly string[], callback: (scope: { get: (name: string) => unknown }) => void) => void }).inject
+      inject?.(['systemPrompt'], (scope) => {
+        registerScriptSection(scope.get('systemPrompt') as never)
+      })
+    } catch { /* optional service */ }
+  }
+
   // ── model-facing tools ─────────────────────────────────────────────────────
   const PLAN_PARAMETERS = {
     type: 'object',
@@ -908,7 +1361,6 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
             description: { type: 'string' },
             language: { type: 'string' },
             body: { type: 'string' },
-            readOnly: { type: 'boolean' },
           },
           required: ['name', 'description', 'language', 'body'],
         },
@@ -919,7 +1371,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
   } as const
 
   const tools = storeCtx.get('tools') as
-    | { register?: (definition: Record<string, unknown>) => unknown }
+    | { register?: (definition: Record<string, unknown>, options?: Record<string, unknown>) => unknown }
     | undefined
   tools?.register?.({
     name: OPTIMIZE_TOOLS_TOOL,
@@ -997,6 +1449,9 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
     async execute(args: unknown, exec?: { readonly agent?: AgentLike }): Promise<AnalysisResult> {
       return await runAnalysisSafe(exec?.agent, args)
     },
+  }, {
+    // Proposal-only with no apply path: never advertise it to a model step.
+    when: () => false,
   })
 
   tools?.register?.({
@@ -1039,7 +1494,6 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
       if (root === undefined) return { ok: false, name, text: '', reason: 'session lineage could not be resolved' }
       const script = store.readItems(root).scripts.find(item => item.name === name)
       if (script === undefined) return { ok: false, name, text: '', reason: `session script "${name}" not found` }
-      store.markScriptUsed(agent, name)
       const built = scriptCommand(script.language, script.body)
       const toolName = scriptToolName()
       if ('error' in built) return { ok: false, name, text: '', reason: built.error }
@@ -1061,9 +1515,21 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
         const result = batch.results?.[0]?.result as { isError?: boolean; content?: unknown } | undefined
         const text = resultText(result)
         const ok = result?.isError !== true
+        if (ok) store.markScriptUsed(agent, name)
         return { ok, name, text, reason: ok ? '' : text || 'script failed' }
       } catch (error: unknown) {
         return { ok: false, name, text: '', reason: error instanceof Error ? error.message : String(error) }
+      }
+    },
+  }, {
+    // Offered only while this session lineage actually owns scripts.
+    when: ({ agent }: { readonly agent?: AgentLike }) => {
+      try {
+        if (agent === undefined) return false
+        const root = store.rootSessionOf(agent)
+        return root !== undefined && store.readItems(root).scripts.length > 0
+      } catch {
+        return false
       }
     },
   })
@@ -1131,6 +1597,16 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
 
   // ── automatic triggers ─────────────────────────────────────────────────────
   let pendingRetry = 0
+  const startAutomatic = (sessionId: string, agent: AgentLike, trigger: string): void => {
+    // Run outside the triggering hook/publication; the caller never awaits a
+    // model call. Results apply through the normal validated transaction.
+    schedule(() => {
+      if (pendingRetry > 100) return
+      pendingRetry += 1
+      void runOptimizationSafe(agentOf(sessionId) ?? agent, { trigger })
+        .finally(() => { pendingRetry = Math.max(0, pendingRetry - 1) })
+    })
+  }
   try {
     ctx.on('session/event', ((sessionLike: SessionLike, event: { readonly type?: string; readonly data?: unknown; readonly seq?: number }) => {
       const type = typeof event?.type === 'string' ? event.type : ''
@@ -1154,24 +1630,24 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
         return
       }
       // after-fold: run after the append publication unwinds; never blocks it.
-      schedule(() => {
-        if (pendingRetry > 100) return
-        pendingRetry += 1
-        void runOptimizationSafe(agentOf(sessionLike.id) ?? agent, { trigger: 'after-fold' })
-          .finally(() => { pendingRetry = Math.max(0, pendingRetry - 1) })
-      })
+      startAutomatic(sessionLike.id, agent, 'after-fold')
     }) as never)
     ctx.on('agent/pre-step', (async (payload: { readonly agent?: AgentLike }, next: () => Promise<unknown>) => {
       const agent = noteAgent(payload?.agent)
       if (agent !== undefined && pendingNextTurn.has(agent.session.id)) {
         pendingNextTurn.delete(agent.session.id)
-        await runOptimizationSafe(agent, { trigger: 'next-turn' })
+        // Never hold the user's turn for a model call; start it in the
+        // background exactly like after-fold.
+        startAutomatic(agent.session.id, agent, 'next-turn')
       }
       return next()
     }) as never)
     ctx.on('session/disposed', ((session: { readonly id?: string }) => {
+      if (session !== null && typeof session === 'object') disposedSessions.add(session as object)
       if (typeof session?.id === 'string') {
         pendingNextTurn.delete(session.id)
+        automaticInFlight.delete(session.id)
+        pruneBlockedUntil()
         store.forgetSession(session.id)
         liveAgents.delete(session.id)
         releaseOptimizeRestriction(session.id)

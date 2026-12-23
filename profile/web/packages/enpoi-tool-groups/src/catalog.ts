@@ -92,7 +92,7 @@ export const SHIPPED_SEAT_POLICIES: Readonly<Record<string, SeatToolGroupPolicy>
     groups: Object.freeze({
       core: true, agents: true, memory: true, mcp: true, 'mcp-browser': true,
       jarvis: true, 'jarvis-admin': true, scripts: true,
-      peer: true, 'peer-host': true, 'peer-admin': true, analysis: true,
+      peer: true, 'peer-host': true, 'peer-admin': true,
     }),
   }),
 })
@@ -238,19 +238,6 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     seats: ['orchestrator', 'sysadmin', 'creator'],
     enabled: true,
     members: ['optimize_tools'],
-  },
-  {
-    // Proposal-only maintenance analysis (Lane 4): available to root seats and
-    // the Jarvis seat; on-demand on every seat (never pre-attached). Kept
-    // separate from `tuning` so `optimize_tools` stays root-only.
-    id: 'analysis',
-    label: 'Tool analysis',
-    purpose: 'propose tool-surface changes for maintenance review (report-only)',
-    mode: 'on-demand',
-    preAttach: [],
-    seats: ['orchestrator', 'sysadmin', 'creator', 'jarvis'],
-    enabled: true,
-    members: ['analyze_tools'],
   },
   {
     // Session scripts created by tool optimization run through normal bash

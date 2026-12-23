@@ -10,7 +10,7 @@
  * @module dsh-enpoi-tool-optimization/prompt
  */
 
-import { BlockAssembler, createUserMessage, type GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { BlockAssembler, createUserMessage, deterministicResetHintOf, MODEL_CHAIN_EXHAUSTED_CODE, type GenerateOptions } from '@deepseek-ai/dsh-llm'
 import {
   groupAllowedForSeat,
   groupVisibleTo,
@@ -73,6 +73,30 @@ export interface PlannerItemRow {
   readonly bodyChars: number
 }
 
+/** One earlier optimizer decision shown back to the planner. */
+export interface PlannerDecisionRow {
+  readonly at: number
+  readonly trigger: string
+  readonly changed: boolean
+  readonly route: string
+  readonly attach: readonly string[]
+  readonly detach: readonly string[]
+  readonly mcpMount: readonly string[]
+  readonly mcpUnmount: readonly string[]
+  readonly createSkill: readonly string[]
+  readonly createScript: readonly string[]
+  readonly remove: readonly string[]
+  readonly note: string
+}
+
+/** One recently detached on-demand group and whether a call showed real need. */
+export interface PlannerDetachedRow {
+  readonly id: string
+  readonly detachedAt: number
+  readonly minutesAgo: number
+  readonly hasEvidence: boolean
+}
+
 /** Resolved permission mode context. */
 export interface PlannerPermissionMode {
   readonly preset: string
@@ -98,6 +122,8 @@ export interface PlannerInput {
   readonly globalSkills: readonly PlannerSkillRow[]
   readonly sessionSkills: readonly PlannerItemRow[]
   readonly sessionScripts: readonly PlannerItemRow[]
+  readonly recentDecisions: readonly PlannerDecisionRow[]
+  readonly recentlyDetached: readonly PlannerDetachedRow[]
   readonly staleFolds: number
   readonly permission: PlannerPermissionMode
   readonly caps: {
@@ -124,12 +150,14 @@ export type PlannerCall = (input: PlannerInput, route: PlannerRoute) => Promise<
 export const PLANNER_SYSTEM_PROMPT = [
   'You optimize the model-facing tool surface of one root coding-agent session at a fold boundary.',
   'Return STRICT JSON only, no markdown fence, with exactly these keys:',
-  '{"attach":string[],"detach":string[],"mcpMount":string[],"mcpUnmount":string[],"createSkill":[{"name":string,"description":string,"body":string}],"createScript":[{"name":string,"description":string,"language":string,"body":string,"readOnly":boolean}],"remove":string[],"note":string}',
+  '{"attach":string[],"detach":string[],"mcpMount":string[],"mcpUnmount":string[],"createSkill":[{"name":string,"description":string,"body":string}],"createScript":[{"name":string,"description":string,"language":string,"body":string}],"remove":string[],"note":string}',
   'Rules:',
   '- Attach/detach only enable/disable the listed on-demand tool groups. Never name built-in tools or static groups.',
   '- Mount/unmount only configured MCP servers listed in mcpServers; do not invent ids.',
   '- Session-created skills/scripts are the ONLY things you may create or remove; names must be unique kebab-case.',
   '- Only remove entries listed in sessionSkills or sessionScripts; never touch global/user skills or built-in tools.',
+  '- recentDecisions lists your own earlier plans for this session; do not repeat a no-op plan.',
+  '- recentlyDetached lists groups recently detached; re-attach one only when hasEvidence is true (a denied or attempted call showed real need) and say why in note.',
   '- Respect caps: total session-created items after the plan must be <= caps.maxItems; respect description/body caps and caps.languages; keep bodies compact and practical (they are loaded only on demand).',
   '- When permission.restrictive is true, plan ONLY attach/detach (and MCP attach/detach): no create/remove.',
   '- Prefer no change when the surface already fits the task. Keep the note one short sentence.',
@@ -278,6 +306,88 @@ export function attachedGroupsOf(ctx: StoreContext, agent: AgentLike, catalog: R
   return preAttachFor(catalog, seat)
 }
 
+function stringArrayOf(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
+}
+
+/** Read the planner's own earlier decisions from session telemetry. */
+export function readRecentDecisions(session: SessionLike, limit: number): PlannerDecisionRow[] {
+  if (limit <= 0) return []
+  const rows: PlannerDecisionRow[] = []
+  for (let index = session.seq - 1; index >= 0 && rows.length < limit; index -= 1) {
+    const event = session.eventAt(index)
+    if (event?.type !== 'tool-optimization/telemetry') continue
+    const data = eventData(event)
+    if (data === undefined) continue
+    if (typeof data['skipped'] === 'string') continue
+    const actions = asRecord(data['actions']) ?? {}
+    rows.push({
+      at: typeof data['at'] === 'number' ? data['at'] : 0,
+      trigger: typeof data['trigger'] === 'string' ? data['trigger'] : '',
+      changed: data['changed'] === true,
+      route: typeof data['route'] === 'string' ? data['route'] : '',
+      attach: stringArrayOf(actions['attach']),
+      detach: stringArrayOf(actions['detach']),
+      mcpMount: stringArrayOf(actions['mcpMount']),
+      mcpUnmount: stringArrayOf(actions['mcpUnmount']),
+      createSkill: stringArrayOf(actions['createSkill']),
+      createScript: stringArrayOf(actions['createScript']),
+      remove: stringArrayOf(actions['remove']),
+      note: typeof data['summary'] === 'string' ? clip(data['summary'], 160) : '',
+    })
+  }
+  return rows.reverse()
+}
+
+/** Groups detached recently (and still detached) plus whether a call showed real need. */
+export function recentlyDetachedGroupsOf(
+  session: SessionLike,
+  catalog: ResolvedToolGroups,
+  seat: string,
+  recentDetachMs: number,
+  now: number,
+): PlannerDetachedRow[] {
+  if (recentDetachMs <= 0) return []
+  let previous = new Set(preAttachFor(catalog, seat))
+  const detached = new Map<string, { at: number; seq: number }>()
+  for (let index = 0; index < session.seq; index += 1) {
+    const event = session.eventAt(index)
+    if (event?.type !== 'tool-groups/change') continue
+    const data = eventData(event)
+    const attachedRaw = data?.['attached']
+    if (!Array.isArray(attachedRaw)) continue
+    const next = new Set(attachedRaw.filter((entry): entry is string => typeof entry === 'string'))
+    const rawTime = (event as { time?: unknown }).time
+    const at = typeof rawTime === 'number' && rawTime > 0 ? rawTime : now
+    for (const id of previous) {
+      if (!next.has(id)) detached.set(id, { at, seq: index })
+    }
+    for (const id of next) {
+      if (!previous.has(id)) detached.delete(id)
+    }
+    previous = next
+  }
+  const rows: PlannerDetachedRow[] = []
+  for (const [id, record] of detached) {
+    const group = catalog.byId.get(id)
+    if (group === undefined) continue
+    if (record.at <= 0) continue
+    const age = now - record.at
+    if (age < 0 || age > recentDetachMs) continue
+    let hasEvidence = false
+    for (let index = record.seq + 1; index < session.seq && !hasEvidence; index += 1) {
+      const event = session.eventAt(index)
+      if (event?.type !== 'tool/call') continue
+      const name = eventData(event)?.['name']
+      if (typeof name === 'string' && group.members.some(member => toolMemberMatches(member, name))) {
+        hasEvidence = true
+      }
+    }
+    rows.push({ id, detachedAt: record.at, minutesAgo: Math.max(0, Math.round(age / 60_000)), hasEvidence })
+  }
+  return rows
+}
+
 /** Build the bounded planner snapshot for one root agent session. */
 export async function buildPlannerInput(
   ctx: StoreContext,
@@ -285,6 +395,7 @@ export async function buildPlannerInput(
   settings: ToolOptimizationSettings,
   tools: SessionToolItems,
   fold: number,
+  now: number = Date.now(),
 ): Promise<PlannerInput> {
   const session = agent.session
   const document = readOrchestrationDocument(ctx.get('settings') as SettingsDocumentReader | undefined)
@@ -394,6 +505,8 @@ export async function buildPlannerInput(
     globalSkills,
     sessionSkills: itemRows(tools.skills),
     sessionScripts: itemRows(tools.scripts),
+    recentDecisions: readRecentDecisions(session, settings.historyLimit),
+    recentlyDetached: recentlyDetachedGroupsOf(session, catalog, seat, settings.recentDetachMs, now),
     staleFolds: settings.staleFolds,
     permission,
     caps: {
@@ -419,15 +532,21 @@ export function parseRouteString(route: string): PlannerRoute | undefined {
 }
 
 /**
- * Resolve the planner route: configured `toolOptimization.route` override else
- * the session's own main model (never the Keeper/free chain).
+ * Whether one route delegates model choice to a named group (the free group
+ * default uses empty provider/model with `chain: 'free'`).
  */
-export function resolvePlannerRoute(
-  ctx: StoreContext,
-  agent: AgentLike,
-  settings: ToolOptimizationSettings,
-): PlannerRoute | undefined {
-  if (settings.route !== '') return parseRouteString(settings.route)
+export function isFreeGroupRoute(route: PlannerRoute): boolean {
+  return route.provider === '' && route.model === '' && route.chain === 'free'
+}
+
+/** Stable display label for a resolved route. */
+export function routeLabelOf(route: PlannerRoute): string {
+  if (route.provider !== '' && route.model !== '') return `${route.provider}/${route.model}`
+  return route.chain !== undefined && route.chain !== '' ? `chain:${route.chain}` : ''
+}
+
+/** Resolve the session's own main model route (explicit opt-in callers only). */
+export function resolveSessionRoute(ctx: StoreContext, agent: AgentLike): PlannerRoute | undefined {
   try {
     const current = agent.model?.current?.()
     if (current !== undefined && typeof current.provider === 'string' && current.provider !== ''
@@ -472,12 +591,45 @@ export function resolvePlannerRoute(
   return undefined
 }
 
-/** Failure from one planner call; `retryable` marks a route-side failure. */
+/**
+ * Resolve the planner route: explicit `toolOptimization.route` override else
+ * the free model group (`provider: '', model: '', chain: 'free'`, letting the
+ * runtime's group decide). The paid session model is never a fallback.
+ */
+export function resolvePlannerRoute(
+  _ctx: StoreContext,
+  _agent: AgentLike,
+  settings: ToolOptimizationSettings,
+): PlannerRoute | undefined {
+  if (settings.route !== '') return parseRouteString(settings.route)
+  return { provider: '', model: '', chain: 'free' }
+}
+
+/** Failure from one planner call; `retryable` marks a route-side failure and `code` carries the structured failure code. */
 class PlannerCallError extends Error {
-  constructor(message: string, readonly retryable: boolean) {
+  constructor(message: string, readonly retryable: boolean, readonly code?: string) {
     super(message)
     this.name = 'PlannerCallError'
   }
+}
+
+/** Read the structured failure code from an error or its failure/cause chain. */
+export function plannerFailureCodeOf(value: unknown): string | undefined {
+  const seen = new Set<unknown>()
+  let current: unknown = value
+  for (let depth = 0; depth < 6 && current !== null && typeof current === 'object' && !seen.has(current); depth += 1) {
+    seen.add(current)
+    const record = current as { readonly code?: unknown; readonly failure?: unknown; readonly cause?: unknown }
+    if (typeof record.code === 'string' && record.code !== '') return record.code
+    current = record.failure ?? record.cause
+  }
+  return undefined
+}
+
+function wrapPlannerError(message: string, cause: unknown, code: string | undefined): Error {
+  const error = new Error(message, { cause }) as Error & { code?: string }
+  if (code !== undefined) error.code = code
+  return error
 }
 
 /** Never let an abandoned stream promise become an unhandled rejection. */
@@ -497,6 +649,7 @@ async function runPlannerCall(
   route: PlannerRoute,
   settings: ToolOptimizationSettings,
   session?: SessionLike,
+  timeoutMs: number = settings.timeoutMs,
 ): Promise<string> {
   const llm = ctx.get('llm') as { stream?: (options: GenerateOptions) => AsyncIterable<unknown> } | undefined
   if (typeof llm?.stream !== 'function') throw new Error('llm service is unavailable')
@@ -505,10 +658,10 @@ async function runPlannerCall(
   const timeoutSignal = new Promise<never>((_, reject) => { rejectTimeout = reject })
   swallowAbandoned(timeoutSignal)
   const timer = setTimeout(() => {
-    const error = new PlannerCallError(`planner attempt timeout after ${String(settings.timeoutMs)}ms`, true)
+    const error = new PlannerCallError(`planner attempt timeout after ${String(timeoutMs)}ms`, false, 'TIMEOUT')
     controller.abort(error)
     rejectTimeout?.(error)
-  }, Math.max(1, settings.timeoutMs))
+  }, Math.max(1, timeoutMs))
   const options: GenerateOptions = {
     provider: route.provider,
     model: route.model,
@@ -533,8 +686,8 @@ async function runPlannerCall(
   const recordUsage = (): void => {
     recordBackgroundUsage(session, {
       source: 'tool-optimization',
-      ...(route.provider === undefined ? {} : { provider: route.provider }),
-      ...(route.model === undefined ? {} : { model: route.model }),
+      ...(route.provider === undefined || route.provider === '' ? {} : { provider: route.provider }),
+      ...(route.model === undefined || route.model === '' ? {} : { model: route.model }),
       ...(assembler.usage === undefined ? {} : { usage: assembler.usage }),
       ...(route.chain === undefined ? {} : { ref: route.chain }),
     })
@@ -561,24 +714,35 @@ async function runPlannerCall(
     controller.abort('planner attempt finished')
   }
   recordUsage()
-  const finish = assembler.finish as { kind?: string; failure?: { message?: string; code?: string } } | undefined
+  const finish = assembler.finish as {
+    kind?: string
+    failure?: { message?: string; code?: string; providerRetryAfterMs?: number; providerRetryAfterSource?: string }
+  } | undefined
   if (finish?.kind === 'error' || finish?.kind === 'aborted') {
     const message = finish.failure?.message ?? `planner stream ended ${finish.kind}`
     const code = finish.failure?.code
-    throw new PlannerCallError(
+    const error = new PlannerCallError(
       code === undefined ? message : `${message} [${code}]`,
-      code !== 'POLICY_REFUSAL' && code !== 'INVALID_REQUEST',
-    )
+      code !== 'POLICY_REFUSAL' && code !== 'INVALID_REQUEST' && code !== MODEL_CHAIN_EXHAUSTED_CODE,
+      code,
+    ) as PlannerCallError & { providerRetryAfterMs?: number; providerRetryAfterSource?: string }
+    if (finish.failure?.providerRetryAfterMs !== undefined) {
+      error.providerRetryAfterMs = finish.failure.providerRetryAfterMs
+      if (finish.failure.providerRetryAfterSource !== undefined) {
+        error.providerRetryAfterSource = finish.failure.providerRetryAfterSource
+      }
+    }
+    throw error
   }
-  if (finish?.kind === 'max-tokens') throw new PlannerCallError('planner output reached maxTokens', false)
-  if (finish?.kind === 'tool-calls') throw new PlannerCallError('planner unexpectedly requested a tool', false)
+  if (finish?.kind === 'max-tokens') throw new PlannerCallError('planner output reached maxTokens', false, 'MAX_TOKENS')
+  if (finish?.kind === 'tool-calls') throw new PlannerCallError('planner unexpectedly requested a tool', false, 'TOOL_CALLS')
   const blocks = assembler.blocks() as readonly { readonly type?: unknown; readonly text?: unknown }[]
   const text = blocks
     .filter((block): block is { type: 'text'; text: string } => block.type === 'text' && typeof block.text === 'string')
     .map(block => block.text)
     .join('')
     .trim()
-  if (text === '') throw new PlannerCallError('planner returned an empty response', true)
+  if (text === '') throw new PlannerCallError('planner returned an empty response', true, 'EMPTY_RESPONSE')
   return text
 }
 
@@ -599,16 +763,41 @@ export function createLlmPlanner(
     if (typeof llm?.stream !== 'function') throw new Error('llm service is unavailable')
     const rounds = Math.max(1, Math.floor(settings.failoverRounds ?? 2))
     const reasons: string[] = []
+    let lastError: unknown
+    const label = routeLabelOf(route) || `${route.provider}/${route.model}`
+    // One total deadline spans every outer retry round; a retry gets only the
+    // remaining budget, never a fresh timeoutMs.
+    const deadline = Date.now() + Math.max(1, settings.timeoutMs)
     for (let round = 0; round < rounds; round += 1) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) {
+        throw wrapPlannerError(
+          `tool-optimization planner call exceeded its ${String(settings.timeoutMs)}ms total budget`,
+          lastError,
+          'TIMEOUT',
+        )
+      }
       try {
-        return await runPlannerCall(ctx, input, route, settings, session)
+        return await runPlannerCall(ctx, input, route, settings, session, remaining)
       } catch (error: unknown) {
+        lastError = error
         const detail = (error instanceof Error ? error.message : String(error)).replace(/\s+/gu, ' ').trim()
-        reasons.push(`${route.provider}/${route.model}${rounds > 1 ? ` round ${String(round + 1)}` : ''}: ${detail}`)
+        reasons.push(`${label}${rounds > 1 ? ` round ${String(round + 1)}` : ''}: ${detail}`)
+        const code = plannerFailureCodeOf(error)
+        if (deterministicResetHintOf(error) !== undefined) {
+          throw wrapPlannerError(`tool-optimization planner route reset: ${detail}`, error, code)
+        }
         if (error instanceof PlannerCallError && !error.retryable) throw error
+        if (code === MODEL_CHAIN_EXHAUSTED_CODE) {
+          throw wrapPlannerError(`tool-optimization planner chain exhausted: ${detail}`, error, code)
+        }
       }
     }
-    throw new Error(`tool-optimization planner failed on every link: ${reasons.join('; ')}`)
+    throw wrapPlannerError(
+      `tool-optimization planner failed on every link: ${reasons.join('; ')}`,
+      lastError,
+      plannerFailureCodeOf(lastError),
+    )
   }
 }
 

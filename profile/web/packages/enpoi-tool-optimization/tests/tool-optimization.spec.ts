@@ -285,6 +285,7 @@ describe('tool optimization triggers', () => {
   it('runs after a clean root fold only, once, and never on non-fold or child events', async () => {
     let received: PlannerInput | undefined
     const h = await mount({
+      document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
       planner: async (input) => {
         received = input
         return JSON.stringify({ createSkill: [{ name: 'helper-skill', description: 'Reusable helper steps', body: 'Do the helper steps carefully.' }], note: 'kept it small' })
@@ -329,7 +330,7 @@ describe('tool optimization triggers', () => {
 
   it('next-turn mode holds the plan until the next root pre-step, never for a child', async () => {
     const h = await mount({
-      document: { toolOptimization: { trigger: 'next-turn' } },
+      document: { toolOptimization: { trigger: 'next-turn', minSchemaChars: 0, cooldownMs: 0 } },
       planner: async () => JSON.stringify({ createSkill: [{ name: 'next-turn-skill', description: 'Deferred', body: 'Deferred body' }] }),
     })
     const root = rootSession()
@@ -347,11 +348,13 @@ describe('tool optimization triggers', () => {
     expect(h.plannerCalls).toHaveLength(0)
 
     await h.ctx.gate('agent/pre-step', { agent: h.agents.get(root.id) })
+    await h.flush()
     expect(h.plannerCalls).toHaveLength(1)
     expect(root.events.some((event: FakeEvent) => event.type === 'tool-optimization/state')).toBe(true)
 
     // Pending marker was consumed: a second pre-step does not plan again.
     await h.ctx.gate('agent/pre-step', { agent: h.agents.get(root.id) })
+    await h.flush()
     expect(h.plannerCalls).toHaveLength(1)
   })
 })
@@ -359,11 +362,12 @@ describe('tool optimization triggers', () => {
 describe('tool optimization plan validation and refusals', () => {
   it('attaches and detaches on-demand groups, mounts/unmounts MCP, and reports schema metrics', async () => {
     const h = await mount({
+      document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
       planner: async () => JSON.stringify({
         attach: ['peer'],
         mcpMount: ['hub'],
         mcpUnmount: ['browser'],
-        createScript: [{ name: 'lint-check', description: 'Run lint', language: 'bash', body: 'npm test', readOnly: true }],
+        createScript: [{ name: 'lint-check', description: 'Run lint', language: 'bash', body: 'npm test' }],
         note: 'lean spread',
       }),
       mcpRows: [
@@ -559,7 +563,7 @@ describe('session-created skills and scripts', () => {
     const childAgent = h.addAgent(child)
     const created = await h.service().optimize(rootAgent, {
       trigger: 'manual',
-      plan: { createScript: [{ name: 'say-hi', description: 'Print hi', language: 'bash', body: 'echo hi', readOnly: false }] },
+      plan: { createScript: [{ name: 'say-hi', description: 'Print hi', language: 'bash', body: 'echo hi' }] },
     })
     expect(created.ok).toBe(true)
 
@@ -638,7 +642,10 @@ describe('fail-open behavior', () => {
       async () => 'not json at all',
       async () => JSON.stringify({ detach: ['peer'], unknownKey: true }),
     ]) {
-      const h = await mount({ planner })
+      const h = await mount({
+        document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
+        planner,
+      })
       const root = rootSession('root-fail')
       h.addAgent(root)
       h.emit(root, 'compaction/end', { compactionId: 'fold-fail' })

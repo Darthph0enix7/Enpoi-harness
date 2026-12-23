@@ -223,7 +223,7 @@ const ALL_OPS_PLAN = JSON.stringify({
   mcpMount: ['hub'],
   mcpUnmount: ['browser'],
   createSkill: [{ name: 'new-skill', description: 'Fresh helper', body: 'Do the fresh helper steps.' }],
-  createScript: [{ name: 'lint-check', description: 'Run lint', language: 'bash', body: 'npm test', readOnly: true }],
+  createScript: [{ name: 'lint-check', description: 'Run lint', language: 'bash', body: 'npm test' }],
   remove: ['old-skill'],
   note: 'proposal only',
 })
@@ -668,7 +668,9 @@ describe('analyze_tools prompt-injection guard, maintenance markers and idempote
     expect(usage.toolCalls).toEqual({})
     expect(usage.maintenanceMarked).toBe(true)
     expect(usage.excludedMaintenanceCalls).toBeGreaterThan(0)
-    expect(input.inventory.usage.maintenanceMarked).toBe(true)
+    // The marker is appended after validation (so refused runs never mark); the
+    // planner snapshot therefore sees the pre-marker usage window.
+    expect(input.inventory.usage.maintenanceMarked).toBe(false)
   })
 
   it('produces a stable idempotency key for identical requests and distinct keys per requestId', async () => {
