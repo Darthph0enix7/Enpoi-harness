@@ -894,11 +894,20 @@ export class ReactLoopAgent implements Agent {
             if (recovery.retryDeadlineAt !== undefined && Number.isFinite(recovery.retryDeadlineAt)) {
               recovery.retryDeadlineAt += recoveryElapsed
             }
+            // The wait may have repaired any member, so the whole group is
+            // eligible again; permanent failures stay excluded.
+            recovery.attempted.clear()
             nextLink = link
           } else if (chain !== undefined) {
             const actual = { provider: failed.provider, model: failed.model }
             nextLink = this.nextChainLink(chain, actual, recovery)
-              ?? chain.links[chain.links.length - 1]
+            if (nextLink === undefined) {
+              // Every member was tried: an approved retry starts a new round
+              // over the group instead of repeating a single member.
+              recovery.attempted.clear()
+              nextLink = this.nextChainLink(chain, actual, recovery)
+                ?? chain.links[chain.links.length - 1]
+            }
             if (nextLink !== undefined
               && (nextLink.provider !== actual.provider || nextLink.model !== actual.model)) {
               process.stderr.write(

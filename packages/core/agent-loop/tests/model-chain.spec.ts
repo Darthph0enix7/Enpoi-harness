@@ -594,6 +594,82 @@ describe('stall retry cursor and shared step budget', () => {
   })
 })
 
+describe('retry after the whole group was tried', () => {
+  const group = {
+    resolve: (id: string) => id === 'stable'
+      ? { id, links: [
+        { provider: 'mock', model: 'alpha' },
+        { provider: 'mock', model: 'beta' },
+        { provider: 'mock', model: 'gamma' },
+      ] }
+      : undefined,
+  } satisfies ModelChainResolver
+
+  /** Every member is limited in the first pass; afterwards only beta answers. */
+  class RecoveringAdapter extends MockAdapter {
+    readonly calls: string[] = []
+    override async * stream(options: import('@deepseek-ai/dsh-llm').GenerateOptions) {
+      this.calls.push(options.model)
+      if (this.calls.length <= 3 || options.model !== 'beta') throw new LlmError('limited', 'RATE_LIMIT')
+      yield* textResponse('beta recovered')
+    }
+  }
+
+  for (const sameRoute of [true, false]) {
+    it(`tries every member again after ${sameRoute ? 'a quota wait' : 'a normal retry'}`, async () => {
+      vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+      const adapter = new RecoveringAdapter([])
+      const ctx = await harness(adapter, { chainRetryBudgetMs: 0, chainRounds: 1 })
+      ctx.provide('modelChains', group)
+      const agent = await ctx.agentLoop.create(SessionId(`group-again-${String(sameRoute)}`), {
+        provider: 'mock', model: 'alpha', chain: 'stable',
+      })
+      let retries = 0
+      ctx.on('agent/request-error', async () => {
+        retries += 1
+        if (retries > 1) return undefined
+        return sameRoute ? { kind: 'retry' as const, sameRoute: true as const } : { kind: 'retry' as const }
+      })
+      send(agent)
+      await agent.whenIdle()
+      expect(adapter.calls.slice(0, 3)).toEqual(['alpha', 'beta', 'gamma'])
+      expect(adapter.calls.slice(3)).toContain('beta')
+      expect(agent.session.snapshotEvents().find(event => event.type === 'assistant/message')).toMatchObject({
+        data: { message: { source: { provider: 'mock', model: 'beta' } } },
+      })
+    })
+  }
+})
+
+describe('group that resolves only on the retry', () => {
+  it('keeps the recovery record away from the adapter and usable by the next attempt', async () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    const adapter = new MockAdapter([fail('limited', 'RATE_LIMIT'), textResponse('ok')])
+    const ctx = await harness(adapter, { chainRetryBudgetMs: 0, chainRounds: 1 })
+    let ready = false
+    ctx.provide('modelChains', {
+      resolve: (id: string) => ready && id === 'stable'
+        ? { id, links: [{ provider: 'mock', model: 'alpha' }, { provider: 'mock', model: 'beta' }] }
+        : undefined,
+    } satisfies ModelChainResolver)
+    const agent = await ctx.agentLoop.create(SessionId('group-late'), {
+      provider: 'mock', model: 'alpha', chain: 'stable',
+    })
+    ctx.on('agent/request-error', async () => {
+      if (ready) return undefined
+      ready = true
+      return { kind: 'retry' as const, sameRoute: true as const }
+    })
+    send(agent)
+    await agent.whenIdle()
+    expect(adapter.requests).toHaveLength(2)
+    for (const request of adapter.requests) expect(request).not.toHaveProperty('chainRecovery')
+    expect(agent.session.snapshotEvents().find(event => event.type === 'turn/end')).toMatchObject({
+      data: { reason: { kind: 'completed' } },
+    })
+  })
+})
+
 describe('default group intent recording', () => {
   it('records the group-only intent at the first request, never on open or resume', async () => {
     const adapter = new MockAdapter([textResponse('ok'), textResponse('ok again')])

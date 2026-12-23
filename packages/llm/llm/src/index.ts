@@ -2893,7 +2893,7 @@ export class LlmRuntime extends TypertRemoteService {
       // (title, tool optimization, Jarvis job) cools the route for interactive
       // requests too, and vice versa.
       let terminal: Extract<StreamChunk, { type: 'finish' }> | undefined
-      for await (const chunk of this.adapterStream(options, prepared)) {
+      for await (const chunk of this.adapterStream(this.withoutChainState(options), prepared)) {
         if (chunk.type === 'finish') terminal = chunk
         yield chunk
       }
@@ -3853,6 +3853,18 @@ export class LlmRuntime extends TypertRemoteService {
     }
     const frozen = Object.isFrozen(options) ? deepFreeze(next) : next
     return isAgentLoopRequest(options) ? markAgentLoopRequest(frozen) : frozen
+  }
+
+  /**
+   * Drop the mutable step-scoped recovery record before a direct adapter
+   * dispatch: an adapter must never receive (or deep-freeze) shared state that
+   * the next attempt of the same step still updates.
+   */
+  private withoutChainState(options: GenerateOptions): GenerateOptions {
+    if (options.chainRecovery === undefined) return options
+    const { chainRecovery: _chainRecovery, ...rest } = options
+    const next: GenerateOptions = Object.isFrozen(options) ? Object.freeze(rest) : rest
+    return isAgentLoopRequest(options) ? markAgentLoopRequest(next) : next
   }
 
   /** Whether one link's pre-commit failure should move the chain to its next link. */
