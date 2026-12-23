@@ -1230,6 +1230,16 @@ describe('mapStopReason / mapUsage', () => {
     }))).toMatchObject({ kind: 'error', failure: { code: 'AUTH' } })
   })
 
+  it('reads a spent plan allowance as quota even when the gateway answers 403', () => {
+    for (const errorMessage of [
+      '403 {"error":{"message":"Your Vercel Token Pass credits are used up until your next billing cycle.","type":"no_providers_available"}}',
+      '429 {"error":{"message":"Your Vercel Token Pass 5-hour limit is used up.","type":"rate_limit_exceeded"}}',
+    ]) {
+      expect(mapStopReason(assistant({ stopReason: 'error', errorMessage })))
+        .toMatchObject({ kind: 'error', failure: { code: 'QUOTA' } })
+    }
+  })
+
   it('maps live subscription-ended, expired-key, and retired-model wordings to their own classes', () => {
     const subscription = "permission_error: The OpenCode Go subscription for this API key's workspace has ended."
     expect(mapStopReason(assistant({ stopReason: 'error', errorMessage: subscription })))

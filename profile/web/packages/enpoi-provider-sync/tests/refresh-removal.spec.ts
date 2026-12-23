@@ -533,6 +533,32 @@ describe('visibility cleanup', () => {
   })
 })
 
+describe('route include list', () => {
+  it('never adds a listed model the route does not include', async () => {
+    const directory = tempDir()
+    process.env.DSH_MODELS_DEV_PATH = writeCatalog(directory, {})
+    process.env.DSH_DISCOVERED_MODELS = join(directory, 'discovered-models.json')
+    const url = await listingServer(JSON.stringify({ object: 'list', data: [{ id: 'plan/a' }, { id: 'plan/b' }, { id: 'paid/c' }] }))
+    const { apply: applyPlugin } = await freshIndex()
+    const ctx = await mountSync(applyPlugin, [{
+      ns: 'llm-pi-ai',
+      revision: 1,
+      value: {
+        providers: {
+          'acme-plan': {
+            baseURL: url,
+            api: 'openai-completions',
+            includeModels: ['plan/a', 'plan/b'],
+            models: [{ id: 'plan/a' }],
+          },
+        },
+      },
+    }])
+    const outcome = await ctx.providerSync.refreshRoute('acme-plan')
+    expect(outcome.models.map(model => model.id)).toEqual(['plan/a', 'plan/b'])
+  })
+})
+
 describe('catalog overlay removal through the client pipeline', () => {
   it('returns an overlay removal in the client removal list so a merged row cannot resurrect it', async () => {
     const directory = tempDir()

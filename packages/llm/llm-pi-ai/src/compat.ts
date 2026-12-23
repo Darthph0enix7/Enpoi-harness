@@ -61,7 +61,9 @@ const COMPLETIONS_COMPAT_GATE = {
   cacheControlFormat: 'offer',
   supportsLongCacheRetention: 'offer',
   openRouterRouting: 'withhold',
-  vercelGatewayRouting: 'withhold',
+  // Which upstreams a Vercel gateway key may use is the account's billing
+  // choice, which no installed catalog entry can decide.
+  vercelGatewayRouting: 'offer',
   zaiToolStream: 'withhold',
   supportsOpenAIGrammarTools: 'withhold',
   sendSessionAffinityHeaders: 'withhold',

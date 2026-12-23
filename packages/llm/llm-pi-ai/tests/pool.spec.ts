@@ -818,3 +818,11 @@ describe('dead-key hygiene', () => {
     expect(allDead.map(identity => identity.id)).toEqual(['dead'])
   })
 })
+
+describe('plan allowance failures', () => {
+  it('cools a key whose plan allowance is used up instead of calling it unauthorized', () => {
+    expect(classifyFailure('403 Your Vercel Token Pass credits are used up until your next billing cycle.', { status: 403 })).toBe('QUOTA')
+    expect(classifyFailure('429 Your Vercel Token Pass 5-hour limit is used up.', { status: 429 })).toBe('QUOTA')
+    expect(classifyFailure('403 This request requires an active Vercel Token Pass.', { status: 403 })).toBe('ENTITLEMENT')
+  })
+})

@@ -256,6 +256,7 @@ export function isQuotaExceededError(detail: string): boolean {
     || /\bexceed(?:ed|s)?[\s_-]+(?:(?:your|the)[\s_-]+)?(?:current[\s_-]+)?quota\b/i.test(detail)
     || /\b(?:balance|credits?)[\s_-]+(?:exhausted|depleted)\b/i.test(detail)
     || /\bout[\s_-]+of[\s_-]+(?:credits?|budget)\b/i.test(detail)
+    || /\b(?:credits?|limit|quota|allowance)\s+(?:is|are|has\s+been|have\s+been)\s+used\s+up\b/i.test(detail)
 }
 
 /**
@@ -397,6 +398,8 @@ export const ENTITLEMENT_GATED_EXPLANATION =
 export function isEntitlementGatedError(detail: string): boolean {
   return /\bsubscription\s+(?:is\s+)?required\b/i.test(detail)
     || /\b(?:need|requires?)\s+(?:an?\s+)?active\s+subscription\b/i.test(detail)
+    || /\brequires?\s+an?\s+active\b[^\n]{0,40}\b(?:pass|plan|membership)\b/i.test(detail)
+    || /\bapi\s+key\s+is\s+scoped\s+to\b[^\n]{0,80}\bcan\s+only\s+be\s+used\s+with\b/i.test(detail)
     || /\bnot\s+entitled\b/i.test(detail)
     || /\bplan\s+(?:does\s+not|doesn'?t)\s+include\b/i.test(detail)
     || /\bupgrade\s+(?:your\s+)?plan\b/i.test(detail)

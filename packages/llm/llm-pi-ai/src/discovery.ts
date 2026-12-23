@@ -285,6 +285,23 @@ export interface StoredModelDiscoveryProfile {
   readonly headers: Readonly<Record<string, string>> | undefined
   /** Resolve the named route's credential only when the draft carries none. */
   readonly resolveApiKey: () => Promise<string | undefined>
+  /** Exact ids the route takes from its listing; absent or empty takes all. */
+  readonly includeModels?: readonly string[]
+}
+
+/**
+ * Keep the rows a route includes.
+ * @param models - listing rows in endpoint order.
+ * @param include - exact ids; absent or empty keeps every row.
+ * @returns the included rows, in the same order.
+ */
+export function includedModels<T extends { readonly id: string }>(
+  models: readonly T[],
+  include: readonly string[] | undefined,
+): readonly T[] {
+  if (include === undefined || include.length === 0) return models
+  const ids = new Set(include)
+  return models.filter(model => ids.has(model.id))
 }
 
 /** The installed catalog's own answer for a route: every id with its metadata. */
@@ -374,12 +391,15 @@ export async function discoverModels(
     )
   }
   try {
-    return await probeListing(endpoint, request, storedProfile, installed, { timeoutMs, maxResponseBytes })
+    const listed = await probeListing(endpoint, request, storedProfile, installed, { timeoutMs, maxResponseBytes })
+    return includedModels(listed, storedProfile?.()?.includeModels)
   } catch (error: unknown) {
     // Cancellation is the caller's own decision and must surface as such; a
     // deadline expiry is this probe's own failure and keeps the catalog path.
     if (request.signal?.aborted === true) throw error
-    if (installed.size > 0) return catalogAnswer(installed, errorMessage(error))
+    if (installed.size > 0) {
+      return includedModels(catalogAnswer(installed, errorMessage(error)), storedProfile?.()?.includeModels)
+    }
     throw error
   }
 }

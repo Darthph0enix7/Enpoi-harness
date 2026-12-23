@@ -153,6 +153,8 @@ describe('LlmRuntime', () => {
       'account balance depleted',
       'usage-limit-exceeded',
       'out of credits',
+      'Your Vercel Token Pass credits are used up until your next billing cycle.',
+      'Your Vercel Token Pass 5-hour limit is used up.',
       'OpenAI API error (429): You exceeded your current quota, please check your plan and billing details.',
     ]) expect(isQuotaExceededError(detail)).toBe(true)
     expect(isQuotaExceededError('HTTP 429: rate limit reached')).toBe(false)

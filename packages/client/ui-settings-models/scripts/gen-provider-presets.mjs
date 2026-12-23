@@ -13,7 +13,7 @@
  * `--out <path>`; a target without a `.ts` extension is written as plain JSON
  * (no generated header is possible there; the source metadata goes to stdout).
  * Shape per provider:
- *   { id, name, env: string[], protocol, baseURL, doc?, keyless?, popular?, sessionHeader? }
+ *   { id, name, env: string[], protocol, baseURL, doc?, keyless?, popular?, sessionHeader?, compat?, includeModels? }
  *   protocol: 'openai-completions' | 'openai-responses' | 'anthropic-messages'
  *   keyless: true for routes whose free tier serves anonymous requests
  *   popular: 1-based position in the Add-Provider picker's Popular group
@@ -181,6 +181,39 @@ const SESSION_HEADER_PRESET_IDS = {
   'opencode': 'x-opencode-session',
 }
 
+/** Endpoints models.dev leaves null and pi-ai files under another provider id. */
+const BASE_URL_PRESET_IDS = {
+  'vercel': 'https://ai-gateway.vercel.sh/v1',
+}
+
+/**
+ * Plans models.dev does not list as providers of their own. `includeModels`
+ * holds the ids the plan covers, because its endpoint lists the whole gateway.
+ */
+const EXTRA_PRESETS = [
+  {
+    // https://vercel.com/docs/ai-gateway/token-pass/models-and-routing
+    // `only` keeps a standard key from falling back to paid gateway credits.
+    id: 'vercel-token-pass',
+    name: 'Vercel Token Pass',
+    env: ['VERCEL_TOKEN_PASS_API_KEY'],
+    protocol: 'openai-completions',
+    baseURL: 'https://ai-gateway.vercel.sh/v1',
+    compat: { vercelGatewayRouting: { only: ['token-pass'] } },
+    includeModels: [
+      'zai/glm-5.3',
+      'zai/glm-5.3-flash',
+      'moonshotai/kimi-k3',
+      'moonshotai/kimi-k3.1-pro',
+      'deepseek/deepseek-v4.1-flash',
+      'deepseek/deepseek-v4.1-flash-1017',
+      'deepseek/deepseek-v4.1-flash-1214',
+      'amazon/ergo-1.0',
+    ],
+    doc: 'https://vercel.com/docs/ai-gateway/token-pass/getting-started',
+  },
+]
+
 // ── 5. Build presets ─────────────────────────────────────────────────────────
 const presets = []
 for (const id of providerIds) {
@@ -195,7 +228,7 @@ for (const id of providerIds) {
   if (typeof p.api === 'string' && p.api.length > 0) {
     baseURL = p.api.replace(/\$\{([A-Z0-9_]+)\}/g, (_, v) => `{env:${v}}`)
   } else {
-    baseURL = piBaseUrl.get(id) ?? ''
+    baseURL = piBaseUrl.get(id) ?? BASE_URL_PRESET_IDS[id] ?? ''
   }
 
   const popularRank = POPULAR_PRESET_IDS.indexOf(id) + 1
@@ -210,6 +243,10 @@ for (const id of providerIds) {
     ...(KEYLESS_PRESET_IDS.has(id) ? { keyless: true } : {}),
     ...(popularRank > 0 ? { popular: popularRank } : {}),
   })
+}
+
+for (const extra of EXTRA_PRESETS) {
+  if (!presets.some(preset => preset.id === extra.id)) presets.push(extra)
 }
 
 presets.sort((a, b) => a.name.localeCompare(b.name))

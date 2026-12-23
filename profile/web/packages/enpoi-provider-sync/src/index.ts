@@ -447,6 +447,8 @@ interface ProviderProfile {
   freeTierGateReason?: string
   /** Which source may fill an unconfigured/empty model list; registry routes set `endpoint`. */
   catalogAuthority?: 'catalog' | 'endpoint'
+  /** Exact ids the route takes from its listing; absent or empty takes all. */
+  includeModels?: string[]
   /** Installed-catalog overrides; incompatible with endpoint catalog authority. */
   modelOverrides?: Record<string, unknown>
   models?: Array<Record<string, unknown>>
@@ -3638,6 +3640,8 @@ export function apply(ctx: Context, config: Config): void {
         live = ns === COMMANDCODE_NS
           ? loadCommandCodeCatalog()
           : await fetchModels(baseURL, key, profile?.api, { probeSiblings: profile?.api !== 'anthropic-messages' })
+        const include = profile?.includeModels
+        if (include !== undefined && include.length > 0) live = live.filter(model => include.includes(model.id))
       } catch (error) {
         fetchError = error instanceof Error ? error.message : String(error)
         logger.warn(describeSyncFailure(route, error, ns))

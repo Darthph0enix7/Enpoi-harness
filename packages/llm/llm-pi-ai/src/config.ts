@@ -191,6 +191,13 @@ export interface PiAiProviderProfile {
    */
   catalogAuthority?: 'catalog' | 'endpoint'
   /**
+   * Exact model ids this route takes from its endpoint's listing. A plan that
+   * covers part of a larger gateway lists every model the gateway serves, so
+   * the listing alone cannot say which ones the plan pays for. Absent or empty
+   * takes the whole listing; hand-entered models are never filtered.
+   */
+  includeModels?: string[]
+  /**
    * Installed-catalog customizations by model id: each entry reshapes that
    * one model with the same fields a {@link models} entry takes, while the
    * rest of the catalog keeps serving untouched. Only meaningful on a catalog
@@ -417,6 +424,16 @@ const chatTemplateKwarg: z<ChatTemplateKwargValue> = z.union([
   }),
 ])
 
+/**
+ * Every level admits `undefined`: a materialized empty list would read as a
+ * configured restriction on routes that set none. The assertion drops that
+ * `undefined` from the type, because an absent key stays absent at runtime.
+ */
+const vercelGatewayRouting = z.union([z.const(undefined), z.object({
+  only: z.union([z.const(undefined), z.array(z.string())]),
+  order: z.union([z.const(undefined), z.array(z.string())]),
+})]) as unknown as z<NonNullable<PiAiCompatProfile['vercelGatewayRouting']>>
+
 const compatProfile: z<PiAiCompatProfile> = z.object({
   supportsStore: z.boolean(),
   supportsDeveloperRole: z.boolean(),
@@ -437,6 +454,7 @@ const compatProfile: z<PiAiCompatProfile> = z.object({
   supportsMaxOutputTokens: z.boolean(),
   supportsStrictMode: z.boolean(),
   cacheControlFormat: z.union(CACHE_CONTROL_FORMATS),
+  vercelGatewayRouting,
   supportsLongCacheRetention: z.boolean(),
   supportsEagerToolInputStreaming: z.boolean(),
   supportsCacheControlOnTools: z.boolean(),
@@ -623,6 +641,7 @@ const profile = z.object({
   baseURL: z.string(),
   models: z.array(modelProfile),
   catalogAuthority: z.union(['catalog', 'endpoint']),
+  includeModels: z.union([z.const(undefined), z.array(z.string())]) as unknown as z<string[]>,
   modelOverrides: z.dict(modelOverride),
   compat: compatProfile,
   defaultContextWindow: z.number().step(1).min(1).default(DEFAULT_CONTEXT_WINDOW),

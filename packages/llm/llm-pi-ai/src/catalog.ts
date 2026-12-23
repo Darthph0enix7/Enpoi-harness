@@ -391,6 +391,11 @@ export interface PiAiCompatProfile {
   /** Prompt-cache marker convention; `openai-completions`. */
   cacheControlFormat?: NonNullable<OpenAICompletionsCompat['cacheControlFormat']>
   /**
+   * Upstream providers a Vercel AI Gateway route may use: `only` restricts,
+   * `order` prefers. Sent as `providerOptions.gateway`; `openai-completions`.
+   */
+  vercelGatewayRouting?: NonNullable<OpenAICompletionsCompat['vercelGatewayRouting']>
+  /**
    * Whether the endpoint accepts long prompt-cache retention;
    * `openai-completions`, the three Responses protocols, `anthropic-messages`.
    */

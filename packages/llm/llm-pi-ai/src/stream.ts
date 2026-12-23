@@ -196,8 +196,10 @@ function classifyPiAiError(message: string): string {
     || /\bsign[\s-]?in\s+(?:is\s+)?required\b/i.test(message)) {
     return 'AUTH'
   }
-  if (/\b(?:401|403)\b/.test(statusSource)) return 'AUTH'
+  // A plan gateway answers a spent allowance with 403, so the wording decides
+  // before the status: the key is valid and works again after the reset.
   if (isQuotaExceededError(message)) return QUOTA_EXCEEDED_CODE
+  if (/\b(?:401|403)\b/.test(statusSource)) return 'AUTH'
   if (/\b429\b/.test(statusSource) || /rate.?limit/i.test(message)) return 'RATE_LIMIT'
   // A gateway reporting a degenerate upstream completion in prose (Kilo's
   // `Provider returned an empty response`) is the same provider-side failure as

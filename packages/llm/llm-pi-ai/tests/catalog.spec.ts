@@ -1260,6 +1260,37 @@ describe('compat switches', () => {
     })).toThrow(/compat "supportsDevelperRole", which no wire protocol declares; the configurable switches are .*\bsupportsDeveloperRole\b/)
   })
 
+  it('carries a route-level Vercel gateway provider lock onto every model', () => {
+    const profile = resolveProfiles(LlmPiAi.Config({
+      providers: {
+        'vercel-token-pass': {
+          api: 'openai-completions',
+          baseURL: 'https://ai-gateway.vercel.sh/v1',
+          compat: { vercelGatewayRouting: { only: ['token-pass'] } },
+          models: [{ id: 'zai/glm-5.3' }],
+        },
+      },
+    } as never).providers.get() as never).get('vercel-token-pass')
+    expect(profile?.catalogError).toBeUndefined()
+    const text = JSON.stringify(profile?.piProvider?.getModels() ?? [])
+    expect(text).toContain('"vercelGatewayRouting":{"only":["token-pass"]}')
+  })
+
+  it('materializes no gateway routing on a route that configures none', () => {
+    const profile = resolveProfiles(LlmPiAi.Config({
+      providers: {
+        'acme-gateway': {
+          api: 'openai-completions',
+          baseURL: 'https://acme.test',
+          compat: { supportsStore: false },
+          models: [{ id: 'acme-a' }],
+        },
+      },
+    } as never).providers.get() as never).get('acme-gateway')
+    expect(profile?.piProvider?.getModels()).toHaveLength(1)
+    expect(JSON.stringify(profile?.piProvider?.getModels())).not.toContain('vercelGatewayRouting')
+  })
+
   it('refuses compat keys pi-ai’s catalog owns, pointing at the catalog route', () => {
     for (const compat of [{ openRouterRouting: {} }, { supportsAdditionalTools: true }]) {
       expect(() => resolveProfiles({

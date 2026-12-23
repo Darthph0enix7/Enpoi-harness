@@ -771,6 +771,10 @@ export async function addProvider(input: {
   apiKeyEnv?: string
   /** Routing-affinity header some preset routes require. */
   sessionHeader?: string
+  /** Wire switches a preset route is created with. */
+  compat?: Readonly<Record<string, unknown>>
+  /** Exact ids a plan covers; later refreshes stay inside this list. */
+  includeModels?: readonly string[]
 }): Promise<string> {
   const id = input.id.trim()
   const models = [...new Set([
@@ -787,6 +791,8 @@ export async function addProvider(input: {
     ...(input.api?.trim() === undefined || input.api?.trim() === '' ? {} : { api: input.api.trim() }),
     ...(input.keyless === true ? { keyless: true } : {}),
     ...(input.sessionHeader === undefined || input.sessionHeader.trim() === '' ? {} : { sessionHeader: input.sessionHeader.trim() }),
+    ...(input.compat === undefined ? {} : { compat: input.compat }),
+    ...(input.includeModels === undefined ? {} : { includeModels: [...input.includeModels] }),
   }
   if (input.apiKeyEnv !== undefined && input.apiKeyEnv.trim() !== '') profile['apiKeyEnv'] = input.apiKeyEnv.trim()
   else if (input.apiKey !== undefined && input.apiKey !== '') profile['apiKeyEnv'] = keyRef
@@ -819,6 +825,8 @@ export async function addProviderPreset(
     // later authenticates the BYOK path without a second profile edit.
     ...(preset.keyless === true ? { apiKeyEnv: deriveProviderKeyRef(preset.id) } : {}),
     ...(preset.sessionHeader === undefined ? {} : { sessionHeader: preset.sessionHeader }),
+    ...(preset.compat === undefined ? {} : { compat: preset.compat }),
+    ...(preset.includeModels === undefined ? {} : { includeModels: preset.includeModels }),
   })
 }
 
@@ -1060,6 +1068,8 @@ export async function probeProviderDraft(input: {
   readonly api?: string
   readonly apiKey?: string
   readonly settingsNs?: string
+  /** Exact ids a plan covers; other listed models are left out. */
+  readonly includeModels?: readonly string[]
 }): Promise<ProviderProbe> {
   try {
     const models = await hostRpc<readonly { id?: string; name?: string }[]>('llm/discoverModels', {
@@ -1073,7 +1083,7 @@ export async function probeProviderDraft(input: {
     })
     return {
       ok: true,
-      models: (models ?? []).flatMap(model => typeof model.id === 'string' ? [{ id: model.id, ...(model.name === undefined ? {} : { name: model.name }) }] : []),
+      models: (models ?? []).filter(model => input.includeModels === undefined || (model.id !== undefined && input.includeModels.includes(model.id))).flatMap(model => typeof model.id === 'string' ? [{ id: model.id, ...(model.name === undefined ? {} : { name: model.name }) }] : []),
     }
   } catch (error) {
     return { ok: false, models: [], message: error instanceof Error ? error.message : String(error) }

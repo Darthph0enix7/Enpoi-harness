@@ -871,7 +871,7 @@ export function ProviderAddDialog({ rows, onClose, onCreated, onOpen, unavailabl
   const askModels = React.useCallback((draft: AddForm) => {
     setBusy(true)
     setNotice('discovering models…')
-    void probeProviderDraft({ provider: draft.id, baseURL: draft.baseURL, api: draft.api, ...(draft.key === '' ? {} : { apiKey: draft.key }) }).then(result => {
+    void probeProviderDraft({ provider: draft.id, baseURL: draft.baseURL, api: draft.api, ...(draft.preset?.preset?.includeModels === undefined ? {} : { includeModels: draft.preset.preset.includeModels }), ...(draft.key === '' ? {} : { apiKey: draft.key }) }).then(result => {
       setBusy(false)
       if (!result.ok || result.models.length === 0) {
         setNotice(result.ok ? 'the endpoint listed no models — enter ids by hand' : `discovery: ${result.message ?? 'refused'} — enter ids by hand`)

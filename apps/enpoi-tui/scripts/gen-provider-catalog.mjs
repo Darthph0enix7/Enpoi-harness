@@ -41,6 +41,8 @@ const rows = presets.map(preset => ({
   ...(preset.baseURL ? { baseURL: preset.baseURL } : {}),
   ...(preset.doc ? { doc: preset.doc } : {}),
   ...(preset.sessionHeader ? { sessionHeader: preset.sessionHeader } : {}),
+  ...(preset.compat ? { compat: preset.compat } : {}),
+  ...(preset.includeModels ? { includeModels: preset.includeModels } : {}),
   ...(preset.keyless ? { keyless: true } : {}),
   ...(preset.popular ? { popular: preset.popular } : {}),
 }))
@@ -70,6 +72,8 @@ const header = [
   '  readonly baseURL?: string',
   '  readonly doc?: string',
   '  readonly sessionHeader?: string',
+  '  readonly compat?: Readonly<Record<string, unknown>>',
+  '  readonly includeModels?: readonly string[]',
   '  readonly keyless?: boolean',
   '  readonly popular?: number',
   '}',

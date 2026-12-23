@@ -218,7 +218,7 @@ export const DEFAULT_POOL_CLASSIFIER_RULES: readonly PoolClassifierRule[] = Obje
     category: 'quota',
     scope: 'key',
     failureClass: 'QUOTA',
-    patterns: ['\\bquota\\b', 'usage limit', 'resource_exhausted', 'insufficient[ _]quota', 'exceeded[^\\n]{0,40}quota'],
+    patterns: ['\\bquota\\b', 'usage limit', 'resource_exhausted', 'insufficient[ _]quota', 'exceeded[^\\n]{0,40}quota', '\\b(?:credits?|limit|allowance)\\s+(?:is|are)\\s+used\\s+up\\b'],
   },
   {
     id: 'rate-limit',

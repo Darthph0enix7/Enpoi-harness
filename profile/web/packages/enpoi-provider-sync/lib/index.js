@@ -3094,6 +3094,8 @@ function apply(ctx, config) {
     let fetchError;
     try {
       live2 = ns === COMMANDCODE_NS ? loadCommandCodeCatalog() : await fetchModels(baseURL, key, profile?.api, { probeSiblings: profile?.api !== "anthropic-messages" });
+      const include = profile?.includeModels;
+      if (include !== void 0 && include.length > 0) live2 = live2.filter((model) => include.includes(model.id));
     } catch (error) {
       fetchError = error instanceof Error ? error.message : String(error);
       logger.warn(describeSyncFailure(route, error, ns));

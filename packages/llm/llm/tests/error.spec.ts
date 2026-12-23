@@ -41,6 +41,11 @@ describe('isEntitlementGatedError', () => {
     expect(isEntitlementGatedError('Upgrade your plan to access it')).toBe(true)
   })
 
+  it('recognizes a missing plan and a key scoped to a plan', () => {
+    expect(isEntitlementGatedError('This request requires an active Vercel Token Pass.')).toBe(true)
+    expect(isEntitlementGatedError('This API key is scoped to Vercel Token Pass and can only be used with Token Pass models.')).toBe(true)
+  })
+
   it('leaves payment, quota, and free-tier mentions to their own classifiers', () => {
     expect(isEntitlementGatedError('402 payment required: insufficient credits')).toBe(false)
     expect(isEntitlementGatedError('429 rate limit exceeded')).toBe(false)
