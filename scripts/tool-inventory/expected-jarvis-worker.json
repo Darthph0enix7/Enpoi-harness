@@ -38,9 +38,9 @@
     "profile/web/packages/enpoi-jarvis-worker/knowledge-tools.json": "52c06aba6ebc556e94c22e30af71a2728c9f60d760cd2bc02728076107838958",
     "profile/web/packages/enpoi-jarvis-worker/restrict.mjs": "b20fe422666e607d40a541f38faa6541af359ecc1ae177b3637c7b9efedc5f7c",
     "profile/web/packages/enpoi-jarvis-worker/lib/index.js": "b48e67561ce5367ccddc17d80cf9ec3223cd6286595db1b1a668cf50b0b2d23e",
-    "profile/web/packages/enpoi-worker-credentials/lib/index.js": "2801b489479a24e0e6183347aa0d3e202a1282360f7df4fccb3cef50abad710e",
-    "profile/web/packages/enpoi-job-guard/lib/index.js": "55cd39768678b0234295aedd33ad278fee44b512d9413f726c81e72de58789d5",
-    "packages/api/peer/lib/index.js": "771879744541bfadbfac9aea4f417d91133c3827329dbe741337c05a18427e3f",
-    "packages/mcp/mcp-client/lib/index.js": "a9cf94c52e3a2c805f31123d5520dcba573cfff0f202a250d82d8fd37f1f92f6"
+    "profile/web/packages/enpoi-worker-credentials/lib/index.js": "d5f9eaef0b8ac8f5d02e55ac2f3980533e6a1ea817132d0669ff7f9912b6a8ce",
+    "profile/web/packages/enpoi-job-guard/lib/index.js": "8bccb89fc2f8f46f2b56d2d5231ebaa17b5db5386ba5d173be4a7ddeb4a80999",
+    "packages/api/peer/lib/index.js": "e1a182e1d5daeac5cdc1bd3ef2e146b598d20eed39f49052bfd8d98c53425215",
+    "packages/mcp/mcp-client/lib/index.js": "3d1c16f5dea407638102caffffebb965cc2bd0383fa4e4f1f973630ceaf56bdb"
   }
 }
