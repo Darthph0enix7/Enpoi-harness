@@ -764,6 +764,17 @@ describe('dsh-tool-subagent-control interrupt_agent', () => {
     }, parent)
     expect(chainResult.isError).toBe(true)
     expect(text(chainResult)).toContain('unknown or has no usable links')
+    // A declared group that is still empty is waited for, not refused at once.
+    ctx.provide('modelChains', {
+      resolve: (id: string) => ({ id, links: [] }),
+      resolveWhenReady: async (id: string) => ({ id, links: [{ provider: 'mock', model: 'late-model' }] }),
+    })
+    const lateResult = await callTool(ctx, 'switch_child_model', {
+      agent: started.childId,
+      chain: 'late-chain',
+    }, parent)
+    expect(text(lateResult)).toContain('late-model')
+    expect(lateResult.isError).not.toBe(true)
     release.resolve(undefined)
     await child.whenIdle()
     await vi.waitFor(() => { expect(ctx.agents.get(started.childId)).toBeUndefined() }, { timeout: 5_000 })

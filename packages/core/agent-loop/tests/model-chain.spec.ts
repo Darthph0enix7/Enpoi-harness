@@ -108,6 +108,70 @@ describe('step model-group escalation', () => {
     })
   })
 
+  it('waits for a declared group that has no member yet before failing the step', async () => {
+    const adapter = new MockAdapter([textResponse('ok')])
+    const ctx = await harness(adapter)
+    let links: ModelChainLink[] = []
+    let waits = 0
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'free' ? { id, links } : undefined,
+      declared: (id: string) => id === 'free',
+      resolveWhenReady: async (id: string) => {
+        waits += 1
+        links = [{ provider: 'mock', model: 'alpha' }]
+        return { id, links }
+      },
+    } satisfies ModelChainResolver)
+    const agent = await ctx.agentLoop.create(SessionId('empty-group-loads'), liveDefaultModelOptions(ctx, {
+      currentSelection: () => ({ provider: '', model: '', chain: 'free' }),
+      currentStoredSelection: () => ({ provider: '', model: '', chain: 'free' }),
+    }))
+
+    send(agent)
+    await agent.whenIdle()
+
+    expect(waits).toBeGreaterThan(0)
+    expect(adapter.requests.map(request => request.model)).toEqual(['alpha'])
+    expect(agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')).toMatchObject({
+      data: { reason: { kind: 'completed' } },
+    })
+  })
+
+  it('names the empty group when no member becomes available', async () => {
+    const adapter = new MockAdapter([textResponse('first'), textResponse('second')])
+    const ctx = await harness(adapter)
+    let links: ModelChainLink[] = []
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'free' ? { id, links } : undefined,
+      declared: (id: string) => id === 'free',
+      resolveWhenReady: async (id: string) => ({ id, links }),
+    } satisfies ModelChainResolver)
+    const agent = await ctx.agentLoop.create(SessionId('empty-group-stays'), liveDefaultModelOptions(ctx, {
+      currentSelection: () => ({ provider: '', model: '', chain: 'free' }),
+      currentStoredSelection: () => ({ provider: '', model: '', chain: 'free' }),
+    }))
+
+    send(agent)
+    await agent.whenIdle()
+
+    expect(adapter.requests).toEqual([])
+    const reason = (agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')?.data as {
+      reason: { kind: string; error: { code: string; message: string } }
+    }).reason
+    expect(reason.error.code).toBe(MODEL_CHAIN_EXHAUSTED_CODE)
+    expect(reason.error.message).toContain('model group "free"')
+    expect(reason.error.message).toContain('no model available')
+    // The message the user sent stays queued instead of vanishing with the failed turn.
+    expect(JSON.stringify(agent.inbox.nextTurn)).toContain('"go"')
+
+    // Once a member returns, the next message runs both, in order.
+    links = [{ provider: 'mock', model: 'alpha' }]
+    send(agent)
+    await agent.whenIdle()
+    expect(adapter.requests).toHaveLength(2)
+    expect(agent.inbox.nextTurn).toEqual([])
+  })
+
   it('keeps billing usage cumulative while recording the answering attempt sample', async () => {
     const adapter = new MockAdapter([
       [

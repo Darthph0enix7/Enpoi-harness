@@ -663,6 +663,33 @@ describe('SubagentRuntime.startActivation', () => {
     expect(childEfforts).toEqual(['max', 'max'])
   })
 
+  it('delivers a settlement notice once to a parent whose model group is empty', async () => {
+    const { ctx, parent } = await setup([textResponse('answer')])
+    ctx.provide('modelChains', {
+      resolve: (id: string) => ({ id, links: [] }),
+      declared: () => true,
+    })
+    const started = await ctx.subagents.startActivation({ ...startSpec(parent), delivery: 'parent' })
+    const group = { provider: '', model: '', chain: 'free' }
+    ;(parent as unknown as { model?: unknown }).model = {
+      current: () => undefined, recordedSelection: () => group, groupSelection: () => group,
+    }
+    const before = parent.session.snapshotEvents().filter(event => event.type === 'turn/start').length
+    let turns = 0
+    // Bound a regression: an endless redelivery would otherwise exhaust memory.
+    ctx.on('session/event', (session, event) => {
+      if (session !== parent.session || event.type !== 'turn/start') return
+      turns += 1
+      if (turns > 5) (parent as unknown as { model?: unknown }).model = { current: () => ({ provider: 'mock', model: 'mock' }), recordedSelection: () => null, groupSelection: () => null }
+    })
+    await waitNoActivation(ctx, started.childId)
+    await vi.waitFor(() => { expect(turns).toBeGreaterThan(0) })
+    await new Promise(resolve => setTimeout(resolve, 200))
+    await parent.whenIdle()
+    expect(before + turns).toBe(before + 1)
+    expect(JSON.stringify([parent.inbox.nextTurn, parent.inbox.nextStep])).toContain(started.childId)
+  })
+
   it('persists a group-only route and chosen effort and reapplies both on cold resume', async () => {
     const effort = brandString<ReasoningEffortId>('max')
     const adapter = new MockAdapter([

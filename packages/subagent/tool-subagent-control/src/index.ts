@@ -98,7 +98,7 @@ export function apply(ctx: Context, config: Config = {}): void {
           | { resolve?: (id: string) => { links?: readonly { provider: string; model: string }[] } | undefined }
           | undefined
         let resolved = chains?.resolve?.(chainId)
-        if (resolved === undefined && chains !== undefined && 'resolveWhenReady' in chains) {
+        if ((resolved?.links?.length ?? 0) === 0 && chains !== undefined && 'resolveWhenReady' in chains) {
           type ReadyChains = {
             resolveWhenReady: (id: string, o?: unknown) => Promise<{ links?: readonly { provider: string; model: string }[] } | undefined>
           }

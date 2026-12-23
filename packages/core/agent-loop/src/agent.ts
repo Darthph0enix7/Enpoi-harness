@@ -424,10 +424,53 @@ export class ReactLoopAgent implements Agent {
     }
   }
 
+  /**
+   * Wait (bounded by the group service) for a member of the group this Agent
+   * is on, when the group currently resolves none, e.g. while its catalogue is
+   * still loading. Only cancellation throws: any other failure must surface
+   * after the claim, because a notice left unclaimed is redelivered on idle
+   * and would wake the failing Agent again without end.
+   * @param signal - turn abort signal.
+   */
+  private async awaitGroupMember(signal: AbortSignal): Promise<void> {
+    try {
+      const chain = this.model.groupSelection()?.chain
+      if (chain === undefined) return
+      const service = this.ctx.get('modelChains') as ModelChainResolver | undefined
+      await service?.resolveWhenReady?.(chain, { signal })
+    } catch (error: unknown) {
+      if (!signal.aborted) this.ctx.logger.warn(`agent "${this.id}" could not wait for its model group: ${errorChain(error)}`)
+    }
+    signal.throwIfAborted()
+  }
+
+  /** Whether no model resolves now; a throwing read is left to fail after the claim. */
+  private lacksModel(): boolean {
+    try {
+      return this.model.current() === undefined
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * Name the declared group that leaves this Agent without a model.
+   * @returns the group id, or undefined when the Agent is on no declared group.
+   */
+  private emptyGroup(): string | undefined {
+    const chain = this.model.groupSelection()?.chain
+    if (chain === undefined) return undefined
+    const service = this.ctx.get('modelChains') as ModelChainResolver | undefined
+    return service?.declared?.(chain) === true ? chain : undefined
+  }
+
   private async preStep(target: InboxTarget, position: { turn: number; step: number }): Promise<PreparedStep> {
     /* v8 ignore next -- private callers establish the running phase before proposing a step */
     if (this.phase.kind !== 'running') throw new Error(`agent "${this.id}": pre-step outside running phase`)
     const signal = this.phase.abort.signal
+    // An Agent that has a model claims in the same tick, exactly as before.
+    if (this.lacksModel()) await this.awaitGroupMember(signal)
+    const queuedSteps = new Set(this.inbox.nextStep.map(message => message.id))
     const claimed = this.inbox.claim(target, position.turn)
     if (position.step === 1) {
       const continuationSeeded = claimed.some(message => message.source.kind === MAX_TOKENS_CONTINUATION_SOURCE)
@@ -437,6 +480,18 @@ export class ReactLoopAgent implements Agent {
     }
     const selection = this.model.current()
     if (selection === undefined) {
+      const group = this.emptyGroup()
+      if (group !== undefined) {
+        // A claimed message is recorded only once its step opens. Put it back
+        // so the user's input runs with the next wake instead of vanishing.
+        for (const message of claimed.toReversed()) {
+          this.inbox.prepend(queuedSteps.has(message.id) ? 'next-step' : 'next-turn', message)
+        }
+        throw new LlmError(
+          `model group "${group}" has no model available right now; choose another model or try again later`,
+          MODEL_CHAIN_EXHAUSTED_CODE,
+        )
+      }
       throw new Error(`agent "${this.id}" has no provider/model: set AgentOptions.provider and AgentOptions.model or record a model selection`)
     }
     const toolSet = await this.loopCtx.tools.resolve({ agent: this, modelSelection: selection, signal })
