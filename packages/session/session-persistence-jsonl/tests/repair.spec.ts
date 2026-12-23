@@ -57,6 +57,39 @@ describe('mechanical session log repair', () => {
     expect(events[4]?.surfaceOp).toBeUndefined()
   })
 
+  it('neutralizes a model-switch progress bracket that never held a summary', () => {
+    const modelSwitch = { provider: 'p', model: 'm' }
+    const events = [
+      { type: 'turn/start', seq: 0, data: { turn: 1 } },
+      { type: 'compaction/start', seq: 1, ignorable: true, data: { compactionId: 'progress', turn: null, modelSwitch } },
+      { type: 'compaction/end', seq: 2, ignorable: true, data: { compactionId: 'progress', turn: null } },
+      { type: 'compaction/start', seq: 3, ignorable: true, data: { compactionId: 'cancelled', turn: null, modelSwitch } },
+      { type: 'compaction/end', seq: 4, ignorable: true, data: { compactionId: 'cancelled', turn: null, error: 'cancelled' } },
+      { type: 'compaction/start', seq: 5, ignorable: true, data: { compactionId: 'crashed', turn: null, modelSwitch } },
+    ]
+    const result = repairSessionRelationships(events)
+    expect(result.unresolved).toEqual([])
+    expect(result.changes.map(change => [change.seq, change.action])).toEqual(
+      [1, 2, 3, 4, 5].map(seq => [seq, 'neutralize-compaction-progress']),
+    )
+    for (const event of events.slice(1)) expect(event).toMatchObject({ type: NEUTRALIZED_REPAIR_EVENT_TYPE, ignorable: true })
+  })
+
+  it('leaves a real model-switch compaction and a valid failed one unchanged', () => {
+    const modelSwitch = { provider: 'p', model: 'm' }
+    const events = [
+      { type: 'user/message', seq: 0, surfaceOp: 'append', data: {} },
+      { type: 'compaction/start', seq: 1, data: { compactionId: 'real', turn: null, modelSwitch } },
+      { type: 'compaction/summary', seq: 2, data: { compactionId: 'real', shadowedRange: { start: 0, end: 0 }, shadowedSeqs: [0] } },
+      { type: 'compaction/end', seq: 3, data: { compactionId: 'real', turn: null } },
+      { type: 'compaction/start', seq: 4, data: { compactionId: 'failed', turn: null, modelSwitch } },
+      { type: 'compaction/end', seq: 5, data: { compactionId: 'failed', turn: null, error: 'failed' } },
+    ]
+    const before = structuredClone(events)
+    expect(repairSessionRelationships(events).changes).toEqual([])
+    expect(events).toEqual(before)
+  })
+
   it('reports a span that cannot be mapped instead of rewriting it', () => {
     const events = [
       { type: 'user/message', seq: 0, surfaceOp: 'append', data: {} },
@@ -133,6 +166,49 @@ describe('loader self-healing', () => {
       expect(notice?.changes).toHaveLength(1)
       expect(notice?.backupPath).toContain('.repair-backup-')
       expect(await readFile(notice!.backupPath, 'utf8')).toBe(corrupted)
+    } finally {
+      await reader.close()
+    }
+  })
+
+  it('loads a log with a model-switch progress bracket written inside an open turn', { timeout: 20_000 }, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-repair-progress-'))
+    roots.push(root)
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(JsonlSessionPersistence, { root, compression: 'none' })
+    const session = ctx.sessions.create(brandString<SessionId>('repair-progress'), { meta: { cwd: '/work', createdAt: 1 } })
+    const handle = await ctx.sessionPersistence.create(session.header)
+    session.append('turn/start', { turn: 1 })
+    session.append('compaction/start', {
+      compactionId: 'p1' as never, turn: 1, modelSwitch: { provider: 'p', model: 'm' },
+    }, { ignorable: true })
+    session.append('compaction/end', { compactionId: 'p1' as never, turn: 1, error: 'x' }, { ignorable: true })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    await ctx.sessions.flush(session)
+    await handle.close()
+
+    const files = await readdir(root, { recursive: true, withFileTypes: true })
+    const file = files.find(entry => entry.isFile() && entry.name.endsWith('.jsonl'))
+    if (file === undefined) throw new Error('stored session file missing')
+    const path = join(file.parentPath, file.name)
+    // The released writer used `turn: null` and closed without error or summary.
+    const lines = (await readFile(path, 'utf8')).split('\n').map((line) => {
+      if (!line.includes('"compactionId":"p1"')) return line
+      const row = JSON.parse(line) as { data: Record<string, unknown> }
+      row.data['turn'] = null
+      delete row.data['error']
+      return JSON.stringify(row)
+    })
+    await writeFile(path, lines.join('\n'))
+
+    const reader = await ctx.sessionPersistence.open(session.id, 'read')
+    try {
+      const read = await reader.read()
+      expect(read.events.map(event => event.type)).toEqual([
+        'turn/start', NEUTRALIZED_REPAIR_EVENT_TYPE, NEUTRALIZED_REPAIR_EVENT_TYPE, 'turn/end',
+      ])
     } finally {
       await reader.close()
     }

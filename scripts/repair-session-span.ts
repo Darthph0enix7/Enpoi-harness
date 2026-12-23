@@ -40,6 +40,7 @@ import {
 import {
   repairSessionRelationships,
   type RepairEventRow,
+  type SessionLogRepairChange,
 } from '../packages/session/session-persistence-jsonl/src/repair.ts'
 
 
@@ -64,7 +65,7 @@ interface Frame {
 interface Change {
   seq: number
   type: string
-  action: 'reorder-shadowedSeqs' | 'rewrite-shadowedSeqs' | 'neutralize-step-orphan'
+  action: SessionLogRepairChange['action']
   from?: number[]
   to?: number[]
   added?: number[]

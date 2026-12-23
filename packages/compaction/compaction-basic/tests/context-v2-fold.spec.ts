@@ -2272,6 +2272,32 @@ describe('context v2 fold atomic apply and crash-prefix repair (W137 release)', 
     }
   })
 
+  it('drops a refused plan so the next prepare can fold again', async () => {
+    const h = await harness(turnScript(4))
+    await drive(h, 4)
+    const controller = new ContextV2Fold(h.ctx, { keeperRunner })
+    const prepare = async () => controller.prepare(h.agent, budgetOf(h), readContextSettings(h.ctx), {
+      force: true,
+      awaitKeeper: true,
+    })
+    const observation = { rootTurnEnded: true, workingSetTokens: 1, hard: 1_000_000 }
+    expect(await prepare()).toBe(true)
+    const session = h.agent.session
+    const original = session.append.bind(session)
+    ;(session as unknown as { append: typeof session.append }).append = ((type: unknown, ...rest: unknown[]) => {
+      if (Array.isArray(type)) throw new Error('refused batch')
+      return (original as (...args: unknown[]) => unknown)(type, ...rest)
+    }) as typeof session.append
+    try {
+      expect(() => controller.maybeApply(session, observation)).toThrow('refused batch')
+      expect(controller.maybeApply(session, observation)).toBe(false)
+    } finally {
+      ;(session as unknown as { append: typeof session.append }).append = original
+    }
+    expect(await prepare()).toBe(true)
+    expect(controller.maybeApply(session, observation)).toBe(true)
+  })
+
   it('upgrades a late Keeper as one atomic batch when an append refuses', async () => {
     for (const target of ['context/compartment', 'user/message', 'compaction/end'] as const) {
       const h = await harness(turnScript(4))

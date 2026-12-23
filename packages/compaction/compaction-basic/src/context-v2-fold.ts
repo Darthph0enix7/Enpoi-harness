@@ -2510,7 +2510,18 @@ export class ContextV2Fold {
     this.appendKeeperBlock(session, currentPayload, runtime, settings, batch)
     batch.push('compaction/end', { compactionId, turn })
     // One all-or-nothing batch: a validation refusal leaves the log untouched.
-    batch.commit()
+    try {
+      batch.commit()
+    } catch (error: unknown) {
+      // The same plan would be refused again on every step: drop it, and let a
+      // soft fold retry only after the surface has grown by a useful amount.
+      runtime.epoch = epoch - 1
+      this.discard(session)
+      runtime.skipBelowTokens = measuredBefore + Math.max(1, Math.round(
+        budget.soft * settings.budget.minFoldReclaimRatio,
+      ))
+      throw error
+    }
     const afterMeasure = this.ctx.tokenMeter.measure(session)
     const after = afterMeasure.totalTokens
     // Planned after-fold total in the same raw unit as `totalTokensBefore` and
