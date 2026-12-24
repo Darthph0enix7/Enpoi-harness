@@ -1114,6 +1114,32 @@ describe('quota-park', () => {
     h.cleanup()
   })
 
+  it('calls the persistence service as methods of its own instance', async () => {
+    const path = join(tempHome, 'bound.jsonl')
+    writeFileSync(path, '{}\n')
+    utimesSync(path, new Date(NOW), new Date(NOW))
+    const stored = fakeSession('bound')
+    stored.append('quota/parked', {
+      provider: 'anthropic', model: 'claude-sonnet', resetAt: NOW + 30_000, source: 'retry-after', turn: 2, step: 3,
+    })
+    // The real service keeps its state on `this`; a detached call loses it.
+    class StatefulPersistence {
+      private readonly snapshots = [{ header: { id: 'bound' }, sizeBytes: 3, location: { kind: 'jsonl', path } }]
+      private readonly events = stored.events
+      async list() { return this.snapshots }
+      async open(_id: string) {
+        const events = this.events
+        return { read: async () => ({ events }), close: async () => undefined }
+      }
+    }
+    const h = harness({ persistence: new StatefulPersistence() as unknown as NonNullable<Harness['persistence']> })
+    await h.service.rearm()
+    expect(readJournalEntries()).toEqual([{ sessionId: 'bound', resetAt: NOW + 30_000 }])
+    await vi.advanceTimersByTimeAsync(30_000)
+    await vi.waitFor(() => { expect(h.resumeCalls).toEqual([{ resumeSessionId: 'bound' }]) })
+    h.cleanup()
+  })
+
   it('starts and parks when the journal is corrupt', async () => {
     mkdirSync(join(tempHome, 'cache'), { recursive: true })
     writeFileSync(journalPath(), '{not json')

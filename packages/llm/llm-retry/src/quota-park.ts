@@ -1070,8 +1070,9 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
 
   const rearm = async (): Promise<void> => {
     const persistence = ctx.get('sessionPersistence') as Persistence | undefined
-    const list = persistence?.list
-    const open = persistence?.open
+    // Bound: the real service reads its own state through `this`.
+    const list = persistence?.list?.bind(persistence)
+    const open = persistence?.open?.bind(persistence)
     if (list === undefined || open === undefined) return
     const path = quotaParkJournalPath()
     const journal = readQuotaParkJournal(path)
