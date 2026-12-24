@@ -275,10 +275,22 @@ export interface SessionSummary {
   readonly projections?: SessionProjectionHints
 }
 
-/** One session-content search result. */
+/** What one search request matches: title/id metadata, message content, or both (the default). */
+export type SessionSearchScope = 'all' | 'metadata' | 'content'
+
+/** One Session search result, with a row summary so an unloaded Session can render and open. */
 export interface SessionSearchItem {
   readonly sessionId: SessionId
+  /** Literal excerpt around the matching message content; empty for a title/id match. */
   readonly snippet: string
+  /** What matched this hit; absent from older Hosts and read as message content. */
+  readonly match?: 'metadata' | 'content'
+  /**
+   * Host Session-list row for this hit when returned by the Host. Carries the
+   * title projection and Workspace identity so the browser renders and opens a
+   * Session outside its loaded list window without walking older pages.
+   */
+  readonly summary?: SessionSummary
 }
 
 /** Half-open [start, end) span shadowed by a user-origin revert-commit. */
@@ -375,6 +387,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'session/title-invalid': { readonly sessionId: SessionId }
     'session/fork-unavailable': { readonly sessionId: SessionId }
     'session/migration-required': { readonly sessionId: SessionId }
+    /** The content search index is still being built; retry shortly. */
+    'session/search-indexing': Record<string, never>
     'subagent/not-found': {
       readonly parentSessionId: SessionId
       readonly childSessionId: SessionId
@@ -453,12 +467,51 @@ export interface SkillListValue {
   readonly skills: readonly SkillEntry[]
 }
 
+/** Which archive-set rows a Session listing includes. */
+export type SessionListArchivedFilter = 'include' | 'exclude' | 'only'
+
+/** Optional scoped-window filters shared by the sidebar's Workspace and Other windows. */
+export interface SessionGroupWindowOptions {
+  /** Archive visibility applied before pagination; omitted keeps every row. */
+  readonly archived?: SessionListArchivedFilter
+  /** Exclude blank placeholder Sessions before pagination; omitted keeps them. */
+  readonly nonBlank?: boolean
+}
+
 /** Session list request. */
 export interface SessionListRequest {
   /** Opaque continuation cursor from a previous page; omitted starts at the newest row. */
   readonly cursor?: string
   /** Requested rows for this page; omitted uses the deployment page size. */
   readonly limit?: number
+  /**
+   * Restrict the catalog window to Sessions accounted to this Workspace, using
+   * the same Workspace identity list rows carry. Absent keeps the global
+   * newest-first catalog. Mutually exclusive with `ungrouped`.
+   */
+  readonly workspaceId?: WorkspaceId
+  /**
+   * Restrict the catalog window to Sessions outside every Workspace account,
+   * including rows whose cwd is no registered Workspace root. Mutually
+   * exclusive with `workspaceId`.
+   */
+  readonly ungrouped?: boolean
+  /**
+   * Exclude subagent-origin Sessions before pagination so a Workspace's root
+   * Sessions page without walking its subagent children. Defaults to false,
+   * preserving every row for callers that omit the field.
+   */
+  readonly rootsOnly?: boolean
+  /**
+   * Archive-set visibility applied before pagination when a scoped window is
+   * requested. Omitted preserves the legacy all-rows global catalog.
+   */
+  readonly archived?: SessionListArchivedFilter
+  /**
+   * Exclude blank placeholder Sessions before pagination. Defaults to false,
+   * preserving every row for callers that omit the field.
+   */
+  readonly nonBlank?: boolean
 }
 
 /** Session list response value: one bounded window of the newest-first rows. */
@@ -466,6 +519,12 @@ export interface SessionListValue {
   readonly items: readonly SessionSummary[]
   /** Opaque cursor for the next older window; absent when this page ends the list. */
   readonly nextCursor?: string
+  /**
+   * Exact number of rows matching the requested scope and filters. Present for
+   * scoped windows so sidebar counts match what can be opened, excluding
+   * missing files and filtered archive/blank rows.
+   */
+  readonly total?: number
   /**
    * Aggregate count of visible root Sessions per cwd across the whole catalog,
    * keyed by the normalized cwd string (trailing separators removed). Lets the
@@ -479,6 +538,11 @@ export interface SessionListValue {
 /** Session search request. */
 export interface SessionSearchRequest {
   readonly query: string
+  /**
+   * Which sources this request matches; omitted matches title/id metadata and
+   * message content together so older callers keep one combined result.
+   */
+  readonly scope?: SessionSearchScope
 }
 
 /** Session search response value. */

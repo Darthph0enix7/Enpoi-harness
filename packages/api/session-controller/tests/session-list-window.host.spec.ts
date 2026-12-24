@@ -113,6 +113,8 @@ describe('session.list windowing', () => {
           contextLens: { events: 'x'.repeat(4096) },
           contextTimeline: [{ huge: 'y'.repeat(2048) }],
           titleInput: 'g'.repeat(2048),
+          keeperBlock: { block: { text: 'k'.repeat(4096) }, compartments: [] },
+          livingBrief: { prose: { text: 'b'.repeat(4096) } },
         },
       }),
     } as never)
@@ -129,6 +131,8 @@ describe('session.list windowing', () => {
     expect('contextTimeline' in (row?.projections?.values ?? {})).toBe(true)
     expect(Reflect.get(row?.projections?.values ?? {}, 'contextTimeline')).toEqual([{ huge: 'y'.repeat(2048) }])
     expect('titleInput' in (row?.projections?.values ?? {})).toBe(false)
+    expect('keeperBlock' in (row?.projections?.values ?? {})).toBe(false)
+    expect('livingBrief' in (row?.projections?.values ?? {})).toBe(false)
   })
 
   it('omits the projections column when every cached key is excluded', async () => {

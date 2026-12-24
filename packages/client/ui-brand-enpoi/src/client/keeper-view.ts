@@ -33,7 +33,52 @@ export interface KeeperBlockView {
   readonly compartments: readonly KeeperCompartmentView[]
 }
 
+/** Structural living-brief view used when a persisted Session's list row omitted it. */
+export interface LivingBriefProjectionView {
+  readonly goal?: string
+  readonly freshness?: 'live' | 'cooling' | 'stale'
+  readonly asOfSeq?: number
+  readonly prose?: { readonly text?: string } | null
+  readonly decisions?: readonly { readonly text: string }[]
+  readonly blockers?: readonly { readonly text: string }[]
+  readonly filesTouched?: readonly string[]
+}
+
 let rpcSeq = 0
+
+/** Coerce the livingBrief projection value without inventing absent fields. */
+function parseLivingBrief(raw: unknown): LivingBriefProjectionView | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const value = raw as Record<string, unknown>
+  const prose = value.prose
+  const freshness = value.freshness === 'live' || value.freshness === 'cooling' || value.freshness === 'stale'
+    ? value.freshness
+    : undefined
+  const textRows = (input: unknown): readonly { readonly text: string }[] | undefined =>
+    Array.isArray(input)
+      ? input.flatMap((row) => {
+        if (typeof row !== 'object' || row === null) return []
+        const text = (row as { readonly text?: unknown }).text
+        return typeof text === 'string' ? [{ text }] : []
+      })
+      : undefined
+  const files = Array.isArray(value.filesTouched)
+    ? value.filesTouched.filter((file): file is string => typeof file === 'string')
+    : undefined
+  return {
+    ...(typeof value.goal === 'string' ? { goal: value.goal } : {}),
+    ...(freshness === undefined ? {} : { freshness }),
+    ...(typeof value.asOfSeq === 'number' ? { asOfSeq: value.asOfSeq } : {}),
+    ...(prose === null || prose === undefined
+      ? {}
+      : typeof prose === 'object' && typeof (prose as { readonly text?: unknown }).text === 'string'
+        ? { prose: { text: (prose as { readonly text: string }).text } }
+        : {}),
+    ...(textRows(value.decisions) === undefined ? {} : { decisions: textRows(value.decisions) as readonly { readonly text: string }[] }),
+    ...(textRows(value.blockers) === undefined ? {} : { blockers: textRows(value.blockers) as readonly { readonly text: string }[] }),
+    ...(files === undefined ? {} : { filesTouched: files }),
+  }
+}
 
 /** Coerce one wire value, returning undefined when no Keeper block exists yet. */
 function parseKeeperBlock(raw: unknown): KeeperBlockView | undefined {
@@ -78,12 +123,16 @@ function parseKeeperBlock(raw: unknown): KeeperBlockView | undefined {
 }
 
 /**
- * Read the Keeper projection for one Session through the Host. Never throws: a
- * missing gateway or an absent unit answers undefined and the card stays quiet.
+ * Read one Session's Watchtower projection values directly through the Host.
+ * The history opening normally carries them; this fallback covers a persisted
+ * Session whose opening baseline predates or omits a unit value.
  * @param sessionId - Session whose projections are read.
- * @returns the Keeper block and compartment tail, when the unit has folded any.
+ * @returns parsed Keeper block and living brief when present.
  */
-export async function fetchKeeperProjection(sessionId: string): Promise<KeeperBlockView | undefined> {
+async function fetchWatchtowerProjections(sessionId: string): Promise<{
+  keeperBlock?: KeeperBlockView
+  livingBrief?: LivingBriefProjectionView
+}> {
   try {
     rpcSeq += 1
     const res = await fetch('/api/session/projections', {
@@ -96,7 +145,7 @@ export async function fetchKeeperProjection(sessionId: string): Promise<KeeperBl
         payload: { args: { request: { sessionId } } },
       }),
     })
-    if (!res.ok) return undefined
+    if (!res.ok) return {}
     const json = await res.json() as {
       result?: {
         ok?: boolean
@@ -104,9 +153,26 @@ export async function fetchKeeperProjection(sessionId: string): Promise<KeeperBl
       }
     }
     const value = json.result?.ok === true ? json.result.value : undefined
-    if (value?.values === undefined) return undefined
-    return parseKeeperBlock(value.values.keeperBlock)
+    if (value?.values === undefined) return {}
+    const keeperBlock = value.values.keeperBlock === undefined ? undefined : parseKeeperBlock(value.values.keeperBlock)
+    const livingBrief = value.values.livingBrief === undefined ? undefined : parseLivingBrief(value.values.livingBrief)
+    return {
+      ...(keeperBlock === undefined ? {} : { keeperBlock }),
+      ...(livingBrief === undefined ? {} : { livingBrief }),
+    }
   } catch {
-    return undefined
+    return {}
   }
 }
+
+/**
+ * Read the Keeper projection for one Session through the Host. Never throws: a
+ * missing gateway or an absent unit answers undefined and the card stays quiet.
+ * @param sessionId - Session whose projections are read.
+ * @returns the Keeper block and compartment tail, when the unit has folded any.
+ */
+export async function fetchKeeperProjection(sessionId: string): Promise<KeeperBlockView | undefined> {
+  return (await fetchWatchtowerProjections(sessionId)).keeperBlock
+}
+
+export { fetchWatchtowerProjections }

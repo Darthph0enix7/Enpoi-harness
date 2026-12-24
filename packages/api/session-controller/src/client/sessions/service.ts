@@ -7,11 +7,13 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import { SESSION_SEARCH_RESULT_LIMIT } from '../../types.ts'
 import type {
+  SessionGroupWindowOptions,
   SessionIterationGroup,
   SessionRequestId,
   SessionRequestSnapshotRequest,
   SessionRequestSnapshotValue,
   SessionRevertValue,
+  SessionSearchScope,
 } from '../../types.ts'
 import type { SessionProjectionSummaryValues } from '@deepseek-ai/dsh-session-projection/types'
 import {
@@ -28,7 +30,9 @@ import { createScope, scopeIdentityOf, scopeOf as scopeTagOf } from '../scope.ts
 import { EMPTY_RETAIN_INFO, heldFacets, shiftRetention } from './facets.ts'
 import { SessionManager } from './manager.ts'
 import type { SessionRemotes } from './remotes.ts'
-import type { SessionListPhase, SessionSearchResultItem, SessionProjectionSnapshot } from './manager.ts'
+import type {
+  SessionListPhase, SessionSearchResultItem, SessionProjectionSnapshot, SessionWorkspaceWindow,
+} from './manager.ts'
 import type { Session } from './session.ts'
 import type { SessionListEntry } from './lineage.ts'
 
@@ -91,6 +95,11 @@ export interface SessionListState {
   cwdCounts?: Readonly<Record<string, number>>
   /** Shared projection values and explicit-read state, including unopened Sessions. */
   projectionsBySession: Readonly<Record<SessionId, SessionProjectionSnapshot>>
+  /**
+   * Per-Workspace scoped list windows requested by the browser. Absent from
+   * synthetic snapshots; production snapshots always carry this map.
+   */
+  workspaceWindows?: Readonly<Record<string, SessionWorkspaceWindow>>
 }
 
 /** Structured session-create failure. */
@@ -414,17 +423,42 @@ export class ClientSessions implements ISessions {
   }
 
   /**
-   * Search the Host's visible message-content index. Results stay
+   * Pull the next page of one Workspace's scoped Session rows, reusing an
+   * in-flight pull and retrying a failed page.
+   * @param workspaceId - Workspace whose rows are needed.
+   * @returns completion of the current or newly started Workspace pull.
+   */
+  loadWorkspace(workspaceId: WorkspaceId, options?: SessionGroupWindowOptions): Promise<void> {
+    return options === undefined
+      ? this.manager.loadWorkspace(workspaceId)
+      : this.manager.loadWorkspace(workspaceId, options)
+  }
+
+  /**
+   * Pull the next page of the Ungrouped ("Other sessions") scoped list window.
+   * @param options - archive visibility and blank filtering for this window.
+   * @returns completion of the current or newly started Ungrouped pull.
+   */
+  loadUngrouped(options?: SessionGroupWindowOptions): Promise<void> {
+    return options === undefined ? this.manager.loadUngrouped() : this.manager.loadUngrouped(options)
+  }
+
+  /**
+   * Search the Host's visible Session metadata and content. Results stay
    * request-local; the list snapshot remains the metadata authority.
    * @param query - non-blank literal phrase.
    * @param signal - cancellation for a superseded search.
-   * @returns bounded results or a business/transport error.
+   * @param scope - title/id metadata, message content, or both.
+   * @returns bounded results with row summaries or a business/transport error.
    */
   search(
     query: string,
     signal: AbortSignal,
+    scope?: SessionSearchScope,
   ): Promise<RemoteResult<{ items: SessionSearchResultItem[]; hasMore: boolean }>> {
-    return this.manager.search(query, signal)
+    return scope === undefined
+      ? this.manager.search(query, signal)
+      : this.manager.search(query, signal, scope)
   }
 
   /**
@@ -803,7 +837,7 @@ export class ClientSessions implements ISessions {
   private projectList(): void {
     const previousById = this.list.getSnapshot().byId
     const {
-      items, phase, hasMore, error, cwdCounts, projectionsBySession,
+      items, phase, hasMore, error, cwdCounts, workspaceWindows, projectionsBySession,
     } = this.manager.getListSnapshot()
     const ids: SessionId[] = []
     const byId: Record<SessionId, SessionSummary> = {}
@@ -902,7 +936,7 @@ export class ClientSessions implements ISessions {
         ...(title === undefined ? {} : { title, displayTitle: title }),
       }
     }
-    this.list.set({ ids, byId, phase, hasMore, error, cwdCounts, projectionsBySession })
+    this.list.set({ ids, byId, phase, hasMore, error, cwdCounts, workspaceWindows, projectionsBySession })
   }
 
   private startScopeDrop(

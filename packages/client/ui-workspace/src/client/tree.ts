@@ -4,7 +4,8 @@
  * "Other sessions" group; only the selected blank Session remains visible.
  */
 import {
-  type SessionListState, type SessionSearchResultItem, type SessionSummary,
+  type SessionListState, type SessionSearchResultItem, type SessionSearchResultSummary,
+  type SessionSummary,
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import { selectSessionDirectory } from '@deepseek-ai/dsh-api-session-controller/client/directories'
 import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
@@ -384,6 +385,27 @@ function buildGroup(
   }
 }
 
+/**
+ * Read what one group's scoped Host window says about its size under the
+ * active archive filter.
+ * @param list - Session list carrying the scoped windows.
+ * @param key - Workspace id, or the Ungrouped key.
+ * @param archivedFilter - active archive filter.
+ * @returns undefined when no window answers for this filter; otherwise the Host
+ *   total while older rows are unloaded, or no total once every row is loaded
+ *   and the live rows themselves are the count.
+ */
+function scopedCount(
+  list: SessionListState,
+  key: string,
+  archivedFilter: ArchivedFilter,
+): { readonly total?: number } | undefined {
+  const window = list.workspaceWindows?.[key]
+  const requested = archivedFilter === 'default' ? 'exclude' : archivedFilter === 'only' ? 'only' : 'include'
+  if (window?.total === undefined || window.archived !== requested) return undefined
+  return window.hasMore ? { total: window.total } : {}
+}
+
 /** Apply a stored Ungrouped order and append newly loose Sessions by recency. */
 function orderedUngrouped(
   members: readonly SessionSummary[],
@@ -436,16 +458,27 @@ function groupByWorkspace(
       members.push(summary)
     }
     // The archived-only view lists archives, not the Workspace inventory, so
-    // a Workspace without archived Sessions contributes no group.
-    if (archivedFilter === 'only' && members.length === 0) continue
+    // a Workspace without archived Sessions contributes no group. With scoped
+    // Host windows, keep it until its window proves the filter has no rows so
+    // an older archived page can still be requested.
+    if (archivedFilter === 'only' && members.length === 0) {
+      const windowState = list.workspaceWindows?.[workspace.workspaceId]
+      const keepForWindow = list.workspaceWindows !== undefined
+        && (windowState === undefined || windowState.archived !== 'only'
+          || windowState.total === undefined || windowState.total > 0)
+      if (!keepForWindow) continue
+    }
     // The Host root-cwd aggregate makes the header count truthful for the
     // Sessions that display-attach to this Workspace (a large `adam` root) even
     // before their rows page in; `max` avoids double-counting the loaded set.
     const rootAggregate = cwdCounts?.[folderPath(workspace.path)]
+    const scoped = scopedCount(list, workspace.workspaceId, archivedFilter)
     const group = buildGroup(
       workspace.workspaceId, workspace.workspaceId, workspace.path,
       Date.parse(workspace.createdAt), workspace.title, members,
-      rootAggregate === undefined ? undefined : Math.max(rootAggregate, members.length),
+      scoped === undefined
+        ? (rootAggregate === undefined ? undefined : Math.max(rootAggregate, members.length))
+        : scoped.total,
     )
     groups.push(group)
     groupByPath.set(folderPath(workspace.path), group)
@@ -487,7 +520,9 @@ function groupByWorkspace(
     aggregate += count
   }
   const cwdless = other.reduce((sum, session) => sum + (session.cwd === undefined || session.cwd === '' ? 1 : 0), 0)
-  if (other.length > 0 || aggregate > 0) {
+  const otherScoped = scopedCount(list, UNGROUPED_KEY, archivedFilter)
+  const otherRemains = otherScoped === undefined ? aggregate > 0 : (otherScoped.total ?? 0) > 0
+  if (other.length > 0 || otherRemains) {
     groups.push(buildGroup(
       UNGROUPED_KEY,
       undefined,
@@ -495,7 +530,7 @@ function groupByWorkspace(
       undefined,
       '',
       orderedUngrouped(other, ungroupedOrder, list.byId),
-      Math.max(aggregate + cwdless, other.length),
+      otherScoped === undefined ? Math.max(aggregate + cwdless, other.length) : otherScoped.total,
     ))
   }
   return groups
@@ -513,8 +548,15 @@ function visiblePendingKind(kind: string | undefined): SessionPendingInteraction
   }
 }
 
-function runningChildCount(list: SessionListState, parentId: SessionId, statuses: SessionStatuses): number {
-  return list.projectionsBySession[parentId]?.values.subagentCatalog?.reduce(
+function runningChildCount(
+  list: SessionListState,
+  parentId: SessionId,
+  statuses: SessionStatuses,
+  projectionValues?: Readonly<Partial<SessionSummary['projectionValues']>>,
+): number {
+  const catalog = list.projectionsBySession[parentId]?.values.subagentCatalog
+    ?? projectionValues?.subagentCatalog
+  return catalog?.reduce(
     (count, child) => count + ((statuses.get(child.id)?.running ?? list.byId[child.id]?.running) === true ? 1 : 0),
     0,
   ) ?? 0
@@ -668,14 +710,16 @@ export function deriveFlat(
 }
 
 /** Display label of each Session's Workspace: its first Workspace's title, else its cwd label. */
-function workspaceLabels(workspaces: readonly WorkspaceView[]): (summary: SessionSummary) => string {
+function workspaceLabels(
+  workspaces: readonly WorkspaceView[],
+): (summary: { id: SessionId; cwd?: string | undefined; workspaceTitle?: string | undefined }) => string {
   const workspaceBySession = new Map<SessionId, string>()
   for (const workspace of workspaces) {
     for (const sessionId of workspace.sessionIds) {
       if (!workspaceBySession.has(sessionId)) workspaceBySession.set(sessionId, workspace.title)
     }
   }
-  return summary => workspaceBySession.get(summary.id) ?? workspaceLabel(summary.cwd)
+  return summary => workspaceBySession.get(summary.id) ?? summary.workspaceTitle ?? workspaceLabel(summary.cwd)
 }
 
 /**
@@ -737,51 +781,102 @@ export function deriveSearchResults(
 ): SearchResultSet {
   if (query.trim() === '') return { items: [], hasMore: false }
   const archived = new Set(archivedSessionIds)
-  const current = mainSessionId(list)
   const labelOf = workspaceLabels(workspaces)
   const contentBySession = new Map<SessionId, SessionSearchResultItem>()
+  const remoteBySession = new Map<SessionId, SessionSearchResultItem>()
   for (const item of content.items) {
-    if (!contentBySession.has(item.sessionId)) contentBySession.set(item.sessionId, item)
+    if (!remoteBySession.has(item.sessionId)) remoteBySession.set(item.sessionId, item)
+    if (item.match !== 'metadata' && item.snippet !== '' && !contentBySession.has(item.sessionId)) {
+      contentBySession.set(item.sessionId, item)
+    }
   }
 
   const orderedLocal = index.search(query)
 
-  const ordered: SessionSummary[] = []
+  const ordered: Array<
+    | { readonly kind: 'listed'; readonly summary: SessionSummary }
+    | { readonly kind: 'remote'; readonly summary: SessionSearchResultSummary }
+  > = []
   const included = new Set<SessionId>()
-  const include = (summary: SessionSummary): void => {
+  const includeListed = (summary: SessionSummary): void => {
     if (included.has(summary.id)) return
     included.add(summary.id)
-    ordered.push(summary)
+    ordered.push({ kind: 'listed', summary })
   }
-  for (const summary of orderedLocal) include(summary)
+  const includeRemote = (summary: SessionSearchResultSummary): void => {
+    if (included.has(summary.sessionId)) return
+    included.add(summary.sessionId)
+    ordered.push({ kind: 'remote', summary })
+  }
+  for (const summary of orderedLocal) includeListed(summary)
   for (const item of content.items) {
-    const summary = list.byId[item.sessionId]
-    if (summary !== undefined && !summary.blank && sessionVisible(summary, current, archived, archivedFilter)) include(summary)
+    const listed = list.byId[item.sessionId]
+    if (listed !== undefined) {
+      if (!listed.blank && searchRowVisible(listed.origin, archived.has(listed.id), archivedFilter)) {
+        includeListed(listed)
+      }
+      continue
+    }
+    const summary = item.summary
+    if (summary === undefined || summary.blank) continue
+    if (!searchRowVisible(summary.origin, archived.has(summary.sessionId), archivedFilter)) continue
+    includeRemote(summary)
   }
 
   return {
-    items: ordered.slice(0, limit).map((summary) => {
-      const match = contentBySession.get(summary.id)
-      const status = statuses.get(summary.id)
+    items: ordered.slice(0, limit).map((entry) => {
+      const summary = entry.summary
+      const id = entry.kind === 'listed' ? entry.summary.id : entry.summary.sessionId
+      const match = contentBySession.get(id)
+      const status = statuses.get(id)
       const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind)
       const quotaWait = quotaWaitNode(status)
+      const title = entry.kind === 'listed'
+        ? sessionTitle(entry.summary)
+        : (entry.summary.title?.trim() ?? '')
+      const cwd = summary.cwd
+      const workspaceTitle = entry.kind === 'remote' ? entry.summary.workspaceTitle : undefined
       return {
-        id: summary.id,
-        title: sessionTitle(summary),
-        workspace: labelOf(summary),
+        id,
+        title,
+        workspace: labelOf({
+          id,
+          ...(cwd === undefined ? {} : { cwd }),
+          ...(workspaceTitle === undefined ? {} : { workspaceTitle }),
+        }),
         ...(quotaWait === undefined ? {} : { quotaWait }),
         running: status?.running ?? summary.running,
-        runningSubagentCount: runningChildCount(list, summary.id, statuses),
+        runningSubagentCount: runningChildCount(list, id, statuses, summary.projectionValues),
         ...(pendingInteraction === undefined
           ? {}
           : { pendingInteraction }),
         completed: status?.completionUnread === true,
         failed: status?.completionFailed === true,
-        archived: archived.has(summary.id),
+        archived: archived.has(id),
         ...match === undefined ? {} : { snippet: match.snippet },
       }
     }),
     hasMore: content.hasMore || ordered.length > limit,
+  }
+}
+
+/** Whether one search-visible row matches the archived filter and hidden-row rules. */
+function searchRowVisible(
+  origin: 'subagent' | undefined,
+  archived: boolean,
+  archivedFilter: ArchivedFilter,
+): boolean {
+  if (origin === 'subagent') return false
+  switch (archivedFilter) {
+    case 'default':
+      return !archived
+    case 'show':
+      return true
+    case 'only':
+      return archived
+    /* v8 ignore next 2 -- closed-union backstop; only reached if the filter is forged */
+    default:
+      return assertNever(archivedFilter)
   }
 }
 

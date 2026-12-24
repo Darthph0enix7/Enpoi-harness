@@ -32,6 +32,9 @@ export type {
   SessionListPhase,
   SessionListSnapshot,
   SessionSearchResultItem,
+  SessionSearchResultSummary,
+  SessionWorkspaceWindow,
+  SessionWorkspaceWindowPhase,
   SessionProjectionSnapshot,
 } from './sessions/manager.ts'
 export type { Session } from './sessions/session.ts'
@@ -81,8 +84,11 @@ export type {
   SessionIterationEdge,
   SessionIterationGroup,
   SessionIterationVariant,
+  SessionGroupWindowOptions,
+  SessionListArchivedFilter,
   SessionRevertShadowRange,
   SessionRevertValue,
+  SessionSearchScope,
 } from '../types.ts'
 export type {
   SessionRequestSnapshotBodies,

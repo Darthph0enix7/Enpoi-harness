@@ -14,7 +14,9 @@ import { MicroIcon } from './MicroIcon.tsx'
 import type { BrandT } from './locales.ts'
 import { WhiteboardCard, type WhiteboardPhase } from './WhiteboardCard.tsx'
 import { DebugCard, type AnswerableInteraction, type DebugState } from './DebugCard.tsx'
-import { fetchKeeperProjection, type KeeperBlockView } from './keeper-view.ts'
+import {
+  fetchWatchtowerProjections, type KeeperBlockView, type LivingBriefProjectionView,
+} from './keeper-view.ts'
 import { requestSessionHalt } from './session-halt.ts'
 import {
   buildDebugReportMarkdown,
@@ -305,10 +307,13 @@ export function WatchtowerView({
   const memory = hasProjection ? useProjection<MemoryLedgerLike>('memoryLedger') : undefined
   const contextPressure = hasProjection ? useProjection<{ pressureTokens?: number }>('contextPressure') : undefined
   const keeperBlock = hasProjection ? useProjection<KeeperBlockView>('keeperBlock') : undefined
-  // A persisted Session can start from a projection checkpoint written before
-  // this unit existed; read the same host-computed value directly so the card
-  // still shows the Keeper block.
-  const [keeperFallback, setKeeperFallback] = useState<KeeperBlockView | undefined>(undefined)
+  // A persisted Session can start from a projection checkpoint without these
+  // whole-session documents; read the same host-computed values directly so
+  // the Keeper card and Living Brief header still render.
+  const [projectionFallback, setProjectionFallback] = useState<{
+    keeperBlock?: KeeperBlockView
+    livingBrief?: LivingBriefProjectionView
+  }>({})
 
   // Live Debug (doc 69 §9.1): digest + request summary + incident tail, read
   // through the same Remote RPCs `dsh-debug` calls. Refresh rides the session's
@@ -405,9 +410,11 @@ export function WatchtowerView({
     }
   }, [debugTarget])
 
+  const resolvedLivingBrief = livingBrief ?? projectionFallback.livingBrief
+  const resolvedKeeperBlock = keeperBlock ?? projectionFallback.keeperBlock
   const sections = useMemo(
-    () => (livingBrief?.prose?.text !== undefined ? parseBriefSections(livingBrief.prose.text) : null),
-    [livingBrief?.prose?.text],
+    () => (resolvedLivingBrief?.prose?.text !== undefined ? parseBriefSections(resolvedLivingBrief.prose.text) : null),
+    [resolvedLivingBrief?.prose?.text],
   )
 
   // Whiteboard: the operator-authored store is settings-backed, so the card
@@ -446,14 +453,21 @@ export function WatchtowerView({
   }, [boardSessionId, boardEpoch])
 
   useEffect(() => {
-    if (keeperBlock !== undefined || whiteboard.engine !== 'v2' || boardSessionId === undefined) {
-      setKeeperFallback(undefined)
+    const needKeeper = keeperBlock === undefined && whiteboard.engine === 'v2'
+    const needBrief = livingBrief === undefined
+    if ((!needKeeper && !needBrief) || boardSessionId === undefined) {
+      setProjectionFallback({})
       return
     }
     let cancelled = false
     const read = async (): Promise<void> => {
-      const value = await fetchKeeperProjection(boardSessionId)
-      if (!cancelled) setKeeperFallback(value)
+      const value = await fetchWatchtowerProjections(boardSessionId)
+      if (!cancelled) {
+        setProjectionFallback({
+          ...(value.keeperBlock === undefined ? {} : { keeperBlock: value.keeperBlock }),
+          ...(value.livingBrief === undefined ? {} : { livingBrief: value.livingBrief }),
+        })
+      }
     }
     void read()
     const timer = window.setInterval(() => { void read() }, WHITEBOARD_REFRESH_MS)
@@ -461,7 +475,7 @@ export function WatchtowerView({
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [keeperBlock, whiteboard.engine, boardSessionId])
+  }, [keeperBlock, livingBrief, whiteboard.engine, boardSessionId])
 
   const projectPath = session?.cwd ?? workspaces?.activeWorkspace?.path
   // The board store is keyed by the context-store project id (workspace id, else
@@ -522,12 +536,12 @@ export function WatchtowerView({
     void requestSessionHalt(target)
   }
 
-  const freshness = livingBrief?.freshness
+  const freshness = resolvedLivingBrief?.freshness
   const hasBrief = sections !== null
     && (sections.goal !== undefined || sections.docs !== undefined || sections.invariants !== undefined
       || sections.rejected !== undefined || sections.blockers !== undefined)
-      || (livingBrief?.decisions !== undefined && livingBrief.decisions.length > 0)
-      || (livingBrief?.blockers !== undefined && livingBrief.blockers.length > 0)
+      || (resolvedLivingBrief?.decisions !== undefined && resolvedLivingBrief.decisions.length > 0)
+      || (resolvedLivingBrief?.blockers !== undefined && resolvedLivingBrief.blockers.length > 0)
 
   const title = session?.displayTitle ?? session?.title
   const cwd = session?.cwd ?? workspaces?.activeWorkspace?.path
@@ -537,7 +551,7 @@ export function WatchtowerView({
   const keeperShort = freshness === 'live'
     ? t('watchKeeperShortLive')
     : freshness === 'cooling' ? t('watchKeeperShortReady') : freshness === 'stale' ? t('watchKeeperStale') : t('watchKeeperIdle')
-  const keeperTitle = t('watchKeeperTitle', { state: keeperState, seq: livingBrief?.asOfSeq ?? 0 })
+  const keeperTitle = t('watchKeeperTitle', { state: keeperState, seq: resolvedLivingBrief?.asOfSeq ?? 0 })
 
   return (
     <div className={css.container}>
@@ -555,7 +569,7 @@ export function WatchtowerView({
           </div>
           <span className={css.headTitle}>{title ?? t('watchTitle')}</span>
           {cwd !== undefined && <span className={css.headPath}>{cwd}</span>}
-          {livingBrief?.asOfSeq !== undefined && <span className={css.headSeq}>{t('watchSeq', { seq: livingBrief.asOfSeq })}</span>}
+          {resolvedLivingBrief?.asOfSeq !== undefined && <span className={css.headSeq}>{t('watchSeq', { seq: resolvedLivingBrief.asOfSeq })}</span>}
         </div>
         <div className={css.headRight}>
           {memory?.committedCount !== undefined && (
@@ -585,8 +599,8 @@ export function WatchtowerView({
       <div className={css.grid}>
         {/* Context Keeper — v2 block only under v2, legacy Living Brief otherwise */}
         {whiteboard.engine === 'v2'
-          ? <KeeperCard keeper={keeperBlock ?? keeperFallback} t={t} />
-          : <LegacyBriefCard livingBrief={livingBrief} sections={sections} hasBrief={hasBrief} t={t} />}
+          ? <KeeperCard keeper={resolvedKeeperBlock} t={t} />
+          : <LegacyBriefCard livingBrief={resolvedLivingBrief} sections={sections} hasBrief={hasBrief} t={t} />}
         {/* Whiteboard — this session's own board; shared entries behind a disclosure */}
         <WhiteboardCard
           board={resolvedBoard}

@@ -12612,16 +12612,20 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type SessionLineageTrace = {\n    target: SessionRecord;\n    ancestors: SessionRecord[];\n    descendants: SessionLineageNode[];\n} & ({\n    complete: true;\n    root: SessionRecord;\n} | {\n    complete: false;\n    unresolvedParentId: SessionId;\n});',
   },
   {
+    name: 'SessionListArchivedFilter',
+    declaration: 'export type SessionListArchivedFilter = \'include\' | \'exclude\' | \'only\';',
+  },
+  {
     name: 'SessionListMetadata',
     declaration: 'export interface SessionListMetadata {\n    readonly blank: boolean;\n    readonly lastPromptAt: number | null;\n    readonly peerParticipants?: readonly string[] | undefined;\n}',
   },
   {
     name: 'SessionListRequest',
-    declaration: 'export interface SessionListRequest {\n    readonly cursor?: string;\n    readonly limit?: number;\n}',
+    declaration: 'export interface SessionListRequest {\n    readonly cursor?: string;\n    readonly limit?: number;\n    readonly workspaceId?: WorkspaceId;\n    readonly ungrouped?: boolean;\n    readonly rootsOnly?: boolean;\n    readonly archived?: SessionListArchivedFilter;\n    readonly nonBlank?: boolean;\n}',
   },
   {
     name: 'SessionListValue',
-    declaration: 'export interface SessionListValue {\n    readonly items: readonly SessionSummary[];\n    readonly nextCursor?: string;\n    readonly cwdCounts?: Readonly<Record<string, number>>;\n}',
+    declaration: 'export interface SessionListValue {\n    readonly items: readonly SessionSummary[];\n    readonly nextCursor?: string;\n    readonly total?: number;\n    readonly cwdCounts?: Readonly<Record<string, number>>;\n}',
   },
   {
     name: 'SessionLocation',
@@ -12993,7 +12997,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionSearchItem',
-    declaration: 'export interface SessionSearchItem {\n    readonly sessionId: SessionId;\n    readonly snippet: string;\n}',
+    declaration: 'export interface SessionSearchItem {\n    readonly sessionId: SessionId;\n    readonly snippet: string;\n    readonly match?: \'metadata\' | \'content\';\n    readonly summary?: SessionSummary;\n}',
   },
   {
     name: 'SessionSearchPage',

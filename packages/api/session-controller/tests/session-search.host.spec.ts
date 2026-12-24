@@ -160,10 +160,10 @@ describe('session.search', () => {
 
     const response = await remote.search(request('  matching answer  '), signal)
 
-    expect(response).toEqual({
+    expect(response).toMatchObject({
       ok: true,
       value: {
-        items: [{ sessionId: 'cold', snippet: 'the matching answer' }],
+        items: [{ sessionId: 'cold', snippet: 'the matching answer', match: 'content' }],
         hasMore: false,
       },
     })
@@ -244,10 +244,10 @@ describe('session.search', () => {
       new AbortController().signal,
     )
 
-    expect(response).toEqual({
+    expect(response).toMatchObject({
       ok: true,
       value: {
-        items: [{ sessionId: 'visible', snippet: 'allowed snippet' }],
+        items: [{ sessionId: 'visible', snippet: 'allowed snippet', match: 'content' }],
         hasMore: false,
       },
     })
@@ -420,7 +420,7 @@ describe('session.search', () => {
       new AbortController().signal,
     )
 
-    expect(response).toEqual({
+    expect(response).toMatchObject({
       ok: true,
       value: {
         items: [
@@ -657,7 +657,7 @@ describe('session.search', () => {
       new AbortController().signal,
     )
 
-    expect(response).toEqual({
+    expect(response).toMatchObject({
       ok: true,
       value: {
         items: [{ sessionId: 'visible', snippet: expected }],
@@ -786,7 +786,7 @@ describe('session.search', () => {
       new AbortController().signal,
     )
 
-    expect(response).toEqual({
+    expect(response).toMatchObject({
       ok: true,
       value: {
         items: [{ sessionId: 'cold-32750', snippet: 'match 0' }],

@@ -335,6 +335,44 @@ describe('deriveGroups', () => {
     expect(groups[0]).toMatchObject({ key: UNGROUPED_KEY, virtual: true, sessionCount: 205, sessions: [] })
   })
 
+  describe('scoped window totals', () => {
+    const windowed = (
+      sessions: SessionListState, key: string, extra: { hasMore: boolean; total: number; archived?: 'exclude' | 'only' },
+    ): SessionListState => ({
+      ...sessions,
+      workspaceWindows: { [key]: { phase: 'ready', error: null, archived: 'exclude', nonBlank: true, ...extra } },
+    })
+
+    it('counts a Session created after a complete window loaded', () => {
+      const sessions = windowed(list(summary('one', 1), summary('two', 2)), 'adam', { hasMore: false, total: 1 })
+      const groups = deriveGroups(sessions, [workspace('adam', ['one', 'two'])], noRows, noAttention, view(['adam']))
+      expect(groups[0]!.sessionCount).toBe(2)
+    })
+
+    it('drops a removed Session from the count of a complete window', () => {
+      const sessions = windowed(list(summary('one', 1)), 'adam', { hasMore: false, total: 2 })
+      const groups = deriveGroups(sessions, [workspace('adam', ['one'])], noRows, noAttention, view(['adam']))
+      expect(groups[0]!.sessionCount).toBe(1)
+    })
+
+    it('uses the Host total while older rows are still unloaded', () => {
+      const sessions = windowed(list(summary('one', 1)), 'adam', { hasMore: true, total: 340 })
+      const groups = deriveGroups(sessions, [workspace('adam', ['one'])], noRows, noAttention, view(['adam']))
+      expect(groups[0]!.sessionCount).toBe(340)
+    })
+
+    it('ignores a total that belongs to another archive filter', () => {
+      const sessions = windowed(list(summary('one', 1)), 'adam', { hasMore: true, total: 340, archived: 'only' })
+      const groups = deriveGroups(sessions, [workspace('adam', ['one'])], noRows, noAttention, view(['adam']))
+      expect(groups[0]!.sessionCount).toBe(1)
+    })
+
+    it('removes the Other group once its complete window has no rows left', () => {
+      const sessions = windowed(list(), UNGROUPED_KEY, { hasMore: false, total: 1 })
+      expect(deriveGroups(sessions, [], noRows, noAttention, view([UNGROUPED_KEY]))).toEqual([])
+    })
+  })
+
   it('display-attaches an exact Workspace-root cwd to that Workspace without writing', () => {
     // workspace('adam') is rooted at /projects/adam; the loose Session shares
     // that exact cwd but the registry does not list it as a member.
@@ -1053,4 +1091,67 @@ it('leaves unnamed history titles empty for locale-owned row labels', () => {
   item.displayTitle = 'Default workspace'
   const sessions = list(item)
   expect(deriveFlat(sessions, [item.id], noRows, noAttention)[0]?.title).toBe('')
+})
+
+describe('deriveSearchResults unloaded Host hits', () => {
+  const remoteHit = {
+    sessionId: sid('unloaded'),
+    snippet: '',
+    match: 'metadata' as const,
+    summary: {
+      sessionId: sid('unloaded'),
+      title: 'Jarvis_Asisstant',
+      updatedAt: 10,
+      running: false,
+      blank: false,
+      cwd: '/projects/quiet',
+      workspaceTitle: 'Quiet Workspace',
+    },
+  }
+
+  it('renders a title/id hit from its Host row summary without loading the list window', () => {
+    const result = searchResults(
+      list(), [], 'Jarvis', noArchive, 'default', noAttention,
+      { items: [remoteHit], hasMore: false }, 10,
+    )
+    expect(result.items).toEqual([{
+      id: sid('unloaded'),
+      title: 'Jarvis_Asisstant',
+      workspace: 'Quiet Workspace',
+      running: false,
+      runningSubagentCount: 0,
+      completed: false,
+      failed: false,
+      archived: false,
+    }])
+  })
+
+  it('keeps the content snippet on a content hit and filters archived hits by the active view', () => {
+    const content = { ...remoteHit, snippet: 'the waterfall token', match: 'content' as const }
+    const result = searchResults(
+      list(), [], 'waterfall', noArchive, 'default', noAttention,
+      { items: [content], hasMore: false }, 10,
+    )
+    expect(result.items[0]).toMatchObject({ snippet: 'the waterfall token' })
+    expect(searchResults(
+      list(), [], 'waterfall', [sid('unloaded')], 'default', noAttention,
+      { items: [content], hasMore: false }, 10,
+    ).items).toEqual([])
+    expect(searchResults(
+      list(), [], 'waterfall', [sid('unloaded')], 'only', noAttention,
+      { items: [content], hasMore: false }, 10,
+    ).items[0]).toMatchObject({ id: sid('unloaded'), archived: true })
+  })
+
+  it('still excludes an unloaded subagent or blank hit named by an older Host', () => {
+    const hidden = {
+      ...remoteHit,
+      summary: { ...remoteHit.summary, sessionId: sid('child'), origin: 'subagent' as const },
+    }
+    expect(searchResults(
+      list(), [], 'Jarvis', noArchive, 'default', noAttention,
+      { items: [{ ...hidden }, { ...remoteHit, sessionId: sid('blank'), summary: { ...remoteHit.summary, sessionId: sid('blank'), blank: true } }], hasMore: false },
+      10,
+    ).items).toEqual([])
+  })
 })

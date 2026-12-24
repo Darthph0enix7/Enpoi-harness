@@ -187,9 +187,15 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-workspace: dictionaries')
   const shortcutControls = createWorkspaceShortcutControls()
 
-  const searchSessions: WorkspaceBrowserInjected['searchSessions'] = async (query, signal) => {
-    const result = await sessions.search(query, signal)
-    if (!result.ok) throw new Error(result.error.message)
+  const searchSessions: WorkspaceBrowserInjected['searchSessions'] = async (query, signal, scope) => {
+    const result = scope === undefined
+      ? await sessions.search(query, signal)
+      : await sessions.search(query, signal, scope)
+    if (!result.ok) {
+      const failure = new Error(result.error.message) as Error & { code?: string }
+      failure.code = result.error.code
+      throw failure
+    }
     return result.value
   }
 
@@ -371,6 +377,12 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     searchSessions,
     searchResultLimit: sessions.searchResultLimit,
     loadMoreSessions: () => { void sessions.loadMore() },
+    loadWorkspaceSessions: (workspaceId, options) => {
+      void (options === undefined ? sessions.loadWorkspace(workspaceId) : sessions.loadWorkspace(workspaceId, options))
+    },
+    loadUngroupedSessions: (options) => {
+      void (options === undefined ? sessions.loadUngrouped() : sessions.loadUngrouped(options))
+    },
     requestSessionRename,
     notifyArchivedNotOpenable: () => { notify({ kind: 'archivedNotOpenable' }) },
     renameWorkspace: async (workspaceId, title) => { await workspaces.rename(workspaceId, title) },

@@ -47,7 +47,9 @@ import type {
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type { EmptyWorkspaceOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
-import type { SessionSearchResultItem } from '@deepseek-ai/dsh-api-session-controller/client'
+import type {
+  SessionGroupWindowOptions, SessionSearchResultItem, SessionSearchScope,
+} from '@deepseek-ai/dsh-api-session-controller/client'
 import type { RemoteHostFacts } from '@deepseek-ai/dsh-api-remotes/client'
 import type { SessionActivity, WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -321,6 +323,7 @@ export type WorkspaceBrowserInjected = {
   searchSessions: (
     query: string,
     signal: AbortSignal,
+    scope?: SessionSearchScope,
   ) => Promise<{ items: readonly SessionSearchResultItem[]; hasMore: boolean }>
   /** Maximum number of merged rows rendered for one search. */
   searchResultLimit: number
@@ -329,6 +332,16 @@ export type WorkspaceBrowserInjected = {
    * the loaded newest-first page; no-op once the window ends the list.
    */
   loadMoreSessions: () => void
+  /**
+   * Pull the next page of one Workspace's scoped Session window (first page,
+   * retry, or continuation) so an open Workspace paints from its own rows.
+   */
+  loadWorkspaceSessions: (workspaceId: WorkspaceId, options?: SessionGroupWindowOptions) => void
+  /**
+   * Pull the next page of the Ungrouped ("Other sessions") scoped window so an
+   * expanded Other group paints from its own rows without walking the catalog.
+   */
+  loadUngroupedSessions: (options?: SessionGroupWindowOptions) => void
   /** Open the Session rename dialog (a row title double-click); the rename action entry raises the same request. */
   requestSessionRename: (sessionId: SessionId, currentTitle: string) => void
   /** Tell the user an archived row cannot be opened (a click on it). */
