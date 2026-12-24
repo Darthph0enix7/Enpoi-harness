@@ -717,23 +717,49 @@ describe('list lifecycle', () => {
 })
 
 describe('search', () => {
-  it('pulls older windows until every content hit is addressable', async ({ mock, remote }) => {
+  it('returns a content hit summary without pulling older list windows', async ({ mock, remote }) => {
     remote.session.list
       .mockResolvedValueOnce(ok({ items: [summary(S2, { updatedAt: 200 })], nextCursor: '1' } as never))
-      .mockResolvedValueOnce(ok({ items: [summary(S1)] } as never))
     remote.session.search.mockResolvedValue(ok({
-      items: [{ sessionId: S1, snippet: 'older excerpt' }],
+      items: [{
+        sessionId: S1,
+        snippet: 'older excerpt',
+        match: 'content',
+        summary: {
+          sessionId: S1,
+          updatedAt: 100,
+          running: false,
+          blank: false,
+          agentAvailable: false,
+          projections: { kind: 'cached', asOfSeq: -1, values: { title: 'Older' } },
+        },
+      }],
       hasMore: false,
-    }))
+    }) as never)
     const manager = makeManager(mock, remote)
     await manager.refreshList()
-    await expect(manager.search('older', new AbortController().signal)).resolves.toEqual({
+    await expect(manager.search('older', new AbortController().signal)).resolves.toMatchObject({
       ok: true,
-      value: { items: [{ sessionId: S1, snippet: 'older excerpt' }], hasMore: false },
+      value: {
+        items: [{
+          sessionId: S1,
+          snippet: 'older excerpt',
+          match: 'content',
+          summary: {
+            sessionId: S1,
+            title: 'Older',
+            updatedAt: 100,
+            running: false,
+            blank: false,
+            projectionValues: { title: 'Older' },
+          },
+        }],
+        hasMore: false,
+      },
     })
-    // The hit's row is now in the window, so presentation can render and open it.
-    expect(manager.getListSnapshot().items.map(item => item.sessionId)).toEqual([S2, S1])
-    expect(remote.session.list).toHaveBeenNthCalledWith(2, { cursor: '1' })
+    // The hit's row summary renders and opens without appending older pages.
+    expect(manager.getListSnapshot().items.map(item => item.sessionId)).toEqual([S2])
+    expect(remote.session.list).toHaveBeenCalledOnce()
     await manager.dispose()
   })
 

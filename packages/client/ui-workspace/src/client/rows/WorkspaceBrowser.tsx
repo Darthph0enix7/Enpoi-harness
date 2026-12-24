@@ -314,8 +314,8 @@ type SessionTreeProps = Pick<
   loadMoreSessions: () => void
   /** Host aggregate root-Session counts per normalized cwd. */
   cwdCounts?: Readonly<Record<string, number>> | undefined
-  /** Workspaces with their complete registered membership; `workspaces` holds loaded rows only. */
-  registeredWorkspaces: readonly WorkspaceView[]
+  /** Pull one Workspace's scoped list window. */
+  loadWorkspaceSessions: (workspaceId: WorkspaceId) => void
 }
 
 /**
@@ -328,6 +328,30 @@ function SessionListError({ message, t }: Pick<SessionTreeProps, 't'> & { messag
       <IconQueueOutlineRegular size={24} />
       <div>{t('error.list')}</div>
       <div>{message}</div>
+    </div>
+  )
+}
+
+/** One expanded Workspace's scoped-window loading row; never let the group look empty while waiting. */
+function WorkspaceSessionsLoading({ groupKey, t }: Pick<SessionTreeProps, 't'> & { groupKey: string }) {
+  return (
+    <div className={css.emptyState} data-row-key={`workspace-loading:${groupKey}`} role="status">
+      {t('sessions.loading')}
+    </div>
+  )
+}
+
+/** One expanded Workspace's failed scoped-window pull with an explicit retry. */
+function WorkspaceSessionsError({ groupKey, message, onRetry, t }: Pick<SessionTreeProps, 't'> & {
+  groupKey: string
+  message: string
+  onRetry: () => void
+}) {
+  return (
+    <div className={css.emptyState} data-row-key={`workspace-error:${groupKey}`} role="alert">
+      <div>{t('error.list')}</div>
+      <div>{message}</div>
+      <button type="button" className={css.emptyAction} onClick={onRetry}>{t('retry')}</button>
     </div>
   )
 }
@@ -395,33 +419,6 @@ function useRenderableWindow(
   }, [renderableCount, hasMoreSessions, list, loadMoreSessions])
 }
 
-/**
- * Pull further windows while an open Workspace shows fewer rows than its
- * watermark although registered members are still missing from the loaded
- * window. The catalog is ordered across Workspaces, so one busy Workspace can
- * fill the whole first window and leave every other one looking empty. One row
- * beyond the watermark is wanted so the overflow button knows more exist.
- */
-function useOpenGroupWindow(
-  list: SessionListState,
-  groups: readonly GroupNode[],
-  registeredWorkspaces: readonly WorkspaceView[],
-  watermarks: Readonly<Record<string, number>>,
-  hasMoreSessions: boolean,
-  loadMoreSessions: () => void,
-): void {
-  const short = list.phase === 'ready' && hasMoreSessions && groups.some((group) => {
-    if (!group.expanded || group.workspaceId === undefined) return false
-    const loaded = group.sessions.filter(session => !session.blank).length
-    if (loaded > (watermarks[group.key] ?? SESSION_WATERMARK_BASE)) return false
-    return registeredWorkspaces.find(workspace => workspace.workspaceId === group.workspaceId)
-      ?.sessionIds.some(id => list.byId[id] === undefined) === true
-  })
-  useEffect(() => {
-    if (short) loadMoreSessions()
-  }, [short, list, loadMoreSessions])
-}
-
 /** The scrolling session tree; unmounting drops the sessions subscription and the session watermarks. */
 function SessionTree({
   list, useSessionStatus, startSession, open, workspaces, ungroupedSessionIds,
@@ -434,11 +431,10 @@ function SessionTree({
   setSessionOrder, home, t,
   revealSessionId, onSessionRevealed, shortcuts,
   hasMoreSessions, loadMoreSessions,
-  cwdCounts, registeredWorkspaces,
+  cwdCounts, loadWorkspaceSessions,
 }: SessionTreeProps) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const statuses = useSessionStatus(s => s)
-  useRenderableWindow(list, rowState, hasMoreSessions, loadMoreSessions)
   const listError = list.error ?? null
   const current = panelActive
     ? undefined
@@ -537,7 +533,19 @@ function SessionTree({
   const sessionWatermarks = raiseWatermarks(storedWatermarks, requiredWatermarks)
   // Raising during render keeps the watermark monotonic without committing a lower frame first.
   if (sessionWatermarks !== storedWatermarks) setStoredWatermarks(marks => raiseWatermarks(marks, requiredWatermarks))
-  useOpenGroupWindow(list, groups, registeredWorkspaces, sessionWatermarks, hasMoreSessions, loadMoreSessions)
+  const workspaceWindows = list.workspaceWindows
+  const pendingWorkspaceIds = groups.flatMap((group) => {
+    if (!group.expanded || group.workspaceId === undefined) return []
+    const windowState = workspaceWindows?.[group.workspaceId]
+    return windowState === undefined || windowState.phase === 'idle' ? [group.workspaceId] : []
+  })
+  const pendingWorkspaceKey = pendingWorkspaceIds.join('\0')
+  useEffect(() => {
+    if (!workspaceReady || pendingWorkspaceKey === '') return
+    for (const workspaceId of pendingWorkspaceKey.split('\0')) {
+      loadWorkspaceSessions(workspaceId as WorkspaceId)
+    }
+  }, [loadWorkspaceSessions, pendingWorkspaceKey, workspaceReady])
   const dropWatermarks = (drop: (key: string) => boolean): void => {
     if (!Object.keys(storedWatermarks).some(drop)) return
     setStoredWatermarks(marks => Object.fromEntries(Object.entries(marks).filter(([key]) => !drop(key))))
@@ -616,11 +624,22 @@ function SessionTree({
     const collapsed = watermarkRows(group.sessions, baselines.get(group.key) ?? SESSION_WATERMARK_BASE)
     const visible = watermarkRows(group.sessions, watermark)
     const sessionsExpanded = visible.hiddenCount === 0
+    const workspaceWindow = workspaceId === undefined ? undefined : workspaceWindows?.[workspaceId]
+    const showWorkspaceLoading = group.expanded && workspaceId !== undefined
+      && (workspaceWindow === undefined || workspaceWindow.phase === 'idle' || workspaceWindow.phase === 'loading')
+    const workspaceError = group.expanded && workspaceId !== undefined && workspaceWindow?.phase === 'error'
+      ? { workspaceId, message: workspaceWindow.error?.message ?? '' }
+      : undefined
+    const moreWorkspaceId = group.expanded && workspaceId !== undefined && workspaceWindow?.hasMore === true
+      ? workspaceId
+      : undefined
     rowKeys.push(`workspace:${group.key}`)
+    if (showWorkspaceLoading) rowKeys.push(`workspace-loading:${group.key}`)
+    if (workspaceError !== undefined) rowKeys.push(`workspace-error:${group.key}`)
     const childRows = group.expanded ? children.map(child => renderGroup(child, depth + 1)) : []
     const sessions = visible.rows
     for (const node of sessions) rowKeys.push(`session:${node.id}`)
-    if (collapsed.hiddenCount > 0) rowKeys.push(`overflow:${group.key}`)
+    if (collapsed.hiddenCount > 0 || moreWorkspaceId !== undefined) rowKeys.push(`overflow:${group.key}`)
     const workspaceMarker = workspaceId !== undefined && workspaceDrag?.over?.id === workspaceId
       ? workspaceDrag.over.half
       : null
@@ -708,6 +727,15 @@ function SessionTree({
           }}
           drag={workspaceDragProps}
         />
+        {showWorkspaceLoading && <WorkspaceSessionsLoading groupKey={group.key} t={t} />}
+        {workspaceError !== undefined && (
+          <WorkspaceSessionsError
+            groupKey={group.key}
+            message={workspaceError.message}
+            onRetry={() => { loadWorkspaceSessions(workspaceError.workspaceId) }}
+            t={t}
+          />
+        )}
         {childRows.length > 0 && (
           <div role="group">
             {childRows}
@@ -766,7 +794,7 @@ function SessionTree({
             />
           )
         })}
-        {collapsed.hiddenCount > 0 && (
+        {(collapsed.hiddenCount > 0 || moreWorkspaceId !== undefined) && (
           <button
             type="button"
             className={css.sessionOverflowButton}
@@ -774,6 +802,10 @@ function SessionTree({
             aria-expanded={sessionsExpanded}
             onClick={() => {
               if (sessionsExpanded) {
+                if (moreWorkspaceId !== undefined) {
+                  loadWorkspaceSessions(moreWorkspaceId)
+                  return
+                }
                 dropWatermarks(key => key === group.key)
                 return
               }
@@ -782,10 +814,13 @@ function SessionTree({
                 [group.key]: visible.hiddenCount <= SESSION_WATERMARK_BASE ? Infinity : watermark + SESSION_WATERMARK_BASE,
               }))
               setWatermarkMotionKey(key => key + 1)
+              if (visible.hiddenCount <= SESSION_WATERMARK_BASE && moreWorkspaceId !== undefined) {
+                loadWorkspaceSessions(moreWorkspaceId)
+              }
             }}
           >
             {sessionsExpanded
-              ? t('sessions.collapse')
+              ? (moreWorkspaceId !== undefined ? t('sessions.loadMore') : t('sessions.collapse'))
               : t('sessions.expand', { n: visible.hiddenCount })}
           </button>
         )}
@@ -936,12 +971,20 @@ function FlatList({
   )
 }
 
-interface RemoteSearchState {
-  query: string
+interface SearchHalfState {
   status: 'idle' | 'loading' | 'ready' | 'error'
   items: readonly SessionSearchResultItem[]
   hasMore: boolean
 }
+
+interface RemoteSearchState {
+  query: string
+  metadata: SearchHalfState
+  content: SearchHalfState
+}
+
+const IDLE_SEARCH_HALF: SearchHalfState = { status: 'idle', items: [], hasMore: false }
+const PENDING_SEARCH_HALF: SearchHalfState = { status: 'loading', items: [], hasMore: false }
 
 /** Flat search body: local metadata matches plus the current Host result page. */
 function SearchResults({
@@ -972,9 +1015,8 @@ function SearchResults({
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const list = useSessions(s => s)
   const statuses = useSessionStatus(s => s)
-  const currentRemote = remote.query === query
-    ? remote
-    : { query, status: 'loading' as const, items: [], hasMore: false }
+  const currentMetadata = remote.query === query ? remote.metadata : PENDING_SEARCH_HALF
+  const currentContent = remote.query === query ? remote.content : PENDING_SEARCH_HALF
   // The Session list republishes while replies run; each republish updates the
   // previous index so unchanged titles, labels, and ids keep their preparation.
   const [built, setBuilt] = useState(() => ({
@@ -995,13 +1037,20 @@ function SearchResults({
       archivedSessionIds,
       archivedFilter,
       statuses,
-      currentRemote,
+      {
+        items: [...currentMetadata.items, ...currentContent.items],
+        hasMore: currentMetadata.hasMore || currentContent.hasMore,
+      },
       resultLimit,
       index,
     ),
-    [list, workspaces, query, archivedSessionIds, archivedFilter, statuses, currentRemote, resultLimit, index],
+    [
+      list, workspaces, query, archivedSessionIds, archivedFilter, statuses,
+      currentMetadata, currentContent, resultLimit, index,
+    ],
   )
-  const pending = currentRemote.status === 'loading'
+  const pending = currentMetadata.status === 'loading' || currentContent.status === 'loading'
+  const failed = currentMetadata.status === 'error' || currentContent.status === 'error'
   const currentId = panelActive
     ? undefined
     : Object.values(list.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
@@ -1037,7 +1086,10 @@ function SearchResults({
             ))}
           </div>
         )}
-        {!pending && results.items.length === 0 && (
+        {!pending && failed && (
+          <div className={css.empty} role="alert">{t('search.failed')}</div>
+        )}
+        {!pending && !failed && results.items.length === 0 && (
           <div className={css.empty}>{t('search.noMatches')}</div>
         )}
         {results.hasMore && (
@@ -1081,6 +1133,7 @@ export function WorkspaceBrowser({
   searchSessions,
   searchResultLimit,
   loadMoreSessions,
+  loadWorkspaceSessions,
   moveSession,
   deleteSession,
   useDirectoryFlow,
@@ -1322,9 +1375,8 @@ export function WorkspaceBrowser({
   const normalizedQuery = sanitizeSearchQuery(query).trim()
   const [remoteSearch, setRemoteSearch] = useState<RemoteSearchState>({
     query: '',
-    status: 'idle',
-    items: [],
-    hasMore: false,
+    metadata: IDLE_SEARCH_HALF,
+    content: IDLE_SEARCH_HALF,
   })
   const searchRoot = useRef<HTMLDivElement | null>(null)
   const searchInput = useRef<HTMLInputElement | null>(null)
@@ -1401,34 +1453,31 @@ export function WorkspaceBrowser({
 
   useEffect(() => {
     if (normalizedQuery === '') {
-      setRemoteSearch({ query: '', status: 'idle', items: [], hasMore: false })
+      setRemoteSearch({ query: '', metadata: IDLE_SEARCH_HALF, content: IDLE_SEARCH_HALF })
       return
     }
     const controller = new AbortController()
-    setRemoteSearch({
-      query: normalizedQuery,
-      status: 'loading',
-      items: [],
-      hasMore: false,
-    })
+    setRemoteSearch({ query: normalizedQuery, metadata: PENDING_SEARCH_HALF, content: PENDING_SEARCH_HALF })
     const timer = window.setTimeout(() => {
-      searchSessions(normalizedQuery, controller.signal).then((result) => {
-        if (controller.signal.aborted) return
-        setRemoteSearch({
-          query: normalizedQuery,
-          status: 'ready',
-          items: result.items,
-          hasMore: result.hasMore,
+      for (const scope of ['metadata', 'content'] as const) {
+        searchSessions(normalizedQuery, controller.signal, scope).then((result) => {
+          if (controller.signal.aborted) return
+          setRemoteSearch(current => current.query !== normalizedQuery
+            ? current
+            : {
+              ...current,
+              [scope]: { status: 'ready', items: result.items, hasMore: result.hasMore },
+            })
+        }).catch(() => {
+          if (controller.signal.aborted) return
+          setRemoteSearch(current => current.query !== normalizedQuery
+            ? current
+            : {
+              ...current,
+              [scope]: { status: 'error', items: [], hasMore: false },
+            })
         })
-      }).catch(() => {
-        if (controller.signal.aborted) return
-        setRemoteSearch({
-          query: normalizedQuery,
-          status: 'error',
-          items: [],
-          hasMore: false,
-        })
-      })
+      }
     }, SEARCH_DEBOUNCE_MS)
     return () => {
       window.clearTimeout(timer)
@@ -1661,7 +1710,7 @@ export function WorkspaceBrowser({
                 home={home}
                 t={t}
                 cwdCounts={list.cwdCounts}
-                registeredWorkspaces={storedWorkspaces}
+                loadWorkspaceSessions={loadWorkspaceSessions}
               />
             ))}
       </div>

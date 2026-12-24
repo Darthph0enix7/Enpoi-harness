@@ -8,7 +8,13 @@ import type { ImageAttachmentLimits } from '@deepseek-ai/dsh-attachment'
 import type { Session, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type { ProjectionSnapshot } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
-import { SessionQueryError, type SessionRecord, type SessionSearchCursor } from '@deepseek-ai/dsh-session-query'
+import {
+  SessionQueryError,
+  type SessionQueryEngine,
+  type SessionRecord,
+  type SessionSearchCursor,
+  type SessionSearchHit,
+} from '@deepseek-ai/dsh-session-query'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import { z } from 'zod'
@@ -18,7 +24,7 @@ import {
 } from './types.ts'
 import type {
   SessionListMetadata, SessionListRequest, SessionListValue, SessionProjectionHints,
-  SessionProjectionValues, SessionSearchItem, SessionSearchValue, SessionSummary,
+  SessionProjectionValues, SessionSearchItem, SessionSearchScope, SessionSearchValue, SessionSummary,
 } from './types.ts'
 
 const SEARCH_PROVIDER_CALL_LIMIT = 100
@@ -40,11 +46,19 @@ const MESSAGE_TYPES = new Set(['user/message', 'assistant/message'])
  * dashboard empty until each session was opened once. The list is windowed
  * (deployment page size, 50 by default), so its cost is bounded to loaded
  * pages.
+ *
+ * `keeperBlock` and `livingBrief` are whole-Session documents read by the
+ * Watchtower only after one Session is opened (through its own projection
+ * face); no list row renders them, and one long Session's copies made a
+ * 50-row page exceed 380 KB. They arrive with the Session's own history,
+ * control frames, or explicit projection read.
  */
 const LIST_EXCLUDED_PROJECTION_KEYS: ReadonlySet<string> = new Set([
   'contextLens',
   'contextHeaders',
   'titleInput',
+  'keeperBlock',
+  'livingBrief',
 ])
 
 /** Largest accepted page size; a client may ask for any window up to the full catalog. */
@@ -205,6 +219,29 @@ export class ApiSessionList {
     const offset = listOffset(request.cursor)
     const limit = listLimit(request.limit, this.pageSize)
     signal?.throwIfAborted()
+    const workspaceId = request.workspaceId
+    let workspacePath: string | undefined
+    if (workspaceId !== undefined) {
+      const workspace = this.workspaceScope(workspaceId)
+      if (workspace === undefined) return { items: [] }
+      workspacePath = workspace.path
+    }
+    const workspaceOf = this.workspaceIdentity()
+    const orderedRows = await this.getOrderedRows(signal)
+    signal?.throwIfAborted()
+    const scopedRows = workspaceId === undefined && request.rootsOnly !== true
+      ? orderedRows
+      : orderedRows.filter((row) => {
+        if (request.rootsOnly === true && row.header.origin === 'subagent') return false
+        if (workspaceId === undefined) return true
+        const identity = workspaceOf.get(row.header.id)
+        if (identity !== undefined) return identity.workspaceId === workspaceId
+        // The sidebar display-attaches an unaccounted Session whose exact cwd
+        // is this Workspace's root; keep that row in the Workspace's window.
+        return workspacePath !== undefined && row.header.cwd !== undefined
+          && normalizeCwdKey(row.header.cwd) === normalizeCwdKey(workspacePath)
+      })
+
     let yieldDeadline = performance.now() + this.workSliceMs
     const yieldBetweenRows = async (): Promise<void> => {
       if (performance.now() < yieldDeadline) return
@@ -212,7 +249,45 @@ export class ApiSessionList {
       signal?.throwIfAborted()
       yieldDeadline = performance.now() + this.workSliceMs
     }
+    const window: SessionSummary[] = []
+    for (const row of scopedRows.slice(offset, offset + limit)) {
+      signal?.throwIfAborted()
+      window.push(this.summaryForRow(row, workspaceOf))
+      await yieldBetweenRows()
+    }
+    signal?.throwIfAborted()
+    const nextOffset = offset + window.length
+    return {
+      items: window,
+      ...(nextOffset < scopedRows.length ? { nextCursor: String(nextOffset) } : {}),
+      cwdCounts: this.cwdCounts(orderedRows),
+    }
+  }
 
+  /**
+   * Resolve one requested Workspace scope to its canonical root path.
+   * @param workspaceId - Workspace named by the list request.
+   * @returns the registered Workspace, or undefined for a gone Workspace.
+   */
+  private workspaceScope(workspaceId: WorkspaceId): { readonly path: string } | undefined {
+    try {
+      const registry = this.ctx.get('workspaceRegistry')
+      const workspace = registry?.list().find(candidate => candidate.id === workspaceId)
+      return workspace === undefined ? undefined : { path: workspace.path }
+    } catch (error) {
+      this.ctx.logger.warn(`api-session.list: workspace scope for "${workspaceId}" failed: ${String(error)}`)
+      return undefined
+    }
+  }
+
+  /**
+   * Read the cached newest-first catalog order, sharing the bounded in-flight
+   * pull and the short SWR cache with list windows.
+   * @param signal - optional cancellation for persistence reads.
+   * @returns complete ordered catalog rows without materialized page values.
+   */
+  private async getOrderedRows(signal: AbortSignal | undefined): Promise<ListOrderRow[]> {
+    signal?.throwIfAborted()
     const fetchOrdered = async (): Promise<ListOrderRow[]> => {
       const records = await this.ctx.sessionQuery.listSessions(signal)
       signal?.throwIfAborted()
@@ -220,6 +295,7 @@ export class ApiSessionList {
       // materialized for the page's rows alone (validating every cached value of
       // every Session made cold listing CPU-bound, not wire-bound).
       const ordered: ListOrderRow[] = []
+      let yieldDeadline = performance.now() + this.workSliceMs
       for (const record of records) {
         signal?.throwIfAborted()
         const live = this.ctx.sessions.get(record.header.id)
@@ -239,63 +315,53 @@ export class ApiSessionList {
         }
         // Every record — including a skipped cwd-less cold row — spends its
         // classification work against the same budget.
-        await yieldBetweenRows()
+        if (performance.now() >= yieldDeadline) {
+          await scheduler.yield()
+          signal?.throwIfAborted()
+          yieldDeadline = performance.now() + this.workSliceMs
+        }
       }
       ordered.sort((left, right) => right.updatedAt - left.updatedAt)
       return ordered
     }
-
-    signal?.throwIfAborted()
-    let orderedRows: ListOrderRow[]
     const now = Date.now()
     if (this.cachedOrdered !== undefined && now < this.cachedOrdered.expiresAt) {
-      orderedRows = this.cachedOrdered.rows
-    } else if (this.listInFlight !== undefined) {
-      if (signal !== undefined) {
-        orderedRows = await Promise.race([
-          this.listInFlight,
-          new Promise<never>((_, reject) => {
-            if (signal.aborted) {
-              reject(signal.reason)
-            } else {
-              signal.addEventListener('abort', () => reject(signal.reason), { once: true })
-            }
-          }),
-        ])
-      } else {
-        orderedRows = await this.listInFlight
-      }
-    } else {
-      const execution = fetchOrdered()
-      this.listInFlight = execution
-      try {
-        orderedRows = await execution
-        this.cachedOrdered = { rows: orderedRows, expiresAt: Date.now() + 2000 }
-      } finally {
-        if (this.listInFlight === execution) {
-          this.listInFlight = undefined
-        }
-      }
+      return this.cachedOrdered.rows
     }
+    if (this.listInFlight !== undefined) {
+      if (signal === undefined) return await this.listInFlight
+      return await Promise.race([
+        this.listInFlight,
+        new Promise<never>((_, reject) => {
+          if (signal.aborted) reject(signal.reason)
+          else signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        }),
+      ])
+    }
+    const execution = fetchOrdered()
+    this.listInFlight = execution
+    try {
+      const orderedRows = await execution
+      this.cachedOrdered = { rows: orderedRows, expiresAt: Date.now() + 2000 }
+      return orderedRows
+    } finally {
+      if (this.listInFlight === execution) this.listInFlight = undefined
+    }
+  }
 
-    const window: SessionSummary[] = []
-    const workspaceOf = this.workspaceIdentity()
-    for (const row of orderedRows.slice(offset, offset + limit)) {
-      signal?.throwIfAborted()
-      const summary = row.session === undefined
-        ? this.summarizeCold(row)
-        : this.summaryFor(row.session)
-      const identity = workspaceOf.get(summary.sessionId)
-      window.push(identity === undefined ? listRow(summary) : { ...listRow(summary), ...identity })
-      await yieldBetweenRows()
-    }
-    signal?.throwIfAborted()
-    const nextOffset = offset + window.length
-    return {
-      items: window,
-      ...(nextOffset < orderedRows.length ? { nextCursor: String(nextOffset) } : {}),
-      cwdCounts: this.cwdCounts(orderedRows),
-    }
+  /**
+   * Materialize one list row with its heavy values stripped and Workspace identity attached.
+   * @param row - ordered catalog row.
+   * @param workspaceOf - detached Session-to-Workspace identity map.
+   * @returns the wire summary for a list or search hit.
+   */
+  private summaryForRow(
+    row: ListOrderRow,
+    workspaceOf: ReadonlyMap<SessionId, { readonly workspaceId: WorkspaceId; readonly workspaceTitle: string }>,
+  ): SessionSummary {
+    const summary = row.session === undefined ? this.summarizeCold(row) : this.summaryFor(row.session)
+    const identity = workspaceOf.get(summary.sessionId)
+    return identity === undefined ? listRow(summary) : { ...listRow(summary), ...identity }
   }
 
   /**
@@ -400,13 +466,28 @@ export class ApiSessionList {
   }
 
   /**
-   * Search current visible message content without activating any matching Session.
-   * @param query - literal message-content query.
+   * Search visible Sessions by title/id metadata, message content, or both
+   * without activating an Agent. Metadata matches read the cached catalog and
+   * return row summaries; content matches use the mounted query backend.
+   * @param query - literal query; trimmed and bounded by the wire contract.
    * @param signal - cancellation for list and search reads.
+   * @param scope - which sources to search; defaults to both for older callers.
    * @returns authorized bounded Session search results.
    */
-  async search(query: string, signal: AbortSignal): Promise<SessionSearchValue> {
+  async search(
+    query: string,
+    signal: AbortSignal,
+    scope: SessionSearchScope = 'all',
+  ): Promise<SessionSearchValue> {
     const normalizedQuery = normalizeSearchQuery(query)
+    const requestedScope: string = scope
+    if (requestedScope !== 'all' && requestedScope !== 'metadata' && requestedScope !== 'content') {
+      throw new RemoteError(
+        'gateway/bad-request',
+        'session search scope must be "all", "metadata", or "content"',
+        {},
+      )
+    }
     signal.throwIfAborted()
     const provider = this.ctx.get('sessionQuery')
     if (provider === undefined) {
@@ -417,94 +498,233 @@ export class ApiSessionList {
       )
     }
     try {
-      const visible = await provider.listSessions(signal)
-      signal.throwIfAborted()
-      const visibleIds = new Set(visible
-        .filter(record => record.header.cwd !== undefined)
-        .map(record => record.header.id))
-      if (visibleIds.size === 0) return { items: [], hasMore: false }
-      const authorized: SessionSearchItem[] = []
-      const acceptedIds = new Set<SessionId>()
-      const seenCursors = new Set<SessionSearchCursor>()
-      let cursor: SessionSearchCursor | undefined
-      let providerCalls = 0
-      let pageLimit = SESSION_SEARCH_RESULT_LIMIT
-      while (authorized.length <= SESSION_SEARCH_RESULT_LIMIT) {
-        signal.throwIfAborted()
-        if (providerCalls >= SEARCH_PROVIDER_CALL_LIMIT) {
-          throw new Error(`session search provider exceeded the ${SEARCH_PROVIDER_CALL_LIMIT}-call work budget`)
-        }
-        providerCalls++
-        const requestedCursor = cursor
-        const requestedLimit = pageLimit
-        let page
-        try {
-          page = await provider.searchSessions({
-            query: normalizedQuery,
-            eventFilters: [
-              { kind: 'type', values: ['user/message', 'assistant/message'] },
-              { kind: 'surface', values: ['current'] },
-            ],
-            limit: requestedLimit,
-            ...(requestedCursor === undefined ? {} : { cursor: requestedCursor }),
-          }, { signal })
-          signal.throwIfAborted()
-        } catch (error: unknown) {
-          signal.throwIfAborted()
-          if (requestedCursor === undefined
-            && error instanceof SessionQueryError
-            && error.code === 'SESSION_QUERY_INVALID_LIMIT'
-            && requestedLimit > 1) {
-            pageLimit = Math.max(1, Math.floor(requestedLimit / 2))
-            continue
-          }
-          if (requestedCursor !== undefined
-            && error instanceof SessionQueryError
-            && error.code === 'SESSION_QUERY_STALE_CURSOR') {
-            authorized.length = 0
-            acceptedIds.clear()
-            seenCursors.clear()
-            cursor = undefined
-            continue
-          }
-          throw error
-        }
-        if (page.items.length > requestedLimit) {
-          throw new Error(`session search provider returned ${String(page.items.length)} items; maximum is ${String(requestedLimit)}`)
-        }
-        for (const hit of page.items) {
-          if (authorized.length > SESSION_SEARCH_RESULT_LIMIT) continue
-          if (!visibleIds.has(hit.header.id)
-            || hit.bestMatch.sessionId !== hit.header.id
-            || hit.bestMatch.surface !== 'current'
-            || !MESSAGE_TYPES.has(hit.bestMatch.type)
-            || acceptedIds.has(hit.header.id)) continue
-          acceptedIds.add(hit.header.id)
-          authorized.push({
-            sessionId: hit.header.id,
-            snippet: truncateUnicodeCodePoints(hit.bestMatch.snippet, SESSION_SEARCH_SNIPPET_MAX_CODE_POINTS),
-          })
-        }
-        if (page.nextCursor !== undefined) {
-          if (seenCursors.has(page.nextCursor)) {
-            throw new Error('session search provider repeated a continuation cursor')
-          }
-          seenCursors.add(page.nextCursor)
-        }
-        if (authorized.length > SESSION_SEARCH_RESULT_LIMIT || page.nextCursor === undefined) break
-        cursor = page.nextCursor
+      if (scope === 'metadata') return await this.searchMetadata(normalizedQuery, signal)
+      if (scope === 'content') return await this.searchContent(provider, normalizedQuery, signal)
+      const [metadata, content] = await Promise.all([
+        this.searchMetadata(normalizedQuery, signal),
+        this.searchContent(provider, normalizedQuery, signal),
+      ])
+      const seen = new Set<SessionId>()
+      const items: SessionSearchItem[] = []
+      for (const item of [...metadata.items, ...content.items]) {
+        if (seen.has(item.sessionId)) continue
+        seen.add(item.sessionId)
+        items.push(item)
       }
-      return {
-        items: authorized.slice(0, SESSION_SEARCH_RESULT_LIMIT),
-        hasMore: authorized.length > SESSION_SEARCH_RESULT_LIMIT,
-      }
+      const hasMore = metadata.hasMore || content.hasMore || items.length > SESSION_SEARCH_RESULT_LIMIT
+      return { items: items.slice(0, SESSION_SEARCH_RESULT_LIMIT), hasMore }
     } catch (error: unknown) {
       signal.throwIfAborted()
       if (error instanceof SessionQueryError && error.code === 'SESSION_QUERY_ABORTED') {
         throw new RemoteError('gateway/cancelled', 'session search was aborted', {})
       }
+      if (error instanceof RemoteError) throw error
       throw new RemoteError('gateway/internal', `session search failed: ${String(error)}`, {})
     }
+  }
+
+  /**
+   * Match visible title and Session-id query terms against the cached catalog.
+   * @param query - normalized literal query terms.
+   * @param signal - cancellation for the ordered catalog read.
+   * @returns bounded metadata hits with row summaries.
+   */
+  private async searchMetadata(query: string, signal: AbortSignal): Promise<SessionSearchValue> {
+    const rows = await this.getOrderedRows(signal)
+    signal.throwIfAborted()
+    const workspaceOf = this.workspaceIdentity()
+    const matches: Array<{ readonly row: ListOrderRow; readonly score: number }> = []
+    let yieldDeadline = performance.now() + this.workSliceMs
+    for (const row of rows) {
+      signal.throwIfAborted()
+      if (row.header.origin !== 'subagent' && !this.rowBlank(row)) {
+        const identity = workspaceOf.get(row.header.id)
+        const score = metadataMatchScore(query, [
+          this.rowTitle(row),
+          String(row.header.id),
+          identity?.workspaceTitle,
+          cwdLabel(row.header.cwd),
+        ])
+        if (score !== undefined) matches.push({ row, score })
+      }
+      if (performance.now() >= yieldDeadline) {
+        await scheduler.yield()
+        signal.throwIfAborted()
+        yieldDeadline = performance.now() + this.workSliceMs
+      }
+    }
+    matches.sort((left, right) =>
+      right.score - left.score
+      || right.row.updatedAt - left.row.updatedAt
+      || String(left.row.header.id).localeCompare(String(right.row.header.id)))
+    return {
+      items: matches.slice(0, SESSION_SEARCH_RESULT_LIMIT).map(({ row }) => ({
+        sessionId: row.header.id,
+        snippet: '',
+        match: 'metadata' as const,
+        summary: this.summaryForRow(row, workspaceOf),
+      })),
+      hasMore: matches.length > SESSION_SEARCH_RESULT_LIMIT,
+    }
+  }
+
+  /**
+   * Search visible message content without activating any matching Session.
+   * @param provider - mounted session query backend.
+   * @param normalizedQuery - validated literal query.
+   * @param signal - cancellation for list and search reads.
+   * @returns authorized bounded content hits with row summaries.
+   */
+  private async searchContent(
+    provider: SessionQueryEngine,
+    normalizedQuery: string,
+    signal: AbortSignal,
+  ): Promise<SessionSearchValue> {
+    const visible = await provider.listSessions(signal)
+    signal.throwIfAborted()
+    const visibleIds = new Set(visible
+      .filter(record => record.header.cwd !== undefined)
+      .map(record => record.header.id))
+    if (visibleIds.size === 0) return { items: [], hasMore: false }
+    const workspaceOf = this.workspaceIdentity()
+    const authorized: SessionSearchItem[] = []
+    const acceptedIds = new Set<SessionId>()
+    const seenCursors = new Set<SessionSearchCursor>()
+    let cursor: SessionSearchCursor | undefined
+    let providerCalls = 0
+    let pageLimit = SESSION_SEARCH_RESULT_LIMIT
+    while (authorized.length <= SESSION_SEARCH_RESULT_LIMIT) {
+      signal.throwIfAborted()
+      if (providerCalls >= SEARCH_PROVIDER_CALL_LIMIT) {
+        throw new Error(`session search provider exceeded the ${SEARCH_PROVIDER_CALL_LIMIT}-call work budget`)
+      }
+      providerCalls++
+      const requestedCursor = cursor
+      const requestedLimit = pageLimit
+      let page
+      try {
+        page = await provider.searchSessions({
+          query: normalizedQuery,
+          eventFilters: [
+            { kind: 'type', values: ['user/message', 'assistant/message'] },
+            { kind: 'surface', values: ['current'] },
+          ],
+          limit: requestedLimit,
+          ...(requestedCursor === undefined ? {} : { cursor: requestedCursor }),
+        }, { signal })
+        signal.throwIfAborted()
+      } catch (error: unknown) {
+        signal.throwIfAborted()
+        if (requestedCursor === undefined
+          && error instanceof SessionQueryError
+          && error.code === 'SESSION_QUERY_INVALID_LIMIT'
+          && requestedLimit > 1) {
+          pageLimit = Math.max(1, Math.floor(requestedLimit / 2))
+          continue
+        }
+        if (requestedCursor !== undefined
+          && error instanceof SessionQueryError
+          && error.code === 'SESSION_QUERY_STALE_CURSOR') {
+          authorized.length = 0
+          acceptedIds.clear()
+          seenCursors.clear()
+          cursor = undefined
+          continue
+        }
+        throw error
+      }
+      if (page.items.length > requestedLimit) {
+        throw new Error(`session search provider returned ${String(page.items.length)} items; maximum is ${String(requestedLimit)}`)
+      }
+      for (const hit of page.items) {
+        if (authorized.length > SESSION_SEARCH_RESULT_LIMIT) continue
+        if (!visibleIds.has(hit.header.id)
+          || hit.bestMatch.sessionId !== hit.header.id
+          || hit.bestMatch.surface !== 'current'
+          || !MESSAGE_TYPES.has(hit.bestMatch.type)
+          || acceptedIds.has(hit.header.id)) continue
+        acceptedIds.add(hit.header.id)
+        authorized.push({
+          sessionId: hit.header.id,
+          snippet: truncateUnicodeCodePoints(hit.bestMatch.snippet, SESSION_SEARCH_SNIPPET_MAX_CODE_POINTS),
+          match: 'content',
+          summary: this.searchSummaryForHit(hit, workspaceOf),
+        })
+      }
+      if (page.nextCursor !== undefined) {
+        if (seenCursors.has(page.nextCursor)) {
+          throw new Error('session search provider repeated a continuation cursor')
+        }
+        seenCursors.add(page.nextCursor)
+      }
+      if (authorized.length > SESSION_SEARCH_RESULT_LIMIT || page.nextCursor === undefined) break
+      cursor = page.nextCursor
+    }
+    return {
+      items: authorized.slice(0, SESSION_SEARCH_RESULT_LIMIT),
+      hasMore: authorized.length > SESSION_SEARCH_RESULT_LIMIT,
+    }
+  }
+
+  /**
+   * Materialize one search hit row from the live Session or its persisted cache.
+   * @param hit - provider content hit.
+   * @param workspaceOf - detached Session-to-Workspace identity map.
+   * @returns the list-equivalent summary for the hit.
+   */
+  private searchSummaryForHit(
+    hit: SessionSearchHit,
+    workspaceOf: ReadonlyMap<SessionId, { readonly workspaceId: WorkspaceId; readonly workspaceTitle: string }>,
+  ): SessionSummary {
+    const live = this.ctx.sessions.get(hit.header.id)
+    const summary = live !== undefined
+      ? this.summaryFor(live)
+      : this.summarizeCold({
+        header: hit.header,
+        ...(hit.formatStatus === undefined ? {} : { formatStatus: hit.formatStatus }),
+      })
+    const identity = workspaceOf.get(summary.sessionId)
+    return identity === undefined ? listRow(summary) : { ...listRow(summary), ...identity }
+  }
+
+  /**
+   * Read one catalog row's projected title without opening its cold log.
+   * @param row - ordered catalog row.
+   * @returns the current or cached title, or undefined when unavailable.
+   */
+  private rowTitle(row: ListOrderRow): string | undefined {
+    try {
+      if (row.session !== undefined) {
+        const title = this.ctx.sessionProjections.snapshot(row.session, ['title']).values.title
+        return typeof title === 'string' ? title : undefined
+      }
+      if (row.header.isSeeded) return undefined
+      const cache = this.ctx.get('sessionProjectionCache')
+      if (cache === undefined) return undefined
+      const block = cache.cachedSnapshot(row.header, ['title']) ?? cache.cachedPredecessorTitle(row.header)
+      const title = block?.values.title
+      return typeof title === 'string' ? title : undefined
+    } catch (error) {
+      this.ctx.logger.warn(`api-session.list: title for "${row.header.id}" failed: ${String(error)}`)
+      return undefined
+    }
+  }
+
+  /**
+   * Read one catalog row's blankness from live list metadata or its cache.
+   * @param row - ordered catalog row.
+   * @returns whether the row is a blank placeholder Session.
+   */
+  private rowBlank(row: ListOrderRow): boolean {
+    if (row.session !== undefined) {
+      try {
+        return this.ctx.sessionQuery.getListMetadata(row.session).blank
+      } catch (error) {
+        this.ctx.logger.warn(`api-session.list: blankness for "${row.header.id}" failed: ${String(error)}`)
+        return false
+      }
+    }
+    return this.coldListMetadata(row.header)?.blank ?? false
   }
 
   private projectionsFor(
@@ -551,6 +771,50 @@ function hintsOf(
   // Listing hints contain every summary wire value the source holds; cached
   // hints remain partial because missing cache rows are never folded here.
   return { kind, asOfSeq: block.asOfSeq, values: block.values }
+}
+
+/** Case-, width-, and diacritic-insensitive form of one metadata search field or term. */
+function foldSearchText(value: string): string {
+  if (/^[\x20-\x7e]*$/.test(value)) return value.toLowerCase()
+  return value.normalize('NFKD').replace(/[\u0300-\u036f]/gu, '').normalize('NFKC').toLowerCase()
+}
+
+/** Trailing path segment of a cwd used as its display label, without consulting the filesystem. */
+function cwdLabel(cwd: string | undefined): string | undefined {
+  if (cwd === undefined || cwd === '') return undefined
+  const normalized = cwd.replaceAll('\\', '/').replace(/\/+$/u, '')
+  const at = normalized.lastIndexOf('/')
+  return at === -1 ? normalized : normalized.slice(at + 1)
+}
+
+/**
+ * Score one Session against every whitespace-separated query term; a term
+ * matches only as a case-insensitive contiguous substring of some field.
+ * @param query - literal query text.
+ * @param fields - title, Session id, Workspace title, and cwd label.
+ * @returns summed match tier, or undefined when a term matches nothing.
+ */
+function metadataMatchScore(
+  query: string,
+  fields: readonly (string | undefined)[],
+): number | undefined {
+  const terms = query.trim().split(/\s+/u).map(foldSearchText).filter(term => term !== '')
+  if (terms.length === 0) return 0
+  let score = 0
+  for (const term of terms) {
+    let best = -1
+    for (const [index, field] of fields.entries()) {
+      if (field === undefined || field === '') continue
+      const text = foldSearchText(field)
+      const at = text.indexOf(term)
+      if (at === -1) continue
+      const base = index === 0 ? (at === 0 ? 60 : 50) : index === 1 ? (at === 0 ? 45 : 40) : 20
+      if (base > best) best = base
+    }
+    if (best === -1) return undefined
+    score += best
+  }
+  return score
 }
 
 function normalizeSearchQuery(query: string): string {

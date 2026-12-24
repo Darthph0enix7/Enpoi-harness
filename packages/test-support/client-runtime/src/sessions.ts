@@ -22,6 +22,7 @@ import type {
 } from '@deepseek-ai/dsh-api-session-controller/types'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
+import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { ObservableSnapshot, SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -320,7 +321,7 @@ export class TestSessions implements ISessions {
   /** Calls observed on the service-level face, newest last. */
   readonly calls: {
     method: 'create' | 'setSubagentCatalogOpen' | 'refreshSubagents' | 'refreshProjections' | 'refresh' | 'loadMore'
-      | 'search' | 'requestSnapshot' | 'fork'
+      | 'loadWorkspace' | 'search' | 'requestSnapshot' | 'fork'
       | 'selectModel' | 'revert' | 'revertRestore' | 'revertIterations' | 'revertIterationRestore' | 'resolveFileConflict' | 'delete'
     args: unknown[]
   }[] = []
@@ -329,7 +330,11 @@ export class TestSessions implements ISessions {
   readonly searchResultLimit = SESSION_SEARCH_RESULT_LIMIT
 
   /** Replaceable search behavior (see {@link TestSessions.stubSearch}). */
-  private searchStub: ((query: string, signal: AbortSignal) => { items: SessionSearchResultItem[]; hasMore: boolean }) | undefined
+  private searchStub: ((
+    query: string,
+    signal: AbortSignal,
+    scope?: 'all' | 'metadata' | 'content',
+  ) => { items: SessionSearchResultItem[]; hasMore: boolean }) | undefined
   private createStub: ((opts: Parameters<ISessions['create']>[0]) => Promise<SessionId>) | undefined
 
   /**
@@ -667,11 +672,21 @@ export class TestSessions implements ISessions {
     return Promise.resolve()
   }
 
+  /** Record a Workspace-scoped pull; fixture callers publish list state explicitly. */
+  loadWorkspace(workspaceId: WorkspaceId): Promise<void> {
+    this.calls.push({ method: 'loadWorkspace', args: [workspaceId] })
+    return Promise.resolve()
+  }
+
   /**
    * Replace the sidebar-search result page (the call is still recorded).
    * @param impl - hits for a query, as the Host would rank them.
    */
-  stubSearch(impl: (query: string, signal: AbortSignal) => { items: SessionSearchResultItem[]; hasMore: boolean }): void {
+  stubSearch(impl: (
+    query: string,
+    signal: AbortSignal,
+    scope?: 'all' | 'metadata' | 'content',
+  ) => { items: SessionSearchResultItem[]; hasMore: boolean }): void {
     this.searchStub = impl
   }
 
@@ -681,11 +696,15 @@ export class TestSessions implements ISessions {
    * hits declares them through {@link TestSessions.stubSearch}.
    * @param query - non-blank literal phrase.
    * @param signal - cancellation for a superseded search (recorded and forwarded).
+   * @param scope - metadata, content, or both.
    * @returns the stubbed or empty result page.
    */
-  search(query: string, signal: AbortSignal): ReturnType<ISessions['search']> {
-    this.calls.push({ method: 'search', args: [query, signal] })
-    return Promise.resolve({ ok: true, value: this.searchStub?.(query, signal) ?? { items: [], hasMore: false } })
+  search(query: string, signal: AbortSignal, scope?: 'all' | 'metadata' | 'content'): ReturnType<ISessions['search']> {
+    this.calls.push({ method: 'search', args: scope === undefined ? [query, signal] : [query, signal, scope] })
+    return Promise.resolve({
+      ok: true,
+      value: this.searchStub?.(query, signal, scope) ?? { items: [], hasMore: false },
+    })
   }
 
   /**

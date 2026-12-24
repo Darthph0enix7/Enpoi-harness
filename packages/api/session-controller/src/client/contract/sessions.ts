@@ -17,6 +17,7 @@ import type {
   SessionRequestSnapshotRequest,
   SessionRequestSnapshotValue,
   SessionRevertValue,
+  SessionSearchScope,
 } from '../../types.ts'
 import type { SessionFace } from './session.ts'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
@@ -141,15 +142,24 @@ export interface ISessions {
    */
   loadMore(): Promise<void>
   /**
-   * Search the Host's visible message-content index. Results stay
+   * Pull one Workspace-scoped Host list page (newest root Sessions, its own
+   * cursor), reusing an in-flight pull and retrying a failed page.
+   * @param workspaceId - Workspace whose scoped rows are needed.
+   * @returns completion of the current or newly started Workspace pull.
+   */
+  loadWorkspace(workspaceId: WorkspaceId): Promise<void>
+  /**
+   * Search the Host's visible Session metadata and content. Results stay
    * request-local; the list snapshot remains the metadata authority.
    * @param query - non-blank literal phrase.
    * @param signal - cancellation for a superseded search.
-   * @returns bounded results, or a business/transport error.
+   * @param scope - title/id metadata, message content, or both.
+   * @returns bounded results with row summaries, or a business/transport error.
    */
   search(
     query: string,
     signal: AbortSignal,
+    scope?: SessionSearchScope,
   ): Promise<RemoteResult<{ items: SessionSearchResultItem[]; hasMore: boolean }>>
   /**
    * Read what the model was actually sent for one Session's most recent main

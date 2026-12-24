@@ -1054,3 +1054,66 @@ it('leaves unnamed history titles empty for locale-owned row labels', () => {
   const sessions = list(item)
   expect(deriveFlat(sessions, [item.id], noRows, noAttention)[0]?.title).toBe('')
 })
+
+describe('deriveSearchResults unloaded Host hits', () => {
+  const remoteHit = {
+    sessionId: sid('unloaded'),
+    snippet: '',
+    match: 'metadata' as const,
+    summary: {
+      sessionId: sid('unloaded'),
+      title: 'Jarvis_Asisstant',
+      updatedAt: 10,
+      running: false,
+      blank: false,
+      cwd: '/projects/quiet',
+      workspaceTitle: 'Quiet Workspace',
+    },
+  }
+
+  it('renders a title/id hit from its Host row summary without loading the list window', () => {
+    const result = searchResults(
+      list(), [], 'Jarvis', noArchive, 'default', noAttention,
+      { items: [remoteHit], hasMore: false }, 10,
+    )
+    expect(result.items).toEqual([{
+      id: sid('unloaded'),
+      title: 'Jarvis_Asisstant',
+      workspace: 'Quiet Workspace',
+      running: false,
+      runningSubagentCount: 0,
+      completed: false,
+      failed: false,
+      archived: false,
+    }])
+  })
+
+  it('keeps the content snippet on a content hit and filters archived hits by the active view', () => {
+    const content = { ...remoteHit, snippet: 'the waterfall token', match: 'content' as const }
+    const result = searchResults(
+      list(), [], 'waterfall', noArchive, 'default', noAttention,
+      { items: [content], hasMore: false }, 10,
+    )
+    expect(result.items[0]).toMatchObject({ snippet: 'the waterfall token' })
+    expect(searchResults(
+      list(), [], 'waterfall', [sid('unloaded')], 'default', noAttention,
+      { items: [content], hasMore: false }, 10,
+    ).items).toEqual([])
+    expect(searchResults(
+      list(), [], 'waterfall', [sid('unloaded')], 'only', noAttention,
+      { items: [content], hasMore: false }, 10,
+    ).items[0]).toMatchObject({ id: sid('unloaded'), archived: true })
+  })
+
+  it('still excludes an unloaded subagent or blank hit named by an older Host', () => {
+    const hidden = {
+      ...remoteHit,
+      summary: { ...remoteHit.summary, sessionId: sid('child'), origin: 'subagent' as const },
+    }
+    expect(searchResults(
+      list(), [], 'Jarvis', noArchive, 'default', noAttention,
+      { items: [{ ...hidden }, { ...remoteHit, sessionId: sid('blank'), summary: { ...remoteHit.summary, sessionId: sid('blank'), blank: true } }], hasMore: false },
+      10,
+    ).items).toEqual([])
+  })
+})

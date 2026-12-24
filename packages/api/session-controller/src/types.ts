@@ -275,10 +275,22 @@ export interface SessionSummary {
   readonly projections?: SessionProjectionHints
 }
 
-/** One session-content search result. */
+/** What one search request matches: title/id metadata, message content, or both (the default). */
+export type SessionSearchScope = 'all' | 'metadata' | 'content'
+
+/** One Session search result, with a row summary so an unloaded Session can render and open. */
 export interface SessionSearchItem {
   readonly sessionId: SessionId
+  /** Literal excerpt around the matching message content; empty for a title/id match. */
   readonly snippet: string
+  /** What matched this hit; absent from older Hosts and read as message content. */
+  readonly match?: 'metadata' | 'content'
+  /**
+   * Host Session-list row for this hit when returned by the Host. Carries the
+   * title projection and Workspace identity so the browser renders and opens a
+   * Session outside its loaded list window without walking older pages.
+   */
+  readonly summary?: SessionSummary
 }
 
 /** Half-open [start, end) span shadowed by a user-origin revert-commit. */
@@ -459,6 +471,18 @@ export interface SessionListRequest {
   readonly cursor?: string
   /** Requested rows for this page; omitted uses the deployment page size. */
   readonly limit?: number
+  /**
+   * Restrict the catalog window to Sessions accounted to this Workspace, using
+   * the same Workspace identity list rows carry. The cursor offsets into the
+   * filtered rows. Absent keeps the global newest-first catalog.
+   */
+  readonly workspaceId?: WorkspaceId
+  /**
+   * Exclude subagent-origin Sessions before pagination so a Workspace's root
+   * Sessions page without walking its subagent children. Defaults to false,
+   * preserving every row for callers that omit the field.
+   */
+  readonly rootsOnly?: boolean
 }
 
 /** Session list response value: one bounded window of the newest-first rows. */
@@ -479,6 +503,11 @@ export interface SessionListValue {
 /** Session search request. */
 export interface SessionSearchRequest {
   readonly query: string
+  /**
+   * Which sources this request matches; omitted matches title/id metadata and
+   * message content together so older callers keep one combined result.
+   */
+  readonly scope?: SessionSearchScope
 }
 
 /** Session search response value. */

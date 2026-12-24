@@ -12617,7 +12617,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionListRequest',
-    declaration: 'export interface SessionListRequest {\n    readonly cursor?: string;\n    readonly limit?: number;\n}',
+    declaration: 'export interface SessionListRequest {\n    readonly cursor?: string;\n    readonly limit?: number;\n    readonly workspaceId?: WorkspaceId;\n    readonly rootsOnly?: boolean;\n}',
   },
   {
     name: 'SessionListValue',
@@ -12993,7 +12993,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionSearchItem',
-    declaration: 'export interface SessionSearchItem {\n    readonly sessionId: SessionId;\n    readonly snippet: string;\n}',
+    declaration: 'export interface SessionSearchItem {\n    readonly sessionId: SessionId;\n    readonly snippet: string;\n    readonly match?: \'metadata\' | \'content\';\n    readonly summary?: SessionSummary;\n}',
   },
   {
     name: 'SessionSearchPage',

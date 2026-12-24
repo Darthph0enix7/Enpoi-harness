@@ -207,10 +207,10 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'completion of the current or newly started refresh.',
       },
       {
-        signature: 'search( query: string, signal: AbortSignal, ): Promise<RemoteResult<{ items: SessionSearchResultItem[]; hasMore: boolean }>>',
-        description: 'Search the Host\'s visible message-content index. Results stay request-local; the list snapshot remains the metadata authority.',
-        parameters: [{ name: 'query', description: 'non-blank literal phrase.' }, { name: 'signal', description: 'cancellation for a superseded search.' }],
-        returns: 'bounded results, or a business/transport error.',
+        signature: 'search( query: string, signal: AbortSignal, scope?: SessionSearchScope, ): Promise<RemoteResult<{ items: SessionSearchResultItem[]; hasMore: boolean }>>',
+        description: 'Search the Host\'s visible Session metadata and content. Results stay request-local; the list snapshot remains the metadata authority.',
+        parameters: [{ name: 'query', description: 'non-blank literal phrase.' }, { name: 'signal', description: 'cancellation for a superseded search.' }, { name: 'scope', description: 'title/id metadata, message content, or both.' }],
+        returns: 'bounded results with row summaries, or a business/transport error.',
       },
       {
         signature: 'fork(opts: { sessionId: SessionId atSeq?: number increaseTitle?: boolean onCreated?: (childId: SessionId) => void /** False refuses source migration; omission preserves the Host default. */ allowMigration?: boolean }): Promise<SessionId>',
@@ -681,7 +681,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ISessions',
-    declaration: 'export interface ISessions {\n    readonly list: ObservableSnapshot<SessionListState>;\n    retain(target: SessionTarget, options: SessionRetainOptions): SessionReference;\n    using<T>(target: SessionTarget, options: SessionRetainOptions, operation: (reference: SessionReference) => T | Promise<T>): Promise<T>;\n    retainInfo(id: SessionId): ObservableSnapshot<SessionRetainInfo>;\n    readonly searchResultLimit: number;\n    create(opts?: {\n        workspaceId?: WorkspaceId;\n        cwd?: string;\n        sessionId?: SessionId;\n        agentPreset?: string;\n    }): Promise<SessionId>;\n    subagentAddress(id: SessionId): SubagentAddress | undefined;\n    refreshProjections(sessionId: SessionId): Promise<void>;\n    refresh(): Promise<void>;\n    loadMore(): Promise<void>;\n    search(query: string, signal: AbortSignal): Promise<RemoteResult<{\n        items: SessionSearchResultItem[];\n        hasMore: boolean;\n    }>>;\n    requestSnapshot(request: SessionRequestSnapshotRequest, signal: AbortSignal): Promise<RemoteResult<SessionRequestSnapshotValue>>;\n    fork(opts: {\n        sessionId: SessionId;\n        atSeq?: number;\n        increaseTitle?: boolean;\n        onCreated?: (childId: SessionId) => void;\n        allowMigration?: boolean;\n    }): Promise<SessionId>;\n    selectModel(opts: {\n        sessionId: SessionId;\n        provider: string;\n        model: string;\n        reasoningEffort?: string;\n    }): Promise<{\n        selected: {\n            provider: string;\n            model: string;\n            reasoningEffort?: string;\n        };\n    }>;\n    revert(opts: {\n        sessionId: SessionId;\n        atSeq: number;\n    }): Promise<SessionRevertValue>;\n    revertRestore(opts: {\n        sessionId: SessionId;\n        restoreSeq?: number;\n    }): Promise<void>;\n    revertIterations(opts: {\n        sessionId: SessionId;\n        anchorSeq?: number;\n        limit?: number;\n        beforeVariantSeq?: number;\n    }): Promise<readonly SessionIterationGroup[]>;\n    revertIterationRestore(opts: {\n        sessionId: SessionId;\n        variantSeq: number;\n    }): Promise<void>;\n    resolveFileConflict(opts: {\n        sessionId: SessionId;\n        conflictId: string;\n        resolution: \'keep\' | \'restore\' | \'recreate\' | \'trash\';\n    }): Promise<void>;\n    delete(sessionId: SessionId): Promise<void>;\n    scope(id: SessionId): AgentContext | undefined;\n    scopeOf(ctx: Context): SessionId | undefined;\n    sessionOf(ctx: Context): SessionFace | undefined;\n    binding(id: SessionId): SessionBinding | undefined;\n}',
+    declaration: 'export interface ISessions {\n    readonly list: ObservableSnapshot<SessionListState>;\n    retain(target: SessionTarget, options: SessionRetainOptions): SessionReference;\n    using<T>(target: SessionTarget, options: SessionRetainOptions, operation: (reference: SessionReference) => T | Promise<T>): Promise<T>;\n    retainInfo(id: SessionId): ObservableSnapshot<SessionRetainInfo>;\n    readonly searchResultLimit: number;\n    create(opts?: {\n        workspaceId?: WorkspaceId;\n        cwd?: string;\n        sessionId?: SessionId;\n        agentPreset?: string;\n    }): Promise<SessionId>;\n    subagentAddress(id: SessionId): SubagentAddress | undefined;\n    refreshProjections(sessionId: SessionId): Promise<void>;\n    refresh(): Promise<void>;\n    loadMore(): Promise<void>;\n    loadWorkspace(workspaceId: WorkspaceId): Promise<void>;\n    search(query: string, signal: AbortSignal, scope?: SessionSearchScope): Promise<RemoteResult<{\n        items: SessionSearchResultItem[];\n        hasMore: boolean;\n    }>>;\n    requestSnapshot(request: SessionRequestSnapshotRequest, signal: AbortSignal): Promise<RemoteResult<SessionRequestSnapshotValue>>;\n    fork(opts: {\n        sessionId: SessionId;\n        atSeq?: number;\n        increaseTitle?: boolean;\n        onCreated?: (childId: SessionId) => void;\n        allowMigration?: boolean;\n    }): Promise<SessionId>;\n    selectModel(opts: {\n        sessionId: SessionId;\n        provider: string;\n        model: string;\n        reasoningEffort?: string;\n    }): Promise<{\n        selected: {\n            provider: string;\n            model: string;\n            reasoningEffort?: string;\n        };\n    }>;\n    revert(opts: {\n        sessionId: SessionId;\n        atSeq: number;\n    }): Promise<SessionRevertValue>;\n    revertRestore(opts: {\n        sessionId: SessionId;\n        restoreSeq?: number;\n    }): Promise<void>;\n    revertIterations(opts: {\n        sessionId: SessionId;\n        anchorSeq?: number;\n        limit?: number;\n        beforeVariantSeq?: number;\n    }): Promise<readonly SessionIterationGroup[]>;\n    revertIterationRestore(opts: {\n        sessionId: SessionId;\n        variantSeq: number;\n    }): Promise<void>;\n    resolveFileConflict(opts: {\n        sessionId: SessionId;\n        conflictId: string;\n        resolution: \'keep\' | \'restore\' | \'recreate\' | \'trash\';\n    }): Promise<void>;\n    delete(sessionId: SessionId): Promise<void>;\n    scope(id: SessionId): AgentContext | undefined;\n    scopeOf(ctx: Context): SessionId | undefined;\n    sessionOf(ctx: Context): SessionFace | undefined;\n    binding(id: SessionId): SessionBinding | undefined;\n}',
   },
   {
     name: 'KeyedHooksSources',
@@ -949,7 +949,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionListState',
-    declaration: 'export interface SessionListState {\n    ids: SessionId[];\n    byId: Record<SessionId, SessionSummary>;\n    phase: SessionListPhase;\n    hasMore?: boolean;\n    error?: RemoteFailure | null;\n    cwdCounts?: Readonly<Record<string, number>>;\n    projectionsBySession: Readonly<Record<SessionId, SessionProjectionSnapshot>>;\n}',
+    declaration: 'export interface SessionListState {\n    ids: SessionId[];\n    byId: Record<SessionId, SessionSummary>;\n    phase: SessionListPhase;\n    hasMore?: boolean;\n    error?: RemoteFailure | null;\n    cwdCounts?: Readonly<Record<string, number>>;\n    projectionsBySession: Readonly<Record<SessionId, SessionProjectionSnapshot>>;\n    workspaceWindows?: Readonly<Record<string, SessionWorkspaceWindow>>;\n}',
   },
   {
     name: 'SessionMaybeStandardProps',
@@ -1045,7 +1045,15 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionSearchResultItem',
-    declaration: 'export interface SessionSearchResultItem {\n    sessionId: SessionId;\n    snippet: string;\n}',
+    declaration: 'export interface SessionSearchResultItem {\n    sessionId: SessionId;\n    snippet: string;\n    match?: \'metadata\' | \'content\';\n    summary?: SessionSearchResultSummary;\n}',
+  },
+  {
+    name: 'SessionSearchResultSummary',
+    declaration: 'export interface SessionSearchResultSummary {\n    sessionId: SessionId;\n    title?: string;\n    updatedAt: number;\n    running: boolean;\n    blank: boolean;\n    parentSessionId?: SessionId;\n    origin?: \'subagent\';\n    cwd?: string;\n    workspaceTitle?: string;\n    projectionValues?: Readonly<Partial<SessionProjectionViewValues>>;\n}',
+  },
+  {
+    name: 'SessionSearchScope',
+    declaration: 'export type SessionSearchScope = \'all\' | \'metadata\' | \'content\';',
   },
   {
     name: 'SessionSnapshot',
@@ -1058,6 +1066,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionTarget',
     declaration: 'export type SessionTarget = SessionId | SubagentAddress;',
+  },
+  {
+    name: 'SessionWorkspaceWindow',
+    declaration: 'export interface SessionWorkspaceWindow {\n    readonly phase: SessionWorkspaceWindowPhase;\n    readonly hasMore: boolean;\n    readonly error: RemoteFailure | null;\n}',
+  },
+  {
+    name: 'SessionWorkspaceWindowPhase',
+    declaration: 'export type SessionWorkspaceWindowPhase = \'idle\' | \'loading\' | \'ready\' | \'error\';',
   },
   {
     name: 'SlotComponent',

@@ -7,7 +7,9 @@ import { SessionSeq } from '@deepseek-ai/dsh-session/types'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { allowAllAccess, bindSnapshotSelector, makeTranslate, RemoteError } from '@deepseek-ai/dsh-client-test-runtime'
-import type { SessionListState, SessionSummary } from '@deepseek-ai/dsh-api-session-controller/client'
+import type {
+  SessionListState, SessionSearchResultItem, SessionSearchScope, SessionSummary,
+} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {
   WorkspaceId, WorkspaceSnapshot, WorkspaceView,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
@@ -160,6 +162,7 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
     searchSessions: vi.fn(async () => ({ items: [], hasMore: false })),
     searchResultLimit: 20,
     loadMoreSessions: vi.fn(),
+    loadWorkspaceSessions: vi.fn(),
     useSectionScroller: () => SECTION_SCROLLER,
     notifyArchivedNotOpenable: vi.fn(),
     renameWorkspace: vi.fn(async () => {}),
@@ -1604,7 +1607,8 @@ describe('WorkspaceBrowser', () => {
 
       await act(async () => { await vi.advanceTimersByTimeAsync(250) })
 
-      expect(searchSessions).toHaveBeenCalledWith('waterfall token', expect.any(AbortSignal))
+      expect(searchSessions).toHaveBeenCalledWith('waterfall token', expect.any(AbortSignal), 'metadata')
+      expect(searchSessions).toHaveBeenCalledWith('waterfall token', expect.any(AbortSignal), 'content')
       expect(screen.getByText('Research notes')).toBeTruthy()
       expect(screen.getByText('Research Workspace')).toBeTruthy()
       expect(screen.getByText('…the waterfall token appears here…')).toBeTruthy()
@@ -1809,8 +1813,9 @@ describe('WorkspaceBrowser', () => {
       expect(input.value.length).toBe(499)
       expect(input.value).not.toContain('\0')
       await act(async () => { await vi.advanceTimersByTimeAsync(250) })
-      expect(searchSessions).toHaveBeenCalledOnce()
-      expect(searchSessions).toHaveBeenCalledWith(expected, expect.any(AbortSignal))
+      expect(searchSessions).toHaveBeenCalledTimes(2)
+      expect(searchSessions).toHaveBeenCalledWith(expected, expect.any(AbortSignal), 'metadata')
+      expect(searchSessions).toHaveBeenCalledWith(expected, expect.any(AbortSignal), 'content')
     } finally {
       vi.useRealTimers()
     }
@@ -2906,19 +2911,27 @@ describe('WorkspaceBrowser session window paging', () => {
     expect(loadMoreSessions).toHaveBeenCalledOnce()
   })
 
-  it('tops the window up until the rail holds a first screenful of renderable rows', () => {
+  it('tops the flat list window up until the rail holds a first screenful of renderable rows', () => {
     const loadMoreSessions = vi.fn()
+    const preferences = createWorkspaceViewStore().create()
+    preferences.actions.setGroupBy('flat')
     mount({
       loadMoreSessions,
+      useStore: bindSnapshotSelector(preferences),
+      actions: preferences.actions,
       useSessions: hook(sessionState([summary('only-one', 10)], { hasMore: true })),
     })
     expect(loadMoreSessions).toHaveBeenCalled()
   })
 
-  it('pulls the next window when the loaded window holds no renderable row', () => {
+  it('pulls the next flat-list window when the loaded window holds no renderable row', () => {
     const loadMoreSessions = vi.fn()
+    const preferences = createWorkspaceViewStore().create()
+    preferences.actions.setGroupBy('flat')
     mount({
       loadMoreSessions,
+      useStore: bindSnapshotSelector(preferences),
+      actions: preferences.actions,
       useSessions: hook(sessionState([
         summary('child', 30, { origin: 'subagent', parentId: sid('parent') }),
         summary('placeholder', 20, { blank: true }),
@@ -2927,8 +2940,9 @@ describe('WorkspaceBrowser session window paging', () => {
     expect(loadMoreSessions).toHaveBeenCalledOnce()
   })
 
-  it('keeps pulling for an open Workspace whose rows sit behind a busier one', () => {
+  it('loads an open Workspace whose rows sit behind a busier one with its own scope instead of global pages', () => {
     const loadMoreSessions = vi.fn()
+    const loadWorkspaceSessions = vi.fn()
     const busy = filledWindow(16)
     const preferences = createWorkspaceViewStore().create()
     preferences.actions.setGroupBy('workspace')
@@ -2939,18 +2953,25 @@ describe('WorkspaceBrowser session window paging', () => {
     ]))
     const b = mount({
       loadMoreSessions,
+      loadWorkspaceSessions,
       useStore: bindSnapshotSelector(preferences),
       actions: preferences.actions,
       useWorkspaces: workspaces,
-      useSessions: hook(sessionState(busy, { hasMore: true })),
+      useSessions: hook(sessionState(busy, { hasMore: true, workspaceWindows: {} })),
     })
-    expect(loadMoreSessions).toHaveBeenCalledOnce()
+    expect(loadWorkspaceSessions).toHaveBeenCalledOnce()
+    expect(loadWorkspaceSessions).toHaveBeenCalledWith(wid('quiet'))
+    expect(loadMoreSessions).not.toHaveBeenCalled()
 
-    // Every registered row of the open Workspace has landed: nothing left to pull for it.
-    loadMoreSessions.mockClear()
+    // Once the scoped window settles, nothing pulls global pages for it.
+    loadWorkspaceSessions.mockClear()
     rerender(b, {
-      useSessions: hook(sessionState([...busy, summary('quiet-1', 2), summary('quiet-2', 1)], { hasMore: true })),
+      useSessions: hook(sessionState([...busy, summary('quiet-1', 2), summary('quiet-2', 1)], {
+        hasMore: true,
+        workspaceWindows: { quiet: { phase: 'ready', hasMore: false, error: null } },
+      })),
     })
+    expect(loadWorkspaceSessions).not.toHaveBeenCalled()
     expect(loadMoreSessions).not.toHaveBeenCalled()
   })
 
@@ -3036,5 +3057,349 @@ describe('Other sessions', () => {
     expect(screen.queryByText('其他会话')).toBeNull()
     fireEvent.click(screen.getByText('alpha'))
     expect(screen.getByText('strayRoot')).toBeTruthy()
+  })
+})
+
+describe('WorkspaceBrowser workspace-scoped windows', () => {
+  const expanded = (...keys: string[]) => {
+    const preferences = createWorkspaceViewStore().create()
+    preferences.actions.setGroupBy('workspace')
+    for (const key of keys) preferences.actions.setGroupExpanded(key, true)
+    return preferences
+  }
+  const windowState = (phase: 'idle' | 'loading' | 'ready' | 'error', extra: Record<string, unknown> = {}) => ({
+    phase,
+    hasMore: false,
+    error: null,
+    ...extra,
+  })
+
+  it('loads an open quiet Workspace with one scoped request instead of walking busy pages', () => {
+    const loadMoreSessions = vi.fn()
+    const loadWorkspaceSessions = vi.fn()
+    const busy = filledWindow(16)
+    const preferences = expanded('quiet')
+    const b = mount({
+      loadMoreSessions,
+      loadWorkspaceSessions,
+      useStore: bindSnapshotSelector(preferences),
+      actions: preferences.actions,
+      useWorkspaces: hook(workspaceState([
+        workspace('busy', busy.map(row => row.id)),
+        workspace('quiet', ['quiet-1', 'quiet-2', 'quiet-3', 'quiet-4', 'quiet-5', 'quiet-6']),
+      ])),
+      useSessions: hook(sessionState(busy, { hasMore: true, workspaceWindows: {} })),
+    })
+    expect(loadWorkspaceSessions).toHaveBeenCalledOnce()
+    expect(loadWorkspaceSessions).toHaveBeenCalledWith(wid('quiet'))
+    expect(loadMoreSessions).not.toHaveBeenCalled()
+
+    loadWorkspaceSessions.mockClear()
+    const quietRows = Array.from({ length: 6 }, (_, index) => summary(`quiet-${index + 1}`, 60 - index))
+    rerender(b, {
+      useSessions: hook(sessionState([
+        ...busy,
+        ...quietRows,
+      ], {
+        hasMore: true,
+        workspaceWindows: { quiet: windowState('ready') },
+      })),
+    })
+    expect(loadWorkspaceSessions).not.toHaveBeenCalled()
+    expect(loadMoreSessions).not.toHaveBeenCalled()
+    expect(screen.getByText('quiet-1')).toBeTruthy()
+    expect(screen.queryByText('quiet-6')).toBeNull()
+  })
+
+  it('shows root Sessions between hundreds of subagent rows and keeps subagents out of the group', () => {
+    const children = Array.from({ length: 300 }, (_, index) =>
+      summary(`child-${index + 1}`, 1000 + index, { origin: 'subagent', parentId: sid('root-1') }))
+    const roots = Array.from({ length: 6 }, (_, index) => summary(`root-${index + 1}`, 60 - index))
+    const preferences = expanded('adam')
+    mount({
+      useStore: bindSnapshotSelector(preferences),
+      actions: preferences.actions,
+      loadWorkspaceSessions: vi.fn(),
+      useWorkspaces: hook(workspaceState([
+        workspace('adam', [...children.map(row => row.id), ...roots.map(row => row.id)]),
+      ])),
+      useSessions: hook(sessionState([...roots, ...children], {
+        workspaceWindows: { adam: windowState('ready') },
+      })),
+    })
+    expect(screen.getByText('root-1')).toBeTruthy()
+    expect(screen.getByText('root-5')).toBeTruthy()
+    expect(screen.queryByText('root-6')).toBeNull()
+    expect(screen.queryByText('child-1')).toBeNull()
+    expect(screen.getByRole('button', { name: '展开其余 1 个会话' })).toBeTruthy()
+  })
+
+  it('does not loop or count registered members whose Session files no longer exist', () => {
+    const loadMoreSessions = vi.fn()
+    const loadWorkspaceSessions = vi.fn()
+    const preferences = expanded('quiet')
+    const b = mount({
+      loadMoreSessions,
+      loadWorkspaceSessions,
+      useStore: bindSnapshotSelector(preferences),
+      actions: preferences.actions,
+      useWorkspaces: hook(workspaceState([workspace('quiet', ['real-1', 'ghost-1', 'ghost-2'])])),
+      useSessions: hook(sessionState([summary('real-1', 10)], {
+        hasMore: true,
+        workspaceWindows: { quiet: windowState('ready', { hasMore: false }) },
+      })),
+    })
+    expect(loadWorkspaceSessions).not.toHaveBeenCalled()
+    expect(loadMoreSessions).not.toHaveBeenCalled()
+    expect(screen.getByText('real-1')).toBeTruthy()
+    expect(b.view.container.querySelector('[data-row-key^="workspace-loading"]')).toBeNull()
+    // The exhausted scoped window settles; a ready window never asks again.
+    rerender(b, { useSessions: hook(sessionState([summary('real-1', 10)], {
+      hasMore: true,
+      workspaceWindows: { quiet: windowState('ready', { hasMore: false }) },
+    })) })
+    expect(loadWorkspaceSessions).not.toHaveBeenCalled()
+  })
+
+  it('loads each of two open Workspaces once with its own scope', () => {
+    const loadWorkspaceSessions = vi.fn()
+    const loadMoreSessions = vi.fn()
+    const preferences = expanded('alpha', 'beta')
+    mount({
+      loadMoreSessions,
+      loadWorkspaceSessions,
+      useStore: bindSnapshotSelector(preferences),
+      actions: preferences.actions,
+      useWorkspaces: hook(workspaceState([
+        workspace('alpha', ['alpha-1']),
+        workspace('beta', ['beta-1']),
+      ])),
+      useSessions: hook(sessionState([], { hasMore: true, workspaceWindows: {} })),
+    })
+    expect(loadWorkspaceSessions.mock.calls).toEqual([[wid('alpha')], [wid('beta')]])
+    expect(loadMoreSessions).not.toHaveBeenCalled()
+  })
+
+  it('shows a Workspace loading state and failed state with retry, never an empty group', () => {
+    const loadWorkspaceSessions = vi.fn()
+    const preferences = expanded('quiet')
+    const b = mount({
+      loadWorkspaceSessions,
+      useStore: bindSnapshotSelector(preferences),
+      actions: preferences.actions,
+      useWorkspaces: hook(workspaceState([workspace('quiet', ['quiet-1'])])),
+      useSessions: hook(sessionState([], {
+        workspaceWindows: { quiet: windowState('loading') },
+      })),
+    })
+    expect(screen.getByText('正在加载会话…')).toBeTruthy()
+    expect(b.view.container.querySelector('[data-row-key="empty"]')).toBeNull()
+
+    rerender(b, {
+      useSessions: hook(sessionState([], {
+        workspaceWindows: {
+          quiet: windowState('error', {
+            error: new RemoteError('gateway/internal', 'workspace list exploded', {}),
+          }),
+        },
+      })),
+    })
+    expect(screen.getByText('workspace list exploded')).toBeTruthy()
+    const retry = screen.getByRole('button', { name: '重试' })
+    fireEvent.click(retry)
+    expect(loadWorkspaceSessions).toHaveBeenCalledWith(wid('quiet'))
+
+    rerender(b, {
+      useSessions: hook(sessionState([summary('quiet-1', 10)], {
+        workspaceWindows: { quiet: windowState('ready') },
+      })),
+    })
+    expect(screen.getByText('quiet-1')).toBeTruthy()
+    expect(screen.queryByText('workspace list exploded')).toBeNull()
+  })
+
+  it('continues show more within the Workspace through the scoped window', () => {
+    const loadWorkspaceSessions = vi.fn()
+    const preferences = expanded('quiet')
+    const rows = Array.from({ length: 7 }, (_, index) => summary(`quiet-${index + 1}`, 70 - index))
+    const b = mount({
+      loadWorkspaceSessions,
+      useStore: bindSnapshotSelector(preferences),
+      actions: preferences.actions,
+      useWorkspaces: hook(workspaceState([workspace('quiet', rows.map(row => row.id))])),
+      useSessions: hook(sessionState(rows, {
+        workspaceWindows: { quiet: windowState('ready', { hasMore: true }) },
+      })),
+    })
+    expect(screen.queryByText('quiet-6')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '展开其余 2 个会话' }))
+    expect(loadWorkspaceSessions).toHaveBeenCalledWith(wid('quiet'))
+    expect(screen.getByText('quiet-6')).toBeTruthy()
+    expect(screen.getByText('quiet-7')).toBeTruthy()
+
+    rerender(b, {
+      useSessions: hook(sessionState(rows, {
+        workspaceWindows: { quiet: windowState('ready', { hasMore: true }) },
+      })),
+    })
+    fireEvent.click(screen.getByRole('button', { name: '显示更多会话' }))
+    expect(loadWorkspaceSessions).toHaveBeenCalledTimes(2)
+    expect(loadWorkspaceSessions).toHaveBeenLastCalledWith(wid('quiet'))
+  })
+
+  it('shows search title/id matches for an unloaded Session before the content search finishes', async () => {
+    vi.useFakeTimers()
+    try {
+      const open = vi.fn()
+      let resolveContent!: (value: { items: { sessionId: SessionId; snippet: string }[]; hasMore: boolean }) => void
+      const content = new Promise<{ items: { sessionId: SessionId; snippet: string }[]; hasMore: boolean }>((resolve) => {
+        resolveContent = resolve
+      })
+      const searchSessions = vi.fn((_query: string, _signal: AbortSignal, scope?: string) => {
+        if (scope === 'metadata') {
+          return Promise.resolve({
+            items: [{
+              sessionId: sid('unloaded'),
+              snippet: '',
+              match: 'metadata' as const,
+              summary: {
+                sessionId: sid('unloaded'),
+                title: 'Jarvis_Asisstant',
+                updatedAt: 100,
+                running: false,
+                blank: false,
+                cwd: '/projects/quiet',
+                workspaceTitle: 'Quiet Workspace',
+              },
+            }],
+            hasMore: false,
+          })
+        }
+        return content
+      })
+      mount({
+        open,
+        searchSessions,
+        useSessions: hook(sessionState([summary('busy-1', 1000)])),
+        useWorkspaces: hook(workspaceState([workspace('quiet', ['unloaded'], 'Quiet Workspace')])),
+      })
+      fireEvent.change(screen.getByPlaceholderText('搜索会话名称'), { target: { value: 'Jarvis' } })
+      await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+      await act(async () => { await Promise.resolve() })
+
+      expect(searchSessions).toHaveBeenCalledWith('Jarvis', expect.any(AbortSignal), 'metadata')
+      expect(searchSessions).toHaveBeenCalledWith('Jarvis', expect.any(AbortSignal), 'content')
+      expect(screen.getByText('Jarvis_Asisstant')).toBeTruthy()
+      expect(screen.getByText('Quiet Workspace')).toBeTruthy()
+      fireEvent.click(screen.getByRole('treeitem'))
+      expect(open).toHaveBeenCalledWith(sid('unloaded'))
+
+      // Let the deferred content request settle so no open timer remains.
+      await act(async () => {
+        resolveContent({ items: [], hasMore: false })
+        await Promise.resolve()
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows a finished Host content hit with a row summary and reports failures without placeholders', async () => {
+    vi.useFakeTimers()
+    try {
+      const content = vi.fn<() => Promise<{ items: SessionSearchResultItem[]; hasMore: boolean }>>()
+        .mockResolvedValueOnce({
+          items: [{
+            sessionId: sid('body-hit'),
+            snippet: 'the waterfall token',
+            match: 'content',
+            summary: {
+              sessionId: sid('body-hit'),
+              title: 'Research notes',
+              updatedAt: 100,
+              running: false,
+              blank: false,
+              cwd: '/projects/research',
+              workspaceTitle: 'Research Workspace',
+            },
+          }],
+          hasMore: false,
+        })
+        .mockRejectedValueOnce(new Error('index unavailable'))
+      const metadata = vi.fn(async (): Promise<{ items: SessionSearchResultItem[]; hasMore: boolean }> => ({
+        items: [],
+        hasMore: false,
+      }))
+      const searchSessions = vi.fn((_query: string, _signal: AbortSignal, scope?: SessionSearchScope) =>
+        (scope === 'metadata' ? metadata() : content()))
+      mount({
+        searchSessions,
+        useSessions: hook(sessionState([summary('busy-1', 1000)])),
+        useWorkspaces: hook(workspaceState([workspace('research', ['body-hit'], 'Research Workspace')])),
+      })
+      const input = screen.getByPlaceholderText('搜索会话名称')
+      fireEvent.change(input, { target: { value: 'waterfall' } })
+      await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+      await act(async () => { await Promise.resolve() })
+      expect(screen.getByText('Research notes')).toBeTruthy()
+      expect(screen.getByText('the waterfall token')).toBeTruthy()
+      expect(screen.queryByRole('status', { name: '正在搜索会话历史…' })).toBeNull()
+
+      fireEvent.change(input, { target: { value: 'failing' } })
+      await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+      await act(async () => { await Promise.resolve() })
+      expect(screen.getByText('会话搜索失败')).toBeTruthy()
+      expect(screen.queryByRole('status', { name: '正在搜索会话历史…' })).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('aborts both metadata and content requests when the query is superseded by typing', async () => {
+    vi.useFakeTimers()
+    try {
+      const signals: Record<'first' | 'second', AbortSignal[]> = { first: [], second: [] }
+      const searchSessions = vi.fn((query: string, signal: AbortSignal, scope?: SessionSearchScope) => {
+        signals[query as 'first' | 'second'].push(signal)
+        if (query === 'first') {
+          return new Promise<{ items: SessionSearchResultItem[]; hasMore: boolean }>(() => {})
+        }
+        return Promise.resolve({
+          items: scope === 'metadata'
+            ? [{
+              sessionId: sid('second-hit'),
+              snippet: '',
+              match: 'metadata' as const,
+              summary: {
+                sessionId: sid('second-hit'),
+                title: 'Fresh result',
+                updatedAt: 10,
+                running: false,
+                blank: false,
+              },
+            }]
+            : [],
+          hasMore: false,
+        })
+      })
+      mount({
+        searchSessions,
+        useSessions: hook(sessionState([summary('busy-1', 1000)])),
+        useWorkspaces: hook(workspaceState([])),
+      })
+      const input = screen.getByPlaceholderText('搜索会话名称')
+      fireEvent.change(input, { target: { value: 'first' } })
+      await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+      const firstSignals = [...signals.first]
+      expect(firstSignals).toHaveLength(2)
+
+      fireEvent.change(input, { target: { value: 'second' } })
+      expect(firstSignals.every(signal => signal.aborted)).toBe(true)
+      await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+      await act(async () => { await Promise.resolve() })
+      expect(screen.getByText('Fresh result')).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

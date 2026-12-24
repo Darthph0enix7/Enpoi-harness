@@ -187,8 +187,10 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-workspace: dictionaries')
   const shortcutControls = createWorkspaceShortcutControls()
 
-  const searchSessions: WorkspaceBrowserInjected['searchSessions'] = async (query, signal) => {
-    const result = await sessions.search(query, signal)
+  const searchSessions: WorkspaceBrowserInjected['searchSessions'] = async (query, signal, scope) => {
+    const result = scope === undefined
+      ? await sessions.search(query, signal)
+      : await sessions.search(query, signal, scope)
     if (!result.ok) throw new Error(result.error.message)
     return result.value
   }
@@ -371,6 +373,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     searchSessions,
     searchResultLimit: sessions.searchResultLimit,
     loadMoreSessions: () => { void sessions.loadMore() },
+    loadWorkspaceSessions: (workspaceId) => { void sessions.loadWorkspace(workspaceId) },
     requestSessionRename,
     notifyArchivedNotOpenable: () => { notify({ kind: 'archivedNotOpenable' }) },
     renameWorkspace: async (workspaceId, title) => { await workspaces.rename(workspaceId, title) },
