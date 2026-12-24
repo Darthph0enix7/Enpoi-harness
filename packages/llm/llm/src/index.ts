@@ -408,8 +408,9 @@ const CHAIN_BUDGET_MS = 60_000
  * the resolved retry policy's defaults; the route failures are ones only a
  * different provider can survive (exhausted key pool, model outage, auth,
  * quota, a route with no adapter, a route whose model is not configured).
- * FATAL codes (bad request, schema, image offload) are absent on purpose:
- * they never rotate. A provider stream that ended without a terminal event is
+ * Schema and image-offload failures are absent on purpose: they never rotate.
+ * `INVALID_REQUEST` is present because members accept different parameters and
+ * sizes; the member that rejected the request is not asked again. A provider stream that ended without a terminal event is
  * the same provider-side truncation as a cut, so it rotates even when the
  * link's own policy does not list it. A context overflow is present because a
  * larger member of the same group may still carry the request.
@@ -436,6 +437,7 @@ const CHAIN_ESCALATION_CODES: ReadonlySet<string> = new Set([
   ENTITLEMENT_GATED_CODE,
   FREE_TIER_GATED_CODE,
   'MISSING_CREDENTIAL',
+  'INVALID_REQUEST',
   CONTEXT_WINDOW_EXCEEDED_CODE,
 ])
 
@@ -511,6 +513,9 @@ const CHAIN_PROVIDER_WIDE_CODES: ReadonlySet<string> = new Set([
   'TIMEOUT',
   'PROVIDER_POOL_EXHAUSTED',
 ])
+
+/** Members that may reject one request before the request itself is treated as invalid. */
+const CHAIN_REJECTION_LIMIT = 3
 
 /** How long a model its provider retired stays last in the attempt order. */
 const RETIRED_MODEL_COOLDOWN_MS = 6 * 60 * 60_000
@@ -830,6 +835,12 @@ function chainFailureChunk(
   // already handle. A budget-exhausted stop is a chain outcome even then.
   if (attempted.length === 1 && !budgetElapsed) {
     return { type: 'finish', reason: { kind: 'error', failure: last.failure } }
+  }
+  // Every member rejected the request: the request is at fault, so the first
+  // rejection keeps its own code for consumers that shrink or repair it.
+  const first = attempted[0]
+  if (first !== undefined && attempted.every(entry => entry.failure.code === 'INVALID_REQUEST')) {
+    return { type: 'finish', reason: { kind: 'error', failure: first.failure } }
   }
   const named = attempted
     .map((entry, position) =>
@@ -3145,6 +3156,12 @@ export class LlmRuntime extends TypertRemoteService {
         const failure = withRoute(outcome.failure, linkRoute(link))
         attempted.push({ link, failure })
         this.noteRouteFailure(link, failure, chain.id)
+        const rejections = attempted.filter(entry => entry.failure.code === 'INVALID_REQUEST')
+        if (rejections[0] !== undefined && rejections.length >= CHAIN_REJECTION_LIMIT) {
+          if (reportedUsage !== undefined) yield { type: 'usage', usage: reportedUsage }
+          yield { type: 'finish', reason: { kind: 'error', failure: rejections[0].failure } }
+          return
+        }
         if (!this.chainFailureRetryable(failure)) {
           permanentLinks.add(`${link.provider}/${link.model}`)
           recovery.permanent.add(linkRouteKey(link))

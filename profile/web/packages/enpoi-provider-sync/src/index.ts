@@ -2914,8 +2914,19 @@ export function planRouteModels(input: PlanRouteInput): PlannedRouteModels {
   }
 
   const pinned = new Set(input.pinnedModels ?? [])
+  // The overlay describes models; it does not decide which exist. Once the
+  // endpoint answered, an entry it does not list is no longer served there.
+  const overlay = input.overlay === undefined || !input.endpointFresh || advertised.size === 0
+    ? input.overlay
+    : {
+        ...input.overlay,
+        upsert: (input.overlay.upsert ?? []).filter((entry) => {
+          const id = listingString(entry.id)
+          return id !== undefined && advertised.has(id)
+        }),
+      }
   const overlayUpserts = new Set<string>()
-  for (const entry of input.overlay?.upsert ?? []) {
+  for (const entry of overlay?.upsert ?? []) {
     const id = listingString(entry.id)
     if (id !== undefined) overlayUpserts.add(id)
   }
@@ -3045,11 +3056,11 @@ export function planRouteModels(input: PlanRouteInput): PlannedRouteModels {
   // A referenced id stays as a deprecated record so a default/chain/persona/
   // subagent/favorite keeps resolving the last facts it had; it never becomes
   // a current member again until the endpoint advertises it.
-  const overlaid = applyCatalogOverlay(models, input.overlay, {
+  const overlaid = applyCatalogOverlay(models, overlay, {
     keep: overlayKeepIds,
     deprecate: new Set(references.keys()),
   })
-  for (const id of input.overlay?.remove ?? []) {
+  for (const id of overlay?.remove ?? []) {
     if (!references.has(id) || overlayKeepIds.has(id)) continue
     if (!models.some(model => model.id === id)) continue
     if (!report.deprecated.includes(id)) report.deprecated.push(id)

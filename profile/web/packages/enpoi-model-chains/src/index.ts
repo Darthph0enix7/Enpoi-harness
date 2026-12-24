@@ -172,8 +172,8 @@ export const SHIPPED_FREE_FALLBACK_LINKS: readonly BuiltinChainLink[] = Object.f
  * catalogue does not know is EXCLUDED — an unknown price cannot be proven
  * zero, and a paid route in a free group is worse than a missing one. The
  * selector re-evaluates against the hourly models.dev catalogue, so new free
- * tool-capable routes join without an operator edit (`adopt: true`), while
- * `visible` keeps hidden manual pins and unknown visibility out.
+ * tool-capable routes join without an operator edit (`adopt: true`). Hiding a
+ * model only tidies the picker, so hidden free models are members too.
  *
  * {@link SHIPPED_FREE_FALLBACK_LINKS} fills the boot window before the first
  * catalogue load: the selector is authoritative once it has matches, and the
@@ -186,7 +186,6 @@ export const SHIPPED_FREE_CHAIN: BuiltinChain = Object.freeze({
       zeroPrice: true,
       tools: true,
       gated: false,
-      visible: true,
       minContextWindow: 65_536,
     }),
     adopt: true,

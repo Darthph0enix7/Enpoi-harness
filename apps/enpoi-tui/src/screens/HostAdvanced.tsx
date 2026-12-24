@@ -449,7 +449,7 @@ export function HostAdvanced({
       ],
       onPick: (picked) => {
         setChoice(undefined)
-        if (picked === 'free') add({ zeroPrice: true, tools: true, gated: false, visible: true, minContextWindow: 65_536 }, 'Free · tools · ≥64k')
+        if (picked === 'free') add({ zeroPrice: true, tools: true, gated: false, minContextWindow: 65_536 }, 'Free · tools · ≥64k')
         else if (picked === 'zero') add({ zeroPrice: true }, 'Zero price')
         else if (picked === 'tools') add({ tools: true }, 'Tools')
         else if (picked === 'vision') add({ vision: true }, 'Vision')

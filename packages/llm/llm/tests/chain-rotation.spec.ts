@@ -674,6 +674,23 @@ describe('a group keeps going while any member can still answer', () => {
     expect(finish.reason.failure.providerRetryAfterMs).toBe(30_000)
   })
 
+  it('moves on when one member rejects the request and asks it only once', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const picky = new FailingAdapter(new LlmError('400: unsupported parameter', 'INVALID_REQUEST'))
+    const answer = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['p-a'], picky)
+    ctx.llm.registerAdapter(['p-b'], answer)
+    ctx.provide('modelChains', { resolve: (id: string) => id === 'g' ? group('g', ['p-a', 'm-a'], ['p-b', 'm-b']) : undefined })
+    quiet()
+
+    const finish = finishOf(await collect(ctx.llm.stream({ provider: 'p-a', model: 'm-a', chain: 'g', messages: msg() })))
+
+    expect(picky.calls).toHaveLength(1)
+    expect(answer.calls).toHaveLength(1)
+    expect(finish.reason.kind).toBe('stop')
+  })
+
   it('skips a retired start model when the group has other members', async () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })

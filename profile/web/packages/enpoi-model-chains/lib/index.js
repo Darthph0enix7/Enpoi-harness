@@ -33,7 +33,6 @@ var SHIPPED_FREE_CHAIN = Object.freeze({
       zeroPrice: true,
       tools: true,
       gated: false,
-      visible: true,
       minContextWindow: 65536
     }),
     adopt: true

@@ -1107,15 +1107,17 @@ describe('model-group failover', () => {
     expect(chunks).toStrictEqual(SCRIPT)
   })
 
-  it('never rotates a fatal failure and yields that link failure unchanged', async () => {
+  it('stops after three members reject the request and yields the first rejection unchanged', async () => {
     const ctx = new Context()
     await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
     const failing = new FailingAdapter(new LlmError('bad tool schema', 'INVALID_REQUEST'))
     const answering = new ScriptedAdapter(SCRIPT)
-    ctx.llm.registerAdapter(['chain-a'], failing)
-    ctx.llm.registerAdapter(['chain-b'], answering)
-    provideChains(ctx, id => id === 'fatal' ? group('fatal', ['chain-a', 'm-a'], ['chain-b', 'm-b']) : undefined)
-    const stderr = captureStderr()
+    ctx.llm.registerAdapter(['chain-a', 'chain-b', 'chain-c'], failing)
+    ctx.llm.registerAdapter(['chain-d'], answering)
+    provideChains(ctx, id => id === 'fatal'
+      ? group('fatal', ['chain-a', 'm-a'], ['chain-b', 'm-b'], ['chain-c', 'm-c'], ['chain-d', 'm-d'])
+      : undefined)
+    captureStderr()
 
     const chunks = await collect(ctx.llm.stream({
       provider: 'chain-a',
@@ -1131,8 +1133,8 @@ describe('model-group failover', () => {
         failure: { message: 'bad tool schema', code: 'INVALID_REQUEST', provider: 'chain-a', model: 'm-a' },
       },
     })
+    expect(failing.calls).toHaveLength(3)
     expect(answering.calls).toHaveLength(0)
-    expect(stderr.text()).not.toContain('[model-chain] fatal')
   })
 
   it('cuts a hung link at its pre-commit budget and escalates', async () => {

@@ -204,6 +204,42 @@ describe('catalog intersection membership', () => {
   })
 })
 
+describe('overlay entries the endpoint no longer lists', () => {
+  const base = {
+    route: 'verity',
+    catalogRoute: false,
+    catalogFresh: true,
+    overlay: { upsert: [{ id: 'gone', name: 'Gone' }, { id: 'kept', name: 'Described' }, { id: 'never-stored', name: 'New' }] },
+    now: 1_000_000,
+  }
+
+  it('drops them and never re-adds them once the listing answered', async () => {
+    const { planRouteModels: plan } = await freshIndex()
+    const planned = plan({ ...base, configured: [{ id: 'kept' }, { id: 'other' }, { id: 'gone' }], live: [{ id: 'kept' }, { id: 'other' }], endpointFresh: true })
+    expect(planned.report.removed).toEqual(['gone'])
+    expect(planned.models.map(model => model.id)).toEqual(['kept', 'other'])
+    expect(planned.models[0]).toMatchObject({ name: 'Described' })
+  })
+
+  it('keeps a referenced one as deprecated', async () => {
+    const { planRouteModels: plan } = await freshIndex()
+    const planned = plan({
+      ...base,
+      configured: [{ id: 'kept' }, { id: 'other' }, { id: 'gone' }],
+      live: [{ id: 'kept' }, { id: 'other' }],
+      endpointFresh: true,
+      references: [{ id: 'gone', reason: 'persona' }],
+    })
+    expect(planned.models.find(model => model.id === 'gone')).toMatchObject({ deprecated: true })
+  })
+
+  it('still applies the overlay when the listing did not answer', async () => {
+    const { planRouteModels: plan } = await freshIndex()
+    const planned = plan({ ...base, configured: [{ id: 'kept' }, { id: 'gone' }], live: undefined, endpointFresh: false })
+    expect(planned.models.map(model => model.id)).toEqual(['kept', 'gone', 'never-stored'])
+  })
+})
+
 describe('two-key gate and shrink guards', () => {
   it('withholds removals when the catalogue is stale', async () => {
     const directory = tempDir()

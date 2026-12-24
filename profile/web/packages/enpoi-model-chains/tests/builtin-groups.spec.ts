@@ -55,7 +55,6 @@ describe('shipped built-in inventory', () => {
         zeroPrice: true,
         tools: true,
         gated: false,
-        visible: true,
         minContextWindow: 65_536,
       },
       adopt: true,
@@ -86,7 +85,7 @@ describe('shipped built-in inventory', () => {
 })
 
 describe('built-in free group against the real rules engine', () => {
-  it('adopts only free, tool-capable, visible, non-gated models with a large context', () => {
+  it('adopts every free, tool-capable, non-gated model with a large context, hidden in the picker or not', () => {
     const catalogue = [
       { provider: 'groq', id: 'free-tool', contextWindow: 200_000, tools: true, cost: { input: 0, output: 0 } },
       { provider: 'groq', id: 'hidden-free', contextWindow: 200_000, tools: true, cost: { input: 0, output: 0 } },
@@ -102,10 +101,11 @@ describe('built-in free group against the real rules engine', () => {
       builtinChains: builtinChainsOf(undefined),
       warn: () => {},
     })
-    // Price is the meaning, and every exclusion has its reason: a hidden pin,
-    // a gate, too small a context, a paid route, and an unknown price.
-    expect(resolver.resolve('free')!.links).toEqual([{ provider: 'groq', model: 'free-tool' }])
-    expect(resolver.resolvedGroups()['free']!.members).toEqual([{ provider: 'groq', model: 'free-tool' }])
+    // Hiding a model only tidies the picker. The exclusions are a gate, too
+    // small a context, a paid route, and an unknown price.
+    const members = [{ provider: 'groq', model: 'free-tool' }, { provider: 'groq', model: 'hidden-free' }]
+    expect(resolver.resolve('free')!.links).toEqual(members)
+    expect(resolver.resolvedGroups()['free']!.members).toEqual(members)
   })
 })
 

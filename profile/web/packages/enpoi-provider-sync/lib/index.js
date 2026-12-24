@@ -2701,8 +2701,15 @@ function planRouteModels(input) {
     }
   }
   const pinned = new Set(input.pinnedModels ?? []);
+  const overlay = input.overlay === void 0 || !input.endpointFresh || advertised.size === 0 ? input.overlay : {
+    ...input.overlay,
+    upsert: (input.overlay.upsert ?? []).filter((entry) => {
+      const id = listingString(entry.id);
+      return id !== void 0 && advertised.has(id);
+    })
+  };
   const overlayUpserts = /* @__PURE__ */ new Set();
-  for (const entry of input.overlay?.upsert ?? []) {
+  for (const entry of overlay?.upsert ?? []) {
     const id = listingString(entry.id);
     if (id !== void 0) overlayUpserts.add(id);
   }
@@ -2802,11 +2809,11 @@ function planRouteModels(input) {
       models.push(grace.has(id) ? { ...fresh.settings, firstSeenAt: input.now } : fresh.settings);
     }
   }
-  const overlaid = applyCatalogOverlay(models, input.overlay, {
+  const overlaid = applyCatalogOverlay(models, overlay, {
     keep: overlayKeepIds,
     deprecate: new Set(references.keys())
   });
-  for (const id of input.overlay?.remove ?? []) {
+  for (const id of overlay?.remove ?? []) {
     if (!references.has(id) || overlayKeepIds.has(id)) continue;
     if (!models.some((model) => model.id === id)) continue;
     if (!report.deprecated.includes(id)) report.deprecated.push(id);

@@ -513,5 +513,6 @@ export function isModelUnavailableError(detail: string): boolean {
     || /\b(?:not|un)\s*available\b[^\n]{0,80}\b(?:region|country|location|territory)\b/i.test(detail)
     || /\bregion\b[^\n]{0,40}\b(?:blocked|unsupported|not\s+allowed|restricted)\b/i.test(detail)
     || /\bunknown\s+model\b/i.test(detail)
+    || /\bmodel\b[^\n]{0,80}\b(?:is\s+not|isn['’]t)\s+(?:included|offered|available)\s+(?:in|on|with)\b/i.test(detail)
     || /\bmodel\b[^\n]{0,60}\b(?:does\s+not\s+exist|not\s+found|is\s+unknown|not\s+supported)\b/i.test(detail)
 }

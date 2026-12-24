@@ -158,7 +158,7 @@ function refusalText(text: string): boolean {
 // only that status; other wordings scan the whole message.
 const LEADING_HTTP_STATUS = /^[45]\d\d\b/
 
-function classifyPiAiError(message: string): string {
+export function classifyPiAiError(message: string): string {
   const statusSource = LEADING_HTTP_STATUS.exec(message)?.[0] ?? message
   // OpenCode's `-free` models answer 403 FreeTierError to non-OpenCode
   // clients; the team states the rule directly ("You cannot use the free tier
