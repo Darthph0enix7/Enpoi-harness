@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { type ToolCallId , createMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm'
-import { interruptedTurnClosers as repairInterruptedTurn, SessionSeq, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN, ToolCallRecovery } from '../src/index.ts'
+import { interruptedTurnClosers as repairInterruptedTurn, SessionId, SessionSeq, SessionStore, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN, ToolCallRecovery } from '../src/index.ts'
 import { openTurnClosers as closeOpenTurn, type OpenTurnCloseCause } from '../src/repair.ts'
 import type { SessionEvent as LogicalSessionEvent, SurfaceEvent } from '../src/index.ts'
 
@@ -112,6 +113,49 @@ describe.each(causes)('openTurnClosers (cause %o)', (cause) => {
 
   it('returns nothing for an empty log', () => {
     expect(openTurnClosers([], cause)).toEqual([])
+  })
+
+  it('closes an open compaction before the synthetic turn/end', () => {
+    const events: SessionEvent[] = [
+      userTurnStart(1, 0),
+      { type: 'step/start', seq: 1, time: 1, data: { turn: 1, step: 1 } },
+      { type: 'compaction/start', seq: 2, time: 2, data: { compactionId: 'c', sourceCommandId: 'cmd', turn: 1 } },
+    ]
+    const closers = openTurnClosers(events, cause)
+    expect(closers.map(e => e.type)).toEqual(['step/end', 'compaction/end', 'turn/end'])
+    expect(closers[1]?.data).toEqual({
+      compactionId: 'c',
+      sourceCommandId: 'cmd',
+      turn: 1,
+      error: expect.any(String),
+    })
+  })
+
+  it('omits sourceCommandId when the open compaction had none', () => {
+    const events: SessionEvent[] = [
+      userTurnStart(1, 0),
+      { type: 'compaction/start', seq: 1, time: 1, data: { compactionId: 'c', turn: 1 } },
+    ]
+    const closers = openTurnClosers(events, cause)
+    expect(closers.map(e => e.type)).toEqual(['compaction/end', 'turn/end'])
+    expect(closers[0]?.data).toEqual({ compactionId: 'c', turn: 1, error: expect.any(String) })
+  })
+
+  it('closes a between-turn compaction left open with no open turn', () => {
+    const events: SessionEvent[] = [
+      userTurnStart(1, 0),
+      { type: 'turn/end', seq: 1, time: 1, data: { turn: 1, reason: { kind: 'completed' } } },
+      { type: 'compaction/start', seq: 2, time: 2, data: { compactionId: 'c', sourceCommandId: 'cmd', turn: null } },
+    ]
+    const closers = openTurnClosers(events, cause)
+    expect(closers.map(e => e.type)).toEqual(['compaction/end'])
+    expect(closers[0]?.seq).toBe(3)
+    expect(closers[0]?.data).toEqual({
+      compactionId: 'c',
+      sourceCommandId: 'cmd',
+      turn: null,
+      error: expect.any(String),
+    })
   })
 
   it('closes an open turn with no open step (turn/end with the cause reason only)', () => {
@@ -444,5 +488,30 @@ describe('openTurnClosers model-visible wording', () => {
     expect(interruptedTurnClosers(events)).toEqual(openTurnClosers(events, { kind: 'interrupted' }))
     const end = interruptedTurnClosers(events).at(-1)
     expect(end?.type === 'turn/end' && end.data.reason).toEqual({ kind: 'interrupted' })
+  })
+})
+
+describe('Session.closeOpenCompaction', () => {
+  it('closes a between-turn open compaction so the next turn starts', async () => {
+    const ctx = new Context()
+    await ctx.plugin(SessionStore)
+    try {
+      const session = ctx.sessions.create(SessionId('close-open-compaction'))
+      session.append('turn/start', { turn: 1 })
+      session.append('step/start', { turn: 1, step: 1 })
+      session.append('user/message', {
+        id: 'u', role: 'user', source: { kind: 'user' }, content: [],
+      } as never, { surfaceOp: 'append' })
+      session.append('step/end', { turn: 1, step: 1 })
+      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      ;(session.append as unknown as (type: string, data: unknown) => LogicalSessionEvent)('compaction/start', { compactionId: 'c', sourceCommandId: 'cmd', turn: null })
+      expect(session.closeOpenCompaction()).toBe(true)
+      expect(session.closeOpenCompaction()).toBe(false)
+      expect(() => session.append('turn/start', { turn: 2 })).not.toThrow()
+      const end = session.snapshotEvents().findLast(event => event.type === 'compaction/end')
+      expect(end?.data).toMatchObject({ compactionId: 'c', sourceCommandId: 'cmd', turn: null, error: expect.any(String) })
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 })

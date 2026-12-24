@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { Session, SessionId, SessionLogOffset, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { INITIAL_SESSION_RELATIONSHIP_STATE, Session, SessionId, SessionLogOffset, advanceRelationshipState, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { SurfaceManager } from '@deepseek-ai/dsh-session/surface'
 import { v4Catalog as sessionFormatCatalog, currentSessionHeader } from './catalog.ts'
 import type { SessionFormatEvent } from '@deepseek-ai/dsh-session-format'
 
@@ -19,6 +20,19 @@ function reopen(rows: readonly Row[]) {
   const artifact = restore.finish()
   const session = Session.fromRestore(SessionId(artifact.header.id), artifact.events as SessionEvent[], currentSessionHeader(artifact.header), SessionLogOffset(0), 'detached')
   return { artifact, messages: session.deriveMessages() }
+}
+
+/** Replay the same rows through the live surface fold and the write-time guard. */
+function replayGuard(rows: readonly Row[]): void {
+  const log: SessionEvent[] = []
+  const surface = new SurfaceManager(log)
+  let state = INITIAL_SESSION_RELATIONSHIP_STATE
+  for (const [seq, candidate] of rows.entries()) {
+    const event = { ...candidate, seq, time: seq + 1 } as unknown as SessionEvent
+    state = advanceRelationshipState(state, event, surface.nodes)
+    surface.validateNext(event, false)
+    log.push(event)
+  }
 }
 
 describe('revert/branch surface tracking in the loader', () => {
@@ -56,5 +70,6 @@ describe('revert/branch surface tracking in the loader', () => {
       row('turn/end', { turn: 1, reason: { kind: 'completed' } }),
     ]
     expect(() => reopen(rows)).not.toThrow()
+    expect(() => replayGuard(rows)).not.toThrow()
   })
 })

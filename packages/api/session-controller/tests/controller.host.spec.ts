@@ -142,6 +142,7 @@ describe('SessionController facade', () => {
     expect(status).toHaveBeenCalledWith(sessionId, true)
     expect(failure).toHaveBeenCalledWith(sessionId, expect.stringContaining('fixture failure'))
     expect(activity).toHaveBeenCalledWith(sessionId, expect.any(Number))
+    session.append('turn/start', { turn: 1 })
     session.append('request/header', {
       header: { config: { provider: 'fixture', model: 'fixture-model' } },
       reason: 'initial',
@@ -152,10 +153,12 @@ describe('SessionController facade', () => {
     const unowned = ctx.sessions.create(SessionId('controller-unowned'), {
       meta: { cwd: '/workspace' },
     })
+    unowned.append('turn/start', { turn: 1 })
     unowned.append('request/header', {
       header: { config: { provider: 'fixture', model: 'other-model' } },
       reason: 'initial',
     })
+    unowned.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     expect(ctx.sessionProjections.snapshot(unowned).values.modelSelection).toEqual({
       lastUsed: { provider: 'fixture', model: 'other-model' }, next: { provider: 'fixture', model: 'other-model' },
     })
@@ -166,7 +169,7 @@ describe('SessionController facade', () => {
     }, abort.signal)[Symbol.asyncIterator]()
     await expect(iterator.next()).resolves.toMatchObject({
       done: false,
-      value: { type: 'snapshot', cursor: 2 },
+      value: { type: 'snapshot', cursor: 3 },
     })
     abort.abort()
     await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined })
@@ -178,7 +181,9 @@ describe('SessionController facade', () => {
     ctx.on('api-session/turn-end', turnEnd)
     ctx.on('api-session/context-fold', fold)
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    session.append('turn/start', { turn: 2 })
     session.append('turn/end', { turn: 2, reason: { kind: 'error', error: { code: 'failed', message: 'boom' } } })
+    session.append('turn/start', { turn: 3 })
     session.append('turn/end', { turn: 3, reason: { kind: 'interrupted' } })
     expect(turnEnd.mock.calls).toEqual([
       [sessionId, 1, 'completed'],

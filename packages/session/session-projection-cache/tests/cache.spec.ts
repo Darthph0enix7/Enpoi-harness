@@ -161,8 +161,13 @@ async function harness(options: HarnessOptions = {}) {
 const mark = (session: Session, marks: string[]): SessionEvent =>
   session.append('cache-test/mark', { marks })
 
-const endTurn = (session: Session): SessionEvent =>
-  session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+const turnCounts = new WeakMap<Session, number>()
+const endTurn = (session: Session): SessionEvent => {
+  const turn = (turnCounts.get(session) ?? 0) + 1
+  turnCounts.set(session, turn)
+  session.append('turn/start', { turn })
+  return session.append('turn/end', { turn, reason: { kind: 'completed' } })
+}
 
 /** Resolve after this Session's next durable cache replacement. */
 function whenWritten(ctx: Context, id: SessionId): Promise<void> {

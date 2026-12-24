@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
 import { Context } from '@deepseek-ai/cordis'
-import { LlmAdapter, ToolCallId, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { LlmAdapter, ToolCallId, createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed, GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -332,45 +332,69 @@ describe('session digest', () => {
 
     const longArgument = 'x'.repeat(300)
     const longResult = 'y'.repeat(300)
+    session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
+    session.append('assistant/message', {
+      turn: 1, step: 1, stream: [],
+      message: createAssistantMessage({
+        content: [{ type: 'tool-call', id: ToolCallId('call-ok'), name: 'probe', arguments: longArgument }],
+        source: { provider: 'mock', model: 'mock' },
+      }),
+    }, { surfaceOp: 'append' })
     const callSeq = session.append('tool/call', {
       turn: 1,
-      step: 0,
+      step: 1,
       callId: ToolCallId('call-ok'),
       name: 'probe',
       arguments: longArgument,
     }).seq
     session.append('tool/result', {
       turn: 1,
-      step: 0,
+      step: 1,
       message: createToolResultMessage({
         callId: ToolCallId('call-ok'),
         content: [{ type: 'text', text: longResult }],
         isError: false,
       }),
     }, { surfaceOp: 'append', sourceEventSeqs: [callSeq] })
+    session.append('step/end', { turn: 1, step: 1 })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    session.append('turn/start', { turn: 2 })
+    session.append('step/start', { turn: 2, step: 1 })
+    session.append('assistant/message', {
+      turn: 2, step: 1, stream: [],
+      message: createAssistantMessage({
+        content: [
+          { type: 'tool-call', id: ToolCallId('call-running'), name: 'slow-tool', arguments: '{}' },
+          { type: 'tool-call', id: ToolCallId('call-failed'), name: 'failing-tool', arguments: '{}' },
+        ],
+        source: { provider: 'mock', model: 'mock' },
+      }),
+    }, { surfaceOp: 'append' })
     session.append('tool/call', {
       turn: 2,
-      step: 0,
+      step: 1,
       callId: ToolCallId('call-running'),
       name: 'slow-tool',
       arguments: '{}',
     })
+    const failedCallSeq = session.append('tool/call', {
+      turn: 2,
+      step: 1,
+      callId: ToolCallId('call-failed'),
+      name: 'failing-tool',
+      arguments: '{}',
+    }).seq
     session.append('tool/result', {
-      turn: 3,
-      step: 0,
+      turn: 2,
+      step: 1,
       message: createToolResultMessage({
         callId: ToolCallId('call-failed'),
         content: [{ type: 'text', text: 'boom' }],
         isError: true,
       }),
       error: { name: 'ToolError', code: 'PROBE_FAILED', reason: 'the probe failed' },
-    }, { surfaceOp: 'append', sourceEventSeqs: [session.append('tool/call', {
-      turn: 3,
-      step: 0,
-      callId: ToolCallId('call-failed'),
-      name: 'failing-tool',
-      arguments: '{}',
-    }).seq] })
+    }, { surfaceOp: 'append', sourceEventSeqs: [failedCallSeq] })
     const injectionSeq = session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'i'.repeat(300) }],
       source: {
@@ -516,22 +540,33 @@ describe('session digest', () => {
     expect(session).toBeDefined()
     if (session === undefined) return
 
+    session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
+    session.append('assistant/message', {
+      turn: 1, step: 1, stream: [],
+      message: createAssistantMessage({
+        content: [{ type: 'tool-call', id: ToolCallId('sig-call'), name: 'shell', arguments: 'a'.repeat(400) }],
+        source: { provider: 'mock', model: 'mock' },
+      }),
+    }, { surfaceOp: 'append' })
     const callSeq = session.append('tool/call', {
       turn: 1,
-      step: 0,
+      step: 1,
       callId: ToolCallId('sig-call'),
       name: 'shell',
       arguments: 'a'.repeat(400),
     }).seq
     session.append('tool/result', {
       turn: 1,
-      step: 0,
+      step: 1,
       message: createToolResultMessage({
         callId: ToolCallId('sig-call'),
         content: [{ type: 'text', text: 'r'.repeat(250) }],
         isError: false,
       }),
     }, { surfaceOp: 'append', sourceEventSeqs: [callSeq] })
+    session.append('step/end', { turn: 1, step: 1 })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     appendForkEvent(session, 'compaction/start', { compactionId: 'c-1', turn: null })
 
     const digest = valueOf(await remote.digest({ sessionId, recentTools: 5 }))

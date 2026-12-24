@@ -12,7 +12,7 @@ import type { Message, ToolSchema } from '@deepseek-ai/dsh-llm'
 import { SessionLogOffset, SessionSeq } from './types.ts'
 import { KNOWN_SESSION_EVENT_TYPES, MESSAGE_PROJECTION_EVENT_TYPES } from './known-event-types.ts'
 import { advanceRelationshipState, INITIAL_SESSION_RELATIONSHIP_STATE, observeRelationshipState } from './relationship-guard.ts'
-import type { SessionRelationshipState } from './relationship-guard.ts'
+import type { SessionCompactionState, SessionRelationshipState } from './relationship-guard.ts'
 import type {
   SessionEvent,
   SessionEventType,
@@ -936,6 +936,13 @@ export class SurfaceManager implements SessionSurface {
     this._assertProjections()
     if (this._lastProcessedSeq < this.baseSeq + this.log.length - 1) this._processDelta()
     return this._state.nodes
+  }
+
+  /** Open compaction bracket after the committed log, or undefined between compactions. */
+  get openCompaction(): SessionCompactionState | undefined {
+    this._assertProjections()
+    if (this._lastProcessedSeq < this.baseSeq + this.log.length - 1) this._processDelta()
+    return this._relationships.compaction
   }
 
   /** System nodes in surface order, including nodes whose content array is empty; scans current nodes on each read. */

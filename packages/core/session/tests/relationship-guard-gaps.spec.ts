@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   advanceRelationshipState,
   INITIAL_SESSION_RELATIONSHIP_STATE,
+  orphanCompactionSeqs,
   type SessionRelationshipState,
 } from '../src/relationship-guard.ts'
 import { observeRelationshipState } from '../src/relationship-guard.ts'
@@ -244,6 +245,22 @@ describe('write-time relationship guard gaps', () => {
     expect(() => advanceRelationshipState(between, { type: 'turn/start', seq: 6, data: { turn: 2 } }, [2])).toThrow('crosses an open compaction')
     const closed = advanceRelationshipState(between, compactionEnd({ turn: null, error: 'failed' }), [2])
     expect(() => advanceRelationshipState(closed, { type: 'turn/start', seq: 7, data: { turn: 2 } }, [2])).not.toThrow()
+  })
+
+  it('allows a turn boundary crossing a compaction orphaned by a later end-seed', () => {
+    const events: GuardEvent[] = [
+      { type: 'turn/start', seq: 0, data: { turn: 1 } },
+      { type: 'user/message', seq: 1, data: { id: 'u', role: 'user', source: { kind: 'user' }, content: [] }, surfaceOp: 'append' },
+      compactionStart({ turn: 1 }),
+      { type: 'turn/end', seq: 10, data: { turn: 1, reason: { kind: 'completed' } } },
+      { type: 'session/end-seed', seq: 11, data: { inherited: true } },
+    ]
+    const orphaned = orphanCompactionSeqs(events)
+    expect([...orphaned]).toEqual([9])
+    let state = INITIAL_SESSION_RELATIONSHIP_STATE
+    for (const event of events) state = advanceRelationshipState(state, event, [1], orphaned)
+    expect(state.compaction).toBeUndefined()
+    expect(() => run(events, [1])).toThrow('crosses an open compaction')
   })
 
   it('clears an open compaction at session/end-seed', () => {

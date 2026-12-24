@@ -467,20 +467,24 @@ describe('dsh-tool-subagent model selection', () => {
 
   it('compares explicit routes with the latest logged parent selection', async () => {
     const requests: SubagentStartRequest[] = []
+    const seed = Session.create(brandString<SessionId>('model-selection-parent-seed'))
+    seed.append('turn/start', { turn: 1 })
+    seed.append('request/header', {
+      header: { config: { provider: 'current-provider', model: 'current-model' } },
+      reason: 'initial',
+    })
+    seed.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     const ctx = await setup({
       provider: 'mock',
       withModelSelection: true,
       agentOptions: { reasoningEffort: brandString<ReasoningEffortId>('high') },
+      parentSeed: seed.snapshotEvents(),
     }, { onStart: (request) => { requests.push(request) } })
     ctx.llm.registerAdapter(['current-provider'], new MockAdapter([], REASONING))
     const parent = modelSelectionSetupAgent(ctx)
     ;(parent as { options: Agent['options'] }).options = {
       provider: 'created-provider', model: 'created-model',
     }
-    parent.session.append('request/header', {
-      header: { config: { provider: 'current-provider', model: 'current-model' } },
-      reason: 'initial',
-    })
 
     const result = await callSubagent(ctx, {
       description: 'same current route',

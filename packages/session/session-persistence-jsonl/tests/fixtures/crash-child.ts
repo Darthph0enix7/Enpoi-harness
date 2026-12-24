@@ -95,6 +95,23 @@ async function main(root: string, rawId: string, scenario: string): Promise<void
     await waitForever()
   }
 
+  if (scenario === 'mid-turn-compaction') {
+    session.append('compaction/start', { compactionId: 'compact-mid' as never, turn: 1 })
+    await confirm()
+    ready('mid-turn-compaction')
+    await waitForever()
+  }
+
+  if (scenario === 'between-turn-compaction') {
+    session.append('step/end', { turn: 1, step: 1 })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    await confirm()
+    session.append('compaction/start', { compactionId: 'compact-between' as never, turn: null })
+    await confirm()
+    ready('between-turn-compaction')
+    await waitForever()
+  }
+
   if (scenario === 'after-turn-compaction') {
     const assistant = session.append('assistant/message', {
       turn: 1,

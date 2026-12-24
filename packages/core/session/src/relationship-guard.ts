@@ -133,6 +133,29 @@ export const INITIAL_SESSION_RELATIONSHIP_STATE: SessionRelationshipState = Obje
   startedRetries: EMPTY_STARTED_RETRIES,
 })
 
+/**
+ * Precompute the compaction starts a later `session/end-seed` orphans, matching
+ * the loader's whole-artifact scan. Live appends have no future end-seed, so
+ * they pass no set and keep the strict turn-boundary check.
+ * @param events - complete event sequence in log order.
+ * @returns seqs of `compaction/start` events orphaned by a later `session/end-seed`.
+ */
+export function orphanCompactionSeqs(
+  events: readonly { readonly type: string; readonly seq: number }[],
+): ReadonlySet<number> {
+  const orphaned = new Set<number>()
+  let start: number | undefined
+  for (const event of events) {
+    if (event.type === 'compaction/start') start = event.seq
+    else if (event.type === 'compaction/end') start = undefined
+    else if (event.type === 'session/end-seed') {
+      if (start !== undefined) orphaned.add(start)
+      start = undefined
+    }
+  }
+  return orphaned
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -430,6 +453,7 @@ function applyRelationshipEvent(
   event: SessionRelationshipEvent,
   surface: readonly number[],
   validate: boolean,
+  orphanCompactions?: ReadonlySet<number>,
 ): SessionRelationshipState {
   const type = event.type
   if (!RELATIONSHIP_TYPES.has(type)) return state
@@ -439,7 +463,8 @@ function applyRelationshipEvent(
     return state
   }
   if (STEP_OWNED_TYPES.has(type)) requireStep(state, event, data, validate)
-  if ((type === 'turn/start' || type === 'turn/end') && state.compaction !== undefined) {
+  if ((type === 'turn/start' || type === 'turn/end') && state.compaction !== undefined
+    && orphanCompactions?.has(state.compaction.seq) !== true) {
     if (validate) throw new Error(`${type} crosses an open compaction`)
   }
   switch (type) {
@@ -557,6 +582,7 @@ export function advanceRelationshipState(
   state: SessionRelationshipState,
   event: SessionRelationshipEvent,
   surface: readonly number[],
+  orphanCompactions?: ReadonlySet<number>,
 ): SessionRelationshipState {
-  return applyRelationshipEvent(state, event, surface, true)
+  return applyRelationshipEvent(state, event, surface, true, orphanCompactions)
 }

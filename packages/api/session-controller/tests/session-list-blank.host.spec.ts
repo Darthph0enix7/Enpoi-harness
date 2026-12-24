@@ -90,7 +90,7 @@ describe('summary blank = conversation not started', () => {
     const session = ctx.sessions.create()
     await attach(session)
     appendStandalone(session)
-    session.append('turn/start', { turn: 0 })
+    session.append('turn/start', { turn: 1 })
     expect(await listBlank(remote, session.id)).toBe(false)
   })
 })

@@ -6,7 +6,7 @@ import {
   ToolCallId,
   StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN } from '@deepseek-ai/dsh-session'
+import SessionStore, { Session, SessionId, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
@@ -147,20 +147,28 @@ describe('request-build backstop for an orphan call', () => {
     const adapter = new MockAdapter([textResponse('done')])
     const ctx = await harness(adapter)
     ctx.tools.register(echoTool())
-    const agent = await ctx.agentLoop.create(SessionId('turn-tool-repair-backstop'), { provider: 'mock', model: 'mock' })
-
     // Directly constructed history: an assistant message requests a call that
     // no tool/result ever answers (an older or interior log).
     const orphan = createAssistantMessage({
       content: [{ type: 'tool-call', id: ToolCallId('orphan'), name: 'echo', arguments: '{}' }],
       source: { provider: 'mock', model: 'mock' },
     })
-    agent.session.append('assistant/message', {
-      turn: 0,
-      step: 0,
+    const seed = Session.create(SessionId('turn-tool-repair-backstop-seed'))
+    seed.append('turn/start', { turn: 1 })
+    seed.append('step/start', { turn: 1, step: 1 })
+    seed.append('assistant/message', {
+      turn: 1,
+      step: 1,
       message: orphan,
       stream: [],
     }, { surfaceOp: 'append' })
+    seed.append('step/end', { turn: 1, step: 1 })
+    seed.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const { agent } = await ctx.agentLoop.createAgent(ctx, {
+      sessionId: SessionId('turn-tool-repair-backstop'),
+      seed: seed.snapshotEvents(),
+      agentOptions: { provider: 'mock', model: 'mock' },
+    })
     const durableBefore = agent.session.snapshotEvents()
 
     send(agent, 'go')

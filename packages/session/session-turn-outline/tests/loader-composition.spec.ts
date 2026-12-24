@@ -77,6 +77,7 @@ describe('real Loader composition', () => {
       content: [{ type: 'text', text: 'composed prompt' }],
       source: { kind: 'user' },
     }), { surfaceOp: 'append' })
+    session.append('step/start', { turn: 1, step: 1 })
     session.append('assistant/message', {
       stream: [],
       turn: 1,
@@ -86,6 +87,7 @@ describe('real Loader composition', () => {
         source: { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
       }),
     }, { surfaceOp: 'append' })
+    session.append('step/end', { turn: 1, step: 1 })
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     expect(loaded.sessionProjections.snapshot(session).values.turnOutline)
       .toEqual([{ turn: 1, seq: boundary, prompt: 'composed prompt', response: 'composed answer' }])

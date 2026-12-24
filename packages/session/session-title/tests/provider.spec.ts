@@ -67,6 +67,7 @@ describe('SessionTitleService Provider lifecycle', () => {
       meta: { origin: 'subagent', parentSession: source.id },
     })
     expect(child.header.parentSession).toBe(kind === 'fork' ? undefined : source.id)
+    child.append('turn/start', { turn: 1 })
     appendHumanPrompt(child, 'First own prompt')
     appendRoute(child)
     await settle()

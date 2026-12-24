@@ -149,6 +149,8 @@ const scenarios = [
   { scenario: 'append', delayMs: 15 },
   { scenario: 'after-turn-compaction', delayMs: 0 },
   { scenario: 'after-turn-compaction', delayMs: 15 },
+  { scenario: 'mid-turn-compaction', delayMs: 0 },
+  { scenario: 'between-turn-compaction', delayMs: 0 },
 ] as const
 
 describe('SIGKILL crash recovery through the real JSONL backend', () => {

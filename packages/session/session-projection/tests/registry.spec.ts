@@ -324,6 +324,7 @@ describe('SessionProjectionRegistry drive', () => {
     const handle = await ctx.sessionProjections.register(stableViewUnit(view))
 
     session.append('turn/start', { turn: 1 })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     session.append('turn/start', { turn: 2 })
 
     expect(handle.stateOf(session).revision).toBe(2)
@@ -341,6 +342,7 @@ describe('SessionProjectionRegistry drive', () => {
     })
 
     session.append('turn/start', { turn: 1 })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     session.append('turn/start', { turn: 2 })
 
     expect(seen).toEqual([{ marks: [] }])
@@ -362,6 +364,7 @@ describe('SessionProjectionRegistry drive', () => {
 
     session.append('turn/start', { turn: 1 })
     stop()
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     session.append('turn/start', { turn: 2 })
     expect(view).toHaveBeenCalledTimes(1)
 
@@ -369,6 +372,7 @@ describe('SessionProjectionRegistry drive', () => {
     ctx.sessionProjections.onChanged((_session, key, value) => {
       if (key === 'test/stable-view') resumed.push(value)
     })
+    session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
     session.append('turn/start', { turn: 3 })
 
     expect(first).toEqual([{ marks: [] }])

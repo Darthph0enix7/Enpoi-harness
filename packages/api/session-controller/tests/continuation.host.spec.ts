@@ -105,6 +105,7 @@ it('publishes a complete-log result independently of the visible page and releas
     session.append('step/start', { turn: 1, step: index + 2 })
   }
   session.append('assistant/attempt', { turn: 1, step: 601, stream: [] })
+  session.append('step/end', { turn: 1, step: 601 })
   const ending = session.append('turn/end', { turn: 1, reason: failed('SERVER') }).seq
   const page = paginate(history, undefined, 500, ending, { minMessages: 50, minTurns: 2 })
   expect(page.hasMore).toBe(true)

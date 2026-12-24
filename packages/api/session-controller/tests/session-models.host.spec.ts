@@ -123,10 +123,12 @@ async function harness(logged?: {
   const session = ctx.sessions.create()
   if (logged !== undefined) {
     const { adapterDefaults, ...config } = logged
+    session.append('turn/start', { turn: 1 })
     session.append('request/header', {
       header: { config, ...adapterDefaults === undefined ? {} : { adapterDefaults } },
       reason: 'initial',
     })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
   }
   const projection = await ctx.sessionProjections.register(modelSelectionProjectionDefinition)
   const options = {

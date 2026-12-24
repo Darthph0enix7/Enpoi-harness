@@ -50,7 +50,7 @@ export type { ToolRecoveryOutcome } from './repair.ts'
 export { ToolCallRecovery } from './repair.ts'
 export type { SystemSurfaceNode, SessionSurface, SurfaceFoldReplacement, SurfaceFoldResult, SessionMessageProjection, SessionMessageProjectionContext } from './surface.ts'
 export { deriveEventMessage, foldSurface, isAppendSurfaceEvent, isReplacementSurfaceEvent, isSurfaceEvent, isSurfaceEligibleType } from './surface.ts'
-export { advanceRelationshipState, INITIAL_SESSION_RELATIONSHIP_STATE } from './relationship-guard.ts'
+export { advanceRelationshipState, INITIAL_SESSION_RELATIONSHIP_STATE, orphanCompactionSeqs } from './relationship-guard.ts'
 export type { SessionRelationshipState } from './relationship-guard.ts'
 export { canonicalHeader, foldRequestHeader, headerEquals } from './request-header.ts'
 export { SessionAttachmentIndex, referencedImageInEvents } from './attachment-index.ts'
@@ -878,6 +878,26 @@ export class Session {
     const closes = unansweredCallCloses(this.log, turn, step, this.log.length)
     for (const close of closes) this.append('tool/result', close.data, close.intent)
     return closes.length
+  }
+
+  /**
+   * Close a compaction bracket left open by a crash, abort, or failed close so
+   * the next turn boundary can be recorded and the log reopens. Appends an
+   * error-bearing `compaction/end` matching the open bracket; idempotent when
+   * no compaction is open.
+   * @returns true when an open compaction was closed.
+   */
+  closeOpenCompaction(): boolean {
+    const compaction = this.surfaceManager.openCompaction
+    if (compaction === undefined) return false
+    const append = this.append.bind(this) as unknown as (type: string, data: unknown) => SessionEvent
+    append('compaction/end', {
+      compactionId: compaction.id,
+      ...compaction.command === undefined ? {} : { sourceCommandId: compaction.command },
+      turn: compaction.turn,
+      error: 'compaction was left open before the turn boundary',
+    })
+    return true
   }
 
   /**

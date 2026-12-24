@@ -53,14 +53,18 @@ async function composed(options: { live?: boolean } = {}): Promise<{ ctx: Contex
     source: { kind: 'user' },
   }), { surfaceOp: 'append' })
   session.append('turn/start', { turn: 1 })
+  session.append('step/start', { turn: 1, step: 1 })
   session.append('assistant/message', { turn: 1, step: 1, message: { id: MessageId('a-1'), role: 'assistant', source: { kind: 'model', provider: 'fixture', model: 'fixture-model' }, content: [{ type: 'text', text: 'first answer' }] }, stream: [] }, { surfaceOp: 'append' })
+  session.append('step/end', { turn: 1, step: 1 })
   session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
   session.append('user/message', createUserMessage({
     content: [{ type: 'text', text: 'second query' }],
     source: { kind: 'user' },
   }), { surfaceOp: 'append' })
   session.append('turn/start', { turn: 2 })
+  session.append('step/start', { turn: 2, step: 1 })
   session.append('assistant/message', { turn: 2, step: 1, message: { id: MessageId('a-2'), role: 'assistant', source: { kind: 'model', provider: 'fixture', model: 'fixture-model' }, content: [{ type: 'text', text: 'second answer' }] }, stream: [] }, { surfaceOp: 'append' })
+  session.append('step/end', { turn: 2, step: 1 })
   session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
   return { ctx, controller, sessionId }
 }
