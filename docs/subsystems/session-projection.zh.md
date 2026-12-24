@@ -250,6 +250,15 @@ The persisted projection cache service. Opens the `session_projcache` domain at 
 
 ```ts cordis-catalog
 /**
+ * Delete cache records whose Session no longer exists. A record is removed
+ * only when the persistence listing succeeds and the id is absent from both
+ * the listing and the live Session store; a failed or unavailable listing
+ * deletes nothing. Best-effort: a failed delete is logged and skipped.
+ * @returns ids of the removed orphan records.
+ */
+async pruneOrphans(): Promise<SessionId[]>
+
+/**
  * The zero-I/O listing read: whole values viewed straight from the stored
  * rows (version-matching keys only) of the record bound to the caller's
  * lifecycle. The header is the only identity witness a listing holds, so
@@ -299,6 +308,18 @@ cachedPredecessorTitle(meta: SessionHeader): ProjectionSnapshot | undefined
 hydratePrepared( session: Session, events: readonly SessionEvent[], ): ProjectionSnapshot
 
 /**
+ * Asynchronous {@link hydratePrepared} for prepared Sessions: yields to the
+ * event loop about every 15 ms while folding and honors `signal`. The cache
+ * seeds matching rows; a malformed or unusable row retries from the exact
+ * log at seq 0, exactly like the synchronous call.
+ * @param session - exact unpublished Session retained by persistence.
+ * @param events - exact logical event prefix represented by the observation.
+ * @param signal - optional cancellation observed between fold chunks.
+ * @returns all projection values at the event cut.
+ */
+async hydratePreparedAsync( session: Session, events: readonly SessionEvent[], signal?: AbortSignal, ): Promise<ProjectionSnapshot>
+
+/**
  * Durably checkpoint one live session NOW (all mandatory points call
  * this; tests and carriers may too). The registry cut is snapshotted at
  * this boundary (states are live references), then the session's record is
@@ -338,7 +359,7 @@ coldSnapshot( meta: SessionHeader, inheritedEventCount: SessionLogOffset, events
 async reindex( meta: SessionHeader, inheritedEventCount: SessionLogOffset, events: readonly SessionEvent[], ): Promise<ProjectionSnapshot>
 ```
 
-Types: [Session](session.zh.md) · [SessionEvent](session.zh.md) · [SessionHeader](persistence.zh.md) · [SessionLogOffset](session.zh.md)
+Types: [Session](session.zh.md) · [SessionEvent](session.zh.md) · [SessionHeader](persistence.zh.md) · [SessionId](core.zh.md) · [SessionLogOffset](session.zh.md)
 
 Source: [`packages/session/session-projection-cache/src/index.ts`](../../packages/session/session-projection-cache/src/index.ts)
 
@@ -495,6 +516,21 @@ viewCheckpoint( checkpoint: ProjectionCheckpoint, keys?: ProjectionKeySelection,
  *   folded without a live `Session`, so a write-back of them omits it.
  */
 restore( checkpoint: ProjectionCheckpoint, events: readonly SessionEvent[], baseSeq: SessionLogOffset, header: SessionHeader, inheritedEventCount: SessionLogOffset, ): { snapshot: ProjectionSnapshot; checkpoint: ProjectionCheckpoint }
+
+/**
+ * Asynchronous {@link hydrate} for prepared Sessions: yields to the event
+ * loop about every 15 ms while folding, honors `signal`, and produces the
+ * same snapshot and installed cells as the synchronous call. A unit
+ * registered or released during a yield is handled without installing a
+ * stale cell.
+ * @param session - exact prepared Session that owns the restored log prefix.
+ * @param checkpoint - persisted rows for this Session lifecycle.
+ * @param events - exact events at the observation cut.
+ * @param baseSeq - first supplied event sequence.
+ * @param signal - optional cancellation observed between fold chunks.
+ * @returns all projection values at the supplied cut.
+ */
+async hydrateAsync( session: Session, checkpoint: ProjectionCheckpoint, events: readonly SessionEvent[], baseSeq: SessionLogOffset, signal?: AbortSignal, ): Promise<ProjectionSnapshot>
 
 /**
  * Restore an exact cut and install its states on the supplied prepared Session.

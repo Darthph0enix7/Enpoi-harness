@@ -64,6 +64,28 @@ const marksUnit = (): Omit<ProjectionDefinition<'test/marks', MarksState>, 'wire
   stateVersion: 1,
 })
 
+/** Batched variant of the marks unit; records each chunk it receives. */
+const batchMarksUnit = (onBatch?: (events: readonly SessionEvent[]) => void) => ({
+  ...marksUnit(),
+  applyBatch: (state: MarksState, events: readonly SessionEvent[]): MarksState => {
+    onBatch?.(events)
+    let current = state
+    for (const event of events) current = event.type === 'test/mark' ? event.data : current
+    return current
+  },
+})
+
+/** Fold one unit with single-event `apply` for batch-agreement checks. */
+function foldSingle(
+  unit: { apply(state: MarksState, event: SessionEvent): MarksState },
+  state: MarksState,
+  events: readonly SessionEvent[],
+): MarksState {
+  let current = state
+  for (const event of events) current = unit.apply(current, event)
+  return current
+}
+
 /** Host-only counting unit over every event — state changes on each apply. */
 const countUnit = (): ProjectionDefinition<'test/count', number> => ({
   key: 'test/count',
@@ -1097,5 +1119,234 @@ describe('SessionProjectionRegistry drive', () => {
       [session, 'test/marks', { marks: ['a'] }, first.seq],
       [session, 'test/marks', { marks: ['b'] }, second.seq],
     ])
+  })
+
+  describe('SessionProjectionRegistry batched and asynchronous folds', () => {
+    it('applyBatch agrees with folding apply over the same events without mutating the input state', () => {
+      const unit = batchMarksUnit()
+      const events: SessionEvent[] = [
+        { type: 'test/mark', seq: SessionSeq(0), time: 0, data: { marks: ['a'] } },
+        { type: 'turn/start', seq: SessionSeq(1), time: 1, data: { turn: 1 } },
+        { type: 'test/mark', seq: SessionSeq(2), time: 2, data: { marks: ['a', 'b'] } },
+      ]
+      const initial: MarksState = null
+      expect(unit.applyBatch(initial, events)).toEqual(foldSingle(unit, initial, events))
+      expect(initial).toBeNull()
+    })
+
+    it('restore folds through applyBatch in chunks of at most 1024 events', async () => {
+      const ctx = new Context()
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SessionProjectionRegistry)
+      const chunks: number[] = []
+      await ctx.sessionProjections.register(batchMarksUnit((events) => { chunks.push(events.length) }))
+      const events: SessionEvent[] = Array.from({ length: 2050 }, (_, index) => ({
+        type: 'test/mark', seq: SessionSeq(index), time: index, data: { marks: [String(index)] },
+      }))
+      const restored = ctx.sessionProjections.restore({}, events, SessionLogOffset(0), RESTORE_HEADER, SessionLogOffset(0))
+      expect(chunks).toEqual([1024, 1024, 2])
+      expect(restored.snapshot.values['test/marks']).toEqual({ marks: ['2049'] })
+      await ctx.fiber.dispose()
+    })
+
+    it('restore tail replay uses applyBatch for events past the checkpoint row', async () => {
+      const ctx = new Context()
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SessionProjectionRegistry)
+      const chunks: number[] = []
+      await ctx.sessionProjections.register(batchMarksUnit((events) => { chunks.push(events.length) }))
+      const events: SessionEvent[] = [
+        { type: 'test/mark', seq: SessionSeq(0), time: 0, data: { marks: ['a'] } },
+        { type: 'test/mark', seq: SessionSeq(1), time: 1, data: { marks: ['b'] } },
+        { type: 'test/mark', seq: SessionSeq(2), time: 2, data: { marks: ['c'] } },
+      ]
+      const restored = ctx.sessionProjections.restore(
+        { 'test/marks': { ver: 1, seq: SessionSeq(0), val: { marks: ['a'] } } },
+        events,
+        SessionLogOffset(0),
+        RESTORE_HEADER,
+        SessionLogOffset(0),
+      )
+      expect(chunks).toEqual([2])
+      expect(restored.snapshot.values['test/marks']).toEqual({ marks: ['c'] })
+      await ctx.fiber.dispose()
+    })
+
+    it('builds a late cell through applyBatch', async () => {
+      const { ctx, session } = await harness()
+      mark(session, ['a'])
+      mark(session, ['b'])
+      const chunks: number[] = []
+      await ctx.sessionProjections.register(batchMarksUnit((events) => { chunks.push(events.length) }))
+      const snapshot = ctx.sessionProjections.snapshot(session)
+      expect(chunks).toEqual([2])
+      expect(snapshot.values['test/marks']).toEqual({ marks: ['b'] })
+    })
+
+    it('hydrateAsync matches hydrate for batch and single units', async () => {
+      const ctx = new Context()
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SessionProjectionRegistry)
+      await ctx.sessionProjections.register(batchMarksUnit())
+      await ctx.sessionProjections.register(countUnit())
+      const events: SessionEvent[] = [
+        { type: 'test/mark', seq: SessionSeq(0), time: 0, data: { marks: ['a'] } },
+        { type: 'turn/start', seq: SessionSeq(1), time: 1, data: { turn: 1 } },
+        { type: 'test/mark', seq: SessionSeq(2), time: 2, data: { marks: ['b'] } },
+      ]
+      const syncSession = ctx.sessions.prepare(brandString<SessionId>('async-sync'), { seed: events })
+      const asyncSession = ctx.sessions.prepare(brandString<SessionId>('async-async'), { seed: events })
+      const sync = ctx.sessionProjections.hydrate(syncSession, {}, events, SessionLogOffset(0))
+      const asyncResult = await ctx.sessionProjections.hydrateAsync(asyncSession, {}, events, SessionLogOffset(0))
+      expect(asyncResult).toEqual(sync)
+      expect(ctx.sessionProjections.checkpoint(asyncSession)).toEqual(ctx.sessionProjections.checkpoint(syncSession))
+      await ctx.fiber.dispose()
+    })
+
+    it('hydrateAsync isolates a failing unit exactly like hydrate', async () => {
+      const ctx = new Context()
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SessionProjectionRegistry)
+      await ctx.sessionProjections.register(batchMarksUnit())
+      await ctx.sessionProjections.register({
+        key: 'test/failing',
+        stateSchema: z.number(),
+        init: () => 0,
+        apply: () => { throw new Error('unit failed') },
+        stateVersion: 1,
+      })
+      const events: SessionEvent[] = [
+        { type: 'test/mark', seq: SessionSeq(0), time: 0, data: { marks: ['a'] } },
+        { type: 'turn/start', seq: SessionSeq(1), time: 1, data: { turn: 1 } },
+      ]
+      const syncSession = ctx.sessions.prepare(brandString<SessionId>('async-fail-sync'), { seed: events })
+      const asyncSession = ctx.sessions.prepare(brandString<SessionId>('async-fail-async'), { seed: events })
+      const sync = ctx.sessionProjections.hydrate(syncSession, {}, events, SessionLogOffset(0))
+      const asyncResult = await ctx.sessionProjections.hydrateAsync(asyncSession, {}, events, SessionLogOffset(0))
+      expect(asyncResult).toEqual(sync)
+      expect(asyncResult.values).toEqual({ 'test/marks': { marks: ['a'] } })
+      await ctx.fiber.dispose()
+    })
+
+    it('hydrateAsync yields to the event loop while folding a large log', async () => {
+      const ctx = new Context()
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SessionProjectionRegistry)
+      await ctx.sessionProjections.register({
+        key: 'test/slow',
+        stateSchema: z.number(),
+        init: () => 0,
+        apply: (state: number) => state + 1,
+        applyBatch: (state: number, events: readonly SessionEvent[]) => {
+          const end = performance.now() + 20
+          while (performance.now() < end) { /* burn the yield budget */ }
+          return state + events.length
+        },
+        stateVersion: 1,
+      })
+      const events: SessionEvent[] = Array.from({ length: 2048 }, (_, index) => ({
+        type: 'turn/start', seq: SessionSeq(index), time: index, data: { turn: 1 },
+      }))
+      const prepared = ctx.sessions.prepare(brandString<SessionId>('async-yield'), { seed: events })
+      let yielded = false
+      setImmediate(() => { yielded = true })
+      const snapshot = await ctx.sessionProjections.hydrateAsync(prepared, {}, events, SessionLogOffset(0))
+      expect(yielded).toBe(true)
+      expect(snapshot.asOfSeq).toBe(2047)
+      await ctx.fiber.dispose()
+    })
+
+    it('hydrateAsync honors an AbortSignal between fold chunks', async () => {
+      const ctx = new Context()
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SessionProjectionRegistry)
+      await ctx.sessionProjections.register({
+        key: 'test/slow',
+        stateSchema: z.number(),
+        init: () => 0,
+        apply: (state: number) => state + 1,
+        applyBatch: (state: number, events: readonly SessionEvent[]) => {
+          const end = performance.now() + 20
+          while (performance.now() < end) { /* burn the yield budget */ }
+          return state + events.length
+        },
+        stateVersion: 1,
+      })
+      const events: SessionEvent[] = Array.from({ length: 2048 }, (_, index) => ({
+        type: 'turn/start', seq: SessionSeq(index), time: index, data: { turn: 1 },
+      }))
+      const prepared = ctx.sessions.prepare(brandString<SessionId>('async-abort'), { seed: events })
+      const controller = new AbortController()
+      setImmediate(() => { controller.abort(new Error('stop')) })
+      await expect(ctx.sessionProjections.hydrateAsync(prepared, {}, events, SessionLogOffset(0), controller.signal))
+        .rejects.toThrow('stop')
+      await ctx.fiber.dispose()
+    })
+
+    it('hydrateAsync omits a unit released while the fold yields', async () => {
+      const ctx = new Context()
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SessionProjectionRegistry)
+      let releaseB: (() => Promise<void>) | undefined
+      await ctx.sessionProjections.register({
+        key: 'test/slow',
+        stateSchema: z.number(),
+        init: () => 0,
+        apply: (state: number) => state + 1,
+        applyBatch: (state: number, events: readonly SessionEvent[]) => {
+          const end = performance.now() + 20
+          while (performance.now() < end) { /* burn the yield budget */ }
+          if (releaseB !== undefined) {
+            const release = releaseB
+            releaseB = undefined
+            setImmediate(() => { void release() })
+          }
+          return state + events.length
+        },
+        stateVersion: 1,
+      })
+      const handleB = await ctx.sessionProjections.register(marksUnit())
+      releaseB = () => handleB.dispose()
+      const events: SessionEvent[] = Array.from({ length: 2048 }, (_, index) => ({
+        type: 'test/mark', seq: SessionSeq(index), time: index, data: { marks: [String(index)] },
+      }))
+      const prepared = ctx.sessions.prepare(brandString<SessionId>('async-release'), { seed: events })
+      const snapshot = await ctx.sessionProjections.hydrateAsync(prepared, {}, events, SessionLogOffset(0))
+      expect(snapshot.values).not.toHaveProperty('test/marks')
+      expect(ctx.sessionProjections.checkpoint(prepared)).not.toHaveProperty('test/marks')
+      await ctx.fiber.dispose()
+    })
+
+    it('hydrateAsync leaves a unit registered during a yield for its next read', async () => {
+      const ctx = new Context()
+      await ctx.plugin(SessionStore)
+      await ctx.plugin(SessionProjectionRegistry)
+      let registerOnce = true
+      await ctx.sessionProjections.register({
+        key: 'test/slow',
+        stateSchema: z.number(),
+        init: () => 0,
+        apply: (state: number) => state + 1,
+        applyBatch: (state: number, events: readonly SessionEvent[]) => {
+          const end = performance.now() + 20
+          while (performance.now() < end) { /* burn the yield budget */ }
+          if (registerOnce) {
+            registerOnce = false
+            setImmediate(() => { void ctx.sessionProjections.register(marksUnit()) })
+          }
+          return state + events.length
+        },
+        stateVersion: 1,
+      })
+      const events: SessionEvent[] = Array.from({ length: 2048 }, (_, index) => ({
+        type: 'test/mark', seq: SessionSeq(index), time: index, data: { marks: [String(index)] },
+      }))
+      const prepared = ctx.sessions.prepare(brandString<SessionId>('async-register'), { seed: events })
+      const snapshot = await ctx.sessionProjections.hydrateAsync(prepared, {}, events, SessionLogOffset(0))
+      expect(snapshot.values).not.toHaveProperty('test/marks')
+      const next = await ctx.sessionProjections.hydrateAsync(prepared, {}, events, SessionLogOffset(0))
+      expect(next.values['test/marks']).toEqual({ marks: ['2047'] })
+      await ctx.fiber.dispose()
+    })
   })
 })

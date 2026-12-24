@@ -145,9 +145,13 @@ async function seedCache(
   const hydrate = vi.spyOn(fixture.ctx.sessionProjectionCache, 'hydratePrepared').mockImplementation(() => {
     throw new Error('unexpected cached hydration')
   })
+  const hydrateAsync = vi.spyOn(fixture.ctx.sessionProjectionCache, 'hydratePreparedAsync').mockRejectedValue(
+    new Error('unexpected cached hydration'),
+  )
   readAudits.push(() => {
     expect(write).not.toHaveBeenCalled()
     expect(hydrate).not.toHaveBeenCalled()
+    expect(hydrateAsync).not.toHaveBeenCalled()
   })
   return { path, bytes }
 }
@@ -241,7 +245,7 @@ describe('Session projection discovery', () => {
       values: { subagentCatalog: [{ id: 'current-child', mode: 'continuable', label: 'worker' }] },
     })
     expect(observe).toHaveBeenCalledWith(parent.header.id, { signal, projectionMode: 'all' })
-    expect(open).toHaveBeenCalledWith(parent.header.id, 'read', { signal })
+    expect(open).toHaveBeenCalledWith(parent.header.id, 'read', { signal: expect.any(AbortSignal) })
     expect(fixture.ctx.sessions.get(parent.header.id)).toBeUndefined()
     expect(fixture.ctx.agents.get(parent.header.id)).toBeUndefined()
   })

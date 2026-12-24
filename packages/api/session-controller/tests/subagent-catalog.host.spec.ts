@@ -110,7 +110,7 @@ describe('SessionController subagent catalog', () => {
     })
     expect(stat).toHaveBeenCalledWith(PARENT, { signal })
     expect(observe).toHaveBeenCalledWith(PARENT, { signal, projectionMode: 'all' })
-    expect(open).toHaveBeenCalledWith(PARENT, 'read', { signal })
+    expect(open).toHaveBeenCalledWith(PARENT, 'read', { signal: expect.any(AbortSignal) })
     expect(resume).not.toHaveBeenCalled()
     expect(ctx.sessions.get(PARENT)).toBeUndefined()
     expect(ctx.agents.get(PARENT)).toBeUndefined()

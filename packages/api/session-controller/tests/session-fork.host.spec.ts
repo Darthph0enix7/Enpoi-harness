@@ -132,7 +132,7 @@ describe('sessions.fork', () => {
       })
 
       if (!response.ok) throw response.error
-      expect(open).toHaveBeenCalledWith(source.id, 'read', undefined)
+      expect(open).toHaveBeenCalledWith(source.id, 'read', { signal: expect.any(AbortSignal) })
       expect(ctx.sessions.get(source.id)).toBeUndefined()
       expect(ctx.sessions.get(response.value.sessionId)?.inheritedEventCount).toBe(2)
     } finally {

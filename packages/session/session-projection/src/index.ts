@@ -101,6 +101,17 @@ export interface ProjectionDefinition<K extends string, S> {
    * @returns the next state (same reference when the event is not the unit's).
    */
   apply(state: NoInfer<S>, event: SessionEvent): NoInfer<S>
+  /**
+   * Optional batched transition: fold `events` in order into `state` with the
+   * same result as calling {@link apply} once per event. MUST NOT mutate
+   * `state` or any event; return the next state (the same reference when no
+   * event changes it). The framework calls it with at most 1,024 events per
+   * call and falls back to `apply` when omitted.
+   * @param state - the state covering all prior events.
+   * @param events - the next committed session events, in seq order.
+   * @returns the next state.
+   */
+  applyBatch?(state: NoInfer<S>, events: readonly SessionEvent[]): NoInfer<S>
   /** Client view. Omit for host-only units. */
   wire?: K extends keyof SessionProjectionMap ? {
     /** Validates the wire payload before it leaves the host. */
@@ -216,6 +227,7 @@ interface ErasedDefinition {
   stateSchema: { parse(value: unknown): unknown }
   init(header: SessionHeader, inheritedEventCount: SessionLogOffset): unknown
   apply(state: unknown, event: SessionEvent): unknown
+  applyBatch?: (state: unknown, events: readonly SessionEvent[]) => unknown
   wire: {
     viewSchema: { parse(value: unknown): unknown }
     view(state: unknown): unknown
@@ -263,6 +275,108 @@ function cursorBefore(offset: SessionLogOffset): SessionSeqCursor {
   return offset === 0 ? -1 : SessionSeq(offset - 1)
 }
 
+/** Maximum events passed to one `applyBatch` call or folded between yield checks. */
+const FOLD_BATCH_SIZE = 1024
+
+/** Yield to the event loop after this much synchronous fold work. */
+const FOLD_YIELD_INTERVAL_MS = 15
+
+/** Throw the signal's abort reason when it has aborted. */
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted !== true) return
+  throw signal.reason ?? new Error('session projection fold aborted')
+}
+
+/** Resolve on the next macrotask, rejecting promptly when the signal aborts. */
+function yieldToEventLoop(signal: AbortSignal | undefined): Promise<void> {
+  throwIfAborted(signal)
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearImmediate(immediate)
+      reject(signal?.reason ?? new Error('session projection fold aborted'))
+    }
+    const immediate = setImmediate(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    })
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/** Shared time budget across one async fold so yields happen about every 15 ms. */
+interface FoldClock {
+  last: number
+  readonly signal: AbortSignal | undefined
+}
+
+/** Yield when the shared fold budget has elapsed since the last yield. */
+async function maybeYield(clock: FoldClock): Promise<void> {
+  throwIfAborted(clock.signal)
+  if (performance.now() - clock.last < FOLD_YIELD_INTERVAL_MS) return
+  await yieldToEventLoop(clock.signal)
+  clock.last = performance.now()
+}
+
+/**
+ * Fold `events` from `startIndex` into `state` in bounded chunks, yielding
+ * after each chunk so the synchronous and asynchronous drivers share one fold.
+ */
+function* foldEventsSteps(
+  def: ErasedDefinition,
+  state: unknown,
+  events: readonly SessionEvent[],
+  startIndex: number,
+): Generator<void, unknown, void> {
+  let current = state
+  let cursor = Math.floor(Math.max(0, startIndex) / FOLD_BATCH_SIZE) * FOLD_BATCH_SIZE
+  while (cursor < events.length) {
+    const chunkEnd = Math.min(cursor + FOLD_BATCH_SIZE, events.length)
+    const applyFrom = Math.max(cursor, startIndex)
+    if (applyFrom < chunkEnd) {
+      const chunk = events.slice(applyFrom, chunkEnd)
+      if (def.applyBatch !== undefined) {
+        current = def.applyBatch(current, chunk)
+      } else {
+        for (const event of chunk) current = def.apply(current, event)
+      }
+    }
+    cursor = chunkEnd
+    yield
+  }
+  return current
+}
+
+/** Run the shared fold synchronously. */
+function foldEventsSync(
+  def: ErasedDefinition,
+  state: unknown,
+  events: readonly SessionEvent[],
+  startIndex: number,
+): unknown {
+  const steps = foldEventsSteps(def, state, events, startIndex)
+  for (;;) {
+    const next = steps.next()
+    if (next.done === true) return next.value
+  }
+}
+
+/** Run the shared fold asynchronously, yielding to the event loop about every 15 ms. */
+async function foldEventsAsync(
+  def: ErasedDefinition,
+  state: unknown,
+  events: readonly SessionEvent[],
+  startIndex: number,
+  clock: FoldClock,
+): Promise<unknown> {
+  const steps = foldEventsSteps(def, state, events, startIndex)
+  for (;;) {
+    throwIfAborted(clock.signal)
+    const next = steps.next()
+    if (next.done === true) return next.value
+    await maybeYield(clock)
+  }
+}
+
 /**
  * `ctx.sessionProjections`: the projection unit table and its drive. The
  * service subscribes to `session/event` once; every committed event passes
@@ -281,6 +395,8 @@ function cursorBefore(offset: SessionLogOffset): SessionSeqCursor {
  */
 export class SessionProjectionRegistry extends Service {
   private readonly registrations = new Map<string, Registration>()
+  /** Monotonic token changed whenever a unit is registered or released. */
+  private registrationEpochValue = 0
   /** Stable summary key set; dropped whenever the key table changes. */
   private summaryKeySet: ReadonlySet<Extract<keyof SessionProjectionMap, string>> | undefined
   private readonly listeners = new Set<ProjectionChangeListener>()
@@ -309,6 +425,15 @@ export class SessionProjectionRegistry extends Service {
     ctx.on('session/event', (session: Session, event: SessionEvent) => {
       this.drive(session, event)
     })
+  }
+
+  /**
+   * Monotonic token that changes whenever a projection unit is registered or
+   * released, so a cached projection cut can be reused while it is unchanged.
+   * @returns the current registration epoch.
+   */
+  get registrationEpoch(): number {
+    return this.registrationEpochValue
   }
 
   /**
@@ -385,11 +510,15 @@ export class SessionProjectionRegistry extends Service {
       view(state: S): unknown
       summary?: boolean
     } | undefined
+    const applyBatch = definition.applyBatch
     const erased: ErasedDefinition = {
       key: definition.key,
       stateSchema: definition.stateSchema,
       init: (header, inheritedEventCount) => definition.init(header, inheritedEventCount),
       apply: (state, event) => definition.apply(state as S, event),
+      ...(applyBatch === undefined
+        ? {}
+        : { applyBatch: (state: unknown, events: readonly SessionEvent[]) => applyBatch(state as S, events) }),
       // The summary mark has no runtime representation: `wire.view` and
       // `viewSchema` are already typed with the mark stripped, so this erase
       // only widens the state type. `summary` carries the declared membership
@@ -410,6 +539,7 @@ export class SessionProjectionRegistry extends Service {
         registration = { def: erased, cells: new WeakMap(), refs: 1 }
         this.registrations.set(key, registration)
         this.summaryKeySet = undefined
+        this.registrationEpochValue += 1
       } else {
         if (existing.def.stateVersion !== erased.stateVersion) {
           throw new Error(`session projection key ${JSON.stringify(key)} is already registered at stateVersion ${String(existing.def.stateVersion)}; refusing to share it with stateVersion ${String(erased.stateVersion)}`)
@@ -418,10 +548,12 @@ export class SessionProjectionRegistry extends Service {
           throw new Error(`session projection key ${JSON.stringify(key)} is already registered with summary=${String(existing.def.wire?.summary)}; refusing to share it with summary=${String(erased.wire?.summary)}`)
         }
         existing.refs += 1
+        this.registrationEpochValue += 1
         registration = existing
       }
       return () => {
         registration.refs -= 1
+        this.registrationEpochValue += 1
         if (registration.refs === 0) {
           this.summaryKeySet = undefined
         }
@@ -760,11 +892,7 @@ export class SessionProjectionRegistry extends Service {
       }
       const startIndex = from - baseSeq + 1
       try {
-        let index = 0
-        for (const event of events) {
-          if (index >= startIndex) state = def.apply(state, event)
-          index += 1
-        }
+        state = foldEventsSync(def, state, events, startIndex)
         if (def.wire !== undefined) values[def.key] = def.wire.viewSchema.parse(def.wire.view(state))
       } catch (error: unknown) {
         this.reportUnitDrop(def.key, header, error)
@@ -776,6 +904,155 @@ export class SessionProjectionRegistry extends Service {
       snapshot: { asOfSeq: endSeq, values: values },
       checkpoint: refreshed,
     }
+  }
+
+  /**
+   * Asynchronous {@link restore} for prepared Sessions: the same fold, rows,
+   * per-unit failure isolation, and refreshed checkpoint, yielding to the
+   * event loop about every 15 ms and honoring `signal`. Units registered or
+   * released while the fold yields are handled: a released unit is omitted
+   * from the cut, and a newly registered unit is left for its next read.
+   */
+  private async restoreAsyncInternal(
+    checkpoint: ProjectionCheckpoint,
+    events: readonly SessionEvent[],
+    baseSeq: SessionLogOffset,
+    header: SessionHeader,
+    inheritedEventCount: SessionLogOffset,
+    signal: AbortSignal | undefined,
+  ): Promise<{ snapshot: ProjectionSnapshot; checkpoint: ProjectionCheckpoint; registrations: Map<string, Registration> }> {
+    const endSeq: SessionSeqCursor = events.at(-1)?.seq ?? cursorBefore(baseSeq)
+    const beforeBase = cursorBefore(baseSeq)
+    const values: Record<string, unknown> = {}
+    const refreshed: ProjectionCheckpoint = {}
+    const folded = new Map<string, Registration>()
+    for (let index = 0; index < events.length; index++) {
+      const event = events[index]
+      if (event === undefined || event.seq !== SessionSeq(baseSeq + index)) {
+        throw new Error(`session projection restore cannot restore across missing seq ${String(baseSeq + index)}`)
+      }
+    }
+    const clock: FoldClock = { last: performance.now(), signal }
+    const active = [...this.registrations.values()].filter(registration => registration.refs > 0)
+    for (const registration of active) {
+      throwIfAborted(signal)
+      if (registration.refs === 0) continue
+      const def = registration.def
+      const row = checkpoint[def.key]
+      const usable = row !== undefined
+        && row.ver === def.stateVersion
+        && row.seq >= beforeBase
+        && row.seq <= endSeq
+      if (!usable && baseSeq > 0) throw this.cannotRestoreError(def.key, baseSeq)
+      let state: unknown
+      let from = beforeBase
+      if (usable) {
+        try {
+          state = def.stateSchema.parse(row.val)
+          from = row.seq
+        } catch (error: unknown) {
+          if (baseSeq > 0) throw this.cannotRestoreError(def.key, baseSeq)
+          this.reportUnitDrop(def.key, header, error)
+          state = def.init(header, inheritedEventCount)
+        }
+      } else {
+        state = def.init(header, inheritedEventCount)
+      }
+      const startIndex = from - baseSeq + 1
+      try {
+        state = await foldEventsAsync(def, state, events, startIndex, clock)
+        if (registration.refs === 0) continue
+        if (def.wire !== undefined) values[def.key] = def.wire.viewSchema.parse(def.wire.view(state))
+      } catch (error: unknown) {
+        throwIfAborted(signal)
+        this.reportUnitDrop(def.key, header, error)
+        continue
+      }
+      if (registration.refs === 0) continue
+      refreshed[def.key] = { ver: def.stateVersion, seq: endSeq, val: state }
+      folded.set(def.key, registration)
+    }
+    const liveValues: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(values)) {
+      const registration = folded.get(key)
+      if (registration !== undefined && registration.refs > 0 && this.registrations.get(key) === registration) {
+        liveValues[key] = value
+      }
+    }
+    const liveRefreshed: ProjectionCheckpoint = {}
+    for (const [key, row] of Object.entries(refreshed)) {
+      const registration = folded.get(key)
+      if (registration !== undefined && registration.refs > 0 && this.registrations.get(key) === registration) {
+        liveRefreshed[key] = row
+      }
+    }
+    return { snapshot: { asOfSeq: endSeq, values: liveValues }, checkpoint: liveRefreshed, registrations: folded }
+  }
+
+  /**
+   * Asynchronous {@link hydrate} for prepared Sessions: yields to the event
+   * loop about every 15 ms while folding, honors `signal`, and produces the
+   * same snapshot and installed cells as the synchronous call. A unit
+   * registered or released during a yield is handled without installing a
+   * stale cell.
+   * @param session - exact prepared Session that owns the restored log prefix.
+   * @param checkpoint - persisted rows for this Session lifecycle.
+   * @param events - exact events at the observation cut.
+   * @param baseSeq - first supplied event sequence.
+   * @param signal - optional cancellation observed between fold chunks.
+   * @returns all projection values at the supplied cut.
+   */
+  async hydrateAsync(
+    session: Session,
+    checkpoint: ProjectionCheckpoint,
+    events: readonly SessionEvent[],
+    baseSeq: SessionLogOffset,
+    signal?: AbortSignal,
+  ): Promise<ProjectionSnapshot> {
+    throwIfAborted(signal)
+    const endSeq: SessionSeqCursor = events.at(-1)?.seq ?? cursorBefore(baseSeq)
+    let complete = true
+    for (const registration of this.registrations.values()) {
+      if (registration.refs === 0) continue
+      const current = registration.cells.get(session)
+      if (current?.observedSeq !== endSeq) {
+        complete = false
+        break
+      }
+    }
+    if (complete) {
+      const values: Record<string, unknown> = {}
+      for (const registration of this.registrations.values()) {
+        if (registration.refs === 0) continue
+        if (registration.def.wire === undefined) continue
+        const current = registration.cells.get(session) as UnitCell
+        values[registration.def.key] = this.viewCell(registration, current)
+      }
+      return { asOfSeq: endSeq, values }
+    }
+    const restored = await this.restoreAsyncInternal(
+      checkpoint,
+      events,
+      baseSeq,
+      session.header,
+      session.inheritedEventCount,
+      signal,
+    )
+    throwIfAborted(signal)
+    for (const [key, registration] of restored.registrations) {
+      if (registration.refs === 0) continue
+      if (this.registrations.get(key) !== registration) continue
+      const row = restored.checkpoint[key]
+      if (row === undefined) continue
+      const current = registration.cells.get(session)
+      if (current !== undefined && current.observedSeq > row.seq) continue
+      registration.cells.set(session, {
+        state: row.val,
+        observedSeq: row.seq,
+        views: [undefined, undefined],
+      })
+    }
+    return restored.snapshot
   }
 
   /** The caller-supplied suffix cannot rebuild one key; a full re-read from seq 0 is required. */
@@ -867,8 +1144,7 @@ export class SessionProjectionRegistry extends Service {
     inheritedEventCount: SessionLogOffset,
     events: readonly SessionEvent[],
   ): UnitCell {
-    let state = def.init(header, inheritedEventCount)
-    for (const event of events) state = def.apply(state, event)
+    const state = foldEventsSync(def, def.init(header, inheritedEventCount), events, 0)
     return { state, observedSeq: (events.at(-1)?.seq ?? -1), views: [undefined, undefined] }
   }
 
@@ -898,20 +1174,45 @@ export class SessionProjectionRegistry extends Service {
     throughSeq: SessionSeqCursor,
   ): void {
     if (cell.observedSeq >= throughSeq) return
-    for (let seq = cell.observedSeq + 1; seq <= throughSeq; seq++) {
-      // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-      const event = session.eventAt(SessionSeq(seq))
-      /* v8 ignore next 3 -- throughSeq never exceeds the committed log, whose seqs are contiguous by the Session invariant. */
-      if (event === undefined || event.seq !== seq) {
-        throw new Error(`session projection ${JSON.stringify(def.key)} cannot advance across missing seq ${String(seq)}`)
+    const applyBatch = def.applyBatch
+    if (applyBatch === undefined) {
+      for (let seq = cell.observedSeq + 1; seq <= throughSeq; seq++) {
+        const event = session.eventAt(SessionSeq(seq))
+        /* v8 ignore next 3 -- throughSeq never exceeds the committed log, whose seqs are contiguous by the Session invariant. */
+        if (event === undefined || event.seq !== seq) {
+          throw new Error(`session projection ${JSON.stringify(def.key)} cannot advance across missing seq ${String(seq)}`)
+        }
+        const next = def.apply(cell.state, event)
+        if (!Object.is(next, cell.state)) {
+          cell.views[0] = cell.views[1]
+          cell.views[1] = undefined
+        }
+        cell.state = next
+        cell.observedSeq = SessionSeq(seq)
       }
-      const next = def.apply(cell.state, event)
-      if (!Object.is(next, cell.state)) {
+      return
+    }
+    let seq = cell.observedSeq + 1
+    while (seq <= throughSeq) {
+      const chunkEnd = Math.min(seq + FOLD_BATCH_SIZE - 1, throughSeq)
+      const events: SessionEvent[] = []
+      for (let current = seq; current <= chunkEnd; current++) {
+        const event = session.eventAt(SessionSeq(current))
+        /* v8 ignore next 3 -- throughSeq never exceeds the committed log, whose seqs are contiguous by the Session invariant. */
+        if (event === undefined || event.seq !== current) {
+          throw new Error(`session projection ${JSON.stringify(def.key)} cannot advance across missing seq ${String(current)}`)
+        }
+        events.push(event)
+      }
+      const previous = cell.state
+      const next = applyBatch(previous, events)
+      if (!Object.is(next, previous)) {
         cell.views[0] = cell.views[1]
         cell.views[1] = undefined
       }
       cell.state = next
-      cell.observedSeq = SessionSeq(seq)
+      cell.observedSeq = SessionSeq(chunkEnd)
+      seq = chunkEnd + 1
     }
   }
 

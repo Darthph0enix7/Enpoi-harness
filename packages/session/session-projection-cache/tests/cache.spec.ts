@@ -848,6 +848,33 @@ describe('SessionProjectionCache cold-read seeding', () => {
     })
   })
 
+  it('hydratePreparedAsync matches hydratePrepared for seeded, malformed, and bare records', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-projcache-'))
+    roots.push(root)
+    await seedRecord(root, 'async-seeded', {
+      'cache-test/marks': { ver: 1, seq: SessionSeq(1), val: { marks: ['cached'] } },
+    })
+    await seedRecord(root, 'async-fallback', {
+      'cache-test/marks': { ver: 1, seq: SessionSeq(1), val: { marks: 'malformed' } },
+    })
+    const { cache } = await harness({ root })
+    const events = storedLog([['fresh']])
+    const cases = [
+      ['async-seeded', { marks: ['cached'] }],
+      ['async-fallback', { marks: ['fresh'] }],
+      ['async-bare', { marks: ['fresh'] }],
+    ] as const
+    for (const [id, expected] of cases) {
+      const meta = headerOf(brandString<SessionId>(id))
+      const syncSession = Session.create(meta.id, events, meta)
+      const asyncSession = Session.create(meta.id, events, meta)
+      const sync = cache.hydratePrepared(syncSession, events)
+      const asyncResult = await cache.hydratePreparedAsync(asyncSession, events)
+      expect(asyncResult).toEqual(sync)
+      expect(asyncResult).toEqual({ asOfSeq: 2, values: { 'cache-test/marks': expected } })
+    }
+  })
+
   it('coldSnapshot traverses the full log but applies only the events after each cached watermark', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-projcache-'))
     roots.push(root)
