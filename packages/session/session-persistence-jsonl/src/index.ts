@@ -2155,13 +2155,17 @@ export class JsonlSessionPersistence extends SessionPersistence {
     signal?.throwIfAborted()
     const generations: Array<{ readonly path: string; readonly version: number }> = []
     const opposite: string[] = []
+    // Read once: every service property access goes through the context proxy,
+    // and this loop runs for each file of each stored chat.
+    const compression = this.compression
+    const oppositeCompression = this.oppositeCompression()
     for (const entry of entries) {
-      const version = parseGenerationLogFilename(entry.name, this.compression)
+      const version = parseGenerationLogFilename(entry.name, compression)
       if (version !== undefined) {
         generations.push({ path: join(dir, entry.name), version })
         continue
       }
-      if (parseGenerationLogFilename(entry.name, this.oppositeCompression()) !== undefined) {
+      if (parseGenerationLogFilename(entry.name, oppositeCompression) !== undefined) {
         opposite.push(join(dir, entry.name))
       }
     }
@@ -2173,7 +2177,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       sourceVersion: latest.version,
       currentPath: join(
         dir,
-        generationLogFilename(sessionFormatCatalog.currentVersion, this.compression),
+        generationLogFilename(sessionFormatCatalog.currentVersion, compression),
       ),
     }
   }
