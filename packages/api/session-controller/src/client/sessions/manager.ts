@@ -222,6 +222,8 @@ type SessionListMutation =
   | { kind: 'activity'; sessionId: SessionId; updatedAt: number }
   /** Local first-send flip: the sender clears blank without waiting for a host frame. */
   | { kind: 'engaged'; sessionId: SessionId }
+  /** Rows a scoped window loaded; a full refresh landing later must not drop them. */
+  | { kind: 'page'; summaries: readonly SessionSummary[] }
 
 /** Instance cluster + frame entry + the session list. */
 export class SessionManager {
@@ -262,6 +264,8 @@ export class SessionManager {
   private readonly workspaceWindows = new Map<string, WorkspaceWindowRecord>()
   /** Row summaries returned by Search; adopted into the list when a hit opens. */
   private readonly searchSummaries = new Map<SessionId, SessionSummary>()
+  /** Query whose hits {@link searchSummaries} currently holds. */
+  private searchSummariesQuery: string | undefined
   /** Workspace pulls currently collecting live mutations for replay on arrival. */
   private readonly activeWorkspacePulls = new Set<WorkspaceWindowRecord>()
   private readonly addresses = new Map<SessionId, SubagentAddress>()
@@ -936,6 +940,13 @@ export class SessionManager {
         const baseline = appended.length > 0 ? [...this.summaries, ...appended] : this.summaries
         // Replay live updates and removals that arrived while this page was in flight.
         this.summaries = mutations.reduce(applyMutation, baseline)
+        if (this.listMutations !== null && appended.length > 0) {
+          const loaded = new Set(appended.map(summary => summary.sessionId))
+          this.listMutations.push({
+            kind: 'page',
+            summaries: this.summaries.filter(summary => loaded.has(summary.sessionId)),
+          })
+        }
         record.nextCursor = result.value.nextCursor
         record.hasMore = result.value.nextCursor !== undefined
         record.total = result.value.total
@@ -1024,14 +1035,21 @@ export class SessionManager {
     signal: AbortSignal,
     scope: SessionSearchScope = 'all',
   ): Promise<RemoteResult<{ items: SessionSearchResultItem[]; hasMore: boolean }>> {
+    // The metadata and content halves of one query settle separately, so their
+    // hits accumulate; only a different query replaces them.
+    if (this.searchSummariesQuery !== query) {
+      this.searchSummariesQuery = query
+      this.searchSummaries.clear()
+    }
     const result = await this.remote.session.search(
       scope === 'all' ? { query } : { query, scope },
       signal,
     )
     if (!result.ok) return result
-    this.searchSummaries.clear()
-    for (const item of result.value.items) {
-      if (item.summary !== undefined) this.searchSummaries.set(item.sessionId, item.summary)
+    if (!this.disposed && this.searchSummariesQuery === query) {
+      for (const item of result.value.items) {
+        if (item.summary !== undefined) this.searchSummaries.set(item.sessionId, item.summary)
+      }
     }
     return {
       ok: true,
@@ -1624,6 +1642,10 @@ function applyMutation(summaries: readonly SessionSummary[], mutation: SessionLi
       return summaries.map(summary => summary.sessionId === mutation.sessionId && summary.blank
         ? { ...summary, blank: false }
         : summary)
+    case 'page': {
+      const known = new Set(summaries.map(summary => summary.sessionId))
+      return [...summaries, ...mutation.summaries.filter(summary => !known.has(summary.sessionId))]
+    }
   }
 }
 

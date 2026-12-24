@@ -385,6 +385,27 @@ function buildGroup(
   }
 }
 
+/**
+ * Read what one group's scoped Host window says about its size under the
+ * active archive filter.
+ * @param list - Session list carrying the scoped windows.
+ * @param key - Workspace id, or the Ungrouped key.
+ * @param archivedFilter - active archive filter.
+ * @returns undefined when no window answers for this filter; otherwise the Host
+ *   total while older rows are unloaded, or no total once every row is loaded
+ *   and the live rows themselves are the count.
+ */
+function scopedCount(
+  list: SessionListState,
+  key: string,
+  archivedFilter: ArchivedFilter,
+): { readonly total?: number } | undefined {
+  const window = list.workspaceWindows?.[key]
+  const requested = archivedFilter === 'default' ? 'exclude' : archivedFilter === 'only' ? 'only' : 'include'
+  if (window?.total === undefined || window.archived !== requested) return undefined
+  return window.hasMore ? { total: window.total } : {}
+}
+
 /** Apply a stored Ungrouped order and append newly loose Sessions by recency. */
 function orderedUngrouped(
   members: readonly SessionSummary[],
@@ -451,11 +472,13 @@ function groupByWorkspace(
     // Sessions that display-attach to this Workspace (a large `adam` root) even
     // before their rows page in; `max` avoids double-counting the loaded set.
     const rootAggregate = cwdCounts?.[folderPath(workspace.path)]
-    const windowTotal = list.workspaceWindows?.[workspace.workspaceId]?.total
+    const scoped = scopedCount(list, workspace.workspaceId, archivedFilter)
     const group = buildGroup(
       workspace.workspaceId, workspace.workspaceId, workspace.path,
       Date.parse(workspace.createdAt), workspace.title, members,
-      windowTotal ?? (rootAggregate === undefined ? undefined : Math.max(rootAggregate, members.length)),
+      scoped === undefined
+        ? (rootAggregate === undefined ? undefined : Math.max(rootAggregate, members.length))
+        : scoped.total,
     )
     groups.push(group)
     groupByPath.set(folderPath(workspace.path), group)
@@ -497,8 +520,9 @@ function groupByWorkspace(
     aggregate += count
   }
   const cwdless = other.reduce((sum, session) => sum + (session.cwd === undefined || session.cwd === '' ? 1 : 0), 0)
-  const otherWindowTotal = list.workspaceWindows?.[UNGROUPED_KEY]?.total
-  if (other.length > 0 || aggregate > 0 || otherWindowTotal !== undefined) {
+  const otherScoped = scopedCount(list, UNGROUPED_KEY, archivedFilter)
+  const otherRemains = otherScoped === undefined ? aggregate > 0 : (otherScoped.total ?? 0) > 0
+  if (other.length > 0 || otherRemains) {
     groups.push(buildGroup(
       UNGROUPED_KEY,
       undefined,
@@ -506,7 +530,7 @@ function groupByWorkspace(
       undefined,
       '',
       orderedUngrouped(other, ungroupedOrder, list.byId),
-      otherWindowTotal ?? Math.max(aggregate + cwdless, other.length),
+      otherScoped === undefined ? Math.max(aggregate + cwdless, other.length) : otherScoped.total,
     ))
   }
   return groups

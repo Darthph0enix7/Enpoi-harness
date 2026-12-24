@@ -180,6 +180,40 @@ describe('SessionManager scoped window reconnect', () => {
   })
 })
 
+describe('SessionManager overlapping list refresh', () => {
+  it('keeps rows a scoped window loaded while a full refresh was in flight', async ({ mock, remote }) => {
+    const manager = makeManager(mock, remote)
+    onTestFinished(() => manager.dispose())
+    let release!: (value: unknown) => void
+    const gate = new Promise((resolve) => { release = resolve })
+    remote.session.list.mockImplementation(((request: { workspaceId?: WorkspaceId }) => request.workspaceId === undefined
+      ? gate
+      : Promise.resolve(ok({ items: [summary(S2, 50)], total: 1 }))) as never)
+    const refresh = manager.refreshList()
+    await manager.loadWorkspace(quiet)
+    expect(manager.getListSnapshot().items.map(item => item.sessionId)).toContain(S2)
+    release(ok({ items: [summary(S1, 300)], nextCursor: '1' }))
+    await refresh
+    expect(manager.getListSnapshot().items.map(item => item.sessionId)).toEqual([S1, S2])
+  })
+
+  it('does not bring back a scoped row removed before the full refresh lands', async ({ mock, remote }) => {
+    const manager = makeManager(mock, remote)
+    onTestFinished(() => manager.dispose())
+    let release!: (value: unknown) => void
+    const gate = new Promise((resolve) => { release = resolve })
+    remote.session.list.mockImplementation(((request: { workspaceId?: WorkspaceId }) => request.workspaceId === undefined
+      ? gate
+      : Promise.resolve(ok({ items: [summary(S2, 50), summary(S3, 40)], total: 2 }))) as never)
+    const refresh = manager.refreshList()
+    await manager.loadWorkspace(quiet)
+    manager.handleSessionRemoved(S2)
+    release(ok({ items: [summary(S1, 300)], nextCursor: '1' }))
+    await refresh
+    expect(manager.getListSnapshot().items.map(item => item.sessionId)).toEqual([S1, S3])
+  })
+})
+
 describe('SessionManager search result opening', () => {
   it('adopts the Host row summary when an unloaded search result is targeted', async ({ mock, remote }) => {
     const manager = makeManager(mock, remote)
@@ -207,5 +241,28 @@ describe('SessionManager search result opening', () => {
     expect(() => manager.resolveTarget(S2)).not.toThrow()
     const found = manager.getListSnapshot().items.find(item => item.sessionId === S2)
     expect(found).toMatchObject({ title: 'Unloaded title', cwd: '/projects/ws' })
+  })
+
+  it('keeps hits from both halves of one query openable and drops them for the next query', async ({ mock, remote }) => {
+    const manager = makeManager(mock, remote)
+    onTestFinished(() => manager.dispose())
+    const hit = (sessionId: SessionId, match: 'metadata' | 'content') => ({
+      sessionId, snippet: '', match, summary: summary(sessionId, 150),
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const signal = new AbortController().signal
+    remote.session.search.mockResolvedValueOnce(ok({ items: [hit(S1, 'metadata'), hit(S3, 'metadata')], hasMore: false }))
+    await manager.search('first', signal, 'metadata')
+    remote.session.search.mockResolvedValueOnce(ok({ items: [hit(S2, 'content')], hasMore: false }))
+    await manager.search('first', signal, 'content')
+
+    expect(() => manager.resolveTarget(S1)).not.toThrow()
+    expect(() => manager.resolveTarget(S2)).not.toThrow()
+
+    // A superseded request that settles late must not replace the live query's hits.
+    remote.session.search.mockResolvedValueOnce(ok({ items: [], hasMore: false }))
+    await manager.search('second', signal, 'metadata')
+    expect(() => manager.resolveTarget(S3)).toThrow(/unknown session/)
   })
 })

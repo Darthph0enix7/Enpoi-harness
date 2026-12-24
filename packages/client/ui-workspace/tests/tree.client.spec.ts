@@ -335,6 +335,44 @@ describe('deriveGroups', () => {
     expect(groups[0]).toMatchObject({ key: UNGROUPED_KEY, virtual: true, sessionCount: 205, sessions: [] })
   })
 
+  describe('scoped window totals', () => {
+    const windowed = (
+      sessions: SessionListState, key: string, extra: { hasMore: boolean; total: number; archived?: 'exclude' | 'only' },
+    ): SessionListState => ({
+      ...sessions,
+      workspaceWindows: { [key]: { phase: 'ready', error: null, archived: 'exclude', nonBlank: true, ...extra } },
+    })
+
+    it('counts a Session created after a complete window loaded', () => {
+      const sessions = windowed(list(summary('one', 1), summary('two', 2)), 'adam', { hasMore: false, total: 1 })
+      const groups = deriveGroups(sessions, [workspace('adam', ['one', 'two'])], noRows, noAttention, view(['adam']))
+      expect(groups[0]!.sessionCount).toBe(2)
+    })
+
+    it('drops a removed Session from the count of a complete window', () => {
+      const sessions = windowed(list(summary('one', 1)), 'adam', { hasMore: false, total: 2 })
+      const groups = deriveGroups(sessions, [workspace('adam', ['one'])], noRows, noAttention, view(['adam']))
+      expect(groups[0]!.sessionCount).toBe(1)
+    })
+
+    it('uses the Host total while older rows are still unloaded', () => {
+      const sessions = windowed(list(summary('one', 1)), 'adam', { hasMore: true, total: 340 })
+      const groups = deriveGroups(sessions, [workspace('adam', ['one'])], noRows, noAttention, view(['adam']))
+      expect(groups[0]!.sessionCount).toBe(340)
+    })
+
+    it('ignores a total that belongs to another archive filter', () => {
+      const sessions = windowed(list(summary('one', 1)), 'adam', { hasMore: true, total: 340, archived: 'only' })
+      const groups = deriveGroups(sessions, [workspace('adam', ['one'])], noRows, noAttention, view(['adam']))
+      expect(groups[0]!.sessionCount).toBe(1)
+    })
+
+    it('removes the Other group once its complete window has no rows left', () => {
+      const sessions = windowed(list(), UNGROUPED_KEY, { hasMore: false, total: 1 })
+      expect(deriveGroups(sessions, [], noRows, noAttention, view([UNGROUPED_KEY]))).toEqual([])
+    })
+  })
+
   it('display-attaches an exact Workspace-root cwd to that Workspace without writing', () => {
     // workspace('adam') is rooted at /projects/adam; the loose Session shares
     // that exact cwd but the registry does not list it as a member.
