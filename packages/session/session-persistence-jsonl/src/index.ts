@@ -325,18 +325,23 @@ function fileRevision(identity: JsonlPhysicalIdentity): PersistenceRevision {
   ].join(':'))
 }
 
+/** Generations that other Sessions' historical events may depend on. */
+interface RelatedRevisions {
+  /** Direct subagent children by parent Session. */
+  readonly byParent: Map<string, Array<readonly [string, string]>>
+  /** Generations whose header names no readable parent, so any Session may own them. */
+  readonly unreadable: Array<readonly [string, string]>
+}
+
 /**
- * Fingerprint a generation corpus independently of listing order.
- * @param revisions - each generation path with its file revision or `missing`.
- * @returns the hex digest.
+ * Digest what one historical Session's converted events depend on besides its
+ * own file: its direct children's logs. Unrelated chats must not move it, or
+ * every write anywhere would make each historical chat look changed.
  */
-function corpusDigest(revisions: ReadonlyArray<readonly [string, string]>): string {
-  const hash = createHash('sha256')
-  const byPath = new Map(revisions)
-  for (const path of [...byPath.keys()].sort()) {
-    hash.update(JSON.stringify([path, byPath.get(path)]))
-  }
-  return hash.digest('hex')
+function relatedDigest(related: RelatedRevisions, id: SessionId): string {
+  const members = [...related.byParent.get(id) ?? [], ...related.unreadable]
+  members.sort(([left], [right]) => left < right ? -1 : 1)
+  return createHash('sha256').update(JSON.stringify(members)).digest('hex')
 }
 
 /** Whether a filesystem error means absence; every non-ENOENT failure must surface. */
@@ -736,7 +741,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
         ...metadata,
         ...(notice === undefined ? {} : { repairNotice: notice }),
         revision: selected.sourceVersion < SESSION_FORMAT_VERSION
-          ? brandString<PersistenceRevision>(`${fileRevision(identity)}:${await this.historicalCorpusRevision(options?.signal)}`)
+          ? brandString<PersistenceRevision>(`${fileRevision(identity)}:${relatedDigest((await this.listArtifacts(options?.signal)).related, id)}`)
           : fileRevision(identity),
         sizeBytes: Number(identity.size),
         location: { kind: 'jsonl', path: selected.sourcePath },
@@ -762,9 +767,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     // append lands mid-scan is then still in this snapshot (its artifact may
     // predate the scan), so create-to-list visibility never has a hole.
     const pending = [...this.tracker.pendingEntries()]
-    const { artifacts, revisions } = await this.listArtifacts(signal)
-    const corpusRevision = artifacts.some(artifact => artifact.sourceVersion < SESSION_FORMAT_VERSION)
-      ? corpusDigest(revisions) : undefined
+    const { artifacts, related } = await this.listArtifacts(signal)
     for (const artifact of artifacts) {
       const { identity } = artifact
       listed.add(artifact.header.id)
@@ -775,7 +778,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
         formatStatus: artifact.formatStatus,
         ...(notice === undefined ? {} : { repairNotice: notice }),
         revision: artifact.sourceVersion < SESSION_FORMAT_VERSION
-          ? brandString<PersistenceRevision>(`${fileRevision(identity)}:${corpusRevision}`)
+          ? brandString<PersistenceRevision>(`${fileRevision(identity)}:${relatedDigest(related, artifact.header.id)}`)
           : fileRevision(identity),
         sizeBytes: Number(identity.size),
         location: { kind: 'jsonl', path: artifact.path },
@@ -1648,31 +1651,15 @@ export class JsonlSessionPersistence extends SessionPersistence {
     return results
   }
 
-  /** Historical logical events depend on the corpus, including members with unreadable headers. */
-  private async historicalCorpusRevision(signal?: AbortSignal): Promise<string> {
-    const paths = (await this.listGenerations(signal)).map(source => source.sourcePath)
-    const entries = settledValues(await settleLimited(this.listLimit, paths, async (path) => {
-      signal?.throwIfAborted()
-      try {
-        return [path, fileRevision(await stat(path, { bigint: true }))] as const
-      } catch (error: unknown) {
-        if (!isENOENT(error)) throw error
-        return [path, 'missing'] as const
-      }
-    }))
-    signal?.throwIfAborted()
-    return corpusDigest(entries)
-  }
-
   /**
    * Read every listed Session's generation header with one stat per generation.
    * @param signal - optional cancellation.
-   * @returns the readable artifacts, and the revision of every generation
-   *   (`missing` when it vanished) for {@link corpusDigest}.
+   * @returns the readable artifacts, and the revisions other Sessions' historical
+   *   events depend on, for {@link relatedDigest}.
    */
   private async listArtifacts(signal?: AbortSignal): Promise<{
     artifacts: Array<GenerationHeader & { path: string; sourceVersion: number; identity: JsonlPhysicalIdentity }>
-    revisions: Array<readonly [string, string]>
+    related: RelatedRevisions
   }> {
     signal?.throwIfAborted()
     await this.ensureRootEncoding()
@@ -1707,19 +1694,25 @@ export class JsonlSessionPersistence extends SessionPersistence {
       SessionId,
       GenerationHeader & { path: string; sourceVersion: number; identity: JsonlPhysicalIdentity }
     >()
-    const revisions: Array<readonly [string, string]> = []
+    const related: RelatedRevisions = { byParent: new Map(), unreadable: [] }
     for (const outcome of headers) {
       if (outcome.status === 'rejected') throw outcome.reason
       const { selected, revision, identity, metadata } = outcome.value
-      revisions.push([selected.sourcePath, revision])
       if (identity === undefined) continue
       if (metadata === undefined) {
+        related.unreadable.push([selected.sourcePath, revision])
         const reportKey = `${selected.sourcePath}:${revision}`
         if (!this.reportedHiddenArtifacts.has(reportKey)) {
           this.reportedHiddenArtifacts.add(reportKey)
           reports.push(`session artifact has no readable header and stays hidden from the session list (raw log: ${selected.sourcePath})`)
         }
         continue
+      }
+      const { origin, parentSession } = metadata.header
+      if (origin === 'subagent' && parentSession !== undefined) {
+        const siblings = related.byParent.get(parentSession)
+        if (siblings === undefined) related.byParent.set(parentSession, [[selected.sourcePath, revision]])
+        else siblings.push([selected.sourcePath, revision])
       }
       const candidate = {
         ...metadata,
@@ -1748,7 +1741,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     })
     this.listedHeaders = listed
     if (changed) this.persistListedHeaders()
-    return { artifacts: [...byId.values()], revisions }
+    return { artifacts: [...byId.values()], related }
   }
 
   /** Write the listed-header cache for the next process; a write failure only costs a re-scan. */

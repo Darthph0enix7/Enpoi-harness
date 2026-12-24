@@ -12,6 +12,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import z from '@deepseek-ai/schemastery'
 import type { Session, SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type SessionPersistence from '@deepseek-ai/dsh-session-persistence'
+import { SessionFormatUnsupportedError, SessionPersistenceCorruptionError } from '@deepseek-ai/dsh-session-persistence'
 import type {
   SessionPersistenceRevision,
   SessionPersistenceSnapshot,
@@ -313,6 +314,8 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
   private _closePromise: Promise<void> | undefined
   private readonly _optionalPersistenceFiber: Fiber
   private _indexPass: Promise<void> | undefined
+  /** Stored logs their backend refused, by the revision that was refused. */
+  private readonly _unreadable = new Map<SessionId, SessionPersistenceRevision>()
   private _indexState: SessionQueryIndexState = { status: 'idle', indexedSessions: 0, skippedSessions: 0, totalSessions: 0 }
   private _indexFailure: SessionQueryError | undefined
   private _indexWaited = false
@@ -371,6 +374,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     if (state.status !== 'ready') {
       throw this._indexingError(state)
     }
+    await this._catchUp(signal)
     return this._serialized(signal, async () => {
       const persistenceBinding = await this._reconcile(signal)
       assertNotAborted(signal)
@@ -459,6 +463,52 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     }
     assertNotAborted(signal)
     return this._indexState
+  }
+
+  /**
+   * Remember a stored log its own backend refuses, so an unchanged file is
+   * neither read again nor able to fail a cross-session search. I/O failures
+   * are not remembered: they may pass.
+   * @returns whether the failure is a property of the stored log itself.
+   */
+  private _rememberUnreadable(id: SessionId, revision: SessionPersistenceRevision, error: unknown): boolean {
+    if (!(error instanceof SessionPersistenceCorruptionError || error instanceof SessionFormatUnsupportedError)) return false
+    if (this._unreadable.get(id) !== revision) {
+      this._unreadable.set(id, revision)
+      this.ctx.logger.warn(`session-search skips unreadable session "${id}": ${errorMessage(error)}`)
+    }
+    return true
+  }
+
+  /**
+   * Index chats that changed since the last search one at a time. The
+   * reconciliation that follows keeps everything it loads in memory until it
+   * commits, so it must only ever find the few that change meanwhile.
+   * @param signal - caller cancellation for reads and writes.
+   */
+  private async _catchUp(signal: AbortSignal | undefined): Promise<void> {
+    const { service, identity } = this._persistenceBinding
+    // After a store swap equal revisions prove nothing; reconciliation decides.
+    if (service === undefined || this._lastPersistenceIdentity !== identity) return
+    let snapshots: Map<SessionId, ObservedPersistedSession>
+    try {
+      snapshots = materializePersistenceSnapshots(await service.list(signal === undefined ? undefined : { signal }))
+    } catch {
+      assertNotAborted(signal)
+      return // Reconciliation reports the listing failure with its own code.
+    }
+    const indexed = new Map((this._requireDb().prepare('SELECT id, revision FROM persisted_sessions').all() as unknown as
+      Array<{ id: string; revision: string }>).map(row => [row.id, row.revision]))
+    for (const [id, entry] of snapshots) {
+      assertNotAborted(signal)
+      if (indexed.get(id) === entry.revision || this._unreadable.get(id) === entry.revision) continue
+      try {
+        await this._indexPersistedSession(id, entry, signal)
+      } catch {
+        assertNotAborted(signal)
+        // Reconciliation retries this chat and owns the reported failure.
+      }
+    }
   }
 
   /** Build the coded indexing rejection with bounded progress in its cause. */
@@ -740,6 +790,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
       loaded = await readColdSessionLog(persistence, sessionId, signal)
     } catch (error: unknown) {
       if (isAbort(error)) throw error
+      this._rememberUnreadable(sessionId, revision, error)
       throw new SessionQueryError(
         `session-search persisted read failed: ${errorMessage(error)}`,
         'SESSION_QUERY_PERSISTENCE_FAILED',
@@ -1006,8 +1057,16 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
             // the live-membership retry below makes the returned observation
             // live-preferred.
             if (initiallyLive.has(entry.header.id) || this.ctx.sessions.get(entry.header.id) !== undefined) continue
+            if (this._unreadable.get(entry.header.id) === entry.revision) continue
             assertNotAborted(signal)
-            const loaded = await readColdSessionLog(persistence, entry.header.id, signal)
+            let loaded
+            try {
+              loaded = await readColdSessionLog(persistence, entry.header.id, signal)
+            } catch (error: unknown) {
+              // One damaged chat must not take search over every other chat down.
+              if (!this._rememberUnreadable(entry.header.id, entry.revision, error)) throw error
+              continue
+            }
             assertNotAborted(signal)
             assertSessionHeadersCompatible(entry.header, loaded.header)
             entry.loaded = observeSession(loaded.header, loaded.inheritedEventCount, loaded.events)

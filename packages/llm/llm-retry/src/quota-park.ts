@@ -1060,6 +1060,8 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
       }
       if (mtimeMs < cutoff) continue
       const result = await readDangling(open, id)
+      // A shutdown mid-read proves nothing about this chat; retry the pass next boot.
+      if (disposed.signal.aborted) return undefined
       if (!result.ok || result.dangling === undefined) continue
       found.push(result.dangling)
     }
@@ -1091,6 +1093,8 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
       const id = entry.sessionId
       if (active.has(id)) continue
       const result = await readDangling(open, id)
+      // A shutdown mid-read must keep the entry for the next boot.
+      if (disposed.signal.aborted) return
       if (!result.ok) {
         // One unreadable chat must not block the others or retry every boot.
         journalRemove(id)

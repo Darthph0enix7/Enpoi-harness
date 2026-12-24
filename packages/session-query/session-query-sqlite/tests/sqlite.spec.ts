@@ -15,6 +15,7 @@ import SessionPersistence, {
   type SessionPersistenceRevision,
   SessionReadOnlyError,
 } from '@deepseek-ai/dsh-session-persistence'
+import { SessionPersistenceCorruptionError } from '@deepseek-ai/dsh-session-persistence'
 import type {
   SessionAccess,
   SessionHandle,
@@ -1222,6 +1223,34 @@ describe('SQLite reconciliation and source lifecycle', () => {
     await persistence.dispose()
   })
 
+  it('keeps searching the other chats when one stored chat cannot be read', async () => {
+    const good = header('readable')
+    const bad = header('unreadable')
+    TestPersistence.reset([
+      { meta: good, events: messageEvents('good needle') },
+      { meta: bad, events: messageEvents('bad needle') },
+    ])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    const open = TestPersistence.prototype.open
+    const opened = vi.spyOn(TestPersistence.prototype, 'open').mockImplementation(function (this: TestPersistence, id, access) {
+      return id === bad.id
+        ? Promise.reject(new SessionPersistenceCorruptionError('stored log is corrupt', { cause: new Error('damage') }))
+        : open.call(this, id, access)
+    })
+    for (let search = 0; search < 2; search += 1) {
+      const page = await ctx.sessionQuery.searchSessions({ query: 'needle' })
+      expect(page.items.map(item => item.header.id)).toEqual([good.id])
+    }
+    // The same damaged file is not read again for every search.
+    expect(opened.mock.calls.filter(([id]) => id === bad.id)).toHaveLength(1)
+    // Once the file changed and is readable again, the next search finds it.
+    opened.mockRestore()
+    TestPersistence.set({ meta: bad, events: messageEvents('bad needle') })
+    const page = await ctx.sessionQuery.searchSessions({ query: 'needle' })
+    expect(page.items.map(item => item.header.id).sort()).toEqual([good.id, bad.id].sort())
+  })
+
   it('recovers on the next search after source and SQLite transaction failures', async () => {
     TestPersistence.reset([{ meta: header('durable'), events: messageEvents('durable needle') }])
     const ctx = await liveContext()
@@ -1944,7 +1973,7 @@ describe('bounded first-search wait semantics', () => {
     TestPersistence.reset([{ meta: durable, events: messageEvents('wait needle') }])
     const ctx = await liveContext({ path: ':memory:', openAt: 'first-search', firstSearchWaitMs: 400 })
     await ctx.plugin(TestPersistence)
-    const release = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<undefined>()
     TestPersistence.listGate = release.promise
     TestPersistence.listStarted = () => { TestPersistence.listStarted = undefined }
 

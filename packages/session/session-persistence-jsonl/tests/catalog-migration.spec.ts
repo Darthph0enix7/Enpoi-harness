@@ -105,6 +105,20 @@ describe.each(['none', 'zstd'] as const)('historical catalog publication (%s)', 
     expect(await revision()).not.toBe(added)
   })
 
+  it('keeps historical revisions independent of unrelated chats', async () => {
+    const f = await fixture()
+    await f.write('child', [f.descriptor], true)
+    const revisions = async () => {
+      const listed = (await f.ctx.sessionPersistence.list()).find(row => row.header.id === f.parent)?.revision
+      return [listed, (await f.ctx.sessionPersistence.stat(f.parent))!.revision]
+    }
+    const first = await revisions()
+    expect(first[0]).toBe(first[1])
+    await f.write('unrelated-old', [])
+    await f.write('unrelated-current', [], false, SESSION_FORMAT_VERSION)
+    expect(await revisions()).toEqual(first)
+  })
+
   it('reports malformed native catalog data without migration terminology', async () => {
     const f = await fixture()
     await f.write(f.parent, [{ type: 'subagent/catalog', seq: 0, time: 1,
