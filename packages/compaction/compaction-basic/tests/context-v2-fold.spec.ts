@@ -12,7 +12,7 @@ import {
   ContextV2Fold,
   collectFoldTurns,
   resolveKeeperRoute,
-  trimAtHardBarriers,
+  splitAtHardBarriers,
   type KeeperChunkResult,
   type KeeperRunner,
 } from '@deepseek-ai/dsh-compaction-basic/src/context-v2-fold.ts'
@@ -569,10 +569,10 @@ describe('context v2 fold controller', () => {
     expect(count()).toBeLessThanOrEqual(1)
   })
 
-  it('keeps the heavier side of a system barrier instead of shrinking to a micro-fold (W59)', () => {
+  it('folds both sides of a system barrier instead of only one (W59)', () => {
     // A step-owned system message inside the planned span cannot be re-appended
-    // at a fold boundary. The barrier must only split the span: the old trim
-    // kept the newest (small) side and silently applied a one-turn fold.
+    // at a fold boundary. The barrier only splits the span; both sides fold in
+    // the same transaction.
     const events = new Map<number, { type: string }>([
       [4, { type: 'system/message' }],
     ])
@@ -595,12 +595,36 @@ describe('context v2 fold controller', () => {
       rawTokens: 4_000,
       projectedTokens: 400,
     }
-    const trimmed = trimAtHardBarriers(fake, span)
-    expect(trimmed).toBeDefined()
-    expect(trimmed?.turns.map(turn => turn.turn)).toEqual([0, 1])
-    expect(trimmed?.rawTokens).toBe(3_000)
-    expect(trimmed?.fromTurn).toBe(0)
-    expect(trimmed?.toTurn).toBe(1)
+    const split = splitAtHardBarriers(fake, span)
+    expect(split.map(part => part.seqs)).toEqual([[1, 2, 3], [5, 6]])
+    expect(split.map(part => part.rawTokens)).toEqual([3_000, 1_000])
+    expect(split.map(part => [part.fromTurn, part.toTurn])).toEqual([[0, 1], [2, 2]])
+  })
+
+  it('keeps a tool result shortened between turns in its own turn, next to its call', () => {
+    const user = (seq: number) => ({ seq, type: 'user/message', time: 0, surfaceOp: 'append', data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'ask' }] } })
+    const call = (seq: number, id: string) => ({ seq, type: 'assistant/message', time: 0, surfaceOp: 'append', data: { message: { role: 'assistant', content: [{ type: 'tool-call', id, name: 'read', arguments: '{}' }], source: { kind: 'model' } } } })
+    const result = (seq: number, id: string, surfaceOp: unknown = 'append') => ({ seq, type: 'tool/result', time: 0, surfaceOp, data: { message: { role: 'tool', toolCallId: id, content: [{ type: 'text', text: 'out' }], source: { kind: 'tool' } } } })
+    const replace = (seq: number) => ({ op: 'replace', startSeq: seq, endSeq: seq })
+    const events = [
+      { seq: 0, type: 'turn/start', time: 0, data: { turn: 1 } },
+      user(1), call(2, 'a'), result(3, 'a'), call(4, 'b'), result(5, 'b'),
+      { seq: 6, type: 'turn/end', time: 0, data: { turn: 1 } },
+      { seq: 7, type: 'turn/start', time: 0, data: { turn: 2 } },
+      user(8),
+      { seq: 9, type: 'turn/end', time: 0, data: { turn: 2 } },
+      // Shortened after turn 2 closed, then shortened once more.
+      result(10, 'a', replace(3)),
+      result(11, 'a', replace(10)),
+    ]
+    const fake = {
+      seq: events.length,
+      surface: { nodes: [1, 2, 11, 4, 5, 8] },
+      eventAt: (seq: number) => events[seq],
+    } as unknown as Session
+    const turns = collectFoldTurns(fake, new Map())
+    expect(turns.map(turn => [turn.turn, turn.nodes.map(node => Number(node.seq))]))
+      .toEqual([[1, [1, 2, 11, 4, 5]], [2, [8]]])
   })
 
   it('does not fold when the fixed-layer floor leaves no reachable target', async () => {
@@ -1488,9 +1512,10 @@ describe('context v2 fold W122 regressions', () => {
       rawTokens: 4_000,
       projectedTokens: 400,
     }
-    const trimmed = trimAtHardBarriers(fake, span)
-    expect(trimmed?.turns.map(turn => turn.turn)).toEqual([0, 1, 2])
-    expect(trimmed?.rawTokens).toBe(4_000)
+    const split = splitAtHardBarriers(fake, span)
+    expect(split).toHaveLength(1)
+    expect(split[0]?.turns.map(turn => turn.turn)).toEqual([0, 1, 2])
+    expect(split[0]?.rawTokens).toBe(4_000)
   })
 
   it('does not re-append one-off optimizer notices or turn digests after a fold', async () => {

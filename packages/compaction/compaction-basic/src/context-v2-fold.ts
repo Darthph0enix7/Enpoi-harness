@@ -619,7 +619,12 @@ export function collectFoldTurns(
   for (let seq = 0; seq < session.seq; seq += 1) {
     const event = session.eventAt(seq as SessionSeq)
     if (event === undefined) continue
-    if (current !== undefined) seqTurn.set(seq, current)
+    // A replacement belongs to the turn it replaced, also when a later
+    // replacement cites this one.
+    const seqOwner = (event as { surfaceOp?: { op?: unknown } }).surfaceOp?.op === 'replace'
+      ? ownerTurnOf(event) ?? current
+      : current
+    if (seqOwner !== undefined) seqTurn.set(seq, seqOwner)
     if (event.type === 'turn/start') {
       current = event.data.turn
       lastTurn = current
@@ -649,6 +654,14 @@ export function collectFoldTurns(
       continue
     }
     if (!surface.has(event.seq) || lastTurn === undefined) continue
+    // Maintenance shortens old results between turns. They stay ordinary
+    // history of their own turn; leaving them out made each one split the fold.
+    if (event.type === 'tool/result') {
+      const owner = seqOwner ?? lastTurn
+      ensure(owner)
+      attachNode(owner, event)
+      continue
+    }
     if (event.type !== 'user/message') continue
     const sourceKind = event.data.source.kind
     if (sourceKind === undefined) continue
@@ -665,9 +678,13 @@ export function collectFoldTurns(
     attachNode(owner, event)
   }
 
+  // Replacements carry newer seqs at older positions; keep surface order so a
+  // call stays next to its result.
+  const position = new Map(session.surface.nodes.map((seq, index) => [Number(seq), index]))
+  const positionOf = (node: FoldNode): number => position.get(Number(node.seq)) ?? 0
   const turns: FoldTurn[] = []
   for (const turn of turnOrder) {
-    const nodes = turnNodes.get(turn) ?? []
+    const nodes = (turnNodes.get(turn) ?? []).sort((left, right) => positionOf(left) - positionOf(right))
     if (nodes.length === 0) continue
     const startedAt = startAt.get(turn)
     const endedAt = endAt.get(turn)
@@ -901,18 +918,16 @@ function renderMergedCompartment(merged: MergedCompartment): string {
 }
 
 /**
- * Trim a planned span at surface nodes that cannot be safely re-appended
+ * Split a planned span at surface nodes that cannot be safely re-appended
  * (system messages). User/developer live nodes stay inside the span and are
  * shadowed in lineage then re-appended by `applyNow`, so the compartment keeps
  * every folded U verbatim.
  *
- * A system head inside the planned range splits it into independent safe
- * segments. The old code kept only the *newest* segment, silently shrinking a
- * large planned fold to a one-turn micro-fold (W59). Keep the heaviest
- * contiguous segment instead, so the fold still reclaims as much as the
- * barrier allows; the next fold can continue with the remaining side.
+ * A system message inside the planned range splits it into independent safe
+ * segments. Every segment is folded in the same transaction: keeping only one
+ * left most of the planned history in place.
  */
-export function trimAtHardBarriers(session: Session, span: FoldSpan): FoldSpan | undefined {
+export function splitAtHardBarriers(session: Session, span: FoldSpan): FoldSpan[] {
   const from = Number(span.fromSeq)
   const to = Number(span.toSeq)
   const inSpan = new Set(span.seqs.map(seq => Number(seq)))
@@ -929,11 +944,7 @@ export function trimAtHardBarriers(session: Session, span: FoldSpan): FoldSpan |
   const range = startIndex >= 0 && endIndex >= startIndex
     ? surface.slice(startIndex, endIndex + 1)
     : surface.filter(seq => seq >= from && seq <= to)
-  if (range.length === 0) return undefined
-  const nodeTokens = new Map<number, number>()
-  for (const turn of span.turns) {
-    for (const node of turn.nodes) nodeTokens.set(Number(node.seq), node.tokens)
-  }
+  if (range.length === 0) return []
   /**
    * Section names each live (non-empty) system-message node updates, and
    * whether it is a full prompt reset. A later system message touching the
@@ -987,28 +998,18 @@ export function trimAtHardBarriers(session: Session, span: FoldSpan): FoldSpan |
     }
     return true
   }
-  let segments: number[][] = [[]]
+  const segments: number[][] = [[]]
   for (const seq of range) {
-    if (blocks(seq)) {
-      segments.push([])
-      continue
-    }
-    segments[segments.length - 1]?.push(seq)
+    if (blocks(seq)) segments.push([])
+    else segments[segments.length - 1]?.push(seq)
   }
-  segments = segments.filter(segment => segment.length > 0)
-  if (segments.length === 0) return undefined
-  const firstSegment = segments[0]
-  if (firstSegment === undefined) return undefined
-  let best = firstSegment
-  let bestTokens = best.reduce((sum, seq) => sum + (nodeTokens.get(seq) ?? 0), 0)
-  for (const segment of segments.slice(1)) {
-    const tokens = segment.reduce((sum, seq) => sum + (nodeTokens.get(seq) ?? 0), 0)
-    if (tokens > bestTokens) {
-      best = segment
-      bestTokens = tokens
-    }
-  }
-  const kept = new Set(best)
+  return segments
+    .map(segment => segmentSpan(span, surface, new Set(segment)))
+    .filter((segment): segment is FoldSpan => segment !== undefined)
+}
+
+/** The part of a planned span that lies inside one contiguous surface segment. */
+function segmentSpan(span: FoldSpan, surface: readonly number[], kept: ReadonlySet<number>): FoldSpan | undefined {
   const turns = span.turns
     .map(turn => ({ ...turn, nodes: turn.nodes.filter(node => kept.has(Number(node.seq))) }))
     .filter(turn => turn.nodes.length > 0)
@@ -1667,8 +1668,7 @@ export class ContextV2Fold {
       overheadTokens: fixedTokens,
     })
     const plannedSpans = (plan.spans ?? (plan.span === undefined ? [] : [plan.span]))
-      .map(candidate => trimAtHardBarriers(session, candidate))
-      .filter((candidate): candidate is FoldSpan => candidate !== undefined && candidate.turns.length > 0)
+      .flatMap(candidate => splitAtHardBarriers(session, candidate))
     const span = combineSpans(plannedSpans)
     if (span === undefined || plannedSpans.length === 0) return false
     const planMeta: FoldPlanMeta = {
@@ -2060,8 +2060,7 @@ export class ContextV2Fold {
         overheadTokens: fixedTokens,
       })
       const plannedSpans = (plan.spans ?? (plan.span === undefined ? [] : [plan.span]))
-        .map(candidate => trimAtHardBarriers(session, candidate))
-        .filter((candidate): candidate is FoldSpan => candidate !== undefined && candidate.turns.length > 0)
+        .flatMap(candidate => splitAtHardBarriers(session, candidate))
       const span = combineSpans(plannedSpans)
       if (span === undefined) return false
       runtime.planMeta = {
@@ -3296,8 +3295,7 @@ export class ContextV2Fold {
       overheadTokens: fixedTokens,
     })
     const plannedSpans = (plan.spans ?? (plan.span === undefined ? [] : [plan.span]))
-      .map(candidate => trimAtHardBarriers(session, candidate))
-      .filter((candidate): candidate is FoldSpan => candidate !== undefined && candidate.turns.length > 0)
+      .flatMap(candidate => splitAtHardBarriers(session, candidate))
     const span = combineSpans(plannedSpans)
     if (span === undefined || plannedSpans.length === 0) return undefined
     runtime.planMeta = {
