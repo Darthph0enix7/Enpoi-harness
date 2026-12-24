@@ -76,6 +76,34 @@ interface PreparedEntry {
   readonly repairNotice?: SessionRepairNoticeView
   /** Active observation leases; a pinned entry (`refs > 0`) is never evicted. */
   refs: number
+  /** Cached projection cut and the registry registration epoch that produced it. */
+  projections?: { readonly epoch: number; readonly snapshot: ProjectionSnapshot | undefined } | undefined
+  /** In-flight projection computation shared by concurrent readers. */
+  projectionFlight?: ProjectionFlight | undefined
+}
+
+/** One shared asynchronous operation with per-caller abort and shared cancellation. */
+interface SharedFlight<T> {
+  readonly promise: Promise<T>
+  readonly controller: AbortController
+  waiters: number
+  settled: boolean
+}
+
+/** One shared projection computation for a prepared entry at a registration epoch. */
+interface ProjectionFlight extends SharedFlight<ProjectionSnapshot | undefined> {
+  readonly epoch: number
+}
+
+/** Result of one shared cold load: a prepared entry or a live Session that attached. */
+type LoadResult =
+  | { readonly kind: 'entry'; readonly entry: PreparedEntry }
+  | { readonly kind: 'live' }
+
+/** One shared cold load for a persistence identity, session id, and revision. */
+interface InFlightLoad extends SharedFlight<LoadResult> {
+  readonly persistenceIdentity: symbol
+  readonly revision: SessionPersistenceRevision
 }
 
 /**
@@ -90,6 +118,7 @@ interface PreparedEntry {
  */
 export class SessionObservationReader {
   private readonly cache = new Map<SessionId, PreparedEntry>()
+  private readonly inflight = new Map<SessionId, InFlightLoad>()
 
   /**
    * @param ctx - context carrying Session and optional persistence/projection services.
@@ -98,7 +127,13 @@ export class SessionObservationReader {
   constructor(
     private readonly ctx: Context,
     private readonly cacheCapacity: number = SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE,
-  ) {}
+  ) {
+    ctx.effect(() => ctx.on('session/created', (session: Session) => {
+      // A live Session is the fresher copy; drop the prepared duplicate while
+      // active leases keep their own entry reference.
+      this.cache.delete(session.id)
+    }), 'sessionObservationReader.liveSession')
+  }
 
   /**
    * Observe one live-preferred Session and retain a cold preparation until disposal.
@@ -130,53 +165,29 @@ export class SessionObservationReader {
       }
       let entry = this.cachedEntry(persistence.identity, sessionId, snapshot.revision)
       if (entry === undefined) {
-        const loaded = await this.loadSource(persistence, sessionId, signal)
+        const result = await this.joinLoad(persistence, sessionId, snapshot.revision, signal)
         throwIfObservationAborted(signal)
+        if (result.kind === 'live') continue
+        entry = result.entry
         const attached = sessions.get(sessionId)
         if (attached !== undefined) return this.live(attached, projectionMode)
-        // The handle marks persisted events as adoptable; synthetic closers
-        // are owned by this read, so the combined seed needs no copy.
-        const seed = loaded.events
-        let session: Session
+      }
+
+      let projections: ProjectionSnapshot | undefined
+      if (projectionMode !== 'none') {
         try {
-          session = sessions.prepare(sessionId, {
-            seed,
-            meta: structuredClone(loaded.header),
-            inheritedEventCount: loaded.inheritedEventCount,
-            eventState: loaded.eventState,
-          })
+          projections = await this.preparedProjections(entry, signal)
         } catch (error: unknown) {
-          // The store rejects an id with a live owner: that owner is the
-          // fresher source, so retry the live path. Any other rejection means
-          // the stored log failed restore validation.
-          if (sessions.get(sessionId) !== undefined) continue
+          throwIfObservationAborted(signal)
           throw new SessionQueryError(
-            `stored session "${sessionId}" is corrupt: ${errorMessage(error)}`,
+            `failed to project session "${sessionId}": ${errorMessage(error)}`,
             'SESSION_QUERY_CORRUPT_SESSION',
             { cause: error },
           )
         }
-        entry = {
-          persistedEventCount: loaded.persistedEventCount,
-          persistenceIdentity: persistence.identity,
-          revision: snapshot.revision,
-          session,
-          events: Object.freeze(seed),
-          ...(loaded.repairNotice === undefined ? {} : { repairNotice: loaded.repairNotice }),
-          refs: 0,
-        }
-        this.store(sessionId, entry)
-      }
-
-      let projections: ProjectionSnapshot | undefined
-      try {
-        projections = projectionMode === 'none' ? undefined : this.preparedProjections(entry)
-      } catch (error: unknown) {
-        throw new SessionQueryError(
-          `failed to project session "${sessionId}": ${errorMessage(error)}`,
-          'SESSION_QUERY_CORRUPT_SESSION',
-          { cause: error },
-        )
+        throwIfObservationAborted(signal)
+        const attachedAfterProjection = sessions.get(sessionId)
+        if (attachedAfterProjection !== undefined) return this.live(attachedAfterProjection, projectionMode)
       }
       return this.preparedLease(sessionId, entry, projections)
     }
@@ -206,18 +217,134 @@ export class SessionObservationReader {
     return snapshot
   }
 
-  /** Read the complete balanced cold log, mapping backend failures to the query taxonomy. */
-  private async loadSource(
+  /** Join or start the shared cold load for one persistence identity, id, and revision. */
+  private async joinLoad(
     persistence: SessionPersistence,
     sessionId: SessionId,
+    revision: SessionPersistenceRevision,
     signal: AbortSignal | undefined,
-  ): Promise<ColdSessionLog> {
+  ): Promise<LoadResult> {
+    let flight = this.inflight.get(sessionId)
+    if (flight === undefined || flight.persistenceIdentity !== persistence.identity || flight.revision !== revision) {
+      flight = this.startLoad(persistence, sessionId, revision)
+    }
+    return this.awaitSharedFlight(flight, signal)
+  }
+
+  /** Start one shared cold load and publish it until it settles. */
+  private startLoad(
+    persistence: SessionPersistence,
+    sessionId: SessionId,
+    revision: SessionPersistenceRevision,
+  ): InFlightLoad {
+    const controller = new AbortController()
+    const promise = this.loadEntry(persistence, sessionId, revision, controller.signal)
+    const flight: InFlightLoad = {
+      persistenceIdentity: persistence.identity,
+      revision,
+      promise,
+      controller,
+      waiters: 0,
+      settled: false,
+    }
+    const settle = (): void => {
+      flight.settled = true
+      if (this.inflight.get(sessionId) === flight) this.inflight.delete(sessionId)
+    }
+    void promise.then(settle, settle)
+    this.inflight.set(sessionId, flight)
+    return flight
+  }
+
+  /** Read the complete balanced cold log and prepare its unpublished Session. */
+  private async loadEntry(
+    persistence: SessionPersistence,
+    sessionId: SessionId,
+    revision: SessionPersistenceRevision,
+    signal: AbortSignal,
+  ): Promise<LoadResult> {
+    const sessions = this.ctx.get('sessions') as typeof this.ctx.sessions | undefined
+    if (sessions === undefined) throw notFound(sessionId)
+    let loaded: ColdSessionLog
     try {
-      return await readColdSessionLog(persistence, sessionId, signal)
+      loaded = await readColdSessionLog(persistence, sessionId, signal)
     } catch (error: unknown) {
-      throwIfObservationAborted(signal)
+      if (signal.aborted) throw abortError(signal)
       throw mapPersistenceFailure(sessionId, error)
     }
+    if (signal.aborted) throw abortError(signal)
+    const attached = sessions.get(sessionId)
+    if (attached !== undefined) return { kind: 'live' }
+    // The handle marks persisted events as adoptable; synthetic closers
+    // are owned by this read, so the combined seed needs no copy.
+    const seed = loaded.events
+    let session: Session
+    try {
+      session = sessions.prepare(sessionId, {
+        seed,
+        meta: structuredClone(loaded.header),
+        inheritedEventCount: loaded.inheritedEventCount,
+        eventState: loaded.eventState,
+      })
+    } catch (error: unknown) {
+      // The store rejects an id with a live owner: that owner is the
+      // fresher source, so retry the live path. Any other rejection means
+      // the stored log failed restore validation.
+      if (sessions.get(sessionId) !== undefined) return { kind: 'live' }
+      throw new SessionQueryError(
+        `stored session "${sessionId}" is corrupt: ${errorMessage(error)}`,
+        'SESSION_QUERY_CORRUPT_SESSION',
+        { cause: error },
+      )
+    }
+    const entry: PreparedEntry = {
+      persistedEventCount: loaded.persistedEventCount,
+      persistenceIdentity: persistence.identity,
+      revision,
+      session,
+      events: Object.freeze(seed),
+      ...(loaded.repairNotice === undefined ? {} : { repairNotice: loaded.repairNotice }),
+      refs: 0,
+    }
+    this.store(sessionId, entry)
+    return { kind: 'entry', entry }
+  }
+
+  /** Wait for one shared operation, rejecting only this caller on its own abort. */
+  private awaitSharedFlight<T>(flight: SharedFlight<T>, signal: AbortSignal | undefined): Promise<T> {
+    flight.waiters += 1
+    return new Promise<T>((resolve, reject) => {
+      let settled = false
+      const cleanup = (): void => {
+        if (settled) return
+        settled = true
+        signal?.removeEventListener('abort', onAbort)
+        flight.waiters -= 1
+      }
+      const onAbort = (): void => {
+        if (settled) return
+        cleanup()
+        if (flight.waiters === 0 && !flight.settled) flight.controller.abort(signal?.reason)
+        reject(observationAbortedError(signal))
+      }
+      if (signal?.aborted === true) {
+        onAbort()
+        return
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
+      flight.promise.then(
+        (value) => {
+          if (settled) return
+          cleanup()
+          resolve(value)
+        },
+        (error: unknown) => {
+          if (settled) return
+          cleanup()
+          reject(error)
+        },
+      )
+    })
   }
 
   /** Return a still-valid cached entry and mark it most recently used. */
@@ -337,23 +464,77 @@ export class SessionObservationReader {
     return lease()
   }
 
-  private preparedProjections(entry: PreparedEntry): ProjectionSnapshot | undefined {
-    const registry = this.ctx.get('sessionProjections')
-    if (registry === undefined) return undefined
-    const cache = this.ctx.get('sessionProjectionCache')
-    return cache === undefined
-      ? registry.hydrate(entry.session, {}, entry.events, SessionLogOffset(0))
-      : cache.hydratePrepared(entry.session, entry.events)
+  /** Compute or reuse one prepared entry's projection cut for the current registration epoch. */
+  private async preparedProjections(
+    entry: PreparedEntry,
+    signal: AbortSignal | undefined,
+  ): Promise<ProjectionSnapshot | undefined> {
+    for (;;) {
+      throwIfObservationAborted(signal)
+      const registry = this.ctx.get('sessionProjections')
+      if (registry === undefined) return undefined
+      const epoch = registry.registrationEpoch
+      if (entry.projections?.epoch === epoch) return entry.projections.snapshot
+      let flight = entry.projectionFlight
+      if (flight === undefined || flight.epoch !== epoch) {
+        flight = this.startProjectionFlight(entry, epoch)
+      }
+      const snapshot = await this.awaitSharedFlight(flight, signal)
+      throwIfObservationAborted(signal)
+      const current = this.ctx.get('sessionProjections')
+      if (current === undefined) return undefined
+      if (current.registrationEpoch !== epoch) continue
+      return snapshot
+    }
   }
+
+  /** Start one shared projection computation for a prepared entry at a registration epoch. */
+  private startProjectionFlight(entry: PreparedEntry, epoch: number): ProjectionFlight {
+    const controller = new AbortController()
+    const registry = this.ctx.get('sessionProjections')
+    const cache = this.ctx.get('sessionProjectionCache')
+    const promise = (async (): Promise<ProjectionSnapshot | undefined> => {
+      if (registry === undefined) return undefined
+      return cache === undefined
+        ? await registry.hydrateAsync(entry.session, {}, entry.events, SessionLogOffset(0), controller.signal)
+        : await cache.hydratePreparedAsync(entry.session, entry.events, controller.signal)
+    })()
+    const flight: ProjectionFlight = { epoch, promise, controller, waiters: 0, settled: false }
+    const settle = (): void => {
+      flight.settled = true
+      if (entry.projectionFlight === flight) entry.projectionFlight = undefined
+    }
+    void promise.then(
+      (snapshot) => {
+        settle()
+        const current = this.ctx.get('sessionProjections')
+        if (current?.registrationEpoch === epoch) {
+          entry.projections = { epoch, snapshot }
+        }
+      },
+      () => { settle() },
+    )
+    entry.projectionFlight = flight
+    return flight
+  }
+
+}
+
+function observationAbortedError(signal: AbortSignal | undefined): SessionQueryError {
+  return new SessionQueryError(
+    'session observation was aborted',
+    'SESSION_QUERY_ABORTED',
+    { cause: signal?.reason },
+  )
 }
 
 function throwIfObservationAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted !== true) return
-  throw new SessionQueryError(
-    'session observation was aborted',
-    'SESSION_QUERY_ABORTED',
-    { cause: signal.reason },
-  )
+  throw observationAbortedError(signal)
+}
+
+function abortError(signal: AbortSignal): unknown {
+  return signal.reason ?? new Error('session observation was aborted')
 }
 
 function mapPersistenceFailure(sessionId: SessionId, error: unknown): SessionQueryError {

@@ -308,6 +308,44 @@ export class SessionProjectionCache extends Service {
   }
 
   /**
+   * Asynchronous {@link hydratePrepared} for prepared Sessions: yields to the
+   * event loop about every 15 ms while folding and honors `signal`. The cache
+   * seeds matching rows; a malformed or unusable row retries from the exact
+   * log at seq 0, exactly like the synchronous call.
+   * @param session - exact unpublished Session retained by persistence.
+   * @param events - exact logical event prefix represented by the observation.
+   * @param signal - optional cancellation observed between fold chunks.
+   * @returns all projection values at the event cut.
+   */
+  async hydratePreparedAsync(
+    session: Session,
+    events: readonly SessionEvent[],
+    signal?: AbortSignal,
+  ): Promise<ProjectionSnapshot> {
+    const record = this.recordFor(
+      session.id,
+      identityOf(session.header, session.inheritedEventCount),
+    )
+    if (record === undefined) {
+      return this.ctx.sessionProjections.hydrateAsync(session, {}, events, SessionLogOffset(0), signal)
+    }
+    try {
+      return await this.ctx.sessionProjections.hydrateAsync(
+        session,
+        record.rows,
+        events,
+        SessionLogOffset(0),
+        signal,
+      )
+    } catch (error: unknown) {
+      if (signal?.aborted === true) throw error
+      // Cached rows are disposable derived data. Retry from the exact log so a
+      // stale schema cannot make a valid Session unreadable.
+      return this.ctx.sessionProjections.hydrateAsync(session, {}, events, SessionLogOffset(0), signal)
+    }
+  }
+
+  /**
    * Durably checkpoint one live session NOW (all mandatory points call
    * this; tests and carriers may too). The registry cut is snapshotted at
    * this boundary (states are live references), then the session's record is
