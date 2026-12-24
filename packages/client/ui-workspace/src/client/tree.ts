@@ -437,16 +437,25 @@ function groupByWorkspace(
       members.push(summary)
     }
     // The archived-only view lists archives, not the Workspace inventory, so
-    // a Workspace without archived Sessions contributes no group.
-    if (archivedFilter === 'only' && members.length === 0) continue
+    // a Workspace without archived Sessions contributes no group. With scoped
+    // Host windows, keep it until its window proves the filter has no rows so
+    // an older archived page can still be requested.
+    if (archivedFilter === 'only' && members.length === 0) {
+      const windowState = list.workspaceWindows?.[workspace.workspaceId]
+      const keepForWindow = list.workspaceWindows !== undefined
+        && (windowState === undefined || windowState.archived !== 'only'
+          || windowState.total === undefined || windowState.total > 0)
+      if (!keepForWindow) continue
+    }
     // The Host root-cwd aggregate makes the header count truthful for the
     // Sessions that display-attach to this Workspace (a large `adam` root) even
     // before their rows page in; `max` avoids double-counting the loaded set.
     const rootAggregate = cwdCounts?.[folderPath(workspace.path)]
+    const windowTotal = list.workspaceWindows?.[workspace.workspaceId]?.total
     const group = buildGroup(
       workspace.workspaceId, workspace.workspaceId, workspace.path,
       Date.parse(workspace.createdAt), workspace.title, members,
-      rootAggregate === undefined ? undefined : Math.max(rootAggregate, members.length),
+      windowTotal ?? (rootAggregate === undefined ? undefined : Math.max(rootAggregate, members.length)),
     )
     groups.push(group)
     groupByPath.set(folderPath(workspace.path), group)
@@ -488,7 +497,8 @@ function groupByWorkspace(
     aggregate += count
   }
   const cwdless = other.reduce((sum, session) => sum + (session.cwd === undefined || session.cwd === '' ? 1 : 0), 0)
-  if (other.length > 0 || aggregate > 0) {
+  const otherWindowTotal = list.workspaceWindows?.[UNGROUPED_KEY]?.total
+  if (other.length > 0 || aggregate > 0 || otherWindowTotal !== undefined) {
     groups.push(buildGroup(
       UNGROUPED_KEY,
       undefined,
@@ -496,7 +506,7 @@ function groupByWorkspace(
       undefined,
       '',
       orderedUngrouped(other, ungroupedOrder, list.byId),
-      Math.max(aggregate + cwdless, other.length),
+      otherWindowTotal ?? Math.max(aggregate + cwdless, other.length),
     ))
   }
   return groups

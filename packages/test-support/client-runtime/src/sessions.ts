@@ -321,7 +321,7 @@ export class TestSessions implements ISessions {
   /** Calls observed on the service-level face, newest last. */
   readonly calls: {
     method: 'create' | 'setSubagentCatalogOpen' | 'refreshSubagents' | 'refreshProjections' | 'refresh' | 'loadMore'
-      | 'loadWorkspace' | 'search' | 'requestSnapshot' | 'fork'
+      | 'loadWorkspace' | 'loadUngrouped' | 'search' | 'requestSnapshot' | 'fork'
       | 'selectModel' | 'revert' | 'revertRestore' | 'revertIterations' | 'revertIterationRestore' | 'resolveFileConflict' | 'delete'
     args: unknown[]
   }[] = []
@@ -673,8 +673,14 @@ export class TestSessions implements ISessions {
   }
 
   /** Record a Workspace-scoped pull; fixture callers publish list state explicitly. */
-  loadWorkspace(workspaceId: WorkspaceId): Promise<void> {
-    this.calls.push({ method: 'loadWorkspace', args: [workspaceId] })
+  loadWorkspace(workspaceId: WorkspaceId, options?: { archived?: 'include' | 'exclude' | 'only'; nonBlank?: boolean }): Promise<void> {
+    this.calls.push({ method: 'loadWorkspace', args: options === undefined ? [workspaceId] : [workspaceId, options] })
+    return Promise.resolve()
+  }
+
+  /** Record an Ungrouped scoped pull; fixture callers publish list state explicitly. */
+  loadUngrouped(options?: { archived?: 'include' | 'exclude' | 'only'; nonBlank?: boolean }): Promise<void> {
+    this.calls.push({ method: 'loadUngrouped', args: options === undefined ? [] : [options] })
     return Promise.resolve()
   }
 

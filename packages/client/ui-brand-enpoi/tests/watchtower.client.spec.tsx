@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, screen, cleanup, fireEvent } from '@testing-library/react'
-import { WatchtowerView } from '../src/client/WatchtowerView.tsx'
+import { WatchtowerView, type WatchtowerViewProps } from '../src/client/WatchtowerView.tsx'
 import { TheMarkTaskCard } from '../src/client/TheMarkTaskCard.tsx'
 import { TheMarkTaskCardAdapter } from '../src/client/TheMarkTaskCardAdapter.tsx'
 import { useDisclosure } from '@deepseek-ai/dsh-client-ui-chat/src/client/chat/use-disclosure.ts'
@@ -161,6 +161,58 @@ describe('Enpoi Harness UI — Watchtower & TheMarkTaskCard', () => {
     )
     await vi.waitFor(() => { expect(screen.getByText('FALLBACK-KEEPER')).toBeTruthy() })
     expect(screen.getByText('source deterministic')).toBeTruthy()
+    vi.unstubAllGlobals()
+  })
+
+  it('falls back to a direct projections read for livingBrief as well as keeperBlock', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.includes('session/projections')) {
+        return {
+          ok: true,
+          json: async () => ({
+            result: {
+              ok: true,
+              value: {
+                kind: 'sequenced',
+                values: {
+                  keeperBlock: {
+                    block: { version: 3, text: '## Current state\n- FALLBACK-KEEPER-AND-BRIEF', createdAt: 1, source: 'keeper' },
+                    compartments: [],
+                  },
+                  livingBrief: {
+                    asOfSeq: 42,
+                    freshness: 'live',
+                    prose: { text: 'GOAL:\n- fallback prose goal' },
+                    decisions: [{ text: 'fallback decision' }],
+                    blockers: [{ text: 'fallback blocker' }],
+                    filesTouched: ['src/fallback.ts'],
+                  },
+                },
+              },
+            },
+          }),
+        }
+      }
+      if (url.includes('enpoiWhiteboard/read')) {
+        return { ok: true, json: async () => ({ result: { ok: true, value: { ok: true, text: '', version: 0, tokens: 0, budget: 0, overBudget: false, migrated: false, updatedAt: 0 } } }) }
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          result: { ok: true, value: { namespaces: [{ ns: 'enpoi-orchestration', value: { parameters: { context: { engine: 'v2' } } } }] } },
+        }),
+      }
+    }))
+    render(
+      <WatchtowerView t={brandT}
+        sessionId="session-persisted-brief"
+        useSession={selector => selector({ displayTitle: 'Persisted Brief', sessionId: 'session-persisted-brief' })}
+        useProjection={(() => undefined) as NonNullable<WatchtowerViewProps['useProjection']>}
+      />,
+    )
+    await vi.waitFor(() => { expect(screen.getByText('FALLBACK-KEEPER-AND-BRIEF')).toBeTruthy() })
+    expect(screen.getByText('· seq 42')).toBeTruthy()
+    expect(screen.getByText(/Keeper · Live/)).toBeTruthy()
     vi.unstubAllGlobals()
   })
 

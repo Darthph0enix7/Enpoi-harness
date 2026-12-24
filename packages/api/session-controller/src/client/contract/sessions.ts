@@ -13,6 +13,7 @@ import type { AgentContext } from '../scope.ts'
 import type { SessionSearchResultItem } from '../sessions/manager.ts'
 import type { SessionBinding, SessionListState } from '../sessions/service.ts'
 import type {
+  SessionGroupWindowOptions,
   SessionIterationGroup,
   SessionRequestSnapshotRequest,
   SessionRequestSnapshotValue,
@@ -142,12 +143,19 @@ export interface ISessions {
    */
   loadMore(): Promise<void>
   /**
-   * Pull one Workspace-scoped Host list page (newest root Sessions, its own
-   * cursor), reusing an in-flight pull and retrying a failed page.
+   * Pull one Workspace-scoped Host list page (newest matching root Sessions,
+   * its own cursor), reusing an in-flight pull and retrying a failed page.
    * @param workspaceId - Workspace whose scoped rows are needed.
+   * @param options - archive visibility and blank filtering for this window.
    * @returns completion of the current or newly started Workspace pull.
    */
-  loadWorkspace(workspaceId: WorkspaceId): Promise<void>
+  loadWorkspace(workspaceId: WorkspaceId, options?: SessionGroupWindowOptions): Promise<void>
+  /**
+   * Pull one Ungrouped ("Other sessions") scoped Host list page.
+   * @param options - archive visibility and blank filtering for this window.
+   * @returns completion of the current or newly started Ungrouped pull.
+   */
+  loadUngrouped(options?: SessionGroupWindowOptions): Promise<void>
   /**
    * Search the Host's visible Session metadata and content. Results stay
    * request-local; the list snapshot remains the metadata authority.

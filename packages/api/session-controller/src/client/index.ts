@@ -84,6 +84,8 @@ export type {
   SessionIterationEdge,
   SessionIterationGroup,
   SessionIterationVariant,
+  SessionGroupWindowOptions,
+  SessionListArchivedFilter,
   SessionRevertShadowRange,
   SessionRevertValue,
   SessionSearchScope,

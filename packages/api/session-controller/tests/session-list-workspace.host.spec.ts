@@ -84,7 +84,7 @@ describe('session.list workspace scope', () => {
     })
     if (!first.ok) throw new Error('quiet first page failed')
     expect(first.value.items.map(item => item.sessionId)).toEqual(['quiet-4', 'quiet-3'])
-    expect(first.value.nextCursor).toBe('2')
+    expect(first.value.nextCursor).toMatch(/^w:/u)
     expect(first.value.cwdCounts).toEqual({ '/proj/busy': 5, '/proj/quiet': 4 })
 
     const nextCursor = first.value.nextCursor as string
@@ -116,13 +116,13 @@ describe('session.list workspace scope', () => {
     const first = await remote.list({ workspaceId: 'ws-adam' as WorkspaceId, rootsOnly: true, limit: 2 })
     if (!first.ok) throw new Error('adam first page failed')
     expect(first.value.items.map(item => item.sessionId)).toEqual(['root-6', 'root-5'])
-    expect(first.value.nextCursor).toBe('2')
+    expect(first.value.nextCursor).toMatch(/^w:/u)
 
     const second = await remote.list({
       workspaceId: 'ws-adam' as WorkspaceId,
       rootsOnly: true,
       limit: 2,
-      cursor: '2',
+      ...(first.value.nextCursor === undefined ? {} : { cursor: first.value.nextCursor }),
     })
     if (!second.ok) throw new Error('adam second page failed')
     expect(second.value.items.map(item => item.sessionId)).toEqual(['root-4', 'root-3'])

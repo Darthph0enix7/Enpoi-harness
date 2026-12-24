@@ -14,6 +14,7 @@ import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { titleProjectionDefinition } from '@deepseek-ai/dsh-session-title'
 import {
   SessionQueryEngine,
+  SessionQueryError,
   type SessionSearchHit,
   type SessionSearchRequest,
 } from '@deepseek-ai/dsh-session-query'
@@ -206,6 +207,18 @@ describe('session.search metadata matches', () => {
     const both = await remote.search({ query: 'report' }, new AbortController().signal)
     if (!both.ok) throw new Error('combined search failed')
     expect(both.value.items.map(item => item.sessionId)).toEqual([sid('other')])
+    await ctx.fiber.dispose()
+  })
+
+  it('reports a building content index with its own code instead of a generic failure', async () => {
+    const { ctx, remote } = await harness(async () => {
+      throw new SessionQueryError('session search index is building; retry shortly', 'SESSION_QUERY_INDEXING')
+    })
+    const response = await remote.search({ query: 'zephyr', scope: 'content' }, new AbortController().signal)
+    expect(response).toMatchObject({
+      ok: false,
+      error: { code: 'session/search-indexing' },
+    })
     await ctx.fiber.dispose()
   })
 

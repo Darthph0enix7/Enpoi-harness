@@ -9,6 +9,8 @@ import type {
   SessionControlFrame,
   SessionIterationGroup,
   SessionProjectionHints,
+  SessionGroupWindowOptions,
+  SessionListArchivedFilter,
   SessionRenameValue,
   SessionRequestId,
   SessionSearchScope,
@@ -146,23 +148,36 @@ export interface SessionSearchResultSummary {
 /** Lifecycle of one Workspace-scoped list window requested by the browser. */
 export type SessionWorkspaceWindowPhase = 'idle' | 'loading' | 'ready' | 'error'
 
-/** Immutable state of one Workspace's scoped list window. */
+/** Immutable state of one scoped group window (a Workspace or the Other group). */
 export interface SessionWorkspaceWindow {
   readonly phase: SessionWorkspaceWindowPhase
-  /** Whether the Host reported older rows in this Workspace beyond its loaded page. */
+  /** Whether the Host reported older rows in this scope beyond its loaded page. */
   readonly hasMore: boolean
-  /** Failure from the latest Workspace page pull, kept until a retry succeeds. */
+  /** Failure from the latest scoped page pull, kept until a retry succeeds. */
   readonly error: RemoteFailure | null
+  /** Archive-set filter requested for this window. */
+  readonly archived: SessionListArchivedFilter
+  /** Whether blank placeholder rows were excluded before pagination. */
+  readonly nonBlank: boolean
+  /** Exact Host total for the requested scope and filters, when reported. */
+  readonly total?: number
 }
 
-/** Window state of one Workspace's scoped list request. */
+/** Window state of one scoped group list request. */
 interface WorkspaceWindowRecord {
+  readonly key: string
+  readonly queryKey: string
+  archived: SessionListArchivedFilter
+  nonBlank: boolean
   phase: SessionWorkspaceWindowPhase
   nextCursor: string | undefined
   hasMore: boolean
   error: RemoteFailure | null
+  total: number | undefined
   inflight: Promise<void> | null
   mutations: SessionListMutation[] | null
+  retryTimer: ReturnType<typeof setTimeout> | undefined
+  retryAttempt: number
 }
 
 /** Immutable session-list snapshot for useSessionList. */
@@ -177,7 +192,7 @@ export interface SessionListSnapshot {
   /** Host aggregate root-Session counts per normalized cwd, independent of the loaded window. */
   cwdCounts: Readonly<Record<string, number>>
   /** Per-Workspace scoped windows requested by the browser, keyed by Workspace id. */
-  workspaceWindows: Readonly<Record<WorkspaceId, SessionWorkspaceWindow>>
+  workspaceWindows: Readonly<Record<string, SessionWorkspaceWindow>>
   projectionsBySession: Readonly<Record<SessionId, SessionProjectionSnapshot>>
 }
 
@@ -243,8 +258,10 @@ export class SessionManager {
   private listMutations: SessionListMutation[] | null = null
   /** Single-flight next-window pull; `null` between pulls. */
   private loadMoreInflight: Promise<void> | null = null
-  /** Per-Workspace scoped windows requested by the browser. */
-  private readonly workspaceWindows = new Map<WorkspaceId, WorkspaceWindowRecord>()
+  /** Per-group scoped windows requested by the browser (Workspace id or `''`). */
+  private readonly workspaceWindows = new Map<string, WorkspaceWindowRecord>()
+  /** Row summaries returned by Search; adopted into the list when a hit opens. */
+  private readonly searchSummaries = new Map<SessionId, SessionSummary>()
   /** Workspace pulls currently collecting live mutations for replay on arrival. */
   private readonly activeWorkspacePulls = new Set<WorkspaceWindowRecord>()
   private readonly addresses = new Map<SessionId, SubagentAddress>()
@@ -287,11 +304,15 @@ export class SessionManager {
   resolveTarget(target: SessionTarget): SessionId {
     const id = typeof target === 'string' ? target : target.childSessionId
     const address = typeof target === 'string' ? this.subagentAddress(id) : target
-    if (typeof target === 'string'
-      && !this.sessions.has(id)
-      && !this.summaries.some(summary => summary.sessionId === id)
+    const listed = this.summaries.some(summary => summary.sessionId === id)
+    const searched = typeof target === 'string' && !listed ? this.searchSummaries.get(id) : undefined
+    if (typeof target === 'string' && !this.sessions.has(id) && !listed && searched === undefined
       && address === undefined) {
       throw new Error(`sessions.retain: unknown session ${id}`)
+    }
+    if (searched !== undefined) {
+      this.searchSummaries.delete(id)
+      this.handleSessionAdded(searched)
     }
     if (address !== undefined) this.addresses.set(id, address)
     this.sessions.get(id)?.configureSubagent(address)
@@ -359,9 +380,11 @@ export class SessionManager {
     this.pendingProjectionReconcile.clear()
     this.pendingProjectionReplacement.clear()
     this.clearListRetry()
+    for (const record of this.workspaceWindows.values()) this.clearWindowRetry(record)
     for (const timer of this.projectionRetryTimers.values()) clearTimeout(timer)
     this.projectionRetryTimers.clear()
     this.projectionRetryAttempts.clear()
+    this.searchSummaries.clear()
     await Promise.all(reads.map(read => read.promise))
     const sessions = [...this.sessions.values()]
     this.sessions.clear()
@@ -675,6 +698,14 @@ export class SessionManager {
         console.error('[sessions] list retry failed:', error)
       })
     }
+    for (const record of [...this.workspaceWindows.values()]) {
+      if (record.phase !== 'error' || record.error === null
+        || !isTransientRemoteFailure(record.error)) continue
+      this.clearWindowRetry(record)
+      void this.startWindowLoad(record).catch((error: unknown) => {
+        console.error('[sessions] scoped-window retry failed:', error)
+      })
+    }
     for (const [sessionId, load] of [...this.projectionLoads]) {
       if (load.state !== 'loading' && !this.projectionRetryTimers.has(sessionId)) continue
       this.clearProjectionRetry(sessionId, true)
@@ -813,29 +844,69 @@ export class SessionManager {
 
   /**
    * Pull one page of a Workspace-scoped list window. The first call requests
-   * the Workspace's newest root Sessions; later calls continue its own cursor
-   * until the Host ends the Workspace list. A failed page stays visible with
-   * its error and repeats on the next call, leaving loaded rows untouched.
+   * the Workspace's newest matching root Sessions; later calls continue its
+   * own cursor until the Host ends the list. A changed archive/blank filter
+   * starts a fresh window; transient failures retry with the shared backoff.
    * @param workspaceId - Workspace whose scoped rows are needed.
+   * @param options - archive visibility and blank filtering for this window.
    * @returns completion of the current or newly started Workspace pull.
    */
-  loadWorkspace(workspaceId: WorkspaceId): Promise<void> {
+  loadWorkspace(workspaceId: WorkspaceId, options: SessionGroupWindowOptions = {}): Promise<void> {
+    return this.loadWindow(workspaceId, options)
+  }
+
+  /**
+   * Pull one page of the Ungrouped ("Other sessions") scoped list window.
+   * @param options - archive visibility and blank filtering for this window.
+   * @returns completion of the current or newly started Ungrouped pull.
+   */
+  loadUngrouped(options: SessionGroupWindowOptions = {}): Promise<void> {
+    return this.loadWindow('', options)
+  }
+
+  /** Start or continue the scoped window stored under one group key. */
+  private loadWindow(key: string, options: SessionGroupWindowOptions): Promise<void> {
     if (this.disposed) return Promise.resolve()
-    let record = this.workspaceWindows.get(workspaceId)
+    const archived = options.archived ?? 'include'
+    const nonBlank = options.nonBlank ?? false
+    const queryKey = `${archived}|${nonBlank ? '1' : '0'}`
+    let record = this.workspaceWindows.get(key)
+    if (record !== undefined && record.queryKey !== queryKey) {
+      this.clearWindowRetry(record)
+      this.activeWorkspacePulls.delete(record)
+      record.mutations = null
+      this.workspaceWindows.delete(key)
+      record = undefined
+    }
     if (record === undefined) {
       record = {
+        key,
+        queryKey,
+        archived,
+        nonBlank,
         phase: 'idle',
         nextCursor: undefined,
         hasMore: false,
         error: null,
+        total: undefined,
         inflight: null,
         mutations: null,
+        retryTimer: undefined,
+        retryAttempt: 0,
       }
-      this.workspaceWindows.set(workspaceId, record)
+      this.workspaceWindows.set(key, record)
       this.notifier.markDirty()
     }
     if (record.inflight !== null) return record.inflight
     if (record.phase === 'ready' && !record.hasMore) return Promise.resolve()
+    return this.startWindowLoad(record)
+  }
+
+  /** Perform one scoped page request for a record, scheduling retry on transient failure. */
+  private startWindowLoad(record: WorkspaceWindowRecord): Promise<void> {
+    if (this.disposed) return Promise.resolve()
+    if (this.workspaceWindows.get(record.key) !== record) return Promise.resolve()
+    this.clearWindowRetry(record)
     const cursor = record.nextCursor
     const mutations: SessionListMutation[] = []
     record.phase = 'loading'
@@ -843,17 +914,21 @@ export class SessionManager {
     record.mutations = mutations
     this.activeWorkspacePulls.add(record)
     this.notifier.markDirty()
+    const request = {
+      ...(record.key === '' ? { ungrouped: true } : { workspaceId: record.key as WorkspaceId }),
+      rootsOnly: true,
+      ...(record.archived === 'include' ? {} : { archived: record.archived }),
+      ...(record.nonBlank ? { nonBlank: true } : {}),
+      ...(cursor === undefined ? {} : { cursor }),
+    }
     const operation = (async () => {
       try {
-        const result = await this.remote.session.list({
-          workspaceId,
-          rootsOnly: true,
-          ...(cursor === undefined ? {} : { cursor }),
-        })
-        if (this.disposed || this.workspaceWindows.get(workspaceId) !== record) return
+        const result = await this.remote.session.list(request)
+        if (this.disposed || this.workspaceWindows.get(record.key) !== record) return
         if (!result.ok) {
           record.phase = 'error'
           record.error = result.error
+          if (isTransientRemoteFailure(result.error)) this.scheduleWindowRetry(record)
           return
         }
         const known = new Set(this.summaries.map(summary => summary.sessionId))
@@ -863,8 +938,10 @@ export class SessionManager {
         this.summaries = mutations.reduce(applyMutation, baseline)
         record.nextCursor = result.value.nextCursor
         record.hasMore = result.value.nextCursor !== undefined
+        record.total = result.value.total
         record.phase = 'ready'
         record.error = null
+        record.retryAttempt = 0
         if (result.value.cwdCounts !== undefined) this.listCwdCounts = result.value.cwdCounts
         const present = new Set(this.summaries.map(summary => summary.sessionId))
         for (const s of appended) {
@@ -877,7 +954,7 @@ export class SessionManager {
           if (s.projections !== undefined) this.applyListBlock(s.sessionId, s.projections)
         }
       } catch (error) {
-        if (this.disposed || this.workspaceWindows.get(workspaceId) !== record) {
+        if (this.disposed || this.workspaceWindows.get(record.key) !== record) {
           if (!isRemoteFailure(error)) throw error
           return
         }
@@ -888,10 +965,12 @@ export class SessionManager {
             error instanceof Error ? error.message : String(error),
             {},
           )
+          this.scheduleWindowRetry(record)
           throw error
         }
         record.phase = 'error'
         record.error = error
+        if (isTransientRemoteFailure(error)) this.scheduleWindowRetry(record)
       } finally {
         this.activeWorkspacePulls.delete(record)
         if (record.mutations === mutations) {
@@ -903,6 +982,33 @@ export class SessionManager {
     })()
     record.inflight = operation
     return operation
+  }
+
+  /** Schedule one exponential-backoff retry for a transient scoped-window failure. */
+  private scheduleWindowRetry(record: WorkspaceWindowRecord): void {
+    this.clearWindowRetry(record)
+    if (this.disposed || this.workspaceWindows.get(record.key) !== record) return
+    const attempt = record.retryAttempt + 1
+    record.retryAttempt = attempt
+    const timer = setTimeout(() => {
+      record.retryTimer = undefined
+      if (this.disposed || this.workspaceWindows.get(record.key) !== record) return
+      if (record.phase !== 'error') return
+      void this.startWindowLoad(record).catch((error: unknown) => {
+        console.error('[sessions] scoped-window retry failed:', error)
+      })
+    }, retryDelay(attempt))
+    unrefTimer(timer)
+    record.retryTimer = timer
+  }
+
+  /** Clear one scoped window's pending retry timer and optionally reset its backoff. */
+  private clearWindowRetry(record: WorkspaceWindowRecord, resetAttempts = false): void {
+    if (record.retryTimer !== undefined) {
+      clearTimeout(record.retryTimer)
+      record.retryTimer = undefined
+    }
+    if (resetAttempts) record.retryAttempt = 0
   }
 
   /**
@@ -923,6 +1029,10 @@ export class SessionManager {
       signal,
     )
     if (!result.ok) return result
+    this.searchSummaries.clear()
+    for (const item of result.value.items) {
+      if (item.summary !== undefined) this.searchSummaries.set(item.sessionId, item.summary)
+    }
     return {
       ok: true,
       value: {
@@ -1334,6 +1444,7 @@ export class SessionManager {
     this.listInflight = null
     this.loadMoreInflight = null
     for (const record of this.workspaceWindows.values()) {
+      this.clearWindowRetry(record)
       record.mutations = null
       record.inflight = null
     }
@@ -1442,9 +1553,16 @@ export class SessionManager {
       error: this.listError,
       hasMore: this.listNextCursor !== undefined,
       cwdCounts: this.listCwdCounts,
-      workspaceWindows: Object.fromEntries([...this.workspaceWindows].map(([workspaceId, record]) => [
-        workspaceId,
-        { phase: record.phase, hasMore: record.hasMore, error: record.error },
+      workspaceWindows: Object.fromEntries([...this.workspaceWindows].map(([key, record]) => [
+        key,
+        {
+          phase: record.phase,
+          hasMore: record.hasMore,
+          error: record.error,
+          archived: record.archived,
+          nonBlank: record.nonBlank,
+          ...(record.total === undefined ? {} : { total: record.total }),
+        },
       ])),
       projectionsBySession: Object.fromEntries([...this.projectionStores].map(([sessionId, store]) => [
         sessionId,

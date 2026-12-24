@@ -1,5 +1,6 @@
 /** Cold-safe Session list and search projection. */
 
+import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
 import type { Context } from '@deepseek-ai/cordis'
@@ -64,6 +65,13 @@ const LIST_EXCLUDED_PROJECTION_KEYS: ReadonlySet<string> = new Set([
 /** Largest accepted page size; a client may ask for any window up to the full catalog. */
 const SESSION_LIST_PAGE_SIZE_MAX = 500
 
+/** Opaque scoped-window cursor prefix; the token names an immutable page snapshot. */
+const SCOPED_CURSOR_PREFIX = 'w:'
+/** Scoped snapshot lifetime; a cursor older than this restarts its window. */
+const SCOPED_WINDOW_TTL_MS = 10 * 60_000
+/** Maximum remembered scoped snapshots in one Host process. */
+const SCOPED_WINDOW_LIMIT = 64
+
 /** One catalog row before the page's wire values are materialized. */
 interface ListOrderRow {
   readonly header: SessionHeader
@@ -72,6 +80,13 @@ interface ListOrderRow {
   /** Persistence format status of a persisted row, when the catalog reported one. */
   readonly formatStatus?: SessionRecord['formatStatus']
   readonly updatedAt: number
+}
+
+interface WorkspaceContext {
+  readonly identities: Map<SessionId, { readonly workspaceId: WorkspaceId; readonly workspaceTitle: string }>
+  readonly workspaces: ReadonlyMap<WorkspaceId, { readonly path: string }>
+  readonly workspacePaths: ReadonlySet<string>
+  readonly archived: ReadonlySet<SessionId>
 }
 
 const imageLimitsSchema = z.object({
@@ -106,6 +121,8 @@ export class ApiSessionList {
   private listInFlight: Promise<ListOrderRow[]> | undefined
   /** Peer devices already announced per attached Session. */
   private readonly peerParticipants = new WeakMap<Session, readonly string[]>()
+  /** Immutable scoped-window id order keyed by the cursor token that carries it. */
+  private readonly scopedWindows = new Map<string, { readonly ids: readonly SessionId[]; expiresAt: number }>()
 
   /**
    * @param ctx - Host context carrying Session, query, persistence, and projection services.
@@ -216,31 +233,49 @@ export class ApiSessionList {
       signal = request
       request = {}
     }
-    const offset = listOffset(request.cursor)
     const limit = listLimit(request.limit, this.pageSize)
     signal?.throwIfAborted()
-    const workspaceId = request.workspaceId
-    let workspacePath: string | undefined
-    if (workspaceId !== undefined) {
-      const workspace = this.workspaceScope(workspaceId)
-      if (workspace === undefined) return { items: [] }
-      workspacePath = workspace.path
+    if (request.workspaceId !== undefined && request.ungrouped === true) {
+      throw new RemoteError('gateway/bad-request', 'session list cannot combine workspaceId with ungrouped', {})
     }
-    const workspaceOf = this.workspaceIdentity()
+    const archivedFilter = request.archived ?? 'include'
+    const requestedArchived: string = archivedFilter
+    if (requestedArchived !== 'include' && requestedArchived !== 'exclude' && requestedArchived !== 'only') {
+      throw new RemoteError('gateway/bad-request', 'session list archived filter must be "include", "exclude", or "only"', {})
+    }
+    const workspaceId = request.workspaceId
+    const context = this.workspaceContext()
+    const workspace = workspaceId === undefined ? undefined : context.workspaces.get(workspaceId)
+    if (workspaceId !== undefined && workspace === undefined) {
+      return { items: [], total: 0 }
+    }
+    const workspacePath = workspace?.path
+    const scoped = workspaceId !== undefined || request.ungrouped === true || request.rootsOnly === true
+      || request.archived !== undefined || request.nonBlank === true
     const orderedRows = await this.getOrderedRows(signal)
     signal?.throwIfAborted()
-    const scopedRows = workspaceId === undefined && request.rootsOnly !== true
-      ? orderedRows
-      : orderedRows.filter((row) => {
-        if (request.rootsOnly === true && row.header.origin === 'subagent') return false
-        if (workspaceId === undefined) return true
-        const identity = workspaceOf.get(row.header.id)
+    const filtered = orderedRows.filter((row) => {
+      if (request.rootsOnly === true && row.header.origin === 'subagent') return false
+      if (request.nonBlank === true && this.rowBlank(row)) return false
+      if (archivedFilter === 'exclude' && context.archived.has(row.header.id)) return false
+      if (archivedFilter === 'only' && !context.archived.has(row.header.id)) return false
+      if (workspaceId !== undefined) {
+        const identity = context.identities.get(row.header.id)
         if (identity !== undefined) return identity.workspaceId === workspaceId
         // The sidebar display-attaches an unaccounted Session whose exact cwd
         // is this Workspace's root; keep that row in the Workspace's window.
         return workspacePath !== undefined && row.header.cwd !== undefined
           && normalizeCwdKey(row.header.cwd) === normalizeCwdKey(workspacePath)
-      })
+      }
+      if (request.ungrouped === true) {
+        if (context.identities.has(row.header.id)) return false
+        const cwd = row.header.cwd
+        // An exact Workspace-root cwd is display-attached to that Workspace in
+        // the sidebar, so the Other window must not also carry it.
+        return cwd === undefined || !context.workspacePaths.has(normalizeCwdKey(cwd))
+      }
+      return true
+    })
 
     let yieldDeadline = performance.now() + this.workSliceMs
     const yieldBetweenRows = async (): Promise<void> => {
@@ -249,35 +284,139 @@ export class ApiSessionList {
       signal?.throwIfAborted()
       yieldDeadline = performance.now() + this.workSliceMs
     }
+    if (scoped) {
+      return await this.scopedList(filtered, orderedRows, request, context, limit, signal, yieldBetweenRows)
+    }
+    const offset = listOffset(request.cursor)
     const window: SessionSummary[] = []
-    for (const row of scopedRows.slice(offset, offset + limit)) {
+    for (const row of filtered.slice(offset, offset + limit)) {
       signal?.throwIfAborted()
-      window.push(this.summaryForRow(row, workspaceOf))
+      window.push(this.summaryForRow(row, context.identities))
       await yieldBetweenRows()
     }
     signal?.throwIfAborted()
     const nextOffset = offset + window.length
     return {
       items: window,
-      ...(nextOffset < scopedRows.length ? { nextCursor: String(nextOffset) } : {}),
+      ...(nextOffset < filtered.length ? { nextCursor: String(nextOffset) } : {}),
       cwdCounts: this.cwdCounts(orderedRows),
     }
   }
 
   /**
-   * Resolve one requested Workspace scope to its canonical root path.
-   * @param workspaceId - Workspace named by the list request.
-   * @returns the registered Workspace, or undefined for a gone Workspace.
+   * Page one scoped window over an immutable id snapshot so a Session that is
+   * updated, archived, or removed between pages cannot shift another row out
+   * of the window. Each page materializes rows from the current filtered
+   * catalog; the snapshot only fixes order and membership.
+   * @param filtered - currently matching scoped rows.
+   * @param orderedRows - complete catalog for the unchanged cwd aggregate.
+   * @param request - scoped list request.
+   * @param context - Workspace identity and archive sets.
+   * @param limit - page size.
+   * @param signal - optional cancellation.
+   * @param yieldBetweenRows - work-slice yield callback.
+   * @returns the page, its snapshot cursor, exact total, and cwd aggregate.
    */
-  private workspaceScope(workspaceId: WorkspaceId): { readonly path: string } | undefined {
-    try {
-      const registry = this.ctx.get('workspaceRegistry')
-      const workspace = registry?.list().find(candidate => candidate.id === workspaceId)
-      return workspace === undefined ? undefined : { path: workspace.path }
-    } catch (error) {
-      this.ctx.logger.warn(`api-session.list: workspace scope for "${workspaceId}" failed: ${String(error)}`)
+  private async scopedList(
+    filtered: readonly ListOrderRow[],
+    orderedRows: readonly ListOrderRow[],
+    request: SessionListRequest,
+    context: WorkspaceContext,
+    limit: number,
+    signal: AbortSignal | undefined,
+    yieldBetweenRows: () => Promise<void>,
+  ): Promise<SessionListValue> {
+    const sorted = [...filtered].sort((left, right) =>
+      right.updatedAt - left.updatedAt
+      || String(left.header.id).localeCompare(String(right.header.id)))
+    const parsed = parseScopedCursor(request.cursor)
+    let token: string
+    let ids: readonly SessionId[]
+    let offset: number
+    const existing = parsed?.token === undefined ? undefined : this.scopedWindow(parsed.token)
+    if (existing !== undefined && parsed !== undefined) {
+      token = parsed.token as string
+      ids = existing.ids
+      offset = parsed.offset
+    } else {
+      token = randomUUID()
+      ids = sorted.map(row => row.header.id)
+      offset = parsed?.offset ?? 0
+      this.scopedWindows.set(token, { ids, expiresAt: Date.now() + SCOPED_WINDOW_TTL_MS })
+      this.pruneScopedWindows()
+    }
+    if (offset > ids.length) offset = ids.length
+    const byId = new Map(sorted.map(row => [row.header.id, row]))
+    const positions = ids.slice(offset, offset + limit)
+    const window: SessionSummary[] = []
+    for (const id of positions) {
+      signal?.throwIfAborted()
+      const row = byId.get(id)
+      if (row !== undefined) window.push(this.summaryForRow(row, context.identities))
+      await yieldBetweenRows()
+    }
+    signal?.throwIfAborted()
+    const nextOffset = offset + positions.length
+    let total = 0
+    for (const id of ids) if (byId.has(id)) total += 1
+    return {
+      items: window,
+      ...(nextOffset < ids.length ? { nextCursor: `${SCOPED_CURSOR_PREFIX}${token}:${String(nextOffset)}` } : {}),
+      cwdCounts: this.cwdCounts(orderedRows),
+      total,
+    }
+  }
+
+  /** Read one live scoped-window snapshot, discarding an expired entry. */
+  private scopedWindow(token: string): { readonly ids: readonly SessionId[]; expiresAt: number } | undefined {
+    const snapshot = this.scopedWindows.get(token)
+    if (snapshot === undefined) return undefined
+    if (snapshot.expiresAt <= Date.now()) {
+      this.scopedWindows.delete(token)
       return undefined
     }
+    return snapshot
+  }
+
+  /** Keep the scoped-window snapshot map bounded; oldest entries go first. */
+  private pruneScopedWindows(): void {
+    const now = Date.now()
+    for (const [token, snapshot] of this.scopedWindows) {
+      if (snapshot.expiresAt <= now) this.scopedWindows.delete(token)
+    }
+    while (this.scopedWindows.size > SCOPED_WINDOW_LIMIT) {
+      const oldest = this.scopedWindows.keys().next().value
+      if (oldest === undefined) break
+      this.scopedWindows.delete(oldest)
+    }
+  }
+
+  /**
+   * Snapshot the Workspace registry into identity, root-path, and archive sets
+   * for one list request. A missing registry yields empty sets rather than
+   * failing embedded listings.
+   * @returns detached Workspace lookup and archive facts.
+   */
+  private workspaceContext(): WorkspaceContext {
+    const identities = new Map<SessionId, { readonly workspaceId: WorkspaceId; readonly workspaceTitle: string }>()
+    const workspaces = new Map<WorkspaceId, { readonly path: string }>()
+    const workspacePaths = new Set<string>()
+    let archived: ReadonlySet<SessionId> = new Set()
+    try {
+      const registry = this.ctx.get('workspaceRegistry')
+      if (registry === undefined) return { identities, workspaces, workspacePaths, archived }
+      for (const workspace of registry.list()) {
+        workspaces.set(workspace.id, { path: workspace.path })
+        workspacePaths.add(normalizeCwdKey(workspace.path))
+        for (const sessionId of workspace.sessionIds) {
+          identities.set(sessionId, { workspaceId: workspace.id, workspaceTitle: workspace.title })
+        }
+      }
+      archived = new Set(registry.archivedSessionIds)
+    } catch (error) {
+      this.ctx.logger.warn(`api-session.list: workspace identity failed; serving rows without it: ${String(error)}`)
+    }
+    return { identities, workspaces, workspacePaths, archived }
   }
 
   /**
@@ -433,19 +572,7 @@ export class ApiSessionList {
     readonly workspaceId: WorkspaceId
     readonly workspaceTitle: string
   }> {
-    const identities = new Map<SessionId, { readonly workspaceId: WorkspaceId; readonly workspaceTitle: string }>()
-    try {
-      const registry = this.ctx.get('workspaceRegistry')
-      if (registry === undefined) return identities
-      for (const workspace of registry.list()) {
-        for (const sessionId of workspace.sessionIds) {
-          identities.set(sessionId, { workspaceId: workspace.id, workspaceTitle: workspace.title })
-        }
-      }
-    } catch (error) {
-      this.ctx.logger.warn(`api-session.list: workspace identity failed; serving rows without it: ${String(error)}`)
-    }
-    return identities
+    return this.workspaceContext().identities
   }
 
   private summarizeCold({ header, formatStatus }: { readonly header: SessionHeader; readonly formatStatus?: SessionRecord['formatStatus'] }): SessionSummary {
@@ -517,6 +644,9 @@ export class ApiSessionList {
       signal.throwIfAborted()
       if (error instanceof SessionQueryError && error.code === 'SESSION_QUERY_ABORTED') {
         throw new RemoteError('gateway/cancelled', 'session search was aborted', {})
+      }
+      if (error instanceof SessionQueryError && error.code === 'SESSION_QUERY_INDEXING') {
+        throw new RemoteError('session/search-indexing', 'session search index is building; retry shortly', {})
       }
       if (error instanceof RemoteError) throw error
       throw new RemoteError('gateway/internal', `session search failed: ${String(error)}`, {})
@@ -889,6 +1019,20 @@ function isAbortSignal(value: SessionListRequest | AbortSignal): value is AbortS
 function normalizeCwdKey(path: string): string {
   const windows = /^[A-Za-z]:[/\\]/.test(path) || path.startsWith('\\\\')
   return (windows ? path.replaceAll('\\', '/') : path).replace(/\/+$/, '')
+}
+
+/**
+ * Parse a scoped-window cursor: either the snapshot form `w:<token>:<offset>`
+ * or a legacy numeric offset (which starts a fresh snapshot at that offset).
+ * @param cursor - opaque cursor from a previous scoped page.
+ * @returns token and offset, or undefined for the first page.
+ */
+function parseScopedCursor(cursor: string | undefined): { readonly token?: string; readonly offset: number } | undefined {
+  if (cursor === undefined) return undefined
+  const scoped = /^w:([0-9a-f-]+):(0|[1-9]\d*)$/.exec(cursor)
+  if (scoped !== null && scoped[1] !== undefined) return { token: scoped[1], offset: Number(scoped[2]) }
+  if (/^(0|[1-9]\d*)$/.test(cursor)) return { offset: Number(cursor) }
+  throw new RemoteError('gateway/bad-request', 'session list cursor is not a recognized scoped-window cursor', {})
 }
 
 function listOffset(cursor: string | undefined): number {

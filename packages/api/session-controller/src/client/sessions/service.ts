@@ -7,6 +7,7 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import { SESSION_SEARCH_RESULT_LIMIT } from '../../types.ts'
 import type {
+  SessionGroupWindowOptions,
   SessionIterationGroup,
   SessionRequestId,
   SessionRequestSnapshotRequest,
@@ -427,8 +428,19 @@ export class ClientSessions implements ISessions {
    * @param workspaceId - Workspace whose rows are needed.
    * @returns completion of the current or newly started Workspace pull.
    */
-  loadWorkspace(workspaceId: WorkspaceId): Promise<void> {
-    return this.manager.loadWorkspace(workspaceId)
+  loadWorkspace(workspaceId: WorkspaceId, options?: SessionGroupWindowOptions): Promise<void> {
+    return options === undefined
+      ? this.manager.loadWorkspace(workspaceId)
+      : this.manager.loadWorkspace(workspaceId, options)
+  }
+
+  /**
+   * Pull the next page of the Ungrouped ("Other sessions") scoped list window.
+   * @param options - archive visibility and blank filtering for this window.
+   * @returns completion of the current or newly started Ungrouped pull.
+   */
+  loadUngrouped(options?: SessionGroupWindowOptions): Promise<void> {
+    return options === undefined ? this.manager.loadUngrouped() : this.manager.loadUngrouped(options)
   }
 
   /**

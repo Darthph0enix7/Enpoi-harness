@@ -117,6 +117,7 @@ function fakeSessions(ctx: Context): {
     refresh: () => Promise.reject(new Error('unused fake Sessions operation')),
     loadMore: () => Promise.reject(new Error('unused fake Sessions operation')),
     loadWorkspace: () => Promise.reject(new Error('unused fake Sessions operation')),
+    loadUngrouped: () => Promise.reject(new Error('unused fake Sessions operation')),
     search: () => Promise.reject(new Error('unused fake Sessions operation')),
     requestSnapshot: () => Promise.reject(new Error('unused fake Sessions operation')),
     fork: () => Promise.reject(new Error('unused fake Sessions operation')),
