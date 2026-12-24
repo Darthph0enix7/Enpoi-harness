@@ -14,7 +14,8 @@
  *
  * Loop safety: a marker entry carries `autoResumes`, incremented on every boot
  * continuation. Past `restart.maxAutoResumes` (default 2) the session is left
- * interrupted and the marker is cleared.
+ * interrupted and the marker is cleared. A plugin that owns a session can refuse
+ * its continuation through the `agent/restart-continue` event.
  * @module @deepseek-ai/dsh/restart-resume
  */
 
@@ -494,6 +495,16 @@ export function installRestartResume(ctx: Context, options: RestartResumeOptions
       const spent = Math.max(record.autoResumes, resumeCounts.get(record.sessionId) ?? 0)
       if (spent >= settings.maxAutoResumes) {
         log(`restart-resume: session ${record.sessionId} reached the ${String(settings.maxAutoResumes)}-continuation guard; left interrupted`)
+        continue
+      }
+      let refusal: string | undefined
+      try {
+        refusal = ctx.bail('agent/restart-continue', { sessionId: record.sessionId, turn: record.turn, step: record.step })
+      } catch (error) {
+        log(`restart-resume: continuation check for ${record.sessionId} failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      if (typeof refusal === 'string') {
+        log(`restart-resume: session ${record.sessionId} was not continued: ${refusal}`)
         continue
       }
       let agent = agents.get(record.sessionId)

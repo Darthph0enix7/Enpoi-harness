@@ -132,7 +132,11 @@ describe('marker lifecycle', () => {
 })
 
 /** Minimal Host face for the controller and tool tests. */
-function fakeContext(agents: readonly unknown[], extra: Record<string, unknown> = {}): {
+function fakeContext(
+  agents: readonly unknown[],
+  extra: Record<string, unknown> = {},
+  bail: (name: string, payload: unknown) => unknown = () => undefined,
+): {
   ctx: Context
   followups: Array<{ id: string; text: string }>
   inject: () => void
@@ -147,6 +151,7 @@ function fakeContext(agents: readonly unknown[], extra: Record<string, unknown> 
   ])
   const ctx = {
     get: (name: string) => table.get(name),
+    bail,
     on: (_event: string, listener: (session: unknown, event: unknown) => void) => {
       listeners.push(listener)
       return () => { listeners.splice(listeners.indexOf(listener), 1) }
@@ -193,6 +198,31 @@ describe('installRestartResume', () => {
     expect(existsSync(resumeMarkerPath(dir))).toBe(false)
     expect(followups).toHaveLength(1)
     expect(followups[0]?.text).toContain('[harness restart note — developer]')
+    controller.stop()
+  })
+
+  it('leaves a session alone when its owner refuses the continuation, and continues the others', async () => {
+    const dir = home()
+    writeResumeMarker(marker({ sessions: [record(), record({ sessionId: 'session-2' }), record({ sessionId: 'session-3' })] }), dir)
+    const followups: Array<{ id: string; text: string }> = []
+    const agents = ['session-1', 'session-2', 'session-3'].map(id => fakeAgent(id, fakeSession(id, []), 'idle', followups))
+    const asked: unknown[] = []
+    const fake = fakeContext(agents, {}, (name, payload) => {
+      asked.push([name, payload])
+      const { sessionId } = payload as { sessionId: string }
+      if (sessionId === 'session-1') return 'job ended'
+      if (sessionId === 'session-2') throw new Error('listener broke')
+      return undefined
+    })
+    const logs: string[] = []
+    const controller = installRestartResume(fake.ctx, {
+      profile: 'web', home: dir, log: m => logs.push(m), settings: { autoResume: true, maxAutoResumes: 2, drainTimeoutMs: 1 },
+    })
+    fake.inject()
+    await new Promise((resolve) => { setTimeout(resolve, 0) })
+    expect(asked[0]).toEqual(['agent/restart-continue', { sessionId: 'session-1', turn: 1, step: 1 }])
+    expect(followups.map(row => row.id)).toEqual(['session-2', 'session-3'])
+    expect(logs.join('\n')).toContain('session session-1 was not continued: job ended')
     controller.stop()
   })
 

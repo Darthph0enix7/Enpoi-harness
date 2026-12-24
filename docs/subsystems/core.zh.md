@@ -1125,6 +1125,28 @@ Types: [LlmFailure](llm-streaming.zh.md) · [ResolvedRetryPolicy](llm-streaming.
 
 Source: [`packages/core/agent/src/runtime-types.ts`](../../packages/core/agent/src/runtime-types.ts)
 
+<a id="agentrestart-continue--bail"></a>
+
+#### `agent/restart-continue` — bail
+
+A restarted Host is about to continue a turn the restart interrupted. Return a short reason to leave the session interrupted, for example when the work it belonged to has already been closed elsewhere; the first reason wins. A listener that throws does not stop the continuation.
+
+```ts cordis-catalog
+/**
+ * A restarted Host is about to continue a turn the restart interrupted.
+ * Return a short reason to leave the session interrupted, for example when
+ * the work it belonged to has already been closed elsewhere; the first
+ * reason wins. A listener that throws does not stop the continuation.
+ * @param payload.sessionId - the interrupted session.
+ * @param payload.turn - its open turn.
+ * @param payload.step - the last committed step of that turn.
+ * @mode bail
+ */
+'agent/restart-continue'(payload: { sessionId: string; turn: number; step: number }): string | undefined
+```
+
+Source: [`packages/core/agent/src/runtime-types.ts`](../../packages/core/agent/src/runtime-types.ts)
+
 <a id="agentstatus--emit"></a>
 
 #### `agent/status` — emit

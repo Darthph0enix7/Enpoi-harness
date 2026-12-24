@@ -6784,6 +6784,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'payload', description: '.signal - the turn abort signal. Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.' }],
   },
   {
+    name: 'agent/restart-continue',
+    mode: 'bail',
+    signature: '\'agent/restart-continue\'(payload: { sessionId: string; turn: number; step: number }): string | undefined',
+    summary: 'A restarted Host is about to continue a turn the restart interrupted.',
+    description: 'A restarted Host is about to continue a turn the restart interrupted. Return a short reason to leave the session interrupted, for example when the work it belonged to has already been closed elsewhere; the first reason wins. A listener that throws does not stop the continuation.',
+    parameters: [{ name: 'payload', description: '.step - the last committed step of that turn.' }],
+  },
+  {
     name: 'agent/status',
     mode: 'emit',
     signature: '\'agent/status\'(this: Scoped<Agent>, payload: { agent: Agent; status: AgentStatus }): void',
