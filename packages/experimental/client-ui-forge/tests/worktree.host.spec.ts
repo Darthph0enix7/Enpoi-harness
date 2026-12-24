@@ -211,12 +211,16 @@ describe('forgeWorktree projection', () => {
     const { session, state } = await folded()
     startTurn(session, 1)
     const locked = state()
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     startTurn(session, 2)
     expect(state()).toBe(locked)
 
     startStep(session, 2)
     const stepped = state()
+    session.append('step/end', { turn: 2, step: 1 })
     startStep(session, 2, 2)
+    session.append('step/end', { turn: 2, step: 2 })
+    session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
     startTurn(session, 3)
 
     expect(locked).toEqual({ ...EMPTY, locked: true })
@@ -235,7 +239,7 @@ describe('forgeWorktree projection', () => {
     appendPluginRecord(session, WORKTREE_RECORD, { action: 'created', worktree: { ...WORKTREE, path: '' } })
     appendPluginRecord(session, WORKTREE_RECORD, { action: 'created', worktree: { ...WORKTREE, repositoryRoot: '' } })
     appendPluginRecord(session, 'plugin:forge-session/binding', { action: 'track', url: 'https://fake.test/octo/demo/pull/1' })
-    session.append('step/end', { turn: 1, step: 1 })
+    session.append('user/message', prompt('go'), { surfaceOp: 'append' })
 
     expect(state()).toBe(requested)
     expect(requested).toEqual({ ...EMPTY, request: { from: 'main', name: null } })
@@ -545,6 +549,7 @@ describe('worktree creation at the first step proposal', () => {
     await expect(proposeStep(opened.ctx, opened.agent, { turn: 1, step: 1, messages: [proposed] })).resolves.toEqual(entered)
     request(opened, null)
     await expect(proposeStep(opened.ctx, opened.agent, { turn: 1, step: 2, messages: [proposed] })).resolves.toEqual(entered)
+    startTurn(opened.session, 1)
     startStep(opened.session, 1)
     await expect(proposeStep(opened.ctx, opened.agent, { turn: 2, step: 1, messages: [proposed] })).resolves.toEqual(entered)
 
@@ -587,6 +592,7 @@ describe('worktree creation at the first step proposal', () => {
     expect(opened.ctx.workingDirectory.get(opened.session)).toBe(repo)
 
     await git(repo, 'branch', 'later')
+    opened.session.append('turn/end', { turn: 1, reason: { kind: 'error', error: { message: 'missing base', code: 'UNKNOWN' } } })
     startTurn(opened.session, 2)
     const proposed = prompt('again')
     const entered = await proposeStep(opened.ctx, opened.agent, { turn: 2, step: 1, messages: [proposed] })

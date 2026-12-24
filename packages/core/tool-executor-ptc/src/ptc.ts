@@ -359,6 +359,8 @@ export function createRunCodeTransport(
           start(): Promise<void>
           classify(): 'parallel' | 'exclusive'
           abandon(): void
+          /** Reject the program's pending call when start() itself fails. */
+          fail(error: unknown): void
           /** Ordered stage: post-execute + context deferral + settle event, in submission order. */
           commit(): Promise<void>
           /** The launched around-dispatch/body stage; resolved until start() replaces it. */
@@ -425,7 +427,16 @@ export function createRunCodeTransport(
                     // Joined before start() so the commit cursor sees submission
                     // order; nothing commits it until `settled` flips.
                     commitQueue.push(head)
-                    await head.start()
+                    try {
+                      await head.start()
+                    } catch (error: unknown) {
+                      // A start that could not be recorded fails that call;
+                      // otherwise the program would wait for it forever.
+                      commitQueue.splice(commitQueue.indexOf(head), 1)
+                      if (mode === 'exclusive') exclusiveActive = false
+                      head.fail(error)
+                      continue
+                    }
                     const flight: Promise<void> = head.flight.finally(() => {
                       inFlight.delete(flight)
                       wakeup()
@@ -543,6 +554,7 @@ export function createRunCodeTransport(
               abandon: () => {
                 reject(new Error(`${toolName} run is over (${String(runController.signal.reason)}); ${name} tool call abandoned`))
               },
+              fail: reject,
               async start(): Promise<void> {
                 exec.agent?.session.append('tool/ptc-dispatch-start', {
                   rootCallId: exec.rootCallId,

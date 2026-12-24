@@ -1594,6 +1594,31 @@ describe('the run_code dispatch bridge', () => {
     expect(settles[0]?.data).toMatchObject({ name: 'echo', isError: true })
   })
 
+  it('fails a call whose start cannot be recorded and still runs the next one', async () => {
+    const { ctx, runtime } = await setup({ mode: 'ptc' })
+    registerEcho(ctx)
+    const { agent, events } = fakeAgent()
+    const append = agent.session.append.bind(agent.session) as (...args: unknown[]) => unknown
+    let refused = false
+    Object.defineProperty(agent.session, 'append', { configurable: true, value: (...args: unknown[]) => {
+      if (args[0] === 'tool/ptc-dispatch-start' && !refused) {
+        refused = true
+        throw new Error('start not recorded')
+      }
+      return append(...args)
+    } })
+    runtime.behavior = async (request) => {
+      const echo = request.bindings[0]!.functions.echo!
+      const first = await echo({ value: 'a' }).then(() => 'unreachable', (error: unknown) => error instanceof Error ? error.message : String(error))
+      await echo({ value: 'b' })
+      return printed(`first: ${first}; second ran`)
+    }
+    const result = await runCode(ctx, 'program', { agent })
+    expect((result.content[0] as { text: string }).text).toContain('first: start not recorded; second ran')
+    expect(events.filter(event => event.type === 'tool/ptc-dispatch-start')).toHaveLength(1)
+    expect(events.filter(event => event.type === 'tool/ptc-dispatch')).toHaveLength(1)
+  })
+
   it('a tools/pre-execute deny reaches the program as a binding rejection', async () => {
     const { ctx, runtime } = await setup({ mode: 'ptc' })
     registerEcho(ctx)

@@ -507,6 +507,8 @@ it('a late policy refusal closes only the owner captured by that execution', asy
       ? { kind: 'deny', reason: 'Not admitted' } : next())
     expect((await execute('denied', 'inspect("unused")')).results[0]?.result.isError).toBe(true)
   } finally { finish.resolve(); await running }
+  // Program tool calls are recorded inside an open turn.
+  f.agent.session.append('turn/start', { turn: 2 })
   expect((await execute('release-d', 'await app.sendKeyEvent("d", "up")')).results[0]?.result.isError).toBe(false)
   expect(f.native.events).toEqual(['w:down', 'w:up', 'd:down', 'd:up'])
   expect(f.native.state.openedChannels).toBe(openedChannels)

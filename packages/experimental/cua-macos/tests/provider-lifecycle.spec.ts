@@ -267,6 +267,7 @@ it('delivers window activity at the next accepted step and clears it at turn end
   native.request.mockResolvedValueOnce([{ windowId: '8', source: 'agent', ageSeconds: 5 }])
   expect(await step()).toMatchObject({ messages: [] })
   native.cleanup.mockRejectedValueOnce(new Error('fixture connection lost'))
+  agent.session.append('turn/start', { turn: 1 })
   agent.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
   expect(native.cleanup).toHaveBeenCalledWith('clearWindowActivity', {})
   native.request.mockClear()

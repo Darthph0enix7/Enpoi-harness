@@ -4,7 +4,7 @@ import {
   existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync, symlinkSync, readlinkSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 
@@ -2140,7 +2140,7 @@ describe('retention helpers', () => {
     const result = retention.pruneBackups(ctx)
     const remaining = readdirSync(profile).filter(name => /\.(?:backup|bak)-/.test(name)).sort()
     expect(remaining).toHaveLength(5)
-    expect(remaining).toEqual(names.slice(-5).map(path => path.split('/').pop()).sort())
+    expect(remaining).toEqual(names.slice(-5).map(path => basename(path)).sort())
     expect(result.removed).toHaveLength(9)
     expect(existsSync(keep)).toBe(true)
   })

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Session, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope'
-import { createUserMessage, isAgentLoopRequest, ReasoningEffortId, ToolCallId } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createUserMessage, isAgentLoopRequest, ReasoningEffortId, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { updateVolatile } from '@deepseek-ai/cosmokit'
 import { textOutput } from './fixture.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -25,6 +25,21 @@ async function running(config = {}, adapter = new Adapter()) {
   fixture.start()
   await adapter.ready.promise
   return fixture
+}
+/** Record one more tool call in the step the main request holds open. */
+function recordToolCall(session: Session, id: string): void {
+  const open = session.snapshotEvents().findLast(event => event.type === 'step/start')
+  if (open?.type !== 'step/start') throw new Error('no open step')
+  const { turn, step } = open.data
+  const callId = ToolCallId(id)
+  session.append('assistant/message', {
+    turn, step, stream: [],
+    message: createAssistantMessage({
+      content: [{ type: 'tool-call', id: callId, name: 'echo', arguments: '{}' }],
+      source: { provider: 'fixture', model: 'timeline' },
+    }),
+  }, { surfaceOp: 'append' })
+  session.append('tool/call', { turn, step, callId, name: 'echo', arguments: '{}' })
 }
 describe('background summaries through a real agent loop', () => {
   it('admits a waiting third Session before serving the earlier sessions again', async () => {
@@ -54,7 +69,7 @@ describe('background summaries through a real agent loop', () => {
       const order = () => adapter.checks.map(check => ids.indexOf(check.sessionId!) + 1)
       for (let cycle = 0; cycle < 2; cycle++) {
         const current = agents[order().at(-1)! - 1]!
-        current.session.append('tool/call', { turn: 0, step: 0, callId: ToolCallId(`additional-${cycle}`), name: 'echo', arguments: '{}' })
+        recordToolCall(current.session, `additional-${cycle}`)
         f.ctx.llm.stream(adapter.main.findLast(options => options.sessionId === current.session.id)!)
         const nextCheck = Promise.withResolvers<undefined>()
         adapter.checkStarted = nextCheck
@@ -97,7 +112,7 @@ describe('background summaries through a real agent loop', () => {
       await f.waitRecords('plugin:timeline/report', 2)
       expect(f.reports()[0]?.source).toBe('model')
       const request = adapter.main.at(-1)!
-      f.agent.session.append('tool/call', { turn: 0, step: 0, callId: ToolCallId('additional-base'), name: 'echo', arguments: '{}' })
+      recordToolCall(f.agent.session, 'additional-base')
       adapter.rejectBase = true
       f.ctx.llm.stream(request)
       await vi.advanceTimersByTimeAsync(60000)
