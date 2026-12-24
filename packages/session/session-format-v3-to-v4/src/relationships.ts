@@ -146,10 +146,9 @@ class Relationships {
   }
 
   tool(event: SessionFormatEvent, data: SessionFormatJsonObject): void {
-    if (event.type === 'tool/result' && event['surfaceOp'] !== 'append') {
-      this.requireTurn(event.type)
-      return
-    }
+    // Compaction shortens old results between turns too. foldSurface already
+    // requires the replaced row to be on the current surface.
+    if (event.type === 'tool/result' && event['surfaceOp'] !== 'append') return
     this.requireStep(event, data)
     if (event.type === 'assistant/message') {
       const message = record(data['message'], 'assistant message')

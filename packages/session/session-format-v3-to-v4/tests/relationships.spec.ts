@@ -232,6 +232,16 @@ describe('V4 protected system surface and malformed relationship inputs', () => 
     ]) expect(() => reopen(rows)).toThrow()
   })
 
+  it('reopens a tool result that compaction shortened after its turn ended', () => {
+    const exchange = [...begin(), input(), request(), assistant(), toolCall(), result(), ...end()]
+    const shortened = { ...result(), surfaceOp: { op: 'replace', startSeq: 6, endSeq: 6 }, sourceEventSeqs: [6] }
+    const later = [row('turn/start', { turn: 2 }), row('turn/end', { turn: 2, reason: { kind: 'completed' } })]
+    expect(reopen([...exchange, shortened, ...later]).messages.map(message => message.role)).toEqual(['user', 'assistant', 'tool'])
+    expect(() => reopen([...exchange, result()])).toThrow(/open turn and step/)
+    expect(() => reopen([...exchange, { ...shortened, surfaceOp: { op: 'replace', startSeq: 5, endSeq: 5 } }])).toThrow()
+    expect(() => reopen([...exchange, { ...shortened, sourceEventSeqs: [2] }])).toThrow()
+  })
+
   it('rejects malformed relationship values and mismatched inherited transaction ownership', () => {
     expect(() => reopen([row('command/run', { commandId: '' })])).toThrow()
     expect(() => reopen([row('session/title', { messageSeqs: null })])).toThrow()
