@@ -166,12 +166,15 @@ async function main() {
     }
     try {
       const secondDeadline = Date.now() + 120_000
+      // One answer is proof: right after it the server is busy loading for a
+      // second or more, so asking again at once fails on a slow machine.
+      let answered = false
       while (Date.now() < secondDeadline) {
-        if (await secondAnswers()) break
-        if (second.exitCode !== null) break
+        answered = await secondAnswers()
+        if (answered || second.exitCode !== null) break
         await new Promise(resolve => setTimeout(resolve, 300))
       }
-      if (second.exitCode !== null || !(await secondAnswers())) {
+      if (second.exitCode !== null || !answered) {
         let secondLog = ''
         try { secondLog = fs.readFileSync(secondLogFile, 'utf8').slice(-2000) } catch { /* no log */ }
         throw new Error(`release-smoke: second instance did not answer on ${String(secondPort)}\n${secondLog}`)
