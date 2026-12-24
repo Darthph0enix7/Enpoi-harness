@@ -1,15 +1,33 @@
 // src/index.ts
-import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { appendFileSync, mkdirSync, renameSync, statSync, unlinkSync } from "node:fs";
 var name = "enpoi-cascade";
+var LOG_MAX_BYTES = 2 * 1024 * 1024;
 function diag(line) {
   try {
     const home = process.env.DSH_HOME ?? homedir();
     const dir = home.endsWith(".dsh") ? home : join(home, ".dsh");
+    const file = join(dir, "logs", "enpoi-cascade.log");
     mkdirSync(join(dir, "logs"), { recursive: true });
-    appendFileSync(join(dir, "logs", "enpoi-cascade.log"), `${(/* @__PURE__ */ new Date()).toISOString()} ${line}
-`);
+    const text = `${(/* @__PURE__ */ new Date()).toISOString()} ${line}
+`;
+    let size = 0;
+    try {
+      size = statSync(file).size;
+    } catch {
+    }
+    if (size > 0 && size + Buffer.byteLength(text, "utf8") > LOG_MAX_BYTES) {
+      try {
+        unlinkSync(`${file}.1`);
+      } catch {
+      }
+      try {
+        renameSync(file, `${file}.1`);
+      } catch {
+      }
+    }
+    appendFileSync(file, text);
   } catch {
   }
 }

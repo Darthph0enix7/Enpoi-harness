@@ -11,9 +11,9 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
-import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
+import { appendCappedLog } from 'dsh-enpoi-contracts'
 
 export const name = 'enpoi-runtime-probe'
 
@@ -43,8 +43,7 @@ function diag(line: string): void {
   try {
     const home = process.env.DSH_HOME ?? homedir()
     const dir = join(home.endsWith('.dsh') ? home : join(home, '.dsh'), 'logs')
-    mkdirSync(dir, { recursive: true })
-    appendFileSync(join(dir, 'enpoi-runtime-probe.log'), `${new Date().toISOString()} ${line}\n`)
+    appendCappedLog(join(dir, 'enpoi-runtime-probe.log'), `${new Date().toISOString()} ${line}\n`)
   } catch {
     // diagnostics must never break the probe
   }

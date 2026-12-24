@@ -230,7 +230,11 @@ importers:
 
   packages/enpoi-fs-ops: {}
 
-  packages/enpoi-git: {}
+  packages/enpoi-git:
+    dependencies:
+      dsh-enpoi-contracts:
+        specifier: workspace:*
+        version: link:../enpoi-contracts
 
   packages/enpoi-heavy-providers: {}
 
@@ -312,7 +316,11 @@ importers:
         specifier: workspace:*
         version: link:../enpoi-contracts
 
-  packages/enpoi-runtime-probe: {}
+  packages/enpoi-runtime-probe:
+    dependencies:
+      dsh-enpoi-contracts:
+        specifier: workspace:*
+        version: link:../enpoi-contracts
 
   packages/enpoi-skin-guard: {}
 

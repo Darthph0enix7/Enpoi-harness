@@ -10,7 +10,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -111,6 +111,32 @@ printf 'RC=%s\n' "$?"
     expect(result.stdout).not.toContain('stray-not-moved')
     expect(readFileSync(stray, 'utf8')).toContain('Stray')
     expect(readFileSync(f.log, 'utf8')).toContain('restored quarantined stray')
+  })
+
+  it('keeps only the newest five profile-strays backups', () => {
+    const f = fixture()
+    const backups = join(f.home, 'backups')
+    mkdirSync(backups, { recursive: true })
+    const old = Date.now() / 1000 - 60 * 24 * 60 * 60
+    for (let index = 0; index < 7; index += 1) {
+      const dir = join(backups, `profile-strays-2026010${index}-000000`)
+      mkdirSync(dir, { recursive: true })
+      utimesSync(dir, old + index, old + index)
+    }
+    writeFileSync(join(f.live, 'packages/enpoi-one/src/contracts.d.ts'), 'export type Stray = true\n')
+    const result = runLib(String.raw`
+DSH_HOME="$HOME_DIR"; LOG_FILE="$LOG"
+quarantine_profile_package_strays "$STAGE" "$LIVE"
+printf 'RC=%s\n' "$?"
+`, { HOME_DIR: f.home, LOG: f.log, STAGE: f.stage, LIVE: f.live })
+    expect(result.status, result.stderr).toBe(0)
+    expect(result.stdout).toContain('RC=0')
+    const remaining = readdirSync(backups).filter(name => name.startsWith('profile-strays-')).sort()
+    expect(remaining).toHaveLength(5)
+    expect(remaining).not.toContain('profile-strays-20260100-000000')
+    expect(remaining).not.toContain('profile-strays-20260101-000000')
+    expect(remaining).not.toContain('profile-strays-20260102-000000')
+    expect(remaining).toContain('profile-strays-20260106-000000')
   })
 
   it('is a no-op when the profile has no shipped package tree', () => {

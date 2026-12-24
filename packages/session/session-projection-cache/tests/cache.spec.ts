@@ -985,3 +985,54 @@ describe('SessionProjectionCache summary reads', () => {
     expect(cache.cachedSnapshot(headerOf(brandString<SessionId>('summary-absent')), summaryKeys)).toBeUndefined()
   })
 })
+
+describe('SessionProjectionCache orphan sweep', () => {
+  it('removes records whose session is gone and keeps existing and live sessions', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-projcache-'))
+    roots.push(root)
+    await seedRecord(root, 'existing', {
+      'cache-test/marks': { ver: 1, seq: SessionSeq(1), val: { marks: ['keep'] } },
+    })
+    await seedRecord(root, 'orphan', {
+      'cache-test/marks': { ver: 1, seq: SessionSeq(1), val: { marks: ['gone'] } },
+    })
+    const { ctx, cache } = await harness({ root })
+    ctx.provide('sessionPersistence', {
+      list: async () => [{ header: { id: brandString<SessionId>('existing') } }],
+    } as never)
+    const liveId = brandString<SessionId>('live-only')
+    const created = whenWritten(ctx, liveId)
+    ctx.sessions.create(liveId)
+    await created
+    const removed = await cache.pruneOrphans()
+    expect(removed).toEqual([brandString<SessionId>('orphan')])
+    expect(await storedRecord(root, brandString<SessionId>('orphan'))).toBeUndefined()
+    expect(await storedRecord(root, brandString<SessionId>('existing'))).toBeDefined()
+    expect(await storedRecord(root, liveId)).toBeDefined()
+  })
+
+  it('deletes nothing when the persistence listing fails', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-projcache-'))
+    roots.push(root)
+    await seedRecord(root, 'orphan', {
+      'cache-test/marks': { ver: 1, seq: SessionSeq(1), val: { marks: ['gone'] } },
+    })
+    const { ctx, cache } = await harness({ root })
+    ctx.provide('sessionPersistence', {
+      list: async () => { throw new Error('listing failed') },
+    } as never)
+    expect(await cache.pruneOrphans()).toEqual([])
+    expect(await storedRecord(root, brandString<SessionId>('orphan'))).toBeDefined()
+  })
+
+  it('deletes nothing when no persistence service is mounted', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-projcache-'))
+    roots.push(root)
+    await seedRecord(root, 'orphan', {
+      'cache-test/marks': { ver: 1, seq: SessionSeq(1), val: { marks: ['gone'] } },
+    })
+    const { cache } = await harness({ root })
+    expect(await cache.pruneOrphans()).toEqual([])
+    expect(await storedRecord(root, brandString<SessionId>('orphan'))).toBeDefined()
+  })
+})

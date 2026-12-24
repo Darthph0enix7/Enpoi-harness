@@ -5,9 +5,9 @@
  */
 
 import { mkdir, readFile, appendFile } from 'node:fs/promises'
-import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
+import { appendCappedLog } from 'dsh-enpoi-contracts'
 
 const LOG_DIR = process.env.DSH_HOME !== undefined && process.env.DSH_HOME !== ''
   ? join(process.env.DSH_HOME, 'logs')
@@ -15,8 +15,7 @@ const LOG_DIR = process.env.DSH_HOME !== undefined && process.env.DSH_HOME !== '
 /** Best-effort diagnostics (never throws; the plugin context has no logger). */
 function diag(line: string): void {
   try {
-    mkdirSync(LOG_DIR, { recursive: true })
-    appendFileSync(join(LOG_DIR, 'enpoi-file-revert.log'), `[${new Date().toISOString()}] ${line}\n`)
+    appendCappedLog(join(LOG_DIR, 'enpoi-file-revert.log'), `[${new Date().toISOString()}] ${line}\n`)
   } catch { /* diagnostics never throw */ }
 }
 

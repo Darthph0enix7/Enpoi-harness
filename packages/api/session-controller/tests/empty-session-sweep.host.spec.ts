@@ -1,9 +1,9 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
-import { pruneEmptySessions } from '../src/empty-session-sweep.ts'
+import { pruneEmptySessions, prunePrunedSessionBackups } from '../src/empty-session-sweep.ts'
 
 const roots: string[] = []
 function scratch(): string {
@@ -91,5 +91,84 @@ describe('pruneEmptySessions', () => {
     expect(report.pruned).toEqual(['session-old'])
     expect(report.kept).toBe(4)
     expect(report.backupDir).toContain('pruned-sessions')
+  })
+})
+
+describe('pruned-session backup retention', () => {
+  it('keeps the newest five backups and never removes one younger than 30 days', async () => {
+    const root = scratch()
+    const backups = join(root, 'backups', 'pruned-sessions')
+    mkdirSync(backups, { recursive: true })
+    const now = Date.now() / 1000
+    const old = now - 60 * 24 * 60 * 60
+    for (let index = 0; index < 7; index += 1) {
+      const dir = join(backups, `2026-01-0${index + 1}T00-00-00-000Z`)
+      mkdirSync(dir)
+      utimesSync(dir, old + index, old + index)
+    }
+    for (let index = 0; index < 3; index += 1) {
+      const dir = join(backups, `2026-02-0${index + 1}T00-00-00-000Z`)
+      mkdirSync(dir)
+      utimesSync(dir, now - 60, now - 60)
+    }
+    const removed = await prunePrunedSessionBackups(backups)
+    expect(removed.sort()).toEqual([
+      '2026-01-01T00-00-00-000Z', '2026-01-02T00-00-00-000Z', '2026-01-03T00-00-00-000Z',
+      '2026-01-04T00-00-00-000Z', '2026-01-05T00-00-00-000Z',
+    ])
+    expect(readdirSync(backups).sort()).toEqual([
+      '2026-01-06T00-00-00-000Z', '2026-01-07T00-00-00-000Z',
+      '2026-02-01T00-00-00-000Z', '2026-02-02T00-00-00-000Z', '2026-02-03T00-00-00-000Z',
+    ])
+  })
+
+  it('prunes old backups during a sweep and leaves kept session logs untouched', async () => {
+    const root = scratch()
+    const sessions = join(root, 'sessions', '--home--')
+    const old = join(sessions, 'session-old', 'session.v5.jsonl.zstd')
+    const kept = join(sessions, 'session-used', 'session.v5.jsonl.zstd')
+    mkdirSync(join(sessions, 'session-old'), { recursive: true })
+    mkdirSync(join(sessions, 'session-used'), { recursive: true })
+    writeFileSync(old, 'header')
+    writeFileSync(kept, 'real conversation')
+    const backups = join(root, 'sessions', 'backups', 'pruned-sessions')
+    mkdirSync(backups, { recursive: true })
+    const now = Date.now() / 1000
+    const ancient = now - 60 * 24 * 60 * 60
+    for (let index = 0; index < 7; index += 1) {
+      const dir = join(backups, `2026-01-0${index + 1}T00-00-00-000Z`)
+      mkdirSync(dir)
+      utimesSync(dir, ancient + index, ancient + index)
+    }
+    const snapshots = [
+      snapshot('session-old', { createdAt: 1_000, events: ['permission/preset'], location: old }),
+      snapshot('session-used', { createdAt: 1_000, events: ['permission/preset', 'session/title'], location: kept }),
+    ]
+    const persistence = {
+      async list() { return snapshots },
+      async open(id: string) {
+        const entry = snapshots.find(candidate => (candidate.header as { id: string }).id === id)!
+        return {
+          header: entry.header,
+          inheritedEventCount: 0,
+          async read() {
+            return { events: (entry as { events?: string[] }).events?.map((type, index) => ({ type, seq: index, time: 1_000 + index, data: {} })) ?? [], eventState: 'complete' }
+          },
+          async close() {},
+        }
+      },
+      async delete() {},
+      repairNotice() { return undefined },
+    }
+    const report = await pruneEmptySessions(contextWith(persistence), { minAgeMs: 60_000 })
+    expect(report.pruned).toEqual(['session-old'])
+    const remaining = readdirSync(backups)
+    // The new backup plus the newest four old ones remain; the oldest three are pruned.
+    expect(remaining).toHaveLength(5)
+    expect(remaining).not.toContain('2026-01-01T00-00-00-000Z')
+    expect(remaining).not.toContain('2026-01-02T00-00-00-000Z')
+    expect(remaining).not.toContain('2026-01-03T00-00-00-000Z')
+    // The kept session log is untouched.
+    expect(readFileSync(kept, 'utf8')).toBe('real conversation')
   })
 })

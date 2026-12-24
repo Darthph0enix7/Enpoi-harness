@@ -15,9 +15,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { execFile } from 'node:child_process'
-import { appendFileSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
+import { appendCappedLog } from 'dsh-enpoi-contracts'
 
 export const name = 'enpoi-git'
 
@@ -39,8 +39,7 @@ function diag(line: string): void {
   try {
     const home = process.env.DSH_HOME ?? homedir()
     const dir = join(home.endsWith('.dsh') ? home : join(home, '.dsh'), 'logs')
-    mkdirSync(dir, { recursive: true })
-    appendFileSync(join(dir, 'enpoi-git.log'), `${new Date().toISOString()} ${line}\n`)
+    appendCappedLog(join(dir, 'enpoi-git.log'), `${new Date().toISOString()} ${line}\n`)
   } catch {
     // diagnostics must never break the remote
   }

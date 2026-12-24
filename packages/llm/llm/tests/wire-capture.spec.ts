@@ -1074,3 +1074,22 @@ describe('capture ownership', () => {
     expect(((await stat(join(logs, archive))).mode & 0o777)).toBe(0o600)
   })
 })
+
+describe('stale temp sweep', () => {
+  it('removes abandoned atomic-write temp files and keeps fresh ones', async () => {
+    const { logs } = await useRoot()
+    await mkdir(logs, { recursive: true })
+    const oldTemp = join(logs, '.wire-last.json.123.11111111-1111-1111-1111-111111111111.tmp')
+    const freshTemp = join(logs, '.wire-last.json.456.22222222-2222-2222-2222-222222222222.tmp')
+    await writeFile(oldTemp, 'old')
+    await writeFile(freshTemp, 'fresh')
+    const old = Date.now() / 1000 - 2 * 60 * 60
+    await utimes(oldTemp, old, old)
+    const ctx = await runtime()
+    await collect(ctx.llm.stream(request('sweep')))
+    await readJson(join(logs, 'wire-last.json'))
+    await waitFor(async () => !(await exists(oldTemp)), 'old temp removed')
+    expect(await exists(freshTemp)).toBe(true)
+    expect(await exists(join(logs, 'wire-last.json'))).toBe(true)
+  })
+})

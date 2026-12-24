@@ -4045,6 +4045,72 @@ var coerce = {
 };
 var NEVER = INVALID;
 
+// src/log-file.ts
+import { appendFileSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
+var DEFAULT_LOG_MAX_BYTES = 2 * 1024 * 1024;
+function appendCappedLog(file, line, options = {}) {
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    const maxBytes = options.maxBytes ?? DEFAULT_LOG_MAX_BYTES;
+    let size = 0;
+    try {
+      size = statSync(file).size;
+    } catch {
+    }
+    if (size > 0 && size + Buffer.byteLength(line, "utf8") > maxBytes) rotateLog(file);
+    appendFileSync(file, line);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function rotateLog(file) {
+  const older = `${file}.1`;
+  try {
+    try {
+      unlinkSync(older);
+    } catch {
+    }
+    renameSync(file, older);
+  } catch {
+  }
+}
+function pruneDirectoryEntries(dir, options) {
+  const removed = [];
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return removed;
+  }
+  const maxEntries = options.maxEntries ?? 500;
+  const now = Date.now();
+  const candidates = [];
+  for (const entry of entries) {
+    if (candidates.length >= maxEntries) break;
+    if (options.match !== void 0 && !options.match(entry.name)) continue;
+    const path = join(dir, entry.name);
+    try {
+      const info = lstatSync(path);
+      candidates.push({ name: entry.name, path, mtimeMs: info.mtimeMs });
+    } catch {
+    }
+  }
+  candidates.sort((left, right) => right.mtimeMs - left.mtimeMs || (left.name < right.name ? 1 : left.name > right.name ? -1 : 0));
+  const keep = Math.max(0, options.keep);
+  for (let index = keep; index < candidates.length; index += 1) {
+    const candidate = candidates[index];
+    if (options.minAgeMs !== void 0 && now - candidate.mtimeMs < options.minAgeMs) continue;
+    try {
+      rmSync(candidate.path, { recursive: true, force: true });
+      removed.push(candidate.name);
+    } catch {
+    }
+  }
+  return removed;
+}
+
 // src/index.ts
 var traceContextSchema = external_exports.object({
   /** Root query id — one user query spans one trace. */
@@ -4197,7 +4263,9 @@ function configuredRoleToolDenies(document, role) {
   return Object.entries(tools).filter(([, policy]) => policy === "deny").map(([name]) => name);
 }
 export {
+  DEFAULT_LOG_MAX_BYTES,
   ORCHESTRATION_NAMESPACE,
+  appendCappedLog,
   blockerSchema,
   briefEntrySchema,
   briefProseUpdatedSchema,
@@ -4205,6 +4273,7 @@ export {
   livingBriefStateSchema,
   livingBriefViewSchema,
   provenanceSchema,
+  pruneDirectoryEntries,
   readCatalogRouteState,
   readOrchestrationDocument,
   readSettingsDocument,

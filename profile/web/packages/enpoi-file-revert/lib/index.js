@@ -1,9 +1,9 @@
 // src/index.ts
 import Schema from "@deepseek-ai/schemastery";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname2, join as join4 } from "node:path";
+import { join as join4 } from "node:path";
 import { randomUUID as randomUUID2, createHash as createHash2 } from "node:crypto";
-import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync2 } from "node:fs";
+import { appendCappedLog as appendCappedLog2 } from "dsh-enpoi-contracts";
 
 // src/blob-store.ts
 import { createHash } from "node:crypto";
@@ -16,6 +16,7 @@ var BlobStore = class {
   constructor(rootDir) {
     this.rootDir = rootDir;
   }
+  rootDir;
   async init() {
     await mkdir(this.rootDir, { recursive: true });
   }
@@ -54,14 +55,13 @@ var BlobStore = class {
 
 // src/manifest.ts
 import { mkdir as mkdir2, readFile as readFile2, appendFile } from "node:fs/promises";
-import { appendFileSync, mkdirSync } from "node:fs";
 import { join as join2 } from "node:path";
 import { homedir } from "node:os";
+import { appendCappedLog } from "dsh-enpoi-contracts";
 var LOG_DIR = process.env.DSH_HOME !== void 0 && process.env.DSH_HOME !== "" ? join2(process.env.DSH_HOME, "logs") : join2(homedir(), ".dsh", "logs");
 function diag(line) {
   try {
-    mkdirSync(LOG_DIR, { recursive: true });
-    appendFileSync(join2(LOG_DIR, "enpoi-file-revert.log"), `[${(/* @__PURE__ */ new Date()).toISOString()}] ${line}
+    appendCappedLog(join2(LOG_DIR, "enpoi-file-revert.log"), `[${(/* @__PURE__ */ new Date()).toISOString()}] ${line}
 `);
   } catch {
   }
@@ -71,6 +71,7 @@ var MutationManifest = class {
     this.filePath = filePath;
     this.ready = this.init();
   }
+  filePath;
   records = [];
   ready;
   async init() {
@@ -355,6 +356,7 @@ var RevertExecutor = class {
     this.opts = opts;
     this.ready = this.init();
   }
+  opts;
   wal = [];
   ready;
   async init() {
@@ -690,8 +692,7 @@ function diagLog() {
 }
 function diag2(msg) {
   try {
-    mkdirSync2(dirname2(diagLog()), { recursive: true });
-    appendFileSync2(diagLog(), `[${(/* @__PURE__ */ new Date()).toISOString()}] ${msg}
+    appendCappedLog2(diagLog(), `[${(/* @__PURE__ */ new Date()).toISOString()}] ${msg}
 `);
   } catch {
   }

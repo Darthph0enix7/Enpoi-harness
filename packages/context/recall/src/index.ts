@@ -269,6 +269,9 @@ export function apply(ctx: Context, config: Config = {}): void {
           // A deletion listener never fails the durable deletion.
         }
       })
+      // Enforce the per-project storage cap off the request path; a store
+      // under the cap returns after one size check.
+      scheduleStorePrune(store)
       return store
     })
     stores.set(projectId, existing)
@@ -628,6 +631,25 @@ export function apply(ctx: Context, config: Config = {}): void {
     }
     return decision
   })
+
+  // Idle maintenance: truncate the WAL of open project stores periodically so
+  // an idle database does not keep a multi-megabyte WAL beside it.
+  const maintenance = setInterval(() => {
+    for (const pending of stores.values()) {
+      void pending.then(store => store.checkpoint()).catch(() => undefined)
+    }
+  }, 10 * 60_000)
+  maintenance.unref?.()
+  ctx.effect(() => () => clearInterval(maintenance))
+}
+
+/**
+ * Enforce the per-project storage cap off the request path. Exported so the
+ * maintenance wiring is testable without booting the whole plugin.
+ * @param store - opened project store.
+ */
+export function scheduleStorePrune(store: Pick<ContextStore, 'pruneToCap'>): void {
+  void store.pruneToCap().catch(() => undefined)
 }
 
 /** Fully resolved settings. */

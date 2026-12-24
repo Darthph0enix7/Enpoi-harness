@@ -645,3 +645,4 @@ export declare function readCatalogRouteState(settings: SettingsDocumentReader |
  * @returns deny names for the role's explicit tool rows.
  */
 export declare function configuredRoleToolDenies(document: Record<string, unknown> | undefined, role: string): string[];
+export { appendCappedLog, DEFAULT_LOG_MAX_BYTES, pruneDirectoryEntries, type CappedLogOptions, type PruneDirectoryOptions, } from './log-file.js';

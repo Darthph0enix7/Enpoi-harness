@@ -37,15 +37,25 @@ import type { SubagentDescendantListEntry } from '@deepseek-ai/dsh-subagent'
 export const name = 'enpoi-cascade'
 
 // Minimal file diagnostics — the Cordis logger only buffers (no console sink).
-import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
+import { appendFileSync, mkdirSync, renameSync, statSync, unlinkSync } from 'node:fs'
+/** Active-log cap before rotation to one older file (2 MiB). */
+const LOG_MAX_BYTES = 2 * 1024 * 1024
 function diag(line: string): void {
   try {
     const home = process.env.DSH_HOME ?? homedir()
     const dir = home.endsWith('.dsh') ? home : join(home, '.dsh')
+    const file = join(dir, 'logs', 'enpoi-cascade.log')
     mkdirSync(join(dir, 'logs'), { recursive: true })
-    appendFileSync(join(dir, 'logs', 'enpoi-cascade.log'), `${new Date().toISOString()} ${line}\n`)
+    const text = `${new Date().toISOString()} ${line}\n`
+    let size = 0
+    try { size = statSync(file).size } catch { /* absent log starts at zero */ }
+    if (size > 0 && size + Buffer.byteLength(text, 'utf8') > LOG_MAX_BYTES) {
+      try { unlinkSync(`${file}.1`) } catch { /* no predecessor */ }
+      try { renameSync(file, `${file}.1`) } catch { /* locked active log keeps appending */ }
+    }
+    appendFileSync(file, text)
   } catch { /* diagnostics never throw */ }
 }
 

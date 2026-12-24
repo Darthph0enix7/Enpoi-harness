@@ -31,7 +31,7 @@ import type { Context, Volatile } from '@deepseek-ai/cordis'
 import type { ToolRuntime } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import Schema from '@deepseek-ai/schemastery'
-import { readOrchestrationDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
+import { pruneDirectoryEntries, readOrchestrationDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
 import { resolveBudget, resolveContextSettings } from '@deepseek-ai/dsh-context-engine'
 import {
   normalizeStore,
@@ -1254,6 +1254,7 @@ function backupSettingsFile(): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const target = join(dir, 'cordis.patch.yml')
   if (!existsSync(target)) copyFileSync(file, target)
+  pruneDirectoryEntries(join(home, 'backups', 'upgrade-migrations'), { keep: 5 })
 }
 
 /**

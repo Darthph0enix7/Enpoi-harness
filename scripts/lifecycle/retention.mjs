@@ -111,7 +111,7 @@ export function pruneFailedVersions(ctx, options = {}) {
   return { kept: failedTrees.slice(0, keep).map(tree => tree.name), removed, failed, freedBytes }
 }
 
-/** Prune `harness/.backup-*` (keep 1, pinned by staged-apply-backup) and profile backups (keep 5). */
+/** Prune `harness/.backup-*` (keep 1, pinned by staged-apply-backup), profile backups (keep 5), and patch-file backups (keep 5). */
 export function pruneBackups(ctx, options = {}) {
   const fsImpl = ctx.fs ?? fsDefault
   const removed = []
@@ -138,6 +138,21 @@ export function pruneBackups(ctx, options = {}) {
         removed.push(entry.path)
         freedBytes += bytes
       }
+    }
+  }
+  // Patch-file backups beside the live profile document: cordis.patch.yml.backup-*
+  // and cordis.patch.yml.bak-*; keep the newest 5 across both patterns.
+  const profileDir = path.join(ctx.dshHome, 'profiles', 'web')
+  const patchBackups = listDir(profileDir, { fs: fsImpl })
+    .filter(entry => entry.isFile && /\.(?:backup|bak)-/.test(entry.name))
+    .sort((left, right) => right.mtimeMs - left.mtimeMs)
+  for (let index = 5; index < patchBackups.length; index += 1) {
+    const entry = patchBackups[index]
+    let bytes = 0
+    try { bytes = fsImpl.statSync(entry.path).size } catch { /* vanished */ }
+    if (pruneStoppedTree(entry.path, { fs: fsImpl }).removed) {
+      removed.push(entry.path)
+      freedBytes += bytes
     }
   }
   return { removed, freedBytes }

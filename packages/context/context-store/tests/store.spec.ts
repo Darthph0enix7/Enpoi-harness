@@ -1,6 +1,6 @@
 /** Store schema, concurrency, corruption, FTS, rebuild, pruning and deletion tests. */
 
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -297,5 +297,57 @@ describe('context store lifecycle', () => {
     expect(store.isClosed).toBe(true)
     expect(deleted).toEqual(['project'])
     await expect(readdir(join(home, 'context', 'projects', 'project-delete'))).rejects.toThrow()
+  })
+})
+
+describe('context store maintenance', () => {
+  it('checkpoints and truncates the WAL when idle', async () => {
+    const home = await tempHome()
+    const store = await openContextStore({ dshHome: home, projectId: 'project-wal' })
+    try {
+      for (let index = 0; index < 50; index += 1) {
+        await store.insertLedgerEntry(entry(`wal-${index}`, { projectId: 'project-wal' }))
+      }
+      const wal = `${contextDatabasePath(home, 'project-wal')}-wal`
+      const before = await stat(wal).catch(() => ({ size: 0 }))
+      expect(before.size).toBeGreaterThan(0)
+      expect(await store.checkpoint()).toBe(true)
+      const after = await stat(wal).catch(() => ({ size: 0 }))
+      expect(after.size).toBe(0)
+    } finally {
+      await store.close()
+    }
+  })
+
+  it('pruneToCap keeps ledger, compartment, keeper and board rows', async () => {
+    const home = await tempHome()
+    const store = await openContextStore({ dshHome: home, projectId: 'project-protect' })
+    try {
+      await store.insertLedgerEntry(entry('keep-ledger', { projectId: 'project-protect', sessionId: 's-old' }))
+      await store.insertCompartment({
+        id: 'c1', projectId: 'project-protect', sessionId: 's-old', seqFrom: 0, seqTo: 1,
+        createdAt: '2026-01-01T00:00:00.000Z', epoch: 0, tier: 'deterministic', deterministic: true,
+        title: 't', body: { text: 'compartment body' },
+      })
+      await store.insertKeeperBlockVersion({
+        id: 'k1', projectId: 'project-protect', sessionId: 's-old', version: 1,
+        createdAt: '2026-01-01T00:00:00.000Z', body: 'keeper body', source: 'keeper:test',
+      })
+      await store.insertBoardVersion({
+        id: 'b1', projectId: 'project-protect', sessionId: 's-old', version: 1,
+        text: 'board text', author: 'root', createdAt: '2026-01-01T00:00:00.000Z',
+      })
+      await store.upsertSearchDocument({
+        source: 'trace', sourceId: 't1', projectId: 'project-protect', sessionId: 's-old', text: 'searchable trace',
+      })
+      const result = await store.pruneToCap(0)
+      expect(result.deletedSearchRows).toBeGreaterThan(0)
+      expect(store.count('ledger_entries')).toBe(1)
+      expect(store.count('compartments')).toBe(1)
+      expect(store.count('keeper_block_versions')).toBe(1)
+      expect(store.count('board_versions')).toBe(1)
+    } finally {
+      await store.close()
+    }
   })
 })

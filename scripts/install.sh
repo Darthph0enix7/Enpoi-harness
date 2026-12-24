@@ -3493,6 +3493,19 @@ copy_profile_tree() { # src dst mode(seed|refresh)
 # `$DSH_HOME/backups/profile-strays-<ts>/<path>` before verification, so the
 # fingerprint only ever describes shipped inputs. Installer sidecars
 # (`*.dsh-shipped-*`, `*.user-*`) are already-preserved user copies and stay.
+# Keep the newest few profile-strays-* quarantine backups under $DSH_HOME/backups.
+prune_profile_strays() {
+  local keep_n=5 i=0 d
+  [ -d "$DSH_HOME/backups" ] || return 0
+  while IFS= read -r d; do
+    [ -e "$d" ] || continue
+    i=$((i + 1))
+    [ "$i" -le "$keep_n" ] && continue
+    rm -rf -- "$d" 2>/dev/null || warn "could not prune profile-strays backup $d"
+  done < <(ls -1dt "$DSH_HOME/backups"/profile-strays-* 2>/dev/null)
+  return 0
+}
+
 quarantine_profile_package_strays() { # shipped-profile live-profile
   local shipped="$1" live="$2" pkg rel dest backup_root ts
   [ -d "$shipped/packages" ] && [ -d "$live/packages" ] || return 0
@@ -3531,6 +3544,7 @@ quarantine_profile_package_strays() { # shipped-profile live-profile
     # strays in backups. restore_pre_switch consumes this on failure.
     PROFILE_STRAYS_BACKUP="$backup_root"
   fi
+  prune_profile_strays
   return 0
 }
 
@@ -9758,6 +9772,25 @@ prune_consumed_downloads() {
 # backups keep only the newest completed snapshot (the staged-apply rollback
 # backup is pinned while a prepare/apply is pending), and the live profile
 # keeps its newest 5 patch/doc backups.
+# Remove corepack pnpm versions other than the active one. The active version
+# is the declared packageManager pin, falling back to corepack's
+# lastKnownGood.json; when neither is known, nothing is removed.
+prune_corepack_versions() {
+  local root="$PREFIX/runtime/corepack/v1/pnpm" active="" d
+  [ -d "$root" ] || return 0
+  active="$(resolve_pnpm_pin 2>/dev/null || true)"
+  if [ -z "$active" ] && [ -f "$PREFIX/runtime/corepack/lastKnownGood.json" ]; then
+    active="$(json_field "$PREFIX/runtime/corepack/lastKnownGood.json" pnpm 2>/dev/null || true)"
+  fi
+  [ -n "$active" ] || return 0
+  for d in "$root"/*; do
+    [ -d "$d" ] || continue
+    [ "$(basename "$d")" = "$active" ] && continue
+    rm -rf -- "$d" 2>/dev/null || warn "could not prune corepack pnpm version $(basename "$d")"
+  done
+  return 0
+}
+
 prune_update_artifacts() {
   local removed=0 i f d group keep_n pinned
   prune_consumed_downloads
@@ -9793,15 +9826,18 @@ prune_update_artifacts() {
       [ "$i" -le "$keep_n" ] && continue
       if rm -rf "$d" 2>/dev/null; then removed=$((removed + 1)); else warn "could not prune backup $d"; fi
     done < <(ls -1dt "$group"/.backup-* 2>/dev/null)
-    # Patch-file backups live beside the live document (cordis.patch.yml.backup-*).
+    # Patch-file backups live beside the live document (cordis.patch.yml.backup-*
+    # and cordis.patch.yml.bak-*); keep the newest 5 across both patterns.
     i=0
     while IFS= read -r d; do
       [ -e "$d" ] || continue
       i=$((i + 1))
       [ "$i" -le 5 ] && continue
       if rm -f "$d" 2>/dev/null; then removed=$((removed + 1)); else warn "could not prune backup $d"; fi
-    done < <(ls -1t "$group"/*.backup-* 2>/dev/null)
+    done < <(ls -1t "$group"/*.backup-* "$group"/*.bak-* 2>/dev/null)
   done
+  prune_profile_strays
+  prune_corepack_versions
   [ "$removed" -gt 0 ] && log "pruned $removed stale update artifact(s)"
   return 0
 }

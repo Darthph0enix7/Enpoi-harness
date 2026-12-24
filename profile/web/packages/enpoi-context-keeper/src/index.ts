@@ -62,11 +62,11 @@ declare module '@deepseek-ai/dsh-llm' {
     'enpoi-keeper': { kind: 'enpoi-keeper' } & ContextFormed
   }
 }
-import { appendFileSync, copyFileSync, existsSync, mkdirSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { openMemoryDb } from 'dsh-enpoi-memory'
 import { makePipeline } from 'dsh-enpoi-memory'
-import { readCatalogRouteState, readOrchestrationDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
+import { appendCappedLog, pruneDirectoryEntries, readCatalogRouteState, readOrchestrationDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
 import { coolingRouteKeysOf, orderGroupRouteLinks } from '@deepseek-ai/dsh-util-values'
 import { join } from 'node:path'
 import Schema from '@deepseek-ai/schemastery'
@@ -126,8 +126,7 @@ function diag(line: string): void {
     const home = process.env.DSH_HOME
       ?? (process.env.VITEST === 'true' ? join(tmpdir(), 'dsh-keeper-vitest') : homedir())
     const dir = join(home.endsWith('.dsh') ? home : join(home, '.dsh'), 'logs')
-    mkdirSync(dir, { recursive: true })
-    appendFileSync(join(dir, 'enpoi-keeper.log'), `${new Date().toISOString()} ${line}\n`)
+    appendCappedLog(join(dir, 'enpoi-keeper.log'), `${new Date().toISOString()} ${line}\n`)
   } catch {
     // diagnostics must never break the keeper
   }
@@ -537,6 +536,7 @@ function backupBeforeMigration(): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const target = join(dir, 'cordis.patch.yml')
   if (!existsSync(target)) copyFileSync(file, target)
+  pruneDirectoryEntries(join(home, 'backups', 'upgrade-migrations'), { keep: 5 })
   backedUpThisBoot = true
 }
 

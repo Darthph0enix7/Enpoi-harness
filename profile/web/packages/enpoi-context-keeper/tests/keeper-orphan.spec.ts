@@ -1,5 +1,21 @@
-import { describe, expect, it } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { keeperOrphanMigration, migrateKeeperOrphan } from '../src/index.ts'
+
+let home: string
+let previousHome: string | undefined
+beforeEach(() => {
+  previousHome = process.env.DSH_HOME
+  home = mkdtempSync(join(tmpdir(), 'dsh-keeper-orphan-'))
+  process.env.DSH_HOME = home
+})
+afterEach(() => {
+  if (previousHome === undefined) delete process.env.DSH_HOME
+  else process.env.DSH_HOME = previousHome
+  rmSync(home, { recursive: true, force: true })
+})
 
 describe('personas.keeper orphan migration', () => {
   it('copies a persona chain into the canonical leaf when it is unset, then clears the orphan', () => {

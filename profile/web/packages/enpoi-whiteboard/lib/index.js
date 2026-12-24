@@ -114,7 +114,7 @@ import { copyFileSync, existsSync, mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import Schema from "@deepseek-ai/schemastery";
-import { readOrchestrationDocument } from "dsh-enpoi-contracts";
+import { pruneDirectoryEntries, readOrchestrationDocument } from "dsh-enpoi-contracts";
 import { resolveBudget, resolveContextSettings } from "@deepseek-ai/dsh-context-engine";
 
 // src/board.ts
@@ -1339,6 +1339,7 @@ function backupSettingsFile() {
   mkdirSync(dir, { recursive: true, mode: 448 });
   const target = join(dir, "cordis.patch.yml");
   if (!existsSync(target)) copyFileSync(file, target);
+  pruneDirectoryEntries(join(home, "backups", "upgrade-migrations"), { keep: 5 });
 }
 async function migrateBoardsOnBoot(ctx) {
   const persistence = ctx.get("sessionPersistence");

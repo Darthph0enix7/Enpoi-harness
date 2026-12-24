@@ -368,3 +368,11 @@ export function configuredRoleToolDenies(
     .filter(([, policy]) => policy === 'deny')
     .map(([name]) => name)
 }
+
+export {
+  appendCappedLog,
+  DEFAULT_LOG_MAX_BYTES,
+  pruneDirectoryEntries,
+  type CappedLogOptions,
+  type PruneDirectoryOptions,
+} from './log-file.js'

@@ -16,11 +16,11 @@
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
-import { appendFileSync, mkdirSync } from 'node:fs'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type { ToolExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
+import { appendCappedLog } from 'dsh-enpoi-contracts'
 import { BlobStore } from './blob-store'
 import { MutationManifest } from './manifest'
 import { evaluateBoundary, STATE } from './evaluator'
@@ -47,8 +47,7 @@ function diagLog(): string { return join(harnessHome(), 'logs', 'enpoi-file-reve
 
 function diag(msg: string): void {
   try {
-    mkdirSync(dirname(diagLog()), { recursive: true })
-    appendFileSync(diagLog(), `[${new Date().toISOString()}] ${msg}\n`)
+    appendCappedLog(diagLog(), `[${new Date().toISOString()}] ${msg}\n`)
   } catch { /* best-effort */ }
 }
 

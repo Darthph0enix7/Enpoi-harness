@@ -85,6 +85,14 @@ export const Config: z<Config> = z.object({
   writeIntervalMs: z.natural().min(1).required(),
 })
 
+/** Maximum orphan records deleted in one sweep pass (bounds maintenance time). */
+const ORPHAN_SWEEP_LIMIT = 500
+
+/** Minimal persistence listing face used by the orphan sweep. */
+interface SessionListing {
+  list(): Promise<readonly { readonly header: { readonly id: string } }[]>
+}
+
 /** Per-session write-behind bookkeeping (live sessions only; dropped at retire). */
 interface DirtyState {
   /** Committed events since the last durable write. */
@@ -120,6 +128,60 @@ export class SessionProjectionCache extends Service {
     this.ctx.effect(() => () => domain.close(), 'sessionProjectionCache.domainClose')
     this.table = domain.table('sessions')
     this.installWritePath()
+    this.scheduleOrphanSweep()
+  }
+
+  /**
+   * Delete cache records whose Session no longer exists. A record is removed
+   * only when the persistence listing succeeds and the id is absent from both
+   * the listing and the live Session store; a failed or unavailable listing
+   * deletes nothing. Best-effort: a failed delete is logged and skipped.
+   * @returns ids of the removed orphan records.
+   */
+  async pruneOrphans(): Promise<SessionId[]> {
+    const persistence = this.ctx.get('sessionPersistence') as SessionListing | undefined
+    if (persistence === undefined) return []
+    let snapshots
+    try {
+      snapshots = await persistence.list()
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`session projection cache: orphan sweep skipped (listing failed): ${String(error)}`)
+      return []
+    }
+    const known = new Set<string>()
+    for (const snapshot of snapshots) known.add(snapshot.header.id)
+    for (const session of this.ctx.sessions.list()) known.add(session.id)
+    const table = this.requireTable()
+    const orphans: SessionId[] = []
+    for (const id of table.keys()) {
+      if (orphans.length >= ORPHAN_SWEEP_LIMIT) break
+      if (!known.has(id)) orphans.push(id)
+    }
+    const removed: SessionId[] = []
+    for (const id of orphans) {
+      try {
+        if (await table.delete(id)) removed.push(id)
+      } catch (error: unknown) {
+        this.ctx.logger.warn(`session projection cache: orphan delete for "${id}" failed: ${String(error)}`)
+      }
+    }
+    return removed
+  }
+
+  /** Run the orphan sweep once shortly after boot and then periodically. */
+  private scheduleOrphanSweep(): void {
+    const first = setTimeout(() => {
+      void this.pruneOrphans().catch(() => undefined)
+    }, 30_000)
+    first.unref?.()
+    const timer = setInterval(() => {
+      void this.pruneOrphans().catch(() => undefined)
+    }, 6 * 60 * 60 * 1000)
+    timer.unref?.()
+    this.ctx.effect(() => () => {
+      clearTimeout(first)
+      clearInterval(timer)
+    }, 'sessionProjectionCache.orphanSweep')
   }
 
   /**

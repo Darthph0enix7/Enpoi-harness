@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { createHash, randomUUID } from 'node:crypto'
 import {
-  existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, symlinkSync, readlinkSync,
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync, symlinkSync, readlinkSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -2115,6 +2115,34 @@ describe('retention helpers', () => {
     expect(result.kept.sort()).toEqual(['1.0.0', '2.0.0'])
     expect(result.removed).toEqual(['3.0.0'])
     expect(existsSync(join(ctx.prefix, 'harness', '3.0.0'))).toBe(false)
+  })
+
+  it('prunes patch-file backups (.backup-* and .bak-*) to the newest five', () => {
+    const root = scratch()
+    const ctx = makeCtx(root)
+    const profile = join(ctx.dshHome, 'profiles', 'web')
+    mkdirSync(profile, { recursive: true })
+    const base = Math.floor(Date.now() / 1000) - 100000
+    const names: string[] = []
+    for (let index = 0; index < 7; index += 1) {
+      const backup = join(profile, `cordis.patch.yml.backup-2026010${index}-000000`)
+      writeFileSync(backup, `backup ${index}`)
+      utimesSync(backup, base + index * 2, base + index * 2)
+      names.push(backup)
+      const bak = join(profile, `cordis.patch.yml.bak-2026010${index}-000000`)
+      writeFileSync(bak, `bak ${index}`)
+      utimesSync(bak, base + index * 2 + 1, base + index * 2 + 1)
+      names.push(bak)
+    }
+    const keep = join(profile, 'cordis.patch.yml')
+    writeFileSync(keep, 'live')
+    utimesSync(keep, base, base)
+    const result = retention.pruneBackups(ctx)
+    const remaining = readdirSync(profile).filter(name => /\.(?:backup|bak)-/.test(name)).sort()
+    expect(remaining).toHaveLength(5)
+    expect(remaining).toEqual(names.slice(-5).map(path => path.split('/').pop()).sort())
+    expect(result.removed).toHaveLength(9)
+    expect(existsSync(keep)).toBe(true)
   })
 })
 

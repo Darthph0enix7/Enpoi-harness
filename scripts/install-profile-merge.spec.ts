@@ -1559,6 +1559,90 @@ describe('update artifact pruning', () => {
     expect(readdirSync(join(prefix, 'harness')).filter(name => name.startsWith('.backup-'))).toHaveLength(1)
     expect(readdirSync(profile).filter(name => name.includes('.backup-'))).toHaveLength(5)
   })
+
+  it('prunes cordis.patch.yml.bak-* backups together with .backup-* keeping the newest five', () => {
+    const prefix = join(root, 'bak-prefix')
+    const profile = join(root, 'bak-profile')
+    mkdirSync(join(prefix, 'harness'), { recursive: true })
+    mkdirSync(profile, { recursive: true })
+    const base = Math.floor(Date.now() / 1000) - 100000
+    const names: string[] = []
+    for (let index = 0; index < 7; index += 1) {
+      const backup = join(profile, `cordis.patch.yml.backup-2026010${index}-000000`)
+      writeFileSync(backup, `backup ${index}`)
+      utimesSync(backup, base + index * 2, base + index * 2)
+      names.push(backup)
+      const bak = join(profile, `cordis.patch.yml.bak-2026010${index}-000000`)
+      writeFileSync(bak, `bak ${index}`)
+      utimesSync(bak, base + index * 2 + 1, base + index * 2 + 1)
+      names.push(bak)
+    }
+    const script = [
+      'export DSH_INSTALL_LIB_ONLY=1',
+      '. "$INSTALL_SH" 2>/dev/null',
+      'PREFIX="$PREFIX_VALUE"',
+      'PROFILE_DIR="$PROFILE_VALUE"',
+      'prune_update_artifacts 2>&1',
+    ].join('\n')
+    const result = spawnSync('bash', ['-c', script], {
+      env: { ...process.env, INSTALL_SH: installSh, PREFIX_VALUE: prefix, PROFILE_VALUE: profile },
+      encoding: 'utf8',
+    })
+    expect(result.status).toBe(0)
+    const remaining = readdirSync(profile).filter(name => /\.(?:backup|bak)-/.test(name)).sort()
+    expect(remaining).toHaveLength(5)
+    // The five newest (indices 9..13) survive; the oldest nine are pruned.
+    expect(remaining).toEqual(names.slice(-5).map(path => path.split('/').pop()).sort())
+  })
+
+  it('prunes corepack pnpm versions other than the active pin, falling back to lastKnownGood', () => {
+    const prefix = join(root, 'corepack-prefix')
+    const profile = join(root, 'corepack-profile')
+    const pnpmRoot = join(prefix, 'runtime', 'corepack', 'v1', 'pnpm')
+    for (const version of ['11.28.5', '11.7.0', '12.9.1']) {
+      mkdirSync(join(pnpmRoot, version), { recursive: true })
+      writeFileSync(join(pnpmRoot, version, 'package.json'), `{"version":"${version}"}`)
+    }
+    mkdirSync(profile, { recursive: true })
+    writeFileSync(join(profile, 'package.json'), JSON.stringify({ packageManager: 'pnpm@11.28.5' }))
+    writeFileSync(join(prefix, 'runtime', 'corepack', 'lastKnownGood.json'), JSON.stringify({ pnpm: '11.28.5' }))
+    const script = [
+      'export DSH_INSTALL_LIB_ONLY=1',
+      '. "$INSTALL_SH" 2>/dev/null',
+      'PREFIX="$PREFIX_VALUE"',
+      'PROFILE_DIR="$PROFILE_VALUE"',
+      'NODE="$NODE_BIN"',
+      'prune_update_artifacts 2>&1',
+    ].join('\n')
+    const first = spawnSync('bash', ['-c', script], {
+      env: { ...process.env, INSTALL_SH: installSh, PREFIX_VALUE: prefix, PROFILE_VALUE: profile, NODE_BIN: process.execPath },
+      encoding: 'utf8',
+    })
+    expect(first.status).toBe(0)
+    expect(readdirSync(pnpmRoot)).toEqual(['11.28.5'])
+
+    // Without a packageManager pin, lastKnownGood.json names the active version.
+    writeFileSync(join(profile, 'package.json'), JSON.stringify({ name: 'dsh-profile-web' }))
+    writeFileSync(join(prefix, 'runtime', 'corepack', 'lastKnownGood.json'), JSON.stringify({ pnpm: '12.9.1' }))
+    mkdirSync(join(pnpmRoot, '11.28.5'), { recursive: true })
+    mkdirSync(join(pnpmRoot, '12.9.1'), { recursive: true })
+    const second = spawnSync('bash', ['-c', script], {
+      env: { ...process.env, INSTALL_SH: installSh, PREFIX_VALUE: prefix, PROFILE_VALUE: profile, NODE_BIN: process.execPath },
+      encoding: 'utf8',
+    })
+    expect(second.status).toBe(0)
+    expect(readdirSync(pnpmRoot)).toEqual(['12.9.1'])
+
+    // With neither source, nothing is removed.
+    writeFileSync(join(prefix, 'runtime', 'corepack', 'lastKnownGood.json'), '{}')
+    mkdirSync(join(pnpmRoot, '11.7.0'), { recursive: true })
+    const third = spawnSync('bash', ['-c', script], {
+      env: { ...process.env, INSTALL_SH: installSh, PREFIX_VALUE: prefix, PROFILE_VALUE: profile, NODE_BIN: process.execPath },
+      encoding: 'utf8',
+    })
+    expect(third.status).toBe(0)
+    expect(readdirSync(pnpmRoot).sort()).toEqual(['11.7.0', '12.9.1'])
+  })
 })
 
 describe('profile package.json dependency union', () => {

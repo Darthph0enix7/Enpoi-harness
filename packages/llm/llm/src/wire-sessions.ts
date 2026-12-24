@@ -242,6 +242,7 @@ async function writeSessionPayload(
   const fileName = `${sessionId}.json`
   const target = join(dir, fileName)
   await writeAtomic(target, serialized)
+  await sweepStaleTempFiles(dir)
   await pruneSessionCaptures(dir, settings.sessionRetain, fileName)
 }
 
@@ -438,6 +439,7 @@ async function writeLastCapture(entry: CaptureEntry): Promise<void> {
       if (Buffer.byteLength(output, 'utf8') > entry.settings.lastMaxBytes) return
     }
     await writeAtomic(target, output)
+    await sweepStaleTempFiles(dirname(target))
   } catch (error: unknown) {
     // A failed last-request write leaves the prior capture readable.
     void error
@@ -541,6 +543,41 @@ async function writeAtomic(target: string, contents: string): Promise<void> {
     /* v8 ignore next -- a vanished temp file needs no cleanup */
     await unlink(temp).catch(() => undefined)
     throw error
+  }
+}
+
+/** Temp files this module writes: `.<target>.<pid>.<uuid>.tmp`. */
+const TEMP_FILE_NAME = /^\..+\.\d+\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/i
+/** Age after which a leftover temp file is considered abandoned by a crashed writer. */
+const STALE_TEMP_AGE_MS = 60 * 60 * 1000
+/** Bound on directory entries examined per sweep. */
+const STALE_TEMP_SCAN_LIMIT = 2000
+
+/** Delete abandoned atomic-write temp files older than the grace window. */
+async function sweepStaleTempFiles(dir: string): Promise<void> {
+  let entries
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch (error: unknown) {
+    /* v8 ignore next -- an absent or unreadable directory has nothing to sweep */
+    void error
+    return
+  }
+  const now = Date.now()
+  let examined = 0
+  for (const entry of entries) {
+    if (examined >= STALE_TEMP_SCAN_LIMIT) break
+    if (!TEMP_FILE_NAME.test(entry.name)) continue
+    examined += 1
+    const target = join(dir, entry.name)
+    try {
+      const info = await lstat(target)
+      if (!info.isFile() || now - info.mtimeMs < STALE_TEMP_AGE_MS) continue
+      await unlink(target).catch(() => undefined)
+    } catch (error: unknown) {
+      /* v8 ignore next -- a temp file that vanished mid-sweep is already gone */
+      void error
+    }
   }
 }
 

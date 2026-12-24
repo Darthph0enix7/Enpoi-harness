@@ -15,7 +15,7 @@
  * @module @deepseek-ai/dsh-api-session-controller/empty-session-sweep
  */
 
-import { copyFile, mkdir } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, readdir, rm } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-session-persistence'
@@ -126,6 +126,7 @@ export async function pruneEmptySessions(
       failures.push({ sessionId: id, reason: error instanceof Error ? error.message : String(error) })
     }
   }
+  if (backupDir !== undefined) await prunePrunedSessionBackups(dirname(backupDir), backupDir)
   return {
     examined: snapshots.length,
     candidates,
@@ -134,4 +135,57 @@ export async function pruneEmptySessions(
     failures,
     ...backupDir === undefined ? {} : { backupDir },
   }
+}
+
+/** Retained pruned-session backup directories; older ones beyond this are pruned. */
+const PRUNED_SESSION_BACKUP_KEEP = 5
+/** Minimum age before a pruned-session backup directory may be pruned. */
+const PRUNED_SESSION_BACKUP_MIN_AGE_MS = 30 * 24 * 60 * 60 * 1000
+/** Bound on backup directories examined per prune pass. */
+const PRUNED_SESSION_BACKUP_SCAN_LIMIT = 500
+
+/**
+ * Remove old backup directories under `root`, keeping the newest
+ * {@link PRUNED_SESSION_BACKUP_KEEP} and never removing one younger than
+ * {@link PRUNED_SESSION_BACKUP_MIN_AGE_MS}. Best-effort and bounded: a missing
+ * root, an unreadable entry, or a locked directory is skipped.
+ * @param root - `backups/pruned-sessions` directory.
+ * @param keepDirectory - the directory just created, always retained.
+ * @returns names of the directories removed.
+ */
+export async function prunePrunedSessionBackups(root: string, keepDirectory?: string): Promise<string[]> {
+  const removed: string[] = []
+  let entries
+  try {
+    entries = await readdir(root, { withFileTypes: true })
+  } catch {
+    return removed
+  }
+  const now = Date.now()
+  const candidates: { name: string; path: string; mtimeMs: number }[] = []
+  for (const entry of entries) {
+    if (candidates.length >= PRUNED_SESSION_BACKUP_SCAN_LIMIT) break
+    if (!entry.isDirectory()) continue
+    const path = join(root, entry.name)
+    try {
+      const info = await lstat(path)
+      if (!info.isDirectory() || info.isSymbolicLink()) continue
+      candidates.push({ name: entry.name, path, mtimeMs: info.mtimeMs })
+    } catch {
+      // Vanished or unreadable entry.
+    }
+  }
+  candidates.sort((left, right) => right.mtimeMs - left.mtimeMs
+    || (left.name < right.name ? 1 : left.name > right.name ? -1 : 0))
+  for (const candidate of candidates.slice(PRUNED_SESSION_BACKUP_KEEP)) {
+    if (candidate.path === keepDirectory) continue
+    if (now - candidate.mtimeMs < PRUNED_SESSION_BACKUP_MIN_AGE_MS) continue
+    try {
+      await rm(candidate.path, { recursive: true, force: true })
+      removed.push(candidate.name)
+    } catch {
+      // Locked or vanished directory.
+    }
+  }
+  return removed
 }

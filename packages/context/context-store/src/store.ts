@@ -324,6 +324,25 @@ export class ContextStore {
   }
 
   /**
+   * Checkpoint and truncate the WAL when no other connection holds a read
+   * transaction. Serialized with writes; a busy or failed checkpoint is
+   * swallowed so maintenance never breaks a request.
+   * @returns whether the checkpoint completed without error.
+   */
+  async checkpoint(): Promise<boolean> {
+    if (this.closed || this.incompatible !== undefined) return false
+    return mutexFor(resolve(this.databasePath)).run(() => {
+      if (this.closed) return false
+      try {
+        this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+        return true
+      } catch {
+        return false
+      }
+    })
+  }
+
+  /**
    * Register a post-commit deletion listener.
    * @param listener - called after a session or project deletion commits.
    * @returns an unsubscribe function.

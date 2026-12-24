@@ -12,7 +12,7 @@
 
 import { constants } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
-import { link, lstat, mkdir, mkdtemp, open, realpath, rm, stat } from 'node:fs/promises'
+import { link, lstat, mkdir, mkdtemp, open, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { validateCompactionEvents } from '@deepseek-ai/dsh-compaction/invariant'
@@ -758,7 +758,57 @@ export async function createContextRepairBackupDirectory(root: string): Promise<
     throw new ContextRepairRefusal('backup-failed', 'the repair backup directory is not owner-private')
   }
   await syncDirectory(canonicalRoot)
+  await pruneContextRepairBackups(canonicalRoot, directory)
   return await realpath(directory)
+}
+
+/** Retained context-repair backup directories; older ones beyond this are pruned. */
+const CONTEXT_REPAIR_BACKUP_KEEP = 5
+/** Minimum age before a context-repair backup directory may be pruned. */
+const CONTEXT_REPAIR_BACKUP_MIN_AGE_MS = 30 * 24 * 60 * 60 * 1000
+/** Bound on backup directories examined per prune pass. */
+const CONTEXT_REPAIR_BACKUP_SCAN_LIMIT = 500
+
+/**
+ * Remove old `context-repair-*` backup directories under `root`, keeping the
+ * newest {@link CONTEXT_REPAIR_BACKUP_KEEP} and never removing one younger than
+ * {@link CONTEXT_REPAIR_BACKUP_MIN_AGE_MS}. Best-effort and bounded: a missing
+ * root, an unreadable entry, or a locked directory is skipped.
+ * @param root - canonical backup root.
+ * @param keepDirectory - the directory just created, always retained.
+ */
+async function pruneContextRepairBackups(root: string, keepDirectory: string): Promise<void> {
+  let entries
+  try {
+    entries = await readdir(root, { withFileTypes: true })
+  } catch {
+    return
+  }
+  const now = Date.now()
+  const candidates: { name: string; path: string; mtimeMs: number }[] = []
+  for (const entry of entries) {
+    if (candidates.length >= CONTEXT_REPAIR_BACKUP_SCAN_LIMIT) break
+    if (!entry.isDirectory() || !entry.name.startsWith('context-repair-')) continue
+    const path = join(root, entry.name)
+    try {
+      const info = await lstat(path)
+      if (!info.isDirectory() || info.isSymbolicLink()) continue
+      candidates.push({ name: entry.name, path, mtimeMs: info.mtimeMs })
+    } catch {
+      // Vanished or unreadable entry.
+    }
+  }
+  candidates.sort((left, right) => right.mtimeMs - left.mtimeMs
+    || (left.name < right.name ? 1 : left.name > right.name ? -1 : 0))
+  for (const candidate of candidates.slice(CONTEXT_REPAIR_BACKUP_KEEP)) {
+    if (candidate.path === keepDirectory) continue
+    if (now - candidate.mtimeMs < CONTEXT_REPAIR_BACKUP_MIN_AGE_MS) continue
+    try {
+      await rm(candidate.path, { recursive: true, force: true })
+    } catch {
+      // Locked or vanished directory.
+    }
+  }
 }
 
 /**

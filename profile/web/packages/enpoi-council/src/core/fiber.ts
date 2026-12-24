@@ -20,8 +20,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionPersistence } from '@deepseek-ai/dsh-session-persistence'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import { getBriefService } from 'dsh-enpoi-context-keeper'
-import { configuredRoleToolDenies, readOrchestrationDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
-import * as fs from 'node:fs'
+import { appendCappedLog, configuredRoleToolDenies, readOrchestrationDocument, type SettingsDocumentReader } from 'dsh-enpoi-contracts'
 import * as path from 'node:path'
 import * as os from 'node:os'
 
@@ -43,10 +42,7 @@ function councilLogFile(): string {
  */
 export function councilDiag(msg: string): boolean {
   try {
-    const file = councilLogFile()
-    fs.mkdirSync(path.dirname(file), { recursive: true })
-    fs.appendFileSync(file, `[${new Date().toISOString()}] ${msg}\n`)
-    return true
+    return appendCappedLog(councilLogFile(), `[${new Date().toISOString()}] ${msg}\n`)
   } catch (error) {
     return false
   }

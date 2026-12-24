@@ -19,6 +19,7 @@ import { cleanGist, selectHints, stripMarkdown, preEditHint } from '../src/hints
 import { GitStateCache } from '../src/git-state.ts'
 import { queueSize } from '../src/queue-store.ts'
 import { collectActiveModelDirs } from '../src/gc.ts'
+import { scheduleStorePrune } from '../src/index.ts'
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -544,5 +545,19 @@ describe('model GC references', () => {
     } finally {
       await store.close()
     }
+  })
+})
+
+describe('store maintenance wiring', () => {
+  it('schedules the storage-cap prune when a project store opens', async () => {
+    let calls = 0
+    scheduleStorePrune({
+      pruneToCap: async () => {
+        calls += 1
+        return { bytesBefore: 0, bytesAfter: 0, deletedSearchRows: 0, prunedSessions: [] }
+      },
+    })
+    await Promise.resolve()
+    expect(calls).toBe(1)
   })
 })
