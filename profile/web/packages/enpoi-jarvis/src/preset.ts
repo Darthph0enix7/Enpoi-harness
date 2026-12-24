@@ -64,19 +64,50 @@ export function expandHomePath(path: string): string {
 /** Shell dialect a Jarvis tool command line targets. */
 export type JarvisShellDialect = 'bash' | 'pwsh'
 
-/** Resolve the shell dialect from a command name and platform. */
-export function jarvisShellDialect(command: string, platform: NodeJS.Platform = process.platform): JarvisShellDialect {
-  const base = command.trim().toLowerCase().replace(/\\/gu, '/').split('/').pop()?.replace(/\.exe$/u, '') ?? ''
-  if (base === 'pwsh' || base === 'powershell') return 'pwsh'
-  if (base === 'bash' || base === 'sh') return 'bash'
-  return platform === 'win32' ? 'pwsh' : 'bash'
-}
-
 /** Quote one template value for the target dialect (`''` for PowerShell single quotes). */
 export function quoteShellValue(value: string, dialect: JarvisShellDialect): string {
   return dialect === 'pwsh'
     ? `'${value.replaceAll("'", "''")}'`
     : `'${value.replaceAll("'", "'\\''")}'`
+}
+
+/** Quote a file path only when the dialect would otherwise split or expand it. */
+export function quoteShellPath(path: string, dialect: JarvisShellDialect): string {
+  const plain = dialect === 'pwsh' ? /^[A-Za-z0-9_.:/\\-]+$/u : /^[A-Za-z0-9_.:/-]+$/u
+  return plain.test(path) ? path : quoteShellValue(path, dialect)
+}
+
+/** Parameter names that are safe as a command-line flag. */
+export function isJarvisParamName(name: string): boolean {
+  return /^[A-Za-z0-9_][A-Za-z0-9_-]*$/u.test(name)
+}
+
+/** JSON schema type of one script-tool parameter; unknown types read as string. */
+export function jarvisParamType(type: unknown): 'string' | 'number' | 'integer' | 'boolean' {
+  return type === 'number' || type === 'integer' || type === 'boolean' ? type : 'string'
+}
+
+/**
+ * Full command line of one script tool call. Every given parameter reaches the
+ * script: `{name}` placeholders are filled in place, the others are appended as
+ * `--name 'value'` (`-name 'value'` for PowerShell scripts). Quoting follows the
+ * shell that runs the command line (PowerShell on Windows, bash elsewhere), not
+ * the program it names; an explicit manifest `dialect` wins.
+ */
+export function renderJarvisToolCommand(
+  tool: { readonly command: string; readonly args?: readonly string[]; readonly params?: Readonly<Record<string, unknown>>; readonly dialect?: JarvisShellDialect },
+  args: Record<string, unknown>,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const dialect = tool.dialect ?? defaultJarvisToolCommand(platform)
+  const parts = [tool.command, ...(tool.args ?? [])]
+  const template = parts.join(' ')
+  const powershellScript = /^(?:\S*[\\/])?(?:pwsh|powershell)(?:\.exe)?(?:\s|$)/iu.test(tool.command) || /\.ps1(?=['"\s]|$)/iu.test(template)
+  const flag = powershellScript ? '-' : '--'
+  const appended = Object.keys(tool.params ?? {})
+    .filter(key => args[key] !== undefined && args[key] !== null && !template.includes(`{${key}}`))
+    .map(key => `${flag}${key} ${quoteShellValue(String(args[key]), dialect)}`)
+  return [...parts.map(part => renderJarvisTemplate(part, args, dialect)), ...appended].join(' ')
 }
 
 /** Render `{name}` placeholders as dialect-quoted shell words. */
@@ -101,7 +132,7 @@ export function isPathWithin(root: string, candidate: string, platform: NodeJS.P
   return rel !== '..' && !rel.startsWith(`..${api.sep}`)
 }
 
-/** Default shell command for a script-backed Jarvis tool (pwsh on win32, bash elsewhere). */
+/** Shell that runs Jarvis tool commands, also the default command of a script tool (pwsh on win32, bash elsewhere). */
 export function defaultJarvisToolCommand(platform: NodeJS.Platform = process.platform): 'bash' | 'pwsh' {
   return platform === 'win32' ? 'pwsh' : 'bash'
 }
@@ -486,7 +517,7 @@ export function registerPresetSkillTool(ctx: Context, skillsDir: string): void {
 }
 
 interface ManifestParam {
-  readonly type: 'string' | 'number' | 'boolean'
+  readonly type: 'string' | 'number' | 'integer' | 'boolean'
   readonly description?: string
   readonly required?: boolean
 }
@@ -538,13 +569,15 @@ export function readToolManifest(toolsDir: string): { tools: ManifestTool[]; err
         continue
       }
       const params: Record<string, ManifestParam> = {}
+      const badParam = typeof r.params === 'object' && r.params !== null && !Array.isArray(r.params)
+        ? Object.keys(r.params).find(key => !isJarvisParamName(key)) : undefined
+      if (badParam !== undefined) { errors.push(`${id}: invalid parameter name ${JSON.stringify(badParam)}`); continue }
       if (typeof r.params === 'object' && r.params !== null && !Array.isArray(r.params)) {
         for (const [key, value] of Object.entries(r.params as Record<string, unknown>)) {
           if (typeof value !== 'object' || value === null) continue
           const v = value as Record<string, unknown>
-          const type = v.type === 'number' || v.type === 'boolean' ? v.type : 'string'
           params[key] = {
-            type,
+            type: jarvisParamType(v.type),
             ...typeof v.description === 'string' ? { description: v.description } : {},
             ...v.required === true ? { required: true } : {},
           }
@@ -588,12 +621,13 @@ export function registerPresetToolsDir(
   log?: (message: string) => void,
 ): { reload: () => void; list: () => { name: string; description: string; command: string }[]; dispose: () => void } {
   mkdirSync(toolsDir, { recursive: true })
-  const registered = new Map<string, () => void>()
+  // Tool name -> its registration and the manifest row it was built from.
+  const registered = new Map<string, { readonly dispose: () => void; readonly row: string }>()
   let current: ManifestTool[] = []
   const shell = (): ShellExecutorLike | undefined => ctx.get('shell') as ShellExecutorLike | undefined
 
   const clear = (): void => {
-    for (const dispose of registered.values()) {
+    for (const { dispose } of registered.values()) {
       try { dispose() } catch { /* already gone */ }
     }
     registered.clear()
@@ -629,6 +663,7 @@ export function registerPresetToolsDir(
           if (v.error !== '') lines.push(v.error)
           if (v.stdout !== '') lines.push(v.stdout.trimEnd())
           if (v.stderr !== '') lines.push(`[stderr]\n${v.stderr.trimEnd()}`)
+          if (v.error === '' && v.stdout.trim() === '' && v.stderr.trim() === '') lines.push('[no output]')
           if (v.timedOut) lines.push('[timed out]')
           if (v.exitCode !== null) lines.push(`[exit code: ${String(v.exitCode)}]`)
           else if (v.signal !== null) lines.push(`[killed by signal: ${v.signal}]`)
@@ -637,8 +672,7 @@ export function registerPresetToolsDir(
       },
       isConcurrencySafe: () => true,
       async execute(args: Record<string, unknown>, exec?: ToolExecLike) {
-        const dialect = tool.dialect ?? jarvisShellDialect(tool.command)
-        const command = [tool.command, ...(tool.args ?? [])].map(part => renderJarvisTemplate(part, args, dialect)).join(' ')
+        const command = renderJarvisToolCommand(tool, args)
         const value = { command, exitCode: null as number | null, signal: null as string | null, timedOut: false, stdout: '', stderr: '', error: '' }
         const executor = shell()
         if (executor === undefined) {
@@ -669,15 +703,16 @@ export function registerPresetToolsDir(
       },
     }
     const dispose = ctx.tools.register(definition as never)
-    registered.set(toolName, dispose)
+    registered.set(toolName, { dispose, row: JSON.stringify(tool) })
   }
 
   const reload = (): void => {
     const { tools, errors } = readToolManifest(toolsDir)
     if (errors.length > 0) log?.(`[enpoi-jarvis] jarvis tools manifest errors: ${errors.join('; ')}`)
     const next = new Map(tools.map(tool => [tool.name ?? `jarvis_user_${tool.id}`, tool]))
-    for (const [name, dispose] of [...registered]) {
-      if (next.has(name)) continue
+    for (const [name, { dispose, row }] of [...registered]) {
+      const wanted = next.get(name)
+      if (wanted !== undefined && JSON.stringify(wanted) === row) continue
       try { dispose() } catch { /* already gone */ }
       registered.delete(name)
     }

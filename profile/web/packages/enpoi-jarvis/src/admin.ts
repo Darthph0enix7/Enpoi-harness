@@ -12,7 +12,10 @@ import { join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Config, McpServerConfig } from './index.ts'
 import type { JarvisMemory, MemoryFact } from './memory.ts'
-import { canonicalJarvisToolName, defaultJarvisToolCommand, isPathWithin, readToolManifest } from './preset.ts'
+import {
+  canonicalJarvisToolName, defaultJarvisToolCommand, isJarvisParamName, isPathWithin, jarvisParamType,
+  quoteShellPath, readToolManifest,
+} from './preset.ts'
 import { DEFAULT_JARVIS_PROMPT, JARVIS_ROLES } from './prompt.ts'
 import type { WorkerCore } from './core.ts'
 import {
@@ -709,6 +712,9 @@ export class JarvisAdmin {
     if (scriptName !== '' && (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(scriptName) || scriptName === 'manifest.json')) {
       return { ok: false, reason: 'script name must be a plain file name' }
     }
+    const badParam = request.params !== null && typeof request.params === 'object' && !Array.isArray(request.params)
+      ? Object.keys(request.params).find(key => !isJarvisParamName(key)) : undefined
+    if (badParam !== undefined) return { ok: false, reason: `parameter name ${JSON.stringify(badParam)} must match [A-Za-z0-9_-]+` }
     if (scriptName !== '' && typeof request.script === 'string') {
       const dir = resolve(this.deps.toolsDir)
       const scriptPath = resolve(dir, scriptName)
@@ -723,19 +729,28 @@ export class JarvisAdmin {
     }
     const args = Array.isArray(request.args) ? request.args.map(String) : []
     const defaultCommand = defaultJarvisToolCommand()
-    const command = (typeof request.command === 'string' ? request.command.trim() : '') || (scriptName !== '' ? defaultCommand : '')
+    let command = (typeof request.command === 'string' ? request.command.trim() : '') || (scriptName !== '' ? defaultCommand : '')
     if (command === '') return { ok: false, reason: 'a tool needs a command (or a script file)' }
-    const shellCommand = command.toLowerCase().replace(/\.exe$/u, '')
-    const isShellCommand = shellCommand === 'bash' || shellCommand === 'pwsh' || shellCommand === 'powershell'
-    const finalArgs = isShellCommand && scriptName !== '' && args.length === 0 ? [scriptName] : args
+    let finalArgs = args
+    if (scriptName !== '') {
+      // The tool does not run inside the tools directory, so the script is
+      // always named by absolute path, whatever the command is.
+      const scriptPath = resolve(this.deps.toolsDir, scriptName)
+      const quoted = quoteShellPath(scriptPath, defaultCommand)
+      const bare = new RegExp(`(^|\\s)(?:\\.[\\\\/])?${scriptName.replace(/[.\-]/gu, '\\$&')}(?=\\s|$)`, 'gu')
+      const absolute = (part: string): string => part.replace(bare, (_match, lead: string) => `${lead}${quoted}`)
+      command = absolute(command)
+      // PowerShell needs the call operator to run a quoted path.
+      if (defaultCommand === 'pwsh' && command.startsWith("'")) command = `& ${command}`
+      finalArgs = args.map(absolute)
+      if (![command, ...finalArgs].some(part => part.includes(scriptPath) || part.includes(quoted))) finalArgs = [quoted, ...finalArgs]
+    }
     const params: Record<string, { type: string; description?: string; required?: boolean }> = {}
     if (request.params !== null && typeof request.params === 'object' && !Array.isArray(request.params)) {
       for (const [key, value] of Object.entries(request.params)) {
         if (value === null || typeof value !== 'object') continue
-        const rawType = (value as { type?: unknown }).type
-        const type = rawType === 'number' || rawType === 'boolean' ? rawType : 'string'
         params[key] = {
-          type,
+          type: jarvisParamType((value as { type?: unknown }).type),
           ...typeof (value as { description?: unknown }).description === 'string' ? { description: (value as { description: string }).description } : {},
           ...(value as { required?: unknown }).required === true ? { required: true } : {},
         }

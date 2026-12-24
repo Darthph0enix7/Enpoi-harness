@@ -42,6 +42,7 @@ import { defaultJarvisRoles, normalizeJarvisRoles, registerJarvisRoles, type Jar
 import { setJarvisSelfAdminService, type JarvisSelfAdminService } from './admin-tools.ts'
 import type { CapabilityManifest, JobChange, JobSuggestion } from './protocol/types.ts'
 import { SessionExecutor } from './session-executor.ts'
+import { guardRestartedJobSessions } from './restart-sessions.ts'
 import { StateStore } from './state.ts'
 import { applyPresetScope, dshHomePath, expandHomePath, readToolManifest, resolveJarvisMemoryPath, seedShippedSkills } from './preset.ts'
 import { DEFAULT_DOMAIN_TLDS, DEFAULT_NOTES_EXTRACTORS, normalizeExtractors, type ContextExtractorRule } from './context-extract.ts'
@@ -524,6 +525,8 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   const capabilityOwnership = capabilityOwnershipFile(dshHome())
   const stateFile = join(dshHome(), 'jarvis', 'state.json')
   const state = new StateStore(stateFile)
+  // Registered before any await: the harness asks right after boot.
+  const restartGuard = guardRestartedJobSessions(ctx, state)
   // Capability-policy seam (doc 120 C1): the Jarvis seat's peer tools allow
   // calls whose target device/workspace is inside the operator's lists and ask
   // otherwise; destructive peer-admin stays ask unless the operator opted in.
@@ -1352,6 +1355,7 @@ export async function apply(ctx: Context, loaderConfig: Config): Promise<void> {
   } catch (error) {
     bootError('core.start', error)
   }
+  restartGuard.stopLive()
 
   // ── asks through the W66 decider seam ────────────────────────────────────
   let disposeDecider: (() => void) | undefined

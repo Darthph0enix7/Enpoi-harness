@@ -6738,7 +6738,7 @@ function registerJarvisAdminTools(ctx) {
   });
   register({
     name: "jarvis_tool_create",
-    description: "Create one Jarvis-owned script tool in the Jarvis tools manifest (optional script file). Hot-reloads without a restart; records the change for job.result.",
+    description: 'Create one Jarvis-owned script tool in the Jarvis tools manifest (optional script file). The script is called by absolute path; each given parameter fills its {name} placeholder in args, or is appended as --name "value" (-name "value" for PowerShell scripts). Test the script with that calling form, then call the new tool once. Hot-reloads without a restart; records the change for job.result.',
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -7030,14 +7030,27 @@ function expandHomePath(path) {
   if (path.startsWith("~/") || path.startsWith("~\\")) return join4(homedir(), path.slice(2));
   return path;
 }
-function jarvisShellDialect(command, platform = process.platform) {
-  const base = command.trim().toLowerCase().replace(/\\/gu, "/").split("/").pop()?.replace(/\.exe$/u, "") ?? "";
-  if (base === "pwsh" || base === "powershell") return "pwsh";
-  if (base === "bash" || base === "sh") return "bash";
-  return platform === "win32" ? "pwsh" : "bash";
-}
 function quoteShellValue(value, dialect) {
   return dialect === "pwsh" ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\\''")}'`;
+}
+function quoteShellPath(path, dialect) {
+  const plain = dialect === "pwsh" ? /^[A-Za-z0-9_.:/\\-]+$/u : /^[A-Za-z0-9_.:/-]+$/u;
+  return plain.test(path) ? path : quoteShellValue(path, dialect);
+}
+function isJarvisParamName(name2) {
+  return /^[A-Za-z0-9_][A-Za-z0-9_-]*$/u.test(name2);
+}
+function jarvisParamType(type) {
+  return type === "number" || type === "integer" || type === "boolean" ? type : "string";
+}
+function renderJarvisToolCommand(tool, args, platform = process.platform) {
+  const dialect = tool.dialect ?? defaultJarvisToolCommand(platform);
+  const parts = [tool.command, ...tool.args ?? []];
+  const template = parts.join(" ");
+  const powershellScript = /^(?:\S*[\\/])?(?:pwsh|powershell)(?:\.exe)?(?:\s|$)/iu.test(tool.command) || /\.ps1(?=['"\s]|$)/iu.test(template);
+  const flag = powershellScript ? "-" : "--";
+  const appended = Object.keys(tool.params ?? {}).filter((key) => args[key] !== void 0 && args[key] !== null && !template.includes(`{${key}}`)).map((key) => `${flag}${key} ${quoteShellValue(String(args[key]), dialect)}`);
+  return [...parts.map((part) => renderJarvisTemplate(part, args, dialect)), ...appended].join(" ");
 }
 function renderJarvisTemplate(template, args, dialect = process.platform === "win32" ? "pwsh" : "bash") {
   return template.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/gu, (match, key) => {
@@ -7473,13 +7486,17 @@ function readToolManifest(toolsDir) {
         continue;
       }
       const params = {};
+      const badParam = typeof r.params === "object" && r.params !== null && !Array.isArray(r.params) ? Object.keys(r.params).find((key) => !isJarvisParamName(key)) : void 0;
+      if (badParam !== void 0) {
+        errors.push(`${id}: invalid parameter name ${JSON.stringify(badParam)}`);
+        continue;
+      }
       if (typeof r.params === "object" && r.params !== null && !Array.isArray(r.params)) {
         for (const [key, value] of Object.entries(r.params)) {
           if (typeof value !== "object" || value === null) continue;
           const v = value;
-          const type = v.type === "number" || v.type === "boolean" ? v.type : "string";
           params[key] = {
-            type,
+            type: jarvisParamType(v.type),
             ...typeof v.description === "string" ? { description: v.description } : {},
             ...v.required === true ? { required: true } : {}
           };
@@ -7517,7 +7534,7 @@ function registerPresetToolsDir(ctx, toolsDir, log) {
   let current = [];
   const shell = () => ctx.get("shell");
   const clear = () => {
-    for (const dispose of registered.values()) {
+    for (const { dispose } of registered.values()) {
       try {
         dispose();
       } catch {
@@ -7561,6 +7578,7 @@ function registerPresetToolsDir(ctx, toolsDir, log) {
           if (v.stdout !== "") lines.push(v.stdout.trimEnd());
           if (v.stderr !== "") lines.push(`[stderr]
 ${v.stderr.trimEnd()}`);
+          if (v.error === "" && v.stdout.trim() === "" && v.stderr.trim() === "") lines.push("[no output]");
           if (v.timedOut) lines.push("[timed out]");
           if (v.exitCode !== null) lines.push(`[exit code: ${String(v.exitCode)}]`);
           else if (v.signal !== null) lines.push(`[killed by signal: ${v.signal}]`);
@@ -7569,8 +7587,7 @@ ${v.stderr.trimEnd()}`);
       },
       isConcurrencySafe: () => true,
       async execute(args, exec) {
-        const dialect = tool.dialect ?? jarvisShellDialect(tool.command);
-        const command = [tool.command, ...tool.args ?? []].map((part) => renderJarvisTemplate(part, args, dialect)).join(" ");
+        const command = renderJarvisToolCommand(tool, args);
         const value = { command, exitCode: null, signal: null, timedOut: false, stdout: "", stderr: "", error: "" };
         const executor = shell();
         if (executor === void 0) {
@@ -7602,14 +7619,15 @@ ${v.stderr.trimEnd()}`);
       }
     };
     const dispose = ctx.tools.register(definition);
-    registered.set(toolName, dispose);
+    registered.set(toolName, { dispose, row: JSON.stringify(tool) });
   };
   const reload = () => {
     const { tools, errors } = readToolManifest(toolsDir);
     if (errors.length > 0) log?.(`[enpoi-jarvis] jarvis tools manifest errors: ${errors.join("; ")}`);
     const next = new Map(tools.map((tool) => [tool.name ?? `jarvis_user_${tool.id}`, tool]));
-    for (const [name2, dispose] of [...registered]) {
-      if (next.has(name2)) continue;
+    for (const [name2, { dispose, row }] of [...registered]) {
+      const wanted = next.get(name2);
+      if (wanted !== void 0 && JSON.stringify(wanted) === row) continue;
       try {
         dispose();
       } catch {
@@ -8617,6 +8635,8 @@ ${raw}`;
     if (scriptName !== "" && (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(scriptName) || scriptName === "manifest.json")) {
       return { ok: false, reason: "script name must be a plain file name" };
     }
+    const badParam = request.params !== null && typeof request.params === "object" && !Array.isArray(request.params) ? Object.keys(request.params).find((key) => !isJarvisParamName(key)) : void 0;
+    if (badParam !== void 0) return { ok: false, reason: `parameter name ${JSON.stringify(badParam)} must match [A-Za-z0-9_-]+` };
     if (scriptName !== "" && typeof request.script === "string") {
       const dir = resolve2(this.deps.toolsDir);
       const scriptPath = resolve2(dir, scriptName);
@@ -8631,19 +8651,25 @@ ${raw}`;
     }
     const args = Array.isArray(request.args) ? request.args.map(String) : [];
     const defaultCommand = defaultJarvisToolCommand();
-    const command = (typeof request.command === "string" ? request.command.trim() : "") || (scriptName !== "" ? defaultCommand : "");
+    let command = (typeof request.command === "string" ? request.command.trim() : "") || (scriptName !== "" ? defaultCommand : "");
     if (command === "") return { ok: false, reason: "a tool needs a command (or a script file)" };
-    const shellCommand = command.toLowerCase().replace(/\.exe$/u, "");
-    const isShellCommand = shellCommand === "bash" || shellCommand === "pwsh" || shellCommand === "powershell";
-    const finalArgs = isShellCommand && scriptName !== "" && args.length === 0 ? [scriptName] : args;
+    let finalArgs = args;
+    if (scriptName !== "") {
+      const scriptPath = resolve2(this.deps.toolsDir, scriptName);
+      const quoted = quoteShellPath(scriptPath, defaultCommand);
+      const bare = new RegExp(`(^|\\s)(?:\\.[\\\\/])?${scriptName.replace(/[.\-]/gu, "\\$&")}(?=\\s|$)`, "gu");
+      const absolute = (part) => part.replace(bare, (_match, lead) => `${lead}${quoted}`);
+      command = absolute(command);
+      if (defaultCommand === "pwsh" && command.startsWith("'")) command = `& ${command}`;
+      finalArgs = args.map(absolute);
+      if (![command, ...finalArgs].some((part) => part.includes(scriptPath) || part.includes(quoted))) finalArgs = [quoted, ...finalArgs];
+    }
     const params = {};
     if (request.params !== null && typeof request.params === "object" && !Array.isArray(request.params)) {
       for (const [key, value] of Object.entries(request.params)) {
         if (value === null || typeof value !== "object") continue;
-        const rawType = value.type;
-        const type = rawType === "number" || rawType === "boolean" ? rawType : "string";
         params[key] = {
-          type,
+          type: jarvisParamType(value.type),
           ...typeof value.description === "string" ? { description: value.description } : {},
           ...value.required === true ? { required: true } : {}
         };
@@ -10880,6 +10906,32 @@ function pruneMap(map, max) {
   }
 }
 
+// src/restart-sessions.ts
+function guardRestartedJobSessions(ctx, state) {
+  const orphaned = /* @__PURE__ */ new Map();
+  for (const job of state.jobs()) {
+    if ((job.state === "running" || job.state === "waiting") && job.sessionId !== void 0) orphaned.set(job.sessionId, job.jobId);
+  }
+  ctx.on("agent/restart-continue", ({ sessionId }) => {
+    const jobId2 = orphaned.get(sessionId);
+    return jobId2 === void 0 ? void 0 : `Jarvis job ${jobId2} no longer uses this session`;
+  });
+  return {
+    stopLive() {
+      const agents = ctx.get("agents");
+      const controller = ctx.get("sessionController");
+      for (const [sessionId, jobId2] of orphaned) {
+        if (agents?.get?.(sessionId)?.status !== "running") continue;
+        try {
+          controller?.cancel?.({ sessionId, intent: "stop-all" });
+          ctx.logger?.info(`[enpoi-jarvis] stopped session ${sessionId}: job ${jobId2} no longer uses it`);
+        } catch {
+        }
+      }
+    }
+  };
+}
+
 // src/state.ts
 import { existsSync as existsSync7, mkdirSync as mkdirSync6, readFileSync as readFileSync5, renameSync as renameSync5, writeFileSync as writeFileSync5 } from "node:fs";
 import { dirname as dirname5 } from "node:path";
@@ -12861,6 +12913,7 @@ async function apply(ctx, loaderConfig) {
   const capabilityOwnership = capabilityOwnershipFile(dshHome());
   const stateFile = join8(dshHome(), "jarvis", "state.json");
   const state = new StateStore(stateFile);
+  const restartGuard = guardRestartedJobSessions(ctx, state);
   if (ctx.get("jarvisPeerPolicy") === void 0) {
     try {
       const peerSessionWorkspace = createPeerSessionWorkspaceResolver({
@@ -13638,6 +13691,7 @@ async function apply(ctx, loaderConfig) {
   } catch (error) {
     bootError("core.start", error);
   }
+  restartGuard.stopLive();
   let disposeDecider;
   if (useDecider && core !== void 0) {
     disposeDecider = approvalSeam?.registerDecider?.(makeJarvisDecider({

@@ -260,7 +260,7 @@ it('CRUDs assistant tools from the manifest and reads directory files', () => {
   if (created.ok) {
     expect(created.tool.name).toBe('jarvis_user_days_until')
     expect(created.tool.command).toBe('bash')
-    expect(created.tool.args).toEqual(['days_until.sh'])
+    expect(created.tool.args).toEqual([join(f.toolsDir, 'days_until.sh')])
   }
   const listed = f.admin.toolsList()
   expect(listed.tools.map(tool => tool.id)).toEqual(['days_until'])
@@ -340,4 +340,29 @@ it('defaults script-backed tools to the platform shell and rejects escaping path
   expect(defaultJarvisToolCommand('linux')).toBe('bash')
   expect(isPathWithin('C:\\tools', 'C:\\TOOLS\\x.cmd', 'win32')).toBe(true)
   expect(isPathWithin('C:\\tools', 'C:\\tools\\..\\escape.cmd', 'win32')).toBe(false)
+})
+
+it('always names the script by absolute path, whatever the command', () => {
+  const f = fixture()
+  const argsOf = (id: string, extra: { command?: string; args?: string[] }) => {
+    const created = f.admin.toolsCreate({ id, description: id, scriptName: `${id}.py`, script: 'print(1)\n', ...extra })
+    if (!created.ok) throw new Error(created.reason)
+    return created.tool.args
+  }
+  const path = (id: string) => join(f.toolsDir, `${id}.py`)
+  expect(argsOf('bare', { command: 'python3' })).toEqual([path('bare')])
+  expect(argsOf('flags', { command: 'python3', args: ['--fast'] })).toEqual([path('flags'), '--fast'])
+  expect(argsOf('named', { command: 'python3', args: ['-u', 'named.py'] })).toEqual(['-u', path('named')])
+  expect(argsOf('placed', { command: 'python3', args: [path('placed'), '{q}'] })).toEqual([path('placed'), '{q}'])
+  expect(argsOf('incommand', { command: `python3 ${path('incommand')}` })).toEqual([])
+})
+
+it('refuses unsafe parameter names before writing anything, and keeps integer', () => {
+  const f = fixture()
+  expect(f.admin.toolsCreate({
+    id: 'evil', description: 'x', scriptName: 'evil.sh', script: 'true\n', params: { 'a b': { type: 'string' } },
+  })).toMatchObject({ ok: false })
+  expect(existsSync(join(f.toolsDir, 'evil.sh'))).toBe(false)
+  const created = f.admin.toolsCreate({ id: 'n', description: 'n', command: 'true', params: { n: { type: 'integer' } } })
+  expect(created).toMatchObject({ ok: true, tool: { params: { n: { type: 'integer' } } } })
 })

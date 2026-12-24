@@ -492,7 +492,7 @@ export function registerJarvisAdminTools(ctx: Context): void {
 
   register({
     name: 'jarvis_tool_create',
-    description: 'Create one Jarvis-owned script tool in the Jarvis tools manifest (optional script file). Hot-reloads without a restart; records the change for job.result.',
+    description: 'Create one Jarvis-owned script tool in the Jarvis tools manifest (optional script file). The script is called by absolute path; each given parameter fills its {name} placeholder in args, or is appended as --name "value" (-name "value" for PowerShell scripts). Test the script with that calling form, then call the new tool once. Hot-reloads without a restart; records the change for job.result.',
     parameters: {
       type: 'object', additionalProperties: false,
       properties: {

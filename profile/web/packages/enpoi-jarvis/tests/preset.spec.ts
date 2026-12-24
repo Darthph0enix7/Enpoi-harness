@@ -13,6 +13,7 @@ import {
   registerPresetMemoryTools,
   registerPresetSkillTool,
   registerPresetToolsDir,
+  renderJarvisToolCommand,
   resolveJarvisMemoryPath,
 } from '../src/preset.ts'
 
@@ -195,7 +196,7 @@ describe('Jarvis assistant-authored tools directory', () => {
 
 describe('Jarvis Windows path and dialect helpers', () => {
   it('expands ~\\ home paths and checks win32 containment case-insensitively', async () => {
-    const { expandHomePath, isPathWithin, jarvisShellDialect, quoteShellValue, renderJarvisTemplate, defaultJarvisToolCommand } = await import('../src/preset.ts')
+    const { expandHomePath, isPathWithin, quoteShellValue, renderJarvisTemplate, defaultJarvisToolCommand } = await import('../src/preset.ts')
     const { homedir } = await import('node:os')
     const { join } = await import('node:path')
     expect(expandHomePath('~/a')).toBe(join(homedir(), 'a'))
@@ -204,10 +205,6 @@ describe('Jarvis Windows path and dialect helpers', () => {
     expect(isPathWithin('C:\\work\\root', 'C:\\work\\root2\\file.txt', 'win32')).toBe(false)
     expect(isPathWithin('/srv/app', '/srv/app2/x', 'linux')).toBe(false)
     expect(isPathWithin('/srv/app', '/srv/app/sub/x', 'linux')).toBe(true)
-    expect(jarvisShellDialect('pwsh')).toBe('pwsh')
-    expect(jarvisShellDialect('powershell.exe')).toBe('pwsh')
-    expect(jarvisShellDialect('bash')).toBe('bash')
-    expect(jarvisShellDialect('git', 'win32')).toBe('pwsh')
     expect(quoteShellValue("it's", 'pwsh')).toBe("'it''s'")
     expect(quoteShellValue("it's", 'bash')).toBe("'it'\\''s'")
     expect(renderJarvisTemplate('Write-Output {who}', { who: "it's" }, 'pwsh')).toBe("Write-Output 'it''s'")
@@ -215,13 +212,13 @@ describe('Jarvis Windows path and dialect helpers', () => {
     expect(defaultJarvisToolCommand('linux')).toBe('bash')
   })
 
-  it('uses pwsh template quoting when a manifest tool targets pwsh', async () => {
+  it('uses pwsh template quoting when a manifest tool declares the pwsh dialect', async () => {
     const root = mkdtempSync(join(tmpdir(), 'jarvis-preset-pwsh-'))
     roots.push(root)
     const toolsDir = join(root, 'tools')
     mkdirSync(toolsDir, { recursive: true })
     writeFileSync(join(toolsDir, 'manifest.json'), JSON.stringify([{
-      id: 'echo_ps', description: 'Echo via pwsh', command: 'pwsh',
+      id: 'echo_ps', description: 'Echo via pwsh', command: 'pwsh', dialect: 'pwsh',
       args: ['-NoProfile', '-Command', 'Write-Output {who}'],
       params: { who: { type: 'string', required: true } },
     }]))
@@ -233,5 +230,78 @@ describe('Jarvis Windows path and dialect helpers', () => {
     expect(value.command).toContain("Write-Output 'it''s me'")
     expect(value.command).not.toContain("'\\''")
     dir.dispose()
+  })
+})
+
+describe('Jarvis script tool calls', () => {
+  type Registered = {
+    execute: (args: Record<string, unknown>) => Promise<{ command: string }>
+    output: { render: (args: unknown, value: unknown) => { text: string }[] }
+    parameters: { properties: Record<string, { type: string }> }
+  }
+  const setup = (rows: unknown[], shellOutput?: string) => {
+    const toolsDir = mkdtempSync(join(tmpdir(), 'jarvis-script-tools-'))
+    roots.push(toolsDir)
+    const write = (next: unknown[]) => { writeFileSync(join(toolsDir, 'manifest.json'), JSON.stringify(next)) }
+    write(rows)
+    const fake = fakePresetContext(shellOutput)
+    const errors: string[] = []
+    const dir = registerPresetToolsDir(fake.ctx, toolsDir, message => { errors.push(message) })
+    const tool = (name: string) => fake.tools.get(name) as unknown as Registered
+    return { dir, write, tool, errors, tools: fake.tools }
+  }
+
+  it('passes every given parameter to the script, quoted, without repeating placeholders', async () => {
+    const f = setup([{
+      id: 'papers', description: 'Search papers', command: 'python3', args: ['/t/papers.py', '--topic', '{topic}'], dialect: 'bash',
+      params: { topic: { type: 'string' }, limit: { type: 'number' }, note: { type: 'string' } },
+    }])
+    const value = await f.tool('jarvis_user_papers').execute({ topic: 'spin ice', limit: 5, note: "it's" })
+    expect(value.command).toBe("python3 /t/papers.py --topic 'spin ice' --limit '5' --note 'it'\\''s'")
+    expect((await f.tool('jarvis_user_papers').execute({ topic: 'x' })).command).toBe("python3 /t/papers.py --topic 'x'")
+    f.dir.dispose()
+  })
+
+  it('quotes for the shell that runs the command, not for the program it names', () => {
+    // Windows runs every tool command through PowerShell, other systems through bash.
+    const params = { who: {} }
+    const value = { who: "it's" }
+    const bash = { command: 'bash', args: ['a.sh'], params }
+    const pwsh = { command: 'pwsh', args: ['a.ps1'], params }
+    expect(renderJarvisToolCommand(bash, value, 'win32')).toBe("bash a.sh --who 'it''s'")
+    expect(renderJarvisToolCommand(bash, value, 'linux')).toBe("bash a.sh --who 'it'\\''s'")
+    // PowerShell scripts take `-name`, whichever shell starts them.
+    expect(renderJarvisToolCommand(pwsh, value, 'win32')).toBe("pwsh a.ps1 -who 'it''s'")
+    expect(renderJarvisToolCommand(pwsh, value, 'darwin')).toBe("pwsh a.ps1 -who 'it'\\''s'")
+  })
+
+  it('registers a tool again when its manifest row changes, and only then', async () => {
+    const row = { id: 'fixme', description: 'fix', command: 'python3', args: [] as string[] }
+    const f = setup([row])
+    const before = f.tool('jarvis_user_fixme')
+    f.dir.reload()
+    expect(f.tool('jarvis_user_fixme')).toBe(before)
+    f.write([{ ...row, args: ['/t/fix.py'] }])
+    f.dir.reload()
+    expect((await f.tool('jarvis_user_fixme').execute({})).command).toBe('python3 /t/fix.py')
+    f.dir.dispose()
+  })
+
+  it('keeps integer parameters and refuses names that are unsafe on a command line', () => {
+    const f = setup([
+      { id: 'count', description: 'count', command: 'true', params: { n: { type: 'integer' } } },
+      { id: 'evil', description: 'evil', command: 'true', params: { 'x; rm -rf y': { type: 'string' } } },
+    ])
+    expect(f.tool('jarvis_user_count').parameters.properties.n?.type).toBe('integer')
+    expect(f.tools.has('jarvis_user_evil')).toBe(false)
+    expect(f.errors.join()).toContain('evil: invalid parameter name')
+    f.dir.dispose()
+  })
+
+  it('says so when a tool printed nothing', async () => {
+    const f = setup([{ id: 'quiet', description: 'quiet', command: 'true' }], '')
+    const tool = f.tool('jarvis_user_quiet')
+    expect(tool.output.render({}, await tool.execute({}))[0]?.text).toContain('[no output]')
+    f.dir.dispose()
   })
 })
