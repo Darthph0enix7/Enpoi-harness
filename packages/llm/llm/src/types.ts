@@ -1182,6 +1182,14 @@ export interface ModelChainResolver {
    * @returns true for a declared, enabled group.
    */
   declared?(id: string): boolean
+  /**
+   * Whether the live catalogue still offers one route. The runtime skips a
+   * request's own route when it is retired and the group has other members.
+   * @param provider - provider route id.
+   * @param model - model id within that route.
+   * @returns false only when the catalogue knows the route is gone.
+   */
+  usable?(provider: string, model: string): boolean
 }
 
 /** User input for one LLM request; it has no durable Session identity or source. */

@@ -646,3 +646,73 @@ describe('model chain rotation findings (w135)', () => {
   })
 
 })
+
+describe('a group keeps going while any member can still answer', () => {
+  const retired = (): LlmError => new LlmError(
+    'request failed without failover (MODEL_UNAVAILABLE): 410: {"type":"ModelDeprecated","message":"Model old-1 has been deprecated. Use old-2 instead."}',
+    'PROVIDER_MODEL_OUTAGE',
+    { status: 410 },
+  )
+
+  it('asks a retired member once and reports the reset of the members that can recover', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, {
+      chainRetryBudgetMs: 1_000, chainRetryInitialDelayMs: 1, chainRetryMaxDelayMs: 1,
+    })
+    const limited = new FailingAdapter(new LlmError('limited', 'RATE_LIMIT', { status: 429, providerRetryAfterMs: 30_000 }))
+    const gone = new FailingAdapter(retired())
+    ctx.llm.registerAdapter(['p-a'], limited)
+    ctx.llm.registerAdapter(['p-b'], gone)
+    provideChains(ctx, id => id === 'g' ? group('g', ['p-a', 'm-a'], ['p-b', 'old-1']) : undefined)
+    quiet()
+
+    const finish = finishOf(await collect(ctx.llm.stream({ provider: 'p-a', model: 'm-a', chain: 'g', messages: msg() })))
+
+    expect(gone.calls).toHaveLength(1)
+    if (finish.reason.kind !== 'error') throw new Error('expected an error finish')
+    expect(finish.reason.failure.code).toBe(MODEL_CHAIN_EXHAUSTED_CODE)
+    expect(finish.reason.failure.providerRetryAfterMs).toBe(30_000)
+  })
+
+  it('skips a retired start model when the group has other members', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const gone = new FailingAdapter(retired())
+    const answer = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['p-old'], gone)
+    ctx.llm.registerAdapter(['p-a'], answer)
+    ctx.provide('modelChains', {
+      resolve: (id: string) => id === 'g' ? group('g', ['p-a', 'm-a']) : undefined,
+      usable: (provider: string) => provider !== 'p-old',
+    })
+    quiet()
+
+    const finish = finishOf(await collect(ctx.llm.stream({ provider: 'p-old', model: 'old-1', chain: 'g', messages: msg() })))
+
+    expect(gone.calls).toHaveLength(0)
+    expect(answer.calls).toHaveLength(1)
+    expect(finish.reason.kind).toBe('stop')
+  })
+
+  it('still reaches a working model after three siblings of its provider are limited', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const calls: string[] = []
+    ctx.llm.registerAdapter(['p-a'], new class extends LlmAdapter {
+      async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+        calls.push(options.model)
+        if (options.model !== 'm-4') throw new LlmError(`${options.model} is limited upstream`, 'RATE_LIMIT')
+        yield* SCRIPT
+      }
+    }())
+    provideChains(ctx, id => id === 'g'
+      ? group('g', ['p-a', 'm-1'], ['p-a', 'm-2'], ['p-a', 'm-3'], ['p-a', 'm-4'])
+      : undefined)
+    quiet()
+
+    const finish = finishOf(await collect(ctx.llm.stream({ provider: 'p-a', model: 'm-1', chain: 'g', messages: msg() })))
+
+    expect(calls).toEqual(['m-1', 'm-2', 'm-3', 'm-4'])
+    expect(finish.reason.kind).toBe('stop')
+  })
+})

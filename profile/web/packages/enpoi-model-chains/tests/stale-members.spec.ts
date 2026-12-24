@@ -62,6 +62,18 @@ describe('model-chains stale member skipping', () => {
     expect(stale).toEqual(['opencode-go/subq-savant-1.4-free'])
   })
 
+  it('reports a retired route as unusable and keeps an unknown one usable', () => {
+    const resolver = new ModelChainsResolver(() => ({}), {
+      routeState: (provider, model) => provider === 'unlisted' ? 'unknown' : routeState(provider, model),
+      warn: () => {},
+    })
+    expect(resolver.usable('opencode-go', 'subq-savant-1.4-free')).toBe(false)
+    expect(resolver.usable('kilo', 'gone')).toBe(false)
+    expect(resolver.usable('kilo', 'free-a')).toBe(true)
+    expect(resolver.usable('unlisted', 'any')).toBe(true)
+    expect(new ModelChainsResolver(() => ({}), { warn: () => {} }).usable('kilo', 'gone')).toBe(true)
+  })
+
   it('drops a stale member from the resolved-groups projection with a warning', () => {
     const resolver = new ModelChainsResolver(() => ({
       free: {

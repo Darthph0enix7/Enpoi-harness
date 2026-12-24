@@ -471,6 +471,33 @@ export function isCredentialExpiredError(detail: string): boolean {
     || /\bpermission_error\b[^\n]{0,120}\b(?:expired|expire[sd]?|revoked)\b/i.test(detail)
 }
 
+/** Route failures another attempt on the same route cannot clear. */
+const UNRECOVERABLE_ROUTE_CODES: ReadonlySet<string> = new Set([
+  'AUTH', 'MISSING_CREDENTIAL', 'UNKNOWN_MODEL', 'NO_ADAPTER', 'FREE_TIER_GATED', 'ENTITLEMENT_GATED',
+])
+
+/**
+ * Whether a failed route names a model its provider no longer serves. A
+ * gateway outage shares the `PROVIDER_MODEL_OUTAGE` code but can recover, so
+ * the provider's own wording decides.
+ * @param failure - failure code and message of one attempt.
+ * @returns true when the model itself is retired, unknown, or region-blocked.
+ */
+export function isRetiredModelFailure(failure: { readonly code: string; readonly message: string }): boolean {
+  return failure.code === 'UNKNOWN_MODEL'
+    || (failure.code === 'PROVIDER_MODEL_OUTAGE' && isModelUnavailableError(failure.message))
+}
+
+/**
+ * Whether waiting cannot bring one failed group member back. Such a member
+ * must not decide whether the group waits for the members that can recover.
+ * @param failure - failure code and message of one attempt.
+ * @returns true when the same route would fail again after any wait.
+ */
+export function isUnrecoverableRouteFailure(failure: { readonly code: string; readonly message: string }): boolean {
+  return UNRECOVERABLE_ROUTE_CODES.has(failure.code) || isRetiredModelFailure(failure)
+}
+
 /**
  * Recognize a model-level unavailability that no credential rotation can fix:
  * a retired model (`410`, `ModelDeprecated`), a model blocked for the region,

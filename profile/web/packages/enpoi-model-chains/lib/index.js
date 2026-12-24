@@ -569,6 +569,21 @@ var ModelChainsResolver = class {
     return this.chainOf(key) !== void 0;
   }
   /**
+   * Whether the live catalogue still offers one route. An unknown state or a
+   * failing catalogue read counts as usable.
+   * @param provider - provider route id.
+   * @param model - model id within that route.
+   * @returns false only for a missing or deprecated route.
+   */
+  usable(provider, model) {
+    try {
+      const state = this.options.routeState?.(provider, model);
+      return state !== "missing" && state !== "deprecated";
+    } catch {
+      return true;
+    }
+  }
+  /**
    * Resolve one chain id against the current snapshot.
    * @param id - chain id.
    * @returns the frozen chain, or undefined (unknown/disabled/malformed).
@@ -777,6 +792,7 @@ function apply(ctx, config = {}) {
       return resolved;
     },
     declared: (id) => resolver.declared(id),
+    usable: (provider, model) => resolver.usable(provider, model),
     preview: (id) => resolver.preview(id)
   });
   const pendingNamespaces = /* @__PURE__ */ new Set();

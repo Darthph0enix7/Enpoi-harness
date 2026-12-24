@@ -62,6 +62,8 @@ import {
   IDLE_TIMEOUT_CODE,
   INVALID_CREDENTIAL_CODE,
   isPlanPeriodQuotaExceededError,
+  isRetiredModelFailure,
+  isUnrecoverableRouteFailure,
   PLAN_QUOTA_COOLDOWN_MS,
   QUOTA_EXCEEDED_CODE,
   STREAM_CLOSED_CODE,
@@ -510,7 +512,10 @@ const CHAIN_PROVIDER_WIDE_CODES: ReadonlySet<string> = new Set([
   'PROVIDER_POOL_EXHAUSTED',
 ])
 
-/** Members of one provider that must fail with the same gate before the rest are skipped. */
+/** How long a model its provider retired stays last in the attempt order. */
+const RETIRED_MODEL_COOLDOWN_MS = 6 * 60 * 60_000
+
+/** Members of one provider that must fail with the same gate before the rest move behind other providers. */
 const CHAIN_PROVIDER_WIDE_THRESHOLD = 3
 
 /**
@@ -832,7 +837,9 @@ function chainFailureChunk(
     .join('; ')
   const linkCount = `${attempted.length} link${attempted.length === 1 ? '' : 's'}`
   const budgetNote = budgetElapsed ? '; the failover budget elapsed' : ''
-  const lastHint = retryAfterHintOf(last.failure)
+  // A member that can never recover must not hide the reset of one that can.
+  const facts = attempted.findLast(entry => !isUnrecoverableRouteFailure(entry.failure)) ?? last
+  const resetHint = retryAfterHintOf(facts.failure)
   return {
     type: 'finish',
     reason: {
@@ -840,12 +847,12 @@ function chainFailureChunk(
       failure: withRoute({
         message: `model chain "${chainId}" failed after ${linkCount}${budgetNote}: ${named}`,
         code: MODEL_CHAIN_EXHAUSTED_CODE,
-        ...last.failure.status === undefined ? {} : { status: last.failure.status },
-        ...lastHint === undefined
+        ...facts.failure.status === undefined ? {} : { status: facts.failure.status },
+        ...resetHint === undefined
           ? {}
-          : { providerRetryAfterMs: lastHint.delayMs, providerRetryAfterSource: lastHint.source },
-        ...last.failure.requestId === undefined ? {} : { requestId: last.failure.requestId },
-      }, linkRoute(last.link)),
+          : { providerRetryAfterMs: resetHint.delayMs, providerRetryAfterSource: resetHint.source },
+        ...facts.failure.requestId === undefined ? {} : { requestId: facts.failure.requestId },
+      }, linkRoute(facts.link)),
     },
   }
 }
@@ -2494,11 +2501,13 @@ export class LlmRuntime extends TypertRemoteService {
     const planPeriodQuota = category === 'quota'
       && report.message !== undefined
       && isPlanPeriodQuotaExceededError(report.message)
+    const retired = report.message !== undefined && isRetiredModelFailure({ code, message: report.message })
     this.health.recordCategory(report.provider, report.model, category, {
       code,
       ...(report.providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs: report.providerRetryAfterMs }),
-      ...(report.resetAt === undefined ? {} : { resetAt: report.resetAt }),
+      ...(report.resetAt === undefined || retired ? {} : { resetAt: report.resetAt }),
       ...(planPeriodQuota ? { cooldownMs: PLAN_QUOTA_COOLDOWN_MS } : {}),
+      ...(retired ? { cooldownMs: RETIRED_MODEL_COOLDOWN_MS } : {}),
     })
     const entry = this.health.snapshot().find(row => row.provider === report.provider && row.model === report.model)
     this.publishRouteHealth()
@@ -2510,7 +2519,7 @@ export class LlmRuntime extends TypertRemoteService {
       ...(report.message === undefined ? {} : { message: report.message }),
       ...(report.resetAt !== undefined
         ? { resetAt: report.resetAt }
-        : planPeriodQuota || entry === undefined ? {} : { resetAt: entry.coolingUntil }),
+        : planPeriodQuota || retired || entry === undefined ? {} : { resetAt: entry.coolingUntil }),
       ...(report.providerRetryAfterMs === undefined ? {} : { retryAfterMs: report.providerRetryAfterMs }),
       ...(report.chain === undefined ? {} : { chain: report.chain }),
     })
@@ -2771,7 +2780,8 @@ export class LlmRuntime extends TypertRemoteService {
           ...(failed.errors === undefined ? {} : { errors: failed.errors }),
         }
         const planPeriodQuota = failed.failure !== undefined && isPlanPeriodQuotaFailure(failed.failure)
-        if (failed.category === 'invalid' || failed.category === 'auth' || failed.category === 'subscription' || planPeriodQuota) {
+        if (failed.category === 'invalid' || failed.category === 'auth' || failed.category === 'subscription' || planPeriodQuota
+          || (failed.failure !== undefined && isRetiredModelFailure(failed.failure))) {
           permanent.add(key)
         }
         if (failed.failure !== undefined) {
@@ -3051,7 +3061,7 @@ export class LlmRuntime extends TypertRemoteService {
     /** Providers condemned for the whole request (AUTH / free-tier gate). */
     const permanentProviders = new Set<string>()
     while (true) {
-      const order = await this.chainAttemptOrder(options, callChain)
+      const order = [...await this.chainAttemptOrder(options, callChain)]
       const passStart = attempted.length
       // Every member in this pass gets at least its own first-byte window: a
       // fixed pass budget would let two silent members starve the rest of the
@@ -3062,11 +3072,9 @@ export class LlmRuntime extends TypertRemoteService {
       const budgetEnd = performance.now() + passBudgetMs
       let budgetElapsed = false
       let attemptBudgetElapsed = false
-      // A provider condemned by AUTH, the free-tier gate, or a repeated
-      // provider-wide transient failure stays condemned for the rest of this
-      // pass. Provider-wide gates persist across passes; a repeated transient
-      // gate is cleared before the next pass because the wait may have
-      // repaired the provider.
+      // A provider condemned by AUTH or the free-tier gate stays condemned for
+      // the whole request. Repeated transient failures only move its remaining
+      // members behind the other providers: they may carry their own limits.
       const skippedProviders = new Set<string>(permanentProviders)
       const providerGateCounts = new Map<string, Map<string, number>>()
       let passTerminal = false
@@ -3145,7 +3153,13 @@ export class LlmRuntime extends TypertRemoteService {
           skippedProviders.add(link.provider)
           permanentProviders.add(link.provider)
         }
-        this.recordProviderWideGate(link.provider, failure.code, providerGateCounts, skippedProviders)
+        if (this.providerGateReached(link.provider, failure.code, providerGateCounts)) {
+          const rest = order.splice(step + 1)
+          order.push(
+            ...rest.filter(entry => entry.link.provider !== link.provider),
+            ...rest.filter(entry => entry.link.provider === link.provider),
+          )
+        }
         const nextStep = this.nextChainStep(order, step, skippedProviders, permanentLinks)
         const nextCandidate = nextStep === undefined ? undefined : order[nextStep]
         const next = nextCandidate?.link
@@ -3190,10 +3204,10 @@ export class LlmRuntime extends TypertRemoteService {
         yield chainFailureChunk(chain.id, attempted, budgetElapsed)
         return
       }
-      // Every member of the pass failed with a known deterministic reset
+      // Every member that can recover failed with a known deterministic reset
       // window: do not loop inside the runtime. Surface the exhausted chain so
       // the agent layer can park the same request until the earliest reset.
-      const deterministicPass = passFailures.every(entry =>
+      const deterministicPass = retryableFailures.every(entry =>
         entry.failure.providerRetryAfterMs !== undefined
         && Number.isFinite(entry.failure.providerRetryAfterMs)
         && entry.failure.providerRetryAfterMs > 0)
@@ -3260,22 +3274,21 @@ export class LlmRuntime extends TypertRemoteService {
   }
 
   /**
-   * Record one provider-wide transient gate once enough of its members fail
-   * identically. Three members with the same code are a quota/outage on the
-   * provider, not a per-model accident, so the rest of that provider's
-   * members are skipped for this pass instead of being hammered.
+   * Count one transient failure and report the moment enough of a provider's
+   * members failed with the same code. The caller then tries other providers
+   * first; it never drops the remaining members, because a gateway can limit
+   * each upstream model separately.
    * @param provider - provider route id of the failed link.
    * @param code - stable provider-neutral failure code.
    * @param counts - per-provider, per-code failure counts for this pass.
-   * @param skipped - provider set this pass's link walk skips.
+   * @returns true once per provider and code, when the threshold is reached.
    */
-  private recordProviderWideGate(
+  private providerGateReached(
     provider: string,
     code: string,
     counts: Map<string, Map<string, number>>,
-    skipped: Set<string>,
-  ): void {
-    if (!CHAIN_PROVIDER_WIDE_CODES.has(code)) return
+  ): boolean {
+    if (!CHAIN_PROVIDER_WIDE_CODES.has(code)) return false
     let byCode = counts.get(provider)
     if (byCode === undefined) {
       byCode = new Map()
@@ -3283,7 +3296,7 @@ export class LlmRuntime extends TypertRemoteService {
     }
     const next = (byCode.get(code) ?? 0) + 1
     byCode.set(code, next)
-    if (next >= CHAIN_PROVIDER_WIDE_THRESHOLD) skipped.add(provider)
+    return next === CHAIN_PROVIDER_WIDE_THRESHOLD
   }
 
   /**
@@ -3300,7 +3313,7 @@ export class LlmRuntime extends TypertRemoteService {
     failure: LlmFailure,
     category?: RouteFailureCategory | 'provider',
   ): boolean {
-    if (CHAIN_TERMINAL_CODES.has(failure.code)) return false
+    if (CHAIN_TERMINAL_CODES.has(failure.code) || isRetiredModelFailure(failure)) return false
     if (category === 'invalid' || category === 'auth' || category === 'subscription') return false
     // A billing-period allowance cannot recover on a local retry pass.
     if (isPlanPeriodQuotaFailure(failure)) return false
@@ -3429,7 +3442,9 @@ export class LlmRuntime extends TypertRemoteService {
     if (blankSelection) {
       candidates = chain.links.map((link, offset) => ({ link, position: offset + 1 }))
     } else if (named < 0) {
-      const implicit = provider.length > 0 && model.length > 0
+      const resolver = this.ctx.get('modelChains') as ModelChainResolver | undefined
+      const retired = chain.links.length > 0 && resolver?.usable?.(provider, model) === false
+      const implicit = provider.length > 0 && model.length > 0 && !retired
         ? [{ link: { provider, model }, position: 1 }]
         : []
       const offset = implicit.length

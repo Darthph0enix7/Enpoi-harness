@@ -475,6 +475,13 @@ export interface ModelChainsService {
    */
   declared(id: string): boolean
   /**
+   * Whether the live catalogue still offers one route.
+   * @param provider - provider route id.
+   * @param model - model id within that route.
+   * @returns false only when the catalogue knows the route is missing or deprecated.
+   */
+  usable(provider: string, model: string): boolean
+  /**
    * Preview one chain id: current resolution, previous resolution, and the
    * candidates an `adopt: false` selector is holding back.
    * @param id - chain id.
@@ -1088,6 +1095,22 @@ export class ModelChainsResolver implements ModelChainsService {
   }
 
   /**
+   * Whether the live catalogue still offers one route. An unknown state or a
+   * failing catalogue read counts as usable.
+   * @param provider - provider route id.
+   * @param model - model id within that route.
+   * @returns false only for a missing or deprecated route.
+   */
+  usable(provider: string, model: string): boolean {
+    try {
+      const state = this.options.routeState?.(provider, model)
+      return state !== 'missing' && state !== 'deprecated'
+    } catch {
+      return true
+    }
+  }
+
+  /**
    * Resolve one chain id against the current snapshot.
    * @param id - chain id.
    * @returns the frozen chain, or undefined (unknown/disabled/malformed).
@@ -1355,6 +1378,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       return resolved
     },
     declared: (id: string) => resolver.declared(id),
+    usable: (provider: string, model: string) => resolver.usable(provider, model),
     preview: (id: string) => resolver.preview(id),
   })
   // Coalesce the derive work off the emitting describe's synchronous stack.

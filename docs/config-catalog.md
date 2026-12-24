@@ -2914,7 +2914,7 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-llm`
 
-- `source`: [`packages/llm/llm/src/index.ts:298`](../packages/llm/llm/src/index.ts)
+- `source`: [`packages/llm/llm/src/index.ts:303`](../packages/llm/llm/src/index.ts)
 
 ```ts config-catalog
 /**
@@ -3039,8 +3039,8 @@ export interface Config extends ProtocolConfig, ModelListingConfig {
 ## `@deepseek-ai/dsh-llm-pi-ai`
 
 - `inject`: `llm`
-- `refs`: `Api` (`@earendil-works/pi-ai`) · `CacheRetention` (`@earendil-works/pi-ai`) · [`LlmNativeFileEncoder`](../packages/llm/llm/src/index.ts) · [`LlmNativeFileMimeType`](../packages/llm/llm/src/index.ts) · [`LlmNativeFileTokenReserve`](../packages/llm/llm/src/index.ts) · [`LlmPoolFailureCategory`](../packages/llm/llm/src/index.ts) · [`LlmPoolFailureScope`](../packages/llm/llm/src/index.ts) · `Model` (`@earendil-works/pi-ai`) · [`ModelModality`](../packages/llm/llm/src/index.ts) · `ModelThinkingLevel` (`@earendil-works/pi-ai`) · `OpenAICompletionsCompat` (`@earendil-works/pi-ai`) · [`RetryPolicyConfig`](../packages/llm/llm/src/index.ts) · `ThinkingBudgets` (`@earendil-works/pi-ai`) · `Transport` (`@earendil-works/pi-ai`) · `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/llm/llm-pi-ai/src/config.ts:376`](../packages/llm/llm-pi-ai/src/config.ts)
+- `refs`: `Api` (`@earendil-works/pi-ai`) · `CacheRetention` (`@earendil-works/pi-ai`) · `GoogleCompat` (`@earendil-works/pi-ai`) · [`LlmNativeFileEncoder`](../packages/llm/llm/src/index.ts) · [`LlmNativeFileMimeType`](../packages/llm/llm/src/index.ts) · [`LlmNativeFileTokenReserve`](../packages/llm/llm/src/index.ts) · [`LlmPoolFailureCategory`](../packages/llm/llm/src/index.ts) · [`LlmPoolFailureScope`](../packages/llm/llm/src/index.ts) · `Model` (`@earendil-works/pi-ai`) · [`ModelModality`](../packages/llm/llm/src/index.ts) · `ModelThinkingLevel` (`@earendil-works/pi-ai`) · `OpenAICompletionsCompat` (`@earendil-works/pi-ai`) · [`RetryPolicyConfig`](../packages/llm/llm/src/index.ts) · `ThinkingBudgets` (`@earendil-works/pi-ai`) · `Transport` (`@earendil-works/pi-ai`) · `Volatile` (`@deepseek-ai/cordis`)
+- `source`: [`packages/llm/llm-pi-ai/src/config.ts:383`](../packages/llm/llm-pi-ai/src/config.ts)
 
 ```ts config-catalog
 /** Plugin configuration: the provider routes this instance owns. */
@@ -3125,6 +3125,13 @@ export interface PiAiProviderProfile {
    * never a known-empty listing.
    */
   catalogAuthority?: 'catalog' | 'endpoint'
+  /**
+   * Exact model ids this route takes from its endpoint's listing. A plan that
+   * covers part of a larger gateway lists every model the gateway serves, so
+   * the listing alone cannot say which ones the plan pays for. Absent or empty
+   * takes the whole listing; hand-entered models are never filtered.
+   */
+  includeModels?: string[]
   /**
    * Installed-catalog customizations by model id: each entry reshapes that
    * one model with the same fields a {@link models} entry takes, while the
@@ -3414,6 +3421,10 @@ export interface PiAiCompatProfile {
   requiresToolResultName?: boolean
   /** Whether a user message after tool results needs an assistant message between; `openai-completions`. */
   requiresAssistantAfterToolResult?: boolean
+  /** Whether replayed assistant messages without text send `""` instead of `null`; `openai-completions`. */
+  requiresNonNullAssistantContent?: boolean
+  /** Whether requests without tools send `tools: []` when tool history exists; `openai-completions`. */
+  requiresToolsWithToolHistory?: boolean
   /** Whether thinking blocks must travel as text in `<thinking>` delimiters; `openai-completions`. */
   requiresThinkingAsText?: boolean
   /** Whether replayed assistant messages need an empty `reasoning_content` while reasoning is on; `openai-completions`. */
@@ -3445,6 +3456,13 @@ export interface PiAiCompatProfile {
   supportsStrictMode?: boolean
   /** Prompt-cache marker convention; `openai-completions`. */
   cacheControlFormat?: NonNullable<OpenAICompletionsCompat['cacheControlFormat']>
+  /** Whether `prompt_cache_key` is auto, always, or never sent; `openai-completions` and the three Responses protocols. */
+  promptCacheKeyMode?: NonNullable<OpenAICompletionsCompat['promptCacheKeyMode']>
+  /**
+   * Upstream providers a Vercel AI Gateway route may use: `only` restricts,
+   * `order` prefers. Sent as `providerOptions.gateway`; `openai-completions`.
+   */
+  vercelGatewayRouting?: NonNullable<OpenAICompletionsCompat['vercelGatewayRouting']>
   /**
    * Whether the endpoint accepts long prompt-cache retention;
    * `openai-completions`, the three Responses protocols, `anthropic-messages`.
@@ -3462,6 +3480,12 @@ export interface PiAiCompatProfile {
   allowEmptySignature?: boolean
   /** Whether the endpoint accepts Anthropic strict tool schemas; `anthropic-messages`. */
   supportsStrictTools?: boolean
+  /** Whether the endpoint supports Anthropic message threads, which continue a session's conversation; `anthropic-messages`. */
+  supportsMessageThreads?: boolean
+  /** How Gemini accepts its thinking setting: `level` or `budget`; `google-generative-ai` and `google-vertex`. */
+  thinkingConfig?: NonNullable<GoogleCompat['thinkingConfig']>
+  /** Whether Gemini function calls and responses must carry the tool call ID; `google-generative-ai` and `google-vertex`. */
+  requiresToolCallId?: boolean
 }
 
 /**

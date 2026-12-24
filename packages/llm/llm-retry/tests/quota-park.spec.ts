@@ -408,6 +408,34 @@ describe('quota-park', () => {
     h2.cleanup()
   })
 
+  it('parks on the members that can recover when another member is retired', async () => {
+    const h = harness()
+    const controller = new AbortController()
+    const session = fakeSession('root')
+    session.append('step/start', { turn: 2, step: 3 })
+    session.append('llm/attempt-failed', {
+      provider: 'openai', model: 'old-1', code: 'PROVIDER_MODEL_OUTAGE', status: 410,
+      message: '410: {"type":"ModelDeprecated","message":"Model old-1 has been deprecated."}', chain: 'stable', link: 1,
+      next: { provider: 'anthropic', model: 'claude-sonnet' },
+    }, { ignorable: true })
+    const agent = fakeAgent('root', session, controller)
+    const next = vi.fn(async () => undefined)
+    const pending = h.requestError(payload(agent, controller, failure({
+      code: 'MODEL_CHAIN_EXHAUSTED',
+      message: 'model chain "stable" failed',
+      provider: 'anthropic',
+      model: 'claude-sonnet',
+      providerRetryAfterMs: 90_000,
+      providerRetryAfterSource: 'pool:rate_limit',
+    })), next)
+    await Promise.resolve()
+    expect(next).not.toHaveBeenCalled()
+    expect(session.events.at(-1)?.type).toBe('quota/parked')
+    await vi.advanceTimersByTimeAsync(90_000)
+    await expect(pending).resolves.toEqual({ kind: 'retry', sameRoute: true })
+    h.cleanup()
+  })
+
   it('injects the immediate notice into the parent when a subagent parks', async () => {
     const h = harness()
     const controller = new AbortController()
@@ -722,6 +750,27 @@ describe('quota-park', () => {
     )
     expect(childSession.events.at(-1)?.type).toBe('quota/resumed')
     expect(childSession.events.at(-1)?.data).toMatchObject({ outcome: 'reset', resumedAt: NOW + 8_003_000 })
+    h.cleanup()
+  })
+
+  it('stops waiting in-line once one step has waited for the configured maximum', async () => {
+    const h = harness()
+    const controller = new AbortController()
+    const agent = fakeAgent('root', fakeSession('root'), controller)
+    const next = vi.fn(async () => undefined)
+    const limited = failure({ providerRetryAfterMs: 30_000, providerRetryAfterSource: 'pool:rate_limit' })
+    let waits = 0
+    while (next.mock.calls.length === 0 && waits < 50) {
+      const pending = h.requestError(payload(agent, controller, limited), next)
+      await vi.advanceTimersByTimeAsync(30_000)
+      if (await pending !== undefined) waits += 1
+    }
+    expect(waits).toBe(20)
+    expect(next).toHaveBeenCalledTimes(1)
+    // A later step gets its own allowance.
+    const later = h.requestError(payload(agent, controller, limited, { step: 4 }), next)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await expect(later).resolves.toEqual({ kind: 'retry', sameRoute: true })
     h.cleanup()
   })
 

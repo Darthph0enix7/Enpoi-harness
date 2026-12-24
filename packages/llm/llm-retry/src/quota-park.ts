@@ -15,7 +15,7 @@
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import type { Agent, RequestErrorAction } from '@deepseek-ai/dsh-agent'
-import { createUserMessage, isPlanPeriodQuotaExceededError, type LlmFailure } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, isPlanPeriodQuotaExceededError, isUnrecoverableRouteFailure, type LlmFailure } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 
 /** Cordis plugin name. */
@@ -32,6 +32,8 @@ export interface Config {
   parkMinSeconds: Volatile<number>
   /** Delay a parked child must wait before its parent is notified; shorter parks notify nobody (default 60 s). */
   parentNoticeDelaySeconds: Volatile<number>
+  /** Longest one step keeps waiting in-line across repeated short resets before its error surfaces (default 10 min). */
+  inlineWaitMaxMinutes: Volatile<number>
 }
 
 /** Mark a schema subtree live-editable; older vendored schemastery predates `.volatile()`. */
@@ -47,6 +49,8 @@ export const Config: Schema<Config> = Schema.object({
     .description('Shortest deterministic reset delay that becomes a durable quota park; shorter waits are handled in-line silently.')),
   parentNoticeDelaySeconds: live(Schema.number().min(0).max(86_400).default(60)
     .description('How long a child park must last before its parent receives the waiting notice; shorter parks send no notice.')),
+  inlineWaitMaxMinutes: live(Schema.number().min(0).max(1_440).default(10)
+    .description('Longest one step keeps waiting in-line across repeated short resets before its error is shown.')),
 }) as unknown as Schema<Config>
 
 /** Durable record appended when a request parks on a known reset. */
@@ -338,8 +342,8 @@ function stepAttemptFailures(session: Session, step: number): readonly Record<st
 
 /**
  * Resolve the deterministic park window for one terminal request failure.
- * Chain/pool failures require every attempted member to carry a known reset;
- * the park target is the earliest such reset.
+ * Chain/pool failures require every attempted member that can recover to carry
+ * a known reset; the park target is the earliest such reset.
  */
 function resolveParkWindow(
   session: Session,
@@ -355,7 +359,11 @@ function resolveParkWindow(
   const routeModel = routeName(route.model) ?? routeName(failure.model) ?? ''
   const windowMinutes = failureWindowMinutes(failure)
   const attempts = stepAttemptFailures(session, step)
-  const members = attempts.map((record) => {
+  const recoverable = attempts.filter(record => !isUnrecoverableRouteFailure({
+    code: String(record['code'] ?? ''),
+    message: String(record['message'] ?? ''),
+  }))
+  const members = recoverable.map((record) => {
     const provider = routeName(record['provider']) ?? routeProvider
     const model = routeName(record['model']) ?? routeModel
     const recordedDelay = typeof record['providerRetryAfterMs'] === 'number' ? record['providerRetryAfterMs'] : undefined
@@ -522,6 +530,14 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     const seconds = Number(field(config.parkMinSeconds))
     return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1_000 : 60_000
   }
+
+  const inlineWaitMaxMs = (): number => {
+    const minutes = Number(field(config.inlineWaitMaxMinutes))
+    return Number.isFinite(minutes) && minutes >= 0 ? minutes * 60_000 : 10 * 60_000
+  }
+
+  /** First in-line wait of each Agent's current step; a new step starts over. */
+  const inlineWaits = new WeakMap<Agent, { readonly turn: number; readonly step: number; readonly since: number }>()
 
   const parentNoticeDelayMs = (): number => {
     const seconds = Number(field(config.parentNoticeDelaySeconds))
@@ -773,7 +789,15 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     if (resetDelay > maxDelayMs()) return next()
     // A reset shorter than the minimum park duration is not worth a durable
     // park: wait in-line silently and retry the same route, no record or notice.
-    if (resetDelay < minParkMs()) return startInlineWait(signal, resetDelay)
+    if (resetDelay < minParkMs()) {
+      // A short reset is often the pool's own default cooldown, so it can
+      // repeat forever while the provider stays limited.
+      const previous = inlineWaits.get(agent)
+      const wait = previous?.turn === turn && previous.step === step ? previous : { turn, step, since: now() }
+      inlineWaits.set(agent, wait)
+      if (now() - wait.since >= inlineWaitMaxMs()) return next()
+      return startInlineWait(signal, resetDelay)
+    }
     return startPark(agent, turn, step, signal, window)
   }
   // Outermost listener: a deterministic reset parks before llm-retry's local
