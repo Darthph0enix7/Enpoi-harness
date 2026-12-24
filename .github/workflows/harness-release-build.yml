@@ -1,0 +1,384 @@
+name: Harness Release Build
+
+# One source for the harness release build cells. harness-release.yml calls
+# this with publish: true for stable pushes and manual dispatches; the same
+# workflow runs with publish: false as the Unix preflight on enpoi/win-int
+# (no draft release, tag, upload, publish or catalog). The caller supplies the
+# token: publishing callers grant contents: write, preflight grants
+# contents: read.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version label carried by the staged tree and asset names.
+        required: true
+        type: string
+      publish:
+        description: Upload packed assets to the draft release; false only builds and packs.
+        required: true
+        type: boolean
+
+jobs:
+  # Matrix choices depend on the publish input, so resolve them in a small
+  # plan job before the platform jobs.
+  plan:
+    name: plan platforms
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.platforms.outputs.matrix }}
+    steps:
+      - name: Select build platforms
+        id: platforms
+        shell: bash
+        env:
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          # One list of release cells; the preflight keeps the Unix cells only.
+          # Windows releases are packed symlink-free: hoisted node_modules and
+          # copied TUI workspace packages (no Developer Mode requirement).
+          ALL='[
+            {"runner":"ubuntu-24.04","os":"linux","arch":"x64","pnpm_linker":""},
+            {"runner":"macos-15","os":"darwin","arch":"arm64","pnpm_linker":""},
+            {"runner":"macos-15-intel","os":"darwin","arch":"x64","pnpm_linker":""},
+            {"runner":"windows-2025","os":"win32","arch":"x64","pnpm_linker":"--config.node-linker=hoisted"},
+            {"runner":"windows-11-arm","os":"win32","arch":"arm64","pnpm_linker":"--config.node-linker=hoisted"}
+          ]'
+          if [ "$PUBLISH" = "true" ]; then
+            CELLS="$ALL"
+          else
+            CELLS="$(jq -c '[.[] | select(.os != "win32")]' <<< "$ALL")"
+          fi
+          echo "matrix=$(jq -c '{include: .}' <<< "$CELLS")" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: ${{ matrix.os }}-${{ matrix.arch }}
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      # pnpm 11 reads `pnpm_config_*` (not `npm_config_*`). Keep every pnpm
+      # invocation in the Windows cell hoisted so later steps never re-link
+      # back to isolated mode.
+      pnpm_config_node_linker: ${{ matrix.os == 'win32' && 'hoisted' || '' }}
+      # The desktop shell's Electron binary is never used by the CLI/web
+      # runtime; skipping its download keeps CI fast and the artifact smaller.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+
+      - name: Enable corepack (pnpm from the packageManager pin)
+        run: corepack enable
+
+      # A runner that briefly loses DNS or a CDN must not cost a whole release:
+      # pnpm's own retries cover about a minute, so repeat the install itself.
+      - name: Install dependencies
+        shell: bash
+        run: |
+          attempt=1
+          until pnpm install --frozen-lockfile ${{ matrix.pnpm_linker }}; do
+            [ "$attempt" -ge 3 ] && { echo "install failed after $attempt attempts"; exit 1; }
+            attempt=$((attempt + 1))
+            sleep 30
+          done
+
+      # `build:official` resolves the official client environment through
+      # scripts/build.ts: DSH_CLIENT_VERSION is the full release version
+      # (tree base + run number, or the preflight label) so the shipped client
+      # artifacts name their release, and the commit is the canonical
+      # 7-character prefix (same shape the installer records).
+      - name: Resolve official build environment
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          echo "DSH_CLIENT_COMMIT_HASH=${GITHUB_SHA:0:7}" >> "$GITHUB_ENV"
+          echo "DSH_CLIENT_VERSION=$RELEASE_VERSION" >> "$GITHUB_ENV"
+
+      - name: Build official harness (includes build:web)
+        run: pnpm run build:official
+
+      # Branding is a build step now. The web profile no longer patches the
+      # harness from a `pnpm install` postinstall (fresh devices must not run
+      # build tools), so the release applies the fork identity to the built
+      # client and proves it stuck before the tree is staged.
+      - name: Apply and verify Enpoi branding on the built client
+        env:
+          HARNESS_ROOT: ${{ github.workspace }}
+          # The contrast guard also compares the live skin with a developer's
+          # `~/dotfiles` mirror when one exists. A runner (or a self-hosted
+          # builder) with a stale mirror must not fail the release gate, so
+          # point it at a nonexistent path; the mirror check then skips.
+          DSH_SKIN_MIRROR: /nonexistent/dsh-release-skin-mirror
+        run: |
+          node profile/web/scripts/dsh-rebrand.mjs
+          node profile/web/scripts/dsh-rebrand.mjs --check
+
+      # The ENPOI Harness TUI is a self-contained nested pnpm project; build it
+      # against the just-built harness packages and ship only its runtime
+      # closure (the 664 MB dev tree is discarded before staging).
+      - name: Build the vendored ENPOI TUI
+        shell: bash
+        env:
+          # Windows release: copy workspace packages instead of symlinking.
+          DSH_TUI_COPY_LINKS: ${{ matrix.os == 'win32' && '1' || '' }}
+          pnpm_config_node_linker: ${{ matrix.os == 'win32' && 'hoisted' || '' }}
+        run: bash scripts/build-enpoi-tui.sh
+
+      # Every workspace package a shipped composition mounts by name must be in
+      # the CLI's dependency closure: a miss imports fine in a checkout (pnpm
+      # links everything) and fails on prebuilt installs — the 2.78
+      # feedback-submit/-triage failure. This gate reproduces the runtime
+      # resolution against the built tree.
+      - name: Verify mounted packages resolve in the installation closure
+        run: node scripts/verify-mounted-packages.mjs
+
+      # A committed bundle that differs from a fresh build (a truncated
+      # lib/index.js shipped once) must fail before the silent rebuild below.
+      - name: Verify committed profile bundles against sources
+        shell: bash
+        env:
+          HARNESS_ROOT: ${{ github.workspace }}
+        run: pnpm run verify-profile-bundles
+
+      - name: Ensure profile plugin bundles
+        shell: bash
+        env:
+          HARNESS_ROOT: ${{ github.workspace }}
+        run: bash profile/web/build-plugins.sh profile/web
+
+      # The packaging gate: refuses operator state in the fresh-install
+      # template and any committed per-device patch under device-patches/, so
+      # another machine's settings can never reach the release archive.
+      - name: Verify profile template carries no operator state
+        run: node profile/web/scripts/verify-profile-template.mjs
+
+      # Windows ships `profile/web/node_modules` directly: a fresh Windows
+      # install has no pnpm/build tools, so the profile's external prod deps
+      # (dsh-fast, dsh-context, dsh-context-lens, dsh-compressor, the skin
+      # center, xterm/ws and their transitive closure) must already be present
+      # symlink-free in the archive. Runs AFTER build-plugins/verify so a pnpm
+      # install can never shadow a workspace `dsh-enpoi-*` package before
+      # fingerprint verification; restore the harness/workspace links after.
+      - name: Install profile runtime dependencies (Windows)
+        if: matrix.os == 'win32'
+        shell: bash
+        env:
+          pnpm_config_node_linker: hoisted
+        run: |
+          set -euo pipefail
+          pnpm --dir profile/web install --prod --frozen-lockfile --ignore-scripts --config.node-linker=hoisted --reporter=append-only
+          node scripts/profile-release-links.mjs profile/web .
+
+      # The stage exists before the smoke so the gate boots the exact tree the
+      # tarball will carry: a prune that drops a runtime file fails here.
+      - name: Stage and prune the artifact tree
+        id: stage
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          VERSION="$RELEASE_VERSION"
+          TOP="dsh-harness-$VERSION"
+          STAGE="$RUNNER_TEMP/dsh-stage"
+
+          if [ "${{ matrix.os }}" = "win32" ]; then
+            # Windows runner is ephemeral: prune the workspace in place and pack
+            # it directly (no multi-GB stage copy; far faster on NTFS).
+            TREE="$GITHUB_WORKSPACE"
+            echo "stage: pruning workspace in place"
+            node "$GITHUB_WORKSPACE/scripts/lifecycle/prune-windows-release.mjs" "$TREE" --os win32 --arch "${{ matrix.arch }}"
+            if find "$TREE" -iname '*DirectML*' -print -quit | grep -q .; then echo "DirectML left in tree" >&2; exit 1; fi
+            test ! -e "$TREE/.agents/notes"
+            test -z "$(find "$TREE" -name '*.map' -print -quit)"
+            test ! -e "$TREE/apps/desktop-publisher"
+            test ! -e "$TREE/apps/enpoi-tui/src"
+            test -f "$TREE/apps/enpoi-tui/lib/types/dsh-adapter/host-entry.js"
+            # Dereference before the smoke, so the gate boots the symlink-free
+            # tree the zip carries rather than the workspace links behind it.
+            node "$GITHUB_WORKSPACE/scripts/lifecycle/pack-windows-release.mjs" "$TREE" --dereference-only
+            echo "tree=$TREE" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+
+          # Hardlinks keep the stage near-zero extra disk on the runner; fall
+          # back to a full copy when the filesystem cannot link ($RUNNER_TEMP
+          # and the workspace share one volume on GitHub-hosted runners).
+          if ! cp -al "$GITHUB_WORKSPACE" "$STAGE/$TOP"; then
+            rm -rf "$STAGE/$TOP"
+            cp -a "$GITHUB_WORKSPACE" "$STAGE/$TOP"
+          fi
+
+          echo "stage: pruning"
+          bash "$GITHUB_WORKSPACE/scripts/prune-release-tree.sh" "$STAGE/$TOP" \
+            --os "${{ matrix.os }}" --arch "${{ matrix.arch }}"
+
+          # A no-op or partial prune must fail the release, not ship the weight.
+          test ! -e "$STAGE/$TOP/.agents/notes"
+          test -z "$(find "$STAGE/$TOP" -name '*.map' -print -quit)"
+          test ! -e "$STAGE/$TOP/apps/desktop-publisher"
+          test ! -e "$STAGE/$TOP/apps/enpoi-tui/src"
+          test -f "$STAGE/$TOP/apps/enpoi-tui/lib/types/dsh-adapter/host-entry.js"
+          echo "tree=$STAGE/$TOP" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test (CLI + web surface, pruned tree)
+        if: matrix.os != 'win32'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="${{ steps.stage.outputs.tree }}"
+          test -f "$ROOT/apps/cli/lib/bin.js"
+          test -f "$ROOT/apps/web/dist/index.html"
+          test -f "$ROOT/.dsh-build/client-build-environment.json"
+          test -f "$ROOT/docs/creator/00-index.md"
+
+          SCRATCH="$RUNNER_TEMP/dsh-smoke"
+          rm -rf "$SCRATCH"
+          mkdir -p "$SCRATCH/home" "$SCRATCH/cwd"
+          cd "$SCRATCH/cwd"
+
+          export DSH_HOME="$SCRATCH/home"
+          export DSH_AGENTS_HOME="$SCRATCH/home/.agents"
+          export DSH_TELEMETRY_DISABLED=1
+          export NODE_NO_WARNINGS=1
+
+          echo "smoke: --version"
+          node "$ROOT/apps/cli/lib/bin.js" --version
+
+          echo "smoke: --profile web --dump-default-config"
+          node "$ROOT/apps/cli/lib/bin.js" --profile web --dump-default-config > "$SCRATCH/default-config.yml"
+          test -s "$SCRATCH/default-config.yml"
+
+          echo "smoke: web surface boots and serves the app"
+          # The fixture intercepts `open`, performs the token exchange and the
+          # authenticated page fetch, then prints `dsh browser-open: {...,"status":200,...}`.
+          # Its optional DSH_BROWSER_OPEN_TEST_EXIT_ON_READY hook exits on a
+          # 250 ms timer that races that fetch, so the smoke polls for the
+          # evidence line and terminates the (long-lived) server itself.
+          export DEEPSEEK_API_KEY=keyless-smoke-no-call
+          export SSH_CONNECTION= SSH_TTY=
+          # The fixture is smoke instrumentation, not shipped product code, so
+          # it runs from the workspace: the pruned stage carries no tests.
+          node --import "$GITHUB_WORKSPACE/apps/cli/tests/fixtures/web-browser-open/register.mjs" \
+            "$ROOT/apps/cli/lib/bin.js" web --port 0 > "$SCRATCH/web.log" 2>&1 &
+          web_pid=$!
+          deadline=$((SECONDS + 180))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            if grep -q 'dsh browser-open: ' "$SCRATCH/web.log"; then break; fi
+            sleep 1
+          done
+          if kill -0 "$web_pid" 2>/dev/null; then
+            kill -TERM "$web_pid" 2>/dev/null || true
+          fi
+          wait "$web_pid" 2>/dev/null || true
+          cat "$SCRATCH/web.log"
+          grep -q 'dsh web: http://127.0.0.1:' "$SCRATCH/web.log"
+          grep -q '"status":200' "$SCRATCH/web.log"
+
+          echo "smoke: a real browser boots the client past 'Loading plugins…'"
+          # HTTP 200 alone shipped two releases whose client never left the
+          # boot page; the gate now requires the app to mount in Chrome. The
+          # login token is single-use, so this is a second, --no-open server.
+          node "$ROOT/apps/cli/lib/bin.js" web --port 0 --no-open > "$SCRATCH/web-boot.log" 2>&1 &
+          boot_pid=$!
+          deadline=$((SECONDS + 180))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            if grep -q 'dsh web: http://127.0.0.1:' "$SCRATCH/web-boot.log"; then break; fi
+            sleep 1
+          done
+          boot_url="$(grep -o 'dsh web: http://127.0.0.1:[0-9]*/?token=[A-Za-z0-9_-]*' "$SCRATCH/web-boot.log" | head -1 | sed 's/^dsh web: //')"
+          boot_ok=1
+          if [ -n "$boot_url" ]; then
+            boot_ok=0
+            node "$GITHUB_WORKSPACE/scripts/smoke-web-boot.mjs" "$boot_url" 120000 || boot_ok=$?
+          fi
+          if kill -0 "$boot_pid" 2>/dev/null; then
+            kill -TERM "$boot_pid" 2>/dev/null || true
+          fi
+          wait "$boot_pid" 2>/dev/null || true
+          if [ "$boot_ok" -ne 0 ]; then cat "$SCRATCH/web-boot.log"; fi
+          test "$boot_ok" -eq 0
+
+      - name: Release smoke (Node)
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.os }}" = "win32" ]; then
+            node "$GITHUB_WORKSPACE/scripts/lifecycle/release-smoke.mjs" "${{ steps.stage.outputs.tree }}" --require-onnx
+          else
+            node "$GITHUB_WORKSPACE/scripts/lifecycle/release-smoke.mjs" "${{ steps.stage.outputs.tree }}"
+          fi
+
+      - name: Pack artifact
+        id: pack
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          VERSION="$RELEASE_VERSION"
+          TOP="dsh-harness-$VERSION"
+          # SHA-free: the release tag names the build, so the asset carries the
+          # release version, OS, and architecture only.
+          STAGE="$RUNNER_TEMP/dsh-stage"
+          if [ "${{ matrix.os }}" = "win32" ]; then
+            # Windows: pack into $RUNNER_TEMP (never inside $TREE, or the zip
+            # captures its own .tmp-*.zip file).
+            ASSET="dsh-harness-$VERSION-${{ matrix.os }}-${{ matrix.arch }}.zip"
+            ASSET_PATH="$RUNNER_TEMP/$ASSET"
+            TREE="${{ steps.stage.outputs.tree }}"
+            echo "pack: zipping $(du -sh "$TREE" | cut -f1) tree"
+            node "$GITHUB_WORKSPACE/scripts/lifecycle/pack-windows-release.mjs" "$TREE" \
+              --out "$ASSET_PATH" --top "$TOP" --sha256 "$ASSET_PATH.sha256" --stats "$RUNNER_TEMP/pack-stats.json"
+            cat "$RUNNER_TEMP/pack-stats.json"
+            ls -lh "$ASSET_PATH" "$ASSET_PATH.sha256"
+            echo "asset=$ASSET_PATH" >> "$GITHUB_OUTPUT"
+          else
+            ASSET="dsh-harness-$VERSION-${{ matrix.os }}-${{ matrix.arch }}.tar.gz"
+            # The stage was pruned and smoke-booted above; pack exactly it.
+            tar -czf "$ASSET" -C "$STAGE" "$TOP"
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$ASSET" > "$ASSET.sha256"
+            else
+              shasum -a 256 "$ASSET" > "$ASSET.sha256"
+            fi
+            ls -lh "$ASSET" "$ASSET.sha256"
+            echo "asset=$ASSET" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload to the draft release
+        if: inputs.publish
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          ASSET='${{ steps.pack.outputs.asset }}'
+          TAG="v$RELEASE_VERSION"
+
+          attempt=1
+          # Windows prunes $GITHUB_WORKSPACE in place (removing .git), so pass
+          # --repo explicitly instead of relying on git remote discovery.
+          until gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --repo "$GITHUB_REPOSITORY" --clobber; do
+            [ "$attempt" -ge 3 ] && { echo "upload failed after $attempt attempts"; exit 1; }
+            attempt=$((attempt + 1))
+            sleep 10
+          done

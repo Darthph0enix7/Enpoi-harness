@@ -2094,7 +2094,10 @@ describe('download resilience', () => {
  * resolves the newest published release and accepts the tree's base version.
  */
 describe('release-based prebuilt resolution', () => {
-  const workflow = readFileSync(join(repoRoot, '.github', 'workflows', 'harness-release.yml'), 'utf8')
+  const workflow = [
+    readFileSync(join(repoRoot, '.github', 'workflows', 'harness-release.yml'), 'utf8'),
+    readFileSync(join(repoRoot, '.github', 'workflows', 'harness-release-build.yml'), 'utf8'),
+  ].join('\n')
 
   it('names releases and assets with the version, never a commit SHA', () => {
     const install = readFileSync(installSh, 'utf8')

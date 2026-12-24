@@ -20,6 +20,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as yaml from 'js-yaml'
+import { runInNewContext } from 'node:vm'
 import { afterAll, describe, expect, it } from 'vitest'
 
 import type { ReleaseManifestDocument } from './release-delta.mjs'
@@ -314,9 +315,40 @@ describe('manifest comparison', () => {
 })
 
 describe('harness-release.yml wiring', () => {
+  const releasePath = join(root, '.github/workflows/harness-release.yml')
+  const buildPath = join(root, '.github/workflows/harness-release-build.yml')
+
+  type Job = { steps?: Record<string, unknown>[]; [key: string]: unknown }
+  type Workflow = { on?: Record<string, unknown>; permissions?: unknown; jobs: Record<string, Job> }
+
+  function load(path: string): Workflow {
+    return yaml.load(readFileSync(path, 'utf8')) as Workflow
+  }
+
+  function steps(job: Job | undefined): Record<string, unknown>[] {
+    return (job?.steps ?? []).filter((step): step is Record<string, unknown> => typeof step === 'object' && step !== null)
+  }
+
   function releaseSteps(): Record<string, unknown>[] {
-    const workflow = yaml.load(readFileSync(join(root, '.github/workflows/harness-release.yml'), 'utf8')) as { jobs: Record<string, { steps: Record<string, unknown>[] }> }
-    return workflow.jobs['build']!.steps.filter(step => typeof step === 'object' && step !== null)
+    return steps(load(buildPath).jobs['build'])
+  }
+
+  function evaluate(condition: unknown, context: Record<string, unknown>): boolean {
+    if (typeof condition !== 'string') throw new TypeError('job condition must be a string')
+    const expression = condition.trim().startsWith('${{') ? condition.trim().slice(3, -2) : condition
+    return Boolean(runInNewContext(expression, context, { timeout: 1000 }))
+  }
+
+  function releaseContext(eventName: string, ref: string): Record<string, unknown> {
+    return {
+      always: () => true,
+      github: { event_name: eventName, ref },
+      needs: {
+        prepare: { result: 'success', outputs: { skip: 'false', version: '0.2.3-enpoi.2.1' } },
+        build: { result: 'success' },
+        publish: { result: 'success' },
+      },
+    }
   }
 
   it('publishes only the platform tarballs and SHA256SUMS (no delta-era assets)', () => {
@@ -358,19 +390,95 @@ describe('harness-release.yml wiring', () => {
   })
 
   it('feeds the full release version into the official client build environment', () => {
-    const workflow = yaml.load(readFileSync(join(root, '.github/workflows/harness-release.yml'), 'utf8')) as { jobs: Record<string, { steps: Record<string, unknown>[] }> }
-    const build = workflow.jobs['build']!.steps
+    const workflow = load(releasePath)
+    expect(workflow.jobs['build']?.uses).toBe('./.github/workflows/harness-release-build.yml')
+    expect(workflow.jobs['build']?.with).toEqual({
+      version: '${{ needs.prepare.outputs.version }}',
+      publish: true,
+    })
+    const build = releaseSteps()
     const resolve = build.find(step => step.name === 'Resolve official build environment')
     expect(resolve).toBeDefined()
     const env = resolve?.env as Record<string, unknown> | undefined
     // The release version (tree base + run number) is what the shipped client
     // artifacts must name; it comes from the prepare job, never from a second
     // package.json read that would silently fall back to the base.
-    expect(env?.RELEASE_VERSION).toBe('${{ needs.prepare.outputs.version }}')
+    expect(env?.RELEASE_VERSION).toBe('${{ inputs.version }}')
     const run = String(resolve?.run)
     expect(run).toContain('DSH_CLIENT_VERSION=$RELEASE_VERSION')
     expect(run).not.toContain("readFileSync('package.json'")
     expect(run).not.toContain('${{')
+  })
+
+  it('runs only the read-only Unix build preflight on pushes to enpoi/win-int', () => {
+    const workflow = load(releasePath)
+    const branches = ((workflow.on?.['push'] as { branches?: string[] } | undefined)?.branches ?? [])
+    expect(branches).toEqual(expect.arrayContaining(['stable', 'enpoi/win-int']))
+    // Only stable pushes and workflow_dispatch may publish.
+    for (const name of ['prepare', 'build', 'publish', 'catalog']) {
+      const condition = workflow.jobs[name]?.if
+      expect(evaluate(condition, releaseContext('push', 'refs/heads/stable')), `${name} on stable`).toBe(true)
+      expect(evaluate(condition, releaseContext('workflow_dispatch', 'refs/heads/enpoi/win-int')), `${name} on dispatch`).toBe(true)
+      expect(evaluate(condition, releaseContext('push', 'refs/heads/enpoi/win-int')), `${name} on preflight`).toBe(false)
+    }
+    const preflight = workflow.jobs['preflight']
+    expect(preflight?.uses).toBe('./.github/workflows/harness-release-build.yml')
+    expect(preflight?.with).toEqual({ version: '0.0.0-preflight', publish: false })
+    expect(evaluate(preflight?.if, releaseContext('push', 'refs/heads/enpoi/win-int'))).toBe(true)
+    expect(evaluate(preflight?.if, releaseContext('push', 'refs/heads/stable'))).toBe(false)
+    expect(evaluate(preflight?.if, releaseContext('workflow_dispatch', 'refs/heads/enpoi/win-int'))).toBe(false)
+    // Preflight is read-only; only the publishing jobs may request write.
+    expect(workflow.permissions).toEqual({ contents: 'read' })
+    expect(preflight?.permissions).toEqual({ contents: 'read' })
+    for (const name of ['prepare', 'build', 'publish', 'catalog']) {
+      expect(workflow.jobs[name]?.permissions, name).toEqual({ contents: 'write' })
+    }
+    // The reusable workflow cannot publish on its own: the only release API
+    // call is the upload step, gated on the publish input.
+    const uploadSteps = releaseSteps().filter(step => String(step.run ?? '').includes('gh release '))
+    expect(uploadSteps).toHaveLength(1)
+    const upload = uploadSteps[0]!
+    expect(upload.name).toBe('Upload to the draft release')
+    expect(evaluate(upload.if, { inputs: { publish: false } })).toBe(false)
+    expect(evaluate(upload.if, { inputs: { publish: true } })).toBe(true)
+    const rawReusable = readFileSync(buildPath, 'utf8')
+    for (const forbidden of ['gh release create', 'gh release edit', 'gh release delete', 'git tag', 'git push', '--draft']) {
+      expect(rawReusable, forbidden).not.toContain(forbidden)
+    }
+  })
+
+  it('plans all five release cells and only the three Unix cells for preflight', () => {
+    const reusable = load(buildPath)
+    const plan = reusable.jobs['plan']
+    expect(plan?.outputs).toEqual({ matrix: '${{ steps.platforms.outputs.matrix }}' })
+    expect(reusable.jobs['build']?.needs).toBe('plan')
+    expect(reusable.jobs['build']?.strategy).toMatchObject({
+      'fail-fast': false,
+      matrix: '${{ fromJSON(needs.plan.outputs.matrix) }}',
+    })
+    const step = steps(plan).find(candidate => candidate.id === 'platforms')
+    expect(step).toBeDefined()
+    const dir = scratch()
+    const readMatrix = (publish: boolean): { include: Array<Record<string, string>> } => {
+      const output = join(dir, `output-${publish}`)
+      writeFileSync(output, '')
+      const result = spawnSync('bash', ['-c', String(step?.run)], {
+        cwd: root,
+        encoding: 'utf8',
+        env: { ...process.env, GITHUB_OUTPUT: output, PUBLISH: publish ? 'true' : 'false' },
+      })
+      expect(result.status, result.stderr).toBe(0)
+      const line = readFileSync(output, 'utf8').split('\n').find(entry => entry.startsWith('matrix='))
+      expect(line).toBeDefined()
+      return JSON.parse(String(line).slice('matrix='.length)) as { include: Array<Record<string, string>> }
+    }
+    const cells = (matrix: { include: Array<Record<string, string>> }) =>
+      matrix.include.map(cell => `${String(cell.os)}-${String(cell.arch)}`)
+    const publish = readMatrix(true)
+    const preflight = readMatrix(false)
+    expect(cells(publish)).toEqual(['linux-x64', 'darwin-arm64', 'darwin-x64', 'win32-x64', 'win32-arm64'])
+    expect(cells(preflight)).toEqual(['linux-x64', 'darwin-arm64', 'darwin-x64'])
+    expect(preflight.include).toEqual(publish.include.filter(cell => cell.os !== 'win32'))
   })
 })
 
