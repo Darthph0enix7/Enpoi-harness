@@ -211,7 +211,7 @@ async function authoringCall<T>(method: string, payload: Record<string, unknown>
   } catch {
     // fall through to the fenced Web route
   }
-  const attach = resolveAttach()
+  const attach = await resolveAttach()
   if (attach === undefined) throw new Error('no Enpoi Host attach record')
   const client = await EnpoiClient.connect(attach)
   try {

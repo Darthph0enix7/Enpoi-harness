@@ -27,7 +27,7 @@ import { readFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { resolve as resolvePath } from 'node:path'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
-import { webStatePath } from '@deepseek-ai/dsh-web-app/state'
+import { isHarnessProcess, loopbackProbeHost, webStatePath } from '@deepseek-ai/dsh-web-app/state'
 import { installStatePath, probeManagedService, readInstallState, resolveManagedPort, runService, type InstallState, type ManagedServiceState } from './service.ts'
 
 /** What one `dsh web` invocation decided to do. */
@@ -150,7 +150,7 @@ function defaultPidAlive(pid: number): boolean {
  */
 function defaultProbe(host: string, port: number): Promise<boolean> {
   return new Promise((resolve) => {
-    const call = request({ host, port, path: '/', method: 'HEAD', timeout: PROBE_TIMEOUT_MS }, (response) => {
+    const call = request({ host: loopbackProbeHost(host), port, path: '/', method: 'HEAD', timeout: PROBE_TIMEOUT_MS }, (response) => {
       response.resume()
       resolve(true)
     })
@@ -158,6 +158,19 @@ function defaultProbe(host: string, port: number): Promise<boolean> {
     call.once('error', () => { resolve(false) })
     call.end()
   })
+}
+
+/** Rewrite a wildcard bind URL to its loopback authority for opening. */
+function loopbackUrl(raw: string): string {
+  try {
+    const url = new URL(raw)
+    const host = url.hostname.toLowerCase()
+    if (host === '0.0.0.0' || host === '*') url.hostname = '127.0.0.1'
+    else if (host === '::' || host === '[::]' || host === '0:0:0:0:0:0:0:0' || host === '[0:0:0:0:0:0:0:0]') url.hostname = '[::1]'
+    return url.href
+  } catch {
+    return raw
+  }
 }
 
 /**
@@ -260,18 +273,18 @@ export async function runAttach(args: readonly string[], options: AttachOptions 
   const attemptAttach = async (): Promise<boolean> => {
     const state = readState()
     const hostMatches = state !== undefined
-      && (state.host === endpoint.host
-        || (LOOPBACK_HOSTS.has(state.host) && LOOPBACK_HOSTS.has(endpoint.host)))
-    if (state === undefined || !hostMatches || state.port !== endpoint.port
-      || !pidAlive(state.pid) || !await probe(state.host, state.port)) {
-      return false
-    }
-    stdout.write(`dsh web: ${state.url}\n`)
+      && (loopbackProbeHost(state.host) === loopbackProbeHost(endpoint.host)
+        || (LOOPBACK_HOSTS.has(loopbackProbeHost(state.host)) && LOOPBACK_HOSTS.has(loopbackProbeHost(endpoint.host))))
+    if (state === undefined || !hostMatches || state.port !== endpoint.port || !pidAlive(state.pid)) return false
+    if (options.pidAlive === undefined && !await isHarnessProcess(state.pid)) return false
+    if (!await probe(state.host, state.port)) return false
+    const attachUrl = loopbackUrl(state.url)
+    stdout.write(`dsh web: ${attachUrl}\n`)
     writeTailnetLine()
     const viaSsh = Boolean(env.SSH_CONNECTION ?? env.SSH_CLIENT ?? env.SSH_TTY)
     if (!hasFlag(args, '--no-open') && !viaSsh) {
       stdout.write('dsh web: opening the default browser; pass --no-open to disable\n')
-      openBrowser(state.url)
+      openBrowser(attachUrl)
     }
     return true
   }
@@ -363,7 +376,9 @@ export async function ensureHostForTui(options: AttachOptions = {}): Promise<boo
     let raw: string
     try { raw = readFileSync(statePath, 'utf8') } catch { return false }
     const state = parseState(raw)
-    return state !== undefined && pidAlive(state.pid) && await probe(state.host, state.port)
+    if (state === undefined || !pidAlive(state.pid)) return false
+    if (options.pidAlive === undefined && !await isHarnessProcess(state.pid)) return false
+    return await probe(state.host, state.port)
   }
   if (await ready()) return true
   // The recorded service serves its own home; a scratch DSH_HOME must not wait for it.

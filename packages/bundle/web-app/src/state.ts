@@ -6,22 +6,25 @@
  * atomically with mode 0600 and removed on clean exit only by the process
  * that recorded itself.
  *
- * A record is only trustworthy while its pid is alive and its listener
- * answers. Claiming the record checks both, gives a managed service priority
- * over an unmanaged instance, and serializes concurrent claims through a
- * short-lived lock file. The serving instance re-checks its record on an
- * unref'd timer and writes it again when missing, corrupt, or stale.
+ * A record is only trustworthy while its pid is alive, still names a Harness
+ * process, and its listener answers. Claiming the record checks all three,
+ * gives a managed service priority over an unmanaged instance, keeps a slow
+ * live owner's record across a few failed probes, and serializes concurrent
+ * claims through a short-lived lock file taken only when a write is needed.
  * @module @deepseek-ai/dsh-web-app/state
  */
 
 import { randomBytes } from 'node:crypto'
 import { closeSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs'
 import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
-import { spawnSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { dirname, join } from 'node:path'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
+
+const execFileAsync = promisify(execFile)
 
 /** One serving instance's record, as stored in {@link webStatePath}. */
 export interface WebInstanceState {
@@ -50,6 +53,14 @@ const LOCK_STALE_MS = 10_000
 const TEMP_STALE_MS = 60_000
 /** Probe timeout for an existing record's listener. */
 const PROBE_TIMEOUT_MS = 500
+/** Realistic budget for one asynchronous process-command-line probe. */
+const PROCESS_PROBE_TIMEOUT_MS = 5_000
+/** How long a process-command-line result is reused for the same pid/record. */
+const HARNESS_CACHE_TTL_MS = 10_000
+/** Consecutive failed probes before a live Harness pid loses its record. */
+const UNRESPONSIVE_CHECKS = 3
+/** How long two unmanaged instances are kept from swapping a record back. */
+const HANDOFF_HOLD_MS = 30_000
 
 /**
  * Absolute path of the attach state file.
@@ -117,54 +128,77 @@ export function isPidAlive(pid: number): boolean {
   }
 }
 
-/** Read a process command line without blocking more than a short probe. */
-function readProcessCommandLine(pid: number): string | undefined {
-  /* v8 ignore start -- Windows-only process command line probe */
-  if (process.platform === 'win32') {
-    const result = spawnSync('powershell.exe', [
-      '-NoProfile', '-NonInteractive', '-Command',
-      `(Get-CimInstance Win32_Process -Filter "ProcessId=${String(pid)}" | Select-Object -ExpandProperty CommandLine)`,
-    ], { encoding: 'utf8', windowsHide: true, timeout: PROBE_TIMEOUT_MS })
-    if (result.error === undefined && result.status === 0) {
-      const line = result.stdout.trim()
-      if (line !== '') return line
-    }
+/** Injected process probe seams (tests). */
+export interface ProcessCheckDeps {
+  /** Whether the pid exists; defaults to {@link isPidAlive}. */
+  isPidAlive?: ((pid: number) => boolean) | undefined
+  /** Async command-line reader; defaults to the platform probe. */
+  readCommandLine?: ((pid: number) => Promise<string | undefined>) | undefined
+  /** Clock for the harness-process cache. */
+  now?: (() => number) | undefined
+  /** Cache identity (pid plus record); defaults to the pid alone. */
+  cacheKey?: string | undefined
+  /** Platform override (tests); defaults to the running platform. */
+  platform?: NodeJS.Platform | undefined
+}
+
+interface HarnessCacheEntry {
+  readonly value: boolean
+  readonly expiresAt: number
+}
+
+const harnessCache = new Map<string, HarnessCacheEntry>()
+const unresponsiveChecks = new Map<string, number>()
+const handoffHold = new Map<string, number>()
+
+/**
+ * Reset in-memory liveness caches and retry counters (tests).
+ */
+export function resetWebStateLivenessState(): void {
+  harnessCache.clear()
+  unresponsiveChecks.clear()
+  handoffHold.clear()
+}
+
+async function runCommandLine(command: string, args: readonly string[]): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync(command, [...args], {
+      encoding: 'utf8',
+      timeout: PROCESS_PROBE_TIMEOUT_MS,
+      windowsHide: true,
+      maxBuffer: 1024 * 1024,
+    })
+    const line = stdout.trim()
+    return line === '' ? undefined : line
+  } catch {
     return undefined
   }
-  /* v8 ignore stop */
+}
+
+/** Read a process command line asynchronously so a busy Host never blocks. */
+async function readProcessCommandLine(pid: number, platform: NodeJS.Platform): Promise<string | undefined> {
+  if (platform === 'win32') {
+    const line = await runCommandLine('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      `(Get-CimInstance Win32_Process -Filter "ProcessId=${String(pid)}" | Select-Object -ExpandProperty CommandLine)`,
+    ])
+    if (line !== undefined) return line
+    return undefined
+  }
   try {
-    const line = readFileSync(`/proc/${String(pid)}/cmdline`, 'utf8').replaceAll('\0', ' ').trim()
+    const line = (await readFile(`/proc/${String(pid)}/cmdline`, 'utf8')).replaceAll('\0', ' ').trim()
     /* v8 ignore next -- a kernel/zombie process has an empty command line */
     if (line !== '') return line
   } catch {
     // macOS has no procfs; fall through to ps.
   }
-  /* v8 ignore start -- macOS has no procfs; ps fallback */
-  if (process.platform === 'darwin') {
-    const result = spawnSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: PROBE_TIMEOUT_MS })
-    if (result.error === undefined && result.status === 0) {
-      const line = result.stdout.trim()
-      if (line !== '') return line
-    }
+  if (platform === 'darwin') {
+    return await runCommandLine('ps', ['-p', String(pid), '-o', 'command='])
   }
-  /* v8 ignore stop */
-  /* v8 ignore next -- unreadable command line (vanished process) */
   return undefined
 }
 
-/**
- * Whether the live pid still names a Harness process rather than a recycled
- * pid. An unreadable command line is treated as ours so a live owner is never
- * stolen by suspicion alone.
- * @param pid - the recorded process id.
- * @returns false only when the command line proves it is another program.
- */
-export function isHarnessProcess(pid: number): boolean {
-  if (!isPidAlive(pid)) return false
-  if (pid === process.pid) return true
-  const command = readProcessCommandLine(pid)
-  /* v8 ignore next -- unreadable command line stays conservative */
-  if (command === undefined) return true
+function commandLineIsHarness(command: string): boolean {
   const normalized = command.toLowerCase().replaceAll('\\', '/')
   if (/(?:^|[\/\s"'])apps\/cli\//u.test(normalized)) return true
   if (/(?:^|[\/\s"'])bin\.js(?:\s|$)/u.test(normalized)) return true
@@ -173,12 +207,86 @@ export function isHarnessProcess(pid: number): boolean {
   return false
 }
 
+/**
+ * Whether the live pid still names a Harness process rather than a recycled
+ * pid. The platform probe is asynchronous, bounded, and cached per pid and
+ * record; an unreadable command line is treated as ours so a live owner is
+ * never stolen by suspicion alone.
+ * @param pid - the recorded process id.
+ * @param deps - injected probe seams for tests.
+ * @returns false only when the command line proves it is another program.
+ */
+export async function isHarnessProcess(pid: number, deps: ProcessCheckDeps = {}): Promise<boolean> {
+  if (!(deps.isPidAlive ?? isPidAlive)(pid)) return false
+  if (pid === process.pid) return true
+  const key = deps.cacheKey ?? `pid:${String(pid)}`
+  const now = (deps.now ?? Date.now)()
+  const cached = harnessCache.get(key)
+  if (cached !== undefined && cached.expiresAt > now) return cached.value
+  const platform = deps.platform ?? process.platform
+  const command = await (deps.readCommandLine ?? ((target: number) => readProcessCommandLine(target, platform)))(pid)
+  /* v8 ignore next -- an unreadable command line stays conservative */
+  if (command === undefined) return true
+  const result = commandLineIsHarness(command)
+  harnessCache.set(key, { value: result, expiresAt: now + HARNESS_CACHE_TTL_MS })
+  return result
+}
+
+/**
+ * Whether the current process is the directly started managed background
+ * service. systemd marks its directly exec'd main process with
+ * `SYSTEMD_EXEC_PID=<pid>` (children inherit the parent's id); launchd marks
+ * its direct child with a non-zero `XPC_SERVICE_NAME` and parent pid 1; the
+ * Windows supervisor sets its marker plus its own pid so inherited copies in
+ * children or terminals do not qualify.
+ * @param input - platform, environment, pid, and parent pid overrides (tests).
+ * @returns true only for the managed service's directly spawned process.
+ */
+export function isManagedServiceProcess(input: {
+  platform?: NodeJS.Platform
+  env?: NodeJS.ProcessEnv
+  pid?: number
+  ppid?: number
+} = {}): boolean {
+  const platform = input.platform ?? process.platform
+  const env = input.env ?? process.env
+  const pid = input.pid ?? process.pid
+  const ppid = input.ppid ?? process.ppid
+  if (platform === 'linux') {
+    return typeof env.SYSTEMD_EXEC_PID === 'string' && env.SYSTEMD_EXEC_PID.trim() === String(pid)
+  }
+  if (platform === 'darwin') {
+    const service = env.XPC_SERVICE_NAME?.trim() ?? ''
+    return service !== '' && service !== '0' && ppid === 1
+  }
+  if (platform === 'win32') {
+    return env.DSH_WEB_MANAGED === '1'
+      && typeof env.DSH_WEB_SUPERVISOR_PID === 'string'
+      && env.DSH_WEB_SUPERVISOR_PID.trim() === String(ppid)
+  }
+  return false
+}
+
+/**
+ * Turn a wildcard bind address into the matching loopback address a local
+ * probe or client can connect to.
+ * @param host - recorded host.
+ * @returns the probe host, loopback for `0.0.0.0` / `::`.
+ */
+export function loopbackProbeHost(host: string): string {
+  const trimmed = host.trim()
+  const lower = trimmed.toLowerCase()
+  if (lower === '0.0.0.0' || lower === '*' || lower === '::0') return '127.0.0.1'
+  if (lower === '::' || lower === '[::]' || lower === '0:0:0:0:0:0:0:0' || lower === '[0:0:0:0:0:0:0:0]') return '::1'
+  return trimmed
+}
+
 /** One HTTP request to the recorded endpoint; any response proves a listener. */
 function defaultProbe(record: WebInstanceState): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false
     const finish = (value: boolean): void => {
-      /* v8 ignore next -- error and timeout can race after destroy */
+      /* v8 ignore next -- error and timer can race after destroy */
       if (settled) return
       settled = true
       clearTimeout(timer)
@@ -193,7 +301,7 @@ function defaultProbe(record: WebInstanceState): Promise<boolean> {
     /* v8 ignore next -- local HTTPS listeners are probed by the same rule */
     const request = protocol === 'https:' ? httpsRequest : httpRequest
     const call = request({
-      host: record.host,
+      host: loopbackProbeHost(record.host),
       port: record.port,
       path: '/',
       method: 'HEAD',
@@ -213,8 +321,43 @@ function defaultProbe(record: WebInstanceState): Promise<boolean> {
 /** Injected seams for record liveness checks (tests). */
 export interface WebStateLivenessDeps {
   isPidAlive?: (pid: number) => boolean
-  isHarnessProcess?: (pid: number) => boolean
+  isHarnessProcess?: (pid: number) => boolean | Promise<boolean>
   probe?: (record: WebInstanceState) => Promise<boolean>
+  readCommandLine?: (pid: number) => Promise<string | undefined>
+  now?: () => number
+  cacheKey?: string
+}
+
+/** What one owner check proved. */
+export interface WebStateOwnerCheck {
+  readonly pidAlive: boolean
+  readonly harness: boolean
+  readonly answering: boolean
+}
+
+/**
+ * Check whether a record names a live, answering Harness instance.
+ * @param record - parsed record to check.
+ * @param deps - injected liveness seams for tests.
+ * @returns the three independent facts.
+ */
+export async function checkWebStateOwner(
+  record: WebInstanceState,
+  deps: WebStateLivenessDeps = {},
+): Promise<WebStateOwnerCheck> {
+  const alive = (deps.isPidAlive ?? isPidAlive)(record.pid)
+  if (!alive) return { pidAlive: false, harness: false, answering: false }
+  const harness = deps.isHarnessProcess !== undefined
+    ? await deps.isHarnessProcess(record.pid)
+    : await isHarnessProcess(record.pid, {
+      isPidAlive: deps.isPidAlive,
+      readCommandLine: deps.readCommandLine,
+      now: deps.now,
+      cacheKey: deps.cacheKey ?? `record:${String(record.pid)}:${record.startedAt}:${record.host}:${String(record.port)}:${record.url}`,
+    })
+  if (!harness) return { pidAlive: true, harness: false, answering: false }
+  const answering = await (deps.probe ?? defaultProbe)(record)
+  return { pidAlive: true, harness: true, answering }
 }
 
 /**
@@ -224,10 +367,8 @@ export interface WebStateLivenessDeps {
  * @returns true only when the recorded pid is alive, is a Harness, and answers.
  */
 export async function isWebStateLive(record: WebInstanceState, deps: WebStateLivenessDeps = {}): Promise<boolean> {
-  const alive = (deps.isPidAlive ?? isPidAlive)(record.pid)
-  if (!alive) return false
-  if (!(deps.isHarnessProcess ?? isHarnessProcess)(record.pid)) return false
-  return await (deps.probe ?? defaultProbe)(record)
+  const check = await checkWebStateOwner(record, deps)
+  return check.pidAlive && check.harness && check.answering
 }
 
 function sameRecord(left: WebInstanceState, right: WebInstanceState): boolean {
@@ -236,6 +377,16 @@ function sameRecord(left: WebInstanceState, right: WebInstanceState): boolean {
     && left.host === right.host
     && left.port === right.port
     && (left.managed === true) === (right.managed === true)
+}
+
+function recordIdentity(record: WebInstanceState): string {
+  return `${String(record.pid)}|${record.startedAt}|${record.host}|${String(record.port)}|${record.url}|${record.managed === true ? 'm' : 'u'}`
+}
+
+function handoffKey(path: string, leftPid: number, rightPid: number): string {
+  const low = Math.min(leftPid, rightPid)
+  const high = Math.max(leftPid, rightPid)
+  return `${path}|${String(low)}:${String(high)}`
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms) })
@@ -248,11 +399,10 @@ function lockIsStale(lockPath: string): boolean {
     const text = readFileSync(lockPath, 'utf8').trim()
     const pid = Number(text.split(/\s+/u)[0])
     return !Number.isInteger(pid) || pid <= 0 || !isPidAlive(pid)
-  /* v8 ignore start -- vanished between probes: let the retry take it */
   } catch {
+    /* v8 ignore next 2 -- vanished between probes: let the retry take it */
     return true
   }
-  /* v8 ignore stop */
 }
 
 /** Acquire a short-lived cross-process lock beside the state file. */
@@ -394,10 +544,13 @@ export interface ClaimWebStateOptions {
 
 /**
  * Claim the attach record for this instance. Existing record rules:
- * - identical to ours: keep it (no write);
+ * - identical to ours: keep it immediately, without touching the disk;
  * - a live, answering Harness owner: keep it, unless ours is the managed
  *   service and the owner is unmanaged (managed priority);
- * - missing, malformed, dead, non-answering, or a reused pid: overwrite.
+ * - a live Harness pid whose listener only fails temporarily: keep it until
+ *   several consecutive checks fail (and avoid unmanaged ping-pong);
+ * - missing, malformed, dead, proven non-Harness, or sustained-unresponsive:
+ *   take the lock, re-read, and overwrite.
  * @param state - our record.
  * @param options - home, liveness seams, and write guard.
  * @returns `written` when the file now holds our record, else `kept`/`skipped`.
@@ -408,23 +561,62 @@ export async function claimWebState(
 ): Promise<'written' | 'kept' | 'skipped'> {
   const home = options.home
   const path = webStatePath(home)
-  await mkdir(dirname(path), { recursive: true })
-  const release = await acquireLock(`${path}.lock`)
-  try {
+  const deps = options.deps ?? {}
+  const now = deps.now ?? Date.now
+
+  for (let attempt = 0; attempt < 6; attempt += 1) {
     const existing = readWebStateSync(home)
-    if (existing !== undefined) {
-      if (sameRecord(existing, state)) return 'kept'
-      if (existing.pid !== state.pid) {
-        const live = await isWebStateLive(existing, options.deps)
-        if (live && !(state.managed === true && existing.managed !== true)) return 'kept'
+    if (existing !== undefined && sameRecord(existing, state)) return 'kept'
+    const evaluatedIdentity = existing === undefined ? undefined : recordIdentity(existing)
+    let liveOwner: WebInstanceState | undefined
+    if (existing !== undefined && existing.pid !== state.pid) {
+      const key = `${path}|${evaluatedIdentity}`
+      const check = await checkWebStateOwner(existing, {
+        ...deps,
+        cacheKey: deps.cacheKey ?? key,
+      })
+      if (check.pidAlive && check.harness) {
+        if (check.answering) {
+          unresponsiveChecks.delete(key)
+          const managedTakeover = state.managed === true && existing.managed !== true
+          if (!managedTakeover) return 'kept'
+          liveOwner = existing
+        } else {
+          const failures = (unresponsiveChecks.get(key) ?? 0) + 1
+          unresponsiveChecks.set(key, failures)
+          const holdUntil = handoffHold.get(handoffKey(path, existing.pid, state.pid)) ?? 0
+          const held = state.managed !== true && existing.managed !== true && now() < holdUntil
+          if (failures < UNRESPONSIVE_CHECKS || held) return 'kept'
+          liveOwner = existing
+        }
+      } else {
+        unresponsiveChecks.delete(key)
       }
     }
-    if (options.shouldWrite !== undefined && !options.shouldWrite()) return 'skipped'
-    await writeWebState(state, home)
-    return 'written'
-  } finally {
-    release()
+
+    // A write may be needed: serialize it, then re-read under the lock.
+    await mkdir(dirname(path), { recursive: true })
+    const release = await acquireLock(`${path}.lock`)
+    try {
+      const locked = readWebStateSync(home)
+      /* v8 ignore next -- another instance took the lock and wrote our exact record */
+      if (locked !== undefined && sameRecord(locked, state)) return 'kept'
+      const lockedIdentity = locked === undefined ? undefined : recordIdentity(locked)
+      /* v8 ignore next -- another instance changed the record while we waited for the lock */
+      if (lockedIdentity !== evaluatedIdentity) continue
+      if (options.shouldWrite !== undefined && !options.shouldWrite()) return 'skipped'
+      await writeWebState(state, home)
+      if (evaluatedIdentity !== undefined) unresponsiveChecks.delete(`${path}|${evaluatedIdentity}`)
+      if (liveOwner !== undefined && state.managed !== true && liveOwner.managed !== true) {
+        handoffHold.set(handoffKey(path, liveOwner.pid, state.pid), now() + HANDOFF_HOLD_MS)
+      }
+      return 'written'
+    } finally {
+      release()
+    }
   }
+  /* v8 ignore next -- contention retries bound the loop; last lock owner wins */
+  return 'kept'
 }
 
 /**

@@ -28,7 +28,7 @@ import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-shell-env'
 import { parsePublicUrl } from './public-url.ts'
-import { claimWebState, cleanupStaleWebStateTemps, removeWebStateSync, type WebInstanceState } from './state.ts'
+import { claimWebState, cleanupStaleWebStateTemps, isManagedServiceProcess, removeWebStateSync, type WebInstanceState } from './state.ts'
 
 /** The Web GUI this process serves, provided by the `web-runtime` row. */
 export interface WebApp {
@@ -189,9 +189,6 @@ let exitCleanupInstalled = false
 /** Timers for every live web-app instance in this process, stopped before exit cleanup. */
 const activeAttachReconcilers = new Set<() => void>()
 
-/** Environment marker set by the managed service unit/supervisor. */
-const MANAGED_ENV = 'DSH_WEB_MANAGED' as const
-
 /** Stop every live reconcile timer and remove this process's own record on exit. */
 function cleanupAttachStateOnExit(): void {
   for (const stopTimer of [...activeAttachReconcilers]) stopTimer()
@@ -223,7 +220,7 @@ async function recordAttachState(authenticatedUrl: string, host: string, port: n
     port,
     pid: process.pid,
     startedAt: new Date().toISOString(),
-    ...(process.env[MANAGED_ENV] === '1' ? { managed: true } : {}),
+    ...(isManagedServiceProcess() ? { managed: true } : {}),
   }
   let stopped = false
   let timer: ReturnType<typeof setInterval> | undefined

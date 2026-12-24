@@ -5,6 +5,7 @@
  */
 
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -432,5 +433,31 @@ describe('ensureHostForTui', () => {
       managedService: () => ({ kind: 'active', unit: 'u' }), probe: async () => false, stderr: err,
     })).toBe(false)
     expect(err.text()).toContain('`dsh service status`')
+  })
+
+  it('attaches to a wildcard-bound record by probing loopback', async () => {
+    const server = createServer((_request, response) => { response.writeHead(303); response.end() })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    try {
+      const address = server.address()
+      const port = typeof address === 'object' && address !== null ? address.port : 0
+      const path = join(tempDir(), 'web-url.json')
+      writeFileSync(path, JSON.stringify({
+        url: `http://0.0.0.0:${String(port)}/?token=wild`, host: '0.0.0.0', port, pid: process.pid, startedAt: 'x',
+      }))
+      const out = sink()
+      const outcome = await runAttach(['--port', String(port)], {
+        tty: true,
+        env: {},
+        statePath: path,
+        stdout: out,
+        openBrowser: () => {},
+        stderr: sink(),
+      })
+      expect(outcome).toBe('attached')
+      expect(out.text()).toContain(`dsh web: http://127.0.0.1:${String(port)}/?token=wild`)
+    } finally {
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+    }
   })
 })

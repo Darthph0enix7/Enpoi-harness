@@ -4,6 +4,7 @@
  * injected runner.
  */
 
+import { createServer } from 'node:http'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -759,10 +760,32 @@ describe('runService', () => {
     const statePath = join(home, 'install-state.json')
     writeFileSync(statePath, '{}')
     mkdirSync(join(dshHome, 'state'), { recursive: true })
-    writeFileSync(join(dshHome, 'state', 'web-url.json'), JSON.stringify({ url: 'http://127.0.0.1:3080/?token=t', host: '127.0.0.1', port: 3080, pid: process.pid, startedAt: 'x' }))
+    const server = createServer((_request, response) => { response.writeHead(303); response.end() })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    try {
+      const address = server.address()
+      const port = typeof address === 'object' && address !== null ? address.port : 0
+      writeFileSync(join(dshHome, 'state', 'web-url.json'), JSON.stringify({ url: `http://127.0.0.1:${String(port)}/?token=t`, host: '127.0.0.1', port, pid: process.pid, startedAt: 'x' }))
+      const out = sink()
+      const { run } = recorder()
+      await runService(['status'], { platform: 'linux', home, statePath, run, stdout: out })
+      expect(out.text()).toContain(`dsh web: http://127.0.0.1:${String(port)}/?token=t`)
+    } finally {
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+    }
+  })
+
+  it('does not print a record whose pid is not answering or not a Harness', async () => {
+    const home = tempDir()
+    const dshHome = tempDir()
+    process.env.DSH_HOME = dshHome
+    const statePath = join(home, 'install-state.json')
+    writeFileSync(statePath, '{}')
+    mkdirSync(join(dshHome, 'state'), { recursive: true })
+    writeFileSync(join(dshHome, 'state', 'web-url.json'), JSON.stringify({ url: 'http://127.0.0.1:9/?token=t', host: '127.0.0.1', port: 9, pid: process.pid, startedAt: 'x' }))
     const out = sink()
     const { run } = recorder()
     await runService(['status'], { platform: 'linux', home, statePath, run, stdout: out })
-    expect(out.text()).toContain('dsh web: http://127.0.0.1:3080/?token=t')
+    expect(out.text()).not.toContain('dsh web:')
   })
 })

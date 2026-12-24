@@ -15,7 +15,7 @@ import type { AgentBackend, BackendHost, OpenTarget, PreviewEntry, SessionCatalo
 import type { AgentSession } from '../../agent/session.js'
 import { ENPOI_BACKEND_ID, ENPOI_BACKEND_LABEL } from './contract.js'
 import { writeFileAtomic } from '../shared/atomic-file.js'
-import { EnpoiClient, resolveAttach } from './client.js'
+import { EnpoiClient, EnpoiTransportError, resolveAttach, resolveAttachSync } from './client.js'
 import * as host from './host.js'
 import { createEnpoiSession } from './session.js'
 import { translateJournalEvent } from './translate.js'
@@ -101,7 +101,7 @@ async function listAll(client: EnpoiClient, onPartial?: (rows: readonly SessionS
 
 const catalog: SessionCatalog = {
   async list(scope, onPartial) {
-    const attach = resolveAttach()
+    const attach = await resolveAttach()
     if (attach === undefined) return []
     const client = await EnpoiClient.connect(attach)
     try {
@@ -112,12 +112,12 @@ const catalog: SessionCatalog = {
     }
   },
   snapshotKey() {
-    const attach = resolveAttach()
+    const attach = resolveAttachSync()
     if (attach === undefined) return undefined
     try { return `enpoi:${new URL(attach.baseUrl).origin}` } catch { return undefined }
   },
   async info(sessionId) {
-    const attach = resolveAttach()
+    const attach = await resolveAttach()
     if (attach === undefined) return undefined
     const client = await EnpoiClient.connect(attach)
     try {
@@ -128,7 +128,7 @@ const catalog: SessionCatalog = {
     }
   },
   async preview(sessionId) {
-    const attach = resolveAttach()
+    const attach = await resolveAttach()
     if (attach === undefined) return []
     const client = await EnpoiClient.connect(attach)
     try {
@@ -151,8 +151,8 @@ const catalog: SessionCatalog = {
     }
   },
   async rename(sessionId, title) {
-    const attach = resolveAttach()
-    if (attach === undefined) throw new Error('no running Enpoi Host found — start it with `dsh service start` (or set ENPOI_HOST_URL)')
+    const attach = await resolveAttach()
+    if (attach === undefined) throw new EnpoiTransportError('no running Enpoi Host found — start it with `dsh service start` (or set ENPOI_HOST_URL)')
     const client = await EnpoiClient.connect(attach)
     try {
       await host.renameSession(client, sessionId, title)
@@ -161,8 +161,8 @@ const catalog: SessionCatalog = {
     }
   },
   async delete(sessionId) {
-    const attach = resolveAttach()
-    if (attach === undefined) throw new Error('no running Enpoi Host found — start it with `dsh service start` (or set ENPOI_HOST_URL)')
+    const attach = await resolveAttach()
+    if (attach === undefined) throw new EnpoiTransportError('no running Enpoi Host found — start it with `dsh service start` (or set ENPOI_HOST_URL)')
     const client = await EnpoiClient.connect(attach)
     try {
       await host.deleteSession(client, sessionId)
@@ -177,7 +177,7 @@ export const enpoiBackend: AgentBackend = {
   id: ENPOI_BACKEND_ID,
   descriptor: { label: ENPOI_BACKEND_LABEL },
   async detect() {
-    const attach = resolveAttach()
+    const attach = await resolveAttach()
     if (attach === undefined) {
       return {
         installed: false,
@@ -187,9 +187,9 @@ export const enpoiBackend: AgentBackend = {
     return { installed: true, auth: 'ok', ...(attach.source === 'env' ? { version: 'explicit' } : {}) }
   },
   async open(target: OpenTarget, hostFacilities: BackendHost): Promise<AgentSession> {
-    const attach = resolveAttach()
+    const attach = await resolveAttach()
     if (attach === undefined) {
-      throw new Error('no running Enpoi Host found — start it with `dsh service start` (or set ENPOI_HOST_URL)')
+      throw new EnpoiTransportError('no running Enpoi Host found — start it with `dsh service start` (or set ENPOI_HOST_URL)')
     }
     const client = await EnpoiClient.connect(attach)
     try {

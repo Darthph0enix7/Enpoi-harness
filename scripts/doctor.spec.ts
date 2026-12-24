@@ -1,5 +1,5 @@
 /** `dsh doctor` reports a broken cordis.patch.yml as a config error. */
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -60,42 +60,65 @@ it('does not warn about deliberately uninstalled worker packages in the fingerpr
   expect(bundles?.status).toBe('ok')
 })
 
-it.skipIf(process.platform !== 'linux')('reports a missing or stale attach record while the service runs', () => {
+it.skipIf(process.platform !== 'linux')('reports a missing or stale attach record while the service runs', async () => {
   const root = mkdtempSync(join(tmpdir(), 'doctor-attach-'))
   roots.push(root)
   const bin = mkdtempSync(join(tmpdir(), 'doctor-bin-'))
   roots.push(bin)
-  const systemctl = join(bin, 'systemctl')
-  writeFileSync(systemctl, [
-    '#!/bin/sh',
-    'echo "ActiveState=active"',
-    'echo "SubState=running"',
-    `echo "MainPID=${process.pid}"`,
-    'echo "MemoryCurrent=1024"',
-    'echo "ActiveEnterTimestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
-    'echo "NRestarts=0"',
-    'echo "ExecMainStatus=0"',
-  ].join('\n') + '\n')
-  chmodSync(systemctl, 0o755)
-  const env = { ...process.env, DSH_HOME: root, DSH_PORT: '9', PATH: `${bin}:${process.env.PATH ?? ''}` }
-  const doctor = join(import.meta.dirname, 'doctor.mjs')
-  const runDoctor = (): { checks: { label: string; status: string; detail?: string }[] } => {
-    const result = spawnSync(process.execPath, [doctor, '--json'], { env, encoding: 'utf8', timeout: 60_000 })
-    return JSON.parse(result.stdout) as { checks: { label: string; status: string; detail?: string }[] }
+  const serverScript = `
+import { createServer } from 'node:http'
+const server = createServer((_request, response) => { response.writeHead(303); response.end() })
+server.listen(0, '127.0.0.1', () => { process.stdout.write(String(server.address().port) + '\\n') })
+setInterval(() => {}, 1000)
+`
+  const server = spawn(process.execPath, ['-e', serverScript, 'apps/cli/lib/bin.js'], { stdio: ['ignore', 'pipe', 'ignore'] })
+  let stdout = ''
+  server.stdout.on('data', (chunk) => { stdout += String(chunk) })
+  try {
+    const deadline = Date.now() + 10_000
+    while (stdout.trim() === '' && Date.now() < deadline) await new Promise((resolve) => { setTimeout(resolve, 25) })
+    const port = Number(stdout.trim())
+    if (!Number.isInteger(port) || port <= 0) throw new Error(`fake harness server did not start (${stdout})`)
+    const systemctl = join(bin, 'systemctl')
+    writeFileSync(systemctl, [
+      '#!/bin/sh',
+      'echo "ActiveState=active"',
+      'echo "SubState=running"',
+      `echo "MainPID=${String(server.pid)}"`,
+      'echo "MemoryCurrent=1024"',
+      'echo "ActiveEnterTimestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
+      'echo "NRestarts=0"',
+      'echo "ExecMainStatus=0"',
+    ].join('\n') + '\n')
+    chmodSync(systemctl, 0o755)
+    const env = { ...process.env, DSH_HOME: root, DSH_PORT: '9', PATH: `${bin}:${process.env.PATH ?? ''}` }
+    const doctor = join(import.meta.dirname, 'doctor.mjs')
+    const runDoctor = (): { checks: { label: string; status: string; detail?: string }[] } => {
+      const result = spawnSync(process.execPath, [doctor, '--json'], { env, encoding: 'utf8', timeout: 60_000 })
+      return JSON.parse(result.stdout) as { checks: { label: string; status: string; detail?: string }[] }
+    }
+    const missing = runDoctor().checks.find(check => check.label === 'attach state')
+    expect(missing?.status).toBe('warn')
+    expect(missing?.detail).toContain('missing')
+
+    mkdirSync(join(root, 'state'), { recursive: true })
+    const statePath = join(root, 'state', 'web-url.json')
+    writeFileSync(statePath, JSON.stringify({ url: `http://127.0.0.1:${String(port)}/?token=t`, host: '127.0.0.1', port, pid: 999999, startedAt: 'x' }))
+    const stale = runDoctor().checks.find(check => check.label === 'attach state')
+    expect(stale?.status).toBe('warn')
+    expect(stale?.detail).toContain('stale')
+
+    // Another live program (not a Harness) or a non-answering record is stale too.
+    writeFileSync(statePath, JSON.stringify({ url: 'http://127.0.0.1:9/?token=t', host: '127.0.0.1', port: 9, pid: process.pid, startedAt: 'x' }))
+    const nonHarness = runDoctor().checks.find(check => check.label === 'attach state')
+    expect(nonHarness?.status).toBe('warn')
+    expect(nonHarness?.detail).toContain('stale')
+
+    writeFileSync(statePath, JSON.stringify({ url: `http://127.0.0.1:${String(port)}/?token=t`, host: '127.0.0.1', port, pid: server.pid, startedAt: 'x' }))
+    const live = runDoctor().checks.find(check => check.label === 'attach state')
+    expect(live?.status).toBe('ok')
+    expect(live?.detail).toContain(`pid ${String(server.pid)}`)
+  } finally {
+    server.kill('SIGKILL')
   }
-  const missing = runDoctor().checks.find(check => check.label === 'attach state')
-  expect(missing?.status).toBe('warn')
-  expect(missing?.detail).toContain('missing')
-
-  mkdirSync(join(root, 'state'), { recursive: true })
-  const statePath = join(root, 'state', 'web-url.json')
-  writeFileSync(statePath, JSON.stringify({ url: 'http://127.0.0.1:9/?token=t', host: '127.0.0.1', port: 9, pid: 999999, startedAt: 'x' }))
-  const stale = runDoctor().checks.find(check => check.label === 'attach state')
-  expect(stale?.status).toBe('warn')
-  expect(stale?.detail).toContain('stale')
-
-  writeFileSync(statePath, JSON.stringify({ url: 'http://127.0.0.1:9/?token=t', host: '127.0.0.1', port: 9, pid: process.pid, startedAt: 'x' }))
-  const live = runDoctor().checks.find(check => check.label === 'attach state')
-  expect(live?.status).toBe('ok')
-  expect(live?.detail).toContain(`pid ${process.pid}`)
 })

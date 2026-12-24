@@ -89,7 +89,7 @@ function parseJob(value: unknown): OnboardingAnalysisJob | undefined {
 
 /** Call one `systemAnalysis/*` method with the owner attach record. */
 async function call(method: string, args: Record<string, unknown> = {}): Promise<AnalysisResult> {
-  const attach = resolveAttach()
+  const attach = await resolveAttach()
   if (attach === undefined) {
     return { ok: false, unavailable: true, message: 'no Enpoi Host attach record in this environment' }
   }

@@ -126,6 +126,7 @@ import { markBoot } from '../utils/bootTrace.js'
 import type { EntrySlot } from './entry-slot.js'
 import { TERMINATION_SIGNALS, dieBySignal, type ExitRequest, type ExitRequestAnswer, type ProcessExitSeam, type TerminationSignal } from './process-exit.js'
 import { StartupOpenError, type ChannelStartup } from './channel/state.js'
+import { forgetAttachCache, isRetryableEnpoiError } from '../agent/enpoi-client.js'
 
 /**
  * Interactive TUI front door for DeepSeek Harness agents.
@@ -1653,7 +1654,9 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
             return { session: opened.session, history: opened.initialHistory }
           } catch (error) {
             const reason = error instanceof Error ? error.message : String(error)
-            if (/no running Enpoi Host|Enpoi Host is not reachable|fetch failed|ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENOTFOUND|connect E/iu.test(reason)) {
+            if (isRetryableEnpoiError(error)) {
+              // Re-read the record and drop the cached launch cookie before the next attempt.
+              forgetAttachCache()
               throw new StartupOpenError(reason, t('startup-host-start-hint'), { cause: error, retryable: true })
             }
             throw error

@@ -15,7 +15,7 @@
  * @module enpoi/admin
  */
 
-import { EnpoiClient, resolveAttach, type EnpoiAttach } from '../agent/enpoi-client.js'
+import { EnpoiClient, resolveAttach, resolveAttachSync, type EnpoiAttach } from '../agent/enpoi-client.js'
 import {
   CATALOG_VISIBILITY_ARTIFACT,
   documentCatalogVisibility,
@@ -42,12 +42,12 @@ export class HostUnavailableError extends Error {
 
 /** Whether an attach record exists (the Host URL is resolvable). */
 export function attachAvailable(): boolean {
-  return resolveAttach() !== undefined
+  return resolveAttachSync() !== undefined
 }
 
 /** The attach record, or undefined when no Host is configured. */
 export function currentAttach(): EnpoiAttach | undefined {
-  return resolveAttach()
+  return resolveAttachSync()
 }
 
 /**
@@ -60,7 +60,7 @@ export async function hostRpc<T>(method: string, args: Record<string, unknown> =
 }
 
 async function withClient<T>(run: (client: EnpoiClient) => Promise<T>): Promise<T> {
-  const attach = resolveAttach()
+  const attach = await resolveAttach()
   if (attach === undefined) throw new HostUnavailableError('no Enpoi Host attach record in this environment')
   let client: EnpoiClient
   try {

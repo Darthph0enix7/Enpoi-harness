@@ -206,6 +206,42 @@ function formatStamp(milliseconds) {
   return Number.isFinite(date.getTime()) ? date.toISOString().replace('T', ' ').slice(0, 16) : 'unknown time'
 }
 
+/** Loopback address a local probe should use for a recorded bind host. */
+function probeHost(host) {
+  const lower = String(host ?? '').trim().toLowerCase()
+  if (lower === '0.0.0.0' || lower === '*' || lower === '::0') return '127.0.0.1'
+  if (lower === '::' || lower === '[::]' || lower === '0:0:0:0:0:0:0:0' || lower === '[0:0:0:0:0:0:0:0]') return '::1'
+  return String(host ?? '').trim()
+}
+
+/** Whether a live pid still runs a Harness command line (sync, one-shot doctor). */
+function isHarnessProcessSync(pid) {
+  if (pid === process.pid) return true
+  let command
+  if (platform() === 'win32') {
+    const result = run('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      `(Get-CimInstance Win32_Process -Filter "ProcessId=${String(pid)}" | Select-Object -ExpandProperty CommandLine)`,
+    ], { timeout: 5000 })
+    command = result.ok && result.stdout !== '' ? result.stdout : undefined
+  } else {
+    try {
+      const line = readFileSync(`/proc/${String(pid)}/cmdline`, 'utf8').replaceAll('\0', ' ').trim()
+      if (line !== '') command = line
+    } catch { /* macOS has no procfs */ }
+    if (command === undefined && platform() === 'darwin') {
+      const result = run('ps', ['-p', String(pid), '-o', 'command='], { timeout: 5000 })
+      command = result.ok && result.stdout !== '' ? result.stdout : undefined
+    }
+  }
+  if (command === undefined) return true
+  const normalized = command.toLowerCase().replaceAll('\\', '/')
+  return /(?:^|[\/\s"'])apps\/cli\//u.test(normalized)
+    || /(?:^|[\/\s"'])bin\.js(?:\s|$)/u.test(normalized)
+    || /(?:^|\s)--profile\s+web(?:\s|$)/u.test(normalized)
+    || /(?:^|[\/\s"'])dsh(?:\.m?js|\.cmd)?(?:\s|$)/u.test(normalized)
+}
+
 /** Top-level YAML keys mapped to their raw block lines; a purpose-built read of settings.yaml, not a YAML parser. */
 function parseTopLevelBlocks(text) {
   const blocks = new Map()
@@ -765,7 +801,7 @@ async function main() {
     }
   })
 
-  await guard('Service & HTTP', 'attach state', () => {
+  await guard('Service & HTTP', 'attach state', async () => {
     const attachPath = join(home, 'state', 'web-url.json')
     const serviceRunning = data.service !== undefined
       && (data.service.activeState === 'active' || data.service.activeState === 'running')
@@ -804,9 +840,26 @@ async function main() {
     } catch (error) {
       alive = error?.code === 'EPERM'
     }
-    data.attachState = { path: attachPath, pid: parsed.pid, host: parsed.host, port: parsed.port, alive }
-    if (!alive) {
-      add('Service & HTTP', 'attach state', serviceRunning ? 'warn' : 'info', `stale attach record at ${attachPath}: pid ${parsed.pid} is not running`, serviceRunning ? {
+    let harness = alive && isHarnessProcessSync(parsed.pid)
+    let answering = false
+    if (harness) {
+      try {
+        const protocol = new URL(parsed.url).protocol
+        const result = await probeHttp(`${protocol}//${probeHost(parsed.host).includes(':') ? `[${probeHost(parsed.host)}]` : probeHost(parsed.host)}:${String(parsed.port)}/`, 1500)
+        answering = result.status > 0
+      } catch {
+        answering = false
+      }
+    }
+    const live = alive && harness && answering
+    data.attachState = { path: attachPath, pid: parsed.pid, host: parsed.host, port: parsed.port, alive, harness, answering }
+    if (!live) {
+      const detail = !alive
+        ? `stale attach record at ${attachPath}: pid ${parsed.pid} is not running`
+        : !harness
+          ? `stale attach record at ${attachPath}: pid ${parsed.pid} is not an Enpoi Harness process`
+          : `stale attach record at ${attachPath}: ${probeHost(parsed.host)}:${String(parsed.port)} is not answering`
+      add('Service & HTTP', 'attach state', serviceRunning ? 'warn' : 'info', detail, serviceRunning ? {
         suggestion: 'restart the service to rewrite the record: dsh service restart',
       } : {})
       return

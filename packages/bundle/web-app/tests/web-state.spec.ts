@@ -3,19 +3,20 @@
  * removal, and the synchronous exit path used by the serving process.
  */
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { createServer as createHttpServer } from 'node:http'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { claimWebState, cleanupStaleWebStateTemps, isHarnessProcess, isPidAlive, isWebStateLive, parseWebInstanceState, readWebStateSync, removeWebState, removeWebStateSync, webStatePath, writeWebState, type WebInstanceState, type WebStateLivenessDeps } from '../src/state.ts'
+import { checkWebStateOwner, claimWebState, cleanupStaleWebStateTemps, isHarnessProcess, isManagedServiceProcess, isPidAlive, isWebStateLive, loopbackProbeHost, parseWebInstanceState, readWebStateSync, removeWebState, removeWebStateSync, resetWebStateLivenessState, webStatePath, writeWebState, type WebInstanceState, type WebStateLivenessDeps } from '../src/state.ts'
 
 const dirs: string[] = []
 
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  resetWebStateLivenessState()
 })
 
 /** A temp DSH home for one test. */
@@ -107,11 +108,13 @@ describe('web attach state', () => {
       deps: { isPidAlive: () => false, isHarnessProcess: () => true, probe: async () => true },
     })).toBe('written')
     await writeWebState(stale, home)
-    expect(await claimWebState(me, {
-      home,
-      deps: { isPidAlive: () => true, isHarnessProcess: () => true, probe: async () => false },
-    })).toBe('written')
+    const unresponsive: WebStateLivenessDeps = { isPidAlive: () => true, isHarnessProcess: () => true, probe: async () => false }
+    expect(await claimWebState(me, { home, deps: unresponsive })).toBe('kept')
+    expect(await claimWebState(me, { home, deps: unresponsive })).toBe('kept')
+    expect(await claimWebState(me, { home, deps: unresponsive })).toBe('written')
+    expect(readWebStateSync(home)?.pid).toBe(4444)
     await writeWebState(stale, home)
+    resetWebStateLivenessState()
     expect(await claimWebState(me, {
       home,
       deps: { isPidAlive: () => true, isHarnessProcess: () => false, probe: async () => true },
@@ -164,8 +167,8 @@ describe('web attach state', () => {
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
     try {
       await new Promise<void>((resolve) => { child.once('spawn', () => { resolve() }) })
-      expect(isHarnessProcess(child.pid as number)).toBe(false)
-      expect(isHarnessProcess(process.pid)).toBe(true)
+      expect(await isHarnessProcess(child.pid as number, { cacheKey: `child:${String(child.pid)}` })).toBe(false)
+      expect(await isHarnessProcess(process.pid)).toBe(true)
     } finally {
       child.kill('SIGKILL')
     }
@@ -202,7 +205,7 @@ describe('web attach state', () => {
   })
 
   it('recognizes harness command lines and rejects a dead pid', async () => {
-    expect(isHarnessProcess(999999)).toBe(false)
+    expect(await isHarnessProcess(999999)).toBe(false)
     const variants = [
       ['apps/cli/lib/bin.js'],
       ['bin.js'],
@@ -213,7 +216,7 @@ describe('web attach state', () => {
       const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', ...args], { stdio: 'ignore' })
       try {
         await new Promise<void>((resolve) => { child.once('spawn', () => { resolve() }) })
-        expect(isHarnessProcess(child.pid as number)).toBe(true)
+        expect(await isHarnessProcess(child.pid as number, { cacheKey: `variant:${String(child.pid)}` })).toBe(true)
       } finally {
         child.kill('SIGKILL')
       }
@@ -306,5 +309,142 @@ describe('web attach state', () => {
     writeFileSync(join(home, 'state', 'keep.txt'), 'x')
     writeFileSync(join(home, 'state', 'web-url.json.tmp.fresh'), 'x')
     expect(await cleanupStaleWebStateTemps(home)).toEqual([])
+  })
+
+  it('keeps a slow live Harness owner across one or two failed probes', async () => {
+    const home = tempHome()
+    const owner: WebInstanceState = { ...record, pid: 1111 }
+    const claimant: WebInstanceState = { ...record, pid: 2222 }
+    await writeWebState(owner, home)
+    const slow: WebStateLivenessDeps = { isPidAlive: () => true, isHarnessProcess: () => true, probe: async () => false }
+    expect(await claimWebState(claimant, { home, deps: slow })).toBe('kept')
+    expect(await claimWebState(claimant, { home, deps: slow })).toBe('kept')
+    expect(readWebStateSync(home)?.pid).toBe(1111)
+    // A successful probe resets the failure streak.
+    const healthy: WebStateLivenessDeps = { ...slow, probe: async () => true }
+    expect(await claimWebState(claimant, { home, deps: healthy })).toBe('kept')
+    expect(await claimWebState(claimant, { home, deps: slow })).toBe('kept')
+    expect(await claimWebState(claimant, { home, deps: slow })).toBe('kept')
+    expect(readWebStateSync(home)?.pid).toBe(1111)
+  })
+
+  it('replaces a sustained-unresponsive Harness only once and blocks unmanaged ping-pong', async () => {
+    const home = tempHome()
+    const first: WebInstanceState = { ...record, pid: 1111 }
+    const second: WebInstanceState = { ...record, pid: 2222 }
+    await writeWebState(first, home)
+    let now = 1_000
+    const slow: WebStateLivenessDeps = {
+      isPidAlive: () => true,
+      isHarnessProcess: () => true,
+      probe: async () => false,
+      now: () => now,
+    }
+    expect(await claimWebState(second, { home, deps: slow })).toBe('kept')
+    expect(await claimWebState(second, { home, deps: slow })).toBe('kept')
+    expect(await claimWebState(second, { home, deps: slow })).toBe('written')
+    expect(readWebStateSync(home)?.pid).toBe(2222)
+    // The previous owner cannot immediately swap it back while the new owner is slow.
+    for (let check = 0; check < 4; check += 1) {
+      expect(await claimWebState(first, { home, deps: slow })).toBe('kept')
+    }
+    expect(readWebStateSync(home)?.pid).toBe(2222)
+    // A dead current owner is still replaced immediately.
+    now += 60_000
+    await writeWebState({ ...second, pid: 999999 }, home)
+    expect(await claimWebState(first, {
+      home,
+      deps: { ...slow, isPidAlive: pid => pid !== 999999 },
+    })).toBe('written')
+    expect(readWebStateSync(home)?.pid).toBe(1111)
+  })
+
+  it('writes nothing on an idle tick when the record is already ours', async () => {
+    const home = tempHome()
+    await writeWebState(record, home)
+    const stateDir = join(home, 'state')
+    const before = statSync(stateDir).mtimeMs
+    const entries = readdirSync(stateDir).sort()
+    await new Promise((resolve) => { setTimeout(resolve, 20) })
+    expect(await claimWebState(record, { home })).toBe('kept')
+    expect(readdirSync(stateDir).sort()).toEqual(entries)
+    expect(existsSync(`${webStatePath(home)}.lock`)).toBe(false)
+    expect(statSync(stateDir).mtimeMs).toBe(before)
+  })
+
+  it('detects the managed service from the platform environment without unit edits', () => {
+    expect(isManagedServiceProcess({ platform: 'linux', env: { SYSTEMD_EXEC_PID: '100' }, pid: 100, ppid: 1 })).toBe(true)
+    expect(isManagedServiceProcess({ platform: 'linux', env: { SYSTEMD_EXEC_PID: '100' }, pid: 101, ppid: 100 })).toBe(false)
+    expect(isManagedServiceProcess({ platform: 'linux', env: {}, pid: 100, ppid: 1 })).toBe(false)
+    expect(isManagedServiceProcess({ platform: 'darwin', env: { XPC_SERVICE_NAME: 'com.enpoi.dsh-web' }, pid: 200, ppid: 1 })).toBe(true)
+    expect(isManagedServiceProcess({ platform: 'darwin', env: { XPC_SERVICE_NAME: 'com.enpoi.dsh-web' }, pid: 201, ppid: 200 })).toBe(false)
+    expect(isManagedServiceProcess({ platform: 'darwin', env: { XPC_SERVICE_NAME: '0' }, pid: 200, ppid: 1 })).toBe(false)
+    expect(isManagedServiceProcess({ platform: 'darwin', env: {}, pid: 200, ppid: 1 })).toBe(false)
+    expect(isManagedServiceProcess({ platform: 'win32', env: { DSH_WEB_MANAGED: '1', DSH_WEB_SUPERVISOR_PID: '300' }, pid: 301, ppid: 300 })).toBe(true)
+    expect(isManagedServiceProcess({ platform: 'win32', env: { DSH_WEB_MANAGED: '1', DSH_WEB_SUPERVISOR_PID: '300' }, pid: 302, ppid: 301 })).toBe(false)
+    expect(isManagedServiceProcess({ platform: 'win32', env: { DSH_WEB_MANAGED: '1' }, pid: 301, ppid: 300 })).toBe(false)
+    expect(isManagedServiceProcess({ platform: 'freebsd', env: {}, pid: 1, ppid: 1 })).toBe(false)
+  })
+
+  it('caches the harness process check per pid and record', async () => {
+    const recordA: WebInstanceState = { ...record, pid: 4242 }
+    let now = 1_000
+    let reads = 0
+    const deps = {
+      isPidAlive: () => true,
+      readCommandLine: async () => { reads += 1; return 'node apps/cli/lib/bin.js web' },
+      now: () => now,
+      cacheKey: 'record-a',
+    }
+    expect((await checkWebStateOwner(recordA, { ...deps, probe: async () => true })).harness).toBe(true)
+    expect((await checkWebStateOwner(recordA, { ...deps, probe: async () => true })).harness).toBe(true)
+    expect(reads).toBe(1)
+    now += 20_000
+    await checkWebStateOwner(recordA, { ...deps, probe: async () => true })
+    expect(reads).toBe(2)
+  })
+
+  it('probes wildcard bind addresses through loopback', async () => {
+    expect(loopbackProbeHost('0.0.0.0')).toBe('127.0.0.1')
+    expect(loopbackProbeHost('::')).toBe('::1')
+    expect(loopbackProbeHost('127.0.0.2')).toBe('127.0.0.2')
+    const server = createHttpServer((_request, response) => { response.writeHead(200); response.end('ok') })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    try {
+      const address = server.address()
+      const port = typeof address === 'object' && address !== null ? address.port : 0
+      expect(await isWebStateLive({
+        ...record, pid: process.pid, host: '0.0.0.0', port, url: `http://0.0.0.0:${String(port)}/`,
+      })).toBe(true)
+    } finally {
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+    }
+  })
+
+  it('uses asynchronous platform probes with realistic timeouts and a default cache key', async () => {
+    if (process.platform === 'win32') return
+    const bin = tempHome()
+    const powershell = join(bin, 'powershell.exe')
+    const ps = join(bin, 'ps')
+    writeFileSync(powershell, '#!/bin/sh\necho "node apps/cli/lib/bin.js web"\n')
+    writeFileSync(ps, '#!/bin/sh\necho "node --profile web"\n')
+    const oldPath = process.env.PATH
+    process.env.PATH = `${bin}:${oldPath ?? ''}`
+    try {
+      chmodSync(powershell, 0o755)
+      chmodSync(ps, 0o755)
+      expect(await isHarnessProcess(4242, { platform: 'win32', isPidAlive: () => true, cacheKey: 'win-ok' })).toBe(true)
+      expect(await isHarnessProcess(4243, { platform: 'darwin', isPidAlive: () => true, cacheKey: 'mac-ok' })).toBe(true)
+      // No cache key: the pid itself is the cache identity.
+      expect(await isHarnessProcess(4244, { platform: 'darwin', isPidAlive: () => true, readCommandLine: async () => 'node apps/cli/lib/bin.js' })).toBe(true)
+      writeFileSync(powershell, '#!/bin/sh\nexit 0\n')
+      expect(await isHarnessProcess(4245, { platform: 'win32', isPidAlive: () => true, cacheKey: 'win-empty' })).toBe(true)
+      writeFileSync(powershell, '#!/bin/sh\nexit 1\n')
+      expect(await isHarnessProcess(4246, { platform: 'win32', isPidAlive: () => true, cacheKey: 'win-fail' })).toBe(true)
+      expect(await isHarnessProcess(2000000000, { platform: 'freebsd', isPidAlive: () => true, cacheKey: 'other-os', readCommandLine: undefined })).toBe(true)
+      expect(await isHarnessProcess(2000000001, { platform: 'linux', isPidAlive: () => true, cacheKey: 'linux-missing', readCommandLine: async () => undefined })).toBe(true)
+    } finally {
+      process.env.PATH = oldPath
+    }
   })
 })

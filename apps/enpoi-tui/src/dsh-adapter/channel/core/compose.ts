@@ -952,7 +952,7 @@ export function createCoreChannel(
     let retryTimer: ReturnType<typeof setTimeout> | undefined
     let retryDelay = STARTUP_RETRY_MS
     let retryStopped = false
-    let failureRowIds: number[] = []
+    let failureRows: { readonly reason: number; readonly hint: number } | undefined
     const stopRetry = (): void => {
       retryStopped = true
       if (retryTimer !== undefined) clearTimeout(retryTimer)
@@ -961,11 +961,12 @@ export function createCoreChannel(
     owner.own(stopRetry)
     const stillStarting = (): boolean => owner.current() && binding.session === adoption.session && !state.ready
     const clearFailureRows = (): void => {
-      if (failureRowIds.length === 0) return
-      const ids = new Set(failureRowIds)
-      failureRowIds = []
+      if (failureRows === undefined) return
+      const ids = new Set([failureRows.reason, failureRows.hint])
+      failureRows = undefined
       for (let index = state.rows.length - 1; index >= 0; index -= 1) {
-        if (ids.has(state.rows[index]!.id)) state.rows.splice(index, 1)
+        const row = state.rows[index]
+        if (row !== undefined && ids.has(row.id)) state.rows.splice(index, 1)
       }
     }
     /** Adopt one opened candidate on the placeholder; throws on a failed tail. */
@@ -1004,17 +1005,28 @@ export function createCoreChannel(
       scheduleSessionPreload()
       markBoot('startup-adopted')
     }
-    /** Record the failure notice once; a retry keeps the notice and reschedules silently. */
+    /** Record or update the failure notice; retries keep the row ids and refresh its text. */
     const recordFailure = (error: unknown, initial: boolean): void => {
       const reason = (error instanceof Error ? error.message : String(error)).split('\n')[0]
       logForDebugging(`channel: startup session failed to open (${reason})`)
       state.startupFailure = reason
-      if (initial) {
+      const reasonText = t('startup-open-failed', { backend, err: reason })
+      const hintText = error instanceof StartupOpenError ? error.hint : t('startup-open-failed-hint')
+      if (initial || failureRows === undefined) {
         const reasonRowId = rowIds.value++
         const hintRowId = rowIds.value++
-        failureRowIds = [reasonRowId, hintRowId]
-        state.rows.push({ id: reasonRowId, kind: 'notice', text: t('startup-open-failed', { backend, err: reason }) })
-        state.rows.push({ id: hintRowId, kind: 'notice', text: error instanceof StartupOpenError ? error.hint : t('startup-open-failed-hint') })
+        failureRows = { reason: reasonRowId, hint: hintRowId }
+        state.rows.push({ id: reasonRowId, kind: 'notice', text: reasonText })
+        state.rows.push({ id: hintRowId, kind: 'notice', text: hintText })
+      } else {
+        const update = (id: number, text: string): void => {
+          const index = state.rows.findIndex(row => row.id === id)
+          const existing = state.rows[index]
+          if (existing === undefined) return
+          state.rows[index] = { ...existing, text }
+        }
+        update(failureRows.reason, reasonText)
+        update(failureRows.hint, hintText)
       }
       state.emit()
     }

@@ -31,7 +31,7 @@ import {
   type ConnectionsSyncStatus,
 } from '@deepseek-ai/dsh-connections-contract'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
-import { isPidAlive, readWebStateSync, type WebInstanceState } from '@deepseek-ai/dsh-web-app/state'
+import { isWebStateLive, loopbackProbeHost, readWebStateSync, type WebInstanceState } from '@deepseek-ai/dsh-web-app/state'
 import { probeTailscale } from '@deepseek-ai/dsh-tailscale-probe'
 import { detectLanAddresses } from '@deepseek-ai/dsh-host-connections'
 import { randomUUID } from 'node:crypto'
@@ -105,14 +105,14 @@ interface HostAttach {
 }
 
 /** The live attach record, or undefined when absent, malformed, or stale. */
-function liveWebState(): WebInstanceState | undefined {
+async function liveWebState(): Promise<WebInstanceState | undefined> {
   const state = readWebStateSync()
-  return state !== undefined && isPidAlive(state.pid) ? state : undefined
+  return state !== undefined && await isWebStateLive(state) ? state : undefined
 }
 
 /** Resolve the running Host's authenticated loopback URL, when it exists. */
-function resolveHost(): HostAttach | undefined {
-  const state = liveWebState()
+async function resolveHost(): Promise<HostAttach | undefined> {
+  const state = await liveWebState()
   if (state === undefined) return undefined
   try {
     const url = new URL(state.url)
@@ -160,7 +160,7 @@ async function exchangeHostCookie(attach: HostAttach): Promise<string | undefine
  * @returns the Host's result value.
  */
 async function hostRpc<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
-  const attach = resolveHost()
+  const attach = await resolveHost()
   if (attach === undefined) throw new HostDownError('the Host is not running (no state/web-url.json)')
   const target = new URL(`api/${method}`, attach.baseUrl)
   const rpcId = randomUUID()
@@ -208,21 +208,16 @@ async function hostRpc<T>(method: string, args: Record<string, unknown> = {}): P
   return result.value
 }
 
-/** The Web port this home last published, or the release default. */
-function webPort(): number {
-  return liveWebState()?.port ?? 3080
-}
-
 /**
  * The loopback bind the running Host actually uses. A Host started with
  * `--host 127.0.0.2` (or the two-host proof's B) advertises that literal, not
- * `127.0.0.1`; reading the live state record keeps the CLI list truthful.
- * @returns the state host, or `127.0.0.1` when absent/stale/wildcard.
+ * `127.0.0.1`; wildcard binds are probed/advertised through loopback.
+ * @param state - the live attach record.
+ * @returns the advertised loopback host.
  */
-function listenerHost(): string {
-  const state = liveWebState()
-  if (state !== undefined && state.host !== '0.0.0.0' && state.host !== '::') return state.host
-  return '127.0.0.1'
+function listenerHost(state: WebInstanceState): string {
+  const host = loopbackProbeHost(state.host)
+  return host === '::1' ? '::1' : host
 }
 
 /** The transport a pair currently uses, as a single CLI column. */
@@ -247,7 +242,6 @@ function hostOf(ip: string): string {
  * @returns ranked endpoints (tailnet, then LAN, then loopback).
  */
 export async function liveEndpoints(token?: string): Promise<ConnectionEndpoint[]> {
-  const port = webPort()
   const rows: ConnectionEndpoint[] = []
   if (token !== undefined) {
     // An explicit invite (tests / same-host) may name its own addresses.
@@ -260,6 +254,9 @@ export async function liveEndpoints(token?: string): Promise<ConnectionEndpoint[
     }
     if (rows.length > 0) return rows
   }
+  const state = await liveWebState()
+  if (state === undefined) return []
+  const port = state.port
   const probe = await probeTailscale({ webPort: port })
   if (probe.served) {
     const servePort = probe.httpsPort ?? port
@@ -275,7 +272,7 @@ export async function liveEndpoints(token?: string): Promise<ConnectionEndpoint[
   for (const ip of [...lan.ipv4, ...lan.ipv6]) {
     rows.push({ url: `http://${hostOf(ip)}:${String(port)}`, kind: 'lan' })
   }
-  rows.push({ url: `http://${hostOf(listenerHost())}:${String(port)}`, kind: 'loopback' })
+  rows.push({ url: `http://${hostOf(listenerHost(state))}:${String(port)}`, kind: 'loopback' })
   return rows
 }
 
@@ -361,7 +358,11 @@ export async function runConnections(argv: readonly string[]): Promise<number> {
         return 0
       }
       case 'invite': {
-        const invite = await local.createInvite(await liveEndpoints())
+        const endpoints = await liveEndpoints()
+        if (endpoints.length === 0) {
+          throw new Error('no live Enpoi Host record for this home — start the Host with `dsh service start` before creating a pairing invite')
+        }
+        const invite = await local.createInvite(endpoints)
         out.write(`${invite.token}\n`)
         out.write(`Expires ${new Date(invite.expiresAt).toISOString()} — single use.\n`)
         return 0

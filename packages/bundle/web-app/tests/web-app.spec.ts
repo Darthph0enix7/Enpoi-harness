@@ -1,5 +1,5 @@
 /** Web runtime dist ownership, advertised addresses, exposure warnings, and shell context. */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
@@ -14,6 +14,7 @@ let dist: string | undefined
 const originalResolve = internals.resolveDistIndex
 const originalReconcileMs = internals.attachStateReconcileMs
 const originalManagedEnv = process.env.DSH_WEB_MANAGED
+const originalExecPid = process.env.SYSTEMD_EXEC_PID
 const originalDshHome = process.env.DSH_HOME
 let home: string | undefined
 
@@ -23,6 +24,8 @@ afterEach(() => {
   internals.attachStateReconcileMs = originalReconcileMs
   if (originalManagedEnv === undefined) delete process.env.DSH_WEB_MANAGED
   else process.env.DSH_WEB_MANAGED = originalManagedEnv
+  if (originalExecPid === undefined) delete process.env.SYSTEMD_EXEC_PID
+  else process.env.SYSTEMD_EXEC_PID = originalExecPid
   if (originalDshHome === undefined) delete process.env.DSH_HOME
   else process.env.DSH_HOME = originalDshHome
   if (home !== undefined) rmSync(home, { recursive: true, force: true })
@@ -283,8 +286,8 @@ describe('web-app runtime glue', () => {
     expect(existsSync(statePath)).toBe(false)
   })
 
-  it('records the managed marker from the service environment', async () => {
-    process.env.DSH_WEB_MANAGED = '1'
+  it.skipIf(process.platform !== 'linux')('records the managed marker from the service environment', async () => {
+    process.env.SYSTEMD_EXEC_PID = String(process.pid)
     const ctx = context()
     ctx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, createLaunchEnvironmentSnapshot([{ source: 'process', values: {} }]))
     vi.spyOn(console, 'log').mockImplementation(() => {})
@@ -340,5 +343,29 @@ describe('web-app runtime glue', () => {
     expect(existsSync(statePath)).toBe(false)
     await new Promise((resolve) => { setTimeout(resolve, 80) })
     expect(existsSync(statePath)).toBe(false)
+  })
+
+  it('leaves the state directory untouched on an idle reconcile tick', async () => {
+    internals.attachStateReconcileMs = 20
+    const ctx = context()
+    ctx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, createLaunchEnvironmentSnapshot([{ source: 'process', values: {} }]))
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    ctx.on('webserver/entry-url', (baseUrl, entries) => {
+      entries.push({ label: 'dsh web', url: `${baseUrl}/?token=idle`, open: true })
+    })
+    apply(ctx, new Config({ printUrl: true, openBrowser: false, surfaceContext: false }))
+    if (home === undefined) throw new Error('home not initialised')
+    const stateDir = join(home, 'state')
+    const statePath = webStatePath(home)
+    await vi.waitFor(() => {
+      expect(existsSync(statePath)).toBe(true)
+    })
+    await new Promise((resolve) => { setTimeout(resolve, 60) })
+    const beforeEntries = readdirSync(stateDir).sort()
+    const beforeMtime = statSync(stateDir).mtimeMs
+    await new Promise((resolve) => { setTimeout(resolve, 120) })
+    expect(readdirSync(stateDir).sort()).toEqual(beforeEntries)
+    expect(existsSync(`${statePath}.lock`)).toBe(false)
+    expect(statSync(stateDir).mtimeMs).toBe(beforeMtime)
   })
 })

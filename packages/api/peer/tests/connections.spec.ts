@@ -1,4 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -353,7 +355,7 @@ describe('PeerPairingsStore pair-directory merge', () => {
 })
 
 describe('current endpoints', () => {
-  it('does not trust a stale attach record', async () => {
+  it('does not trust a stale, non-harness, or non-answering attach record', async () => {
     const root = scratch()
     const connectionsDir = join(root, 'home', 'connections')
     const stateDir = join(root, 'home', 'state')
@@ -366,20 +368,42 @@ describe('current endpoints', () => {
     })
     const previous = process.env.DSH_CONNECTIONS_ENDPOINTS
     delete process.env.DSH_CONNECTIONS_ENDPOINTS
+    const server = createServer((_request, response) => { response.writeHead(303); response.end() })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    const address = server.address()
+    const port = typeof address === 'object' && address !== null ? address.port : 0
     try {
-      writeFileSync(recordPath, JSON.stringify({ url: 'http://127.0.0.1:4444/?token=t', host: '127.0.0.1', port: 4444, pid: 999999, startedAt: 'x' }))
       expect(await store.currentEndpoints()).toEqual([])
-      writeFileSync(recordPath, JSON.stringify({ url: 'http://127.0.0.1:4444/?token=t', host: '127.0.0.1', port: 4444, pid: 0, startedAt: 'x' }))
-      expect(await store.currentEndpoints()).toEqual([])
-      writeFileSync(recordPath, JSON.stringify({ url: 'http://127.0.0.1:4444/?token=t', host: '127.0.0.1', port: 4444, pid: 1.5, startedAt: 'x' }))
-      expect(await store.currentEndpoints()).toEqual([])
-      writeFileSync(recordPath, JSON.stringify({ url: 'http://127.0.0.1:4444/?token=t', host: '127.0.0.1', port: 4444, pid: process.pid, startedAt: 'x' }))
-      expect(await store.currentEndpoints()).toEqual([{ url: 'http://127.0.0.1:4444', kind: 'loopback' }])
+      for (const pid of [999999, 0, 1.5]) {
+        writeFileSync(recordPath, JSON.stringify({ url: `http://127.0.0.1:${String(port)}/?token=t`, host: '127.0.0.1', port, pid, startedAt: 'x' }))
+        expect(await store.currentEndpoints()).toEqual([])
+      }
       writeFileSync(recordPath, JSON.stringify({ url: '', pid: process.pid, startedAt: 'x' }))
       expect(await store.currentEndpoints()).toEqual([])
-      writeFileSync(recordPath, JSON.stringify({ url: 'http://127.0.0.1:4444/?token=t' }))
+      writeFileSync(recordPath, JSON.stringify({ url: `http://127.0.0.1:${String(port)}/?token=t` }))
+      expect(await store.currentEndpoints()).toEqual([])
+
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+      try {
+        await new Promise<void>((resolve) => { child.once('spawn', () => { resolve() }) })
+        writeFileSync(recordPath, JSON.stringify({ url: `http://127.0.0.1:${String(port)}/?token=t`, host: '127.0.0.1', port, pid: child.pid, startedAt: 'x' }))
+        expect(await store.currentEndpoints()).toEqual([])
+      } finally {
+        child.kill('SIGKILL')
+      }
+
+      writeFileSync(recordPath, JSON.stringify({ url: `http://127.0.0.1:${String(port)}/?token=t`, host: '127.0.0.1', port, pid: process.pid, startedAt: 'x' }))
+      expect(await store.currentEndpoints()).toEqual([{ url: `http://127.0.0.1:${String(port)}`, kind: 'loopback' }])
+
+      writeFileSync(recordPath, JSON.stringify({ url: `http://0.0.0.0:${String(port)}/?token=t`, host: '0.0.0.0', port, pid: process.pid, startedAt: 'x' }))
+      expect(await store.currentEndpoints()).toEqual([{ url: `http://127.0.0.1:${String(port)}`, kind: 'loopback' }])
+
+      writeFileSync(recordPath, JSON.stringify({ url: `http://[::]:${String(port)}/?token=t`, host: '::', port, pid: process.pid, startedAt: 'x' }))
+      expect(await store.currentEndpoints()).toEqual([])
+      writeFileSync(recordPath, JSON.stringify({ url: 'http://127.0.0.1:9/?token=t', host: '127.0.0.1', port: 9, pid: process.pid, startedAt: 'x' }))
       expect(await store.currentEndpoints()).toEqual([])
     } finally {
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
       if (previous === undefined) delete process.env.DSH_CONNECTIONS_ENDPOINTS
       else process.env.DSH_CONNECTIONS_ENDPOINTS = previous
     }
