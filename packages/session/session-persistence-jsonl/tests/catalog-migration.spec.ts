@@ -10,6 +10,7 @@ import { generationLogPath } from '../src/format.ts'
 import { prepareCatalogFacts } from '../src/catalog-migration.ts'
 import { compressZstdFrame } from '../src/zstd.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { expectReadOnlyPrefix } from './read-only-prefix.ts'
 
 const roots: string[] = []
 const contexts: Context[] = []
@@ -56,7 +57,8 @@ describe.each(['none', 'zstd'] as const)('historical catalog publication (%s)', 
       { type: 'session-log-deepseek/delivery-accepted', seq: 1, time: 2,
         data: { sessionId: 'other', sessionFormatVersion: SESSION_FORMAT_VERSION, throughSeq: 0 } },
     ], false, SESSION_FORMAT_VERSION)
-    await expect(f.ctx.sessionPersistence.open(f.parent, access)).rejects.toThrow('wrong Session')
+    if (access === 'read') await expectReadOnlyPrefix(f.ctx, f.parent, 'wrong Session')
+    else await expect(f.ctx.sessionPersistence.open(f.parent, access)).rejects.toThrow('wrong Session')
   })
 
   it.each(compression === 'none' ? ['json'] as const : ['json', 'magic', 'checksum', 'lines'] as const)(
@@ -144,7 +146,8 @@ describe.each(['none', 'zstd'] as const)('historical catalog publication (%s)', 
     const path = await f.write('child', [catalog, { ...catalog, seq: 1 }], true, SESSION_FORMAT_VERSION)
     expect(await f.read()).toMatchObject([{ type: 'subagent/catalog', data: { childId: 'child', mode: 'unknown' } }])
     expect(warn).toHaveBeenCalledWith(expect.stringContaining(path))
-    await expect(f.ctx.sessionPersistence.open(brandString<SessionId>('child'), 'read')).rejects.toBeInstanceOf(SessionPersistenceCorruptionError)
+    await expectReadOnlyPrefix(f.ctx, brandString<SessionId>('child'), 'duplicate catalog child')
+    await expect(f.ctx.sessionPersistence.open(brandString<SessionId>('child'), 'write')).rejects.toBeInstanceOf(SessionPersistenceCorruptionError)
   })
 
   it.each(['read', 'write'] as const)('isolates malformed child JSON during parent %s access', async (access) => {
@@ -294,7 +297,8 @@ describe.each(['none', 'zstd'] as const)('historical catalog publication (%s)', 
     const catalog = { type: 'subagent/catalog', seq: 0, time: 2,
       data: { version: 0, childId: 'child', childCreatedAt: 2, mode: 'one-shot' } }
     await f.write(f.parent, [catalog, { ...catalog, seq: 1 }], false, SESSION_FORMAT_VERSION)
-    await expect(f.ctx.sessionPersistence.open(f.parent, access)).rejects.toThrow('duplicate catalog child')
+    if (access === 'read') await expectReadOnlyPrefix(f.ctx, f.parent, 'duplicate catalog child')
+    else await expect(f.ctx.sessionPersistence.open(f.parent, access)).rejects.toThrow('duplicate catalog child')
   })
 
   it('recollects a changed child within the same read open', async () => {

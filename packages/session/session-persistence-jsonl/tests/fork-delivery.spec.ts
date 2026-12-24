@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { generationLogPath } from '../src/format.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { expectReadOnlyPrefix } from './read-only-prefix.ts'
 
 async function fixture(compression: 'none' | 'zstd') {
   const root = await mkdtemp(join(tmpdir(), 'dsh-fork-delivery-'))
@@ -78,9 +79,10 @@ describe.each(['none', 'zstd'] as const)('fork delivery persistence (%s)', (comp
     const path = await persist(child)
     const bytes = await readFile(path)
     for (const access of ['read', 'write'] as const) {
-      await expect(ctx.sessionPersistence.open(child.id, access)).rejects.toThrow(
-        damage === 'foreign-own' ? 'wrong Session' : 'throughSeq must precede',
-      )
+      const reason = damage === 'foreign-own' ? 'wrong Session' : 'throughSeq must precede'
+      // Damage inside the inherited prefix leaves a fork nothing valid to show.
+      if (access === 'read' && damage !== 'inherited-through') await expectReadOnlyPrefix(ctx, child.id, reason)
+      else await expect(ctx.sessionPersistence.open(child.id, access)).rejects.toThrow(reason)
       expect(await readFile(path)).toEqual(bytes)
     }
   })

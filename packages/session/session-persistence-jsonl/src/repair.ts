@@ -251,6 +251,8 @@ async function decodeFrames(bytes: Buffer, plaintext: boolean): Promise<{
 export interface SessionLogPrefixResult {
   /** Header plus every intact event before the damage, re-encoded. */
   readonly bytes: Buffer
+  /** Whether mechanical repairs changed any retained row. */
+  readonly repaired: boolean
   /** Number of events retained in the prefix. */
   readonly eventCount: number
   /** First event seq omitted after the damage, when the damage is mid-log. */
@@ -310,14 +312,20 @@ export async function repairSessionLogPrefix(
   }
   if (header === undefined) return undefined
   let kept = events.length
+  let repaired = false
   try {
     const inspection = repairSessionRelationships(events)
+    repaired = inspection.changes.length > 0
     if (inspection.unresolved.length > 0) {
       kept = Math.min(...inspection.unresolved.map(item => item.seq))
       reason ??= inspection.unresolved[0]?.reason ?? 'unresolved relationship damage'
     }
   } catch {
     return undefined
+  }
+  // An undamaged image needs no re-encoding; the loader may still refuse it.
+  if (!repaired && kept === events.length && reason === undefined) {
+    return { bytes, repaired, eventCount: events.length }
   }
   const prefixEvents = events.slice(0, kept)
   const headerLine = `${JSON.stringify(header)}\n`
@@ -332,6 +340,7 @@ export async function repairSessionLogPrefix(
     ])
   return {
     bytes: encoded,
+    repaired,
     eventCount: prefixEvents.length,
     ...(kept < events.length || reason !== undefined ? { droppedFrom: kept } : {}),
     ...(reason === undefined ? {} : { reason }),

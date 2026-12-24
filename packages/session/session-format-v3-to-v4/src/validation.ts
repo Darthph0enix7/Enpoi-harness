@@ -1,7 +1,7 @@
 /** Native V4 metadata and generation-owned relationship validation. */
 
 import { isAbsolute } from 'node:path'
-import { SessionFormatError, SessionFormatUnsupportedMigrationError, isSessionFormatJsonObject, sessionFormatCount } from '@deepseek-ai/dsh-session-format'
+import { atSessionFormatEvent, SessionFormatError, SessionFormatUnsupportedMigrationError, isSessionFormatJsonObject, sessionFormatCount } from '@deepseek-ai/dsh-session-format'
 import type { SessionFormatArtifact, SessionFormatEvent, SessionFormatJsonObject, SessionFormatJsonValue } from '@deepseek-ai/dsh-session-format'
 import { assertV4DeveloperData } from './developer.ts'
 import { assertV4LifecycleRelationships } from './relationships.ts'
@@ -154,25 +154,29 @@ export function assertReleasedRelationships(
   const ids = new Set<string>()
   const names = new Set<string>()
   for (const event of artifact.events) {
-    if (!knownEventTypes.has(event.type)) continue
-    assertV4DeveloperData(event)
-    assertV4MessageSources(event)
-    const deliveryId = validateDeliveryAccepted(event, currentVersion)
-    if (deliveryId !== undefined
-      && event.seq >= artifact.inheritedEventCount
-      && deliveryId !== artifact.header.id) {
-      throw new SessionFormatError('current-generation delivery marker names the wrong Session')
-    }
-    if (event.type === 'subagent/catalog' && event.seq >= artifact.inheritedEventCount) {
-      const fact = nativeCatalogFact(event.data)
-      const id = fact['childId'] as string
-      if (ids.has(id)) throw new SessionFormatError(`duplicate catalog child ${id}`)
-      ids.add(id)
-      // Sibling names are unique by construction, so a log that repeats one makes name lookup ambiguous.
-      if (fact['name'] === undefined) continue
-      const name = fact['name'] as string
-      if (names.has(name)) throw new SessionFormatError(`duplicate catalog child name ${name}`)
-      names.add(name)
+    try {
+      if (!knownEventTypes.has(event.type)) continue
+      assertV4DeveloperData(event)
+      assertV4MessageSources(event)
+      const deliveryId = validateDeliveryAccepted(event, currentVersion)
+      if (deliveryId !== undefined
+        && event.seq >= artifact.inheritedEventCount
+        && deliveryId !== artifact.header.id) {
+        throw new SessionFormatError('current-generation delivery marker names the wrong Session')
+      }
+      if (event.type === 'subagent/catalog' && event.seq >= artifact.inheritedEventCount) {
+        const fact = nativeCatalogFact(event.data)
+        const id = fact['childId'] as string
+        if (ids.has(id)) throw new SessionFormatError(`duplicate catalog child ${id}`)
+        ids.add(id)
+        // Sibling names are unique by construction, so a log that repeats one makes name lookup ambiguous.
+        if (fact['name'] === undefined) continue
+        const name = fact['name'] as string
+        if (names.has(name)) throw new SessionFormatError(`duplicate catalog child name ${name}`)
+        names.add(name)
+      }
+    } catch (error: unknown) {
+      throw atSessionFormatEvent(error, event.seq)
     }
   }
   assertV4LifecycleRelationships(artifact, knownEventTypes)

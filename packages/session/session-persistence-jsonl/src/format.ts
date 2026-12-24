@@ -20,7 +20,7 @@ import type {
   SessionId,
   SessionLogOffset as SessionLogOffsetType,
 } from '@deepseek-ai/dsh-session'
-import { parseSessionFormatLogFilename, sessionFormatLogFilename, SessionFormatUnsupportedMigrationError } from '@deepseek-ai/dsh-session-format'
+import { atSessionFormatEvent, parseSessionFormatLogFilename, sessionFormatLogFilename, SessionFormatUnsupportedMigrationError } from '@deepseek-ai/dsh-session-format'
 import type { SessionFormatEvent } from '@deepseek-ai/dsh-session-format'
 import type { SessionFormatRecovery, SessionFormatRestore } from '@deepseek-ai/dsh-session-format'
 import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
@@ -398,10 +398,13 @@ export class SessionLogScanner {
   /**
    * Create an event scanner from exactly one newline-terminated header record.
    * @param headerRecord - the complete first JSONL record, including its newline.
+   * @param recovery - whether a damaged row ends the scan or only its unfinished turn.
+   * @param maxEvents - read-only cut: rows from this event count on are skipped unread.
    */
   constructor(
     headerRecord: Buffer,
     private readonly recovery: SessionFormatRecovery = 'recoverable',
+    private readonly maxEvents: number = Number.POSITIVE_INFINITY,
   ) {
     const parsed = parseHeaderRecord(headerRecord)
     this.meta = parsed.meta
@@ -477,11 +480,18 @@ export class SessionLogScanner {
   /** Decode one complete event row and update the contiguous prefix. */
   private consumeEventLine(line: Buffer, endByte: number): void {
     this.eventLine += 1
+    if (this.eventCount >= this.maxEvents) {
+      this.committedBytes = endByte
+      return
+    }
     let decoded: unknown
     try {
       decoded = JSON.parse(line.toString('utf8')) as unknown
     } catch {
-      const issue = new Error(`corrupt session log: unparsable committed event at line ${this.eventLine}`)
+      const issue = Object.assign(
+        new Error(`corrupt session log: unparsable committed event at line ${this.eventLine}`),
+        { eventSeq: this.eventCount },
+      )
       if (this.recovery === 'strict') throw issue
       this.issue ??= issue
       return
@@ -493,7 +503,7 @@ export class SessionLogScanner {
       assertV5RowAdmission(decoded, KNOWN_SESSION_EVENT_TYPES)
     } catch (error: unknown) {
       if (error instanceof SessionFormatUnsupportedMigrationError) throw new SessionFormatUnsupportedError(error.message)
-      throw error
+      throw atSessionFormatEvent(error, this.eventCount)
     }
 
     if (this.issue !== undefined) {
@@ -507,9 +517,10 @@ export class SessionLogScanner {
       // Unsupported current-format rows have already been refused before recovery.
       /* v8 ignore next -- every production Session format decoder rejects with Error. */
       const detail = error instanceof Error ? error.message : String(error)
-      const issue = new Error(`corrupt session log: invalid committed event at line ${this.eventLine}: ${detail}`, {
-        cause: error,
-      })
+      const issue = Object.assign(
+        new Error(`corrupt session log: invalid committed event at line ${this.eventLine}: ${detail}`, { cause: error }),
+        { eventSeq: this.eventCount },
+      )
       if (this.recovery === 'strict') throw issue
       this.issue = issue
       if (typeof decoded === 'object' && decoded !== null
@@ -527,12 +538,13 @@ export class SessionLogScanner {
  * event rows to {@link SessionLogScanner}.
  *
  * @param buffer - the raw bytes of the log file (header line first).
+ * @param maxEvents - read-only cut: later rows are skipped unread.
  * @returns the header, preserved event prefix, and byte offset safe to append at.
  */
-export function scanLog(buffer: Buffer): SessionLogScan {
+export function scanLog(buffer: Buffer, maxEvents?: number): SessionLogScan {
   const headerEnd = buffer.indexOf(0x0A)
   if (headerEnd === -1) throw new Error('empty or header-less session log')
-  const scanner = new SessionLogScanner(buffer.subarray(0, headerEnd + 1))
+  const scanner = new SessionLogScanner(buffer.subarray(0, headerEnd + 1), 'recoverable', maxEvents)
   scanner.write(buffer.subarray(headerEnd + 1))
   return scanner.finish()
 }

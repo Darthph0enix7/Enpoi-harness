@@ -1,7 +1,7 @@
 /** Mandatory native V4 relationships; incomplete tails retain their open transactions. */
 
 import { isDeepStrictEqual } from 'node:util'
-import { SessionFormatError, isSessionFormatJsonObject, sessionFormatCount } from '@deepseek-ai/dsh-session-format'
+import { atSessionFormatEvent, SessionFormatError, isSessionFormatJsonObject, sessionFormatCount } from '@deepseek-ai/dsh-session-format'
 import type { SessionFormatArtifact, SessionFormatEvent, SessionFormatJsonObject, SessionFormatJsonValue } from '@deepseek-ai/dsh-session-format'
 
 const SURFACE_TYPES = new Set(['system/message', 'user/message', 'developer/message', 'assistant/message', 'tool/result'])
@@ -402,5 +402,11 @@ function titleSources(
  */
 export function assertV4LifecycleRelationships(artifact: SessionFormatArtifact, knownEventTypes: ReadonlySet<string>): void {
   const state = new Relationships(artifact, knownEventTypes)
-  for (const event of artifact.events) state.accept(event)
+  for (const event of artifact.events) {
+    try {
+      state.accept(event)
+    } catch (error: unknown) {
+      throw atSessionFormatEvent(error, event.seq)
+    }
+  }
 }

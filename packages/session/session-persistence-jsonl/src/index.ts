@@ -92,6 +92,38 @@ const COLD_LOG_MEMO_MAX_ENTRIES = 2
  */
 const COLD_LOG_MEMO_MAX_EVENTS = 4_096
 
+/** Damaged logs whose load verdict is remembered. */
+const DAMAGED_LOG_MEMO_MAX_ENTRIES = 256
+
+/** Where a damaged log stops being readable. */
+interface DamageCut {
+  readonly seq: number
+  readonly reason: string | undefined
+}
+
+/** One file state's load verdict: a readable prefix, or a full refusal. */
+type DamagedLog =
+  | { readonly revision: PersistenceRevision; readonly cut: DamageCut; readonly refusal?: undefined }
+  | { readonly revision: PersistenceRevision; readonly refusal: Error }
+
+/** The innermost error in one cause chain that names the refused event. */
+function locatedRefusal(error: unknown): { readonly seq: number; readonly message: string } | undefined {
+  let found: { readonly seq: number; readonly message: string } | undefined
+  for (let current = error, depth = 0; current instanceof Error && depth < 8; current = current.cause, depth += 1) {
+    const seq = (current as { readonly eventSeq?: unknown }).eventSeq
+    if (typeof seq === 'number') found = { seq, message: current.message }
+  }
+  return found
+}
+
+function refusedEventSeq(error: unknown): number | undefined {
+  return locatedRefusal(error)?.seq
+}
+
+function refusalReason(error: unknown): string | undefined {
+  return locatedRefusal(error)?.message
+}
+
 /**
  * Session-directory sidecar naming a routed live batch whose final drain
  * failed. It lives beside the log until the next write open (or re-create)
@@ -624,7 +656,8 @@ export class JsonlSessionPersistence extends SessionPersistence {
       options?.signal?.throwIfAborted()
       if (stored.readOnlyPrefix === true || this.readOnlyPrefixSessions.has(id)) {
         throw new SessionPersistenceCorruptionError(
-          `session "${id}": stored log is damaged; it was opened read-only at a valid prefix and cannot be written`,
+          `session "${id}": stored log is damaged; it was opened read-only at a valid prefix and cannot be written`
+          + ` (${this.repairNotices.get(id)?.truncatedAt?.reason ?? 'unmapped damage'}; raw log: ${resolved.sourcePath})`,
           {},
         )
       }
@@ -845,14 +878,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       this.coldLogMemo.set(id, memoized)
       return memoized
     }
-    const current = await readStableJsonlFile(selected.sourcePath, signal)
-    return this.decodeStoredLog(
-      selected.sourcePath,
-      id,
-      current.bytes,
-      fileRevision(current.identity),
-      signal,
-    )
+    return this.readCurrentLog(selected.sourcePath, id, probe, signal)
   }
 
   /** Probe the memo and otherwise decode one historical generation under backend cancellation. */
@@ -1045,8 +1071,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       this.coldLogMemo.set(expectedId, memoized)
       return memoized
     }
-    const { bytes, identity } = await readStableJsonlFile(path, signal)
-    return this.decodeStoredLog(path, expectedId, bytes, fileRevision(identity), signal)
+    return this.readCurrentLog(path, expectedId, probe, signal)
   }
 
   /** Decode and memoize one already-stable current physical snapshot. */
@@ -1064,43 +1089,124 @@ export class JsonlSessionPersistence extends SessionPersistence {
     return this.repairNotices.get(id)
   }
 
+  /** Load verdicts for damaged logs, so an unchanged file is not diagnosed again. */
+  private readonly damagedLogs = new Map<SessionId, DamagedLog>()
+  /** Current-generation reads in progress, shared by every caller of the same file state. */
+  private readonly currentReads = new Map<string, Promise<CurrentStoredLog>>()
+
+  /** Read and decode one current log once, however many callers ask for it together. */
+  private readCurrentLog(
+    path: string,
+    id: SessionId,
+    probe: PersistenceRevision,
+    signal?: AbortSignal,
+  ): Promise<CurrentStoredLog> {
+    const key = `${path}\0${probe}`
+    let shared = this.currentReads.get(key)
+    if (shared === undefined) {
+      shared = (async () => {
+        const { bytes, identity } = await readStableJsonlFile(path)
+        return this.decodeStoredLog(path, id, bytes, fileRevision(identity))
+      })()
+      this.currentReads.set(key, shared)
+      const release = (): void => { this.currentReads.delete(key) }
+      void shared.then(release, release)
+    }
+    return waitWithAbort(shared, signal)
+  }
+
   /**
-   * Decode one log, mechanically repairing a prove-safe relationship
-   * corruption once. A repaired file keeps a byte-identical backup beside it.
+   * Decode one log. Damage never hides the whole chat: a prove-safe
+   * relationship corruption is repaired once (keeping a byte-identical backup),
+   * and anything else opens read-only up to the event the loader refused.
    */
   private async decodeStoredLog(
     path: string,
     expectedId: SessionId,
     buffer: Buffer,
     revision: PersistenceRevision,
-    signal?: AbortSignal,
   ): Promise<CurrentStoredLog> {
+    const known = this.damagedLogs.get(expectedId)
+    if (known?.revision === revision) {
+      if (known.refusal !== undefined) throw known.refusal
+      return this.openPrefix(path, expectedId, buffer, revision, known.cut)
+    }
+    this.damagedLogs.delete(expectedId)
+    let failure: SessionPersistenceCorruptionError
     try {
-      return await this.decodeStoredLogOnce(path, expectedId, buffer, revision, signal)
+      const stored = await this.decodeStoredLogOnce(path, expectedId, buffer, revision)
+      this.memoizeStoredLog(expectedId, stored)
+      this.readOnlyPrefixSessions.delete(expectedId)
+      if (this.repairNotices.get(expectedId)?.truncatedAt !== undefined) this.repairNotices.delete(expectedId)
+      return stored
     } catch (error: unknown) {
-      signal?.throwIfAborted()
       if (!(error instanceof SessionPersistenceCorruptionError)) throw error
-      const repaired = await this.repairStoredLog(path, buffer, signal)
-      if (repaired === undefined) {
-        const prefix = await this.repairStoredLogPrefix(path, buffer, signal)
-        if (prefix !== undefined) {
-          this.repairNotices.set(expectedId, prefix.notice)
-          this.ctx.logger.warn(
-            `${this.name}: session "${expectedId}" opened read-only at a valid prefix through seq `
-            + `${String(prefix.notice.truncatedAt?.seq ?? -1)} (unknown damage: ${prefix.notice.truncatedAt?.reason ?? 'unmapped'}; original at ${path})`,
-          )
-          this.readOnlyPrefixSessions.add(expectedId)
-          const stored = await this.decodeStoredLogOnce(path, expectedId, prefix.bytes, revision, signal)
-          return { ...stored, repairNotice: prefix.notice, readOnlyPrefix: true }
-        }
-        throw error
+      failure = error
+    }
+    const repaired = await this.repairStoredLog(path, expectedId, buffer, revision)
+    if (repaired !== undefined) return repaired
+
+    // Mechanical fixes that apply before the damage still count, in memory only.
+    const inspected = await repairSessionLogPrefix(buffer, this.compression).catch(() => undefined)
+    const modified = inspected !== undefined && (inspected.repaired || inspected.droppedFrom !== undefined)
+    const base = modified ? inspected.bytes : buffer
+    let cut: DamageCut | undefined = modified && inspected.droppedFrom !== undefined
+      ? { seq: inspected.droppedFrom, reason: inspected.reason }
+      : undefined
+    let refusal: unknown = modified ? undefined : failure
+    for (;;) {
+      if (refusal !== undefined) {
+        const seq = refusedEventSeq(refusal)
+        // Each round keeps strictly fewer events, so this ends.
+        if (seq === undefined || seq === 0 || (cut !== undefined && seq >= cut.seq)) break
+        cut = { seq, reason: refusalReason(refusal) }
       }
-      this.repairNotices.set(expectedId, repaired.notice)
-      this.ctx.logger.warn(
-        `${this.name}: session "${expectedId}" repaired (${repaired.notice.changes.length} event(s), backup at ${repaired.notice.backupPath})`,
-      )
-      const stored = await this.decodeStoredLogOnce(path, expectedId, repaired.bytes, repaired.revision, signal)
-      return { ...stored, repairNotice: repaired.notice }
+      if (cut === undefined || cut.seq === 0) break
+      try {
+        const stored = await this.openPrefix(path, expectedId, base, revision, cut)
+        if (!modified) this.rememberDamage(expectedId, { revision, cut })
+        this.ctx.logger.warn(
+          `${this.name}: session "${expectedId}" opened read-only at a valid prefix before seq `
+          + `${String(cut.seq)} (${cut.reason ?? 'unmapped damage'}; original at ${path})`,
+        )
+        return stored
+      } catch (error: unknown) {
+        if (!(error instanceof SessionPersistenceCorruptionError)) throw error
+        refusal = error
+      }
+    }
+    this.rememberDamage(expectedId, { revision, refusal: failure })
+    throw failure
+  }
+
+  /** Decode the events before the damage; the stored file is never rewritten. */
+  private async openPrefix(
+    path: string,
+    id: SessionId,
+    bytes: Buffer,
+    revision: PersistenceRevision,
+    cut: DamageCut,
+  ): Promise<CurrentStoredLog> {
+    const stored = await this.decodeStoredLogOnce(path, id, bytes, revision, cut.seq)
+    const notice: SessionRepairNotice = {
+      backupPath: path,
+      changes: [],
+      truncatedAt: { seq: cut.seq, ...(cut.reason === undefined ? {} : { reason: cut.reason }) },
+    }
+    this.repairNotices.set(id, notice)
+    this.readOnlyPrefixSessions.add(id)
+    const prefix = { ...stored, repairNotice: notice, readOnlyPrefix: true }
+    this.memoizeStoredLog(id, prefix)
+    return prefix
+  }
+
+  /** Keep the newest damage verdicts; each is a few hundred bytes. */
+  private rememberDamage(id: SessionId, damage: DamagedLog): void {
+    this.damagedLogs.delete(id)
+    this.damagedLogs.set(id, damage)
+    for (const oldest of this.damagedLogs.keys()) {
+      if (this.damagedLogs.size <= DAMAGED_LOG_MEMO_MAX_ENTRIES) break
+      this.damagedLogs.delete(oldest)
     }
   }
 
@@ -1110,18 +1216,22 @@ export class JsonlSessionPersistence extends SessionPersistence {
    */
   private async repairStoredLog(
     path: string,
+    id: SessionId,
     buffer: Buffer,
-    signal?: AbortSignal,
-  ): Promise<{ bytes: Buffer; revision: PersistenceRevision; notice: SessionRepairNotice } | undefined> {
+    revision: PersistenceRevision,
+  ): Promise<CurrentStoredLog | undefined> {
     let repaired: Awaited<ReturnType<typeof repairSessionLogBytes>>
+    let stored: CurrentStoredLog
     try {
       repaired = await repairSessionLogBytes(buffer, this.compression)
+      if (repaired.changes.length === 0) return undefined
+      // Prove the repaired log loads before the stored file is touched.
+      stored = await this.decodeStoredLogOnce(path, id, repaired.bytes, revision)
     } catch {
       // Unknown damage is not mechanically repairable; the caller keeps the
       // original diagnostic instead of guessing.
       return undefined
     }
-    if (repaired.changes.length === 0) return undefined
     const backupPath = `${path}.repair-backup-${new Date().toISOString().replaceAll(':', '-')}-${randomBytes(3).toString('hex')}`
     await copyFile(path, backupPath)
     const temporary = `${path}.repair-${randomBytes(6).toString('hex')}`
@@ -1138,56 +1248,24 @@ export class JsonlSessionPersistence extends SessionPersistence {
       await rm(temporary, { force: true })
       throw error
     }
-    signal?.throwIfAborted()
-    const revision = fileRevision(await stat(path, { bigint: true }))
-    return {
-      bytes: repaired.bytes,
-      revision,
-      notice: { backupPath, changes: repaired.changes },
-    }
+    const notice: SessionRepairNotice = { backupPath, changes: repaired.changes }
+    this.repairNotices.set(id, notice)
+    this.readOnlyPrefixSessions.delete(id)
+    this.ctx.logger.warn(
+      `${this.name}: session "${id}" repaired (${repaired.changes.length} event(s), backup at ${backupPath})`,
+    )
+    const healed = { ...stored, revision: fileRevision(await stat(path, { bigint: true })), repairNotice: notice }
+    this.memoizeStoredLog(id, healed)
+    return healed
   }
 
-  /**
-   * Recover a read-only valid prefix for damage no mechanical repair maps.
-   * The stored file is never rewritten: the prefix exists only in memory and
-   * the write path refuses to append to the damaged artifact.
-   */
-  private async repairStoredLogPrefix(
-    path: string,
-    buffer: Buffer,
-    signal?: AbortSignal,
-  ): Promise<{ bytes: Buffer; notice: SessionRepairNotice } | undefined> {
-    signal?.throwIfAborted()
-    let prefix: Awaited<ReturnType<typeof repairSessionLogPrefix>>
-    try {
-      prefix = await repairSessionLogPrefix(buffer, this.compression)
-    } catch {
-      return undefined
-    }
-    if (prefix === undefined) return undefined
-    if (prefix.droppedFrom === undefined) return undefined
-    // A log damaged before any complete event has no usable prefix: refuse it
-    // rather than silently opening an empty Session.
-    if (prefix.eventCount === 0) return undefined
-    return {
-      bytes: prefix.bytes,
-      notice: {
-        backupPath: path,
-        changes: [],
-        truncatedAt: {
-          seq: prefix.droppedFrom,
-          ...(prefix.reason === undefined ? {} : { reason: prefix.reason }),
-        },
-      },
-    }
-  }
-
-  /** Decode one already-selected byte image without self-healing. */
+  /** Decode one already-selected byte image without self-healing; the caller decides whether to memoize it. */
   private async decodeStoredLogOnce(
     path: string,
     expectedId: SessionId,
     buffer: Buffer,
     revision: PersistenceRevision,
+    maxEvents?: number,
     signal?: AbortSignal,
   ): Promise<CurrentStoredLog> {
     let parsed: {
@@ -1199,10 +1277,10 @@ export class JsonlSessionPersistence extends SessionPersistence {
     }
     try {
       if (this.compression === 'zstd') {
-        parsed = await this.readZstdPrefix(buffer, signal)
+        parsed = await this.readZstdPrefix(buffer, signal, maxEvents)
       } else {
         signal?.throwIfAborted()
-        const { meta, inheritedEventCount, events, committedBytes } = scanLog(buffer)
+        const { meta, inheritedEventCount, events, committedBytes } = scanLog(buffer, maxEvents)
         signal?.throwIfAborted()
         parsed = {
           meta,
@@ -1238,7 +1316,6 @@ export class JsonlSessionPersistence extends SessionPersistence {
       ...freezeStoredEvents(events),
       revision,
     }
-    this.memoizeStoredLog(expectedId, stored)
     return stored
   }
 
@@ -1447,6 +1524,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
   private async readZstdPrefix(
     buffer: Buffer,
     signal?: AbortSignal,
+    maxEvents?: number,
   ): Promise<{
     meta: SessionHeader
     inheritedEventCount: SessionLogOffsetType
@@ -1469,7 +1547,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       /* v8 ignore next -- a non-empty structural frame list makes the decoder yield its first frame or throw. */
       if (headerFrame.done) throw new Error('empty or header-less Zstandard session log')
       assertZstdHeaderFrame(headerFrame.value)
-      const scanner = new SessionLogScanner(headerFrame.value)
+      const scanner = new SessionLogScanner(headerFrame.value, 'recoverable', maxEvents)
 
       let remainingFrames = frames.length - 1
       for (const plaintext of decodedFrames) {

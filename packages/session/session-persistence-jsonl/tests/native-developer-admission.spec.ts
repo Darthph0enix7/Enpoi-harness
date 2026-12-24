@@ -10,6 +10,7 @@ import { describe, expect, it, onTestFinished } from 'vitest'
 import { generationLogPath } from '../src/format.ts'
 import { compressZstdFrame } from '../src/zstd.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { expectReadOnlyPrefix } from './read-only-prefix.ts'
 
 const id = brandString<SessionId>('native-developer-admission')
 const modes = (['none', 'zstd'] as const).flatMap(compression => (['read', 'write'] as const).map(access => ({ compression, access })))
@@ -84,8 +85,8 @@ describe.each(modes)('native developer admission ($compression, $access)', ({ co
       ...developer.data.message, content: [{ type: 'tool-addition', toolName }],
     } } }
     const { ctx, path, bytes } = await stored(event)
-    const opened = ctx.sessionPersistence.open(id, access).then(async (handle) => { await handle.close() })
-    await expect(opened).rejects.toThrow(error)
+    if (access === 'read') await expectReadOnlyPrefix(ctx, id, error)
+    else await expect(ctx.sessionPersistence.open(id, access)).rejects.toThrow(error)
     expect(await readFile(path)).toEqual(bytes)
   })
 
@@ -136,9 +137,13 @@ describe.each(modes)('native developer admission ($compression, $access)', ({ co
       ...developer, surfaceOp: { op: 'replace', startSeq: 2, endSeq: 2 }, sourceEventSeqs: [2],
     }
     const { ctx, path, bytes } = await stored(event)
-    const opened = ctx.sessionPersistence.open(id, access).then(async (handle) => { await handle.close() })
-    await expect(opened).rejects.toBeInstanceOf(SessionPersistenceCorruptionError)
-    await expect(opened).rejects.toThrow(/protected system head/)
+    if (access === 'read') {
+      await expectReadOnlyPrefix(ctx, id, /protected system head/)
+    } else {
+      const opened = ctx.sessionPersistence.open(id, access)
+      await expect(opened).rejects.toBeInstanceOf(SessionPersistenceCorruptionError)
+      await expect(opened).rejects.toThrow(/protected system head/)
+    }
     expect(await readFile(path)).toEqual(bytes)
     expect((await readdir(dirname(path))).filter(name => name !== 'session.lock')).toHaveLength(1)
   })

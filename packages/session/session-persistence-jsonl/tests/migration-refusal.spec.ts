@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { generationLogPath, type JsonlCompression } from '../src/format.ts'
 import { compressZstdFrame } from '../src/zstd.ts'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { expectReadOnlyPrefix } from './read-only-prefix.ts'
 
 const id = brandString<SessionId>('migration-refusal')
 const config = { provider: 'historical', model: 'historical-model' }
@@ -232,6 +233,10 @@ async function expectCurrentRefusal(
   kind: 'unsupported' | 'corruption',
   subject: string,
 ) {
+  if (access === 'read' && kind === 'corruption') {
+    await expectReadOnlyPrefix(ctx, id, subject)
+    return
+  }
   // Close an unexpectedly successful open before the rejection assertion fails.
   const opened = ctx.sessionPersistence.open(id, access).then(async (handle) => { await handle.close() })
   const expected = kind === 'unsupported' ? SessionFormatUnsupportedError : SessionPersistenceCorruptionError
