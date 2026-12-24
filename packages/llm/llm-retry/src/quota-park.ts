@@ -12,7 +12,10 @@
  * @module @deepseek-ai/dsh-llm-retry/quota-park
  */
 
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 import type { Context, Volatile } from '@deepseek-ai/cordis'
+import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import Schema from '@deepseek-ai/schemastery'
 import type { Agent, RequestErrorAction } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, isPlanPeriodQuotaExceededError, isUnrecoverableRouteFailure, type LlmFailure } from '@deepseek-ai/dsh-llm'
@@ -117,6 +120,72 @@ declare module '@deepseek-ai/dsh-session/types' {
   }
 }
 
+
+/** One journaled chat that parked and may still be dangling after a restart. */
+interface QuotaParkJournalEntry {
+  readonly sessionId: SessionId
+  readonly resetAt: number
+}
+
+/** The one on-disk journal document form; `version` gates future migrations. */
+interface QuotaParkJournalDocument {
+  version: 1
+  entries: QuotaParkJournalEntry[]
+}
+
+/**
+ * Resolve the quota-park journal location (`$DSH_HOME/cache/quota-parks.json`
+ * or `~/.dsh/cache/quota-parks.json`) lazily so post-import `DSH_HOME`
+ * overrides are honored.
+ * @returns the resolved journal path.
+ */
+function quotaParkJournalPath(): string {
+  return dshHomePath('cache', 'quota-parks.json')
+}
+
+/** Structural guard for journal entries read from disk. */
+function isQuotaParkJournalEntry(value: unknown): value is QuotaParkJournalEntry {
+  if (typeof value !== 'object' || value === null) return false
+  const entry = value as Record<string, unknown>
+  return typeof entry['sessionId'] === 'string' && entry['sessionId'] !== ''
+    && typeof entry['resetAt'] === 'number' && Number.isFinite(entry['resetAt'])
+}
+
+/**
+ * Read the journal, treating an absent or corrupt file as "no usable journal"
+ * so the bounded upgrade pass can rebuild it.
+ */
+function readQuotaParkJournal(path: string): { exists: boolean; entries: QuotaParkJournalEntry[] } {
+  let raw: string
+  try {
+    raw = readFileSync(path, 'utf8')
+  } catch (_absentOrUnreadableJournal) {
+    // Absent on first boot; an unreadable file is rebuilt by the upgrade pass.
+    return { exists: false, entries: [] }
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<QuotaParkJournalDocument>
+    return { exists: true, entries: Array.isArray(parsed.entries) ? parsed.entries.filter(isQuotaParkJournalEntry) : [] }
+  } catch (_corruptJournal) {
+    // A truncated or hand-edited file must not stop boot; rebuild it once.
+    return { exists: false, entries: [] }
+  }
+}
+
+/** Rewrite the journal atomically (temp + rename); a failing write is best-effort. */
+function writeQuotaParkJournal(path: string, entries: readonly QuotaParkJournalEntry[]): boolean {
+  try {
+    mkdirSync(dirname(path), { recursive: true })
+    const temporary = `${path}.tmp`
+    writeFileSync(temporary, `${JSON.stringify({ version: 1, entries }, null, 2)}\n`)
+    renameSync(temporary, path)
+    return true
+  } catch (_journalWriteFailure) {
+    // The running process keeps its in-memory state; only cross-restart
+    // recovery is lost, which must never fail a request or boot.
+    return false
+  }
+}
 
 /** Service published as `ctx.quotaPark`. */
 export interface QuotaParkService {
@@ -577,6 +646,27 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     emitSignal('quota/resumed', record, { outcome, resumedAt })
   }
 
+  const journalAdd = (sessionId: SessionId, resetAt: number): void => {
+    const path = quotaParkJournalPath()
+    const { entries } = readQuotaParkJournal(path)
+    const next = entries.filter(entry => entry.sessionId !== sessionId)
+    next.push({ sessionId, resetAt })
+    if (!writeQuotaParkJournal(path, next)) {
+      log(`[quota-park] journal write failed for "${sessionId}"`)
+    }
+  }
+
+  const journalRemove = (sessionId: SessionId): void => {
+    const path = quotaParkJournalPath()
+    const { exists, entries } = readQuotaParkJournal(path)
+    if (!exists) return
+    const next = entries.filter(entry => entry.sessionId !== sessionId)
+    if (next.length === entries.length) return
+    if (!writeQuotaParkJournal(path, next)) {
+      log(`[quota-park] journal write failed for "${sessionId}"`)
+    }
+  }
+
   /** Deliver one notice message to a child's parent without interrupting a live request. */
   const sendParentNotice = (session: Session, parent: Agent, text: string, summary: string): void => {
     try {
@@ -640,7 +730,10 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     active.delete(sessionId)
     if (emit && outcome.kind !== 'reset') {
       const resumedAt = now()
-      try { appendResumed(entry.agent.session, entry.record, 'cancelled', resumedAt) } catch (error: unknown) {
+      try {
+        appendResumed(entry.agent.session, entry.record, 'cancelled', resumedAt)
+        journalRemove(sessionId)
+      } catch (error: unknown) {
         log(`[quota-park] resume record append failed for "${sessionId}": ${String(error)}`)
       }
       // Only a parent that already saw the waiting notice gets the follow-up;
@@ -664,6 +757,7 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     const resumedAt = now()
     try {
       appendResumed(entry.agent.session, entry.record, 'reset', resumedAt)
+      journalRemove(entry.agent.id)
     } catch (error: unknown) {
       log(`[quota-park] resume record append failed for "${entry.agent.id}": ${String(error)}`)
     }
@@ -719,6 +813,7 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     }
     active.set(agent.id, entry)
     appendParked(agent.session, record)
+    journalAdd(agent.id, record.resetAt)
     emitSignal('quota/parked', record)
     // Debounce the parent notice: a short park that ends before the delay
     // elapses never tells the parent anything at all.
@@ -822,6 +917,7 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     }
     try {
       appendResumed(agent.session, record, 'reset')
+      journalRemove(sessionId)
       const route = routeLabel(record.provider, record.model)
       const message = createUserMessage({
         content: [{
@@ -890,41 +986,123 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     return parked
   }
 
-  const rearm = async (): Promise<void> => {
-    const persistence = ctx.get('sessionPersistence') as
-      | {
-        list?: (options?: { signal?: AbortSignal }) => Promise<readonly { header: { id: SessionId } }[]>
-        open?: (id: SessionId, access: 'read', options?: { signal?: AbortSignal }) => Promise<{
-          read?: (from: number, to: undefined, options?: { signal?: AbortSignal }) => Promise<{ events: readonly SessionEvent[] }>
-          close?: () => Promise<void> | void
-        }>
-      }
-      | undefined
-    if (persistence?.list === undefined || persistence.open === undefined) return
-    let snapshots: readonly { header: { id: SessionId } }[]
+  interface PersistenceSnapshot {
+    readonly header: { readonly id: SessionId }
+    readonly revision?: unknown
+    readonly sizeBytes?: number
+    readonly location?: { readonly kind?: string; readonly path?: string }
+  }
+
+  interface PersistenceHandle {
+    read?: (from: number, to: undefined, options?: { signal?: AbortSignal }) => Promise<{ events: readonly SessionEvent[] }>
+    close?: () => Promise<void> | void
+  }
+
+  interface Persistence {
+    list?: (options?: { signal?: AbortSignal }) => Promise<readonly PersistenceSnapshot[]>
+    open?: (id: SessionId, access: 'read', options?: { signal?: AbortSignal }) => Promise<PersistenceHandle>
+  }
+
+  /** Open one stored chat and fold its log to a dangling park; failures are contained. */
+  const readDangling = async (
+    open: NonNullable<Persistence['open']>,
+    id: SessionId,
+  ): Promise<{ ok: boolean; dangling: QuotaParkRecord | undefined }> => {
+    let handle: PersistenceHandle | undefined
     try {
-      snapshots = await persistence.list({ signal: disposed.signal })
+      handle = await open(id, 'read', { signal: disposed.signal })
+      const read = await handle.read?.(0, undefined, { signal: disposed.signal })
+      if (read === undefined) return { ok: true, dangling: undefined }
+      return { ok: true, dangling: danglingParkOf(id, read.events) }
+    } catch (error: unknown) {
+      log(`[quota-park] boot scan read failed for "${id}": ${String(error)}`)
+      return { ok: false, dangling: undefined }
+    } finally {
+      try { await handle?.close?.() } catch (_closeFailure) { /* read handle close is best-effort */ }
+    }
+  }
+
+  /**
+   * One-time upgrade pass for a home with no journal yet. A dangling park's
+   * reset instant is at most `parkMaxHours` after the park was written, and the
+   * log's last write is at or after that park, so only artifacts modified
+   * within `parkMaxHours` of now can still hold a dangling park. Snapshots
+   * without a materialized location (pending sessions) or with zero bytes hold
+   * no events and are skipped. Returns undefined when the listing failed or
+   * the scan was aborted, so the journal is not written and the pass retries.
+   */
+  const upgradeScan = async (
+    list: NonNullable<Persistence['list']>,
+    open: NonNullable<Persistence['open']>,
+  ): Promise<QuotaParkRecord[] | undefined> => {
+    let snapshots: readonly PersistenceSnapshot[]
+    try {
+      snapshots = await list({ signal: disposed.signal })
     } catch (error: unknown) {
       log(`[quota-park] boot scan list failed: ${String(error)}`)
-      return
+      return undefined
     }
+    const cutoff = now() - maxDelayMs()
+    const found: QuotaParkRecord[] = []
     for (const snapshot of snapshots) {
-      if (disposed.signal.aborted) return
+      if (disposed.signal.aborted) return undefined
       const id = snapshot.header.id
       if (active.has(id)) continue
-      let handle: Awaited<ReturnType<NonNullable<typeof persistence.open>>> | undefined
+      const path = snapshot.location?.path
+      if (typeof path !== 'string' || path === '') continue
+      if (snapshot.sizeBytes === 0) continue
+      let mtimeMs: number
       try {
-        handle = await persistence.open(id, 'read', { signal: disposed.signal })
-        const read = await handle.read?.(0, undefined, { signal: disposed.signal })
-        if (read === undefined) continue
-        const dangling = danglingParkOf(id, read.events)
-        if (dangling !== undefined && dangling.resetAt - now() <= maxDelayMs()) {
-          schedulePersisted(id, dangling, ctx.agents.get(id))
+        mtimeMs = statSync(path).mtimeMs
+      } catch (_missingArtifact) {
+        // A vanished artifact cannot hold a park; skip it.
+        continue
+      }
+      if (mtimeMs < cutoff) continue
+      const result = await readDangling(open, id)
+      if (!result.ok || result.dangling === undefined) continue
+      found.push(result.dangling)
+    }
+    return found
+  }
+
+  const rearm = async (): Promise<void> => {
+    const persistence = ctx.get('sessionPersistence') as Persistence | undefined
+    const list = persistence?.list
+    const open = persistence?.open
+    if (list === undefined || open === undefined) return
+    const path = quotaParkJournalPath()
+    const journal = readQuotaParkJournal(path)
+    if (!journal.exists) {
+      const found = await upgradeScan(list, open)
+      if (found === undefined) return
+      writeQuotaParkJournal(path, found.map(record => ({ sessionId: record.sessionId, resetAt: record.resetAt })))
+      for (const record of found) {
+        if (disposed.signal.aborted) return
+        if (active.has(record.sessionId)) continue
+        if (record.resetAt - now() <= maxDelayMs()) {
+          schedulePersisted(record.sessionId, record, ctx.agents.get(record.sessionId))
         }
-      } catch (error: unknown) {
-        log(`[quota-park] boot scan read failed for "${id}": ${String(error)}`)
-      } finally {
-        try { await handle?.close?.() } catch { /* read handle close is best-effort */ }
+      }
+      return
+    }
+    for (const entry of journal.entries) {
+      if (disposed.signal.aborted) return
+      const id = entry.sessionId
+      if (active.has(id)) continue
+      const result = await readDangling(open, id)
+      if (!result.ok) {
+        // One unreadable chat must not block the others or retry every boot.
+        journalRemove(id)
+        continue
+      }
+      const dangling = result.dangling
+      if (dangling === undefined) {
+        journalRemove(id)
+        continue
+      }
+      if (dangling.resetAt - now() <= maxDelayMs()) {
+        schedulePersisted(id, dangling, ctx.agents.get(id))
       }
     }
   }

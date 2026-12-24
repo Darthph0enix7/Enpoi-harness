@@ -1,3 +1,6 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -61,7 +64,12 @@ interface Harness {
   emitted: { event: string; payload: unknown }[]
   requestError: (payload: unknown, next: () => Promise<unknown>) => Promise<unknown>
   persistence?: {
-    list(): Promise<readonly { header: { id: string } }[]>
+    list(): Promise<readonly {
+      header: { id: string }
+      revision?: string
+      sizeBytes?: number
+      location?: { kind: string; path: string }
+    }[]>
     open(id: string, access: 'read'): Promise<{
       read(): Promise<{ events: readonly SessionEvent[] }>
       close(): Promise<void>
@@ -147,12 +155,36 @@ function payload(agent: FakeAgent, controller: AbortController, fail: LlmFailure
   return { agent, turn: 2, step: 3, provider: 'anthropic', model: 'claude-sonnet', failure: fail, signal: controller.signal, ...extra }
 }
 
+let tempHome: string
+let previousDshHome: string | undefined
+
+function journalPath(): string {
+  return join(tempHome, 'cache', 'quota-parks.json')
+}
+
+function readJournalEntries(): { sessionId: string; resetAt: number }[] {
+  if (!existsSync(journalPath())) return []
+  const parsed = JSON.parse(readFileSync(journalPath(), 'utf8')) as { entries?: { sessionId: string; resetAt: number }[] }
+  return parsed.entries ?? []
+}
+
+function writeJournalEntries(entries: { sessionId: string; resetAt: number }[]): void {
+  mkdirSync(join(tempHome, 'cache'), { recursive: true })
+  writeFileSync(journalPath(), `${JSON.stringify({ version: 1, entries })}\n`)
+}
+
 beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(NOW)
+  previousDshHome = process.env.DSH_HOME
+  tempHome = mkdtempSync(join(tmpdir(), 'quota-park-'))
+  process.env.DSH_HOME = tempHome
 })
 afterEach(() => {
   vi.useRealTimers()
+  if (previousDshHome === undefined) delete process.env.DSH_HOME
+  else process.env.DSH_HOME = previousDshHome
+  rmSync(tempHome, { recursive: true, force: true })
 })
 
 describe('quota-park', () => {
@@ -835,9 +867,17 @@ describe('quota-park', () => {
     persistedSession.append('quota/parked', {
       provider: 'anthropic', model: 'claude-sonnet', resetAt: NOW + 30_000, source: 'retry-after', turn: 4, step: 2,
     })
+    const artifact = join(tempHome, 'persisted-session.jsonl')
+    writeFileSync(artifact, '{}\n')
+    utimesSync(artifact, new Date(NOW), new Date(NOW))
     const h = harness({
       persistence: {
-        list: async () => [{ header: { id } }],
+        list: async () => [{
+          header: { id },
+          revision: 'rev-1',
+          sizeBytes: 1_000,
+          location: { kind: 'jsonl', path: artifact },
+        }],
         open: async () => ({
           read: async () => ({ events: persistedSession.events }),
           close: async () => undefined,
@@ -855,6 +895,260 @@ describe('quota-park', () => {
     expect(resumedEvent?.data).toMatchObject({
       provider: 'anthropic', model: 'claude-sonnet', resetAt: NOW + 30_000, outcome: 'reset',
     })
+    h.cleanup()
+  })
+
+  it('journals a parked chat and removes the entry when the park resumes', async () => {
+    const h = harness()
+    const controller = new AbortController()
+    const session = fakeSession('root')
+    const agent = fakeAgent('root', session, controller)
+    h.agents.set('root', agent)
+    const pending = h.requestError(payload(agent, controller, failure({
+      providerRetryAfterMs: 60_000,
+      providerRetryAfterSource: 'retry-after',
+    })), async () => undefined)
+    await Promise.resolve()
+    expect(readJournalEntries()).toEqual([{ sessionId: 'root', resetAt: NOW + 60_000 }])
+    await vi.advanceTimersByTimeAsync(60_000)
+    await expect(pending).resolves.toEqual({ kind: 'retry', sameRoute: true })
+    expect(readJournalEntries()).toEqual([])
+    h.cleanup()
+  })
+
+  it('removes the journal entry when a park is cancelled or aborted', async () => {
+    const h = harness()
+    const controller = new AbortController()
+    const session = fakeSession('root')
+    const agent = fakeAgent('root', session, controller)
+    h.agents.set('root', agent)
+    const pending = h.requestError(payload(agent, controller, failure({
+      providerRetryAfterMs: 90_000,
+      providerRetryAfterSource: 'retry-after',
+    })), async () => undefined)
+    await Promise.resolve()
+    expect(readJournalEntries()).toHaveLength(1)
+    expect(h.service.cancel('root' as never)).toBe(true)
+    await expect(pending).resolves.toBeUndefined()
+    expect(readJournalEntries()).toEqual([])
+    h.cleanup()
+
+    const h2 = harness()
+    const controller2 = new AbortController()
+    const session2 = fakeSession('root2')
+    const agent2 = fakeAgent('root2', session2, controller2)
+    h2.agents.set('root2', agent2)
+    const pending2 = h2.requestError(payload(agent2, controller2, failure({
+      providerRetryAfterMs: 90_000,
+      providerRetryAfterSource: 'retry-after',
+    })), async () => undefined)
+    await Promise.resolve()
+    expect(readJournalEntries()).toHaveLength(1)
+    controller2.abort(new Error('aborted'))
+    await expect(pending2).resolves.toBeUndefined()
+    expect(readJournalEntries()).toEqual([])
+    h2.cleanup()
+  })
+
+  it('keeps the journal entry when an orderly shutdown finishes an active park', async () => {
+    const h = harness()
+    const controller = new AbortController()
+    const session = fakeSession('root')
+    const agent = fakeAgent('root', session, controller)
+    h.agents.set('root', agent)
+    void h.requestError(payload(agent, controller, failure({
+      providerRetryAfterMs: 60_000,
+      providerRetryAfterSource: 'retry-after',
+    })), async () => undefined)
+    await Promise.resolve()
+    expect(readJournalEntries()).toEqual([{ sessionId: 'root', resetAt: NOW + 60_000 }])
+    h.cleanup()
+    expect(readJournalEntries()).toEqual([{ sessionId: 'root', resetAt: NOW + 60_000 }])
+  })
+
+  it('re-arms only the journaled chat after a restart with many stored chats', async () => {
+    const first = harness()
+    const controller = new AbortController()
+    const parkedSession = fakeSession('parked')
+    const parkedAgent = fakeAgent('parked', parkedSession, controller)
+    first.agents.set('parked', parkedAgent)
+    void first.requestError(payload(parkedAgent, controller, failure({
+      providerRetryAfterMs: 90_000,
+      providerRetryAfterSource: 'retry-after',
+    })), async () => undefined)
+    await Promise.resolve()
+    first.cleanup()
+    expect(readJournalEntries()).toEqual([{ sessionId: 'parked', resetAt: NOW + 90_000 }])
+
+    const opened: string[] = []
+    const stored = fakeSession('parked')
+    stored.append('quota/parked', {
+      provider: 'anthropic', model: 'claude-sonnet', resetAt: NOW + 90_000, source: 'retry-after', turn: 2, step: 3,
+    })
+    const many = Array.from({ length: 200 }, (_, index) => ({
+      header: { id: `chat-${index}` },
+      revision: `rev-${index}`,
+      sizeBytes: 1_000,
+      location: { kind: 'jsonl', path: join(tempHome, `chat-${index}.jsonl`) },
+    }))
+    const second = harness({
+      persistence: {
+        list: async () => [...many, { header: { id: 'parked' }, revision: 'rev-parked', sizeBytes: 1_000 }],
+        open: async (id) => {
+          opened.push(id)
+          return {
+            read: async () => ({ events: id === 'parked' ? stored.events : [] }),
+            close: async () => undefined,
+          }
+        },
+      },
+    })
+    await second.service.rearm()
+    expect(opened).toEqual(['parked'])
+    await vi.advanceTimersByTimeAsync(90_000)
+    await vi.waitFor(() => { expect(second.resumeCalls).toEqual([{ resumeSessionId: 'parked' }]) })
+    expect(readJournalEntries()).toEqual([])
+    second.cleanup()
+  })
+
+  it('drops journal entries whose chat is missing or no longer dangling', async () => {
+    writeJournalEntries([
+      { sessionId: 'missing', resetAt: NOW + 30_000 },
+      { sessionId: 'resumed', resetAt: NOW + 30_000 },
+    ])
+    const resumedSession = fakeSession('resumed')
+    resumedSession.append('quota/parked', {
+      provider: 'anthropic', model: 'claude-sonnet', resetAt: NOW + 30_000, source: 'retry-after', turn: 2, step: 3,
+    })
+    resumedSession.append('quota/resumed', {
+      provider: 'anthropic', model: 'claude-sonnet', resetAt: NOW + 30_000, outcome: 'reset', resumedAt: NOW + 1_000, turn: 2, step: 3,
+    })
+    const opened: string[] = []
+    const h = harness({
+      persistence: {
+        list: async () => [{ header: { id: 'missing' } }, { header: { id: 'resumed' } }],
+        open: async (id) => {
+          opened.push(id)
+          if (id === 'missing') throw new Error('ENOENT')
+          return { read: async () => ({ events: resumedSession.events }), close: async () => undefined }
+        },
+      },
+    })
+    await h.service.rearm()
+    expect(opened).toEqual(['missing', 'resumed'])
+    expect(readJournalEntries()).toEqual([])
+    expect(h.resumeCalls).toEqual([])
+    h.cleanup()
+  })
+
+  it('continues past a chat that fails to open and does not retry it', async () => {
+    writeJournalEntries([
+      { sessionId: 'broken', resetAt: NOW + 30_000 },
+      { sessionId: 'good', resetAt: NOW + 30_000 },
+    ])
+    const goodSession = fakeSession('good')
+    goodSession.append('quota/parked', {
+      provider: 'anthropic', model: 'claude-sonnet', resetAt: NOW + 30_000, source: 'retry-after', turn: 2, step: 3,
+    })
+    const opened: string[] = []
+    const h = harness({
+      persistence: {
+        list: async () => [{ header: { id: 'broken' } }, { header: { id: 'good' } }],
+        open: async (id) => {
+          opened.push(id)
+          if (id === 'broken') throw new Error('corrupt log')
+          return { read: async () => ({ events: goodSession.events }), close: async () => undefined }
+        },
+      },
+    })
+    await h.service.rearm()
+    expect(opened).toEqual(['broken', 'good'])
+    expect(readJournalEntries()).toEqual([{ sessionId: 'good', resetAt: NOW + 30_000 }])
+    await vi.advanceTimersByTimeAsync(30_000)
+    await vi.waitFor(() => { expect(h.resumeCalls).toEqual([{ resumeSessionId: 'good' }]) })
+    expect(opened).toEqual(['broken', 'good'])
+    h.cleanup()
+  })
+
+  it('runs one bounded upgrade pass when no journal exists and writes the journal', async () => {
+    const oldPath = join(tempHome, 'old.jsonl')
+    const recentPath = join(tempHome, 'recent.jsonl')
+    writeFileSync(oldPath, '{}\n')
+    writeFileSync(recentPath, '{}\n')
+    const oldTime = new Date(NOW - 13 * 3_600_000)
+    utimesSync(oldPath, oldTime, oldTime)
+    const recentTime = new Date(NOW)
+    utimesSync(recentPath, recentTime, recentTime)
+    const recentSession = fakeSession('recent')
+    recentSession.append('quota/parked', {
+      provider: 'anthropic', model: 'claude-sonnet', resetAt: NOW + 30_000, source: 'retry-after', turn: 2, step: 3,
+    })
+    const oldSnapshots = Array.from({ length: 100 }, (_, index) => ({
+      header: { id: `old-${index}` },
+      revision: `rev-${index}`,
+      sizeBytes: 1_000,
+      location: { kind: 'jsonl', path: oldPath },
+    }))
+    const opened: string[] = []
+    const h = harness({
+      persistence: {
+        list: async () => [
+          ...oldSnapshots,
+          { header: { id: 'recent' }, revision: 'rev-recent', sizeBytes: 1_000, location: { kind: 'jsonl', path: recentPath } },
+          { header: { id: 'pending' }, revision: 'rev-pending' },
+        ],
+        open: async (id) => {
+          opened.push(id)
+          return { read: async () => ({ events: id === 'recent' ? recentSession.events : [] }), close: async () => undefined }
+        },
+      },
+    })
+    await h.service.rearm()
+    expect(opened).toEqual(['recent'])
+    expect(readJournalEntries()).toEqual([{ sessionId: 'recent', resetAt: NOW + 30_000 }])
+    opened.length = 0
+    await h.service.rearm()
+    expect(opened).toEqual(['recent'])
+    await vi.advanceTimersByTimeAsync(30_000)
+    await vi.waitFor(() => { expect(h.resumeCalls).toEqual([{ resumeSessionId: 'recent' }]) })
+    h.cleanup()
+  })
+
+  it('starts and parks when the journal is corrupt', async () => {
+    mkdirSync(join(tempHome, 'cache'), { recursive: true })
+    writeFileSync(journalPath(), '{not json')
+    const h = harness()
+    const controller = new AbortController()
+    const session = fakeSession('root')
+    const agent = fakeAgent('root', session, controller)
+    h.agents.set('root', agent)
+    const pending = h.requestError(payload(agent, controller, failure({
+      providerRetryAfterMs: 60_000,
+      providerRetryAfterSource: 'retry-after',
+    })), async () => undefined)
+    await Promise.resolve()
+    expect(session.events.map(event => event.type)).toEqual(['quota/parked'])
+    expect(readJournalEntries()).toEqual([{ sessionId: 'root', resetAt: NOW + 60_000 }])
+    await vi.advanceTimersByTimeAsync(60_000)
+    await expect(pending).resolves.toEqual({ kind: 'retry', sameRoute: true })
+    h.cleanup()
+  })
+
+  it('parks when the journal cannot be written', async () => {
+    writeFileSync(join(tempHome, 'cache'), 'not a directory')
+    const h = harness()
+    const controller = new AbortController()
+    const session = fakeSession('root')
+    const agent = fakeAgent('root', session, controller)
+    h.agents.set('root', agent)
+    const pending = h.requestError(payload(agent, controller, failure({
+      providerRetryAfterMs: 60_000,
+      providerRetryAfterSource: 'retry-after',
+    })), async () => undefined)
+    await Promise.resolve()
+    expect(session.events.map(event => event.type)).toEqual(['quota/parked'])
+    await vi.advanceTimersByTimeAsync(60_000)
+    await expect(pending).resolves.toEqual({ kind: 'retry', sameRoute: true })
     h.cleanup()
   })
 })
