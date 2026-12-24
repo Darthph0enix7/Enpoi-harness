@@ -29,8 +29,13 @@ describe('Session store membership', () => {
     await ctx.fiber.dispose()
   })
 
+  const appendEvent = (session: Session): void => {
+    if (session.seq === 0) session.append('turn/start', { turn: 1 })
+    else session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+  }
+
   it.each([
-    { name: 'events', append: (session: Session) => session.append('turn/start', { turn: 1 }) },
+    { name: 'events', append: appendEvent },
     { name: 'plugin records', append: (session: Session) => appendPluginRecord(session, 'plugin:test/store-membership', { value: 1 }) },
   ])('keeps independent $name local and adopts their history without replaying notifications', async ({ append }) => {
     const session = Session.create(brandString<SessionId>('independent'))
