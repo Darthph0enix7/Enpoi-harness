@@ -4652,6 +4652,11 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'all projection values at the event cut.',
       },
       {
+        signature: 'async saveObserved(session: Session, events: readonly SessionEvent[]): Promise<void>',
+        description: 'Save the rows a cold observation just folded, so the resume that follows it does not fold the same log again. The caller guarantees that every supplied event is stored. Fail-soft: a failed write only costs a refold.',
+        parameters: [{ name: 'session', description: 'the hydrated prepared Session.' }, { name: 'events', description: 'the complete stored log the hydration folded.' }],
+      },
+      {
         signature: 'async write(session: Session): Promise<void>',
         description: 'Durably checkpoint one live session NOW (all mandatory points call this; tests and carriers may too). The registry cut is snapshotted at this boundary (states are live references), then the session\'s record is replaced on the domain\'s write chain. NOT fail-soft — callers on the fail-soft paths contain it.',
         parameters: [{ name: 'session', description: 'the live session to checkpoint.' }],
@@ -4741,6 +4746,23 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Asynchronous hydrate for prepared Sessions: yields to the event loop about every 15 ms while folding, honors `signal`, and produces the same snapshot and installed cells as the synchronous call. A unit registered or released during a yield is handled without installing a stale cell.',
         parameters: [{ name: 'session', description: 'exact prepared Session that owns the restored log prefix.' }, { name: 'checkpoint', description: 'persisted rows for this Session lifecycle.' }, { name: 'events', description: 'exact events at the observation cut.' }, { name: 'baseSeq', description: 'first supplied event sequence.' }, { name: 'signal', description: 'optional cancellation observed between fold chunks.' }],
         returns: 'all projection values at the supplied cut.',
+      },
+      {
+        signature: 'provideCheckpoints(source: (session: Session) => ProjectionCheckpoint | undefined): () => void',
+        description: 'Supply saved rows for hydrateStored; the latest source wins.',
+        parameters: [{ name: 'source', description: 'returns rows folded from exactly this Session lifecycle, or `undefined`.' }],
+        returns: 'a disposer that removes this source.',
+      },
+      {
+        signature: 'async hydrateStored(session: Session, events: readonly SessionEvent[], signal?: AbortSignal): Promise<void>',
+        description: 'Fold a stored Session\'s units before it goes live, starting from saved rows when a source holds them, so publication does not refold the whole log in one blocking pass.',
+        parameters: [{ name: 'session', description: 'exact prepared Session that owns the restored log prefix.' }, { name: 'events', description: 'the complete stored log.' }, { name: 'signal', description: 'optional cancellation observed between fold chunks.' }],
+      },
+      {
+        signature: 'checkpointAt(session: Session, seq: SessionSeqCursor): ProjectionCheckpoint',
+        description: 'Checkpoint only the cells that stand exactly at `seq`, without advancing any of them, so events not yet stored never enter a saved row.',
+        parameters: [{ name: 'session', description: 'the prepared Session whose cells are read.' }, { name: 'seq', description: 'the last stored event sequence.' }],
+        returns: 'one detached row per live unit standing at that cut.',
       },
       {
         signature: 'hydrate( session: Session, checkpoint: ProjectionCheckpoint, events: readonly SessionEvent[], baseSeq: SessionLogOffset, ): ProjectionSnapshot',

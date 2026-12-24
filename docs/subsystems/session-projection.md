@@ -320,6 +320,15 @@ hydratePrepared( session: Session, events: readonly SessionEvent[], ): Projectio
 async hydratePreparedAsync( session: Session, events: readonly SessionEvent[], signal?: AbortSignal, ): Promise<ProjectionSnapshot>
 
 /**
+ * Save the rows a cold observation just folded, so the resume that follows
+ * it does not fold the same log again. The caller guarantees that every
+ * supplied event is stored. Fail-soft: a failed write only costs a refold.
+ * @param session - the hydrated prepared Session.
+ * @param events - the complete stored log the hydration folded.
+ */
+async saveObserved(session: Session, events: readonly SessionEvent[]): Promise<void>
+
+/**
  * Durably checkpoint one live session NOW (all mandatory points call
  * this; tests and carriers may too). The registry cut is snapshotted at
  * this boundary (states are live references), then the session's record is
@@ -533,6 +542,32 @@ restore( checkpoint: ProjectionCheckpoint, events: readonly SessionEvent[], base
 async hydrateAsync( session: Session, checkpoint: ProjectionCheckpoint, events: readonly SessionEvent[], baseSeq: SessionLogOffset, signal?: AbortSignal, ): Promise<ProjectionSnapshot>
 
 /**
+ * Supply saved rows for {@link hydrateStored}; the latest source wins.
+ * @param source - returns rows folded from exactly this Session lifecycle, or `undefined`.
+ * @returns a disposer that removes this source.
+ */
+provideCheckpoints(source: (session: Session) => ProjectionCheckpoint | undefined): () => void
+
+/**
+ * Fold a stored Session's units before it goes live, starting from saved
+ * rows when a source holds them, so publication does not refold the whole
+ * log in one blocking pass.
+ * @param session - exact prepared Session that owns the restored log prefix.
+ * @param events - the complete stored log.
+ * @param signal - optional cancellation observed between fold chunks.
+ */
+async hydrateStored(session: Session, events: readonly SessionEvent[], signal?: AbortSignal): Promise<void>
+
+/**
+ * Checkpoint only the cells that stand exactly at `seq`, without advancing
+ * any of them, so events not yet stored never enter a saved row.
+ * @param session - the prepared Session whose cells are read.
+ * @param seq - the last stored event sequence.
+ * @returns one detached row per live unit standing at that cut.
+ */
+checkpointAt(session: Session, seq: SessionSeqCursor): ProjectionCheckpoint
+
+/**
  * Restore an exact cut and install its states on the supplied prepared Session.
  * A later publication reuses these cells; ordinary live reads and event drive
  * advance any constructor-owned suffix exactly once.
@@ -545,7 +580,7 @@ async hydrateAsync( session: Session, checkpoint: ProjectionCheckpoint, events: 
 hydrate( session: Session, checkpoint: ProjectionCheckpoint, events: readonly SessionEvent[], baseSeq: SessionLogOffset, ): ProjectionSnapshot
 ```
 
-Types: [Session](session.md) · [SessionEvent](session.md) · [SessionHeader](persistence.md) · [SessionLogOffset](session.md)
+Types: [Session](session.md) · [SessionEvent](session.md) · [SessionHeader](persistence.md) · [SessionLogOffset](session.md) · [SessionSeqCursor](session.md)
 
 Source: [`packages/session/session-projection/src/index.ts`](../../packages/session/session-projection/src/index.ts)
 <!-- END GENERATED cordis-surface -->
