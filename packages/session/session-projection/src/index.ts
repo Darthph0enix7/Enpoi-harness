@@ -399,6 +399,8 @@ export class SessionProjectionRegistry extends Service {
   private registrationEpochValue = 0
   /** Stable summary key set; dropped whenever the key table changes. */
   private summaryKeySet: ReadonlySet<Extract<keyof SessionProjectionMap, string>> | undefined
+  /** Durable rows for one Session lifecycle, supplied by a mounted projection cache. */
+  private checkpointSource: ((session: Session) => ProjectionCheckpoint | undefined) | undefined
   private readonly listeners = new Set<ProjectionChangeListener>()
   private readonly eventListeners = new Set<ProjectionEventChangeListener>()
   /** Keys whose deprecated registry-level read has already been reported. */
@@ -1053,6 +1055,56 @@ export class SessionProjectionRegistry extends Service {
       })
     }
     return restored.snapshot
+  }
+
+  /**
+   * Supply saved rows for {@link hydrateStored}; the latest source wins.
+   * @param source - returns rows folded from exactly this Session lifecycle, or `undefined`.
+   * @returns a disposer that removes this source.
+   */
+  provideCheckpoints(source: (session: Session) => ProjectionCheckpoint | undefined): () => void {
+    this.checkpointSource = source
+    return () => { if (this.checkpointSource === source) this.checkpointSource = undefined }
+  }
+
+  /**
+   * Fold a stored Session's units before it goes live, starting from saved
+   * rows when a source holds them, so publication does not refold the whole
+   * log in one blocking pass.
+   * @param session - exact prepared Session that owns the restored log prefix.
+   * @param events - the complete stored log.
+   * @param signal - optional cancellation observed between fold chunks.
+   */
+  async hydrateStored(session: Session, events: readonly SessionEvent[], signal?: AbortSignal): Promise<void> {
+    const rows = this.checkpointSource?.(session)
+    if (rows !== undefined) {
+      try {
+        await this.hydrateAsync(session, rows, events, SessionLogOffset(0), signal)
+        return
+      } catch (error: unknown) {
+        if (signal?.aborted === true) throw error
+        // Saved rows are disposable derived data; fold the exact log instead.
+      }
+    }
+    await this.hydrateAsync(session, {}, events, SessionLogOffset(0), signal)
+  }
+
+  /**
+   * Checkpoint only the cells that stand exactly at `seq`, without advancing
+   * any of them, so events not yet stored never enter a saved row.
+   * @param session - the prepared Session whose cells are read.
+   * @param seq - the last stored event sequence.
+   * @returns one detached row per live unit standing at that cut.
+   */
+  checkpointAt(session: Session, seq: SessionSeqCursor): ProjectionCheckpoint {
+    const rows: ProjectionCheckpoint = {}
+    for (const registration of this.registrations.values()) {
+      if (registration.refs === 0) continue
+      const cell = registration.cells.get(session)
+      if (cell === undefined || cell.observedSeq !== seq) continue
+      rows[registration.def.key] = { ver: registration.def.stateVersion, seq: cell.observedSeq, val: structuredClone(cell.state) }
+    }
+    return rows
   }
 
   /** The caller-supplied suffix cannot rebuild one key; a full re-read from seq 0 is required. */

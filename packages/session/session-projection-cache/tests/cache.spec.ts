@@ -880,6 +880,30 @@ describe('SessionProjectionCache cold-read seeding', () => {
     }
   })
 
+  it('saveObserved lets the resumed Session start from the observed cut without refolding', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-projcache-'))
+    roots.push(root)
+    const { cache, ctx } = await harness({ root })
+    const apply = vi.fn((state: number, _event: SessionEvent) => state + 1)
+    await ctx.sessionProjections.register({
+      key: 'cache-test/count', stateSchema: z.number(), init: () => 0, apply, stateVersion: 1,
+    } satisfies ProjectionDefinition<'cache-test/count', number>)
+    const events = storedLog([['a'], ['b']])
+    const meta = headerOf(brandString<SessionId>('observed-save'))
+    const observed = Session.create(meta.id, events, meta)
+    await cache.hydratePreparedAsync(observed, events)
+    await cache.saveObserved(observed, events)
+    const folded = apply.mock.calls.length
+    expect(folded).toBe(events.length)
+
+    const resumed = Session.create(meta.id, events, meta)
+    await ctx.sessionProjections.hydrateStored(resumed, events)
+    expect(apply).toHaveBeenCalledTimes(folded)
+    expect(ctx.sessionProjections.checkpointAt(resumed, events.at(-1)!.seq)['cache-test/count']).toMatchObject({ val: events.length })
+    // A cut the cells do not stand at yields no row.
+    expect(ctx.sessionProjections.checkpointAt(resumed, SessionSeq(0))).toEqual({})
+  })
+
   it('coldSnapshot traverses the full log but applies only the events after each cached watermark', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-projcache-'))
     roots.push(root)

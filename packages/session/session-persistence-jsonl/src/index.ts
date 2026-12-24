@@ -86,11 +86,13 @@ const COLD_LOG_MEMO_MAX_ENTRIES = 2
  * Internal memory bound for the cold-log handoff memo. A decoded log keeps
  * every event object alive; memoizing a multi-hundred-megabyte history (the
  * largest operator Sessions carry tens of thousands of events) would pin it in
- * the heap across unrelated requests, so only small logs participate in the
- * read-after-read handoff and large logs are released after their caller drops
- * them.
+ * the heap across unrelated requests, so a larger log stays only for the
+ * {@link LARGE_LOG_HANDOFF_MS} handoff window, one at a time.
  */
 const COLD_LOG_MEMO_MAX_EVENTS = 4_096
+
+/** How long one large decoded log waits for the resume that follows its observation. */
+const LARGE_LOG_HANDOFF_MS = 60_000
 
 /** Damaged logs whose load verdict is remembered. */
 const DAMAGED_LOG_MEMO_MAX_ENTRIES = 256
@@ -463,6 +465,8 @@ export class JsonlSessionPersistence extends SessionPersistence {
    * revision guard.
    */
   private readonly coldLogMemo = new Map<SessionId, StoredLog>()
+  /** The one large log held for its handoff window. */
+  private largeLogHandoff: { id: SessionId; timer: ReturnType<typeof setTimeout> } | undefined
   /**
    * Generation headers observed by the latest complete listing, keyed by
    * source path and guarded by the stat-derived revision, so a listing reads
@@ -513,6 +517,16 @@ export class JsonlSessionPersistence extends SessionPersistence {
         error instanceof SessionFormatUnsupportedMigrationError,
     }
     this.assertUsableRoot()
+    ctx.effect(() => () => { this.releaseLargeLog() }, 'sessionPersistenceJsonl.largeLogHandoff')
+  }
+
+  /** Drop the held large log; a small log memoized since under the same id stays. */
+  private releaseLargeLog(): void {
+    const held = this.largeLogHandoff
+    if (held === undefined) return
+    this.largeLogHandoff = undefined
+    clearTimeout(held.timer)
+    if ((this.coldLogMemo.get(held.id)?.events.length ?? 0) > COLD_LOG_MEMO_MAX_EVENTS) this.coldLogMemo.delete(held.id)
   }
 
   /**
@@ -1325,7 +1339,12 @@ export class JsonlSessionPersistence extends SessionPersistence {
   /** Insert one parsed log into the bounded handoff cache. */
   private memoizeStoredLog(id: SessionId, stored: StoredLog): void {
     this.coldLogMemo.delete(id)
-    if (stored.events.length > COLD_LOG_MEMO_MAX_EVENTS) return
+    if (stored.events.length > COLD_LOG_MEMO_MAX_EVENTS) {
+      this.releaseLargeLog()
+      const timer = setTimeout(() => { this.releaseLargeLog() }, LARGE_LOG_HANDOFF_MS)
+      timer.unref()
+      this.largeLogHandoff = { id, timer }
+    }
     this.coldLogMemo.set(id, stored)
     for (const oldest of this.coldLogMemo.keys()) {
       if (this.coldLogMemo.size <= COLD_LOG_MEMO_MAX_ENTRIES) break
