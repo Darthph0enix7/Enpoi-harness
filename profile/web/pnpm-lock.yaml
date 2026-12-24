@@ -7,7 +7,7 @@ settings:
 patchedDependencies:
   '@linxin666/dsh-client-ui-skin-center@0.3.21': fdb6b41505d20ccd31107ba4a3f3cc1e755afaa3a823ef62a47a2c1b1b3bab2c
   dsh-compressor@0.1.0: 4afd979922c95ae4e811abdd299f11b76d25afa72ddebc6609506d11be42a5d0
-  dsh-context@0.54.4: e401b489ca848c08d60373e202c921624bd87f73f66f25bdf1f694f86c35e79c
+  dsh-context@0.54.4: e2528ec11d05ce52c352f0f2047ddfef01aa70c320778cef8e87840fe872d76f
   dsh-fast@0.2.14: 1c83147d84bee58c1512878f7f669131aac1710890138724a76b4df68d344ba6
 
 importers:
@@ -28,7 +28,7 @@ importers:
         version: 0.1.0(patch_hash=4afd979922c95ae4e811abdd299f11b76d25afa72ddebc6609506d11be42a5d0)
       dsh-context:
         specifier: 0.54.4
-        version: 0.54.4(patch_hash=e401b489ca848c08d60373e202c921624bd87f73f66f25bdf1f694f86c35e79c)
+        version: 0.54.4(patch_hash=e2528ec11d05ce52c352f0f2047ddfef01aa70c320778cef8e87840fe872d76f)
       dsh-context-lens:
         specifier: 0.3.1
         version: 0.3.1
@@ -1604,7 +1604,7 @@ snapshots:
     dependencies:
       zod: 4.6.5
 
-  dsh-context@0.54.4(patch_hash=e401b489ca848c08d60373e202c921624bd87f73f66f25bdf1f694f86c35e79c):
+  dsh-context@0.54.4(patch_hash=e2528ec11d05ce52c352f0f2047ddfef01aa70c320778cef8e87840fe872d76f):
     dependencies:
       zod: 4.6.5
 

@@ -123,8 +123,8 @@
       "compiler": "0.25.12"
     },
     "enpoi-living-brief": {
-      "sourceInputs": "bf007df44ed7e18f249efd7ba3e9ff013e5f1f2116dee6b3012a90093bb196e2",
-      "outputSha": "b12c171fc2b3b51443424a8be065df0c645f0a20120938105d250510db0f5eda",
+      "sourceInputs": "f6ef2a48ba51dbfc42b1d3859ea239c62797568434fa9ccbd07fbe409f9741c2",
+      "outputSha": "51fa5480921d85a089be87276d1fd2beefeec5dd03797f0d478cfbede01e21b9",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
       "compiler": "0.25.12"
     },

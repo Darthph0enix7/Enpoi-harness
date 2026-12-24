@@ -29,6 +29,7 @@ function apply(ctx) {
         structuralCount: 0
       }),
       apply: (state, event) => fold(ctx, state, event),
+      applyBatch: (state, events) => foldBatch(ctx, state, events),
       wire: {
         viewSchema: livingBriefViewSchema,
         view: (state) => view(state)
@@ -37,7 +38,13 @@ function apply(ctx) {
     });
   });
 }
-function fold(ctx, state, event) {
+function foldBatch(ctx, state, events) {
+  const owned = /* @__PURE__ */ new WeakSet();
+  let next = state;
+  for (const event of events) next = fold(ctx, next, event, owned);
+  return next;
+}
+function fold(ctx, state, event, owned) {
   try {
     switch (event.type) {
       case "turn/start":
@@ -55,7 +62,8 @@ function fold(ctx, state, event) {
         return { ...state, lastEventSeq: event.seq, structuralCount: state.structuralCount + 1 };
       case "tool/call": {
         const data = event.data;
-        const toolNames = { ...state.toolNames };
+        const toolNames = owned?.has(state.toolNames) === true ? state.toolNames : { ...state.toolNames };
+        owned?.add(toolNames);
         toolNames[data.callId] = data.name;
         const keys = Object.keys(toolNames);
         if (keys.length > MAX_TOOL_NAMES) {
@@ -161,6 +169,7 @@ function view(state) {
 export {
   apply,
   fold,
+  foldBatch,
   inject,
   name,
   view

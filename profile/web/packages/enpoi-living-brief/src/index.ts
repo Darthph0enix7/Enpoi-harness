@@ -62,6 +62,7 @@ export function apply(ctx: Context): void {
         structuralCount: 0,
       }),
       apply: (state, event) => fold(ctx, state, event),
+      applyBatch: (state, events) => foldBatch(ctx, state, events),
       wire: {
         viewSchema: livingBriefViewSchema,
         view: (state) => view(state),
@@ -71,8 +72,22 @@ export function apply(ctx: Context): void {
   })
 }
 
-/** Pure transition — returns the SAME reference for events the unit ignores. */
-export function fold(ctx: Context, state: LivingBriefState, event: SessionEvent): LivingBriefState {
+/**
+ * Fold a run of events, copying the call-name map once instead of per call.
+ * Equal to folding {@link fold} over the events; the input state is not mutated.
+ */
+export function foldBatch(ctx: Context, state: LivingBriefState, events: readonly SessionEvent[]): LivingBriefState {
+  const owned = new WeakSet<object>()
+  let next = state
+  for (const event of events) next = fold(ctx, next, event, owned)
+  return next
+}
+
+/**
+ * Pure transition — returns the SAME reference for events the unit ignores.
+ * `owned` holds maps created by the current batch, which it may update in place.
+ */
+export function fold(ctx: Context, state: LivingBriefState, event: SessionEvent, owned?: WeakSet<object>): LivingBriefState {
   try {
     switch (event.type) {
       case 'turn/start':
@@ -93,7 +108,8 @@ export function fold(ctx: Context, state: LivingBriefState, event: SessionEvent)
 
       case 'tool/call': {
         const data = event.data as { callId: string; name: string; arguments: string }
-        const toolNames = { ...state.toolNames }
+        const toolNames = owned?.has(state.toolNames) === true ? state.toolNames : { ...state.toolNames }
+        owned?.add(toolNames)
         toolNames[data.callId] = data.name
         // Bound the map (oldest entries dropped by insertion order).
         const keys = Object.keys(toolNames)

@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
-import { fold, view } from '../src/index.ts'
+import { fold, foldBatch, view } from '../src/index.ts'
 import type { LivingBriefState } from 'dsh-enpoi-contracts'
 
 const ctx = { logger: { warn: () => {} } } as never
@@ -261,5 +261,31 @@ describe('livingBrief fold — structuralCount', () => {
     s = fold(ctx, s, ev({ type: 'tool/result', data: { callId: 'c1', message: {} } }))
     s = fold(ctx, s, ev({ type: 'request/header', data: { header: {}, reason: 'x' } }))
     expect(s.structuralCount).toBe(4) // user/message + turn/end + tool/call + tool/result
+  })
+})
+
+describe('livingBrief foldBatch', () => {
+  it('equals single folding past the call-name bound and never mutates its input', () => {
+    const events: SessionEvent[] = []
+    const push = (type: string, data: unknown): void => { events.push(ev({ type, seq: events.length + 1, data } as never)) }
+    push('turn/start', { turn: 1 })
+    for (let i = 0; i < 450; i += 1) {
+      push('tool/call', { turn: 1, step: 1, callId: `c${String(i)}`, name: i % 3 === 0 ? 'write' : 'bash', arguments: JSON.stringify({ file_path: `f${String(i % 20)}` }) })
+      push('tool/result', { turn: 1, step: 1, callId: `c${String(i)}`, message: {}, ...(i % 7 === 0 ? { error: { name: 'E', code: 'X' } } : {}) })
+    }
+    push('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    for (const size of [1, 7, 256, events.length]) {
+      let single = init()
+      let batched = init()
+      for (let at = 0; at < events.length; at += size) {
+        const chunk = events.slice(at, at + size)
+        for (const event of chunk) single = fold(ctx, single, event)
+        const before = structuredClone(batched)
+        const input = batched
+        batched = foldBatch(ctx, input, chunk)
+        expect(input).toEqual(before)
+        expect(JSON.stringify(batched)).toBe(JSON.stringify(single))
+      }
+    }
   })
 })
