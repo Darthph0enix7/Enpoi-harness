@@ -4,7 +4,7 @@ import { isHarnessCommandLine as stateMatcher } from '../packages/bundle/web-app
 import { isHarnessCommandLine as peerMatcher } from '../packages/api/peer/src/connections/store.ts'
 // oxlint-disable-next-line typescript/ban-ts-comment -- nested standalone TUI project outside tsconfig.host.json
 // @ts-ignore
-import { isHarnessCommandLine as tuiMatcher } from '../apps/enpoi-tui/src/agent/enpoi-client.ts'
+import { isHarnessCommandLine as tuiMatcher } from '../apps/enpoi-tui/src/agent/harness-command-line.ts'
 
 type Matcher = (command: string) => boolean
 

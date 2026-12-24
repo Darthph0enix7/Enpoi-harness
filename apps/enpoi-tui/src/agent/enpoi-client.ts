@@ -21,6 +21,7 @@ import { promisify } from 'node:util'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import WS from 'ws'
+import { isHarnessCommandLine } from './harness-command-line.js'
 
 const HTTP_SCHEMES = new Set(['http:', 'https:'])
 const EXCHANGE_TIMEOUT_MS = 5_000
@@ -165,22 +166,6 @@ async function readCommandLine(pid: number): Promise<string | undefined> {
     }
   }
   return undefined
-}
-
-/**
- * Match one process command line against the Harness launch patterns.
- * @param command - full command line from /proc, ps, or PowerShell.
- * @returns true when the process is a Harness Host (CLI or desktop).
- */
-export function isHarnessCommandLine(command: string): boolean {
-  const normalized = command.toLowerCase().replaceAll('\\', '/')
-  const isNode = /(?:^|[\/\s"'])(?:node|node\.exe|electron|electron\.exe)(?:\s|$)/u.test(normalized)
-  return /(?:^|[\/\s"'])apps\/cli\//u.test(normalized)
-    || /(?:^|[\/\s"'])dsh-desktop-host\//u.test(normalized)
-    || /(?:^|[\/\s"'])(?:apps\/)?desktop-host\/lib\/(?:index|cli)\.js(?:\s|$)/u.test(normalized)
-    || (isNode && /(?:^|[\/\s"'])bin\.js(?:\s|$)/u.test(normalized))
-    || /(?:^|\s)--profile\s+web(?:\s|$)/u.test(normalized)
-    || /(?:^|[\/\s"'])dsh(?:\.m?js|\.cmd)?(?:\s|$)/u.test(normalized)
 }
 
 /** Whether a live pid still belongs to a Harness process (cached per pid+record). */
