@@ -26,7 +26,10 @@ const HTTP_SCHEMES = new Set(['http:', 'https:'])
 const EXCHANGE_TIMEOUT_MS = 5_000
 const RPC_TIMEOUT_MS = 20_000
 const MUX_CONNECT_TIMEOUT_MS = 5_000
-/** The first WMI query after Windows boots can take over 5 s; later ones take under 1 s. */
+/**
+ * Windows can take over 5 s to answer the first process query. The queries use
+ * [wmisearcher]: cmdlets like Get-CimInstance load modules, 18-37 s on Windows ARM.
+ */
 const PROCESS_PROBE_TIMEOUT_MS = 20_000
 const execFileAsync = promisify(execFile)
 
@@ -140,7 +143,7 @@ async function readCommandLine(pid: number): Promise<string | undefined> {
     try {
       const { stdout } = await execFileAsync('powershell.exe', [
         '-NoProfile', '-NonInteractive', '-Command',
-        `(Get-CimInstance Win32_Process -Filter "ProcessId=${String(pid)}" | Select-Object -ExpandProperty CommandLine)`,
+        `([wmisearcher]'SELECT CommandLine FROM Win32_Process WHERE ProcessId=${String(pid)}').Get() | ForEach-Object { $_.CommandLine }`,
       ], { encoding: 'utf8', timeout: PROCESS_PROBE_TIMEOUT_MS, windowsHide: true })
       const line = stdout.trim()
       return line === '' ? undefined : line

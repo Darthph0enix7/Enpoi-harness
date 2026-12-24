@@ -257,7 +257,10 @@ export const SUPERVISOR_STOP_TIMEOUT_MS = 25_000
 export const SUPERVISOR_START_TIMEOUT_MS = 20_000
 export const SUPERVISOR_RESTART_TIMEOUT_MS = 25_000
 export const SUPERVISOR_POLL_MS = 200
-/** The first WMI query after Windows boots can take over 5 s; later ones take under 1 s. */
+/**
+ * Windows can take over 5 s to answer the first process query. The queries use
+ * [wmisearcher]: cmdlets like Get-CimInstance load modules, 18-37 s on Windows ARM.
+ */
 export const PROCESS_LOOKUP_TIMEOUT_MS = 20_000
 
 export function supervisorLockPath(dshHome) {
@@ -280,7 +283,7 @@ export function defaultReadCommandLine(pid, platform = process.platform) {
   if (normalizePlatform(platform) === 'win32') {
     const powershell = spawnSync('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-Command',
-      `(Get-CimInstance Win32_Process -Filter "ProcessId=${String(pid)}" | Select-Object -ExpandProperty CommandLine)`,
+      `([wmisearcher]'SELECT CommandLine FROM Win32_Process WHERE ProcessId=${String(pid)}').Get() | ForEach-Object { $_.CommandLine }`,
     ], { windowsHide: true, encoding: 'utf8', timeout: PROCESS_LOOKUP_TIMEOUT_MS })
     if (!powershell.error && powershell.status === 0) {
       const line = String(powershell.stdout ?? '').trim()
@@ -343,20 +346,15 @@ export function isSupervisorCommandLine(commandLine, options = {}) {
 /** List node.exe processes with their command lines (Windows only). */
 export function defaultListProcesses(options = {}) {
   if (process.platform !== 'win32') return []
-  const script = "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"
+  const script = "([wmisearcher]'SELECT ProcessId,CommandLine FROM Win32_Process WHERE Name=''node.exe''').Get() | ForEach-Object { [string]$_.ProcessId + [char]9 + $_.CommandLine }"
   const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
     windowsHide: true, encoding: 'utf8', timeout: PROCESS_LOOKUP_TIMEOUT_MS,
   })
   if (result.error || result.status !== 0) return []
-  try {
-    const parsed = JSON.parse(String(result.stdout ?? '').trim() || '[]')
-    const rows = Array.isArray(parsed) ? parsed : [parsed]
-    return rows
-      .map(row => ({ pid: Number(row?.ProcessId), commandLine: typeof row?.CommandLine === 'string' ? row.CommandLine : '' }))
-      .filter(row => Number.isInteger(row.pid) && row.pid > 0)
-  } catch {
-    return []
-  }
+  return String(result.stdout ?? '').split(/\r?\n/u).flatMap((line) => {
+    const row = /^(\d+)\t(.*)$/u.exec(line)
+    return row === null ? [] : [{ pid: Number(row[1]), commandLine: row[2].trim() }]
+  })
 }
 
 /** Terminate lingering supervisor processes proven to belong to this exact install. */

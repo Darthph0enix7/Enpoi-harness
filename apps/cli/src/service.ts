@@ -538,7 +538,10 @@ export interface ManagedServiceProbeDeps {
 
 /** A wedged service manager must never stall the launcher's interactive path. */
 const SERVICE_PROBE_TIMEOUT_MS = 2000
-/** The first WMI query after Windows boots can take over 5 s; later ones take under 1 s. */
+/**
+ * Windows can take over 5 s to answer the first process query. The queries use
+ * [wmisearcher]: cmdlets like Get-CimInstance load modules, 18-37 s on Windows ARM.
+ */
 const PROCESS_LOOKUP_TIMEOUT_MS = 20_000
 
 function normalizeMatchPath(value: string): string {
@@ -563,7 +566,7 @@ function readProcessCommandLine(pid: number): string | undefined {
   if (process.platform === 'win32') {
     const result = spawnSync('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-Command',
-      `(Get-CimInstance Win32_Process -Filter "ProcessId=${String(pid)}" | Select-Object -ExpandProperty CommandLine)`,
+      `([wmisearcher]'SELECT CommandLine FROM Win32_Process WHERE ProcessId=${String(pid)}').Get() | ForEach-Object { $_.CommandLine }`,
     ], { encoding: 'utf8', windowsHide: true, timeout: PROCESS_LOOKUP_TIMEOUT_MS })
     if (result.error === undefined && result.status === 0) {
       const line = String(result.stdout ?? '').trim()

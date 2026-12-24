@@ -276,8 +276,8 @@ function isHarnessProcessSync(pid) {
   if (platform() === 'win32') {
     const result = run('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-Command',
-      `(Get-CimInstance Win32_Process -Filter "ProcessId=${String(pid)}" | Select-Object -ExpandProperty CommandLine)`,
-    ], { timeout: 20_000 }) // the first WMI query after Windows boots can take over 5 s
+      `([wmisearcher]'SELECT CommandLine FROM Win32_Process WHERE ProcessId=${String(pid)}').Get() | ForEach-Object { $_.CommandLine }`,
+    ], { timeout: 20_000 }) // see PROCESS_LOOKUP_TIMEOUT_MS in lifecycle/adapters/service.mjs
     command = result.ok && result.stdout !== '' ? result.stdout : undefined
   } else {
     try {

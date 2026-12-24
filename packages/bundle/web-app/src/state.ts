@@ -53,8 +53,11 @@ const LOCK_STALE_MS = 10_000
 const TEMP_STALE_MS = 60_000
 /** Probe timeout for an existing record's listener. */
 const PROBE_TIMEOUT_MS = 500
-/** Realistic budget for one asynchronous process-command-line probe. */
-const PROCESS_PROBE_TIMEOUT_MS = 20_000 // The first WMI query after Windows boots can take over 5 s; later ones take under 1 s.
+/**
+ * Windows can take over 5 s to answer the first process query. The queries use
+ * [wmisearcher]: cmdlets like Get-CimInstance load modules, 18-37 s on Windows ARM.
+ */
+const PROCESS_PROBE_TIMEOUT_MS = 20_000
 /** How long a process-command-line result is reused for the same pid/record. */
 const HARNESS_CACHE_TTL_MS = 10_000
 /** Consecutive failed probes before a live Harness pid loses its record. */
@@ -180,7 +183,7 @@ async function readProcessCommandLine(pid: number, platform: NodeJS.Platform): P
   if (platform === 'win32') {
     const line = await runCommandLine('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-Command',
-      `(Get-CimInstance Win32_Process -Filter "ProcessId=${String(pid)}" | Select-Object -ExpandProperty CommandLine)`,
+      `([wmisearcher]'SELECT CommandLine FROM Win32_Process WHERE ProcessId=${String(pid)}').Get() | ForEach-Object { $_.CommandLine }`,
     ])
     if (line !== undefined) return line
     return undefined

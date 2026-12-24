@@ -5,7 +5,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 
 // Untyped JS modules: dynamic import by computed URL keeps TS from requiring .d.ts files.
@@ -705,6 +705,18 @@ describe('adapters/service', () => {
     expect(unconfirmed.ok).toBe(false)
     expect(String(unconfirmed.error ?? unconfirmed.message)).toMatch(/not confirmed/i)
   })
+
+  it.runIf(process.platform === 'win32')('reads real Windows command lines within the lookup limit', async () => {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'lookup-marker'], { stdio: 'ignore' })
+    try {
+      await new Promise<void>((resolve) => { child.once('spawn', () => { resolve() }) })
+      expect(serviceAdapter.defaultReadCommandLine(child.pid as number)).toContain('lookup-marker')
+      const listed = serviceAdapter.defaultListProcesses() as Array<{ pid: number; commandLine: string }>
+      expect(listed.find(row => row.pid === child.pid)?.commandLine).toContain('lookup-marker')
+    } finally {
+      child.kill('SIGKILL')
+    }
+  }, 60_000)
 
   describe('a live recorded supervisor whose command line cannot be read', () => {
     const unreadable = (options: { onSleep?: (home: string, statePath: string, alive: Set<number>) => void } = {}) => {
