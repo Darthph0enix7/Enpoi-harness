@@ -124,8 +124,8 @@ try {
 
   // A self-signed HTTPS listener is still this home's Harness for liveness.
   const httpsServer = createHttpsServer({
-    cert: readFileSync(resolve(import.meta.dirname, '../../../scripts/test-fixtures/tls/cert.pem')),
-    key: readFileSync(resolve(import.meta.dirname, '../../../scripts/test-fixtures/tls/key.pem')),
+    cert: readFileSync(resolve(import.meta.dirname, '../../../packages/api/peer/tests/fixtures/tls/cert.pem')),
+    key: readFileSync(resolve(import.meta.dirname, '../../../packages/api/peer/tests/fixtures/tls/key.pem')),
   }, (_request, response) => { response.writeHead(303); response.end() })
   await new Promise<void>((resolveHttps) => { httpsServer.listen(0, '127.0.0.1', () => { resolveHttps() }) })
   servers.push({ close: async () => { await new Promise<void>((resolveClose) => { httpsServer.close(() => { resolveClose() }) }) } })

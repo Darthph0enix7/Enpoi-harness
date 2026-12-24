@@ -423,8 +423,8 @@ describe('current endpoints', () => {
     const previous = process.env.DSH_CONNECTIONS_ENDPOINTS
     delete process.env.DSH_CONNECTIONS_ENDPOINTS
     const httpsServer = createHttpsServer({
-      cert: readFileSync(join(import.meta.dirname, '../../../../scripts/test-fixtures/tls/cert.pem')),
-      key: readFileSync(join(import.meta.dirname, '../../../../scripts/test-fixtures/tls/key.pem')),
+      cert: readFileSync(join(import.meta.dirname, 'fixtures/tls/cert.pem')),
+      key: readFileSync(join(import.meta.dirname, 'fixtures/tls/key.pem')),
     }, (_request, response) => { response.writeHead(303); response.end() })
     await new Promise<void>((resolve) => { httpsServer.listen(0, '127.0.0.1', () => { resolve() }) })
     const address = httpsServer.address()

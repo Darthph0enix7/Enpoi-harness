@@ -18,7 +18,7 @@
  */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statfsSync, statSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statfsSync, statSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { arch, cpus, homedir, hostname, platform, release, uptime as osUptime } from 'node:os'
@@ -1581,9 +1581,18 @@ function printHuman(report, options) {
   process.stdout.write('\n')
 }
 
-const invokedDirectly = process.argv[1] !== undefined
-  && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
-if (invokedDirectly) {
+/** Whether this file is the started script; Node resolves links in the module URL but not in argv. */
+function startedDirectly() {
+  if (process.argv[1] === undefined) return false
+  const self = fileURLToPath(import.meta.url)
+  try {
+    return realpathSync.native(process.argv[1]) === realpathSync.native(self)
+  } catch {
+    return resolve(process.argv[1]) === self
+  }
+}
+
+if (startedDirectly()) {
   main().then(
     code => {
       process.exitCode = code

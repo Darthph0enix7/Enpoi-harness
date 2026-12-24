@@ -1,7 +1,7 @@
 /** `dsh doctor` reports a broken cordis.patch.yml as a config error. */
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
@@ -30,6 +30,20 @@ it('parses cordis.patch.yml (including !!js tags) and flags invalid YAML', () =>
   report = JSON.parse(result.stdout) as { checks: { label: string; status: string; detail?: string }[] }
   const bad = report.checks.find(check => check.label === 'cordis.patch.yml' && check.status === 'error')
   expect(bad?.detail).toContain('not valid YAML')
+})
+
+it('reports when started through a linked install directory', () => {
+  const root = mkdtempSync(join(tmpdir(), 'doctor-link-'))
+  roots.push(root)
+  const linked = join(root, 'current')
+  // A junction needs no elevated rights on Windows; other platforms ignore the type.
+  symlinkSync(import.meta.dirname, linked, 'junction')
+  const result = spawnSync(process.execPath, [join(linked, 'doctor.mjs'), '--json'], {
+    env: { ...process.env, DSH_HOME: root, DSH_PORT: '9' }, encoding: 'utf8', timeout: 60_000,
+  })
+  expect(result.stdout).not.toBe('')
+  const report = JSON.parse(result.stdout) as { checks: unknown[] }
+  expect(report.checks.length).toBeGreaterThan(0)
 })
 
 it('does not warn about deliberately uninstalled worker packages in the fingerprint map', () => {
@@ -128,8 +142,8 @@ it.skipIf(process.platform !== 'linux')('waits for the running service to restor
   roots.push(root)
   const bin = mkdtempSync(join(tmpdir(), 'doctor-bin2-'))
   roots.push(bin)
-  const certPath = join(import.meta.dirname, 'test-fixtures', 'tls', 'cert.pem')
-  const keyPath = join(import.meta.dirname, 'test-fixtures', 'tls', 'key.pem')
+  const certPath = join(import.meta.dirname, '..', 'packages', 'api', 'peer', 'tests', 'fixtures', 'tls', 'cert.pem')
+  const keyPath = join(import.meta.dirname, '..', 'packages', 'api', 'peer', 'tests', 'fixtures', 'tls', 'key.pem')
   const serverScript = `
 import { createServer } from 'node:https'
 import { readFileSync } from 'node:fs'
