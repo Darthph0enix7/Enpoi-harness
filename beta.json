@@ -1,8 +1,26 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-23T22:58:18.403Z",
+  "generatedAt": "2026-12-24T07:15:49.985Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.77",
+      "commit": "904b013",
+      "releasedAt": "2026-12-24T05:29:31.000Z",
+      "notes": [
+        "fix(build): keep the repository type check independent of the TUI's own packages",
+        "fix(windows): look up process command lines without loading PowerShell modules",
+        "fix(tui): list every conversation in /resume however many subagent runs are newer",
+        "fix(windows): wait out the slow first process lookup and never treat an unreadable supervisor as stopped",
+        "fix(sidebar): keep search hits openable, counts live and scoped rows across a refresh",
+        "fix(sidebar): scope Ungrouped loading, filter archived windows in the Host and complete Watchtower fallbacks",
+        "fix(doctor): run through linked installs and gate releases on TUI host recovery",
+        "fix(web): tolerate slow hosts and recognize desktop hosts in attach liveness",
+        "fix(sidebar): load each Workspace from its own Session window and search titles in the Host",
+        "fix(web): harden attach liveness, managed detection, and release smoke",
+        "fix(web): keep the attach record live and recover the TUI from stale state"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.75",
       "commit": "16c98b8",
@@ -658,23 +676,6 @@
         "docs(profile): correct disable-free-tier exit contract",
         "perf(subprocess-local): direct-spawn Linux scope targets without the Node bootstrap",
         "feat(peer): peer_find/peer_create caller tools; green profile test set"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.29",
-      "commit": "1de4576",
-      "releasedAt": "2026-12-09T16:32:35.000Z",
-      "notes": [
-        "docs(peer): global asks, share toggle, 3-device sync, status",
-        "fix(profile): update identity, peer bridge sealed-follow test, test harness links",
-        "feat(client): frame-wide pending-ask card and one state-aware share toggle",
-        "fix(peer-sync): reuse one item vector across pair states for 3+ device meshes",
-        "docs(test-health): record the fork's green-up pass",
-        "test(client-ui-forge): raise the controller real-Git budget to 90s",
-        "test: de-flake real-network and real-pack suites",
-        "test: give real-subprocess fixtures a host-aware timeout budget",
-        "test(ui-account-notifications): compose the Desktop client",
-        "test(ui-theme): document the fork's style-contract exemption set"
       ]
     }
   ]
