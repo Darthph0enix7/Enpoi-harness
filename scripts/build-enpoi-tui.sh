@@ -50,6 +50,7 @@ if [ "$COMPILE" = 1 ]; then
   # The client must recover from a missing, stale, or slow Host record on every
   # release platform. The check needs the dev tree, so it runs before the drop.
   env -u ENPOI_HOST_URL node --import tsx/esm scripts/verify-host-recovery.ts
+  node --import tsx/esm scripts/verify-enpoi-session-list.ts
 fi
 
 # 2. Drop the dev tree: the shipped closure is the runtime dependencies only.

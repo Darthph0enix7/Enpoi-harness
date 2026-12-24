@@ -23,20 +23,15 @@ import { translateJournalEvent } from './translate.js'
 /**
  * Resolve a Session's durable parent when it is subagent-origin. The Host
  * refuses a plain address for a child, so `--resume <child>` must address the
- * parent. Bounded paging keeps a missing/old child from costing an unbounded walk.
+ * parent.
  * @param client - connected Host client.
  * @param sessionId - resumed Session identity.
  * @returns the durable parent id, or undefined for an ordinary Session.
  */
-async function findParentSessionId(client: EnpoiClient, sessionId: string): Promise<string | undefined> {
-  let cursor: string | undefined
-  for (let page = 0; page < 10; page += 1) {
-    const value = await host.listSessions(client, 200, cursor)
-    const items = value?.items ?? []
+export async function findParentSessionId(client: EnpoiClient, sessionId: string): Promise<string | undefined> {
+  for await (const items of host.sessionPages(client)) {
     const row = items.find(item => item.sessionId === sessionId)
     if (row !== undefined) return row.origin === 'subagent' ? row.parentSessionId : undefined
-    cursor = value?.nextCursor
-    if (cursor === undefined) return undefined
   }
   return undefined
 }
@@ -85,18 +80,24 @@ function inScope(row: host.WireSessionSummary, scope: SessionListScope | undefin
   return cwd === scope.cwd || cwd.startsWith(`${scope.cwd.replace(/\/+$/u, '')}/`)
 }
 
-/** Read every visible Host session page (bounded) for one attach. */
+/**
+ * Read every conversation, then the newest page of all rows for recent
+ * subagent runs. Runs far outnumber conversations, so paging both together
+ * would push older conversations out of reach.
+ */
 async function listAll(client: EnpoiClient, onPartial?: (rows: readonly SessionSummary[]) => void): Promise<SessionSummary[]> {
-  const rows: SessionSummary[] = []
-  let cursor: string | undefined
-  for (let page = 0; page < 5; page += 1) {
-    const value = await host.listSessions(client, 100, cursor)
-    for (const item of value.items) rows.push(toSummary(item))
-    onPartial?.([...rows].sort((a, b) => b.updatedAt - a.updatedAt))
-    cursor = value.nextCursor
-    if (cursor === undefined || cursor === '') break
+  const rows = new Map<string, SessionSummary>()
+  const sorted = (): SessionSummary[] => [...rows.values()].sort((a, b) => b.updatedAt - a.updatedAt)
+  const add = (items: readonly host.WireSessionSummary[]): void => {
+    for (const item of items) {
+      const row = toSummary(item)
+      rows.set(row.id, row)
+    }
+    onPartial?.(sorted())
   }
-  return rows.sort((a, b) => b.updatedAt - a.updatedAt)
+  for await (const items of host.sessionPages(client, true)) add(items)
+  for await (const items of host.sessionPages(client)) { add(items); break }
+  return sorted()
 }
 
 /** Why catalog reads fail instead of looking like an empty Host. */

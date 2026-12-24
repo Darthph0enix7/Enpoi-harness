@@ -221,10 +221,32 @@ async function rpc<T>(client: EnpoiClient, endpoint: string, args: Record<string
 
 // ── session/* ────────────────────────────────────────────────────────────
 
-export async function listSessions(client: EnpoiClient, limit = 100, cursor?: string): Promise<WireSessionListValue> {
+/** Largest page the Host serves. */
+const SESSION_PAGE_ROWS = 500
+/** Bound on one catalog walk (20,000 rows), so a faulty cursor cannot loop. */
+const SESSION_PAGE_LIMIT = 40
+
+export async function listSessions(client: EnpoiClient, limit = 100, cursor?: string, rootsOnly = false): Promise<WireSessionListValue> {
   return await rpc<WireSessionListValue>(client, 'session/list', {
-    request: { limit, ...(cursor === undefined ? {} : { cursor }) },
+    request: { limit, ...(cursor === undefined ? {} : { cursor }), ...(rootsOnly ? { rootsOnly: true } : {}) },
   })
+}
+
+/**
+ * Walk the Session catalog newest first, one page at a time. A caller that
+ * found its row stops early by leaving the loop.
+ * @param client - connected Host client.
+ * @param rootsOnly - skip subagent runs; a Host without the filter returns them too.
+ * @yields the rows of each page.
+ */
+export async function* sessionPages(client: EnpoiClient, rootsOnly = false): AsyncGenerator<readonly WireSessionSummary[]> {
+  let cursor: string | undefined
+  for (let page = 0; page < SESSION_PAGE_LIMIT; page += 1) {
+    const value = await listSessions(client, SESSION_PAGE_ROWS, cursor, rootsOnly)
+    yield value?.items ?? []
+    cursor = value?.nextCursor
+    if (cursor === undefined || cursor === '') return
+  }
 }
 
 export async function createSession(client: EnpoiClient, cwd: string): Promise<{ sessionId: string; agentPreset?: string }> {
@@ -267,11 +289,12 @@ export function incrementedForkTitle(title: string, taken: ReadonlySet<string>):
 export async function forkSessionWithTitle(client: EnpoiClient, sessionId: string, atSeq?: number): Promise<{ sessionId: string }> {
   const result = await forkSession(client, sessionId, atSeq)
   try {
-    const list = await listSessions(client, 200)
-    const source = list.items.find(row => String(row.sessionId) === sessionId)
+    const rows: WireSessionSummary[] = []
+    for await (const page of sessionPages(client, true)) rows.push(...page)
+    const source = rows.find(row => String(row.sessionId) === sessionId)
     const sourceTitle = source === undefined ? undefined : sessionTitle(source)
     if (sourceTitle !== undefined) {
-      const taken = new Set(list.items.flatMap(row => {
+      const taken = new Set(rows.flatMap(row => {
         const title = sessionTitle(row)
         return title === undefined ? [] : [title]
       }))
