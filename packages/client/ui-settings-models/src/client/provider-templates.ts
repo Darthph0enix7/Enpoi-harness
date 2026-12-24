@@ -28,10 +28,6 @@ export interface ProviderTemplate {
    * the opencode Zen routes; absent on every other provider.
    */
   sessionHeader?: string
-  /** Wire switches the route is created with, such as a plan's provider lock. */
-  compat?: Readonly<Record<string, unknown>>
-  /** Exact ids a plan covers when its endpoint lists more than the plan serves. */
-  includeModels?: readonly string[]
   /** Docs URL for the provider. */
   doc?: string
   /**

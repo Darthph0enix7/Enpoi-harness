@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime from '@deepseek-ai/dsh-llm'
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
-import { readTokenPassQuota } from '../src/plan-usage.ts'
+import { hasVercelCreditsProbe, readTokenPassQuota } from '../src/plan-usage.ts'
 import { closeMockServers, mockServer } from './mock-server.ts'
 
 afterEach(async () => {
@@ -61,6 +61,11 @@ describe('Token Pass credit reads', () => {
 })
 
 describe('Vercel AI Gateway plan usage in pool status', () => {
+  it('recognizes the plain Vercel AI Gateway entry by its address alone', () => {
+    expect(hasVercelCreditsProbe({ baseURL: 'https://ai-gateway.vercel.sh/v1' })).toBe(true)
+    expect(hasVercelCreditsProbe({ baseURL: 'https://gateway.example.com/v1' })).toBe(false)
+  })
+
   async function harness(url: string, extra: Record<string, unknown> = {}): Promise<Context> {
     vi.stubEnv('PI_TEST_KEY', 'test-key')
     vi.stubEnv('PI_POOL_KEY_A', 'key-a')

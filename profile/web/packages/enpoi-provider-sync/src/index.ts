@@ -722,8 +722,7 @@ export type RouteProviderMap = Record<string, readonly string[]>
  * against its own key alone.
  */
 export const DEFAULT_ROUTE_PROVIDER_MAP: RouteProviderMap = Object.freeze({
-  // A plan route that shares the gateway's list prices carries the gateway's
-  // models.dev metadata for cost and any undisclosed model facts.
+  // Routes added from the separate Token Pass entry that 2.74 to 2.78 shipped.
   'vercel-token-pass': ['vercel'],
   'opencode-go': ['opencode-go', 'opencode'],
   'opencode': ['opencode', 'opencode-go'],

@@ -22,8 +22,6 @@ export interface ProviderCatalogPreset {
   readonly baseURL?: string
   readonly doc?: string
   readonly sessionHeader?: string
-  readonly compat?: Readonly<Record<string, unknown>>
-  readonly includeModels?: readonly string[]
   readonly keyless?: boolean
   readonly popular?: number
 }
@@ -3064,33 +3062,6 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogPreset[] = [
     "baseURL": "https://ai-gateway.vercel.sh/v1",
     "doc": "https://github.com/vercel/ai/tree/5eb85cc45a259553501f535b8ac79a77d0e79223/packages/gateway",
     "popular": 8
-  },
-  {
-    "id": "vercel-token-pass",
-    "name": "Vercel Token Pass",
-    "env": [
-      "VERCEL_TOKEN_PASS_API_KEY"
-    ],
-    "protocol": "openai-completions",
-    "baseURL": "https://ai-gateway.vercel.sh/v1",
-    "doc": "https://vercel.com/docs/ai-gateway/token-pass/getting-started",
-    "compat": {
-      "vercelGatewayRouting": {
-        "only": [
-          "token-pass"
-        ]
-      }
-    },
-    "includeModels": [
-      "zai/glm-5.3",
-      "zai/glm-5.3-flash",
-      "moonshotai/kimi-k3",
-      "moonshotai/kimi-k3.1-pro",
-      "deepseek/deepseek-v4.1-flash",
-      "deepseek/deepseek-v4.1-flash-1017",
-      "deepseek/deepseek-v4.1-flash-1214",
-      "amazon/ergo-1.0"
-    ]
   },
   {
     "id": "verda",

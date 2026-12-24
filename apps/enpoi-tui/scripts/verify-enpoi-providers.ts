@@ -56,9 +56,8 @@ function row(overrides: Partial<ProviderRow> = {}): ProviderRow {
 }
 
 // ── the Web catalog ──────────────────────────────────────────────────────
-assert.equal(PROVIDER_CATALOG.length, 331)
-assert.deepEqual(PROVIDER_CATALOG.find(preset => preset.id === 'vercel-token-pass')?.compat, { vercelGatewayRouting: { only: ['token-pass'] } })
-assert.equal(PROVIDER_CATALOG.find(preset => preset.id === 'vercel-token-pass')?.includeModels?.length, 8)
+assert.equal(PROVIDER_CATALOG.length, 330)
+assert.equal(providerPreset('vercel')?.baseURL, 'https://ai-gateway.vercel.sh/v1')
 assert.equal(providerPreset('moonshotai')?.name, 'Moonshot AI')
 assert.equal(providerPreset('zai')?.protocol, 'openai-completions')
 assert.equal(providerPreset('not-a-provider'), undefined)

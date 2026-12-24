@@ -112,18 +112,8 @@ it('replaces keyless and popular verdicts from the override map', () => {
   expect(byId.get('google')).toBe(listing.find(template => template.id === 'google'))
 })
 
-it('ships Vercel Token Pass locked to the plan and its featured models', () => {
-  const preset = providerPreset('vercel-token-pass')
-  expect(preset).toMatchObject({
-    name: 'Vercel Token Pass',
-    protocol: 'openai-completions',
-    baseURL: 'https://ai-gateway.vercel.sh/v1',
-    compat: { vercelGatewayRouting: { only: ['token-pass'] } },
-  })
-  expect(preset?.includeModels).toContain('zai/glm-5.3')
-  expect(preset?.includeModels).toHaveLength(8)
-  // The pay-as-you-go gateway keeps its whole listing and its own billing.
-  expect(providerPreset('vercel')?.baseURL).toBe('https://ai-gateway.vercel.sh/v1')
-  expect(providerPreset('vercel')?.includeModels).toBeUndefined()
-  expect(providerPreset('vercel')?.compat).toBeUndefined()
+it('offers one Vercel entry, which Token Pass keys use too', () => {
+  const vercel = SHIPPED_PROVIDER_TEMPLATES.filter(template => template.id.startsWith('vercel'))
+  expect(vercel.map(template => template.id)).toEqual(['vercel'])
+  expect(vercel[0]?.baseURL).toBe('https://ai-gateway.vercel.sh/v1')
 })

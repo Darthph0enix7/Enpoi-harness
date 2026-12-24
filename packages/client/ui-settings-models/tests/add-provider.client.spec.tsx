@@ -545,38 +545,6 @@ it('offers /models discovery and the manual list when a config-only route resolv
   }])
 })
 
-it('stores the plan lock and drops listed models the plan does not cover', async () => {
-  const mutate = vi.fn(async () => ({ ok: true as const, value: {} }))
-  const discoverModels = vi.fn<ModelsLlm['discoverModels']>(async () => ({
-    ok: true as const,
-    value: [{ id: 'zai/glm-5.3' }, { id: 'openai/not-in-plan' }],
-  }))
-  const onClose = vi.fn()
-  render(<AddProviderModal
-    open
-    taken={[]}
-    protocols={['openai-completions']}
-    api={wire(discoverModels, mutate)}
-    t={translateEn}
-    readOnly={false}
-    onClose={onClose}
-  />)
-
-  fireEvent.click(screen.getAllByText('Vercel Token Pass')[0]!)
-  fireEvent.click(screen.getByRole('button', { name: en.create }))
-  await waitFor(() => { expect(onClose).toHaveBeenCalledWith(true) })
-
-  const writes = (mutate.mock.calls as unknown as Array<[string, Array<{ path: string[]; value: unknown }>]>)
-    .flatMap(call => call[1])
-  expect(writes[0]?.path).toEqual(['providers', 'vercel-token-pass'])
-  expect(writes[0]?.value).toMatchObject({
-    compat: { vercelGatewayRouting: { only: ['token-pass'] } },
-    includeModels: expect.arrayContaining(['zai/glm-5.3']),
-  })
-  const models = writes.find(write => write.path.at(-1) === 'models')?.value as Array<{ id: string }>
-  expect(models.map(model => model.id)).toEqual(['zai/glm-5.3'])
-})
-
 it('retries /models from the recovery panel and rewrites the full profile', async () => {
   const mutate = vi.fn(async () => ({ ok: true as const, value: {} }))
   const discoverModels = vi.fn<ModelsLlm['discoverModels']>()

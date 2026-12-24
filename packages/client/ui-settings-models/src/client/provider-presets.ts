@@ -3051,33 +3051,6 @@ export default [
     'popular': 8,
   },
   {
-    'id': 'vercel-token-pass',
-    'name': 'Vercel Token Pass',
-    'env': [
-      'VERCEL_TOKEN_PASS_API_KEY',
-    ],
-    'protocol': 'openai-completions',
-    'baseURL': 'https://ai-gateway.vercel.sh/v1',
-    'compat': {
-      'vercelGatewayRouting': {
-        'only': [
-          'token-pass',
-        ],
-      },
-    },
-    'includeModels': [
-      'zai/glm-5.3',
-      'zai/glm-5.3-flash',
-      'moonshotai/kimi-k3',
-      'moonshotai/kimi-k3.1-pro',
-      'deepseek/deepseek-v4.1-flash',
-      'deepseek/deepseek-v4.1-flash-1017',
-      'deepseek/deepseek-v4.1-flash-1214',
-      'amazon/ergo-1.0',
-    ],
-    'doc': 'https://vercel.com/docs/ai-gateway/token-pass/getting-started',
-  },
-  {
     'id': 'verda',
     'name': 'Verda',
     'env': [

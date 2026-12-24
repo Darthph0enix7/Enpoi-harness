@@ -182,8 +182,8 @@
       "compiler": "0.25.12"
     },
     "enpoi-provider-sync": {
-      "sourceInputs": "eb1edb516f5eb798dbab3d7b60909c6f6eaeb7c22d3d59004e594f2d633e79b6",
-      "outputSha": "c80cbddd75fa999994b5a226174e9afa4f76e409669ed0b55a95914b3a82fac0",
+      "sourceInputs": "0d6e754a17acfb25e42850d572662c2d8944d4cf6b028a504c0f2d17fd539108",
+      "outputSha": "f7aae4256e2d1ae16563ee2d7ed4a458eb602cd5b54c836f8c83e0e002c23399",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
       "compiler": "0.25.12"
     },

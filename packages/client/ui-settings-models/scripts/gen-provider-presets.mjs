@@ -13,7 +13,7 @@
  * `--out <path>`; a target without a `.ts` extension is written as plain JSON
  * (no generated header is possible there; the source metadata goes to stdout).
  * Shape per provider:
- *   { id, name, env: string[], protocol, baseURL, doc?, keyless?, popular?, sessionHeader?, compat?, includeModels? }
+ *   { id, name, env: string[], protocol, baseURL, doc?, keyless?, popular?, sessionHeader? }
  *   protocol: 'openai-completions' | 'openai-responses' | 'anthropic-messages'
  *   keyless: true for routes whose free tier serves anonymous requests
  *   popular: 1-based position in the Add-Provider picker's Popular group
@@ -188,10 +188,7 @@ const BASE_URL_PRESET_IDS = {
   'vercel': 'https://ai-gateway.vercel.sh/v1',
 }
 
-/**
- * Plans models.dev does not list as providers of their own. `includeModels`
- * holds the ids the plan covers, because its endpoint lists the whole gateway.
- */
+/** Providers models.dev does not list. */
 const EXTRA_PRESETS = [
   {
     // Local Ollama is not published by the models.dev cache; keep the shipped
@@ -203,27 +200,6 @@ const EXTRA_PRESETS = [
     baseURL: 'http://127.0.0.1:11434/v1',
     keyless: true,
     doc: 'https://ollama.com',
-  },
-  {
-    // https://vercel.com/docs/ai-gateway/token-pass/models-and-routing
-    // `only` keeps a standard key from falling back to paid gateway credits.
-    id: 'vercel-token-pass',
-    name: 'Vercel Token Pass',
-    env: ['VERCEL_TOKEN_PASS_API_KEY'],
-    protocol: 'openai-completions',
-    baseURL: 'https://ai-gateway.vercel.sh/v1',
-    compat: { vercelGatewayRouting: { only: ['token-pass'] } },
-    includeModels: [
-      'zai/glm-5.3',
-      'zai/glm-5.3-flash',
-      'moonshotai/kimi-k3',
-      'moonshotai/kimi-k3.1-pro',
-      'deepseek/deepseek-v4.1-flash',
-      'deepseek/deepseek-v4.1-flash-1017',
-      'deepseek/deepseek-v4.1-flash-1214',
-      'amazon/ergo-1.0',
-    ],
-    doc: 'https://vercel.com/docs/ai-gateway/token-pass/getting-started',
   },
 ]
 

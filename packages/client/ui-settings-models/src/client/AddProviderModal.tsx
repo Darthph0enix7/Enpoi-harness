@@ -459,15 +459,7 @@ export function AddProviderModal(props: AddProviderModalProps): ReactNode {
         api: protocol,
         ...(cleanKey.length > 0 ? { apiKey: cleanKey } : {}),
       })
-      if (!discovery.ok) return { message: discovery.error.message }
-      // The Host filters a stored route itself; a first write that was refused
-      // left no route, so the plan's list is applied here as well.
-      const include = selected === 'empty' ? undefined : selected?.includeModels
-      return {
-        models: include === undefined
-          ? discovery.value
-          : discovery.value.filter(model => include.includes(model.id)),
-      }
+      return discovery.ok ? { models: discovery.value } : { message: discovery.error.message }
     } catch (err) {
       return { message: messageOf(err) }
     }
@@ -495,9 +487,6 @@ export function AddProviderModal(props: AddProviderModalProps): ReactNode {
       api: protocol,
       baseURL: baseURL.trim(),
       ...sessionHeader.length > 0 ? { sessionHeader } : {},
-      ...selected !== 'empty' && selected?.compat !== undefined ? { compat: selected.compat } : {},
-      ...selected !== 'empty' && selected?.includeModels !== undefined
-        ? { includeModels: [...selected.includeModels] } : {},
       // A keyless preset stores its reference too, so a key supplied later
       // authenticates the paid/BYOK path; without one the route serves
       // anonymously.
