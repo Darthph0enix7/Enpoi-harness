@@ -66,6 +66,11 @@ import type { ChannelHost } from '../channel-host.js'
 import { createBackendOpener, createSessionSwitch, SESSION_MOUNT_LEDGER, type NewSessionOpener, type ResumeSessionOpener } from './session-switch.js'
 import { createAgentTrajectorySource } from '../../trajectory/agent-source.js'
 
+/** First retry delay after a retryable startup failure (a Host may appear later). */
+const STARTUP_RETRY_MS = 1_000
+/** Upper bound for the startup retry backoff. */
+const STARTUP_RETRY_MAX_MS = 5_000
+
 /** Token buffer below the context window at which the context-low warning fires. */
 const CONTEXT_WARNING_BUFFER_TOKENS = 20_000
 
@@ -939,77 +944,145 @@ export function createCoreChannel(
    */
   const adoptStartup = (startup: NonNullable<ChannelLaunchOptions['startup']>): void => {
     const adoption = binding.capture()
+    const backend = state.backendCapabilities.backendLabel
+    const retryStartup = options.retryStartup
     let history: readonly AgentEvent[] = []
     let route: ChannelStartup['route']
     let agentPreset: string | undefined
-    const backend = state.backendCapabilities.backendLabel
-    // The shared open-failure funnel: also the tail segment's, so a throw
-    // after a successful open can never escape as an unhandled rejection.
-    const onOpenFailed = (error: unknown): void => {
-      // Released, or a `/new` / `/resume` replaced the placeholder first.
-      // A tail throw released the channel (binding.adopt's rollback), so it
-      // takes this same early exit.
-      if (!owner.current() || binding.session !== adoption.session) return
-      logForDebugging(`channel: startup session failed to open (${error instanceof Error ? error.message : String(error)})`)
-      // A notice is one line: the reason's first line, and the way out on a
-      // row of its own so a long reason cannot crowd it out.
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+    let retryDelay = STARTUP_RETRY_MS
+    let retryStopped = false
+    let failureRows: { readonly reason: number; readonly hint: number } | undefined
+    const stopRetry = (): void => {
+      retryStopped = true
+      if (retryTimer !== undefined) clearTimeout(retryTimer)
+      retryTimer = undefined
+    }
+    owner.own(stopRetry)
+    const stillStarting = (): boolean => owner.current() && binding.session === adoption.session && !state.ready
+    const clearFailureRows = (): void => {
+      if (failureRows === undefined) return
+      const ids = new Set([failureRows.reason, failureRows.hint])
+      failureRows = undefined
+      for (let index = state.rows.length - 1; index >= 0; index -= 1) {
+        const row = state.rows[index]
+        if (row !== undefined && ids.has(row.id)) state.rows.splice(index, 1)
+      }
+    }
+    /** Adopt one opened candidate on the placeholder; throws on a failed tail. */
+    const adoptCandidate = (candidate: AgentSession): void => {
+      const previousCwd = state.cwd
+      binding.adopt(candidate, adoption, (_previous, disposePrevious) => {
+        feed.resetProjection()
+        if (activityOwned()) {
+          activity.reset()
+          state.subagentControl = subagentControlFor(candidate)
+        }
+        state.agentId = candidate.ref.sessionId
+        state.sessionId = candidate.ref.sessionId
+        // A resumed session runs where it was recorded, known only now.
+        state.cwd = candidate.cwd
+        state.displayCwd = host.workspaceService.describe(candidate.cwd).description ?? candidate.cwd
+        state.backendCapabilities = snapshotOf(candidate)
+        // Route and preset the opener resolved only now; written before the
+        // extensions attach, so theirs win.
+        if (route !== undefined) {
+          state.provider = route.provider
+          state.model = route.model
+        }
+        if (agentPreset !== undefined) state.agentPreset = agentPreset
+        controls.reset()
+        attachOnAdopt(candidate)
+        clearFailureRows()
+        state.ready = true
+        state.startupFailure = undefined
+        feed.bind(history)
+        disposePrevious('dispose')
+        state.emit()
+      })
+      if (state.cwd !== previousCwd) resetIdeSelection()
+      refreshGitBranch()
+      scheduleSessionPreload()
+      markBoot('startup-adopted')
+    }
+    /** Record or update the failure notice; retries keep the row ids and refresh its text. */
+    const recordFailure = (error: unknown, initial: boolean): void => {
       const reason = (error instanceof Error ? error.message : String(error)).split('\n')[0]
+      logForDebugging(`channel: startup session failed to open (${reason})`)
       state.startupFailure = reason
-      state.rows.push({ id: rowIds.value++, kind: 'notice', text: t('startup-open-failed', { backend, err: reason }) })
-      state.rows.push({ id: rowIds.value++, kind: 'notice', text: error instanceof StartupOpenError ? error.hint : t('startup-open-failed-hint') })
+      const reasonText = t('startup-open-failed', { backend, err: reason })
+      const hintText = error instanceof StartupOpenError ? error.hint : t('startup-open-failed-hint')
+      if (initial || failureRows === undefined) {
+        const reasonRowId = rowIds.value++
+        const hintRowId = rowIds.value++
+        failureRows = { reason: reasonRowId, hint: hintRowId }
+        state.rows.push({ id: reasonRowId, kind: 'notice', text: reasonText })
+        state.rows.push({ id: hintRowId, kind: 'notice', text: hintText })
+      } else {
+        const update = (id: number, text: string): void => {
+          const index = state.rows.findIndex(row => row.id === id)
+          const existing = state.rows[index]
+          if (existing === undefined) return
+          state.rows[index] = { ...existing, text }
+        }
+        update(failureRows.reason, reasonText)
+        update(failureRows.hint, hintText)
+      }
       state.emit()
     }
-    void binding.prepare(adoption, async () => {
-      const opened = await startup
-      history = opened.history
-      route = opened.route
-      agentPreset = opened.agentPreset
-      return opened.session
-    }).then(async candidate => {
+    const scheduleRetry = (error: unknown): void => {
+      if (retryStopped || retryStartup === undefined || !stillStarting()) return
+      if (!(error instanceof StartupOpenError) || !error.retryable) return
+      const delay = retryDelay
+      retryDelay = Math.min(retryDelay * 2, STARTUP_RETRY_MAX_MS)
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined
+        if (retryStopped || !stillStarting()) return
+        void attempt(retryStartup(), false)
+      }, delay)
+      retryTimer.unref?.()
+    }
+    /**
+     * Open and adopt one attempt. The initial attempt records its failure
+     * notice; a retry keeps the notice and reschedules until the placeholder
+     * is replaced, the channel releases, or a Host answers.
+     */
+    const attempt = async (open: NonNullable<ChannelLaunchOptions['startup']>, initial: boolean): Promise<void> => {
+      history = []
+      route = undefined
+      agentPreset = undefined
+      let candidate: AgentSession
       try {
-        const previousCwd = state.cwd
-        binding.adopt(candidate, adoption, (_previous, disposePrevious) => {
-          feed.resetProjection()
-          if (activityOwned()) {
-            activity.reset()
-            state.subagentControl = subagentControlFor(candidate)
-          }
-          state.agentId = candidate.ref.sessionId
-          state.sessionId = candidate.ref.sessionId
-          // A resumed session runs where it was recorded, known only now.
-          state.cwd = candidate.cwd
-          state.displayCwd = host.workspaceService.describe(candidate.cwd).description ?? candidate.cwd
-          state.backendCapabilities = snapshotOf(candidate)
-          // Route and preset the opener resolved only now; written before the
-          // extensions attach, so theirs win.
-          if (route !== undefined) {
-            state.provider = route.provider
-            state.model = route.model
-          }
-          if (agentPreset !== undefined) state.agentPreset = agentPreset
-          controls.reset()
-          attachOnAdopt(candidate)
-          state.ready = true
-          state.startupFailure = undefined
-          feed.bind(history)
-          disposePrevious('dispose')
-          state.emit()
+        candidate = await binding.prepare(adoption, async () => {
+          const opened = await open
+          history = opened.history
+          route = opened.route
+          agentPreset = opened.agentPreset
+          return opened.session
         })
-        if (state.cwd !== previousCwd) resetIdeSelection()
-        refreshGitBranch()
-        scheduleSessionPreload()
-        markBoot('startup-adopted')
       } catch (error) {
-        // The tail segment runs after the open succeeded; its throws take
-        // the open-failure funnel below instead of an unhandled rejection.
+        if (!stillStarting()) return
+        recordFailure(error, initial)
+        scheduleRetry(error)
+        return
+      }
+      try {
+        adoptCandidate(candidate)
+        stopRetry()
+      } catch (error) {
+        // The tail segment runs after the open succeeded; its throws take the
+        // open-failure funnel below instead of an unhandled rejection.
         // binding.adopt() already revoked a failed transaction (the candidate
         // is closed, the channel released); a throw from before that point
         // still owns a prepared candidate, so hand it back for closing.
         logForDebugging(`channel: startup adoption tail failed (${error instanceof Error ? error.message : String(error)})`)
         try { await binding.abandon(candidate) } catch { /* a failed close must not mask the setup error */ }
-        throw error
+        if (!stillStarting()) return
+        recordFailure(error, initial)
+        scheduleRetry(error)
       }
-    }).catch(onOpenFailed)
+    }
+    void attempt(startup, true)
   }
   /** A fresh session in another directory (the session browser's new-session
    *  card, `/workspace`'s handoff): the core `/new` with a target. */

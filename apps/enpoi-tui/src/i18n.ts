@@ -394,6 +394,8 @@ const dict = {
   'new-session-failed': { zh: '新建会话失败 · {{err}}', en: 'New session failed · {{err}}' },
   // ── startup phase (`ChannelUi.ready === false`) ──
   'startup-not-ready': { zh: '{{backend}} 还在启动——就绪后按 Enter 发送', en: '{{backend}} is still starting — press Enter to send once it is ready' },
+  'startup-failed-notice': { zh: '{{backend}} 未连接：{{err}}', en: '{{backend}} is not connected: {{err}}' },
+  'startup-host-start-hint': { zh: '启动 Host：`dsh service start` · /quit 退出', en: 'start the Host: `dsh service start` · /quit to exit' },
   'startup-open-failed': { zh: '{{backend}} 会话没能打开：{{err}}', en: '{{backend}} session failed to open: {{err}}' },
   'startup-open-failed-hint': { zh: '/new 重试 · /kernel 切换内核 · /quit 退出', en: '/new to retry · /kernel to switch kernel · /quit to exit' },
   'startup-compose-failed-hint': { zh: 'DSH 没能启动 · /kernel 切换内核 · /quit 退出', en: 'DSH did not start · /kernel to switch kernel · /quit to exit' },

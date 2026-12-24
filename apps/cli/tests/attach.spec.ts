@@ -5,6 +5,7 @@
  */
 
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -175,6 +176,21 @@ describe('runAttach outcomes', () => {
     expect(probed).toEqual([['127.0.0.1', 9999]])
   })
 
+
+  it('names the live recorded instance when another port answers without its own record', async () => {
+    const err = sink()
+    const outcome = await runAttach(['--port', '9999'], {
+      tty: true,
+      statePath: stateFile('http://127.0.0.1:3080/?token=owner', 3080, 4242, '127.0.0.1'),
+      pidAlive: () => true,
+      probe: async () => true,
+      stdout: sink(),
+      stderr: err,
+    })
+    expect(outcome).toBe('occupied')
+    expect(err.text()).toContain('live instance at 127.0.0.1:3080 (pid 4242)')
+    expect(err.text()).not.toContain('another program')
+  })
   it('treats a malformed record as absent', async () => {
     const dir = tempDir()
     const path = join(dir, 'web-url.json')
@@ -383,6 +399,16 @@ describe('ensureHostForTui', () => {
     expect(started).toBe(1)
   })
 
+
+  it('does not trust a stale record with a dead pid', async () => {
+    const path = join(tempDir(), 'web-url.json')
+    writeFileSync(path, JSON.stringify({ url: 'http://127.0.0.1:3080/?token=stale', host: '127.0.0.1', port: 3080, pid: 999999, startedAt: 'x' }))
+    const ready = await ensureHostForTui({
+      env: {}, statePath: path, installStatePath: join(tempDir(), 'absent.json'),
+      pidAlive: () => false, probe: async () => true, managedService: () => ({ kind: 'none' }), stderr: sink(),
+    })
+    expect(ready).toBe(false)
+  })
   it('stays silent for a live Host, an explicit Host, and a checkout without a service', async () => {
     const live = join(tempDir(), 'web-url.json')
     record(live)
@@ -407,5 +433,31 @@ describe('ensureHostForTui', () => {
       managedService: () => ({ kind: 'active', unit: 'u' }), probe: async () => false, stderr: err,
     })).toBe(false)
     expect(err.text()).toContain('`dsh service status`')
+  })
+
+  it('attaches to a wildcard-bound record by probing loopback', async () => {
+    const server = createServer((_request, response) => { response.writeHead(303); response.end() })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    try {
+      const address = server.address()
+      const port = typeof address === 'object' && address !== null ? address.port : 0
+      const path = join(tempDir(), 'web-url.json')
+      writeFileSync(path, JSON.stringify({
+        url: `http://0.0.0.0:${String(port)}/?token=wild`, host: '0.0.0.0', port, pid: process.pid, startedAt: 'x',
+      }))
+      const out = sink()
+      const outcome = await runAttach(['--port', String(port)], {
+        tty: true,
+        env: {},
+        statePath: path,
+        stdout: out,
+        openBrowser: () => {},
+        stderr: sink(),
+      })
+      expect(outcome).toBe('attached')
+      expect(out.text()).toContain(`dsh web: http://127.0.0.1:${String(port)}/?token=wild`)
+    } finally {
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+    }
   })
 })

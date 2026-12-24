@@ -1,4 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { createServer as createHttpsServer } from 'node:https'
+import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -350,4 +353,94 @@ describe('PeerPairingsStore pair-directory merge', () => {
     expect(loaded.pairings[0]?.endpoints).toEqual(['http://192.168.1.5:3080'])
     expect(loaded.pairings[0]?.sealKey).toBeDefined()
   })
+})
+
+describe('current endpoints', () => {
+  it('rejects stale and non-harness records but keeps a live Harness that is slow or self-signed', async () => {
+    const root = scratch()
+    const connectionsDir = join(root, 'home', 'connections')
+    const stateDir = join(root, 'home', 'state')
+    mkdirSync(stateDir, { recursive: true })
+    const recordPath = join(stateDir, 'web-url.json')
+    const store = new PairStore({
+      connectionsDir,
+      identityPath: join(connectionsDir, 'identity.json'),
+      pairsDir: join(connectionsDir, 'pairs'),
+    })
+    const previous = process.env.DSH_CONNECTIONS_ENDPOINTS
+    delete process.env.DSH_CONNECTIONS_ENDPOINTS
+    const server = createServer((_request, response) => { response.writeHead(303); response.end() })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    const address = server.address()
+    const port = typeof address === 'object' && address !== null ? address.port : 0
+    try {
+      expect(await store.currentEndpoints()).toEqual([])
+      for (const pid of [999999, 0, 1.5]) {
+        writeFileSync(recordPath, JSON.stringify({ url: `http://127.0.0.1:${String(port)}/?token=t`, host: '127.0.0.1', port, pid, startedAt: 'x' }))
+        expect(await store.currentEndpoints()).toEqual([])
+      }
+      writeFileSync(recordPath, JSON.stringify({ url: '', pid: process.pid, startedAt: 'x' }))
+      expect(await store.currentEndpoints()).toEqual([])
+      writeFileSync(recordPath, JSON.stringify({ url: `http://127.0.0.1:${String(port)}/?token=t` }))
+      expect(await store.currentEndpoints()).toEqual([])
+
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+      try {
+        await new Promise<void>((resolve) => { child.once('spawn', () => { resolve() }) })
+        writeFileSync(recordPath, JSON.stringify({ url: `http://127.0.0.1:${String(port)}/?token=t`, host: '127.0.0.1', port, pid: child.pid, startedAt: 'x' }))
+        expect(await store.currentEndpoints()).toEqual([])
+      } finally {
+        child.kill('SIGKILL')
+      }
+
+      writeFileSync(recordPath, JSON.stringify({ url: `http://127.0.0.1:${String(port)}/?token=t`, host: '127.0.0.1', port, pid: process.pid, startedAt: 'x' }))
+      expect(await store.currentEndpoints()).toEqual([{ url: `http://127.0.0.1:${String(port)}`, kind: 'loopback' }])
+
+      writeFileSync(recordPath, JSON.stringify({ url: `http://0.0.0.0:${String(port)}/?token=t`, host: '0.0.0.0', port, pid: process.pid, startedAt: 'x' }))
+      expect(await store.currentEndpoints()).toEqual([{ url: `http://127.0.0.1:${String(port)}`, kind: 'loopback' }])
+
+      writeFileSync(recordPath, JSON.stringify({ url: `http://[::]:${String(port)}/?token=t`, host: '::', port, pid: process.pid, startedAt: 'x' }))
+      expect(await store.currentEndpoints()).toEqual([{ url: `http://[::1]:${String(port)}`, kind: 'loopback' }])
+      writeFileSync(recordPath, JSON.stringify({ url: 'http://127.0.0.1:9/?token=t', host: '127.0.0.1', port: 9, pid: process.pid, startedAt: 'x' }))
+      expect(await store.currentEndpoints()).toEqual([{ url: 'http://127.0.0.1:9', kind: 'loopback' }])
+    } finally {
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+      if (previous === undefined) delete process.env.DSH_CONNECTIONS_ENDPOINTS
+      else process.env.DSH_CONNECTIONS_ENDPOINTS = previous
+    }
+  })
+  it('keeps the endpoint when the recorded Harness is slow or a self-signed HTTPS listener', async () => {
+    const root = scratch()
+    const connectionsDir = join(root, 'home', 'connections')
+    const stateDir = join(root, 'home', 'state')
+    mkdirSync(stateDir, { recursive: true })
+    const recordPath = join(stateDir, 'web-url.json')
+    const store = new PairStore({
+      connectionsDir,
+      identityPath: join(connectionsDir, 'identity.json'),
+      pairsDir: join(connectionsDir, 'pairs'),
+    })
+    const previous = process.env.DSH_CONNECTIONS_ENDPOINTS
+    delete process.env.DSH_CONNECTIONS_ENDPOINTS
+    const httpsServer = createHttpsServer({
+      cert: readFileSync(join(import.meta.dirname, 'fixtures/tls/cert.pem')),
+      key: readFileSync(join(import.meta.dirname, 'fixtures/tls/key.pem')),
+    }, (_request, response) => { response.writeHead(303); response.end() })
+    await new Promise<void>((resolve) => { httpsServer.listen(0, '127.0.0.1', () => { resolve() }) })
+    const address = httpsServer.address()
+    const httpsPort = typeof address === 'object' && address !== null ? address.port : 0
+    try {
+      // Closed port: a slow/not-yet-listening live Harness still advertises its endpoint.
+      writeFileSync(recordPath, JSON.stringify({ url: 'http://127.0.0.1:9/?token=t', host: '127.0.0.1', port: 9, pid: process.pid, startedAt: 'x' }))
+      expect(await store.currentEndpoints()).toEqual([{ url: 'http://127.0.0.1:9', kind: 'loopback' }])
+      // Self-signed HTTPS listener still proves this home's Harness.
+      writeFileSync(recordPath, JSON.stringify({ url: `https://127.0.0.1:${String(httpsPort)}/?token=t`, host: '127.0.0.1', port: httpsPort, pid: process.pid, startedAt: 'x' }))
+      expect(await store.currentEndpoints()).toEqual([{ url: `https://127.0.0.1:${String(httpsPort)}`, kind: 'loopback' }])
+    } finally {
+      await new Promise<void>((resolve) => { httpsServer.close(() => { resolve() }) })
+      if (previous === undefined) delete process.env.DSH_CONNECTIONS_ENDPOINTS
+      else process.env.DSH_CONNECTIONS_ENDPOINTS = previous
+    }
+  })
+
 })

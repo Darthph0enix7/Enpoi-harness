@@ -463,13 +463,16 @@ jobs:
           if [ "$boot_ok" -ne 0 ]; then cat "$SCRATCH/web-boot.log"; fi
           test "$boot_ok" -eq 0
 
-      - name: Windows release smoke (Node)
-        if: matrix.os == 'win32'
+      - name: Release smoke (Node)
         timeout-minutes: 15
         shell: bash
         run: |
           set -euo pipefail
-          node "$GITHUB_WORKSPACE/scripts/lifecycle/release-smoke.mjs" "${{ steps.stage.outputs.tree }}" --require-onnx
+          if [ "${{ matrix.os }}" = "win32" ]; then
+            node "$GITHUB_WORKSPACE/scripts/lifecycle/release-smoke.mjs" "${{ steps.stage.outputs.tree }}" --require-onnx
+          else
+            node "$GITHUB_WORKSPACE/scripts/lifecycle/release-smoke.mjs" "${{ steps.stage.outputs.tree }}"
+          fi
 
       - name: Pack artifact
         id: pack

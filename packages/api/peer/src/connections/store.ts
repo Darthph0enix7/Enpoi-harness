@@ -12,7 +12,9 @@
  */
 
 import { randomBytes, randomUUID } from 'node:crypto'
+import { execFile } from 'node:child_process'
 import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { promisify } from 'node:util'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
@@ -64,6 +66,8 @@ export const JOIN_TTL_MS = 2 * 60 * 1000
  * into a sync or setup run. A longer wait lets them serialize.
  */
 const CONNECTIONS_LOCK_WAIT_MS = 10_000
+const execFileAsync = promisify(execFile)
+const PROCESS_PROBE_TIMEOUT_MS = 5_000
 
 /**
  * Per-pair metadata (lastSeen, health, active transport) is coalesced in memory
@@ -76,6 +80,95 @@ const META_FLUSH_BACKOFF_MAX_MS = 5 * 60_000
 
 /** One coalesced metadata patch; an explicit `undefined` removes the field. */
 type MetaPatch = { [K in keyof PairMeta]?: PairMeta[K] | undefined }
+
+/** Whether a recorded serving pid still exists (`EPERM` proves existence). */
+function processAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    /* v8 ignore next -- EPERM still proves existence on restricted hosts */
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+async function readProcessCommandLine(pid: number): Promise<string | undefined> {
+  /* v8 ignore start -- Windows command-line probe runs on Windows */
+  if (process.platform === 'win32') {
+    try {
+      const { stdout } = await execFileAsync('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-Command',
+        `(Get-CimInstance Win32_Process -Filter "ProcessId=${String(pid)}" | Select-Object -ExpandProperty CommandLine)`,
+      ], { encoding: 'utf8', timeout: PROCESS_PROBE_TIMEOUT_MS, windowsHide: true })
+      const line = stdout.trim()
+      return line === '' ? undefined : line
+    } catch {
+      return undefined
+    }
+  }
+  /* v8 ignore stop */
+  try {
+    const line = (await readFile(`/proc/${String(pid)}/cmdline`, 'utf8')).replaceAll('\0', ' ').trim()
+    /* v8 ignore next -- a kernel/zombie process has an empty command line */
+    if (line !== '') return line
+  } catch { /* macOS has no procfs */ }
+  /* v8 ignore start -- macOS ps probe runs on macOS */
+  if (process.platform === 'darwin') {
+    try {
+      const { stdout } = await execFileAsync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: PROCESS_PROBE_TIMEOUT_MS })
+      const line = stdout.trim()
+      return line === '' ? undefined : line
+    } catch {
+      return undefined
+    }
+  }
+  /* v8 ignore stop */
+  return undefined
+}
+
+/** Match one process command line against the Harness launch patterns. */
+export function isHarnessCommandLine(command: string): boolean {
+  const normalized = command.toLowerCase().replaceAll('\\', '/')
+  const isNode = /(?:^|[\/\s"'])(?:node|node\.exe|electron|electron\.exe)(?:\s|$)/u.test(normalized)
+  return /(?:^|[\/\s"'])apps\/cli\//u.test(normalized)
+    || /(?:^|[\/\s"'])dsh-desktop-host\//u.test(normalized)
+    || /(?:^|[\/\s"'])(?:apps\/)?desktop-host\/lib\/(?:index|cli)\.js(?:\s|$)/u.test(normalized)
+    || (isNode && /(?:^|[\/\s"'])bin\.js(?:\s|$)/u.test(normalized))
+    || /(?:^|\s)--profile\s+web(?:\s|$)/u.test(normalized)
+    || /(?:^|[\/\s"'])dsh(?:\.m?js|\.cmd)?(?:\s|$)/u.test(normalized)
+}
+
+function loopbackUrl(raw: string): URL {
+  const url = new URL(raw)
+  const host = url.hostname.toLowerCase()
+  if (host === '0.0.0.0' || host === '*') url.hostname = '127.0.0.1'
+  else if (host === '::' || host === '[::]' || host === '0:0:0:0:0:0:0:0' || host === '[0:0:0:0:0:0:0:0]') url.hostname = '[::1]'
+  return url
+}
+
+
+async function liveRecordUrl(statePath: string): Promise<string | undefined> {
+  let state: { url?: unknown; pid?: unknown }
+  try {
+    state = JSON.parse(await readFile(statePath, 'utf8')) as { url?: unknown; pid?: unknown }
+  } catch {
+    return undefined
+  }
+  if (typeof state.pid !== 'number' || !processAlive(state.pid)) return undefined
+  if (typeof state.url !== 'string' || state.url === '') return undefined
+  if (state.pid !== process.pid) {
+    const command = await readProcessCommandLine(state.pid)
+    if (command !== undefined && !isHarnessCommandLine(command)) return undefined
+  }
+  try {
+    const url = loopbackUrl(state.url)
+    url.search = ''
+    return `${url.origin}${url.pathname.replace(/\/$/u, '')}`
+  } catch {
+    return undefined
+  }
+}
 
 /** Compare one metadata field so an unchanged write is skipped. */
 function sameMetaValue(left: unknown, right: unknown): boolean {
@@ -265,16 +358,8 @@ export class PairStore {
     if (provided !== undefined && provided.length > 0) return provided
     const env = process.env.DSH_CONNECTIONS_ENDPOINTS?.split(',').map(value => value.trim()).filter(Boolean) ?? []
     if (env.length > 0) return env.map(url => ({ url, kind: /^https:\/\//u.test(url) ? 'tailnet' : 'lan' }))
-    try {
-      const state = JSON.parse(await readFile(join(this.connectionsDir, '..', 'state', 'web-url.json'), 'utf8')) as { url?: unknown }
-      if (typeof state.url === 'string' && state.url !== '') {
-        const url = new URL(state.url)
-        url.search = ''
-        return [{ url: `${url.origin}${url.pathname.replace(/\/$/u, '')}`, kind: 'loopback' }]
-      }
-    } catch {
-      // No state record: leave the list empty; the caller falls back to its listener.
-    }
+    const url = await liveRecordUrl(join(this.connectionsDir, '..', 'state', 'web-url.json'))
+    if (url !== undefined) return [{ url, kind: 'loopback' }]
     return []
   }
 

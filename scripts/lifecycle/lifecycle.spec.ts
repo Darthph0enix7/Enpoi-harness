@@ -1101,6 +1101,8 @@ describe('supervisor', () => {
     writeFileSync(join(prefix, 'harness', 'active.json'), JSON.stringify({ version: '1.0.0', dir: '1.0.0' }))
     const first = supervisorMod.resolveSupervisorChildSpecs({ prefix, home, port: 3080, profile: 'web', trustedHosts: [], env: {}, childEnv: {}, workers: [], worker: false })
     expect(first[0].args[0]).toBe(join(prefix, 'harness', '1.0.0', 'apps', 'cli', 'lib', 'bin.js'))
+    expect(first[0].env.DSH_WEB_MANAGED).toBe('1')
+    expect(first[0].env.DSH_WEB_SUPERVISOR_PID).toBe(String(process.pid))
     writeFileSync(join(prefix, 'harness', 'active.json'), JSON.stringify({ version: '2.0.0', dir: '2.0.0' }))
     const second = supervisorMod.resolveSupervisorChildSpecs({ prefix, home, port: 3080, profile: 'web', trustedHosts: [], env: {}, childEnv: {}, workers: [], worker: false })
     expect(second[0].args[0]).toBe(join(prefix, 'harness', '2.0.0', 'apps', 'cli', 'lib', 'bin.js'))

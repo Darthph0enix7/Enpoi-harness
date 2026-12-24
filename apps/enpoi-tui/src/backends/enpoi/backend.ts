@@ -15,7 +15,7 @@ import type { AgentBackend, BackendHost, OpenTarget, PreviewEntry, SessionCatalo
 import type { AgentSession } from '../../agent/session.js'
 import { ENPOI_BACKEND_ID, ENPOI_BACKEND_LABEL } from './contract.js'
 import { writeFileAtomic } from '../shared/atomic-file.js'
-import { EnpoiClient, resolveAttach } from './client.js'
+import { EnpoiClient, EnpoiTransportError, resolveAttach, resolveAttachSync, type EnpoiAttach } from './client.js'
 import * as host from './host.js'
 import { createEnpoiSession } from './session.js'
 import { translateJournalEvent } from './translate.js'
@@ -99,10 +99,19 @@ async function listAll(client: EnpoiClient, onPartial?: (rows: readonly SessionS
   return rows.sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
+/** Why catalog reads fail instead of looking like an empty Host. */
+const SERVER_UNREACHABLE_MESSAGE = 'Enpoi Host server not reachable — start it with `dsh service start` (or set ENPOI_HOST_URL)'
+
+/** Resolve the attach record or reject with a retryable server-unreachable reason. */
+async function requireAttach(): Promise<EnpoiAttach> {
+  const attach = await resolveAttach()
+  if (attach === undefined) throw new EnpoiTransportError(SERVER_UNREACHABLE_MESSAGE)
+  return attach
+}
+
 const catalog: SessionCatalog = {
   async list(scope, onPartial) {
-    const attach = resolveAttach()
-    if (attach === undefined) return []
+    const attach = await requireAttach()
     const client = await EnpoiClient.connect(attach)
     try {
       const rows = await listAll(client, onPartial)
@@ -112,13 +121,12 @@ const catalog: SessionCatalog = {
     }
   },
   snapshotKey() {
-    const attach = resolveAttach()
+    const attach = resolveAttachSync()
     if (attach === undefined) return undefined
     try { return `enpoi:${new URL(attach.baseUrl).origin}` } catch { return undefined }
   },
   async info(sessionId) {
-    const attach = resolveAttach()
-    if (attach === undefined) return undefined
+    const attach = await requireAttach()
     const client = await EnpoiClient.connect(attach)
     try {
       const rows = await listAll(client)
@@ -128,8 +136,7 @@ const catalog: SessionCatalog = {
     }
   },
   async preview(sessionId) {
-    const attach = resolveAttach()
-    if (attach === undefined) return []
+    const attach = await requireAttach()
     const client = await EnpoiClient.connect(attach)
     try {
       const page = await host.readEvents(client, sessionId, 10)
@@ -151,8 +158,7 @@ const catalog: SessionCatalog = {
     }
   },
   async rename(sessionId, title) {
-    const attach = resolveAttach()
-    if (attach === undefined) throw new Error('no running Enpoi Host found')
+    const attach = await requireAttach()
     const client = await EnpoiClient.connect(attach)
     try {
       await host.renameSession(client, sessionId, title)
@@ -161,8 +167,7 @@ const catalog: SessionCatalog = {
     }
   },
   async delete(sessionId) {
-    const attach = resolveAttach()
-    if (attach === undefined) throw new Error('no running Enpoi Host found')
+    const attach = await requireAttach()
     const client = await EnpoiClient.connect(attach)
     try {
       await host.deleteSession(client, sessionId)
@@ -177,20 +182,15 @@ export const enpoiBackend: AgentBackend = {
   id: ENPOI_BACKEND_ID,
   descriptor: { label: ENPOI_BACKEND_LABEL },
   async detect() {
-    const attach = resolveAttach()
+    const attach = await resolveAttach()
     if (attach === undefined) {
-      return {
-        installed: false,
-        hint: 'Start an Enpoi Host (its state/web-url.json appears under $DSH_HOME) or set ENPOI_HOST_URL.',
-      }
+      // The backend ships with the harness; only the Host server is missing.
+      return { installed: true, auth: 'ok', hint: SERVER_UNREACHABLE_MESSAGE }
     }
     return { installed: true, auth: 'ok', ...(attach.source === 'env' ? { version: 'explicit' } : {}) }
   },
   async open(target: OpenTarget, hostFacilities: BackendHost): Promise<AgentSession> {
-    const attach = resolveAttach()
-    if (attach === undefined) {
-      throw new Error('no running Enpoi Host found: start one (its state/web-url.json appears under $DSH_HOME) or set ENPOI_HOST_URL')
-    }
+    const attach = await requireAttach()
     const client = await EnpoiClient.connect(attach)
     try {
       let sessionId: string

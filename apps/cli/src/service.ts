@@ -15,12 +15,11 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
 import { homedir, hostname as osHostname } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
-import { webStatePath } from '@deepseek-ai/dsh-web-app/state'
+import { isWebStateProcessLive, readWebStateSync } from '@deepseek-ai/dsh-web-app/state'
 
 /** The harness tree root this command runs from (source or built layout). */
 const HARNESS_ROOT = fileURLToPath(new URL('../../..', import.meta.url))
@@ -190,6 +189,7 @@ export function renderSystemdUnit(spec: UnitSpec): string {
     'Restart=always',
     'RestartSec=2',
     `Environment=DSH_HOME=${spec.dshHome}`,
+    'Environment=DSH_WEB_MANAGED=1',
     `Environment="PATH=${unitPathDirs(spec).join(':')}"`,
     `Environment=DSH_BIN=${unitDshBin(spec)}`,
     '',
@@ -234,6 +234,7 @@ export function renderLaunchdPlist(spec: UnitSpec & { label: string; logPath: st
     '  <dict>',
     `    <key>PATH</key><string>${unitPathDirs(spec).join(':')}</string>`,
     `    <key>DSH_HOME</key><string>${spec.dshHome}</string>`,
+    '    <key>DSH_WEB_MANAGED</key><string>1</string>',
     `    <key>DSH_BIN</key><string>${unitDshBin(spec)}</string>`,
     '  </dict>',
     '  <key>RunAtLoad</key><true/>',
@@ -729,14 +730,9 @@ function recordUnit(statePath: string | undefined, unit: string | null): 'record
 
 /** Print the recorded URL when a live instance state file exists. */
 async function printRunningUrl(stdout: { write: (chunk: string) => unknown }): Promise<void> {
-  try {
-    const parsed = JSON.parse(await readFile(webStatePath(), 'utf8')) as { url?: unknown; pid?: unknown }
-    if (typeof parsed.url !== 'string' || typeof parsed.pid !== 'number') return
-    process.kill(parsed.pid, 0)
-    stdout.write(`dsh web: ${parsed.url}\n`)
-  } catch {
-    // No live state: the unit status is the whole answer.
-  }
+  const state = readWebStateSync()
+  if (state === undefined || !await isWebStateProcessLive(state)) return
+  stdout.write(`dsh web: ${state.url}\n`)
 }
 
 /** The default command runner: inherit stdio, answer the exit code. */

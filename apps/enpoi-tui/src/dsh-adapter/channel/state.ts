@@ -32,9 +32,12 @@ export interface ChannelStartup {
  * failure row's `/new` hint (`startup-open-failed-hint`).
  */
 export class StartupOpenError extends Error {
-  constructor(message: string, readonly hint: string, options?: { cause?: unknown }) {
+  /** True when a retry can succeed later (a Host that is not up yet). */
+  readonly retryable: boolean
+  constructor(message: string, readonly hint: string, options?: { cause?: unknown; retryable?: boolean }) {
     super(message, options)
     this.name = 'StartupOpenError'
+    this.retryable = options?.retryable === true
   }
 }
 
@@ -170,6 +173,13 @@ export interface ChannelLaunchOptions {
    * rejection stays on the placeholder and `/new` retries. `route`/`agentPreset` override the construction options.
    */
   startup?: Promise<ChannelStartup>
+  /**
+   * Re-attempt the startup open after it failed (for example a Host that is
+   * not running yet appears later). The channel retries on a short timer only
+   * while the placeholder is still bound, clearing the failure state on
+   * success; absent for backends whose startup failure is final.
+   */
+  retryStartup?: () => Promise<ChannelStartup>
   /** How a user re-enters a session of this backend from a shell (the
    *  `/fork` notice); absent → the in-TUI `/resume` hint. */
   resumeCommand?: (sessionId: string) => string

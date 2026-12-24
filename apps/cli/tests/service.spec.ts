@@ -4,6 +4,7 @@
  * injected runner.
  */
 
+import { createServer } from 'node:http'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -75,6 +76,7 @@ describe('unit rendering', () => {
     expect(text).toContain('ExecStart=/tmp/prefix/runtime/node/current/bin/node /tmp/prefix/harness/current/apps/cli/lib/bin.js web --foreground --host 127.0.0.1 --port 3080 --no-open')
     expect(text).toContain('Restart=always')
     expect(text).toContain('Environment=DSH_HOME=/tmp/dshhome')
+    expect(text).toContain('Environment=DSH_WEB_MANAGED=1')
     expect(text).toContain('Environment="PATH=/tmp/prefix/bin:/tmp/prefix/runtime/node/current/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"')
     expect(text).toContain('Environment=DSH_BIN=/tmp/prefix/bin/dsh')
     expect(text).toContain('WantedBy=default.target')
@@ -89,6 +91,7 @@ describe('unit rendering', () => {
     expect(text).toContain('<key>KeepAlive</key><true/>')
     expect(text).toContain('<key>PATH</key><string>/tmp/prefix/bin:/tmp/prefix/runtime/node/current/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin</string>')
     expect(text).toContain('<key>DSH_HOME</key><string>/tmp/dshhome</string>')
+    expect(text).toContain('<key>DSH_WEB_MANAGED</key><string>1</string>')
     expect(text).toContain('<key>DSH_BIN</key><string>/tmp/prefix/bin/dsh</string>')
     expect(text).toContain('<key>StandardOutPath</key><string>/tmp/dshhome/logs/web.log</string>')
   })
@@ -736,6 +739,20 @@ describe('runService', () => {
     expect(JSON.parse(readFileSync(statePath, 'utf8')).serviceUnit).toBeNull()
   })
 
+
+  it('does not print a stale recorded URL on status', async () => {
+    const home = tempDir()
+    const dshHome = tempDir()
+    process.env.DSH_HOME = dshHome
+    const statePath = join(home, 'install-state.json')
+    writeFileSync(statePath, '{}')
+    mkdirSync(join(dshHome, 'state'), { recursive: true })
+    writeFileSync(join(dshHome, 'state', 'web-url.json'), JSON.stringify({ url: 'http://127.0.0.1:3080/?token=stale', host: '127.0.0.1', port: 3080, pid: 999999, startedAt: 'x' }))
+    const out = sink()
+    const { run } = recorder()
+    await runService(['status'], { platform: 'linux', home, statePath, run, stdout: out })
+    expect(out.text()).not.toContain('dsh web: http://127.0.0.1:3080/?token=stale')
+  })
   it('prints the recorded URL on status when the instance state is live', async () => {
     const home = tempDir()
     const dshHome = tempDir()
@@ -743,10 +760,46 @@ describe('runService', () => {
     const statePath = join(home, 'install-state.json')
     writeFileSync(statePath, '{}')
     mkdirSync(join(dshHome, 'state'), { recursive: true })
-    writeFileSync(join(dshHome, 'state', 'web-url.json'), JSON.stringify({ url: 'http://127.0.0.1:3080/?token=t', host: '127.0.0.1', port: 3080, pid: process.pid, startedAt: 'x' }))
+    const server = createServer((_request, response) => { response.writeHead(303); response.end() })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    try {
+      const address = server.address()
+      const port = typeof address === 'object' && address !== null ? address.port : 0
+      writeFileSync(join(dshHome, 'state', 'web-url.json'), JSON.stringify({ url: `http://127.0.0.1:${String(port)}/?token=t`, host: '127.0.0.1', port, pid: process.pid, startedAt: 'x' }))
+      const out = sink()
+      const { run } = recorder()
+      await runService(['status'], { platform: 'linux', home, statePath, run, stdout: out })
+      expect(out.text()).toContain(`dsh web: http://127.0.0.1:${String(port)}/?token=t`)
+    } finally {
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+    }
+  })
+
+  it('prints a live Harness record even while its listener is slow', async () => {
+    const home = tempDir()
+    const dshHome = tempDir()
+    process.env.DSH_HOME = dshHome
+    const statePath = join(home, 'install-state.json')
+    writeFileSync(statePath, '{}')
+    mkdirSync(join(dshHome, 'state'), { recursive: true })
+    writeFileSync(join(dshHome, 'state', 'web-url.json'), JSON.stringify({ url: 'http://127.0.0.1:9/?token=t', host: '127.0.0.1', port: 9, pid: process.pid, startedAt: 'x' }))
     const out = sink()
     const { run } = recorder()
     await runService(['status'], { platform: 'linux', home, statePath, run, stdout: out })
-    expect(out.text()).toContain('dsh web: http://127.0.0.1:3080/?token=t')
+    expect(out.text()).toContain('dsh web: http://127.0.0.1:9/?token=t')
+  })
+
+  it('does not print a dead-pid record', async () => {
+    const home = tempDir()
+    const dshHome = tempDir()
+    process.env.DSH_HOME = dshHome
+    const statePath = join(home, 'install-state.json')
+    writeFileSync(statePath, '{}')
+    mkdirSync(join(dshHome, 'state'), { recursive: true })
+    writeFileSync(join(dshHome, 'state', 'web-url.json'), JSON.stringify({ url: 'http://127.0.0.1:9/?token=t', host: '127.0.0.1', port: 9, pid: 999999, startedAt: 'x' }))
+    const out = sink()
+    const { run } = recorder()
+    await runService(['status'], { platform: 'linux', home, statePath, run, stdout: out })
+    expect(out.text()).not.toContain('dsh web:')
   })
 })

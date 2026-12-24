@@ -15,6 +15,9 @@
 
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import WS from 'ws'
@@ -22,6 +25,9 @@ import WS from 'ws'
 const HTTP_SCHEMES = new Set(['http:', 'https:'])
 const EXCHANGE_TIMEOUT_MS = 5_000
 const RPC_TIMEOUT_MS = 20_000
+const MUX_CONNECT_TIMEOUT_MS = 5_000
+const PROCESS_PROBE_TIMEOUT_MS = 5_000
+const execFileAsync = promisify(execFile)
 
 /** Resolved Host attach target. */
 export interface EnpoiAttach {
@@ -34,21 +40,91 @@ export interface EnpoiAttach {
 /** Cookie cache: the launch token is exchanged once per Host per process. */
 const cookies = new Map<string, string>()
 
-/** Read `$DSH_HOME/state/web-url.json`'s url, or undefined. */
-function readRecordUrl(home: string): { url: string; path: string } | undefined {
+/** Last attach resolved from a live record, kept so a transiently absent record
+ *  does not break the running session's catalog reads; a fresh live record
+ *  always wins, and reconnect keeps retrying this endpoint until one appears. */
+let lastStateAttach: { readonly home: string; readonly pid: number; readonly attach: EnpoiAttach } | undefined
+
+/** Retryable transport/timeout failure talking to the Host. */
+export class EnpoiTransportError extends Error {
+  readonly retryable = true
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options)
+    this.name = 'EnpoiTransportError'
+  }
+}
+
+/** Retryable authentication/token-exchange refusal; the cached cookie is dropped. */
+export class EnpoiAuthError extends Error {
+  readonly retryable = true
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options)
+    this.name = 'EnpoiAuthError'
+  }
+}
+
+/**
+ * Whether a startup failure is worth retrying after re-reading the record and
+ * dropping the cached cookie: transport/timeout failures, 5xx/401/403
+ * responses, and token-exchange refusals. Application errors such as a
+ * missing session are final.
+ * @param error - thrown error, possibly wrapping its cause.
+ * @returns true when a later attempt can succeed.
+ */
+export function isRetryableEnpoiError(error: unknown): boolean {
+  if (error instanceof EnpoiTransportError || error instanceof EnpoiAuthError) return true
+  if (error instanceof EnpoiRpcError) return error.retryable
+  if (error instanceof Error) {
+    if ((error as { retryable?: unknown }).retryable === true) return true
+    if (error.cause !== undefined) return isRetryableEnpoiError(error.cause)
+  }
+  return false
+}
+
+/** Drop the launch-token cookie and cached attach before a retry re-reads the record. */
+export function forgetAttachCache(): void {
+  cookies.clear()
+  lastStateAttach = undefined
+}
+
+/** Whether a recorded serving pid still exists (`EPERM` proves existence). */
+function pidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+/** Read `$DSH_HOME/state/web-url.json`'s live url, or undefined. */
+function readRecordUrl(home: string): { url: string; path: string; pid: number } | undefined {
   const path = join(home, 'state', 'web-url.json')
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { url?: unknown }
-    return typeof parsed.url === 'string' && parsed.url !== '' ? { url: parsed.url, path } : undefined
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { url?: unknown; pid?: unknown }
+    if (typeof parsed.url !== 'string' || parsed.url === '') return undefined
+    // A stale record (dead or missing pid) must not be used to address a Host.
+    if (typeof parsed.pid !== 'number' || !pidAlive(parsed.pid)) return undefined
+    return { url: parsed.url, path, pid: parsed.pid }
   } catch {
     return undefined
   }
 }
 
-/** Canonicalise a Host URL into (origin + path prefix) and its token. */
-function normalizeUrl(raw: string): { baseUrl: string; token?: string } {
+/** Normalize a wildcard bind URL to a connectable loopback authority. */
+function loopbackUrl(raw: string): URL {
   const parsed = new URL(raw)
   if (!HTTP_SCHEMES.has(parsed.protocol)) throw new Error(`unsupported Host scheme ${parsed.protocol}`)
+  const host = parsed.hostname.toLowerCase()
+  if (host === '0.0.0.0' || host === '*') parsed.hostname = '127.0.0.1'
+  else if (host === '::' || host === '[::]' || host === '0:0:0:0:0:0:0:0' || host === '[0:0:0:0:0:0:0:0]') parsed.hostname = '[::1]'
+  return parsed
+}
+
+/** Canonicalise a Host URL into (origin + path prefix) and its token. */
+function normalizeUrl(raw: string): { baseUrl: string; token?: string | undefined } {
+  const parsed = loopbackUrl(raw)
   const token = parsed.searchParams.get('token') ?? undefined
   parsed.searchParams.delete('token')
   parsed.hash = ''
@@ -56,8 +132,77 @@ function normalizeUrl(raw: string): { baseUrl: string; token?: string } {
   return { baseUrl: `${parsed.origin}${parsed.pathname}`, token }
 }
 
-/** Resolve the Host this process should attach to. */
-export function resolveAttach(env: NodeJS.ProcessEnv = process.env): EnpoiAttach | undefined {
+const harnessCache = new Map<string, { readonly value: boolean; readonly expiresAt: number }>()
+
+async function readCommandLine(pid: number): Promise<string | undefined> {
+  if (process.platform === 'win32') {
+    try {
+      const { stdout } = await execFileAsync('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-Command',
+        `(Get-CimInstance Win32_Process -Filter "ProcessId=${String(pid)}" | Select-Object -ExpandProperty CommandLine)`,
+      ], { encoding: 'utf8', timeout: PROCESS_PROBE_TIMEOUT_MS, windowsHide: true })
+      const line = stdout.trim()
+      return line === '' ? undefined : line
+    } catch {
+      return undefined
+    }
+  }
+  try {
+    const line = (await readFile(`/proc/${String(pid)}/cmdline`, 'utf8')).replaceAll('\0', ' ').trim()
+    if (line !== '') return line
+  } catch { /* macOS has no procfs */ }
+  if (process.platform === 'darwin') {
+    try {
+      const { stdout } = await execFileAsync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: PROCESS_PROBE_TIMEOUT_MS })
+      const line = stdout.trim()
+      return line === '' ? undefined : line
+    } catch {
+      return undefined
+    }
+  }
+  return undefined
+}
+
+/**
+ * Match one process command line against the Harness launch patterns.
+ * @param command - full command line from /proc, ps, or PowerShell.
+ * @returns true when the process is a Harness Host (CLI or desktop).
+ */
+export function isHarnessCommandLine(command: string): boolean {
+  const normalized = command.toLowerCase().replaceAll('\\', '/')
+  const isNode = /(?:^|[\/\s"'])(?:node|node\.exe|electron|electron\.exe)(?:\s|$)/u.test(normalized)
+  return /(?:^|[\/\s"'])apps\/cli\//u.test(normalized)
+    || /(?:^|[\/\s"'])dsh-desktop-host\//u.test(normalized)
+    || /(?:^|[\/\s"'])(?:apps\/)?desktop-host\/lib\/(?:index|cli)\.js(?:\s|$)/u.test(normalized)
+    || (isNode && /(?:^|[\/\s"'])bin\.js(?:\s|$)/u.test(normalized))
+    || /(?:^|\s)--profile\s+web(?:\s|$)/u.test(normalized)
+    || /(?:^|[\/\s"'])dsh(?:\.m?js|\.cmd)?(?:\s|$)/u.test(normalized)
+}
+
+/** Whether a live pid still belongs to a Harness process (cached per pid+record). */
+async function isHarnessProcess(pid: number, cacheKey: string): Promise<boolean> {
+  if (!pidAlive(pid)) return false
+  if (pid === process.pid) return true
+  const cached = harnessCache.get(cacheKey)
+  if (cached !== undefined && cached.expiresAt > Date.now()) return cached.value
+  const command = await readCommandLine(pid)
+  if (command === undefined) return true
+  const value = isHarnessCommandLine(command)
+  harnessCache.set(cacheKey, { value, expiresAt: Date.now() + 10_000 })
+  return value
+}
+
+
+/**
+ * Resolve the Host this process should attach to. An explicit ENPOI_HOST_URL
+ * wins; otherwise the state record is used only while its pid is alive, still
+ * names a Harness process, and its endpoint answers. A missing record keeps
+ * the last verified attach so an already-connected TUI does not lose its
+ * catalog mid-session; a fresh live record always wins.
+ * @param env - environment to resolve from.
+ * @returns the attach target, or undefined when no live Host is known.
+ */
+export async function resolveAttach(env: NodeJS.ProcessEnv = process.env): Promise<EnpoiAttach | undefined> {
   const explicit = env.ENPOI_HOST_URL?.trim()
   if (explicit !== undefined && explicit !== '') {
     const { baseUrl, token } = normalizeUrl(explicit)
@@ -65,9 +210,42 @@ export function resolveAttach(env: NodeJS.ProcessEnv = process.env): EnpoiAttach
   }
   const home = env.DSH_HOME?.trim() !== undefined && env.DSH_HOME.trim() !== '' ? env.DSH_HOME.trim() : join(homedir(), '.dsh')
   const record = readRecordUrl(home)
+  if (record !== undefined) {
+    const cacheKey = `record:${String(record.pid)}:${record.path}:${record.url}`
+    if (await isHarnessProcess(record.pid, cacheKey)) {
+      try {
+        const { baseUrl, token } = normalizeUrl(record.url)
+        const attach: EnpoiAttach = { baseUrl, ...(token === undefined ? {} : { token }), source: 'state', recordPath: record.path }
+        lastStateAttach = { home, pid: record.pid, attach }
+        return attach
+      } catch {
+        // Malformed URL: fall through to the last known live attach.
+      }
+    }
+  }
+  if (lastStateAttach !== undefined && lastStateAttach.home === home && pidAlive(lastStateAttach.pid)) {
+    return lastStateAttach.attach
+  }
+  return undefined
+}
+
+/** Synchronous hint for sync-only callers (snapshot keys, UI gates). */
+export function resolveAttachSync(env: NodeJS.ProcessEnv = process.env): EnpoiAttach | undefined {
+  const explicit = env.ENPOI_HOST_URL?.trim()
+  if (explicit !== undefined && explicit !== '') {
+    const { baseUrl, token } = normalizeUrl(explicit)
+    return { baseUrl, ...(token === undefined ? {} : { token }), source: 'env' }
+  }
+  const home = env.DSH_HOME?.trim() !== undefined && env.DSH_HOME.trim() !== '' ? env.DSH_HOME.trim() : join(homedir(), '.dsh')
+  if (lastStateAttach !== undefined && lastStateAttach.home === home && pidAlive(lastStateAttach.pid)) return lastStateAttach.attach
+  const record = readRecordUrl(home)
   if (record === undefined) return undefined
-  const { baseUrl, token } = normalizeUrl(record.url)
-  return { baseUrl, ...(token === undefined ? {} : { token }), source: 'state', recordPath: record.path }
+  try {
+    const { baseUrl, token } = normalizeUrl(record.url)
+    return { baseUrl, ...(token === undefined ? {} : { token }), source: 'state', recordPath: record.path }
+  } catch {
+    return undefined
+  }
 }
 
 /** Exchange the launch token for the Host's browser-session Cookie. */
@@ -79,17 +257,25 @@ async function exchangeCookie(baseUrl: string, token: string): Promise<string> {
   try {
     const url = new URL(baseUrl)
     url.searchParams.set('token', token)
-    const response = await fetch(url, { method: 'GET', redirect: 'manual', cache: 'no-store', headers: { accept: 'text/html' }, signal: controller.signal })
+    let response: Response
+    try {
+      response = await fetch(url, { method: 'GET', redirect: 'manual', cache: 'no-store', headers: { accept: 'text/html' }, signal: controller.signal })
+    } catch (error) {
+      throw new EnpoiTransportError(controller.signal.aborted ? 'exchange deadline' : `token exchange failed: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+    }
     if (response.status !== 303) {
       await response.text().catch(() => '')
-      throw new Error(`token exchange refused (HTTP ${response.status})`)
+      throw new EnpoiAuthError(`token exchange refused (HTTP ${response.status})`)
     }
     const setCookies = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : []
     const pairs = setCookies.map(value => value.split(';', 1)[0]?.trim()).filter((p): p is string => p !== undefined && p.includes('='))
-    if (pairs.length === 0) throw new Error('token exchange refused (no session cookie)')
+    if (pairs.length === 0) throw new EnpoiAuthError('token exchange refused (no session cookie)')
     const cookie = pairs.join('; ')
     cookies.set(baseUrl, cookie)
     return cookie
+  } catch (error) {
+    cookies.delete(baseUrl)
+    throw error
   } finally {
     clearTimeout(timer)
   }
@@ -127,6 +313,13 @@ export class EnpoiRpcError extends Error {
     super(message)
     this.name = 'EnpoiRpcError'
   }
+
+  /** Transport-level HTTP failures that a restart can clear are retryable. */
+  get retryable(): boolean {
+    if (!this.code.startsWith('http/')) return false
+    const status = Number(this.code.slice(5))
+    return status >= 500 || status === 401 || status === 403 || status === 408 || status === 429
+  }
 }
 
 /** A raw unary RPC over HTTP POST /api/<endpoint>. */
@@ -139,14 +332,22 @@ async function rpcRequest(attach: EnpoiAttach, cookie: string | undefined, endpo
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(new Error('rpc deadline')), RPC_TIMEOUT_MS)
   try {
-    const response = await fetch(target, {
-      method: 'POST',
-      cache: 'no-store',
-      headers: { 'content-type': 'application/json', ...(cookie === undefined ? {} : { cookie }) },
-      body,
-      signal: signal === undefined ? controller.signal : AbortSignal.any([signal, controller.signal]),
-    })
-    if (!response.ok) throw new EnpoiRpcError(endpoint, `http/${response.status}`, `transport failure for ${endpoint}: HTTP ${response.status}`)
+    let response: Response
+    try {
+      response = await fetch(target, {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'content-type': 'application/json', ...(cookie === undefined ? {} : { cookie }) },
+        body,
+        signal: signal === undefined ? controller.signal : AbortSignal.any([signal, controller.signal]),
+      })
+    } catch (error) {
+      throw new EnpoiTransportError(controller.signal.aborted ? `rpc deadline for ${endpoint}` : `transport failure for ${endpoint}: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+    }
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) cookies.delete(attach.baseUrl)
+      throw new EnpoiRpcError(endpoint, `http/${response.status}`, `transport failure for ${endpoint}: HTTP ${response.status}`)
+    }
     const full = (await response.json()) as { rpcId?: unknown; result?: { ok?: unknown; value?: unknown; error?: RpcFailure } }
     if (full.rpcId !== rpcId) throw new Error(`rpcId mismatch for ${endpoint}`)
     const result = full.result
@@ -365,7 +566,7 @@ export class EnpoiClient {
         await new Promise<void>(resolve => { setTimeout(resolve, delay) })
         if (this.closed) return
         try {
-          const fresh = resolveAttach()
+          const fresh = await resolveAttach()
           if (fresh !== undefined) this.attach = fresh
           if (this.attach.token !== undefined && this.attach.token !== '') {
             cookies.delete(this.attach.baseUrl)
@@ -404,8 +605,14 @@ async function openMuxSocket(attach: EnpoiAttach, cookie: string | undefined): P
   wsUrl.protocol = wsUrl.protocol === 'https:' ? 'wss:' : 'ws:'
   const socket = new WS(wsUrl.href, cookie === undefined ? {} : { headers: { cookie } })
   await new Promise<void>((resolve, reject) => {
-    const onOpen = (): void => { cleanup(); resolve() }
-    const onError = (error: Error): void => { cleanup(); reject(error) }
+    const timer = setTimeout(() => {
+      cleanup()
+      try { socket.terminate() } catch { /* already closed */ }
+      reject(new EnpoiTransportError(`websocket connect deadline for ${wsUrl.host}`))
+    }, MUX_CONNECT_TIMEOUT_MS)
+    timer.unref?.()
+    const onOpen = (): void => { clearTimeout(timer); cleanup(); resolve() }
+    const onError = (error: Error): void => { clearTimeout(timer); cleanup(); reject(new EnpoiTransportError(`websocket connect failed: ${error.message}`, { cause: error })) }
     const cleanup = (): void => { socket.off('open', onOpen); socket.off('error', onError) }
     socket.on('open', onOpen)
     socket.on('error', onError)

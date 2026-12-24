@@ -15,7 +15,7 @@
  * @module enpoi/admin
  */
 
-import { EnpoiClient, resolveAttach, type EnpoiAttach } from '../agent/enpoi-client.js'
+import { EnpoiClient, EnpoiTransportError, isRetryableEnpoiError, resolveAttach, resolveAttachSync, type EnpoiAttach } from '../agent/enpoi-client.js'
 import {
   CATALOG_VISIBILITY_ARTIFACT,
   documentCatalogVisibility,
@@ -42,12 +42,12 @@ export class HostUnavailableError extends Error {
 
 /** Whether an attach record exists (the Host URL is resolvable). */
 export function attachAvailable(): boolean {
-  return resolveAttach() !== undefined
+  return resolveAttachSync() !== undefined
 }
 
 /** The attach record, or undefined when no Host is configured. */
 export function currentAttach(): EnpoiAttach | undefined {
-  return resolveAttach()
+  return resolveAttachSync()
 }
 
 /**
@@ -60,13 +60,16 @@ export async function hostRpc<T>(method: string, args: Record<string, unknown> =
 }
 
 async function withClient<T>(run: (client: EnpoiClient) => Promise<T>): Promise<T> {
-  const attach = resolveAttach()
-  if (attach === undefined) throw new HostUnavailableError('no Enpoi Host attach record in this environment')
+  const attach = await resolveAttach()
+  if (attach === undefined) {
+    throw new EnpoiTransportError('Enpoi Host server not reachable — start it with `dsh service start` (or set ENPOI_HOST_URL)')
+  }
   let client: EnpoiClient
   try {
     client = await EnpoiClient.connect(attach)
-  } catch {
-    throw new HostUnavailableError('the Enpoi Host is not reachable')
+  } catch (error) {
+    if (isRetryableEnpoiError(error)) throw error
+    throw new HostUnavailableError('Enpoi Host server not reachable')
   }
   try {
     return await run(client)

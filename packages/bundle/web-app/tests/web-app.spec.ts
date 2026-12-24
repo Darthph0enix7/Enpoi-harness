@@ -1,5 +1,6 @@
 /** Web runtime dist ownership, advertised addresses, exposure warnings, and shell context. */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -11,12 +12,20 @@ import { webStatePath } from '../src/state.ts'
 
 let dist: string | undefined
 const originalResolve = internals.resolveDistIndex
+const originalReconcileMs = internals.attachStateReconcileMs
+const originalManagedEnv = process.env.DSH_WEB_MANAGED
+const originalExecPid = process.env.SYSTEMD_EXEC_PID
 const originalDshHome = process.env.DSH_HOME
 let home: string | undefined
 
 afterEach(() => {
   vi.restoreAllMocks()
   internals.resolveDistIndex = originalResolve
+  internals.attachStateReconcileMs = originalReconcileMs
+  if (originalManagedEnv === undefined) delete process.env.DSH_WEB_MANAGED
+  else process.env.DSH_WEB_MANAGED = originalManagedEnv
+  if (originalExecPid === undefined) delete process.env.SYSTEMD_EXEC_PID
+  else process.env.SYSTEMD_EXEC_PID = originalExecPid
   if (originalDshHome === undefined) delete process.env.DSH_HOME
   else process.env.DSH_HOME = originalDshHome
   if (home !== undefined) rmSync(home, { recursive: true, force: true })
@@ -40,9 +49,9 @@ function stageDist(): void {
 }
 
 /** Web carrier without a network listener; address formatting follows production. */
-function fakeHttpServer(host = '127.0.0.1', protocol: 'http:' | 'https:' = 'http:'): WebServer {
+function fakeHttpServer(host = '127.0.0.1', protocol: 'http:' | 'https:' = 'http:', port: number | null = 4567): WebServer {
   const server: Pick<WebServer, 'host' | 'port' | 'protocol' | 'getOrigin' | 'registerFallback' | 'renderIndex'> = {
-    host, port: 4567, protocol,
+    host, port: port === null ? undefined : port, protocol,
     getOrigin() { return `${protocol}//${bindUrlHost(host) ?? ''}:${String(this.port)}` },
     registerFallback: () => () => {},
     renderIndex: (html: string) => html,
@@ -56,7 +65,7 @@ interface BashContribution {
   resolve: () => Record<string, string>
 }
 
-function context(host = '127.0.0.1', protocol: 'http:' | 'https:' = 'http:'): Context {
+function context(host = '127.0.0.1', protocol: 'http:' | 'https:' = 'http:', port: number | null = 4567): Context {
   stageDist()
   if (home === undefined) {
     home = mkdtempSync(join(tmpdir(), 'dsh-web-app-home-'))
@@ -64,7 +73,7 @@ function context(host = '127.0.0.1', protocol: 'http:' | 'https:' = 'http:'): Co
   }
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
-  ctx.provide('webServer', fakeHttpServer(host, protocol))
+  ctx.provide('webServer', fakeHttpServer(host, protocol, port))
   return ctx
 }
 
@@ -232,5 +241,131 @@ describe('web-app runtime glue', () => {
 
   it('anchors the dist index on the frontend package manifest without requiring a built dist', () => {
     expect(originalResolve()).toMatch(/dist[/\\]index\.html$/)
+  })
+
+  it('rewrites a missing, corrupt, or dead-pid attach record while serving', async () => {
+    internals.attachStateReconcileMs = 20
+    const ctx = context()
+    ctx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, createLaunchEnvironmentSnapshot([{ source: 'process', values: {} }]))
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    ctx.on('webserver/entry-url', (baseUrl, entries) => {
+      entries.push({ label: 'dsh web', url: `${baseUrl}/?token=heal`, open: true })
+    })
+    apply(ctx, new Config({ printUrl: true, openBrowser: false, surfaceContext: false }))
+    const statePath = webStatePath(home)
+    await vi.waitFor(() => {
+      expect(existsSync(statePath)).toBe(true)
+      expect(log).toHaveBeenCalled()
+    })
+
+    rmSync(statePath)
+    await vi.waitFor(() => {
+      expect(existsSync(statePath)).toBe(true)
+      expect(JSON.parse(readFileSync(statePath, 'utf8'))).toMatchObject({ pid: process.pid, port: 4567 })
+    })
+
+    writeFileSync(statePath, 'not json')
+    await vi.waitFor(() => {
+      expect(JSON.parse(readFileSync(statePath, 'utf8'))).toMatchObject({ pid: process.pid })
+    })
+
+    const dead = spawnSync(process.execPath, ['-e', 'process.exit(0)'])
+    const deadPid = dead.pid
+    expect(typeof deadPid).toBe('number')
+    writeFileSync(statePath, JSON.stringify({
+      url: 'http://127.0.0.1:9999/?token=old', host: '127.0.0.1', port: 9999, pid: deadPid, startedAt: new Date(0).toISOString(),
+    }))
+    await vi.waitFor(() => {
+      expect(JSON.parse(readFileSync(statePath, 'utf8'))).toMatchObject({ pid: process.pid, port: 4567 })
+    })
+
+    // Disposal stops the timer: removing the record afterwards is not undone.
+    void ctx.fiber.dispose()
+    rmSync(statePath)
+    await new Promise((resolve) => { setTimeout(resolve, 80) })
+    expect(existsSync(statePath)).toBe(false)
+  })
+
+  it.skipIf(process.platform !== 'linux')('records the managed marker from the service environment', async () => {
+    process.env.SYSTEMD_EXEC_PID = String(process.pid)
+    const ctx = context()
+    ctx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, createLaunchEnvironmentSnapshot([{ source: 'process', values: {} }]))
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    ctx.on('webserver/entry-url', (baseUrl, entries) => {
+      entries.push({ label: 'dsh web', url: `${baseUrl}/?token=managed`, open: true })
+    })
+    apply(ctx, new Config({ printUrl: true, openBrowser: false, surfaceContext: false }))
+    const statePath = webStatePath(home)
+    await vi.waitFor(() => {
+      expect(JSON.parse(readFileSync(statePath, 'utf8'))).toMatchObject({ pid: process.pid, managed: true })
+    })
+  })
+
+  it('still serves when the attach state cannot be written', async () => {
+    home = mkdtempSync(join(tmpdir(), 'dsh-web-app-home-'))
+    writeFileSync(join(home, 'state'), 'not a directory')
+    const ctx = context()
+    ctx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, createLaunchEnvironmentSnapshot([{ source: 'process', values: {} }]))
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    ctx.on('webserver/entry-url', (baseUrl, entries) => {
+      entries.push({ label: 'dsh web', url: `${baseUrl}/?token=blocked`, open: true })
+    })
+    apply(ctx, new Config({ printUrl: true, openBrowser: false, surfaceContext: false }))
+    await vi.waitFor(() => { expect(log).toHaveBeenCalledWith('dsh web: http://127.0.0.1:4567/?token=blocked') })
+  })
+
+  it('skips the attach record when the server has no bound port yet', async () => {
+    const ctx = context('127.0.0.1', 'http:', null)
+    ctx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, createLaunchEnvironmentSnapshot([{ source: 'process', values: {} }]))
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    ctx.on('webserver/entry-url', (_baseUrl, entries) => {
+      entries.push({ label: 'dsh web', url: 'http://127.0.0.1:0/?token=unbound', open: true })
+    })
+    apply(ctx, new Config({ printUrl: true, openBrowser: false, surfaceContext: false }))
+    await vi.waitFor(() => { expect(log).toHaveBeenCalledWith('dsh web: http://127.0.0.1:0/?token=unbound') })
+    expect(existsSync(webStatePath(home))).toBe(false)
+  })
+
+  it('exit cleanup stops the timer and removes its own record', async () => {
+    internals.attachStateReconcileMs = 20
+    const ctx = context()
+    ctx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, createLaunchEnvironmentSnapshot([{ source: 'process', values: {} }]))
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    ctx.on('webserver/entry-url', (baseUrl, entries) => {
+      entries.push({ label: 'dsh web', url: `${baseUrl}/?token=exit`, open: true })
+    })
+    apply(ctx, new Config({ printUrl: true, openBrowser: false, surfaceContext: false }))
+    const statePath = webStatePath(home)
+    await vi.waitFor(() => {
+      expect(JSON.parse(readFileSync(statePath, 'utf8'))).toMatchObject({ pid: process.pid })
+    })
+    internals.cleanupAttachStateOnExit()
+    expect(existsSync(statePath)).toBe(false)
+    await new Promise((resolve) => { setTimeout(resolve, 80) })
+    expect(existsSync(statePath)).toBe(false)
+  })
+
+  it('leaves the state directory untouched on an idle reconcile tick', async () => {
+    internals.attachStateReconcileMs = 20
+    const ctx = context()
+    ctx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, createLaunchEnvironmentSnapshot([{ source: 'process', values: {} }]))
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    ctx.on('webserver/entry-url', (baseUrl, entries) => {
+      entries.push({ label: 'dsh web', url: `${baseUrl}/?token=idle`, open: true })
+    })
+    apply(ctx, new Config({ printUrl: true, openBrowser: false, surfaceContext: false }))
+    if (home === undefined) throw new Error('home not initialised')
+    const stateDir = join(home, 'state')
+    const statePath = webStatePath(home)
+    await vi.waitFor(() => {
+      expect(existsSync(statePath)).toBe(true)
+    })
+    await new Promise((resolve) => { setTimeout(resolve, 60) })
+    const beforeEntries = readdirSync(stateDir).sort()
+    const beforeMtime = statSync(stateDir).mtimeMs
+    await new Promise((resolve) => { setTimeout(resolve, 120) })
+    expect(readdirSync(stateDir).sort()).toEqual(beforeEntries)
+    expect(existsSync(`${statePath}.lock`)).toBe(false)
+    expect(statSync(stateDir).mtimeMs).toBe(beforeMtime)
   })
 })

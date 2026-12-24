@@ -126,6 +126,7 @@ import { markBoot } from '../utils/bootTrace.js'
 import type { EntrySlot } from './entry-slot.js'
 import { TERMINATION_SIGNALS, dieBySignal, type ExitRequest, type ExitRequestAnswer, type ProcessExitSeam, type TerminationSignal } from './process-exit.js'
 import { StartupOpenError, type ChannelStartup } from './channel/state.js'
+import { forgetAttachCache, isRetryableEnpoiError } from '../agent/enpoi-client.js'
 
 /**
  * Interactive TUI front door for DeepSeek Harness agents.
@@ -1607,6 +1608,8 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   let backendStart: Awaited<ReturnType<typeof openBackendStartup>> | undefined
   /** The startup session still opening (`deferBackendOpen`); the channel adopts it. */
   let backendStartup: Promise<{ readonly session: AgentSession; readonly history: readonly AgentEvent[] }> | undefined
+  /** Re-attempt the deferred startup after a Host-unavailable failure. */
+  let backendStartupRetry: (() => Promise<{ readonly session: AgentSession; readonly history: readonly AgentEvent[] }>) | undefined
   /** Once set, the channel's binding owns the session. */
   let backendStartupAdopted = false
   let backendFallbackNotice: string | undefined
@@ -1645,8 +1648,23 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       const backendModule = await loadBackend(backendChoice)
       if (deferBackendOpen) {
         const prepared = await prepareBackendStartup(ctx, backendModule, startupInput)
-        const startup = prepared.start().then(opened => ({ session: opened.session, history: opened.initialHistory }))
+        const startOnce = async (): Promise<{ readonly session: AgentSession; readonly history: readonly AgentEvent[] }> => {
+          try {
+            const opened = await prepared.start()
+            return { session: opened.session, history: opened.initialHistory }
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error)
+            if (isRetryableEnpoiError(error)) {
+              // Re-read the record and drop the cached launch cookie before the next attempt.
+              forgetAttachCache()
+              throw new StartupOpenError(reason, t('startup-host-start-hint'), { cause: error, retryable: true })
+            }
+            throw error
+          }
+        }
+        const startup = startOnce()
         backendStartup = startup
+        backendStartupRetry = startOnce
         // As for dshStartup above; the effect closes an unadopted session.
         startup.catch(() => undefined)
         ctx.effect(() => () => {
@@ -1845,7 +1863,10 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       sessionPrefs: backendStart.sessionPrefs,
       initialHistory: backendStart.initialHistory,
       resumeCommand: backendStart.resumeCommand,
-      ...(backendStartup === undefined ? {} : { startup: backendStartup }),
+      ...(backendStartup === undefined ? {} : {
+        startup: backendStartup,
+        ...(backendStartupRetry === undefined ? {} : { retryStartup: backendStartupRetry }),
+      }),
     }),
     // The in-process DSH kernel: a DSH placeholder until the row's session.
     ...(dshStartup === undefined ? {} : {

@@ -3,6 +3,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { basename, isAbsolute, join, resolve as resolvePath } from 'node:path'
 import { hostname, userInfo } from 'node:os'
 import { t, getLang, setLang, isLang, writeLangPref, readLangPref, subscribeLang, LANGS, type Lang } from '../i18n.js'
+import { refusesAtStartup, startupRefusalNotice } from '../startupNotice.js'
 import { checkForTuiUpdate } from '../update.js'
 import { installedHarnessReleaseVersion, installedKernelVersion } from '../dsh-adapter/contract.js'
 import { readThemePref } from '../themePrefs.js'
@@ -3487,10 +3488,17 @@ export function Chat({
   }
 
   /** Not-ready refusal (`ChannelUi.ready`) for paths that bypass the composer:
-   *  true, after a notice, when `name` (undefined: plain text) must wait. */
+   *  true, after a notice, when `name` (undefined: plain text) must wait. A
+   *  failed startup never claims it is still starting: it names the reason
+   *  (which carries the command that fixes it), including for session-opening
+   *  slash commands such as `/resume`. */
   const refusedAtStartup = (name: string | undefined): boolean => {
-    if (channel.ready !== false || (name !== undefined && isBootSafeCommand(name))) return false
-    channel.notify(t('startup-not-ready', { backend: kernelCurrentOption?.shortLabel ?? channel.backendCapabilities.backendId }), { color: 'warning', timeoutMs: 2500 })
+    if (!refusesAtStartup(name, channel.ready !== false, channel.startupFailure, isBootSafeCommand)) return false
+    const backend = kernelCurrentOption?.shortLabel ?? channel.backendCapabilities.backendId
+    const notice = startupRefusalNotice(backend, channel.startupFailure)
+    channel.notify(t(notice.key, notice.params), notice.key === 'startup-failed-notice'
+      ? { color: 'error', timeoutMs: 6000 }
+      : { color: 'warning', timeoutMs: 2500 })
     return true
   }
 

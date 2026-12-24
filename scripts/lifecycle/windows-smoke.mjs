@@ -965,6 +965,41 @@ async function main() {
     }
     console.log(`windows-smoke: direct-start metrics ${JSON.stringify(directMetrics)}`)
     console.log(`windows-smoke: supervisor gen ${String(baseline.generation)} child ${String(baseline.childPid)} healthy on :${String(port)}`)
+
+    // Attach record: present, self-heals after deletion, survives a second instance.
+    const recordPath = path.join(home, 'state', 'web-url.json')
+    const readRecord = () => readJsonFile(recordPath)
+    const waitForRecord = async (label, predicate, timeoutMs = 20_000) => {
+      const deadline = Date.now() + timeoutMs
+      let last
+      while (Date.now() < deadline) {
+        last = readRecord()
+        if (last !== undefined && predicate(last)) return last
+        await sleep(200)
+      }
+      throw new Error(`windows-smoke: ${label}: attach record did not match (last=${JSON.stringify(last)})`)
+    }
+    const recorded = await waitForRecord('initial record', record => record.pid === baseline.childPid)
+    if (recorded.port !== port) throw new Error(`windows-smoke: attach record port ${String(recorded.port)} != ${String(port)}`)
+    fs.rmSync(recordPath, { force: true })
+    await waitForRecord('record restored after deletion', record => record.pid === baseline.childPid && record.port === port)
+    console.log('windows-smoke: deleted attach record returned')
+
+    const active = readJsonFile(path.join(harness, 'active.json'))
+    const activeTree = path.join(harness, active?.dir ?? active?.version ?? 'current')
+    const secondPort = await findFreePort()
+    const second = spawn(node, [path.join(activeTree, 'apps', 'cli', 'lib', 'bin.js'), 'web', '--foreground', '--host', '127.0.0.1', '--port', String(secondPort), '--no-open'], {
+      cwd: tree, env, stdio: 'ignore', windowsHide: true,
+    })
+    try {
+      await waitForWebTimed(secondPort, 120_000)
+      await waitForRecord('record kept while second instance runs', record => record.pid === baseline.childPid && record.port === port)
+    } finally {
+      if (second.exitCode === null) killTree(second.pid)
+      await Promise.race([new Promise(resolve => second.once('exit', resolve)), sleep(5000)])
+    }
+    await waitForRecord('record survives second instance exit', record => record.pid === baseline.childPid && record.port === port)
+    console.log('windows-smoke: second instance start/stop preserved the first record')
     // Restart request through the engine CLI (writes state/restart.request).
     run('restart-request', node, [engine, 'restart-request', '--prefix', prefix, '--dsh-home', home], { env })
     const restartDeadline = Date.now() + 120_000
