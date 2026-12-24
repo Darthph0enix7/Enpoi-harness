@@ -16,7 +16,6 @@ var BlobStore = class {
   constructor(rootDir) {
     this.rootDir = rootDir;
   }
-  rootDir;
   async init() {
     await mkdir(this.rootDir, { recursive: true });
   }
@@ -71,7 +70,6 @@ var MutationManifest = class {
     this.filePath = filePath;
     this.ready = this.init();
   }
-  filePath;
   records = [];
   ready;
   async init() {
@@ -356,7 +354,6 @@ var RevertExecutor = class {
     this.opts = opts;
     this.ready = this.init();
   }
-  opts;
   wal = [];
   ready;
   async init() {
