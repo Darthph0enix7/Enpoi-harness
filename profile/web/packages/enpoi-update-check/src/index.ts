@@ -161,6 +161,9 @@ export function apply(ctx: Context, config: Config = {}): void {
       } else {
         ctx.logger.info(`enpoi-update-check: engine does not support --prepare (one-shot rung) — ${capability.reason ?? 'no reason recorded'}`)
       }
+    }).catch((error: unknown) => {
+      // An uncaught rejection here would end the whole host.
+      ctx.logger.warn(`enpoi-update-check: engine probe failed — ${errorText(error)}`)
     })
 
     // The status surface exists even when checks are disabled, so the operator

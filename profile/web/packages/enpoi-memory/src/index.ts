@@ -43,6 +43,10 @@ export function apply(ctx: Context, config: Partial<MemoryConfig> = {}): void {
   // Boot reconciliation (I10, doc 35 4.1): any crash-leftover tentative → orphaned.
   void pipeline.reconcileBoot().then(n => {
     if (n > 0) ctx.logger?.warn(`enpoi-memory: boot reconciled ${n} tentative claim(s) → orphaned_cancelled`)
+  }).catch((error: unknown) => {
+    // Housekeeping only: an uncaught rejection here would end the whole host.
+    // Leftover claims stay tentative until the next start.
+    ctx.logger?.warn(`enpoi-memory: boot reconciliation failed: ${error instanceof Error ? error.message : String(error)}`)
   })
 
   registerMemoryTools(ctx, db, pipeline, cfg)

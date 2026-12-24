@@ -2641,6 +2641,8 @@ function apply(ctx, config = {}) {
       } else {
         ctx.logger.info(`enpoi-update-check: engine does not support --prepare (one-shot rung) \u2014 ${capability.reason ?? "no reason recorded"}`);
       }
+    }).catch((error) => {
+      ctx.logger.warn(`enpoi-update-check: engine probe failed \u2014 ${errorText2(error)}`);
     });
     ctx.plugin(UpdateCheckService, { core, runs, hub });
     if (config.enabled !== false) {

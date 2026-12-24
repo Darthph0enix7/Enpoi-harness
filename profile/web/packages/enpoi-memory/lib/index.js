@@ -1262,6 +1262,8 @@ function apply(ctx, config = {}) {
   const pipeline = makePipeline(db, { factMaxChars: cfg.factMaxChars });
   void pipeline.reconcileBoot().then((n) => {
     if (n > 0) ctx.logger?.warn(`enpoi-memory: boot reconciled ${n} tentative claim(s) \u2192 orphaned_cancelled`);
+  }).catch((error) => {
+    ctx.logger?.warn(`enpoi-memory: boot reconciliation failed: ${error instanceof Error ? error.message : String(error)}`);
   });
   registerMemoryTools(ctx, db, pipeline, cfg);
   if (cfg.compactionFacts) ctx.effect(() => registerCompactionFacts(ctx, db, pipeline, cfg));
