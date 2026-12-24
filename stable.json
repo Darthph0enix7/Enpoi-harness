@@ -1,8 +1,21 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-24T07:15:49.948Z",
+  "generatedAt": "2026-12-24T12:03:45.087Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.78",
+      "commit": "a34e89f",
+      "releasedAt": "2026-12-24T10:34:57.000Z",
+      "notes": [
+        "test(release): do not probe the second smoke server again while it is still loading",
+        "test(windows): print server logs and crash records when a smoke start fails",
+        "fix(doctor): accept the attach record of the supervised web server on Windows",
+        "fix(jarvis): run script tools reliably and stop sessions of jobs a restart ended",
+        "feat(restart): let a session's owner refuse its continuation after a restart",
+        "ci(release): run Unix build preflight on enpoi/win-int"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.77",
       "commit": "904b013",
@@ -654,28 +667,6 @@
       "releasedAt": "2026-12-09T22:10:58.000Z",
       "notes": [
         "chore(catalog): map peer/* events, peer/answer @param"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.30",
-      "commit": "463f7e9",
-      "releasedAt": "2026-12-09T22:05:20.000Z",
-      "notes": [
-        "chore: peer/answer event JSDoc, regenerate catalogs",
-        "test(profile): give the whole-profile suite a loaded-host timeout",
-        "test(profile): select the real turn request and cover the new peer tools in seat policy",
-        "test(liveshare): wait for the viewer brand row after mount",
-        "test(forge-session): give the real loader composition more headroom",
-        "test(gateway): count pings without losing a burst in the liveness case",
-        "test(gateway): size the stream liveness cases for a loaded host",
-        "test(peer,cua): wait for common base and size the large-image PTC timeout",
-        "feat(ui): peer session badge, attribution, global ask routing, connections sessions",
-        "feat(peer): live session attribution, user-priority asks, connections session proxy",
-        "fix(subprocess,client): bootstrap fallback for env-less targets; green permissions mirror and layout test",
-        "fix(peer-bridge): valid boolean additionalProperties in peer_sysinfo output schema",
-        "docs(profile): correct disable-free-tier exit contract",
-        "perf(subprocess-local): direct-spawn Linux scope targets without the Node bootstrap",
-        "feat(peer): peer_find/peer_create caller tools; green profile test set"
       ]
     }
   ]
