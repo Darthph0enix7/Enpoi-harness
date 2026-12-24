@@ -178,12 +178,31 @@ function appendConversation(session: Session): void {
   )
   session.append('turn/start', { turn: 2 })
   session.append('step/start', { turn: 2, step: 1 })
+  const toolCallId = brandString<ToolCallId>('call')
+  session.append(
+    'assistant/message',
+    {
+      stream: [],
+      turn: 2,
+      step: 1,
+      message: createMessage({
+        role: 'assistant',
+        content: [{ type: 'tool-call', id: toolCallId, name: 'bash', arguments: '{}' }],
+        source: {
+          kind: 'model',
+          ...{ provider: 'mock', model: 'mock' },
+        },
+      }),
+    },
+    { surfaceOp: 'append' },
+  )
+  session.append('tool/call', { turn: 2, step: 1, callId: toolCallId, name: 'bash', arguments: '{}' })
   session.append(
     'tool/result',
     {
       turn: 2, step: 1,
       message: createToolResultMessage({
-        callId: brandString<ToolCallId>('call'),
+        callId: toolCallId,
         content: [{ type: 'text', text: 'tool output' }],
         isError: false,
       }),
@@ -229,6 +248,8 @@ function appendConversation(session: Session): void {
     }),
     { surfaceOp: 'append' },
   )
+  session.append('step/end', { turn: 2, step: 1 })
+  session.append('step/start', { turn: 2, step: 2 })
   session.append(
     'assistant/message',
     {
@@ -246,8 +267,6 @@ function appendConversation(session: Session): void {
     },
     { surfaceOp: 'append' },
   )
-  session.append('step/end', { turn: 2, step: 1 })
-  session.append('step/start', { turn: 2, step: 2 })
   session.append('assistant/attempt', {
     turn: 2,
     step: 2,
@@ -513,6 +532,7 @@ describe('model-relative reference budgets', () => {
       provider, id: model, name: model, context: { contextWindow: 200_001 },
     }))
     const target = ctx.sessions.create(brandString<SessionId>('target'))
+    target.append('turn/start', { turn: 1 })
     target.append('request/header', { header: { config: { provider: 'stale', model: 'stale' } }, reason: 'initial' })
     const agent = fakeAgent(target)
     agent.options.provider = 'seed'
@@ -1188,6 +1208,10 @@ describe('session reference discovery and preparation', () => {
     const target = ctx.sessions.create(brandString<SessionId>('target'))
     const source = ctx.sessions.create(brandString<SessionId>('source'))
     appendConversation(source)
+    source.append('step/end', { turn: 2, step: 2 })
+    source.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+    source.append('turn/start', { turn: 3 })
+    source.append('step/start', { turn: 3, step: 1 })
     source.append(
       'assistant/message',
       {
@@ -1290,6 +1314,8 @@ describe('session reference discovery and preparation', () => {
     target.append('user/message', context, { surfaceOp: 'append' })
     const before = target.deriveMessages()
 
+    source.append('turn/start', { turn: 1 })
+    source.append('step/start', { turn: 1, step: 1 })
     const later = source.append(
       'assistant/message',
       {
@@ -1307,6 +1333,8 @@ describe('session reference discovery and preparation', () => {
       },
       { surfaceOp: 'append' },
     )
+    source.append('step/end', { turn: 1, step: 1 })
+    source.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     source.append(
       'user/message',
       createUserMessage({

@@ -14,6 +14,7 @@ import type { ContextBreakdownProjection } from '@deepseek-ai/dsh-token-meter/cl
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { CompactionId } from '@deepseek-ai/dsh-compaction/types'
 import { contextBreakdownProjectionDefinition } from '../src/breakdown-projection.ts'
+import { appendCompactionSummary } from './lifecycle.ts'
 import {
   estimateContent,
   estimateMessage,
@@ -125,8 +126,7 @@ function appendSummaryMeter(ctx: Context, session: Session, start: SessionSeqTyp
   const startIdx = nodes.findIndex(node => node.seq === start)
   const endIdx = nodes.findIndex(node => node.seq === end)
   const shadowed = nodes.slice(startIdx, endIdx + 1)
-  session.append('compaction/summary', {
-    compactionId: brandString<CompactionId>('context-breakdown-summary'),
+  appendCompactionSummary(session, brandString<CompactionId>('context-breakdown-summary'), {
     summary: [{ type: 'text', text: 'summary' }],
     shadowedRange: { start, end },
     shadowedSeqs: shadowed.map(node => node.seq),
@@ -482,19 +482,21 @@ describe('contextBreakdown session projection', () => {
     expect(row.ver).toBe(8)
     expect(ctx.sessionProjections.viewCheckpoint(checkpoint).contextBreakdown).toEqual(projected(ctx, session))
     appendSummaryMeter(ctx, session, first, last)
-    const meter = session.snapshotEvents().at(-1)!
+    const events = session.snapshotEvents()
+    const start = events.findLast(event => event.type === 'compaction/start')!
+    const tail = events.filter(event => event.seq >= start.seq)
     const replacement = session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'summary' }], source: { kind: 'user' },
     }), { surfaceOp: { op: 'replace', startSeq: first, endSeq: last }, sourceEventSeqs: [first, last] })
     const restored = ctx.sessionProjections.restore(
-      checkpoint, [meter, replacement], SessionLogOffset(meter.seq), session.header, session.inheritedEventCount,
+      checkpoint, [...tail, replacement], SessionLogOffset(start.seq), session.header, session.inheritedEventCount,
     )
     expect(restored.snapshot.values.contextBreakdown).toEqual({ systemTokens: 5, toolsTokens: 0, messageTokens: 10 })
     const stale = { ...checkpoint, contextBreakdown: { ...row, ver: 2, val: { systemTokens: 1004, toolsTokens: 0, messageTokens: -989 } } }
     expect(ctx.sessionProjections.viewCheckpoint(stale).contextBreakdown).toBeUndefined()
     expect(ctx.sessionProjections.restoreFloor(stale)).toBe(0)
     expect(() => ctx.sessionProjections.restore(
-      stale, [meter, replacement], SessionLogOffset(meter.seq), session.header, session.inheritedEventCount,
+      stale, [...tail, replacement], SessionLogOffset(start.seq), session.header, session.inheritedEventCount,
     )).toThrow('re-read from seq 0')
     const replayed = ctx.sessionProjections.restore(
       stale, session.snapshotEvents(), SessionLogOffset(0), session.header, session.inheritedEventCount,

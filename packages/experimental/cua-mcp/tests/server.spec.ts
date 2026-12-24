@@ -3,7 +3,7 @@ import { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { CuaPrograms } from '@deepseek-ai/dsh-cua'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import { Session, type SessionId } from '@deepseek-ai/dsh-session'
 import type { ToolBatchInput, ToolBatchResult } from '@deepseek-ai/dsh-tools'
 import type { AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions'
 import { Client, InMemoryTransport, type CallToolResult } from '@modelcontextprotocol/client'
@@ -61,8 +61,8 @@ interface SetupOptions {
 function fixture(options: SetupOptions = {}) {
   const ctx = new Context()
   let active: AbortController | undefined
-  const members: Pick<Agent, 'id' | 'ctx' | 'runMaintenance' | 'cancel' | 'whenIdle'> = {
-    id: brandString<SessionId>('cua-mcp-fake'), ctx: new Context(),
+  const members: Pick<Agent, 'id' | 'ctx' | 'session' | 'runMaintenance' | 'cancel' | 'whenIdle'> = {
+    id: brandString<SessionId>('cua-mcp-fake'), ctx: new Context(), session: Session.create(brandString<SessionId>('cua-mcp-fake')),
     runMaintenance: async (task) => {
       const controller = new AbortController()
       active = controller

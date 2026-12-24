@@ -181,6 +181,7 @@ export async function createCuaMcpServer(ctx: Context, options: CuaMcpServerOpti
     createConsentAnswerer(options.consent, candidate => candidate === agent, elicitation))
 
   let calls = 0
+  let turns = 0
   let queue: Promise<unknown> = Promise.resolve()
   const serialize = <T>(run: () => Promise<T>): Promise<T> => {
     const next = queue.then(run, run)
@@ -216,12 +217,20 @@ export async function createCuaMcpServer(ctx: Context, options: CuaMcpServerOpti
       // calls, to settle before the Agent's scope and Session close.
       const response = await agent.runMaintenance(async (maintenance) => {
         const operation = AbortSignal.any([signal, maintenance])
-        const batch = await ctx.agents.withInitiator(agent, () => ctx.tools.execute({
-          calls: [{
-            type: 'tool-call', id: brandString<ToolCallId>(`cua-mcp-${String(++calls)}`), name: PROGRAM_TOOL, arguments: JSON.stringify(args),
-          }],
-          agent, signal: operation,
-        }))
+        // Nested program calls are recorded in the Session log, which accepts them only inside a turn.
+        const turn = ++turns
+        agent.session.append('turn/start', { turn })
+        let batch: Awaited<ReturnType<typeof ctx.tools.execute>>
+        try {
+          batch = await ctx.agents.withInitiator(agent, () => ctx.tools.execute({
+            calls: [{
+              type: 'tool-call', id: brandString<ToolCallId>(`cua-mcp-${String(++calls)}`), name: PROGRAM_TOOL, arguments: JSON.stringify(args),
+            }],
+            agent, signal: operation,
+          }))
+        } finally {
+          agent.session.append('turn/end', { turn, reason: { kind: operation.aborted ? 'interrupted' : 'completed' } })
+        }
         const outcome = batch.results[0]
         if (outcome === undefined) throw new Error(`The tool executor settled without a ${PROGRAM_TOOL} result`)
         const result = await projectToolResult(outcome.result, batch.additionalContexts, {

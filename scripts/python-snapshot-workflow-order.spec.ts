@@ -1,7 +1,7 @@
 import { getEventListeners } from 'node:events'
 import { Context } from '@deepseek-ai/cordis'
 import { agentEvents, type Agent, type PreStepDecision } from '@deepseek-ai/dsh-agent'
-import { createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm/types'
 import SessionStore, { type SessionId } from '@deepseek-ai/dsh-session'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -124,11 +124,19 @@ describe('advanced Python snapshot workflow ordering', () => {
     h.parent.append('turn/start', { turn: 1 })
     h.parent.append('step/start', { turn: 1, step: 1 })
     const callId = brandString<ToolCallId>('direct-child')
+    h.parent.append('assistant/message', {
+      turn: 1, step: 1, stream: [],
+      message: createAssistantMessage({
+        content: [{ type: 'tool-call', id: callId, name: 'subagent', arguments: '{}' }],
+        source: { provider: 'fixture', model: 'fixture' },
+      }),
+    }, { surfaceOp: 'append' })
     h.parent.append('tool/call', { turn: 1, step: 1, callId, name: 'subagent', arguments: '{}' })
     const result = h.parent.append('tool/result', {
       turn: 1, step: 1,
       message: createToolResultMessage({ callId, content: [{ type: 'text', text: 'started subagent child' }], isError: false }),
     }, { surfaceOp: 'append' })
+    h.parent.append('step/end', { turn: 1, step: 1 })
     h.parent.append('step/start', { turn: 1, step: 2 })
     await Promise.resolve()
     expect(h.next).not.toHaveBeenCalled()

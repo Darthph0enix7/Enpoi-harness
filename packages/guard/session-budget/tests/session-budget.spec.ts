@@ -1,13 +1,32 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { ToolCallId } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, type ToolCallId } from '@deepseek-ai/dsh-llm'
 import SessionStore, { type Session } from '@deepseek-ai/dsh-session'
 import SessionBudgetService from '@deepseek-ai/dsh-session-budget'
 
 function call(session: Session, id: string): void {
+  const events = session.snapshotEvents()
+  const openTurn = events.findLast(event => event.type === 'turn/start')
+  const closedTurn = events.findLast(event => event.type === 'turn/end')
+  if (openTurn?.type !== 'turn/start' || (closedTurn !== undefined && closedTurn.seq > openTurn.seq)) {
+    session.append('turn/start', { turn: 1 })
+  }
+  const openStep = events.findLast(event => event.type === 'step/start')
+  const closedStep = events.findLast(event => event.type === 'step/end')
+  if (openStep?.type !== 'step/start' || (closedStep !== undefined && closedStep.seq > openStep.seq)) {
+    session.append('step/start', { turn: 1, step: 1 })
+  }
+  const callId = brandString<ToolCallId>(id)
+  session.append('assistant/message', {
+    turn: 1, step: 1, stream: [],
+    message: createAssistantMessage({
+      content: [{ type: 'tool-call', id: callId, name: 'echo', arguments: '{}' }],
+      source: { provider: 'fixture', model: 'budget' },
+    }),
+  }, { surfaceOp: 'append' })
   session.append('tool/call', {
-    turn: 1, step: 1, callId: brandString<ToolCallId>(id), name: 'echo', arguments: '{}',
+    turn: 1, step: 1, callId, name: 'echo', arguments: '{}',
   })
 }
 

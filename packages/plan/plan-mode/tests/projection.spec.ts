@@ -76,13 +76,13 @@ describe('plan projection unit', () => {
     expect(bench.values().plan).toEqual({ active: false, pending: true })
     settlePlanCommand(bench.session, commandId, 'success')
     expect(bench.values().plan).toEqual({ active: false, pending: true })
-    commitPlanMode(bench.session, true, 0)
+    commitPlanMode(bench.session, true, 1)
     expect(bench.values().plan).toEqual({ active: true, pending: false })
   })
 
   it('drops a plan selection when its command settles with an error', async () => {
     const bench = await harness(true)
-    commitPlanMode(bench.session, true, 0)
+    commitPlanMode(bench.session, true, 1)
     const commandId = runPlanCommand(bench.session, 'off', 0)
     expect(bench.values().plan).toEqual({ active: true, pending: true })
     settlePlanCommand(bench.session, commandId, 'error')
@@ -91,7 +91,7 @@ describe('plan projection unit', () => {
 
   it('folds `off` args and non-plan commands correctly, and a matching selection is not pending', async () => {
     const bench = await harness(true)
-    commitPlanMode(bench.session, true, 0)
+    commitPlanMode(bench.session, true, 1)
     // Another command's record never touches plan state.
     bench.session.append('command/run', {
       commandId: brandString<CommandId>('other-1'), name: 'compact', args: '', source: { kind: 'user' },
@@ -104,7 +104,7 @@ describe('plan projection unit', () => {
     expect(bench.values().plan).toEqual({ active: true, pending: false })
     runPlanCommand(bench.session, ' off', 1)
     expect(bench.values().plan).toEqual({ active: true, pending: true })
-    commitPlanMode(bench.session, false, 1)
+    commitPlanMode(bench.session, false, 2)
     expect(bench.values().plan).toEqual({ active: false, pending: false })
     // Selecting the already-committed state folds to not-pending (net zero).
     runPlanCommand(bench.session, 'off', 2)
@@ -120,11 +120,11 @@ describe('plan projection unit', () => {
   it('records that plan mode was entered and keeps the record after leaving', async () => {
     const bench = await harness(true)
     expect(bench.ctx.sessionProjections.checkpoint(bench.session).plan?.val).toMatchObject({ entered: false })
-    commitPlanMode(bench.session, false, 0)
+    commitPlanMode(bench.session, false, 1)
     expect(bench.ctx.sessionProjections.checkpoint(bench.session).plan?.val).toMatchObject({ entered: false })
-    commitPlanMode(bench.session, true, 1)
+    commitPlanMode(bench.session, true, 2)
     expect(bench.ctx.sessionProjections.checkpoint(bench.session).plan?.val).toMatchObject({ active: true, entered: true })
-    commitPlanMode(bench.session, false, 2)
+    commitPlanMode(bench.session, false, 3)
     expect(bench.ctx.sessionProjections.checkpoint(bench.session).plan?.val).toMatchObject({ active: false, entered: true })
   })
 

@@ -64,11 +64,20 @@ describe('measurement recovery facts', () => {
 
   it('keeps unrelated projections and checkpoints available for invalid measurement history', async () => {
     const ctx = await harness()
-    const session = ctx.sessions.create()
+    // An assistant message without its step/start is restored/legacy material;
+    // a live append cannot produce it, so seed it and then append valid events.
+    const invalid = Session.create(brandString<SessionId>('measurement-invalid-seed'))
+    invalid.append('assistant/message', {
+      turn: 1, step: 1, stream: [], usage: { inputTokens: 1000, outputTokens: 10 },
+      message: createAssistantMessage({ content: [{ type: 'text', text: 'answer' }], source: { provider: 'test', model: 'test' } }),
+    }, { surfaceOp: 'append' })
+    const session = ctx.sessions.create(brandString<SessionId>('measurement-invalid'), { seed: invalid.snapshotEvents() })
     const changed: string[] = []
     ctx.sessionProjections.onChanged((_session, key) => { changed.push(key) })
+    session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
     session.append('assistant/message', {
-      turn: 1, step: 1, stream: [], usage: { inputTokens: 1000, outputTokens: 10 },
+      turn: 1, step: 1, stream: [], usage: { inputTokens: 2000, outputTokens: 20 },
       message: createAssistantMessage({ content: [{ type: 'text', text: 'answer' }], source: { provider: 'test', model: 'test' } }),
     }, { surfaceOp: 'append' })
     expect(changed).toContain('tokenUsage')
@@ -79,6 +88,9 @@ describe('measurement recovery facts', () => {
       session.header, session.inheritedEventCount,
     )).not.toThrow()
     expect(() => ctx.tokenMeter.measure(session)).toThrow('no matching step/start event')
+    session.append('step/end', { turn: 1, step: 1 })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    session.append('turn/start', { turn: 2 })
     session.append('step/start', { turn: 2, step: 1 })
     expect(() => ctx.sessionProjections.checkpoint(session)).not.toThrow()
     expect(() => ctx.tokenMeter.measure(session)).toThrow('no matching step/start event')
@@ -102,6 +114,7 @@ describe('measurement recovery facts', () => {
   it('keeps stream decode errors local to measurement with their original error type', async () => {
     const ctx = await harness()
     const session = ctx.sessions.create()
+    session.append('turn/start', { turn: 1 })
     session.append('step/start', { turn: 1, step: 1 })
     session.append('request/header', { reason: 'initial', header: { config: { provider: 'test', model: 'test' } } })
     const data: unknown = {

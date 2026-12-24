@@ -42,6 +42,15 @@ function end(session: Session, turn: number): readonly SessionEvent[] {
     session.append('turn/end', { turn, reason: { kind: 'completed' } })]
 }
 
+/** Append completed turns 1..turn so a seeded history ends at the requested turn. */
+function endThrough(session: Session, turn: number): readonly SessionEvent[] {
+  const events: SessionEvent[] = []
+  for (let current = 1; current <= turn; current++) {
+    events.push(...end(session, current))
+  }
+  return events
+}
+
 async function nextFrame(iterator: AsyncIterator<SessionReadFrame>): Promise<SessionReadFrame> {
   const result = await iterator.next()
   if (result.done) throw new Error('reading stream ended')
@@ -63,7 +72,7 @@ async function baseline(service: SessionStatusService): Promise<readonly Session
 
 it('raises no reminder for history recorded before the service started', async () => {
   const { ctx, service } = await harness((context) => {
-    end(context.sessions.create(SessionId('history')), 7)
+    endThrough(context.sessions.create(SessionId('history')), 7)
   })
   expect(await baseline(service)).toEqual([])
   end(ctx.sessions.get(SessionId('history'))!, 8)
@@ -72,7 +81,7 @@ it('raises no reminder for history recorded before the service started', async (
 
 it('raises no reminder for a Session restored from stored history', async () => {
   const { ctx, service } = await harness()
-  ctx.sessions.create(SessionId('restored'), { seed: end(Session.create(SessionId('seed')), 7) })
+  ctx.sessions.create(SessionId('restored'), { seed: endThrough(Session.create(SessionId('seed')), 7) })
   expect(await baseline(service)).toEqual([])
 })
 

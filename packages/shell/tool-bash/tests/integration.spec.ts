@@ -123,6 +123,9 @@ describe('bash tool through the agent loop', () => {
       }
       await ctx.plugin(BashBindingRuntime)
       await agent.ctx.plugin(PtcToolExecutor)
+      // A live tool batch runs inside the open turn and step the agent loop owns.
+      agent.session.append('turn/start', { turn: 1 })
+      agent.session.append('step/start', { turn: 1, step: 1 })
       const result = await executeModelToolFixture(ctx, {
         callId: brandString<ToolCallId>('nested-shell-root'), agent, signal: new AbortController().signal, name: 'run_code',
         arguments: { code: 'return await tools.bash({ command: "pwd", description: "Print launch directory" })', description: 'Inspect current directory' },

@@ -465,8 +465,8 @@ describe('forgeSession polls after commands', () => {
 
     // A turn without a tool result changed nothing on the code host.
     await pause(5)
-    session.append('turn/start', { turn: 90 })
-    session.append('turn/end', { turn: 90, reason: { kind: 'completed' } })
+    session.append('turn/start', { turn: 4 })
+    session.append('turn/end', { turn: 4, reason: { kind: 'completed' } })
     await pause(20)
     expect(provider.fetches).toEqual([[1], [1]])
   })

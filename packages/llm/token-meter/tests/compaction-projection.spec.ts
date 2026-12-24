@@ -6,8 +6,9 @@ import { Context } from '@deepseek-ai/cordis'
 import { CompactionId } from '@deepseek-ai/dsh-compaction'
 import type { CommandId } from '@deepseek-ai/dsh-commands'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
-import type { Session } from '@deepseek-ai/dsh-session'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import SessionStore, { Session } from '@deepseek-ai/dsh-session'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import type { ContextCompactionsProjection } from '@deepseek-ai/dsh-token-meter/client'
@@ -48,10 +49,11 @@ interface CompactionFacts {
 
 /** Append one complete or truncated compaction lifecycle in the backend's order. */
 function appendCompaction(session: Session, facts: CompactionFacts): void {
+  const source = facts.manual === true ? { sourceCommandId: MANUAL } : {}
   session.append('compaction/start', {
     compactionId: CompactionId(facts.id),
     turn: null,
-    ...(facts.manual === true ? { sourceCommandId: MANUAL } : {}),
+    ...source,
   })
   if (facts.shadowedNodes !== undefined || facts.provider !== undefined) {
     // The append surface enforces the loader's rule that a shadow span names an
@@ -65,6 +67,7 @@ function appendCompaction(session: Session, facts: CompactionFacts): void {
     if (shadowedSeqs.length === 0) throw new Error('a summarizing compaction needs a shadow span')
     session.append('compaction/summary', {
       compactionId: CompactionId(facts.id),
+      ...source,
       summary: [{ type: 'text', text: 'checkpoint' }],
       shadowedRange: { start: shadowedSeqs[0]!, end: shadowedSeqs.at(-1)! },
       shadowedSeqs,
@@ -80,6 +83,7 @@ function appendCompaction(session: Session, facts: CompactionFacts): void {
     session.append('compaction/end', {
       compactionId: CompactionId(facts.id),
       turn: null,
+      ...source,
       ...(facts.error === undefined ? {} : { error: facts.error }),
     })
   }
@@ -165,6 +169,7 @@ describe('contextCompactions session projection', () => {
 
   it('holds the in-flight compaction without publishing it', async () => {
     const { ctx, session } = await harness()
+    session.append('turn/start', { turn: 1 })
     session.append('compaction/start', { compactionId: CompactionId('c1'), turn: 1 })
     const shadowedSeqs = [0, 1].map(index => session.append(
       'user/message',
@@ -190,6 +195,9 @@ describe('contextCompactions session projection', () => {
       createUserMessage({ content: [{ type: 'text', text: `mechanical ${String(index)}` }], source: { kind: 'user' } }),
       { surfaceOp: 'append' },
     ).seq)
+    session.append('compaction/start', {
+      compactionId: CompactionId('c1'), turn: null, sourceCommandId: MANUAL,
+    })
     session.append('compaction/summary', {
       compactionId: CompactionId('c1'),
       sourceCommandId: MANUAL,
@@ -202,7 +210,9 @@ describe('contextCompactions session projection', () => {
       summarizationFailure: { code: 'PROVIDER_DOWN', message: 'provider down' },
     })
     expect(projected(ctx, session).count).toBe(0)
-    session.append('compaction/end', { compactionId: CompactionId('c1'), turn: null })
+    session.append('compaction/end', {
+      compactionId: CompactionId('c1'), turn: null, sourceCommandId: MANUAL,
+    })
     expect(projected(ctx, session)).toMatchObject({
       count: 1,
       mechanicalCount: 1,
@@ -241,7 +251,10 @@ describe('contextCompactions session projection', () => {
   })
 
   it('drops a success end that produced no summary without counting it', async () => {
-    const { ctx, session } = await harness()
+    const { ctx } = await harness()
+    // A success end without a summary and a stray end are not valid live logs;
+    // a detached Session carries the restored/legacy shape the fold must tolerate.
+    const session = Session.create(brandString<SessionId>('compaction-no-summary'))
     session.append('compaction/start', { compactionId: CompactionId('c1'), turn: 1 })
     session.append('compaction/end', { compactionId: CompactionId('c1'), turn: 1 })
     expect(projected(ctx, session)).toEqual({ count: 0, mechanicalCount: 0, failedCount: 0 })
@@ -254,8 +267,10 @@ describe('contextCompactions session projection', () => {
     const { session } = await harness()
     let state = contextCompactionsProjectionDefinition.init()
     const before = contextCompactionsProjectionDefinition.wire.view(state)
+    session.append('turn/start', { turn: 1 })
     session.append('compaction/start', { compactionId: CompactionId('c1'), turn: 1 })
-    state = contextCompactionsProjectionDefinition.apply(state, session.snapshotEvents()[0]!)
+    const start = session.snapshotEvents().find(event => event.type === 'compaction/start')!
+    state = contextCompactionsProjectionDefinition.apply(state, start)
     expect(contextCompactionsProjectionDefinition.wire.view(state)).toBe(before)
     const node = session.append(
       'user/message',

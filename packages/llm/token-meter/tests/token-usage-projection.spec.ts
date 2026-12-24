@@ -12,6 +12,7 @@ import type { RetryId } from '@deepseek-ai/dsh-llm-retry/types'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 import type { CompactionId } from '@deepseek-ai/dsh-compaction/types'
 import { contextPressureProjectionDefinition } from '../src/usage-projection.ts'
+import { appendCompactionSummary } from './lifecycle.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -38,19 +39,21 @@ async function harness(): Promise<{
   return { ctx, session: ctx.sessions.create(), meterFiber }
 }
 
-const openTurn = new WeakMap<Session, number>()
-
 /**
  * Open `step` under `turn`, opening the turn first when it is new. The append
  * surface enforces the loader's lifecycle relationships, so a step-owned event
  * cannot appear before its turn and step exist.
  */
 function startStep(session: Session, turn: number, step: number): void {
-  const current = openTurn.get(session)
-  if (current !== turn) {
-    if (current !== undefined) session.append('turn/end', { turn: current, reason: { kind: 'completed' } })
+  const events = session.snapshotEvents()
+  const lastStart = events.findLast(event => event.type === 'turn/start')
+  const lastEnd = events.findLast(event => event.type === 'turn/end')
+  const open = lastStart?.type === 'turn/start' && (lastEnd === undefined || lastStart.seq > lastEnd.seq)
+    ? lastStart.data.turn
+    : undefined
+  if (open !== turn) {
+    if (open !== undefined) session.append('turn/end', { turn: open, reason: { kind: 'completed' } })
     session.append('turn/start', { turn })
-    openTurn.set(session, turn)
   }
   session.append('step/start', { turn, step })
 }
@@ -104,8 +107,7 @@ function appendSummaryMeter(ctx: Context, session: Session, start: SessionSeq, e
   const startIdx = nodes.findIndex(node => node.seq === start)
   const endIdx = nodes.findIndex(node => node.seq === end)
   const shadowed = nodes.slice(startIdx, endIdx + 1)
-  session.append('compaction/summary', {
-    compactionId: brandString<CompactionId>('token-usage-summary'),
+  appendCompactionSummary(session, brandString<CompactionId>('token-usage-summary'), {
     summary: [{ type: 'text', text: 'summary' }],
     shadowedRange: { start, end },
     shadowedSeqs: shadowed.map(node => node.seq),
@@ -119,8 +121,25 @@ describe('tokenUsage session projection', () => {
   it('serves zero buckets without usage samples', async () => {
     const { ctx, session } = await harness()
     expect(projected(ctx, session)).toEqual(ZERO)
+    const retryId = brandString<RetryId>('token-meter-no-usage-retry')
+    startStep(session, 1, 1)
+    session.append('request/header', {
+      reason: 'initial', header: { config: { provider: 'mock', model: 'mock' } },
+    })
+    session.append('llm/retry', {
+      retryId,
+      turn: 1,
+      step: 1,
+      provider: 'mock',
+      mode: 'normal',
+      policyKey: 'test',
+      retry: 1,
+      maxRetries: 1,
+      delayMs: 0,
+      failure: { code: 'RATE_LIMIT', message: 'busy', status: 429 },
+    })
     session.append('llm/retry-started', {
-      retryId: brandString<RetryId>('token-meter-no-usage-retry'),
+      retryId,
       turn: 1,
       step: 1,
       retry: 1,
@@ -181,6 +200,9 @@ describe('tokenUsage session projection', () => {
     const { ctx, session } = await harness()
     const retryId = brandString<RetryId>('token-meter-retry')
     startStep(session, 1, 1)
+    session.append('request/header', {
+      reason: 'initial', header: { config: { provider: 'mock', model: 'mock' } },
+    })
     usageChunk(session, {
       inputTokens: 10,
       outputTokens: 2,
@@ -373,8 +395,10 @@ describe('backgroundUsage session projection', () => {
     const { ctx, session } = await harness()
     startStep(session, 1, 1)
     const question = appendUser(session, 'a question to compact')
+    const compactionId = brandString<CompactionId>('background-summary')
+    session.append('compaction/start', { compactionId, turn: 1 })
     session.append('compaction/summary', {
-      compactionId: brandString<CompactionId>('background-summary'),
+      compactionId,
       summary: [{ type: 'text', text: 'summary' }],
       shadowedRange: { start: question, end: question },
       shadowedSeqs: [question],
@@ -383,6 +407,7 @@ describe('backgroundUsage session projection', () => {
       model: 'mock',
       usage: { inputTokens: 40, outputTokens: 10, cacheReadTokens: 60, cacheWriteTokens: 2 },
     })
+    session.append('compaction/end', { compactionId, turn: 1 })
     expect(background(ctx, session)).toMatchObject({
       uncachedInputTokens: 40, outputTokens: 10, cacheReadTokens: 60, cacheWriteTokens: 2, calls: 1,
       sources: { 'compaction-summary': { calls: 1, outputTokens: 10 } },
@@ -548,6 +573,7 @@ describe('contextPressure session projection', () => {
 
   it('carries the sample forward over surface growth and a compaction', async () => {
     const { ctx, session } = await harness()
+    session.append('turn/start', { turn: 1 })
     recordContext(session, 'large', 128_000)
     const question = appendUser(session, 'a first question worth a few tokens')
     startStep(session, 1, 1)
@@ -671,6 +697,7 @@ describe('contextPressure session projection', () => {
 
   it('clamps a projection that heuristic error drove below zero', async () => {
     const { ctx, session } = await harness()
+    session.append('turn/start', { turn: 1 })
     recordContext(session, 'large', 128_000)
     const question = appendUser(session, 'a question long enough to outprice the sample'.repeat(4))
     startStep(session, 1, 1)

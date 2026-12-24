@@ -20,7 +20,7 @@ import type { LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment/types'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
-import type { SessionId, SessionEvent } from '@deepseek-ai/dsh-session'
+import { SessionSeq, type SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import Storage from '@deepseek-ai/dsh-storage'
 import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
 import * as StorageJson from '@deepseek-ai/dsh-storage-json'
@@ -825,11 +825,17 @@ describe('turn.complete reasons and sessions the bridge did not follow from the 
     expect(lines()[1]).toMatch(/^ends-mod: turn.complete 2 aborted aborted=true answer="(partial)?" usage=/)
     expect(lines()[2]).toMatch(/^ends-mod: turn.complete 3 error aborted=false/)
 
-    // A fold for a turn the bridge never saw open, and an event for a session no agent owns.
-    agent.session.append('turn/end', { turn: 9, reason: { kind: 'completed' } })
+    // A fold for a turn the bridge never saw open (seeded open turn), and an event for a session no agent owns.
+    const resumed = await h.ctx.agentLoop.createAgent(h.ctx, {
+      sessionId: brandString<SessionId>('ends-resumed'),
+      agentOptions: { provider: 'mock', model: 'mock' },
+      seed: [{ type: 'turn/start', seq: SessionSeq(0), time: 0, data: { turn: 9 } }],
+    })
+    resumed.agent.session.append('turn/end', { turn: 9, reason: { kind: 'completed' } })
     await waitFor(() => lines().length === 4)
     expect(lines()[3]).toBe('ends-mod: turn.complete 9 answer aborted=false answer="" usage=none')
     const orphan = h.ctx.sessions.create(brandString<SessionId>('orphan'))
+    orphan.append('turn/start', { turn: 1 })
     orphan.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(lines()).toHaveLength(4)
@@ -842,12 +848,23 @@ describe('turn.complete reasons and sessions the bridge did not follow from the 
       }
     `)
     const h = await harness([mod], new MockAdapter([]))
-    const handle = await h.ctx.agentLoop.createAgent(h.ctx, { sessionId: brandString<SessionId>('ends'), agentOptions: { provider: 'mock', model: 'mock' } })
-    // An assistant message outside any turn the bridge follows is left alone.
-    handle.agent.session.append('assistant/message', {
-      turn: 0, step: 0, stream: [],
-      message: createAssistantMessage({ content: [{ type: 'text', text: 'stray' }], source: { provider: 'mock', model: 'mock' } }),
-    }, { surfaceOp: 'append' })
+    const handle = await h.ctx.agentLoop.createAgent(h.ctx, {
+      sessionId: brandString<SessionId>('ends'),
+      agentOptions: { provider: 'mock', model: 'mock' },
+      // A seeded assistant message outside any turn the bridge saw open is left alone.
+      seed: [
+        { type: 'turn/start', seq: SessionSeq(0), time: 0, data: { turn: 1 } },
+        { type: 'step/start', seq: SessionSeq(1), time: 0, data: { turn: 1, step: 1 } },
+        {
+          type: 'assistant/message', seq: SessionSeq(2), time: 0,
+          data: {
+            turn: 1, step: 1, stream: [],
+            message: createAssistantMessage({ content: [{ type: 'text', text: 'stray' }], source: { provider: 'mock', model: 'mock' } }),
+          },
+          surfaceOp: 'append',
+        },
+      ],
+    })
     await handle.dispose()
     await waitFor(() => h.info.mock.calls.some(call => call[0] === 'end-mod: ended ends other'))
   })

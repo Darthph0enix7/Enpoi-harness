@@ -526,12 +526,12 @@ describe('headless runner', () => {
         const setupMessage = {
           role: 'user', content: [{ type: 'text', text: 'setup' }], source: { kind: 'user' }, id: brandString<MessageId>('setup'),
         } satisfies UserMessage
-        appendTurn(session, 0, setupMessage, 'pre-task noise', true)
+        appendTurn(session, 1, setupMessage, 'pre-task noise', true)
       },
       async afterPrompt(session, message) {
         await Promise.resolve()
-        appendTurn(session, 1, message, '', true)
-        appendTurn(session, 2, message, 'final answer', true)
+        appendTurn(session, 2, message, '', true)
+        appendTurn(session, 3, message, 'final answer', true)
       },
     })
     const result = await test.run()
@@ -857,7 +857,7 @@ describe('headless runner', () => {
 
   it('resumes the persisted Session when the query finds it', async () => {
     const test = await bench({
-      afterPrompt(session, message) { appendTurn(session, 1, message, 'resumed answer', true) },
+      afterPrompt(session, message) { appendTurn(session, 2, message, 'resumed answer', true) },
     }, {
       sessionId: 'session-exact',
       observe: () => Promise.resolve({
@@ -870,7 +870,7 @@ describe('headless runner', () => {
     const history = {
       role: 'user', content: [{ type: 'text', text: 'earlier' }], source: { kind: 'user' }, id: brandString<MessageId>('history'),
     } satisfies UserMessage
-    appendTurn(session, 0, history, 'earlier answer', true)
+    appendTurn(session, 1, history, 'earlier answer', true)
     const before = session.seq
     expect(await test.run()).toMatchObject({ code: 0, out: 'resumed answer\n', err: '' })
     expect(session.seq).toBeGreaterThan(before)
@@ -1078,7 +1078,7 @@ describe('headless runner', () => {
         const history = {
           role: 'user', content: [{ type: 'text', text: 'earlier' }], source: { kind: 'user' }, id: brandString<MessageId>('history'),
         } satisfies UserMessage
-        appendTurn(session, 0, history, 'earlier answer', true)
+        appendTurn(session, 1, history, 'earlier answer', true)
         selectPreset(session, 'minimal')
       },
       afterPrompt: () => {},
@@ -1134,7 +1134,7 @@ describe('headless runner', () => {
         const history = {
           role: 'user', content: [{ type: 'text', text: 'earlier' }], source: { kind: 'user' }, id: brandString<MessageId>('history'),
         } satisfies UserMessage
-        appendTurn(session, 0, history, 'earlier answer', true)
+        appendTurn(session, 1, history, 'earlier answer', true)
         capturedLength = session.seq
         Object.defineProperty(session, 'eventAt', { value: () => undefined })
       },

@@ -630,6 +630,16 @@ describe('workspace authority and lineage redaction', () => {
     const callId = brandString<ToolCallId>('stubbed-call')
     session.append('turn/start', { turn: 1 })
     session.append('step/start', { turn: 1, step: 1 })
+    session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      stream: [],
+      message: createMessage({
+        role: 'assistant',
+        content: [{ type: 'tool-call', id: callId, name: 'bash', arguments: '{}' }],
+        source: { kind: 'model', provider: 'test', model: 'test' },
+      }),
+    }, { surfaceOp: 'append' })
     session.append('tool/call', {
       turn: 1,
       step: 1,
@@ -2136,6 +2146,8 @@ describe('trace and exact read rendering', () => {
   it('renders unabridged fenced target JSON and readable semantic or log-only neighbor summaries', async () => {
     const mounted = await mount()
     const session = createSession(mounted.ctx, 'read', '/work')
+    session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
     session.append(
       'user/message',
       createUserMessage({
@@ -2170,7 +2182,7 @@ describe('trace and exact read rendering', () => {
     )
     const result = await mounted.call('session_event_read', {
       session_id: session.id,
-      seq: 1,
+      seq: 3,
       before: 1,
       after: 1,
     })
@@ -2178,7 +2190,7 @@ describe('trace and exact read rendering', () => {
     expect(output).toContain('```json')
     expect(output).toContain('"text": "target full text"')
     expect(output).toContain('before semantic text')
-    expect(output).toContain('seq 2 | context/message')
+    expect(output).toContain('seq 4 | context/message')
     expect(output).toContain('(no semantic text)')
     expect(output).not.toContain('after semantic text')
     expect(output).not.toContain('truncated')
@@ -2187,6 +2199,7 @@ describe('trace and exact read rendering', () => {
   it('renders empty event relationships and neighbors without semantic text', async () => {
     const mounted = await mount()
     const session = createSession(mounted.ctx, 'empty-relations', '/work')
+    session.append('turn/start', { turn: 1 })
     session.append('step/start', { turn: 1, step: 1 })
     session.append('step/end', { turn: 1, step: 1 })
 

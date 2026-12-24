@@ -89,12 +89,18 @@ export async function fixture(initial?: PageCardState) {
   }
   const current = (): PageCardState | undefined => cardOf(cardId)
   /** Log an answer that ends with a card block, named by the answer message id, as the loop does after the model responds. */
-  let step = 0
   const propose = async (id = 'card-creation-1', args: object = proposal, caller = agent) => {
-    const turn = Math.max(1, ctx.agents.turnBoundaryOf(caller.session).lastTurn)
+    const session = caller.session
+    const boundary = ctx.agents.turnBoundaryOf(session)
+    const turn = boundary.openTurnStartSeq === null ? boundary.lastTurn + 1 : boundary.lastTurn
+    if (boundary.openTurnStartSeq === null) session.append('turn/start', { turn })
+    const step = 1
+    session.append('step/start', { turn, step })
     const text = `I can build it.\n\n\`\`\`action-card\n${JSON.stringify({ action: ACTION, ...args })}\n\`\`\`\n`
-    caller.session.append('assistant/message', { turn, step: ++step, stream: [], message: { id: brandString<MessageId>(id), role: 'assistant',
+    session.append('assistant/message', { turn, step, stream: [], message: { id: brandString<MessageId>(id), role: 'assistant',
       content: [{ type: 'text', text }], source: { kind: 'model', provider: 'test', model: 'test' } } }, { surfaceOp: 'append' })
+    session.append('step/end', { turn, step })
+    session.append('turn/end', { turn, reason: { kind: 'completed' } })
     await Promise.resolve()
     return brandString<ActionCardId>(id)
   }

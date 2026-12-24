@@ -652,6 +652,9 @@ describe('current working directory', () => {
       }
       await ctx.plugin(ReadBindingRuntime)
       await agent.ctx.plugin(PtcToolExecutor)
+      // A live tool batch runs inside the open turn and step the agent loop owns.
+      session.append('turn/start', { turn: 1 })
+      session.append('step/start', { turn: 1, step: 1 })
       const nested = await executeModelToolFixture(ctx, {
         signal: testToolSignal, callId: brandString<ToolCallId>('ptc-read-current'), name: 'run_code',
         arguments: { code: 'return await tools.read({file_path: "note.txt"})', description: 'Read the current note' }, agent,

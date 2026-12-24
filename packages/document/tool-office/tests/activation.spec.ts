@@ -189,6 +189,7 @@ describe('Office skill admission', () => {
 
   it.each(NAMES)('retains the whole group when the request header contains only %s', async (name) => {
     const { ctx, agent } = await harness()
+    agent.session.append('turn/start', { turn: 1 })
     agent.session.append('request/header', { reason: 'initial', header: {
       config: { provider: 'fixture', model: 'fixture' }, tools: ctx.tools.schemas().filter(tool => tool.name === name),
     } })

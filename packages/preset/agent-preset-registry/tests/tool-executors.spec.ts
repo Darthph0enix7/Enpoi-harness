@@ -140,6 +140,9 @@ it.each([true, false])('loads cordis.yml executor presets with runtime availabil
   expect(await executeModelToolFixture(ctx, {
     agent: native, name: 'echo', arguments: { value: 'native' }, callId: brandString<ToolCallId>('native'), signal,
   })).toMatchObject({ isError: false, value: 'echo:native' })
+  // A live tool batch runs inside the open turn and step the agent loop owns.
+  ptc.session.append('turn/start', { turn: 1 })
+  ptc.session.append('step/start', { turn: 1, step: 1 })
   expect(await executeModelToolFixture(ctx, {
     agent: ptc, name: 'run_code', callId: brandString<ToolCallId>('program'), signal,
     arguments: { code: 'inspect(await tools.echo({ value: "ptc" }))', description: 'Echo through the program' },

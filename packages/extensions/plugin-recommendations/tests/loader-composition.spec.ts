@@ -78,8 +78,15 @@ it.each(['normal', 'consumer-unload'] as const)('enables through the real Loader
   expect([...ctx.loader.entries()].filter(entry => entry.options.id === 'action-cards')).toHaveLength(1)
   const model = new Model()
   ctx.llm.registerAdapter(['mock'], model)
-  const agent = await ctx.agentLoop.create(brandString<SessionId>('recommendation-live'), { provider: 'mock', model: 'test' })
-  const cardId = logProposal(ctx, agent, 'card-live', { title: 'Session search', brief: 'Search saved conversations', details: { name } })
+  const seedHandle = await ctx.agents.create({ sessionId: brandString<SessionId>('recommendation-seed') })
+  const cardId = logProposal(ctx, seedHandle.agent, 'card-live', { title: 'Session search', brief: 'Search saved conversations', details: { name } })
+  const seed = seedHandle.agent.session.snapshotEvents()
+  await seedHandle.dispose()
+  const agent = (await ctx.agents.create({
+    sessionId: brandString<SessionId>('recommendation-live'),
+    seed,
+    agentOptions: { provider: 'mock', model: 'test' },
+  })).agent
   expect((await ctx.skills.list()).map(skill => skill.name)).toContain('official-plugins')
   expect(readProfileManifest('test', dir).dsh?.profile?.bundles).not.toContain(name)
   if (scenario === 'consumer-unload') {

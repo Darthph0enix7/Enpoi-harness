@@ -63,6 +63,8 @@ async function mountRuntime(ctx: Context, mode: PtcMode, config: NodeRuntimeConf
 
 function observedAgent(ctx: Context, id: string, observe: (type: string, data: unknown) => void) {
   const session = ctx.sessions.create(brandString<SessionId>(id), { meta: { cwd: process.cwd() } })
+  // Program tool calls are recorded inside an open turn.
+  session.append('turn/start', { turn: 1 })
   ctx.on('session/event', (owner, event) => { if (owner === session) observe(event.type, event.data) })
   return { ctx, session }
 }

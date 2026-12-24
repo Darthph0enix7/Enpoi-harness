@@ -78,7 +78,6 @@ describe('approval state', () => {
     await expect(ctx.approval.request({ agent: agentFor(session), toolName: 'echo' })).rejects.toThrow('outside an open turn')
 
     session.append('turn/start', { turn: 1 })
-    session.append('turn/start', { turn: 1 })
     setApprovalPolicy(session, 'never')
     setApprovalPolicy(session, 'never')
     session.append('step/start', { turn: 1, step: 1 })
@@ -91,7 +90,7 @@ describe('approval state', () => {
     })
     expect(ctx.sessionProjections.snapshot(session).values).not.toHaveProperty('approvalState')
 
-    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    session.append('step/end', { turn: 1, step: 1 })
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     setApprovalPolicy(session, 'ask')
     await owner.dispose()

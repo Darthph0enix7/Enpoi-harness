@@ -5,11 +5,28 @@ import { expect, it, onTestFinished } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { ToolCallId } from '@deepseek-ai/dsh-llm'
-import type { SessionId, SessionEvent } from '@deepseek-ai/dsh-session'
+import { createAssistantMessage, type ToolCallId } from '@deepseek-ai/dsh-llm'
+import type { Session, SessionId, SessionEvent } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import SessionToolResults, { type Config } from '../src/index.ts'
+
+/** Open the turn and step a live tool batch runs inside. */
+function openStep(session: Session): void {
+  session.append('turn/start', { turn: 1 })
+  session.append('step/start', { turn: 1, step: 1 })
+}
+
+/** Advertise one tool call in the open step before the batch records its start. */
+function advertise(session: Session, id: ToolCallId): void {
+  session.append('assistant/message', {
+    turn: 1, step: 1, stream: [],
+    message: createAssistantMessage({
+      content: [{ type: 'tool-call', id, name: 'value', arguments: '{}' }],
+      source: { provider: 'fixture', model: 'trajectory' },
+    }),
+  }, { surfaceOp: 'append' })
+}
 
 async function setup(value: JsonValue = { answer: 42 }, config: Partial<Config> = {}) {
   const ctx = new Context()
@@ -30,13 +47,16 @@ async function setup(value: JsonValue = { answer: 42 }, config: Partial<Config> 
     agent = await inner.agentLoop.create(brandString<SessionId>('live-values'))
   } })
   await owner
+  openStep(agent.session)
   const events: SessionEvent[] = []
   ctx.on('session/event', (session, event) => { if (session === agent.session) events.push(event) }, { global: true })
   let call = 0
   async function execute() {
+    const id = brandString<ToolCallId>(`value-call-${call++}`)
+    advertise(agent.session, id)
     await ctx.tools.execute({
       agent, signal: new AbortController().signal, log: { turn: 1, step: 1 },
-      calls: [{ type: 'tool-call', id: brandString<ToolCallId>(`value-call-${call++}`), name: 'value', arguments: '{}' }],
+      calls: [{ type: 'tool-call', id, name: 'value', arguments: '{}' }],
     })
     const event = events.findLast(event => event.type === 'tool/result')
     if (event === undefined) throw new Error('tool result missing')
@@ -84,9 +104,12 @@ it('keeps one result per Session with a limit of one, independently of other Ses
   const { ctx, execute, watch } = await setup(null, { maxResultsPerSession: 1 })
   const first = await execute()
   const other = await ctx.agentLoop.create(brandString<SessionId>('other-values'))
+  openStep(other.session)
+  const otherCallId = brandString<ToolCallId>('other-call')
+  advertise(other.session, otherCallId)
   await ctx.tools.execute({
     agent: other, signal: new AbortController().signal, log: { turn: 1, step: 1 },
-    calls: [{ type: 'tool-call', id: brandString<ToolCallId>('other-call'), name: 'value', arguments: '{}' }],
+    calls: [{ type: 'tool-call', id: otherCallId, name: 'value', arguments: '{}' }],
   })
   expect((await watch(first.seq).next()).value).toEqual({ available: true, value: null })
   const latest = await execute()
@@ -246,6 +269,7 @@ it('discards pending PTC values if the Session unloads before its result is comm
   await owner.dispose()
   expect((await unloaded).value).toEqual({ available: false })
   const resumed = ctx.sessions.create(agent.id)
+  openStep(resumed)
   const committed = resumed.append('tool/ptc-dispatch', {
     rootCallId: brandString<ToolCallId>('unloaded'), parentCallId: brandString<ToolCallId>('unloaded'), subCallId: callId,
     name: 'value', arguments: {}, content: [{ type: 'text', text: 'rendered' }], isError: false,

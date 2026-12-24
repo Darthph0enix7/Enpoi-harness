@@ -43,9 +43,16 @@ export function cardAnswer(args: object = proposal, action = ACTION): string {
  * @returns the card id.
  */
 export function logProposal(ctx: Context, agent: Agent, id = 'card-plugin-1', args: object = proposal, action = ACTION): ActionCardId {
-  const turn = Math.max(1, ctx.agents.turnBoundaryOf(agent.session).lastTurn)
-  agent.session.append('assistant/message', { turn, step: 1, stream: [], message: { id: brandString<MessageId>(id), role: 'assistant',
+  const session = agent.session
+  const boundary = ctx.agents.turnBoundaryOf(session)
+  const turn = boundary.openTurnStartSeq === null ? boundary.lastTurn + 1 : boundary.lastTurn
+  if (boundary.openTurnStartSeq === null) session.append('turn/start', { turn })
+  const step = 1
+  session.append('step/start', { turn, step })
+  session.append('assistant/message', { turn, step, stream: [], message: { id: brandString<MessageId>(id), role: 'assistant',
     content: [{ type: 'text', text: cardAnswer(args, action) }], source: { kind: 'model', provider: 'test', model: 'test' } } }, { surfaceOp: 'append' })
+  session.append('step/end', { turn, step })
+  session.append('turn/end', { turn, reason: { kind: 'completed' } })
   return brandString<ActionCardId>(id)
 }
 
