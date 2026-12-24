@@ -31,7 +31,7 @@ import {
   type ConnectionsSyncStatus,
 } from '@deepseek-ai/dsh-connections-contract'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
-import { isWebStateLive, loopbackProbeHost, readWebStateSync, type WebInstanceState } from '@deepseek-ai/dsh-web-app/state'
+import { isWebStateProcessLive, loopbackProbeHost, readWebStateSync, type WebInstanceState } from '@deepseek-ai/dsh-web-app/state'
 import { probeTailscale } from '@deepseek-ai/dsh-tailscale-probe'
 import { detectLanAddresses } from '@deepseek-ai/dsh-host-connections'
 import { randomUUID } from 'node:crypto'
@@ -107,7 +107,7 @@ interface HostAttach {
 /** The live attach record, or undefined when absent, malformed, or stale. */
 async function liveWebState(): Promise<WebInstanceState | undefined> {
   const state = readWebStateSync()
-  return state !== undefined && await isWebStateLive(state) ? state : undefined
+  return state !== undefined && await isWebStateProcessLive(state) ? state : undefined
 }
 
 /** Resolve the running Host's authenticated loopback URL, when it exists. */

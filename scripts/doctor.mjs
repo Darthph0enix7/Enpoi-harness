@@ -19,6 +19,8 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statfsSync, statSync } from 'node:fs'
+import { request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
 import { arch, cpus, homedir, hostname, platform, release, uptime as osUptime } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { zstdDecompressSync } from 'node:zlib'
@@ -214,7 +216,60 @@ function probeHost(host) {
   return String(host ?? '').trim()
 }
 
+const ATTACH_PROBE_TIMEOUT_MS = 1_500
+const ATTACH_RECHECK_TOTAL_MS = 3_000
+const ATTACH_RECHECK_INTERVAL_MS = 250
+
+/** Probe whether a local URL answers, ignoring only certificate trust for HTTPS. */
+function probeListening(url, timeoutMs = ATTACH_PROBE_TIMEOUT_MS) {
+  return new Promise((resolveProbe) => {
+    let settled = false
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolveProbe(value)
+    }
+    let parsed
+    try {
+      parsed = new URL(url)
+    } catch {
+      finish(false)
+      return
+    }
+    const request = parsed.protocol === 'https:' ? httpsRequest : httpRequest
+    const call = request({
+      host: probeHost(parsed.hostname.replace(/^\[|\]$/gu, '')),
+      port: parsed.port === '' ? (parsed.protocol === 'https:' ? 443 : 80) : Number(parsed.port),
+      path: '/',
+      method: 'HEAD',
+      timeout: timeoutMs,
+      ...(parsed.protocol === 'https:' ? { rejectUnauthorized: false } : {}),
+    }, (response) => {
+      response.resume()
+      finish(true)
+    })
+    const timer = setTimeout(() => { call.destroy(); finish(false) }, timeoutMs)
+    timer.unref()
+    call.once('error', () => { finish(false) })
+    call.end()
+  })
+}
+
+const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms))
+
 /** Whether a live pid still runs a Harness command line (sync, one-shot doctor). */
+export function isHarnessCommandLine(command) {
+  const normalized = command.toLowerCase().replaceAll('\\', '/')
+  const isNode = /(?:^|[\/\s"'])(?:node|node\.exe|electron|electron\.exe)(?:\s|$)/u.test(normalized)
+  return /(?:^|[\/\s"'])apps\/cli\//u.test(normalized)
+    || /(?:^|[\/\s"'])dsh-desktop-host\//u.test(normalized)
+    || /(?:^|[\/\s"'])(?:apps\/)?desktop-host\/lib\/(?:index|cli)\.js(?:\s|$)/u.test(normalized)
+    || (isNode && /(?:^|[\/\s"'])bin\.js(?:\s|$)/u.test(normalized))
+    || /(?:^|\s)--profile\s+web(?:\s|$)/u.test(normalized)
+    || /(?:^|[\/\s"'])dsh(?:\.m?js|\.cmd)?(?:\s|$)/u.test(normalized)
+}
+
 function isHarnessProcessSync(pid) {
   if (pid === process.pid) return true
   let command
@@ -235,11 +290,7 @@ function isHarnessProcessSync(pid) {
     }
   }
   if (command === undefined) return true
-  const normalized = command.toLowerCase().replaceAll('\\', '/')
-  return /(?:^|[\/\s"'])apps\/cli\//u.test(normalized)
-    || /(?:^|[\/\s"'])bin\.js(?:\s|$)/u.test(normalized)
-    || /(?:^|\s)--profile\s+web(?:\s|$)/u.test(normalized)
-    || /(?:^|[\/\s"'])dsh(?:\.m?js|\.cmd)?(?:\s|$)/u.test(normalized)
+  return isHarnessCommandLine(command)
 }
 
 /** Top-level YAML keys mapped to their raw block lines; a purpose-built read of settings.yaml, not a YAML parser. */
@@ -805,8 +856,52 @@ async function main() {
     const attachPath = join(home, 'state', 'web-url.json')
     const serviceRunning = data.service !== undefined
       && (data.service.activeState === 'active' || data.service.activeState === 'running')
-    const text = readText(attachPath)
-    if (text === null) {
+    const evaluate = async () => {
+      const text = readText(attachPath)
+      if (text === null) return { kind: 'missing' }
+      let parsed = null
+      try {
+        parsed = JSON.parse(text)
+      } catch {
+        parsed = null
+      }
+      const valid = parsed !== null && typeof parsed === 'object'
+        && typeof parsed.url === 'string' && parsed.url !== ''
+        && typeof parsed.host === 'string' && parsed.host !== ''
+        && typeof parsed.port === 'number' && Number.isInteger(parsed.port)
+        && typeof parsed.pid === 'number' && Number.isInteger(parsed.pid)
+      if (!valid) return { kind: 'unreadable' }
+      let alive = false
+      try {
+        process.kill(parsed.pid, 0)
+        alive = true
+      } catch (error) {
+        alive = error?.code === 'EPERM'
+      }
+      if (!alive) return { kind: 'stale', detail: `stale attach record at ${attachPath}: pid ${parsed.pid} is not running`, parsed, alive, harness: false, answering: false }
+      if (!isHarnessProcessSync(parsed.pid)) {
+        return { kind: 'stale', detail: `stale attach record at ${attachPath}: pid ${parsed.pid} is not an Enpoi Harness process`, parsed, alive, harness: false, answering: false }
+      }
+      const protocol = (() => { try { return new URL(parsed.url).protocol } catch { return 'http:' } })()
+      const host = probeHost(parsed.host)
+      const hostPart = host.includes(':') ? `[${host}]` : host
+      const answering = await probeListening(`${protocol}//${hostPart}:${String(parsed.port)}/`)
+      if (!answering) {
+        return { kind: 'stale', detail: `stale attach record at ${attachPath}: ${host}:${String(parsed.port)} is not answering`, parsed, alive, harness: true, answering: false }
+      }
+      return { kind: 'live', parsed, alive, harness: true, answering: true }
+    }
+    let result = await evaluate()
+    if (serviceRunning && result.kind !== 'live') {
+      // The running server restores its own record within seconds; do not
+      // advise a restart while it is doing so.
+      const deadline = Date.now() + ATTACH_RECHECK_TOTAL_MS
+      while (Date.now() < deadline && result.kind !== 'live') {
+        await sleep(ATTACH_RECHECK_INTERVAL_MS)
+        result = await evaluate()
+      }
+    }
+    if (result.kind === 'missing') {
       if (serviceRunning) {
         add('Service & HTTP', 'attach state', 'warn', `missing ${attachPath} while the service is running`, {
           suggestion: 'restart the service to rewrite the record: dsh service restart',
@@ -816,50 +911,19 @@ async function main() {
       }
       return
     }
-    let parsed = null
-    try {
-      parsed = JSON.parse(text)
-    } catch {
-      parsed = null
-    }
-    const valid = parsed !== null && typeof parsed === 'object'
-      && typeof parsed.url === 'string' && parsed.url !== ''
-      && typeof parsed.host === 'string' && parsed.host !== ''
-      && typeof parsed.port === 'number' && Number.isInteger(parsed.port)
-      && typeof parsed.pid === 'number' && Number.isInteger(parsed.pid)
-    if (!valid) {
+    if (result.kind === 'unreadable') {
       add('Service & HTTP', 'attach state', serviceRunning ? 'warn' : 'info', `unreadable attach record at ${attachPath}`, serviceRunning ? {
         suggestion: 'restart the service to rewrite the record: dsh service restart',
       } : {})
       return
     }
-    let alive = false
-    try {
-      process.kill(parsed.pid, 0)
-      alive = true
-    } catch (error) {
-      alive = error?.code === 'EPERM'
+    const { parsed } = result
+    data.attachState = {
+      path: attachPath, pid: parsed.pid, host: parsed.host, port: parsed.port,
+      alive: result.alive, harness: result.harness, answering: result.answering,
     }
-    let harness = alive && isHarnessProcessSync(parsed.pid)
-    let answering = false
-    if (harness) {
-      try {
-        const protocol = new URL(parsed.url).protocol
-        const result = await probeHttp(`${protocol}//${probeHost(parsed.host).includes(':') ? `[${probeHost(parsed.host)}]` : probeHost(parsed.host)}:${String(parsed.port)}/`, 1500)
-        answering = result.status > 0
-      } catch {
-        answering = false
-      }
-    }
-    const live = alive && harness && answering
-    data.attachState = { path: attachPath, pid: parsed.pid, host: parsed.host, port: parsed.port, alive, harness, answering }
-    if (!live) {
-      const detail = !alive
-        ? `stale attach record at ${attachPath}: pid ${parsed.pid} is not running`
-        : !harness
-          ? `stale attach record at ${attachPath}: pid ${parsed.pid} is not an Enpoi Harness process`
-          : `stale attach record at ${attachPath}: ${probeHost(parsed.host)}:${String(parsed.port)} is not answering`
-      add('Service & HTTP', 'attach state', serviceRunning ? 'warn' : 'info', detail, serviceRunning ? {
+    if (result.kind === 'stale') {
+      add('Service & HTTP', 'attach state', serviceRunning ? 'warn' : 'info', result.detail, serviceRunning ? {
         suggestion: 'restart the service to rewrite the record: dsh service restart',
       } : {})
       return
@@ -1517,12 +1581,16 @@ function printHuman(report, options) {
   process.stdout.write('\n')
 }
 
-main().then(
-  code => {
-    process.exitCode = code
-  },
-  error => {
-    process.stderr.write(`doctor: unexpected failure: ${error?.stack ?? error}\n`)
-    process.exitCode = 2
-  },
-)
+const invokedDirectly = process.argv[1] !== undefined
+  && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+if (invokedDirectly) {
+  main().then(
+    code => {
+      process.exitCode = code
+    },
+    error => {
+      process.stderr.write(`doctor: unexpected failure: ${error?.stack ?? error}\n`)
+      process.exitCode = 2
+    },
+  )
+}

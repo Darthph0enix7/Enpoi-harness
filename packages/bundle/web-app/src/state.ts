@@ -198,10 +198,14 @@ async function readProcessCommandLine(pid: number, platform: NodeJS.Platform): P
   return undefined
 }
 
-function commandLineIsHarness(command: string): boolean {
+/** Match one process command line against the Harness launch patterns. */
+export function isHarnessCommandLine(command: string): boolean {
   const normalized = command.toLowerCase().replaceAll('\\', '/')
   if (/(?:^|[\/\s"'])apps\/cli\//u.test(normalized)) return true
-  if (/(?:^|[\/\s"'])bin\.js(?:\s|$)/u.test(normalized)) return true
+  if (/(?:^|[\/\s"'])dsh-desktop-host\//u.test(normalized)) return true
+  if (/(?:^|[\/\s"'])(?:apps\/)?desktop-host\/lib\/(?:index|cli)\.js(?:\s|$)/u.test(normalized)) return true
+  const isNode = /(?:^|[\/\s"'])(?:node|node\.exe|electron|electron\.exe)(?:\s|$)/u.test(normalized)
+  if (isNode && /(?:^|[\/\s"'])bin\.js(?:\s|$)/u.test(normalized)) return true
   if (/(?:^|\s)--profile\s+web(?:\s|$)/u.test(normalized)) return true
   if (/(?:^|[\/\s"'])dsh(?:\.m?js|\.cmd)?(?:\s|$)/u.test(normalized)) return true
   return false
@@ -227,7 +231,7 @@ export async function isHarnessProcess(pid: number, deps: ProcessCheckDeps = {})
   const command = await (deps.readCommandLine ?? ((target: number) => readProcessCommandLine(target, platform)))(pid)
   /* v8 ignore next -- an unreadable command line stays conservative */
   if (command === undefined) return true
-  const result = commandLineIsHarness(command)
+  const result = isHarnessCommandLine(command)
   harnessCache.set(key, { value: result, expiresAt: now + HARNESS_CACHE_TTL_MS })
   return result
 }
@@ -341,12 +345,12 @@ export interface WebStateOwnerCheck {
  * @param deps - injected liveness seams for tests.
  * @returns the three independent facts.
  */
-export async function checkWebStateOwner(
+export async function checkWebStateProcess(
   record: WebInstanceState,
   deps: WebStateLivenessDeps = {},
-): Promise<WebStateOwnerCheck> {
+): Promise<{ readonly pidAlive: boolean; readonly harness: boolean }> {
   const alive = (deps.isPidAlive ?? isPidAlive)(record.pid)
-  if (!alive) return { pidAlive: false, harness: false, answering: false }
+  if (!alive) return { pidAlive: false, harness: false }
   const harness = deps.isHarnessProcess !== undefined
     ? await deps.isHarnessProcess(record.pid)
     : await isHarnessProcess(record.pid, {
@@ -355,7 +359,36 @@ export async function checkWebStateOwner(
       now: deps.now,
       cacheKey: deps.cacheKey ?? `record:${String(record.pid)}:${record.startedAt}:${record.host}:${String(record.port)}:${record.url}`,
     })
-  if (!harness) return { pidAlive: true, harness: false, answering: false }
+  return { pidAlive: true, harness }
+}
+
+/**
+ * Whether a record names a live Harness process, without probing its listener.
+ * A busy/slow Harness stays usable; the caller's real connection decides.
+ * @param record - parsed record to check.
+ * @param deps - injected liveness seams for tests.
+ * @returns true only when the recorded pid is alive and is a Harness.
+ */
+export async function isWebStateProcessLive(
+  record: WebInstanceState,
+  deps: WebStateLivenessDeps = {},
+): Promise<boolean> {
+  const check = await checkWebStateProcess(record, deps)
+  return check.pidAlive && check.harness
+}
+
+/**
+ * Check whether a record names a live, answering Harness instance.
+ * @param record - parsed record to check.
+ * @param deps - injected liveness seams for tests.
+ * @returns the three independent facts.
+ */
+export async function checkWebStateOwner(
+  record: WebInstanceState,
+  deps: WebStateLivenessDeps = {},
+): Promise<WebStateOwnerCheck> {
+  const processCheck = await checkWebStateProcess(record, deps)
+  if (!processCheck.pidAlive || !processCheck.harness) return { ...processCheck, answering: false }
   const answering = await (deps.probe ?? defaultProbe)(record)
   return { pidAlive: true, harness: true, answering }
 }

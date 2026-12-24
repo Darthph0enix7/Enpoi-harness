@@ -88,4 +88,16 @@ describe('dsh connections pairing endpoints', () => {
       expect(urls.some(url => url.includes('0.0.0.0'))).toBe(false)
     })
   })
+
+  it('keeps endpoints and invites a live Harness even when it is slow or not answering the probe', async () => {
+    const home = scratchHome()
+    writeRecord(home, { url: 'http://127.0.0.1:9/?token=live', host: '127.0.0.1', port: 9, pid: process.pid, startedAt: 'x' })
+    const endpoints = await liveEndpoints()
+    expect(endpoints).toContainEqual({ url: 'http://127.0.0.1:9', kind: 'loopback' })
+    let captured = ''
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => { captured += String(chunk); return true })
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    expect(await runConnections(['invite'])).toBe(0)
+    expect(captured.trim()).not.toBe('')
+  })
 })

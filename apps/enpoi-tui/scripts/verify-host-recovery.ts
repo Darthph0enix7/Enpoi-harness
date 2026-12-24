@@ -7,11 +7,13 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { createServer as createHttpsServer } from 'node:https'
 import {
   EnpoiAuthError,
+  EnpoiClient,
   EnpoiRpcError,
   EnpoiTransportError,
   forgetAttachCache,
@@ -19,6 +21,7 @@ import {
   resolveAttach,
 } from '../src/agent/enpoi-client.js'
 import { createChannel } from '../src/dsh-adapter/channel.js'
+import { enpoiBackend } from '../src/backends/enpoi/backend.js'
 import { StartupOpenError } from '../src/dsh-adapter/channel/state.js'
 import { createStartingSession } from '../src/agent/starting-session.js'
 import type { AgentSession } from '../src/agent/session.js'
@@ -97,6 +100,77 @@ try {
   // Missing / stale records never address a Host.
   check('missing attach record resolves to undefined', await resolveAttach({ DSH_HOME: homeWithRecord() }) === undefined)
   check('dead-pid record resolves to undefined', await resolveAttach({ DSH_HOME: homeWithRecord(record(999999)) }) === undefined)
+
+  // A live Harness process whose event loop is busy is still usable; the real
+  // connection decides, not a single short probe.
+  const busy = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', 'apps/cli/lib/bin.js'], { stdio: 'ignore' })
+  try {
+    await new Promise<void>((resolveBusy) => { busy.once('spawn', () => { resolveBusy() }) })
+    const busyPort = await (async () => {
+      const probe = createServer((_request, response) => { response.writeHead(303); response.end() })
+      await new Promise<void>((resolveProbe) => { probe.listen(0, '127.0.0.1', () => { resolveProbe() }) })
+      const address = probe.address()
+      const port = typeof address === 'object' && address !== null ? address.port : 0
+      await new Promise<void>((resolveClose) => { probe.close(() => { resolveClose() }) })
+      return port
+    })()
+    const busyHome = homeWithRecord(record(busy.pid as number, busyPort))
+    forgetAttachCache()
+    const busyAttach = await resolveAttach({ DSH_HOME: busyHome })
+    check('a live Harness pid that is slow stays usable', busyAttach?.baseUrl === `http://127.0.0.1:${String(busyPort)}/`)
+  } finally {
+    busy.kill('SIGKILL')
+  }
+
+  // A self-signed HTTPS listener is still this home's Harness for liveness.
+  const httpsServer = createHttpsServer({
+    cert: readFileSync(resolve(import.meta.dirname, '../../../scripts/test-fixtures/tls/cert.pem')),
+    key: readFileSync(resolve(import.meta.dirname, '../../../scripts/test-fixtures/tls/key.pem')),
+  }, (_request, response) => { response.writeHead(303); response.end() })
+  await new Promise<void>((resolveHttps) => { httpsServer.listen(0, '127.0.0.1', () => { resolveHttps() }) })
+  servers.push({ close: async () => { await new Promise<void>((resolveClose) => { httpsServer.close(() => { resolveClose() }) }) } })
+  {
+    const address = httpsServer.address()
+    const port = typeof address === 'object' && address !== null ? address.port : 0
+    const httpsHome = homeWithRecord({
+      url: `https://127.0.0.1:${String(port)}/?token=tls`, host: '127.0.0.1', port, pid: process.pid, startedAt: 'x',
+    })
+    forgetAttachCache()
+    const httpsAttach = await resolveAttach({ DSH_HOME: httpsHome })
+    check('self-signed HTTPS record resolves through loopback', httpsAttach?.baseUrl === `https://127.0.0.1:${String(port)}/`)
+    let realRequestError: unknown
+    try { await EnpoiClient.connect(httpsAttach!) } catch (error) { realRequestError = error }
+    const causeChain = (() => {
+      const parts: string[] = []
+      let current: unknown = realRequestError
+      for (let depth = 0; depth < 4 && current instanceof Error; depth += 1) {
+        parts.push(current.message)
+        current = current.cause
+      }
+      return parts.join(' | ')
+    })()
+    check('real token exchange keeps certificate validation', /self-signed|self signed|DEPTH_ZERO_SELF_SIGNED_CERT|certificate/iu.test(causeChain))
+  }
+
+  // Missing record: catalog reads surface a retryable server-not-reachable error.
+  const noHost = homeWithRecord()
+  const previousDshHome = process.env.DSH_HOME
+  process.env.DSH_HOME = noHost
+  forgetAttachCache()
+  for (const [label, read] of [
+    ['list', async () => await enpoiBackend.catalog?.list({})],
+    ['info', async () => await enpoiBackend.catalog?.info?.('missing')],
+    ['preview', async () => await enpoiBackend.catalog?.preview?.('missing')],
+  ] as const) {
+    let failure: unknown
+    try { await read() } catch (error) { failure = error }
+    check(`catalog ${label} surfaces a retryable server-not-reachable reason`, isRetryableEnpoiError(failure) && /server not reachable|not reachable/iu.test(failure instanceof Error ? failure.message : String(failure)))
+  }
+  const detection = await (enpoiBackend.detect as unknown as (host: unknown) => Promise<{ installed: boolean; hint?: string }>)({})
+  check('detect does not report not-installed when the server is unreachable', detection.installed === true && /not reachable/iu.test(detection.hint ?? ''))
+  if (previousDshHome === undefined) delete process.env.DSH_HOME
+  else process.env.DSH_HOME = previousDshHome
+  forgetAttachCache()
 
   const s1 = await startServer()
   servers.push(s1)

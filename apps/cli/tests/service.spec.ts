@@ -775,7 +775,7 @@ describe('runService', () => {
     }
   })
 
-  it('does not print a record whose pid is not answering or not a Harness', async () => {
+  it('prints a live Harness record even while its listener is slow', async () => {
     const home = tempDir()
     const dshHome = tempDir()
     process.env.DSH_HOME = dshHome
@@ -783,6 +783,20 @@ describe('runService', () => {
     writeFileSync(statePath, '{}')
     mkdirSync(join(dshHome, 'state'), { recursive: true })
     writeFileSync(join(dshHome, 'state', 'web-url.json'), JSON.stringify({ url: 'http://127.0.0.1:9/?token=t', host: '127.0.0.1', port: 9, pid: process.pid, startedAt: 'x' }))
+    const out = sink()
+    const { run } = recorder()
+    await runService(['status'], { platform: 'linux', home, statePath, run, stdout: out })
+    expect(out.text()).toContain('dsh web: http://127.0.0.1:9/?token=t')
+  })
+
+  it('does not print a dead-pid record', async () => {
+    const home = tempDir()
+    const dshHome = tempDir()
+    process.env.DSH_HOME = dshHome
+    const statePath = join(home, 'install-state.json')
+    writeFileSync(statePath, '{}')
+    mkdirSync(join(dshHome, 'state'), { recursive: true })
+    writeFileSync(join(dshHome, 'state', 'web-url.json'), JSON.stringify({ url: 'http://127.0.0.1:9/?token=t', host: '127.0.0.1', port: 9, pid: 999999, startedAt: 'x' }))
     const out = sink()
     const { run } = recorder()
     await runService(['status'], { platform: 'linux', home, statePath, run, stdout: out })

@@ -18,7 +18,7 @@ import {
   recordField,
   ORCH_NAMESPACE,
 } from './enpoi-admin.js'
-import { EnpoiClient, resolveAttach } from '../agent/enpoi-client.js'
+import { EnpoiClient, EnpoiTransportError, resolveAttach } from '../agent/enpoi-client.js'
 
 /** One numeric/boolean/enum parameter row. */
 export interface OrchestrationParamRow {
@@ -212,7 +212,9 @@ async function authoringCall<T>(method: string, payload: Record<string, unknown>
     // fall through to the fenced Web route
   }
   const attach = await resolveAttach()
-  if (attach === undefined) throw new Error('no Enpoi Host attach record')
+  if (attach === undefined) {
+    throw new EnpoiTransportError('Enpoi Host server not reachable — start it with `dsh service start` (or set ENPOI_HOST_URL)')
+  }
   const client = await EnpoiClient.connect(attach)
   try {
     return await client.postJson(`sidebar/presets/${method}`, payload) as T

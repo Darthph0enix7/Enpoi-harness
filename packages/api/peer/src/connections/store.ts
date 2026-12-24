@@ -67,7 +67,6 @@ export const JOIN_TTL_MS = 2 * 60 * 1000
  */
 const CONNECTIONS_LOCK_WAIT_MS = 10_000
 const execFileAsync = promisify(execFile)
-const RECORD_PROBE_TIMEOUT_MS = 800
 const PROCESS_PROBE_TIMEOUT_MS = 5_000
 
 /**
@@ -128,10 +127,14 @@ async function readProcessCommandLine(pid: number): Promise<string | undefined> 
   return undefined
 }
 
-function commandIsHarness(command: string): boolean {
+/** Match one process command line against the Harness launch patterns. */
+export function isHarnessCommandLine(command: string): boolean {
   const normalized = command.toLowerCase().replaceAll('\\', '/')
+  const isNode = /(?:^|[\/\s"'])(?:node|node\.exe|electron|electron\.exe)(?:\s|$)/u.test(normalized)
   return /(?:^|[\/\s"'])apps\/cli\//u.test(normalized)
-    || /(?:^|[\/\s"'])bin\.js(?:\s|$)/u.test(normalized)
+    || /(?:^|[\/\s"'])dsh-desktop-host\//u.test(normalized)
+    || /(?:^|[\/\s"'])(?:apps\/)?desktop-host\/lib\/(?:index|cli)\.js(?:\s|$)/u.test(normalized)
+    || (isNode && /(?:^|[\/\s"'])bin\.js(?:\s|$)/u.test(normalized))
     || /(?:^|\s)--profile\s+web(?:\s|$)/u.test(normalized)
     || /(?:^|[\/\s"'])dsh(?:\.m?js|\.cmd)?(?:\s|$)/u.test(normalized)
 }
@@ -144,21 +147,6 @@ function loopbackUrl(raw: string): URL {
   return url
 }
 
-async function recordAnswers(rawUrl: string): Promise<boolean> {
-  try {
-    const response = await fetch(new URL('/', loopbackUrl(rawUrl)), {
-      method: 'HEAD',
-      redirect: 'manual',
-      cache: 'no-store',
-      signal: AbortSignal.timeout(RECORD_PROBE_TIMEOUT_MS),
-    })
-    /* v8 ignore next -- discard the probe body; a stream fault still proves a listener */
-    await response.text().catch(() => '')
-    return response.status > 0
-  } catch {
-    return false
-  }
-}
 
 async function liveRecordUrl(statePath: string): Promise<string | undefined> {
   let state: { url?: unknown; pid?: unknown }
@@ -171,9 +159,8 @@ async function liveRecordUrl(statePath: string): Promise<string | undefined> {
   if (typeof state.url !== 'string' || state.url === '') return undefined
   if (state.pid !== process.pid) {
     const command = await readProcessCommandLine(state.pid)
-    if (command !== undefined && !commandIsHarness(command)) return undefined
+    if (command !== undefined && !isHarnessCommandLine(command)) return undefined
   }
-  if (!await recordAnswers(state.url)) return undefined
   try {
     const url = loopbackUrl(state.url)
     url.search = ''

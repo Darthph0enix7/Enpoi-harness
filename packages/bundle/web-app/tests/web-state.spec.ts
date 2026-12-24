@@ -10,7 +10,7 @@ import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { checkWebStateOwner, claimWebState, cleanupStaleWebStateTemps, isHarnessProcess, isManagedServiceProcess, isPidAlive, isWebStateLive, loopbackProbeHost, parseWebInstanceState, readWebStateSync, removeWebState, removeWebStateSync, resetWebStateLivenessState, webStatePath, writeWebState, type WebInstanceState, type WebStateLivenessDeps } from '../src/state.ts'
+import { checkWebStateOwner, checkWebStateProcess, claimWebState, cleanupStaleWebStateTemps, isHarnessCommandLine, isHarnessProcess, isManagedServiceProcess, isPidAlive, isWebStateLive, isWebStateProcessLive, loopbackProbeHost, parseWebInstanceState, readWebStateSync, removeWebState, removeWebStateSync, resetWebStateLivenessState, webStatePath, writeWebState, type WebInstanceState, type WebStateLivenessDeps } from '../src/state.ts'
 
 const dirs: string[] = []
 
@@ -446,5 +446,28 @@ describe('web attach state', () => {
     } finally {
       process.env.PATH = oldPath
     }
+  })
+
+  it('checks the Harness process without probing its listener', async () => {
+    let probed = 0
+    const deps: WebStateLivenessDeps = {
+      isPidAlive: () => true,
+      isHarnessProcess: () => true,
+      probe: async () => { probed += 1; return false },
+      cacheKey: 'process-only',
+    }
+    expect(await isWebStateProcessLive(record, deps)).toBe(true)
+    expect(await checkWebStateProcess(record, deps)).toEqual({ pidAlive: true, harness: true })
+    expect(probed).toBe(0)
+    expect(await isWebStateProcessLive(record, { isPidAlive: () => false })).toBe(false)
+    expect(await isWebStateProcessLive(record, { isPidAlive: () => true, isHarnessProcess: () => false })).toBe(false)
+  })
+
+  it('recognizes desktop hosts and rejects unrelated node/python programs', () => {
+    expect(isHarnessCommandLine('/opt/Enpoi/resources/node --expose-internals /opt/Enpoi/resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/index.js /runtime /project')).toBe(true)
+    expect(isHarnessCommandLine('C:\\Users\\me\\Programs\\Enpoi\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-desktop-host\\lib\\cli.js status')).toBe(true)
+    expect(isHarnessCommandLine('/repo/node_modules/electron/dist/electron --expose-internals /repo/apps/desktop-host/lib/index.js /runtime /project')).toBe(true)
+    expect(isHarnessCommandLine('/usr/bin/node /home/me/scripts/server.js')).toBe(false)
+    expect(isHarnessCommandLine('/usr/bin/python3 /home/me/scripts/worker.py bin.js')).toBe(false)
   })
 })

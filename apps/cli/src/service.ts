@@ -19,7 +19,7 @@ import { homedir, hostname as osHostname } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
-import { isWebStateLive, readWebStateSync } from '@deepseek-ai/dsh-web-app/state'
+import { isWebStateProcessLive, readWebStateSync } from '@deepseek-ai/dsh-web-app/state'
 
 /** The harness tree root this command runs from (source or built layout). */
 const HARNESS_ROOT = fileURLToPath(new URL('../../..', import.meta.url))
@@ -731,7 +731,7 @@ function recordUnit(statePath: string | undefined, unit: string | null): 'record
 /** Print the recorded URL when a live instance state file exists. */
 async function printRunningUrl(stdout: { write: (chunk: string) => unknown }): Promise<void> {
   const state = readWebStateSync()
-  if (state === undefined || !await isWebStateLive(state)) return
+  if (state === undefined || !await isWebStateProcessLive(state)) return
   stdout.write(`dsh web: ${state.url}\n`)
 }
 

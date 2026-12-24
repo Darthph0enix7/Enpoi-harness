@@ -26,7 +26,6 @@ const HTTP_SCHEMES = new Set(['http:', 'https:'])
 const EXCHANGE_TIMEOUT_MS = 5_000
 const RPC_TIMEOUT_MS = 20_000
 const MUX_CONNECT_TIMEOUT_MS = 5_000
-const PROBE_TIMEOUT_MS = 800
 const PROCESS_PROBE_TIMEOUT_MS = 5_000
 const execFileAsync = promisify(execFile)
 
@@ -124,7 +123,7 @@ function loopbackUrl(raw: string): URL {
 }
 
 /** Canonicalise a Host URL into (origin + path prefix) and its token. */
-function normalizeUrl(raw: string): { baseUrl: string; token?: string } {
+function normalizeUrl(raw: string): { baseUrl: string; token?: string | undefined } {
   const parsed = loopbackUrl(raw)
   const token = parsed.searchParams.get('token') ?? undefined
   parsed.searchParams.delete('token')
@@ -164,6 +163,22 @@ async function readCommandLine(pid: number): Promise<string | undefined> {
   return undefined
 }
 
+/**
+ * Match one process command line against the Harness launch patterns.
+ * @param command - full command line from /proc, ps, or PowerShell.
+ * @returns true when the process is a Harness Host (CLI or desktop).
+ */
+export function isHarnessCommandLine(command: string): boolean {
+  const normalized = command.toLowerCase().replaceAll('\\', '/')
+  const isNode = /(?:^|[\/\s"'])(?:node|node\.exe|electron|electron\.exe)(?:\s|$)/u.test(normalized)
+  return /(?:^|[\/\s"'])apps\/cli\//u.test(normalized)
+    || /(?:^|[\/\s"'])dsh-desktop-host\//u.test(normalized)
+    || /(?:^|[\/\s"'])(?:apps\/)?desktop-host\/lib\/(?:index|cli)\.js(?:\s|$)/u.test(normalized)
+    || (isNode && /(?:^|[\/\s"'])bin\.js(?:\s|$)/u.test(normalized))
+    || /(?:^|\s)--profile\s+web(?:\s|$)/u.test(normalized)
+    || /(?:^|[\/\s"'])dsh(?:\.m?js|\.cmd)?(?:\s|$)/u.test(normalized)
+}
+
 /** Whether a live pid still belongs to a Harness process (cached per pid+record). */
 async function isHarnessProcess(pid: number, cacheKey: string): Promise<boolean> {
   if (!pidAlive(pid)) return false
@@ -172,29 +187,11 @@ async function isHarnessProcess(pid: number, cacheKey: string): Promise<boolean>
   if (cached !== undefined && cached.expiresAt > Date.now()) return cached.value
   const command = await readCommandLine(pid)
   if (command === undefined) return true
-  const normalized = command.toLowerCase().replaceAll('\\', '/')
-  const value = /(?:^|[\/\s"'])apps\/cli\//u.test(normalized)
-    || /(?:^|[\/\s"'])bin\.js(?:\s|$)/u.test(normalized)
-    || /(?:^|\s)--profile\s+web(?:\s|$)/u.test(normalized)
-    || /(?:^|[\/\s"'])dsh(?:\.m?js|\.cmd)?(?:\s|$)/u.test(normalized)
+  const value = isHarnessCommandLine(command)
   harnessCache.set(cacheKey, { value, expiresAt: Date.now() + 10_000 })
   return value
 }
 
-async function recordAnswers(url: string): Promise<boolean> {
-  try {
-    const response = await fetch(new URL('/', loopbackUrl(url)), {
-      method: 'HEAD',
-      redirect: 'manual',
-      cache: 'no-store',
-      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
-    })
-    await response.text().catch(() => '')
-    return response.status > 0
-  } catch {
-    return false
-  }
-}
 
 /**
  * Resolve the Host this process should attach to. An explicit ENPOI_HOST_URL
@@ -215,7 +212,7 @@ export async function resolveAttach(env: NodeJS.ProcessEnv = process.env): Promi
   const record = readRecordUrl(home)
   if (record !== undefined) {
     const cacheKey = `record:${String(record.pid)}:${record.path}:${record.url}`
-    if (await isHarnessProcess(record.pid, cacheKey) && await recordAnswers(record.url)) {
+    if (await isHarnessProcess(record.pid, cacheKey)) {
       try {
         const { baseUrl, token } = normalizeUrl(record.url)
         const attach: EnpoiAttach = { baseUrl, ...(token === undefined ? {} : { token }), source: 'state', recordPath: record.path }

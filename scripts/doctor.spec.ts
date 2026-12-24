@@ -122,3 +122,71 @@ setInterval(() => {}, 1000)
     server.kill('SIGKILL')
   }
 })
+
+it.skipIf(process.platform !== 'linux')('waits for the running service to restore the record and trusts a self-signed HTTPS listener', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'doctor-recheck-'))
+  roots.push(root)
+  const bin = mkdtempSync(join(tmpdir(), 'doctor-bin2-'))
+  roots.push(bin)
+  const certPath = join(import.meta.dirname, 'test-fixtures', 'tls', 'cert.pem')
+  const keyPath = join(import.meta.dirname, 'test-fixtures', 'tls', 'key.pem')
+  const serverScript = `
+import { createServer } from 'node:https'
+import { readFileSync } from 'node:fs'
+const server = createServer({ cert: readFileSync(${JSON.stringify(certPath)}), key: readFileSync(${JSON.stringify(keyPath)}) }, (_request, response) => { response.writeHead(303); response.end() })
+server.listen(0, '127.0.0.1', () => { process.stdout.write(String(server.address().port) + '\\n') })
+setInterval(() => {}, 1000)
+`
+  const server = spawn(process.execPath, ['-e', serverScript, 'apps/cli/lib/bin.js'], { stdio: ['ignore', 'pipe', 'ignore'] })
+  let stdout = ''
+  server.stdout.on('data', (chunk) => { stdout += String(chunk) })
+  try {
+    const deadline = Date.now() + 10_000
+    while (stdout.trim() === '' && Date.now() < deadline) await new Promise((resolve) => { setTimeout(resolve, 25) })
+    const port = Number(stdout.trim())
+    if (!Number.isInteger(port) || port <= 0) throw new Error(`fake HTTPS harness did not start (${stdout})`)
+    const systemctl = join(bin, 'systemctl')
+    writeFileSync(systemctl, [
+      '#!/bin/sh',
+      'echo "ActiveState=active"',
+      'echo "SubState=running"',
+      `echo "MainPID=${String(server.pid)}"`,
+      'echo "MemoryCurrent=1024"',
+      'echo "ActiveEnterTimestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
+      'echo "NRestarts=0"',
+      'echo "ExecMainStatus=0"',
+    ].join('\n') + '\n')
+    chmodSync(systemctl, 0o755)
+    const env = { ...process.env, DSH_HOME: root, DSH_PORT: '9', PATH: `${bin}:${process.env.PATH ?? ''}` }
+    const doctor = join(import.meta.dirname, 'doctor.mjs')
+    const runDoctor = (): { label: string; status: string; detail?: string }[] => {
+      const result = spawnSync(process.execPath, [doctor, '--json'], { env, encoding: 'utf8', timeout: 60_000 })
+      const parsed = JSON.parse(result.stdout) as { checks: { label: string; status: string; detail?: string }[] }
+      return parsed.checks
+    }
+    mkdirSync(join(root, 'state'), { recursive: true })
+    const statePath = join(root, 'state', 'web-url.json')
+    const liveRecord = JSON.stringify({ url: `https://127.0.0.1:${String(port)}/?token=t`, host: '127.0.0.1', port, pid: server.pid, startedAt: 'x' })
+    // Missing record restored by the running server during the doctor's wait.
+    const restore = (delayMs: number): void => {
+      spawn(process.execPath, ['-e', 'setTimeout(() => require("node:fs").writeFileSync(process.argv[1], process.argv[2]), Number(process.argv[3]))', statePath, liveRecord, String(delayMs)], { stdio: 'ignore' })
+    }
+    restore(600)
+    const recovered = runDoctor().find(check => check.label === 'attach state')
+    expect(recovered?.status).toBe('ok')
+
+    // Stale dead-pid record replaced by the running server during the wait.
+    writeFileSync(statePath, JSON.stringify({ url: 'http://127.0.0.1:9/?token=dead', host: '127.0.0.1', port: 9, pid: 999999, startedAt: 'x' }))
+    restore(600)
+    const restored = runDoctor().find(check => check.label === 'attach state')
+    expect(restored?.status).toBe('ok')
+
+    // Self-signed HTTPS listener counts as answering.
+    writeFileSync(statePath, liveRecord)
+    const httpsCheck = runDoctor().find(check => check.label === 'attach state')
+    expect(httpsCheck?.status).toBe('ok')
+    expect(httpsCheck?.detail).toContain(`pid ${String(server.pid)}`)
+  } finally {
+    server.kill('SIGKILL')
+  }
+})

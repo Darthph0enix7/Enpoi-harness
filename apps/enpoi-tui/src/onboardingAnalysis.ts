@@ -91,7 +91,7 @@ function parseJob(value: unknown): OnboardingAnalysisJob | undefined {
 async function call(method: string, args: Record<string, unknown> = {}): Promise<AnalysisResult> {
   const attach = await resolveAttach()
   if (attach === undefined) {
-    return { ok: false, unavailable: true, message: 'no Enpoi Host attach record in this environment' }
+    return { ok: false, unavailable: true, message: 'Enpoi Host server not reachable — start it with `dsh service start` (or set ENPOI_HOST_URL)' }
   }
   try {
     const value = await rpcOnce(attach, method, args)
