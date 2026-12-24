@@ -28,7 +28,7 @@ import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-shell-env'
 import { parsePublicUrl } from './public-url.ts'
-import { removeWebStateSync, writeWebState } from './state.ts'
+import { claimWebState, cleanupStaleWebStateTemps, removeWebStateSync, type WebInstanceState } from './state.ts'
 
 /** The Web GUI this process serves, provided by the `web-runtime` row. */
 export interface WebApp {
@@ -186,6 +186,17 @@ async function openBrowser(url: string, signal?: AbortSignal): Promise<void> {
 
 /** Set once per process: the exit hook that clears this process's attach state. */
 let exitCleanupInstalled = false
+/** Timers for every live web-app instance in this process, stopped before exit cleanup. */
+const activeAttachReconcilers = new Set<() => void>()
+
+/** Environment marker set by the managed service unit/supervisor. */
+const MANAGED_ENV = 'DSH_WEB_MANAGED' as const
+
+/** Stop every live reconcile timer and remove this process's own record on exit. */
+function cleanupAttachStateOnExit(): void {
+  for (const stopTimer of [...activeAttachReconcilers]) stopTimer()
+  removeWebStateSync(process.pid)
+}
 
 /**
  * Record this instance's authenticated listener URL for a later `dsh web`
@@ -193,34 +204,78 @@ let exitCleanupInstalled = false
  * written before the caller prints readiness, so a launcher that reads it as
  * soon as the URL line appears cannot observe the previous boot's record. A
  * failed write is not fatal: it only disables attach for the next invocation.
+ *
+ * The claim respects a live answering owner (managed service first). A cheap
+ * unref'd timer re-checks the record and writes ours again if it disappears,
+ * becomes unreadable, or names a dead or non-answering instance — for example
+ * when another Harness on the same home exits and its cleanup removes the
+ * file. The timer stops on disposal or exit and never writes after cleanup.
  * @param authenticatedUrl - the listener URL with this process's token included.
  * @param host - the bound host, as probed by attach.
  * @param port - the bound port.
- * @returns fulfillment after the record is in place (or after a failed write).
+ * @param ctx - plugin context owning the timer's lifetime.
+ * @returns fulfillment after the initial claim (or after a failed write).
  */
-async function recordAttachState(authenticatedUrl: string, host: string, port: number): Promise<void> {
+async function recordAttachState(authenticatedUrl: string, host: string, port: number, ctx: Context): Promise<void> {
+  const state: WebInstanceState = {
+    url: authenticatedUrl,
+    host,
+    port,
+    pid: process.pid,
+    startedAt: new Date().toISOString(),
+    ...(process.env[MANAGED_ENV] === '1' ? { managed: true } : {}),
+  }
+  let stopped = false
+  let timer: ReturnType<typeof setInterval> | undefined
+  let reconciling = false
+  let cleanupTick = 0
+  const stop = (): void => {
+    stopped = true
+    clearInterval(timer)
+    timer = undefined
+    activeAttachReconcilers.delete(stop)
+  }
+  const claim = async (): Promise<'written' | 'kept' | 'skipped'> => await claimWebState(state, { shouldWrite: () => !stopped })
+  const reconcile = async (): Promise<void> => {
+    /* v8 ignore next -- overlapping ticks are dropped; the timer clears on stop */
+    if (stopped || reconciling) return
+    reconciling = true
+    try {
+      const result = await claim()
+      cleanupTick += 1
+      if (result === 'written' || cleanupTick >= 30) {
+        cleanupTick = 0
+        await cleanupStaleWebStateTemps()
+      }
+    } catch {
+      // Attach state is an optimization; a transient filesystem failure never fails the server.
+    } finally {
+      reconciling = false
+    }
+  }
   try {
-    await writeWebState({
-      url: authenticatedUrl,
-      host,
-      port,
-      pid: process.pid,
-      startedAt: new Date().toISOString(),
-    })
+    await claim()
+    await cleanupStaleWebStateTemps()
   } catch {
     // Attach state is an optimization for later invocations; never fail the boot on it.
   }
   if (!exitCleanupInstalled) {
     exitCleanupInstalled = true
-    process.once('exit', () => { removeWebStateSync(process.pid) })
+    process.once('exit', cleanupAttachStateOnExit)
   }
+  activeAttachReconcilers.add(stop)
+  timer = setInterval(() => { void reconcile() }, internals.attachStateReconcileMs)
+  timer.unref()
+  ctx.effect(() => () => { stop() }, 'web-app: attach state reconcile')
 }
 
-/** Test hooks for the built dist and native browser handoff; production never mutates them. */
+/** Test hooks for the built dist, native browser handoff, and reconcile cadence; production never mutates them. */
 export const internals: {
   resolveDistIndex: () => string
   openBrowser: (url: string, signal?: AbortSignal) => Promise<void>
-} = { resolveDistIndex, openBrowser }
+  attachStateReconcileMs: number
+  cleanupAttachStateOnExit: () => void
+} = { resolveDistIndex, openBrowser, attachStateReconcileMs: 2_000, cleanupAttachStateOnExit }
 
 /**
  * Mount the Web runtime: dist serving, the bash runtime variable, entry URL
@@ -288,7 +343,7 @@ export function apply(ctx: Context, config: Config): void {
       }
       if (attachEntry !== undefined) {
         const port = ctx.webServer.port
-        if (port !== undefined) await recordAttachState(attachEntry.url, ctx.webServer.host, port)
+        if (port !== undefined) await recordAttachState(attachEntry.url, ctx.webServer.host, port, ctx)
       }
       if (config.printUrl) {
         for (const printed of entries) console.log(`${printed.label}: ${printed.url}`)

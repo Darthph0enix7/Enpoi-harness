@@ -5,6 +5,7 @@ import { sanitizeEditableText, sanitizePastedText } from '../utils/inputPaste.js
 import { unlink } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
 import { t } from '../i18n.js'
+import { startupRefusalNotice } from '../startupNotice.js'
 import { Box, Text, useInput, useTerminalSize, useTheme, type ScrollBoxHandle } from '../ui.js'
 import { COMPOSER_IMAGE_TOKEN, imageTokenSpans, imageTokenAround, snapOffImageToken, expandImageTokenRange, type ImageTokenSpan } from './composerImageTokens.js'
 import { EffortChargeGlyph } from './EffortChargeGlyph.js'
@@ -2114,9 +2115,15 @@ export function PromptInput({
     channel.notify(t('input-interrupt-immediate'), { timeoutMs: 2500 })
   }
 
-  /** The startup phase's refusal (see `ChannelUi.ready`). */
+  /** The startup phase's refusal (see `ChannelUi.ready`). A failed startup
+   *  names what is wrong instead of claiming it is still starting. */
   const notifyNotReady = (): void => {
-    channel.notify(t('startup-not-ready', { backend: backendLabel ?? channel.backendCapabilities.backendId }), { color: 'warning', timeoutMs: 2500 })
+    const notice = startupRefusalNotice(backendLabel ?? channel.backendCapabilities.backendId, channel.startupFailure)
+    if (notice.key === 'startup-failed-notice') {
+      channel.notify(t(notice.key, notice.params), { color: 'error', timeoutMs: 6000 })
+      return
+    }
+    channel.notify(t(notice.key, notice.params), { color: 'warning', timeoutMs: 2500 })
   }
 
   /**

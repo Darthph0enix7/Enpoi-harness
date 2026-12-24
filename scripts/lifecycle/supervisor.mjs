@@ -153,7 +153,7 @@ export function resolveChildSpecs(options) {
   const specs = [{
     name: 'web',
     args: webChildArgs(options),
-    env: { ...(options.env ?? process.env), ...(options.childEnv ?? {}) },
+    env: { ...(options.env ?? process.env), ...(options.childEnv ?? {}), DSH_WEB_MANAGED: '1' },
   }]
   for (const worker of options.workers ?? []) {
     if (!worker || typeof worker !== 'object') continue

@@ -31,12 +31,11 @@ import {
   type ConnectionsSyncStatus,
 } from '@deepseek-ai/dsh-connections-contract'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
+import { isPidAlive, readWebStateSync, type WebInstanceState } from '@deepseek-ai/dsh-web-app/state'
 import { probeTailscale } from '@deepseek-ai/dsh-tailscale-probe'
 import { detectLanAddresses } from '@deepseek-ai/dsh-host-connections'
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { isIP } from 'node:net'
-import { join } from 'node:path'
 
 const HELP = `dsh connections — pair this device with another
 
@@ -105,11 +104,17 @@ interface HostAttach {
   readonly token?: string
 }
 
+/** The live attach record, or undefined when absent, malformed, or stale. */
+function liveWebState(): WebInstanceState | undefined {
+  const state = readWebStateSync()
+  return state !== undefined && isPidAlive(state.pid) ? state : undefined
+}
+
 /** Resolve the running Host's authenticated loopback URL, when it exists. */
 function resolveHost(): HostAttach | undefined {
+  const state = liveWebState()
+  if (state === undefined) return undefined
   try {
-    const state = JSON.parse(readFileSync(join(connectionsDir(), '..', 'state', 'web-url.json'), 'utf8')) as { url?: unknown }
-    if (typeof state.url !== 'string' || state.url === '') return undefined
     const url = new URL(state.url)
     const token = url.searchParams.get('token') ?? undefined
     url.searchParams.delete('token')
@@ -205,30 +210,18 @@ async function hostRpc<T>(method: string, args: Record<string, unknown> = {}): P
 
 /** The Web port this home last published, or the release default. */
 function webPort(): number {
-  try {
-    const state = JSON.parse(readFileSync(join(connectionsDir(), '..', 'state', 'web-url.json'), 'utf8')) as { port?: unknown }
-    if (typeof state.port === 'number' && Number.isInteger(state.port)) return state.port
-  } catch {
-    // No running Web record; fall back to the shipped default.
-  }
-  return 3080
+  return liveWebState()?.port ?? 3080
 }
 
 /**
  * The loopback bind the running Host actually uses. A Host started with
  * `--host 127.0.0.2` (or the two-host proof's B) advertises that literal, not
- * `127.0.0.1`; reading the state record keeps the CLI list truthful.
- * @returns the state host, or `127.0.0.1` when absent/wildcard.
+ * `127.0.0.1`; reading the live state record keeps the CLI list truthful.
+ * @returns the state host, or `127.0.0.1` when absent/stale/wildcard.
  */
 function listenerHost(): string {
-  try {
-    const state = JSON.parse(readFileSync(join(connectionsDir(), '..', 'state', 'web-url.json'), 'utf8')) as { host?: unknown }
-    if (typeof state.host === 'string' && state.host !== '' && state.host !== '0.0.0.0' && state.host !== '::') {
-      return state.host
-    }
-  } catch {
-    // No running Web record; the conventional loopback is the fallback.
-  }
+  const state = liveWebState()
+  if (state !== undefined && state.host !== '0.0.0.0' && state.host !== '::') return state.host
   return '127.0.0.1'
 }
 

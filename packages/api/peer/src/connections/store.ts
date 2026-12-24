@@ -77,6 +77,18 @@ const META_FLUSH_BACKOFF_MAX_MS = 5 * 60_000
 /** One coalesced metadata patch; an explicit `undefined` removes the field. */
 type MetaPatch = { [K in keyof PairMeta]?: PairMeta[K] | undefined }
 
+/** Whether a recorded serving pid still exists (`EPERM` proves existence). */
+function processAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    /* v8 ignore next -- EPERM still proves existence on restricted hosts */
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
 /** Compare one metadata field so an unchanged write is skipped. */
 function sameMetaValue(left: unknown, right: unknown): boolean {
   if (left === right) return true
@@ -266,7 +278,11 @@ export class PairStore {
     const env = process.env.DSH_CONNECTIONS_ENDPOINTS?.split(',').map(value => value.trim()).filter(Boolean) ?? []
     if (env.length > 0) return env.map(url => ({ url, kind: /^https:\/\//u.test(url) ? 'tailnet' : 'lan' }))
     try {
-      const state = JSON.parse(await readFile(join(this.connectionsDir, '..', 'state', 'web-url.json'), 'utf8')) as { url?: unknown }
+      const state = JSON.parse(await readFile(join(this.connectionsDir, '..', 'state', 'web-url.json'), 'utf8')) as { url?: unknown; pid?: unknown; host?: unknown; port?: unknown }
+      if (typeof state.pid !== 'number' || !processAlive(state.pid)) {
+        // A stale record (dead or recycled pid) must not advertise a wrong endpoint.
+        return []
+      }
       if (typeof state.url === 'string' && state.url !== '') {
         const url = new URL(state.url)
         url.search = ''

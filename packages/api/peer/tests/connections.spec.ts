@@ -351,3 +351,37 @@ describe('PeerPairingsStore pair-directory merge', () => {
     expect(loaded.pairings[0]?.sealKey).toBeDefined()
   })
 })
+
+describe('current endpoints', () => {
+  it('does not trust a stale attach record', async () => {
+    const root = scratch()
+    const connectionsDir = join(root, 'home', 'connections')
+    const stateDir = join(root, 'home', 'state')
+    mkdirSync(stateDir, { recursive: true })
+    const recordPath = join(stateDir, 'web-url.json')
+    const store = new PairStore({
+      connectionsDir,
+      identityPath: join(connectionsDir, 'identity.json'),
+      pairsDir: join(connectionsDir, 'pairs'),
+    })
+    const previous = process.env.DSH_CONNECTIONS_ENDPOINTS
+    delete process.env.DSH_CONNECTIONS_ENDPOINTS
+    try {
+      writeFileSync(recordPath, JSON.stringify({ url: 'http://127.0.0.1:4444/?token=t', host: '127.0.0.1', port: 4444, pid: 999999, startedAt: 'x' }))
+      expect(await store.currentEndpoints()).toEqual([])
+      writeFileSync(recordPath, JSON.stringify({ url: 'http://127.0.0.1:4444/?token=t', host: '127.0.0.1', port: 4444, pid: 0, startedAt: 'x' }))
+      expect(await store.currentEndpoints()).toEqual([])
+      writeFileSync(recordPath, JSON.stringify({ url: 'http://127.0.0.1:4444/?token=t', host: '127.0.0.1', port: 4444, pid: 1.5, startedAt: 'x' }))
+      expect(await store.currentEndpoints()).toEqual([])
+      writeFileSync(recordPath, JSON.stringify({ url: 'http://127.0.0.1:4444/?token=t', host: '127.0.0.1', port: 4444, pid: process.pid, startedAt: 'x' }))
+      expect(await store.currentEndpoints()).toEqual([{ url: 'http://127.0.0.1:4444', kind: 'loopback' }])
+      writeFileSync(recordPath, JSON.stringify({ url: '', pid: process.pid, startedAt: 'x' }))
+      expect(await store.currentEndpoints()).toEqual([])
+      writeFileSync(recordPath, JSON.stringify({ url: 'http://127.0.0.1:4444/?token=t' }))
+      expect(await store.currentEndpoints()).toEqual([])
+    } finally {
+      if (previous === undefined) delete process.env.DSH_CONNECTIONS_ENDPOINTS
+      else process.env.DSH_CONNECTIONS_ENDPOINTS = previous
+    }
+  })
+})

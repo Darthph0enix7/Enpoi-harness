@@ -1607,6 +1607,8 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
   let backendStart: Awaited<ReturnType<typeof openBackendStartup>> | undefined
   /** The startup session still opening (`deferBackendOpen`); the channel adopts it. */
   let backendStartup: Promise<{ readonly session: AgentSession; readonly history: readonly AgentEvent[] }> | undefined
+  /** Re-attempt the deferred startup after a Host-unavailable failure. */
+  let backendStartupRetry: (() => Promise<{ readonly session: AgentSession; readonly history: readonly AgentEvent[] }>) | undefined
   /** Once set, the channel's binding owns the session. */
   let backendStartupAdopted = false
   let backendFallbackNotice: string | undefined
@@ -1645,8 +1647,21 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       const backendModule = await loadBackend(backendChoice)
       if (deferBackendOpen) {
         const prepared = await prepareBackendStartup(ctx, backendModule, startupInput)
-        const startup = prepared.start().then(opened => ({ session: opened.session, history: opened.initialHistory }))
+        const startOnce = async (): Promise<{ readonly session: AgentSession; readonly history: readonly AgentEvent[] }> => {
+          try {
+            const opened = await prepared.start()
+            return { session: opened.session, history: opened.initialHistory }
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error)
+            if (/no running Enpoi Host|Enpoi Host is not reachable|fetch failed|ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENOTFOUND|connect E/iu.test(reason)) {
+              throw new StartupOpenError(reason, t('startup-host-start-hint'), { cause: error, retryable: true })
+            }
+            throw error
+          }
+        }
+        const startup = startOnce()
         backendStartup = startup
+        backendStartupRetry = startOnce
         // As for dshStartup above; the effect closes an unadopted session.
         startup.catch(() => undefined)
         ctx.effect(() => () => {
@@ -1845,7 +1860,10 @@ export async function apply(ctx: Context, runtimeConfig: RuntimeConfig<Config>, 
       sessionPrefs: backendStart.sessionPrefs,
       initialHistory: backendStart.initialHistory,
       resumeCommand: backendStart.resumeCommand,
-      ...(backendStartup === undefined ? {} : { startup: backendStartup }),
+      ...(backendStartup === undefined ? {} : {
+        startup: backendStartup,
+        ...(backendStartupRetry === undefined ? {} : { retryStartup: backendStartupRetry }),
+      }),
     }),
     // The in-process DSH kernel: a DSH placeholder until the row's session.
     ...(dshStartup === undefined ? {} : {

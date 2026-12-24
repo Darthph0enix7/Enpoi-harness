@@ -34,12 +34,31 @@ export interface EnpoiAttach {
 /** Cookie cache: the launch token is exchanged once per Host per process. */
 const cookies = new Map<string, string>()
 
-/** Read `$DSH_HOME/state/web-url.json`'s url, or undefined. */
-function readRecordUrl(home: string): { url: string; path: string } | undefined {
+/** Last attach resolved from a live record, kept so a transiently absent record
+ *  does not break the running session's catalog reads; a fresh live record
+ *  always wins, and reconnect keeps retrying this endpoint until one appears. */
+let lastStateAttach: { readonly home: string; readonly pid: number; readonly attach: EnpoiAttach } | undefined
+
+/** Whether a recorded serving pid still exists (`EPERM` proves existence). */
+function pidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+/** Read `$DSH_HOME/state/web-url.json`'s live url, or undefined. */
+function readRecordUrl(home: string): { url: string; path: string; pid: number } | undefined {
   const path = join(home, 'state', 'web-url.json')
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { url?: unknown }
-    return typeof parsed.url === 'string' && parsed.url !== '' ? { url: parsed.url, path } : undefined
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as { url?: unknown; pid?: unknown }
+    if (typeof parsed.url !== 'string' || parsed.url === '') return undefined
+    // A stale record (dead or missing pid) must not be used to address a Host.
+    if (typeof parsed.pid !== 'number' || !pidAlive(parsed.pid)) return undefined
+    return { url: parsed.url, path, pid: parsed.pid }
   } catch {
     return undefined
   }
@@ -56,7 +75,15 @@ function normalizeUrl(raw: string): { baseUrl: string; token?: string } {
   return { baseUrl: `${parsed.origin}${parsed.pathname}`, token }
 }
 
-/** Resolve the Host this process should attach to. */
+/**
+ * Resolve the Host this process should attach to. An explicit ENPOI_HOST_URL
+ * wins; otherwise the state record is used only while its pid is alive. A
+ * missing or stale record keeps the last live attach so an already-connected
+ * TUI does not lose its catalog mid-session; on a cold start it answers
+ * undefined and the caller keeps looking for a Host to appear.
+ * @param env - environment to resolve from.
+ * @returns the attach target, or undefined when no live Host is known.
+ */
 export function resolveAttach(env: NodeJS.ProcessEnv = process.env): EnpoiAttach | undefined {
   const explicit = env.ENPOI_HOST_URL?.trim()
   if (explicit !== undefined && explicit !== '') {
@@ -65,9 +92,20 @@ export function resolveAttach(env: NodeJS.ProcessEnv = process.env): EnpoiAttach
   }
   const home = env.DSH_HOME?.trim() !== undefined && env.DSH_HOME.trim() !== '' ? env.DSH_HOME.trim() : join(homedir(), '.dsh')
   const record = readRecordUrl(home)
-  if (record === undefined) return undefined
-  const { baseUrl, token } = normalizeUrl(record.url)
-  return { baseUrl, ...(token === undefined ? {} : { token }), source: 'state', recordPath: record.path }
+  if (record !== undefined) {
+    try {
+      const { baseUrl, token } = normalizeUrl(record.url)
+      const attach: EnpoiAttach = { baseUrl, ...(token === undefined ? {} : { token }), source: 'state', recordPath: record.path }
+      lastStateAttach = { home, pid: record.pid, attach }
+      return attach
+    } catch {
+      // Malformed URL: fall through to the last known live attach.
+    }
+  }
+  if (lastStateAttach !== undefined && lastStateAttach.home === home && pidAlive(lastStateAttach.pid)) {
+    return lastStateAttach.attach
+  }
+  return undefined
 }
 
 /** Exchange the launch token for the Host's browser-session Cookie. */

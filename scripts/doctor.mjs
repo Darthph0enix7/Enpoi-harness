@@ -765,6 +765,61 @@ async function main() {
     }
   })
 
+  await guard('Service & HTTP', 'attach state', () => {
+    const attachPath = join(home, 'state', 'web-url.json')
+    const serviceRunning = data.service !== undefined
+      && (data.service.activeState === 'active' || data.service.activeState === 'running')
+    const text = readText(attachPath)
+    if (text === null) {
+      if (serviceRunning) {
+        add('Service & HTTP', 'attach state', 'warn', `missing ${attachPath} while the service is running`, {
+          suggestion: 'restart the service to rewrite the record: dsh service restart',
+        })
+      } else {
+        add('Service & HTTP', 'attach state', 'info', `no attach state at ${attachPath}`)
+      }
+      return
+    }
+    let parsed = null
+    try {
+      parsed = JSON.parse(text)
+    } catch {
+      parsed = null
+    }
+    const valid = parsed !== null && typeof parsed === 'object'
+      && typeof parsed.url === 'string' && parsed.url !== ''
+      && typeof parsed.host === 'string' && parsed.host !== ''
+      && typeof parsed.port === 'number' && Number.isInteger(parsed.port)
+      && typeof parsed.pid === 'number' && Number.isInteger(parsed.pid)
+    if (!valid) {
+      add('Service & HTTP', 'attach state', serviceRunning ? 'warn' : 'info', `unreadable attach record at ${attachPath}`, serviceRunning ? {
+        suggestion: 'restart the service to rewrite the record: dsh service restart',
+      } : {})
+      return
+    }
+    let alive = false
+    try {
+      process.kill(parsed.pid, 0)
+      alive = true
+    } catch (error) {
+      alive = error?.code === 'EPERM'
+    }
+    data.attachState = { path: attachPath, pid: parsed.pid, host: parsed.host, port: parsed.port, alive }
+    if (!alive) {
+      add('Service & HTTP', 'attach state', serviceRunning ? 'warn' : 'info', `stale attach record at ${attachPath}: pid ${parsed.pid} is not running`, serviceRunning ? {
+        suggestion: 'restart the service to rewrite the record: dsh service restart',
+      } : {})
+      return
+    }
+    if (serviceRunning && Number.isInteger(data.service.pid) && data.service.pid !== parsed.pid) {
+      add('Service & HTTP', 'attach state', 'warn', `attach record names pid ${parsed.pid} but the service pid is ${data.service.pid}`, {
+        suggestion: 'restart the service so the managed instance owns the record: dsh service restart',
+      })
+      return
+    }
+    add('Service & HTTP', 'attach state', 'ok', `live record for pid ${parsed.pid} at ${parsed.host}:${parsed.port}`)
+  })
+
   const localUrl = `http://127.0.0.1:${options.port}/`
   let httpReachable = false
   await guard('Service & HTTP', 'local HTTP', async () => {

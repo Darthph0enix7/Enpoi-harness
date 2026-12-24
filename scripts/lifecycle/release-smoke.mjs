@@ -14,7 +14,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { httpHealth } from './adapters/net.mjs'
+import { findFreePort, httpHealth } from './adapters/net.mjs'
 import { seedOrRefreshProfile } from './profile-seed.mjs'
 
 function killTree(pid) {
@@ -126,6 +126,67 @@ async function main() {
     if (/ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING|entries did not activate|failed to import:/i.test(logText)) {
       throw new Error(`release-smoke: web booted with plugin activation errors:\n${logText}`)
     }
+
+    // Attach record self-heal: deleting it while the server runs brings it back.
+    const recordPath = path.join(home, 'state', 'web-url.json')
+    const readRecord = () => {
+      try { return JSON.parse(fs.readFileSync(recordPath, 'utf8')) } catch { return undefined }
+    }
+    const waitForRecord = async (label, predicate, timeoutMs = 20_000) => {
+      const deadline = Date.now() + timeoutMs
+      let last
+      while (Date.now() < deadline) {
+        last = readRecord()
+        if (last !== undefined && predicate(last)) return last
+        await new Promise(resolve => setTimeout(resolve, 200))
+      }
+      throw new Error(`release-smoke: ${label}: attach record did not match (last=${JSON.stringify(last)})`)
+    }
+    const recorded = await waitForRecord('initial record', record => record.pid === child.pid)
+    if (recorded.port !== Number(origin.split(':').pop())) {
+      throw new Error(`release-smoke: attach record port ${String(recorded.port)} does not match ${origin}`)
+    }
+    fs.rmSync(recordPath, { force: true })
+    await waitForRecord('record restored after deletion', record => record.pid === child.pid && record.port === recorded.port)
+    process.stdout.write('release-smoke: deleted attach record returned\n')
+
+    // A second instance on another port must not take or delete the first record.
+    const secondPort = await findFreePort()
+    const secondLogFile = path.join(scratch, 'web-second.log')
+    const secondOut = fs.openSync(secondLogFile, 'w')
+    const second = spawn(process.execPath, [bin, 'web', '--foreground', '--host', '127.0.0.1', '--port', String(secondPort), '--no-open'], { cwd, env, stdio: ['ignore', secondOut, secondOut], windowsHide: true, detached: process.platform !== 'win32' })
+    const secondAnswers = async () => {
+      try {
+        const response = await fetch(`http://127.0.0.1:${String(secondPort)}/`, { redirect: 'manual', signal: AbortSignal.timeout(1500) })
+        await response.text().catch(() => '')
+        return response.status > 0 && response.status < 500
+      } catch {
+        return false
+      }
+    }
+    try {
+      const secondDeadline = Date.now() + 120_000
+      while (Date.now() < secondDeadline) {
+        if (await secondAnswers()) break
+        if (second.exitCode !== null) break
+        await new Promise(resolve => setTimeout(resolve, 300))
+      }
+      if (second.exitCode !== null || !(await secondAnswers())) {
+        let secondLog = ''
+        try { secondLog = fs.readFileSync(secondLogFile, 'utf8').slice(-2000) } catch { /* no log */ }
+        throw new Error(`release-smoke: second instance did not answer on ${String(secondPort)}\n${secondLog}`)
+      }
+      await waitForRecord('record kept while second instance runs', record => record.pid === child.pid && record.port === recorded.port)
+    } finally {
+      killTree(second.pid)
+      await new Promise(resolve => {
+        const timer = setTimeout(() => { try { second.kill('SIGKILL') } catch { /* gone */ } resolve(undefined) }, 10_000)
+        second.once('exit', () => { clearTimeout(timer); resolve(undefined) })
+      })
+      try { fs.closeSync(secondOut) } catch { /* closed */ }
+    }
+    await waitForRecord('record survives second instance exit', record => record.pid === child.pid && record.port === recorded.port)
+    process.stdout.write('release-smoke: second instance start/stop preserved the first record\n')
   } finally {
     killTree(child.pid)
     await new Promise(resolve => {

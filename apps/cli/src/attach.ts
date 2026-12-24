@@ -247,14 +247,18 @@ export async function runAttach(args: readonly string[], options: AttachOptions 
     stdout.write('dsh web: terminal UI: run `dsh`\n')
   }
 
+  /** Read the current attach record, or undefined when absent or malformed. */
+  const readState = (): { url: string; host: string; port: number; pid: number } | undefined => {
+    try {
+      return parseState(readFileSync(statePath, 'utf8'))
+    } catch {
+      return undefined
+    }
+  }
+
   /** One attach attempt against the recorded state; prints and opens on success. */
   const attemptAttach = async (): Promise<boolean> => {
-    let state: { url: string; host: string; port: number; pid: number } | undefined
-    try {
-      state = parseState(readFileSync(statePath, 'utf8'))
-    } catch {
-      state = undefined
-    }
+    const state = readState()
     const hostMatches = state !== undefined
       && (state.host === endpoint.host
         || (LOOPBACK_HOSTS.has(state.host) && LOOPBACK_HOSTS.has(endpoint.host)))
@@ -285,10 +289,13 @@ export async function runAttach(args: readonly string[], options: AttachOptions 
   if (await attemptAttach()) return 'attached'
 
   if (await probe(endpoint.host, endpoint.port)) {
-    stderr.write(
-      `dsh web: ${endpoint.host}:${String(endpoint.port)} already answers but has no attach state`
-      + ' (another program, or a Harness started before this feature); stop it or pass --port\n',
-    )
+    const recorded = readState()
+    const recordedLive = recorded !== undefined && recorded.port !== endpoint.port && pidAlive(recorded.pid)
+    stderr.write(recordedLive
+      ? `dsh web: ${endpoint.host}:${String(endpoint.port)} already answers, but the attach record names the live instance at `
+        + `${recorded.host}:${String(recorded.port)} (pid ${String(recorded.pid)}); stop the instance on this port to start a server here, or use \`dsh web\` for the recorded one\n`
+      : `dsh web: ${endpoint.host}:${String(endpoint.port)} already answers but has no attach state`
+        + ' (another program, or a Harness started before this feature); stop it or pass --port\n')
     return 'occupied'
   }
 

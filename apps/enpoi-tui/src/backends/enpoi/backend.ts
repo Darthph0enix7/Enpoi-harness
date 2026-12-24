@@ -152,7 +152,7 @@ const catalog: SessionCatalog = {
   },
   async rename(sessionId, title) {
     const attach = resolveAttach()
-    if (attach === undefined) throw new Error('no running Enpoi Host found')
+    if (attach === undefined) throw new Error('no running Enpoi Host found — start it with `dsh service start` (or set ENPOI_HOST_URL)')
     const client = await EnpoiClient.connect(attach)
     try {
       await host.renameSession(client, sessionId, title)
@@ -162,7 +162,7 @@ const catalog: SessionCatalog = {
   },
   async delete(sessionId) {
     const attach = resolveAttach()
-    if (attach === undefined) throw new Error('no running Enpoi Host found')
+    if (attach === undefined) throw new Error('no running Enpoi Host found — start it with `dsh service start` (or set ENPOI_HOST_URL)')
     const client = await EnpoiClient.connect(attach)
     try {
       await host.deleteSession(client, sessionId)
@@ -181,7 +181,7 @@ export const enpoiBackend: AgentBackend = {
     if (attach === undefined) {
       return {
         installed: false,
-        hint: 'Start an Enpoi Host (its state/web-url.json appears under $DSH_HOME) or set ENPOI_HOST_URL.',
+        hint: 'Start an Enpoi Host with `dsh service start` (it writes state/web-url.json under $DSH_HOME) or set ENPOI_HOST_URL.',
       }
     }
     return { installed: true, auth: 'ok', ...(attach.source === 'env' ? { version: 'explicit' } : {}) }
@@ -189,7 +189,7 @@ export const enpoiBackend: AgentBackend = {
   async open(target: OpenTarget, hostFacilities: BackendHost): Promise<AgentSession> {
     const attach = resolveAttach()
     if (attach === undefined) {
-      throw new Error('no running Enpoi Host found: start one (its state/web-url.json appears under $DSH_HOME) or set ENPOI_HOST_URL')
+      throw new Error('no running Enpoi Host found — start it with `dsh service start` (or set ENPOI_HOST_URL)')
     }
     const client = await EnpoiClient.connect(attach)
     try {

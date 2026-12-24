@@ -1,7 +1,7 @@
 /** `dsh doctor` reports a broken cordis.patch.yml as a config error. */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
@@ -58,4 +58,44 @@ it('does not warn about deliberately uninstalled worker packages in the fingerpr
   const report = JSON.parse(result.stdout) as { checks: { label: string; status: string; detail?: string }[] }
   const bundles = report.checks.find(check => check.label === 'profile plugin bundles')
   expect(bundles?.status).toBe('ok')
+})
+
+it.skipIf(process.platform !== 'linux')('reports a missing or stale attach record while the service runs', () => {
+  const root = mkdtempSync(join(tmpdir(), 'doctor-attach-'))
+  roots.push(root)
+  const bin = mkdtempSync(join(tmpdir(), 'doctor-bin-'))
+  roots.push(bin)
+  const systemctl = join(bin, 'systemctl')
+  writeFileSync(systemctl, [
+    '#!/bin/sh',
+    'echo "ActiveState=active"',
+    'echo "SubState=running"',
+    `echo "MainPID=${process.pid}"`,
+    'echo "MemoryCurrent=1024"',
+    'echo "ActiveEnterTimestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)"',
+    'echo "NRestarts=0"',
+    'echo "ExecMainStatus=0"',
+  ].join('\n') + '\n')
+  chmodSync(systemctl, 0o755)
+  const env = { ...process.env, DSH_HOME: root, DSH_PORT: '9', PATH: `${bin}:${process.env.PATH ?? ''}` }
+  const doctor = join(import.meta.dirname, 'doctor.mjs')
+  const runDoctor = (): { checks: { label: string; status: string; detail?: string }[] } => {
+    const result = spawnSync(process.execPath, [doctor, '--json'], { env, encoding: 'utf8', timeout: 60_000 })
+    return JSON.parse(result.stdout) as { checks: { label: string; status: string; detail?: string }[] }
+  }
+  const missing = runDoctor().checks.find(check => check.label === 'attach state')
+  expect(missing?.status).toBe('warn')
+  expect(missing?.detail).toContain('missing')
+
+  mkdirSync(join(root, 'state'), { recursive: true })
+  const statePath = join(root, 'state', 'web-url.json')
+  writeFileSync(statePath, JSON.stringify({ url: 'http://127.0.0.1:9/?token=t', host: '127.0.0.1', port: 9, pid: 999999, startedAt: 'x' }))
+  const stale = runDoctor().checks.find(check => check.label === 'attach state')
+  expect(stale?.status).toBe('warn')
+  expect(stale?.detail).toContain('stale')
+
+  writeFileSync(statePath, JSON.stringify({ url: 'http://127.0.0.1:9/?token=t', host: '127.0.0.1', port: 9, pid: process.pid, startedAt: 'x' }))
+  const live = runDoctor().checks.find(check => check.label === 'attach state')
+  expect(live?.status).toBe('ok')
+  expect(live?.detail).toContain(`pid ${process.pid}`)
 })
