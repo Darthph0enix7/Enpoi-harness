@@ -292,6 +292,13 @@ function serviceDiagnostics(prefix, home) {
   return redactSecrets(parts.join('\n'))
 }
 
+/** Recent Windows crash records of node.exe (native crashes leave nothing in web.log). */
+function crashRecords() {
+  const script = "Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Application Error','Windows Error Reporting'; StartTime=(Get-Date).AddMinutes(-15)} -MaxEvents 6 -ErrorAction SilentlyContinue | ForEach-Object { $_.TimeCreated.ToString('o') + ' ' + $_.Message }"
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 60_000 })
+  return `--- crash records ---\n${String(result.stdout ?? '').trim().slice(0, 6000) || '(none)'}`
+}
+
 async function waitForSupervisorRunning(stateFile, timeoutMs, label) {
   const deadline = Date.now() + timeoutMs
   let last
@@ -1034,6 +1041,10 @@ async function main() {
       if (!fs.existsSync(logPath) || fs.statSync(logPath).size === 0) throw new Error(`supervisor did not write ${logName}`)
     }
     console.log('windows-smoke: supervisor stopped cleanly; rotating logs present')
+  } catch (error) {
+    // Read the logs before the cleanup below stops the server.
+    process.stderr.write(`${serviceDiagnostics(prefix, home)}\n${crashRecords()}\n`)
+    throw error
   } finally {
     if (supervisor.exitCode === null) killTree(supervisor.pid)
     await Promise.race([new Promise(resolve => supervisor.once('exit', resolve)), sleep(5000)])

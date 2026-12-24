@@ -111,7 +111,21 @@ async function expectNew(install, how) {
   await sleep(20_000) // a stale stop request used to end the server after a few seconds
   const state = await snapshot(install)
   log(`RESULT ${install.name}: after ${how}: ${JSON.stringify(state)}`)
-  if (!up || !state.answers || state.active !== TARGET || state.supervisors.length !== 1) throw new Error(`${install.name}: new version is not running after ${how}`)
+  if (!up || !state.answers || state.active !== TARGET || state.supervisors.length !== 1) {
+    log(failureLogs(install))
+    throw new Error(`${install.name}: new version is not running after ${how}`)
+  }
+}
+
+/** Server logs and native crash records, printed before cleanup removes them. */
+function failureLogs(install) {
+  const parts = ['supervisor.log', 'web.log'].map((name) => {
+    try { return `--- ${name} ---\n${fs.readFileSync(path.join(install.home, 'logs', name), 'utf8').slice(-5000)}` } catch { return `--- ${name} (absent) ---` }
+  })
+  const script = "Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Application Error','Windows Error Reporting'; StartTime=(Get-Date).AddMinutes(-10)} -MaxEvents 4 -ErrorAction SilentlyContinue | ForEach-Object { $_.TimeCreated.ToString('o') + ' ' + $_.Message }"
+  const crashes = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 60_000 })
+  parts.push(`--- crash records ---\n${String(crashes.stdout ?? '').trim().slice(0, 5000) || '(none)'}`)
+  return parts.join('\n').replace(/token=[^\s"'&]+/gu, 'token=[REDACTED]')
 }
 
 async function cleanup(install) {
