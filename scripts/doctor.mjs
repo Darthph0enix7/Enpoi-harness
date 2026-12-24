@@ -782,7 +782,7 @@ async function main() {
         if (Number.isInteger(sup.pid) && sup.pid > 0) {
           try { process.kill(sup.pid, 0); alive = true } catch { alive = false }
         }
-        data.service = { unit: 'dsh-supervisor', platform: 'win32', activeState: alive ? 'running' : 'stopped', pid: sup.pid ?? null }
+        data.service = { unit: 'dsh-supervisor', platform: 'win32', activeState: alive ? 'running' : 'stopped', pid: sup.pid ?? null, webPid: sup.childPid ?? null }
         if (alive) {
           add('Service & HTTP', 'supervisor', 'ok', `Windows supervisor running, PID ${sup.pid}, generation ${sup.generation ?? '?'}`)
         } else {
@@ -928,8 +928,10 @@ async function main() {
       } : {})
       return
     }
-    if (serviceRunning && Number.isInteger(data.service.pid) && data.service.pid !== parsed.pid) {
-      add('Service & HTTP', 'attach state', 'warn', `attach record names pid ${parsed.pid} but the service pid is ${data.service.pid}`, {
+    // On Windows the service is a supervisor; the server that owns the record is its child.
+    const webPid = data.service?.platform === 'win32' ? data.service.webPid : data.service?.pid
+    if (serviceRunning && Number.isInteger(webPid) && webPid !== parsed.pid) {
+      add('Service & HTTP', 'attach state', 'warn', `attach record names pid ${parsed.pid} but the service pid is ${webPid}`, {
         suggestion: 'restart the service so the managed instance owns the record: dsh service restart',
       })
       return

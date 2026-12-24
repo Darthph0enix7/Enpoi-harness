@@ -984,6 +984,12 @@ async function main() {
     fs.rmSync(recordPath, { force: true })
     await waitForRecord('record restored after deletion', record => record.pid === baseline.childPid && record.port === port)
     console.log('windows-smoke: deleted attach record returned')
+    // The record names the web server, the supervisor's child; doctor must accept that.
+    const attachDoctor = run('doctor attach state', dshCmd, ['doctor', '--json'], { shell: process.platform === 'win32', env, cwd: tree, allowFailure: true, echo: false, timeout: 180_000 })
+    const attachCheck = JSON.parse(attachDoctor.stdout).checks?.find(check => check.label === 'attach state')
+    if (attachCheck === undefined) throw new Error('windows-smoke: doctor reported no attach state')
+    if (/but the service pid is/u.test(attachCheck.detail)) throw new Error(`windows-smoke: doctor rejects the managed record: ${attachCheck.detail}`)
+    console.log(`windows-smoke: doctor attach state ${attachCheck.status}: ${attachCheck.detail}`)
 
     const active = readJsonFile(path.join(harness, 'active.json'))
     const activeTree = path.join(harness, active?.dir ?? active?.version ?? 'current')
