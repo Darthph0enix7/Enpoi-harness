@@ -26,7 +26,8 @@ const HTTP_SCHEMES = new Set(['http:', 'https:'])
 const EXCHANGE_TIMEOUT_MS = 5_000
 const RPC_TIMEOUT_MS = 20_000
 const MUX_CONNECT_TIMEOUT_MS = 5_000
-const PROCESS_PROBE_TIMEOUT_MS = 5_000
+/** The first WMI query after Windows boots can take over 5 s; later ones take under 1 s. */
+const PROCESS_PROBE_TIMEOUT_MS = 20_000
 const execFileAsync = promisify(execFile)
 
 /** Resolved Host attach target. */

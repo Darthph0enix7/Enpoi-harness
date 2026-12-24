@@ -427,6 +427,8 @@ describe('runService', () => {
     expect(probeManagedService({ platform: 'win32', home, statePath, readCommandLine: () => supervisorCommand })).toEqual({ kind: 'stopped', unit: unit.unit })
     writeFileSync(unit.path, JSON.stringify({ pid: process.pid, status: 'running', childPid: 5, generation: 2, prefix: 'C:\\dsh', dshHome }))
     expect(probeManagedService({ platform: 'win32', home, statePath, readCommandLine: () => 'node C:\\other\\server.js' })).toEqual({ kind: 'stopped', unit: unit.unit })
+    // An unreadable command line proves nothing: starting again would kill a booting supervisor.
+    expect(probeManagedService({ platform: 'win32', home, statePath, readCommandLine: () => undefined })).toEqual({ kind: 'active', unit: unit.unit })
     writeFileSync(unit.path, JSON.stringify({ pid: process.pid, status: 'stopped', childPid: null, generation: 2, prefix: 'C:\\dsh', dshHome }))
     expect(probeManagedService({ platform: 'win32', home, statePath, readCommandLine: () => supervisorCommand })).toEqual({ kind: 'stopped', unit: unit.unit })
   })

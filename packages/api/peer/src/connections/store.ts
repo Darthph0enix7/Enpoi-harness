@@ -67,7 +67,8 @@ export const JOIN_TTL_MS = 2 * 60 * 1000
  */
 const CONNECTIONS_LOCK_WAIT_MS = 10_000
 const execFileAsync = promisify(execFile)
-const PROCESS_PROBE_TIMEOUT_MS = 5_000
+/** The first WMI query after Windows boots can take over 5 s; later ones take under 1 s. */
+const PROCESS_PROBE_TIMEOUT_MS = 20_000
 
 /**
  * Per-pair metadata (lastSeen, health, active transport) is coalesced in memory

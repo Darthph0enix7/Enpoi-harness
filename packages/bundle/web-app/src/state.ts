@@ -54,7 +54,7 @@ const TEMP_STALE_MS = 60_000
 /** Probe timeout for an existing record's listener. */
 const PROBE_TIMEOUT_MS = 500
 /** Realistic budget for one asynchronous process-command-line probe. */
-const PROCESS_PROBE_TIMEOUT_MS = 5_000
+const PROCESS_PROBE_TIMEOUT_MS = 20_000 // The first WMI query after Windows boots can take over 5 s; later ones take under 1 s.
 /** How long a process-command-line result is reused for the same pid/record. */
 const HARNESS_CACHE_TTL_MS = 10_000
 /** Consecutive failed probes before a live Harness pid loses its record. */

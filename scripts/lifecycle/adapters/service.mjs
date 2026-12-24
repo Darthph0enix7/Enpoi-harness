@@ -257,6 +257,8 @@ export const SUPERVISOR_STOP_TIMEOUT_MS = 25_000
 export const SUPERVISOR_START_TIMEOUT_MS = 20_000
 export const SUPERVISOR_RESTART_TIMEOUT_MS = 25_000
 export const SUPERVISOR_POLL_MS = 200
+/** The first WMI query after Windows boots can take over 5 s; later ones take under 1 s. */
+export const PROCESS_LOOKUP_TIMEOUT_MS = 20_000
 
 export function supervisorLockPath(dshHome) {
   return path.join(dshHome, 'state', 'supervisor.lock')
@@ -279,7 +281,7 @@ export function defaultReadCommandLine(pid, platform = process.platform) {
     const powershell = spawnSync('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-Command',
       `(Get-CimInstance Win32_Process -Filter "ProcessId=${String(pid)}" | Select-Object -ExpandProperty CommandLine)`,
-    ], { windowsHide: true, encoding: 'utf8', timeout: 5000 })
+    ], { windowsHide: true, encoding: 'utf8', timeout: PROCESS_LOOKUP_TIMEOUT_MS })
     if (!powershell.error && powershell.status === 0) {
       const line = String(powershell.stdout ?? '').trim()
       if (line !== '') return line
@@ -343,7 +345,7 @@ export function defaultListProcesses(options = {}) {
   if (process.platform !== 'win32') return []
   const script = "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"
   const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-    windowsHide: true, encoding: 'utf8', timeout: 10_000,
+    windowsHide: true, encoding: 'utf8', timeout: PROCESS_LOOKUP_TIMEOUT_MS,
   })
   if (result.error || result.status !== 0) return []
   try {
@@ -429,6 +431,7 @@ function inspectSupervisor(options) {
   const pid = state && typeof state.pid === 'number' ? state.pid : undefined
   const alive = pid !== undefined && (options.isPidAlive ?? defaultIsPidAlive)(pid)
   let ours = false
+  let unverified = false
   if (alive) {
     let commandLine
     try {
@@ -436,6 +439,7 @@ function inspectSupervisor(options) {
         ? options.readCommandLine(pid)
         : defaultReadCommandLine(pid, options.platform)
     } catch { commandLine = undefined }
+    unverified = commandLine === undefined
     ours = isSupervisorCommandLine(commandLine, {
       prefix: state?.prefix ?? options.prefix,
       dshHome: state?.dshHome ?? options.dshHome,
@@ -449,8 +453,10 @@ function inspectSupervisor(options) {
     alive,
     ours,
     live,
-    running: live && state?.status === 'running',
-    stale: Boolean(state && state.status === 'running' && !live),
+    // Alive but unreadable: it may be asked to stop or restart, never killed.
+    unverified,
+    running: (live || unverified) && state?.status === 'running',
+    stale: Boolean(state && state.status === 'running' && !live && !unverified),
   }
 }
 
@@ -591,7 +597,7 @@ export function createWindowsService(options = {}) {
   const performStop = () => {
     const status = inspect()
     const plans = []
-    if (status.live && status.pid !== undefined) {
+    if ((status.live || status.unverified) && status.pid !== undefined) {
       writeStopRequest(dshHome, { now: clock(), reason: options.stopReason ?? 'service stop' })
       plans.push(stopRequestPath(dshHome))
       const exited = waitUntil(() => !isPidAlive(status.pid), stopTimeoutMs, options)
@@ -671,7 +677,7 @@ export function createWindowsService(options = {}) {
     restart: () => {
       const refresh = ensureTaskSettings()
       const status = inspect()
-      if (status.live && status.pid !== undefined && status.state?.status !== 'stopped') {
+      if ((status.live || status.unverified) && status.pid !== undefined && status.state?.status !== 'stopped') {
         const lingering = cleanupLingering(status.pid)
         const baseline = {
           pid: status.state.pid,
@@ -692,11 +698,12 @@ export function createWindowsService(options = {}) {
           if (current.childPid !== baseline.childPid) return true
           return false
         }, restartTimeoutMs, options)
-        if (!confirmed) {
+        // An unverified pid that ignored the request is not our supervisor: start one below.
+        if (!confirmed && status.live) {
           const error = `dsh service: restart of ${task} was not confirmed (supervisor pid ${String(status.pid)} did not change generation)`
           return { ok: false, status: 1, plans, error, message: error, refresh }
         }
-        return { ok: true, status: 0, plans, restarted: true, refresh, message: `dsh service: ${task} restarted` }
+        if (confirmed) return { ok: true, status: 0, plans, restarted: true, refresh, message: `dsh service: ${task} restarted` }
       }
       if (status.live && status.pid !== undefined) {
         const killPlan = stopTreePlan(status.pid)

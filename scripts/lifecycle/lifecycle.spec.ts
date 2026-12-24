@@ -706,6 +706,70 @@ describe('adapters/service', () => {
     expect(String(unconfirmed.error ?? unconfirmed.message)).toMatch(/not confirmed/i)
   })
 
+  describe('a live recorded supervisor whose command line cannot be read', () => {
+    const unreadable = (options: { onSleep?: (home: string, statePath: string, alive: Set<number>) => void } = {}) => {
+      const root = scratch()
+      const prefix = join(root, 'prefix')
+      const home = join(root, 'home')
+      mkdirSync(join(home, 'state'), { recursive: true })
+      const statePath = serviceAdapter.supervisorStatePath(home)
+      const state = { schema: 1, pid: 77, status: 'running', generation: 1, childPid: 88, prefix, dshHome: home }
+      writeFileSync(statePath, JSON.stringify(state))
+      const alive = new Set([77])
+      const calls: Array<{ command?: string; args?: readonly string[] }> = []
+      let clock = 1_000_000
+      const adapter = serviceAdapter.createWindowsService({
+        platform: 'win32', node: 'node', prefix, dshHome: home, port: 3080,
+        supervisorScript: join(prefix, 'bin', 'dsh-supervisor.mjs'),
+        now: () => clock,
+        sleep: (ms: number) => { clock += ms; options.onSleep?.(home, statePath, alive) },
+        isPidAlive: (pid: number) => alive.has(pid),
+        readCommandLine: () => undefined,
+        listProcesses: () => [],
+        run: (plan: { command?: string; args?: readonly string[] }) => { calls.push(plan); return { ok: true, status: 0, stdout: 'TASK', stderr: '' } },
+      })
+      return { adapter, calls, state, statePath, home }
+    }
+
+    it('is reported as running, so an update restarts it', () => {
+      const { adapter } = unreadable()
+      expect(adapter.status()).toMatchObject({ running: true, stale: false })
+    })
+
+    it('is asked to stop and waited for', () => {
+      let asked = false
+      const { adapter, calls } = unreadable({
+        onSleep: (home, _statePath, alive) => {
+          if (!existsSync(serviceAdapter.stopRequestPath(home))) return
+          asked = true
+          alive.delete(77)
+        },
+      })
+      expect(adapter.stop().ok).toBe(true)
+      expect(asked).toBe(true)
+      expect(calls.some(plan => plan.command === 'taskkill.exe')).toBe(false)
+    })
+
+    it('is never killed when it ignores the stop request', () => {
+      const { adapter, calls } = unreadable()
+      adapter.stop()
+      expect(calls.some(plan => plan.command === 'taskkill.exe')).toBe(false)
+    })
+
+    it('restarts through its request file instead of a second supervisor', () => {
+      const { adapter, calls } = unreadable({
+        onSleep: (home, statePath) => {
+          const request = serviceAdapter.restartRequestPath(home)
+          if (!existsSync(request)) return
+          rmSync(request)
+          writeFileSync(statePath, JSON.stringify({ ...JSON.parse(readFileSync(statePath, 'utf8')), generation: 2, childPid: 89 }))
+        },
+      })
+      expect(adapter.restart().ok).toBe(true)
+      expect(calls.some(plan => plan.args?.[0] === '/Run')).toBe(false)
+    })
+  })
+
   it('status reports a dead or foreign recorded pid as not running', () => {
     const root = scratch()
     const prefix = join(root, 'prefix')

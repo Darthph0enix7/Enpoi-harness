@@ -538,6 +538,8 @@ export interface ManagedServiceProbeDeps {
 
 /** A wedged service manager must never stall the launcher's interactive path. */
 const SERVICE_PROBE_TIMEOUT_MS = 2000
+/** The first WMI query after Windows boots can take over 5 s; later ones take under 1 s. */
+const PROCESS_LOOKUP_TIMEOUT_MS = 20_000
 
 function normalizeMatchPath(value: string): string {
   return value.toLowerCase().replaceAll('\\', '/').replace(/\/+/gu, '/').replace(/\/$/u, '')
@@ -562,7 +564,7 @@ function readProcessCommandLine(pid: number): string | undefined {
     const result = spawnSync('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-Command',
       `(Get-CimInstance Win32_Process -Filter "ProcessId=${String(pid)}" | Select-Object -ExpandProperty CommandLine)`,
-    ], { encoding: 'utf8', windowsHide: true, timeout: SERVICE_PROBE_TIMEOUT_MS })
+    ], { encoding: 'utf8', windowsHide: true, timeout: PROCESS_LOOKUP_TIMEOUT_MS })
     if (result.error === undefined && result.status === 0) {
       const line = String(result.stdout ?? '').trim()
       if (line !== '') return line
@@ -602,6 +604,8 @@ function probeWindowsSupervisor(path: string | undefined, deps: ManagedServicePr
     const commandLine = deps.readCommandLine !== undefined
       ? deps.readCommandLine(parsed.pid)
       : readProcessCommandLine(parsed.pid)
+    // Unreadable proves nothing; reporting it stopped would restart a booting supervisor.
+    if (commandLine === undefined) return true
     return isSupervisorCommandLine(commandLine, parsed.prefix, parsed.dshHome)
   }
   return false
