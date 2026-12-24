@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { createUserMessage, type ToolCallId, createMessage } from '@deepseek-ai/dsh-llm'
-import type { MessageSource } from '@deepseek-ai/dsh-llm'
 import SessionStore, { Session, SessionForkError, type SessionId, SessionLogOffset, SessionSeq, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SurfaceEvent, TurnEndReason } from '@deepseek-ai/dsh-session'
 
@@ -380,17 +379,23 @@ describe('fork boundaries inside an open turn', () => {
   })
 
   it.each([false, true])('preserves a closed step with an unanswered call (turn ended: %s)', async (turnEnded) => {
-    const { sessions, source } = await openTurnSource('dangling-closed-step')
-    appendToolRequest(source, brandString<ToolCallId>('call-dangling'))
-    source.append('tool/call', {
+    const { sessions } = await setup()
+    // The loader refuses a live step/end that leaves an advertised call
+    // unresolved, so this legacy prefix is seeded rather than appended live.
+    const seeded = Session.create(brandString<SessionId>('dangling-closed-step-seed'))
+    appendClosedTurn(seeded, 1, 'first')
+    seeded.append('turn/start', { turn: 2 })
+    appendToolRequest(seeded, brandString<ToolCallId>('call-dangling'))
+    seeded.append('tool/call', {
       turn: 2, step: 1, callId: brandString<ToolCallId>('call-dangling'), name: 'bash', arguments: '{}',
     })
-    source.append('step/end', { turn: 2, step: 1 })
+    seeded.append('step/end', { turn: 2, step: 1 })
     if (turnEnded) {
-      source.append('turn/end', {
+      seeded.append('turn/end', {
         turn: 2, reason: { kind: 'error', error: { message: 'scheduler failed', code: 'UNKNOWN' } },
       })
     }
+    const source = sessions.create(brandString<SessionId>('dangling-closed-step'), { seed: seeded.snapshotEvents() })
     const copiedPrefix = source.snapshotEvents()
 
     const child = sessions.fork(source)
@@ -421,7 +426,7 @@ describe('fork boundaries inside an open turn', () => {
 describe('fork boundaries around a surface replacement', () => {
   /**
    * A source whose open turn 2 replaces turn 1's user message with a summary
-   * (the compaction surface pattern: a `user/message` with a range replace op).
+   * (a `user/message` with a range replace op).
    */
   async function replacementSource(id: string): Promise<{
     sessions: SessionStore
@@ -436,10 +441,7 @@ describe('fork boundaries around a surface replacement', () => {
     source.append('turn/start', { turn: 2 })
     const replacement = source.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'summary of earlier work' }],
-      source: {
-        kind: 'compact-checkpoint',
-        compactionId: 'open-bracket' as Extract<MessageSource, { readonly kind: 'compact-checkpoint' }>['compactionId'],
-      },
+      source: { kind: 'user' },
     }), {
       surfaceOp: { op: 'replace', startSeq: replacedSeq, endSeq: replacedSeq },
       sourceEventSeqs: [replacedSeq],

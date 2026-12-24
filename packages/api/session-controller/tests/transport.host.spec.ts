@@ -829,25 +829,29 @@ describe('Session history and Web follow', () => {
     const session = ctx.sessions.create(brandString<SessionId>('pagination'), { meta: { cwd: '/workspace' } })
     session.append('turn/start', { turn: 1 })
     append(session, 'user/message', { content: [], source: { kind: 'user' } }, { surfaceOp: 'append' })
-    const firstReply = append(session, 'assistant/message', { turn: 1, step: 1, message: {} }, { surfaceOp: 'append' })
-    append(session, 'user/message', { content: [], source: { kind: 'user' } }, { surfaceOp: 'append' })
-    append(session, 'assistant/message', { turn: 1, step: 2, message: {} }, { surfaceOp: 'append' })
+    session.append('step/start', { turn: 1, step: 1 })
+    const firstReply = append(session, 'assistant/message', { turn: 1, step: 1, message: { content: [] } }, { surfaceOp: 'append' })
+    session.append('step/end', { turn: 1, step: 1 })
+    session.append('step/start', { turn: 1, step: 2 })
+    const secondPrompt = append(session, 'user/message', { content: [], source: { kind: 'user' } }, { surfaceOp: 'append' })
+    const secondReply = append(session, 'assistant/message', { turn: 1, step: 2, message: { content: [] } }, { surfaceOp: 'append' })
+    session.append('step/end', { turn: 1, step: 2 })
     const summary = append(session, 'fixture/summary', {})
     const replacement = append(session, 'user/message', { content: [], source: { kind: 'plugin' } }, {
-      surfaceOp: { op: 'replace', startSeq: SessionSeq(1), endSeq: SessionSeq(4) },
-      sourceEventSeqs: [SessionSeq(1), firstReply.seq, SessionSeq(3), SessionSeq(4), summary.seq],
+      surfaceOp: { op: 'replace', startSeq: SessionSeq(1), endSeq: secondReply.seq },
+      sourceEventSeqs: [SessionSeq(1), firstReply.seq, secondPrompt.seq, secondReply.seq, summary.seq],
     })
 
     const page = await history.events({
       address: { kind: 'session', sessionId: session.id }, throughSeq: replacement.seq, maxMessages: 2,
     }, signal())
     expect(page.records.map(entry => entry.event.seq))
-      .toEqual([3, 4, 5, replacement.seq])
+      .toEqual([6, 7, 8, 9, replacement.seq])
     expect(page.hasMore).toBe(true)
     const before = await history.events({
       address: { kind: 'session', sessionId: session.id }, throughSeq: replacement.seq, beforeSeq: 3, maxMessages: 1,
     }, signal())
-    expect(before.records.map(entry => entry.event.seq)).toEqual([2])
+    expect(before.records.map(entry => entry.event.seq)).toEqual([1, 2])
   })
 
   it('keeps cited source events in the page that owns their appended message', async () => {

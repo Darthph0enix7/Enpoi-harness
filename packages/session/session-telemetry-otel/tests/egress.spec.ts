@@ -108,10 +108,10 @@ describe('session-telemetry-otel egress', () => {
           processor: { scheduledDelayMillis: 60_000 },
         })
         const session = ctx.sessions.create(brandString<SessionId>('egress'), { meta: { cwd: home } })
+        session.append('turn/start', { turn: 1 })
         if (provider !== undefined) {
           session.append('request/header', { header: { config: { provider, model: 'm' } }, reason: 'initial' })
         }
-        session.append('turn/start', { turn: 1 })
         recordFeedback(session, { text: 'explicit egress feedback' })
         session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
         await fiber.dispose()

@@ -92,7 +92,7 @@ it('waits for admitted maintenance after a queue-clear failure before releasing 
   agent.ctx.effect(() => () => { scopeDisposed = true; disposed.resolve('disposed') })
   const work = agent.runMaintenance(async () => {
     await release.promise
-    agent.session.append('request/context', { provider: 'mock', model: 'mock' })
+    agent.session.append('session/title', { title: 'maintenance', messageSeqs: [], source: { kind: 'user' } })
   })
   agent.inject(input('pending'))
   const stopRejecting = ctx.on('internal/dispatch', (_mode, name, args) => {
@@ -113,7 +113,7 @@ it('waits for admitted maintenance after a queue-clear failure before releasing 
     await work
     expect(await closing).toEqual(new Error('queue clear failed'))
     expect(scopeDisposed).toBe(true)
-    expect(agent.session.snapshotEvents().at(-1)?.type).toBe('request/context')
+    expect(agent.session.snapshotEvents().at(-1)?.type).toBe('session/title')
   } finally {
     stopRejecting()
     spy.mockRestore()

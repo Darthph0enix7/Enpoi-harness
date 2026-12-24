@@ -16,8 +16,7 @@ import { inlineImages } from '@deepseek-ai/dsh-llm-deepseek/src/images.ts'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { createAssistantMessage, createToolResultMessage, createUserMessage, projectOffloadedImages, offloadedImageText, IMAGE_OFFLOAD_REQUIRED_CODE, LlmAdapter, LlmError, type ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
-import { isReplacementSurfaceEvent, SessionId } from '@deepseek-ai/dsh-session'
-import type { Session } from '@deepseek-ai/dsh-session'
+import { isReplacementSurfaceEvent, Session, SessionId } from '@deepseek-ai/dsh-session'
 import * as offload from '../src/index.ts'
 
 type ScriptEntry = StreamChunk[] | (() => never)
@@ -353,25 +352,34 @@ describe('compaction-image-offload', () => {
   it('counts the adapter prefix in request order after a surface replacement', async () => {
     const adapter = new ScriptedAdapter([offloadRequired(2), textResponse('sent')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('offload-reordered'), { provider: 'mock', model: 'mock' })
+    const seed = Session.create(brandString<SessionId>('offload-reordered-seed'))
     // An empty-content assistant node derives no message and carries no occurrence.
-    agent.session.append('assistant/message', {
-      turn: 0,
-      step: 0,
+    seed.append('turn/start', { turn: 1 })
+    seed.append('step/start', { turn: 1, step: 1 })
+    seed.append('assistant/message', {
+      turn: 1,
+      step: 1,
       message: createAssistantMessage({ content: [], source: { provider: 'mock', model: 'mock' } }),
       stream: [],
     }, { surfaceOp: 'append' })
-    const first = agent.session.append('user/message', createUserMessage({
+    const first = seed.append('user/message', createUserMessage({
       content: [image('first')], source: { kind: 'user' },
     }), { surfaceOp: 'append' })
-    agent.session.append('user/message', createUserMessage({
+    seed.append('user/message', createUserMessage({
       content: [image('second')], source: { kind: 'user' },
     }), { surfaceOp: 'append' })
-    agent.session.append('user/message', createUserMessage({
+    seed.append('user/message', createUserMessage({
       content: [image('replacement')], source: { kind: 'user' },
     }), {
       surfaceOp: { op: 'replace', startSeq: first.seq, endSeq: first.seq },
       sourceEventSeqs: [first.seq],
+    })
+    seed.append('step/end', { turn: 1, step: 1 })
+    seed.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const { agent } = await ctx.agentLoop.createAgent(ctx, {
+      sessionId: brandString<SessionId>('offload-reordered'),
+      seed: seed.snapshotEvents(),
+      agentOptions: { provider: 'mock', model: 'mock' },
     })
 
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'send' }], source: { kind: 'user' } }))
@@ -381,7 +389,7 @@ describe('compaction-image-offload', () => {
     expect(offloadedNames(adapter.requests[1]!)).toEqual(['replacement', 'second'])
     expect(replacements(agent.session)).toHaveLength(1)
     expect(decisions(agent.session).map(event => event.data.targets)).toEqual([[
-      { seq: 3, imageIndexes: [0] }, { seq: 2, imageIndexes: [0] },
+      { seq: 5, imageIndexes: [0] }, { seq: 4, imageIndexes: [0] },
     ]])
   })
 
@@ -431,13 +439,14 @@ describe('compaction-image-offload', () => {
   it('offloads a tool-result image and leaves later images untouched', async () => {
     const adapter = new ScriptedAdapter([offloadRequired(1), textResponse('sent')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('offload-tool-result'), { provider: 'mock', model: 'mock' })
     const emptyCallId = brandString<ToolCallId>('empty')
     const callId = brandString<ToolCallId>('shot')
     const innerCallId = brandString<ToolCallId>('inner')
-    agent.session.append('turn/start', { turn: 0 })
-    agent.session.append('assistant/message', {
-      turn: 0,
+    const seed = Session.create(brandString<SessionId>('offload-tool-result-seed'))
+    seed.append('turn/start', { turn: 1 })
+    seed.append('step/start', { turn: 1, step: 1 })
+    seed.append('assistant/message', {
+      turn: 1,
       step: 1,
       message: createAssistantMessage({
         content: [
@@ -449,9 +458,9 @@ describe('compaction-image-offload', () => {
       }),
       stream: [],
     }, { surfaceOp: 'append' })
-    agent.session.append('tool/call', { turn: 0, step: 1, callId: emptyCallId, name: 'read_image', arguments: '{}' })
-    agent.session.append('tool/result', {
-      turn: 0,
+    seed.append('tool/call', { turn: 1, step: 1, callId: emptyCallId, name: 'read_image', arguments: '{}' })
+    seed.append('tool/result', {
+      turn: 1,
       step: 1,
       message: createToolResultMessage({
         callId: emptyCallId,
@@ -459,9 +468,9 @@ describe('compaction-image-offload', () => {
         isError: false,
       }),
     }, { surfaceOp: 'append' })
-    agent.session.append('tool/call', { turn: 0, step: 1, callId, name: 'read_image', arguments: '{}' })
-    const result = agent.session.append('tool/result', {
-      turn: 0,
+    seed.append('tool/call', { turn: 1, step: 1, callId, name: 'read_image', arguments: '{}' })
+    const result = seed.append('tool/result', {
+      turn: 1,
       step: 1,
       message: createToolResultMessage({
         callId,
@@ -469,9 +478,9 @@ describe('compaction-image-offload', () => {
         isError: false,
       }),
     }, { surfaceOp: 'append' })
-    agent.session.append('tool/call', { turn: 0, step: 1, callId: innerCallId, name: 'read_image', arguments: '{}' })
-    agent.session.append('tool/result', {
-      turn: 0,
+    seed.append('tool/call', { turn: 1, step: 1, callId: innerCallId, name: 'read_image', arguments: '{}' })
+    seed.append('tool/result', {
+      turn: 1,
       step: 1,
       message: createToolResultMessage({
         callId: innerCallId,
@@ -479,7 +488,13 @@ describe('compaction-image-offload', () => {
         isError: false,
       }),
     }, { surfaceOp: 'append' })
-    agent.session.append('turn/end', { turn: 0, reason: { kind: 'completed' } })
+    seed.append('step/end', { turn: 1, step: 1 })
+    seed.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const { agent } = await ctx.agentLoop.createAgent(ctx, {
+      sessionId: brandString<SessionId>('offload-tool-result'),
+      seed: seed.snapshotEvents(),
+      agentOptions: { provider: 'mock', model: 'mock' },
+    })
 
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'send' }], source: { kind: 'user' } }))
     await agent.whenIdle()
@@ -487,7 +502,9 @@ describe('compaction-image-offload', () => {
     expect(offloadedNames(adapter.requests[1]!)).toEqual(['first'])
     expect(replacements(agent.session)).toHaveLength(0)
     expect(decisions(agent.session)[0]?.data).toEqual({ targets: [{ seq: result.seq, imageIndexes: [0] }] })
-    expect(agent.session.deriveEventMessage(result)?.source).toEqual(result.data.message.source)
+    const agentResult = agent.session.eventAt(result.seq)
+    expect(agentResult?.type === 'tool/result' && agent.session.deriveEventMessage(agentResult)?.source)
+      .toEqual(result.data.message.source)
   })
 
   it('advances across consecutive failures and preserves the first request snapshot', async () => {

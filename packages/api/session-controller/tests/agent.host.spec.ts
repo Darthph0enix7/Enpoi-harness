@@ -246,10 +246,12 @@ describe('ApiSession model selection', () => {
   it('reads a reasoning-free request and consumes only the exact pending selection', async () => {
     const { ctx, agents } = await harness()
     const logged = agent(ctx, header('logged-model'))
+    logged.session.append('turn/start', { turn: 1 })
     logged.session.append('request/header', {
       header: { config: { provider: 'logged-provider', model: 'logged-model' } },
       reason: 'initial',
     })
+    logged.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     expect(agents.selectionFor(logged).current).toEqual({
       provider: 'logged-provider',
       model: 'logged-model',

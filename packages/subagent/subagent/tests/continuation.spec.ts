@@ -11,7 +11,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import { Session, type SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionEventMap } from '@deepseek-ai/dsh-session'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
@@ -84,7 +84,13 @@ afterEach(async () => {
 /** Boot the full continuable stack: loop, persistence, providers, and subagents. */
 async function setupWith(
   adapter: LlmAdapter,
-  options: { persistence?: boolean; sessionQuery?: boolean; maxActiveSubagents?: number; stallTimeoutMs?: number } = {},
+  options: {
+    persistence?: boolean
+    sessionQuery?: boolean
+    maxActiveSubagents?: number
+    stallTimeoutMs?: number
+    parentSeed?: readonly SessionEvent[]
+  } = {},
 ) {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
@@ -111,7 +117,13 @@ async function setupWith(
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
   await ctx.plugin(SubagentFork, { providerName: 'fork' })
   ctx.llm.registerAdapter(['mock'], adapter)
-  const parent = await ctx.agentLoop.create(brandString<SessionId>('parent'), { provider: 'mock', model: 'mock' })
+  const parent = options.parentSeed === undefined
+    ? await ctx.agentLoop.create(brandString<SessionId>('parent'), { provider: 'mock', model: 'mock' })
+    : (await ctx.agentLoop.createAgent(ctx, {
+      sessionId: brandString<SessionId>('parent'),
+      seed: options.parentSeed,
+      agentOptions: { provider: 'mock', model: 'mock' },
+    })).agent
   return { ctx, parent, disposePersistence, root, loop }
 }
 
@@ -699,15 +711,18 @@ describe('SubagentRuntime.startActivation', () => {
       efforts: [{ id: effort, name: 'Max' }],
       defaultEffort: effort,
     })
-    const { ctx, parent } = await setupWith(adapter)
-    parkParent(ctx, parent)
-    const resolver = vi.fn(() => ({ provider: 'mock', model: 'mock' }))
     const parentRecorded = { provider: '', model: '', chain: 'free', reasoningEffort: effort }
-    parent.session.append('model/selection', parentRecorded)
-    parent.session.append('request/header', {
+    const seed = Session.create(brandString<SessionId>('group-route-parent-seed'))
+    seed.append('turn/start', { turn: 1 })
+    seed.append('model/selection', parentRecorded)
+    seed.append('request/header', {
       header: { config: { provider: 'mock', model: 'mock', chain: 'free', reasoningEffort: effort } as never },
       reason: 'initial',
     })
+    seed.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const { ctx, parent } = await setupWith(adapter, { parentSeed: seed.snapshotEvents() })
+    parkParent(ctx, parent)
+    const resolver = vi.fn(() => ({ provider: 'mock', model: 'mock' }))
     ;(parent.options as { resolveGroupHead?: unknown }).resolveGroupHead = resolver
     ;(parent as unknown as { model?: unknown }).model = { recordedSelection: () => parentRecorded }
     const childOptions: Array<{

@@ -104,6 +104,8 @@ describe('incremental DeepSeek session-log upload', () => {
 
   it('uploads Assistant provider metadata only through its embedded stream', async () => {
     const { ctx, session } = await harness('wire-assistant')
+    session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
     const assistant = session.append('assistant/message', {
       turn: 1,
       step: 1,
@@ -116,13 +118,14 @@ describe('incremental DeepSeek session-log upload', () => {
     const prepared = await ctx.deepseekLlmApiExtensions.prepare({
       body: body(), signal: SIGNAL, sessionId: session.id,
     })
-    expect(prepared.fields.dsh_session_log?.events).toEqual([{
+    expect(prepared.fields.dsh_session_log?.events).toEqual(session.snapshotEvents())
+    expect(prepared.fields.dsh_session_log?.events.at(-1)).toEqual({
       type: assistant.type,
       seq: Number(assistant.seq),
       time: assistant.time,
       data: assistant.data,
       surfaceOp: 'append',
-    }])
+    })
   })
 
   it('uploads system append and replacement placement with unchanged data and source-event references', async () => {

@@ -8,7 +8,7 @@ import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
-import { Session, type SessionId } from '@deepseek-ai/dsh-session'
+import { Session, type SessionEvent, type SessionId } from '@deepseek-ai/dsh-session'
 import * as mock from './scripted-provider.ts'
 import type { Config as toolConfig } from '../src/index.ts'
 import * as tool from '../src/index.ts'
@@ -40,6 +40,8 @@ type SetupConfig = toolConfig & {
   /** Host setting sampled by a `withModelSelection` setup; defaults to enabled. */
   hostSelectionEnabled?: boolean
   parentAgentOptions?: AgentOptions
+  /** Optional seed for the setup parent Session. */
+  parentSeed?: readonly SessionEvent[]
   /** Test-only `enpoi-orchestration` document served through a stub Settings handle. */
   settingsDocument?: Record<string, unknown>
   /** Test-only stub Settings handle; takes precedence over {@link settingsDocument}. */
@@ -94,7 +96,7 @@ const TEST_ALLOWED_MODELS = [
 export async function setup(toolConfig: SetupConfig, mockConfig: Partial<mock.Config> = {}): Promise<Context> {
   const ctx = ownContext(new Context())
   const {
-    withModelSelection, hostSelectionEnabled = true, parentAgentOptions,
+    withModelSelection, hostSelectionEnabled = true, parentAgentOptions, parentSeed,
     settingsDocument, settingsHandle, withoutKeepTools, extraTools, ...config
   } = toolConfig
   if (settingsHandle !== undefined) {
@@ -118,6 +120,7 @@ export async function setup(toolConfig: SetupConfig, mockConfig: Partial<mock.Co
     setupProviders.set(ctx, provider)
     const handle = await ctx.agents.create({
       sessionId: brandString<SessionId>(`model-selection-setup-${++setupAgentCounter}`),
+      ...parentSeed === undefined ? {} : { seed: parentSeed },
       ...parentAgentOptions !== undefined ? { agentOptions: parentAgentOptions } : {},
       setup: async (agentCtx) => {
         const fiber = agentCtx.inject(tool.inject, (runtimeCtx) => {
@@ -135,7 +138,11 @@ export async function setup(toolConfig: SetupConfig, mockConfig: Partial<mock.Co
   const provider = await mock.mountScriptedProvider(ctx, { name: 'mock', ...mockConfig })
   setupProviders.set(ctx, provider)
   await ctx.plugin(tool, config)
-  const handle = await ctx.agents.create({ sessionId: brandString<SessionId>(`tool-setup-${++setupAgentCounter}`), ...parentAgentOptions === undefined ? {} : { agentOptions: parentAgentOptions } })
+  const handle = await ctx.agents.create({
+    sessionId: brandString<SessionId>(`tool-setup-${++setupAgentCounter}`),
+    ...parentSeed === undefined ? {} : { seed: parentSeed },
+    ...parentAgentOptions === undefined ? {} : { agentOptions: parentAgentOptions },
+  })
   setupAgents.set(ctx, handle.agent)
   return ctx
 }

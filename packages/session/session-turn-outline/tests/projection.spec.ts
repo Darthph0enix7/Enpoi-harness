@@ -43,8 +43,26 @@ function appendPrompt(session: Session, text: string): SessionSeq {
   }), { surfaceOp: 'append' }).seq
 }
 
+const openSteps = new WeakMap<Session, number>()
+
+function ensureStep(session: Session, turn: number, step: number): void {
+  const current = openSteps.get(session)
+  if (current === step) return
+  if (current !== undefined) session.append('step/end', { turn, step: current })
+  session.append('step/start', { turn, step })
+  openSteps.set(session, step)
+}
+
+function closeStep(session: Session, turn: number): void {
+  const current = openSteps.get(session)
+  if (current === undefined) return
+  session.append('step/end', { turn, step: current })
+  openSteps.delete(session)
+}
+
 /** Append one assembled assistant message with a single text block. */
 function appendAssistant(session: Session, turn: number, step: number, text: string): void {
+  ensureStep(session, turn, step)
   session.append('assistant/message', {
     stream: [],
     turn,
@@ -57,6 +75,7 @@ function appendAssistant(session: Session, turn: number, step: number, text: str
 }
 
 function endTurn(session: Session, turn: number): SessionSeq {
+  closeStep(session, turn)
   return session.append('turn/end', { turn, reason: { kind: 'completed' } }).seq
 }
 
@@ -159,12 +178,10 @@ describe('turn outline projection unit', () => {
       changes.push({ seq, last: (value as readonly TurnOutlineEntry[]).at(-1) })
     })
     const boundarySeq = session.append('turn/start', { turn: 1 }).seq
-    session.append('step/start', { turn: 1, step: 1 })
     const promptSeq = appendPrompt(session, 'hello')
     appendPrompt(session, 'second human message in the same turn')
     appendAssistant(session, 1, 1, 'draft one')
     appendAssistant(session, 1, 2, 'draft two')
-    session.append('step/end', { turn: 1, step: 2 })
     const endSeq = endTurn(session, 1)
     expect(changes.map(change => change.seq)).toEqual([boundarySeq, promptSeq, endSeq])
     expect(changes.at(-1)?.last?.response).toBe('draft two')

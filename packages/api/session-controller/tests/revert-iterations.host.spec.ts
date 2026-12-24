@@ -72,11 +72,15 @@ async function composed(): Promise<Harness> {
     content: [{ type: 'text', text: 'first version' }],
     source: { kind: 'user' },
   }), { surfaceOp: 'append' })
+  session.append('turn/start', { turn: 1 })
+  session.append('step/start', { turn: 1, step: 1 })
   const v1Answer = session.append('assistant/message', {
     turn: 1, step: 1,
     message: { id: MessageId('a-1'), role: 'assistant', source: { kind: 'model', provider: 'fixture', model: 'fixture-model' }, content: [{ type: 'text', text: 'first answer' }] },
     stream: [],
   }, { surfaceOp: 'append' })
+  session.append('step/end', { turn: 1, step: 1 })
+  session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
   const v2 = session.append('user/message', createUserMessage({
     content: [{ type: 'text', text: 'second version' }],
     source: { kind: 'user' },
@@ -92,11 +96,15 @@ async function composed(): Promise<Harness> {
     endSeq: v1Answer.seq,
     cause: 'commit',
   }, { ignorable: true })
+  session.append('turn/start', { turn: 2 })
+  session.append('step/start', { turn: 2, step: 1 })
   const v2Answer = session.append('assistant/message', {
     turn: 2, step: 1,
     message: { id: MessageId('a-2'), role: 'assistant', source: { kind: 'model', provider: 'fixture', model: 'fixture-model' }, content: [{ type: 'text', text: 'second answer' }] },
     stream: [],
   }, { surfaceOp: 'append' })
+  session.append('step/end', { turn: 2, step: 1 })
+  session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
   return {
     ctx, controller, sessionId, session, followup, cancel,
     independentSeq: independent.seq,
@@ -175,6 +183,7 @@ describe('SessionController revert-iteration RPCs', () => {
 
   it('restores a branch as a pure surface swap: no user message, no turn, no model call', async () => {
     const { controller, sessionId, session, followup, cancel, independentSeq, v1Seq, v1AnswerSeq, v2Seq, v2AnswerSeq } = await composed()
+    const before = session.seq
 
     await expect(controller.revertIterationRestore({
       sessionId, variantSeq: v1Seq, requestId: 'r-valid' as never,
@@ -187,7 +196,7 @@ describe('SessionController revert-iteration RPCs', () => {
     // No agent work: no queued message, no turn/step, no model call.
     expect(followup).not.toHaveBeenCalled()
     expect(cancel).not.toHaveBeenCalled()
-    const appended = session.snapshotEvents().slice(v2AnswerSeq + 1).map(event => event.type)
+    const appended = session.snapshotEvents().slice(before).map(event => event.type)
     expect(appended).toEqual(['revert/state', 'revert/state', 'revert/state', 'revert/branch'])
     expect(appended.every(type => !type.startsWith('turn/') && !type.startsWith('step/') && type !== 'user/message' && type !== 'assistant/message')).toBe(true)
 

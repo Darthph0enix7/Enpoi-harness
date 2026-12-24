@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { createUserMessage } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
@@ -151,25 +151,26 @@ describe('revert-commit surface shadowing', () => {
   it('replaces a failed-tail anchor itself from the transcript and the model surface', async () => {
     const adapter = new MockAdapter([textResponse('first'), textResponse('second')])
     const ctx = await harness(adapter)
-    const agent = await ctx.agentLoop.create(
-      SessionId('revert-failed-tail'),
-      { provider: 'mock', model: 'mock' },
-    )
-
-    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } }))
-    await waitForIdle(ctx, agent)
-
+    const seed = Session.create(SessionId('revert-failed-tail-seed'))
+    seed.append('turn/start', { turn: 1 })
+    seed.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
+    seed.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     // The provider failed with no surface nodes after its user message: the
     // failed query is the last surface node.
     const failed = createUserMessage({ content: [{ type: 'text', text: 'failed query' }], source: { kind: 'user' } })
-    agent.session.append('user/message', failed, { surfaceOp: 'append' })
-    agent.session.append('turn/start', { turn: 2 })
-    agent.session.append('turn/end', {
+    seed.append('user/message', failed, { surfaceOp: 'append' })
+    seed.append('turn/start', { turn: 2 })
+    seed.append('turn/end', {
       turn: 2,
       reason: { kind: 'error', error: { message: 'provider pool exhausted', code: 'QUOTA' } },
     })
-    const failedSeq = agent.session.snapshotEvents().find(e => e.type === 'user/message' && e.data.id === failed.id)!.seq
-    agent.session.append('revert/state', { fromSeq: failedSeq, cause: 'revert' })
+    const failedSeq = seed.snapshotEvents().find(e => e.type === 'user/message' && e.data.id === failed.id)!.seq
+    seed.append('revert/state', { fromSeq: failedSeq, cause: 'revert' })
+    const { agent } = await ctx.agentLoop.createAgent(ctx, {
+      sessionId: SessionId('revert-failed-tail'),
+      seed: seed.snapshotEvents(),
+      agentOptions: { provider: 'mock', model: 'mock' },
+    })
 
     // The host commit for the empty tail: a replacement spanning exactly the
     // anchor, with the iteration chain anchored at the same seq.

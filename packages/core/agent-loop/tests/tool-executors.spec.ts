@@ -5,7 +5,7 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import LlmRuntime, { createUserMessage, createToolResultMessage, type ToolCallId } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createAssistantMessage, createUserMessage, createToolResultMessage, type ToolCallId } from '@deepseek-ai/dsh-llm'
 import { bindScopeParent, createScope, type Scope, type ScopeKey } from '@deepseek-ai/dsh-scope'
 import SessionStore, { type SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
@@ -318,6 +318,17 @@ it('keeps Agent scope without a model step and logs raw calls only with a loggin
   const scoped = await ctx.tools.execute({ ...input, agent })
   expect(scoped.results[0]?.result.error?.info?.code).toBe('UNKNOWN_TOOL')
   expect(agent.session.snapshotEvents().filter(event => event.type === 'tool/call')).toHaveLength(0)
+  agent.session.append('turn/start', { turn: 1 })
+  agent.session.append('step/start', { turn: 1, step: 1 })
+  agent.session.append('assistant/message', {
+    turn: 1,
+    step: 1,
+    stream: [],
+    message: createAssistantMessage({
+      content: [{ type: 'tool-call', id: brandString<ToolCallId>('scoped'), name: 'echo', arguments: '{ }' }],
+      source: { provider: 'mock', model: 'mock' },
+    }),
+  }, { surfaceOp: 'append' })
   const owned = await ctx.tools.execute({ ...input, agent, log: { turn: 1, step: 1 } })
   expect(owned.results[0]?.result.error?.info?.code).toBe('UNKNOWN_TOOL')
   const calls = agent.session.snapshotEvents().filter(event => event.type === 'tool/call')

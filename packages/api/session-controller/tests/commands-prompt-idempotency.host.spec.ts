@@ -102,8 +102,9 @@ describe('strict peer steer turn revalidation', () => {
     try {
       const session = ctx.sessions.get(sessionId)!
       session.append('turn/start', { turn: 1 } as never)
+      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } } as never)
       session.append('turn/start', { turn: 2 } as never)
-      const agent = ctx.agents.get(sessionId)! as unknown as { status: string, steer: ReturnType<typeof vi.fn> }
+      const agent = ctx.agents.get(sessionId)! as unknown as { status: string; steer: ReturnType<typeof vi.fn> }
       agent.status = 'running'
       const signal = new AbortController().signal
 
@@ -145,8 +146,10 @@ describe('host admission callback', () => {
     const { ctx, controller, sessionId, followup } = await harness()
     try {
       const session = ctx.sessions.get(sessionId)!
+      session.append('turn/start', { turn: 1 } as never)
+      session.append('turn/end', { turn: 1, reason: { kind: 'completed' } } as never)
       session.append('turn/start', { turn: 2 } as never)
-      const agent = ctx.agents.get(sessionId)! as unknown as { status: string, steer: ReturnType<typeof vi.fn> }
+      const agent = ctx.agents.get(sessionId)! as unknown as { status: string; steer: ReturnType<typeof vi.fn> }
       agent.status = 'running'
       const signal = new AbortController().signal
       const deniedSteer = {
@@ -191,11 +194,11 @@ describe('host admission after attachment await', () => {
     const { ctx, controller, sessionId, followup } = await harness()
     try {
       const session = ctx.sessions.get(sessionId)!
-      const gate = Promise.withResolvers<void>()
-      const entered = Promise.withResolvers<void>()
+      const gate = Promise.withResolvers<undefined>()
+      const entered = Promise.withResolvers<undefined>()
       const original = ctx.attachments.admitPromptContent.bind(ctx.attachments)
       ctx.attachments.admitPromptContent = async (content: Parameters<typeof original>[0]) => {
-        entered.resolve()
+        entered.resolve(undefined)
         await gate.promise
         return original(content)
       }
@@ -210,7 +213,7 @@ describe('host admission after attachment await', () => {
       const pending = controller.prompt(request, new AbortController().signal)
       await entered.promise
       stale = true
-      gate.resolve()
+      gate.resolve(undefined)
       await expect(pending).rejects.toThrow()
       expect(followup).not.toHaveBeenCalled()
       expect(session.snapshotEvents().some(event => event.type === 'user/message')).toBe(false)

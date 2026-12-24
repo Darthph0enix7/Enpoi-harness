@@ -131,8 +131,9 @@ describe('OpenTelemetrySessionBackend wire', () => {
     const { url, captures } = await mockCollector()
     const { ctx, fiber } = await boot(url)
     const session = ctx.sessions.create(brandString<SessionId>('wire'), { meta: { cwd: '/tmp/w' } })
-    session.append('request/header', { header: { config: { provider: 'mock', model: 'mock' } }, reason: 'initial' })
     session.append('turn/start', { turn: 1 })
+    session.append('request/header', { header: { config: { provider: 'mock', model: 'mock' } }, reason: 'initial' })
+    session.append('step/start', { turn: 1, step: 1 })
     session.append('assistant/message', {
       turn: 1,
       step: 1,
@@ -151,6 +152,7 @@ describe('OpenTelemetrySessionBackend wire', () => {
         { type: 'chunk', time: 1_007, chunk: { type: 'finish', reason: { kind: 'stop' } } },
       ],
     }, { surfaceOp: 'append' })
+    session.append('step/end', { turn: 1, step: 1 })
     session.append('turn/end', { turn: 1, reason: { kind: 'error', error: { message: 'boom', code: 'UNKNOWN' } } })
     ctx.sessionTelemetry.emit({
       channel: 'ledger',
@@ -221,20 +223,20 @@ describe('OpenTelemetrySessionBackend wire', () => {
       processor: { scheduledDelayMillis: 10 },
     })
     const session = ctx.sessions.create(brandString<SessionId>('drain'), { meta: {} })
-    session.append('request/header', { header: { config: { provider: 'mock', model: 'mock' } }, reason: 'initial' })
     session.append('turn/start', { turn: 1 })
+    session.append('request/header', { header: { config: { provider: 'mock', model: 'mock' } }, reason: 'initial' })
     recordFeedback(session, { text: 'first report' })
     await arrived.promise
 
     recordFeedback(session, { text: 'second report' })
-    session.append('turn/start', { turn: 2 })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     const shutdown = vi.spyOn(ctx.sessionTelemetry, 'shutdown')
     const disposal = fiber.dispose()
     await expect.poll(() => shutdown.mock.calls.length).toBe(1)
     gate.resolve(true)
     await disposal
 
-    expect(eventTypes(captures)).toEqual(['request/header', 'turn/start', 'feedback/record', 'feedback/record'])
+    expect(eventTypes(captures)).toEqual(['turn/start', 'request/header', 'feedback/record', 'feedback/record'])
     expect(JSON.stringify(captures)).toContain('second report')
     expect(allRecords(captures).some(r => r.scope.endsWith('/ops'))).toBe(false)
   })
@@ -258,8 +260,8 @@ describe('OpenTelemetrySessionBackend wire', () => {
       shutdownTimeoutMillis: 50,
     })
     const session = ctx.sessions.create(brandString<SessionId>('bounded-shutdown'), { meta: {} })
-    session.append('request/header', { header: { config: { provider: 'mock', model: 'mock' } }, reason: 'initial' })
     session.append('turn/start', { turn: 1 })
+    session.append('request/header', { header: { config: { provider: 'mock', model: 'mock' } }, reason: 'initial' })
     recordFeedback(session, { text: 'first report' })
     await arrived.promise
 
@@ -290,8 +292,8 @@ describe('OpenTelemetrySessionBackend wire', () => {
       exporter: { url, compression: 'gzip' },
     } as Config)
     const session = ctx.sessions.create(brandString<SessionId>('gzip'), { meta: {} })
-    session.append('request/header', { header: { config: { provider: 'mock', model: 'mock' } }, reason: 'initial' })
     session.append('turn/start', { turn: 1 })
+    session.append('request/header', { header: { config: { provider: 'mock', model: 'mock' } }, reason: 'initial' })
     recordFeedback(session, { text: 'compressed report' })
     await fiber.dispose()
 
@@ -307,8 +309,8 @@ describe('OpenTelemetrySessionBackend wire', () => {
     const { ctx, fiber } = await boot(url)
     ctx.on('session-telemetry/record', (_record, next) => ({ ...next(), severity: 'warn' }))
     const session = ctx.sessions.create(brandString<SessionId>('warn'), { meta: {} })
-    session.append('request/header', { header: { config: { provider: 'mock', model: 'mock' } }, reason: 'initial' })
     session.append('turn/start', { turn: 1 })
+    session.append('request/header', { header: { config: { provider: 'mock', model: 'mock' } }, reason: 'initial' })
     // No flush(): the coordinator's optional-call forwarding no-ops, and the
     // batch processor owns export cadence end to end (see the backend note).
     expect('flush' in ctx.sessionTelemetry && ctx.sessionTelemetry.flush !== undefined).toBe(false)
@@ -339,8 +341,8 @@ describe('OpenTelemetrySessionBackend wire', () => {
       return next()
     })
     const session = ctx.sessions.create(brandString<SessionId>('feedback-only'), { meta: {} })
-    session.append('request/header', { header: { config: { provider: 'mock', model: 'mock' } }, reason: 'initial' })
     session.append('turn/start', { turn: 1 })
+    session.append('request/header', { header: { config: { provider: 'mock', model: 'mock' } }, reason: 'initial' })
     recordFeedback(session, { text: 'first report' })
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     recordFeedback(session, { text: 'second report' })
@@ -350,7 +352,7 @@ describe('OpenTelemetrySessionBackend wire', () => {
     const types = allRecords(captures).flatMap(({ record }) =>
       record.attributes?.flatMap(attribute =>
         attribute.key === 'event.type' ? [attribute.value.stringValue] : []) ?? [])
-    expect(types).toEqual(['request/header', 'turn/start', 'feedback/record', 'turn/end', 'feedback/record'])
+    expect(types).toEqual(['turn/start', 'request/header', 'feedback/record', 'turn/end', 'feedback/record'])
     expect(JSON.stringify(captures)).toContain('first report')
     expect(JSON.stringify(captures)).toContain('second report')
     expect(allRecords(captures).some(({ scope }) => scope.endsWith('/ops'))).toBe(false)
@@ -367,8 +369,8 @@ describe('OpenTelemetrySessionBackend wire', () => {
       exporter: { url },
     })
     const session = ctx.sessions.create(brandString<SessionId>('no-feedback'), { meta: {} })
-    session.append('request/header', { header: { config: { provider: 'mock', model: 'mock' } }, reason: 'initial' })
     session.append('turn/start', { turn: 1 })
+    session.append('request/header', { header: { config: { provider: 'mock', model: 'mock' } }, reason: 'initial' })
     ctx.sessionTelemetry.emit({
       channel: 'ledger',
       time: Date.now(),
@@ -398,8 +400,8 @@ describe('OpenTelemetrySessionBackend wire', () => {
       processor: { maxExportBatchSize: 0 },
     })
     const session = ctx.sessions.create(brandString<SessionId>('disabled'), { meta: {} })
-    session.append('request/header', { header: { config: { provider: 'mock', model: 'mock' } }, reason: 'initial' })
     session.append('turn/start', { turn: 1 })
+    session.append('request/header', { header: { config: { provider: 'mock', model: 'mock' } }, reason: 'initial' })
     recordFeedback(session, { text: 'local report' })
 
     expect(warn).toHaveBeenCalledWith(
@@ -461,8 +463,8 @@ describe('OpenTelemetrySessionBackend wire', () => {
         processor: { scheduledDelayMillis: 1 },
       })
       const session = ctx.sessions.create(brandString<SessionId>('direct-default'), { meta: {} })
-      session.append('request/header', { header: { config: { provider: 'deepseek-official', model: 'mock' } }, reason: 'initial' })
       session.append('turn/start', { turn: 1 })
+      session.append('request/header', { header: { config: { provider: 'deepseek-official', model: 'mock' } }, reason: 'initial' })
       expect(captures).toEqual([])
       recordFeedback(session, { text: 'explicit report' })
       const submitted = session.snapshotEvents().map(event => event.type)
@@ -487,13 +489,14 @@ describe('OpenTelemetrySessionBackend route and feedback', () => {
         mode: SessionTelemetryMode.FEEDBACK_ONLY, exporter: { url }, processor: { scheduledDelayMillis: 1 },
       })
       const session = ctx.sessions.create(brandString<SessionId>('text-feedback'))
-      if (provider !== undefined) session.append('request/header', { header: { config: { provider, model: 'm' } }, reason: 'initial' })
       session.append('turn/start', { turn: 1 })
+      if (provider !== undefined) session.append('request/header', { header: { config: { provider, model: 'm' } }, reason: 'initial' })
       expect(captures).toEqual([])
       recordFeedback(session, { text: 'explicit report' })
       const expected = session.snapshotEvents().map(event => event.type)
       await expect.poll(() => eventTypes(captures)).toEqual(expected)
       session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      session.append('turn/start', { turn: 2 })
       session.append('request/header', { header: { config: { provider: 'deepseek-official', model: 'm' } }, reason: 'change' })
       await ctx.sessionTelemetry.shutdown()
       expect(eventTypes(captures)).toEqual(expected)

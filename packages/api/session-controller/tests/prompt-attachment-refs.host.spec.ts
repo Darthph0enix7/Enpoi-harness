@@ -10,7 +10,7 @@ import SessionStore, {
   SESSION_FORMAT_VERSION, SessionId, SessionLogOffset,
 } from '@deepseek-ai/dsh-session'
 import {
-  ToolCallId, createToolResultMessage, createUserMessage,
+  ToolCallId, createAssistantMessage, createToolResultMessage, createUserMessage,
 } from '@deepseek-ai/dsh-llm'
 import { AttachmentId, AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import type {
@@ -218,15 +218,27 @@ describe('durable prompt references', () => {
   it('rejects a file cited only by a non-user-message event', async () => {
     const h = await harness()
     const file = fileRef('tool-file')
+    h.session.append('turn/start', { turn: 1 })
+    h.session.append('step/start', { turn: 1, step: 1 })
+    h.session.append('assistant/message', {
+      turn: 1, step: 1, stream: [],
+      message: createAssistantMessage({
+        content: [{ type: 'tool-call', id: ToolCallId('call-file'), name: 'read', arguments: '{}' }],
+        source: { provider: 'fixture', model: 'fixture-model' },
+      }),
+    }, { surfaceOp: 'append' })
+    const callSeq = h.session.append('tool/call', {
+      turn: 1, step: 1, callId: ToolCallId('call-file'), name: 'read', arguments: '{}',
+    }).seq
     h.session.append('tool/result', {
       turn: 1,
-      step: 0,
+      step: 1,
       message: createToolResultMessage({
         callId: ToolCallId('call-file'),
         content: [{ type: 'file', attachment: file }],
         isError: false,
       }),
-    }, { surfaceOp: 'append' })
+    }, { surfaceOp: 'append', sourceEventSeqs: [callSeq] })
 
     await expect(h.controller.prompt({
       requestId: 'tool-only-file' as never,

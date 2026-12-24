@@ -1,5 +1,5 @@
 import { createUserMessage, createMessage } from '@deepseek-ai/dsh-llm'
-import type { ContextFormed, MessageSource } from '@deepseek-ai/dsh-llm'
+import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 import { describe, expect, it, vi } from 'vitest'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { Context, type Fiber } from '@deepseek-ai/cordis'
@@ -32,13 +32,6 @@ declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     'test': { kind: 'test' } & ContextFormed
   }
-}
-
-type CheckpointSource = Extract<MessageSource, { readonly kind: 'compact-checkpoint' }>
-
-/** Build a typed checkpoint source for a query fixture without owning compaction. */
-function checkpointSource(compactionId: string): CheckpointSource {
-  return { kind: 'compact-checkpoint', compactionId: compactionId as CheckpointSource['compactionId'] }
 }
 
 const TITLE_SERVICE_CONFIG = { fallbackMaxWords: 8, fallbackMaxBytes: 64, maxTitleBytes: 256 }
@@ -1048,7 +1041,7 @@ describe('session-query exact reads', () => {
     session.append(
       'user/message',
       createUserMessage({
-        content: [{ type: 'text', text: 'checkpoint' }], source: checkpointSource('query-compaction-1'),
+        content: [{ type: 'text', text: 'checkpoint' }], source: { kind: 'user' },
       }),
       { surfaceOp: { op: 'replace', startSeq: first.seq, endSeq: first.seq }, sourceEventSeqs: [first.seq] },
     )
@@ -1062,7 +1055,7 @@ describe('session-query exact reads', () => {
     session.append(
       'user/message',
       createUserMessage({
-        content: [{ type: 'text', text: 'latest checkpoint' }], source: checkpointSource('query-compaction-2'),
+        content: [{ type: 'text', text: 'latest checkpoint' }], source: { kind: 'user' },
       }),
       { surfaceOp: { op: 'replace', startSeq: SessionSeq(4), endSeq: retained.seq }, sourceEventSeqs: [SessionSeq(4), retained.seq] },
     )
@@ -1070,7 +1063,7 @@ describe('session-query exact reads', () => {
       'assistant/message',
       {
         stream: [],
-        turn: 2, step: 1,
+        turn: 1, step: 1,
         message: createMessage({
           role: 'assistant',
           content: [{ type: 'text', text: 'latest answer' }],

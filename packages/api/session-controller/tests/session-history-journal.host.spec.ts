@@ -33,8 +33,28 @@ function appendUserText(session: Session, text: string): SessionEvent {
   }), { surfaceOp: 'append' })
 }
 
+const openSteps = new WeakMap<Session, { turn: number; step: number }>()
+
+/** Ensure the fixture's open step matches the requested turn and step. */
+function ensureStep(session: Session, turn: number, step: number): void {
+  const current = openSteps.get(session)
+  if (current?.turn === turn && current.step === step) return
+  if (current !== undefined) session.append('step/end', { turn: current.turn, step: current.step })
+  session.append('step/start', { turn, step })
+  openSteps.set(session, { turn, step })
+}
+
+/** Close the fixture's open step, if any, before a turn boundary. */
+function closeStep(session: Session): void {
+  const current = openSteps.get(session)
+  if (current === undefined) return
+  session.append('step/end', { turn: current.turn, step: current.step })
+  openSteps.delete(session)
+}
+
 /** Append a production-shaped assistant message to the session surface. */
 function appendAssistantText(session: Session, text: string, step: number, turn = 1): SessionEvent {
+  ensureStep(session, turn, step)
   return session.append('assistant/message', {
     turn,
     step,
@@ -45,6 +65,12 @@ function appendAssistantText(session: Session, text: string, step: number, turn 
     }),
     stream: [{ type: 'text-chunks', time0: 1, index: 0, dt: [], texts: [text] }],
   }, { surfaceOp: 'append' })
+}
+
+/** Close any fixture step and append a turn/end. */
+function endTurn(session: Session, turn: number, reason: SessionEvent<'turn/end'>['data']['reason']): SessionEvent {
+  closeStep(session)
+  return session.append('turn/end', { turn, reason })
 }
 
 /**
@@ -195,6 +221,8 @@ describe('Session history raw journal', () => {
   it('opens an opted-in assistant baseline and preserves mixed live FIFO order', async () => {
     const { ctx } = await harness()
     const session = ctx.sessions.create(undefined, { meta: { cwd: '/workspace' } })
+    session.append('turn/start', { turn: 1 })
+    ensureStep(session, 1, 1)
     const agent = { id: session.id, session, status: 'running', ctx } as Agent
     const { web } = await controllers(ctx)
     const attemptId = brandString<LlmAttemptId>('live-follow-attempt')
@@ -224,7 +252,7 @@ describe('Session history raw journal', () => {
           revision: 2,
           activeAttempt: {
             attemptId,
-            startedAfterSeq: -1,
+            startedAfterSeq: 1,
             turn: 1,
             step: 1,
             nextIndex: 1,
@@ -552,6 +580,8 @@ describe('Session history raw journal', () => {
   it('does not release an old-lifecycle frame after the opening baseline resets to revision one', async () => {
     const { ctx } = await harness()
     const session = ctx.sessions.create(undefined, { meta: { cwd: '/workspace' } })
+    session.append('turn/start', { turn: 1 })
+    endTurn(session, 1, { kind: 'completed' })
     const agent = { id: session.id, session, status: 'running', ctx } as Agent
     const { web } = await controllers(ctx)
     const attemptId = brandString<LlmAttemptId>(`${session.id}:1`)
@@ -602,7 +632,7 @@ describe('Session history raw journal', () => {
           assistantStream: {
             revision: 1,
             activeAttempt: {
-              attemptId, startedAfterSeq: -1,
+              attemptId, startedAfterSeq: 1,
               turn: 2, step: 1, nextIndex: 0, stream: [],
             },
           },
@@ -650,9 +680,7 @@ describe('Session history raw journal', () => {
         type: 'end', attemptId, revision: 2, index: 0, outcome: { kind: 'abandoned' },
       },
     })
-    const next = session.append('turn/end', {
-      turn: 1, reason: { kind: 'completed' },
-    })
+    const next = endTurn(session, 1, { kind: 'completed' })
 
     await expect(iterator.next()).resolves.toEqual({
       done: false, value: { type: 'event', event: durable },
@@ -669,6 +697,16 @@ describe('Session history raw journal', () => {
   it('follows raw tool events and preserves result metadata without a Tools service', async () => {
     const { ctx } = await harness()
     const session = ctx.sessions.create(undefined, { meta: { cwd: '/workspace' } })
+    session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
+    session.append('assistant/message', {
+      turn: 1, step: 1, stream: [],
+      message: createMessage({
+        role: 'assistant',
+        content: [{ type: 'tool-call', id: brandString<ToolCallId>('raw-call'), name: 'custom', arguments: '{malformed' }],
+        source: { kind: 'model', provider: 'p', model: 'm' },
+      }),
+    }, { surfaceOp: 'append' })
     const { web } = await controllers(ctx)
     const abort = new AbortController()
     const stream = await openFollow(web, session.id, abort.signal)
@@ -698,6 +736,16 @@ describe('Session history raw journal', () => {
   it('follows live results without rescanning Session history', async () => {
     const { ctx } = await harness()
     const session = ctx.sessions.create(undefined, { meta: { cwd: '/workspace' } })
+    session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
+    session.append('assistant/message', {
+      turn: 1, step: 1, stream: [],
+      message: createMessage({
+        role: 'assistant',
+        content: [{ type: 'tool-call', id: brandString<ToolCallId>('live-fast'), name: 'term', arguments: '{"cmd":"pwd"}' }],
+        source: { kind: 'model', provider: 'p', model: 'm' },
+      }),
+    }, { surfaceOp: 'append' })
     const { web } = await controllers(ctx)
     const abort = new AbortController()
     const stream = await openFollow(web, session.id, abort.signal)
@@ -738,6 +786,15 @@ describe('Session history raw journal', () => {
     const remote = await createSessionTestRemote(ctx, { defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp' })
     const session = ctx.sessions.create(undefined, { meta: { cwd: '/workspace' } })
     const start = session.append('turn/start', { turn: 1 })
+    const step = session.append('step/start', { turn: 1, step: 1 })
+    const advertised = session.append('assistant/message', {
+      turn: 1, step: 1, stream: [],
+      message: createMessage({
+        role: 'assistant',
+        content: [{ type: 'tool-call', id: brandString<ToolCallId>('history-call'), name: 'custom', arguments: '{broken' }],
+        source: { kind: 'model', provider: 'p', model: 'm' },
+      }),
+    }, { surfaceOp: 'append' })
     const call = session.append('tool/call', {
       turn: 1, step: 1, callId: brandString<ToolCallId>('history-call'), name: 'custom', arguments: '{broken',
     })
@@ -759,6 +816,8 @@ describe('Session history raw journal', () => {
     if (!response.ok) throw new Error('unreachable')
     expect(response.value.records).toEqual([
       { type: 'event', event: start },
+      { type: 'event', event: step },
+      { type: 'event', event: advertised },
       { type: 'event', event: call },
       { type: 'event', event: result },
     ])
@@ -791,7 +850,7 @@ describe('Session history raw journal', () => {
         }
       }
       messages.push(rows)
-      session.append('turn/end', { turn, reason: { kind: 'completed' } })
+      endTurn(session, turn, { kind: 'completed' })
     }
     const beforeSeq = beforeMessage === undefined ? session.seq : messages.at(-1)![beforeMessage]!.seq
     const response = await remote.page({
@@ -849,7 +908,9 @@ describe('Session history raw journal', () => {
     }
     // A compaction transaction: a log-only summary record immediately followed by the
     // replacement that shadows the range.
+    appendExtension(session, 'compaction/start', { compactionId: 'journal-compaction', turn: 1 })
     const summary = appendExtension(session, 'compaction/summary', {
+      compactionId: 'journal-compaction',
       summary: [{ type: 'text', text: 'summary' }],
       shadowedRange: { start: shadowed[0], end: shadowed.at(-1) },
       shadowedSeqs: shadowed,
@@ -864,6 +925,7 @@ describe('Session history raw journal', () => {
       surfaceOp: { op: 'replace', startSeq: shadowedStart, endSeq: shadowedEnd },
       sourceEventSeqs: [...shadowed, summary.seq],
     })
+    appendExtension(session, 'compaction/end', { compactionId: 'journal-compaction', turn: 1 })
 
     const response = await remote.page({
       address: { kind: 'session', sessionId: session.id },
@@ -875,7 +937,7 @@ describe('Session history raw journal', () => {
     // Two append-origin messages fill the page even though a replacement copy of
     // the same event type sits in the window: the copy is model-only.
     const messages = page.filter(event => event.type === 'user/message' || event.type === 'assistant/message')
-    expect(messages.map(event => event.seq)).toEqual([third.seq, third.seq + 1, third.seq + 3])
+    expect(messages.map(event => event.seq)).toEqual([third.seq, third.seq + 3, third.seq + 6])
     expect(page.some(event => event.seq === first.seq)).toBe(false)
     expect(response.value.hasMore).toBe(true)
     // The range stays contiguous, so the checkpoint's summary record is readable on
@@ -928,6 +990,7 @@ describe('Session history raw journal', () => {
     const { ctx } = await harness()
     const remote = await createSessionTestRemote(ctx, { defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/tmp' })
     const session = ctx.sessions.create(undefined, { meta: { cwd: '/workspace' } })
+    session.append('turn/start', { turn: 1 })
     const source = session.append('request/context', { provider: 'p', model: 'm' })
     const laterSource = session.append('request/context', { provider: 'p', model: 'm' })
     const message = session.append('user/message', createUserMessage({
@@ -941,7 +1004,7 @@ describe('Session history raw journal', () => {
     })
     if (!response.ok) throw new Error('unreachable')
     expect(pageEvents(response.value).map(event => event.seq)).toEqual([source.seq, laterSource.seq, message.seq])
-    expect(response.value.hasMore).toBe(false)
+    expect(response.value.hasMore).toBe(true)
     await ctx.fiber.dispose()
   })
 
@@ -974,7 +1037,7 @@ describe('Session history raw journal', () => {
     await ctx.fiber.dispose()
   })
 
-  it('follows a result after turn/end without reading the addressed Session log', async () => {
+  it('follows a result without reading the addressed Session log', async () => {
     const { ctx } = await harness()
     const session = ctx.sessions.create(undefined, { meta: { cwd: '/workspace' } })
     const { web } = await controllers(ctx)
@@ -986,13 +1049,24 @@ describe('Session history raw journal', () => {
     await expect(iterator.next()).resolves.toMatchObject({
       value: { type: 'event', event: { type: 'turn/start' } },
     })
+    session.append('step/start', { turn: 1, step: 1 })
+    await expect(iterator.next()).resolves.toMatchObject({
+      value: { type: 'event', event: { type: 'step/start' } },
+    })
+    session.append('assistant/message', {
+      turn: 1, step: 1, stream: [],
+      message: createMessage({
+        role: 'assistant',
+        content: [{ type: 'tool-call', id: brandString<ToolCallId>('c-late'), name: 'term', arguments: '{"cmd":"tail"}' }],
+        source: { kind: 'model', provider: 'p', model: 'm' },
+      }),
+    }, { surfaceOp: 'append' })
+    await expect(iterator.next()).resolves.toMatchObject({
+      value: { type: 'event', event: { type: 'assistant/message' } },
+    })
     session.append('tool/call', { turn: 1, step: 1, callId: brandString<ToolCallId>('c-late'), name: 'term', arguments: '{"cmd":"tail"}' })
     await expect(iterator.next()).resolves.toMatchObject({
       value: { type: 'event', event: { type: 'tool/call' } },
-    })
-    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-    await expect(iterator.next()).resolves.toMatchObject({
-      value: { type: 'event', event: { type: 'turn/end' } },
     })
     const events = vi.spyOn(session, 'snapshotEvents').mockImplementation(() => {
       throw new Error('live result rescanned Session history')
@@ -1026,10 +1100,11 @@ describe('Session history raw journal', () => {
     const anchor = appendUserText(session, 'first prompt')
     session.append('turn/start', { turn: 1 })
     appendAssistantText(session, 'reply', 1)
-    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    endTurn(session, 1, { kind: 'completed' })
     // Revert while nothing runs, then the cancelled turn settles an
     // interrupted assistant message at a seq past the marker.
     const marker = appendExtension(session, 'revert/state', { fromSeq: anchor.seq, cause: 'revert' })
+    session.append('turn/start', { turn: 2 })
     const settlement = appendAssistantText(session, 'late interrupted settlement', 1, 2)
     const shadowed = session.surface.nodes.filter(seq => (seq as number) >= anchor.seq)
     const replacement = session.append('user/message', createUserMessage({
@@ -1102,7 +1177,7 @@ describe('Session history raw journal', () => {
     // The Client has not pulled the snapshot's successor yet: this is the
     // window the old unbounded deque retained every event in.
     for (let index = 0; index < 10_000; index += 1) {
-      session.append('turn/start', { turn: index + 1 })
+      appendUserText(session, `message-${String(index)}`)
     }
     expect(history.followBacklog()).toEqual({ items: 0, bytes: 0 })
 
@@ -1136,11 +1211,11 @@ describe('Session history raw journal', () => {
     expect(snapshot.value.records.at(-1)?.event.seq).toBe(opening.seq)
 
     // Appended while the snapshot is in flight: replayed from the log.
-    const duringTransfer = session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    const duringTransfer = endTurn(session, 1, { kind: 'completed' })
     const alsoDuringTransfer = session.append('turn/start', { turn: 2 })
     const first = await iterator.next()
     // Appended after listeners installed: delivered live.
-    const afterSwitch = session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+    const afterSwitch = endTurn(session, 2, { kind: 'completed' })
     const second = await iterator.next()
     const third = await iterator.next()
 
@@ -1225,9 +1300,9 @@ describe('Session history raw journal', () => {
     })
     // The consumer is paused at the yield above; three further appends exceed
     // the two-item cap and discard the retained events.
-    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    endTurn(session, 1, { kind: 'completed' })
     session.append('turn/start', { turn: 2 })
-    session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+    endTurn(session, 2, { kind: 'completed' })
     expect(history.followBacklog()).toEqual({ items: 0, bytes: 0 })
     await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined })
     await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined })
@@ -1442,11 +1517,13 @@ describe('Session history follow resume', () => {
     const session = ctx.sessions.create(undefined, { meta: { cwd: '/workspace' } })
     session.append('turn/start', { turn: 1 })
     const anchor = appendUserText(session, 'rewrite me')
-    const answer = appendAssistantText(session, 'first answer', 0)
+    const answer = appendAssistantText(session, 'first answer', 1)
     const beforeDrop = SessionSeq(session.seq - 1)
 
     const revert = session.append('revert/state', { fromSeq: anchor.seq, cause: 'revert' })
+    const compactionStart = appendExtension(session, 'compaction/start', { compactionId: 'journal-compaction', turn: 1 })
     const summary = appendExtension(session, 'compaction/summary', {
+      compactionId: 'journal-compaction',
       summary: [{ type: 'text', text: 'compacted' }],
       shadowedRange: { start: anchor.seq, end: answer.seq },
       shadowedSeqs: [anchor.seq, answer.seq],
@@ -1461,6 +1538,7 @@ describe('Session history follow resume', () => {
       surfaceOp: { op: 'replace', startSeq: anchor.seq, endSeq: answer.seq },
       sourceEventSeqs: [revert.seq, summary.seq, anchor.seq, answer.seq],
     })
+    const compactionEnd = appendExtension(session, 'compaction/end', { compactionId: 'journal-compaction', turn: 1 })
     const tail = SessionSeq(session.seq - 1)
 
     const history = new SessionHistoryController(ctx, (observation) => { observation[Symbol.dispose]() })
@@ -1475,9 +1553,9 @@ describe('Session history follow resume', () => {
     expect(opening.value.resumedFromSeq).toBe(beforeDrop)
     expect(opening.value.cursor).toBe(tail)
     expect(opening.value.records.map(record => record.event.type))
-      .toEqual(['revert/state', 'compaction/summary', 'user/message'])
+      .toEqual(['revert/state', 'compaction/start', 'compaction/summary', 'user/message', 'compaction/end'])
     expect(opening.value.records.map(record => record.event.seq))
-      .toEqual([revert.seq, summary.seq, replacement.seq])
+      .toEqual([revert.seq, compactionStart.seq, summary.seq, replacement.seq, compactionEnd.seq])
     // The durable fold is taken at the resume cursor, so it already covers the
     // suffix and the Client folds none of it again: the user-origin replacement
     // both closed the boundary and recorded its shadow range in the baseline.
@@ -1510,8 +1588,8 @@ describe('Session history follow resume', () => {
     }, abort.signal)[Symbol.asyncIterator]()
     const opening = iterator.next()
     await entered.promise
-    session.append('turn/start', { turn: 2 })
-    const later = session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+    session.append('turn/start', { turn: 1 })
+    const later = endTurn(session, 1, { kind: 'completed' })
     release.resolve(undefined)
 
     await expect(opening).resolves.toMatchObject({
@@ -1589,14 +1667,14 @@ describe('Session history follow resume', () => {
     })
     // Pull one replayed event so the durable listeners are installed and the
     // follower is paused at a yield before the overflow appends.
-    session.append('turn/start', { turn: 2 })
+    session.append('turn/start', { turn: 1 })
     await expect(iterator.next()).resolves.toMatchObject({
       done: false,
       value: { type: 'event', event: { type: 'turn/start', seq: 4 } },
     })
-    session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
-    session.append('turn/start', { turn: 3 })
-    session.append('turn/end', { turn: 3, reason: { kind: 'completed' } })
+    endTurn(session, 1, { kind: 'completed' })
+    session.append('turn/start', { turn: 2 })
+    endTurn(session, 2, { kind: 'completed' })
     expect(history.followBacklog()).toEqual({ items: 0, bytes: 0 })
     await expect(iterator.next()).resolves.toEqual({ done: true, value: undefined })
     expect(warn).toHaveBeenCalledOnce()

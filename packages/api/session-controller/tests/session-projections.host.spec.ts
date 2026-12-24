@@ -200,6 +200,7 @@ describe('session.history projections block', () => {
     const selected = { provider: 'p', model: 'next' }
     session.append('model/selection', selected)
     session.append('model/selection', selected)
+    session.append('turn/start', { turn: 1 })
     session.append('request/header', {
       header: { config: { provider: 'p', model: 'used' } }, reason: 'initial',
     })
@@ -223,6 +224,7 @@ describe('session.history projections block', () => {
     session.append('request/header', {
       header: { config: { provider: 'p', model: 'grouped', chain: 'stable' } as LlmCallConfig }, reason: 'initial',
     })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     expect(ctx.sessionProjections.snapshot(session).values.modelSelection).toEqual({
       lastUsed: { provider: 'p', model: 'grouped', chain: 'stable' },
       next: { provider: 'p', model: 'grouped', chain: 'stable' },

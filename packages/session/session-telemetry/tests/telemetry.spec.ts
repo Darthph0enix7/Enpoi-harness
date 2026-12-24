@@ -14,6 +14,7 @@ import SessionStore, {
   Session,
   type SessionId,
   SessionLogOffset,
+  SessionSeq,
   type SessionEvent,
 } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -100,8 +101,8 @@ function appendAssistantMessage(
   step: number,
   texts: readonly string[],
   time0 = 100,
-): void {
-  session.append('assistant/message', {
+): SessionSeq {
+  return session.append('assistant/message', {
     turn,
     step,
     message: createAssistantMessage({
@@ -112,7 +113,7 @@ function appendAssistantMessage(
       { type: 'text-chunks', time0, index: 0, dt: texts.slice(1).map(() => 5), texts: [...texts] },
       { type: 'chunk', time: time0 + Math.max(0, texts.length - 1) * 5, chunk: { type: 'finish', reason: { kind: 'stop' } } },
     ],
-  }, { surfaceOp: 'append' })
+  }, { surfaceOp: 'append' }).seq
 }
 
 describe('SessionTelemetryCoordinator capture', () => {
@@ -178,6 +179,21 @@ describe('SessionTelemetryCoordinator capture', () => {
     const { ctx, backend } = await setup()
     const session = liveSession(ctx)
     session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
+    session.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      stream: [],
+      message: createAssistantMessage({
+        content: [
+          { type: 'tool-call', id: 'c1' as never, name: 'read', arguments: '{}' },
+          { type: 'tool-call', id: 'c2' as never, name: 'read', arguments: '{}' },
+        ],
+        source: { provider: 'mock', model: 'mock' },
+      }),
+    }, { surfaceOp: 'append' })
+    session.append('tool/call', { turn: 1, step: 1, callId: 'c1' as never, name: 'read', arguments: '{}' })
+    session.append('tool/call', { turn: 1, step: 1, callId: 'c2' as never, name: 'read', arguments: '{}' })
     session.append('tool/result', {
       turn: 1, step: 1,
       message: createToolResultMessage({
@@ -195,13 +211,19 @@ describe('SessionTelemetryCoordinator capture', () => {
       }),
     }, { surfaceOp: 'append' })
     session.append('telemetry-test/opaque', { payload: { nested: [] } })
+    session.append('step/end', { turn: 1, step: 1 })
     session.append('turn/end', { turn: 1, reason: { kind: 'error', error: { message: 'boom', code: 'UNKNOWN' } } })
     const severities = backend.ledger().map(r => [r.attributes['event.type'], r.severity])
     expect(severities).toEqual([
       ['turn/start', 'info'],
+      ['step/start', 'info'],
+      ['assistant/message', 'info'],
+      ['tool/call', 'info'],
+      ['tool/call', 'info'],
       ['tool/result', 'error'],
       ['tool/result', 'info'],
       ['telemetry-test/opaque', 'info'],
+      ['step/end', 'info'],
       ['turn/end', 'error'],
     ])
   })
@@ -220,24 +242,32 @@ describe('SessionTelemetryCoordinator capture', () => {
     const { ctx, backend } = await setup()
     const a = liveSession(ctx, 'a')
     const b = liveSession(ctx, 'b')
-    appendAssistantMessage(a, 1, 1, ['a11-first', 'a11-second'], 110)
-    appendAssistantMessage(a, 1, 2, ['a12-first'], 120)
-    appendAssistantMessage(b, 1, 1, ['b11-first', 'b11-second'], 210)
-    const shipped = backend.ledger().map(r => [
-      r.attributes['session.id'],
-      r.attributes['event.seq'],
-      (r.body as SessionEvent<'assistant/message'>['data']).stream,
-    ])
+    a.append('turn/start', { turn: 1 })
+    a.append('step/start', { turn: 1, step: 1 })
+    const a1 = appendAssistantMessage(a, 1, 1, ['a11-first', 'a11-second'], 110)
+    a.append('step/end', { turn: 1, step: 1 })
+    a.append('step/start', { turn: 1, step: 2 })
+    const a2 = appendAssistantMessage(a, 1, 2, ['a12-first'], 120)
+    b.append('turn/start', { turn: 1 })
+    b.append('step/start', { turn: 1, step: 1 })
+    const b1 = appendAssistantMessage(b, 1, 1, ['b11-first', 'b11-second'], 210)
+    const shipped = backend.ledger()
+      .filter(r => r.attributes['event.type'] === 'assistant/message')
+      .map(r => [
+        r.attributes['session.id'],
+        r.attributes['event.seq'],
+        (r.body as SessionEvent<'assistant/message'>['data']).stream,
+      ])
     expect(shipped).toEqual([
-      ['a', 0, [
+      ['a', Number(a1), [
         { type: 'text-chunks', time0: 110, index: 0, dt: [5], texts: ['a11-first', 'a11-second'] },
         { type: 'chunk', time: 115, chunk: { type: 'finish', reason: { kind: 'stop' } } },
       ]],
-      ['a', 1, [
+      ['a', Number(a2), [
         { type: 'text-chunks', time0: 120, index: 0, dt: [], texts: ['a12-first'] },
         { type: 'chunk', time: 120, chunk: { type: 'finish', reason: { kind: 'stop' } } },
       ]],
-      ['b', 0, [
+      ['b', Number(b1), [
         { type: 'text-chunks', time0: 210, index: 0, dt: [5], texts: ['b11-first', 'b11-second'] },
         { type: 'chunk', time: 215, chunk: { type: 'finish', reason: { kind: 'stop' } } },
       ]],
@@ -250,9 +280,13 @@ describe('SessionTelemetryCoordinator on-demand capture', () => {
     const { ctx, backend, coordinator } = await setup(new FakeBackend(), 'on-demand')
     const session = liveSession(ctx, 'on-demand-prefix')
     appendTurn(session)
+    session.append('step/start', { turn: 1, step: 1 })
     appendAssistantMessage(session, 1, 1, ['first'], 100)
-    const firstBoundary = session.snapshotEvents()[2]!.seq
+    const firstBoundary = session.snapshotEvents()[3]!.seq
+    session.append('step/end', { turn: 1, step: 1 })
+    session.append('step/start', { turn: 1, step: 2 })
     appendAssistantMessage(session, 1, 2, ['second'], 200)
+    session.append('step/end', { turn: 1, step: 2 })
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     expect(backend.records).toEqual([])
 
@@ -260,28 +294,33 @@ describe('SessionTelemetryCoordinator on-demand capture', () => {
     expect(backend.ledger().map(record => record.attributes['event.type'])).toEqual([
       'turn/start',
       'user/message',
+      'step/start',
       'assistant/message',
     ])
-    expect(backend.ledger().map(record => record.attributes['event.seq'])).toEqual([0, 1, 2])
-    expect(backend.ledger()[2]!.body).toMatchObject({
+    expect(backend.ledger().map(record => record.attributes['event.seq'])).toEqual([0, 1, 2, 3])
+    expect(backend.ledger()[3]!.body).toMatchObject({
       stream: [
         { type: 'text-chunks', time0: 100, index: 0, dt: [], texts: ['first'] },
         { type: 'chunk', time: 100, chunk: { type: 'finish', reason: { kind: 'stop' } } },
       ],
     })
 
-    expect(backend.ledger()).toHaveLength(3)
+    expect(backend.ledger()).toHaveLength(4)
     coordinator.captureSession(session)
     coordinator.captureSession(session)
     expect(backend.ledger().map(record => record.attributes['event.type'])).toEqual([
       'turn/start',
       'user/message',
+      'step/start',
       'assistant/message',
+      'step/end',
+      'step/start',
       'assistant/message',
+      'step/end',
       'turn/end',
     ])
-    expect(backend.ledger().map(record => record.attributes['event.seq'])).toEqual([0, 1, 2, 3, 4])
-    expect(backend.ledger()[3]!.body).toMatchObject({
+    expect(backend.ledger().map(record => record.attributes['event.seq'])).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8])
+    expect(backend.ledger()[6]!.body).toMatchObject({
       stream: [
         { type: 'text-chunks', time0: 200, index: 0, dt: [], texts: ['second'] },
         { type: 'chunk', time: 200, chunk: { type: 'finish', reason: { kind: 'stop' } } },
@@ -514,6 +553,7 @@ describe('SessionTelemetryCoordinator adoption', () => {
     await ctx.plugin(SessionStore)
     const donor = Session.create(brandString<SessionId>('donor'))
     donor.append('turn/start', { turn: 1 })
+    donor.append('step/start', { turn: 1, step: 1 })
     appendAssistantMessage(donor, 1, 1, ['first'], 100)
     await ctx.plugin({
       name: 'fake-telemetry',
@@ -538,13 +578,16 @@ describe('SessionTelemetryCoordinator adoption', () => {
     ctx.sessions.announce(resumed)
     const ofResumed = () => backend.ledger()
       .filter(r => r.attributes['session.id'] === 'resumed')
-    expect(ofResumed().map(r => r.attributes['event.seq'])).toEqual([2])
+    expect(ofResumed().map(r => r.attributes['event.seq'])).toEqual([3])
     expect(ofResumed().every(r => r.attributes['session.format_version'] === SESSION_FORMAT_VERSION)).toBe(true)
     appendAssistantMessage(resumed, 1, 1, ['continuation'], 200)
+    resumed.append('step/end', { turn: 1, step: 1 })
+    resumed.append('step/start', { turn: 1, step: 2 })
     appendAssistantMessage(resumed, 1, 2, ['next step'], 300)
-    expect(ofResumed().map(r => r.attributes['event.seq'])).toEqual([2, 3, 4])
-    expect(ofResumed().map(r => (r.body as { stream?: { type: string; texts?: string[] }[] }).stream?.[0]?.texts)).toEqual([
-      undefined,
+    expect(ofResumed().map(r => r.attributes['event.seq'])).toEqual([3, 4, 5, 6, 7])
+    expect(ofResumed()
+      .filter(r => r.attributes['event.type'] === 'assistant/message')
+      .map(r => (r.body as { stream?: { type: string; texts?: string[] }[] }).stream?.[0]?.texts)).toEqual([
       ['continuation'],
       ['next step'],
     ])
@@ -601,12 +644,16 @@ describe('SessionTelemetryCoordinator adoption', () => {
     const { ctx, fiber } = await setup(backend)
     const session = liveSession(ctx, 'hmr')
     session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
     appendAssistantMessage(session, 1, 1, ['first'], 100)
-    expect(backend.ledger()).toHaveLength(2)
+    expect(backend.ledger()).toHaveLength(3)
 
     await fiber.dispose()
     // The reload window: appends while no telemetry listener is registered.
+    session.append('step/end', { turn: 1, step: 1 })
+    session.append('step/start', { turn: 1, step: 2 })
     appendAssistantMessage(session, 1, 2, ['mid-step continuation'], 200)
+    session.append('step/end', { turn: 1, step: 2 })
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
 
     const second = new FakeBackend()
@@ -617,8 +664,11 @@ describe('SessionTelemetryCoordinator adoption', () => {
     })
     // Only window events past the same object's cursor are re-handed.
     expect(second.ledger().map(r => [r.attributes['event.seq'], r.attributes['event.type']])).toEqual([
-      [2, 'assistant/message'],
-      [3, 'turn/end'],
+      [3, 'step/end'],
+      [4, 'step/start'],
+      [5, 'assistant/message'],
+      [6, 'step/end'],
+      [7, 'turn/end'],
     ])
   })
 

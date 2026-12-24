@@ -66,33 +66,38 @@ describe('HistoryController passive reads', () => {
   it('reads newest assistant messages within the exclusive/inclusive interval and detects actual truncation', async () => {
     const f = await fixture()
     f.session.append('turn/start', { turn: 1 })
+    f.session.append('step/start', { turn: 1, step: 1 })
     const first = f.session.append('assistant/message', {
       turn: 1, step: 1,
       message: createMessage({ role: 'assistant', content: [{ type: 'text', text: 'first' }], source: { kind: 'model', provider: 'p', model: 'm' } }),
       stream: [],
     }, { surfaceOp: 'append' })
+    f.session.append('step/end', { turn: 1, step: 1 })
+    f.session.append('step/start', { turn: 1, step: 2 })
     const second = f.session.append('assistant/message', {
       turn: 1, step: 2,
       message: createMessage({ role: 'assistant', content: [{ type: 'text', text: 'second' }], source: { kind: 'model', provider: 'p', model: 'm' } }),
       stream: [],
     }, { surfaceOp: 'append' })
+    f.session.append('step/end', { turn: 1, step: 2 })
     f.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     const observe = vi.spyOn(f.ctx.sessionQuery, 'observeSession')
-    const all = await f.history.assistantOutput(f.session.id, -1, 3, 2, f.abort.signal)
+    const all = await f.history.assistantOutput(f.session.id, -1, second.seq, 2, f.abort.signal)
     expect(all.records.map(record => record.event.seq)).toEqual([second.seq, first.seq])
     expect(all.truncated).toBe(false)
-    const limited = await f.history.assistantOutput(f.session.id, -1, 3, 1, f.abort.signal)
+    const limited = await f.history.assistantOutput(f.session.id, -1, second.seq, 1, f.abort.signal)
     expect(limited.records.map(record => record.event.seq)).toEqual([second.seq])
     expect(limited.truncated).toBe(true)
     const interval = await f.history.assistantOutput(f.session.id, first.seq, second.seq, 2, f.abort.signal)
     expect(interval.records.map(record => record.event.seq)).toEqual([second.seq])
     expect(observe).toHaveBeenCalledWith(f.session.id, { signal: f.abort.signal, projectionMode: 'none' })
-    await expect(f.history.assistantOutput(f.session.id, -1, 9, 2, f.abort.signal)).rejects.toMatchObject({ code: 'gateway/internal' })
+    await expect(f.history.assistantOutput(f.session.id, -1, f.session.seq + 5, 2, f.abort.signal)).rejects.toMatchObject({ code: 'gateway/internal' })
   })
 
   it('reads at the observed log end when throughSeq is omitted', async () => {
     const f = await fixture()
     f.session.append('turn/start', { turn: 1 })
+    f.session.append('step/start', { turn: 1, step: 1 })
     f.session.append('assistant/message', {
       turn: 1, step: 1,
       message: createMessage({ role: 'assistant', content: [{ type: 'text', text: 'latest' }], source: { kind: 'model', provider: 'p', model: 'm' } }),
@@ -106,6 +111,7 @@ describe('HistoryController passive reads', () => {
   it('keeps the append copy a model-facing replacement shadowed', async () => {
     const f = await fixture()
     f.session.append('turn/start', { turn: 1 })
+    f.session.append('step/start', { turn: 1, step: 1 })
     const replaced = f.session.append('assistant/message', {
       turn: 1, step: 1,
       message: createMessage({ role: 'assistant', content: [{ type: 'text', text: 'visible' }], source: { kind: 'model', provider: 'p', model: 'm' } }),

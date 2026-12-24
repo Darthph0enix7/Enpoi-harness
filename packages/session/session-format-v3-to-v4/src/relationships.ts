@@ -11,6 +11,7 @@ const RELATIONSHIP_TYPES = new Set([
   'tool/call', 'request/header', 'request/context', 'tool/ptc-dispatch-start', 'tool/ptc-dispatch',
   'llm/retry', 'llm/retry-started', 'session/title', 'session/title-llm-request', 'command/run',
   'command/done', 'compaction/start', 'compaction/summary', 'compaction/end', 'compaction/prune', 'session/end-seed',
+  'revert/branch',
 ])
 
 function record(value: SessionFormatJsonValue | undefined, subject: string): SessionFormatJsonObject {
@@ -143,6 +144,45 @@ class Relationships {
       this.protectedHead = event.seq
     }
     this.surface.splice(first, removed.length, event.seq)
+  }
+
+  /** Apply one log-only branch switch exactly as the live surface fold does. */
+  branch(event: SessionFormatEvent, data: SessionFormatJsonObject): void {
+    const startSeq = earlier(data['startSeq'], event.seq, 'revert/branch startSeq')
+    const endSeq = earlier(data['endSeq'], event.seq, 'revert/branch endSeq')
+    const start = this.surface.indexOf(startSeq)
+    const end = this.surface.indexOf(endSeq)
+    if (start < 0 || end < start) {
+      throw new SessionFormatError(`revert/branch at seq ${event.seq}: start/end must name a current surface span`)
+    }
+    const shadowed = this.surface.slice(start, end + 1)
+    const declaredShadowed = array(data['shadowedSeqs'], 'revert/branch shadowedSeqs')
+    if (declaredShadowed.length !== shadowed.length
+      || declaredShadowed.some((seq, index) => seq !== shadowed[index])) {
+      throw new SessionFormatError(`revert/branch at seq ${event.seq}: shadowedSeqs must name exactly the current span`)
+    }
+    const declaredRestored = array(data['restoredSeqs'], 'revert/branch restoredSeqs')
+    if (declaredRestored.length === 0) {
+      throw new SessionFormatError(`revert/branch at seq ${event.seq}: restoredSeqs must name at least one shadowed event`)
+    }
+    const active = new Set(this.surface)
+    const restored: number[] = []
+    let previous = -1
+    for (const value of declaredRestored) {
+      const seq = earlier(value, event.seq, 'revert/branch restoredSeqs')
+      if (seq <= previous) {
+        throw new SessionFormatError(`revert/branch at seq ${event.seq}: restoredSeqs must be unique and ascending`)
+      }
+      if (active.has(seq)) {
+        throw new SessionFormatError(`revert/branch at seq ${event.seq}: restored seq ${String(seq)} is already an active surface node`)
+      }
+      restored.push(seq)
+      previous = seq
+    }
+    this.surface.splice(start, shadowed.length, ...restored)
+    const headSeq = this.surface[0]
+    const headEvent = headSeq === undefined ? undefined : this.artifact.events[headSeq]
+    this.protectedHead = headEvent?.type === 'system/message' ? headSeq : undefined
   }
 
   tool(event: SessionFormatEvent, data: SessionFormatJsonObject): void {
@@ -340,6 +380,7 @@ class Relationships {
         break
       }
       case 'compaction/start': case 'compaction/summary': case 'compaction/end': case 'compaction/prune': this.compact(event, data); break
+      case 'revert/branch': this.branch(event, data); break
       case 'user/message': {
         const source = record(data['source'], 'user message source')
         if (event['surfaceOp'] !== 'append' && source['kind'] === 'compact-checkpoint') this.checkpoint(event, source)

@@ -39,7 +39,7 @@ describe('Session-list metadata', () => {
     session.append('turn/start', { turn: 1 })
     const active = read(session)
     expect(active).toEqual({ blank: false, lastPromptAt: first.time })
-    session.append('turn/start', { turn: 2 })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     expect(read(session)).toBe(active)
     session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: 'Context refresh.' }],

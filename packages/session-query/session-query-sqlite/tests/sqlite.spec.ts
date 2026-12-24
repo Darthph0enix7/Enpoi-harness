@@ -375,6 +375,8 @@ describe('SQLite session search', () => {
   it('excludes assistant reasoning while indexing visible answer text', async () => {
     const ctx = await liveContext()
     const session = ctx.sessions.create(brandString<SessionId>('reasoning'))
+    session.append('turn/start', { turn: 1 })
+    session.append('step/start', { turn: 1, step: 1 })
     session.append(
       'assistant/message',
       {

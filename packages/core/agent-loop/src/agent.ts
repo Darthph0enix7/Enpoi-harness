@@ -531,6 +531,7 @@ export class ReactLoopAgent implements Agent {
     signal.throwIfAborted()
     const turn = phase.turn + 1
     try {
+      this.session.closeOpenCompaction()
       this.session.append('turn/start', { turn })
     } catch (error: unknown) {
       this.throwError(error)
@@ -631,6 +632,7 @@ export class ReactLoopAgent implements Agent {
       this.throwError(error)
     } finally {
       try {
+        this.session.closeOpenCompaction()
         // oxlint-disable-next-line typescript/no-non-null-assertion -- every exit assigns a turn ending
         this.session.append('turn/end', { turn, reason: turnEnds! })
       } catch (error: unknown) {

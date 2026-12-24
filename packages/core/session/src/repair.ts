@@ -115,6 +115,61 @@ function observeApprovalEvent(
   else pending.add(id)
 }
 
+/** One open compaction bracket observed while scanning a tail. */
+interface OpenCompaction {
+  readonly compactionId: unknown
+  readonly sourceCommandId: unknown
+  readonly turn: number | null
+}
+
+/**
+ * Fold one compaction bracket event into the closers' open-compaction state.
+ * The session package does not depend on the compaction plugin's merged event
+ * declarations, so the bracket is read structurally: `compaction/start` opens
+ * it, and `compaction/end` or `session/end-seed` closes it.
+ *
+ * @param event - one log event, typed structurally by its `type` string.
+ * @param open - the currently open compaction, mutated in place.
+ */
+function observeCompactionEvent(
+  event: { readonly type: string; readonly data: unknown },
+  open: { value: OpenCompaction | undefined },
+): void {
+  if (typeof event.data !== 'object' || event.data === null) return
+  const data = event.data as Record<string, unknown>
+  if (event.type === 'compaction/start') {
+    open.value = {
+      compactionId: data['compactionId'],
+      sourceCommandId: data['sourceCommandId'],
+      turn: typeof data['turn'] === 'number' ? data['turn'] : null,
+    }
+  } else if (event.type === 'compaction/end' || event.type === 'session/end-seed') {
+    open.value = undefined
+  }
+}
+
+/** Build the error-bearing `compaction/end` that neutralises one open bracket. */
+function compactionEndCloser(
+  compaction: OpenCompaction,
+  cause: OpenTurnCloseCause,
+  seq: number,
+  time: number,
+): SessionEvent {
+  return {
+    type: 'compaction/end',
+    seq: SessionSeq(seq),
+    time,
+    data: {
+      compactionId: compaction.compactionId,
+      ...compaction.sourceCommandId === undefined ? {} : { sourceCommandId: compaction.sourceCommandId },
+      turn: compaction.turn,
+      error: cause.kind === 'interrupted'
+        ? 'compaction was interrupted before it closed'
+        : 'compaction was cut by the fork before it closed',
+    },
+  } as unknown as SessionEvent
+}
+
 /**
  * How the recorded approval asks classify one call's recovery. `undecided`
  * means at least one ask has no decision; `denied` and `expired` mean every
@@ -345,8 +400,10 @@ export function openTurnClosers(events: readonly SessionEvent[], cause: OpenTurn
   // call id, so only the open tail's pending calls are ever consulted.
   const askedApprovals = new Map<ToolCallId, Set<string>>()
   const decidedApprovals = new Map<string, unknown>()
+  const openCompaction: { value: OpenCompaction | undefined } = { value: undefined }
   for (const event of events) {
     observeApprovalEvent(event, askedApprovals, decidedApprovals)
+    observeCompactionEvent(event, openCompaction)
     switch (event.type) {
       case 'turn/start':
         openTurn = event.data.turn
@@ -390,10 +447,16 @@ export function openTurnClosers(events: readonly SessionEvent[], cause: OpenTurn
     }
   }
 
-  // Balanced log (no open tail turn): nothing to close. An open turn implies
-  // `events` is non-empty (its turn/start was logged), so `last` exists.
+  // Balanced log (no open tail turn): nothing to close unless a between-turn
+  // compaction was left open by a crash, abort, or failed close. Neutralising
+  // it lets the next turn start and the log reopen.
   const last = events.at(-1)
-  if (openTurn === null || last === undefined) return []
+  if (last === undefined) return []
+  if (openTurn === null) {
+    return openCompaction.value === undefined
+      ? []
+      : [compactionEndCloser(openCompaction.value, cause, last.seq + 1, last.time)]
+  }
 
   // The last real event supplies the seq base and the timestamp for the
   // synthetic closers (reusing the last timestamp keeps them deterministic and
@@ -445,6 +508,11 @@ export function openTurnClosers(events: readonly SessionEvent[], cause: OpenTurn
   // violation, so the step's boundary must be synthesized before the turn's.
   if (openStep !== null) {
     closers.push({ type: 'step/end', seq: SessionSeq(seq++), time, data: { turn: openTurn, step: openStep } })
+  }
+  // A compaction still open in the interrupted turn must close before the
+  // turn boundary; the loader refuses a turn/* event crossing an open bracket.
+  if (openCompaction.value !== undefined) {
+    closers.push(compactionEndCloser(openCompaction.value, cause, seq++, time))
   }
   closers.push({ type: 'turn/end', seq: SessionSeq(seq++), time, data: { turn: openTurn, reason: { kind: cause.kind } } })
   return closers
