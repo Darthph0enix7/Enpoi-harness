@@ -28,11 +28,11 @@ describe('write-time relationship guard', () => {
   it('tracks turn and step ownership across boundaries', () => {
     let state = INITIAL_SESSION_RELATIONSHIP_STATE
     state = advanceRelationshipState(state, { type: 'turn/start', seq: 0, data: { turn: 1 } }, [])
-    expect(state).toEqual({ turn: 1, step: null })
+    expect(state).toMatchObject({ turn: 1, step: null })
     state = advanceRelationshipState(state, { type: 'step/start', seq: 1, data: { turn: 1, step: 1 } }, [])
-    expect(state).toEqual({ turn: 1, step: 1 })
+    expect(state).toMatchObject({ turn: 1, step: 1 })
     state = advanceRelationshipState(state, { type: 'step/end', seq: 2, data: { turn: 1, step: 1 } }, [])
-    expect(state).toEqual({ turn: 1, step: null })
+    expect(state).toMatchObject({ turn: 1, step: null })
   })
 
   it('refuses a step-owned event outside its open step', () => {
@@ -44,21 +44,27 @@ describe('write-time relationship guard', () => {
   })
 
   it('refuses a compaction span that is not the exact positional surface slice', () => {
+    const opened = advanceRelationshipState(
+      INITIAL_SESSION_RELATIONSHIP_STATE,
+      { type: 'compaction/start', seq: 5, data: { compactionId: 'c', turn: null } },
+      [2, 3],
+    )
     const summary = {
       type: 'compaction/summary',
       seq: 6,
       data: {
+        compactionId: 'c',
         shadowedRange: { start: 2, end: 3 },
         shadowedSeqs: [3, 2],
       },
     }
     expect(() => advanceRelationshipState(
-      { turn: null, step: null },
+      opened,
       summary,
       [2, 3],
     )).toThrow('shadowedRange must match the first and last shadowedSeqs')
     expect(() => advanceRelationshipState(
-      { turn: null, step: null },
+      opened,
       { ...summary, data: { ...summary.data, shadowedSeqs: [2, 3] } },
       [2, 3],
     )).not.toThrow()
