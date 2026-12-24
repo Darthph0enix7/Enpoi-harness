@@ -945,6 +945,13 @@ export class SurfaceManager implements SessionSurface {
     return this._relationships.compaction
   }
 
+  /** Turn and step left open by the committed log; null where none is open. */
+  get openBoundary(): { readonly turn: number | null; readonly step: number | null } {
+    this._assertProjections()
+    if (this._lastProcessedSeq < this.baseSeq + this.log.length - 1) this._processDelta()
+    return { turn: this._relationships.turn, step: this._relationships.step }
+  }
+
   /** System nodes in surface order, including nodes whose content array is empty; scans current nodes on each read. */
   get systemNodes(): readonly SystemSurfaceNode[] {
     const systems: SystemSurfaceNode[] = []

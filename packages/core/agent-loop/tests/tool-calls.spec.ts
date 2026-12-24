@@ -779,14 +779,15 @@ describe('tool-call scheduler: failure quiescence', () => {
   })
 
   it('preserves the scheduler error when recording recovery results also fails', async () => {
-    const adapter = new MockAdapter([multiCall([{ id: 'c1', name: 'p', args: {} }])])
+    const adapter = new MockAdapter([multiCall([{ id: 'c1', name: 'p', args: {} }]), textResponse('recovered')])
     const ctx = await harness(adapter)
     onTestFinished(() => ctx.fiber.dispose())
     const failure = new Error('prepare failed')
     const recoveryFailure = new Error('recovery result rejected')
     ctx.toolPipeline.prepare = () => { throw failure }
+    let rejecting = true
     ctx.on('internal/dispatch', (_mode, name, args) => {
-      if (name === 'session/event' && (args[1] as SessionEvent).type === 'tool/result') throw recoveryFailure
+      if (rejecting && name === 'session/event' && (args[1] as SessionEvent).type === 'tool/result') throw recoveryFailure
     })
     const errors: unknown[] = []
     ctx.on('agent/error', ({ error }) => { errors.push(error) })
@@ -795,11 +796,22 @@ describe('tool-call scheduler: failure quiescence', () => {
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
     await done
 
-    expect(errors).toHaveLength(1)
     expect(errors[0]).toBeInstanceOf(AggregateError)
     expect(errors[0]).toMatchObject({ cause: failure, errors: [failure, recoveryFailure] })
-    expect(events(agent).filter(event => event.type === 'tool/result')).toEqual([])
-    expect(events(agent).at(-1)).toMatchObject({ data: { reason: { kind: 'error', error: { code: 'UNKNOWN' } } } })
+    // The unanswered call cannot be closed, so the turn could not end either.
+    expect(errors.slice(1)).toEqual([recoveryFailure])
+    expect(events(agent).filter(event => event.type === 'tool/result' || event.type === 'turn/end')).toEqual([])
+
+    // The next message closes the broken turn first, then runs normally.
+    rejecting = false
+    const next = waitForIdle(ctx, agent)
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'again' }], source: { kind: 'user' } }))
+    await next
+    expect(errors).toHaveLength(2)
+    expect(events(agent).map(event => event.type).filter(type => /^(turn|step)\/|^tool\/result/u.test(type))).toEqual([
+      'turn/start', 'step/start', 'tool/result', 'step/end', 'turn/end',
+      'turn/start', 'step/start', 'step/end', 'turn/end',
+    ])
   })
 
   it('isolates pending requests from child agents and other sessions in the same scope', async () => {

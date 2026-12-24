@@ -23,7 +23,7 @@ import { ToolHistoryProjection } from './tool-history.ts'
 
 import { buildForkSeed } from './fork.ts'
 import { forkOwnedEventType } from './fork-vocabulary.ts'
-import { unansweredCallCloses } from './repair.ts'
+import { interruptedTurnClosers, unansweredCallCloses } from './repair.ts'
 import { assertMessageEventShape, checkSessionLog, needsInheritedSeedMarker } from './validation.ts'
 import type { SessionSeedMode } from './validation.ts'
 import { SessionForkError } from './fork-error.ts'
@@ -878,6 +878,36 @@ export class Session {
     const closes = unansweredCallCloses(this.log, turn, step, this.log.length)
     for (const close of closes) this.append('tool/result', close.data, close.intent)
     return closes.length
+  }
+
+  /**
+   * Close the step a failed append left open, answering its unanswered tool
+   * calls first, so the turn can end and the log reopens.
+   * @returns true when an open step was closed.
+   */
+  closeOpenStep(): boolean {
+    const { turn, step } = this.surfaceManager.openBoundary
+    if (turn === null || step === null) return false
+    this.closeUnansweredToolCalls(turn, step)
+    this.append('step/end', { turn, step })
+    return true
+  }
+
+  /**
+   * Close a turn whose own `turn/end` could not be recorded, with the same
+   * events crash recovery would add on reopen, so the next turn can start.
+   * @returns true when an open turn was closed.
+   */
+  closeOpenTurn(): boolean {
+    if (this.surfaceManager.openBoundary.turn === null) return false
+    this.append(interruptedTurnClosers(this.log).map((event) => {
+      const { surfaceOp, sourceEventSeqs } = event as { surfaceOp?: unknown; sourceEventSeqs?: unknown }
+      return [event.type, event.data, {
+        ...surfaceOp === undefined ? {} : { surfaceOp },
+        ...sourceEventSeqs === undefined ? {} : { sourceEventSeqs },
+      }] as unknown as SessionEventInput
+    }))
+    return true
   }
 
   /**

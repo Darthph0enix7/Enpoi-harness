@@ -1000,13 +1000,13 @@ describe('turn and step boundary recovery', () => {
     expect(errors.map(error => error.message)).toEqual([
       'reject first step-end',
     ])
-    // The rejected step/end is not retried, so step 1 stays open in the
-    // durable log while the turn closes with the rejection.
+    // The turn close records the rejected step/end again: a turn/end over an
+    // open step would make the log unreadable.
     expect(boundaryCounts(agent)).toMatchObject({
       turnStart: 1,
       turnEnd: 1,
       stepStart: 1,
-      stepEnd: 0,
+      stepEnd: 1,
       errors: 1,
     })
     expect(agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')).toMatchObject({

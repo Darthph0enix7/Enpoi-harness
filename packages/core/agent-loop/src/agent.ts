@@ -531,6 +531,7 @@ export class ReactLoopAgent implements Agent {
     signal.throwIfAborted()
     const turn = phase.turn + 1
     try {
+      this.session.closeOpenTurn()
       this.session.closeOpenCompaction()
       this.session.append('turn/start', { turn })
     } catch (error: unknown) {
@@ -596,7 +597,12 @@ export class ReactLoopAgent implements Agent {
             // to record) those results; retrying here would replace that
             // composed error with the same cleanup failure and lose the cause.
             if (!stepFailed) this.session.closeUnansweredToolCalls(turn, step)
-            this.session.append('step/end', { turn, step })
+            try {
+              this.session.append('step/end', { turn, step })
+            } catch (error: unknown) {
+              // Keep the step's own failure; the turn close below retries.
+              if (!stepFailed) throw error
+            }
           }
         } finally {
           // Admission closes once the step's tool batch settles or no step opens.
@@ -632,6 +638,7 @@ export class ReactLoopAgent implements Agent {
       this.throwError(error)
     } finally {
       try {
+        this.session.closeOpenStep()
         this.session.closeOpenCompaction()
         // oxlint-disable-next-line typescript/no-non-null-assertion -- every exit assigns a turn ending
         this.session.append('turn/end', { turn, reason: turnEnds! })
