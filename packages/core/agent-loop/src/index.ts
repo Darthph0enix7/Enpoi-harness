@@ -839,6 +839,14 @@ export class AgentLoop extends Service implements AgentFactory {
             eventState: coldRead.eventState,
           }))
           stored = { handle, storedCount: persisted.length + closers.length }
+          try {
+            await this.runtime.ctx.sessionProjections.hydrateStored(preparation.session, [...persisted, ...closers], fused)
+          } catch (error: unknown) {
+            // A cancelled resume is refused, with a normalized reason, by the checks below.
+            if (!fused.aborted) {
+              this.runtime.ctx.logger.warn(`agent "${id}": projections fold on first read instead: ${String(error)}`)
+            }
+          }
           await this.appendUnstoredSuffix(stored, preparation.session)
         } finally {
           await unfollowOwner()

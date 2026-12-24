@@ -128,6 +128,9 @@ export class SessionProjectionCache extends Service {
     this.ctx.effect(() => () => domain.close(), 'sessionProjectionCache.domainClose')
     this.table = domain.table('sessions')
     this.installWritePath()
+    this.ctx.effect(() => this.ctx.sessionProjections.provideCheckpoints(session =>
+      this.recordFor(session.id, identityOf(session.header, session.inheritedEventCount))?.rows),
+    'sessionProjectionCache.checkpoints')
     this.scheduleOrphanSweep()
   }
 
@@ -342,6 +345,27 @@ export class SessionProjectionCache extends Service {
       // Cached rows are disposable derived data. Retry from the exact log so a
       // stale schema cannot make a valid Session unreadable.
       return this.ctx.sessionProjections.hydrateAsync(session, {}, events, SessionLogOffset(0), signal)
+    }
+  }
+
+  /**
+   * Save the rows a cold observation just folded, so the resume that follows
+   * it does not fold the same log again. The caller guarantees that every
+   * supplied event is stored. Fail-soft: a failed write only costs a refold.
+   * @param session - the hydrated prepared Session.
+   * @param events - the complete stored log the hydration folded.
+   */
+  async saveObserved(session: Session, events: readonly SessionEvent[]): Promise<void> {
+    const seq = events.at(-1)?.seq
+    if (seq === undefined || this.ctx.sessions.get(session.id) !== undefined) return
+    const identity = identityOf(session.header, session.inheritedEventCount)
+    const rows = this.ctx.sessionProjections.checkpointAt(session, seq)
+    const saved = this.recordFor(session.id, identity)?.rows
+    if (Object.entries(rows).every(([key, row]) => saved?.[key]?.seq === row.seq && saved[key].ver === row.ver)) return
+    try {
+      await this.put(session.id, identity, rows)
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`session projection cache: observed write for "${session.id}" failed (cache stays stale): ${String(error)}`)
     }
   }
 

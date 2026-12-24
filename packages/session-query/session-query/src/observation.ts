@@ -106,6 +106,9 @@ interface InFlightLoad extends SharedFlight<LoadResult> {
   readonly revision: SessionPersistenceRevision
 }
 
+/** Logs shorter than this refold faster than their rows are written. */
+const SAVE_OBSERVED_MIN_EVENTS = 4_096
+
 /**
  * Builds point observations without a corpus listing preflight.
  *
@@ -495,9 +498,16 @@ export class SessionObservationReader {
     const cache = this.ctx.get('sessionProjectionCache')
     const promise = (async (): Promise<ProjectionSnapshot | undefined> => {
       if (registry === undefined) return undefined
-      return cache === undefined
-        ? await registry.hydrateAsync(entry.session, {}, entry.events, SessionLogOffset(0), controller.signal)
-        : await cache.hydratePreparedAsync(entry.session, entry.events, controller.signal)
+      if (cache === undefined) {
+        return await registry.hydrateAsync(entry.session, {}, entry.events, SessionLogOffset(0), controller.signal)
+      }
+      const snapshot = await cache.hydratePreparedAsync(entry.session, entry.events, controller.signal)
+      // Synthetic closers and repaired or cut logs are not what the file holds.
+      if (entry.persistedEventCount === entry.events.length && entry.repairNotice === undefined
+        && entry.events.length >= SAVE_OBSERVED_MIN_EVENTS) {
+        await cache.saveObserved(entry.session, entry.events)
+      }
+      return snapshot
     })()
     const flight: ProjectionFlight = { epoch, promise, controller, waiters: 0, settled: false }
     const settle = (): void => {

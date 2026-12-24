@@ -1783,6 +1783,32 @@ describe('JsonlSessionPersistence: durability and crash semantics', () => {
     expect(readTally.bySuffix.get(path)).toBe(1)
   })
 
+  it('a large cold log parses once for observe-then-resume and is released after the handoff window', async () => {
+    const m = meta('memo-large', '/work')
+    const events: SessionEvent[] = []
+    for (let turn = 1; events.length <= 4_096; turn++) {
+      events.push(
+        { type: 'turn/start', seq: SessionSeq(events.length), time: 1, data: { turn } } as SessionEvent,
+        { type: 'turn/end', seq: SessionSeq(events.length + 1), time: 1, data: { turn, reason: { kind: 'completed' } } } as SessionEvent,
+      )
+    }
+    await writeLog(ctx.sessionPersistence, m, events)
+    const path = rawLogPath(root, '/work', m.id)
+    readTally.enabled = true
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await readAll(ctx.sessionPersistence, m.id)
+      const writer = await ctx.sessionPersistence.open(m.id, 'write')
+      expect((await writer.read()).events).toHaveLength(events.length)
+      await writer.close()
+      expect(readTally.bySuffix.get(path)).toBe(1)
+      vi.advanceTimersByTime(60_000)
+      await readAll(ctx.sessionPersistence, m.id)
+      expect(readTally.bySuffix.get(path)).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
   it('the cold-log memo keeps only the handoff window and evicts the oldest id', async () => {
     const first = meta('memo-evict-a', '/work')
     const second = meta('memo-evict-b', '/work')
