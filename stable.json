@@ -1,8 +1,38 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2026-12-24T12:03:45.087Z",
+  "generatedAt": "2026-12-25T00:24:15.020Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.79",
+      "commit": "c7ab07d",
+      "releasedAt": "2026-12-24T22:40:52.000Z",
+      "notes": [
+        "docs(session-projection): regenerate the API catalog and subsystem pages",
+        "fix(cua-mcp): record program calls inside a turn; give fabricated test logs valid lifecycles",
+        "perf(session): reuse the observed log and its folded projections when a large chat resumes",
+        "fix(ptc): fail a program call whose start cannot be recorded instead of hanging",
+        "fix(agent-loop): close steps and turns whose own ending could not be recorded",
+        "fix(compaction): fold across shortened tool results and every side of a system barrier",
+        "fix(session): agree guard with loader and recover torn logs",
+        "perf(session-query): single-flight cold reads, drop prepared duplicates, yield projection folds",
+        "perf(profile): fold living brief and context timeline in batches",
+        "build(profile): rebuild plugin bundles with the profile's own zod and esbuild",
+        "perf(session-persistence): read compression settings once per directory scan",
+        "fix(hygiene): bound harness leftovers, logs and rebuildable caches",
+        "test(session): pin loader revert/branch surface tracking gap",
+        "fix(session): close write-time relationship guard gaps",
+        "fix(llm-retry): call the persistence service bound so the boot re-arm works on a real store",
+        "perf(session): stop unrelated writes from invalidating old chats and keep search working past an unreadable one",
+        "fix(llm-retry): journal parked chats so boot re-arm opens only parked logs",
+        "fix(session): open damaged chats at their last valid event and diagnose each file state once",
+        "fix(session): reopen chats whose old tool results were shortened between turns",
+        "fix(model-groups): Free group takes every free model, moves past rejected requests, and drops models the endpoint no longer lists",
+        "fix(llm): keep model groups going past retired and rate-limited members",
+        "refactor(providers): use the plain Vercel AI Gateway entry for Token Pass",
+        "fix(profile): keep the host alive when a plugin's startup housekeeping fails"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.78",
       "commit": "a34e89f",
@@ -659,14 +689,6 @@
         "fix(peer): persist the peer-assigned alias and dial every connections path with it",
         "fix(peer): display aliases, deferred global asks, session-access follow",
         "feat(peer): global question card, connections follow, metadata fold order, TUI parity"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.31",
-      "commit": "cb93f82",
-      "releasedAt": "2026-12-09T22:10:58.000Z",
-      "notes": [
-        "chore(catalog): map peer/* events, peer/answer @param"
       ]
     }
   ]
