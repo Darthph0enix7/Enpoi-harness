@@ -2165,6 +2165,31 @@ importers:
         specifier: workspace:*
         version: link:../../typert/protocol
 
+  packages/api/stick-access:
+    dependencies:
+      '@deepseek-ai/dsh-api-peer':
+        specifier: workspace:*
+        version: link:../peer
+      '@deepseek-ai/dsh-api-relay':
+        specifier: workspace:*
+        version: link:../relay
+      '@deepseek-ai/dsh-atomic-write':
+        specifier: workspace:*
+        version: link:../../util/atomic-write
+      '@deepseek-ai/dsh-connections-contract':
+        specifier: workspace:*
+        version: link:../connections-contract
+      '@deepseek-ai/dsh-home-paths':
+        specifier: workspace:*
+        version: link:../../util/home-paths
+      '@deepseek-ai/schemastery':
+        specifier: link:../../../vendor/schemastery
+        version: link:../../../vendor/schemastery
+    devDependencies:
+      '@deepseek-ai/cordis':
+        specifier: workspace:~
+        version: link:../../../vendor/cordis
+
   packages/api/terminal-controller:
     dependencies:
       '@deepseek-ai/dsh-deque':
