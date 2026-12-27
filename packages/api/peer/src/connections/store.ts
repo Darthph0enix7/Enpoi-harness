@@ -781,16 +781,17 @@ export class PairStore {
     }
     const path = join(this.pairsDir, `${input.deviceId}.yaml`)
     await writeFileAtomic(path, stringifyYaml({ version: 1, device: identity.name, pairings: [pairing] }), { mode: 0o600, dirMode: 0o700 })
+    const generation = randomUUID()
     const meta: PairMeta = {
       deviceId: input.deviceId,
       name: sanitizeName(input.name) || alias,
       fingerprint: input.fingerprint,
       endpoints: [],
       createdAt: this.now(),
-      generation: randomUUID(),
+      generation,
     }
     await this.mutate((document) => { document.meta[input.deviceId] = meta })
-    this.options.emit?.({ type: 'pair-created', deviceId: input.deviceId, generation: meta.generation })
+    this.options.emit?.({ type: 'pair-created', deviceId: input.deviceId, generation })
     const view = this.readPairFile(path, this.listPairsDocument())
     if (view === undefined) throw new Error('stick pair entry did not validate after write')
     return view
