@@ -1,0 +1,27 @@
+{
+  "name": "@deepseek-ai/dsh-usb",
+  "description": "Portable launcher: runs the harness from a USB stick without installing anything",
+  "version": "0.2.3-enpoi.2",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "main": "lib/main.js",
+  "files": [
+    "lib/main.js"
+  ],
+  "dependencies": {
+    "@deepseek-ai/cordis": "workspace:~",
+    "@deepseek-ai/schemastery": "workspace:~",
+    "@deepseek-ai/dsh-app-boot": "workspace:*",
+    "@deepseek-ai/dsh-atomic-write": "workspace:*",
+    "@deepseek-ai/dsh-cmdline": "workspace:*",
+    "@deepseek-ai/dsh-home-paths": "workspace:*",
+    "@deepseek-ai/dsh-http-proxy": "workspace:*",
+    "@deepseek-ai/dsh-launch-environment": "workspace:*",
+    "@deepseek-ai/dsh-official-bundles": "workspace:*",
+    "@deepseek-ai/dsh-usb-app": "workspace:*"
+  },
+  "devDependencies": {
+    "@__OWNER__/dsh": "workspace:*"
+  }
+}

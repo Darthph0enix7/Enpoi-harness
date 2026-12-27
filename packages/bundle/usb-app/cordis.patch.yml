@@ -1,0 +1,561 @@
+# The portable (USB stick) harness: an explicit allow-list over an empty root.
+# New base or web-app rows never arrive here by themselves; add them on purpose.
+# Not mounted: Jarvis, council, office, accounts, telemetry, feedback, updater, plugin manager, goals, teams, code mode.
+- insert:
+    - id: timer
+      name: "@deepseek-ai/cordis-plugin-timer"
+    - id: llm
+      name: "@deepseek-ai/dsh-llm"
+    - id: session
+      name: "@deepseek-ai/dsh-session"
+    - id: typert
+      name: "@deepseek-ai/dsh-typert-registry"
+    - id: typert-loader
+      name: "@deepseek-ai/dsh-typert-loader"
+    - id: typert-gateway
+      name: "@deepseek-ai/dsh-api-gateway"
+    - id: remote-access
+      name: "@deepseek-ai/dsh-api-remote-access"
+    - id: session-title
+      name: "@deepseek-ai/dsh-session-title"
+      config:
+        fallbackMaxWords: 5
+        fallbackMaxBytes: 40
+        maxTitleBytes: 80
+    - id: session-title-llm
+      name: "@deepseek-ai/dsh-session-title-first-prompt-llm"
+      config:
+        targetWords: 5
+        targetCjkCharacters: 10
+        maxInputBytes: 4096
+        maxOutputTokens: 4096
+        timeoutMs: 60000
+        chain: free
+    - id: user-questions
+      name: "@deepseek-ai/dsh-user-questions"
+    - id: agent
+      name: "@deepseek-ai/dsh-agent"
+    - id: agent-default-model
+      name: "@deepseek-ai/dsh-agent-default-model"
+      config:
+        provider: ""
+        model: ""
+        chain: free
+    - id: first-run
+      name: "@deepseek-ai/dsh-host-first-run"
+    - id: first-run-analysis
+      name: "@deepseek-ai/dsh-host-first-run/analysis"
+    - id: jobs
+      name: "@deepseek-ai/dsh-jobs-local"
+    - id: llm-retry
+      name: "@deepseek-ai/dsh-llm-retry"
+    - id: quota
+      name: "@deepseek-ai/dsh-llm-retry/quota-park"
+    - id: config-editor
+      name: "@deepseek-ai/dsh-config-editor"
+      disabled: !!js "!ctx.get('profileContext')"
+    - id: settings
+      name: "@deepseek-ai/dsh-settings"
+      disabled: !!js "!ctx.get('profileContext')"
+    - id: authorization
+      name: "@deepseek-ai/dsh-authorization"
+    - id: credentials
+      name: "@deepseek-ai/dsh-credentials-local"
+    - id: llm-pi-ai
+      name: "@deepseek-ai/dsh-llm-pi-ai"
+    - id: session-persistence-jsonl
+      name: "@deepseek-ai/dsh-session-persistence-jsonl"
+      config:
+        root: !!js "dshHomePath('sessions')"
+    - id: attachment-local
+      name: "@deepseek-ai/dsh-attachment-local"
+    - id: session-query-sqlite
+      name: "@deepseek-ai/dsh-session-query-sqlite"
+      config:
+        path: !!js "dshHomePath('cache', 'session-query', 'index.sqlite')"
+        openAt: first-search
+    - id: working-directory
+      name: "@deepseek-ai/dsh-working-directory"
+    - id: session-projection
+      name: "@deepseek-ai/dsh-session-projection"
+    - id: storage
+      name: "@deepseek-ai/dsh-storage"
+    - id: storage-json
+      name: "@deepseek-ai/dsh-storage-json"
+      config:
+        root: !!js "dshHomePath('storages')"
+    - id: storage-domain
+      name: "@deepseek-ai/dsh-storage-domain"
+      config:
+        backend: json
+    - id: session-projection-cache
+      name: "@deepseek-ai/dsh-session-projection-cache"
+      config:
+        writeEveryEvents: 200
+        writeIntervalMs: 5000
+    - id: subprocess
+      name: "@deepseek-ai/dsh-subprocess-local"
+    - id: sandbox
+      name: "@deepseek-ai/dsh-sandbox-local"
+    - id: sandbox-policy
+      name: "@deepseek-ai/dsh-sandbox-policy"
+      config:
+        mode: !!js "process.env.DSH_PERMISSION_MODE ?? 'workspace-write'"
+        workspaceRoot: !!js "process.cwd()"
+    - id: bash-sandbox
+      name: "@deepseek-ai/dsh-bash-sandbox"
+      disabled: !!js "process.platform === 'win32'"
+      config:
+        timeoutMs: 60000
+    - id: pwsh-sandbox
+      name: "@deepseek-ai/dsh-pwsh-sandbox"
+      disabled: !!js "process.platform !== 'win32'"
+    - id: approval
+      name: "@deepseek-ai/dsh-user-approval"
+      config:
+        policy: !!js "(process.env.DSH_PERMISSION_MODE ?? 'workspace-write') === 'danger-full-access' ? 'never' : 'ask'"
+    - id: permission
+      name: "@deepseek-ai/dsh-permission-presets"
+      config:
+        presets:
+          read-only:
+            sandbox: read-only
+            approval: ask
+          workspace-write:
+            sandbox: workspace-write
+            approval: ask
+          danger-full-access:
+            sandbox: danger-full-access
+            approval: never
+          system-analysis:
+            sandbox: workspace-write
+            approval: never
+    - id: shell-env
+      name: "@deepseek-ai/dsh-shell-env"
+    - id: skill
+      name: "@deepseek-ai/dsh-skill"
+    - id: commands
+      name: "@deepseek-ai/dsh-commands"
+    - id: token-meter
+      name: "@deepseek-ai/dsh-token-meter"
+    - id: subagent
+      name: "@deepseek-ai/dsh-subagent"
+      config:
+        maxDepth: 1
+    - id: subagent-spawn-in-process
+      name: "@deepseek-ai/dsh-subagent-spawn-in-process"
+      config:
+        providerName: spawn
+    - id: subagent-fork-in-process
+      name: "@deepseek-ai/dsh-subagent-fork-in-process"
+      config:
+        providerName: fork
+    - id: timeout-policy
+      name: "@deepseek-ai/dsh-tool-call-timeout-policy"
+    - id: spill-local
+      name: "@deepseek-ai/dsh-spill-local"
+    - id: spill-policy
+      name: "@deepseek-ai/dsh-spill-policy"
+      config:
+        maxInlineTokens: 12500
+    - id: session-checkpoint-policy
+      name: "@deepseek-ai/dsh-session-checkpoint-policy"
+    - id: image-offload
+      name: "@deepseek-ai/dsh-compaction-image-offload"
+    - id: repeat-tool-reminder
+      name: "@deepseek-ai/dsh-repeat-tool-reminder"
+      config:
+        thresholds:
+          - 3
+          - 5
+          - 8
+        argumentsPreviewChars: 500
+    - id: web
+      name: "@deepseek-ai/dsh-web"
+      config:
+        fetchProvider: http
+    - id: web-fetch-http
+      name: "@deepseek-ai/dsh-web-fetch-http"
+    - id: web-setup
+      name: "@deepseek-ai/dsh-web-setup"
+    - id: mcp-resources
+      name: "@deepseek-ai/dsh-mcp-resources"
+    - id: tools
+      name: "@deepseek-ai/dsh-tools"
+    - id: tool-executor-native
+      name: "@deepseek-ai/dsh-tool-executor-native"
+    - id: system-prompt
+      name: "@deepseek-ai/dsh-system-prompt"
+      config:
+        personaPrefix: You are a coding agent powered by the {{model}} model.
+    - id: agent-loop
+      name: "@deepseek-ai/dsh-agent-loop"
+      config:
+        agents: []
+    - id: fs-sandbox
+      name: "@deepseek-ai/dsh-fs-sandbox"
+    - id: subagent-model-selection-settings
+      name: "@deepseek-ai/dsh-tool-subagent/model-selection-settings"
+    - id: open-in-app
+      name: "@deepseek-ai/dsh-host-open-in-app"
+      config:
+        probeTimeoutMs: 10000
+        iconTimeoutMs: 10000
+        launchWatchMs: 1000
+    - id: ui-file-actions
+      name: "@deepseek-ai/dsh-client-ui-file-actions"
+    - id: ui-context-menu
+      name: "@deepseek-ai/dsh-client-ui-context-menu"
+    - id: ui-open-in-app
+      name: "@deepseek-ai/dsh-client-ui-open-in-app"
+    - id: enpoi-terminal
+      name: "@deepseek-ai/dsh-host-enpoi-terminal"
+    - id: workspace
+      name: "@deepseek-ai/dsh-workspace"
+    - id: session-reference
+      name: "@deepseek-ai/dsh-session-reference"
+    - id: file-reference-local
+      name: "@deepseek-ai/dsh-file-reference-local"
+    - id: session-stats
+      name: "@deepseek-ai/dsh-session-stats"
+    - id: session-turn-outline
+      name: "@deepseek-ai/dsh-session-turn-outline"
+    - id: tool-session-query
+      name: "@deepseek-ai/dsh-tool-session-query"
+    - id: directory-picker
+      name: "@deepseek-ai/dsh-host-directory-picker-auto"
+    - id: session-controller
+      name: "@deepseek-ai/dsh-api-session-controller"
+    - id: peer-api
+      name: "@deepseek-ai/dsh-api-peer"
+    - id: job-controller
+      name: "@deepseek-ai/dsh-api-job-controller"
+    - id: workspace-files
+      name: "@deepseek-ai/dsh-api-workspace-files"
+    - id: settings-controller
+      name: "@deepseek-ai/dsh-api-settings-controller"
+    - id: mcp-manager
+      name: "@deepseek-ai/dsh-mcp-manager"
+      inject:
+        - credentials
+    - id: workspace-controller
+      name: "@deepseek-ai/dsh-api-workspace-controller"
+    - id: connections
+      name: "@deepseek-ai/dsh-host-connections"
+      config:
+        remote:
+          enabled: false
+    - id: web-startup
+      name: "@deepseek-ai/dsh-web-app/startup"
+    - id: webserver
+      name: "@deepseek-ai/dsh-host-webserver"
+      inject:
+        - webStartup
+        - connections
+      config:
+        host: !!js "ctx.webStartup.host ?? '127.0.0.1'"
+        listeners: !!js "ctx.connections.extraListeners(ctx.webStartup.host ?? '127.0.0.1')"
+        port: !!js "ctx.webStartup.port ?? 3080"
+        tls: !!js "ctx.webStartup.tls"
+        compression: gzip
+        compressionLevel: 1
+        compressionThresholdBytes: 1024
+    - id: web-runtime
+      name: "@deepseek-ai/dsh-web-app"
+      inject:
+        - webStartup
+      config:
+        publicUrl: !!js "ctx.webStartup.publicUrl"
+        surfaceContext: true
+        openBrowser: !!js "ctx.webStartup.openBrowser"
+        printUrl: true
+    - id: modules
+      name: "@deepseek-ai/dsh-client-modules"
+    - id: connection
+      name: "@deepseek-ai/dsh-client-connection"
+      inject:
+        - webStartup
+        - connections
+      config:
+        trustedHosts: !!js "[...ctx.webStartup.trustedHosts, ...ctx.connections.trustedAuthorities(ctx.webStartup.port ?? 3080)]"
+    - id: authentication-token
+      name: "@deepseek-ai/dsh-host-authentication-token"
+      config:
+        trustLoopback: false
+    - id: file-upload
+      name: "@deepseek-ai/dsh-client-file-upload"
+    - id: api-remotes
+      name: "@deepseek-ai/dsh-api-remotes"
+    - id: ui-theme
+      name: "@deepseek-ai/dsh-client-ui-theme"
+    - id: locale
+      name: "@deepseek-ai/dsh-client-locale"
+    - id: shortcuts
+      name: "@deepseek-ai/dsh-client-shortcuts"
+    - id: ui-shortcuts
+      name: "@deepseek-ai/dsh-client-ui-shortcuts"
+    - id: ui-layout
+      name: "@deepseek-ai/dsh-client-ui-layout"
+    - id: ui-renderer
+      name: "@deepseek-ai/dsh-client-ui-renderer"
+    - id: ui-session
+      name: "@deepseek-ai/dsh-client-ui-session"
+    - id: ui-session-status
+      name: "@deepseek-ai/dsh-client-ui-session-status"
+    - id: resources
+      name: "@deepseek-ai/dsh-client-resources"
+    - id: ui-sidebar
+      name: "@deepseek-ai/dsh-client-ui-sidebar"
+    - id: ui-sidebar-right
+      name: "@deepseek-ai/dsh-client-ui-sidebar-right"
+    - id: ui-sidebar-browser
+      name: "@deepseek-ai/dsh-client-ui-sidebar-browser"
+      disabled: !!js "ctx.get('profileContext')?.name !== 'desktop'"
+    - id: ui-sidebar-files
+      name: "@deepseek-ai/dsh-client-ui-sidebar-files"
+    - id: ui-settings
+      name: "@deepseek-ai/dsh-client-ui-settings"
+    - id: ui-settings-general
+      name: "@deepseek-ai/dsh-client-ui-settings-general"
+    - id: remote-connection
+      name: "@deepseek-ai/dsh-client-remote-connection"
+    - id: ui-settings-models
+      name: "@deepseek-ai/dsh-client-ui-settings-models"
+    - id: ui-conversation
+      name: "@deepseek-ai/dsh-client-ui-conversation"
+    - id: ui-approval
+      name: "@deepseek-ai/dsh-client-ui-approval"
+    - id: message-quotes
+      name: "@deepseek-ai/dsh-message-quotes"
+    - id: ui-chat
+      name: "@deepseek-ai/dsh-client-ui-chat"
+    - id: ui-brand-enpoi
+      name: "@deepseek-ai/dsh-client-ui-brand-enpoi"
+    - id: ui-enpoi-editor
+      name: "@deepseek-ai/dsh-client-ui-enpoi-editor"
+    - id: ui-attachment
+      name: "@deepseek-ai/dsh-client-ui-attachment"
+    - id: ui-file-drag
+      name: "@deepseek-ai/dsh-client-ui-file-drag"
+    - id: ui-tool
+      name: "@deepseek-ai/dsh-client-ui-tool"
+    - id: workspace-changes
+      name: "@deepseek-ai/dsh-workspace-changes"
+    - id: ui-workspace
+      name: "@deepseek-ai/dsh-client-ui-workspace"
+    - id: ui-input-trigger
+      name: "@deepseek-ai/dsh-client-ui-input-trigger"
+    - id: ui-commands
+      name: "@deepseek-ai/dsh-client-ui-commands"
+    - id: ui-skill
+      name: "@deepseek-ai/dsh-client-ui-skill"
+    - id: ui-subagent
+      name: "@deepseek-ai/dsh-client-ui-subagent"
+    - id: ui-reference
+      name: "@deepseek-ai/dsh-client-ui-reference"
+    - id: ui-secret-mask
+      name: "@deepseek-ai/dsh-client-ui-secret-mask"
+    - id: ui-jobs
+      name: "@deepseek-ai/dsh-client-ui-jobs"
+    - id: ui-session-panel
+      name: "@deepseek-ai/dsh-client-ui-session-panel"
+    - id: ui-model-selection
+      name: "@deepseek-ai/dsh-client-ui-model-selection"
+    - id: ui-permission
+      name: "@deepseek-ai/dsh-client-ui-permission-presets"
+    - id: ui-agent-preset
+      name: "@deepseek-ai/dsh-client-ui-agent-preset"
+    - id: entry-customization
+      name: "@deepseek-ai/dsh-client-ui-entry-customization"
+    - id: ui-settings-shell
+      name: "@deepseek-ai/dsh-client-ui-settings-shell"
+    - id: ui-settings-agent-loop
+      name: "@deepseek-ai/dsh-client-ui-settings-agent-loop"
+    - id: ui-settings-subagent
+      name: "@deepseek-ai/dsh-client-ui-settings-subagent"
+    - id: ui-settings-web-search
+      name: "@deepseek-ai/dsh-client-ui-settings-web-search"
+    - id: ui-plan
+      name: "@deepseek-ai/dsh-client-ui-plan"
+    - id: ui-user-questions
+      name: "@deepseek-ai/dsh-client-ui-user-questions"
+    - id: ui-trajectory
+      name: "@deepseek-ai/dsh-client-ui-trajectory"
+    - id: agent-preset-registry
+      name: "@deepseek-ai/dsh-agent-preset-registry"
+      config:
+        default: orchestrator
+    - id: enpoi-orchestration
+      name: dsh-enpoi-capabilities
+    - id: enpoi-catalog-rules
+      name: dsh-enpoi-catalog-rules
+    - id: enpoi-model-chains
+      name: dsh-enpoi-model-chains
+    - id: enpoi-provider-sync
+      name: dsh-enpoi-provider-sync
+      config:
+        intervalMs: 3600000
+        syncOnStart: true
+        syncDelayMs: 8000
+        endpoints:
+          deepseek: https://api.deepseek.com
+          openrouter: https://openrouter.ai/api/v1
+          huggingface: https://router.huggingface.co/v1
+          kilo: https://api.kilo.ai/api/gateway
+        sessionHeaders:
+          opencode-go: x-opencode-session
+          opencode: x-opencode-session
+        pinnedModels: {}
+        endpointGraceMs: 1209600000
+        catalogFreshMs: 172800000
+        metadataSources:
+          cliproxyapi:
+            source: cliproxyapi
+            refreshUrl: https://raw.githubusercontent.com/router-for-me/CLIProxyAPI/main/internal/registry/models/models.json
+            sourceVersion: main
+    - id: enpoi-ui-state
+      name: dsh-enpoi-ui-state
+    - id: enpoi-connections
+      name: dsh-enpoi-connections
+    - id: enpoi-connections-tools
+      name: dsh-enpoi-connections-tools
+    - id: enpoi-peer-bridge
+      name: dsh-enpoi-peer-bridge
+    - id: enpoi-peer-routing
+      name: dsh-enpoi-peer-routing
+    - id: preset-orchestrator
+      name: "@deepseek-ai/dsh-agent-preset"
+      config:
+        id: orchestrator
+        name: Orchestrator
+        description: "The portable agent: works on this PC directly and hands scoped work to helpers."
+        order: 1
+        plugins:
+          - id: persona
+            name: "@deepseek-ai/dsh-persona"
+            config:
+              prefix: |-
+                You are the Enpoi portable agent. You run from a USB stick on a PC that usually belongs to someone else, and you work directly with the operator.
+
+                ## This PC
+                - Treat the PC as borrowed: change only what the task needs, prefer the user's own folders, and say what you changed.
+                - Install nothing and leave no background process, scheduled task, or startup entry behind unless the operator asks for it.
+                - Do not collect passwords, browser data, or private files that the task does not need.
+
+                ## Tools
+                - Prefer the dedicated tools: read, grep, glob, edit and write. Use the shell for commands and pipelines.
+                - A tool result that already answers the question is the verification; do not repeat it.
+                - Ask one clear question first when a request can be read in two ways that lead to different work.
+                - Keep a todo list for work with several steps.
+
+                ## Helpers
+                - Use the subagent tool for scoped or parallel work. Always pass `role`: fixer (changes and tests), explorer (finding things in files), librarian (reading web pages and docs), designer (user interface).
+                - Give each helper the full task; it starts without this conversation. Its report arrives by itself, so never poll for it.
+
+                ## Communication
+                - Answer directly and briefly, in the operator's language.
+          - id: agent-instructions
+            name: "@deepseek-ai/dsh-agent-instructions"
+            config:
+              maxBytes: 65536
+          - id: first-run-context
+            name: "@deepseek-ai/dsh-host-first-run/context"
+          - id: tool-bash
+            name: "@deepseek-ai/dsh-tool-bash"
+            disabled: !!js "process.platform === 'win32'"
+          - id: tool-pwsh
+            name: "@deepseek-ai/dsh-tool-pwsh"
+            disabled: !!js "process.platform !== 'win32'"
+          - id: tool-fs
+            name: "@deepseek-ai/dsh-tool-fs"
+          - id: tool-fs-search
+            name: "@deepseek-ai/dsh-tool-fs-search"
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-jobs
+            name: "@deepseek-ai/dsh-tool-jobs"
+          - id: skill-filesystem
+            name: "@deepseek-ai/dsh-skill-filesystem"
+            config:
+              customSkillDirs:
+                - !!js "process.getBuiltinModule('node:url').fileURLToPath(new URL('skills/', baseUrl))"
+                - !!js "process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')"
+          - id: tool-skill
+            name: "@deepseek-ai/dsh-tool-skill"
+          - id: planning
+            name: cordis:group
+            group: true
+            isolate:
+              planMode: true
+            config:
+              - id: plan-mode
+                name: "@deepseek-ai/dsh-plan-mode"
+                config:
+                  section: |
+                    You are in plan mode. Stay in plan mode until exit_plan_mode succeeds or the user switches the session mode. Imperative language to implement changes means plan the implementation, not execute it. A user's conversational agreement — including an answer confirming something you asked — approves nothing and does not end plan mode; fold the confirmed decision into the plan and submit it through exit_plan_mode.
+
+                    Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
+
+                    The tool catalog stays stable for request-cache purposes: `exit_plan_mode` is admitted from the first step in which plan mode is active and stays admitted for the rest of the Session, while every other tool stays listed across modes. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the rest of the catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
+
+                    Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
+
+                    Make the plan decision-complete: state the goal and success criteria; group implementation changes by subsystem; identify public API, schema, and data-flow changes; cover edge cases, failure modes, tests, acceptance criteria, and explicit assumptions. Keep it concise enough to review but detailed enough that another engineer can implement it without making design decisions.
+
+                    When ready, call exit_plan_mode with the complete plan markdown, starting with a # title. Make exit_plan_mode the only and final tool call in that assistant response: it presents the plan for approval, and implementation begins only in a later step after approval. Do not paste the final plan as a plain reply or ask "should I proceed?" through prose or ask_user_question. If review rejects it, incorporate the feedback and present again. If the review channel is unavailable or aborted, stay in plan mode and ask the user to switch modes manually; do not proceed with implementation.
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: "@deepseek-ai/dsh-compaction-basic"
+                config:
+                  pinLeadingUserMessages: 1
+                  pinScope: child
+                  recallFooter: "[recall] Earlier detail is not lost: session_event_search (keywords) then session_event_read (seq) return exact earlier messages and tool output; memory_search returns durable facts saved from this and earlier sessions."
+                  recallFooterTools:
+                    - session_event_search
+                    - session_event_read
+                    - memory_search
+              - id: command-compact
+                name: "@deepseek-ai/dsh-command-compact"
+              - id: tool-result-pruner
+                name: "@deepseek-ai/dsh-compaction-tool-result-pruner"
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+              - id: image-offload
+                name: "@deepseek-ai/dsh-compaction-image-offload"
+          - id: delegation
+            name: cordis:group
+            group: true
+            isolate:
+              workflowEngine: true
+            config:
+              - id: tool-subagent-control
+                name: "@deepseek-ai/dsh-tool-subagent-control"
+                config:
+                  interrupt: true
+              - id: tool-subagent
+                name: "@deepseek-ai/dsh-tool-subagent"
+                config:
+                  provider: spawn
+                  toolName: subagent
+          - id: tool-ask-user
+            name: "@deepseek-ai/dsh-tool-ask-user"
+          - id: tool-todo
+            name: "@deepseek-ai/dsh-tool-todo"
+            config:
+              allowParallelInProgress: true
+          - id: tool-web
+            name: "@deepseek-ai/dsh-tool-web"
+            config:
+              search: false
+              fetch: true
+              searchTimeoutMs: 60000
+          - id: present
+            name: "@deepseek-ai/dsh-tool-present"
