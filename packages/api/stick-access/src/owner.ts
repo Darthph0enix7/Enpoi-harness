@@ -552,7 +552,9 @@ export class StickAccessOwner {
       if (failure !== undefined) {
         throw new Error(`stick ${stickId} was blocked and access was cut, but the grant store could not be saved: ${errorMessage(failure)}`)
       }
-      if (pairError !== undefined) throw pairError
+      if (pairError !== undefined) {
+        throw pairError instanceof Error ? pairError : new Error(errorMessage(pairError))
+      }
     })
   }
 
@@ -591,7 +593,9 @@ export class StickAccessOwner {
     if (failure !== undefined) {
       throw new Error(`expired grants were removed and access was cut, but the grant store could not be saved: ${errorMessage(failure)}`)
     }
-    if (pairError !== undefined) throw pairError
+    if (pairError !== undefined) {
+      throw pairError instanceof Error ? pairError : new Error(errorMessage(pairError))
+    }
   }
 
   private async handlePairRemoved(stickId: string): Promise<void> {
