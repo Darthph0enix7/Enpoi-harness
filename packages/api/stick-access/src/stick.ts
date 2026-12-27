@@ -236,6 +236,17 @@ export class StickAccessClient {
     this.setState('disconnected', 'stopped')
   }
 
+  /** Drop the one-time ticket from the in-memory invite after sign-in. */
+  dropTicket(): void {
+    const invite = this.invite
+    if (invite === undefined || invite.ticket === undefined) return
+    this.invite = {
+      version: 1,
+      relayUrl: invite.relayUrl,
+      owner: invite.owner,
+    }
+  }
+
   /** Clear a terminal refused/revoked state and ask again. */
   requestAgain(): void {
     if (this.stopped) return

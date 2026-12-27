@@ -45,6 +45,16 @@ export async function waitFor<T>(check: () => T | undefined | false, ms = 3000, 
   }
 }
 
+export async function waitForAsync<T>(check: () => Promise<T | undefined | false>, ms = 3000, label = 'condition'): Promise<T> {
+  const deadline = Date.now() + ms
+  for (;;) {
+    const value = await check()
+    if (value !== undefined && value !== false) return value
+    if (Date.now() >= deadline) throw new Error(`timeout: ${label}`)
+    await new Promise<void>((resolve) => { setTimeout(resolve, 10) })
+  }
+}
+
 export class TestScope {
   readonly dir = mkdtempSync(join(tmpdir(), 'dsh-stick-access-'))
   private readonly cleanups: Array<() => void | Promise<void>> = []

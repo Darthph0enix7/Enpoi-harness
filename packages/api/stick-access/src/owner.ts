@@ -174,7 +174,7 @@ function errorMessage(error: unknown): string {
 export class StickAccessOwner {
   private readonly pairStore: PairStore
   private readonly storeDir: string
-  private readonly relayUrl: string | undefined
+  private relayAddress: string | undefined
   private readonly remoteEnabled: () => boolean
   private readonly now: () => number
   private readonly emit: (event: StickAccessEvent) => void
@@ -205,7 +205,7 @@ export class StickAccessOwner {
   constructor(options: StickAccessOwnerOptions) {
     this.pairStore = options.pairStore
     this.storeDir = options.storeDir
-    this.relayUrl = options.relayUrl
+    this.relayAddress = options.relayUrl
     this.remoteEnabled = options.remoteEnabled ?? (() => false)
     this.now = options.now ?? Date.now
     this.emit = options.emit ?? (() => { /* events are opt-in */ })
@@ -264,6 +264,24 @@ export class StickAccessOwner {
   /** Whether the relay client is signed in and ready. */
   get relayReady(): boolean {
     return this.relayClient?.state === 'ready'
+  }
+
+  /** The configured relay address, or an empty string. */
+  get relayUrl(): string {
+    return this.relayAddress ?? ''
+  }
+
+  /**
+   * Change the relay address at runtime. A changed address stops the current
+   * relay connection and starts a new one when the switch is on.
+   * @param url - relay WebSocket URL, or empty to stop.
+   */
+  setRelayUrl(url: string | undefined): void {
+    const next = url === undefined || url === '' ? undefined : url
+    if (next === this.relayAddress) return
+    this.relayAddress = next
+    if (this.relayRunning) this.stopRelay()
+    this.syncRelay()
   }
 
   /** Resolves when the relay client is signed in; rejects when it is not running. */
@@ -360,14 +378,14 @@ export class StickAccessOwner {
         } catch (error) {
           if (!(error instanceof LinkError && error.message === 'already-exists')) throw error
         }
-        const invite = encodeInvite({ version: 1, relayUrl: this.relayUrl ?? '', owner })
+        const invite = encodeInvite({ version: 1, relayUrl: this.relayAddress ?? '', owner })
         return { stick: record, mode, invite }
       }
       try {
         const ticket = await client.requestTicket({ deviceId: record.deviceId, name: record.name, ed25519Public: record.ed25519 })
         const invite = encodeInvite({
           version: 1,
-          relayUrl: this.relayUrl ?? '',
+          relayUrl: this.relayAddress ?? '',
           ticket: ticket.ticket,
           expiresAt: ticket.expiresAt,
           owner,
@@ -375,7 +393,7 @@ export class StickAccessOwner {
         return { stick: record, mode, invite }
       } catch (error) {
         if (!(error instanceof LinkError && error.message === 'already-exists')) throw error
-        const invite = encodeInvite({ version: 1, relayUrl: this.relayUrl ?? '', owner })
+        const invite = encodeInvite({ version: 1, relayUrl: this.relayAddress ?? '', owner })
         return { stick: record, mode, invite }
       }
     })
@@ -708,16 +726,16 @@ export class StickAccessOwner {
   }
 
   private syncRelay(): void {
-    const shouldRun = !this.stopped && this.relayUrl !== undefined && this.relayUrl !== '' && this.remoteEnabled()
+    const shouldRun = !this.stopped && this.relayAddress !== undefined && this.relayAddress !== '' && this.remoteEnabled()
     if (shouldRun && !this.relayRunning) this.startRelay()
     else if (!shouldRun && this.relayRunning) this.stopRelay()
   }
 
   private startRelay(): void {
-    if (this.relayUrl === undefined || this.relayUrl === '') return
+    if (this.relayAddress === undefined || this.relayAddress === '') return
     const identity = this.identity()
     const client = new RelayClient({
-      url: this.relayUrl,
+      url: this.relayAddress,
       identity,
       ...this.relayClientOverrides,
       log: this.log,

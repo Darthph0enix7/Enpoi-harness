@@ -212,6 +212,13 @@
         remote:
           enabled: false
 
+    # USB stick access approval: the owner-side Remote namespace and relay
+    # client. The relay address is a normal setting, empty by default.
+    - id: stick-access
+      name: '@deepseek-ai/dsh-api-stick-access'
+      config:
+        relayUrl: ''
+
     # Ordinary provider for the parsed Web flags. Its plugin-level injection
     # waits for cmdlineArgs; no launcher metadata or special row kind is needed.
     - id: web-startup
