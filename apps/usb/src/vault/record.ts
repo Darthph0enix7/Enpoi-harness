@@ -266,6 +266,20 @@ function readHeaderFileId(fd: number, path: string): Buffer | undefined {
   return parseHeader(header, path)
 }
 
+function readHeaderFileIdAtPath(path: string): Buffer | undefined {
+  let fd: number | undefined
+  try {
+    fd = origFs.openSync(path, 'r')
+    return readHeaderFileId(fd, path)
+  } catch {
+    return undefined
+  } finally {
+    if (fd !== undefined) {
+      try { origFs.closeSync(fd) } catch { /* ignore */ }
+    }
+  }
+}
+
 function getIndex(fd: number, path: string, stats?: { dev: bigint; ino: bigint; size: bigint }): FileIndex {
   const st = stats ?? origFs.fstatSync(fd, { bigint: true })
   const fileSize = Number(st.size)
@@ -459,12 +473,21 @@ export function appendData(
   appendFlag: boolean,
 ): FileIndex {
   if (data.length === 0) return index
+  // Work on a copy so a short write or full disk never leaves a shared cached
+  // index half-updated; the cache is only replaced after every record lands.
+  const next: FileIndex = {
+    fileId: index.fileId,
+    records: index.records.slice(),
+    plainSize: index.plainSize,
+    fileSize: index.fileSize,
+    tornOffset: index.tornOffset,
+  }
   try {
-    if (index.fileId === undefined) {
-      if (index.fileSize > 0) {
+    if (next.fileId === undefined) {
+      if (next.fileSize > 0) {
         origFs.ftruncateSync(fd, 0)
-        index.fileSize = 0
-        index.tornOffset = undefined
+        next.fileSize = 0
+        next.tornOffset = undefined
       }
       const fileId = randomBytes(16)
       const header = Buffer.allocUnsafe(HEADER_SIZE)
@@ -473,43 +496,43 @@ export function appendData(
       fileId.copy(header, 9)
       const written = origFs.writeSync(fd, header, 0, HEADER_SIZE, appendFlag ? null : 0)
       if (written !== HEADER_SIZE) throw fsError('EIO', `EIO: short write to ${path}`, path, 'write')
-      index.fileId = fileId
-      index.fileSize = HEADER_SIZE
-      index.records = []
-      index.plainSize = 0
-      index.tornOffset = undefined
-    } else if (index.tornOffset !== undefined) {
-      origFs.ftruncateSync(fd, index.tornOffset)
-      index.fileSize = index.tornOffset
-      index.tornOffset = undefined
+      next.fileId = fileId
+      next.fileSize = HEADER_SIZE
+      next.records = []
+      next.plainSize = 0
+      next.tornOffset = undefined
+    } else if (next.tornOffset !== undefined) {
+      origFs.ftruncateSync(fd, next.tornOffset)
+      next.fileSize = next.tornOffset
+      next.tornOffset = undefined
     }
-    const fileKey = deriveFileKey(dataKey, index.fileId)
+    const fileKey = deriveFileKey(dataKey, next.fileId)
     try {
       let offset = 0
       while (offset < data.length) {
         const length = Math.min(MAX_PLAINTEXT, data.length - offset)
         const chunk = data.subarray(offset, offset + length)
-        const recordIndex = index.records.length
-        const record = encryptRecord(fileKey, index.fileId, recordIndex, chunk)
-        const written = origFs.writeSync(fd, record, 0, record.length, appendFlag ? null : index.fileSize)
+        const recordIndex = next.records.length
+        const record = encryptRecord(fileKey, next.fileId, recordIndex, chunk)
+        const written = origFs.writeSync(fd, record, 0, record.length, appendFlag ? null : next.fileSize)
         if (written !== record.length) throw fsError('EIO', `EIO: short write to ${path}`, path, 'write')
-        index.records.push({
+        next.records.push({
           index: recordIndex,
-          plainStart: index.plainSize,
+          plainStart: next.plainSize,
           plainLength: length,
-          fileOffset: index.fileSize,
+          fileOffset: next.fileSize,
           recordLength: record.length,
         })
-        index.plainSize += length
-        index.fileSize += record.length
+        next.plainSize += length
+        next.fileSize += record.length
         offset += length
       }
     } finally {
       fileKey.fill(0)
     }
     const st = origFs.fstatSync(fd, { bigint: true })
-    setCache(path, st.dev, st.ino, index)
-    return index
+    setCache(path, st.dev, st.ino, next)
+    return next
   } catch (error) {
     invalidateCache(path)
     throw error
@@ -547,29 +570,37 @@ export function truncateData(
   }
   if (length === 0) {
     origFs.ftruncateSync(fd, 0)
-    index.fileId = undefined
-    index.records = []
-    index.plainSize = 0
-    index.fileSize = 0
-    index.tornOffset = undefined
+    const next: FileIndex = {
+      fileId: undefined,
+      records: [],
+      plainSize: 0,
+      fileSize: 0,
+      tornOffset: undefined,
+    }
     const st = origFs.fstatSync(fd, { bigint: true })
-    setCache(path, st.dev, st.ino, index)
-    return { index, replaced: false }
+    setCache(path, st.dev, st.ino, next)
+    return { index: next, replaced: false }
   }
   if (length === index.plainSize) {
     if (index.tornOffset !== undefined) {
       origFs.ftruncateSync(fd, index.tornOffset)
-      index.fileSize = index.tornOffset
-      index.tornOffset = undefined
+      const next: FileIndex = {
+        fileId: index.fileId,
+        records: index.records.slice(),
+        plainSize: index.plainSize,
+        fileSize: index.tornOffset,
+        tornOffset: undefined,
+      }
       const st = origFs.fstatSync(fd, { bigint: true })
-      setCache(path, st.dev, st.ino, index)
+      setCache(path, st.dev, st.ino, next)
+      return { index: next, replaced: false }
     }
     return { index, replaced: false }
   }
   if (length > index.plainSize) {
     const zeros = Buffer.alloc(length - index.plainSize)
-    appendData(fd, index, path, dataKey, zeros, false)
-    return { index, replaced: false }
+    const next = appendData(fd, index, path, dataKey, zeros, false)
+    return { index: next, replaced: false }
   }
   const recIndex = findRecord(index.records, length)
   const rec = index.records[recIndex]
@@ -579,13 +610,16 @@ export function truncateData(
   }
   if (length === rec.plainStart) {
     origFs.ftruncateSync(fd, rec.fileOffset)
-    index.records = index.records.slice(0, recIndex)
-    index.plainSize = length
-    index.fileSize = rec.fileOffset
-    index.tornOffset = undefined
+    const next: FileIndex = {
+      fileId: index.fileId,
+      records: index.records.slice(0, recIndex),
+      plainSize: length,
+      fileSize: rec.fileOffset,
+      tornOffset: undefined,
+    }
     const st = origFs.fstatSync(fd, { bigint: true })
-    setCache(path, st.dev, st.ino, index)
-    return { index, replaced: false }
+    setCache(path, st.dev, st.ino, next)
+    return { index: next, replaced: false }
   }
   if (!allowReplace) throw unsupported('truncate inside a record', path)
   if (index.fileId === undefined) throw formatFailure(path, 'missing file id')
@@ -622,13 +656,17 @@ export function truncateData(
     }
     origFs.writeSync(tempFd, newRecord, 0, newRecord.length, rec.fileOffset)
     const opened = origFs.fstatSync(fd, { bigint: true })
-    let current: { dev: bigint; ino: bigint }
+    let current: { dev: bigint; ino: bigint; size: bigint }
     try {
       current = origFs.statSync(path, { bigint: true })
     } catch {
       throw fsError('EIO', `EIO: file changed while truncating: ${path}`, path, 'truncate')
     }
-    if (opened.dev !== current.dev || opened.ino !== current.ino) {
+    if (opened.dev !== current.dev || opened.ino !== current.ino || opened.size !== BigInt(index.fileSize)) {
+      throw fsError('EIO', `EIO: file changed while truncating: ${path}`, path, 'truncate')
+    }
+    const currentId = readHeaderFileIdAtPath(path)
+    if (currentId === undefined || !currentId.equals(index.fileId)) {
       throw fsError('EIO', `EIO: file changed while truncating: ${path}`, path, 'truncate')
     }
     origFs.fsyncSync(tempFd)

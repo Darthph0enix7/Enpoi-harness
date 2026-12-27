@@ -85,7 +85,7 @@ export function writeToState(state: FdState, data: string | Uint8Array, options:
     ? { encoding: options }
     : (options as { encoding?: string | null; position?: number | null; flush?: boolean } | undefined)
   const buffer = toBuffer(data, opts?.encoding)
-  const index = indexForFd(state.fd, state.path)
+  let index = indexForFd(state.fd, state.path)
   const append = forceAppend || state.append
   if (!append) {
     const position = opts?.position
@@ -95,16 +95,16 @@ export function writeToState(state: FdState, data: string | Uint8Array, options:
       }
       if (position > index.plainSize) {
         const zeros = Buffer.alloc(position - index.plainSize)
-        appendData(state.fd, index, state.path, cfg.dataKey, zeros, false)
+        index = appendData(state.fd, index, state.path, cfg.dataKey, zeros, false)
       }
     } else if (state.pos < index.plainSize && buffer.length > 0) {
       throw unsupported('random overwrite write', state.logicalPath)
     } else if (state.pos > index.plainSize) {
       const zeros = Buffer.alloc(state.pos - index.plainSize)
-      appendData(state.fd, index, state.path, cfg.dataKey, zeros, false)
+      index = appendData(state.fd, index, state.path, cfg.dataKey, zeros, false)
     }
   }
-  appendData(state.fd, index, state.path, cfg.dataKey, buffer, append)
+  index = appendData(state.fd, index, state.path, cfg.dataKey, buffer, append)
   state.pos = index.plainSize
   if (opts?.flush === true) origFs.fsyncSync(state.fd)
   return buffer.length
@@ -148,17 +148,30 @@ function reopenFlags(flags: string | number): string | number {
     const c = origFs.constants
     return (flags & ~(c.O_TRUNC | c.O_CREAT | c.O_EXCL)) | c.O_RDWR
   }
+  if (flags.includes('a')) return 'a+'
   if (flags.includes('w')) return 'r+'
-  return flags
+  if (flags.includes('+')) return 'r+'
+  return 'r'
 }
 
 export function ftruncateHandle(state: FdState, length: number): void {
+  if (!state.writable) throw fsError('EBADF', 'EBADF: bad file descriptor, ftruncate', state.logicalPath, 'ftruncate')
   const cfg = requireConfig()
   const index = indexForFd(state.fd, state.path)
   const result = truncateData(state.fd, index, state.path, cfg.dataKey, length, true)
   if (result.replaced) {
     const oldFd = state.fd
     const newFd = origFs.openSync(state.path, reopenFlags(state.flags), state.mode)
+    try {
+      const check = indexForFd(newFd, state.path)
+      if (result.index.fileId !== undefined
+        && (check.fileId === undefined || !check.fileId.equals(result.index.fileId))) {
+        throw fsError('EIO', `EIO: file changed while truncating: ${state.path}`, state.path, 'truncate')
+      }
+    } catch (error) {
+      try { origFs.closeSync(newFd) } catch { /* ignore */ }
+      throw error
+    }
     try { origFs.closeSync(oldFd) } catch { /* ignore */ }
     state.fd = newFd
     fdStateMap().delete(oldFd)
@@ -214,7 +227,7 @@ export class VaultReadStream extends Readable {
   private readonly logical: string
   private readonly flags: string | number
   private readonly mode: number
-  private index: FileIndex | undefined
+  private readonly canRead: boolean
   private opened = false
   private opening = false
 
@@ -232,6 +245,7 @@ export class VaultReadStream extends Readable {
       emitClose?: boolean
       signal?: AbortSignal
       fd?: number
+      readable?: boolean
     },
   ) {
     super({
@@ -246,12 +260,12 @@ export class VaultReadStream extends Readable {
     this.position = options.start ?? 0
     this.end = options.end ?? Number.POSITIVE_INFINITY
     this.autoClose = options.autoClose !== false
+    this.canRead = options.readable !== false
     if (options.encoding !== undefined) this.setEncoding(options.encoding)
     if (options.fd !== undefined) {
       this.fd = options.fd
       this.ownsFd = false
       this.opened = true
-      this.index = indexForFd(options.fd, this.physical)
     }
     if (options.signal !== undefined) {
       if (options.signal.aborted) {
@@ -272,7 +286,11 @@ export class VaultReadStream extends Readable {
       this.fd = fd
       this.ownsFd = true
       this.opened = true
-      this.index = indexForFd(fd, this.physical)
+      process.nextTick(() => {
+        if (this.destroyed) return
+        this.emit('open', fd)
+        this.emit('ready')
+      })
     } catch (error) {
       this.destroy(error as Error)
     } finally {
@@ -282,10 +300,23 @@ export class VaultReadStream extends Readable {
 
   override _read(size: number): void {
     if (this.destroyed) return
+    if (!this.canRead) {
+      this.destroy(fsError('EBADF', 'EBADF: bad file descriptor, read', this.logical, 'read'))
+      return
+    }
     this.open()
-    if (this.fd === undefined || this.index === undefined) return
+    if (this.fd === undefined) return
+    let index: FileIndex
+    try {
+      // Revalidate against the real file on every read so growth and a
+      // replaced or renamed path are never served from a stale index.
+      index = indexForFd(this.fd, this.physical)
+    } catch (error) {
+      this.destroy(error as Error)
+      return
+    }
     const cfg = requireConfig()
-    const plainSize = this.index.plainSize
+    const plainSize = index.plainSize
     const limit = Math.min(this.end, plainSize - 1)
     if (this.position > limit) {
       this.push(null)
@@ -294,7 +325,7 @@ export class VaultReadStream extends Readable {
     }
     const want = Math.min(size > 0 ? size : 65536, limit - this.position + 1)
     try {
-      const chunk = readRange(this.fd, this.index, this.physical, cfg.dataKey, this.position, want)
+      const chunk = readRange(this.fd, index, this.physical, cfg.dataKey, this.position, want)
       if (chunk.length === 0) {
         this.push(null)
         this.finish()
@@ -471,6 +502,7 @@ export class VaultFileHandle {
     return new VaultReadStream(this.state.path, this.state.logicalPath, {
       ...(options as object | undefined),
       fd: this.state.fd,
+      readable: this.state.readable,
     }) as unknown as fs.ReadStream
   }
 

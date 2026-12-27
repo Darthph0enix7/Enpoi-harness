@@ -47,7 +47,13 @@ export function keyedName(nameKey: Buffer, logicalName: string): string {
  */
 export function physicalProjectName(nameKey: Buffer, project: string, homeRoot: string): string {
   const raw = project.toLowerCase()
-  if (/^[0-9a-f]{64}$/.test(raw) && origFs.existsSync(join(homeRoot, 'sessions', raw))) return raw
+  if (/^[0-9a-f]{64}$/.test(raw)) {
+    try {
+      if (origFs.statSync(join(homeRoot, 'sessions', raw)).isDirectory()) return raw
+    } catch {
+      // Fall through to the keyed name.
+    }
+  }
   return keyedName(nameKey, project)
 }
 

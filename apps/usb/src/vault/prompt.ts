@@ -9,7 +9,7 @@
  */
 
 import { PromptCancelledError, WrongPasswordError } from './errors.ts'
-import { unwrapDataKey, type KeyFile } from './keyfile.ts'
+import { normalizePassword, unwrapDataKey, type KeyFile } from './keyfile.ts'
 
 const MIN_PASSWORD_LENGTH = 8
 const MAX_TRIES = 3
@@ -54,8 +54,12 @@ function readTtyLine(promptText: string): Promise<Buffer> {
       settled = true
       cleanup()
       write('\n')
-      if (error !== undefined) reject(error)
-      else resolve(value ?? Buffer.alloc(0))
+      if (error !== undefined) {
+        bytes.fill(0)
+        reject(error)
+      } else {
+        resolve(value ?? Buffer.alloc(0))
+      }
     }
 
     const onSigint = (): void => {
@@ -88,7 +92,11 @@ function readTtyLine(promptText: string): Promise<Buffer> {
           return
         }
         if (byte < 0x20 && byte !== 0x09) continue
-        bytes = Buffer.concat([bytes, Buffer.from([byte])])
+        const next = Buffer.allocUnsafe(bytes.length + 1)
+        bytes.copy(next)
+        next[bytes.length] = byte
+        bytes.fill(0)
+        bytes = next
       }
     }
 
@@ -201,6 +209,10 @@ class StdinLines {
     if (this.onError !== undefined) stdin.removeListener('error', this.onError)
     stdin.pause()
     this.started = false
+    this.partial.fill(0)
+    this.partial = Buffer.alloc(0)
+    for (const line of this.queue) line.fill(0)
+    this.queue.length = 0
   }
 }
 
@@ -233,13 +245,17 @@ export function stopPrompts(): void {
 export async function promptNewPassword(): Promise<Buffer> {
   write('This stick\'s data is protected by a password. A forgotten password cannot be recovered.\n')
   for (;;) {
-    const first = await readPassword('New password (at least 8 characters): ')
-    if (first.length < MIN_PASSWORD_LENGTH) {
+    const rawFirst = await readPassword('New password (at least 8 characters): ')
+    const first = normalizePassword(rawFirst)
+    rawFirst.fill(0)
+    if (Array.from(first.toString('utf8')).length < MIN_PASSWORD_LENGTH) {
       first.fill(0)
       write('Password must be at least 8 characters.\n')
       continue
     }
-    const second = await readPassword('Repeat password: ')
+    const rawSecond = await readPassword('Repeat password: ')
+    const second = normalizePassword(rawSecond)
+    rawSecond.fill(0)
     if (!first.equals(second)) {
       first.fill(0)
       second.fill(0)

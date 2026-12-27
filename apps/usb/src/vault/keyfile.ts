@@ -113,14 +113,29 @@ function keyAad(format: number, kdf: string, params: ScryptParams): Buffer {
   )
 }
 
+/**
+ * Normalise password bytes to Unicode NFC so the same password typed on macOS
+ * (NFD), Windows and Linux (NFC) derives the same key.
+ * @param password - raw password bytes.
+ * @returns a new NFC-normalised buffer; the caller must zero it.
+ */
+export function normalizePassword(password: Buffer): Buffer {
+  return Buffer.from(password.toString('utf8').normalize('NFC'), 'utf8')
+}
+
 function deriveWrappingKey(password: Buffer, salt: Buffer, params: ScryptParams): Buffer {
   const maxmem = 128 * params.N * params.r + 64 * 1024 * 1024
-  return scryptSync(password, salt, DATA_KEY_BYTES, {
-    N: params.N,
-    r: params.r,
-    p: params.p,
-    maxmem,
-  })
+  const normalized = normalizePassword(password)
+  try {
+    return scryptSync(normalized, salt, DATA_KEY_BYTES, {
+      N: params.N,
+      r: params.r,
+      p: params.p,
+      maxmem,
+    })
+  } finally {
+    normalized.fill(0)
+  }
 }
 
 /**

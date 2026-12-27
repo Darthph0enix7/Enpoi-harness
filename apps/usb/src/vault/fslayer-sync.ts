@@ -343,6 +343,7 @@ export function ftruncateSyncImpl(fd: number, length: number): void {
     origFs.ftruncateSync(fd, length)
     return
   }
+  if (!state.writable) throw fsError('EBADF', 'EBADF: bad file descriptor, ftruncate', state.logicalPath, 'ftruncate')
   const cfg = requireConfig()
   const index = indexForFd(state.fd, state.path)
   truncateData(state.fd, index, state.path, cfg.dataKey, length, false)
@@ -864,7 +865,11 @@ export function createReadStreamImpl(arg: unknown, options?: unknown): fs.ReadSt
   if (opts.fd !== undefined) {
     const state = fdState(opts.fd)
     if (state === undefined) return origFs.createReadStream(arg as never, options as never)
-    return new VaultReadStream(state.path, state.logicalPath, { ...opts, fd: opts.fd }) as unknown as fs.ReadStream
+    return new VaultReadStream(state.path, state.logicalPath, {
+      ...opts,
+      fd: opts.fd,
+      readable: state.readable,
+    }) as unknown as fs.ReadStream
   }
   const classification = classify(arg, true)
   if (classification.kind === 'outside') return origFs.createReadStream(classification.original as never, options as never)

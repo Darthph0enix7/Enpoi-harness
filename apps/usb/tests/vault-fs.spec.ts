@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { origFs } from '../src/vault/originals.ts'
 import { installVault, uninstallVault } from '../src/vault/fslayer.ts'
 import { classify } from '../src/vault/fslayer-path.ts'
-import { MAGIC } from '../src/vault/record.ts'
+import { MAGIC, clearCache } from '../src/vault/record.ts'
 
 function rawRead(path: string): Buffer {
   const fd = origFs.openSync(path, 'r')
@@ -609,5 +609,202 @@ describe('vault fs surface', () => {
       expect(refusedHere, `${key} refusal mismatch`).toBe(refused.has(key))
     }
     expect(results.sort()).toEqual([...refused].sort())
+  })
+})
+
+describe('vault handle and stream review fixes', () => {
+  let root: string
+  let home: string
+  let key: Buffer
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'vault-handle-'))
+    home = join(root, 'home')
+    mkdirSync(home)
+    key = randomBytes(32)
+    installVault({ dataKey: key, homeRoot: home, caseInsensitive: false })
+  })
+
+  afterEach(() => {
+    uninstallVault()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('two append handles stay consistent after the index cache was emptied', async () => {
+    const f = join(home, 'log')
+    const a = await fsp.open(f, 'a')
+    await a.appendFile('one\n')
+    clearCache()
+    const b = await fsp.open(f, 'a')
+    await b.appendFile('two\n')
+    await a.appendFile('three\n')
+    await a.close()
+    await b.close()
+    expect(fs.readFileSync(f, 'utf8')).toBe('one\ntwo\nthree\n')
+  })
+
+  it('a reader sees growth after the index cache was emptied', async () => {
+    const f = join(home, 'log')
+    fs.writeFileSync(f, 'one\n')
+    const r = await fsp.open(f, 'r')
+    await r.read(Buffer.alloc(4), 0, 4, 0)
+    clearCache()
+    fs.appendFileSync(f, 'two\n')
+    const b = Buffer.alloc(8)
+    const { bytesRead } = await r.read(b, 0, 8, 0)
+    await r.close()
+    expect(b.subarray(0, bytesRead).toString()).toBe('one\ntwo\n')
+  })
+
+  it('a stream from an open handle ends', async () => {
+    const f = join(home, 'x')
+    fs.writeFileSync(f, 'hello')
+    const h = await fsp.open(f, 'r')
+    let out = ''
+    await Promise.race([
+      (async () => {
+        for await (const c of h.createReadStream()) out += String(c)
+      })(),
+      new Promise((_, no) => { setTimeout(() => { no(new Error('hangs')) }, 1500) }),
+    ])
+    await h.close().catch(() => {})
+    expect(out).toBe('hello')
+  })
+
+  it('a stream honours start, end, autoClose and emits open and ready', async () => {
+    const f = join(home, 'stream')
+    fs.writeFileSync(f, '0123456789')
+    const events: string[] = []
+    const chunks: Buffer[] = []
+    await new Promise<void>((resolve, reject) => {
+      const stream = fs.createReadStream(f, { start: 2, end: 5, autoClose: true })
+      stream.on('open', () => events.push('open'))
+      stream.on('ready', () => events.push('ready'))
+      stream.on('data', (chunk: Buffer) => chunks.push(chunk))
+      stream.on('error', reject)
+      stream.on('end', resolve)
+    })
+    expect(Buffer.concat(chunks).toString()).toBe('2345')
+    expect(events).toEqual(['open', 'ready'])
+  })
+
+  it('a stream sees growth after the index cache was emptied', async () => {
+    const f = join(home, 'grow')
+    const original = `one${'x'.repeat(100)}`
+    fs.writeFileSync(f, original)
+    const stream = fs.createReadStream(f, { highWaterMark: 2 })
+    const chunks: Buffer[] = []
+    let appended = false
+    await new Promise<void>((resolve, reject) => {
+      stream.on('data', (chunk: Buffer) => {
+        chunks.push(chunk)
+        if (!appended) {
+          appended = true
+          clearCache()
+          fs.appendFileSync(f, 'two')
+        }
+      })
+      stream.on('error', reject)
+      stream.on('end', resolve)
+    })
+    expect(Buffer.concat(chunks).toString()).toBe(`${original}two`)
+  })
+
+  it('truncating inside a record on an ax handle reopens the replaced file', async () => {
+    const f = join(home, 'ax-trunc')
+    const h = await fsp.open(f, 'ax')
+    await h.writeFile('abcdefghij')
+    await h.truncate(5)
+    expect((await h.stat()).size).toBe(5)
+    await h.appendFile('XY')
+    expect(fs.readFileSync(f, 'utf8')).toBe('abcdeXY')
+    await h.close()
+  })
+
+  it('refuses to truncate a handle whose path was replaced', async () => {
+    const f = join(home, 'replaced')
+    fs.writeFileSync(f, 'original-content')
+    const h = await fsp.open(f, 'r+')
+    const other = join(home, 'other')
+    fs.renameSync(f, other)
+    fs.writeFileSync(f, 'new-file-content')
+    await expect(h.truncate(3)).rejects.toThrow(/file changed while truncating/)
+    expect(fs.readFileSync(f, 'utf8')).toBe('new-file-content')
+    expect(fs.readFileSync(other, 'utf8')).toBe('original-content')
+    await h.close()
+  })
+
+  it('keeps a handle usable after its path was renamed', async () => {
+    const f = join(home, 'before')
+    const h = await fsp.open(f, 'a+')
+    await h.writeFile('one')
+    const moved = join(home, 'after')
+    fs.renameSync(f, moved)
+    await h.appendFile('two')
+    await h.close()
+    expect(fs.readFileSync(moved, 'utf8')).toBe('onetwo')
+  })
+
+  it('rejects ftruncate on a read-only handle', () => {
+    const f = join(home, 'readonly')
+    fs.writeFileSync(f, 'data')
+    const fd = fs.openSync(f, 'r')
+    try {
+      expect(() => { fs.ftruncateSync(fd, 2) }).toThrow(/EBADF/)
+    } finally {
+      fs.closeSync(fd)
+    }
+  })
+
+  it('recovers from a short write without poisoning the cached index', () => {
+    const f = join(home, 'short')
+    fs.writeFileSync(f, 'abc')
+    clearCache()
+    const original = origFs.writeSync
+    let calls = 0
+    origFs.writeSync = ((fd: number, buffer: NodeJS.ArrayBufferView, offset?: number, length?: number, position?: number | null) => {
+      calls++
+      if (calls === 1) return original(fd, buffer, offset ?? 0, 1, position ?? null)
+      return original(fd, buffer, offset ?? 0, length ?? buffer.byteLength, position ?? null)
+    }) as typeof origFs.writeSync
+    try {
+      expect(() => { fs.appendFileSync(f, 'def') }).toThrow(/short write/)
+    } finally {
+      origFs.writeSync = original
+    }
+    expect(fs.readFileSync(f, 'utf8')).toBe('abc')
+    fs.appendFileSync(f, 'def')
+    expect(fs.readFileSync(f, 'utf8')).toBe('abcdef')
+  })
+
+  it('lists a project with a damaged name file under its raw hex name and opens it', () => {
+    fs.mkdirSync(join(home, 'sessions', '--p--', 's1'), { recursive: true })
+    fs.writeFileSync(join(home, 'sessions', '--p--', 's1', 'log'), 'x')
+    uninstallVault()
+    const dir = join(home, 'sessions', origFs.readdirSync(join(home, 'sessions'))[0]!)
+    origFs.truncateSync(join(dir, '.name'), 0)
+    installVault({ dataKey: key, homeRoot: home, caseInsensitive: false })
+    const names = fs.readdirSync(join(home, 'sessions'))
+    expect(names).toHaveLength(1)
+    expect(names[0]).not.toBe('')
+    expect(names[0]).toMatch(/^[0-9a-f]{64}$/)
+    expect(fs.existsSync(join(home, 'sessions', names[0]!, 's1'))).toBe(true)
+    expect(fs.readFileSync(join(home, 'sessions', names[0]!, 's1', 'log'), 'utf8')).toBe('x')
+    expect(fs.readdirSync(join(home, 'sessions', names[0]!))).toEqual(['s1'])
+  })
+
+  it('hides .name from project folder listings', () => {
+    const logical = join(home, 'sessions', '--p--')
+    fs.mkdirSync(join(logical, 's1'), { recursive: true })
+    fs.writeFileSync(join(logical, 's1', 'log'), 'x')
+    expect(fs.readdirSync(logical)).toEqual(['s1'])
+    expect(fs.readdirSync(logical, { recursive: true }).sort()).toEqual(['s1', join('s1', 'log')])
+    const dir = fs.opendirSync(logical)
+    try {
+      expect(dir.readSync()?.name).toBe('s1')
+      expect(dir.readSync()).toBeNull()
+    } finally {
+      dir.closeSync()
+    }
   })
 })

@@ -10,7 +10,7 @@
  * @module @deepseek-ai/dsh-usb/vault/sqlite
  */
 
-import { createRequire } from 'node:module'
+import { createRequire, registerHooks } from 'node:module'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { classify } from './fslayer-path.ts'
@@ -37,9 +37,14 @@ let originalBackup: SqliteModule['backup'] | undefined
 let originalExec: ((this: SqliteDatabase, sql: string) => void) | undefined
 let originalPrepare: ((this: SqliteDatabase, sql: string) => unknown) | undefined
 let originalOpen: ((this: SqliteDatabase) => void) | undefined
+let originalEnableLoadExtension: ((this: SqliteDatabase, allow: boolean) => void) | undefined
+let originalLoadExtension: ((this: SqliteDatabase, path: string) => void) | undefined
 let sqliteModule: SqliteModule | undefined
+let esmHook: { deregister(): void } | undefined
+let guardGeneration = 0
 
 function checkPath(path: string): void {
+  if (path.includes('\0')) throw unsupported('node:sqlite path with NUL', path)
   const classification = classify(path, true)
   if (classification.kind !== 'outside') {
     throw unsupported('node:sqlite', classification.logical)
@@ -66,32 +71,38 @@ function isMemoryUri(value: string): boolean {
 
 function checkSqlitePath(value: unknown, allowMemory: boolean): { path: unknown; resolved: string | undefined } {
   if (typeof value === 'string') {
+    if (value.includes('\0')) throw unsupported('node:sqlite path with NUL', value)
     if (allowMemory && (value === ':memory:' || value === '')) return { path: value, resolved: undefined }
     if (value.startsWith('file:')) {
       if (allowMemory && isMemoryUri(value)) return { path: value, resolved: undefined }
       const path = sqliteUriPath(value)
       if (path === undefined) throw unsupported('node:sqlite URI', value)
       checkPath(path)
-      return { path, resolved: path }
+      // Keep the original URI so query options such as mode=ro survive.
+      return { path: value, resolved: path }
     }
     const path = resolve(value)
     checkPath(path)
     return { path, resolved: path }
   }
   if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
-    const text = Buffer.from(value).toString('utf8')
+    const bytes = Buffer.from(value)
+    const text = bytes.toString('utf8')
+    if (!Buffer.from(text, 'utf8').equals(bytes)) throw unsupported('node:sqlite non-UTF-8 path', text)
     return checkSqlitePath(text, allowMemory)
   }
   if (value instanceof URL) {
     if (value.protocol !== 'file:') return { path: value, resolved: undefined }
+    if (allowMemory && isMemoryUri(value.href)) return { path: value, resolved: undefined }
     const path = fileURLToPath(value)
     checkPath(path)
-    return { path, resolved: path }
+    return { path: value, resolved: path }
   }
   return { path: value, resolved: undefined }
 }
 
 function checkSqlPathLiteral(literal: string, allowMemory: boolean): void {
+  if (literal.includes('\0')) throw unsupported('node:sqlite path with NUL', literal)
   if (allowMemory && (literal === ':memory:' || literal === '')) return
   if (literal.startsWith('file:')) {
     if (allowMemory && isMemoryUri(literal)) return
@@ -137,7 +148,7 @@ function tokenizeSql(sql: string): SqlToken[] {
           i++
           break
         }
-        value += sql[i]
+        value += sql.charAt(i)
         i++
       }
       tokens.push({ type: 'string', value })
@@ -157,7 +168,7 @@ function tokenizeSql(sql: string): SqlToken[] {
           i++
           break
         }
-        value += sql[i]
+        value += sql.charAt(i)
         i++
       }
       tokens.push({ type: 'ident', value })
@@ -167,7 +178,7 @@ function tokenizeSql(sql: string): SqlToken[] {
       let value = ''
       i++
       while (i < sql.length && sql[i] !== ']') {
-        value += sql[i]
+        value += sql.charAt(i)
         i++
       }
       i++
@@ -178,7 +189,7 @@ function tokenizeSql(sql: string): SqlToken[] {
       let value = '?'
       i++
       while (i < sql.length && /[0-9]/.test(sql.charAt(i))) {
-        value += sql[i]
+        value += sql.charAt(i)
         i++
       }
       tokens.push({ type: 'param', value })
@@ -187,7 +198,7 @@ function tokenizeSql(sql: string): SqlToken[] {
     if (/[A-Za-z_]/.test(ch)) {
       let value = ''
       while (i < sql.length && /[A-Za-z0-9_$]/.test(sql.charAt(i))) {
-        value += sql[i]
+        value += sql.charAt(i)
         i++
       }
       tokens.push({ type: 'word', value })
@@ -247,6 +258,14 @@ function checkSqliteSql(sql: string): void {
         }
         checkSqlPathLiteral(target.value, false)
       }
+    } else if (word === 'PRAGMA') {
+      const pragma = tokens[i + 1]
+      if (pragma?.type === 'word') {
+        const name = pragma.value.toLowerCase()
+        if (name === 'temp_store_directory' || name === 'data_store_directory') {
+          throw unsupported(`node:sqlite PRAGMA ${name}`, 'sqlite')
+        }
+      }
     }
   }
 }
@@ -268,16 +287,27 @@ export function installSqliteGuard(): () => void {
   originalDatabaseSync = loaded.DatabaseSync
   originalBackup = loaded.backup
   const proto = originalDatabaseSync.prototype as SqliteDatabase
+  // oxlint-disable-next-line typescript/unbound-method -- Saved and called with the database receiver below.
   const exec = proto.exec
+  // oxlint-disable-next-line typescript/unbound-method -- Saved and called with the database receiver below.
   const prepare = proto.prepare
+  // oxlint-disable-next-line typescript/unbound-method -- Saved and called with the database receiver below.
   const open = proto.open
+  const extensionProto = proto as unknown as {
+    enableLoadExtension?: (this: SqliteDatabase, allow: boolean) => void
+    loadExtension?: (this: SqliteDatabase, path: string) => void
+  }
+  const enableLoadExtension = extensionProto.enableLoadExtension
+  const loadExtension = extensionProto.loadExtension
   originalExec = exec
   originalPrepare = prepare
   originalOpen = open
+  originalEnableLoadExtension = enableLoadExtension
+  originalLoadExtension = loadExtension
   proto.exec = function (sql: string): void {
     checkDatabaseLocation(this)
     checkSqliteSql(sql)
-    return exec.call(this, sql)
+    exec.call(this, sql)
   }
   proto.prepare = function (sql: string): unknown {
     checkDatabaseLocation(this)
@@ -285,34 +315,56 @@ export function installSqliteGuard(): () => void {
     return prepare.call(this, sql)
   }
   proto.open = function (): void {
-    const result = open.call(this)
+    const vaultPath = (this as { vaultPath?: unknown }).vaultPath
+    if (vaultPath !== undefined) checkSqlitePath(vaultPath, true)
+    open.call(this)
     try {
       checkDatabaseLocation(this)
     } catch (error) {
       try { this.close() } catch { /* ignore */ }
       throw error
     }
-    return result
   }
-  const Original = originalDatabaseSync as unknown as new (path: unknown, options?: unknown) => SqliteDatabase
+  if (enableLoadExtension !== undefined) {
+    extensionProto.enableLoadExtension = function (this: SqliteDatabase, allow: boolean): void {
+      if (allow) throw unsupported('node:sqlite extension loading', 'sqlite')
+      enableLoadExtension.call(this, false)
+    }
+  }
+  if (loadExtension !== undefined) {
+    extensionProto.loadExtension = function (this: SqliteDatabase, path: string): void {
+      throw unsupported('node:sqlite extension loading', path)
+    }
+  }
+  const Original = originalDatabaseSync
 
   class VaultDatabaseSync extends Original {
     private readonly vaultPath: unknown
 
     constructor(path: unknown, options?: unknown) {
+      if (options !== null && typeof options === 'object' && (options as { allowExtension?: unknown }).allowExtension === true) {
+        throw unsupported('node:sqlite extension loading', 'sqlite')
+      }
       const checked = checkSqlitePath(path, true)
-      super(checked.path, options)
+      if (options === undefined) super(checked.path)
+      else super(checked.path, options)
       this.vaultPath = checked.path
+      try {
+        checkDatabaseLocation(this)
+      } catch (error) {
+        try { this.close() } catch { /* ignore */ }
+        throw error
+      }
     }
 
     override open(): void {
       checkSqlitePath(this.vaultPath, true)
-      return super.open()
+      super.open()
     }
 
     override exec(sql: string): void {
       checkSqliteSql(sql)
-      return super.exec(sql)
+      super.exec(sql)
     }
 
     override prepare(sql: string): unknown {
@@ -335,22 +387,56 @@ export function installSqliteGuard(): () => void {
       }
     }
     const checked = checkSqlitePath(destination, false)
+    if (options === undefined) return backup.call(loaded, sourceDb, checked.path)
     return backup.call(loaded, sourceDb, checked.path, options)
   }
 
   loaded.DatabaseSync = VaultDatabaseSync
   loaded.backup = vaultBackup
+  // `syncBuiltinESMExports` does not refresh `node:sqlite`'s ESM namespace, so
+  // redirect future ESM imports to a wrapper that re-exports the guarded CJS
+  // module. Packages loaded after installVault therefore get the guard too.
+  const guardUrl = `vault-sqlite:guard:${++guardGeneration}`
+  const wrapperSource = [
+    "const sqlite = process.getBuiltinModule('node:sqlite');",
+    'export const DatabaseSync = sqlite.DatabaseSync;',
+    'export const StatementSync = sqlite.StatementSync;',
+    'export const Session = sqlite.Session;',
+    'export const constants = sqlite.constants;',
+    'export const backup = sqlite.backup;',
+    'export default sqlite;',
+  ].join('\n')
+  esmHook = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === 'node:sqlite') return { url: guardUrl, shortCircuit: true }
+      return nextResolve(specifier, context)
+    },
+    load(url, context, nextLoad) {
+      if (url === guardUrl) return { format: 'module', source: wrapperSource, shortCircuit: true }
+      return nextLoad(url, context)
+    },
+  })
   return () => { uninstallSqliteGuard() }
 }
 
 /** Restore the original `node:sqlite` exports. */
 export function uninstallSqliteGuard(): void {
+  if (esmHook !== undefined) {
+    esmHook.deregister()
+    esmHook = undefined
+  }
   if (sqliteModule === undefined) return
   if (originalDatabaseSync !== undefined) {
     const proto = originalDatabaseSync.prototype as SqliteDatabase
     if (originalExec !== undefined) proto.exec = originalExec
     if (originalPrepare !== undefined) proto.prepare = originalPrepare
     if (originalOpen !== undefined) proto.open = originalOpen
+    if (originalEnableLoadExtension !== undefined) {
+      ;(proto as unknown as { enableLoadExtension: (allow: boolean) => void }).enableLoadExtension = originalEnableLoadExtension
+    }
+    if (originalLoadExtension !== undefined) {
+      ;(proto as unknown as { loadExtension: (path: string) => void }).loadExtension = originalLoadExtension
+    }
     sqliteModule.DatabaseSync = originalDatabaseSync
   }
   if (originalBackup !== undefined) sqliteModule.backup = originalBackup
@@ -360,4 +446,6 @@ export function uninstallSqliteGuard(): void {
   originalExec = undefined
   originalPrepare = undefined
   originalOpen = undefined
+  originalEnableLoadExtension = undefined
+  originalLoadExtension = undefined
 }
