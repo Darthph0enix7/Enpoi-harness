@@ -1,0 +1,64 @@
+{
+  "name": "@deepseek-ai/dsh-api-relay",
+  "description": "USB stick relay: standalone device relay, encrypted device link, and PeerClient carrier",
+  "version": "0.2.3-enpoi.2",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deepseek-ai/deepseek-harness.git",
+    "directory": "packages/api/relay"
+  },
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/types/index.d.ts",
+  "bin": {
+    "dsh-relay": "./lib/bin.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./protocol": {
+      "types": "./lib/types/protocol.d.ts",
+      "default": "./lib/types/protocol.js"
+    },
+    "./server": {
+      "types": "./lib/types/server.d.ts",
+      "default": "./lib/types/server.js"
+    },
+    "./link": {
+      "types": "./lib/types/link.d.ts",
+      "default": "./lib/types/link.js"
+    },
+    "./carrier": {
+      "types": "./lib/types/carrier.d.ts",
+      "default": "./lib/types/carrier.js"
+    },
+    "./src/*": "./src/*",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/index.js",
+    "lib/bin.js",
+    "lib/types/**/*.js",
+    "lib/types/**/*.d.ts",
+    "lib/types/**/*.d.ts.map",
+    "lib/**/*.js.map",
+    "src"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "workspace:~"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "workspace:~",
+    "@deepseek-ai/dsh-api-peer": "workspace:*",
+    "@types/ws": "^8.18.1"
+  }
+}

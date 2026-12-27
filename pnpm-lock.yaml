@@ -1755,6 +1755,22 @@ importers:
         specifier: ^8.18.0
         version: 8.21.3
 
+  packages/api/relay:
+    dependencies:
+      ws:
+        specifier: ^8.18.0
+        version: 8.21.3
+    devDependencies:
+      '@deepseek-ai/cordis':
+        specifier: workspace:~
+        version: link:../../../vendor/cordis
+      '@deepseek-ai/dsh-api-peer':
+        specifier: workspace:*
+        version: link:../peer
+      '@types/ws':
+        specifier: ^8.18.1
+        version: 8.18.1
+
   packages/api/remote-access:
     dependencies:
       '@deepseek-ai/dsh-typert-protocol':
