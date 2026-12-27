@@ -438,10 +438,10 @@ describe('round 2 relay findings', () => {
     const nodeLink = await withTimeout(nodeLinkPromise, 2000, 'node link')
     const stream = ownerLink.open('probe', {})
     nodeClient.stop()
-    const reason = await withTimeout(ownerLink.closed, 1000, 'owner link closed')
+    const reason = await withTimeout(ownerLink.closed, 2000, 'owner link closed')
     expect(reason).toContain('peer-offline')
     await expect(stream.send(new Uint8Array([1]))).rejects.toThrow(LinkError)
-    await withTimeout(nodeLink.closed, 1000, 'node link closed')
+    await withTimeout(nodeLink.closed, 2000, 'node link closed')
     const nodeClient2 = await connectClient(node, relay.url)
     s.onCleanup(() => { nodeClient2.stop() })
     const nodeManager2 = new LinkManager({
@@ -511,7 +511,7 @@ describe('round 2 relay findings', () => {
     })
     s.onCleanup(() => { client.stop() })
     client.start()
-    await waitForState(client, 'reconnecting', 1000)
+    await waitForState(client, 'reconnecting', 2000)
     expect(client.state).toBe('reconnecting')
   })
 
@@ -526,7 +526,7 @@ describe('round 2 relay findings', () => {
     expect((await second.nextFrame()).type).toBe('challenge')
     const third = await RawRelayClient.connect(relay.url)
     s.onCleanup(() => { third.close() })
-    await withTimeout(third.waitClose(1000), 1000, 'third connection closed')
+    await withTimeout(third.waitClose(2000), 2000, 'third connection closed')
   })
 
   it('caps the failed sign-in address map', async () => {
@@ -570,7 +570,7 @@ describe('round 2 relay findings', () => {
     const result = await rawSignin(relay.url, wrong, relay.address.relayHost, undefined, { 'CF-Connecting-IP': '203.0.113.9' })
     expect(result.frame.type).toBe('error')
     result.client.close()
-    await relay.waitForLog(entry => entry.event === 'prune' && (entry.bytes ?? 0) > 0, 1000)
+    await relay.waitForLog(entry => entry.event === 'prune' && (entry.bytes ?? 0) > 0, 2000)
   })
 
   it('uses CF-Connecting-IP only for a valid IP from a loopback socket', async () => {

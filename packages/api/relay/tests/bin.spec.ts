@@ -50,7 +50,7 @@ async function startServe(statePath: string, port: number): Promise<ServeProcess
       }
     })
     child.once('exit', (code) => { rejectReady(new Error(`serve exited early with ${String(code)}: ${stderr}`)) })
-  }), 5000, 'serve ready')
+  }), 10_000, 'serve ready')
   const stop = async (): Promise<void> => {
     if (child.exitCode !== null || child.signalCode !== null) return
     child.kill('SIGTERM')

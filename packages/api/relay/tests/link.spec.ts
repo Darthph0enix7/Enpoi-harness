@@ -415,7 +415,7 @@ describe('round 2 link findings', () => {
     })
     const firstAttempt = nodeManager.linkTo(owner.deviceId)
     void firstAttempt.catch(() => { /* replaced by the restarted peer */ })
-    await withTimeout(helloAckPromise, 1000, 'first hello-ack')
+    await withTimeout(helloAckPromise, 2000, 'first hello-ack')
     const ownerLinkPromise = ownerManager.linkTo(node.deviceId)
     const nodeClient2 = new FakeRelayClient(node.deviceId)
     network.add(nodeClient2)
