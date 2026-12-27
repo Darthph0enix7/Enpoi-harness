@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { LinkStream } from '@deepseek-ai/dsh-api-relay/link'
+import type { LinkStream, SecureLink } from '@deepseek-ai/dsh-api-relay/link'
 import type { SignedGrant } from '../src/grant.ts'
 import { StickAccessOpenError } from '../src/stick.ts'
 import {
@@ -13,6 +13,7 @@ import {
   waitFor,
   waitForRelayReady,
   waitForStickState,
+  withTimeout,
   type OwnerHarness,
   type StickHarness,
   type TestRelay,
@@ -90,6 +91,14 @@ function makeHandler(): {
 }
 
 const header = { v: 1, requestId: 'req-1', op: 'list' } as const
+
+interface OwnerInternals {
+  readonly sessions: Map<string, { readonly stream: LinkStream; readonly link: SecureLink }>
+}
+
+function sessionOf(owner: OwnerHarness['owner'], stickId: string): { readonly stream: LinkStream; readonly link: SecureLink } | undefined {
+  return (owner as unknown as OwnerInternals).sessions.get(stickId)
+}
 
 describe('approved stream kinds', () => {
   it('refuses to serve the access kind and refuses openApproved before approval', async () => {
@@ -213,6 +222,38 @@ describe('approved stream kinds', () => {
     await waitFor(() => opened.length === 1, 5000, 'handler called')
     await waitFor(() => stream.signal.aborted, 5000, 'stream cancelled by expiry')
     await waitFor(() => opened[0]?.stream.signal.aborted === true, 5000, 'owner stream cancelled by expiry')
+  })
+
+  it('refuses a second handler for the same stream kind', async () => {
+    const s = scope()
+    const setup = await approvedSetup(s)
+    const first = setup.owner.owner.serveApproved('model', async () => { /* first */ })
+    s.onCleanup(first)
+    expect(() => setup.owner.owner.serveApproved('model', async () => { /* second */ })).toThrow(/already served/)
+    first()
+    const second = setup.owner.owner.serveApproved('model', async () => { /* second */ })
+    s.onCleanup(second)
+  })
+
+  it('cancels approved streams and closes the link even when the revoked send stalls', async () => {
+    const s = scope()
+    const setup = await approvedSetup(s)
+    const { handler, opened } = makeHandler()
+    const dispose = setup.owner.owner.serveApproved('model', handler)
+    s.onCleanup(dispose)
+    const stream = setup.stick.stick.openApproved('model', header)
+    await waitFor(() => opened.length === 1, 5000, 'handler called')
+    const session = sessionOf(setup.owner.owner, setup.stickId)
+    expect(session).toBeDefined()
+    const originalSend = session!.stream.send.bind(session!.stream)
+    session!.stream.send = () => new Promise<void>(() => { /* stalled */ })
+    const linkClosed = session!.link.closed
+    const revoking = setup.owner.owner.revoke(setup.grant.grantId)
+    await waitFor(() => stream.signal.aborted, 1000, 'stream cancelled promptly')
+    await withTimeout(linkClosed, 1000, 'link closed promptly')
+    await withTimeout(revoking, 1000, 'revoke resolved promptly')
+    expect(opened[0]?.stream.signal.aborted).toBe(true)
+    session!.stream.send = originalSend
   })
 
   it('cancels running streams when the relay stops through the remote switch', async () => {

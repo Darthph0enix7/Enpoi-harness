@@ -19,7 +19,7 @@ import LlmRuntime, {
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import { SharedModelBroker, type SharedModelBrokerOptions } from '../src/owner.ts'
-import { SharedModelStick, type SharedModelStickEvent, type StickClientService } from '../src/stick.ts'
+import { SharedModelStick, type SharedModelStickEvent, type SharedModelStickOptions, type StickClientService } from '../src/stick.ts'
 
 export function makeIdentity(name = 'device'): LinkIdentity {
   return { deviceId: randomUUID(), name, keys: generateDeviceKeys() }
@@ -322,10 +322,14 @@ export interface StickProviderHarness {
 export function makeStickProvider(
   ctx: Context,
   client: StickAccessClient | undefined,
+  options: Partial<SharedModelStickOptions> = {},
 ): StickProviderHarness {
   const service = new FakeStickService()
   const events: SharedModelStickEvent[] = []
-  const provider = new SharedModelStick(ctx, service, { emit: (event) => { events.push(event) } })
+  const provider = new SharedModelStick(ctx, service, {
+    emit: (event) => { events.push(event) },
+    ...options,
+  })
   service.setClient(client)
   return { provider, service, events }
 }

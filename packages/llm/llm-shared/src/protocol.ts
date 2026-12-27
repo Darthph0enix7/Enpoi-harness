@@ -1,18 +1,30 @@
 /**
  * Wire protocol for the `model` link stream.
  *
- * One stream carries either the permitted model list (kept open for pushes) or
- * one model request and its answer. Messages are newline-delimited JSON. The
- * link already splits large payloads into 64 KiB frames and applies credit
- * back-pressure, so a message larger than one frame is reassembled here with a
- * fixed upper bound.
+ * One stream carries the permitted model list (kept open for pushes), one
+ * model request and its answer, or one image upload. Messages are
+ * newline-delimited JSON. The link already splits large payloads into 64 KiB
+ * frames and applies credit back-pressure, so a message larger than one frame
+ * is reassembled here with fixed upper bounds.
  *
  * @module @deepseek-ai/dsh-llm-shared/protocol
  */
 
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { LlmFailure, ProviderRequestId, RequestMessage, StreamChunk, ToolSchema } from '@deepseek-ai/dsh-llm'
-import type { JsonObject } from '@deepseek-ai/dsh-api-relay/protocol'
+import type { AttachmentId, ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
+import type {
+  ContentBlock,
+  LlmFailure,
+  LlmPoolFailureCategory,
+  LlmPoolFailureScope,
+  MessageId,
+  MessageSource,
+  RequestMessage,
+  StreamChunk,
+  ToolCallId,
+  ToolSchema,
+} from '@deepseek-ai/dsh-llm'
+import { isBase64Url, type JsonObject } from '@deepseek-ai/dsh-api-relay/protocol'
 
 /** Stream kind used for model sharing. */
 export const MODEL_STREAM_KIND = 'model'
@@ -21,13 +33,28 @@ export const MODEL_STREAM_KIND = 'model'
 export const MODEL_PROTOCOL_VERSION = 1
 
 /** Maximum serialized size of one model request, in bytes. */
-export const MAX_MODEL_REQUEST_BYTES = 4 * 1024 * 1024
+export const MAX_MODEL_REQUEST_BYTES = 16 * 1024 * 1024
 
 /** Maximum serialized size of one wire message, in bytes. */
-export const MAX_MODEL_MESSAGE_BYTES = 4 * 1024 * 1024
+export const MAX_MODEL_MESSAGE_BYTES = 16 * 1024 * 1024
 
 /** Maximum serialized size of one model list message, in bytes. */
 export const MAX_MODEL_LIST_BYTES = 256 * 1024
+
+/** Maximum encoded image bytes accepted over the link. */
+export const MAX_MODEL_IMAGE_BYTES = 8 * 1024 * 1024
+
+/** Maximum serialized size of one image upload message, in bytes. */
+export const MAX_MODEL_IMAGE_MESSAGE_BYTES = 12 * 1024 * 1024
+
+/** Maximum bytes buffered for model streams on one link. */
+export const MAX_MODEL_LINK_BUFFER_BYTES = 32 * 1024 * 1024
+
+/** Maximum model request streams running at once on one link. */
+export const MAX_MODEL_RUNNING_REQUESTS = 32
+
+/** Time allowed to receive one request or image message, in milliseconds. */
+export const MODEL_REQUEST_DEADLINE_MS = 30_000
 
 /** Maximum length of a model id or display name. */
 export const MAX_MODEL_TEXT_LENGTH = 256
@@ -72,7 +99,7 @@ export function isSharedProviderId(provider: string): boolean {
 export interface ModelStreamHeader {
   readonly v: 1
   readonly requestId: string
-  readonly op: 'list' | 'request'
+  readonly op: 'list' | 'request' | 'image'
 }
 
 /** One reasoning effort offered by a shared model. */
@@ -111,6 +138,7 @@ export interface OfferableModel {
 /** One model permission stored on the owner device. */
 export interface ModelPermission {
   readonly id: string
+  readonly grantId: string
   readonly stickId: string
   readonly machineId: string | null
   readonly provider: string
@@ -121,6 +149,7 @@ export interface ModelPermission {
 
 /** Input for creating or updating one model permission. */
 export interface SetModelPermissionInput {
+  readonly grantId: string
   readonly stickId: string
   readonly machineId: string | null
   readonly provider: string
@@ -132,11 +161,20 @@ export interface SetModelPermissionInput {
 export interface SharedModelRequest {
   readonly model: string
   readonly messages: readonly RequestMessage[]
+  readonly system?: string
   readonly tools?: readonly ToolSchema[]
   readonly reasoningEffort?: string
   readonly temperature?: number
   readonly maxTokens?: number
   readonly stop?: readonly string[]
+}
+
+/** One image upload sent by the stick. */
+export interface ModelImageUpload {
+  readonly mediaType: ImageMediaType
+  readonly name?: string
+  /** Canonical base64url encoded image bytes. */
+  readonly data: string
 }
 
 /** Messages exchanged on a `model` stream. */
@@ -145,11 +183,13 @@ export type ModelWireMessage =
   | { readonly type: 'request'; readonly request: SharedModelRequest }
   | { readonly type: 'chunk'; readonly chunk: StreamChunk }
   | { readonly type: 'error'; readonly failure: LlmFailure }
+  | { readonly type: 'image'; readonly image: ModelImageUpload }
+  | { readonly type: 'image-ref'; readonly ref: ImageAttachmentRef }
 
 /** Structured model protocol failure. */
 export class ModelProtocolError extends Error {
   /** Stable machine-readable failure code. */
-  readonly code: 'malformed' | 'unknown-field' | 'missing-field' | 'too-large' | 'invalid-value'
+  readonly code: 'malformed' | 'unknown-field' | 'missing-field' | 'too-large' | 'invalid-value' | 'timeout'
 
   /**
    * @param code - stable failure code.
@@ -229,26 +269,21 @@ function parseSharedModelInfo(value: unknown, label: string): SharedModelInfo {
     'contextWindow', 'maxOutputTokens', 'reasoning', 'images', 'tools',
     'reasoningEfforts', 'defaultReasoningEffort',
   ], label)
+  const contextWindow = optionalPositiveInteger(value.contextWindow, `${label}.contextWindow`)
+  const maxOutputTokens = optionalPositiveInteger(value.maxOutputTokens, `${label}.maxOutputTokens`)
+  const reasoning = booleanField(value.reasoning, `${label}.reasoning`)
+  const images = booleanField(value.images, `${label}.images`)
+  const tools = booleanField(value.tools, `${label}.tools`)
   const reasoningEfforts = parseReasoningEfforts(value.reasoningEfforts, `${label}.reasoningEfforts`)
   const defaultReasoningEffort = optionalText(value.defaultReasoningEffort, `${label}.defaultReasoningEffort`, MAX_MODEL_TEXT_LENGTH)
   return {
     id: textField(value.id, `${label}.id`, MAX_MODEL_TEXT_LENGTH),
     name: textField(value.name, `${label}.name`, MAX_MODEL_TEXT_LENGTH),
-    ...optionalPositiveInteger(value.contextWindow, `${label}.contextWindow`) === undefined
-      ? {}
-      : { contextWindow: value.contextWindow as number },
-    ...optionalPositiveInteger(value.maxOutputTokens, `${label}.maxOutputTokens`) === undefined
-      ? {}
-      : { maxOutputTokens: value.maxOutputTokens as number },
-    ...booleanField(value.reasoning, `${label}.reasoning`) === undefined
-      ? {}
-      : { reasoning: value.reasoning as boolean },
-    ...booleanField(value.images, `${label}.images`) === undefined
-      ? {}
-      : { images: value.images as boolean },
-    ...booleanField(value.tools, `${label}.tools`) === undefined
-      ? {}
-      : { tools: value.tools as boolean },
+    ...contextWindow === undefined ? {} : { contextWindow },
+    ...maxOutputTokens === undefined ? {} : { maxOutputTokens },
+    ...reasoning === undefined ? {} : { reasoning },
+    ...images === undefined ? {} : { images },
+    ...tools === undefined ? {} : { tools },
     ...reasoningEfforts === undefined ? {} : { reasoningEfforts },
     ...defaultReasoningEffort === undefined ? {} : { defaultReasoningEffort },
   }
@@ -265,17 +300,277 @@ export function parseModelHeader(value: JsonObject): ModelStreamHeader {
   if (value.v !== MODEL_PROTOCOL_VERSION) fail('invalid-value', 'model header version must be 1')
   const requestId = textField(value.requestId, 'model header.requestId', MAX_REQUEST_ID_LENGTH)
   if (!/^[A-Za-z0-9._-]+$/u.test(requestId)) fail('invalid-value', 'model header.requestId has forbidden characters')
-  if (value.op !== 'list' && value.op !== 'request') fail('invalid-value', 'model header.op must be list or request')
+  if (value.op !== 'list' && value.op !== 'request' && value.op !== 'image') {
+    fail('invalid-value', 'model header.op must be list, request, or image')
+  }
   return { v: 1, requestId, op: value.op }
 }
 
-function parseMessage(value: unknown, index: number): RequestMessage {
-  if (!isRecord(value)) fail('malformed', `request.messages[${String(index)}] must be an object`)
-  if (typeof value.role !== 'string' || !['system', 'developer', 'user', 'assistant', 'tool'].includes(value.role)) {
-    fail('invalid-value', `request.messages[${String(index)}].role is invalid`)
+const IMAGE_MEDIA_TYPES: readonly ImageMediaType[] = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+
+function imageMediaTypeField(value: unknown, label: string): ImageMediaType {
+  if (typeof value !== 'string' || !IMAGE_MEDIA_TYPES.includes(value as ImageMediaType)) {
+    fail('invalid-value', `${label} must be a supported image media type`)
   }
-  if (!Array.isArray(value.content)) fail('malformed', `request.messages[${String(index)}].content must be an array`)
-  return value as unknown as RequestMessage
+  return value as ImageMediaType
+}
+
+function parseImageAttachmentRef(value: unknown, label: string): ImageAttachmentRef {
+  if (!isRecord(value)) fail('malformed', `${label} must be an object`)
+  exactKeys(value, ['attachmentId', 'mediaType', 'bytes', 'width', 'height'], ['name', 'originalDimensions'], label)
+  const attachmentId = textField(value.attachmentId, `${label}.attachmentId`, MAX_MODEL_TEXT_LENGTH)
+  const mediaType = imageMediaTypeField(value.mediaType, `${label}.mediaType`)
+  const bytes = positiveInteger(value.bytes, `${label}.bytes`)
+  const width = positiveInteger(value.width, `${label}.width`)
+  const height = positiveInteger(value.height, `${label}.height`)
+  const name = optionalText(value.name, `${label}.name`, MAX_MODEL_TEXT_LENGTH)
+  let originalDimensions: { readonly width: number; readonly height: number } | undefined
+  if (value.originalDimensions !== undefined) {
+    if (!isRecord(value.originalDimensions)) fail('malformed', `${label}.originalDimensions must be an object`)
+    exactKeys(value.originalDimensions, ['width', 'height'], [], `${label}.originalDimensions`)
+    originalDimensions = {
+      width: positiveInteger(value.originalDimensions.width, `${label}.originalDimensions.width`),
+      height: positiveInteger(value.originalDimensions.height, `${label}.originalDimensions.height`),
+    }
+  }
+  return {
+    attachmentId: brandString<AttachmentId>(attachmentId),
+    mediaType,
+    bytes,
+    width,
+    height,
+    ...name === undefined ? {} : { name },
+    ...originalDimensions === undefined ? {} : { originalDimensions },
+  }
+}
+
+function parseImageUpload(value: unknown): ModelImageUpload {
+  if (!isRecord(value)) fail('malformed', 'model image must be an object')
+  exactKeys(value, ['mediaType', 'data'], ['name'], 'model image')
+  const mediaType = imageMediaTypeField(value.mediaType, 'model image.mediaType')
+  const data = textField(value.data, 'model image.data', MAX_MODEL_IMAGE_MESSAGE_BYTES)
+  if (!isBase64Url(data)) fail('malformed', 'model image.data must be canonical base64url')
+  const decoded = Buffer.from(data, 'base64url')
+  if (decoded.byteLength === 0 || decoded.byteLength > MAX_MODEL_IMAGE_BYTES) {
+    fail('too-large', `model image exceeds ${String(MAX_MODEL_IMAGE_BYTES)} bytes`)
+  }
+  const name = optionalText(value.name, 'model image.name', MAX_MODEL_TEXT_LENGTH)
+  return { mediaType, data, ...name === undefined ? {} : { name } }
+}
+
+function parseParticipant(value: unknown, label: string): void {
+  if (!isRecord(value)) fail('malformed', `${label} must be an object`)
+  exactKeys(value, ['kind', 'name'], ['device'], label)
+  if (value.kind !== 'human' && value.kind !== 'peer') fail('invalid-value', `${label}.kind is invalid`)
+  textField(value.name, `${label}.name`, MAX_MODEL_TEXT_LENGTH)
+  optionalText(value.device, `${label}.device`, MAX_MODEL_TEXT_LENGTH)
+}
+
+function parseSections(value: unknown, label: string): void {
+  if (!Array.isArray(value) || value.length > 256) fail('invalid-value', `${label} is out of range`)
+  for (const [index, entry] of value.entries()) {
+    if (!isRecord(entry)) fail('malformed', `${label}[${String(index)}] must be an object`)
+    exactKeys(entry, ['name', 'text'], [], `${label}[${String(index)}]`)
+    textField(entry.name, `${label}[${String(index)}].name`, MAX_MODEL_TEXT_LENGTH)
+    if (typeof entry.text !== 'string') fail('malformed', `${label}[${String(index)}].text must be a string`)
+  }
+}
+
+function parseSystemPromptSections(value: unknown, label: string): void {
+  if (!Array.isArray(value) || value.length > 256) fail('invalid-value', `${label} is out of range`)
+  for (const [index, entry] of value.entries()) {
+    if (!isRecord(entry)) fail('malformed', `${label}[${String(index)}] must be an object`)
+    exactKeys(entry, ['name', 'state'], ['order', 'contentIndex', 'noticeIndex'], `${label}[${String(index)}]`)
+    textField(entry.name, `${label}[${String(index)}].name`, MAX_MODEL_TEXT_LENGTH)
+    if (entry.state !== 'active' && entry.state !== 'retired') fail('invalid-value', `${label}[${String(index)}].state is invalid`)
+    if (entry.order !== undefined && (typeof entry.order !== 'number' || !Number.isSafeInteger(entry.order))) {
+      fail('invalid-value', `${label}[${String(index)}].order is invalid`)
+    }
+    if (entry.contentIndex !== undefined && (typeof entry.contentIndex !== 'number' || !Number.isSafeInteger(entry.contentIndex))) {
+      fail('invalid-value', `${label}[${String(index)}].contentIndex is invalid`)
+    }
+    if (entry.noticeIndex !== undefined) {
+      if (!Array.isArray(entry.noticeIndex) || entry.noticeIndex.some(item => typeof item !== 'number' || !Number.isSafeInteger(item))) {
+        fail('invalid-value', `${label}[${String(index)}].noticeIndex is invalid`)
+      }
+    }
+  }
+}
+
+function parseSource(value: unknown, label: string): MessageSource {
+  if (!isRecord(value)) fail('malformed', `${label} must be an object`)
+  const kind = value.kind
+  if (typeof kind !== 'string' || kind.length === 0) fail('malformed', `${label}.kind must be a string`)
+  switch (kind) {
+    case 'user': {
+      exactKeys(value, ['kind'], ['participant', 'authority'], label)
+      if (value.participant !== undefined) parseParticipant(value.participant, `${label}.participant`)
+      if (value.authority !== undefined && value.authority !== 'owner' && value.authority !== 'derived' && value.authority !== 'unknown') {
+        fail('invalid-value', `${label}.authority is invalid`)
+      }
+      return value as unknown as MessageSource
+    }
+    case 'model': {
+      exactKeys(value, ['kind', 'provider', 'model'], ['chain'], label)
+      textField(value.provider, `${label}.provider`, MAX_MODEL_TEXT_LENGTH)
+      textField(value.model, `${label}.model`, MAX_MODEL_TEXT_LENGTH)
+      optionalText(value.chain, `${label}.chain`, MAX_MODEL_TEXT_LENGTH)
+      return value as unknown as MessageSource
+    }
+    case 'tool': {
+      exactKeys(value, ['kind', 'callId'], [], label)
+      textField(value.callId, `${label}.callId`, MAX_MODEL_TEXT_LENGTH)
+      return value as unknown as MessageSource
+    }
+    case 'system-prompt': {
+      exactKeys(value, ['kind'], ['complete', 'reset', 'sections'], label)
+      if (value.complete !== undefined && value.complete !== true) fail('invalid-value', `${label}.complete must be true`)
+      if (value.reset !== undefined && value.reset !== true) fail('invalid-value', `${label}.reset must be true`)
+      if (value.sections !== undefined) parseSystemPromptSections(value.sections, `${label}.sections`)
+      return value as unknown as MessageSource
+    }
+    case 'quota-park': {
+      exactKeys(value, ['kind'], ['form', 'summary'], label)
+      if (value.form !== undefined && value.form !== 'notice') fail('invalid-value', `${label}.form is invalid`)
+      if (value.summary !== undefined && typeof value.summary !== 'string') fail('malformed', `${label}.summary must be a string`)
+      return value as unknown as MessageSource
+    }
+    case 'tool-registry':
+      exactKeys(value, ['kind'], [], label)
+      return value as unknown as MessageSource
+    case 'skill-invocation': {
+      exactKeys(value, ['kind', 'name', 'form'], [], label)
+      textField(value.name, `${label}.name`, MAX_MODEL_TEXT_LENGTH)
+      if (value.form !== 'instructions') fail('invalid-value', `${label}.form is invalid`)
+      return value as unknown as MessageSource
+    }
+    case 'skill-catalog': {
+      exactKeys(value, ['kind', 'form', 'entries'], ['update', 'incomplete'], label)
+      if (value.form !== 'catalog') fail('invalid-value', `${label}.form is invalid`)
+      if (value.update !== undefined && value.update !== true) fail('invalid-value', `${label}.update must be true`)
+      if (value.incomplete !== undefined && value.incomplete !== true) fail('invalid-value', `${label}.incomplete must be true`)
+      if (!Array.isArray(value.entries) || value.entries.length > 1024) fail('invalid-value', `${label}.entries is out of range`)
+      for (const [index, entry] of value.entries.entries()) {
+        if (!isRecord(entry)) fail('malformed', `${label}.entries[${String(index)}] must be an object`)
+        exactKeys(entry, ['name', 'description'], [], `${label}.entries[${String(index)}]`)
+        textField(entry.name, `${label}.entries[${String(index)}].name`, MAX_MODEL_TEXT_LENGTH)
+        if (typeof entry.description !== 'string') fail('malformed', `${label}.entries[${String(index)}].description must be a string`)
+      }
+      return value as unknown as MessageSource
+    }
+    case 'compact-checkpoint': {
+      exactKeys(value, ['kind', 'compactionId'], ['sourceCommandId'], label)
+      textField(value.compactionId, `${label}.compactionId`, MAX_MODEL_TEXT_LENGTH)
+      optionalText(value.sourceCommandId, `${label}.sourceCommandId`, MAX_MODEL_TEXT_LENGTH)
+      return value as unknown as MessageSource
+    }
+    default: {
+      exactKeys(value, ['kind'], ['form', 'summary', 'sections'], label)
+      if (value.form !== undefined
+        && value.form !== 'instructions' && value.form !== 'catalog' && value.form !== 'snapshot'
+        && value.form !== 'notice' && value.form !== 'relay' && value.form !== 'recall') {
+        fail('invalid-value', `${label}.form is invalid`)
+      }
+      if (value.summary !== undefined && typeof value.summary !== 'string') fail('malformed', `${label}.summary must be a string`)
+      if (value.sections !== undefined) parseSections(value.sections, `${label}.sections`)
+      return value as unknown as MessageSource
+    }
+  }
+}
+
+function parseContentBlock(value: unknown, label: string): ContentBlock {
+  if (!isRecord(value)) fail('malformed', `${label} must be an object`)
+  const type = value.type
+  if (typeof type !== 'string') fail('malformed', `${label}.type must be a string`)
+  switch (type) {
+    case 'text': {
+      exactKeys(value, ['type', 'text'], [], label)
+      if (typeof value.text !== 'string') fail('malformed', `${label}.text must be a string`)
+      return { type: 'text', text: value.text }
+    }
+    case 'reasoning': {
+      exactKeys(value, ['type', 'text'], [], label)
+      if (typeof value.text !== 'string') fail('malformed', `${label}.text must be a string`)
+      return { type: 'reasoning', text: value.text }
+    }
+    case 'image': {
+      exactKeys(value, ['type', 'attachment'], ['offloaded'], label)
+      const attachment = parseImageAttachmentRef(value.attachment, `${label}.attachment`)
+      if (value.offloaded !== undefined && value.offloaded !== true) fail('invalid-value', `${label}.offloaded must be true`)
+      return {
+        type: 'image',
+        attachment,
+        ...value.offloaded === true ? { offloaded: true as const } : {},
+      }
+    }
+    case 'file':
+      fail('invalid-value', `${label}: file blocks are not accepted; convert files to text before sending`)
+    case 'tool-call': {
+      exactKeys(value, ['type', 'id', 'name', 'arguments'], [], label)
+      const id = textField(value.id, `${label}.id`, MAX_MODEL_TEXT_LENGTH)
+      const name = textField(value.name, `${label}.name`, MAX_MODEL_TEXT_LENGTH)
+      if (typeof value.arguments !== 'string') fail('malformed', `${label}.arguments must be a string`)
+      return { type: 'tool-call', id: brandString<ToolCallId>(id), name, arguments: value.arguments }
+    }
+    case 'tool-addition': {
+      exactKeys(value, ['type', 'toolName'], [], label)
+      return { type: 'tool-addition', toolName: textField(value.toolName, `${label}.toolName`, MAX_MODEL_TEXT_LENGTH) }
+    }
+    case 'tool-removal': {
+      exactKeys(value, ['type', 'toolName'], [], label)
+      return { type: 'tool-removal', toolName: textField(value.toolName, `${label}.toolName`, MAX_MODEL_TEXT_LENGTH) }
+    }
+    default:
+      fail('invalid-value', `${label} has unknown block type ${type}`)
+  }
+}
+
+function parseMessage(value: unknown, index: number): RequestMessage {
+  const label = `request.messages[${String(index)}]`
+  if (!isRecord(value)) fail('malformed', `${label} must be an object`)
+  const role = value.role
+  if (typeof role !== 'string' || !['system', 'developer', 'user', 'assistant', 'tool'].includes(role)) {
+    fail('invalid-value', `${label}.role is invalid`)
+  }
+  const optional = role === 'tool' ? ['id', 'source', 'toolCallId', 'isError'] : ['id', 'source']
+  exactKeys(value, ['role', 'content'], optional, label)
+  if (!Array.isArray(value.content)) fail('malformed', `${label}.content must be an array`)
+  const content = value.content.map((block, blockIndex) => parseContentBlock(block, `${label}.content[${String(blockIndex)}]`))
+  const id = optionalText(value.id, `${label}.id`, MAX_MODEL_TEXT_LENGTH)
+  const source = value.source === undefined ? undefined : parseSource(value.source, `${label}.source`)
+  if (role === 'user') {
+    if ((id === undefined) !== (source === undefined)) {
+      fail('invalid-value', `${label} must carry both id and source or neither`)
+    }
+  } else if (id === undefined || source === undefined) {
+    fail('missing-field', `${label} must carry id and source`)
+  }
+  if (role === 'system' && source?.kind !== 'system-prompt') {
+    fail('invalid-value', `${label}.source must be a system-prompt source`)
+  }
+  if (role === 'assistant' && source?.kind !== 'model') {
+    fail('invalid-value', `${label}.source must be a model source`)
+  }
+  if (role === 'tool') {
+    if (source?.kind !== 'tool') fail('invalid-value', `${label}.source must be a tool source`)
+    const toolCallId = textField(value.toolCallId, `${label}.toolCallId`, MAX_MODEL_TEXT_LENGTH)
+    if (source.callId !== toolCallId) fail('invalid-value', `${label}.toolCallId must match source.callId`)
+    if (value.isError !== undefined && typeof value.isError !== 'boolean') fail('malformed', `${label}.isError must be a boolean`)
+    return {
+      role: 'tool',
+      id: brandString<MessageId>(id ?? ''),
+      content,
+      source,
+      toolCallId: brandString<ToolCallId>(toolCallId),
+      ...value.isError === undefined ? {} : { isError: value.isError },
+    }
+  }
+  return {
+    role: role as 'system' | 'developer' | 'user' | 'assistant',
+    content,
+    ...id === undefined ? {} : { id: brandString<MessageId>(id) },
+    ...source === undefined ? {} : { source },
+  } as RequestMessage
 }
 
 function parseTool(value: unknown, index: number): ToolSchema {
@@ -304,13 +599,18 @@ function parseTool(value: unknown, index: number): ToolSchema {
 export function parseModelRequest(value: unknown): SharedModelRequest {
   if (!isRecord(value)) fail('malformed', 'model request must be an object')
   exactKeys(value, ['model', 'messages'], [
-    'tools', 'reasoningEffort', 'temperature', 'maxTokens', 'stop',
+    'system', 'tools', 'reasoningEffort', 'temperature', 'maxTokens', 'stop',
   ], 'model request')
   const model = textField(value.model, 'model request.model', MAX_MODEL_TEXT_LENGTH)
   if (!Array.isArray(value.messages) || value.messages.length > MAX_MODEL_MESSAGES) {
     fail('invalid-value', 'model request.messages is out of range')
   }
   const messages = value.messages.map((entry, index) => parseMessage(entry, index))
+  let system: string | undefined
+  if (value.system !== undefined) {
+    if (typeof value.system !== 'string') fail('malformed', 'model request.system must be a string')
+    system = value.system
+  }
   let tools: readonly ToolSchema[] | undefined
   if (value.tools !== undefined) {
     if (!Array.isArray(value.tools) || value.tools.length > MAX_MODEL_TOOLS) {
@@ -342,6 +642,7 @@ export function parseModelRequest(value: unknown): SharedModelRequest {
   return {
     model,
     messages,
+    ...system === undefined ? {} : { system },
     ...tools === undefined ? {} : { tools },
     ...reasoningEffort === undefined ? {} : { reasoningEffort },
     ...temperature === undefined ? {} : { temperature },
@@ -350,9 +651,31 @@ export function parseModelRequest(value: unknown): SharedModelRequest {
   }
 }
 
+function parsePool(value: unknown): LlmFailure['pool'] {
+  if (value === undefined) return undefined
+  if (!isRecord(value)) fail('malformed', 'model error failure.pool must be an object')
+  exactKeys(value, ['category', 'scope', 'attempts'], ['resetAt'], 'model error failure.pool')
+  const category = textField(value.category, 'model error failure.pool.category', 64)
+  const scope = textField(value.scope, 'model error failure.pool.scope', 64)
+  if (!Array.isArray(value.attempts)) fail('malformed', 'model error failure.pool.attempts must be an array')
+  const resetAt = value.resetAt
+  if (resetAt !== undefined && (typeof resetAt !== 'number' || !Number.isFinite(resetAt))) {
+    fail('invalid-value', 'model error failure.pool.resetAt is invalid')
+  }
+  return {
+    category: category as LlmPoolFailureCategory,
+    scope: scope as LlmPoolFailureScope,
+    ...resetAt === undefined ? {} : { resetAt },
+    attempts: [],
+  }
+}
+
 function parseFailure(value: unknown): LlmFailure {
   if (!isRecord(value)) fail('malformed', 'model error failure must be an object')
-  const message = textField(value.message, 'model error failure.message', 4096)
+  exactKeys(value, ['message', 'code'], ['status', 'providerRetryAfterMs', 'offloadImages', 'pool'], 'model error failure')
+  const message = typeof value.message === 'string' && value.message.length > 0
+    ? value.message.slice(0, 4096)
+    : 'provider error'
   const code = textField(value.code, 'model error failure.code', 128)
   const status = value.status
   if (status !== undefined && (typeof status !== 'number' || !Number.isInteger(status) || status < 100 || status > 599)) {
@@ -363,20 +686,18 @@ function parseFailure(value: unknown): LlmFailure {
     && (typeof providerRetryAfterMs !== 'number' || !Number.isFinite(providerRetryAfterMs) || providerRetryAfterMs <= 0)) {
     fail('invalid-value', 'model error failure.providerRetryAfterMs is invalid')
   }
-  const providerRetryAfterSource = optionalText(value.providerRetryAfterSource, 'model error failure.providerRetryAfterSource', 128)
-  const requestId = optionalText(value.requestId, 'model error failure.requestId', 256)
   const offloadImages = value.offloadImages
   if (offloadImages !== undefined && (typeof offloadImages !== 'number' || !Number.isSafeInteger(offloadImages) || offloadImages <= 0)) {
     fail('invalid-value', 'model error failure.offloadImages is invalid')
   }
+  const pool = parsePool(value.pool)
   return {
     message,
     code,
     ...status === undefined ? {} : { status },
     ...providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs },
-    ...providerRetryAfterSource === undefined ? {} : { providerRetryAfterSource },
-    ...requestId === undefined ? {} : { requestId: brandString<ProviderRequestId>(requestId) },
     ...offloadImages === undefined ? {} : { offloadImages },
+    ...pool === undefined ? {} : { pool },
   }
 }
 
@@ -420,8 +741,13 @@ export function parseModelWireMessage(line: string): ModelWireMessage {
       exactKeys(parsed, ['type', 'failure'], [], 'model error message')
       return { type: 'error', failure: parseFailure(parsed.failure) }
     }
+    case 'image-ref': {
+      exactKeys(parsed, ['type', 'ref'], [], 'model image-ref message')
+      return { type: 'image-ref', ref: parseImageAttachmentRef(parsed.ref, 'model image-ref message.ref') }
+    }
     case 'request':
-      fail('invalid-value', 'the owner device does not accept a request message')
+    case 'image':
+      fail('invalid-value', 'the owner device does not accept a client message')
     default:
       fail('invalid-value', `unknown model message type ${type}`)
   }
@@ -443,6 +769,24 @@ export function parseModelRequestMessage(line: string): SharedModelRequest {
   exactKeys(parsed, ['type', 'request'], [], 'model request message')
   if (parsed.type !== 'request') fail('invalid-value', 'model request message.type must be request')
   return parseModelRequest(parsed.request)
+}
+
+/**
+ * Parse one image upload message sent by the stick.
+ * @param line - one JSON line without the trailing newline.
+ * @returns the validated image upload.
+ */
+export function parseModelImageMessage(line: string): ModelImageUpload {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(line)
+  } catch {
+    fail('malformed', 'model image message is not valid JSON')
+  }
+  if (!isRecord(parsed)) fail('malformed', 'model image message must be an object')
+  exactKeys(parsed, ['type', 'image'], [], 'model image message')
+  if (parsed.type !== 'image') fail('invalid-value', 'model image message.type must be image')
+  return parseImageUpload(parsed.image)
 }
 
 /**
@@ -469,9 +813,32 @@ export function encodeModelRequestMessage(request: SharedModelRequest): Uint8Arr
 }
 
 /**
+ * Serialize one image upload message and enforce the image message limit.
+ * @param image - validated image upload.
+ * @returns the encoded bytes.
+ */
+export function encodeModelImageMessage(image: ModelImageUpload): Uint8Array {
+  const message: ModelWireMessage = { type: 'image', image }
+  const body = JSON.stringify(message)
+  if (Buffer.byteLength(body, 'utf8') > MAX_MODEL_IMAGE_MESSAGE_BYTES) {
+    fail('too-large', `model image message exceeds ${String(MAX_MODEL_IMAGE_MESSAGE_BYTES)} bytes`)
+  }
+  return new Uint8Array(Buffer.from(`${body}\n`, 'utf8'))
+}
+
+/** Byte budget shared by model streams on one link. */
+export interface WireBufferBudget {
+  /** Reserve bytes for buffered input. */
+  add(bytes: number): void
+  /** Release bytes consumed from the buffer. */
+  remove(bytes: number): void
+}
+
+/**
  * Read newline-delimited lines from a link stream with fixed bounds. The
  * reader never calls the stream iterator's `return`, so a caller that stops
- * early can still send an answer on the same stream.
+ * early can still send an answer on the same stream. It scans only the newly
+ * arrived chunk, so tiny chunks stay linear.
  */
 export class WireLineReader {
   private readonly iterator: AsyncIterator<Uint8Array>
@@ -479,18 +846,26 @@ export class WireLineReader {
   private buffered = 0
   private done = false
   private total = 0
+  private released = false
 
   /**
    * @param stream - byte stream to read.
    * @param maxLineBytes - maximum bytes in one line.
    * @param maxTotalBytes - optional maximum bytes across all lines.
+   * @param budget - optional shared buffer budget.
    */
   constructor(
     stream: AsyncIterable<Uint8Array>,
     private readonly maxLineBytes: number,
     private readonly maxTotalBytes?: number,
+    private readonly budget?: WireBufferBudget,
   ) {
     this.iterator = stream[Symbol.asyncIterator]()
+  }
+
+  /** Read through a call, because release() can run while a read is waiting. */
+  private isReleased(): boolean {
+    return this.released
   }
 
   /**
@@ -498,18 +873,21 @@ export class WireLineReader {
    * @returns the line without its newline, or undefined at the end of the stream.
    */
   async nextLine(): Promise<string | undefined> {
+    if (this.released) throw new ModelProtocolError('timeout', 'model reader was released')
     for (;;) {
-      for (let index = 0; index < this.chunks.length; index += 1) {
-        const chunk = this.chunks[index]
-        if (chunk === undefined) continue
-        const newline = chunk.indexOf(0x0a)
-        if (newline < 0) continue
-        const parts = [...this.chunks.slice(0, index), chunk.subarray(0, newline)]
-        const line = Buffer.concat(parts)
-        const rest = chunk.subarray(newline + 1)
-        this.chunks = rest.byteLength > 0 ? [rest] : []
-        this.buffered = this.chunks.reduce((sum, entry) => sum + entry.byteLength, 0)
-        return this.accept(line)
+      const last = this.chunks[this.chunks.length - 1]
+      if (last !== undefined) {
+        const newline = last.indexOf(0x0a)
+        if (newline >= 0) {
+          const before = this.chunks.slice(0, -1)
+          const line = Buffer.concat([...before, last.subarray(0, newline)])
+          const rest = last.subarray(newline + 1)
+          const consumed = this.buffered - last.byteLength + newline + 1
+          this.chunks = rest.byteLength > 0 ? [rest] : []
+          this.buffered = rest.byteLength
+          this.budget?.remove(consumed)
+          return this.accept(line)
+        }
       }
       if (this.buffered > this.maxLineBytes) {
         fail('too-large', `model message exceeds ${String(this.maxLineBytes)} bytes`)
@@ -517,11 +895,14 @@ export class WireLineReader {
       if (this.done) {
         if (this.buffered === 0) return undefined
         const line = Buffer.concat(this.chunks)
+        const consumed = this.buffered
         this.chunks = []
         this.buffered = 0
+        this.budget?.remove(consumed)
         return this.accept(line)
       }
       const result = await this.iterator.next()
+      if (this.isReleased()) throw new ModelProtocolError('timeout', 'model reader was released')
       if (result.done === true) {
         this.done = true
         continue
@@ -529,11 +910,26 @@ export class WireLineReader {
       const value = result.value
       const chunk = Buffer.from(value.buffer, value.byteOffset, value.byteLength)
       if (chunk.byteLength === 0) continue
-      this.chunks.push(chunk)
-      this.buffered += chunk.byteLength
-      if (this.buffered > this.maxLineBytes && !this.chunks.some(entry => entry.indexOf(0x0a) >= 0)) {
+      const newline = chunk.indexOf(0x0a)
+      if (newline < 0 && this.buffered + chunk.byteLength > this.maxLineBytes) {
         fail('too-large', `model message exceeds ${String(this.maxLineBytes)} bytes`)
       }
+      if (newline >= 0 && this.buffered + newline > this.maxLineBytes) {
+        fail('too-large', `model message exceeds ${String(this.maxLineBytes)} bytes`)
+      }
+      this.budget?.add(chunk.byteLength)
+      this.chunks.push(chunk)
+      this.buffered += chunk.byteLength
+    }
+  }
+
+  /** Release any bytes still buffered in the shared budget and stop reading. */
+  release(): void {
+    this.released = true
+    if (this.buffered > 0) {
+      this.budget?.remove(this.buffered)
+      this.chunks = []
+      this.buffered = 0
     }
   }
 
@@ -549,84 +945,96 @@ export class WireLineReader {
   }
 }
 
-const URL_PATTERN = /\b(?:https?|wss?|ftp|file):\/\/[^\s"'<>]+/giu
-const PATH_PATTERN = /\/(?:home|Users|etc|var|tmp|opt|srv|root)\/[^\s"'<>]+/gu
-const BEARER_PATTERN = /\bBearer\s+[a-z0-9._~+/=]+/giu
-const KEY_PREFIX_PATTERN = /\b(?:sk|pk|rk|ak)-[A-Za-z0-9_-]{6,}\b/gu
-const GOOGLE_KEY_PATTERN = /\bAIza[0-9A-Za-z_-]{20,}\b/gu
-const GITHUB_KEY_PATTERN = /\bgh[pousr]_[A-Za-z0-9]{20,}\b/gu
-const SLACK_KEY_PATTERN = /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/gu
-const ASSIGN_PATTERN = /\b(api[_-]?key|apikey|access[_-]?token|auth[_-]?token|secret|password|authorization)\b\s*[:=]\s*["']?[^\s"',;]+/giu
-const LONG_TOKEN_PATTERN = /\b(?=[A-Za-z0-9_-]{24,}\b)(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{24,}\b/gu
-const IPV4_PATTERN = /\b(?:\d{1,3}\.){3}\d{1,3}\b/gu
-const IPV6_PATTERN = /\b(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}\b/giu
-const HOST_PATTERN = /\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\b/giu
-const LOCALHOST_PATTERN = /\blocalhost\b/giu
-
-/**
- * Remove keys, URLs, hosts, and local paths from text sent to the stick.
- * @param text - raw provider or protocol text.
- * @param secrets - extra literal secrets to remove.
- * @returns cleaned text.
- */
-export function sanitizeSharedText(text: string, secrets: readonly string[] = []): string {
-  let cleaned = text
-  for (const secret of secrets) {
-    if (secret.length > 0) cleaned = cleaned.split(secret).join('[key]')
-  }
-  return cleaned
-    .replace(URL_PATTERN, '[url]')
-    .replace(PATH_PATTERN, '[path]')
-    .replace(BEARER_PATTERN, 'Bearer [key]')
-    .replace(KEY_PREFIX_PATTERN, '[key]')
-    .replace(GOOGLE_KEY_PATTERN, '[key]')
-    .replace(GITHUB_KEY_PATTERN, '[key]')
-    .replace(SLACK_KEY_PATTERN, '[key]')
-    .replace(ASSIGN_PATTERN, (_match, name: string) => `${name}=[key]`)
-    .replace(LONG_TOKEN_PATTERN, '[key]')
-    .replace(IPV4_PATTERN, '[host]')
-    .replace(IPV6_PATTERN, '[host]')
-    .replace(HOST_PATTERN, '[host]')
-    .replace(LOCALHOST_PATTERN, '[host]')
+const FAILURE_TEXTS: Readonly<Record<string, string>> = {
+  ABORTED: 'request aborted',
+  ACCOUNT_QUOTA: 'account quota exceeded',
+  ACCOUNT_SIGN_IN_REQUIRED: 'account sign-in required',
+  ACCOUNT_TOKEN_INVALID: 'account token invalid',
+  AUTH: 'authentication failed',
+  CLIENT_UPGRADE_REQUIRED: 'client upgrade required',
+  CONTENT_REFUSED: 'content refused',
+  CONTEXT_WINDOW_EXCEEDED: 'context window exceeded',
+  EMPTY_RESPONSE: 'empty response',
+  ENTITLEMENT_GATED: 'entitlement gated',
+  FREE_TIER_GATED: 'free tier gated',
+  IDLE_TIMEOUT: 'provider idle timeout',
+  IMAGE_OFFLOAD_REQUIRED: 'image offload required',
+  INVALID_CONFIG: 'invalid configuration',
+  INVALID_CREDENTIAL: 'invalid credential',
+  INVALID_REQUEST: 'invalid request',
+  INVALID_RESPONSE: 'invalid response',
+  MALFORMED_RESPONSE: 'malformed response',
+  MISSING_CREDENTIAL: 'missing credential',
+  MODEL_CHAIN_EXHAUSTED: 'model chain exhausted',
+  MODEL_NOT_PERMITTED: 'model not permitted',
+  MODEL_UNSUPPORTED: 'model unavailable',
+  NO_ADAPTER: 'no adapter',
+  POLICY_REFUSAL: 'policy refusal',
+  PROVIDER_MODEL_OUTAGE: 'provider model outage',
+  PROVIDER_POOL_EXHAUSTED: 'provider pool exhausted',
+  QUOTA: 'quota exceeded',
+  RATE_LIMIT: 'rate limited',
+  SERVER: 'provider server error',
+  STREAM_CLOSED: 'stream closed',
+  STREAM_CUT: 'stream cut',
+  TIMEOUT: 'provider timeout',
+  TRANSPORT: 'provider transport error',
+  UNKNOWN_MODEL: 'unknown model',
+  UNSUPPORTED_CONTENT: 'unsupported content',
+  UNSUPPORTED_OPTION: 'unsupported option',
+  UNSUPPORTED_REASONING_EFFORT: 'unsupported reasoning effort',
 }
 
 /**
- * Keep only the failure facts the stick needs and clean their text.
- * @param failure - provider failure.
- * @param secrets - extra literal secrets to remove.
- * @returns a detached, cleaned failure.
+ * Fixed short text for one failure code. Provider text never crosses the link.
+ * @param code - provider-neutral failure code.
+ * @returns a short non-empty text.
  */
-export function sanitizeFailure(failure: LlmFailure, secrets: readonly string[] = []): LlmFailure {
+export function failureTextForCode(code: string): string {
+  return FAILURE_TEXTS[code] ?? 'provider error'
+}
+
+/**
+ * Build the public failure sent to the stick: a fixed short text chosen by
+ * code, plus status, retry-after, offload count, and the pool summary without
+ * attempts. Provider text, request id, provider, and model are dropped.
+ * @param failure - provider failure.
+ * @returns the public failure.
+ */
+export function publicFailure(failure: LlmFailure): LlmFailure {
+  const pool = failure.pool === undefined
+    ? undefined
+    : {
+      category: failure.pool.category,
+      scope: failure.pool.scope,
+      ...failure.pool.resetAt === undefined ? {} : { resetAt: failure.pool.resetAt },
+      attempts: [],
+    }
   return {
-    message: sanitizeSharedText(failure.message, secrets),
+    message: failureTextForCode(failure.code),
     code: failure.code,
     ...failure.status === undefined ? {} : { status: failure.status },
     ...failure.providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs: failure.providerRetryAfterMs },
-    ...failure.providerRetryAfterSource === undefined
-      ? {}
-      : { providerRetryAfterSource: sanitizeSharedText(failure.providerRetryAfterSource, secrets) },
-    ...failure.requestId === undefined
-      ? {}
-      : { requestId: brandString<ProviderRequestId>(sanitizeSharedText(failure.requestId, secrets)) },
     ...failure.offloadImages === undefined ? {} : { offloadImages: failure.offloadImages },
+    ...pool === undefined ? {} : { pool },
   }
 }
 
 /**
- * Clean one stream chunk before sending it to the stick. Content chunks pass
- * through unchanged; terminal metadata that names the owner's provider or
- * carries adapter-private replay state is removed, and failure text is cleaned.
+ * Make one stream chunk public before sending it to the stick. Content chunks
+ * pass through unchanged; terminal metadata that names the owner's provider or
+ * carries adapter-private replay state is removed, and failure text is replaced
+ * with the fixed public text.
  * @param chunk - provider chunk.
- * @param secrets - extra literal secrets to remove.
  * @returns the chunk to send.
  */
-export function sanitizeChunk(chunk: StreamChunk, secrets: readonly string[] = []): StreamChunk {
+export function publicChunk(chunk: StreamChunk): StreamChunk {
   if (chunk.type !== 'finish') return chunk
   const { replayState: _replayState, answeringLink: _answeringLink, ...rest } = chunk
   if (rest.reason.kind === 'error' || rest.reason.kind === 'aborted') {
     return {
       ...rest,
-      reason: { ...rest.reason, failure: sanitizeFailure(rest.reason.failure, secrets) },
+      reason: { ...rest.reason, failure: publicFailure(rest.reason.failure) },
     }
   }
   return rest

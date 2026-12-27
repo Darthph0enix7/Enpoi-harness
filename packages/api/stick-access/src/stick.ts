@@ -533,6 +533,12 @@ export class StickAccessClient {
     this.currentGrant = undefined
     this.clearExpiryTimer()
     if (this.stopped || this.terminal) return
+    if (reason === 'revoked' || reason === 'blocked' || reason === 'pair-removed' || reason === 'expired') {
+      this.terminal = true
+      this.stopRelay()
+      this.setState('revoked', reason)
+      return
+    }
     this.setState('disconnected', reason)
     this.scheduleReask()
   }

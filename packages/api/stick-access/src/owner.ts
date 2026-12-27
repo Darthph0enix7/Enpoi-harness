@@ -83,7 +83,7 @@ export interface PendingAccessRequest {
 }
 
 /** Handler for one approved stream kind on a link to a stick. */
-export type ApprovedStreamHandler = (stream: LinkStream, grant: SignedGrant) => Promise<void>
+export type ApprovedStreamHandler = (stream: LinkStream, grant: SignedGrant, link: SecureLink) => Promise<void>
 
 /** One running stream served on an approved link. */
 interface ApprovedStreamEntry {
@@ -316,6 +316,7 @@ export class StickAccessOwner {
     if (kind === ACCESS_STREAM_KIND) throw new Error('the access stream kind cannot be served this way')
     if (!/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(kind)) throw new Error('invalid stream kind')
     if (typeof handler !== 'function') throw new Error('handler must be a function')
+    if (this.approvedHandlers.has(kind)) throw new Error(`stream kind ${kind} is already served`)
     this.approvedHandlers.set(kind, handler)
     for (const link of this.activeLinks) this.registerApprovedKind(link, kind)
     let disposed = false
@@ -569,7 +570,7 @@ export class StickAccessOwner {
       const removal = this.grants.remove(grantId).then(() => undefined, (error: unknown) => error)
       this.clearExpiryTimer(grantId)
       try {
-        await this.endGrantSession(grant, 'revoked')
+        this.endGrantSession(grant, 'revoked')
         await this.removePairIfUnused(grant.stickId)
         this.emit({ type: 'revoked', grant, reason: 'revoked' })
       } finally {
@@ -596,9 +597,9 @@ export class StickAccessOwner {
       for (const grant of removed) this.clearExpiryTimer(grant.grantId)
       const session = this.sessions.get(stickId)
       if (session !== undefined) {
-        await this.send(session, { type: 'revoked', reason: 'blocked' })
-        session.link.close('blocked')
         this.cancelApprovedStreams(session.link, undefined, 'blocked')
+        void this.send(session, { type: 'revoked', reason: 'blocked' })
+        session.link.close('blocked')
         this.sessions.delete(stickId)
       }
       let pairError: unknown
@@ -645,7 +646,7 @@ export class StickAccessOwner {
       await this.withStickLock(stickId, async () => {
         for (const grant of grants) {
           this.clearExpiryTimer(grant.grantId)
-          await this.endGrantSession(grant, 'expired')
+          this.endGrantSession(grant, 'expired')
           try {
             await this.removePairIfUnused(stickId)
           } catch (error) {
@@ -677,9 +678,9 @@ export class StickAccessOwner {
         : undefined
       for (const grant of grants) this.clearExpiryTimer(grant.grantId)
       if (session !== undefined) {
-        await this.send(session, { type: 'revoked', reason: 'pair-removed' })
-        session.link.close('pair-removed')
         this.cancelApprovedStreams(session.link, undefined, 'pair-removed')
+        void this.send(session, { type: 'revoked', reason: 'pair-removed' })
+        session.link.close('pair-removed')
         this.sessions.delete(stickId)
       }
       for (const grant of grants) this.emit({ type: 'revoked', grant, reason: 'pair-removed' })
@@ -871,7 +872,7 @@ export class StickAccessOwner {
     const entry: ApprovedStreamEntry = { kind, link, stream }
     this.approvedStreams.add(entry)
     try {
-      await handler(stream, grant)
+      await handler(stream, grant, link)
     } catch {
       stream.cancel('handler-error')
     } finally {
@@ -1049,15 +1050,15 @@ export class StickAccessOwner {
     }
   }
 
-  private async endGrantSession(grant: SignedGrant, reason: 'revoked' | 'expired' | 'blocked' | 'pair-removed'): Promise<void> {
+  private endGrantSession(grant: SignedGrant, reason: 'revoked' | 'expired' | 'blocked' | 'pair-removed'): void {
     const session = this.sessions.get(grant.stickId)
     if (session === undefined) return
     const matches = session.grantId === grant.grantId
       || (session.status === 'pending' && session.request.machineId === grant.machineId)
     if (!matches) return
-    await this.send(session, { type: 'revoked', reason })
-    session.link.close(reason)
     this.cancelApprovedStreams(session.link, undefined, reason)
+    void this.send(session, { type: 'revoked', reason })
+    session.link.close(reason)
     this.sessions.delete(grant.stickId)
   }
 
