@@ -98,7 +98,7 @@ jobs:
     name: ${{ matrix.target }}
     needs: build
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:

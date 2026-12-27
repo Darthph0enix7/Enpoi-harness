@@ -88,9 +88,20 @@ const home = join(work, 'home')
 const temp = join(work, 'temp')
 const workspace = join(work, 'workspace')
 for (const dir of [home, temp, workspace]) mkdirSync(dir)
-const env = { ...process.env, HOME: home, TMPDIR: temp, TMP: temp, TEMP: temp }
+// Node then reports every program the stick starts; the result lists them.
+const env = { ...process.env, HOME: home, TMPDIR: temp, TMP: temp, TEMP: temp, NODE_DEBUG: 'child_process' }
 if (windows) Object.assign(env, { USERPROFILE: home, APPDATA: join(home, 'AppData', 'Roaming'), LOCALAPPDATA: join(home, 'AppData', 'Local') })
 const script = join(stick, { linux: 'start-linux.sh', darwin: 'Start Mac.command', win32: 'Start Windows.cmd' }[process.platform])
+
+/** Programs the harness started, from Node's own debug output. */
+function startedPrograms(output) {
+  const found = [...output.matchAll(/^CHILD_PROCESS \d+: spawn(?:Sync)? \{[\s\S]*?^\}/gm)].map(([block]) => {
+    const file = /\bfile: '([^']*)'/.exec(block)?.[1] ?? '?'
+    const args = /\bargs: \[([\s\S]*?)\n? *\],?\n/.exec(block)?.[1] ?? ''
+    return `${file} ${args.replace(/\s+/g, ' ').trim()}`.slice(0, 220)
+  })
+  return [...new Set(found)]
+}
 
 function launch() {
   const args = ['--no-open', '--workspace', workspace]
@@ -118,12 +129,13 @@ for (const round of ['first', 'second']) {
     let output = ''
     child.stdout.on('data', (data) => { output += data })
     child.stderr.on('data', (data) => { output += data })
-    const visible = () => output.replace(/token=[^\s]*/g, 'token=...')
+    // Node's debug blocks list the whole environment, so they never reach a message.
+    const visible = () => output.replace(/^CHILD_PROCESS \d+: [\s\S]*?^\}\r?\n/gm, '').replace(/^CHILD_PROCESS .*$/gm, '').replace(/token=[^\s]*/g, 'token=...')
     try {
       let url
       while (url === undefined && child.exitCode === null && performance.now() - started < 120_000) {
         await sleep(100)
-        url = /http:\/\/127\.0\.0\.1:\d+\S*/.exec(output)?.[0]
+        url = /^dsh web: (http:\/\/127\.0\.0\.1:\d+\S*)\r?\n/m.exec(output)?.[1]
       }
       expect(url !== undefined, `no address; output:\n${visible()}`)
       const ready = Math.round(performance.now() - started)
@@ -142,7 +154,8 @@ for (const round of ['first', 'second']) {
       expect(code.status === 200, `${asset} answered ${code.status}`)
       await sleep(2_000)
       expect(child.exitCode === null, `ended by itself; output:\n${visible()}`)
-      return `ready after ${ready} ms`
+      const programs = startedPrograms(output)
+      return `ready after ${ready} ms${programs.length === 0 ? '' : `, started:\n  ${programs.join('\n  ')}\n `}`
     } finally {
       await stop(child, exited)
     }
@@ -156,6 +169,8 @@ await check('data is on the stick', () => {
 await check('nothing stays on the PC', () => {
   const left = [home, temp, workspace].flatMap(dir => readdirSync(dir, { recursive: true, withFileTypes: true })
     .filter(entry => !entry.isDirectory()).map(entry => join(entry.parentPath, entry.name)))
+    // Windows writes this cache itself whenever any program starts PowerShell; it holds no user data.
+    .filter(path => !/[\\/]Microsoft[\\/]Windows[\\/]PowerShell[\\/]StartupProfileData-/.test(path))
   expect(left.length === 0, `left behind:\n${left.slice(0, 30).join('\n')}`)
   const folders = readdirSync(temp)
   // Windows ends the process without letting it clean up; the next start removes that folder.
@@ -164,4 +179,5 @@ await check('nothing stays on the PC', () => {
 
 rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
 console.log(failed === 0 ? `${target}: all checks passed` : `${target}: ${failed} failed`)
-process.exitCode = failed === 0 ? 0 : 1
+// The Windows terminal keeps a helper thread alive after its program has ended.
+process.exit(failed === 0 ? 0 : 1)
