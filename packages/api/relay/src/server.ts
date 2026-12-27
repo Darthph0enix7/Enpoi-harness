@@ -1,0 +1,927 @@
+/**
+ * Standalone relay process: device directory, one-time tickets, sign-in,
+ * forwarding, limits, and heartbeat.
+ *
+ * The relay is a plain class with `listen`/`close`; it imports no Cordis or
+ * harness service. It sees device ids, connection times, and encrypted frame
+ * sizes only. Logs carry ids, times, sizes, and event codes, never payloads,
+ * tickets, or signatures.
+ *
+ * @module @deepseek-ai/dsh-api-relay/server
+ */
+
+import { createHash, randomBytes } from 'node:crypto'
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
+import { dirname, basename } from 'node:path'
+import { WebSocket, WebSocketServer } from 'ws'
+import { safeEqualToken, verifyWithIdentity } from './crypto.ts'
+import {
+  decodeBase64Url,
+  encodeRelayFrame,
+  FAILED_SIGNIN_WINDOW_MS,
+  HEARTBEAT_INTERVAL_MS,
+  IDLE_TIMEOUT_MS,
+  isBase64Url,
+  isDeviceId,
+  MAX_DEVICE_LIST,
+  MAX_DEVICE_NAME_LENGTH,
+  MAX_DEVICES,
+  MAX_FAILED_SIGNINS_PER_MINUTE,
+  MAX_FRAME_BYTES,
+  MAX_PENDING_BYTES_PER_DEVICE,
+  MAX_PENDING_TICKETS,
+  parseClientFrame,
+  RelayProtocolError,
+  SIGNIN_TIMEOUT_MS,
+  TICKET_TTL_MS,
+  type RelayClientFrame,
+  type RelayDeviceSummary,
+  type RelayLogEntry,
+  type RelayRole,
+  type RelayServerFrame,
+} from './protocol.ts'
+
+/** One device in the relay state file. */
+export interface RelayDeviceRecord {
+  readonly deviceId: string
+  readonly name: string
+  readonly role: RelayRole
+  readonly ed25519Public: string
+  readonly inviter?: string
+  readonly addedAt: number
+}
+
+/** One pending first-contact ticket; only the hash is stored. */
+export interface RelayTicketRecord {
+  readonly hash: string
+  readonly deviceId: string
+  readonly name: string
+  readonly ed25519Public: string
+  readonly inviter: string
+  readonly expiresAt: number
+}
+
+/** Complete relay state persisted in one JSON file. */
+export interface RelayState {
+  readonly version: 1
+  readonly devices: readonly RelayDeviceRecord[]
+  readonly tickets: readonly RelayTicketRecord[]
+}
+
+/** Input for adding an owner locally. */
+export interface AddOwnerInput {
+  readonly deviceId: string
+  readonly name: string
+  readonly ed25519Public: string
+}
+
+/** Timing and limit overrides; defaults are the protocol constants. */
+export interface RelayServerTiming {
+  readonly heartbeatIntervalMs?: number
+  readonly idleTimeoutMs?: number
+  readonly signinTimeoutMs?: number
+  readonly ticketTtlMs?: number
+  readonly failedSigninWindowMs?: number
+  readonly maxFailedSignins?: number
+  readonly maxPendingBytes?: number
+  readonly maxFrameBytes?: number
+}
+
+/** Relay server options. */
+export type { RelayLogEntry }
+
+/** Relay server options. */
+export interface RelayServerOptions extends RelayServerTiming {
+  /** Path of the single JSON state file. */
+  readonly statePath: string
+  /** Bind host; default `127.0.0.1`. */
+  readonly host?: string
+  /** Bind port; default `0` (ephemeral). */
+  readonly port?: number
+  /** Public host used in the sign-in transcript; defaults to the bound address. */
+  readonly relayHost?: string
+  /** Trust `CF-Connecting-IP` for the client address; default false. */
+  readonly trustProxy?: boolean
+  /** Structured log sink; default discards records. */
+  readonly log?: (entry: RelayLogEntry) => void
+  /** Clock; default `Date.now`. */
+  readonly now?: () => number
+  /** Watch the state file for local CLI changes; default true. */
+  readonly watchState?: boolean
+}
+
+/** Bound address of a listening relay. */
+export interface RelayAddress {
+  readonly host: string
+  readonly port: number
+  readonly relayHost: string
+}
+
+interface Connection {
+  readonly id: number
+  readonly ws: WebSocket
+  readonly address: string
+  readonly challenge: string
+  signedIn: boolean
+  deviceId?: string | undefined
+  role?: RelayRole | undefined
+  inviter?: string | undefined
+  ed25519Public?: string | undefined
+  lastActivity: number
+  pendingBytes: number
+  signinTimer?: NodeJS.Timeout | undefined
+  heartbeatTimer?: NodeJS.Timeout | undefined
+  closed: boolean
+  finalized: boolean
+}
+
+const EMPTY_STATE: RelayState = { version: 1, devices: [], tickets: [] }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function stateError(path: string, detail: string): Error {
+  return new Error(`relay state ${path}: ${detail}`)
+}
+
+function parseDeviceRecord(value: unknown, path: string): RelayDeviceRecord {
+  if (!isRecord(value)) throw stateError(path, 'device must be an object')
+  const allowed = new Set(['deviceId', 'name', 'role', 'ed25519Public', 'inviter', 'addedAt'])
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) throw stateError(path, `device has unknown field ${key}`)
+  }
+  if (!isDeviceId(value.deviceId)) throw stateError(path, 'device has an invalid deviceId')
+  if (typeof value.name !== 'string' || value.name.length === 0 || value.name.length > MAX_DEVICE_NAME_LENGTH) {
+    throw stateError(path, 'device has an invalid name')
+  }
+  if (value.role !== 'owner' && value.role !== 'node') throw stateError(path, 'device has an invalid role')
+  if (!isBase64Url(value.ed25519Public, 32)) throw stateError(path, 'device has an invalid ed25519Public')
+  if (typeof value.addedAt !== 'number' || !Number.isSafeInteger(value.addedAt)) {
+    throw stateError(path, 'device has an invalid addedAt')
+  }
+  if (value.inviter !== undefined && !isDeviceId(value.inviter)) throw stateError(path, 'device has an invalid inviter')
+  if (value.role === 'node' && value.inviter === undefined) throw stateError(path, 'node device is missing inviter')
+  if (value.role === 'owner' && value.inviter !== undefined) throw stateError(path, 'owner device must not have inviter')
+  return value.inviter === undefined
+    ? { deviceId: value.deviceId, name: value.name, role: value.role, ed25519Public: value.ed25519Public, addedAt: value.addedAt }
+    : {
+      deviceId: value.deviceId,
+      name: value.name,
+      role: value.role,
+      ed25519Public: value.ed25519Public,
+      inviter: value.inviter,
+      addedAt: value.addedAt,
+    }
+}
+
+function parseTicketRecord(value: unknown, path: string): RelayTicketRecord {
+  if (!isRecord(value)) throw stateError(path, 'ticket must be an object')
+  const allowed = new Set(['hash', 'deviceId', 'name', 'ed25519Public', 'inviter', 'expiresAt'])
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) throw stateError(path, `ticket has unknown field ${key}`)
+  }
+  if (!isBase64Url(value.hash, 32)) throw stateError(path, 'ticket has an invalid hash')
+  if (!isDeviceId(value.deviceId)) throw stateError(path, 'ticket has an invalid deviceId')
+  if (typeof value.name !== 'string' || value.name.length === 0 || value.name.length > MAX_DEVICE_NAME_LENGTH) {
+    throw stateError(path, 'ticket has an invalid name')
+  }
+  if (!isBase64Url(value.ed25519Public, 32)) throw stateError(path, 'ticket has an invalid ed25519Public')
+  if (!isDeviceId(value.inviter)) throw stateError(path, 'ticket has an invalid inviter')
+  if (typeof value.expiresAt !== 'number' || !Number.isSafeInteger(value.expiresAt)) {
+    throw stateError(path, 'ticket has an invalid expiresAt')
+  }
+  return {
+    hash: value.hash,
+    deviceId: value.deviceId,
+    name: value.name,
+    ed25519Public: value.ed25519Public,
+    inviter: value.inviter,
+    expiresAt: value.expiresAt,
+  }
+}
+
+/**
+ * Read and validate the relay state file.
+ * @param path - state JSON path.
+ * @returns the validated state, or an empty state when the file is absent.
+ * @throws when the file exists but is malformed.
+ */
+export function readRelayState(path: string): RelayState {
+  let raw: string
+  try {
+    raw = readFileSync(path, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return EMPTY_STATE
+    throw error
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw stateError(path, 'is not valid JSON')
+  }
+  if (!isRecord(parsed) || parsed.version !== 1) throw stateError(path, 'must declare version: 1')
+  if (!Array.isArray(parsed.devices) || parsed.devices.length > MAX_DEVICES) throw stateError(path, 'devices is invalid')
+  if (!Array.isArray(parsed.tickets) || parsed.tickets.length > MAX_PENDING_TICKETS) throw stateError(path, 'tickets is invalid')
+  const devices = parsed.devices.map(device => parseDeviceRecord(device, path))
+  const tickets = parsed.tickets.map(ticket => parseTicketRecord(ticket, path))
+  const ids = new Set<string>()
+  for (const device of devices) {
+    if (ids.has(device.deviceId)) throw stateError(path, `duplicate device ${device.deviceId}`)
+    ids.add(device.deviceId)
+  }
+  return { version: 1, devices, tickets }
+}
+
+/**
+ * Write the relay state atomically with owner-only permissions.
+ * @param path - state JSON path.
+ * @param state - complete next state.
+ */
+export function writeRelayState(path: string, state: RelayState): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+  const temp = `${path}.${randomBytes(6).toString('hex')}.tmp`
+  try {
+    writeFileSync(temp, `${JSON.stringify(state, undefined, 2)}\n`, { mode: 0o600, flag: 'wx' })
+    renameSync(temp, path)
+    try { chmodSync(path, 0o600) } catch { /* best effort on platforms without POSIX modes */ }
+  } catch (error) {
+    try { rmSync(temp, { force: true }) } catch { /* temp cleanup is best effort */ }
+    throw error
+  }
+}
+
+function validateOwnerInput(input: AddOwnerInput): void {
+  if (!isDeviceId(input.deviceId)) throw new Error('owner deviceId is invalid')
+  if (input.name.length === 0 || input.name.length > MAX_DEVICE_NAME_LENGTH) throw new Error('owner name is invalid')
+  if (!isBase64Url(input.ed25519Public, 32)) throw new Error('owner ed25519Public is invalid')
+}
+
+/**
+ * Add or update an owner in the state file. This is the only owner-addition path.
+ * @param path - state JSON path.
+ * @param input - owner device id, name, and Ed25519 public key.
+ * @returns the stored owner record.
+ */
+export function addOwner(path: string, input: AddOwnerInput): RelayDeviceRecord {
+  validateOwnerInput(input)
+  const state = readRelayState(path)
+  const existing = state.devices.find(device => device.deviceId === input.deviceId)
+  if (existing !== undefined) {
+    if (existing.role !== 'owner') throw new Error(`device ${input.deviceId} is not an owner`)
+    if (!safeEqualToken(existing.ed25519Public, input.ed25519Public)) {
+      throw new Error(`owner ${input.deviceId} already exists with a different key`)
+    }
+    const updated: RelayDeviceRecord = { ...existing, name: input.name }
+    writeRelayState(path, {
+      ...state,
+      devices: state.devices.map(device => device.deviceId === input.deviceId ? updated : device),
+    })
+    return updated
+  }
+  if (state.devices.length >= MAX_DEVICES) throw new Error('device list is full')
+  const record: RelayDeviceRecord = {
+    deviceId: input.deviceId,
+    name: input.name,
+    role: 'owner',
+    ed25519Public: input.ed25519Public,
+    addedAt: Date.now(),
+  }
+  writeRelayState(path, { ...state, devices: [...state.devices, record] })
+  return record
+}
+
+/**
+ * Remove a device and its dependent nodes and tickets from the state file.
+ * @param path - state JSON path.
+ * @param deviceId - device to remove.
+ * @returns ids removed, including cascaded nodes.
+ */
+export function removeDeviceFromState(path: string, deviceId: string): readonly string[] {
+  if (!isDeviceId(deviceId)) throw new Error('deviceId is invalid')
+  const state = readRelayState(path)
+  const target = state.devices.find(device => device.deviceId === deviceId)
+  if (target === undefined) return []
+  const removed = new Set<string>([deviceId])
+  if (target.role === 'owner') {
+    for (const device of state.devices) {
+      if (device.inviter === deviceId) removed.add(device.deviceId)
+    }
+  }
+  const devices = state.devices.filter(device => !removed.has(device.deviceId))
+  const tickets = state.tickets.filter(ticket => !removed.has(ticket.deviceId) && !removed.has(ticket.inviter))
+  writeRelayState(path, { ...state, devices, tickets })
+  return [...removed]
+}
+
+/**
+ * List devices from the state file.
+ * @param path - state JSON path.
+ * @returns stored device records.
+ */
+export function listDevices(path: string): readonly RelayDeviceRecord[] {
+  return readRelayState(path).devices
+}
+
+function ticketHash(ticket: string): string {
+  return createHash('sha256').update(ticket, 'utf8').digest('base64url')
+}
+
+function mayContact(sender: RelayDeviceRecord, target: RelayDeviceRecord): boolean {
+  if (sender.role === 'owner') {
+    if (target.role === 'owner') return true
+    return target.inviter === sender.deviceId
+  }
+  if (target.role !== 'owner') return false
+  return sender.inviter === target.deviceId
+}
+
+function summaryOf(device: RelayDeviceRecord): RelayDeviceSummary {
+  return device.inviter === undefined
+    ? { deviceId: device.deviceId, name: device.name, role: device.role }
+    : { deviceId: device.deviceId, name: device.name, role: device.role, inviter: device.inviter }
+}
+
+function firstHeader(value: string | readonly string[] | undefined): string | undefined {
+  if (typeof value === 'string') return value.trim()
+  if (Array.isArray(value)) {
+    const first: unknown = value[0]
+    return typeof first === 'string' ? first.trim() : undefined
+  }
+  return undefined
+}
+
+/**
+ * The relay server. Construct, call `listen`, and call `close` to stop.
+ */
+export class RelayServer {
+  private readonly options: RelayServerOptions
+  private readonly statePath: string
+  private readonly log: (entry: RelayLogEntry) => void
+  private readonly now: () => number
+  private readonly heartbeatIntervalMs: number
+  private readonly idleTimeoutMs: number
+  private readonly signinTimeoutMs: number
+  private readonly ticketTtlMs: number
+  private readonly failedSigninWindowMs: number
+  private readonly maxFailedSignins: number
+  private readonly maxPendingBytes: number
+  private readonly maxFrameBytes: number
+  private state: RelayState
+  private wss: WebSocketServer | undefined
+  private watcher: FSWatcher | undefined
+  private readonly connections = new Map<string, Connection>()
+  private readonly allConnections = new Set<Connection>()
+  private readonly failures = new Map<string, number[]>()
+  private nextConnectionId = 1
+  private bound: RelayAddress | undefined
+  private closing = false
+
+  /**
+   * @param options - state path, bind address, relay host, and timing overrides.
+   */
+  constructor(options: RelayServerOptions) {
+    this.options = options
+    this.statePath = options.statePath
+    this.log = options.log ?? (() => { /* logging is opt-in */ })
+    this.now = options.now ?? Date.now
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS
+    this.idleTimeoutMs = options.idleTimeoutMs ?? IDLE_TIMEOUT_MS
+    this.signinTimeoutMs = options.signinTimeoutMs ?? SIGNIN_TIMEOUT_MS
+    this.ticketTtlMs = options.ticketTtlMs ?? TICKET_TTL_MS
+    this.failedSigninWindowMs = options.failedSigninWindowMs ?? FAILED_SIGNIN_WINDOW_MS
+    this.maxFailedSignins = options.maxFailedSignins ?? MAX_FAILED_SIGNINS_PER_MINUTE
+    this.maxPendingBytes = options.maxPendingBytes ?? MAX_PENDING_BYTES_PER_DEVICE
+    this.maxFrameBytes = options.maxFrameBytes ?? MAX_FRAME_BYTES
+    this.state = readRelayState(this.statePath)
+  }
+
+  /** Bound address after `listen`; undefined before listening or after close. */
+  get address(): RelayAddress | undefined {
+    return this.bound
+  }
+
+  /**
+   * Current device records.
+   * @returns the stored device records.
+   */
+  devices(): readonly RelayDeviceRecord[] {
+    return this.state.devices
+  }
+
+  /**
+   * Add an owner locally and persist the state file.
+   * @param input - owner device id, name, and Ed25519 public key.
+   * @returns the stored owner record.
+   */
+  addOwner(input: AddOwnerInput): RelayDeviceRecord {
+    const record = addOwner(this.statePath, input)
+    this.reloadState()
+    return record
+  }
+
+  /**
+   * Remove a device locally, persist the state file, and drop its connection at once.
+   * @param deviceId - device to remove.
+   * @returns ids removed, including cascaded nodes.
+   */
+  removeDevice(deviceId: string): readonly string[] {
+    const removed = removeDeviceFromState(this.statePath, deviceId)
+    this.reloadState()
+    return removed
+  }
+
+  /**
+   * Start listening for device WebSocket connections.
+   * @returns the bound address and public relay host.
+   */
+  async listen(): Promise<RelayAddress> {
+    if (this.wss !== undefined) throw new Error('relay server is already listening')
+    const host = this.options.host ?? '127.0.0.1'
+    const port = this.options.port ?? 0
+    const wss = new WebSocketServer({
+      host,
+      port,
+      maxPayload: this.maxFrameBytes,
+      perMessageDeflate: false,
+      clientTracking: false,
+    })
+    this.wss = wss
+    wss.on('connection', (ws, request) => { this.onConnection(ws, request) })
+    wss.on('error', (error) => {
+      this.log({ at: this.now(), event: 'server-error', code: error.name })
+    })
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: Error): void => {
+        wss.off('listening', onListening)
+        reject(error)
+      }
+      const onListening = (): void => {
+        wss.off('error', onError)
+        resolve()
+      }
+      wss.once('error', onError)
+      wss.once('listening', onListening)
+    })
+    const raw = wss.address()
+    if (raw === null || typeof raw === 'string') throw new Error('relay server has no TCP address')
+    const boundHost = raw.address === '::' || raw.address === '0.0.0.0' ? '127.0.0.1' : raw.address
+    const hostForUrl = boundHost.includes(':') ? `[${boundHost}]` : boundHost
+    const relayHost = this.options.relayHost ?? `${hostForUrl}:${String(raw.port)}`
+    this.bound = { host: raw.address, port: raw.port, relayHost }
+    if (this.options.watchState !== false) this.watchState()
+    this.log({ at: this.now(), event: 'listening' })
+    return this.bound
+  }
+
+  /** Stop listening, close every connection, and release timers and watchers. */
+  async close(): Promise<void> {
+    if (this.closing) return
+    this.closing = true
+    this.watcher?.close()
+    this.watcher = undefined
+    for (const conn of [...this.allConnections]) {
+      this.finalizeConnection(conn, 'server-close')
+      try { conn.ws.terminate() } catch { /* socket already closed */ }
+    }
+    const wss = this.wss
+    this.wss = undefined
+    this.bound = undefined
+    if (wss !== undefined) {
+      await new Promise<void>((resolve) => { wss.close(() => { resolve() }) })
+    }
+  }
+
+  private watchState(): void {
+    try {
+      const dir = dirname(this.statePath)
+      const name = basename(this.statePath)
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+      this.watcher = watch(dir, (_event, filename) => {
+        if (filename !== null && filename !== name) return
+        try {
+          this.reloadState()
+        } catch (error) {
+          this.log({ at: this.now(), event: 'state-reload-failed', code: error instanceof Error ? error.name : 'error' })
+        }
+      })
+      this.watcher.on('error', () => { /* watcher errors are non-fatal; sign-in reloads state */ })
+    } catch {
+      // Watching is best effort; sign-in still reloads the state file.
+    }
+  }
+
+  private reloadState(): void {
+    const next = readRelayState(this.statePath)
+    this.state = next
+    const byId = new Map(next.devices.map(device => [device.deviceId, device]))
+    for (const conn of [...this.allConnections]) {
+      if (!conn.signedIn || conn.deviceId === undefined) continue
+      const device = byId.get(conn.deviceId)
+      if (device === undefined || device.role !== conn.role || device.inviter !== conn.inviter
+        || conn.ed25519Public === undefined || !safeEqualToken(device.ed25519Public, conn.ed25519Public)) {
+        this.dropConnection(conn, 'removed')
+      }
+    }
+  }
+
+  private onConnection(
+    ws: WebSocket,
+    request: {
+      readonly socket: { readonly remoteAddress?: string | undefined }
+      readonly headers: Record<string, string | string[] | undefined>
+    },
+  ): void {
+    if (this.closing) {
+      ws.terminate()
+      return
+    }
+    const socketAddress = request.socket.remoteAddress ?? 'unknown'
+    const forwarded = this.options.trustProxy === true ? firstHeader(request.headers['cf-connecting-ip']) : undefined
+    const address = forwarded !== undefined && forwarded.length > 0 && forwarded.length <= 64 ? forwarded : socketAddress
+    const challenge = randomBytes(32).toString('base64url')
+    const conn: Connection = {
+      id: this.nextConnectionId,
+      ws,
+      address,
+      challenge,
+      signedIn: false,
+      lastActivity: this.now(),
+      pendingBytes: 0,
+      closed: false,
+      finalized: false,
+    }
+    this.nextConnectionId += 1
+    this.allConnections.add(conn)
+    conn.signinTimer = setTimeout(() => {
+      this.dropConnection(conn, 'signin-timeout')
+    }, this.signinTimeoutMs)
+    conn.signinTimer.unref()
+    ws.on('message', (data, isBinary) => { this.onMessage(conn, data, isBinary) })
+    ws.on('close', () => { this.finalizeConnection(conn, 'closed') })
+    ws.on('error', () => { this.finalizeConnection(conn, 'socket-error') })
+    this.send(conn, { type: 'challenge', challenge })
+  }
+
+  private onMessage(conn: Connection, data: WebSocket.RawData, isBinary: boolean): void {
+    if (conn.closed) return
+    if (isBinary) {
+      this.dropConnection(conn, 'protocol-error')
+      return
+    }
+    const text = typeof data === 'string'
+      ? data
+      : Array.isArray(data)
+        ? Buffer.concat(data).toString('utf8')
+        : data instanceof ArrayBuffer
+          ? Buffer.from(data).toString('utf8')
+          : data.toString('utf8')
+    if (Buffer.byteLength(text, 'utf8') > this.maxFrameBytes) {
+      this.dropConnection(conn, 'frame-too-large')
+      return
+    }
+    let frame: RelayClientFrame
+    try {
+      frame = parseClientFrame(text)
+    } catch (error) {
+      if (!conn.signedIn) this.recordFailure(conn.address)
+      this.dropConnection(conn, error instanceof RelayProtocolError ? error.code : 'protocol-error')
+      return
+    }
+    conn.lastActivity = this.now()
+    if (!conn.signedIn) {
+      if (frame.type !== 'signin') {
+        this.dropConnection(conn, 'not-signed-in')
+        return
+      }
+      this.handleSignin(conn, frame)
+      return
+    }
+    this.handleSignedIn(conn, frame)
+  }
+
+  private handleSignin(conn: Connection, frame: Extract<RelayClientFrame, { type: 'signin' }>): void {
+    if (this.isRateLimited(conn.address)) {
+      this.sendError(conn, 'rate-limited', 'too many failed sign-ins')
+      this.dropConnection(conn, 'rate-limited')
+      return
+    }
+    try {
+      this.reloadState()
+    } catch {
+      this.sendError(conn, 'unavailable', 'relay state is unavailable')
+      this.dropConnection(conn, 'state-error')
+      return
+    }
+    const relayHost = this.bound?.relayHost ?? this.options.relayHost ?? ''
+    const transcript = `enpoi-relay:v1:${relayHost}:${conn.challenge}:${frame.deviceId}`
+    if (!verifyWithIdentity(frame.ed25519Public, transcript, frame.signature)) {
+      this.failSignin(conn, frame.deviceId, 'unauthorized')
+      return
+    }
+    let device = this.state.devices.find(entry => entry.deviceId === frame.deviceId)
+    if (device !== undefined) {
+      if (!safeEqualToken(device.ed25519Public, frame.ed25519Public)) {
+        this.failSignin(conn, frame.deviceId, 'unauthorized')
+        return
+      }
+    } else {
+      const redeemed = this.redeemTicket(frame)
+      if (redeemed === undefined) {
+        this.failSignin(conn, frame.deviceId, 'ticket-invalid')
+        return
+      }
+      device = redeemed
+    }
+    const previous = this.connections.get(device.deviceId)
+    if (previous !== undefined && previous !== conn) {
+      this.sendError(previous, 'replaced', 'another connection signed in with this device key')
+      this.dropConnection(previous, 'replaced')
+    }
+    conn.signedIn = true
+    conn.deviceId = device.deviceId
+    conn.role = device.role
+    conn.inviter = device.inviter
+    conn.ed25519Public = device.ed25519Public
+    if (conn.signinTimer !== undefined) {
+      clearTimeout(conn.signinTimer)
+      conn.signinTimer = undefined
+    }
+    this.connections.set(device.deviceId, conn)
+    this.send(conn, { type: 'welcome', deviceId: device.deviceId, role: device.role })
+    this.log({ at: this.now(), event: 'signin', deviceId: device.deviceId })
+    conn.heartbeatTimer = setInterval(() => { this.heartbeat(conn) }, this.heartbeatIntervalMs)
+    conn.heartbeatTimer.unref()
+  }
+
+  private redeemTicket(frame: Extract<RelayClientFrame, { type: 'signin' }>): RelayDeviceRecord | undefined {
+    if (frame.ticket === undefined) return undefined
+    const hash = ticketHash(frame.ticket)
+    const now = this.now()
+    const ticket = this.state.tickets.find(entry => safeEqualToken(entry.hash, hash))
+    if (ticket === undefined) return undefined
+    if (now > ticket.expiresAt) return undefined
+    if (ticket.deviceId !== frame.deviceId) return undefined
+    if (!safeEqualToken(ticket.ed25519Public, frame.ed25519Public)) return undefined
+    const inviter = this.state.devices.find(device => device.deviceId === ticket.inviter)
+    if (inviter === undefined || inviter.role !== 'owner') return undefined
+    if (this.state.devices.some(device => device.deviceId === frame.deviceId)) return undefined
+    if (this.state.devices.length >= MAX_DEVICES) return undefined
+    const record: RelayDeviceRecord = {
+      deviceId: frame.deviceId,
+      name: frame.name,
+      role: 'node',
+      ed25519Public: frame.ed25519Public,
+      inviter: inviter.deviceId,
+      addedAt: now,
+    }
+    const next: RelayState = {
+      version: 1,
+      devices: [...this.state.devices, record],
+      tickets: this.state.tickets.filter(entry => entry !== ticket),
+    }
+    writeRelayState(this.statePath, next)
+    this.state = next
+    this.log({ at: now, event: 'device-added', deviceId: record.deviceId, peerId: inviter.deviceId })
+    return record
+  }
+
+  private failSignin(conn: Connection, deviceId: string, code: string): void {
+    this.recordFailure(conn.address)
+    this.log({ at: this.now(), event: 'signin-failed', deviceId, code })
+    this.sendError(conn, code, 'sign-in refused')
+    this.dropConnection(conn, code)
+  }
+
+  private isRateLimited(address: string): boolean {
+    const now = this.now()
+    const recent = (this.failures.get(address) ?? []).filter(at => now - at < this.failedSigninWindowMs)
+    if (recent.length === 0) this.failures.delete(address)
+    else this.failures.set(address, recent)
+    return recent.length >= this.maxFailedSignins
+  }
+
+  private recordFailure(address: string): void {
+    const now = this.now()
+    const recent = (this.failures.get(address) ?? []).filter(at => now - at < this.failedSigninWindowMs)
+    recent.push(now)
+    this.failures.set(address, recent)
+  }
+
+  private handleSignedIn(conn: Connection, frame: RelayClientFrame): void {
+    if (conn.deviceId === undefined || conn.role === undefined) {
+      this.dropConnection(conn, 'protocol-error')
+      return
+    }
+    const sender = this.state.devices.find(device => device.deviceId === conn.deviceId)
+    if (sender === undefined) {
+      this.dropConnection(conn, 'removed')
+      return
+    }
+    switch (frame.type) {
+      case 'send': {
+        const target = this.state.devices.find(device => device.deviceId === frame.to)
+        if (target === undefined) {
+          this.sendError(conn, 'unknown-device', 'target device is not registered', frame.to)
+          return
+        }
+        if (!mayContact(sender, target)) {
+          this.log({ at: this.now(), event: 'forbidden', deviceId: sender.deviceId, peerId: target.deviceId })
+          this.sendError(conn, 'forbidden', 'devices may not contact each other', frame.to)
+          return
+        }
+        const destination = this.connections.get(target.deviceId)
+        if (destination === undefined || !destination.signedIn) {
+          this.sendError(conn, 'peer-offline', 'target device is not connected', frame.to)
+          return
+        }
+        const bytes = decodeBase64Url(frame.payload, 'send.payload', this.maxFrameBytes).byteLength
+        this.send(destination, { type: 'recv', from: sender.deviceId, payload: frame.payload })
+        this.log({ at: this.now(), event: 'forward', deviceId: sender.deviceId, peerId: target.deviceId, bytes })
+        return
+      }
+      case 'ping':
+        this.send(conn, { type: 'pong' })
+        return
+      case 'pong':
+        return
+      case 'ticket.create': {
+        if (sender.role !== 'owner') {
+          this.sendError(conn, 'forbidden', 'only an owner may create a ticket')
+          return
+        }
+        if (this.state.devices.some(device => device.deviceId === frame.deviceId)) {
+          this.sendError(conn, 'already-exists', 'device is already registered')
+          return
+        }
+        const now = this.now()
+        const ticket = randomBytes(32).toString('base64url')
+        const record: RelayTicketRecord = {
+          hash: ticketHash(ticket),
+          deviceId: frame.deviceId,
+          name: frame.name,
+          ed25519Public: frame.ed25519Public,
+          inviter: sender.deviceId,
+          expiresAt: now + this.ticketTtlMs,
+        }
+        const tickets = [...this.state.tickets.filter(entry => entry.expiresAt > now), record]
+        if (tickets.length > MAX_PENDING_TICKETS) {
+          this.sendError(conn, 'unavailable', 'too many pending tickets')
+          return
+        }
+        const next: RelayState = { version: 1, devices: this.state.devices, tickets }
+        writeRelayState(this.statePath, next)
+        this.state = next
+        this.send(conn, { type: 'ticket', ticket, expiresAt: record.expiresAt })
+        this.log({ at: now, event: 'ticket-created', deviceId: frame.deviceId, peerId: sender.deviceId })
+        return
+      }
+      case 'device.add': {
+        if (sender.role !== 'owner') {
+          this.sendError(conn, 'forbidden', 'only an owner may add a node')
+          return
+        }
+        if (this.state.devices.some(device => device.deviceId === frame.deviceId)) {
+          this.sendError(conn, 'already-exists', 'device is already registered')
+          return
+        }
+        if (this.state.devices.length >= MAX_DEVICES) {
+          this.sendError(conn, 'unavailable', 'device list is full')
+          return
+        }
+        const record: RelayDeviceRecord = {
+          deviceId: frame.deviceId,
+          name: frame.name,
+          role: 'node',
+          ed25519Public: frame.ed25519Public,
+          inviter: sender.deviceId,
+          addedAt: this.now(),
+        }
+        const next: RelayState = { version: 1, devices: [...this.state.devices, record], tickets: this.state.tickets }
+        writeRelayState(this.statePath, next)
+        this.state = next
+        this.send(conn, { type: 'device-added', deviceId: record.deviceId })
+        this.log({ at: this.now(), event: 'device-added', deviceId: record.deviceId, peerId: sender.deviceId })
+        return
+      }
+      case 'device.remove': {
+        if (sender.role !== 'owner') {
+          this.sendError(conn, 'forbidden', 'only an owner may remove a node')
+          return
+        }
+        const target = this.state.devices.find(device => device.deviceId === frame.deviceId)
+        if (target === undefined) {
+          this.sendError(conn, 'unknown-device', 'target device is not registered')
+          return
+        }
+        if (target.role !== 'node' || target.inviter !== sender.deviceId) {
+          this.sendError(conn, 'forbidden', 'an owner may remove only its own nodes')
+          return
+        }
+        const next: RelayState = {
+          version: 1,
+          devices: this.state.devices.filter(device => device.deviceId !== target.deviceId),
+          tickets: this.state.tickets.filter(ticket => ticket.deviceId !== target.deviceId),
+        }
+        writeRelayState(this.statePath, next)
+        this.state = next
+        const destination = this.connections.get(target.deviceId)
+        if (destination !== undefined) {
+          this.sendError(destination, 'removed', 'device was removed')
+          this.dropConnection(destination, 'removed')
+        }
+        this.send(conn, { type: 'device-removed', deviceId: target.deviceId })
+        this.log({ at: this.now(), event: 'device-removed', deviceId: target.deviceId, peerId: sender.deviceId })
+        return
+      }
+      case 'device.list': {
+        if (sender.role !== 'owner') {
+          this.sendError(conn, 'forbidden', 'only an owner may list devices')
+          return
+        }
+        const devices = this.state.devices.slice(0, MAX_DEVICE_LIST).map(summaryOf)
+        this.send(conn, { type: 'devices', devices })
+        return
+      }
+      case 'signin':
+        this.dropConnection(conn, 'protocol-error')
+        return
+    }
+  }
+
+  private heartbeat(conn: Connection): void {
+    if (conn.closed) return
+    if (this.now() - conn.lastActivity > this.idleTimeoutMs) {
+      this.dropConnection(conn, 'idle-timeout')
+      return
+    }
+    this.send(conn, { type: 'ping' })
+  }
+
+  private send(conn: Connection, frame: RelayServerFrame): void {
+    if (conn.closed || conn.ws.readyState !== WebSocket.OPEN) return
+    const text = encodeRelayFrame(frame)
+    const bytes = Buffer.byteLength(text, 'utf8')
+    if (bytes > this.maxFrameBytes) {
+      this.dropConnection(conn, 'frame-too-large')
+      return
+    }
+    if (conn.pendingBytes + bytes > this.maxPendingBytes) {
+      this.dropConnection(conn, 'buffer-limit')
+      return
+    }
+    conn.pendingBytes += bytes
+    try {
+      conn.ws.send(text, (error: Error | null | undefined) => {
+        conn.pendingBytes = Math.max(0, conn.pendingBytes - bytes)
+        if (error !== undefined && error !== null) this.dropConnection(conn, 'send-failed')
+      })
+    } catch {
+      conn.pendingBytes = Math.max(0, conn.pendingBytes - bytes)
+      this.dropConnection(conn, 'send-failed')
+    }
+  }
+
+  private sendError(conn: Connection, code: string, message: string, to?: string): void {
+    this.send(conn, to === undefined ? { type: 'error', code, message } : { type: 'error', code, message, to })
+  }
+
+  private dropConnection(conn: Connection, reason: string): void {
+    if (conn.closed) return
+    this.finalizeConnection(conn, reason)
+    try { conn.ws.close(4001, reason.slice(0, 120)) } catch { /* socket already closed */ }
+    const timer = setTimeout(() => {
+      try { conn.ws.terminate() } catch { /* socket already closed */ }
+    }, 250)
+    timer.unref()
+  }
+
+  private finalizeConnection(conn: Connection, reason: string): void {
+    if (conn.finalized) return
+    conn.finalized = true
+    conn.closed = true
+    if (conn.signinTimer !== undefined) {
+      clearTimeout(conn.signinTimer)
+      conn.signinTimer = undefined
+    }
+    if (conn.heartbeatTimer !== undefined) {
+      clearInterval(conn.heartbeatTimer)
+      conn.heartbeatTimer = undefined
+    }
+    this.allConnections.delete(conn)
+    if (conn.deviceId !== undefined && this.connections.get(conn.deviceId) === conn) {
+      this.connections.delete(conn.deviceId)
+    }
+    this.log({ at: this.now(), event: 'disconnect', ...(conn.deviceId === undefined ? {} : { deviceId: conn.deviceId }), code: reason })
+  }
+}
+
+/**
+ * Create a relay server.
+ * @param options - state path, bind address, relay host, and timing overrides.
+ * @returns a server ready for `listen`.
+ */
+export function createRelayServer(options: RelayServerOptions): RelayServer {
+  return new RelayServer(options)
+}

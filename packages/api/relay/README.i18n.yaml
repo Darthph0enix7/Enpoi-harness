@@ -1,0 +1,40 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/api/relay/README.md
+/:
+  en: 6124bf06bd7402d2
+  zh: b1d7b4abfd0f1702
+/deepseek-ai-dsh-api-relay:
+  en: bec8bedbf0fd365e
+  zh: 784cc98699901e3e
+/deepseek-ai-dsh-api-relay/summary:
+  en: c33a6e280c07efa7
+  zh: 629b7a9166b0163f
+/deepseek-ai-dsh-api-relay/table-of-contents:
+  en: fae2f9e886c2299b
+  zh: 4b5a0a957fad3feb
+/deepseek-ai-dsh-api-relay/use-this-package:
+  en: e632a260bf420f70
+  zh: 601051cbfcbb6239
+/deepseek-ai-dsh-api-relay/relay-server:
+  en: 39682c084bea37aa
+  zh: 64187b3ee85c0581
+/deepseek-ai-dsh-api-relay/encrypted-link:
+  en: 6a961eab1cfc6e6e
+  zh: bbbe063de60e211f
+/deepseek-ai-dsh-api-relay/carrier:
+  en: a07d14061b63e83a
+  zh: 5236088aa0bd729a
+/deepseek-ai-dsh-api-relay/model-experience:
+  en: 33b8f5a7416b3df4
+  zh: 2f4f83023602e6c8
+/deepseek-ai-dsh-api-relay/model-experience/kv-cache-effect:
+  en: 7f12ca92e7722f98
+  zh: a3ff730b88e2eae9
+/deepseek-ai-dsh-api-relay/known-limitations-and-deferred-work:
+  en: e9ed2671c481eb0b
+  zh: c4068e27fb862a0a
+/deepseek-ai-dsh-api-relay/known-limitations-and-deferred-work/dev-note:
+  en: b7ec6ae2e3001f96
+  zh: 044b09d7221d69a3
