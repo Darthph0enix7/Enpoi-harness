@@ -432,6 +432,7 @@ export class StickAccessClient {
   private handleMessage(link: SecureLink, message: AccessMessage): void {
     switch (message.type) {
       case 'waiting':
+        if (this.currentLink !== link) return
         this.setState('waiting')
         return
       case 'refused':
@@ -451,7 +452,8 @@ export class StickAccessClient {
         return
       case 'approved': {
         const invite = this.invite
-        if (invite === undefined) return
+        // Only an end of access still counts once the link has closed.
+        if (invite === undefined || this.currentLink !== link) return
         try {
           const grant = verifyGrant(message.grant, invite.owner.ed25519, {
             stickId: this.identity.deviceId,

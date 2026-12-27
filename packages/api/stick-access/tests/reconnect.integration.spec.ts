@@ -52,6 +52,21 @@ describe('revoking and reconnecting', () => {
     expect(t.owner.listPending()).toHaveLength(0)
   })
 
+  it('ignores an approval that arrives after its connection closed', async () => {
+    const t = await setup()
+    const grant = await t.owner.approve(t.identity.deviceId, { linkId: t.pending.linkId })
+    await waitForStickState(t.stick, 'approved')
+    const link = t.stick.link!
+    t.owner.stop()
+    await waitForStickState(t.stick, 'disconnected')
+    const attached = t.receiver.attached.length
+    const late = t.stick as unknown as { handleMessage(from: typeof link, message: unknown): void }
+    late.handleMessage(link, { type: 'approved', grant })
+    expect(t.stick.status().state).toBe('disconnected')
+    expect(t.stick.status().grant).toBeUndefined()
+    expect(t.receiver.attached.length).toBe(attached)
+  })
+
   it('attaches the receiver to the newest connection only', async () => {
     const t = await setup()
     await t.owner.approve(t.identity.deviceId, { linkId: t.pending.linkId })
