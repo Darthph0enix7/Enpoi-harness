@@ -99,6 +99,25 @@ describe('stickAccessStick Remote namespace', () => {
     expect(elapsed).toBeLessThan(500)
   })
 
+  it('rebuilds the client when the local web server appears', async () => {
+    const s = scope()
+    const owner = await makeOwnerHost(s)
+    await withTimeout(owner.service.owner.whenRelayReady(), 3000, 'owner relay ready')
+    const stick = makeStickHost(s, {
+      machineId: async () => ({ ok: true, machineId: 'machine-stick' }),
+      pcInfo: { pcName: 'Stick PC', system: 'Linux', user: 'tester', softwareVersion: '1.0' },
+    })
+    const card = await stick.owner.stickAccessStick.card()
+    const registered = await owner.owner.stickAccess.registerStick({ card, mode: 'ticket' })
+    const clients: Array<unknown> = []
+    stick.ctx.on('stick-access/client-changed', (client) => { clients.push(client) })
+    await stick.owner.stickAccessStick.importInvite(registered.invite ?? '')
+    expect(clients).toHaveLength(1)
+    stick.ctx.provide('webServer', { port: 4321, protocol: 'http:' } as never)
+    await waitFor(() => clients.length >= 2, 2000, 'client rebuilt for web server')
+    expect(clients[1]).not.toBe(clients[0])
+  })
+
   it('never writes a grant to the stick store', async () => {
     const s = scope()
     const owner = await makeOwnerHost(s)

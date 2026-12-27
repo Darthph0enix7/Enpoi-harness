@@ -66,8 +66,10 @@ describe('stickAccess Remote namespace', () => {
     const s = scope()
     const host = await makeOwnerHost(s, { relayUrl: '', settingsUrl: '' })
     expect(host.service.owner.relayActive).toBe(false)
+    expect(await host.owner.stickAccess.getRelayUrl()).toBe('')
     const status = await host.owner.stickAccess.setRelayUrl(host.relay.url)
     expect(status.relayUrl).toBe(host.relay.url)
+    expect(await host.owner.stickAccess.getRelayUrl()).toBe(host.relay.url)
     expect(status.relayActive).toBe(true)
     await withTimeout(host.service.owner.whenRelayReady(), 3000, 'relay ready after set')
     const cleared = await host.owner.stickAccess.setRelayUrl('')
@@ -92,6 +94,15 @@ describe('stickAccess Remote namespace', () => {
     host.ctx.emit('connections/status-changed', {} as never)
     await waitFor(() => host.service.owner.relayActive, 2000, 'relay restarted')
     await withTimeout(host.service.owner.whenRelayReady(), 3000, 'relay ready again')
+  })
+
+  it('blocks a stick through the Remote method', async () => {
+    const host = await readyOwner()
+    const stickIdentity = makeIdentity('stick')
+    await host.owner.stickAccess.registerStick({ card: stickCardOf(stickIdentity), mode: 'ticket' })
+    expect(await host.owner.stickAccess.listSticks()).toHaveLength(1)
+    await host.owner.stickAccess.block(stickIdentity.deviceId)
+    expect(await host.owner.stickAccess.listSticks()).toEqual([])
   })
 
   it('refuses a stale linkId and never approves another request', async () => {
