@@ -155,6 +155,22 @@ function parseHeader(header: Buffer, path: string): Buffer {
   return Buffer.from(header.subarray(9, 25))
 }
 
+function isAllZeros(fd: number, start: number, end: number): boolean {
+  if (start >= end) return true
+  const last = Buffer.allocUnsafe(1)
+  if (origFs.readSync(fd, last, 0, 1, end - 1) !== 1 || last[0] !== 0) return false
+  const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, end - start))
+  let pos = start
+  while (pos < end) {
+    const size = Math.min(chunk.length, end - pos)
+    const read = origFs.readSync(fd, chunk, 0, size, pos)
+    if (read < size) return false
+    for (let i = 0; i < size; i++) if (chunk[i] !== 0) return false
+    pos += size
+  }
+  return true
+}
+
 function scanIndex(fd: number, fileSize: number, path: string, cached?: FileIndex): FileIndex {
   if (fileSize === 0) return emptyIndex()
   if (fileSize < HEADER_SIZE) return emptyIndex(fileSize, 0)
@@ -162,6 +178,7 @@ function scanIndex(fd: number, fileSize: number, path: string, cached?: FileInde
   const headerRead = origFs.readSync(fd, header, 0, HEADER_SIZE, 0)
   if (headerRead < HEADER_SIZE) return emptyIndex(fileSize, 0)
   const fileId = parseHeader(header, path)
+  const tailZeroed = fileSize >= 16 && isAllZeros(fd, fileSize - 16, fileSize)
 
   let records: RecordEntry[]
   let plainSize: number
@@ -199,12 +216,34 @@ function scanIndex(fd: number, fileSize: number, path: string, cached?: FileInde
         tornOffset = pos
         break
       }
+      if (isAllZeros(fd, pos, fileSize)) {
+        tornOffset = pos
+        break
+      }
       throw formatFailure(path, `record ${index} has invalid length ${length}`)
     }
     const recordLength = RECORD_OVERHEAD + length
     if (pos + recordLength > fileSize) {
       tornOffset = pos
       break
+    }
+    if (tailZeroed) {
+      const tagStart = pos + recordLength - 16
+      const tag = Buffer.allocUnsafe(16)
+      const tagRead = origFs.readSync(fd, tag, 0, 16, tagStart)
+      let tagZero = tagRead === 16
+      if (tagZero) {
+        for (let i = 0; i < 16; i++) {
+          if (tag[i] !== 0) {
+            tagZero = false
+            break
+          }
+        }
+      }
+      if (tagZero && isAllZeros(fd, tagStart, fileSize)) {
+        tornOffset = pos
+        break
+      }
     }
     records.push({
       index,
@@ -220,52 +259,51 @@ function scanIndex(fd: number, fileSize: number, path: string, cached?: FileInde
   return { fileId, records, plainSize, fileSize, tornOffset }
 }
 
-function getIndex(fd: number, path: string, canRead: boolean, stats?: { dev: bigint; ino: bigint; size: bigint }): FileIndex {
-  let st = stats
-  if (st === undefined) {
-    st = canRead
-      ? origFs.fstatSync(fd, { bigint: true })
-      : origFs.statSync(path, { bigint: true })
-  }
+function readHeaderFileId(fd: number, path: string): Buffer | undefined {
+  const header = Buffer.allocUnsafe(HEADER_SIZE)
+  const read = origFs.readSync(fd, header, 0, HEADER_SIZE, 0)
+  if (read < HEADER_SIZE) return undefined
+  return parseHeader(header, path)
+}
+
+function getIndex(fd: number, path: string, stats?: { dev: bigint; ino: bigint; size: bigint }): FileIndex {
+  const st = stats ?? origFs.fstatSync(fd, { bigint: true })
   const fileSize = Number(st.size)
   const cached = cache.get(path)
-  if (cached !== undefined && cached.dev === st.dev && cached.ino === st.ino && cached.index.fileSize === fileSize) {
-    return cached.index
-  }
-  let scanFd = fd
-  let closeScan = false
-  if (!canRead) {
-    scanFd = origFs.openSync(path, 'r')
-    closeScan = true
-  }
-  try {
-    const index = cached !== undefined && cached.dev === st.dev && cached.ino === st.ino && cached.index.fileSize < fileSize
-      ? scanIndex(scanFd, fileSize, path, cached.index)
-      : scanIndex(scanFd, fileSize, path)
-    setCache(path, st.dev, st.ino, index)
-    return index
-  } finally {
-    if (closeScan) {
-      try { origFs.closeSync(scanFd) } catch { /* ignore */ }
+  if (cached !== undefined && cached.dev === st.dev && cached.ino === st.ino) {
+    if (cached.index.fileSize === fileSize) {
+      if (fileSize < HEADER_SIZE) return cached.index
+      const fileId = readHeaderFileId(fd, path)
+      if (fileId !== undefined && cached.index.fileId !== undefined && cached.index.fileId.equals(fileId)) {
+        return cached.index
+      }
+    } else if (cached.index.fileSize < fileSize && fileSize >= HEADER_SIZE) {
+      const fileId = readHeaderFileId(fd, path)
+      if (fileId !== undefined && cached.index.fileId !== undefined && cached.index.fileId.equals(fileId)) {
+        const extended = scanIndex(fd, fileSize, path, cached.index)
+        setCache(path, st.dev, st.ino, extended)
+        return extended
+      }
     }
   }
+  const index = scanIndex(fd, fileSize, path)
+  setCache(path, st.dev, st.ino, index)
+  return index
 }
 
 /**
  * Get the parsed index for an open descriptor.
  * @param fd - real descriptor.
  * @param path - physical path for errors and cache.
- * @param canRead - whether the descriptor is readable.
  * @param stats - optional pre-read stats.
  * @returns the file index.
  */
 export function indexForFd(
   fd: number,
   path: string,
-  canRead: boolean,
   stats?: { dev: bigint; ino: bigint; size: bigint },
 ): FileIndex {
-  return getIndex(fd, path, canRead, stats)
+  return getIndex(fd, path, stats)
 }
 
 /**
@@ -276,13 +314,9 @@ export function indexForFd(
  */
 export function indexForPath(path: string, stats?: { dev: bigint; ino: bigint; size: bigint }): FileIndex {
   const st = stats ?? origFs.statSync(path, { bigint: true })
-  const cached = cache.get(path)
-  if (cached !== undefined && cached.dev === st.dev && cached.ino === st.ino && cached.index.fileSize === Number(st.size)) {
-    return cached.index
-  }
   const fd = origFs.openSync(path, 'r')
   try {
-    return getIndex(fd, path, true, st)
+    return getIndex(fd, path, st)
   } finally {
     try { origFs.closeSync(fd) } catch { /* ignore */ }
   }
@@ -302,17 +336,15 @@ export function plainSizeForPath(path: string, stats?: { dev: bigint; ino: bigin
  * Plaintext size of an open encrypted file.
  * @param fd - real descriptor.
  * @param path - physical path.
- * @param canRead - whether the descriptor is readable.
  * @param stats - optional pre-read stats.
  * @returns plaintext byte length.
  */
 export function plainSizeForFd(
   fd: number,
   path: string,
-  canRead: boolean,
   stats?: { dev: bigint; ino: bigint; size: bigint },
 ): number {
-  return indexForFd(fd, path, canRead, stats).plainSize
+  return indexForFd(fd, path, stats).plainSize
 }
 
 function findRecord(records: readonly RecordEntry[], offset: number): number {
@@ -499,7 +531,6 @@ export interface TruncateResult {
  * @param path - physical path.
  * @param dataKey - 32-byte data key.
  * @param length - target plaintext length.
- * @param canRead - whether `fd` is readable.
  * @param allowReplace - whether the caller can adopt a replaced inode.
  * @returns the updated index and whether the file was replaced.
  */
@@ -509,7 +540,6 @@ export function truncateData(
   path: string,
   dataKey: Buffer,
   length: number,
-  canRead: boolean,
   allowReplace: boolean,
 ): TruncateResult {
   if (!Number.isInteger(length) || length < 0) {
@@ -560,18 +590,12 @@ export function truncateData(
   if (!allowReplace) throw unsupported('truncate inside a record', path)
   if (index.fileId === undefined) throw formatFailure(path, 'missing file id')
 
-  let readFd = fd
-  let closeRead = false
-  if (!canRead) {
-    readFd = origFs.openSync(path, 'r')
-    closeRead = true
-  }
   const fileKey = deriveFileKey(dataKey, index.fileId)
   let temp: string | undefined
   let tempFd: number | undefined
   try {
     const recBuf = Buffer.allocUnsafe(rec.recordLength)
-    const read = origFs.readSync(readFd, recBuf, 0, rec.recordLength, rec.fileOffset)
+    const read = origFs.readSync(fd, recBuf, 0, rec.recordLength, rec.fileOffset)
     if (read < rec.recordLength) throw formatFailure(path, 'short read')
     const plaintext = decryptRecord(fileKey, index.fileId, rec.index, recBuf, rec.plainLength, path)
     const keep = length - rec.plainStart
@@ -591,12 +615,22 @@ export function truncateData(
     const chunk = Buffer.allocUnsafe(1024 * 1024)
     while (pos < copyEnd) {
       const size = Math.min(chunk.length, copyEnd - pos)
-      const n = origFs.readSync(readFd, chunk, 0, size, pos)
+      const n = origFs.readSync(fd, chunk, 0, size, pos)
       if (n < size) throw formatFailure(path, 'short read while copying records')
       origFs.writeSync(tempFd, chunk, 0, size, pos)
       pos += size
     }
     origFs.writeSync(tempFd, newRecord, 0, newRecord.length, rec.fileOffset)
+    const opened = origFs.fstatSync(fd, { bigint: true })
+    let current: { dev: bigint; ino: bigint }
+    try {
+      current = origFs.statSync(path, { bigint: true })
+    } catch {
+      throw fsError('EIO', `EIO: file changed while truncating: ${path}`, path, 'truncate')
+    }
+    if (opened.dev !== current.dev || opened.ino !== current.ino) {
+      throw fsError('EIO', `EIO: file changed while truncating: ${path}`, path, 'truncate')
+    }
     origFs.fsyncSync(tempFd)
     origFs.closeSync(tempFd)
     tempFd = undefined
@@ -634,9 +668,6 @@ export function truncateData(
     throw error
   } finally {
     fileKey.fill(0)
-    if (closeRead) {
-      try { origFs.closeSync(readFd) } catch { /* ignore */ }
-    }
   }
 }
 
@@ -651,7 +682,7 @@ export function readFileData(path: string, dataKey: Buffer): Buffer {
   try {
     const st = origFs.fstatSync(fd, { bigint: true })
     if (!st.isFile()) throw fsError('EISDIR', 'EISDIR: illegal operation on a directory, read', path, 'read')
-    const index = getIndex(fd, path, true, st)
+    const index = getIndex(fd, path, st)
     return readRange(fd, index, path, dataKey, 0, index.plainSize)
   } finally {
     try { origFs.closeSync(fd) } catch { /* ignore */ }
@@ -675,11 +706,11 @@ export function writeFileData(
   exclusive: boolean,
   flush: boolean,
 ): void {
-  const flags = exclusive ? 'wx' : 'w'
+  const flags = exclusive ? 'wx+' : 'w+'
   const fd = origFs.openSync(path, flags, mode)
   try {
     const st = origFs.fstatSync(fd, { bigint: true })
-    const index = getIndex(fd, path, false, st)
+    const index = getIndex(fd, path, st)
     appendData(fd, index, path, dataKey, data, false)
     if (flush) origFs.fsyncSync(fd)
   } catch (error) {
@@ -707,11 +738,11 @@ export function appendFileData(
   exclusive: boolean,
   flush: boolean,
 ): void {
-  const flags = exclusive ? 'ax' : 'a'
+  const flags = exclusive ? 'ax+' : 'a+'
   const fd = origFs.openSync(path, flags, mode)
   try {
     const st = origFs.fstatSync(fd, { bigint: true })
-    const index = getIndex(fd, path, false, st)
+    const index = getIndex(fd, path, st)
     appendData(fd, index, path, dataKey, data, true)
     if (flush) origFs.fsyncSync(fd)
   } catch (error) {
@@ -732,8 +763,8 @@ export function truncateFileData(path: string, dataKey: Buffer, length: number):
   const fd = origFs.openSync(path, 'r+')
   try {
     const st = origFs.fstatSync(fd, { bigint: true })
-    const index = getIndex(fd, path, true, st)
-    truncateData(fd, index, path, dataKey, length, true, true)
+    const index = getIndex(fd, path, st)
+    truncateData(fd, index, path, dataKey, length, true)
   } catch (error) {
     invalidateCache(path)
     throw error

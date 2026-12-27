@@ -22,11 +22,23 @@ import {
   parseFlags,
   fdStateMap,
   requireConfig,
-  stateIndex,
   toBuffer,
   type Classification,
   type FdState,
 } from './fslayer-path.ts'
+
+function upgradeFlags(flags: string | number | undefined): string | number | undefined {
+  if (typeof flags === 'number') {
+    const c = origFs.constants
+    const access = flags & (c.O_RDONLY | c.O_WRONLY | c.O_RDWR)
+    if (access === c.O_WRONLY) return (flags & ~(c.O_RDONLY | c.O_WRONLY | c.O_RDWR)) | c.O_RDWR
+    return flags
+  }
+  const value = flags ?? 'r'
+  if (value.includes('+')) return value
+  if (value.includes('w') || value.includes('a')) return `${value}+`
+  return value
+}
 
 /** Result of opening an encrypted path. */
 export type OpenResult =
@@ -45,11 +57,12 @@ export function openEncrypted(
   flags: string | number | undefined,
   mode: number | undefined,
 ): OpenResult {
-  const fd = origFs.openSync(classification.physical, flags as never, mode)
+  const openFlags = upgradeFlags(flags)
+  const fd = origFs.openSync(classification.physical, openFlags as never, mode)
   try {
     const st = origFs.fstatSync(fd, { bigint: true })
     if (st.isDirectory()) return { fd, directory: true }
-    const state = makeState(fd, classification.physical, classification.logical, flags ?? 'r', mode ?? 0o666)
+    const state = makeState(fd, classification.physical, classification.logical, flags ?? 'r', mode ?? 0o666, openFlags ?? 'r')
     return { fd, state }
   } catch (error) {
     try { origFs.closeSync(fd) } catch { /* ignore */ }
@@ -72,7 +85,7 @@ export function writeToState(state: FdState, data: string | Uint8Array, options:
     ? { encoding: options }
     : (options as { encoding?: string | null; position?: number | null; flush?: boolean } | undefined)
   const buffer = toBuffer(data, opts?.encoding)
-  const index = stateIndex(state)
+  const index = indexForFd(state.fd, state.path)
   const append = forceAppend || state.append
   if (!append) {
     const position = opts?.position
@@ -115,7 +128,7 @@ export function readFromState(
 ): number {
   if (!state.readable) throw fsError('EBADF', 'EBADF: bad file descriptor, read', state.logicalPath, 'read')
   const cfg = requireConfig()
-  const index = stateIndex(state)
+  const index = indexForFd(state.fd, state.path)
   const start = position === undefined || position === null ? state.pos : position
   if (start < 0) throw fsError('EINVAL', `EINVAL: negative read position for ${state.logicalPath}`, state.logicalPath, 'read')
   const data = readRange(state.fd, index, state.path, cfg.dataKey, start, length)
@@ -141,9 +154,8 @@ function reopenFlags(flags: string | number): string | number {
 
 export function ftruncateHandle(state: FdState, length: number): void {
   const cfg = requireConfig()
-  const index = stateIndex(state)
-  const result = truncateData(state.fd, index, state.path, cfg.dataKey, length, state.readable, true)
-  state.index = result.index
+  const index = indexForFd(state.fd, state.path)
+  const result = truncateData(state.fd, index, state.path, cfg.dataKey, length, true)
   if (result.replaced) {
     const oldFd = state.fd
     const newFd = origFs.openSync(state.path, reopenFlags(state.flags), state.mode)
@@ -239,6 +251,7 @@ export class VaultReadStream extends Readable {
       this.fd = options.fd
       this.ownsFd = false
       this.opened = true
+      this.index = indexForFd(options.fd, this.physical)
     }
     if (options.signal !== undefined) {
       if (options.signal.aborted) {
@@ -259,7 +272,7 @@ export class VaultReadStream extends Readable {
       this.fd = fd
       this.ownsFd = true
       this.opened = true
-      this.index = indexForFd(fd, this.physical, true)
+      this.index = indexForFd(fd, this.physical)
     } catch (error) {
       this.destroy(error as Error)
     } finally {
@@ -396,7 +409,7 @@ export class VaultFileHandle {
     await Promise.resolve()
     if (!this.state.readable) throw fsError('EBADF', 'EBADF: bad file descriptor, read', this.state.logicalPath, 'read')
     const cfg = requireConfig()
-    const index = stateIndex(this.state)
+    const index = indexForFd(this.state.fd, this.state.path)
     const data = readRange(this.state.fd, index, this.state.path, cfg.dataKey, this.state.pos, index.plainSize - this.state.pos)
     this.state.pos = index.plainSize
     const opts = typeof options === 'string' ? { encoding: options } : (options as { encoding?: string | null } | undefined)
@@ -415,7 +428,7 @@ export class VaultFileHandle {
     const stats = origFs.fstatSync(this.state.fd, { bigint })
     if (stats.isFile()) {
       const bst = bigint ? stats as fs.BigIntStats : origFs.fstatSync(this.state.fd, { bigint: true })
-      const plainSize = plainSizeForFd(this.state.fd, this.state.path, this.state.readable, { dev: bst.dev, ino: bst.ino, size: bst.size })
+      const plainSize = plainSizeForFd(this.state.fd, this.state.path, { dev: bst.dev, ino: bst.ino, size: bst.size })
       overrideSize(stats, plainSize, bigint)
     }
     return stats

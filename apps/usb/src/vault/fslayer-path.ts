@@ -7,12 +7,11 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { fileURLToPath } from 'node:url'
 import { origFs } from './originals.ts'
 import { fsError } from './errors.ts'
-import { indexForFd, type FileIndex } from './record.ts'
 import {
   deriveNameKey,
   ensureLogicalName,
-  keyedName,
   mapSuffix,
+  physicalProjectName,
   readLogicalName,
   removeLogicalName,
   sessionsProjectName,
@@ -46,7 +45,6 @@ export interface FdState {
   readonly writable: boolean
   readonly append: boolean
   pos: number
-  index: FileIndex | undefined
   closed: boolean
 }
 
@@ -260,7 +258,7 @@ export function classify(arg: unknown, follow: boolean): Classification {
   const realInside = isUnder(real, cfg.homeRoot, cfg.caseInsensitive)
   if (realInside) {
     const suffix = relative(cfg.homeRoot, real)
-    const physicalSuffix = mapSuffix(suffix, requireNameKey(), cfg.caseInsensitive)
+    const physicalSuffix = mapSuffix(suffix, requireNameKey(), cfg.homeRoot)
     const physical = physicalSuffix === '' ? cfg.homeRoot : join(cfg.homeRoot, physicalSuffix)
     if (isPlainSuffix(suffix, cfg.caseInsensitive)) {
       return { kind: 'plain', physical, logical: abs, suffix }
@@ -272,7 +270,7 @@ export function classify(arg: unknown, follow: boolean): Classification {
       throw fsError('EIO', `EIO: refusing to follow a symlink out of the encrypted folder: ${abs}`, abs, 'open')
     }
     const suffix = relative(cfg.homeRoot, abs)
-    const physicalSuffix = mapSuffix(suffix, requireNameKey(), cfg.caseInsensitive)
+    const physicalSuffix = mapSuffix(suffix, requireNameKey(), cfg.homeRoot)
     const physical = physicalSuffix === '' ? cfg.homeRoot : join(cfg.homeRoot, physicalSuffix)
     if (isPlainSuffix(suffix, cfg.caseInsensitive)) {
       return { kind: 'plain', physical, logical: abs, suffix }
@@ -298,7 +296,7 @@ function sessionsProjectPhysical(suffix: string): { physical: string; logical: s
   const segments = suffixSegments(suffix)
   const project = sessionsProjectName(segments)
   if (project === undefined) return undefined
-  const physical = join(cfg.homeRoot, 'sessions', keyedName(requireNameKey(), project, cfg.caseInsensitive))
+  const physical = join(cfg.homeRoot, 'sessions', physicalProjectName(requireNameKey(), project, cfg.homeRoot))
   return { physical, logical: project }
 }
 
@@ -394,29 +392,21 @@ export function makeState(
   logical: string,
   flags: string | number,
   mode: number,
+  openFlags: string | number = flags,
 ): FdState {
   const parsed = parseFlags(flags)
   return {
     fd,
     path: physical,
     logicalPath: logical,
-    flags,
+    flags: openFlags,
     mode,
     readable: parsed.readable,
     writable: parsed.writable,
     append: parsed.append,
     pos: 0,
-    index: undefined,
     closed: false,
   }
-}
-
-/** Lazily parse and cache a descriptor's index. */
-export function stateIndex(state: FdState): FileIndex {
-  if (state.index === undefined) {
-    state.index = indexForFd(state.fd, state.path, state.readable)
-  }
-  return state.index
 }
 
 /** Override a Stats object's size in place. */

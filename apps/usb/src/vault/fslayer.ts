@@ -8,6 +8,7 @@ import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { origFs } from './originals.ts'
 import { clearCache } from './record.ts'
+import { installSqliteGuard, uninstallSqliteGuard } from './sqlite.ts'
 import {
   clearDirCache,
   currentNameKey,
@@ -289,6 +290,7 @@ export function installVault(config: VaultConfig): () => void {
   patch(fspTarget, 'glob', globAsyncImpl)
   patch(fspTarget, 'watch', watchAsyncImpl)
 
+  installSqliteGuard()
   syncBuiltinESMExports()
   setInstalled(true)
 
@@ -307,6 +309,7 @@ export function uninstallVault(): void {
     entry.target[entry.key] = entry.original
   }
   entries.length = 0
+  uninstallSqliteGuard()
   syncBuiltinESMExports()
   clearCache()
   clearDirCache()

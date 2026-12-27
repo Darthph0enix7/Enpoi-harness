@@ -31,7 +31,7 @@ function readTtyLine(promptText: string): Promise<Buffer> {
   return new Promise<Buffer>((resolve, reject) => {
     const stdin = process.stdin
     const previousRaw = stdin.isRaw
-    const wasPaused = stdin.isPaused()
+    const wasFlowing = stdin.readableFlowing === true
     let settled = false
     let bytes = Buffer.alloc(0)
 
@@ -45,8 +45,8 @@ function readTtyLine(promptText: string): Promise<Buffer> {
       } catch {
         // The terminal may already be gone.
       }
-      if (wasPaused) stdin.pause()
-      else stdin.resume()
+      if (wasFlowing) stdin.resume()
+      else stdin.pause()
     }
 
     const finish = (error: Error | undefined, value?: Buffer): void => {
@@ -113,12 +113,15 @@ class StdinLines {
   private ended = false
   private started = false
   private waiter: { resolve: (line: Buffer) => void; reject: (error: Error) => void } | undefined
+  private onData: ((chunk: Buffer | string) => void) | undefined
+  private onEnd: (() => void) | undefined
+  private onError: ((error: Error) => void) | undefined
 
   private start(): void {
     if (this.started) return
     this.started = true
     const stdin = process.stdin
-    stdin.on('data', (chunk: Buffer | string) => {
+    this.onData = (chunk: Buffer | string) => {
       const data = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
       let start = 0
       for (let i = 0; i < data.length; i++) {
@@ -137,19 +140,22 @@ class StdinLines {
       }
       if (Buffer.isBuffer(chunk)) chunk.fill(0)
       this.flush()
-    })
-    stdin.on('end', () => {
+    }
+    this.onEnd = () => {
       this.ended = true
       if (this.partial.length > 0) {
         this.queue.push(this.partial)
         this.partial = Buffer.alloc(0)
       }
       this.flush()
-    })
-    stdin.on('error', (error: Error) => {
+    }
+    this.onError = (error: Error) => {
       this.ended = true
       this.fail(error)
-    })
+    }
+    stdin.on('data', this.onData)
+    stdin.on('end', this.onEnd)
+    stdin.on('error', this.onError)
     stdin.resume()
   }
 
@@ -189,7 +195,12 @@ class StdinLines {
 
   stop(): void {
     if (!this.started) return
-    process.stdin.pause()
+    const stdin = process.stdin
+    if (this.onData !== undefined) stdin.removeListener('data', this.onData)
+    if (this.onEnd !== undefined) stdin.removeListener('end', this.onEnd)
+    if (this.onError !== undefined) stdin.removeListener('error', this.onError)
+    stdin.pause()
+    this.started = false
   }
 }
 

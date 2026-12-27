@@ -10,6 +10,7 @@ import { origFs } from './originals.ts'
 import { fsError, unsupported } from './errors.ts'
 import {
   appendFileData,
+  indexForFd,
   invalidateCache,
   plainSizeForFd,
   plainSizeForPath,
@@ -29,7 +30,6 @@ import {
   overrideSize,
   parseFlags,
   requireConfig,
-  stateIndex,
   toBuffer,
   unmapRealPath,
   updateSessionsNameAfterRename,
@@ -192,7 +192,7 @@ export function readFileSyncImpl(arg: unknown, options?: unknown): Buffer | stri
     if (state === undefined) return origFs.readFileSync(arg, options as never)
     if (!state.readable) throw fsError('EBADF', 'EBADF: bad file descriptor, read', state.logicalPath, 'read')
     const cfg = requireConfig()
-    const index = stateIndex(state)
+    const index = indexForFd(state.fd, state.path)
     const data = readRange(state.fd, index, state.path, cfg.dataKey, state.pos, index.plainSize - state.pos)
     state.pos = index.plainSize
     const opts = typeof options === 'string' ? { encoding: options } : (options as { encoding?: string | null } | undefined)
@@ -286,7 +286,7 @@ export function fstatSyncImpl(fd: number, options?: { bigint?: boolean; throwIfN
   const stats = origFs.fstatSync(fd, { bigint })
   if (stats.isFile()) {
     const bst = bigint ? stats as fs.BigIntStats : origFs.fstatSync(fd, { bigint: true })
-    const plainSize = plainSizeForFd(fd, state.path, state.readable, { dev: bst.dev, ino: bst.ino, size: bst.size })
+    const plainSize = plainSizeForFd(fd, state.path, { dev: bst.dev, ino: bst.ino, size: bst.size })
     overrideSize(stats, plainSize, bigint)
   }
   return stats
@@ -344,9 +344,8 @@ export function ftruncateSyncImpl(fd: number, length: number): void {
     return
   }
   const cfg = requireConfig()
-  const index = stateIndex(state)
-  const result = truncateData(state.fd, index, state.path, cfg.dataKey, length, state.readable, false)
-  state.index = result.index
+  const index = indexForFd(state.fd, state.path)
+  truncateData(state.fd, index, state.path, cfg.dataKey, length, false)
 }
 
 function statEncrypted(
@@ -712,7 +711,9 @@ function readdirEncrypted(
   const withFileTypes = options?.withFileTypes === true
   const recursive = options?.recursive === true
   const asBuffer = options?.encoding === 'buffer'
-  const sessionsRoot = isSessionsRoot(suffixSegments(classification.suffix))
+  const segments = suffixSegments(classification.suffix)
+  const sessionsRoot = isSessionsRoot(segments)
+  const projectDir = segments.length === 2 && segments[0] === 'sessions'
 
   const mapName = (physicalDir: string, entry: fs.Dirent): string => {
     if (sessionsRoot && entry.isDirectory()) {
@@ -723,6 +724,7 @@ function readdirEncrypted(
 
   if (!recursive) {
     const entries = origFs.readdirSync(classification.physical, { withFileTypes: true })
+      .filter(entry => !(projectDir && entry.name === '.name'))
     if (withFileTypes) {
       return entries.map((entry) => {
         const name = mapName(classification.physical, entry)
@@ -737,8 +739,11 @@ function readdirEncrypted(
 
   const results: Array<{ name: string; parentPath: string; entry: fs.Dirent }> = []
   const walk = (physicalDir: string, logicalDir: string, suffix: string): void => {
+    const currentSegments = suffixSegments(suffix)
+    const hideName = currentSegments.length === 2 && currentSegments[0] === 'sessions'
     const entries = origFs.readdirSync(physicalDir, { withFileTypes: true })
-    const isRoot = isSessionsRoot(suffixSegments(suffix))
+      .filter(entry => !(hideName && entry.name === '.name'))
+    const isRoot = isSessionsRoot(currentSegments)
     for (const entry of entries) {
       const name = isRoot && entry.isDirectory()
         ? readLogicalName(join(physicalDir, entry.name), cfg.dataKey) ?? entry.name

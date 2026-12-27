@@ -89,7 +89,7 @@ describe('vault record format', () => {
         reference = Buffer.concat([reference, chunk])
         const fd = origFs.openSync(path, 'r')
         try {
-          const index = indexForFd(fd, path, true)
+          const index = indexForFd(fd, path)
           expect(index.plainSize).toBe(reference.length)
           for (let read = 0; read < 4; read++) {
             const offset = randomInt(reference.length + 64)
@@ -195,6 +195,89 @@ describe('vault record format', () => {
         expect(result.equals(original.subarray(0, expectedLength))).toBe(true)
         expect(indexForPath(path).plainSize).toBe(expectedLength)
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('treats a zeroed tail as torn for reading, stat, and the next append', () => {
+    const dir = tempDir()
+    try {
+      const key = randomBytes(32)
+      const path = join(dir, 'zeroed.bin')
+      const original = Buffer.concat([randomBytes(100), randomBytes(100), randomBytes(100), randomBytes(100)])
+      writeFileData(path, key, original.subarray(0, 100), 0o600, false, false)
+      appendFileData(path, key, original.subarray(100, 200), 0o600, false, false)
+      appendFileData(path, key, original.subarray(200, 300), 0o600, false, false)
+      appendFileData(path, key, original.subarray(300, 400), 0o600, false, false)
+      const raw = rawRead(path)
+      const index = indexForPath(path)
+      for (let offset = HEADER_SIZE; offset <= raw.length; offset++) {
+        const zeroed = Buffer.from(raw)
+        zeroed.fill(0, offset)
+        rawWrite(path, zeroed)
+        invalidateCache(path)
+        const record = index.records.find(entry => offset >= entry.fileOffset && offset < entry.fileOffset + entry.recordLength)
+        let tornAt: number | undefined
+        if (record === undefined) {
+          tornAt = raw.length
+        } else if (offset <= record.fileOffset + record.recordLength - 16) {
+          tornAt = record.fileOffset
+        } else {
+          const tagStart = record.fileOffset + record.recordLength - 16
+          const tag = zeroed.subarray(tagStart, tagStart + 16)
+          if (tag.every(byte => byte === 0)) tornAt = record.fileOffset
+        }
+        if (tornAt !== undefined) {
+          let expectedLength = 0
+          for (const entry of index.records) {
+            if (entry.fileOffset < tornAt) expectedLength += entry.plainLength
+          }
+          const result = readFileData(path, key)
+          expect(result.equals(original.subarray(0, expectedLength)), `read offset ${offset}`).toBe(true)
+          expect(indexForPath(path).plainSize, `stat offset ${offset}`).toBe(expectedLength)
+          appendFileData(path, key, Buffer.from('NEXT'), 0o600, false, false)
+          const after = readFileData(path, key)
+          expect(after.equals(Buffer.concat([original.subarray(0, expectedLength), Buffer.from('NEXT')])), `append offset ${offset}`).toBe(true)
+        } else {
+          expect(() => readFileData(path, key), `read offset ${offset}`).toThrow(/failed authentication/)
+          let statLength = 0
+          for (const entry of index.records) {
+            if (entry.fileOffset <= record!.fileOffset) statLength += entry.plainLength
+          }
+          expect(indexForPath(path).plainSize, `stat offset ${offset}`).toBe(statLength)
+          appendFileData(path, key, Buffer.from('NEXT'), 0o600, false, false)
+          expect(() => readFileData(path, key), `append offset ${offset}`).toThrow(/failed authentication/)
+        }
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps a zero tag or zero length as an error when non-zero bytes follow', () => {
+    const dir = tempDir()
+    try {
+      const key = randomBytes(32)
+      const path = join(dir, 'corrupt.bin')
+      const original = Buffer.concat([randomBytes(100), randomBytes(100), randomBytes(100)])
+      writeFileData(path, key, original.subarray(0, 100), 0o600, false, false)
+      appendFileData(path, key, original.subarray(100, 200), 0o600, false, false)
+      appendFileData(path, key, original.subarray(200, 300), 0o600, false, false)
+      const raw = rawRead(path)
+      const index = indexForPath(path)
+      const second = index.records[1]!
+      const tagStart = second.fileOffset + second.recordLength - 16
+      const zeroTag = Buffer.from(raw)
+      zeroTag.fill(0, tagStart, tagStart + 16)
+      rawWrite(path, zeroTag)
+      invalidateCache(path)
+      expect(() => readFileData(path, key)).toThrow(/failed authentication/)
+      const zeroLength = Buffer.from(raw)
+      zeroLength.fill(0, second.fileOffset, second.fileOffset + 4)
+      rawWrite(path, zeroLength)
+      invalidateCache(path)
+      expect(() => readFileData(path, key)).toThrow(/invalid encrypted file/)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

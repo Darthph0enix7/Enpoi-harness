@@ -9,7 +9,7 @@
  * @module @deepseek-ai/dsh-usb/vault/names
  */
 
-import { createHmac, hkdfSync } from 'node:crypto'
+import { createHmac, hkdfSync, randomBytes } from 'node:crypto'
 import { join, sep } from 'node:path'
 import { origFs } from './originals.ts'
 import { invalidateCache, readFileData, writeFileData } from './record.ts'
@@ -33,9 +33,22 @@ export function deriveNameKey(dataKey: Buffer): Buffer {
  * @param caseInsensitive - whether the filesystem folds case.
  * @returns 64-character lowercase hex name.
  */
-export function keyedName(nameKey: Buffer, logicalName: string, caseInsensitive: boolean): string {
-  const normalized = caseInsensitive ? logicalName.toLowerCase() : logicalName
-  return createHmac('sha256', nameKey).update(normalized, 'utf8').digest('hex')
+export function keyedName(nameKey: Buffer, logicalName: string): string {
+  return createHmac('sha256', nameKey).update(logicalName.toLowerCase(), 'utf8').digest('hex')
+}
+
+/**
+ * Physical project folder name: a raw 64-hex name that already exists is used
+ * as-is so a damaged `.name` file still leaves the folder reachable.
+ * @param nameKey - 32-byte name key.
+ * @param project - logical project folder name.
+ * @param homeRoot - canonical home root.
+ * @returns the physical folder name.
+ */
+export function physicalProjectName(nameKey: Buffer, project: string, homeRoot: string): string {
+  const raw = project.toLowerCase()
+  if (/^[0-9a-f]{64}$/.test(raw) && origFs.existsSync(join(homeRoot, 'sessions', raw))) return raw
+  return keyedName(nameKey, project)
 }
 
 /**
@@ -73,11 +86,11 @@ export function sessionsProjectName(segments: readonly string[]): string | undef
  * @param caseInsensitive - whether the filesystem folds case.
  * @returns physical home-relative suffix.
  */
-export function mapSuffix(suffix: string, nameKey: Buffer, caseInsensitive: boolean): string {
+export function mapSuffix(suffix: string, nameKey: Buffer, homeRoot?: string): string {
   const segments = suffixSegments(suffix)
   const project = segments[1]
   if (segments.length >= 2 && segments[0] === 'sessions' && project !== undefined) {
-    segments[1] = keyedName(nameKey, project, caseInsensitive)
+    segments[1] = homeRoot === undefined ? keyedName(nameKey, project) : physicalProjectName(nameKey, project, homeRoot)
     return segments.join(sep)
   }
   return suffix
@@ -91,7 +104,8 @@ export function mapSuffix(suffix: string, nameKey: Buffer, caseInsensitive: bool
  */
 export function readLogicalName(physicalDir: string, dataKey: Buffer): string | undefined {
   try {
-    return readFileData(join(physicalDir, NAME_FILE), dataKey).toString('utf8')
+    const name = readFileData(join(physicalDir, NAME_FILE), dataKey).toString('utf8')
+    return name.length === 0 ? undefined : name
   } catch {
     return undefined
   }
@@ -103,10 +117,37 @@ export function readLogicalName(physicalDir: string, dataKey: Buffer): string | 
  * @param dataKey - 32-byte data key.
  * @param logicalName - logical project folder name.
  */
+function syncDirectory(dir: string): void {
+  let fd: number | undefined
+  try {
+    fd = origFs.openSync(dir, 'r')
+    origFs.fsyncSync(fd)
+  } catch {
+    // Best effort; unsupported on Windows and some removable filesystems.
+  } finally {
+    if (fd !== undefined) {
+      try { origFs.closeSync(fd) } catch { /* ignore */ }
+    }
+  }
+}
+
 export function ensureLogicalName(physicalDir: string, dataKey: Buffer, logicalName: string): void {
+  if (logicalName.length === 0) return
   const existing = readLogicalName(physicalDir, dataKey)
   if (existing === logicalName) return
-  writeFileData(join(physicalDir, NAME_FILE), dataKey, Buffer.from(logicalName, 'utf8'), 0o600, false, false)
+  const target = join(physicalDir, NAME_FILE)
+  const temp = join(physicalDir, `.name.${randomBytes(6).toString('hex')}.tmp`)
+  try {
+    writeFileData(temp, dataKey, Buffer.from(logicalName, 'utf8'), 0o600, true, true)
+    origFs.renameSync(temp, target)
+    syncDirectory(physicalDir)
+  } catch (error) {
+    try { origFs.rmSync(temp, { force: true }) } catch { /* ignore */ }
+    throw error
+  } finally {
+    invalidateCache(temp)
+    invalidateCache(target)
+  }
 }
 
 /**
