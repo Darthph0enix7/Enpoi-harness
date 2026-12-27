@@ -82,6 +82,16 @@ export interface PendingAccessRequest {
   readonly linkId: string
 }
 
+/** Handler for one approved stream kind on a link to a stick. */
+export type ApprovedStreamHandler = (stream: LinkStream, grant: SignedGrant) => Promise<void>
+
+/** One running stream served on an approved link. */
+interface ApprovedStreamEntry {
+  readonly kind: string
+  readonly link: SecureLink
+  readonly stream: LinkStream
+}
+
 /** Owner-side change event. */
 export type StickAccessEvent =
   | { readonly type: 'stick-registered'; readonly stick: StickRecord }
@@ -185,6 +195,10 @@ export class StickAccessOwner {
   private readonly blocked = new Set<string>()
   private readonly grants: GrantStore
   private readonly sessions = new Map<string, AccessSession>()
+  private readonly approvedHandlers = new Map<string, ApprovedStreamHandler>()
+  private readonly approvedStreams = new Set<ApprovedStreamEntry>()
+  private readonly activeLinks = new Set<SecureLink>()
+  private readonly linkKindDisposers = new Map<SecureLink, Map<string, () => void>>()
   private readonly expiryTimers = new Map<string, NodeJS.Timeout>()
   private readonly stickLocks = new Map<string, Promise<void>>()
   private readonly pendingRevocations = new Set<string>()
@@ -247,6 +261,7 @@ export class StickAccessOwner {
     this.stopRelay()
     this.clearExpiryTimers()
     this.closeAllSessions('stopped')
+    this.cancelApprovedStreams(undefined, undefined, 'stopped')
   }
 
   /** Re-evaluate the relay switch; call after "Remote connection" changes. */
@@ -287,6 +302,38 @@ export class StickAccessOwner {
     const manager = this.linkManager
     if (manager === undefined) throw new Error('relay is not running')
     return await manager.linkTo(stickId)
+  }
+
+  /**
+   * Serve one stream kind on links to sticks with a valid access grant. The
+   * handler receives the stream and the current verified grant. Streams of
+   * this kind are refused without a valid grant and cancelled when access ends.
+   * @param kind - stream kind; `access` is reserved.
+   * @param handler - called for each accepted stream.
+   * @returns disposer that stops serving the kind and cancels its running streams.
+   */
+  serveApproved(kind: string, handler: ApprovedStreamHandler): () => void {
+    if (kind === ACCESS_STREAM_KIND) throw new Error('the access stream kind cannot be served this way')
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/u.test(kind)) throw new Error('invalid stream kind')
+    if (typeof handler !== 'function') throw new Error('handler must be a function')
+    this.approvedHandlers.set(kind, handler)
+    for (const link of this.activeLinks) this.registerApprovedKind(link, kind)
+    let disposed = false
+    return () => {
+      if (disposed) return
+      disposed = true
+      if (this.approvedHandlers.get(kind) !== handler) return
+      this.approvedHandlers.delete(kind)
+      for (const link of this.activeLinks) {
+        const disposers = this.linkKindDisposers.get(link)
+        const dispose = disposers?.get(kind)
+        if (dispose !== undefined) {
+          disposers?.delete(kind)
+          try { dispose() } catch { /* the link may already be closed */ }
+        }
+      }
+      this.cancelApprovedStreams(undefined, kind, 'handler-removed')
+    }
   }
 
   /** The owner's public card. */
@@ -551,6 +598,7 @@ export class StickAccessOwner {
       if (session !== undefined) {
         await this.send(session, { type: 'revoked', reason: 'blocked' })
         session.link.close('blocked')
+        this.cancelApprovedStreams(session.link, undefined, 'blocked')
         this.sessions.delete(stickId)
       }
       let pairError: unknown
@@ -631,6 +679,7 @@ export class StickAccessOwner {
       if (session !== undefined) {
         await this.send(session, { type: 'revoked', reason: 'pair-removed' })
         session.link.close('pair-removed')
+        this.cancelApprovedStreams(session.link, undefined, 'pair-removed')
         this.sessions.delete(stickId)
       }
       for (const grant of grants) this.emit({ type: 'revoked', grant, reason: 'pair-removed' })
@@ -753,6 +802,7 @@ export class StickAccessOwner {
     this.relayClient?.stop()
     this.relayClient = undefined
     this.closeAllSessions('relay-stopped')
+    this.cancelApprovedStreams(undefined, undefined, 'relay-stopped')
     this.emit({ type: 'relay-state', running: false })
   }
 
@@ -768,8 +818,75 @@ export class StickAccessOwner {
       link.close('unknown-stick')
       return
     }
+    this.activeLinks.add(link)
     link.onStream(ACCESS_STREAM_KIND, async (stream) => { await this.handleAccessStream(link, stream) })
-    void link.closed.then(() => { void this.handleLinkClosed(link) })
+    for (const kind of this.approvedHandlers.keys()) this.registerApprovedKind(link, kind)
+    void link.closed.then(() => {
+      this.activeLinks.delete(link)
+      this.linkKindDisposers.delete(link)
+      this.cancelApprovedStreams(link, undefined, 'link-closed')
+      void this.handleLinkClosed(link)
+    })
+  }
+
+  private registerApprovedKind(link: SecureLink, kind: string): void {
+    let disposers = this.linkKindDisposers.get(link)
+    if (disposers === undefined) {
+      disposers = new Map()
+      this.linkKindDisposers.set(link, disposers)
+    }
+    if (disposers.has(kind)) return
+    const dispose = link.onStream(kind, async (stream) => { await this.handleApprovedStream(link, kind, stream) })
+    disposers.set(kind, dispose)
+  }
+
+  private async handleApprovedStream(link: SecureLink, kind: string, stream: LinkStream): Promise<void> {
+    const handler = this.approvedHandlers.get(kind)
+    if (handler === undefined) {
+      stream.cancel('unknown-kind')
+      return
+    }
+    const stickId = link.peer.deviceId
+    const session = this.sessions.get(stickId)
+    if (session === undefined || session.link !== link || session.status !== 'approved'
+      || session.grantId === undefined || this.blocked.has(stickId)) {
+      stream.cancel('not-approved')
+      return
+    }
+    const grant = this.grants.get(session.grantId)
+    if (grant === undefined) {
+      stream.cancel('not-approved')
+      return
+    }
+    try {
+      verifyGrant(grant, this.identity().keys.ed25519Public, {
+        stickId,
+        machineId: session.request.machineId,
+        ownerDeviceId: this.identity().deviceId,
+      }, this.now())
+    } catch {
+      stream.cancel('not-approved')
+      return
+    }
+    const entry: ApprovedStreamEntry = { kind, link, stream }
+    this.approvedStreams.add(entry)
+    try {
+      await handler(stream, grant)
+    } catch {
+      stream.cancel('handler-error')
+    } finally {
+      this.approvedStreams.delete(entry)
+      try { stream.end() } catch { /* the stream may already be closed */ }
+    }
+  }
+
+  private cancelApprovedStreams(link: SecureLink | undefined, kind: string | undefined, reason: string): void {
+    for (const entry of [...this.approvedStreams]) {
+      if (link !== undefined && entry.link !== link) continue
+      if (kind !== undefined && entry.kind !== kind) continue
+      this.approvedStreams.delete(entry)
+      try { entry.stream.cancel(reason) } catch { /* the stream may already be closed */ }
+    }
   }
 
   private async handleAccessStream(link: SecureLink, stream: LinkStream): Promise<void> {
@@ -806,6 +923,7 @@ export class StickAccessOwner {
           return undefined
         }
         existing.link.close('replaced')
+        this.cancelApprovedStreams(existing.link, undefined, 'replaced')
         this.sessions.delete(stickId)
         if (existing.status === 'pending') this.emit({ type: 'request-ended', stickId })
         await this.dropEphemeralGrant(existing)
@@ -877,12 +995,14 @@ export class StickAccessOwner {
     await this.withStickLock(session.stickId, async () => {
       if (this.sessions.get(session.stickId) !== session) return
       this.sessions.delete(session.stickId)
+      this.cancelApprovedStreams(session.link, undefined, 'access-ended')
       if (session.status === 'pending') this.emit({ type: 'request-ended', stickId: session.stickId })
       await this.dropEphemeralGrant(session)
     })
   }
 
   private async handleLinkClosed(link: SecureLink): Promise<void> {
+    this.cancelApprovedStreams(link, undefined, 'link-closed')
     const stickIds = [...this.sessions.values()].filter(session => session.link === link).map(session => session.stickId)
     for (const stickId of stickIds) {
       await this.withStickLock(stickId, async () => {
@@ -937,6 +1057,7 @@ export class StickAccessOwner {
     if (!matches) return
     await this.send(session, { type: 'revoked', reason })
     session.link.close(reason)
+    this.cancelApprovedStreams(session.link, undefined, reason)
     this.sessions.delete(grant.stickId)
   }
 
@@ -965,6 +1086,7 @@ export class StickAccessOwner {
   private closeAllSessions(reason: string): void {
     for (const [stickId, session] of [...this.sessions]) {
       session.link.close(reason)
+      this.cancelApprovedStreams(session.link, undefined, reason)
       this.sessions.delete(stickId)
       if (session.status === 'pending') this.emit({ type: 'request-ended', stickId })
       if (session.grantId !== undefined) {
