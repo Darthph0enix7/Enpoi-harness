@@ -750,7 +750,7 @@ class LinkStreamImpl implements LinkStream {
 
   receiveCredit(n: number): void {
     if (this.closed) return
-    this.sendCredit += n
+    this.sendCredit = Math.min(this.limits.streamWindowBytes, this.sendCredit + n)
     this.wakeSendWaiters()
   }
 
