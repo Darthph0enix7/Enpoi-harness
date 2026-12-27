@@ -135,6 +135,7 @@ flowchart TD
     pkg_api_gateway["api-gateway"]
     pkg_api_job_controller["api-job-controller"]
     pkg_api_peer["api-peer"]
+    pkg_api_relay["api-relay"]
     pkg_api_remote_access["api-remote-access"]
     pkg_api_remotes["api-remotes"]
     pkg_api_session_controller["api-session-controller"]
@@ -1754,6 +1755,7 @@ flowchart TD
 | [`api-gateway`](../packages/api/gateway) | `api` | — |
 | [`api-job-controller`](../packages/api/job-controller) | `api` | — |
 | [`api-peer`](../packages/api/peer) | `api` | — |
+| [`api-relay`](../packages/api/relay) | `api` | — |
 | [`api-remote-access`](../packages/api/remote-access) | `api` | — |
 | [`api-workspace-files`](../packages/api/workspace-files) | `api` | — |
 | [`connections-contract`](../packages/api/connections-contract) | `api` | — |
