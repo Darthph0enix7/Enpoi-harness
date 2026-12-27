@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import type { WorkerOptions } from 'node:worker_threads'
 import type { JsonlCompression } from './format.ts'
-import type { JsonlExpectedPrefix, JsonlVerifiedGeneration } from './generation.ts'
+import { verifyJsonlCurrentGeneration, type JsonlExpectedPrefix, type JsonlVerifiedGeneration } from './generation.ts'
 
 interface VerificationRequest {
   readonly path: string
@@ -115,6 +115,23 @@ export function verifyCurrentGenerationInWorker(
   expectedPrefix?: JsonlExpectedPrefix,
   signal?: AbortSignal,
 ): Promise<JsonlVerifiedGeneration> {
+  // A Worker Thread has its own module registry and does not inherit the USB
+  // vault's patched node:fs, so it would read ciphertext. Verify in-process
+  // while the vault layer is installed.
+  if ((globalThis as Record<symbol, unknown>)[Symbol.for('dsh.vault.installed')] === true) {
+    return verificationScheduler.run(async () => {
+      signal?.throwIfAborted()
+      const result = await verifyJsonlCurrentGeneration(
+        path,
+        compression,
+        expectedId,
+        expectedEventCount,
+        expectedPrefix,
+      )
+      signal?.throwIfAborted()
+      return result
+    }, signal)
+  }
   return verificationScheduler.run(() => runVerificationWorker(
     path,
     compression,

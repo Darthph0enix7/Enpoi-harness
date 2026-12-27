@@ -141,6 +141,9 @@ import {
   writevImpl,
 } from './fslayer-async.ts'
 
+/** Process-wide marker that tells other packages the encrypted layer is active. */
+const VAULT_INSTALLED = Symbol.for('dsh.vault.installed')
+
 function closeSyncImpl(fd: number): void {
   if (fdStateMap().has(fd)) {
     closeFd(fd)
@@ -293,6 +296,7 @@ export function installVault(config: VaultConfig): () => void {
   installSqliteGuard()
   syncBuiltinESMExports()
   setInstalled(true)
+  ;(globalThis as Record<symbol, unknown>)[VAULT_INSTALLED] = true
 
   return () => {
     uninstallVault()
@@ -319,4 +323,5 @@ export function uninstallVault(): void {
   const key = currentNameKey()
   if (key !== undefined) key.fill(0)
   setInstalled(false)
+  ;(globalThis as Record<symbol, unknown>)[VAULT_INSTALLED] = false
 }

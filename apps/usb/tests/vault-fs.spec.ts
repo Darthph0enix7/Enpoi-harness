@@ -206,7 +206,7 @@ async function runOp(root: string, op: Op): Promise<unknown> {
         const chunks: Buffer[] = []
         await new Promise<void>((resolve, reject) => {
           const stream = fs.createReadStream(p(op.path), { start: op.start, end: op.end })
-          stream.on('data', (chunk: Buffer) => chunks.push(chunk))
+          stream.on('data', (chunk: string | Buffer) => chunks.push(Buffer.from(chunk as Buffer)))
           stream.on('error', reject)
           stream.on('end', resolve)
         })
@@ -680,7 +680,7 @@ describe('vault handle and stream review fixes', () => {
       const stream = fs.createReadStream(f, { start: 2, end: 5, autoClose: true })
       stream.on('open', () => events.push('open'))
       stream.on('ready', () => events.push('ready'))
-      stream.on('data', (chunk: Buffer) => chunks.push(chunk))
+      stream.on('data', (chunk: string | Buffer) => chunks.push(Buffer.from(chunk as Buffer)))
       stream.on('error', reject)
       stream.on('end', resolve)
     })
@@ -696,8 +696,8 @@ describe('vault handle and stream review fixes', () => {
     const chunks: Buffer[] = []
     let appended = false
     await new Promise<void>((resolve, reject) => {
-      stream.on('data', (chunk: Buffer) => {
-        chunks.push(chunk)
+      stream.on('data', (chunk: string | Buffer) => {
+        chunks.push(Buffer.from(chunk as Buffer))
         if (!appended) {
           appended = true
           clearCache()
