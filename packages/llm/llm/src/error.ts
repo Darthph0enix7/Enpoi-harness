@@ -500,7 +500,8 @@ export function isUnrecoverableRouteFailure(failure: { readonly code: string; re
 
 /**
  * Recognize a model-level unavailability that no credential rotation can fix:
- * a retired model (`410`, `ModelDeprecated`), a model blocked for the region,
+ * a retired model (`410`, `ModelDeprecated`), a model route that answers `404`,
+ * a model blocked for the region,
  * or an unknown model name. Pools fail fast to the model chain on these and
  * never cool keys for them.
  * @param detail - provider error code/type/message text joined into one string.
@@ -508,6 +509,8 @@ export function isUnrecoverableRouteFailure(failure: { readonly code: string; re
  */
 export function isModelUnavailableError(detail: string): boolean {
   return /(?:^|[^0-9])410(?:$|[^0-9])/.test(detail)
+    // A leading 404 answers the model route itself; a quoted one may belong to another hop.
+    || /^\s*404\b/.test(detail)
     || /\bModelDeprecated\b/i.test(detail)
     || /\bmodel\b[^\n]{0,80}\b(?:has\s+been\s+|was\s+)?deprecated\b/i.test(detail)
     || /\b(?:not|un)\s*available\b[^\n]{0,80}\b(?:region|country|location|territory)\b/i.test(detail)

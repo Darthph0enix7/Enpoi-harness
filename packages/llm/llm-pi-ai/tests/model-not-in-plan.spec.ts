@@ -16,4 +16,11 @@ describe('a listed model the plan does not serve', () => {
   it('keeps a rejected payload an invalid request', () => {
     expect(classifyPiAiError('400: {"error":{"message":"tools is not included in the request body"}}')).toBe('INVALID_REQUEST')
   })
+
+  it('reads a leading 404 as a model the provider does not serve', () => {
+    const gone = '404: {"message":"Provider returned error","code":404,"metadata":{"raw":"Function \'8c55\': Not found for account"}}'
+    expect(classifyPiAiError(gone)).toBe('UNKNOWN_MODEL')
+    expect(classifyPoolFailure(gone).failureClass).toBe('MODEL_UNAVAILABLE')
+    expect(classifyPiAiError('500: upstream answered 404')).toBe('SERVER')
+  })
 })

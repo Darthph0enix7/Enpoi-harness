@@ -54,9 +54,7 @@ import { callConfigEquals, isAgentLoopRequest, markAgentLoopRequest } from './ca
 import type { ConfigureCall, LlmCallConfig, LlmCallConfigAdapterDefaults } from './call-config.ts'
 import {
   ACCOUNT_QUOTA_EXCEEDED_CODE,
-  CONTEXT_WINDOW_EXCEEDED_CODE,
   EMPTY_RESPONSE_CODE,
-  ENTITLEMENT_GATED_CODE,
   FREE_TIER_GATED_CODE,
   HarnessError,
   IDLE_TIMEOUT_CODE,
@@ -404,41 +402,21 @@ const DEFAULT_CHAIN_ATTEMPT_BUDGET_MS = 10 * 60_000
 const CHAIN_BUDGET_MS = 60_000
 
 /**
- * Failure codes that move a chain to its next link. The transient set mirrors
- * the resolved retry policy's defaults; the route failures are ones only a
- * different provider can survive (exhausted key pool, model outage, auth,
- * quota, a route with no adapter, a route whose model is not configured).
- * Schema and image-offload failures are absent on purpose: they never rotate.
- * `INVALID_REQUEST` is present because members accept different parameters and
- * sizes; the member that rejected the request is not asked again. A provider stream that ended without a terminal event is
- * the same provider-side truncation as a cut, so it rotates even when the
- * link's own policy does not list it. A context overflow is present because a
- * larger member of the same group may still carry the request.
- * `FREE_TIER_GATED` is present even though it condemns only its provider: a
- * different provider can serve the request, and the provider-skip loop below
- * never repeats the same gated route.
+ * Failures the caller must repair before any member can answer: the request
+ * needs its images offloaded, its replay state rebuilt, or a fresh prepared
+ * call, or a local request hook failed. Another member would receive the same
+ * broken request. Every other failure before output moves the chain to its
+ * next link, including codes this build does not know: a provider can invent
+ * an error at any time, and it must not stop a group that has members left.
  */
-const CHAIN_ESCALATION_CODES: ReadonlySet<string> = new Set([
-  EMPTY_RESPONSE_CODE,
-  STREAM_CLOSED_CODE,
-  'RATE_LIMIT',
-  'SERVER',
-  'TIMEOUT',
-  'TRANSPORT',
-  'PROVIDER_POOL_EXHAUSTED',
-  'PROVIDER_MODEL_OUTAGE',
-  'UNKNOWN_MODEL',
-  'NO_ADAPTER',
-  'AUTH',
-  'QUOTA',
-  ACCOUNT_QUOTA_EXCEEDED_CODE,
-  // An identity/account entitlement gate is not a dead route: another chain
-  // link (provider or account) may carry a plan that grants the model.
-  ENTITLEMENT_GATED_CODE,
-  FREE_TIER_GATED_CODE,
-  'MISSING_CREDENTIAL',
-  'INVALID_REQUEST',
-  CONTEXT_WINDOW_EXCEEDED_CODE,
+const CHAIN_CALLER_REPAIR_CODES: ReadonlySet<string> = new Set([
+  'ABORTED',
+  'IMAGE_OFFLOAD_REQUIRED',
+  'INVALID_PREPARED_CALL',
+  'INVALID_REPLAY_STATE',
+  'MODEL_SWITCH_COMPACTION_FAILED',
+  'REQUEST_EXTENSION',
+  'REQUEST_HEADERS',
 ])
 
 /**
@@ -3731,7 +3709,7 @@ export class LlmRuntime extends TypertRemoteService {
           const retryable = caller?.aborted !== true
             && !committed
             && !CHAIN_TERMINAL_CODES.has(failure.code)
-            && (finishChunk.reason.kind === 'aborted' || this.escalates(link, failure))
+            && (finishChunk.reason.kind === 'aborted' || this.escalates(failure))
           // No semantic chunk reached the consumer: the next link starts from
           // its own index 0 with the assembler untouched.
           if (retryable) {
@@ -3938,13 +3916,10 @@ export class LlmRuntime extends TypertRemoteService {
   }
 
   /** Whether one link's pre-commit failure should move the chain to its next link. */
-  private escalates(link: ModelChainLink, failure: LlmFailure): boolean {
+  private escalates(failure: LlmFailure): boolean {
     // A refusal is terminal for this request in every policy mode, including
     // `always`: another link would receive the same unchanged request.
-    if (CHAIN_TERMINAL_CODES.has(failure.code)) return false
-    if (CHAIN_ESCALATION_CODES.has(failure.code)) return true
-    const policy = this.adapters.get(link.provider)?.retryPolicy
-    return policy?.mode === 'normal' && policy.retryableCodes.includes(failure.code)
+    return !CHAIN_TERMINAL_CODES.has(failure.code) && !CHAIN_CALLER_REPAIR_CODES.has(failure.code)
   }
 }
 

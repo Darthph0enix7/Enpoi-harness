@@ -1137,6 +1137,44 @@ describe('model-group failover', () => {
     expect(answering.calls).toHaveLength(0)
   })
 
+  it.each(['PI_AI_ERROR', 'UNKNOWN', 'HTTP_404', 'SOME_PROVIDER_CODE'])(
+    'moves to the next member when a member fails before output with the unclassified code %s',
+    async (code) => {
+      const ctx = new Context()
+      await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+      const failing = new FailingAdapter(new LlmError('404: Function not found for account', code, { status: 404 }))
+      ctx.llm.registerAdapter(['chain-a', 'chain-b', 'chain-c', 'chain-d'], failing)
+      ctx.llm.registerAdapter(['chain-e'], new ScriptedAdapter(SCRIPT))
+      provideChains(ctx, id => id === 'odd'
+        ? group('odd', ['chain-a', 'm-a'], ['chain-b', 'm-b'], ['chain-c', 'm-c'], ['chain-d', 'm-d'], ['chain-e', 'm-e'])
+        : undefined)
+      captureStderr()
+
+      const chunks = await collect(ctx.llm.stream({ provider: 'chain-a', model: 'm-a', chain: 'odd', messages: [] }))
+
+      expect(chunks).toStrictEqual(answeredBy('chain-e', 'm-e'))
+      expect(failing.calls).toHaveLength(4)
+    },
+  )
+
+  it.each(['IMAGE_OFFLOAD_REQUIRED', 'INVALID_PREPARED_CALL', 'INVALID_REPLAY_STATE'])(
+    'keeps %s with the caller, which repairs the request instead of changing the member',
+    async (code) => {
+      const ctx = new Context()
+      await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+      const answering = new ScriptedAdapter(SCRIPT)
+      ctx.llm.registerAdapter(['chain-a'], new FailingAdapter(new LlmError('repair the request', code)))
+      ctx.llm.registerAdapter(['chain-b'], answering)
+      provideChains(ctx, id => id === 'repair' ? group('repair', ['chain-a', 'm-a'], ['chain-b', 'm-b']) : undefined)
+      captureStderr()
+
+      const chunks = await collect(ctx.llm.stream({ provider: 'chain-a', model: 'm-a', chain: 'repair', messages: [] }))
+
+      expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error', failure: { code } } })
+      expect(answering.calls).toHaveLength(0)
+    },
+  )
+
   it('cuts a hung link at its pre-commit budget and escalates', async () => {
     vi.useFakeTimers()
     const ctx = new Context()

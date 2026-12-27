@@ -57,8 +57,8 @@ class DeadRouteAdapter extends MockAdapter {
   }
 }
 
-/** A failure code the runtime's own chain loop never absorbs, so the consumer retry owns escalation. */
-const CONSUMER_ONLY = 'MIDDLEWARE_FAILURE'
+/** A failure the runtime's own chain loop leaves to its caller, so the consumer retry owns escalation. */
+const CONSUMER_ONLY = 'REQUEST_EXTENSION'
 
 describe('step model-group escalation', () => {
   it('retries a failed step on the next link with the same turn and step', async () => {
