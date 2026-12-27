@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { loadLayeredEnv, loadProfileDirectory, reportSkippedBundles } from '@deepseek-ai/dsh-app-boot'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
+import { changeVaultPassword, PromptCancelledError, unlockVault, VaultKeyError, WrongPasswordError } from './vault/index.ts'
 
 const PROFILE = 'usb'
 const BUNDLE = '@deepseek-ai/dsh-usb-app'
@@ -72,6 +73,7 @@ async function main(): Promise<void> {
       workspace: { type: 'string' },
       port: { type: 'string', default: '0' },
       'no-open': { type: 'boolean', default: false },
+      'change-password': { type: 'boolean', default: false },
     },
   })
   if (values.data === undefined) throw new Error('--data <folder> is required; use the start script on the stick')
@@ -80,7 +82,11 @@ async function main(): Promise<void> {
   if (!statSync(workspace).isDirectory()) throw new Error(`--workspace is not a folder: ${workspace}`)
 
   for (const name of Object.keys(process.env)) if (FOREIGN_VARIABLE.test(name)) Reflect.deleteProperty(process.env, name)
-  mkdirSync(home, { recursive: true, mode: 0o700 })
+  if (values['change-password']) {
+    await changeVaultPassword(values.data)
+    return
+  }
+  await unlockVault(values.data)
   process.env.DSH_HOME = home
   process.env.DSH_TELEMETRY_DISABLED = '1'
   // The model catalogue otherwise goes into the PC user's own cache folder.
@@ -106,6 +112,21 @@ async function main(): Promise<void> {
 try {
   await main()
 } catch (error) {
-  process.stderr.write(`Enpoi stick: ${error instanceof Error ? error.message : String(error)}\n`)
-  process.exitCode = 1
+  if (error instanceof PromptCancelledError) {
+    if (error.reason === 'interrupt') {
+      process.exitCode = 0
+    } else {
+      process.stderr.write('Enpoi stick: no password given.\n')
+      process.exitCode = 1
+    }
+  } else if (error instanceof WrongPasswordError) {
+    process.stderr.write('Enpoi stick: too many wrong attempts.\n')
+    process.exitCode = 1
+  } else if (error instanceof VaultKeyError) {
+    process.stderr.write(`Enpoi stick: ${error.message}\n`)
+    process.exitCode = 1
+  } else {
+    process.stderr.write(`Enpoi stick: ${error instanceof Error ? error.message : String(error)}\n`)
+    process.exitCode = 1
+  }
 }

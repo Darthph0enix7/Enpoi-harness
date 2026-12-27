@@ -72,7 +72,7 @@
     - id: session-query-sqlite
       name: "@deepseek-ai/dsh-session-query-sqlite"
       config:
-        path: !!js "dshHomePath('cache', 'session-query', 'index.sqlite')"
+        path: ':memory:'
         openAt: first-search
     - id: working-directory
       name: "@deepseek-ai/dsh-working-directory"
