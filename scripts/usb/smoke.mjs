@@ -1,12 +1,14 @@
 /**
  * Test a finished stick on the system it is plugged into: every native part
- * does real work, the start script brings the web page up twice, and nothing
- * stays behind in the PC user's folders.
+ * does real work, the start script brings the web page up twice, the password
+ * gate refuses a wrong password, a chat survives a restart, and nothing stays
+ * behind in the PC user's folders.
  *
  * usage: <stick>/node/<target>/node smoke.mjs <stick-dir>
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -20,7 +22,12 @@ const require = createRequire(join(stick, 'app/lib/main.js'))
 const load = async name => import(pathToFileURL(require.resolve(name)).href)
 const sleep = ms => new Promise(done => setTimeout(done, ms))
 const work = mkdtempSync(join(realpathSync(tmpdir()), 'stick-smoke-'))
+const dataDir = join(stick, 'data')
+const password = 'stick-smoke-password'
+const marker = `STICK-MARKER-${randomUUID()}`
 let failed = 0
+let cookie
+let sessionId
 
 async function check(name, body) {
   const started = performance.now()
@@ -92,11 +99,14 @@ const env = { ...process.env, HOME: home, TMPDIR: temp, TMP: temp, TEMP: temp }
 if (windows) Object.assign(env, { USERPROFILE: home, APPDATA: join(home, 'AppData', 'Roaming'), LOCALAPPDATA: join(home, 'AppData', 'Local') })
 const script = join(stick, { linux: 'start-linux.sh', darwin: 'Start Mac.command', win32: 'Start Windows.cmd' }[process.platform])
 
-function launch() {
+function launch(passwordLines) {
   const args = ['--no-open', '--workspace', workspace]
-  return windows
-    ? spawn('cmd.exe', ['/d', '/s', '/c', `"${[script, ...args].map(part => `"${part}"`).join(' ')}"`], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsVerbatimArguments: true })
-    : spawn(script, args, { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = windows
+    ? spawn('cmd.exe', ['/d', '/s', '/c', `"${[script, ...args].map(part => `"${part}"`).join(' ')}"`], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsVerbatimArguments: true })
+    : spawn(script, args, { env, stdio: ['pipe', 'pipe', 'pipe'] })
+  child.stdin.on('error', () => {})
+  child.stdin.write(`${passwordLines.join('\n')}\n`)
+  return child
 }
 
 async function stop(child, exited) {
@@ -110,47 +120,160 @@ async function stop(child, exited) {
   if (!windows) expect(code === 0, `stopped with exit code ${code}`)
 }
 
-for (const round of ['first', 'second']) {
-  await check(`${round} start shows the web page`, async () => {
-    const started = performance.now()
-    const child = launch()
-    const exited = new Promise(done => child.once('exit', done))
-    let output = ''
-    child.stdout.on('data', (data) => { output += data })
-    child.stderr.on('data', (data) => { output += data })
-    const visible = () => output.replace(/token=[^\s]*/g, 'token=...')
-    try {
-      let url
-      while (url === undefined && child.exitCode === null && performance.now() - started < 120_000) {
-        await sleep(100)
-        url = /http:\/\/127\.0\.0\.1:\d+\S*/.exec(output)?.[0]
-      }
-      expect(url !== undefined, `no address; output:\n${visible()}`)
-      const ready = Math.round(performance.now() - started)
-      const denied = await fetch(new URL('/', url), { redirect: 'manual' })
-      expect(denied.status === 401, `without the token the page answered ${denied.status}`)
-      const entry = await fetch(url, { redirect: 'manual' })
-      const cookie = entry.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
-      const page = entry.status >= 300 && entry.status < 400
-        ? await fetch(new URL(entry.headers.get('location'), url), { headers: { cookie } })
-        : entry
-      const html = await page.text()
-      expect(page.status === 200 && /<script/i.test(html), `page answered ${page.status}: ${html.slice(0, 200)}`)
-      const asset = /(?:src|href)="([^"]+\.js)"/.exec(html)?.[1]
-      expect(asset !== undefined, 'the page names no script')
-      const code = await fetch(new URL(asset, url), { headers: { cookie } })
-      expect(code.status === 200, `${asset} answered ${code.status}`)
-      await sleep(2_000)
-      expect(child.exitCode === null, `ended by itself; output:\n${visible()}`)
-      return `ready after ${ready} ms`
-    } finally {
-      await stop(child, exited)
-    }
+async function rpc(url, cookieValue, endpoint, args) {
+  const rpcId = randomUUID()
+  const target = new URL(`api/${endpoint}`, url)
+  const response = await fetch(target, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie: cookieValue },
+    body: JSON.stringify({ type: 'client-request', rpcId, method: endpoint, payload: { args } }),
   })
+  const text = await response.text()
+  if (!response.ok) throw new Error(`${endpoint}: HTTP ${response.status}: ${text.slice(0, 200)}`)
+  const full = JSON.parse(text)
+  if (full.result?.ok !== true) throw new Error(`${endpoint}: ${JSON.stringify(full.result?.error ?? full).slice(0, 300)}`)
+  return full.result.value
 }
 
+async function openPage(url) {
+  const denied = await fetch(new URL('/', url), { redirect: 'manual' })
+  expect(denied.status === 401, `without the token the page answered ${denied.status}`)
+  const entry = await fetch(url, { redirect: 'manual' })
+  const cookieValue = entry.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
+  const page = entry.status >= 300 && entry.status < 400
+    ? await fetch(new URL(entry.headers.get('location'), url), { headers: { cookie: cookieValue } })
+    : entry
+  const html = await page.text()
+  expect(page.status === 200 && /<script/i.test(html), `page answered ${page.status}: ${html.slice(0, 200)}`)
+  const asset = /(?:src|href)="([^"]+\.js)"/.exec(html)?.[1]
+  expect(asset !== undefined, 'the page names no script')
+  const code = await fetch(new URL(asset, url), { headers: { cookie: cookieValue } })
+  expect(code.status === 200, `${asset} answered ${code.status}`)
+  return cookieValue
+}
+
+await check('first start shows the web page and stores a chat', async () => {
+  const fresh = !existsSync(join(dataDir, 'key.json'))
+  const started = performance.now()
+  const child = launch(fresh ? [password, password] : [password])
+  const exited = new Promise(done => child.once('exit', done))
+  let output = ''
+  child.stdout.on('data', (data) => { output += data })
+  child.stderr.on('data', (data) => { output += data })
+  const visible = () => output.replace(/token=[^\s]*/g, 'token=...')
+  try {
+    let url
+    while (url === undefined && child.exitCode === null && performance.now() - started < 120_000) {
+      await sleep(100)
+      url = /http:\/\/127\.0\.0\.1:\d+\S*/.exec(output)?.[0]
+    }
+    expect(url !== undefined, `no address; output:\n${visible()}`)
+    const ready = Math.round(performance.now() - started)
+    cookie = await openPage(url)
+    await sleep(2_000)
+    expect(child.exitCode === null, `ended by itself; output:\n${visible()}`)
+    if (fresh) expect(output.includes('New password'), 'first start did not ask for a new password')
+    else expect(!output.includes('New password'), 'later start asked for a new password')
+    const created = await rpc(url, cookie, 'session/create', { request: { cwd: workspace } })
+    sessionId = created.sessionId
+    await rpc(url, cookie, 'session/prompt', {
+      request: {
+        requestId: randomUUID(),
+        sessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text: `Remember this unique marker: ${marker}. Reply with exactly: OK.` }],
+      },
+    })
+    let found = false
+    for (let i = 0; i < 40 && !found; i++) {
+      await sleep(500)
+      try {
+        const history = await rpc(url, cookie, 'session/page', { request: { address: { kind: 'session', sessionId }, maxMessages: 50 } })
+        found = JSON.stringify(history).includes(marker)
+      } catch {
+        // Retry until the prompt is persisted.
+      }
+    }
+    expect(found, 'the chat marker was not stored')
+    return `ready after ${ready} ms`
+  } finally {
+    await stop(child, exited)
+  }
+})
+
+await check('wrong password is refused', async () => {
+  expect(existsSync(join(dataDir, 'key.json')), 'no key file after the first start')
+  const child = launch(['wrong-password', 'wrong-password', 'wrong-password', ''])
+  const exited = new Promise(done => child.once('exit', done))
+  let output = ''
+  child.stdout.on('data', (data) => { output += data })
+  child.stderr.on('data', (data) => { output += data })
+  const code = await Promise.race([exited, sleep(30_000).then(() => 'timeout')])
+  if (code === 'timeout') {
+    child.kill('SIGKILL')
+    throw new Error('wrong password did not exit')
+  }
+  expect(output.includes('Wrong password'), `no wrong-password message; output:\n${output}`)
+  expect(output.includes('too many wrong attempts'), `no give-up message; output:\n${output}`)
+  if (!windows) expect(code === 1, `wrong password exited with ${code}`)
+  return `exit ${code}`
+})
+
+await check('second start shows the web page and opens the chat', async () => {
+  const started = performance.now()
+  const child = launch([password])
+  const exited = new Promise(done => child.once('exit', done))
+  let output = ''
+  child.stdout.on('data', (data) => { output += data })
+  child.stderr.on('data', (data) => { output += data })
+  const visible = () => output.replace(/token=[^\s]*/g, 'token=...')
+  try {
+    let url
+    while (url === undefined && child.exitCode === null && performance.now() - started < 120_000) {
+      await sleep(100)
+      url = /http:\/\/127\.0\.0\.1:\d+\S*/.exec(output)?.[0]
+    }
+    expect(url !== undefined, `no address; output:\n${visible()}`)
+    const ready = Math.round(performance.now() - started)
+    expect(!output.includes('New password'), 'second start asked for a new password')
+    const cookieValue = await openPage(url)
+    await sleep(2_000)
+    expect(child.exitCode === null, `ended by itself; output:\n${visible()}`)
+    const history = await rpc(url, cookieValue, 'session/page', { request: { address: { kind: 'session', sessionId }, maxMessages: 50 } })
+    expect(JSON.stringify(history).includes(marker), 'the chat did not open with its content')
+    const list = await rpc(url, cookieValue, 'session/list', { request: { limit: 10 } })
+    expect(JSON.stringify(list).includes(sessionId), 'the chat is missing from the session list')
+    return `ready after ${ready} ms`
+  } finally {
+    await stop(child, exited)
+  }
+})
+
 await check('data is on the stick', () => {
-  expect(existsSync(join(stick, 'data/home/profiles/usb/package.json')), 'no profile in the data folder')
+  expect(existsSync(join(dataDir, 'key.json')), 'no key file in the data folder')
+  expect(existsSync(join(dataDir, 'home/profiles/usb/package.json')), 'no profile in the data folder')
+})
+
+await check('no plaintext in the data folder', () => {
+  const needles = [
+    Buffer.from(marker),
+    Buffer.from(workspace),
+    Buffer.from('"type":"session'),
+    Buffer.from(password),
+  ]
+  const hits = []
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) walk(path)
+      else if (entry.isFile()) {
+        const body = readFileSync(path)
+        for (const needle of needles) if (body.includes(needle)) hits.push(`${path}: ${needle.toString()}`)
+      }
+    }
+  }
+  walk(dataDir)
+  expect(hits.length === 0, `plaintext found:\n${hits.slice(0, 20).join('\n')}`)
 })
 
 await check('nothing stays on the PC', () => {
