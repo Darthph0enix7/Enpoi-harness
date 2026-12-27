@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { filesystemKeepsPrivateModes } from '@deepseek-ai/dsh-atomic-write'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -46,7 +47,7 @@ export class AskStore {
     let raw: string
     try {
       const stat = fstatSync(fd)
-      if (!stat.isFile() || stat.size > maxBytes || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) {
+      if (!stat.isFile() || stat.size > maxBytes || ((stat.mode & 0o077) !== 0 && filesystemKeepsPrivateModes(dirname(path)))) {
         throw new Error('peer ask journal is not a bounded private regular file')
       }
       const bytes = Buffer.alloc(stat.size + 1)

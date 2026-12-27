@@ -5,7 +5,9 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, wr
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { FileLockError, withFileLock, writeFileAtomic } from '../src/index.ts'
+import {
+  FileLockError, filesystemKeepsPrivateModes, linkOrCopyNewFile, publishNewFile, withFileLock, writeFileAtomic,
+} from '../src/index.ts'
 
 const state = vi.hoisted(() => ({
   afterClaim: undefined as ((claim: string) => Promise<void>) | undefined,
@@ -14,6 +16,7 @@ const state = vi.hoisted(() => ({
   lockRemovalFails: false,
   lockPermissionFailures: 0,
   lockLinkFailures: [] as string[],
+  everyLinkFailure: undefined as string | undefined,
   exclusiveCreateFailures: 0,
   releaseLockBeforeProbe: false,
   renameAttempts: 0,
@@ -56,6 +59,9 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     // The lock is published by hard-linking a fully written temp, so the
     // Windows permission-decision tests inject their EPERM at that link.
     link: (async (existing: unknown, path: unknown) => {
+      if (state.everyLinkFailure !== undefined) {
+        throw Object.assign(new Error(`${state.everyLinkFailure}: injected link failure`), { code: state.everyLinkFailure })
+      }
       if (state.lockPermissionFailures > 0 && String(path).endsWith('.lock')) {
         state.lockPermissionFailures -= 1
         if (state.releaseLockBeforeProbe) await actual.rm(String(path))
@@ -88,6 +94,7 @@ afterEach(async () => {
   state.lockRemovalFails = false
   state.lockPermissionFailures = 0
   state.lockLinkFailures.length = 0
+  state.everyLinkFailure = undefined
   state.exclusiveCreateFailures = 0
   state.releaseLockBeforeProbe = false
   state.renameAttempts = 0
@@ -747,5 +754,76 @@ describe('withFileLock', () => {
     release()
     await holder
     expect(await patient).toBe('patient')
+  })
+})
+
+describe('publishNewFile', () => {
+  it.each([undefined, 'EPERM', 'EISDIR', 'ENOTSUP'] as const)('publishes once and refuses an existing target (link failure: %s)', async (code) => {
+    const dir = await scratch()
+    const target = join(dir, 'target')
+    state.everyLinkFailure = code
+    await writeFile(join(dir, 'first'), 'first')
+    await writeFile(join(dir, 'second'), 'second')
+
+    await publishNewFile(join(dir, 'first'), target)
+    await expect(publishNewFile(join(dir, 'second'), target)).rejects.toMatchObject({ code: 'EEXIST' })
+
+    expect(await readFile(target, 'utf8')).toBe('first')
+    expect((await readdir(dir)).filter(name => name.includes('.lock'))).toEqual([])
+  })
+
+  it('lets exactly one of many concurrent publishers win without hard links', async () => {
+    const dir = await scratch()
+    const target = join(dir, 'target')
+    state.everyLinkFailure = 'EPERM'
+    const names = Array.from({ length: 12 }, (_, index) => `staged-${String(index)}`)
+    await Promise.all(names.map(name => writeFile(join(dir, name), name)))
+
+    const results = await Promise.allSettled(names.map(name => publishNewFile(join(dir, name), target)))
+
+    const winners = names.filter((_, index) => results[index]!.status === 'fulfilled')
+    expect(winners).toHaveLength(1)
+    expect(await readFile(target, 'utf8')).toBe(winners[0])
+    for (const result of results) {
+      if (result.status === 'rejected') expect(result.reason).toMatchObject({ code: 'EEXIST' })
+    }
+  })
+
+  it('propagates a link failure that is not missing hard-link support', async () => {
+    const dir = await scratch()
+    state.everyLinkFailure = 'EIO'
+    await writeFile(join(dir, 'staged'), 'x')
+    await expect(publishNewFile(join(dir, 'staged'), join(dir, 'target'))).rejects.toMatchObject({ code: 'EIO' })
+    await expect(stat(join(dir, 'target'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+})
+
+describe('linkOrCopyNewFile', () => {
+  it.each([undefined, 'EPERM'] as const)('keeps the source and refuses an existing target (link failure: %s)', async (code) => {
+    const dir = await scratch()
+    state.everyLinkFailure = code
+    await writeFile(join(dir, 'source'), 'body')
+    await linkOrCopyNewFile(join(dir, 'source'), join(dir, 'copy'))
+    await expect(linkOrCopyNewFile(join(dir, 'source'), join(dir, 'copy'))).rejects.toMatchObject({ code: 'EEXIST' })
+    expect(await readFile(join(dir, 'source'), 'utf8')).toBe('body')
+    expect(await readFile(join(dir, 'copy'), 'utf8')).toBe('body')
+    expect((await readdir(dir)).sort()).toEqual(['copy', 'source'])
+  })
+
+  it('propagates other link failures', async () => {
+    const dir = await scratch()
+    state.everyLinkFailure = 'EIO'
+    await writeFile(join(dir, 'source'), 'body')
+    await expect(linkOrCopyNewFile(join(dir, 'source'), join(dir, 'copy'))).rejects.toMatchObject({ code: 'EIO' })
+  })
+})
+
+describe('filesystemKeepsPrivateModes', () => {
+  it('stays strict when the probe cannot run and leaves no probe file behind', async () => {
+    const dir = await scratch()
+    const missing = join(dir, 'missing')
+    expect(filesystemKeepsPrivateModes(missing)).toBe(process.platform !== 'win32')
+    filesystemKeepsPrivateModes(dir)
+    expect(await readdir(dir)).toEqual([])
   })
 })

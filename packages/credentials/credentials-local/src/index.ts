@@ -41,7 +41,7 @@ import { watch as chokidarWatch } from 'chokidar'
 import { mkdir, readFile, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { Document, isMap, isScalar, parseDocument, type YAMLError } from 'yaml'
-import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
+import { filesystemKeepsPrivateModes, withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { canonicalizeWatchPath, resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
 import { CredentialProvider, credentialRef, parseCredentialKey } from '@deepseek-ai/dsh-credentials'
@@ -120,7 +120,8 @@ const DOCUMENT_LOCK_WAIT_MS = 30_000
  *
  * POSIX only: Windows has no mode to inspect — its ACLs are not expressible
  * here — so the check is skipped rather than faked, and the file's protection
- * there is whatever the create and replace APIs express.
+ * there is whatever the create and replace APIs express. A filesystem that
+ * cannot store modes (exFAT) is skipped for the same reason.
  * @param filename - absolute path of the document.
  * @throws when the path hierarchy is invalid or the file exists with group or other permission bits set.
  */
@@ -137,7 +138,7 @@ async function assertOwnerOnly(filename: string): Promise<void> {
   if (process.platform === 'win32') return
   /* v8 ignore start -- Windows has no POSIX mode enforcement; POSIX behavior tests enforce this peer. */
   const offending = mode & GROUP_OTHER_BITS
-  if (offending === 0) return
+  if (offending === 0 || !filesystemKeepsPrivateModes(dirname(filename))) return
   throw new Error(
     `credentials-local: ${filename} is readable beyond its owner (mode ${(mode & 0o777).toString(8)});`
     + ` run "chmod 600 ${filename}" before starting again`,

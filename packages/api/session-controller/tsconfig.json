@@ -1,6 +1,9 @@
 {
   "files": [],
   "references": [
+    {
+      "path": "../../util/atomic-write"
+    },
     { "path": "./tsconfig.host.json" },
     { "path": "./tsconfig.client.json" }
   ]

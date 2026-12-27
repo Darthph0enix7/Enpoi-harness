@@ -26,6 +26,7 @@ import {
   type Stats,
 } from 'node:fs'
 import { dirname, isAbsolute, join, parse, resolve, sep } from 'node:path'
+import { filesystemKeepsPrivateModes } from '@deepseek-ai/dsh-atomic-write'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
@@ -115,7 +116,7 @@ export function ensureSessionExportDir(exportRoot: string, sessionId: SessionId)
         reason: 'export-root-unavailable',
       })
     }
-    if (process.platform !== 'win32' && (existingSession.mode & 0o077) !== 0) {
+    if ((existingSession.mode & 0o077) !== 0 && filesystemKeepsPrivateModes(exportRoot)) {
       throw exportIoError(undefined)
     }
     return sessionDir

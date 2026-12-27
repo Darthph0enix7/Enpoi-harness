@@ -18,9 +18,9 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes } from 'node:crypto'
-import { link, lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { readFileSync, rmSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { copyFile, link, lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { closeSync, fstatSync, openSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 
@@ -382,7 +382,7 @@ async function createLockRecord(lockPath: string): Promise<void> {
       // Filesystems without hard links (exFAT/FAT/removable/media shares) or
       // Windows link denials fall back to an exclusive create of the same
       // complete record. EEXIST from `wx` remains the contention signal.
-      if (!LOCK_LINK_FALLBACK_ERRORS.has((error as NodeJS.ErrnoException | null)?.code ?? '')) throw error
+      if (!isHardLinkUnsupported(error)) throw error
       await createExclusiveLockRecord(lockPath, record)
     }
     // Record ownership in the same continuation as the successful publish, so
@@ -396,8 +396,21 @@ async function createLockRecord(lockPath: string): Promise<void> {
   }
 }
 
-/** `link()` errors that mean the filesystem cannot publish a hard link, not contention. */
-const LOCK_LINK_FALLBACK_ERRORS: ReadonlySet<string> = new Set(['EPERM', 'EXDEV', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP'])
+/**
+ * `link()` errors that mean the filesystem cannot publish a hard link, not
+ * contention. Windows answers a hard link on exFAT with ERROR_INVALID_FUNCTION,
+ * which Node reports as `EISDIR`.
+ */
+const LOCK_LINK_FALLBACK_ERRORS: ReadonlySet<string> = new Set(['EPERM', 'EXDEV', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EISDIR'])
+
+/**
+ * Whether a failed `link()` means the filesystem has no hard links.
+ * @param error - the rejection of `link()`.
+ * @returns `true` when the caller should publish without a hard link.
+ */
+export function isHardLinkUnsupported(error: unknown): boolean {
+  return LOCK_LINK_FALLBACK_ERRORS.has((error as NodeJS.ErrnoException | null)?.code ?? '')
+}
 
 /**
  * Publish the lock with an exclusive create (`wx`) when hard links are
@@ -519,5 +532,108 @@ export async function withFileLock<T>(
   } finally {
     heldByThisProcess.delete(lockPath)
     await rm(lockPath, { force: true })
+  }
+}
+
+/** Filesystem operations {@link publishNewFile} lets a caller replace. */
+export interface PublishNewFileOptions {
+  /** Hard-link primitive; defaults to `node:fs/promises` `link`. */
+  readonly link?: (existingPath: string, newPath: string) => Promise<void>
+}
+
+/**
+ * Publish a complete, already synced sibling under a name that must not exist
+ * yet. A hard link does this in one step. Filesystems without hard links
+ * (exFAT, FAT, some network shares) publish with a rename under the target's
+ * writer lock instead: the content still appears complete or not at all, and
+ * every harness process on that filesystem takes the same path, so two of them
+ * cannot replace each other's file. The staged file may be gone afterwards;
+ * the caller removes it with `force` and syncs the directory.
+ * @param staged - complete file in the target's directory.
+ * @param target - path to publish.
+ * @param options - replaceable filesystem operations.
+ * @throws an `EEXIST` error when the target already exists.
+ */
+export async function publishNewFile(staged: string, target: string, options: PublishNewFileOptions = {}): Promise<void> {
+  try {
+    await (options.link ?? link)(staged, target)
+    return
+  } catch (error) {
+    if (!isHardLinkUnsupported(error)) throw error
+  }
+  await withFileLock(target, async () => {
+    const existing = await lstat(target).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return undefined
+      throw error
+    })
+    if (existing !== undefined) {
+      throw Object.assign(new Error(`EEXIST: file already exists, publish '${staged}' -> '${target}'`), {
+        code: 'EEXIST', syscall: 'link', path: staged, dest: target,
+      })
+    }
+    await rename(staged, target)
+  })
+}
+
+/**
+ * Give an existing immutable file a second name that must not exist yet: a
+ * hard link where the filesystem has them, otherwise a synced copy published
+ * through {@link publishNewFile}. The source stays in place either way.
+ * @param source - complete existing file.
+ * @param target - new name on the same filesystem.
+ * @throws an `EEXIST` error when the target already exists.
+ */
+export async function linkOrCopyNewFile(source: string, target: string): Promise<void> {
+  try {
+    await link(source, target)
+    return
+  } catch (error) {
+    if (!isHardLinkUnsupported(error)) throw error
+  }
+  const staged = `${target}.${randomBytes(6).toString('hex')}.tmp`
+  try {
+    await copyFile(source, staged)
+    const handle = await open(staged, 'r+')
+    try { await handle.sync() } finally { await handle.close() }
+    await publishNewFile(staged, target)
+  } finally {
+    await rm(staged, { force: true })
+  }
+}
+
+/** Probe results by filesystem device id. */
+const privateModeSupport = new Map<number, boolean>()
+
+/**
+ * Whether the filesystem holding `directory` can keep a file private through
+ * POSIX permission bits. exFAT and FAT report one fixed mode for every file,
+ * so a check for owner-only bits there refuses files no `chmod` can fix; the
+ * mount options decide who can read them. The answer comes from creating one
+ * empty private file and reading its mode back, once per filesystem.
+ * @param directory - existing directory on the filesystem in question.
+ * @returns `false` on Windows and when a file created as 0600 is reported with
+ * group or other bits; `true` otherwise, including when the probe cannot run,
+ * so callers keep refusing.
+ */
+export function filesystemKeepsPrivateModes(directory: string): boolean {
+  if (process.platform === 'win32') return false
+  const probe = join(directory, `.mode-${randomBytes(6).toString('hex')}.tmp`)
+  try {
+    const device = statSync(directory).dev
+    const known = privateModeSupport.get(device)
+    if (known !== undefined) return known
+    const fd = openSync(probe, 'wx', 0o600)
+    try {
+      const supported = (fstatSync(fd).mode & 0o077) === 0
+      privateModeSupport.set(device, supported)
+      return supported
+    } finally {
+      closeSync(fd)
+      rmSync(probe, { force: true })
+    }
+  } catch (error) {
+    // An unprovable filesystem keeps the strict check.
+    void error
+    return true
   }
 }

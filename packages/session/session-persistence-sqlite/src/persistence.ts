@@ -1,6 +1,6 @@
 /** SQLite Session persistence and durable takeover of legacy JSONL identities. @module */
 import { createHash, randomUUID } from 'node:crypto'
-import { link, mkdir, open, readFile, readdir, rm } from 'node:fs/promises'
+import { mkdir, open, readFile, readdir, rm } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Config } from './index.ts'
@@ -12,6 +12,7 @@ import type { SessionAccess, SessionPersistenceCreateOptions, SessionPersistence
   SessionPersistenceStatOptions, SessionPersistenceListOptions, SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionHeader } from '@deepseek-ai/dsh-session'
+import { publishNewFile } from '@deepseek-ai/dsh-atomic-write'
 import { publishNewFileWin32, ensureDurableDirectoryWin32 } from './win32.ts'
 import { SqliteStore, isAbsent } from './sqlite.ts'
 import { SessionWriteLease } from './lease.ts'
@@ -136,7 +137,7 @@ export class SqliteSessionPersistence extends SessionPersistence {
       finally { await file.close() }
       try {
         if (process.platform === 'win32') await publishNewFileWin32(temporary, path)
-        else await link(temporary, path)
+        else await publishNewFile(temporary, path)
       } catch (error: unknown) {
         if (error !== null && typeof error === 'object' && 'code' in error && error.code === 'EEXIST') {
           this.readMarker(await readFile(path, 'utf8'), path, id)

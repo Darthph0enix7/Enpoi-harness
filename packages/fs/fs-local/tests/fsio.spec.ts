@@ -835,6 +835,17 @@ describe('writeFileAtomic — temp-file safety', () => {
     expect((await readdir(dir)).filter(name => name.includes('.tmp'))).toEqual([])
   })
 
+  it('creates without hard links and still preserves an existing file', async () => {
+    const file = join(dir, 'a.txt')
+    const internals = { linkFile: async () => { throw Object.assign(new Error('no hard links'), { code: 'EPERM' }) } }
+
+    await writeFileAtomic(file, 'ours', undefined, undefined, internals, { displayPath: file, createIfAbsent: true })
+    await expect(writeFileAtomic(file, 'theirs', undefined, undefined, internals, { displayPath: file, createIfAbsent: true }))
+      .rejects.toMatchObject({ code: 'FS_NOT_OBSERVED' })
+    expect(await readFile(file, 'utf8')).toBe('ours')
+    expect((await readdir(dir)).filter(name => name.includes('.tmp'))).toEqual([])
+  })
+
   it('maps a guarded-create target-inspection failure and cleans staging', async () => {
     const file = join(dir, 'a.txt')
     const linkFailure = Object.assign(new Error('link failed'), { code: 'EIO' })
