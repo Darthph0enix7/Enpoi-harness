@@ -78,6 +78,39 @@ export const MAX_PENDING_TICKETS = 1024
 /** Maximum number of devices kept in the state file. */
 export const MAX_DEVICES = 4096
 
+/** Maximum connections that have not signed in yet. */
+export const MAX_PENDING_CONNECTIONS = 64
+
+/** Maximum unsigned-in connections per client address. */
+export const MAX_PENDING_PER_ADDRESS = 8
+
+/** Maximum failed sign-in addresses kept in memory. */
+export const MAX_FAILED_SIGNIN_ADDRESSES = 1024
+
+/** Interval for pruning expired failed sign-in addresses, in milliseconds. */
+export const FAILURE_PRUNE_INTERVAL_MS = 60 * 1000
+
+/** Minimum reconnect delay after a rate-limited sign-in, in milliseconds. */
+export const RATE_LIMIT_RETRY_MS = FAILED_SIGNIN_WINDOW_MS
+
+/** Time allowed for TCP, TLS, and WebSocket upgrade before reconnecting, in milliseconds. */
+export const CONNECT_TIMEOUT_MS = SIGNIN_TIMEOUT_MS
+
+/** Maximum hello replacements per peer within the replacement window. */
+export const MAX_HELLO_REPLACEMENTS = 5
+
+/** Window for counting hello replacements per peer, in milliseconds. */
+export const HELLO_REPLACEMENT_WINDOW_MS = 1000
+
+/** Maximum encrypted frames buffered while a handshake is pending. */
+export const MAX_PENDING_ENCRYPTED_FRAMES = 256
+
+/** Maximum encrypted bytes buffered while a handshake is pending. */
+export const MAX_PENDING_ENCRYPTED_BYTES = 4 * 1024 * 1024
+
+/** Local WebSocket send backlog that triggers pause, in bytes. */
+export const WS_BACKPRESSURE_BYTES = 1024 * 1024
+
 /** Device id accepted in filenames and wire fields. */
 const DEVICE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{7,127}$/u
 
@@ -86,6 +119,9 @@ const STREAM_KIND = /^[a-z0-9][a-z0-9._-]{0,63}$/u
 
 /** Error code accepted from the relay. */
 const ERROR_CODE = /^[a-z0-9][a-z0-9-]{0,63}$/u
+
+/** Request id accepted on owner request frames. */
+const REQUEST_ID = /^[A-Za-z0-9._-]{1,128}$/u
 
 /** Base64url alphabet. */
 const BASE64URL = /^[A-Za-z0-9_-]*$/u
@@ -130,10 +166,10 @@ export type RelayClientFrame =
   | { readonly type: 'send'; readonly to: string; readonly payload: string }
   | { readonly type: 'ping' }
   | { readonly type: 'pong' }
-  | { readonly type: 'ticket.create'; readonly deviceId: string; readonly name: string; readonly ed25519Public: string }
-  | { readonly type: 'device.add'; readonly deviceId: string; readonly name: string; readonly ed25519Public: string }
-  | { readonly type: 'device.remove'; readonly deviceId: string }
-  | { readonly type: 'device.list' }
+  | { readonly type: 'ticket.create'; readonly requestId: string; readonly deviceId: string; readonly name: string; readonly ed25519Public: string }
+  | { readonly type: 'device.add'; readonly requestId: string; readonly deviceId: string; readonly name: string; readonly ed25519Public: string }
+  | { readonly type: 'device.remove'; readonly requestId: string; readonly deviceId: string }
+  | { readonly type: 'device.list'; readonly requestId: string }
 
 /** Frames the relay sends to a device. */
 export type RelayServerFrame =
@@ -142,11 +178,11 @@ export type RelayServerFrame =
   | { readonly type: 'recv'; readonly from: string; readonly payload: string }
   | { readonly type: 'ping' }
   | { readonly type: 'pong' }
-  | { readonly type: 'error'; readonly code: string; readonly message: string; readonly to?: string }
-  | { readonly type: 'ticket'; readonly ticket: string; readonly expiresAt: number }
-  | { readonly type: 'device-added'; readonly deviceId: string }
-  | { readonly type: 'device-removed'; readonly deviceId: string }
-  | { readonly type: 'devices'; readonly devices: readonly RelayDeviceSummary[] }
+  | { readonly type: 'error'; readonly code: string; readonly message: string; readonly to?: string; readonly requestId?: string }
+  | { readonly type: 'ticket'; readonly requestId: string; readonly ticket: string; readonly expiresAt: number }
+  | { readonly type: 'device-added'; readonly requestId: string; readonly deviceId: string }
+  | { readonly type: 'device-removed'; readonly requestId: string; readonly deviceId: string }
+  | { readonly type: 'devices'; readonly requestId: string; readonly devices: readonly RelayDeviceSummary[] }
 
 /** Any relay frame. */
 export type RelayFrame = RelayClientFrame | RelayServerFrame
@@ -220,6 +256,11 @@ function stringField(value: unknown, label: string, min: number, max: number): s
 
 function deviceIdField(value: unknown, label: string): string {
   if (typeof value !== 'string' || !DEVICE_ID.test(value)) fail('malformed', `${label} is not a device id`)
+  return value
+}
+
+function requestIdField(value: unknown, label: string): string {
+  if (typeof value !== 'string' || !REQUEST_ID.test(value)) fail('malformed', `${label} is not a request id`)
   return value
 }
 
@@ -348,24 +389,32 @@ function parseClientFrameObject(raw: Record<string, unknown>): RelayClientFrame 
       return { type, to, payload }
     }
     case 'ping':
-    case 'pong':
-    case 'device.list': {
+    case 'pong': {
       exactKeys(raw, ['type'], [], type)
       return { type }
     }
+    case 'device.list': {
+      exactKeys(raw, ['type', 'requestId'], [], type)
+      return { type, requestId: requestIdField(raw.requestId, 'device.list.requestId') }
+    }
     case 'ticket.create':
     case 'device.add': {
-      exactKeys(raw, ['type', 'deviceId', 'name', 'ed25519Public'], [], type)
+      exactKeys(raw, ['type', 'requestId', 'deviceId', 'name', 'ed25519Public'], [], type)
       return {
         type,
+        requestId: requestIdField(raw.requestId, `${type}.requestId`),
         deviceId: deviceIdField(raw.deviceId, `${type}.deviceId`),
         name: stringField(raw.name, `${type}.name`, 1, MAX_DEVICE_NAME_LENGTH),
         ed25519Public: base64UrlField(raw.ed25519Public, `${type}.ed25519Public`, 32),
       }
     }
     case 'device.remove': {
-      exactKeys(raw, ['type', 'deviceId'], [], type)
-      return { type, deviceId: deviceIdField(raw.deviceId, 'device.remove.deviceId') }
+      exactKeys(raw, ['type', 'requestId', 'deviceId'], [], type)
+      return {
+        type,
+        requestId: requestIdField(raw.requestId, 'device.remove.requestId'),
+        deviceId: deviceIdField(raw.deviceId, 'device.remove.deviceId'),
+      }
     }
     default:
       fail('unknown-type', `unknown client frame type ${type}`)
@@ -401,27 +450,47 @@ function parseServerFrameObject(raw: Record<string, unknown>): RelayServerFrame 
       return { type }
     }
     case 'error': {
-      exactKeys(raw, ['type', 'code', 'message'], ['to'], 'error')
+      exactKeys(raw, ['type', 'code', 'message'], ['to', 'requestId'], 'error')
       if (typeof raw.code !== 'string' || !ERROR_CODE.test(raw.code)) fail('malformed', 'error.code is invalid')
       const message = stringField(raw.message, 'error.message', 0, MAX_REASON_LENGTH)
-      if (raw.to === undefined) return { type, code: raw.code, message }
-      return { type, code: raw.code, message, to: deviceIdField(raw.to, 'error.to') }
+      const to = raw.to === undefined ? undefined : deviceIdField(raw.to, 'error.to')
+      const requestId = raw.requestId === undefined ? undefined : requestIdField(raw.requestId, 'error.requestId')
+      return {
+        type,
+        code: raw.code,
+        message,
+        ...(to === undefined ? {} : { to }),
+        ...(requestId === undefined ? {} : { requestId }),
+      }
     }
     case 'ticket': {
-      exactKeys(raw, ['type', 'ticket', 'expiresAt'], [], 'ticket')
+      exactKeys(raw, ['type', 'requestId', 'ticket', 'expiresAt'], [], 'ticket')
       const ticket = base64UrlField(raw.ticket, 'ticket.ticket', undefined, 256)
       if (ticket.length === 0) fail('malformed', 'ticket.ticket must not be empty')
-      return { type, ticket, expiresAt: safeIntegerField(raw.expiresAt, 'ticket.expiresAt', 0, Number.MAX_SAFE_INTEGER) }
+      return {
+        type,
+        requestId: requestIdField(raw.requestId, 'ticket.requestId'),
+        ticket,
+        expiresAt: safeIntegerField(raw.expiresAt, 'ticket.expiresAt', 0, Number.MAX_SAFE_INTEGER),
+      }
     }
     case 'device-added':
     case 'device-removed': {
-      exactKeys(raw, ['type', 'deviceId'], [], type)
-      return { type, deviceId: deviceIdField(raw.deviceId, `${type}.deviceId`) }
+      exactKeys(raw, ['type', 'requestId', 'deviceId'], [], type)
+      return {
+        type,
+        requestId: requestIdField(raw.requestId, `${type}.requestId`),
+        deviceId: deviceIdField(raw.deviceId, `${type}.deviceId`),
+      }
     }
     case 'devices': {
-      exactKeys(raw, ['type', 'devices'], [], 'devices')
+      exactKeys(raw, ['type', 'requestId', 'devices'], [], 'devices')
       if (!Array.isArray(raw.devices) || raw.devices.length > MAX_DEVICE_LIST) fail('malformed', 'devices.devices is invalid')
-      return { type, devices: raw.devices.map(parseDeviceSummary) }
+      return {
+        type,
+        requestId: requestIdField(raw.requestId, 'devices.requestId'),
+        devices: raw.devices.map(parseDeviceSummary),
+      }
     }
     default:
       fail('unknown-type', `unknown server frame type ${type}`)
@@ -526,38 +595,56 @@ export function decodeLinkHandshake(bytes: Uint8Array): LinkHandshakeFrame {
 
 /**
  * Encode the header of one encrypted link frame.
+ * @param linkId - 8-byte link identifier.
  * @param counter - per-direction frame counter.
  * @param ciphertext - AES-256-GCM ciphertext including the tag.
- * @returns wire bytes with the encrypted tag and counter.
+ * @returns wire bytes with the encrypted tag, link id, and counter.
  */
-export function encodeLinkEncrypted(counter: bigint, ciphertext: Uint8Array): Uint8Array {
+export function encodeLinkEncrypted(linkId: Uint8Array, counter: bigint, ciphertext: Uint8Array): Uint8Array {
+  if (linkId.byteLength !== 8) fail('malformed', 'link id must be 8 bytes')
   if (counter < 0n || counter > 0xffff_ffff_ffff_ffffn) fail('malformed', 'link counter is out of range')
   if (ciphertext.byteLength < 16) fail('malformed', 'link ciphertext is truncated')
-  if (1 + 8 + ciphertext.byteLength > MAX_LINK_FRAME_BYTES) fail('too-large', 'link frame is too large')
-  const out = new Uint8Array(1 + 8 + ciphertext.byteLength)
+  if (1 + 8 + 8 + ciphertext.byteLength > MAX_LINK_FRAME_BYTES) fail('too-large', 'link frame is too large')
+  const out = new Uint8Array(1 + 8 + 8 + ciphertext.byteLength)
   out[0] = LINK_FRAME_ENCRYPTED
+  out.set(linkId, 1)
   let value = counter
-  for (let index = 8; index >= 1; index -= 1) {
+  for (let index = 16; index >= 9; index -= 1) {
     out[index] = Number(value & 0xffn)
     value >>= 8n
   }
-  out.set(ciphertext, 9)
+  out.set(ciphertext, 17)
   return out
 }
 
 /**
  * Decode the header of one encrypted link frame.
  * @param bytes - wire bytes.
- * @returns the counter and ciphertext.
+ * @returns the link id, counter, and ciphertext.
  */
-export function decodeLinkEncrypted(bytes: Uint8Array): { readonly counter: bigint; readonly ciphertext: Uint8Array } {
-  if (bytes.byteLength < 1 + 8 + 16 || bytes[0] !== LINK_FRAME_ENCRYPTED) fail('malformed', 'not an encrypted link frame')
+export function decodeLinkEncrypted(bytes: Uint8Array): {
+  readonly linkId: Uint8Array
+  readonly counter: bigint
+  readonly ciphertext: Uint8Array
+} {
+  if (bytes.byteLength < 1 + 8 + 8 + 16 || bytes[0] !== LINK_FRAME_ENCRYPTED) fail('malformed', 'not an encrypted link frame')
   if (bytes.byteLength > MAX_LINK_FRAME_BYTES) fail('too-large', 'link frame is too large')
+  const linkId = bytes.subarray(1, 9)
   let counter = 0n
-  for (let index = 1; index <= 8; index += 1) {
+  for (let index = 9; index <= 16; index += 1) {
     counter = (counter << 8n) | BigInt(bytes[index] ?? 0)
   }
-  return { counter, ciphertext: bytes.subarray(9) }
+  return { linkId, counter, ciphertext: bytes.subarray(17) }
+}
+
+/**
+ * Read the link id from an encrypted frame without decrypting it.
+ * @param bytes - wire bytes.
+ * @returns the link id as lowercase hex, or undefined when the frame is not encrypted.
+ */
+export function readLinkId(bytes: Uint8Array): string | undefined {
+  if (bytes.byteLength < 1 + 8 + 8 + 16 || bytes[0] !== LINK_FRAME_ENCRYPTED) return undefined
+  return Buffer.from(bytes.buffer, bytes.byteOffset + 1, 8).toString('hex')
 }
 
 function parseLinkMessageObject(raw: Record<string, unknown>): LinkMessage {

@@ -21,6 +21,7 @@ import {
   diffieHellman,
   generateKeyPairSync,
   hkdfSync,
+  randomUUID,
 } from 'node:crypto'
 import { WebSocket } from 'ws'
 import { signWithIdentity, verifyWithIdentity, type DeviceKeys } from './crypto.ts'
@@ -33,17 +34,24 @@ import {
   encodeLinkHandshake,
   encodeLinkMessage,
   encodeRelayFrame,
+  CONNECT_TIMEOUT_MS,
   HANDSHAKE_TIMEOUT_MS,
+  HELLO_REPLACEMENT_WINDOW_MS,
   IDLE_TIMEOUT_MS,
   LINK_FRAME_ENCRYPTED,
   LINK_FRAME_HANDSHAKE,
   MAX_CHUNK_BYTES,
   MAX_FRAME_BYTES,
+  MAX_HELLO_REPLACEMENTS,
+  MAX_PENDING_ENCRYPTED_BYTES,
+  MAX_PENDING_ENCRYPTED_FRAMES,
   MAX_REASON_LENGTH,
   MAX_STREAMS_PER_LINK,
   parseJsonObject,
   parseLinkMessage,
   parseServerFrame,
+  RATE_LIMIT_RETRY_MS,
+  readLinkId,
   RECONNECT_INITIAL_MS,
   RECONNECT_MAX_MS,
   SIGNIN_TIMEOUT_MS,
@@ -51,6 +59,7 @@ import {
   type JsonObject,
   type LinkHandshakeFrame,
   type LinkMessage,
+  type RelayClientFrame,
   type RelayDeviceSummary,
   type RelayLogEntry,
   type RelayRole,
@@ -197,8 +206,12 @@ function nonceFor(counter: bigint): Buffer {
   return nonce
 }
 
-function frameAad(direction: string, counter: bigint): Buffer {
-  return Buffer.from(`enpoi-link-frame:v1:${direction}:${counter.toString()}`, 'utf8')
+function frameAad(direction: string, linkIdHex: string, counter: bigint): Buffer {
+  return Buffer.from(`enpoi-link-frame:v1:${direction}:${linkIdHex}:${counter.toString()}`, 'utf8')
+}
+
+function linkIdOfTranscript(fullTranscript: string): Uint8Array {
+  return new Uint8Array(createHash('sha256').update(fullTranscript, 'utf8').digest().subarray(0, 8))
 }
 
 class HandshakeReader {
@@ -290,7 +303,8 @@ export async function initiateSecureLink(options: SecureLinkOptions): Promise<Se
     const initiatorSig = signWithIdentity(options.local.keys, signedTranscript(base, 'initiator'))
     await options.transport.send(encodeLinkHandshake({ t: 'confirm', sig: initiatorSig }))
     const shared = x25519Shared(eph.privateKey, eph.publicKey, ack.eph)
-    const keys = deriveLinkKeys(shared, `${base}:${initiatorSig}:${ack.sig}`)
+    const fullTranscript = `${base}:${initiatorSig}:${ack.sig}`
+    const keys = deriveLinkKeys(shared, fullTranscript)
     const detached = reader.detach()
     return new SecureLinkImpl({
       peer: options.peer,
@@ -301,6 +315,7 @@ export async function initiateSecureLink(options: SecureLinkOptions): Promise<Se
       recvKey: keys.r2i,
       sendDirection: 'i2r',
       recvDirection: 'r2i',
+      linkId: linkIdOfTranscript(fullTranscript),
       detached,
     })
   } catch (error) {
@@ -334,7 +349,8 @@ export async function acceptSecureLink(options: AcceptSecureLinkOptions): Promis
       throw new LinkError('refused', 'initiator signature is invalid')
     }
     const shared = x25519Shared(eph.privateKey, eph.publicKey, options.hello.eph)
-    const keys = deriveLinkKeys(shared, `${base}:${confirm.sig}:${responderSig}`)
+    const fullTranscript = `${base}:${confirm.sig}:${responderSig}`
+    const keys = deriveLinkKeys(shared, fullTranscript)
     const detached = reader.detach()
     return new SecureLinkImpl({
       peer: options.peer,
@@ -345,6 +361,7 @@ export async function acceptSecureLink(options: AcceptSecureLinkOptions): Promis
       recvKey: keys.i2r,
       sendDirection: 'r2i',
       recvDirection: 'i2r',
+      linkId: linkIdOfTranscript(fullTranscript),
       detached,
     })
   } catch (error) {
@@ -361,12 +378,15 @@ interface SecureLinkInit {
   readonly recvKey: Buffer
   readonly sendDirection: string
   readonly recvDirection: string
+  readonly linkId: Uint8Array
   readonly detached: { readonly queued: readonly Uint8Array[]; readonly closedReason?: string }
 }
 
 class SecureLinkImpl implements SecureLink {
   readonly peer: { deviceId: string; name: string }
   readonly closed: Promise<string>
+  readonly linkIdHex: string
+  private readonly linkId: Uint8Array
   private readonly transport: LinkTransport
   private readonly limits: LinkLimits
   private readonly role: 'initiator' | 'responder'
@@ -397,6 +417,8 @@ class SecureLinkImpl implements SecureLink {
     this.recvKey = init.recvKey
     this.sendDirection = init.sendDirection
     this.recvDirection = init.recvDirection
+    this.linkId = init.linkId
+    this.linkIdHex = Buffer.from(init.linkId).toString('hex')
     this.nextStreamId = init.role === 'initiator' ? 1 : 2
     this.closed = new Promise<string>((resolve) => { this.resolveClosed = resolve })
     this.pendingFrames = [...init.detached.queued]
@@ -461,6 +483,10 @@ class SecureLinkImpl implements SecureLink {
     this.streams.delete(id)
   }
 
+  stats(): { readonly streams: number; readonly handlers: number } {
+    return { streams: this.streams.size, handlers: this.handlers.size }
+  }
+
   fail(reason: string): void {
     this.finish(reason, true)
   }
@@ -480,9 +506,9 @@ class SecureLinkImpl implements SecureLink {
     const plaintext = encodeLinkMessage(message)
     const counter = this.sendCounter
     const cipher = createCipheriv('aes-256-gcm', this.sendKey, nonceFor(counter))
-    cipher.setAAD(frameAad(this.sendDirection, counter))
+    cipher.setAAD(frameAad(this.sendDirection, this.linkIdHex, counter))
     const body = Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()])
-    const wire = encodeLinkEncrypted(counter, body)
+    const wire = encodeLinkEncrypted(this.linkId, counter, body)
     if (wire.byteLength > this.limits.maxFrameBytes) throw new LinkError('protocol', 'link frame exceeds limit')
     this.sendCounter = counter + 1n
     const sent = this.transport.send(wire)
@@ -511,13 +537,14 @@ class SecureLinkImpl implements SecureLink {
       this.finish('protocol: frame-too-large', true)
       return
     }
-    let decoded: { readonly counter: bigint; readonly ciphertext: Uint8Array }
+    let decoded: { readonly linkId: Uint8Array; readonly counter: bigint; readonly ciphertext: Uint8Array }
     try {
       decoded = decodeLinkEncrypted(frame)
     } catch {
       this.finish('protocol: malformed-frame', true)
       return
     }
+    if (!Buffer.from(decoded.linkId).equals(Buffer.from(this.linkId))) return
     if (decoded.counter !== this.recvCounter) {
       this.finish('protocol: counter', true)
       return
@@ -529,7 +556,7 @@ class SecureLinkImpl implements SecureLink {
       const body = ciphertext.subarray(0, ciphertext.byteLength - 16)
       const tag = ciphertext.subarray(ciphertext.byteLength - 16)
       const decipher = createDecipheriv('aes-256-gcm', this.recvKey, nonceFor(decoded.counter))
-      decipher.setAAD(frameAad(this.recvDirection, decoded.counter))
+      decipher.setAAD(frameAad(this.recvDirection, this.linkIdHex, decoded.counter))
       decipher.setAuthTag(tag)
       plaintext = Buffer.concat([decipher.update(body), decipher.final()])
     } catch {
@@ -640,6 +667,24 @@ interface PendingRequest<T> {
   readonly reject: (error: Error) => void
 }
 
+/**
+ * Read the link id of an established link.
+ * @param link - link returned by the handshake.
+ * @returns the link id as lowercase hex, or undefined for a foreign implementation.
+ */
+export function getLinkId(link: SecureLink): string | undefined {
+  return link instanceof SecureLinkImpl ? link.linkIdHex : undefined
+}
+
+/**
+ * Read internal stream and handler counts for leak checks.
+ * @param link - link returned by the handshake.
+ * @returns counts, or undefined for a foreign implementation.
+ */
+export function linkStats(link: SecureLink): { readonly streams: number; readonly handlers: number } | undefined {
+  return link instanceof SecureLinkImpl ? link.stats() : undefined
+}
+
 class LinkStreamImpl implements LinkStream {
   readonly header: JsonObject
   private readonly abort = new AbortController()
@@ -650,7 +695,9 @@ class LinkStreamImpl implements LinkStream {
   private sendCredit: number
   private recvBytes = 0
   private recvEnded = false
+  private recvDone = false
   private localEnded = false
+  private completed = false
   private closed = false
   private terminalError: LinkError | undefined
 
@@ -686,9 +733,8 @@ class LinkStreamImpl implements LinkStream {
     while (offset < data.byteLength) {
       const end = Math.min(data.byteLength, offset + this.limits.maxChunkBytes)
       const chunk = data.subarray(offset, end)
-      await this.waitForCredit(chunk.byteLength)
+      await this.reserveCredit(chunk.byteLength)
       if (this.closedNow()) throw this.terminalError ?? new LinkError('closed', 'stream closed')
-      this.sendCredit -= chunk.byteLength
       this.link.sendStreamMessage({ t: 'data', id: this.id, data: encodeBase64Url(chunk) })
       offset = end
     }
@@ -702,7 +748,7 @@ class LinkStreamImpl implements LinkStream {
     } catch {
       // The link is already closing.
     }
-    if (this.recvEnded && this.recvQueue.length === 0) this.link.removeStream(this.id)
+    if (this.recvEnded && this.recvQueue.length === 0) this.completeStream()
   }
 
   cancel(reason: string): void {
@@ -734,7 +780,7 @@ class LinkStreamImpl implements LinkStream {
   receiveEnd(): void {
     if (this.closed) return
     this.recvEnded = true
-    if (this.localEnded && this.recvQueue.length === 0) this.link.removeStream(this.id)
+    if (this.localEnded && this.recvQueue.length === 0) this.completeStream()
     this.wakeIterator()
   }
 
@@ -763,8 +809,11 @@ class LinkStreamImpl implements LinkStream {
     this.notifyClosed()
   }
 
-  private waitForCredit(needed: number): Promise<void> {
-    if (this.sendCredit >= needed) return Promise.resolve()
+  private reserveCredit(needed: number): Promise<void> {
+    if (this.sendWaiters.length === 0 && this.sendCredit >= needed) {
+      this.sendCredit -= needed
+      return Promise.resolve()
+    }
     return new Promise<void>((resolve, reject) => {
       this.sendWaiters.push({ needed, resolve, reject })
     })
@@ -775,8 +824,18 @@ class LinkStreamImpl implements LinkStream {
       const waiter = this.sendWaiters[0]
       if (waiter === undefined || this.sendCredit < waiter.needed) break
       this.sendWaiters.shift()
+      this.sendCredit -= waiter.needed
       waiter.resolve()
     }
+  }
+
+  private completeStream(): void {
+    if (this.completed) return
+    this.completed = true
+    this.recvDone = true
+    this.closed = true
+    this.link.removeStream(this.id)
+    this.notifyClosed()
   }
 
   private failWaiters(error: LinkError): void {
@@ -805,6 +864,7 @@ class LinkStreamImpl implements LinkStream {
   }
 
   private takeNext(): { readonly result: IteratorResult<Uint8Array> } | { readonly error: LinkError } | undefined {
+    if (this.completed) return { result: { value: undefined, done: true } }
     const chunk = this.recvQueue.shift()
     if (chunk !== undefined) {
       this.recvBytes -= chunk.byteLength
@@ -819,7 +879,10 @@ class LinkStreamImpl implements LinkStream {
     }
     if (this.terminalError !== undefined) return { error: this.terminalError }
     if (this.recvEnded) {
-      this.link.removeStream(this.id)
+      if (!this.recvDone) {
+        this.recvDone = true
+        if (this.localEnded) this.completeStream()
+      }
       return { result: { value: undefined, done: true } }
     }
     return undefined
@@ -872,6 +935,10 @@ export interface RelayClientOptions {
   readonly heartbeatTimeoutMs?: number
   /** Time allowed for challenge and welcome; default 10 s. */
   readonly signinTimeoutMs?: number
+  /** Time allowed for TCP, TLS, and WebSocket upgrade; default 10 s. */
+  readonly connectTimeoutMs?: number
+  /** Minimum reconnect delay after a rate-limited sign-in; default 60 s. */
+  readonly rateLimitRetryMs?: number
   readonly log?: (entry: RelayLogEntry) => void
   readonly now?: () => number
 }
@@ -893,7 +960,6 @@ export interface DeviceAddRequest {
 const FATAL_ERROR_CODES: ReadonlySet<string> = new Set([
   'unauthorized',
   'ticket-invalid',
-  'rate-limited',
   'removed',
   'replaced',
 ])
@@ -912,6 +978,9 @@ export class RelayClient {
   private readonly jitter: number
   private readonly heartbeatTimeoutMs: number
   private readonly signinTimeoutMs: number
+  private readonly connectTimeoutMs: number
+  private readonly rateLimitRetryMs: number
+  private minReconnectDelayMs = 0
   private readonly closedPromise: Promise<string>
   private resolveClosed!: (reason: string) => void
   private ws: WebSocket | undefined
@@ -921,6 +990,7 @@ export class RelayClient {
   private reconnectAttempt = 0
   private reconnectTimer: NodeJS.Timeout | undefined
   private signinTimer: NodeJS.Timeout | undefined
+  private connectTimer: NodeJS.Timeout | undefined
   private idleTimer: NodeJS.Timeout | undefined
   private challenge: string | undefined
   private currentRole: RelayRole | undefined
@@ -929,10 +999,7 @@ export class RelayClient {
   private readonly stateHandlers = new Set<(state: RelayClientState) => void>()
   private readonly errorHandlers = new Set<(to: string | undefined, code: string, message: string) => void>()
   private readonly readyWaiters: Array<{ readonly resolve: () => void; readonly reject: (error: Error) => void }> = []
-  private pendingTicket: PendingRequest<{ readonly ticket: string; readonly expiresAt: number }> | undefined
-  private pendingDeviceAdded: PendingRequest<string> | undefined
-  private pendingDeviceRemoved: PendingRequest<string> | undefined
-  private pendingDevices: PendingRequest<readonly RelayDeviceSummary[]> | undefined
+  private readonly pending = new Map<string, PendingRequest<RelayServerFrame>>()
 
   /**
    * @param options - relay URL, identity, ticket, reconnect pacing, and log sink.
@@ -948,6 +1015,8 @@ export class RelayClient {
     this.jitter = options.reconnect?.jitter ?? 0.5
     this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? IDLE_TIMEOUT_MS
     this.signinTimeoutMs = options.signinTimeoutMs ?? SIGNIN_TIMEOUT_MS
+    this.connectTimeoutMs = options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS
+    this.rateLimitRetryMs = options.rateLimitRetryMs ?? RATE_LIMIT_RETRY_MS
     this.closedPromise = new Promise<string>((resolve) => { this.resolveClosed = resolve })
   }
 
@@ -1043,14 +1112,11 @@ export class RelayClient {
    * @returns the ticket text and expiry timestamp.
    */
   requestTicket(input: TicketRequest): Promise<{ readonly ticket: string; readonly expiresAt: number }> {
-    if (this.pendingTicket !== undefined) return Promise.reject(new LinkError('refused', 'ticket request already pending'))
-    return this.request((resolve, reject) => {
-      this.pendingTicket = {
-        resolve: (value) => { this.pendingTicket = undefined; resolve(value) },
-        reject: (error) => { this.pendingTicket = undefined; reject(error) },
-      }
-      this.sendFrame({ type: 'ticket.create', ...input })
-    })
+    const requestId = randomUUID()
+    return this.request(
+      { type: 'ticket.create', requestId, ...input },
+      frame => frame.type === 'ticket' ? { ticket: frame.ticket, expiresAt: frame.expiresAt } : undefined,
+    )
   }
 
   /**
@@ -1059,14 +1125,11 @@ export class RelayClient {
    * @returns the added device id.
    */
   addDevice(input: DeviceAddRequest): Promise<string> {
-    if (this.pendingDeviceAdded !== undefined) return Promise.reject(new LinkError('refused', 'device add already pending'))
-    return this.request((resolve, reject) => {
-      this.pendingDeviceAdded = {
-        resolve: (deviceId) => { this.pendingDeviceAdded = undefined; resolve(deviceId) },
-        reject: (error) => { this.pendingDeviceAdded = undefined; reject(error) },
-      }
-      this.sendFrame({ type: 'device.add', ...input })
-    })
+    const requestId = randomUUID()
+    return this.request(
+      { type: 'device.add', requestId, ...input },
+      frame => frame.type === 'device-added' ? frame.deviceId : undefined,
+    )
   }
 
   /**
@@ -1075,14 +1138,11 @@ export class RelayClient {
    * @returns the removed device id.
    */
   removeDevice(deviceId: string): Promise<string> {
-    if (this.pendingDeviceRemoved !== undefined) return Promise.reject(new LinkError('refused', 'device remove already pending'))
-    return this.request((resolve, reject) => {
-      this.pendingDeviceRemoved = {
-        resolve: (id) => { this.pendingDeviceRemoved = undefined; resolve(id) },
-        reject: (error) => { this.pendingDeviceRemoved = undefined; reject(error) },
-      }
-      this.sendFrame({ type: 'device.remove', deviceId })
-    })
+    const requestId = randomUUID()
+    return this.request(
+      { type: 'device.remove', requestId, deviceId },
+      frame => frame.type === 'device-removed' ? frame.deviceId : undefined,
+    )
   }
 
   /**
@@ -1090,25 +1150,37 @@ export class RelayClient {
    * @returns device summaries.
    */
   listDevices(): Promise<readonly RelayDeviceSummary[]> {
-    if (this.pendingDevices !== undefined) return Promise.reject(new LinkError('refused', 'device list already pending'))
-    return this.request((resolve, reject) => {
-      this.pendingDevices = {
-        resolve: (devices) => { this.pendingDevices = undefined; resolve(devices) },
-        reject: (error) => { this.pendingDevices = undefined; reject(error) },
-      }
-      this.sendFrame({ type: 'device.list' })
-    })
+    const requestId = randomUUID()
+    return this.request(
+      { type: 'device.list', requestId },
+      frame => frame.type === 'devices' ? frame.devices : undefined,
+    )
   }
 
-  private request<T>(start: (resolve: (value: T) => void, reject: (error: Error) => void) => void): Promise<T> {
+  private request<T>(
+    frame: Extract<RelayClientFrame, { readonly requestId: string }>,
+    accept: (reply: RelayServerFrame) => T | undefined,
+  ): Promise<T> {
     if (this.currentState !== 'ready') return Promise.reject(new LinkError('closed', 'relay client is not ready'))
+    const requestId = frame.requestId
     return new Promise<T>((resolve, reject) => {
+      this.pending.set(requestId, {
+        resolve: (reply) => {
+          this.pending.delete(requestId)
+          const value = accept(reply)
+          if (value === undefined) reject(new LinkError('protocol', 'unexpected relay reply'))
+          else resolve(value)
+        },
+        reject: (error) => {
+          this.pending.delete(requestId)
+          reject(error)
+        },
+      })
       try {
-        start(resolve, reject)
+        this.sendFrame(frame)
       } catch (error) {
         const failure = error instanceof Error ? error : new Error('relay request failed')
-        this.rejectPending(failure)
-        reject(failure)
+        this.pending.get(requestId)?.reject(failure)
       }
     })
   }
@@ -1133,8 +1205,13 @@ export class RelayClient {
     }
     this.ws = ws
     this.challenge = undefined
+    this.connectTimer = setTimeout(() => {
+      if (this.ws === ws) this.dropSocket('connect-timeout')
+    }, this.connectTimeoutMs)
+    this.connectTimer.unref()
     ws.on('open', () => {
       if (this.ws !== ws) return
+      this.clearConnectTimer()
       this.setState('signing-in')
       this.armSigninTimer(ws)
     })
@@ -1242,24 +1319,26 @@ export class RelayClient {
         this.handleError(frame)
         return
       case 'ticket':
-        this.pendingTicket?.resolve({ ticket: frame.ticket, expiresAt: frame.expiresAt })
-        return
       case 'device-added':
-        this.pendingDeviceAdded?.resolve(frame.deviceId)
-        return
       case 'device-removed':
-        this.pendingDeviceRemoved?.resolve(frame.deviceId)
-        return
       case 'devices':
-        this.pendingDevices?.resolve(frame.devices)
+        this.pending.get(frame.requestId)?.resolve(frame)
         return
     }
   }
 
   private handleError(frame: Extract<RelayServerFrame, { readonly type: 'error' }>): void {
-    this.rejectPending(new LinkError('refused', frame.code))
+    if (frame.requestId !== undefined) {
+      this.pending.get(frame.requestId)?.reject(new LinkError('refused', frame.code))
+    }
     if (frame.to !== undefined) {
       for (const handler of [...this.errorHandlers]) handler(frame.to, frame.code, frame.message)
+      return
+    }
+    if (frame.code === 'rate-limited') {
+      this.minReconnectDelayMs = this.rateLimitRetryMs
+      this.log({ at: this.now(), event: 'rate-limited' })
+      this.dropSocket('rate-limited')
       return
     }
     if (FATAL_ERROR_CODES.has(frame.code)) {
@@ -1286,6 +1365,13 @@ export class RelayClient {
     }
   }
 
+  private clearConnectTimer(): void {
+    if (this.connectTimer !== undefined) {
+      clearTimeout(this.connectTimer)
+      this.connectTimer = undefined
+    }
+  }
+
   private armIdleTimer(ws: WebSocket): void {
     if (this.idleTimer !== undefined) clearTimeout(this.idleTimer)
     this.idleTimer = setTimeout(() => {
@@ -1296,6 +1382,7 @@ export class RelayClient {
 
   private clearAllTimers(): void {
     this.clearSigninTimer()
+    this.clearConnectTimer()
     if (this.idleTimer !== undefined) {
       clearTimeout(this.idleTimer)
       this.idleTimer = undefined
@@ -1310,6 +1397,7 @@ export class RelayClient {
     const ws = this.ws
     this.ws = undefined
     this.clearSigninTimer()
+    this.clearConnectTimer()
     if (this.idleTimer !== undefined) {
       clearTimeout(this.idleTimer)
       this.idleTimer = undefined
@@ -1332,7 +1420,9 @@ export class RelayClient {
     if (this.stopped || this.fatal) return
     this.reconnectAttempt += 1
     const base = Math.min(this.maxMs, this.initialMs * 2 ** Math.max(0, this.reconnectAttempt - 1))
-    const delay = Math.max(0, Math.round(base * (1 - this.jitter * Math.random())))
+    const computed = Math.max(0, Math.round(base * (1 - this.jitter * Math.random())))
+    const delay = Math.max(this.minReconnectDelayMs, computed)
+    this.minReconnectDelayMs = 0
     this.log({ at: this.now(), event: 'reconnect' })
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined
@@ -1341,10 +1431,8 @@ export class RelayClient {
   }
 
   private rejectPending(error: Error): void {
-    this.pendingTicket?.reject(error)
-    this.pendingDeviceAdded?.reject(error)
-    this.pendingDeviceRemoved?.reject(error)
-    this.pendingDevices?.reject(error)
+    for (const pending of [...this.pending.values()]) pending.reject(error)
+    this.pending.clear()
   }
 
   private rejectReadyWaiters(error: Error): void {
@@ -1358,9 +1446,18 @@ export class RelayClient {
   }
 }
 
+/** Relay client surface the link manager needs. */
+export interface RelayClientPort {
+  onMessage(handler: (from: string, payload: Uint8Array) => void): () => void
+  onState(handler: (state: RelayClientState) => void): () => void
+  onError(handler: (to: string | undefined, code: string, message: string) => void): () => void
+  send(to: string, payload: Uint8Array): void
+  whenReady(): Promise<void>
+}
+
 /** Options for the link manager. */
 export interface LinkManagerOptions {
-  readonly client: RelayClient
+  readonly client: RelayClientPort
   readonly local: LinkIdentity
   /** Look up a paired peer's public identity by device id. */
   readonly peer: (deviceId: string) => PeerIdentity | undefined
@@ -1388,7 +1485,7 @@ class PeerTransport implements LinkTransport {
   private closed = false
 
   constructor(
-    private readonly client: RelayClient,
+    private readonly client: RelayClientPort,
     private readonly peerId: string,
     private readonly onDispose: () => void,
   ) {}
@@ -1448,18 +1545,21 @@ interface PeerState {
   link?: SecureLink | undefined
   linkTransport?: PeerTransport | undefined
   handshake?: HandshakeState | undefined
+  readonly pendingEncrypted: Uint8Array[]
+  pendingEncryptedBytes: number
 }
 
 /**
  * Routes relay payloads to per-peer encrypted links and handshakes.
  */
 export class LinkManager {
-  private readonly client: RelayClient
+  private readonly client: RelayClientPort
   private readonly local: LinkIdentity
   private readonly peerLookup: (deviceId: string) => PeerIdentity | undefined
   private readonly limits: LinkLimits
   private readonly log: (entry: RelayLogEntry) => void
   private readonly states = new Map<string, PeerState>()
+  private readonly helloReplacements = new Map<string, number[]>()
   private readonly linkHandlers = new Set<(link: SecureLink) => void>()
   private readonly offMessage: () => void
   private readonly offState: () => void
@@ -1502,6 +1602,8 @@ export class LinkManager {
     if (current.link !== undefined) return current.link
     if (current.handshake !== undefined) return current.handshake.promise
     const pending = deferred<SecureLink>()
+    current.pendingEncrypted.length = 0
+    current.pendingEncryptedBytes = 0
     const transport = new PeerTransport(this.client, deviceId, () => { this.disposeTransport(current, transport) })
     const handshake: HandshakeState = { transport, promise: pending.promise, role: 'initiator', deferred: pending }
     current.handshake = handshake
@@ -1544,7 +1646,7 @@ export class LinkManager {
   private stateFor(deviceId: string): PeerState {
     let state = this.states.get(deviceId)
     if (state === undefined) {
-      state = { deviceId }
+      state = { deviceId, pendingEncrypted: [], pendingEncryptedBytes: 0 }
       this.states.set(deviceId, state)
     }
     return state
@@ -1568,8 +1670,43 @@ export class LinkManager {
       return
     }
     if (tag === LINK_FRAME_ENCRYPTED) {
-      this.states.get(from)?.linkTransport?.deliver(payload)
+      const linkId = readLinkId(payload)
+      if (linkId === undefined) return
+      const state = this.states.get(from)
+      if (state === undefined) return
+      if (state.link !== undefined && getLinkId(state.link) === linkId) {
+        state.linkTransport?.deliver(payload)
+        return
+      }
+      if (state.handshake !== undefined) {
+        this.bufferEncrypted(state, payload)
+      }
     }
+  }
+
+  private bufferEncrypted(state: PeerState, payload: Uint8Array): void {
+    if (state.pendingEncrypted.length >= MAX_PENDING_ENCRYPTED_FRAMES
+      || state.pendingEncryptedBytes + payload.byteLength > MAX_PENDING_ENCRYPTED_BYTES) {
+      return
+    }
+    state.pendingEncrypted.push(payload)
+    state.pendingEncryptedBytes += payload.byteLength
+  }
+
+  private allowHelloReplacement(peerId: string): boolean {
+    const now = Date.now()
+    const recent = (this.helloReplacements.get(peerId) ?? []).filter(at => now - at < HELLO_REPLACEMENT_WINDOW_MS)
+    if (recent.length >= MAX_HELLO_REPLACEMENTS) {
+      this.helloReplacements.set(peerId, recent)
+      return false
+    }
+    recent.push(now)
+    this.helloReplacements.set(peerId, recent)
+    if (this.helloReplacements.size > 1024) {
+      const oldest = this.helloReplacements.keys().next().value
+      if (oldest !== undefined) this.helloReplacements.delete(oldest)
+    }
+    return true
   }
 
   private handleHello(from: string, hello: Extract<LinkHandshakeFrame, { readonly t: 'hello' }>): void {
@@ -1578,10 +1715,24 @@ export class LinkManager {
     if (peer === undefined) return
     const state = this.stateFor(from)
     if (state.handshake !== undefined) {
-      if (state.handshake.role === 'responder') return
+      if (state.handshake.role === 'responder') {
+        if (!this.allowHelloReplacement(from)) return
+        const old = state.handshake
+        state.handshake = undefined
+        state.pendingEncrypted.length = 0
+        state.pendingEncryptedBytes = 0
+        old.transport.close('replaced-hello')
+        void old.promise.catch(() => { /* the deferred adopts the responder link */ })
+        const responder = this.startResponder(state, peer, hello)
+        old.deferred.resolve(responder)
+        return
+      }
       if (this.local.deviceId < from) return
+      if (!this.allowHelloReplacement(from)) return
       const outgoing = state.handshake
       state.handshake = undefined
+      state.pendingEncrypted.length = 0
+      state.pendingEncryptedBytes = 0
       outgoing.transport.close('simultaneous')
       void outgoing.promise.catch(() => { /* the deferred adopts the responder link */ })
       const responder = this.startResponder(state, peer, hello)
@@ -1597,6 +1748,8 @@ export class LinkManager {
     hello: Extract<LinkHandshakeFrame, { readonly t: 'hello' }>,
   ): Promise<SecureLink> {
     const pending = deferred<SecureLink>()
+    state.pendingEncrypted.length = 0
+    state.pendingEncryptedBytes = 0
     const transport = new PeerTransport(this.client, state.deviceId, () => { this.disposeTransport(state, transport) })
     const handshake: HandshakeState = { transport, promise: pending.promise, role: 'responder', deferred: pending }
     state.handshake = handshake
@@ -1616,6 +1769,9 @@ export class LinkManager {
     const previous = state.link
     state.link = link
     state.linkTransport = transport
+    const pending = state.pendingEncrypted.splice(0)
+    state.pendingEncryptedBytes = 0
+    for (const frame of pending) transport.deliver(frame)
     if (previous !== undefined && previous !== link) previous.close('replaced')
     void link.closed.then(() => {
       if (state.link === link) {
@@ -1638,7 +1794,11 @@ export class LinkManager {
       state.linkTransport = undefined
       state.link = undefined
     }
-    if (state.handshake?.transport === transport) state.handshake = undefined
+    if (state.handshake?.transport === transport) {
+      state.handshake = undefined
+      state.pendingEncrypted.length = 0
+      state.pendingEncryptedBytes = 0
+    }
   }
 
   private failPeer(deviceId: string, reason: string): void {
@@ -1649,6 +1809,8 @@ export class LinkManager {
     state.handshake = undefined
     state.link = undefined
     state.linkTransport = undefined
+    state.pendingEncrypted.length = 0
+    state.pendingEncryptedBytes = 0
     handshake?.transport.close(reason)
     link?.close(reason)
   }

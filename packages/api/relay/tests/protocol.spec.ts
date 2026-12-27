@@ -59,13 +59,28 @@ describe('relay protocol codecs', () => {
     const hello = { t: 'hello' as const, deviceId: 'device-0001', eph: key32 }
     expect(decodeLinkHandshake(encodeLinkHandshake(hello))).toEqual(hello)
     const ciphertext = new Uint8Array(32).fill(3)
-    const encrypted = encodeLinkEncrypted(42n, ciphertext)
+    const linkId = new Uint8Array(8).fill(5)
+    const encrypted = encodeLinkEncrypted(linkId, 42n, ciphertext)
     const decoded = decodeLinkEncrypted(encrypted)
+    expect(decoded.linkId).toEqual(linkId)
     expect(decoded.counter).toBe(42n)
     expect(decoded.ciphertext).toEqual(ciphertext)
     const message = { t: 'open' as const, id: 1, kind: 'http', header: { method: 'POST', path: '/api/peer/x' } }
     expect(parseLinkMessage(encodeLinkMessage(message))).toEqual(message)
     expect(() => parseLinkMessage(encodeLinkMessage({ t: 'data', id: 1, data: encodeBase64Url(new Uint8Array(1)) }))).not.toThrow()
+  })
+
+  it('round-trips owner request frames with request ids', () => {
+    const ticket = { type: 'ticket.create' as const, requestId: 'req-1', deviceId: 'device-0001', name: 'stick', ed25519Public: key32 }
+    expect(parseClientFrame(encodeRelayFrame(ticket))).toEqual(ticket)
+    const list = { type: 'device.list' as const, requestId: 'req-2' }
+    expect(parseClientFrame(encodeRelayFrame(list))).toEqual(list)
+    const reply = { type: 'ticket' as const, requestId: 'req-1', ticket: 'abc', expiresAt: 123 }
+    expect(parseServerFrame(encodeRelayFrame(reply))).toEqual(reply)
+    const error = { type: 'error' as const, code: 'forbidden', message: 'no', requestId: 'req-1' }
+    expect(parseServerFrame(encodeRelayFrame(error))).toEqual(error)
+    expect(() => parseClientFrame(JSON.stringify({ type: 'device.list' }))).toThrow(RelayProtocolError)
+    expect(() => parseClientFrame(JSON.stringify({ type: 'device.list', requestId: 'bad id' }))).toThrow(RelayProtocolError)
   })
 
   it('rejects malformed link messages and headers', () => {

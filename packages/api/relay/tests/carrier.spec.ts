@@ -1,14 +1,15 @@
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
-import { WebSocketServer } from 'ws'
+import { WebSocket, WebSocketServer } from 'ws'
 import type { PeerAlias } from '../../peer/src/types.ts'
 import { PeerClient } from '../../peer/src/client.ts'
-import { attachRelayReceiver, createRelayCarrier, validateRelayPath } from '../src/carrier.ts'
+import { attachRelayReceiver, createRelayCarrier, validateRelayPath, type LocalWebSocket } from '../src/carrier.ts'
 import { LinkManager, type LinkStream, type SecureLink } from '../src/link.ts'
 import type { JsonObject } from '../src/protocol.ts'
 import {
   connectClient,
+  establishMemoryLink,
   makeIdentity,
   peerOf,
   startRelay,
@@ -269,5 +270,344 @@ describe('PeerClient through the carrier', () => {
       frames.push(frame.type)
     }
     expect(frames).toEqual(['snapshot', 'end'])
+  })
+})
+
+
+class FakeLocalWebSocket implements LocalWebSocket {
+  private readonly listeners = new Map<string, Array<(...args: never[]) => void>>()
+  private readonly listenerWaiters = new Map<string, Array<() => void>>()
+  pauseCalls = 0
+  resumeCalls = 0
+  closed = false
+
+  on(event: 'open', listener: () => void): void
+  on(event: 'message', listener: (data: WebSocket.RawData, isBinary: boolean) => void): void
+  on(event: 'close', listener: (code: number, reason: Buffer) => void): void
+  on(event: 'error', listener: (error: Error) => void): void
+  on(event: string, listener: (...args: never[]) => void): void {
+    const list = this.listeners.get(event) ?? []
+    list.push(listener)
+    this.listeners.set(event, list)
+    for (const resolve of this.listenerWaiters.get(event)?.splice(0) ?? []) resolve()
+  }
+
+  waitForListener(event: string): Promise<void> {
+    if ((this.listeners.get(event)?.length ?? 0) > 0) return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      const waiters = this.listenerWaiters.get(event) ?? []
+      waiters.push(resolve)
+      this.listenerWaiters.set(event, waiters)
+    })
+  }
+
+  emit(event: string, ...args: unknown[]): void {
+    for (const listener of this.listeners.get(event) ?? []) Reflect.apply(listener, undefined, args)
+  }
+
+  send(): void { /* messages are observed through the link stream */ }
+
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    this.emit('close', 1000, Buffer.alloc(0))
+  }
+
+  pause(): void { this.pauseCalls += 1 }
+
+  resume(): void { this.resumeCalls += 1 }
+}
+
+describe('round 2 carrier findings', () => {
+  it('delivers a 5 MiB HTTP answer through the carrier', async () => {
+    const alice = makeIdentity('alice')
+    const bob = makeIdentity('bob')
+    const { a, b } = await establishMemoryLink(alice, bob)
+    const big = new Uint8Array(5 * 1024 * 1024).fill(7)
+    const dispose = attachRelayReceiver({
+      link: b,
+      handler: async (request) => {
+        expect(request.body.byteLength).toBe(3)
+        return { status: 200, headers: { 'content-type': 'application/octet-stream' }, body: big }
+      },
+    })
+    const carrier = createRelayCarrier({ endpoint: 'https://relay.invalid', link: async () => a })
+    const response = await withTimeout(
+      carrier.fetch('https://relay.invalid/api/peer/big', { method: 'POST', body: new Uint8Array([1, 2, 3]) }),
+      5000,
+      'big http answer',
+    )
+    const body = new Uint8Array(await response.arrayBuffer())
+    expect(body.byteLength).toBe(big.byteLength)
+    expect(body[0]).toBe(7)
+    dispose()
+    a.close('done')
+    b.close('done')
+  })
+
+  it('delivers a 5 MiB WebSocket message through the carrier', async () => {
+    const alice = makeIdentity('alice')
+    const bob = makeIdentity('bob')
+    const { a, b } = await establishMemoryLink(alice, bob)
+    const big = new Uint8Array(5 * 1024 * 1024).fill(9)
+    const local = createServer()
+    const wss = new WebSocketServer({ noServer: true })
+    local.on('upgrade', (request, socket, head) => {
+      wss.handleUpgrade(request, socket, head, (ws) => { wss.emit('connection', ws, request) })
+    })
+    wss.on('connection', (ws) => {
+      ws.send(big, { binary: true })
+      ws.close(4000, 'bye')
+    })
+    await new Promise<void>((resolve) => { local.listen(0, '127.0.0.1', resolve) })
+    const localUrl = `http://127.0.0.1:${String((local.address() as AddressInfo).port)}`
+    const dispose = attachRelayReceiver({ link: b, baseUrl: localUrl })
+    const carrier = createRelayCarrier({ endpoint: 'https://relay.invalid', link: async () => a })
+    const socket = carrier.webSocket('wss://relay.invalid/api/remote.mux')
+    const messages: Uint8Array[] = []
+    let closeResolve!: (event: { code: number; reason: string }) => void
+    const closePromise = new Promise<{ code: number; reason: string }>((resolve) => { closeResolve = resolve })
+    socket.addEventListener('message', (event) => {
+      const data = (event as { data: unknown }).data
+      if (data instanceof Uint8Array) messages.push(data)
+    })
+    socket.addEventListener('close', (event) => {
+      closeResolve(event as { code: number; reason: string })
+    })
+    await withTimeout(closePromise, 5000, 'big ws close')
+    expect(messages.length).toBe(1)
+    expect(messages[0]?.byteLength).toBe(big.byteLength)
+    dispose()
+    for (const client of wss.clients) client.terminate()
+    await new Promise<void>((resolve) => { wss.close(() => { local.close(() => { resolve() }) }) })
+    a.close('done')
+    b.close('done')
+  })
+
+  it('cancels a request after the request body was fully read', async () => {
+    const alice = makeIdentity('alice')
+    const bob = makeIdentity('bob')
+    const { a, b } = await establishMemoryLink(alice, bob)
+    let handlerStarted!: () => void
+    const handlerStartedPromise = new Promise<void>((resolve) => { handlerStarted = resolve })
+    let abortedResolve!: () => void
+    const abortedPromise = new Promise<void>((resolve) => { abortedResolve = resolve })
+    const dispose = attachRelayReceiver({
+      link: b,
+      handler: async (request) => {
+        handlerStarted()
+        await new Promise<void>((resolve) => {
+          if (request.signal.aborted) {
+            abortedResolve()
+            resolve()
+            return
+          }
+          request.signal.addEventListener('abort', () => { abortedResolve(); resolve() }, { once: true })
+        })
+        return { status: 200, headers: {}, body: new Uint8Array() }
+      },
+    })
+    const carrier = createRelayCarrier({ endpoint: 'https://relay.invalid', link: async () => a })
+    const controller = new AbortController()
+    const fetchPromise = carrier.fetch('https://relay.invalid/api/peer/cancel', {
+      method: 'POST',
+      body: new Uint8Array([1, 2, 3]),
+      signal: controller.signal,
+    })
+    await withTimeout(handlerStartedPromise, 2000, 'handler started')
+    controller.abort()
+    await expect(withTimeout(fetchPromise, 2000, 'aborted fetch')).rejects.toThrow()
+    await withTimeout(abortedPromise, 2000, 'handler aborted')
+    dispose()
+    a.close('done')
+    b.close('done')
+  })
+
+  it('runs onClosed callbacks when a stream completes normally', async () => {
+    const alice = makeIdentity('alice')
+    const bob = makeIdentity('bob')
+    const { a, b } = await establishMemoryLink(alice, bob)
+    b.onStream('complete', async (stream) => {
+      for await (const _chunk of stream) { /* drain */ }
+      stream.end()
+    })
+    const controller = new AbortController()
+    let added = 0
+    let removed = 0
+    const signal = controller.signal
+    const originalAdd = signal.addEventListener.bind(signal)
+    const originalRemove = signal.removeEventListener.bind(signal)
+    signal.addEventListener = ((...args: Parameters<typeof signal.addEventListener>) => {
+      added += 1
+      originalAdd(...args)
+    }) as typeof signal.addEventListener
+    signal.removeEventListener = ((...args: Parameters<typeof signal.removeEventListener>) => {
+      removed += 1
+      originalRemove(...args)
+    }) as typeof signal.removeEventListener
+    const stream = a.open('complete', {}, signal)
+    await stream.send(new Uint8Array([1, 2, 3]))
+    stream.end()
+    for await (const _chunk of stream) { /* drain */ }
+    expect(added).toBeGreaterThan(0)
+    expect(removed).toBeGreaterThanOrEqual(added)
+    a.close('done')
+    b.close('done')
+  })
+
+  it('delivers the last WebSocket messages and the real close code and reason', async () => {
+    const alice = makeIdentity('alice')
+    const bob = makeIdentity('bob')
+    const { a, b } = await establishMemoryLink(alice, bob)
+    const local = createServer()
+    const wss = new WebSocketServer({ noServer: true })
+    local.on('upgrade', (request, socket, head) => {
+      wss.handleUpgrade(request, socket, head, (ws) => { wss.emit('connection', ws, request) })
+    })
+    wss.on('connection', (ws) => {
+      for (let index = 0; index < 10; index += 1) ws.send(`message-${String(index)}`)
+      ws.close(4000, 'bye')
+    })
+    await new Promise<void>((resolve) => { local.listen(0, '127.0.0.1', resolve) })
+    const localUrl = `http://127.0.0.1:${String((local.address() as AddressInfo).port)}`
+    const dispose = attachRelayReceiver({ link: b, baseUrl: localUrl })
+    const carrier = createRelayCarrier({ endpoint: 'https://relay.invalid', link: async () => a })
+    const socket = carrier.webSocket('wss://relay.invalid/api/remote.mux')
+    const messages: string[] = []
+    let closeResolve!: (event: { code: number; reason: string }) => void
+    const closePromise = new Promise<{ code: number; reason: string }>((resolve) => { closeResolve = resolve })
+    let errorSeen = false
+    socket.addEventListener('message', (event) => {
+      const data = (event as { data: unknown }).data
+      if (typeof data === 'string') messages.push(data)
+    })
+    socket.addEventListener('error', () => { errorSeen = true })
+    socket.addEventListener('close', (event) => { closeResolve(event as { code: number; reason: string }) })
+    const close = await withTimeout(closePromise, 3000, 'clean close')
+    expect(errorSeen).toBe(false)
+    expect(messages).toEqual(Array.from({ length: 10 }, (_value, index) => `message-${String(index)}`))
+    expect(close.code).toBe(4000)
+    expect(close.reason).toBe('bye')
+    dispose()
+    for (const client of wss.clients) client.terminate()
+    await new Promise<void>((resolve) => { wss.close(() => { local.close(() => { resolve() }) }) })
+    a.close('done')
+    b.close('done')
+  })
+
+  it('delivers the last client WebSocket messages before closing', async () => {
+    const alice = makeIdentity('alice')
+    const bob = makeIdentity('bob')
+    const { a, b } = await establishMemoryLink(alice, bob)
+    const local = createServer()
+    const wss = new WebSocketServer({ noServer: true })
+    local.on('upgrade', (request, socket, head) => {
+      wss.handleUpgrade(request, socket, head, (ws) => { wss.emit('connection', ws, request) })
+    })
+    const received: string[] = []
+    let closeResolve!: (code: number, reason: string) => void
+    const closePromise = new Promise<{ code: number; reason: string }>((resolve) => {
+      closeResolve = (code, reason) => { resolve({ code, reason }) }
+    })
+    wss.on('connection', (ws) => {
+      ws.on('message', (data) => {
+        const text = typeof data === 'string'
+          ? data
+          : Array.isArray(data)
+            ? Buffer.concat(data).toString('utf8')
+            : data instanceof ArrayBuffer
+              ? Buffer.from(data).toString('utf8')
+              : data.toString('utf8')
+        received.push(text)
+      })
+      ws.on('close', (code, reason) => { closeResolve(code, reason.toString()) })
+    })
+    await new Promise<void>((resolve) => { local.listen(0, '127.0.0.1', resolve) })
+    const localUrl = `http://127.0.0.1:${String((local.address() as AddressInfo).port)}`
+    const dispose = attachRelayReceiver({ link: b, baseUrl: localUrl })
+    const carrier = createRelayCarrier({ endpoint: 'https://relay.invalid', link: async () => a })
+    const socket = carrier.webSocket('wss://relay.invalid/api/remote.mux')
+    await new Promise<void>((resolve) => { socket.addEventListener('open', () => { resolve() }) })
+    for (let index = 0; index < 10; index += 1) socket.send(`client-${String(index)}`)
+    socket.close(4001, 'client-bye')
+    const close = await withTimeout(closePromise, 3000, 'client close')
+    expect(received).toEqual(Array.from({ length: 10 }, (_value, index) => `client-${String(index)}`))
+    expect(close.code).toBe(4001)
+    expect(close.reason).toBe('client-bye')
+    dispose()
+    for (const client of wss.clients) client.terminate()
+    await new Promise<void>((resolve) => { wss.close(() => { local.close(() => { resolve() }) }) })
+    a.close('done')
+    b.close('done')
+  })
+
+  it('pauses and resumes the local WebSocket under back-pressure', async () => {
+    const alice = makeIdentity('alice')
+    const bob = makeIdentity('bob')
+    const { a, b } = await establishMemoryLink(alice, bob)
+    const fake = new FakeLocalWebSocket()
+    const dispose = attachRelayReceiver({
+      link: b,
+      baseUrl: 'http://127.0.0.1:1',
+      webSocket: () => {
+        queueMicrotask(() => { fake.emit('open') })
+        return fake
+      },
+    })
+    const stream = a.open('ws', { path: '/api/remote.mux', headers: {} })
+    await withTimeout(fake.waitForListener('message'), 2000, 'receiver attached')
+    for (let index = 0; index < 40; index += 1) {
+      fake.emit('message', Buffer.alloc(64 * 1024, 1), true)
+    }
+    expect(fake.pauseCalls).toBeGreaterThan(0)
+    let resumeResolve!: () => void
+    const resumePromise = new Promise<void>((resolve) => { resumeResolve = resolve })
+    const originalResume = fake.resume.bind(fake)
+    fake.resume = () => { originalResume(); resumeResolve() }
+    const drain = (async () => {
+      for await (const _chunk of stream) {
+        if (fake.resumeCalls > 0) break
+      }
+    })()
+    await withTimeout(resumePromise, 3000, 'local websocket resume')
+    stream.cancel('done')
+    await drain.catch(() => { /* stream cancelled */ })
+    dispose()
+    a.close('done')
+    b.close('done')
+  })
+
+  it('aborts the local HTTP request when the stream is cancelled', async () => {
+    const alice = makeIdentity('alice')
+    const bob = makeIdentity('bob')
+    const { a, b } = await establishMemoryLink(alice, bob)
+    let requestSeen!: () => void
+    const requestSeenPromise = new Promise<void>((resolve) => { requestSeen = resolve })
+    let abortedResolve!: () => void
+    const abortedPromise = new Promise<void>((resolve) => { abortedResolve = resolve })
+    const local = createServer((request, response) => {
+      requestSeen()
+      request.on('aborted', () => { abortedResolve() })
+      response.on('close', () => { abortedResolve() })
+      void response
+    })
+    await new Promise<void>((resolve) => { local.listen(0, '127.0.0.1', resolve) })
+    const localUrl = `http://127.0.0.1:${String((local.address() as AddressInfo).port)}`
+    const dispose = attachRelayReceiver({ link: b, baseUrl: localUrl })
+    const carrier = createRelayCarrier({ endpoint: 'https://relay.invalid', link: async () => a })
+    const controller = new AbortController()
+    const fetchPromise = carrier.fetch('https://relay.invalid/api/peer/slow', {
+      method: 'POST',
+      body: new Uint8Array([1, 2, 3]),
+      signal: controller.signal,
+    })
+    await withTimeout(requestSeenPromise, 2000, 'local request seen')
+    controller.abort()
+    await expect(withTimeout(fetchPromise, 2000, 'aborted fetch')).rejects.toThrow()
+    await withTimeout(abortedPromise, 2000, 'local request aborted')
+    dispose()
+    await new Promise<void>((resolve) => { local.close(() => { resolve() }) })
+    a.close('done')
+    b.close('done')
   })
 })

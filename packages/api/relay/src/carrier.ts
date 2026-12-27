@@ -11,7 +11,7 @@
  */
 
 import { WebSocket } from 'ws'
-import { parseJsonObject, type JsonObject, type RelayLogEntry } from './protocol.ts'
+import { parseJsonObject, WS_BACKPRESSURE_BYTES, type JsonObject, type RelayLogEntry } from './protocol.ts'
 import type { LinkStream, SecureLink } from './link.ts'
 
 /** Default path allow-list for the receiving side. */
@@ -22,7 +22,7 @@ export const DEFAULT_ALLOWED_PATHS: readonly string[] = [
 ]
 
 /** Maximum size of one carrier control frame (HTTP response header or WS message). */
-export const MAX_CARRIER_FRAME_BYTES = 1024 * 1024
+export const MAX_CARRIER_FRAME_BYTES = 8 * 1024 * 1024
 
 /** Maximum HTTP request or response body forwarded over one stream. */
 export const MAX_CARRIER_BODY_BYTES = 8 * 1024 * 1024
@@ -75,6 +75,7 @@ export interface LocalRelayRequest {
   readonly path: string
   readonly headers: Readonly<Record<string, string>>
   readonly body: Uint8Array
+  readonly signal: AbortSignal
 }
 
 /** One HTTP response returned to a remote device. */
@@ -82,6 +83,18 @@ export interface LocalRelayResponse {
   readonly status: number
   readonly headers: Readonly<Record<string, string>>
   readonly body: Uint8Array
+}
+
+/** Minimal local WebSocket surface the receiving side uses. */
+export interface LocalWebSocket {
+  on(event: 'open', listener: () => void): void
+  on(event: 'message', listener: (data: WebSocket.RawData, isBinary: boolean) => void): void
+  on(event: 'close', listener: (code: number, reason: Buffer) => void): void
+  on(event: 'error', listener: (error: Error) => void): void
+  send(data: string | Uint8Array, options?: { binary?: boolean }): void
+  close(code?: number, reason?: string): void
+  pause(): void
+  resume(): void
 }
 
 /** Options for the receiving side. */
@@ -94,7 +107,7 @@ export interface RelayReceiverOptions {
   readonly allowedPaths?: readonly string[]
   readonly fetch?: typeof fetch
   /** Local WebSocket factory; defaults to the `ws` client. */
-  readonly webSocket?: (url: string, headers: Readonly<Record<string, string>>) => WebSocket
+  readonly webSocket?: (url: string, headers: Readonly<Record<string, string>>) => LocalWebSocket
   readonly log?: (entry: RelayLogEntry) => void
 }
 
@@ -258,7 +271,7 @@ function encodeFramed(payload: Uint8Array): Uint8Array {
   return out
 }
 
-function encodeWsMessage(type: 0 | 1, payload: Uint8Array): Uint8Array {
+function encodeWsMessage(type: 0 | 1 | 2, payload: Uint8Array): Uint8Array {
   const out = new Uint8Array(1 + payload.byteLength)
   out[0] = type
   out.set(payload, 1)
@@ -284,11 +297,33 @@ class StreamReader {
     return out
   }
 
-  async readFrame(): Promise<Uint8Array> {
-    const lengthBytes = await this.readExact(4)
-    const length = new DataView(lengthBytes.buffer, lengthBytes.byteOffset, 4).getUint32(0, false)
+  async readFrameOrEnd(): Promise<Uint8Array | undefined> {
+    if (this.buffer.byteLength === 0) {
+      const next = await this.iterator.next()
+      if (next.done === true) return undefined
+      this.buffer = next.value
+    }
+    while (this.buffer.byteLength < 4) {
+      const next = await this.iterator.next()
+      if (next.done === true) throw new CarrierError('truncated', 'stream ended before the frame was complete')
+      this.buffer = concatBytes([this.buffer, next.value])
+    }
+    const length = new DataView(this.buffer.buffer, this.buffer.byteOffset, 4).getUint32(0, false)
     if (length > MAX_CARRIER_FRAME_BYTES) throw new CarrierError('too-large', 'carrier frame exceeds limit')
-    return this.readExact(length)
+    while (this.buffer.byteLength < 4 + length) {
+      const next = await this.iterator.next()
+      if (next.done === true) throw new CarrierError('truncated', 'stream ended before the frame was complete')
+      this.buffer = concatBytes([this.buffer, next.value])
+    }
+    const frame = this.buffer.slice(4, 4 + length)
+    this.buffer = this.buffer.slice(4 + length)
+    return frame
+  }
+
+  async readFrame(): Promise<Uint8Array> {
+    const frame = await this.readFrameOrEnd()
+    if (frame === undefined) throw new CarrierError('truncated', 'stream ended before the frame was complete')
+    return frame
   }
 
   async readAll(): Promise<Uint8Array> {
@@ -441,8 +476,18 @@ export function createRelayCarrier(options: RelayCarrierOptions): RelayCarrier {
       close(code?: number, reason?: string): void {
         if (closed) return
         closed = true
-        try { stream?.end() } catch { /* stream already closed */ }
-        emit('close', { code: code ?? 1000, reason: reason ?? '' })
+        const closeCode = code ?? 1000
+        const closeReason = reason ?? ''
+        const closeFrame = encodeWsMessage(2, new Uint8Array(Buffer.from(JSON.stringify({ code: closeCode, reason: closeReason }), 'utf8')))
+        sendChain = sendChain
+          .then(async () => {
+            if (stream !== undefined) {
+              await stream.send(closeFrame)
+              stream.end()
+            }
+          })
+          .catch(() => { /* stream already closed */ })
+          .finally(() => { emit('close', { code: closeCode, reason: closeReason }) })
       },
       addEventListener(type, listener): void {
         let set = listeners.get(type)
@@ -464,13 +509,29 @@ export function createRelayCarrier(options: RelayCarrierOptions): RelayCarrier {
         queueMicrotask(() => { if (!isClosed()) emit('open', {}) })
         const reader = new StreamReader(stream)
         for (;;) {
-          const frame = await reader.readFrame()
+          const frame = await reader.readFrameOrEnd()
+          if (frame === undefined) {
+            finish(1000, '')
+            break
+          }
           if (frame.byteLength < 1) throw new CarrierError('invalid-request', 'websocket frame is empty')
           const type = frame[0]
           const payload = frame.subarray(1)
           if (type === 0) emit('message', { data: Buffer.from(payload).toString('utf8') })
           else if (type === 1) emit('message', { data: payload })
-          else throw new CarrierError('invalid-request', 'websocket frame type is invalid')
+          else if (type === 2) {
+            let close: { code?: unknown; reason?: unknown } = {}
+            try {
+              close = JSON.parse(Buffer.from(payload).toString('utf8')) as { code?: unknown; reason?: unknown }
+            } catch {
+              // Malformed close control falls back to a normal close.
+            }
+            const code = typeof close.code === 'number' ? close.code : 1000
+            const reason = typeof close.reason === 'string' ? close.reason : ''
+            finish(code, reason)
+            try { stream.end() } catch { /* stream already closed */ }
+            break
+          } else throw new CarrierError('invalid-request', 'websocket frame type is invalid')
         }
       } catch (error) {
         if (!isClosed()) {
@@ -545,7 +606,7 @@ export function attachRelayReceiver(options: RelayReceiverOptions): () => void {
       const body = await reader.readAll()
       let response: LocalRelayResponse
       if (options.handler !== undefined) {
-        response = await options.handler({ method, path, headers, body })
+        response = await options.handler({ method, path, headers, body, signal: stream.signal })
       } else {
         if (base === undefined) throw new CarrierError('invalid-request', 'no local handler or base URL configured')
         const target = localTarget(base, path)
@@ -553,6 +614,7 @@ export function attachRelayReceiver(options: RelayReceiverOptions): () => void {
           method,
           headers,
           redirect: 'manual',
+          signal: stream.signal,
           ...(body.byteLength > 0 && method !== 'GET' && method !== 'HEAD' ? { body: copyBytes(body) } : {}),
         }
         const local = await fetchImpl(target, responseInit)
@@ -587,6 +649,8 @@ export function attachRelayReceiver(options: RelayReceiverOptions): () => void {
       const local = wsFactory(target.toString(), headers)
       let closed = false
       let sendChain: Promise<void> = Promise.resolve()
+      let pendingBytes = 0
+      let paused = false
       const closeLocal = (): void => {
         if (closed) return
         closed = true
@@ -597,13 +661,30 @@ export function attachRelayReceiver(options: RelayReceiverOptions): () => void {
           try {
             const reader = new StreamReader(stream)
             for (;;) {
-              const frame = await reader.readFrame()
+              const frame = await reader.readFrameOrEnd()
+              if (frame === undefined) {
+                closed = true
+                local.close(1000, '')
+                break
+              }
               if (frame.byteLength < 1) throw new CarrierError('invalid-request', 'websocket frame is empty')
               const type = frame[0]
               const payload = frame.subarray(1)
               if (type === 0) local.send(Buffer.from(payload).toString('utf8'))
               else if (type === 1) local.send(payload, { binary: true })
-              else throw new CarrierError('invalid-request', 'websocket frame type is invalid')
+              else if (type === 2) {
+                let close: { code?: unknown; reason?: unknown } = {}
+                try {
+                  close = JSON.parse(Buffer.from(payload).toString('utf8')) as { code?: unknown; reason?: unknown }
+                } catch {
+                  // Malformed close control falls back to a normal close.
+                }
+                const code = typeof close.code === 'number' ? close.code : 1000
+                const reason = typeof close.reason === 'string' ? close.reason : ''
+                closed = true
+                local.close(code, reason)
+                break
+              } else throw new CarrierError('invalid-request', 'websocket frame type is invalid')
             }
           } catch {
             closeLocal()
@@ -614,13 +695,36 @@ export function attachRelayReceiver(options: RelayReceiverOptions): () => void {
         if (closed) return
         const payload = toUint8Array(data)
         const frame = encodeWsMessage(isBinary ? 1 : 0, payload)
-        sendChain = sendChain.then(() => stream.send(frame)).catch(() => { closeLocal() })
+        pendingBytes += frame.byteLength
+        if (!paused && pendingBytes > WS_BACKPRESSURE_BYTES) {
+          paused = true
+          local.pause()
+        }
+        sendChain = sendChain.then(async () => {
+          try {
+            await stream.send(frame)
+          } finally {
+            pendingBytes = Math.max(0, pendingBytes - frame.byteLength)
+            if (paused && pendingBytes < WS_BACKPRESSURE_BYTES) {
+              paused = false
+              local.resume()
+            }
+          }
+        }).catch(() => { closeLocal() })
       })
-      local.on('close', () => {
+      local.on('close', (code, reason) => {
+        if (closed) return
         closed = true
-        try { stream.end() } catch { /* stream already closed */ }
+        const closeFrame = encodeWsMessage(2, new Uint8Array(Buffer.from(JSON.stringify({ code, reason: reason.toString('utf8') }), 'utf8')))
+        sendChain = sendChain
+          .then(async () => {
+            await stream.send(closeFrame)
+            stream.end()
+          })
+          .catch(() => { /* stream already closed */ })
       })
       local.on('error', () => {
+        if (closed) return
         closed = true
         stream.cancel('local-ws-error')
       })

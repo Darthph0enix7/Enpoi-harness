@@ -13,12 +13,14 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
 import { dirname, basename } from 'node:path'
+import { isIP } from 'node:net'
 import { WebSocket, WebSocketServer } from 'ws'
 import { safeEqualToken, verifyWithIdentity } from './crypto.ts'
 import {
   decodeBase64Url,
   encodeRelayFrame,
   FAILED_SIGNIN_WINDOW_MS,
+  FAILURE_PRUNE_INTERVAL_MS,
   HEARTBEAT_INTERVAL_MS,
   IDLE_TIMEOUT_MS,
   isBase64Url,
@@ -26,9 +28,12 @@ import {
   MAX_DEVICE_LIST,
   MAX_DEVICE_NAME_LENGTH,
   MAX_DEVICES,
+  MAX_FAILED_SIGNIN_ADDRESSES,
   MAX_FAILED_SIGNINS_PER_MINUTE,
   MAX_FRAME_BYTES,
   MAX_PENDING_BYTES_PER_DEVICE,
+  MAX_PENDING_CONNECTIONS,
+  MAX_PENDING_PER_ADDRESS,
   MAX_PENDING_TICKETS,
   parseClientFrame,
   RelayProtocolError,
@@ -85,6 +90,10 @@ export interface RelayServerTiming {
   readonly maxFailedSignins?: number
   readonly maxPendingBytes?: number
   readonly maxFrameBytes?: number
+  readonly maxPendingConnections?: number
+  readonly maxPendingPerAddress?: number
+  readonly maxFailedSigninAddresses?: number
+  readonly failurePruneIntervalMs?: number
 }
 
 /** Relay server options. */
@@ -123,6 +132,8 @@ interface Connection {
   readonly address: string
   readonly challenge: string
   signedIn: boolean
+  pending: boolean
+  readonly peers: Set<string>
   deviceId?: string | undefined
   role?: RelayRole | undefined
   inviter?: string | undefined
@@ -303,16 +314,10 @@ export function removeDeviceFromState(path: string, deviceId: string): readonly 
   const state = readRelayState(path)
   const target = state.devices.find(device => device.deviceId === deviceId)
   if (target === undefined) return []
-  const removed = new Set<string>([deviceId])
-  if (target.role === 'owner') {
-    for (const device of state.devices) {
-      if (device.inviter === deviceId) removed.add(device.deviceId)
-    }
-  }
-  const devices = state.devices.filter(device => !removed.has(device.deviceId))
-  const tickets = state.tickets.filter(ticket => !removed.has(ticket.deviceId) && !removed.has(ticket.inviter))
+  const devices = state.devices.filter(device => device.deviceId !== deviceId)
+  const tickets = state.tickets.filter(ticket => ticket.deviceId !== deviceId && ticket.inviter !== deviceId)
   writeRelayState(path, { ...state, devices, tickets })
-  return [...removed]
+  return [deviceId]
 }
 
 /**
@@ -329,12 +334,8 @@ function ticketHash(ticket: string): string {
 }
 
 function mayContact(sender: RelayDeviceRecord, target: RelayDeviceRecord): boolean {
-  if (sender.role === 'owner') {
-    if (target.role === 'owner') return true
-    return target.inviter === sender.deviceId
-  }
-  if (target.role !== 'owner') return false
-  return sender.inviter === target.deviceId
+  if (sender.role === 'owner') return true
+  return target.role === 'owner'
 }
 
 function summaryOf(device: RelayDeviceRecord): RelayDeviceSummary {
@@ -350,6 +351,27 @@ function firstHeader(value: string | readonly string[] | undefined): string | un
     return typeof first === 'string' ? first.trim() : undefined
   }
   return undefined
+}
+
+function isLoopbackAddress(address: string): boolean {
+  if (address === '::1') return true
+  if (address.startsWith('::ffff:')) return isLoopbackAddress(address.slice(7))
+  const parts = address.split('.')
+  return parts.length === 4 && parts[0] === '127'
+    && parts.every(part => /^\d{1,3}$/u.test(part) && Number(part) <= 255)
+}
+
+/**
+ * Resolve the client address used for rate limiting.
+ * @param trustProxy - whether `CF-Connecting-IP` may be used.
+ * @param socketAddress - peer address of the accepted socket.
+ * @param header - raw `CF-Connecting-IP` header value.
+ * @returns the forwarded IP only for a valid IP from a loopback socket; otherwise the socket address.
+ */
+export function resolveClientAddress(trustProxy: boolean, socketAddress: string, header: string | undefined): string {
+  if (!trustProxy || !isLoopbackAddress(socketAddress) || header === undefined) return socketAddress
+  const trimmed = header.trim()
+  return isIP(trimmed) !== 0 ? trimmed : socketAddress
 }
 
 /**
@@ -368,6 +390,13 @@ export class RelayServer {
   private readonly maxFailedSignins: number
   private readonly maxPendingBytes: number
   private readonly maxFrameBytes: number
+  private readonly maxPendingConnections: number
+  private readonly maxPendingPerAddress: number
+  private readonly maxFailedSigninAddresses: number
+  private readonly failurePruneIntervalMs: number
+  private pendingTotal = 0
+  private readonly pendingByAddress = new Map<string, number>()
+  private failurePruneTimer: NodeJS.Timeout | undefined
   private state: RelayState
   private wss: WebSocketServer | undefined
   private watcher: FSWatcher | undefined
@@ -394,6 +423,10 @@ export class RelayServer {
     this.maxFailedSignins = options.maxFailedSignins ?? MAX_FAILED_SIGNINS_PER_MINUTE
     this.maxPendingBytes = options.maxPendingBytes ?? MAX_PENDING_BYTES_PER_DEVICE
     this.maxFrameBytes = options.maxFrameBytes ?? MAX_FRAME_BYTES
+    this.maxPendingConnections = options.maxPendingConnections ?? MAX_PENDING_CONNECTIONS
+    this.maxPendingPerAddress = options.maxPendingPerAddress ?? MAX_PENDING_PER_ADDRESS
+    this.maxFailedSigninAddresses = options.maxFailedSigninAddresses ?? MAX_FAILED_SIGNIN_ADDRESSES
+    this.failurePruneIntervalMs = options.failurePruneIntervalMs ?? FAILURE_PRUNE_INTERVAL_MS
     this.state = readRelayState(this.statePath)
   }
 
@@ -471,6 +504,8 @@ export class RelayServer {
     const relayHost = this.options.relayHost ?? `${hostForUrl}:${String(raw.port)}`
     this.bound = { host: raw.address, port: raw.port, relayHost }
     if (this.options.watchState !== false) this.watchState()
+    this.failurePruneTimer = setInterval(() => { this.pruneFailures() }, this.failurePruneIntervalMs)
+    this.failurePruneTimer.unref()
     this.log({ at: this.now(), event: 'listening' })
     return this.bound
   }
@@ -481,6 +516,10 @@ export class RelayServer {
     this.closing = true
     this.watcher?.close()
     this.watcher = undefined
+    if (this.failurePruneTimer !== undefined) {
+      clearInterval(this.failurePruneTimer)
+      this.failurePruneTimer = undefined
+    }
     for (const conn of [...this.allConnections]) {
       this.finalizeConnection(conn, 'server-close')
       try { conn.ws.terminate() } catch { /* socket already closed */ }
@@ -539,7 +578,13 @@ export class RelayServer {
     }
     const socketAddress = request.socket.remoteAddress ?? 'unknown'
     const forwarded = this.options.trustProxy === true ? firstHeader(request.headers['cf-connecting-ip']) : undefined
-    const address = forwarded !== undefined && forwarded.length > 0 && forwarded.length <= 64 ? forwarded : socketAddress
+    const address = resolveClientAddress(this.options.trustProxy === true, socketAddress, forwarded)
+    if (this.pendingTotal >= this.maxPendingConnections
+      || (this.pendingByAddress.get(address) ?? 0) >= this.maxPendingPerAddress) {
+      this.log({ at: this.now(), event: 'rejected', code: 'busy' })
+      ws.terminate()
+      return
+    }
     const challenge = randomBytes(32).toString('base64url')
     const conn: Connection = {
       id: this.nextConnectionId,
@@ -547,12 +592,16 @@ export class RelayServer {
       address,
       challenge,
       signedIn: false,
+      pending: true,
+      peers: new Set(),
       lastActivity: this.now(),
       pendingBytes: 0,
       closed: false,
       finalized: false,
     }
     this.nextConnectionId += 1
+    this.pendingTotal += 1
+    this.pendingByAddress.set(address, (this.pendingByAddress.get(address) ?? 0) + 1)
     this.allConnections.add(conn)
     conn.signinTimer = setTimeout(() => {
       this.dropConnection(conn, 'signin-timeout')
@@ -640,6 +689,7 @@ export class RelayServer {
       this.dropConnection(previous, 'replaced')
     }
     conn.signedIn = true
+    this.releasePending(conn)
     conn.deviceId = device.deviceId
     conn.role = device.role
     conn.inviter = device.inviter
@@ -695,6 +745,7 @@ export class RelayServer {
   }
 
   private isRateLimited(address: string): boolean {
+    this.pruneFailures()
     const now = this.now()
     const recent = (this.failures.get(address) ?? []).filter(at => now - at < this.failedSigninWindowMs)
     if (recent.length === 0) this.failures.delete(address)
@@ -703,10 +754,48 @@ export class RelayServer {
   }
 
   private recordFailure(address: string): void {
+    this.pruneFailures()
     const now = this.now()
     const recent = (this.failures.get(address) ?? []).filter(at => now - at < this.failedSigninWindowMs)
     recent.push(now)
     this.failures.set(address, recent)
+    const removed = this.enforceFailureCap()
+    if (removed > 0) this.log({ at: now, event: 'prune', bytes: removed })
+  }
+
+  private pruneFailures(): void {
+    const now = this.now()
+    let removed = 0
+    for (const [address, times] of [...this.failures]) {
+      const recent = times.filter(at => now - at < this.failedSigninWindowMs)
+      if (recent.length === 0) {
+        this.failures.delete(address)
+        removed += 1
+      } else {
+        this.failures.set(address, recent)
+      }
+    }
+    removed += this.enforceFailureCap()
+    if (removed > 0) this.log({ at: now, event: 'prune', bytes: removed })
+  }
+
+  private enforceFailureCap(): number {
+    let removed = 0
+    while (this.failures.size > this.maxFailedSigninAddresses) {
+      let oldestAddress: string | undefined
+      let oldestAt = Number.POSITIVE_INFINITY
+      for (const [address, times] of this.failures) {
+        const last = times[times.length - 1] ?? 0
+        if (last < oldestAt) {
+          oldestAt = last
+          oldestAddress = address
+        }
+      }
+      if (oldestAddress === undefined) break
+      this.failures.delete(oldestAddress)
+      removed += 1
+    }
+    return removed
   }
 
   private handleSignedIn(conn: Connection, frame: RelayClientFrame): void {
@@ -737,6 +826,8 @@ export class RelayServer {
           return
         }
         const bytes = decodeBase64Url(frame.payload, 'send.payload', this.maxFrameBytes).byteLength
+        conn.peers.add(target.deviceId)
+        destination.peers.add(sender.deviceId)
         this.send(destination, { type: 'recv', from: sender.deviceId, payload: frame.payload })
         this.log({ at: this.now(), event: 'forward', deviceId: sender.deviceId, peerId: target.deviceId, bytes })
         return
@@ -748,11 +839,11 @@ export class RelayServer {
         return
       case 'ticket.create': {
         if (sender.role !== 'owner') {
-          this.sendError(conn, 'forbidden', 'only an owner may create a ticket')
+          this.sendError(conn, 'forbidden', 'only an owner may create a ticket', undefined, frame.requestId)
           return
         }
         if (this.state.devices.some(device => device.deviceId === frame.deviceId)) {
-          this.sendError(conn, 'already-exists', 'device is already registered')
+          this.sendError(conn, 'already-exists', 'device is already registered', undefined, frame.requestId)
           return
         }
         const now = this.now()
@@ -767,27 +858,27 @@ export class RelayServer {
         }
         const tickets = [...this.state.tickets.filter(entry => entry.expiresAt > now), record]
         if (tickets.length > MAX_PENDING_TICKETS) {
-          this.sendError(conn, 'unavailable', 'too many pending tickets')
+          this.sendError(conn, 'unavailable', 'too many pending tickets', undefined, frame.requestId)
           return
         }
         const next: RelayState = { version: 1, devices: this.state.devices, tickets }
         writeRelayState(this.statePath, next)
         this.state = next
-        this.send(conn, { type: 'ticket', ticket, expiresAt: record.expiresAt })
+        this.send(conn, { type: 'ticket', ticket, expiresAt: record.expiresAt, requestId: frame.requestId })
         this.log({ at: now, event: 'ticket-created', deviceId: frame.deviceId, peerId: sender.deviceId })
         return
       }
       case 'device.add': {
         if (sender.role !== 'owner') {
-          this.sendError(conn, 'forbidden', 'only an owner may add a node')
+          this.sendError(conn, 'forbidden', 'only an owner may add a node', undefined, frame.requestId)
           return
         }
         if (this.state.devices.some(device => device.deviceId === frame.deviceId)) {
-          this.sendError(conn, 'already-exists', 'device is already registered')
+          this.sendError(conn, 'already-exists', 'device is already registered', undefined, frame.requestId)
           return
         }
         if (this.state.devices.length >= MAX_DEVICES) {
-          this.sendError(conn, 'unavailable', 'device list is full')
+          this.sendError(conn, 'unavailable', 'device list is full', undefined, frame.requestId)
           return
         }
         const record: RelayDeviceRecord = {
@@ -801,22 +892,22 @@ export class RelayServer {
         const next: RelayState = { version: 1, devices: [...this.state.devices, record], tickets: this.state.tickets }
         writeRelayState(this.statePath, next)
         this.state = next
-        this.send(conn, { type: 'device-added', deviceId: record.deviceId })
+        this.send(conn, { type: 'device-added', deviceId: record.deviceId, requestId: frame.requestId })
         this.log({ at: this.now(), event: 'device-added', deviceId: record.deviceId, peerId: sender.deviceId })
         return
       }
       case 'device.remove': {
         if (sender.role !== 'owner') {
-          this.sendError(conn, 'forbidden', 'only an owner may remove a node')
+          this.sendError(conn, 'forbidden', 'only an owner may remove a node', undefined, frame.requestId)
           return
         }
         const target = this.state.devices.find(device => device.deviceId === frame.deviceId)
         if (target === undefined) {
-          this.sendError(conn, 'unknown-device', 'target device is not registered')
+          this.sendError(conn, 'unknown-device', 'target device is not registered', undefined, frame.requestId)
           return
         }
-        if (target.role !== 'node' || target.inviter !== sender.deviceId) {
-          this.sendError(conn, 'forbidden', 'an owner may remove only its own nodes')
+        if (target.role !== 'node') {
+          this.sendError(conn, 'forbidden', 'an owner may remove only nodes', undefined, frame.requestId)
           return
         }
         const next: RelayState = {
@@ -831,17 +922,17 @@ export class RelayServer {
           this.sendError(destination, 'removed', 'device was removed')
           this.dropConnection(destination, 'removed')
         }
-        this.send(conn, { type: 'device-removed', deviceId: target.deviceId })
+        this.send(conn, { type: 'device-removed', deviceId: target.deviceId, requestId: frame.requestId })
         this.log({ at: this.now(), event: 'device-removed', deviceId: target.deviceId, peerId: sender.deviceId })
         return
       }
       case 'device.list': {
         if (sender.role !== 'owner') {
-          this.sendError(conn, 'forbidden', 'only an owner may list devices')
+          this.sendError(conn, 'forbidden', 'only an owner may list devices', undefined, frame.requestId)
           return
         }
         const devices = this.state.devices.slice(0, MAX_DEVICE_LIST).map(summaryOf)
-        this.send(conn, { type: 'devices', devices })
+        this.send(conn, { type: 'devices', devices, requestId: frame.requestId })
         return
       }
       case 'signin':
@@ -883,8 +974,14 @@ export class RelayServer {
     }
   }
 
-  private sendError(conn: Connection, code: string, message: string, to?: string): void {
-    this.send(conn, to === undefined ? { type: 'error', code, message } : { type: 'error', code, message, to })
+  private sendError(conn: Connection, code: string, message: string, to?: string, requestId?: string): void {
+    this.send(conn, {
+      type: 'error',
+      code,
+      message,
+      ...(to === undefined ? {} : { to }),
+      ...(requestId === undefined ? {} : { requestId }),
+    })
   }
 
   private dropConnection(conn: Connection, reason: string): void {
@@ -897,10 +994,28 @@ export class RelayServer {
     timer.unref()
   }
 
+  private releasePending(conn: Connection): void {
+    if (!conn.pending) return
+    conn.pending = false
+    this.pendingTotal = Math.max(0, this.pendingTotal - 1)
+    const count = this.pendingByAddress.get(conn.address) ?? 0
+    if (count <= 1) this.pendingByAddress.delete(conn.address)
+    else this.pendingByAddress.set(conn.address, count - 1)
+  }
+
   private finalizeConnection(conn: Connection, reason: string): void {
     if (conn.finalized) return
     conn.finalized = true
     conn.closed = true
+    this.releasePending(conn)
+    if (conn.deviceId !== undefined) {
+      for (const peerId of conn.peers) {
+        const peerConn = this.connections.get(peerId)
+        if (peerConn !== undefined && peerConn !== conn && !peerConn.closed) {
+          this.send(peerConn, { type: 'error', code: 'peer-offline', message: 'peer disconnected', to: conn.deviceId })
+        }
+      }
+    }
     if (conn.signinTimer !== undefined) {
       clearTimeout(conn.signinTimer)
       conn.signinTimer = undefined

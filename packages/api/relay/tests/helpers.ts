@@ -20,12 +20,17 @@ import {
 } from '../src/protocol.ts'
 import { RelayServer, type RelayAddress, type RelayServerOptions } from '../src/server.ts'
 import {
+  acceptSecureLink,
+  initiateSecureLink,
+  LinkError,
   RelayClient,
   type LinkIdentity,
+  type LinkLimits,
   type LinkTransport,
   type PeerIdentity,
   type RelayClientOptions,
   type RelayClientState,
+  type SecureLink,
 } from '../src/link.ts'
 
 export function makeIdentity(name = 'device'): LinkIdentity {
@@ -220,8 +225,8 @@ export class RawRelayClient {
     ws.on('error', () => { /* close follows */ })
   }
 
-  static async connect(url: string): Promise<RawRelayClient> {
-    const ws = new WebSocket(url)
+  static async connect(url: string, headers?: Readonly<Record<string, string>>): Promise<RawRelayClient> {
+    const ws = headers === undefined ? new WebSocket(url) : new WebSocket(url, { headers })
     const client = new RawRelayClient(ws)
     await withTimeout(new Promise<void>((resolve, reject) => {
       if (ws.readyState === WebSocket.OPEN) {
@@ -274,8 +279,9 @@ export async function rawSignin(
   identity: LinkIdentity,
   relayHost: string,
   ticket?: string,
+  headers?: Readonly<Record<string, string>>,
 ): Promise<{ readonly client: RawRelayClient; readonly frame: RelayServerFrame }> {
-  const client = await RawRelayClient.connect(url)
+  const client = await RawRelayClient.connect(url, headers)
   const challenge = await client.nextFrame()
   if (challenge.type !== 'challenge') throw new Error(`expected challenge, got ${challenge.type}`)
   client.send(signinFrame(identity, challenge.challenge, relayHost, ticket))
@@ -366,4 +372,138 @@ export function decodeHello(frame: Uint8Array): Extract<LinkHandshakeFrame, { re
   const decoded = decodeLinkHandshake(frame)
   if (decoded.t !== 'hello') throw new Error('expected hello')
   return decoded
+}
+
+
+export class FakeRelayClient {
+  readonly deviceId: string
+  state: RelayClientState = 'ready'
+  network: FakeRelayNetwork | undefined
+  readonly sent: Array<{ readonly to: string; readonly payload: Uint8Array }> = []
+  private readonly messageHandlers = new Set<(from: string, payload: Uint8Array) => void>()
+  private readonly stateHandlers = new Set<(state: RelayClientState) => void>()
+  private readonly errorHandlers = new Set<(to: string | undefined, code: string, message: string) => void>()
+
+  constructor(deviceId: string) {
+    this.deviceId = deviceId
+  }
+
+  onMessage(handler: (from: string, payload: Uint8Array) => void): () => void {
+    this.messageHandlers.add(handler)
+    return () => { this.messageHandlers.delete(handler) }
+  }
+
+  onState(handler: (state: RelayClientState) => void): () => void {
+    this.stateHandlers.add(handler)
+    return () => { this.stateHandlers.delete(handler) }
+  }
+
+  onError(handler: (to: string | undefined, code: string, message: string) => void): () => void {
+    this.errorHandlers.add(handler)
+    return () => { this.errorHandlers.delete(handler) }
+  }
+
+  send(to: string, payload: Uint8Array): void {
+    if (this.state !== 'ready') throw new LinkError('closed', 'fake relay client is not ready')
+    this.sent.push({ to, payload })
+    this.network?.route(this.deviceId, to, payload)
+  }
+
+  whenReady(): Promise<void> {
+    return this.state === 'ready' ? Promise.resolve() : Promise.reject(new LinkError('closed', 'fake relay client is closed'))
+  }
+
+  receive(from: string, payload: Uint8Array): void {
+    for (const handler of [...this.messageHandlers]) handler(from, payload)
+  }
+
+  failPeer(to: string, code: string): void {
+    for (const handler of [...this.errorHandlers]) handler(to, code, '')
+  }
+
+  setState(state: RelayClientState): void {
+    this.state = state
+    for (const handler of [...this.stateHandlers]) handler(state)
+  }
+}
+
+export class FakeRelayNetwork {
+  private readonly clients = new Map<string, FakeRelayClient>()
+  onRoute: ((from: string, to: string, payload: Uint8Array) => boolean | undefined) | undefined
+
+  add(client: FakeRelayClient): void {
+    this.clients.set(client.deviceId, client)
+    client.network = this
+  }
+
+  route(from: string, to: string, payload: Uint8Array): void {
+    if (this.onRoute !== undefined && this.onRoute(from, to, payload) === false) return
+    const target = this.clients.get(to)
+    if (target === undefined) {
+      this.clients.get(from)?.failPeer(to, 'peer-offline')
+      return
+    }
+    target.receive(from, payload)
+  }
+
+  deliver(from: string, to: string, payload: Uint8Array): void {
+    this.clients.get(to)?.receive(from, payload)
+  }
+}
+
+export async function startMemoryHandshake(
+  alice: LinkIdentity,
+  bob: LinkIdentity,
+  intercept?: Intercept,
+  limits?: Partial<LinkLimits>,
+  initiatorPeer = peerOf(bob),
+): Promise<{
+  readonly initiator: Promise<SecureLink>
+  readonly responder: Promise<SecureLink>
+  readonly pair: { readonly a: MemoryTransport; readonly b: MemoryTransport }
+}> {
+  let resolveHello!: (hello: Extract<LinkHandshakeFrame, { readonly t: 'hello' }>) => void
+  const helloPromise = new Promise<Extract<LinkHandshakeFrame, { readonly t: 'hello' }>>((resolve) => { resolveHello = resolve })
+  let captured = false
+  const pair = createMemoryPair((frame, direction) => {
+    if (direction === 'a2b' && isHandshakeFrame(frame)) {
+      const decoded = decodeLinkHandshake(frame)
+      if (decoded.t === 'hello' && !captured) {
+        captured = true
+        resolveHello(decoded)
+        return []
+      }
+    }
+    return intercept === undefined ? [frame] : intercept(frame, direction)
+  })
+  const initiator = initiateSecureLink({
+    local: alice,
+    peer: initiatorPeer,
+    transport: pair.a,
+    ...(limits === undefined ? {} : { limits }),
+  })
+  const hello = await helloPromise
+  const responder = acceptSecureLink({
+    local: bob,
+    peer: peerOf(alice),
+    transport: pair.b,
+    hello,
+    ...(limits === undefined ? {} : { limits }),
+  })
+  return { initiator, responder, pair }
+}
+
+export async function establishMemoryLink(
+  alice: LinkIdentity,
+  bob: LinkIdentity,
+  intercept?: Intercept,
+  limits?: Partial<LinkLimits>,
+): Promise<{
+  readonly a: SecureLink
+  readonly b: SecureLink
+  readonly pair: { readonly a: MemoryTransport; readonly b: MemoryTransport }
+}> {
+  const { initiator, responder, pair } = await startMemoryHandshake(alice, bob, intercept, limits)
+  const [a, b] = await Promise.all([initiator, responder])
+  return { a, b, pair }
 }
