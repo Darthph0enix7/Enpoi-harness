@@ -502,10 +502,13 @@ export class StickAccessOwner {
       }
       const removal = this.grants.remove(grantId).then(() => undefined, (error: unknown) => error)
       this.clearExpiryTimer(grantId)
-      await this.endGrantSession(grant, 'revoked')
-      await this.removePairIfUnused(grant.stickId)
-      this.emit({ type: 'revoked', grant, reason: 'revoked' })
-      this.pendingRevocations.delete(grantId)
+      try {
+        await this.endGrantSession(grant, 'revoked')
+        await this.removePairIfUnused(grant.stickId)
+        this.emit({ type: 'revoked', grant, reason: 'revoked' })
+      } finally {
+        this.pendingRevocations.delete(grantId)
+      }
       const failure = await removal
       if (failure !== undefined) {
         throw new Error(`grant ${grantId} was revoked and access was cut, but the grant store could not be saved: ${errorMessage(failure)}`)
@@ -531,7 +534,12 @@ export class StickAccessOwner {
         session.link.close('blocked')
         this.sessions.delete(stickId)
       }
-      await this.pairStore.removePair(stickId)
+      let pairError: unknown
+      try {
+        await this.pairStore.removePair(stickId)
+      } catch (error) {
+        pairError = error
+      }
       this.sticks.delete(stickId)
       this.blocked.add(stickId)
       await this.persistSticks()
@@ -544,6 +552,7 @@ export class StickAccessOwner {
       if (failure !== undefined) {
         throw new Error(`stick ${stickId} was blocked and access was cut, but the grant store could not be saved: ${errorMessage(failure)}`)
       }
+      if (pairError !== undefined) throw pairError
     })
   }
 
@@ -562,12 +571,17 @@ export class StickAccessOwner {
       list.push(grant)
       byStick.set(grant.stickId, list)
     }
+    let pairError: unknown
     for (const [stickId, grants] of byStick) {
       await this.withStickLock(stickId, async () => {
         for (const grant of grants) {
           this.clearExpiryTimer(grant.grantId)
           await this.endGrantSession(grant, 'expired')
-          await this.removePairIfUnused(stickId)
+          try {
+            await this.removePairIfUnused(stickId)
+          } catch (error) {
+            pairError ??= error
+          }
           this.emit({ type: 'grant-expired', grant })
           this.emit({ type: 'revoked', grant, reason: 'expired' })
         }
@@ -577,6 +591,7 @@ export class StickAccessOwner {
     if (failure !== undefined) {
       throw new Error(`expired grants were removed and access was cut, but the grant store could not be saved: ${errorMessage(failure)}`)
     }
+    if (pairError !== undefined) throw pairError
   }
 
   private async handlePairRemoved(stickId: string): Promise<void> {
