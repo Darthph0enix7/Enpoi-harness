@@ -161,6 +161,22 @@ const SERVICE_ROLES: ServiceRole[] = [
     note: 'Serves the narrow authenticated `peer` namespace: pairing store, execution latch, ask registry and the caller bridge for paired sessions.',
   },
   {
+    key: 'stickAccess',
+    pkg: 'api-stick-access',
+    title: 'USB stick access approval',
+    mode: 'service',
+    consumers: ['client-remote-connection'],
+    note: 'Serves the owner-only `stickAccess` Remote namespace: relay address, stick registration, pending requests, approvals, revocations, and blocking.',
+  },
+  {
+    key: 'stickAccessStick',
+    pkg: 'api-stick-access',
+    title: 'USB stick access client',
+    mode: 'service',
+    consumers: ['client-remote-connection'],
+    note: 'Wraps the stick-side access client, persists identity and invite under DSH_HOME, and serves the owner-only `stickAccessStick` Remote namespace.',
+  },
+  {
     key: 'webSetup',
     pkg: 'web-setup',
     title: 'Web first-run setup',

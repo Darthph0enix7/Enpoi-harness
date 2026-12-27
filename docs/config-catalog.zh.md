@@ -417,6 +417,30 @@ export interface SettingsControllerInternals {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-api-settings-controller -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-api-stick-access -->
+<a id="deepseek-aidsh-api-stick-access"></a>
+
+## `@deepseek-ai/dsh-api-stick-access`
+
+- `source`: [`packages/api/stick-access/src/index.ts:47`](../packages/api/stick-access/src/index.ts)
+
+```ts config-catalog
+/** Service config for the stick access plugin. */
+export interface StickAccessConfig {
+  /** Relay WebSocket URL; empty keeps the relay stopped. */
+  readonly relayUrl?: string
+  /** Directory for sticks and grants; defaults to `$DSH_HOME/stick-access`. */
+  readonly storeDir?: string
+  /** Connections state directory; defaults to `$DSH_HOME/connections`. */
+  readonly connectionsDir?: string
+  /** Connections identity path; defaults to `$DSH_HOME/connections/identity.json`. */
+  readonly identityPath?: string
+  /** Pair entries directory; defaults to `<connectionsDir>/pairs`. */
+  readonly pairsDir?: string
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-api-stick-access -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-api-terminal-controller -->
 <a id="deepseek-aidsh-api-terminal-controller"></a>
 
@@ -2916,7 +2940,7 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-llm`
 
-- `source`: [`packages/llm/llm/src/index.ts:303`](../packages/llm/llm/src/index.ts)
+- `source`: [`packages/llm/llm/src/index.ts:301`](../packages/llm/llm/src/index.ts)
 
 ```ts config-catalog
 /**
@@ -4630,7 +4654,7 @@ export type SessionLogCompressionLevel = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
 
 ## `@deepseek-ai/dsh-session-persistence-jsonl`
 
-- `source`: [`packages/session/session-persistence-jsonl/src/index.ts:159`](../packages/session/session-persistence-jsonl/src/index.ts)
+- `source`: [`packages/session/session-persistence-jsonl/src/index.ts:162`](../packages/session/session-persistence-jsonl/src/index.ts)
 
 ```ts config-catalog
 /** Plugin config for the JSONL backend's root, physical encoding, and listing concurrency. */
@@ -7127,6 +7151,7 @@ export interface Config {
 | `@deepseek-ai/dsh-agent-loop-testkit` | — | [`packages/test-support/agent-loop-testkit/src/index.ts`](../packages/test-support/agent-loop-testkit/src/index.ts) |
 | `@deepseek-ai/dsh-anonymous-user-id` | — | [`packages/identity/anonymous-user-id/src/index.ts`](../packages/identity/anonymous-user-id/src/index.ts) |
 | `@deepseek-ai/dsh-api-peer` | — | [`packages/api/peer/src/index.ts`](../packages/api/peer/src/index.ts) |
+| `@deepseek-ai/dsh-api-relay` | — | [`packages/api/relay/src/index.ts`](../packages/api/relay/src/index.ts) |
 | `@deepseek-ai/dsh-app-boot` | — | [`packages/boot/app-boot/src/index.ts`](../packages/boot/app-boot/src/index.ts) |
 | `@deepseek-ai/dsh-atomic-write` | — | [`packages/util/atomic-write/src/index.ts`](../packages/util/atomic-write/src/index.ts) |
 | `@deepseek-ai/dsh-base` | — | [`packages/bundle/base/src/index.ts`](../packages/bundle/base/src/index.ts) |
@@ -7200,6 +7225,7 @@ export interface Config {
 | `@deepseek-ai/dsh-typert-generator` | — | [`packages/typert/generator/src/index.ts`](../packages/typert/generator/src/index.ts) |
 | `@deepseek-ai/dsh-typert-protocol` | — | [`packages/typert/protocol/src/index.ts`](../packages/typert/protocol/src/index.ts) |
 | `@deepseek-ai/dsh-typert-registry` | — | [`packages/typert/registry/src/index.ts`](../packages/typert/registry/src/index.ts) |
+| `@deepseek-ai/dsh-usb-app` | — | [`packages/bundle/usb-app/src/index.ts`](../packages/bundle/usb-app/src/index.ts) |
 | `@deepseek-ai/dsh-util-code-language` | — | [`packages/util/code-language/src/index.ts`](../packages/util/code-language/src/index.ts) |
 | `@deepseek-ai/dsh-util-crypto` | — | [`packages/util/crypto/src/index.ts`](../packages/util/crypto/src/index.ts) |
 | `@deepseek-ai/dsh-util-file-drag` | — | [`packages/util/file-drag/src/index.ts`](../packages/util/file-drag/src/index.ts) |

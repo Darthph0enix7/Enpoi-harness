@@ -441,6 +441,127 @@ Owner-authorized browser login through QR codes, private links, or pairing reque
 
 Source: [`packages/client/remote-connection/src/index.ts`](../../packages/client/remote-connection/src/index.ts)
 
+<a id="ctxstickaccess--stickaccessservice"></a>
+
+### `ctx.stickAccess` — `StickAccessService`
+
+Host service exposing the owner-side stick access approval surface.
+
+```ts cordis-catalog
+/**
+ * Read the owner status and relay state.
+ * @returns relay state and counts.
+ */
+@Remote async status(): Promise<StickAccessStatusView>
+
+/**
+ * Read the configured relay address.
+ * @returns the relay WebSocket URL, or an empty string.
+ */
+@Remote async getRelayUrl(): Promise<string>
+
+/**
+ * Change the relay address at runtime and persist it as a setting.
+ * @param url - relay WebSocket URL, or empty to stop the relay.
+ * @returns the updated status.
+ */
+@Remote async setRelayUrl(url: string): Promise<StickAccessStatusView>
+
+/**
+ * List registered sticks without keys.
+ * @returns safe stick views.
+ */
+@Remote async listSticks(): Promise<readonly StickView[]>
+
+/**
+ * List pending access requests.
+ * @returns safe pending request views.
+ */
+@Remote async listPending(): Promise<readonly PendingRequestView[]>
+
+/**
+ * List approved PCs without signatures.
+ * @returns safe grant views.
+ */
+@Remote async listGrants(): Promise<readonly GrantView[]>
+
+/**
+ * Register a stick from its card.
+ * @param request - card text and `add` or `ticket` mode.
+ * @returns the stick view and, for both modes, the invite text.
+ */
+@Remote async registerStick(request: { readonly card: string; readonly mode: 'add' | 'ticket' }): Promise<RegisterStickResultView>
+
+/**
+ * Approve the displayed request.
+ * @param request - stick, displayed link id, and optional expiry.
+ * @returns the safe grant view.
+ */
+@Remote async approve(request: { readonly stickId: string; readonly linkId: string; readonly expiresAt?: number }): Promise<GrantView>
+
+/**
+ * Refuse the displayed request.
+ * @param request - stick and displayed link id.
+ */
+@Remote async refuse(request: { readonly stickId: string; readonly linkId: string }): Promise<void>
+
+/**
+ * Revoke one approved PC.
+ * @param grantId - grant id.
+ * @returns true when a grant was removed.
+ */
+@Remote async revoke(grantId: string): Promise<boolean>
+
+/**
+ * Block a stick and remove it from the relay.
+ * @param stickId - stick device id.
+ */
+@Remote async block(stickId: string): Promise<void>
+```
+
+Source: [`packages/api/stick-access/src/index.ts`](../../packages/api/stick-access/src/index.ts)
+
+<a id="ctxstickaccessstick--stickaccessstickservice"></a>
+
+### `ctx.stickAccessStick` — `StickAccessStickService`
+
+Stick-side Host service.
+
+```ts cordis-catalog
+/**
+ * The stick's own public card.
+ * @returns `enpoi-stick:v1:` card text.
+ */
+@Remote async card(): Promise<string>
+
+/**
+ * Read the stick state, code, and invite summary.
+ * @returns the safe stick state view.
+ */
+@Remote async state(): Promise<StickAccessStickStateView>
+
+/**
+ * Import an owner invite and start connecting.
+ * @param invite - `enpoi-stick-invite:v1:` text.
+ * @returns the new state.
+ */
+@Remote async importInvite(invite: string): Promise<StickAccessStickStateView>
+
+/**
+ * Clear a terminal refused or revoked state and ask again.
+ * @returns the new state.
+ */
+@Remote async askAgain(): Promise<StickAccessStickStateView>
+
+/**
+ * Stop the relay client and remove the stored invite.
+ * @returns the disconnected state.
+ */
+@Remote async disconnect(): Promise<StickAccessStickStateView>
+```
+
+Source: [`packages/api/stick-access/src/stick-service.ts`](../../packages/api/stick-access/src/stick-service.ts)
+
 <a id="ctxwebapp--webapp"></a>
 
 ### `ctx.webApp` — `WebApp`
@@ -683,6 +804,63 @@ A peer's agent settled an ask on one Session. The receiving browser uses it for 
 Types: [SessionId](core.md)
 
 Source: [`packages/api/remotes/src/types.ts`](../../packages/api/remotes/src/types.ts)
+
+<a id="stick-access-events"></a>
+
+### `stick-access/*` events
+
+<a id="stick-accesschanged--emit"></a>
+
+#### `stick-access/changed` — emit
+
+USB stick access changed. The payload is a safe view without signatures.
+
+```ts cordis-catalog
+/**
+ * USB stick access changed. The payload is a safe view without signatures.
+ * @param event - the change.
+ * @mode emit
+ */
+'stick-access/changed'(event: StickAccessEventView): void
+```
+
+Source: [`packages/api/remotes/src/types.ts`](../../packages/api/remotes/src/types.ts)
+
+<a id="stick-accesschanged--emit"></a>
+
+#### `stick-access/changed` — emit
+
+USB stick access changed: a stick was registered or blocked, a request arrived or ended, or a grant was approved, refused, revoked, or expired. The payload is a safe view without signatures.
+
+```ts cordis-catalog
+/**
+ * USB stick access changed: a stick was registered or blocked, a request
+ * arrived or ended, or a grant was approved, refused, revoked, or expired.
+ * The payload is a safe view without signatures.
+ * @param event - the change.
+ * @mode emit
+ */
+'stick-access/changed'(event: StickAccessEventView): void
+```
+
+Source: [`packages/api/stick-access/src/remote-types.ts`](../../packages/api/stick-access/src/remote-types.ts)
+
+<a id="stick-accessclient-changed--emit"></a>
+
+#### `stick-access/client-changed` — emit
+
+The stick-side client instance was replaced or removed.
+
+```ts cordis-catalog
+/**
+ * The stick-side client instance was replaced or removed.
+ * @param client - the new client, or undefined when there is no invite.
+ * @mode emit
+ */
+'stick-access/client-changed'(client: StickAccessClient | undefined): void
+```
+
+Source: [`packages/api/stick-access/src/stick-service.ts`](../../packages/api/stick-access/src/stick-service.ts)
 
 <a id="webserver-events"></a>
 

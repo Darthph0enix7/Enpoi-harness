@@ -5412,6 +5412,124 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'stickAccess',
+    summary: 'Host service exposing the owner-side stick access approval surface.',
+    description: 'Host service exposing the owner-side stick access approval surface.',
+    methods: [
+      {
+        signature: 'readonly owner: StickAccessOwner',
+        description: 'Owner-side approval service.',
+        parameters: [],
+      },
+      {
+        signature: '@Remote async status(): Promise<StickAccessStatusView>',
+        description: 'Read the owner status and relay state.',
+        parameters: [],
+        returns: 'relay state and counts.',
+      },
+      {
+        signature: '@Remote async getRelayUrl(): Promise<string>',
+        description: 'Read the configured relay address.',
+        parameters: [],
+        returns: 'the relay WebSocket URL, or an empty string.',
+      },
+      {
+        signature: '@Remote async setRelayUrl(url: string): Promise<StickAccessStatusView>',
+        description: 'Change the relay address at runtime and persist it as a setting.',
+        parameters: [{ name: 'url', description: 'relay WebSocket URL, or empty to stop the relay.' }],
+        returns: 'the updated status.',
+      },
+      {
+        signature: '@Remote async listSticks(): Promise<readonly StickView[]>',
+        description: 'List registered sticks without keys.',
+        parameters: [],
+        returns: 'safe stick views.',
+      },
+      {
+        signature: '@Remote async listPending(): Promise<readonly PendingRequestView[]>',
+        description: 'List pending access requests.',
+        parameters: [],
+        returns: 'safe pending request views.',
+      },
+      {
+        signature: '@Remote async listGrants(): Promise<readonly GrantView[]>',
+        description: 'List approved PCs without signatures.',
+        parameters: [],
+        returns: 'safe grant views.',
+      },
+      {
+        signature: '@Remote async registerStick(request: { readonly card: string; readonly mode: \'add\' | \'ticket\' }): Promise<RegisterStickResultView>',
+        description: 'Register a stick from its card.',
+        parameters: [{ name: 'request', description: 'card text and `add` or `ticket` mode.' }],
+        returns: 'the stick view and, for both modes, the invite text.',
+      },
+      {
+        signature: '@Remote async approve(request: { readonly stickId: string; readonly linkId: string; readonly expiresAt?: number }): Promise<GrantView>',
+        description: 'Approve the displayed request.',
+        parameters: [{ name: 'request', description: 'stick, displayed link id, and optional expiry.' }],
+        returns: 'the safe grant view.',
+      },
+      {
+        signature: '@Remote async refuse(request: { readonly stickId: string; readonly linkId: string }): Promise<void>',
+        description: 'Refuse the displayed request.',
+        parameters: [{ name: 'request', description: 'stick and displayed link id.' }],
+      },
+      {
+        signature: '@Remote async revoke(grantId: string): Promise<boolean>',
+        description: 'Revoke one approved PC.',
+        parameters: [{ name: 'grantId', description: 'grant id.' }],
+        returns: 'true when a grant was removed.',
+      },
+      {
+        signature: '@Remote async block(stickId: string): Promise<void>',
+        description: 'Block a stick and remove it from the relay.',
+        parameters: [{ name: 'stickId', description: 'stick device id.' }],
+      },
+    ],
+  },
+  {
+    key: 'stickAccessStick',
+    summary: 'Stick-side Host service.',
+    description: 'Stick-side Host service.',
+    methods: [
+      {
+        signature: 'client: StickAccessClient | undefined',
+        description: 'The current stick client, or undefined without an invite.',
+        parameters: [],
+      },
+      {
+        signature: '@Remote async card(): Promise<string>',
+        description: 'The stick\'s own public card.',
+        parameters: [],
+        returns: '`enpoi-stick:v1:` card text.',
+      },
+      {
+        signature: '@Remote async state(): Promise<StickAccessStickStateView>',
+        description: 'Read the stick state, code, and invite summary.',
+        parameters: [],
+        returns: 'the safe stick state view.',
+      },
+      {
+        signature: '@Remote async importInvite(invite: string): Promise<StickAccessStickStateView>',
+        description: 'Import an owner invite and start connecting.',
+        parameters: [{ name: 'invite', description: '`enpoi-stick-invite:v1:` text.' }],
+        returns: 'the new state.',
+      },
+      {
+        signature: '@Remote async askAgain(): Promise<StickAccessStickStateView>',
+        description: 'Clear a terminal refused or revoked state and ask again.',
+        parameters: [],
+        returns: 'the new state.',
+      },
+      {
+        signature: '@Remote async disconnect(): Promise<StickAccessStickStateView>',
+        description: 'Stop the relay client and remove the stored invite.',
+        parameters: [],
+        returns: 'the disconnected state.',
+      },
+    ],
+  },
+  {
     key: 'storage',
     summary: 'The storage hub service.',
     description: 'The storage hub service. Backends register under `backend`; data forms mount under their `StorageForms` key and are reached as `ctx.storage.<form>`.',
@@ -7416,6 +7534,30 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [],
   },
   {
+    name: 'stick-access/changed',
+    mode: 'emit',
+    signature: '\'stick-access/changed\'(event: StickAccessEventView): void',
+    summary: 'USB stick access changed.',
+    description: 'USB stick access changed. The payload is a safe view without signatures.',
+    parameters: [{ name: 'event', description: 'the change.' }],
+  },
+  {
+    name: 'stick-access/changed',
+    mode: 'emit',
+    signature: '\'stick-access/changed\'(event: StickAccessEventView): void',
+    summary: 'USB stick access changed: a stick was registered or blocked, a request arrived or ended, or a grant was approved, refused, revoked, or expired.',
+    description: 'USB stick access changed: a stick was registered or blocked, a request arrived or ended, or a grant was approved, refused, revoked, or expired. The payload is a safe view without signatures.',
+    parameters: [{ name: 'event', description: 'the change.' }],
+  },
+  {
+    name: 'stick-access/client-changed',
+    mode: 'emit',
+    signature: '\'stick-access/client-changed\'(client: StickAccessClient | undefined): void',
+    summary: 'The stick-side client instance was replaced or removed.',
+    description: 'The stick-side client instance was replaced or removed.',
+    parameters: [{ name: 'client', description: 'the new client, or undefined when there is no invite.' }],
+  },
+  {
     name: 'subagent/end',
     mode: 'emit',
     signature: '\'subagent/end\'(this: Scoped<SubagentRuntime>, info: SubagentRunEndInfo): void',
@@ -7707,6 +7849,10 @@ export const EVENT_API: readonly EventApiEntry[] = [
 
 /** Shapes of every exported type the Service and Event signatures reference (transitively), sorted by name. */
 export const TYPE_API: readonly TypeApiEntry[] = [
+  {
+    name: 'AcceptedJoin',
+    declaration: 'export interface AcceptedJoin {\n    readonly deviceId: string;\n    readonly name: string;\n    readonly alias: string;\n    readonly view: PairView;\n}',
+  },
   {
     name: 'AccountClientMetadata',
     declaration: 'export interface AccountClientMetadata {\n    readonly version: string;\n    readonly locale: string;\n    readonly timezoneOffsetSeconds: number;\n}',
@@ -8408,6 +8554,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export class ConnectionAuthentication extends Service {\n    constructor(ctx: Context);\n    register(provider: AuthenticationProvider): () => Promise<void>;\n    authenticate(request: ConnectionTrustRequest): PeerAdmission;\n}',
   },
   {
+    name: 'ConnectionEndpoint',
+    declaration: 'export interface ConnectionEndpoint {\n    readonly url: string;\n    readonly kind: \'tailnet\' | \'lan\' | \'loopback\' | \'last-known\';\n}',
+  },
+  {
     name: 'ConnectionFetchHandler',
     declaration: 'export interface ConnectionFetchHandler {\n    requestBodyMode(request: {\n        readonly method: string;\n        readonly url: URL;\n    }): ConnectionRequestBodyMode;\n    fetch(request: Request, peer: PeerScope): Promise<Response>;\n}',
   },
@@ -8558,6 +8708,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ConnectionsVersionVector',
     declaration: 'export type ConnectionsVersionVector = Readonly<Record<string, number>>;',
+  },
+  {
+    name: 'ConnectionTransport',
+    declaration: 'export interface ConnectionTransport {\n    readonly url: string;\n    readonly kind: ConnectionEndpoint[\'kind\'];\n    readonly at: number;\n}',
   },
   {
     name: 'ConnectionTrustRequest',
@@ -8950,6 +9104,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'DeveloperMessage',
     declaration: 'export interface DeveloperMessage extends MessageBase {\n    readonly role: \'developer\';\n}',
+  },
+  {
+    name: 'DeviceCard',
+    declaration: 'export interface DeviceCard {\n    readonly version: 1;\n    readonly deviceId: string;\n    readonly name: string;\n    readonly x25519: string;\n    readonly ed25519: string;\n}',
+  },
+  {
+    name: 'DeviceIdentity',
+    declaration: 'export interface DeviceIdentity {\n    readonly version: 1;\n    readonly deviceId: string;\n    readonly name: string;\n    readonly keys: DeviceKeys;\n    readonly createdAt: number;\n}',
   },
   {
     name: 'DiffCallView',
@@ -9676,8 +9838,20 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface GoalView extends GoalSnapshot {\n    readonly roundsStarted: number;\n    readonly createdAt: number;\n    readonly updatedAt: number;\n    readonly activation: GoalActivation;\n}',
   },
   {
+    name: 'GrantFields',
+    declaration: 'export interface GrantFields {\n    readonly version: 1;\n    readonly grantId: string;\n    readonly stickId: string;\n    readonly machineId: string | null;\n    readonly ownerDeviceId: string;\n    readonly scope: GrantScope;\n    readonly devices: readonly string[];\n    readonly models: readonly string[];\n    readonly issuedAt: number;\n    readonly expiresAt: number | null;\n}',
+  },
+  {
     name: 'GrantRecord',
     declaration: 'export interface GrantRecord {\n    readonly kind: \'grant\';\n    readonly payload: unknown;\n}',
+  },
+  {
+    name: 'GrantScope',
+    declaration: 'export type GrantScope = \'access\';',
+  },
+  {
+    name: 'GrantView',
+    declaration: 'export interface GrantView {\n    readonly grantId: string;\n    readonly stickId: string;\n    readonly stickName: string;\n    readonly machineId: string | null;\n    readonly ownerDeviceId: string;\n    readonly scope: \'access\';\n    readonly devices: readonly string[];\n    readonly models: readonly string[];\n    readonly issuedAt: number;\n    readonly expiresAt: number | null;\n}',
   },
   {
     name: 'HardwareInfo',
@@ -9810,6 +9984,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'Int8Vector',
     declaration: 'export interface Int8Vector {\n    values: Int8Array;\n    scale: number;\n}',
+  },
+  {
+    name: 'InvitePayload',
+    declaration: 'export interface InvitePayload {\n    readonly v: 1;\n    readonly deviceId: string;\n    readonly deviceName: string;\n    readonly fingerprint: string;\n    readonly publicKeys: PublicKeys;\n    readonly endpoints: readonly ConnectionEndpoint[];\n    readonly nonce: string;\n    readonly createdAt: number;\n    readonly expiresAt: number;\n}',
   },
   {
     name: 'InvocationDescriptor',
@@ -9970,6 +10148,18 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'KvUnitDescriptor',
     declaration: 'export interface KvUnitDescriptor {\n    readonly name: string;\n    readonly version: number;\n    readonly tables: readonly string[];\n    readonly hasGlobal: boolean;\n    readonly layout?: \'single\' | \'per-record\';\n    readonly compatibleVersions?: readonly number[];\n}',
+  },
+  {
+    name: 'LinkIdentity',
+    declaration: 'export interface LinkIdentity {\n    readonly deviceId: string;\n    readonly name: string;\n    readonly keys: DeviceKeys;\n}',
+  },
+  {
+    name: 'LinkLimits',
+    declaration: 'export interface LinkLimits {\n    readonly maxStreams: number;\n    readonly streamWindowBytes: number;\n    readonly maxChunkBytes: number;\n    readonly maxFrameBytes: number;\n    readonly handshakeTimeoutMs: number;\n}',
+  },
+  {
+    name: 'LinkStream',
+    declaration: 'export interface LinkStream extends AsyncIterable<Uint8Array> {\n    readonly header: JsonObject;\n    send(data: Uint8Array): Promise<void>;\n    end(): void;\n    cancel(reason: string): void;\n    readonly signal: AbortSignal;\n}',
   },
   {
     name: 'ListVersionsOptions',
@@ -10144,6 +10334,18 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type LocalizedText = string | {\n    readonly en: string;\n    readonly [locale: string]: string;\n};',
   },
   {
+    name: 'LocalRelayRequest',
+    declaration: 'export interface LocalRelayRequest {\n    readonly method: string;\n    readonly path: string;\n    readonly headers: Readonly<Record<string, string>>;\n    readonly body: Uint8Array;\n    readonly signal: AbortSignal;\n}',
+  },
+  {
+    name: 'LocalRelayResponse',
+    declaration: 'export interface LocalRelayResponse {\n    readonly status: number;\n    readonly headers: Readonly<Record<string, string>>;\n    readonly body: Uint8Array;\n}',
+  },
+  {
+    name: 'LocalWebSocket',
+    declaration: 'export interface LocalWebSocket {\n    on(event: \'open\', listener: () => void): void;\n    on(event: \'message\', listener: (data: WebSocket.RawData, isBinary: boolean) => void): void;\n    on(event: \'close\', listener: (code: number, reason: Buffer) => void): void;\n    on(event: \'error\', listener: (error: Error) => void): void;\n    send(data: string | Uint8Array, options?: {\n        binary?: boolean;\n    }): void;\n    close(code?: number, reason?: string): void;\n    pause(): void;\n    resume(): void;\n}',
+  },
+  {
     name: 'LogExporterOptions',
     declaration: 'export type LogExporterOptions = Omit<OTLPExporterNodeConfigBase, \'selfObsMeterProvider\'> & {\n    url: string;\n};',
   },
@@ -10186,6 +10388,22 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'LspRange',
     declaration: 'export interface LspRange {\n    readonly start: LspPosition;\n    readonly end: LspPosition;\n}',
+  },
+  {
+    name: 'MachineIdDeps',
+    declaration: 'export interface MachineIdDeps {\n    readonly platform?: NodeJS.Platform;\n    readonly readFile?: (path: string) => Promise<string>;\n    readonly execFile?: MachineIdExecFile;\n    readonly timeoutMs?: number;\n}',
+  },
+  {
+    name: 'MachineIdExecFile',
+    declaration: 'export type MachineIdExecFile = (file: string, args: readonly string[], options: MachineIdExecOptions) => Promise<{\n    readonly stdout: string;\n}>;',
+  },
+  {
+    name: 'MachineIdExecOptions',
+    declaration: 'export interface MachineIdExecOptions {\n    readonly timeout: number;\n    readonly windowsHide?: boolean;\n}',
+  },
+  {
+    name: 'MachineIdProvider',
+    declaration: 'export type MachineIdProvider = () => Promise<{\n    readonly ok: true;\n    readonly machineId: string;\n} | {\n    readonly ok: false;\n    readonly reason: string;\n}>;',
   },
   {
     name: 'ManagementError',
@@ -10684,6 +10902,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface OwnedWorkspaceOptions {\n    title?: string;\n    tags?: readonly string[];\n    hideSessions?: boolean;\n}',
   },
   {
+    name: 'OwnerCard',
+    declaration: 'export type OwnerCard = DeviceCard;',
+  },
+  {
     name: 'OwnerIdentityRequest',
     declaration: 'export interface OwnerIdentityRequest {\n    readonly relay?: string;\n}',
   },
@@ -10734,6 +10956,18 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'PairingRequestsValue',
     declaration: 'export interface PairingRequestsValue {\n    readonly requests: readonly PendingPairingRequest[];\n    readonly pollIntervalMs: number;\n}',
+  },
+  {
+    name: 'PairStore',
+    declaration: 'export class PairStore {\n    readonly connectionsDir: string;\n    readonly identityPath: string;\n    readonly pairsDir: string;\n    constructor(options: PairStoreOptions = {});\n    onEvent(handler: (event: {\n        readonly type: string;\n        readonly deviceId?: string;\n        readonly requestId?: string;\n        readonly generation?: string;\n    }) => void): () => void;\n    identity(): DeviceIdentity;\n    async currentEndpoints(): Promise<readonly ConnectionEndpoint[]>;\n    async createInvite(endpoints?: readonly ConnectionEndpoint[]): Promise<{\n        token: string;\n        expiresAt: number;\n        nonce: string;\n    }>;\n    inspectInvite(token: string): InvitePayload;\n    async join(token: string, endpoints?: readonly ConnectionEndpoint[]): Promise<{\n        requestId: string;\n        pollToken: string;\n        expiresAt: number;\n        hostName: string;\n        hostFingerprint: string;\n        endpoint: string;\n    }>;\n    async pollJoin(endpointUrl: string, requestId: string, pollToken: string): Promise<{\n        status: \'pending\' | \'accepted\' | \'denied\' | \'expired\';\n        view?: PairView;\n    }>;\n    async handleJoin(body: unknown): Promise<{\n        requestId: string;\n        pollToken: string;\n        expiresAt: number;\n    }>;\n    listPending(): readonly PendingJoin[];\n    async answerJoin(requestId: string, accept: boolean): Promise<AcceptedJoin | undefined>;\n    async pollJoinRequest(requestId: string, pollToken: string): Promise<{\n        status: \'pendi /* …truncated — full shape in source */',
+  },
+  {
+    name: 'PairStoreOptions',
+    declaration: 'export interface PairStoreOptions {\n    readonly connectionsDir?: string;\n    readonly identityPath?: string;\n    readonly pairsDir?: string;\n    readonly fetch?: typeof fetch;\n    readonly endpoints?: () => readonly ConnectionEndpoint[] | Promise<readonly ConnectionEndpoint[]>;\n    readonly emit?: (event: {\n        readonly type: string;\n        readonly deviceId?: string;\n        readonly requestId?: string;\n        readonly generation?: string;\n    }) => void;\n    readonly now?: () => number;\n    readonly log?: (message: string) => void;\n}',
+  },
+  {
+    name: 'PairView',
+    declaration: 'export interface PairView {\n    readonly deviceId: string;\n    readonly name: string;\n    readonly alias: string;\n    readonly remoteAlias?: string;\n    readonly fingerprint: string;\n    readonly endpoints: readonly ConnectionEndpoint[];\n    readonly lastSeen?: number;\n    readonly online?: boolean;\n    readonly lastError?: string;\n    readonly remoteOff?: boolean;\n    readonly reachability?: Readonly<Record<string, boolean>>;\n    readonly activeTransport?: ConnectionTransport;\n    readonly createdAt: number;\n    readonly rekeyedAt?: number;\n    readonly generation?: string;\n    readonly peerCompat?: SyncCompatDescriptor;\n    readonly exposure?: PeerExposure;\n    readonly debug?: boolean;\n    readonly stick?: true;\n}',
   },
   {
     name: 'PaneOpenArgs',
@@ -11097,7 +11331,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerPairing',
-    declaration: 'export interface PeerPairing {\n    readonly alias: PeerAlias;\n    readonly peer: PeerDeviceName;\n    readonly exposure: PeerExposure;\n    readonly debug?: boolean;\n    readonly debugMigrated?: number;\n    readonly sessionId?: SessionId;\n    readonly create?: PeerCreateDefaults;\n    readonly allowedWorkspaces?: readonly string[];\n    readonly worker?: PeerWorkerPolicy;\n    readonly exec?: PeerExecPolicy;\n    readonly remoteSessionId?: SessionId;\n    readonly endpoint?: string;\n    readonly endpoints?: readonly string[];\n    readonly exposureMigrated?: number;\n    readonly pairId?: string;\n    readonly remoteAlias?: PeerAlias;\n    readonly localPairId?: string;\n    readonly sealKey?: string;\n    readonly tokenHash?: string;\n    readonly outboundToken?: string;\n    readonly previousTokenHash?: string;\n    readonly previousSealKey?: string;\n    readonly previousOutboundToken?: string;\n    readonly previousExpiresAt?: number;\n    readonly insecure?: boolean;\n    readonly sessionAccess?: PeerSessionAccess;\n    readonly runawayCeiling?: number;\n    readonly allowModelChange?: boolean;\n    readonly routing?: PeerRoutingPolicy;\n    readonly settings?: PeerSettingsPolicy;\n}',
+    declaration: 'export interface PeerPairing {\n    readonly alias: PeerAlias;\n    readonly peer: PeerDeviceName;\n    readonly exposure: PeerExposure;\n    readonly debug?: boolean;\n    readonly debugMigrated?: number;\n    readonly sessionId?: SessionId;\n    readonly create?: PeerCreateDefaults;\n    readonly allowedWorkspaces?: readonly string[];\n    readonly worker?: PeerWorkerPolicy;\n    readonly exec?: PeerExecPolicy;\n    readonly remoteSessionId?: SessionId;\n    readonly endpoint?: string;\n    readonly endpoints?: readonly string[];\n    readonly exposureMigrated?: number;\n    readonly pairId?: string;\n    readonly remoteAlias?: PeerAlias;\n    readonly localPairId?: string;\n    readonly sealKey?: string;\n    readonly tokenHash?: string;\n    readonly outboundToken?: string;\n    readonly previousTokenHash?: string;\n    readonly previousSealKey?: string;\n    readonly previousOutboundToken?: string;\n    readonly previousExpiresAt?: number;\n    readonly insecure?: boolean;\n    readonly sessionAccess?: PeerSessionAccess;\n    readonly runawayCeiling?: number;\n    readonly allowModelChange?: boolean;\n    readonly routing?: PeerRoutingPolicy;\n    readonly settings?: PeerSettingsPolicy;\n    readonly stick?: boolean;\n}',
   },
   {
     name: 'PeerPairingsStore',
@@ -11436,6 +11670,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface PeerWorkerPolicy {\n    readonly allowedCapabilities?: readonly string[];\n    readonly maxLimits?: PeerJobLimits;\n    readonly allowedMcpEndpoints?: readonly string[];\n    readonly allowedToolNames?: readonly string[];\n}',
   },
   {
+    name: 'PendingAccessRequest',
+    declaration: 'export interface PendingAccessRequest {\n    readonly stickId: string;\n    readonly stickName: string;\n    readonly pcName: string;\n    readonly system: string;\n    readonly user: string;\n    readonly machineId: string | null;\n    readonly machineIdError?: string;\n    readonly softwareVersion: string;\n    readonly code: string;\n    readonly requestedAt: number;\n    readonly linkId: string;\n}',
+  },
+  {
     name: 'PendingModule',
     declaration: 'export interface PendingModule {\n    url: string;\n    reason: \'host-module\' | \'unmanaged-plugin\' | \'module-comparison\';\n}',
   },
@@ -11446,6 +11684,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'PendingRemoteEventInfo',
     declaration: 'export interface PendingRemoteEventInfo {\n    readonly event: string;\n    readonly agentId: RemoteEventAgentId;\n}',
+  },
+  {
+    name: 'PendingRequestView',
+    declaration: 'export interface PendingRequestView {\n    readonly stickId: string;\n    readonly stickName: string;\n    readonly pcName: string;\n    readonly system: string;\n    readonly user: string;\n    readonly machineId: string | null;\n    readonly machineIdError?: string;\n    readonly softwareVersion: string;\n    readonly code: string;\n    readonly requestedAt: number;\n    readonly linkId: string;\n}',
   },
   {
     name: 'PermissionCatalog',
@@ -11828,6 +12070,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface RedactedSecret {\n    path: string[];\n    set: boolean;\n}',
   },
   {
+    name: 'RegisterStickResultView',
+    declaration: 'export interface RegisterStickResultView {\n    readonly stick: StickView;\n    readonly mode: \'add\' | \'ticket\';\n    readonly invite?: string;\n}',
+  },
+  {
     name: 'Registry',
     declaration: 'export type Registry = string | null;',
   },
@@ -11836,12 +12082,28 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface RegistryAttempt {\n    readonly registry: Registry;\n    readonly problem?: \'not-found\' | \'network\' | \'unknown\';\n    readonly reason?: string;\n}',
   },
   {
+    name: 'RelayClientOptions',
+    declaration: 'export interface RelayClientOptions {\n    readonly url: string;\n    readonly identity: LinkIdentity;\n    readonly relayHost?: string;\n    readonly ticket?: string;\n    readonly reconnect?: RelayReconnectOptions;\n    readonly webSocket?: (url: string) => WebSocket;\n    readonly heartbeatTimeoutMs?: number;\n    readonly signinTimeoutMs?: number;\n    readonly connectTimeoutMs?: number;\n    readonly rateLimitRetryMs?: number;\n    readonly log?: (entry: RelayLogEntry) => void;\n    readonly now?: () => number;\n}',
+  },
+  {
     name: 'RelayConnectivityView',
     declaration: 'export interface RelayConnectivityView {\n    readonly ok: boolean;\n    readonly httpReachable: boolean;\n    readonly blocking: boolean;\n    readonly error?: string;\n}',
   },
   {
+    name: 'RelayLogEntry',
+    declaration: 'export interface RelayLogEntry {\n    readonly at: number;\n    readonly event: string;\n    readonly deviceId?: string;\n    readonly peerId?: string;\n    readonly bytes?: number;\n    readonly code?: string;\n}',
+  },
+  {
     name: 'RelayPublishView',
     declaration: 'export interface RelayPublishView {\n    readonly ok: boolean;\n    readonly blocking: boolean;\n    readonly error?: string;\n}',
+  },
+  {
+    name: 'RelayReceiverOptions',
+    declaration: 'export interface RelayReceiverOptions {\n    readonly link: SecureLink;\n    readonly baseUrl?: string;\n    readonly handler?: (request: LocalRelayRequest) => Promise<LocalRelayResponse>;\n    readonly allowedPaths?: readonly string[];\n    readonly fetch?: typeof fetch;\n    readonly webSocket?: (url: string, headers: Readonly<Record<string, string>>) => LocalWebSocket;\n    readonly log?: (entry: RelayLogEntry) => void;\n}',
+  },
+  {
+    name: 'RelayReconnectOptions',
+    declaration: 'export interface RelayReconnectOptions {\n    readonly initialMs?: number;\n    readonly maxMs?: number;\n    readonly jitter?: number;\n}',
   },
   {
     name: 'Reload',
@@ -12266,6 +12528,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SearchResultView',
     declaration: 'export type SearchResultView = SearchMatchesResultView | SearchPathsResultView;',
+  },
+  {
+    name: 'SecureLink',
+    declaration: 'export interface SecureLink {\n    readonly peer: {\n        deviceId: string;\n        name: string;\n    };\n    open(kind: string, header: JsonObject, signal?: AbortSignal): LinkStream;\n    onStream(kind: string, handler: (stream: LinkStream) => Promise<void>): () => void;\n    close(reason: string): void;\n    readonly closed: Promise<string>;\n}',
   },
   {
     name: 'SerializedElement',
@@ -13360,6 +13626,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ShellSandboxInfo {\n    mode: SandboxMode;\n    denied: boolean;\n    enforcement?: SandboxEnforcement;\n    runnerFailed?: boolean;\n}',
   },
   {
+    name: 'SignedGrant',
+    declaration: 'export interface SignedGrant extends GrantFields {\n    readonly signature: string;\n}',
+  },
+  {
     name: 'SignInAttemptId',
     declaration: 'export type SignInAttemptId = Branded<\'SignInAttemptId\'>;',
   },
@@ -13534,6 +13804,66 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'StaticMcpTool',
     declaration: 'export interface StaticMcpTool {\n    name: string;\n    description: string;\n    inputSchema: {\n        type: \'object\';\n        [key: string]: JsonValue;\n    };\n    annotations?: Record<string, JsonValue>;\n}',
+  },
+  {
+    name: 'StickAccessClient',
+    declaration: 'export class StickAccessClient {\n    constructor(options: StickAccessClientOptions);\n    get link(): SecureLink | undefined;\n    get relayReady(): boolean;\n    async whenRelayReady(): Promise<void>;\n    status(): StickAccessStatus;\n    onState(handler: (status: StickAccessStatus) => void): () => void;\n    start(): void;\n    stop(): void;\n    dropTicket(): void;\n    requestAgain(): void;\n}',
+  },
+  {
+    name: 'StickAccessClientEvent',
+    declaration: 'export type StickAccessClientEvent = {\n    readonly type: \'state\';\n    readonly status: StickAccessStatus;\n} | {\n    readonly type: \'receiver-attached\';\n    readonly deviceId: string;\n} | {\n    readonly type: \'receiver-detached\';\n    readonly deviceId: string;\n} | {\n    readonly type: \'grant-rejected\';\n    readonly reason: string;\n};',
+  },
+  {
+    name: 'StickAccessClientOptions',
+    declaration: 'export interface StickAccessClientOptions {\n    readonly identity: LinkIdentity;\n    readonly invite: string | StickInvite;\n    readonly machineId?: MachineIdProvider;\n    readonly machineIdDeps?: MachineIdDeps;\n    readonly pcInfo?: StickPcInfo;\n    readonly now?: () => number;\n    readonly emit?: (event: StickAccessClientEvent) => void;\n    readonly log?: (entry: RelayLogEntry) => void;\n    readonly relayClient?: Partial<Pick<RelayClientOptions, \'reconnect\' | \'heartbeatTimeoutMs\' | \'signinTimeoutMs\' | \'connectTimeoutMs\' | \'rateLimitRetryMs\'>>;\n    readonly linkLimits?: Partial<LinkLimits>;\n    readonly attachReceiver?: (link: SecureLink) => () => void;\n    readonly receiver?: Omit<RelayReceiverOptions, \'link\'>;\n    readonly reaskDelayMs?: number;\n    readonly reaskMaxMs?: number;\n    readonly reaskJitter?: number;\n}',
+  },
+  {
+    name: 'StickAccessEvent',
+    declaration: 'export type StickAccessEvent = {\n    readonly type: \'stick-registered\';\n    readonly stick: StickRecord;\n} | {\n    readonly type: \'stick-blocked\';\n    readonly stickId: string;\n} | {\n    readonly type: \'request\';\n    readonly request: PendingAccessRequest;\n} | {\n    readonly type: \'request-ended\';\n    readonly stickId: string;\n} | {\n    readonly type: \'approved\';\n    readonly grant: SignedGrant;\n} | {\n    readonly type: \'refused\';\n    readonly stickId: string;\n} | {\n    readonly type: \'revoked\';\n    readonly grant: SignedGrant;\n    readonly reason: \'revoked\' | \'expired\' | \'blocked\' | \'pair-removed\';\n} | {\n    readonly type: \'grant-expired\';\n    readonly grant: SignedGrant;\n} | {\n    readonly type: \'relay-state\';\n    readonly running: boolean;\n};',
+  },
+  {
+    name: 'StickAccessEventView',
+    declaration: 'export type StickAccessEventView = {\n    readonly type: \'stick-registered\';\n    readonly stick: StickView;\n} | {\n    readonly type: \'stick-blocked\';\n    readonly stickId: string;\n} | {\n    readonly type: \'request\';\n    readonly request: PendingRequestView;\n} | {\n    readonly type: \'request-ended\';\n    readonly stickId: string;\n} | {\n    readonly type: \'approved\';\n    readonly grant: GrantView;\n} | {\n    readonly type: \'refused\';\n    readonly stickId: string;\n} | {\n    readonly type: \'revoked\';\n    readonly grant: GrantView;\n    readonly reason: \'revoked\' | \'expired\' | \'blocked\' | \'pair-removed\';\n} | {\n    readonly type: \'grant-expired\';\n    readonly grant: GrantView;\n} | {\n    readonly type: \'relay-state\';\n    readonly running: boolean;\n};',
+  },
+  {
+    name: 'StickAccessOwner',
+    declaration: 'export class StickAccessOwner {\n    constructor(options: StickAccessOwnerOptions);\n    start(): void;\n    stop(): void;\n    refresh(): void;\n    get relayActive(): boolean;\n    get relayReady(): boolean;\n    get relayUrl(): string;\n    setRelayUrl(url: string | undefined): void;\n    async whenRelayReady(): Promise<void>;\n    async linkToStick(stickId: string): Promise<SecureLink>;\n    ownerCard(): string;\n    async registerStick(cardText: string, options: {\n        readonly mode?: \'add\' | \'ticket\';\n    } = {}): Promise<{\n        readonly stick: StickRecord;\n        readonly mode: \'add\' | \'ticket\';\n        readonly invite?: string;\n    }>;\n    listSticks(): readonly StickRecord[];\n    listPending(): readonly PendingAccessRequest[];\n    listGrants(): readonly SignedGrant[];\n    async approve(stickId: string, options: {\n        readonly linkId: string;\n        readonly expiresAt?: number;\n    }): Promise<SignedGrant>;\n    async refuse(stickId: string, options: {\n        readonly linkId: string;\n    }): Promise<void>;\n    async revoke(grantId: string): Promise<boolean>;\n    async blockStick(stickId: string): Promise<void>;\n    async checkExpiry(): Promise<void>;\n}',
+  },
+  {
+    name: 'StickAccessOwnerOptions',
+    declaration: 'export interface StickAccessOwnerOptions {\n    readonly pairStore: PairStore;\n    readonly storeDir: string;\n    readonly relayUrl?: string;\n    readonly remoteEnabled?: () => boolean;\n    readonly now?: () => number;\n    readonly emit?: (event: StickAccessEvent) => void;\n    readonly log?: (entry: RelayLogEntry) => void;\n    readonly relayClient?: Partial<Pick<RelayClientOptions, \'reconnect\' | \'heartbeatTimeoutMs\' | \'signinTimeoutMs\' | \'connectTimeoutMs\' | \'rateLimitRetryMs\'>>;\n    readonly linkLimits?: Partial<LinkLimits>;\n}',
+  },
+  {
+    name: 'StickAccessState',
+    declaration: 'export type StickAccessState = \'disconnected\' | \'waiting\' | \'approved\' | \'refused\' | \'revoked\';',
+  },
+  {
+    name: 'StickAccessStatus',
+    declaration: 'export interface StickAccessStatus {\n    readonly state: StickAccessState;\n    readonly code?: string;\n    readonly reason?: string;\n    readonly grant?: SignedGrant;\n}',
+  },
+  {
+    name: 'StickAccessStatusView',
+    declaration: 'export interface StickAccessStatusView {\n    readonly relayUrl: string;\n    readonly relayActive: boolean;\n    readonly relayReady: boolean;\n    readonly stickCount: number;\n    readonly pendingCount: number;\n    readonly grantCount: number;\n}',
+  },
+  {
+    name: 'StickAccessStickStateView',
+    declaration: 'export interface StickAccessStickStateView {\n    readonly hasInvite: boolean;\n    readonly state: \'disconnected\' | \'waiting\' | \'approved\' | \'refused\' | \'revoked\';\n    readonly code?: string;\n    readonly reason?: string;\n    readonly card: string;\n    readonly ownerName?: string;\n    readonly relayUrl?: string;\n}',
+  },
+  {
+    name: 'StickInvite',
+    declaration: 'export interface StickInvite {\n    readonly version: 1;\n    readonly relayUrl: string;\n    readonly ticket?: string;\n    readonly expiresAt?: number;\n    readonly owner: OwnerCard;\n}',
+  },
+  {
+    name: 'StickPcInfo',
+    declaration: 'export interface StickPcInfo {\n    readonly pcName?: string;\n    readonly system?: string;\n    readonly user?: string;\n    readonly softwareVersion?: string;\n}',
+  },
+  {
+    name: 'StickRecord',
+    declaration: 'export interface StickRecord {\n    readonly deviceId: string;\n    readonly name: string;\n    readonly x25519: string;\n    readonly ed25519: string;\n    readonly fingerprint: string;\n    readonly addedAt: number;\n}',
+  },
+  {
+    name: 'StickView',
+    declaration: 'export interface StickView {\n    readonly deviceId: string;\n    readonly name: string;\n    readonly fingerprint: string;\n    readonly addedAt: number;\n}',
   },
   {
     name: 'StopIntent',
