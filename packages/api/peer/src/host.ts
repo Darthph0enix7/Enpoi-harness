@@ -5120,7 +5120,7 @@ export class PeerService extends TypertRemoteService {
     loaded: LoadedPeerPairings,
   ): { readonly pairings: readonly PeerPairing[]; readonly via: 'bearer' | 'insecure' } {
     // In-process local target: the marker can only be set by this process.
-    if (isLocalPeerCall()) return { pairings: loaded.pairings, via: 'insecure' }
+    if (isLocalPeerCall()) return { pairings: loaded.pairings.filter(pairing => pairing.stick !== true), via: 'insecure' }
     const rawAuth = readAuthorizationHeader()
     if (rawAuth !== undefined) {
       const bearer = parseBearerAuthorization(rawAuth)

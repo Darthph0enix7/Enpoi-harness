@@ -1,0 +1,43 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/api/stick-access/README.md
+/:
+  en: 04be7996aee00a94
+  zh: 079cb34e407a1745
+/deepseek-ai-dsh-api-stick-access:
+  en: d441986bc64ef1b6
+  zh: c1cefe3d7244ec8e
+/deepseek-ai-dsh-api-stick-access/summary:
+  en: fb91c558d7f40bf8
+  zh: 5c207c31c7899a4b
+/deepseek-ai-dsh-api-stick-access/table-of-contents:
+  en: d152484eb41ac6b4
+  zh: 364c80ee00a374ff
+/deepseek-ai-dsh-api-stick-access/use-this-package:
+  en: e473797bc8e01893
+  zh: a1cba847b65af3b3
+/deepseek-ai-dsh-api-stick-access/use-this-package/when-to-choose-it:
+  en: 650cb89fd5751259
+  zh: f2d18d480b6db9ba
+/deepseek-ai-dsh-api-stick-access/use-this-package/minimal-configuration:
+  en: 35692e981026938c
+  zh: 6038a97d3b54a214
+/deepseek-ai-dsh-api-stick-access/understand-the-implementation:
+  en: 5bf0a97149fe012f
+  zh: c7fce88baa56a89f
+/deepseek-ai-dsh-api-stick-access/further-exploration:
+  en: 93a8b21f36d91e59
+  zh: 17258ef00efe203c
+/deepseek-ai-dsh-api-stick-access/model-experience:
+  en: 78853f37df4f1255
+  zh: 1c124c9b00bda782
+/deepseek-ai-dsh-api-stick-access/model-experience/kv-cache-effect:
+  en: 60835eca1cee4e0e
+  zh: 045010345127cfbb
+/deepseek-ai-dsh-api-stick-access/known-limitations-and-deferred-work:
+  en: 1ece58f5c3665458
+  zh: 6e425f7b8e508473
+/deepseek-ai-dsh-api-stick-access/known-limitations-and-deferred-work/dev-note:
+  en: 1997e697e2a218c6
+  zh: f2fd709a147e5655

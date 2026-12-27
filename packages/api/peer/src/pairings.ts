@@ -434,6 +434,7 @@ export class PeerPairingsStore {
     if (!isRecord(document) || !Array.isArray(document.pairings)) return undefined
     const pairing = document.pairings[0]
     if (!isRecord(pairing)) return undefined
+    if (pairing.stick === true) return undefined
     if (typeof pairing.localPairId !== 'string' || typeof pairing.sealKey !== 'string') return undefined
     const migrated = pairing.exposureMigrated
     if (typeof migrated === 'number' && Number.isSafeInteger(migrated) && migrated > 0) return undefined
@@ -480,6 +481,7 @@ export class PeerPairingsStore {
     if (!isRecord(document) || !Array.isArray(document.pairings)) return undefined
     const pairing = document.pairings[0]
     if (!isRecord(pairing)) return undefined
+    if (pairing.stick === true) return undefined
     if (pairing.debug !== undefined) return undefined
     const migrated = pairing.debugMigrated
     if (typeof migrated === 'number' && Number.isSafeInteger(migrated) && migrated > 0) return undefined
@@ -522,6 +524,7 @@ export class PeerPairingsStore {
 
   private reportSecurityWarnings(pairings: readonly PeerPairing[]): void {
     for (const pairing of pairings) {
+      if (pairing.stick === true) continue
       if (pairing.insecure === true && !this.warnedInsecure.has(pairing.alias)) {
         this.warnedInsecure.add(pairing.alias)
         this.options.onWarning?.(
@@ -568,20 +571,21 @@ export class PeerPairingsStore {
    */
   resolve(target: PeerTarget): ResolvedPeerPairing | undefined {
     const loaded = this.load()
+    const pairings = loaded.pairings.filter(candidate => candidate.stick !== true)
     if (target.kind === 'alias') {
-      const pairing = loaded.pairings.find(candidate => candidate.alias === target.alias)
+      const pairing = pairings.find(candidate => candidate.alias === target.alias)
       if (pairing === undefined) return undefined
       const sessionId = pairing.sessionId ?? loaded.bindings[target.alias]?.sessionId
       if (sessionId === undefined) return undefined
       return { pairing, sessionId, exposure: pairing.exposure, debug: pairing.debug === true, device: pairing.peer }
     }
-    const direct = loaded.pairings.find(candidate => candidate.sessionId === target.sessionId)
+    const direct = pairings.find(candidate => candidate.sessionId === target.sessionId)
     if (direct !== undefined) {
       return { pairing: direct, sessionId: target.sessionId, exposure: direct.exposure, debug: direct.debug === true, device: direct.peer }
     }
     for (const [alias, binding] of Object.entries(loaded.bindings)) {
       if (binding.sessionId !== target.sessionId) continue
-      const pairing = loaded.pairings.find(candidate => candidate.alias === alias)
+      const pairing = pairings.find(candidate => candidate.alias === alias)
       if (pairing === undefined) continue
       return { pairing, sessionId: target.sessionId, exposure: pairing.exposure, debug: pairing.debug === true, device: pairing.peer }
     }
@@ -590,7 +594,7 @@ export class PeerPairingsStore {
     // the alias resolution moved on.
     for (const [alias, binding] of Object.entries(loaded.bindings)) {
       if (binding.retired?.some(entry => entry.sessionId === target.sessionId) !== true) continue
-      const pairing = loaded.pairings.find(candidate => candidate.alias === alias)
+      const pairing = pairings.find(candidate => candidate.alias === alias)
       if (pairing === undefined) continue
       return { pairing, sessionId: target.sessionId, exposure: pairing.exposure, debug: pairing.debug === true, device: pairing.peer }
     }
@@ -599,7 +603,7 @@ export class PeerPairingsStore {
     // the other device's side). Resolving it to the pairing's own bound
     // session keeps a caller's pin addressable without granting an arbitrary
     // session id: the pin must be declared in this host's own file.
-    for (const candidate of loaded.pairings) {
+    for (const candidate of pairings) {
       if (candidate.remoteSessionId !== target.sessionId) continue
       const sessionId = candidate.sessionId ?? loaded.bindings[candidate.alias]?.sessionId
       if (sessionId === undefined) continue
@@ -621,7 +625,7 @@ export class PeerPairingsStore {
    */
   isSessionBoundToAlias(alias: PeerAlias, sessionId: SessionId): boolean {
     const loaded = this.load()
-    const pairing = loaded.pairings.find(candidate => candidate.alias === alias)
+    const pairing = loaded.pairings.find(candidate => candidate.alias === alias && candidate.stick !== true)
     if (pairing?.sessionId === sessionId) return true
     const binding = loaded.bindings[alias]
     if (binding === undefined) return false
@@ -637,7 +641,7 @@ export class PeerPairingsStore {
    */
   isSessionBoundToOtherAlias(alias: PeerAlias, sessionId: SessionId): boolean {
     const loaded = this.load()
-    if (loaded.pairings.some(candidate => candidate.alias !== alias && candidate.sessionId === sessionId)) {
+    if (loaded.pairings.some(candidate => candidate.stick !== true && candidate.alias !== alias && candidate.sessionId === sessionId)) {
       return true
     }
     for (const [ownerAlias, binding] of Object.entries(loaded.bindings)) {
@@ -868,6 +872,7 @@ const PAIRING_KEYS: ReadonlySet<string> = new Set([
   'worker',
   'exec',
   'settings',
+  'stick',
 ])
 
 const CREATE_KEYS: ReadonlySet<string> = new Set([
@@ -1004,9 +1009,6 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
       }
     }
   }
-  if (sessionId === undefined && create === undefined && sessionAccess === undefined && allowedWorkspaces === undefined) {
-    throw new PeerConfigError(`${subject}: declare sessionId, create, or both; an entry with neither is unreachable`)
-  }
   const routing = value.routing === undefined
     ? undefined
     : parseRoutingPolicy(value.routing, `${subject}.routing`)
@@ -1021,8 +1023,26 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
     throw new PeerConfigError(`${subject}: settings must be allowed or refused (received ${JSON.stringify(settingsRaw)})`)
   }
   const settings = settingsRaw as 'allowed' | 'refused' | undefined
+  const stick = optionalBoolean(value, 'stick', subject)
+  if (stick === true) {
+    const forbidden = [
+      'tokenHash', 'inboundToken', 'outboundToken', 'sealKey', 'previousTokenHash',
+      'previousSealKey', 'previousOutboundToken', 'previousExpiresAt', 'insecure',
+      'create', 'sessionId', 'remoteSessionId', 'allowedWorkspaces', 'worker', 'exec',
+      'routing', 'settings', 'runawayCeiling', 'allowModelChange',
+    ].filter(key => value[key] !== undefined)
+    if (forbidden.length > 0) {
+      throw new PeerConfigError(`${subject}: stick pair must not declare ${forbidden.join(', ')}`)
+    }
+    if (sessionAccess !== undefined && sessionAccess !== 'none') {
+      throw new PeerConfigError(`${subject}: stick pair sessionAccess must be none`)
+    }
+  }
   if (worker !== undefined && (create === undefined || sessionId !== undefined || create.freshOnly === false)) {
     throw new PeerConfigError(`${subject}: worker requires fresh create and cannot pin a sessionId`)
+  }
+  if (stick !== true && sessionId === undefined && create === undefined && sessionAccess === undefined && allowedWorkspaces === undefined) {
+    throw new PeerConfigError(`${subject}: declare sessionId, create, or both; an entry with neither is unreachable`)
   }
   return {
     alias: brandString<PeerAlias>(alias),
@@ -1055,6 +1075,7 @@ function parsePairing(value: unknown, subject: string): PeerPairing {
     ...(sessionAccess === undefined ? {} : { sessionAccess }),
     ...(routing === undefined ? {} : { routing }),
     ...(settings === undefined ? {} : { settings }),
+    ...(stick === true ? { stick: true } : {}),
   }
 }
 

@@ -84,6 +84,8 @@ export const Config = Schema.object({
 const ENDPOINT_REFRESH_MS = 30_000
 /** How often paired endpoints are probed for reachability. */
 const HEALTH_PROBE_INTERVAL_MS = 30_000
+/** Upper bound for the best-effort sealed `/revoke` call on pair removal. */
+const REVOKE_NOTIFY_TIMEOUT_MS = 2_000
 
 /** Host service backing the `connections` Remote namespace. */
 export class ConnectionsService extends TypertRemoteService {
@@ -115,7 +117,7 @@ export class ConnectionsService extends TypertRemoteService {
         if (event.type === 'pair-accepted' && event.deviceId !== undefined) {
           this.syncEngine?.onPairAccepted(event.deviceId)
         }
-        if (event.type === 'pair-created' && event.deviceId !== undefined) {
+        if (event.type === 'pair-created' && event.deviceId !== undefined && !this.store.isStickPair(event.deviceId)) {
           void this.syncEngine?.onPairCreated(event.deviceId, event.generation).catch(() => {})
         }
         if (event.type === 'pair-removed' && event.deviceId !== undefined) {
@@ -282,6 +284,7 @@ export class ConnectionsService extends TypertRemoteService {
     this.advertised = next
     if (changed && announce) {
       for (const pair of this.store.listPairs()) {
+        if (pair.stick === true) continue
         const secret = this.store.secretFor(pair.deviceId)
         if (secret === undefined) continue
         try { await this.notifyEndpoints(pair, secret.sealKey) } catch { /* the peer keeps its last list */ }
@@ -298,7 +301,7 @@ export class ConnectionsService extends TypertRemoteService {
    */
   async probePairs(): Promise<void> {
     if (this.probing) return
-    const pairs = this.store.listPairs()
+    const pairs = this.store.listPairs().filter(pair => pair.stick !== true)
     if (pairs.length === 0) return
     this.probing = true
     try {
@@ -317,7 +320,7 @@ export class ConnectionsService extends TypertRemoteService {
    */
   async probePair(deviceId: string): Promise<void> {
     const pair = this.store.listPairs().find(entry => entry.deviceId === deviceId)
-    if (pair === undefined) return
+    if (pair === undefined || pair.stick === true) return
     const secret = this.store.secretFor(deviceId)
     if (secret === undefined) {
       await this.store.recordProbeFailure(deviceId, 'not paired')
@@ -492,9 +495,34 @@ export class ConnectionsService extends TypertRemoteService {
   /** Remove one pair locally, immediately. */
   @Remote('remove')
   async remove(request: { deviceId: string }): Promise<{ removed: boolean }> {
-    const removed = await this.store.removePair(request.deviceId)
-    if (removed) await this.syncEngine?.forgetPair(request.deviceId)
-    return { removed }
+    return { removed: await this.removePairAndNotify(request.deviceId) }
+  }
+
+  /**
+   * Remove one pair locally and tell the peer best effort. Local removal always
+   * succeeds; the sealed `/revoke` call is bounded and its failure is ignored.
+   * Stick pairs carry no credentials and are never notified.
+   */
+  private async removePairAndNotify(deviceId: string): Promise<boolean> {
+    const view = this.store.listPairs().find(pair => pair.deviceId === deviceId)
+    const secret = this.store.secretFor(deviceId)
+    const removed = await this.store.removePair(deviceId)
+    if (removed) await this.syncEngine?.forgetPair(deviceId)
+    if (removed && view !== undefined && view.stick !== true && secret !== undefined) {
+      try {
+        await this.store.postSealed(
+          view,
+          '/api/connections/pair/revoke',
+          this.store.identity().deviceId,
+          secret.sealKey,
+          {},
+          { timeoutMs: REVOKE_NOTIFY_TIMEOUT_MS },
+        )
+      } catch {
+        // Best effort: the peer may be offline; local removal already succeeded.
+      }
+    }
+    return removed
   }
 
   /** Rename one pair's local alias. */
@@ -1026,8 +1054,7 @@ export class ConnectionsService extends TypertRemoteService {
         if (record.op === 'accept' && typeof record.requestId === 'string') await this.store.answerJoin(record.requestId, true)
         else if (record.op === 'deny' && typeof record.requestId === 'string') await this.store.answerJoin(record.requestId, false)
         else if (record.op === 'remove' && typeof record.deviceId === 'string') {
-          const removed = await this.store.removePair(record.deviceId)
-          if (removed) await this.syncEngine?.forgetPair(record.deviceId)
+          await this.removePairAndNotify(record.deviceId)
         }
         else if (record.op === 'rename' && typeof record.deviceId === 'string' && typeof record.name === 'string') {
           await this.store.renamePair(record.deviceId, record.name)

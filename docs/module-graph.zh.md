@@ -142,6 +142,7 @@ flowchart TD
     pkg_api_remotes["api-remotes"]
     pkg_api_session_controller["api-session-controller"]
     pkg_api_settings_controller["api-settings-controller"]
+    pkg_api_stick_access["api-stick-access"]
     pkg_api_terminal_controller["api-terminal-controller"]
     pkg_api_workspace_controller["api-workspace-controller"]
     pkg_api_workspace_files["api-workspace-files"]
@@ -168,6 +169,7 @@ flowchart TD
     pkg_headless["headless"]
     pkg_sdk_app["sdk-app"]
     pkg_sdk_minimal["sdk-minimal"]
+    pkg_usb_app["usb-app"]
     pkg_web_app["web-app"]
   end
   subgraph group_client["packages/client"]
@@ -1759,6 +1761,7 @@ flowchart TD
 | [`api-peer`](../packages/api/peer) | `api` | — |
 | [`api-relay`](../packages/api/relay) | `api` | — |
 | [`api-remote-access`](../packages/api/remote-access) | `api` | — |
+| [`api-stick-access`](../packages/api/stick-access) | `api` | — |
 | [`api-workspace-files`](../packages/api/workspace-files) | `api` | — |
 | [`connections-contract`](../packages/api/connections-contract) | `api` | — |
 | [`cmdline`](../packages/boot/cmdline) | `boot` | — |
@@ -1767,6 +1770,7 @@ flowchart TD
 | [`base`](../packages/bundle/base) | `bundle` | — |
 | [`sdk-app`](../packages/bundle/sdk-app) | `bundle` | — |
 | [`sdk-minimal`](../packages/bundle/sdk-minimal) | `bundle` | — |
+| [`usb-app`](../packages/bundle/usb-app) | `bundle` | — |
 | [`client-config`](../packages/client/config) | `client` | — |
 | [`client-file-upload`](../packages/client/file-upload) | `client` | — |
 | [`client-hmr`](../packages/client/hmr) | `client` | — |

@@ -157,6 +157,7 @@
       "@deepseek-ai/dsh-api-relay/server": ["./packages/api/relay/src/server.ts"],
       "@deepseek-ai/dsh-api-relay/link": ["./packages/api/relay/src/link.ts"],
       "@deepseek-ai/dsh-api-relay/carrier": ["./packages/api/relay/src/carrier.ts"],
+      "@deepseek-ai/dsh-api-stick-access": ["./packages/api/stick-access/src/index.ts"],
       "@deepseek-ai/dsh-api-peer": ["./packages/api/peer/src/index.ts"],
       "@deepseek-ai/dsh-api-peer/types": ["./packages/api/peer/src/types.ts"],
       "@deepseek-ai/dsh-api-peer/remote": ["./packages/api/peer/lib/typert.remote-client.d.ts"],

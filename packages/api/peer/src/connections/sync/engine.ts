@@ -443,7 +443,7 @@ export class ConnectionsSyncEngine {
     if (this.pushTimer !== undefined) { clearTimeout(this.pushTimer); this.pushTimer = undefined }
     for (const timer of this.modeTimers.values()) clearTimeout(timer)
     this.modeTimers.clear()
-    for (const pair of this.deps.store.listPairs()) this.cancelled.add(pair.deviceId)
+    for (const pair of this.syncablePairs()) this.cancelled.add(pair.deviceId)
   }
 
   /** Resume periodic sync after light sleep with one catch-up pass. */
@@ -493,7 +493,7 @@ export class ConnectionsSyncEngine {
 
   /** Stamp newly changed local items at edit time, before any network run. */
   private async bumpLocalEdits(categories: readonly SyncCategoryId[]): Promise<void> {
-    const devices = this.deps.store.listPairs().map(pair => pair.deviceId)
+    const devices = this.syncablePairs().map(pair => pair.deviceId)
     await Promise.all(devices.map(deviceId => this.state.transact(async (document) => {
       const state = ensurePair(document, deviceId)
       if (!categories.some(category => state.modes[category] !== 'off')) return
@@ -522,6 +522,7 @@ export class ConnectionsSyncEngine {
 
   /** A new pair was accepted: pull immediately (pull-on-connect). */
   onPairAccepted(deviceId: string): void {
+    if (this.pairOf(deviceId)?.stick === true) return
     this.schedulePairSync(deviceId)
   }
 
@@ -533,6 +534,7 @@ export class ConnectionsSyncEngine {
    * @param generation - the new pair entry's opaque generation.
    */
   async onPairCreated(deviceId: string, generation?: string): Promise<void> {
+    if (this.pairOf(deviceId)?.stick === true) return
     await this.serialize(deviceId, async () => {
       this.clearPairRuntime(deviceId)
       const current = this.state.load().pairs[deviceId]
@@ -628,7 +630,7 @@ export class ConnectionsSyncEngine {
   status(): SyncStatusValue {
     const document = this.state.load()
     const pinKeys = Object.keys(document.pins).sort()
-    const pairs: SyncPairStatus[] = this.deps.store.listPairs().map((pair) => {
+    const pairs: SyncPairStatus[] = this.syncablePairs().map((pair) => {
       const state = document.pairs[pair.deviceId] ?? emptyPair()
       const peerModes = { ...defaultModes(), ...state.peerModes }
       const peerCompat = state.peerCompat ?? pair.peerCompat
@@ -1447,19 +1449,19 @@ export class ConnectionsSyncEngine {
 
   /** Pull then push every paired device. */
   async syncAll(): Promise<void> {
-    await Promise.all(this.deps.store.listPairs().map(pair =>
+    await Promise.all(this.syncablePairs().map(pair =>
       this.serialize(pair.deviceId, async () => { await this.runPair(pair.deviceId) }).catch(() => {})))
   }
 
   /** Pull from every paired device. */
   async pullAll(): Promise<void> {
-    await Promise.all(this.deps.store.listPairs().map(pair =>
+    await Promise.all(this.syncablePairs().map(pair =>
       this.serialize(pair.deviceId, async () => { await this.pullFrom(pair.deviceId).catch(() => {}) })))
   }
 
   /** Push to every paired device. */
   async pushAll(): Promise<void> {
-    await Promise.all(this.deps.store.listPairs().map(pair =>
+    await Promise.all(this.syncablePairs().map(pair =>
       this.serialize(pair.deviceId, async () => { await this.pushTo(pair.deviceId).catch(() => {}) })))
   }
 
@@ -3883,7 +3885,13 @@ export class ConnectionsSyncEngine {
 
 
   private pairOf(deviceId: string): PairView | undefined {
-    return this.deps.store.listPairs().find(pair => pair.deviceId === deviceId)
+    const pair = this.deps.store.listPairs().find(candidate => candidate.deviceId === deviceId)
+    return pair?.stick === true ? undefined : pair
+  }
+
+  /** Paired devices that participate in sync; stick entries are never synced. */
+  private syncablePairs(): readonly PairView[] {
+    return this.deps.store.listPairs().filter(pair => pair.stick !== true)
   }
 
   private peerCompatOf(deviceId: string): SyncCompatDescriptor | undefined {

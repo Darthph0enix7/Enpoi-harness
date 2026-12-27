@@ -1692,6 +1692,12 @@ export interface PeerPairing {
    * exposure, refused otherwise.
    */
   readonly settings?: PeerSettingsPolicy
+  /**
+   * Marks a USB stick entry. A stick pair carries no inbound credential and no
+   * session or create scope, so it can never call this device over any
+   * transport; sync, endpoint announce, probe, and re-key leave it alone.
+   */
+  readonly stick?: boolean
 }
 
 /**
