@@ -1,0 +1,160 @@
+name: USB Stick
+
+# Build the stick once, then run that same copy from an exFAT disk on every
+# system it supports. Nothing is published; the stick is kept as an artifact.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - enpoi/usb
+
+permissions:
+  contents: read
+
+concurrency:
+  group: usb-stick-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac-lock:
+    name: lock addon (darwin-${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        include:
+          - { arch: arm64, runner: macos-15 }
+          - { arch: x64, runner: macos-15-intel }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - run: node native/system/scripts/build.ts --host-addon-only
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lock-darwin-${{ matrix.arch }}
+          path: native/system/packages/darwin-${{ matrix.arch }}/bin/system.node
+          if-no-files-found: error
+          retention-days: 3
+
+  build:
+    name: build the stick
+    needs: mac-lock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      DSH_TELEMETRY_DISABLED: "1"
+      DSH_SKIN_MIRROR: /nonexistent/dsh-release-skin-mirror
+      HARNESS_ROOT: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - run: corepack enable
+      - name: Install dependencies
+        run: |
+          attempt=1
+          until pnpm install --frozen-lockfile; do
+            [ "$attempt" -ge 3 ] && exit 1
+            attempt=$((attempt + 1))
+            sleep 30
+          done
+      - name: Build the harness
+        run: |
+          echo "commit ${GITHUB_SHA:0:7}"
+          export DSH_CLIENT_COMMIT_HASH="${GITHUB_SHA:0:7}" DSH_CLIENT_VERSION=0.0.0-usb
+          pnpm run build:official
+          node profile/web/scripts/dsh-rebrand.mjs
+          node profile/web/scripts/dsh-rebrand.mjs --check
+          bash profile/web/build-plugins.sh profile/web
+          pnpm run build:native-system
+          cd apps/usb && npx tsdown --config-loader native
+      - uses: actions/download-artifact@v4
+        with:
+          name: lock-darwin-arm64
+          path: native/system/packages/darwin-arm64/bin
+      - uses: actions/download-artifact@v4
+        with:
+          name: lock-darwin-x64
+          path: native/system/packages/darwin-x64/bin
+      - name: Assemble
+        run: |
+          node scripts/usb/build.mjs "$RUNNER_TEMP/stick"
+          tar -czf "$RUNNER_TEMP/stick.tar.gz" -C "$RUNNER_TEMP/stick" .
+          ls -la "$RUNNER_TEMP/stick.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stick
+          path: ${{ runner.temp }}/stick.tar.gz
+          compression-level: 0
+          retention-days: 7
+
+  try:
+    name: ${{ matrix.target }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x64, runner: ubuntu-24.04 }
+          - { target: darwin-arm64, runner: macos-15 }
+          - { target: darwin-x64, runner: macos-15-intel }
+          - { target: win32-x64, runner: windows-2025 }
+          - { target: win32-arm64, runner: windows-11-arm }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/usb
+      - uses: actions/download-artifact@v4
+        with:
+          name: stick
+          path: stick-download
+
+      # The hosted Linux kernel ships no exFAT module; that case is covered on real exFAT outside CI.
+      - name: Unpack (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$RUNNER_TEMP/stick"
+          tar -xzf stick-download/stick.tar.gz -C "$RUNNER_TEMP/stick"
+          echo "STICK=$RUNNER_TEMP/stick" >> "$GITHUB_ENV"
+
+      - name: Put it on an exFAT disk (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil create -size 4g -fs ExFAT -volname ENPOI -type SPARSE "$RUNNER_TEMP/stick"
+          hdiutil attach "$RUNNER_TEMP/stick.sparseimage"
+          tar -xzf stick-download/stick.tar.gz -C /Volumes/ENPOI
+          mount | grep ENPOI
+          echo "STICK=/Volumes/ENPOI" >> "$GITHUB_ENV"
+
+      - name: Put it on an exFAT disk (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $disk = Join-Path $env:RUNNER_TEMP 'stick.vhdx'
+          $steps = "create vdisk file=`"$disk`" maximum=4096 type=expandable", "select vdisk file=`"$disk`"", 'attach vdisk', 'create partition primary', 'format fs=exfat label=ENPOI quick', 'assign letter=U'
+          $steps | Set-Content -Encoding ascii "$env:RUNNER_TEMP\disk.txt"
+          diskpart /s "$env:RUNNER_TEMP\disk.txt"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-Volume -DriveLetter U | Format-List FileSystem, Size
+          & "$env:SystemRoot\System32\tar.exe" -xzf stick-download\stick.tar.gz -C U:\
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          'STICK=U:\' | Add-Content $env:GITHUB_ENV
+
+      - name: Try the stick
+        if: runner.os != 'Windows'
+        run: '"$STICK/node/${{ matrix.target }}/node" scripts/usb/smoke.mjs "$STICK"'
+
+      - name: Try the stick
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & "U:\node\${{ matrix.target }}\node.exe" scripts\usb\smoke.mjs U:\
+          exit $LASTEXITCODE
