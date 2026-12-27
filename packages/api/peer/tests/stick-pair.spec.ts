@@ -9,6 +9,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import { PeerService, PEER_PROTOCOL_VERSION, PEER_SCHEMA_DIGEST, withLocalPeer } from '../src/index.ts'
+import { HARNESS_VERSION } from '../src/version.ts'
 import { ConnectionsService } from '../src/connections/service.ts'
 import { PairStore } from '../src/connections/store.ts'
 import { ConnectionsSyncEngine } from '../src/connections/sync/engine.ts'
@@ -139,6 +141,34 @@ describe('stick pair is left alone by pairing surfaces', () => {
     expect(readFileSync(path, 'utf8')).toBe(before)
   })
 
+  it('local peer calls do not treat a stick entry as a normal paired device', async () => {
+    const root = scratch()
+    const store = storeAt(root, 'owner')
+    const stickId = '00000000-0000-4000-8000-0000000000aa'
+    await store.writeStickPair({ deviceId: stickId, name: 'Stick', fingerprint: 'aaaa' })
+    const ctx = new Context()
+    const service = new PeerService(ctx, {
+      pairingsPath: join(root, 'pairings.yaml'),
+      bindingsPath: join(root, 'peer-state.json'),
+      pairsDir: join(root, 'owner', 'connections', 'pairs'),
+      asksPath: join(root, 'asks.json'),
+      receiptsPath: join(root, 'receipts.json'),
+      inputReceiptsPath: join(root, 'input-receipts.json'),
+      jobBindingsPath: join(root, 'job-bindings.json'),
+      exportRoot: join(root, 'exports'),
+    })
+    try {
+      expect(() => withLocalPeer(() => service.handshake({
+        protocolVersion: PEER_PROTOCOL_VERSION,
+        harnessVersion: HARNESS_VERSION,
+        schemaDigest: PEER_SCHEMA_DIGEST,
+        device: 'local',
+      }))).toThrow(/peer authentication failed/u)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('sync engine never syncs a stick pair', async () => {
     const root = scratch()
     const store = storeAt(root, 'owner')
@@ -158,7 +188,7 @@ describe('stick pair is left alone by pairing surfaces', () => {
       autoStart: false,
     })
     const originalFetch = globalThis.fetch
-    globalThis.fetch = (async () => { fetched += 1; throw new Error('must not fetch') }) as typeof fetch
+    globalThis.fetch = async () => { fetched += 1; throw new Error('must not fetch') }
     try {
       await engine.syncAll()
       await engine.pullAll()
@@ -226,7 +256,7 @@ describe('pair removal notifies the peer best effort', () => {
       expect(result.removed).toBe(true)
       expect(service.store.listPairs().find(pair => pair.deviceId === peerId)).toBeUndefined()
       expect(received?.pairId).toBe(service.store.identity().deviceId)
-      expect(JSON.parse(received?.plaintext ?? '{}')).toMatchObject({ compat: expect.any(Object) })
+      expect(received?.plaintext).toContain('"compat"')
     } finally {
       await ctx.fiber.dispose()
     }

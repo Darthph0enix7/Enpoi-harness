@@ -331,6 +331,13 @@ export class PairStore {
   private readonly options: PairStoreOptions
   /** Coalesced metadata changes not yet committed to invites.json. */
   private readonly pendingMeta = new Map<string, MetaPatch>()
+  /** Additional in-process event listeners (e.g. stick access reacting to pair removal). */
+  private readonly eventHandlers = new Set<(event: {
+    readonly type: string
+    readonly deviceId?: string
+    readonly requestId?: string
+    readonly generation?: string
+  }) => void>()
   private metaFlushTimer: ReturnType<typeof setTimeout> | undefined
   private metaFlushInFlight = false
   /** Consecutive non-lock failures of the same kind (drives the retry backoff). */
@@ -351,6 +358,33 @@ export class PairStore {
     this.joinsPath = join(this.connectionsDir, 'joins.json')
     this.fetchImpl = options.fetch ?? globalThis.fetch
     this.now = options.now ?? Date.now
+  }
+
+  /**
+   * Subscribe to pair-store events in addition to the constructor sink.
+   * @param handler - called for every emitted event.
+   * @returns disposer.
+   */
+  onEvent(handler: (event: {
+    readonly type: string
+    readonly deviceId?: string
+    readonly requestId?: string
+    readonly generation?: string
+  }) => void): () => void {
+    this.eventHandlers.add(handler)
+    return () => { this.eventHandlers.delete(handler) }
+  }
+
+  private emitEvent(event: {
+    readonly type: string
+    readonly deviceId?: string
+    readonly requestId?: string
+    readonly generation?: string
+  }): void {
+    this.options.emit?.(event)
+    for (const handler of [...this.eventHandlers]) {
+      try { handler(event) } catch { /* one bad observer must not stop the rest */ }
+    }
   }
 
   /** This device's stable identity, created on first use. */
@@ -392,7 +426,7 @@ export class PairStore {
       expiresAt,
     }
     await this.mutate((document) => { document.invites.push({ ...payload }) })
-    this.options.emit?.({ type: 'invite-created' })
+    this.emitEvent({ type: 'invite-created' })
     return { token: encodeInvite(payload), expiresAt, nonce }
   }
 
@@ -625,7 +659,7 @@ export class PairStore {
       document.pending.push(pending)
       return { requestId: pending.requestId, pollToken: pending.pollToken, expiresAt }
     })
-    this.options.emit?.({ type: 'pair-request', requestId: result.requestId, deviceId: request.deviceId })
+    this.emitEvent({ type: 'pair-request', requestId: result.requestId, deviceId: request.deviceId })
     return result
   }
 
@@ -651,7 +685,7 @@ export class PairStore {
         if (pending === undefined || pending.status !== 'pending') throw new Error('pair request is not pending')
         pending.status = 'denied'
       })
-      this.options.emit?.({ type: 'pair-denied', requestId })
+      this.emitEvent({ type: 'pair-denied', requestId })
       return undefined
     }
     // Phase 1: validate the pending request and read what the pair needs. No
@@ -690,8 +724,8 @@ export class PairStore {
       }
       return { deviceId: source.deviceId, name: source.name, alias: planned.meta.name, meta: planned.meta }
     })
-    this.options.emit?.({ type: 'pair-created', deviceId: result.deviceId, ...planned.meta.generation === undefined ? {} : { generation: planned.meta.generation } })
-    this.options.emit?.({ type: 'pair-accepted', requestId, deviceId: result.deviceId })
+    this.emitEvent({ type: 'pair-created', deviceId: result.deviceId, ...planned.meta.generation === undefined ? {} : { generation: planned.meta.generation } })
+    this.emitEvent({ type: 'pair-accepted', requestId, deviceId: result.deviceId })
     const view = this.readPairFile(planned.path, this.listPairsDocument())
     if (view === undefined) throw new Error('pair entry did not validate after write')
     return { deviceId: result.deviceId, name: result.name, alias: result.alias, view }
@@ -791,7 +825,7 @@ export class PairStore {
       generation,
     }
     await this.mutate((document) => { document.meta[input.deviceId] = meta })
-    this.options.emit?.({ type: 'pair-created', deviceId: input.deviceId, generation })
+    this.emitEvent({ type: 'pair-created', deviceId: input.deviceId, generation })
     const view = this.readPairFile(path, this.listPairsDocument())
     if (view === undefined) throw new Error('stick pair entry did not validate after write')
     return view
@@ -845,7 +879,7 @@ export class PairStore {
     if (pairing === undefined) return
     raw.pairings = [{ ...pairing, remoteAlias: alias }]
     await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
-    this.options.emit?.({ type: 'pair-remote-alias', deviceId })
+    this.emitEvent({ type: 'pair-remote-alias', deviceId })
   }
 
   /**
@@ -1047,7 +1081,7 @@ export class PairStore {
       else throw error
     }
     await this.mutate((document) => { Reflect.deleteProperty(document.meta, deviceId) })
-    this.options.emit?.({ type: 'pair-removed', deviceId })
+    this.emitEvent({ type: 'pair-removed', deviceId })
     return existed
   }
 
@@ -1080,7 +1114,7 @@ export class PairStore {
       if (next === undefined) throw new Error('pair entry disappeared after rename')
       return next
     })
-    this.options.emit?.({ type: 'pair-renamed', deviceId })
+    this.emitEvent({ type: 'pair-renamed', deviceId })
     return view
   }
 
@@ -1107,7 +1141,7 @@ export class PairStore {
       if (next === undefined) throw new Error('pair entry disappeared after exposure change')
       return next
     })
-    this.options.emit?.({ type: 'pair-exposure', deviceId })
+    this.emitEvent({ type: 'pair-exposure', deviceId })
     return view
   }
 
@@ -1138,7 +1172,7 @@ export class PairStore {
       if (next === undefined) throw new Error('pair entry disappeared after debug change')
       return next
     })
-    this.options.emit?.({ type: 'pair-debug', deviceId })
+    this.emitEvent({ type: 'pair-debug', deviceId })
     return view
   }
 
@@ -1191,7 +1225,7 @@ export class PairStore {
    */
   async recordActiveTransport(deviceId: string, transport: ConnectionTransport): Promise<void> {
     this.enqueueMeta(deviceId, { activeTransport: { url: transport.url, kind: transport.kind, at: transport.at } })
-    this.options.emit?.({ type: 'pair-transport', deviceId })
+    this.emitEvent({ type: 'pair-transport', deviceId })
   }
 
   /**
@@ -1202,7 +1236,7 @@ export class PairStore {
    */
   async recordPeerCompat(deviceId: string, compat: SyncCompatDescriptor): Promise<void> {
     this.enqueueMeta(deviceId, { peerCompat: compat })
-    this.options.emit?.({ type: 'pair-compat', deviceId })
+    this.emitEvent({ type: 'pair-compat', deviceId })
   }
 
   /**
@@ -1432,7 +1466,7 @@ export class PairStore {
       endpoints: endpoints.map(endpoint => ({ ...endpoint })),
       ...staleTransport ? { activeTransport: undefined } : {},
     })
-    this.options.emit?.({ type: 'pair-endpoints', deviceId })
+    this.emitEvent({ type: 'pair-endpoints', deviceId })
   }
 
   /**
@@ -1455,7 +1489,7 @@ export class PairStore {
     // writer lock so a slow filesystem replace never blocks metadata writers.
     await writeFileAtomic(planned.path, stringifyYaml(planned.doc), { mode: 0o600, dirMode: 0o700 })
     await this.mutate((document) => { document.meta[input.deviceId] = planned.meta })
-    this.options.emit?.({ type: 'pair-created', deviceId: input.deviceId, ...planned.meta.generation === undefined ? {} : { generation: planned.meta.generation } })
+    this.emitEvent({ type: 'pair-created', deviceId: input.deviceId, ...planned.meta.generation === undefined ? {} : { generation: planned.meta.generation } })
     const view = this.readPairFile(planned.path, this.listPairsDocument())
     if (view === undefined) throw new Error('pair entry did not validate after write')
     return view
@@ -1584,7 +1618,7 @@ export class PairStore {
     // Drop the grace set once it has expired; a successful call with the new
     // keys clears it earlier through `clearPreviousRekey`.
     await this.clearPreviousRekey(deviceId)
-    this.options.emit?.({ type: 'pair-rekeyed', deviceId })
+    this.emitEvent({ type: 'pair-rekeyed', deviceId })
   }
 
   /** Persist one in-flight join so a restart between join and accept recovers. */
