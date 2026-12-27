@@ -12,7 +12,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm, stat } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises'
 import { join, parse, resolve, toNamespacedPath } from 'node:path'
 
 type MoveFileExW = (existing: string, replacement: string, flags: number) => number
@@ -49,6 +49,14 @@ const ERROR_INVALID_NAME = 123
 const ERROR_ALREADY_EXISTS = 183
 
 let bindings: Win32Bindings | undefined
+
+/**
+ * Path mapping of the USB stick's encrypted folder. Direct system calls bypass
+ * its `fs` layer, so they need the path the file really has on the stick.
+ */
+function vaultNativePath(): ((path: string) => string) | undefined {
+  return (globalThis as Record<symbol, unknown>)[Symbol.for('dsh.vault.nativePath')] as ((path: string) => string) | undefined
+}
 
 /** Load the small Win32 API lazily so non-Windows processes never load Koffi. */
 async function win32(): Promise<Win32Bindings> {
@@ -133,7 +141,8 @@ async function assertDirectory(path: string): Promise<boolean> {
  */
 export async function publishNewFileWin32(existing: string, replacement: string): Promise<void> {
   const api = await win32()
-  const ok = api.moveFileExW(toNamespacedPath(existing), toNamespacedPath(replacement), MOVEFILE_WRITE_THROUGH)
+  const native = vaultNativePath() ?? ((path: string) => path)
+  const ok = api.moveFileExW(toNamespacedPath(native(existing)), toNamespacedPath(native(replacement)), MOVEFILE_WRITE_THROUGH)
   if (ok === 0) throw win32Error('MoveFileExW', api.getLastError(), existing, replacement)
 }
 
@@ -182,6 +191,11 @@ export async function releaseLockHandleWin32(handle: number): Promise<void> {
  */
 export async function ensureDurableDirectoryWin32(target: string): Promise<void> {
   const absolute = resolve(target)
+  if (vaultNativePath() !== undefined) {
+    // The encrypted folder stores project folders under other names and records each name itself.
+    await mkdir(absolute, { recursive: true })
+    return
+  }
   const root = parse(absolute).root
   await assertDirectory(root)
 

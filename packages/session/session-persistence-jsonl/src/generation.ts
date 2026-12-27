@@ -884,7 +884,7 @@ async function publishCurrentExclusive(
     }
   }
   try {
-    await publishNewFile(staged, currentPath, { link: internals.fs.link })
+    await publishNewFile(staged, currentPath, { link: (from, to) => internals.fs.link(from, to) })
   } catch (error) {
     /* v8 ignore else -- a non-collision filesystem error propagates unchanged. */
     if (isEEXIST(error)) return false

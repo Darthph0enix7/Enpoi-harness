@@ -7,9 +7,10 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { origFs } from './originals.ts'
-import { clearCache } from './record.ts'
+import { clearCache, invalidateCache } from './record.ts'
 import { installSqliteGuard, uninstallSqliteGuard } from './sqlite.ts'
 import {
+  classify,
   clearDirCache,
   currentNameKey,
   fdStateMap,
@@ -143,6 +144,23 @@ import {
 
 /** Process-wide marker that tells other packages the encrypted layer is active. */
 const VAULT_INSTALLED = Symbol.for('dsh.vault.installed')
+
+/** Process-wide function for packages that hand a path to the operating system without `fs`. */
+const VAULT_NATIVE_PATH = Symbol.for('dsh.vault.nativePath')
+
+/**
+ * Real on-disk path for a direct system call. Forgets cached state of that path,
+ * so the call must follow without waiting.
+ * @param path - path as the harness knows it.
+ * @returns the path on the stick, or the same path outside the encrypted folder.
+ */
+function nativePath(path: string): string {
+  const found = classify(path, false)
+  if (found.kind === 'outside') return path
+  invalidateCache(found.physical)
+  clearDirCache()
+  return found.physical
+}
 
 function closeSyncImpl(fd: number): void {
   if (fdStateMap().has(fd)) {
@@ -297,6 +315,7 @@ export function installVault(config: VaultConfig): () => void {
   syncBuiltinESMExports()
   setInstalled(true)
   ;(globalThis as Record<symbol, unknown>)[VAULT_INSTALLED] = true
+  ;(globalThis as Record<symbol, unknown>)[VAULT_NATIVE_PATH] = nativePath
 
   return () => {
     uninstallVault()
@@ -324,4 +343,5 @@ export function uninstallVault(): void {
   if (key !== undefined) key.fill(0)
   setInstalled(false)
   ;(globalThis as Record<symbol, unknown>)[VAULT_INSTALLED] = false
+  Reflect.deleteProperty(globalThis, VAULT_NATIVE_PATH)
 }

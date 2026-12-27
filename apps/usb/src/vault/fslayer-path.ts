@@ -181,6 +181,18 @@ export function toPathString(arg: unknown): string | undefined {
   return undefined
 }
 
+/**
+ * Drop the Windows `\\\\?\\` spelling, which names the same file but compares as another path.
+ * @param path - path as passed to `fs`.
+ * @param windows - whether Windows path rules apply.
+ * @returns the ordinary spelling.
+ */
+export function stripNamespace(path: string, windows = process.platform === 'win32'): string {
+  if (!windows) return path
+  if (/^\\\\\?\\UNC\\/i.test(path)) return `\\\\${path.slice(8)}`
+  return /^\\\\\?\\[a-z]:/i.test(path) ? path.slice(4) : path
+}
+
 function resolveRealDir(dir: string): string {
   if (dir === lastDir) return lastRealDir
   const cached = dirRealCache.get(dir)
@@ -247,7 +259,7 @@ export function classify(arg: unknown, follow: boolean): Classification {
   const cfg = requireConfig()
   const str = toPathString(arg)
   if (str === undefined) return { kind: 'outside', original: arg }
-  const abs = resolve(str)
+  const abs = resolve(stripNamespace(str))
   const lexicalInside = isUnder(abs, cfg.homeRoot, cfg.caseInsensitive)
   const cacheableOutside = !lexicalInside && typeof arg === 'string' && isAbsolute(arg)
   if (cacheableOutside) {

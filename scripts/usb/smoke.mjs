@@ -228,10 +228,19 @@ await check('wrong password is refused', async () => {
   let output = ''
   child.stdout.on('data', (data) => { output += data })
   child.stderr.on('data', (data) => { output += data })
+  if (windows) {
+    // The start script asks for a key only once the harness itself has ended; the input is still open here.
+    for (let i = 0; i < 300 && !/too many wrong attempts[\s\S]*\. \. \./.test(output); i++) await sleep(100)
+    const asked = /too many wrong attempts[\s\S]*\. \. \./.test(output)
+    if (!asked) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
+    expect(asked, `the harness did not end; output:\n${visibleOutput(output)}`)
+    child.stdin.end('\r\n')
+  }
   const code = await Promise.race([exited, sleep(30_000).then(() => 'timeout')])
   if (code === 'timeout') {
-    child.kill('SIGKILL')
-    throw new Error('wrong password did not exit')
+    if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
+    else child.kill('SIGKILL')
+    throw new Error(`wrong password did not exit; output:\n${visibleOutput(output)}`)
   }
   expect(output.includes('Wrong password'), `no wrong-password message; output:\n${visibleOutput(output)}`)
   expect(output.includes('too many wrong attempts'), `no give-up message; output:\n${visibleOutput(output)}`)
@@ -320,6 +329,11 @@ await check('no plaintext in the data folder', () => {
   }
   walk(dataDir)
   expect(hits.length === 0, `plaintext found:\n${hits.slice(0, 20).join('\n')}`)
+  // A project folder name spells out the path of the folder the chat worked in.
+  const projects = readdirSync(join(dataDir, 'home/sessions'), { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name)
+  expect(projects.length > 0, 'no chat folder on the stick')
+  const readable = projects.filter(name => !/^[0-9a-f]{64}$/.test(name))
+  expect(readable.length === 0, `readable folder names: ${readable.join(', ')}`)
 })
 
 await check('nothing stays on the PC', () => {
@@ -335,4 +349,5 @@ await check('nothing stays on the PC', () => {
 
 rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
 console.log(failed === 0 ? `${target}: all checks passed` : `${target}: ${failed} failed`)
-process.exitCode = failed === 0 ? 0 : 1
+// A leftover program must not keep a failed run waiting.
+process.exit(failed === 0 ? 0 : 1)

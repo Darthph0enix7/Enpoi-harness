@@ -285,4 +285,25 @@ describe('Windows write-lock semaphore', () => {
     const failing = await importWithLock({ releaseSemaphore: () => 0, lastError: 5 })
     await expect(failing.releaseLockHandleWin32(9)).rejects.toMatchObject({ code: 'EACCES', win32Code: 5 })
   })
+
+  it('gives system calls the real path inside the encrypted folder of a USB stick', async () => {
+    const key = Symbol.for('dsh.vault.nativePath')
+    const root = await tempRoot()
+    const moves: string[][] = []
+    const { ensureDurableDirectoryWin32, publishNewFileWin32 } = await importWithMove((existing, replacement) => {
+      moves.push([stripNamespace(existing), stripNamespace(replacement)])
+      return 1
+    })
+    ;(globalThis as Record<symbol, unknown>)[key] = (path: string) => `${path}.real`
+    try {
+      const dir = join(root, 'project', 'session')
+      await ensureDurableDirectoryWin32(dir)
+      expect(existsSync(dir)).toBe(true)
+      expect(moves).toEqual([])
+      await publishNewFileWin32(join(dir, 'a'), join(dir, 'b'))
+      expect(moves).toEqual([[`${join(dir, 'a')}.real`, `${join(dir, 'b')}.real`]])
+    } finally {
+      Reflect.deleteProperty(globalThis, key)
+    }
+  })
 })

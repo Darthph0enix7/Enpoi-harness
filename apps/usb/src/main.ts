@@ -87,6 +87,7 @@ async function main(): Promise<void> {
   for (const name of Object.keys(process.env)) if (FOREIGN_VARIABLE.test(name)) Reflect.deleteProperty(process.env, name)
   if (values['change-password']) {
     await changeVaultPassword(values.data)
+    endNow(0)
     return
   }
   await unlockVault(values.data)
@@ -114,22 +115,28 @@ async function main(): Promise<void> {
   })
 }
 
+/**
+ * End now. On Windows a pending read on a piped input cannot be cancelled and
+ * would keep the program running after the password prompt gave up.
+ */
+function endNow(code: number, message = ''): void {
+  process.exitCode = code
+  process.stderr.write(message, () => { process.exit(code) })
+}
+
 try {
   await main()
 } catch (error) {
   if (error instanceof PromptCancelledError) {
     if (error.reason === 'interrupt') {
-      process.exitCode = 0
+      endNow(0)
     } else {
-      process.stderr.write('Enpoi stick: no password given.\n')
-      process.exitCode = 1
+      endNow(1, 'Enpoi stick: no password given.\n')
     }
   } else if (error instanceof WrongPasswordError) {
-    process.stderr.write('Enpoi stick: too many wrong attempts.\n')
-    process.exitCode = 1
+    endNow(1, 'Enpoi stick: too many wrong attempts.\n')
   } else if (error instanceof VaultKeyError) {
-    process.stderr.write(`Enpoi stick: ${error.message}\n`)
-    process.exitCode = 1
+    endNow(1, `Enpoi stick: ${error.message}\n`)
   } else {
     process.stderr.write(`Enpoi stick: ${error instanceof Error ? error.message : String(error)}\n`)
     process.exitCode = 1

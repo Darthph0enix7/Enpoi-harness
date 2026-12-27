@@ -43,6 +43,12 @@ const ERROR_ACCESS_DENIED = 5
 
 let bindings: Win32Bindings | undefined
 
+/** Path for a direct system call; the USB stick's encrypted folder may store a file elsewhere. */
+function nativePathOf(path: string): string {
+  const map = (globalThis as Record<symbol, unknown>)[Symbol.for('dsh.vault.nativePath')] as ((path: string) => string) | undefined
+  return toNamespacedPath(map === undefined ? path : map(path))
+}
+
 async function win32(): Promise<Win32Bindings> {
   if (bindings !== undefined) return bindings
   const koffi = (await import('koffi')).default
@@ -87,7 +93,7 @@ function win32Error(syscall: string, win32Code: number, path: string): Win32Errn
  */
 export async function readFileDaclWin32(path: string): Promise<Buffer> {
   const api = await win32()
-  const nativePath = toNamespacedPath(path)
+  const nativePath = nativePathOf(path)
   const needed: [number] = [0]
   api.getFileSecurityW(nativePath, DACL_SECURITY_INFORMATION, null, 0, needed)
   if (needed[0] === 0) throw win32Error('GetFileSecurityW', api.getLastError(), path)
@@ -109,7 +115,7 @@ export async function copyFileDaclWin32(source: string, destination: string): Pr
   const descriptor = await readFileDaclWin32(source)
   const api = await win32()
   const information = (DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION) >>> 0
-  if (api.setFileSecurityW(toNamespacedPath(destination), information, descriptor) === 0) {
+  if (api.setFileSecurityW(nativePathOf(destination), information, descriptor) === 0) {
     throw win32Error('SetFileSecurityW', api.getLastError(), destination)
   }
 }
@@ -122,8 +128,8 @@ export async function copyFileDaclWin32(source: string, destination: string): Pr
 export async function replaceFileWin32(replaced: string, replacement: string): Promise<void> {
   const api = await win32()
   if (api.replaceFileW(
-    toNamespacedPath(replaced),
-    toNamespacedPath(replacement),
+    nativePathOf(replaced),
+    nativePathOf(replacement),
     null,
     0,
     null,
