@@ -270,6 +270,31 @@ await check('second start shows the web page and opens the chat', async () => {
   }
 })
 
+await check('a hard kill leaves no temporary files on the PC', async () => {
+  const before = new Set(readdirSync(temp))
+  const child = launch([password])
+  const exited = new Promise(done => child.once('exit', done))
+  let output = ''
+  child.stdout.on('data', (data) => { output += data })
+  child.stderr.on('data', (data) => { output += data })
+  try {
+    for (let i = 0; i < 1200 && !/^dsh web: /m.test(output) && child.exitCode === null; i++) await sleep(100)
+    // The folder name carries the harness's own process id; the start script may be its parent.
+    const folder = readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name))
+    expect(folder !== undefined, `no temporary folder; output:\n${visibleOutput(output)}`)
+    writeFileSync(join(temp, folder, 'left-over.txt'), marker)
+    process.kill(Number(/^enpoi-stick-(\d+)-/.exec(folder)[1]), 'SIGKILL')
+    const killed = performance.now()
+    while (existsSync(join(temp, folder)) && performance.now() - killed < 15_000) await sleep(100)
+    expect(!existsSync(join(temp, folder)), 'the temporary folder is still there after 15 s')
+    return `deleted after ${Math.round(performance.now() - killed)} ms`
+  } finally {
+    if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
+    else child.kill('SIGKILL')
+    await Promise.race([exited, sleep(10_000)])
+  }
+})
+
 await check('data is on the stick', () => {
   expect(existsSync(join(dataDir, 'key.json')), 'no key file in the data folder')
   expect(existsSync(join(dataDir, 'home/profiles/usb/package.json')), 'no profile in the data folder')

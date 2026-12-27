@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { loadLayeredEnv, loadProfileDirectory, reportSkippedBundles } from '@deepseek-ai/dsh-app-boot'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
+import { guardTempFolder } from './temp-guard.ts'
 import { changeVaultPassword, PromptCancelledError, unlockVault, VaultKeyError, WrongPasswordError } from './vault/index.ts'
 
 const PROFILE = 'usb'
@@ -46,7 +47,8 @@ function running(pid: number): boolean {
 
 /**
  * Send all temporary files of this run into one private folder on the PC and
- * delete it on exit. Folders a crashed run left behind go first.
+ * delete it when the run ends, also after a crash or a pulled stick. Folders an
+ * earlier run left behind go first.
  */
 function useOwnTempFolder(): void {
   const base = tmpdir()
@@ -64,6 +66,7 @@ function useOwnTempFolder(): void {
   const own = mkdtempSync(join(base, `enpoi-stick-${String(process.pid)}-`))
   for (const name of ['TMPDIR', 'TEMP', 'TMP']) process.env[name] = own
   process.once('exit', () => { remove(own) })
+  guardTempFolder(own)
 }
 
 async function main(): Promise<void> {
