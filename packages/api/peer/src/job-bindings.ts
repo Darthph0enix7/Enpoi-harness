@@ -12,7 +12,8 @@
 
 import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs'
-import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
+import { dirname } from 'node:path'
+import { filesystemKeepsPrivateModes, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -666,7 +667,7 @@ export class PeerJobBindingStore implements PeerJobBindingsService {
       const fd = openSync(this.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
       try {
         const stat = fstatSync(fd)
-        if (!stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0) || stat.size > this.maxBytes) {
+        if (!stat.isFile() || ((stat.mode & 0o077) !== 0 && filesystemKeepsPrivateModes(dirname(this.path))) || stat.size > this.maxBytes) {
           throw new PeerConfigError('peer job bindings file is not owner-only, regular, and within maxBytes')
         }
         const bytes = Buffer.alloc(stat.size + 1)

@@ -2,8 +2,9 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, createReadStream } from 'node:fs'
-import { chmod, link, mkdir, open, readFile, unlink } from 'node:fs/promises'
+import { chmod, mkdir, open, readFile, unlink } from 'node:fs/promises'
 import { dirname, join, parse, resolve } from 'node:path'
+import { linkOrCopyNewFile } from '@deepseek-ai/dsh-atomic-write'
 import { AttachmentError } from '@deepseek-ai/dsh-attachment'
 import type { AttachmentId } from '@deepseek-ai/dsh-attachment/types'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -290,7 +291,7 @@ export async function publishImmutableAlias(
     const boundary = await ensureDurableHome(dirname(dirname(resolve(root))))
     await ensureDurableDirectory(parent, boundary)
     try {
-      await link(source, target)
+      await linkOrCopyNewFile(source, target)
     } catch (error) {
       /* v8 ignore next -- Private same-filesystem directories make EEXIST the only recoverable link race. */
       if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error
@@ -367,7 +368,7 @@ async function publishStagedObject(
   try {
     await ensureDurableDirectory(parent, staged.boundary)
     try {
-      await link(staged.path, target)
+      await linkOrCopyNewFile(staged.path, target)
     } catch (error) {
       /* v8 ignore next -- Private same-filesystem directories make EEXIST the only recoverable link race. */
       if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error
@@ -380,7 +381,7 @@ async function publishStagedObject(
     // destroy bytes every later request still references. A hard link costs no
     // extra space and lets readImageFile repair an accidentally removed name.
     try {
-      await link(staged.path, backup)
+      await linkOrCopyNewFile(staged.path, backup)
     } catch (error) {
       /* v8 ignore next -- Private same-filesystem directories make EEXIST the only recoverable link race. */
       if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error
@@ -482,7 +483,7 @@ export async function readImageFile(
       }
       throw new AttachmentError('Unable to read image attachment.', 'ATTACHMENT_READ_FAILED', { cause: backupError })
     }
-    await link(backup, primary).catch(
+    await linkOrCopyNewFile(backup, primary).catch(
       /* v8 ignore next -- A concurrent repair already restored the canonical name; the bytes are verified below. */
       () => {},
     )

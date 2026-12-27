@@ -12,8 +12,9 @@
 
 import { constants } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
-import { link, lstat, mkdir, mkdtemp, open, readdir, realpath, rm, stat } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { filesystemKeepsPrivateModes, publishNewFile } from '@deepseek-ai/dsh-atomic-write'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { validateCompactionEvents } from '@deepseek-ai/dsh-compaction/invariant'
 import { canonicalizeWatchPath, dshHomePath, expandHomePath } from '@deepseek-ai/dsh-home-paths'
@@ -745,7 +746,7 @@ export async function createContextRepairBackupDirectory(root: string): Promise<
     throw new ContextRepairRefusal('backup-failed', 'the repair backup root is not a directory')
   }
   if (process.platform !== 'win32') {
-    if ((canonicalInfo.mode & 0o077) !== 0) {
+    if ((canonicalInfo.mode & 0o077) !== 0 && filesystemKeepsPrivateModes(canonicalRoot)) {
       throw new ContextRepairRefusal('backup-failed', 'the repair backup root is not owner-private')
     }
     if (typeof process.getuid === 'function' && canonicalInfo.uid !== process.getuid()) {
@@ -754,7 +755,7 @@ export async function createContextRepairBackupDirectory(root: string): Promise<
   }
   const directory = await mkdtemp(join(canonicalRoot, 'context-repair-'))
   const directoryInfo = await stat(directory)
-  if (process.platform !== 'win32' && (directoryInfo.mode & 0o077) !== 0) {
+  if ((directoryInfo.mode & 0o077) !== 0 && filesystemKeepsPrivateModes(directory)) {
     throw new ContextRepairRefusal('backup-failed', 'the repair backup directory is not owner-private')
   }
   await syncDirectory(canonicalRoot)
@@ -920,7 +921,7 @@ export async function copyContextRepairArtifact(input: {
       || bytes !== after.size) {
       throw new ContextRepairRefusal('artifact-changed', 'the canonical artifact changed during the backup copy')
     }
-    await link(temporary, backup)
+    await publishNewFile(temporary, backup)
     await rm(temporary, { force: true }).catch(() => undefined)
     const sha256 = hash.digest('hex')
     await syncDirectory(input.directory)
@@ -966,7 +967,7 @@ export async function writeContextRepairReceipt(
     } finally {
       await handle.close()
     }
-    await link(temporary, path)
+    await publishNewFile(temporary, path)
     await rm(temporary, { force: true }).catch(() => undefined)
     await syncDirectory(directory)
     return path

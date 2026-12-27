@@ -14,8 +14,8 @@
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { chmodSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { resolve } from 'node:path'
-import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
+import { dirname, resolve } from 'node:path'
+import { filesystemKeepsPrivateModes, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { SessionId as sessionIdOf } from '@deepseek-ai/dsh-session'
@@ -539,7 +539,7 @@ export class PeerPairingsStore {
       && pairings.some(pairing => pairing.outboundToken !== undefined)) {
       try {
         const mode = statSync(this.pairingsPath).mode
-        if ((mode & 0o077) !== 0) {
+        if ((mode & 0o077) !== 0 && filesystemKeepsPrivateModes(dirname(this.pairingsPath))) {
           this.warnedWorldReadable = true
           this.options.onWarning?.(
             `peer-api: pairings file ${this.pairingsPath} is group/world-readable (mode 0o${(mode & 0o777).toString(8)}); restrict permissions to 0600 to protect outboundToken`,
