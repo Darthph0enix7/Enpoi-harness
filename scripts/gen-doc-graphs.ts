@@ -379,6 +379,21 @@ const SERVICE_ROLES: ServiceRole[] = [
     note: 'Adapters register provider implementations; the loop and compaction call the provider-neutral stream service.',
   },
   {
+    key: 'stickAccess',
+    pkg: 'api-stick-access',
+    title: 'USB stick access approval',
+    mode: 'service',
+    consumers: ['llm-shared'],
+    note: 'Approves USB stick access, signs grants, and serves approved stream kinds on links to sticks.',
+  },
+  {
+    key: 'llmShared',
+    pkg: 'llm-shared',
+    title: 'Shared model broker',
+    mode: 'service',
+    note: 'Stores model permissions and serves the model stream kind through the owner device LLM service.',
+  },
+  {
     key: 'sessionLogDeepSeek',
     pkg: 'session-log-deepseek',
     title: 'Session-log upload policy',

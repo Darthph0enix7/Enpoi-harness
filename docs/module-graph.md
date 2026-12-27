@@ -42,6 +42,7 @@ flowchart TD
     pkg_llm_deepseek_api_key["llm-deepseek-api-key"]
     pkg_llm_pi_ai["llm-pi-ai"]
     pkg_llm_retry["llm-retry"]
+    pkg_llm_shared["llm-shared"]
     pkg_plugin_package_inventory_deepseek["plugin-package-inventory-deepseek"]
     pkg_token_meter["token-meter"]
   end
@@ -576,6 +577,9 @@ flowchart TD
   pkg_typert_protocol --> pkg_error
   pkg_util_file_drag --> pkg_credentials
   pkg_util_ripgrep --> pkg_subprocess
+  pkg_llm_shared --> pkg_api_relay
+  pkg_llm_shared --> pkg_api_stick_access
+  pkg_llm_shared --> pkg_llm
   pkg_skill --> pkg_error
   pkg_skill --> pkg_llm
   pkg_skill --> pkg_scope
@@ -1916,6 +1920,7 @@ flowchart TD
 | [`typert-protocol`](../packages/typert/protocol) | `typert` | [`error`](../packages/util/error) |
 | [`util-file-drag`](../packages/util/file-drag) | `util` | [`credentials`](../packages/credentials/credentials) |
 | [`util-ripgrep`](../packages/util/ripgrep) | `util` | [`subprocess`](../packages/subprocess/subprocess) |
+| [`llm-shared`](../packages/llm/llm-shared) | `llm` | [`api-relay`](../packages/api/relay), [`api-stick-access`](../packages/api/stick-access), [`llm`](../packages/llm/llm) |
 | [`skill`](../packages/skill/skill) | `skill` | [`error`](../packages/util/error), [`llm`](../packages/llm/llm), [`scope`](../packages/core/scope) |
 | [`web-fetch-http`](../packages/web/web-fetch-http) | `web` | [`timeout`](../packages/util/timeout), [`web`](../packages/web/web) |
 | [`web-fetch-jina`](../packages/web/web-fetch-jina) | `web` | [`credentials`](../packages/credentials/credentials), [`launch-environment`](../packages/util/launch-environment), [`web`](../packages/web/web) |

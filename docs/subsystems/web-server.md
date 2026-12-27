@@ -588,6 +588,24 @@ Source: [`packages/client/connection/src/index.ts`](../../packages/client/connec
 
 #### `connections/status-changed` — emit
 
+The Connections status changed; the stick access service re-evaluates whether the relay should run.
+
+```ts cordis-catalog
+/**
+ * The Connections status changed; the stick access service re-evaluates
+ * whether the relay should run.
+ * @param status - the current Connections status.
+ * @mode emit
+ */
+'connections/status-changed'(status: ConnectionsStatus): void
+```
+
+Source: [`packages/api/stick-access/src/index.ts`](../../packages/api/stick-access/src/index.ts)
+
+<a id="connectionsstatus-changed--emit"></a>
+
+#### `connections/status-changed` — emit
+
 The Connections status changed (remote switch, listeners, or Tailscale).
 
 ```ts cordis-catalog

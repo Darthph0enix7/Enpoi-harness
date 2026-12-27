@@ -198,11 +198,11 @@
   en: 90a9062f8810536d
   zh: 90a9062f8810536d
 /session-persistence-event-catalog/events/quota/quota-parked-log-only:
-  en: 022abdaf007d2e6f
-  zh: 4267d82a5d2f4e2d
+  en: 9d0f0c97220d7ce0
+  zh: a376b7e38900a71a
 /session-persistence-event-catalog/events/quota/quota-resumed-log-only:
-  en: f26616b94e391ac3
-  zh: cc711f7730d5f1b9
+  en: 7366dd76feff84da
+  zh: 43befdd9db34747f
 /session-persistence-event-catalog/events/request:
   en: a8df82440ebdf5f8
   zh: a8df82440ebdf5f8
@@ -1338,8 +1338,8 @@
   en: d4cfc8c840e53c65
   zh: 7bd74b558e693fbf
 /session-persistence-event-catalog/resolved-persistence-types/answeringlink:
-  en: 1d3df0323310ae21
-  zh: 0153f8ddfed9f35c
+  en: ce494835365ef9bd
+  zh: 768b3405abc98145
 /session-persistence-event-catalog/resolved-persistence-types/answeringlink~2:
   en: f3e4e46a4c50e473
   zh: 2bea24ce1aa85e2e
@@ -1608,8 +1608,8 @@
   en: ae5edca5235a1740
   zh: 1f42fdb9f353a556
 /session-persistence-event-catalog/resolved-persistence-types/llmchainswitchedeventdata:
-  en: 2ab32151389fe305
-  zh: 9e53b12023a28c46
+  en: b75606736987caab
+  zh: 4a8c3c94ab8d0e43
 /session-persistence-event-catalog/resolved-persistence-types/llmfailure:
   en: 9b84e0bdb4fbdf5b
   zh: 338391fe36261e47
@@ -1695,11 +1695,11 @@
   en: f188461007cb2086
   zh: 90952b14f2c94ed9
 /session-persistence-event-catalog/resolved-persistence-types/quotaparkedeventdata:
-  en: 417e1792dc63a793
-  zh: b97969f99e256c62
+  en: 9b45d015b09268d7
+  zh: ac7292b95f09d374
 /session-persistence-event-catalog/resolved-persistence-types/quotaresumedeventdata:
-  en: ca99dc24045014c9
-  zh: eaf06ea48814af96
+  en: 7ce1d3b8a30c795e
+  zh: c07df266559b83b2
 /session-persistence-event-catalog/resolved-persistence-types/reasoningblock:
   en: ab2f3cb510a3f48d
   zh: a29857dd9626be55

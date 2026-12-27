@@ -955,6 +955,36 @@ Owner-facing share toggle shared with the peer host's `peer.share` path.
 ```
 
 Source: [`packages/api/peer/src/share-service.ts`](../../packages/api/peer/src/share-service.ts)
+
+<a id="ctxstickaccess--stickaccessservice"></a>
+
+### `ctx.stickAccess` — `StickAccessService`
+
+Host service exposing the owner-side stick access approval surface.
+
+Source: [`packages/api/stick-access/src/index.ts`](../../packages/api/stick-access/src/index.ts)
+
+<a id="stick-access-events"></a>
+
+### `stick-access/*` events
+
+<a id="stick-accesschanged--emit"></a>
+
+#### `stick-access/changed` — emit
+
+Stick access state changed: a stick was registered or blocked, a request arrived or ended, or a grant was approved, refused, revoked, or expired.
+
+```ts cordis-catalog
+/**
+ * Stick access state changed: a stick was registered or blocked, a request
+ * arrived or ended, or a grant was approved, refused, revoked, or expired.
+ * @param event - the change.
+ * @mode emit
+ */
+'stick-access/changed'(event: StickAccessEvent): void
+```
+
+Source: [`packages/api/stick-access/src/index.ts`](../../packages/api/stick-access/src/index.ts)
 <!-- END GENERATED cordis-surface -->
 
 ## Worker composition hash and restarts
