@@ -238,6 +238,8 @@ export interface PairView {
   readonly exposure?: PeerExposure
   /** Transparency opt-in for this pair's debug read surface; default false. */
   readonly debug?: boolean
+  /** True for a USB stick entry: no inbound credential, no session or create scope. */
+  readonly stick?: true
 }
 
 /** Per-pair metadata that is not part of the peer pairing schema. */
@@ -736,10 +738,62 @@ export class PairStore {
   /** Read one pair entry's full secrets for transport use. */
   secretFor(deviceId: string): { sealKey: string; outboundToken: string; tokenHash: string; alias: string } | undefined {
     const entry = this.readEntryFile(deviceId)
-    if (entry === undefined || entry.sealKey === undefined || entry.outboundToken === undefined || entry.tokenHash === undefined) {
+    if (entry === undefined || entry.stick === true
+      || entry.sealKey === undefined || entry.outboundToken === undefined || entry.tokenHash === undefined) {
       return undefined
     }
     return { sealKey: entry.sealKey, outboundToken: entry.outboundToken, tokenHash: entry.tokenHash, alias: entry.alias }
+  }
+
+  /**
+   * Whether one pair entry is a USB stick entry.
+   * @param deviceId - paired device id.
+   * @returns true when the entry carries the stick marker.
+   */
+  isStickPair(deviceId: string): boolean {
+    return this.readEntryFile(deviceId)?.stick === true
+  }
+
+  /**
+   * Write a USB stick pair entry: marked as a stick, with no inbound token
+   * hash, no sealing key, no outbound bearer, and no session or create scope.
+   * The entry exists so the stick is refused on every non-relay transport and
+   * so sync, announce, probe, and re-key skip it.
+   * @param input - stick device id, display name, and fingerprint.
+   * @returns the written pair view.
+   */
+  async writeStickPair(input: {
+    readonly deviceId: string
+    readonly name: string
+    readonly fingerprint: string
+  }): Promise<PairView> {
+    const identity = this.identity()
+    mkdirSync(this.pairsDir, { recursive: true, mode: 0o700 })
+    const taken = new Set(this.listPairs().filter(view => view.deviceId !== input.deviceId).map(view => view.alias))
+    const alias = uniqueAlias(input.name, taken, input.deviceId)
+    const pairing = {
+      alias,
+      peer: input.deviceId,
+      exposure: 'answer-only' as const,
+      sessionAccess: 'none' as const,
+      pairId: input.deviceId,
+      stick: true,
+    }
+    const path = join(this.pairsDir, `${input.deviceId}.yaml`)
+    await writeFileAtomic(path, stringifyYaml({ version: 1, device: identity.name, pairings: [pairing] }), { mode: 0o600, dirMode: 0o700 })
+    const meta: PairMeta = {
+      deviceId: input.deviceId,
+      name: sanitizeName(input.name) || alias,
+      fingerprint: input.fingerprint,
+      endpoints: [],
+      createdAt: this.now(),
+      generation: randomUUID(),
+    }
+    await this.mutate((document) => { document.meta[input.deviceId] = meta })
+    this.options.emit?.({ type: 'pair-created', deviceId: input.deviceId, generation: meta.generation })
+    const view = this.readPairFile(path, this.listPairsDocument())
+    if (view === undefined) throw new Error('stick pair entry did not validate after write')
+    return view
   }
 
   /** The local alias this device assigned to a peer, i.e. what the peer must present when calling in. */
@@ -784,7 +838,7 @@ export class PairStore {
   async recordRemoteAlias(deviceId: string, alias: string | undefined): Promise<void> {
     if (alias === undefined || alias === '') return
     const entry = this.readEntryFile(deviceId)
-    if (entry === undefined || entry.remoteAlias === alias) return
+    if (entry === undefined || entry.stick === true || entry.remoteAlias === alias) return
     const raw = this.readPairDocument(deviceId)
     const pairing = raw.pairings[0]
     if (pairing === undefined) return
@@ -826,7 +880,7 @@ export class PairStore {
    */
   inboundTokenHashes(deviceId: string): readonly string[] {
     const entry = this.readEntryFile(deviceId)
-    if (entry === undefined || entry.tokenHash === undefined) return []
+    if (entry === undefined || entry.stick === true || entry.tokenHash === undefined) return []
     const hashes = [entry.tokenHash]
     const previous = this.previousOf(entry)
     if (previous !== undefined) hashes.push(previous.tokenHash)
@@ -836,7 +890,7 @@ export class PairStore {
   /** Seal keys that may open an inbound request (current, then grace). */
   sealKeysForOpening(deviceId: string): readonly string[] {
     const entry = this.readEntryFile(deviceId)
-    if (entry === undefined || entry.sealKey === undefined) return []
+    if (entry === undefined || entry.stick === true || entry.sealKey === undefined) return []
     const keys = [entry.sealKey]
     const previous = this.previousOf(entry)
     if (previous !== undefined && previous.sealKey !== entry.sealKey) keys.push(previous.sealKey)
@@ -850,7 +904,7 @@ export class PairStore {
     readonly current: boolean
   }[] {
     const entry = this.readEntryFile(deviceId)
-    if (entry === undefined || entry.sealKey === undefined || entry.outboundToken === undefined) return []
+    if (entry === undefined || entry.stick === true || entry.sealKey === undefined || entry.outboundToken === undefined) return []
     const credentials = [{ sealKey: entry.sealKey, outboundToken: entry.outboundToken, current: true }]
     const previous = this.previousOf(entry)
     if (previous !== undefined && previous.outboundToken !== entry.outboundToken) {
@@ -924,6 +978,7 @@ export class PairStore {
     }
     const next = { sealKey: payload.sealKey, outboundToken: payload.inboundToken }
     const entry = this.readEntryFile(deviceId)
+    if (entry?.stick === true) return { ack: false }
     // Same secrets twice is fine: compare the seal/outbound material and verify
     // the inbound bearer against the stored hash (a hash is salted, so equality
     // of two hashes would never hold for the same plaintext).
@@ -958,6 +1013,7 @@ export class PairStore {
    */
   async retryPendingRekey(deviceId: string): Promise<boolean> {
     const entry = this.readEntryFile(deviceId)
+    if (entry?.stick === true) return false
     const previous = entry === undefined ? undefined : this.previousOf(entry)
     if (previous === undefined) return false
     const pending = this.loadDocument().meta[deviceId]?.pendingRekey
@@ -1038,6 +1094,7 @@ export class PairStore {
   async setPairExposure(deviceId: string, exposure: PeerExposure): Promise<PairView> {
     const entry = this.readEntryFile(deviceId)
     if (entry === undefined) throw new Error('device is not paired')
+    if (entry.stick === true) throw new Error('stick pair exposure is fixed')
     const raw = this.readPairDocument(deviceId)
     const pairing = raw.pairings[0]
     if (pairing === undefined) throw new Error('pair entry is empty')
@@ -1068,6 +1125,7 @@ export class PairStore {
   async setPairDebug(deviceId: string, enabled: boolean): Promise<PairView> {
     const entry = this.readEntryFile(deviceId)
     if (entry === undefined) throw new Error('device is not paired')
+    if (entry.stick === true) throw new Error('stick pair debug access is fixed')
     const raw = this.readPairDocument(deviceId)
     const pairing = raw.pairings[0]
     if (pairing === undefined) throw new Error('pair entry is empty')
@@ -1287,7 +1345,7 @@ export class PairStore {
     const secret = this.secretFor(deviceId)
     if (secret === undefined) return false
     const view = this.listPairs().find(pair => pair.deviceId === deviceId)
-    if (view === undefined) return false
+    if (view === undefined || view.stick === true) return false
     const identity = this.identity()
     const advertised = endpoints ?? await this.currentEndpoints()
     return await this.postSealed(view, '/api/connections/pair/update', identity.deviceId, secret.sealKey, {
@@ -1315,8 +1373,9 @@ export class PairStore {
     identityId: string,
     sealKey: string,
     payload: unknown,
+    options: { readonly timeoutMs?: number } = {},
   ): Promise<boolean> {
-    return (await this.postSealedResult(view, path, identityId, sealKey, payload)).ok
+    return (await this.postSealedResult(view, path, identityId, sealKey, payload, options)).ok
   }
 
   /**
@@ -1330,10 +1389,11 @@ export class PairStore {
     identityId: string,
     sealKey: string,
     payload: unknown,
+    options: { readonly timeoutMs?: number } = {},
   ): Promise<{ ok: boolean; data?: unknown }> {
     if (view === undefined) return { ok: false }
     const result = await new DeviceTransport({ store: this, fetch: this.fetchImpl, now: this.now })
-      .postSealed(view, path, identityId, sealKey, payload)
+      .postSealed(view, path, identityId, sealKey, payload, options)
     return { ok: result.ok, ...result.data === undefined ? {} : { data: result.data } }
   }
 
@@ -1348,6 +1408,7 @@ export class PairStore {
     // section so a slow replace cannot fail a concurrent metadata write.
     const raw = this.readPairDocument(deviceId)
     const pairing = raw.pairings[0]
+    if (pairing?.stick === true) return
     if (pairing !== undefined) {
       raw.pairings = [{
         ...pairing,
@@ -1482,6 +1543,7 @@ export class PairStore {
     const raw = this.readPairDocument(deviceId)
     const pairing = raw.pairings[0]
     if (pairing === undefined) throw new Error('device is not paired')
+    if (pairing.stick === true) throw new Error('stick pair has no credentials to re-key')
     const nextSealKey = secret.sealKey
     const nextTokenHash = hashPairingToken(secret.inboundToken)
     const nextOutbound = secret.outboundToken
@@ -1618,6 +1680,7 @@ export class PairStore {
       ...(meta?.rekeyedAt === undefined ? {} : { rekeyedAt: meta.rekeyedAt }),
       exposure: pairing.exposure,
       debug: pairing.debug === true,
+      ...(pairing.stick === true ? { stick: true as const } : {}),
     }
   }
 
@@ -1640,6 +1703,7 @@ export class PairStore {
     previousTokenHash?: string
     previousOutboundToken?: string
     previousExpiresAt?: number
+    stick?: true
   } | undefined {
     const path = join(this.pairsDir, `${deviceId}.yaml`)
     let parsed
@@ -1661,6 +1725,7 @@ export class PairStore {
       ...(typeof pairing.previousTokenHash === 'string' ? { previousTokenHash: pairing.previousTokenHash } : {}),
       ...(typeof pairing.previousOutboundToken === 'string' ? { previousOutboundToken: pairing.previousOutboundToken } : {}),
       ...(typeof pairing.previousExpiresAt === 'number' ? { previousExpiresAt: pairing.previousExpiresAt } : {}),
+      ...(pairing.stick === true ? { stick: true as const } : {}),
     }
   }
 

@@ -150,6 +150,7 @@ export class DeviceTransport {
     identityId: string,
     sealKey: string,
     payload: unknown,
+    options: { readonly timeoutMs?: number } = {},
   ): Promise<{ ok: boolean; transport?: UsedTransport; data?: unknown }> {
     if (view === undefined) return { ok: false }
     const endpoints = this.ranked(view)
@@ -162,9 +163,11 @@ export class DeviceTransport {
     const graceKeys = this.deps.store.sealKeysForOpening(view.deviceId)
     const keys = graceKeys.includes(sealKey) ? graceKeys : [sealKey, ...graceKeys]
     const fetchImpl = this.deps.fetch ?? globalThis.fetch
+    const deadline = options.timeoutMs === undefined ? undefined : Date.now() + options.timeoutMs
     for (const key of keys) {
       const body = JSON.stringify(seal(key, JSON.stringify(withCompat), requestAad('POST', path, identityId)))
       for (const endpoint of endpoints) {
+        if (deadline !== undefined && Date.now() >= deadline) return { ok: false }
         try {
           const response = await fetchImpl(`${endpoint.url.replace(/\/$/u, '')}${path}`, {
             method: 'POST',
@@ -174,6 +177,7 @@ export class DeviceTransport {
               'x-enpoi-pair-sealed': '1',
             },
             body,
+            ...(deadline === undefined ? {} : { signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) }),
           })
           if (response.ok) {
             const used = this.describe(endpoint)
