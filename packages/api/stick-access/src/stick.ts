@@ -145,7 +145,7 @@ export class StickAccessClient {
   private currentCode: string | undefined
   private currentGrant: SignedGrant | undefined
   private receiverDisposer: (() => void) | undefined
-  private receiverDeviceId: string | undefined
+  private receiverLink: SecureLink | undefined
   private expiryTimer: NodeJS.Timeout | undefined
   private reaskTimer: NodeJS.Timeout | undefined
   private linkAttempt: Promise<void> | undefined
@@ -354,7 +354,13 @@ export class StickAccessClient {
       return
     }
     this.handledLinks.add(link)
+    const previous = this.currentLink
     this.currentLink = link
+    // Access never carries over: the owner answers every connection itself.
+    this.detachReceiver()
+    this.currentGrant = undefined
+    this.clearExpiryTimer()
+    previous?.close('replaced')
     void link.closed.then((reason) => { this.onLinkClosed(link, reason) })
     let machine: { readonly ok: true; readonly machineId: string } | { readonly ok: false; readonly reason: string }
     try {
@@ -362,6 +368,7 @@ export class StickAccessClient {
     } catch (error) {
       machine = { ok: false, reason: error instanceof Error ? error.message : String(error) }
     }
+    if (this.shouldStop() || this.currentLink !== link) return
     const machineId = machine.ok ? machine.machineId : null
     this.currentMachineId = machineId
     const base = defaultPcInfo(this.pcInfo)
@@ -402,11 +409,14 @@ export class StickAccessClient {
     this.setState('waiting')
     try {
       for await (const message of readAccessMessages(stream)) {
+        if (this.shouldStop()) break
+        const active = this.activeLink()
+        if (active !== undefined && active !== link) break
         this.handleMessage(link, message)
         if (this.shouldStop()) break
       }
     } catch (error) {
-      if (!this.shouldStop()) {
+      if (!this.shouldStop() && this.currentLink === link) {
         this.setState('disconnected', error instanceof Error ? error.message : String(error))
       }
     }
@@ -478,7 +488,7 @@ export class StickAccessClient {
   }
 
   private attachReceiver(link: SecureLink): void {
-    if (this.receiverDisposer !== undefined && this.receiverDeviceId === link.peer.deviceId) return
+    if (this.receiverDisposer !== undefined && this.receiverLink === link) return
     this.detachReceiver()
     const factory = this.attachReceiverFactory
       ?? (this.receiverOptions === undefined
@@ -486,16 +496,16 @@ export class StickAccessClient {
         : (target: SecureLink) => attachRelayReceiver({ link: target, ...this.receiverOptions }))
     if (factory === undefined) return
     this.receiverDisposer = factory(link)
-    this.receiverDeviceId = link.peer.deviceId
+    this.receiverLink = link
     this.emit({ type: 'receiver-attached', deviceId: link.peer.deviceId })
   }
 
   private detachReceiver(): void {
     if (this.receiverDisposer === undefined) return
-    const deviceId = this.receiverDeviceId
+    const deviceId = this.receiverLink?.peer.deviceId
     const disposer = this.receiverDisposer
     this.receiverDisposer = undefined
-    this.receiverDeviceId = undefined
+    this.receiverLink = undefined
     try { disposer() } catch { /* receiver cleanup is best effort */ }
     if (deviceId !== undefined) this.emit({ type: 'receiver-detached', deviceId })
   }
@@ -547,6 +557,10 @@ export class StickAccessClient {
       clearTimeout(this.reaskTimer)
       this.reaskTimer = undefined
     }
+  }
+
+  private activeLink(): SecureLink | undefined {
+    return this.currentLink
   }
 
   private shouldStop(): boolean {

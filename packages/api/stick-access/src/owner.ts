@@ -188,6 +188,8 @@ export class StickAccessOwner {
   private readonly expiryTimers = new Map<string, NodeJS.Timeout>()
   private readonly stickLocks = new Map<string, Promise<void>>()
   private readonly pendingRevocations = new Set<string>()
+  /** Sticks whose pair entry this service is removing itself. */
+  private readonly ownPairRemovals = new Set<string>()
   private readonly offPairEvent: () => void
   private relayClient: RelayClient | undefined
   private linkManager: LinkManager | undefined
@@ -217,7 +219,7 @@ export class StickAccessOwner {
       now: this.now,
     })
     this.offPairEvent = this.pairStore.onEvent((event) => {
-      if (event.type === 'pair-removed' && event.deviceId !== undefined) {
+      if (event.type === 'pair-removed' && event.deviceId !== undefined && !this.ownPairRemovals.has(event.deviceId)) {
         void this.handlePairRemoved(event.deviceId).catch(() => { /* access was already cut */ })
       }
     })
@@ -414,7 +416,8 @@ export class StickAccessOwner {
     options: { readonly linkId: string; readonly expiresAt?: number },
   ): Promise<SignedGrant> {
     this.load()
-    if (this.sticks.get(stickId) === undefined || this.blocked.has(stickId)) {
+    const stick = this.sticks.get(stickId)
+    if (stick === undefined || this.blocked.has(stickId)) {
       throw new Error('stick is not registered')
     }
     const session = this.sessions.get(stickId)
@@ -450,6 +453,22 @@ export class StickAccessOwner {
       const failure = await persist
       if (failure !== undefined) {
         await cancel(`grant ${grant.grantId} could not be saved: ${errorMessage(failure)}`)
+      }
+      try {
+        await this.ensureStickPair(stickId)
+      } catch (error) {
+        await cancel(`stick pair entry could not be saved: ${errorMessage(error)}`)
+      }
+      if (this.pendingRevocations.has(grant.grantId)) await cancel('grant was revoked while approving')
+      if (this.sessions.get(stickId) !== session || this.blocked.has(stickId) || this.grants.get(grant.grantId) === undefined) {
+        await cancel('request is no longer current')
+      }
+      if (!this.pairStore.isStickPair(stickId)) {
+        try {
+          await this.pairStore.writeStickPair({ deviceId: stick.deviceId, name: stick.name, fingerprint: stick.fingerprint })
+        } catch (error) {
+          await cancel(`pair entry could not be restored: ${errorMessage(error)}`)
+        }
       }
       if (this.pendingRevocations.has(grant.grantId)) await cancel('grant was revoked while approving')
       if (this.sessions.get(stickId) !== session || this.blocked.has(stickId) || this.grants.get(grant.grantId) === undefined) {
@@ -536,7 +555,7 @@ export class StickAccessOwner {
       }
       let pairError: unknown
       try {
-        await this.pairStore.removePair(stickId)
+        await this.removeStickPair(stickId)
       } catch (error) {
         pairError = error
       }
@@ -923,7 +942,24 @@ export class StickAccessOwner {
 
   private async removePairIfUnused(stickId: string): Promise<void> {
     const remaining = this.grants.list().some(grant => grant.stickId === stickId)
-    if (!remaining) await this.pairStore.removePair(stickId)
+    if (!remaining) await this.removeStickPair(stickId)
+  }
+
+  /** Remove the pair entry without treating the resulting event as a removal by the user. */
+  private async removeStickPair(stickId: string): Promise<void> {
+    this.ownPairRemovals.add(stickId)
+    try {
+      await this.pairStore.removePair(stickId)
+    } finally {
+      this.ownPairRemovals.delete(stickId)
+    }
+  }
+
+  /** Restore the pair entry an earlier revoke removed; known PCs reconnect only while it exists. */
+  private async ensureStickPair(stickId: string): Promise<void> {
+    const stick = this.sticks.get(stickId)
+    if (stick === undefined || this.pairStore.isStickPair(stickId)) return
+    await this.pairStore.writeStickPair({ deviceId: stick.deviceId, name: stick.name, fingerprint: stick.fingerprint })
   }
 
   private closeAllSessions(reason: string): void {
