@@ -22,6 +22,12 @@ import { PairingApproval } from './pairing-approval.ts'
 import { ConnectionsPendingToast } from './ConnectionsPendingToast.tsx'
 import { ConnectionsSyncController, type ConnectionsSyncApi } from './sync-controller.ts'
 import { ConnectionsDevices } from './ConnectionsDevices.tsx'
+import { StickAccessController } from './stick-access-controller.ts'
+import { StickAccessDevices } from './StickAccessDevices.tsx'
+import { StickAccessPendingToast } from './StickAccessPendingToast.tsx'
+import { StickAccessStickController } from './stick-access-stick-controller.ts'
+import { StickAccessStickSection } from './StickAccessStickSection.tsx'
+import { de as stickDe, en as stickEn, es as stickEs, fr as stickFr, ja as stickJa, pt as stickPt, ru as stickRu, zh as stickZh } from './stick-access-locales.ts'
 import { DevicesAdminCard } from './DevicesAdminCard.tsx'
 import { de as connectionsDe, en as connectionsEn, es as connectionsEs, fr as connectionsFr, ja as connectionsJa, pt as connectionsPt, ru as connectionsRu, zh as connectionsZh, type ConnectionsLocaleKey } from './connections-locales.ts'
 import { requestsResource } from './pairing-resource.ts'
@@ -56,6 +62,10 @@ export async function apply(ctx: Context): Promise<void> {
     en: connectionsEn, zh: connectionsZh, ja: connectionsJa, es: connectionsEs,
     fr: connectionsFr, de: connectionsDe, ru: connectionsRu, pt: connectionsPt,
   }), 'connections: dictionaries')
+  ctx.effect(() => ctx.locale.register('stickAccess', {
+    en: stickEn, zh: stickZh, ja: stickJa, es: stickEs,
+    fr: stickFr, de: stickDe, ru: stickRu, pt: stickPt,
+  }), 'stick-access: dictionaries')
   const t = ctx.locale.bind('remoteConnection')
   const pairs = new ConnectionsPairsController()
   const pairsFace = pairs.inject()
@@ -164,6 +174,30 @@ export async function apply(ctx: Context): Promise<void> {
     // Live progress comes from the Host event bus; the controller's timer is
     // the fallback when an event is dropped (reconnect, slow consumer).
     scope.effect(() => scope.remote.$on('connections/sync-progress', (event) => { sync.consumeProgress(event) }), 'connections: sync progress')
+  })
+  ctx.inject(['remote.stickAccess'], (scope) => {
+    const controller = new StickAccessController(scope.remote.stickAccess)
+    const face = controller.inject()
+    scope.remoteAccess.whenAccess('stickAccess/status', function* () {
+      yield scope.remote.$on('stick-access/changed', (event) => { controller.consumeEvent(event) })
+      yield scope.slots.inject('settings.connections.pairs', () => scope.slots.register({
+        name: 'settings.connections.pairs', id: 'stick-access-devices', order: 20, locale: 'stickAccess', inject: () => face,
+      }, StickAccessDevices))
+      yield scope.slots.inject('shell.overlay', () => scope.slots.register({
+        name: 'shell.overlay', id: 'stick-access-pending-toast', locale: 'stickAccess', inject: () => face,
+      }, StickAccessPendingToast))
+      void controller.load()
+    })
+  })
+  ctx.inject(['remote.stickAccessStick'], (scope) => {
+    const controller = new StickAccessStickController(scope.remote.stickAccessStick)
+    const face = controller.inject()
+    scope.remoteAccess.whenAccess('stickAccessStick/state', function* () {
+      yield scope.slots.inject('settings.connections.pairs', () => scope.slots.register({
+        name: 'settings.connections.pairs', id: 'stick-access-stick', order: 20, locale: 'stickAccess', inject: () => face,
+      }, StickAccessStickSection))
+      void controller.load()
+    })
   })
 }
 

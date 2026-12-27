@@ -3466,6 +3466,9 @@ importers:
       '@deepseek-ai/dsh-api-settings-controller':
         specifier: workspace:*
         version: link:../../api/settings-controller
+      '@deepseek-ai/dsh-api-stick-access':
+        specifier: workspace:*
+        version: link:../../api/stick-access
       '@deepseek-ai/dsh-api-workspace-controller':
         specifier: workspace:*
         version: link:../../api/workspace-controller
@@ -3920,6 +3923,9 @@ importers:
       '@deepseek-ai/dsh-api-settings-controller':
         specifier: workspace:*
         version: link:../../api/settings-controller
+      '@deepseek-ai/dsh-api-stick-access':
+        specifier: workspace:*
+        version: link:../../api/stick-access
       '@deepseek-ai/dsh-api-workspace-controller':
         specifier: workspace:*
         version: link:../../api/workspace-controller
@@ -4719,6 +4725,9 @@ importers:
       '@deepseek-ai/dsh-api-remotes':
         specifier: workspace:*
         version: link:../../api/remotes
+      '@deepseek-ai/dsh-api-stick-access':
+        specifier: workspace:*
+        version: link:../../api/stick-access
       '@deepseek-ai/dsh-client-connection':
         specifier: workspace:*
         version: link:../connection

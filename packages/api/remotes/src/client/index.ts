@@ -41,6 +41,7 @@ import workspaceFilesRemote from '@deepseek-ai/dsh-api-workspace-files/remote'
 import webRemote from '@deepseek-ai/dsh-web/remote'
 import connectionsRemote from '@deepseek-ai/dsh-host-connections/remote'
 import stickAccessRemote from '@deepseek-ai/dsh-api-stick-access/remote'
+export type {} from '@deepseek-ai/dsh-api-stick-access/remote'
 import type { ClientRemote } from '@deepseek-ai/dsh-api-gateway/client'
 
 export type { ClientRemote } from '@deepseek-ai/dsh-api-gateway/client'
