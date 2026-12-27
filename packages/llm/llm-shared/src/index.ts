@@ -31,6 +31,9 @@ export {
   type StickClientService,
 } from './stick.ts'
 
+/** Required services. */
+export const inject = ['llm']
+
 /** Validated owner broker config. */
 export const Config = Schema.object({
   storePath: Schema.string(),

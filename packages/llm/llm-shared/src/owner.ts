@@ -160,6 +160,7 @@ function failureFromError(error: unknown): LlmFailure {
  */
 export class SharedModelBroker extends Service {
   static Config = Config
+  static inject = ['llm']
 
   private readonly store: ModelPermissionStore
   private readonly now: () => number
