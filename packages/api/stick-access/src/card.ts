@@ -13,6 +13,7 @@
 
 import { fingerprint } from '@deepseek-ai/dsh-api-peer'
 import { isBase64Url, isDeviceId } from '@deepseek-ai/dsh-api-relay/protocol'
+import { sanitizeDisplayText } from './text.ts'
 
 /** Prefix of an encoded stick card. */
 export const STICK_CARD_PREFIX = 'enpoi-stick:v1:'
@@ -95,9 +96,9 @@ function exactKeys(value: Record<string, unknown>, required: readonly string[], 
 
 function nameField(value: unknown, label: string): string {
   if (typeof value !== 'string') fail('malformed', `${label} must be a string`)
-  if (value.length < 1 || value.length > MAX_NAME_LENGTH) fail('invalid-value', `${label} length is out of range`)
-  if (/[\u0000-\u001f\u007f]/u.test(value)) fail('invalid-value', `${label} contains control characters`)
-  return value
+  const cleaned = sanitizeDisplayText(value, MAX_NAME_LENGTH)
+  if (cleaned.length < 1) fail('invalid-value', `${label} must not be empty`)
+  return cleaned
 }
 
 function keyField(value: unknown, label: string): string {
@@ -117,6 +118,11 @@ function parseCardObject(value: unknown, label: string): DeviceCard {
     x25519: keyField(value.x25519, `${label}.x25519`),
     ed25519: keyField(value.ed25519, `${label}.ed25519`),
   }
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase()
+  return host === 'localhost' || host === '::1' || host === '[::1]' || /^127\./u.test(host)
 }
 
 function decodePrefixed(text: string, prefix: string, maxBytes: number, label: string): Record<string, unknown> {
@@ -223,6 +229,9 @@ export function decodeInvite(text: string): StickInvite {
     fail('invalid-value', 'invite.relayUrl is not a URL')
   }
   if (url.protocol !== 'ws:' && url.protocol !== 'wss:') fail('invalid-value', 'invite.relayUrl must be ws or wss')
+  if (url.protocol === 'ws:' && !isLoopbackHost(url.hostname)) {
+    fail('invalid-value', 'invite.relayUrl may use plain ws only for loopback')
+  }
   if (raw.ticket !== undefined && (!isBase64Url(raw.ticket) || raw.ticket.length === 0 || raw.ticket.length > MAX_TICKET_LENGTH)) {
     fail('invalid-value', 'invite.ticket must be base64url text')
   }

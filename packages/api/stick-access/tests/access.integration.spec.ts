@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { attachRelayReceiver } from '@deepseek-ai/dsh-api-relay/carrier'
@@ -60,6 +60,16 @@ async function waitForPending(owner: OwnerHarness, stickId: string) {
   return await waitFor(() => owner.owner.listPending().find(request => request.stickId === stickId), 3000, 'pending request')
 }
 
+async function approvePending(owner: OwnerHarness, stickId: string, options: { readonly expiresAt?: number } = {}) {
+  const pending = await waitForPending(owner, stickId)
+  return await owner.owner.approve(stickId, { linkId: pending.linkId, ...options })
+}
+
+async function refusePending(owner: OwnerHarness, stickId: string) {
+  const pending = await waitForPending(owner, stickId)
+  await owner.owner.refuse(stickId, { linkId: pending.linkId })
+}
+
 function makeRealReceiver(gate?: Promise<void>): {
   readonly attach: (link: SecureLink) => () => void
   readonly attached: string[]
@@ -112,7 +122,7 @@ describe('stick access happy path', () => {
     expect(pending.code).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/u)
     const waiting = await waitForStickState(stick.stick, 'waiting')
     expect(waiting.code).toBe(pending.code)
-    const grant = await owner.owner.approve(stickIdentity.deviceId)
+    const grant = await approvePending(owner, stickIdentity.deviceId)
     expect(grant.stickId).toBe(stickIdentity.deviceId)
     expect(grant.machineId).toBe('machine-hash-1')
     expect(grant.ownerDeviceId).toBe(owner.pairStore.identity().deviceId)
@@ -138,7 +148,7 @@ describe('stick access happy path', () => {
     stick.stick.start()
     const pending = await waitForPending(owner, stickIdentity.deviceId)
     expect(pending.stickId).toBe(stickIdentity.deviceId)
-    await owner.owner.approve(stickIdentity.deviceId)
+    await approvePending(owner, stickIdentity.deviceId)
     await waitForStickState(stick.stick, 'approved')
   })
 })
@@ -150,7 +160,7 @@ describe('refuse and revoke', () => {
     const stick = makeStick(s, stickIdentity, invite)
     stick.stick.start()
     await waitForPending(owner, stickIdentity.deviceId)
-    await owner.owner.refuse(stickIdentity.deviceId)
+    await refusePending(owner, stickIdentity.deviceId)
     await waitForStickState(stick.stick, 'refused')
     expect(stick.receiver.attached).toEqual([])
     expect(owner.owner.listPending()).toEqual([])
@@ -165,7 +175,7 @@ describe('refuse and revoke', () => {
     const stick = makeStick(s, stickIdentity, invite)
     stick.stick.start()
     await waitForPending(owner, stickIdentity.deviceId)
-    const grant = await owner.owner.approve(stickIdentity.deviceId)
+    const grant = await approvePending(owner, stickIdentity.deviceId)
     await waitForStickState(stick.stick, 'approved')
     await waitFor(() => stick.receiver.attached.length === 1, 2000, 'receiver attached')
     const link = stick.stick.link
@@ -187,14 +197,14 @@ describe('refuse and revoke', () => {
     const first = makeStick(s, stickIdentity, invite, { machineId: async () => ({ ok: true, machineId: 'machine-a' }) })
     first.stick.start()
     await waitForPending(owner, stickIdentity.deviceId)
-    const grantA = await owner.owner.approve(stickIdentity.deviceId)
+    const grantA = await approvePending(owner, stickIdentity.deviceId)
     await waitForStickState(first.stick, 'approved')
     first.stick.stop()
     const second = makeStick(s, stickIdentity, invite, { machineId: async () => ({ ok: true, machineId: 'machine-b' }) })
     second.stick.start()
     const pendingB = await waitForPending(owner, stickIdentity.deviceId)
     expect(pendingB.machineId).toBe('machine-b')
-    const grantB = await owner.owner.approve(stickIdentity.deviceId)
+    const grantB = await approvePending(owner, stickIdentity.deviceId)
     await waitForStickState(second.stick, 'approved')
     await waitFor(() => second.receiver.attached.length === 1, 2000, 'second receiver attached')
     expect(await owner.owner.revoke(grantA.grantId)).toBe(true)
@@ -211,7 +221,7 @@ describe('refuse and revoke', () => {
     const stick = makeStick(s, stickIdentity, invite)
     stick.stick.start()
     await waitForPending(owner, stickIdentity.deviceId)
-    await owner.owner.approve(stickIdentity.deviceId)
+    await approvePending(owner, stickIdentity.deviceId)
     await waitForStickState(stick.stick, 'approved')
     await waitFor(() => stick.receiver.attached.length === 1, 2000, 'receiver attached')
     await owner.owner.blockStick(stickIdentity.deviceId)
@@ -236,7 +246,7 @@ describe('refuse and revoke', () => {
     const stick = makeStick(s, stickIdentity, invite, { attachReceiver: receiver.attach })
     stick.stick.start()
     await waitForPending(owner, stickIdentity.deviceId)
-    const grant = await owner.owner.approve(stickIdentity.deviceId)
+    const grant = await approvePending(owner, stickIdentity.deviceId)
     await waitForStickState(stick.stick, 'approved')
     await waitFor(() => receiver.attached.length === 1, 2000, 'receiver attached')
     const link = await owner.owner.linkToStick(stickIdentity.deviceId)
@@ -260,7 +270,7 @@ describe('expiry', () => {
     const stick = makeStick(s, stickIdentity, invite)
     stick.stick.start()
     await waitForPending(owner, stickIdentity.deviceId)
-    const grant = await owner.owner.approve(stickIdentity.deviceId, { expiresAt: Date.now() + 120 })
+    const grant = await approvePending(owner, stickIdentity.deviceId, { expiresAt: Date.now() + 120 })
     await waitForStickState(stick.stick, 'approved')
     await waitFor(() => stick.receiver.attached.length === 1, 2000, 'receiver attached')
     await waitForStickState(stick.stick, 'revoked', 3000)
@@ -274,7 +284,7 @@ describe('expiry', () => {
     const stick = makeStick(s, stickIdentity, invite)
     stick.stick.start()
     await waitForPending(owner, stickIdentity.deviceId)
-    const grant = await owner.owner.approve(stickIdentity.deviceId, { expiresAt: Date.now() + 80 })
+    const grant = await approvePending(owner, stickIdentity.deviceId, { expiresAt: Date.now() + 80 })
     await waitForStickState(stick.stick, 'approved')
     stick.stick.stop()
     await new Promise<void>((resolve) => { setTimeout(resolve, 120) })
@@ -297,7 +307,7 @@ describe('machine id unavailable', () => {
     const pending = await waitForPending(owner, stickIdentity.deviceId)
     expect(pending.machineId).toBeNull()
     expect(pending.machineIdError).toBe('machine id is unreadable')
-    const grant = await owner.owner.approve(stickIdentity.deviceId)
+    const grant = await approvePending(owner, stickIdentity.deviceId)
     expect(grant.machineId).toBeNull()
     await waitForStickState(stick.stick, 'approved')
     expect(() => readFileSync(join(owner.storeDir, 'grants.json'), 'utf8')).toThrow()
@@ -332,7 +342,7 @@ describe('leaks', () => {
     const stick = makeStick(s, stickIdentity, registered.invite ?? '')
     stick.stick.start()
     await waitForPending(owner, stickIdentity.deviceId)
-    await owner.owner.approve(stickIdentity.deviceId)
+    await approvePending(owner, stickIdentity.deviceId)
     await waitForStickState(stick.stick, 'approved')
     const link = stick.stick.link
     expect(link).toBeDefined()
@@ -358,7 +368,7 @@ describe('restarts and recovery', () => {
     const stick = makeStick(s, stickIdentity, invite)
     stick.stick.start()
     await waitForPending(owner, stickIdentity.deviceId)
-    const grant = await owner.owner.approve(stickIdentity.deviceId)
+    const grant = await approvePending(owner, stickIdentity.deviceId)
     await waitForStickState(stick.stick, 'approved')
     owner.owner.stop()
     const restarted = makeOwner(s, relay.url, {
@@ -378,7 +388,7 @@ describe('restarts and recovery', () => {
     const stick = makeStick(s, stickIdentity, invite)
     stick.stick.start()
     await waitForPending(owner, stickIdentity.deviceId)
-    const grant = await owner.owner.approve(stickIdentity.deviceId)
+    const grant = await approvePending(owner, stickIdentity.deviceId)
     await waitForStickState(stick.stick, 'approved')
     const files = readdirSync(s.dir, { recursive: true }).map(String)
     for (const file of files) {
@@ -427,7 +437,7 @@ describe('restarts and recovery', () => {
     const stick = makeStick(s, stickIdentity, registered.invite ?? '')
     stick.stick.start()
     await waitForPending(owner, stickIdentity.deviceId)
-    await owner.owner.approve(stickIdentity.deviceId)
+    await approvePending(owner, stickIdentity.deviceId)
     await waitForStickState(stick.stick, 'approved')
     const port = relay.address.port
     await relay.close()
@@ -449,7 +459,7 @@ describe('restarts and recovery', () => {
       waitForPending(owner, stickIdentity.deviceId),
     ])
     expect(link.peer.deviceId).toBe(stickIdentity.deviceId)
-    await owner.owner.approve(stickIdentity.deviceId)
+    await approvePending(owner, stickIdentity.deviceId)
     await waitForStickState(stick.stick, 'approved')
   })
 })
@@ -474,7 +484,7 @@ describe('remote switch', () => {
     const stick = makeStick(s, stickIdentity, registered.invite ?? '')
     stick.stick.start()
     await waitForPending(owner, stickIdentity.deviceId)
-    await owner.owner.approve(stickIdentity.deviceId)
+    await approvePending(owner, stickIdentity.deviceId)
     await waitForStickState(stick.stick, 'approved')
     await waitFor(() => stick.receiver.attached.length === 1, 2000, 'receiver attached')
     enabled = false
@@ -554,7 +564,7 @@ describe('malformed and forbidden streams', () => {
     const ownerLink = await owner.owner.linkToStick(stickIdentity.deviceId)
     const before = ownerLink.open('http', { method: 'GET', path: '/api/peer/test', headers: {} })
     await expect(readStream(before)).rejects.toThrow()
-    await owner.owner.approve(stickIdentity.deviceId)
+    await approvePending(owner, stickIdentity.deviceId)
     await waitForStickState(stick.stick, 'approved')
     await waitFor(() => receiver.attached.length === 1, 2000, 'receiver attached')
     const after = ownerLink.open('http', { method: 'GET', path: '/api/peer/test', headers: {} })
@@ -711,5 +721,295 @@ describe('malformed and forbidden streams', () => {
     await waitFor(() => stick.events.some(event => event.type === 'grant-rejected'), 3000, 'grant rejected')
     expect(stick.stick.status().state).not.toBe('approved')
     expect(stick.receiver.attached).toEqual([])
+  })
+})
+
+
+describe('review findings', () => {
+  const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms) })
+
+  it('1 a grant revoked while approve is still saving never reaches the stick', async () => {
+    const s = scope()
+    const { owner, stickIdentity, invite } = await setup(s)
+    const stick = makeStick(s, stickIdentity, invite)
+    stick.stick.start()
+    const pending = await waitForPending(owner, stickIdentity.deviceId)
+    const approving = owner.owner.approve(stickIdentity.deviceId, { linkId: pending.linkId }).catch(() => undefined)
+    const grant = owner.owner.listGrants()[0]
+    if (grant !== undefined) await owner.owner.revoke(grant.grantId)
+    await approving
+    await sleep(200)
+    expect(owner.owner.listGrants()).toHaveLength(0)
+    expect(stick.stick.status().state).not.toBe('approved')
+  })
+
+  it('2 a grant revoked while a known PC reconnects does not end approved', async () => {
+    const s = scope()
+    const { owner, stickIdentity, invite } = await setup(s)
+    const stick = makeStick(s, stickIdentity, invite)
+    stick.stick.start()
+    const pending = await waitForPending(owner, stickIdentity.deviceId)
+    const grant = await owner.owner.approve(stickIdentity.deviceId, { linkId: pending.linkId })
+    await waitForStickState(stick.stick, 'approved')
+    stick.stick.stop()
+    await sleep(100)
+    await owner.pairStore.removePair(stickIdentity.deviceId)
+    const real = owner.pairStore.writeStickPair.bind(owner.pairStore)
+    let entered = false
+    owner.pairStore.writeStickPair = async (input) => { entered = true; await sleep(150); return await real(input) }
+    const second = makeStick(s, stickIdentity, invite)
+    second.stick.start()
+    await waitFor(() => second.stick.status().state === 'waiting', 3000, 'reconnect waiting')
+    expect(entered).toBe(false)
+    await owner.owner.revoke(grant.grantId)
+    await sleep(200)
+    expect(owner.owner.listGrants()).toHaveLength(0)
+    expect(second.stick.status().state).not.toBe('approved')
+  })
+
+  it('2b a grant revoked while a known PC reconnects without pair removal does not end approved', async () => {
+    const s = scope()
+    const { owner, stickIdentity, invite } = await setup(s)
+    const stick = makeStick(s, stickIdentity, invite)
+    stick.stick.start()
+    const pending = await waitForPending(owner, stickIdentity.deviceId)
+    const grant = await owner.owner.approve(stickIdentity.deviceId, { linkId: pending.linkId })
+    await waitForStickState(stick.stick, 'approved')
+    stick.stick.stop()
+    await sleep(100)
+    const second = makeStick(s, stickIdentity, invite)
+    second.stick.start()
+    await waitFor(() => second.stick.status().state !== 'disconnected', 3000, 'reconnect')
+    await owner.owner.revoke(grant.grantId)
+    await sleep(300)
+    expect(owner.owner.listGrants()).toHaveLength(0)
+    expect(second.stick.status().state).not.toBe('approved')
+  })
+
+  it('3 a PC without a machine id is asked again on every connection', async () => {
+    const s = scope()
+    const { owner, stickIdentity, invite } = await setup(s)
+    const noId = async () => ({ ok: false as const, reason: 'no id' })
+    const first = makeStick(s, stickIdentity, invite, { machineId: noId })
+    first.stick.start()
+    const pending = await waitForPending(owner, stickIdentity.deviceId)
+    await owner.owner.approve(stickIdentity.deviceId, { linkId: pending.linkId })
+    await waitForStickState(first.stick, 'approved')
+    first.stick.stop()
+    await sleep(100)
+    const second = makeStick(s, stickIdentity, invite, {
+      machineId: noId,
+      pcInfo: { pcName: 'Other PC', system: 'x', user: 'y', softwareVersion: '1' },
+    })
+    second.stick.start()
+    await waitFor(() => second.stick.status().state !== 'disconnected', 3000, 'second connects')
+    await sleep(200)
+    expect(second.stick.status().state).toBe('waiting')
+  })
+
+  it('4 an approval for 30 days stays approved', async () => {
+    const s = scope()
+    const { owner, stickIdentity, invite } = await setup(s)
+    const stick = makeStick(s, stickIdentity, invite)
+    stick.stick.start()
+    const pending = await waitForPending(owner, stickIdentity.deviceId)
+    await owner.owner.approve(stickIdentity.deviceId, { linkId: pending.linkId, expiresAt: Date.now() + 30 * 86_400_000 })
+    await waitForStickState(stick.stick, 'approved')
+    await sleep(200)
+    expect(stick.stick.status().state).toBe('approved')
+  })
+
+  it('5 approving the request on screen never approves another PC that replaced it', async () => {
+    const s = scope()
+    const { owner, stickIdentity, invite } = await setup(s)
+    const first = makeStick(s, stickIdentity, invite)
+    first.stick.start()
+    const shown = await waitForPending(owner, stickIdentity.deviceId)
+    first.stick.stop()
+    const second = makeStick(s, stickIdentity, invite, { machineId: async () => ({ ok: true, machineId: 'machine-B' }) })
+    second.stick.start()
+    await waitFor(() => owner.owner.listPending().find(request => request.machineId === 'machine-B'), 3000, 'second pending')
+    await expect(owner.owner.approve(stickIdentity.deviceId, { linkId: shown.linkId })).rejects.toThrow()
+    expect(owner.owner.listGrants()).toHaveLength(0)
+  })
+
+  it('6 revoking still cuts the live link when the disk write fails', async () => {
+    const s = scope()
+    const { owner, stickIdentity, invite } = await setup(s)
+    const stick = makeStick(s, stickIdentity, invite)
+    stick.stick.start()
+    const pending = await waitForPending(owner, stickIdentity.deviceId)
+    const grant = await owner.owner.approve(stickIdentity.deviceId, { linkId: pending.linkId })
+    await waitForStickState(stick.stick, 'approved')
+    const file = join(owner.storeDir, 'grants.json')
+    rmSync(file)
+    mkdirSync(join(file, 'x'), { recursive: true })
+    await owner.owner.revoke(grant.grantId).catch(() => undefined)
+    await sleep(200)
+    expect(stick.stick.status().state).not.toBe('approved')
+    expect(owner.owner.listGrants()).toHaveLength(0)
+  })
+
+  it('7 a stick whose owner is offline does not hammer the relay', async () => {
+    const s = scope()
+    const { owner, stickIdentity, invite } = await setup(s)
+    owner.owner.stop()
+    const stick = makeStick(s, stickIdentity, invite, { reaskDelayMs: undefined as never })
+    stick.stick.start()
+    await sleep(2000)
+    const tries = stick.events.filter(event => event.type === 'state' && event.status.state === 'disconnected').length
+    expect(tries).toBeLessThanOrEqual(6)
+  })
+
+  it('8 a card with a known id but another key does not take over the approvals', async () => {
+    const s = scope()
+    const { owner, stickIdentity, invite } = await setup(s)
+    const stick = makeStick(s, stickIdentity, invite)
+    stick.stick.start()
+    const pending = await waitForPending(owner, stickIdentity.deviceId)
+    await owner.owner.approve(stickIdentity.deviceId, { linkId: pending.linkId })
+    const forged = { ...stickIdentity, keys: generateDeviceKeys() }
+    await owner.owner.registerStick(stickCardOf(forged)).catch(() => undefined)
+    const stored = owner.owner.listSticks()[0]
+    expect(stored?.ed25519 === stickIdentity.keys.ed25519Public || owner.owner.listGrants().length === 0).toBe(true)
+  })
+
+  it('10 removing the stick from the paired devices also ends its access', async () => {
+    const s = scope()
+    const { owner, stickIdentity, invite } = await setup(s)
+    const stick = makeStick(s, stickIdentity, invite)
+    stick.stick.start()
+    const pending = await waitForPending(owner, stickIdentity.deviceId)
+    await owner.owner.approve(stickIdentity.deviceId, { linkId: pending.linkId })
+    await waitForStickState(stick.stick, 'approved')
+    stick.stick.stop()
+    await sleep(100)
+    await owner.pairStore.removePair(stickIdentity.deviceId)
+    const second = makeStick(s, stickIdentity, invite)
+    second.stick.start()
+    await waitFor(() => second.stick.status().state !== 'disconnected', 3000, 'connects')
+    await sleep(200)
+    expect(second.stick.status().state).toBe('waiting')
+    expect(owner.owner.listGrants()).toHaveLength(0)
+  })
+
+  it('11 asking again from the refused notification works', async () => {
+    const s = scope()
+    const { owner, stickIdentity, invite } = await setup(s)
+    const stick = makeStick(s, stickIdentity, invite)
+    let asked = false
+    stick.stick.onState((status) => {
+      if (status.state === 'refused' && !asked) {
+        asked = true
+        stick.stick.requestAgain()
+      }
+    })
+    stick.stick.start()
+    const pending = await waitForPending(owner, stickIdentity.deviceId)
+    await owner.owner.refuse(stickIdentity.deviceId, { linkId: pending.linkId })
+    await waitFor(() => owner.owner.listPending()[0], 2500, 'second request')
+  })
+
+  it('a auto-approve does not delete a stored grant when a pair write would fail', async () => {
+    const s = scope()
+    const { owner, stickIdentity, invite } = await setup(s)
+    const first = makeStick(s, stickIdentity, invite)
+    first.stick.start()
+    const pending = await waitForPending(owner, stickIdentity.deviceId)
+    await owner.owner.approve(stickIdentity.deviceId, { linkId: pending.linkId })
+    await waitForStickState(first.stick, 'approved')
+    first.stick.stop()
+    await sleep(100)
+    owner.pairStore.writeStickPair = async () => { throw new Error('temporary pair write failure') }
+    const second = makeStick(s, stickIdentity, invite)
+    second.stick.start()
+    await waitForStickState(second.stick, 'approved', 3000)
+    expect(owner.owner.listGrants()).toHaveLength(1)
+  })
+
+  it('b a stick with invalid PC info does not re-ask in a tight loop', async () => {
+    const s = scope()
+    const { owner, stickIdentity, invite } = await setup(s)
+    const stick = makeStick(s, stickIdentity, invite, {
+      pcInfo: { pcName: '', system: 's', user: 'u', softwareVersion: '1' },
+      reaskDelayMs: undefined as never,
+    })
+    stick.stick.start()
+    await sleep(700)
+    const tries = stick.events.filter(event => event.type === 'state' && event.status.state === 'disconnected').length
+    expect(tries).toBeLessThanOrEqual(4)
+    expect(owner.owner.listPending()).toEqual([])
+  })
+
+  it('c a second access stream on one link cannot replace or end the first', async () => {
+    const s = scope()
+    const { owner, stickIdentity, invite } = await setup(s)
+    const stick = makeStick(s, stickIdentity, invite)
+    stick.stick.start()
+    const pending = await waitForPending(owner, stickIdentity.deviceId)
+    const link = stick.stick.link
+    expect(link).toBeDefined()
+    const second = link!.open('access', {
+      pcName: 'Second PC',
+      system: 's',
+      user: 'u',
+      machineId: 'machine-hash-1',
+      softwareVersion: '1',
+    })
+    await expect(readStream(second)).rejects.toThrow()
+    const still = owner.owner.listPending()
+    expect(still).toHaveLength(1)
+    expect(still[0]?.linkId).toBe(pending.linkId)
+    expect(still[0]?.pcName).toBe('Test PC')
+  })
+
+  it('f blockStick while the relay is offline removes the stick on the next connection after restart', async () => {
+    const s = scope()
+    let enabled = true
+    const relay = await startRelay(join(s.dir, 'relay-block-offline.json'))
+    s.onCleanup(() => relay.close())
+    const owner = makeOwner(s, relay.url, { remoteEnabled: () => enabled })
+    const ownerIdentity = owner.pairStore.identity()
+    relay.server.addOwner({
+      deviceId: ownerIdentity.deviceId,
+      name: ownerIdentity.name,
+      ed25519Public: ownerIdentity.keys.ed25519Public,
+    })
+    owner.owner.start()
+    await waitForRelayReady(owner.owner)
+    const stickIdentity = makeIdentity('stick')
+    const registered = await owner.owner.registerStick(stickCardOf(stickIdentity), { mode: 'add' })
+    const stick = makeStick(s, stickIdentity, registered.invite ?? '')
+    stick.stick.start()
+    const pending = await waitForPending(owner, stickIdentity.deviceId)
+    await owner.owner.approve(stickIdentity.deviceId, { linkId: pending.linkId })
+    await waitForStickState(stick.stick, 'approved')
+    enabled = false
+    owner.owner.refresh()
+    expect(owner.owner.relayActive).toBe(false)
+    await owner.owner.blockStick(stickIdentity.deviceId)
+    expect(relay.server.devices().some(device => device.deviceId === stickIdentity.deviceId)).toBe(true)
+    owner.owner.stop()
+    const restarted = makeOwner(s, relay.url, {
+      pairStore: owner.pairStore,
+      storeDir: owner.storeDir,
+      remoteEnabled: () => true,
+    })
+    restarted.owner.start()
+    await waitForRelayReady(restarted.owner)
+    await waitFor(() => !relay.server.devices().some(device => device.deviceId === stickIdentity.deviceId), 3000, 'blocked stick removed')
+  })
+
+  it('12 a damaged stick list is never overwritten after the failed load', async () => {
+    const s = scope()
+    const { relay, owner, stickIdentity } = await setup(s)
+    owner.owner.stop()
+    const file = join(owner.storeDir, 'sticks.json')
+    writeFileSync(file, '{broken')
+    const again = makeOwner(s, relay.url, { storeDir: owner.storeDir, pairStore: owner.pairStore })
+    expect(() => { again.owner.start() }).toThrow()
+    await again.owner.registerStick(stickCardOf(makeIdentity('new'))).catch(() => undefined)
+    expect(readFileSync(file, 'utf8')).toBe('{broken')
+    expect(stickIdentity.deviceId.length).toBeGreaterThan(0)
   })
 })

@@ -114,6 +114,7 @@ export function makeOwner(
     pairStore,
     storeDir,
     relayUrl,
+    remoteEnabled: () => true,
     emit: (event) => { events.push(event) },
     relayClient: { reconnect: { initialMs: 10, maxMs: 50, jitter: 0 }, heartbeatTimeoutMs: 1000, signinTimeoutMs: 500 },
     ...options,

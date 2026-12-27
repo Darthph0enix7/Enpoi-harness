@@ -260,6 +260,7 @@ export class GrantStore {
   private readonly ephemeral = new Map<string, SignedGrant>()
   private writeChain: Promise<void> = Promise.resolve()
   private loaded = false
+  private loadError: Error | undefined
 
   /**
    * @param options - file path, owner identity, and clock.
@@ -270,36 +271,45 @@ export class GrantStore {
     this.now = options.now ?? Date.now
   }
 
-  /** Load and verify the persisted grants; idempotent. */
+  /** Load and verify the persisted grants; idempotent. A failed load stays failed. */
   load(): void {
+    if (this.loadError !== undefined) throw this.loadError
     if (this.loaded) return
-    this.loaded = true
-    let raw: string
     try {
-      raw = readFileSync(this.path, 'utf8')
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
-      throw error
-    }
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(raw)
-    } catch {
-      fail('malformed', `grant store ${this.path} is not valid JSON`)
-    }
-    if (!isRecord(parsed) || parsed.version !== 1 || !Array.isArray(parsed.grants)) {
-      fail('malformed', `grant store ${this.path} must be {version: 1, grants: [...]}`)
-    }
-    const grants: SignedGrant[] = []
-    for (const entry of parsed.grants) {
-      const grant = parseSignedGrant(entry)
-      if (grant.ownerDeviceId !== this.owner.deviceId) fail('invalid-value', 'stored grant belongs to another owner')
-      if (!verifyWithIdentity(this.owner.keys.ed25519Public, canonicalGrant(grant), grant.signature)) {
-        fail('bad-signature', 'stored grant signature does not verify')
+      let raw: string
+      try {
+        raw = readFileSync(this.path, 'utf8')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          this.loaded = true
+          return
+        }
+        throw error
       }
-      grants.push(grant)
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(raw)
+      } catch {
+        fail('malformed', `grant store ${this.path} is not valid JSON`)
+      }
+      if (!isRecord(parsed) || parsed.version !== 1 || !Array.isArray(parsed.grants)) {
+        fail('malformed', `grant store ${this.path} must be {version: 1, grants: [...]}`)
+      }
+      const grants: SignedGrant[] = []
+      for (const entry of parsed.grants) {
+        const grant = parseSignedGrant(entry)
+        if (grant.ownerDeviceId !== this.owner.deviceId) fail('invalid-value', 'stored grant belongs to another owner')
+        if (!verifyWithIdentity(this.owner.keys.ed25519Public, canonicalGrant(grant), grant.signature)) {
+          fail('bad-signature', 'stored grant signature does not verify')
+        }
+        grants.push(grant)
+      }
+      this.persisted = grants
+      this.loaded = true
+    } catch (error) {
+      this.loadError = error instanceof Error ? error : new Error(String(error))
+      throw this.loadError
     }
-    this.persisted = grants
   }
 
   /**
@@ -334,11 +344,13 @@ export class GrantStore {
   }
 
   /**
-   * Add a signed grant. Grants with a machine id are persisted; grants without
-   * one stay in memory so the PC is asked again after a restart.
+   * Add a signed grant to memory and return the persistence promise. Grants
+   * with a machine id are persisted; grants without one stay in memory so the
+   * PC is asked again after a restart.
    * @param grant - signed grant.
+   * @returns a promise that settles when the grant is persisted.
    */
-  async add(grant: SignedGrant): Promise<void> {
+  addInMemory(grant: SignedGrant): Promise<void> {
     this.load()
     const parsed = parseSignedGrant(grant)
     if (parsed.ownerDeviceId !== this.owner.deviceId) fail('invalid-value', 'grant belongs to another owner')
@@ -347,10 +359,19 @@ export class GrantStore {
     }
     if (parsed.machineId === null) {
       this.ephemeral.set(parsed.grantId, parsed)
-      return
+      return Promise.resolve()
     }
     this.persisted = [...this.persisted.filter(entry => entry.grantId !== parsed.grantId), parsed]
-    await this.persist()
+    return this.persist()
+  }
+
+  /**
+   * Add a signed grant. Grants with a machine id are persisted; grants without
+   * one stay in memory so the PC is asked again after a restart.
+   * @param grant - signed grant.
+   */
+  async add(grant: SignedGrant): Promise<void> {
+    await this.addInMemory(grant)
   }
 
   /**

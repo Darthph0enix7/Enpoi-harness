@@ -154,6 +154,18 @@ describe('grant store', () => {
     expect(store.list()).toEqual([])
   })
 
+  it('keeps a failed load failed and never overwrites the damaged file', async () => {
+    const root = scratch()
+    const owner = { deviceId: '00000000-0000-4000-8000-0000000000bb', keys: generateDeviceKeys() }
+    const path = join(root, 'grants.json')
+    writeFileSync(path, '{broken')
+    const store = new GrantStore({ path, owner })
+    expect(() => { store.load() }).toThrow()
+    const grant = signGrant(fields({ ownerDeviceId: owner.deviceId }), owner.keys)
+    await expect(store.add(grant)).rejects.toThrow()
+    expect(readFileSync(path, 'utf8')).toBe('{broken')
+  })
+
   it('fails loud on a tampered stored grant', async () => {
     const root = scratch()
     const owner = { deviceId: '00000000-0000-4000-8000-0000000000bb', keys: generateDeviceKeys() }

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { generateDeviceKeys } from '@deepseek-ai/dsh-api-peer'
 import {
   AccessProtocolError,
+  readAccessMessages,
   MAX_ACCESS_HEADER_BYTES,
   encodeAccessHeader,
   encodeAccessMessage,
@@ -35,6 +36,12 @@ describe('access header', () => {
     expect(() => parseAccessHeader({ ...header, pcName: '   ' })).toThrow(/must not be empty/u)
     expect(() => parseAccessHeader({ ...header, pcName: 'x'.repeat(MAX_ACCESS_HEADER_BYTES) })).toThrow(/exceeds/u)
     expect(() => parseAccessHeader({ ...header, machineId: 5 })).toThrow(/string/u)
+  })
+
+  it('strips bidi and zero-width characters and never cuts a surrogate pair', () => {
+    const parsed = parseAccessHeader({ ...header, pcName: 'Adam\u202e\u200bPC' })
+    expect(parsed.pcName).toBe('AdamPC')
+    expect(parseAccessHeader({ ...header, pcName: '😀'.repeat(200) }).pcName).toBe('😀'.repeat(128))
   })
 
   it('encodes a sanitized header object', () => {
@@ -80,5 +87,35 @@ describe('access messages', () => {
     expect(() => parseAccessMessage({ type: 'approved' })).toThrow(/missing field/u)
     expect(() => parseAccessMessage({ type: 'other' })).toThrow(/unknown access message/u)
     expect(() => parseAccessMessage({ type: 'revoked', reason: 'x'.repeat(100) })).toThrow(AccessProtocolError)
+  })
+})
+
+
+describe('access message framing', () => {
+  it('decodes a multi-byte character split across chunks', async () => {
+    const owner = generateDeviceKeys()
+    const grant = signGrant({
+      version: 1,
+      grantId: newGrantId(),
+      stickId: '00000000-0000-4000-8000-0000000000aa',
+      machineId: 'machine-hash',
+      ownerDeviceId: '00000000-0000-4000-8000-0000000000bb',
+      scope: 'access',
+      devices: ['00000000-0000-4000-8000-0000000000bb'],
+      models: [],
+      issuedAt: 1,
+      expiresAt: null,
+    }, owner)
+    const bytes = encodeAccessMessage({ type: 'approved', grant })
+    const split = bytes.indexOf(0x0a)
+    const chunks = [bytes.subarray(0, split - 1), bytes.subarray(split - 1)]
+    const stream = {
+      async *[Symbol.asyncIterator]() {
+        for (const chunk of chunks) yield chunk
+      },
+    } as never
+    const messages = []
+    for await (const message of readAccessMessages(stream)) messages.push(message)
+    expect(messages).toEqual([{ type: 'approved', grant }])
   })
 })

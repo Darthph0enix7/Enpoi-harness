@@ -13,6 +13,7 @@
 import type { JsonObject } from '@deepseek-ai/dsh-api-relay/protocol'
 import type { LinkStream } from '@deepseek-ai/dsh-api-relay/link'
 import { parseSignedGrant, type SignedGrant } from './grant.ts'
+import { sanitizeDisplayText } from './text.ts'
 
 /** Stream kind used for the access request and its answers. */
 export const ACCESS_STREAM_KIND = 'access'
@@ -102,7 +103,7 @@ function exactKeys(value: Record<string, unknown>, required: readonly string[], 
  * @returns sanitized text.
  */
 export function sanitizeText(value: string, max: number): string {
-  return value.replace(/[\u0000-\u001f\u007f]/gu, '').trim().slice(0, max)
+  return sanitizeDisplayText(value, max)
 }
 
 function textField(value: unknown, label: string, max: number, allowEmpty: boolean): string {
@@ -216,34 +217,46 @@ export async function sendAccessMessage(stream: LinkStream, message: AccessMessa
  * @returns an async iterator of validated messages.
  */
 export async function* readAccessMessages(stream: LinkStream): AsyncGenerator<AccessMessage> {
-  let buffer = ''
-  for await (const chunk of stream) {
-    buffer += Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString('utf8')
-    if (Buffer.byteLength(buffer, 'utf8') > MAX_ACCESS_MESSAGE_BYTES) {
+  let pending: Uint8Array = new Uint8Array(0)
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  const parseLine = (bytes: Uint8Array): AccessMessage | undefined => {
+    if (bytes.byteLength > MAX_ACCESS_MESSAGE_BYTES) {
       fail('too-large', `access message exceeds ${String(MAX_ACCESS_MESSAGE_BYTES)} bytes`)
     }
-    for (;;) {
-      const newline = buffer.indexOf('\n')
-      if (newline === -1) break
-      const line = buffer.slice(0, newline)
-      buffer = buffer.slice(newline + 1)
-      if (line.trim().length === 0) continue
-      let parsed: unknown
-      try {
-        parsed = JSON.parse(line)
-      } catch {
-        fail('malformed', 'access message is not JSON')
-      }
-      yield parseAccessMessage(parsed)
+    let line: string
+    try {
+      line = decoder.decode(bytes)
+    } catch {
+      fail('malformed', 'access message is not valid UTF-8')
     }
-  }
-  if (buffer.trim().length > 0) {
+    if (line.trim().length === 0) return undefined
     let parsed: unknown
     try {
-      parsed = JSON.parse(buffer)
+      parsed = JSON.parse(line)
     } catch {
       fail('malformed', 'access message is not JSON')
     }
-    yield parseAccessMessage(parsed)
+    return parseAccessMessage(parsed)
+  }
+  for await (const chunk of stream) {
+    const combined = new Uint8Array(pending.byteLength + chunk.byteLength)
+    combined.set(pending)
+    combined.set(chunk, pending.byteLength)
+    pending = combined
+    let start = 0
+    for (let index = 0; index < pending.byteLength; index += 1) {
+      if (pending[index] !== 0x0a) continue
+      const message = parseLine(pending.subarray(start, index))
+      start = index + 1
+      if (message !== undefined) yield message
+    }
+    if (start > 0) pending = pending.slice(start)
+    if (pending.byteLength > MAX_ACCESS_MESSAGE_BYTES) {
+      fail('too-large', `access message exceeds ${String(MAX_ACCESS_MESSAGE_BYTES)} bytes`)
+    }
+  }
+  if (pending.byteLength > 0) {
+    const message = parseLine(pending)
+    if (message !== undefined) yield message
   }
 }

@@ -90,8 +90,8 @@ export class StickAccessService extends Service {
     })
     const remoteEnabled = (): boolean => {
       const connections = ctx.get('connections') as { isRemoteEnabled?: () => boolean } | undefined
-      if (connections?.isRemoteEnabled === undefined) return true
-      try { return connections.isRemoteEnabled() } catch { return true }
+      if (connections?.isRemoteEnabled === undefined) return false
+      try { return connections.isRemoteEnabled() } catch { return false }
     }
     this.owner = new StickAccessOwner({
       pairStore,
@@ -103,6 +103,7 @@ export class StickAccessService extends Service {
     })
     ctx.effect(() => () => { this.owner.stop() }, 'stick-access: owner')
     ctx.on('connections/status-changed', () => { this.owner.refresh() })
+    ctx.inject(['connections'], () => { this.owner.refresh() })
     this.owner.start()
   }
 }
