@@ -89,6 +89,8 @@ async function main(): Promise<void> {
   await unlockVault(values.data)
   process.env.DSH_HOME = home
   process.env.DSH_TELEMETRY_DISABLED = '1'
+  // Load native parts from the stick instead of copying them into the PC user's folder.
+  process.env.NARB_DISABLE_NATIVE_CACHE = '1'
   // The model catalogue otherwise goes into the PC user's own cache folder.
   process.env.DSH_MODELS_DEV_PATH = join(home, 'cache', 'models-dev.json')
   useOwnTempFolder()

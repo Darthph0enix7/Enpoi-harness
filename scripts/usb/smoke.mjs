@@ -95,9 +95,28 @@ const home = join(work, 'home')
 const temp = join(work, 'temp')
 const workspace = join(work, 'workspace')
 for (const dir of [home, temp, workspace]) mkdirSync(dir)
-const env = { ...process.env, HOME: home, TMPDIR: temp, TMP: temp, TEMP: temp }
+// Node then reports every program the stick starts; the result lists them.
+const env = { ...process.env, HOME: home, TMPDIR: temp, TMP: temp, TEMP: temp, NODE_DEBUG: 'child_process' }
 if (windows) Object.assign(env, { USERPROFILE: home, APPDATA: join(home, 'AppData', 'Roaming'), LOCALAPPDATA: join(home, 'AppData', 'Local') })
 const script = join(stick, { linux: 'start-linux.sh', darwin: 'Start Mac.command', win32: 'Start Windows.cmd' }[process.platform])
+
+/** Programs the harness started, from Node's own debug output. */
+function startedPrograms(output) {
+  const found = [...output.matchAll(/^CHILD_PROCESS \d+: spawn(?:Sync)? \{[\s\S]*?^\}/gm)].map(([block]) => {
+    const file = /\bfile: '([^']*)'/.exec(block)?.[1] ?? '?'
+    const args = /\bargs: \[([\s\S]*?)\n? *\],?\n/.exec(block)?.[1] ?? ''
+    return `${file} ${args.replace(/\s+/g, ' ').trim()}`.slice(0, 220)
+  })
+  return [...new Set(found)]
+}
+
+/** Hide Node's debug blocks (they list the whole environment) and launch tokens. */
+function visibleOutput(output) {
+  return output
+    .replace(/^CHILD_PROCESS \d+: [\s\S]*?^\}\r?\n/gm, '')
+    .replace(/^CHILD_PROCESS .*$/gm, '')
+    .replace(/token=[^\s]*/g, 'token=...')
+}
 
 function launch(passwordLines) {
   const args = ['--no-open', '--workspace', workspace]
@@ -160,12 +179,12 @@ await check('first start shows the web page and stores a chat', async () => {
   let output = ''
   child.stdout.on('data', (data) => { output += data })
   child.stderr.on('data', (data) => { output += data })
-  const visible = () => output.replace(/token=[^\s]*/g, 'token=...')
+  const visible = () => visibleOutput(output)
   try {
     let url
     while (url === undefined && child.exitCode === null && performance.now() - started < 120_000) {
       await sleep(100)
-      url = /http:\/\/127\.0\.0\.1:\d+\S*/.exec(output)?.[0]
+      url = /^dsh web: (http:\/\/127\.0\.0\.1:\d+\S*)\r?\n/m.exec(output)?.[1]
     }
     expect(url !== undefined, `no address; output:\n${visible()}`)
     const ready = Math.round(performance.now() - started)
@@ -195,7 +214,8 @@ await check('first start shows the web page and stores a chat', async () => {
       }
     }
     expect(found, 'the chat marker was not stored')
-    return `ready after ${ready} ms`
+    const programs = startedPrograms(output)
+    return `ready after ${ready} ms${programs.length === 0 ? '' : `, started:\n  ${programs.join('\n  ')}\n `}`
   } finally {
     await stop(child, exited)
   }
@@ -213,8 +233,8 @@ await check('wrong password is refused', async () => {
     child.kill('SIGKILL')
     throw new Error('wrong password did not exit')
   }
-  expect(output.includes('Wrong password'), `no wrong-password message; output:\n${output}`)
-  expect(output.includes('too many wrong attempts'), `no give-up message; output:\n${output}`)
+  expect(output.includes('Wrong password'), `no wrong-password message; output:\n${visibleOutput(output)}`)
+  expect(output.includes('too many wrong attempts'), `no give-up message; output:\n${visibleOutput(output)}`)
   if (!windows) expect(code === 1, `wrong password exited with ${code}`)
   return `exit ${code}`
 })
@@ -226,12 +246,12 @@ await check('second start shows the web page and opens the chat', async () => {
   let output = ''
   child.stdout.on('data', (data) => { output += data })
   child.stderr.on('data', (data) => { output += data })
-  const visible = () => output.replace(/token=[^\s]*/g, 'token=...')
+  const visible = () => visibleOutput(output)
   try {
     let url
     while (url === undefined && child.exitCode === null && performance.now() - started < 120_000) {
       await sleep(100)
-      url = /http:\/\/127\.0\.0\.1:\d+\S*/.exec(output)?.[0]
+      url = /^dsh web: (http:\/\/127\.0\.0\.1:\d+\S*)\r?\n/m.exec(output)?.[1]
     }
     expect(url !== undefined, `no address; output:\n${visible()}`)
     const ready = Math.round(performance.now() - started)
@@ -243,7 +263,8 @@ await check('second start shows the web page and opens the chat', async () => {
     expect(JSON.stringify(history).includes(marker), 'the chat did not open with its content')
     const list = await rpc(url, cookieValue, 'session/list', { request: { limit: 10 } })
     expect(JSON.stringify(list).includes(sessionId), 'the chat is missing from the session list')
-    return `ready after ${ready} ms`
+    const programs = startedPrograms(output)
+    return `ready after ${ready} ms${programs.length === 0 ? '' : `, started:\n  ${programs.join('\n  ')}\n `}`
   } finally {
     await stop(child, exited)
   }
@@ -279,6 +300,8 @@ await check('no plaintext in the data folder', () => {
 await check('nothing stays on the PC', () => {
   const left = [home, temp, workspace].flatMap(dir => readdirSync(dir, { recursive: true, withFileTypes: true })
     .filter(entry => !entry.isDirectory()).map(entry => join(entry.parentPath, entry.name)))
+    // Windows writes this cache itself whenever any program starts PowerShell; it holds no user data.
+    .filter(path => !/[\\/]Microsoft[\\/]Windows[\\/]PowerShell[\\/]StartupProfileData-/.test(path))
   expect(left.length === 0, `left behind:\n${left.slice(0, 30).join('\n')}`)
   const folders = readdirSync(temp)
   // Windows ends the process without letting it clean up; the next start removes that folder.
