@@ -5,8 +5,8 @@
  * @module @deepseek-ai/dsh-usb
  */
 
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -31,6 +31,40 @@ function ensureProfile(dir: string): void {
   if (!existsSync(manifest) || readFileSync(manifest, 'utf8') !== body) writeFileSync(manifest, body)
 }
 
+const TEMP_FOLDER = /^enpoi-stick-(\d+)-/
+
+/** Whether a process id is still in use; a foreign process counts as running. */
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH'
+  }
+}
+
+/**
+ * Send all temporary files of this run into one private folder on the PC and
+ * delete it on exit. Folders a crashed run left behind go first.
+ */
+function useOwnTempFolder(): void {
+  const base = tmpdir()
+  const remove = (path: string): void => {
+    try {
+      rmSync(path, { recursive: true, force: true, maxRetries: 3 })
+    } catch (error) {
+      process.stderr.write(`Enpoi stick: could not delete ${path}: ${String(error)}\n`)
+    }
+  }
+  for (const name of readdirSync(base)) {
+    const pid = TEMP_FOLDER.exec(name)?.[1]
+    if (pid !== undefined && !running(Number(pid))) remove(join(base, name))
+  }
+  const own = mkdtempSync(join(base, `enpoi-stick-${String(process.pid)}-`))
+  for (const name of ['TMPDIR', 'TEMP', 'TMP']) process.env[name] = own
+  process.once('exit', () => { remove(own) })
+}
+
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
@@ -51,6 +85,7 @@ async function main(): Promise<void> {
   process.env.DSH_TELEMETRY_DISABLED = '1'
   // The model catalogue otherwise goes into the PC user's own cache folder.
   process.env.DSH_MODELS_DEV_PATH = join(home, 'cache', 'models-dev.json')
+  useOwnTempFolder()
   process.chdir(workspace)
 
   const dir = join(home, 'profiles', PROFILE)

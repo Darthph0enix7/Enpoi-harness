@@ -1,22 +1,28 @@
 /**
  * Lay out the portable harness as plain folders: no symlinks, no pnpm store,
- * and only the packages the portable bundle can reach.
+ * and only the packages the portable bundle can reach. All systems share one
+ * copy; their native parts are separate packages that sit side by side.
  *
- * usage: node scripts/usb/stage.mjs <out-dir> [--os linux|darwin|win32] [--arch x64|arm64]
+ * usage: node scripts/usb/stage.mjs <out-dir> [--target linux-x64]...
  */
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { homedir } from 'node:os'
+import { platformPackages, supports } from './platform-packages.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+const ALL_TARGETS = ['linux-x64', 'darwin-arm64', 'darwin-x64', 'win32-x64', 'win32-arm64']
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { os: { type: 'string', default: process.platform }, arch: { type: 'string', default: process.arch } },
+  options: { target: { type: 'string', multiple: true, default: ALL_TARGETS } },
 })
-if (positionals.length !== 1) throw new Error('usage: stage.mjs <out-dir> [--os <os>] [--arch <arch>]')
+if (positionals.length !== 1) throw new Error('usage: stage.mjs <out-dir> [--target <os>-<arch>]...')
 const out = resolve(positionals[0])
-const target = `${values.os}-${values.arch}`
+for (const name of values.target) if (!ALL_TARGETS.includes(name)) throw new Error(`unknown target ${name}; use ${ALL_TARGETS.join(', ')}`)
+const targets = values.target.map((name) => { const [os, arch] = name.split('-'); return { name, os, arch } })
+const platform = platformPackages(root, join(homedir(), '.cache/enpoi-usb/packages'), targets)
 const readJson = file => JSON.parse(readFileSync(file, 'utf8'))
 
 /** Bundles name every row they can mount as a dependency; here only their own code counts. */
@@ -49,11 +55,18 @@ function find(from, name) {
   for (let dir = from; ; dir = dirname(dir)) {
     const candidate = join(dir, 'node_modules', name)
     if (existsSync(join(candidate, 'package.json'))) return realpathSync(candidate)
-    if (dir === dirname(dir)) return local.has(name) ? realpathSync(local.get(name)) : undefined
+    if (dir !== dirname(dir)) continue
+    if (local.has(name)) return realpathSync(local.get(name))
+    // A downloaded platform package sits outside the workspace; its shared dependencies are in pnpm's hoisted folder.
+    const hoisted = join(root, 'node_modules/.pnpm/node_modules', name)
+    return !inWorkspace(from) && existsSync(join(hoisted, 'package.json')) ? realpathSync(hoisted) : undefined
   }
 }
 
-const inWorkspace = dir => !relative(root, dir).split(sep).includes('node_modules')
+const inWorkspace = (dir) => {
+  const parts = relative(root, dir).split(sep)
+  return parts[0] !== '..' && !parts.includes('node_modules')
+}
 
 function ownImports(dir) {
   const names = new Set()
@@ -64,32 +77,28 @@ function ownImports(dir) {
   return names
 }
 
-const supports = (list, value) => list === undefined || (list.some(item => !item.startsWith('!'))
-  ? list.includes(value)
-  : !list.includes(`!${value}`))
-
 const missing = []
 const infoCache = new Map()
-function info(dir) {
+async function info(dir) {
   const cached = infoCache.get(dir)
   if (cached !== undefined) return cached
   const manifest = readJson(join(dir, 'package.json'))
   const own = OWN_IMPORTS_ONLY.has(manifest.name) ? ownImports(dir) : undefined
   const deps = new Map()
-  const add = (map, optional) => {
-    for (const name of Object.keys(map ?? {})) {
+  const add = async (map, optional) => {
+    for (const [name, version] of Object.entries(map ?? {})) {
       if (deps.has(name) || name.startsWith('@types/') || (own !== undefined && !own.has(name))) continue
-      const found = find(dir, name)
+      const found = find(dir, name) ?? await platform.get(name, version)
       if (found === undefined) { if (!optional) missing.push(`${name} <- ${manifest.name}`); continue }
       const child = readJson(join(found, 'package.json'))
-      if (!supports(child.os, values.os) || !supports(child.cpu, values.arch)) continue
+      if (!targets.some(target => supports(child.os, target.os) && supports(child.cpu, target.arch))) continue
       deps.set(name, found)
     }
   }
   const optionalPeers = new Set(Object.entries(manifest.peerDependenciesMeta ?? {}).filter(([, meta]) => meta.optional).map(([name]) => name))
-  add(manifest.dependencies, false)
-  add(manifest.optionalDependencies, true)
-  add(Object.fromEntries(Object.entries(manifest.peerDependencies ?? {}).filter(([name]) => !optionalPeers.has(name))), false)
+  await add(manifest.dependencies, false)
+  await add(manifest.optionalDependencies, true)
+  await add(Object.fromEntries(Object.entries(manifest.peerDependencies ?? {}).filter(([name]) => !optionalPeers.has(name))), false)
   // Profile plugins are built with the harness packages external and declare some of them only for development.
   if (manifest.name.startsWith('dsh-enpoi-')) {
     for (const name of ownImports(dir)) if (local.has(name) && !deps.has(name)) deps.set(name, realpathSync(local.get(name)))
@@ -100,8 +109,8 @@ function info(dir) {
 }
 
 /** One placed copy. `children` mirrors its node_modules folder. */
-const app = { info: info(join(root, 'apps/usb')), path: join(out, 'app'), children: new Map(), parent: undefined }
-const bundle = info(realpathSync(local.get('@deepseek-ai/dsh-usb-app')))
+const app = { info: await info(join(root, 'apps/usb')), path: join(out, 'app'), children: new Map(), parent: undefined }
+const bundle = await info(realpathSync(local.get('@deepseek-ai/dsh-usb-app')))
 for (const name of bundle.manifest.dsh.portable.profilePackages) {
   if (!local.has(name)) throw new Error(`profile package is missing: ${name}`)
   bundle.deps.set(name, realpathSync(local.get(name)))
@@ -110,7 +119,7 @@ const visible = (node, name) => { for (let at = node; at !== undefined; at = at.
 const queue = [app]
 for (let node = queue.shift(); node !== undefined; node = queue.shift()) {
   for (const [name, dir] of node.info.deps) {
-    const child = info(dir)
+    const child = await info(dir)
     const seen = visible(node, name)
     if (seen?.info.id === child.id) continue
     const holder = seen === undefined ? app : node
@@ -130,7 +139,7 @@ function keep(source, pkg, base) {
   if (stat.isDirectory()) {
     if (SKIP_DIRS.has(name) && (path.length === 1 || name === 'node_modules')) return false
     if (inWorkspace(base) && path.length === 1 && name === 'src') return false
-    if (pkg === 'node-pty' && path[0] === 'prebuilds' && path.length === 2) return name === target
+    if (pkg === 'node-pty' && path[0] === 'prebuilds' && path.length === 2) return values.target.includes(name)
     if (pkg === 'node-pty' && path.length === 1) return ['lib', 'prebuilds'].includes(name)
     return true
   }
@@ -164,5 +173,15 @@ const measure = (dir) => {
   }
 }
 measure(join(out, 'app'))
+const needed = targets.flatMap(({ name, os }) => [
+  `@vscode/ripgrep-${name}/bin/rg${os === 'win32' ? '.exe' : ''}`,
+  `@koromix/koffi-${name}/package.json`,
+  `@img/sharp-${name}/package.json`,
+  `node-pty/prebuilds/${name}`,
+  // Windows locks files without an addon.
+  ...os === 'win32' ? [] : [`@deepseek-ai/node-addon-system-${name}/bin/${os === 'linux' ? 'glibc/' : ''}system.node`],
+])
+const absent = needed.filter(path => !existsSync(join(out, 'app/node_modules', path)))
+if (absent.length > 0) throw new Error(`native parts are missing:\n  ${absent.join('\n  ')}`)
 if (links > 0) throw new Error(`${links} symlinks in the package`)
-console.log(`${target}: ${count} packages, ${files} files, ${(bytes / 1e6).toFixed(0)} MB, no links`)
+console.log(`${values.target.join(' ')}: ${count} packages, ${files} files, ${(bytes / 1e6).toFixed(0)} MB, no links`)
