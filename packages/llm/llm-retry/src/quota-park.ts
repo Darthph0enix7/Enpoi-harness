@@ -27,6 +27,12 @@ export const name = 'quota-park'
 /** Required host services. */
 export const inject = ['agents']
 
+/** Shortest first in-line wait of a step; it doubles with every further wait. */
+const INLINE_WAIT_FLOOR_MS = 1_000
+
+/** Where the growing in-line wait stops growing. */
+const INLINE_WAIT_FLOOR_MAX_MS = 30_000
+
 /** Runtime schema for the `quota` settings namespace. */
 export interface Config {
   /** Largest reset delay that parks; a farther reset stays a normal error (default 12 h). */
@@ -388,8 +394,17 @@ function failureHint(
   return undefined
 }
 
-/** Attempt-failed records appended after the step opened for this failed request. */
-function stepAttemptFailures(session: Session, step: number): readonly Record<string, unknown>[] {
+/** One member's failed attempt and when it was recorded. */
+interface StepAttemptFailure {
+  readonly time: number
+  readonly data: Record<string, unknown>
+}
+
+/**
+ * The newest failed attempt of each member since the step opened. One step can
+ * run many rounds over a group, so an older answer of a member is superseded.
+ */
+function stepAttemptFailures(session: Session, step: number): readonly StepAttemptFailure[] {
   const events = session.snapshotEvents()
   let stepStart = -1
   for (let index = events.length - 1; index >= 0; index -= 1) {
@@ -400,13 +415,14 @@ function stepAttemptFailures(session: Session, step: number): readonly Record<st
     }
   }
   if (stepStart < 0) return []
-  const records: Record<string, unknown>[] = []
+  const records = new Map<string, StepAttemptFailure>()
   for (const event of events) {
     if (event.seq < stepStart) continue
     if (event.type !== 'llm/attempt-failed') continue
-    records.push(event.data as unknown as Record<string, unknown>)
+    const data = event.data as unknown as Record<string, unknown>
+    records.set(JSON.stringify([data['provider'], data['model']]), { time: event.time, data })
   }
-  return records
+  return [...records.values()]
 }
 
 /**
@@ -428,16 +444,18 @@ function resolveParkWindow(
   const routeModel = routeName(route.model) ?? routeName(failure.model) ?? ''
   const windowMinutes = failureWindowMinutes(failure)
   const attempts = stepAttemptFailures(session, step)
-  const recoverable = attempts.filter(record => !isUnrecoverableRouteFailure({
-    code: String(record['code'] ?? ''),
-    message: String(record['message'] ?? ''),
+  const recoverable = attempts.filter(({ data }) => !isUnrecoverableRouteFailure({
+    code: String(data['code'] ?? ''),
+    message: String(data['message'] ?? ''),
   }))
-  const members = recoverable.map((record) => {
+  const members = recoverable.map(({ time, data: record }) => {
     const provider = routeName(record['provider']) ?? routeProvider
     const model = routeName(record['model']) ?? routeModel
     const recordedDelay = typeof record['providerRetryAfterMs'] === 'number' ? record['providerRetryAfterMs'] : undefined
     const learned = recordedDelay === undefined ? lookup?.(provider, model) : undefined
-    const delayMs = recordedDelay ?? (learned !== undefined && learned > now ? learned - now : undefined)
+    // A recorded delay counts from its own answer. One that already ran out means the member is worth a try now.
+    const remaining = recordedDelay === undefined || recordedDelay <= 0 ? recordedDelay : Math.max(1, time + recordedDelay - now)
+    const delayMs = remaining ?? (learned !== undefined && learned > now ? learned - now : undefined)
     const source = typeof record['providerRetryAfterSource'] === 'string'
       ? record['providerRetryAfterSource']
       : learned !== undefined && learned > now ? 'route-failure-reset' : undefined
@@ -605,8 +623,8 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     return Number.isFinite(minutes) && minutes >= 0 ? minutes * 60_000 : 10 * 60_000
   }
 
-  /** First in-line wait of each Agent's current step; a new step starts over. */
-  const inlineWaits = new WeakMap<Agent, { readonly turn: number; readonly step: number; readonly since: number }>()
+  /** In-line waits of each Agent's current step; a new step starts over. */
+  const inlineWaits = new WeakMap<Agent, { readonly turn: number; readonly step: number; readonly since: number; readonly count: number }>()
 
   const parentNoticeDelayMs = (): number => {
     const seconds = Number(field(config.parentNoticeDelaySeconds))
@@ -877,9 +895,10 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
     const { agent, turn, step, failure, signal } = payload
     if (signal.aborted) return next()
     const route = { provider: payload.provider, model: payload.model }
-    const window = resolveParkWindow(agent.session, failure, step, now(), route, resetLookup)
+    const at = now()
+    const window = resolveParkWindow(agent.session, failure, step, at, route, resetLookup)
     if (window === undefined) return next()
-    const resetDelay = window.resetAt - now()
+    const resetDelay = window.resetAt - at
     if (!Number.isFinite(resetDelay) || resetDelay <= 0) return next()
     if (resetDelay > maxDelayMs()) return next()
     // A reset shorter than the minimum park duration is not worth a durable
@@ -888,10 +907,12 @@ export function apply(ctx: Context, config: Config, internals: QuotaParkInternal
       // A short reset is often the pool's own default cooldown, so it can
       // repeat forever while the provider stays limited.
       const previous = inlineWaits.get(agent)
-      const wait = previous?.turn === turn && previous.step === step ? previous : { turn, step, since: now() }
-      inlineWaits.set(agent, wait)
-      if (now() - wait.since >= inlineWaitMaxMs()) return next()
-      return startInlineWait(signal, resetDelay)
+      const wait = previous?.turn === turn && previous.step === step ? previous : { turn, step, since: at, count: 0 }
+      inlineWaits.set(agent, { ...wait, count: wait.count + 1 })
+      if (at - wait.since >= inlineWaitMaxMs()) return next()
+      // Every retry asks the whole group again, so repeated short resets must not turn into a request storm.
+      const floor = Math.min(INLINE_WAIT_FLOOR_MS * 2 ** Math.min(wait.count, 16), INLINE_WAIT_FLOOR_MAX_MS)
+      return startInlineWait(signal, Math.max(resetDelay, floor))
     }
     return startPark(agent, turn, step, signal, window)
   }

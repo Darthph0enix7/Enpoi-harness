@@ -785,6 +785,82 @@ describe('quota-park', () => {
     h.cleanup()
   })
 
+  it('uses the newest failure of each member instead of an old short reset from the same step', async () => {
+    const h = harness()
+    const controller = new AbortController()
+    const session = fakeSession('root')
+    const agent = fakeAgent('root', session, controller)
+    const next = vi.fn(async () => undefined)
+    const attempt = (extra: Record<string, unknown> = {}): void => {
+      session.append('llm/attempt-failed', {
+        provider: 'kilo', model: 'one', code: 'RATE_LIMIT', message: 'limited', chain: 'free', link: 1,
+        next: { provider: 'kilo', model: 'two' }, ...extra,
+      }, { ignorable: true })
+    }
+    session.append('step/start', { turn: 2, step: 3 })
+    attempt({ providerRetryAfterMs: 1_000, providerRetryAfterSource: 'retry-after' })
+    await vi.advanceTimersByTimeAsync(20_000)
+    // The provider now limits every member and names no reset; only the local cooldown is known.
+    attempt()
+    for (const model of ['one', 'two']) {
+      h.ctx.emit('llm/route-failure', {
+        provider: 'kilo', model, category: 'rate_limit', code: 'RATE_LIMIT', resetAt: Date.now() + 50_000,
+      } as never)
+    }
+    let settled = false
+    const pending = h.requestError(payload(agent, controller, failure({
+      code: 'MODEL_CHAIN_EXHAUSTED', message: 'model chain "free" failed', provider: 'kilo', model: 'two',
+    }), { provider: 'kilo', model: 'two' }), next).finally(() => { settled = true })
+    await vi.advanceTimersByTimeAsync(49_000)
+    expect(settled).toBe(false)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(pending).resolves.toEqual({ kind: 'retry', sameRoute: true })
+    expect(next).not.toHaveBeenCalled()
+    h.cleanup()
+  })
+
+  it('waits longer each time when one step keeps meeting very short resets', async () => {
+    const h = harness()
+    const controller = new AbortController()
+    const agent = fakeAgent('root', fakeSession('root'), controller)
+    const next = vi.fn(async () => undefined)
+    const limited = failure({ providerRetryAfterMs: 1_000, providerRetryAfterSource: 'retry-after' })
+    const waits: number[] = []
+    for (let round = 0; round < 7; round += 1) {
+      const started = Date.now()
+      let ended: number | undefined
+      const pending = h.requestError(payload(agent, controller, limited), next).then(() => { ended = Date.now() })
+      while (ended === undefined) await vi.advanceTimersByTimeAsync(500)
+      await pending
+      waits.push(Math.round((ended - started) / 1_000))
+    }
+    expect(waits).toEqual([1, 2, 4, 8, 16, 30, 30])
+    expect(next).not.toHaveBeenCalled()
+    h.cleanup()
+  })
+
+  it('retries soon when the only known reset of a member already passed during the round', async () => {
+    const h = harness()
+    const controller = new AbortController()
+    const session = fakeSession('root')
+    const agent = fakeAgent('root', session, controller)
+    session.append('step/start', { turn: 2, step: 3 })
+    session.append('llm/attempt-failed', {
+      provider: 'kilo', model: 'one', code: 'RATE_LIMIT', message: 'limited', chain: 'free', link: 1,
+      next: { provider: 'kilo', model: 'two' }, providerRetryAfterMs: 1_000, providerRetryAfterSource: 'retry-after',
+    }, { ignorable: true })
+    await vi.advanceTimersByTimeAsync(5_000)
+    const next = vi.fn(async () => undefined)
+    const pending = h.requestError(payload(agent, controller, failure({
+      code: 'MODEL_CHAIN_EXHAUSTED', message: 'model chain "free" failed', provider: 'kilo', model: 'two',
+      providerRetryAfterMs: 40_000, providerRetryAfterSource: 'retry-after',
+    }), { provider: 'kilo', model: 'two' }), next)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await expect(pending).resolves.toEqual({ kind: 'retry', sameRoute: true })
+    expect(next).not.toHaveBeenCalled()
+    h.cleanup()
+  })
+
   it('stops waiting in-line once one step has waited for the configured maximum', async () => {
     const h = harness()
     const controller = new AbortController()
