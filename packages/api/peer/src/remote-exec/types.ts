@@ -322,7 +322,7 @@ export interface PeerExecApprovalRequest {
 }
 
 /** Closed outcome of one target-local approval ask. */
-export type PeerExecApprovalDecision = 'allowed-once' | 'rejected' | 'unavailable'
+export type PeerExecApprovalDecision = 'allowed-once' | 'rejected' | 'unavailable' | 'too-large'
 
 /** Target-local human approval seam. Missing/unavailable fails closed. */
 export interface PeerExecApprovalSeam {

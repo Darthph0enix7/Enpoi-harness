@@ -99,11 +99,12 @@ export function resolveWithinRoots(candidate: string, roots: readonly string[], 
  * @param roots - absolute roots.
  * @returns true when the path is inside any root.
  */
-export function isWithinAny(candidate: string, roots: readonly string[]): boolean {
+export function isWithinAny(candidate: string, roots: readonly string[], caseInsensitive = false): boolean {
   if (roots.length === 0) return false
   const absolute = resolve(candidate)
+  const fold = (value: string): string => caseInsensitive ? value.toLowerCase() : value
   for (const root of roots) {
-    const rel = relative(resolve(root), absolute)
+    const rel = relative(fold(resolve(root)), fold(absolute))
     if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) return true
   }
   return false
@@ -302,7 +303,7 @@ export async function realpathWithinRoots(candidate: string, roots: readonly str
  * ancestor, realpath it, then re-append the missing tail. This is what makes a
  * create still safe when the file does not exist.
  */
-async function realpathOfNearest(
+export async function realpathOfNearest(
   path: string,
   realpath: (path: string) => Promise<string>,
 ): Promise<string> {

@@ -25,8 +25,8 @@ import { authenticateExecCaller } from './auth.ts'
 import { ExecAuditLog, type ExecAuditEntry } from './audit.ts'
 import { fsGlob, fsGrep, fsList, fsRead, fsStat, fsWrite } from './fs.ts'
 import {
-  classifyDangerousCommand, commandToolName, isWithinAny, realpathWithinRoots, resolveExecPolicy, toolAllowed,
-  type ResolvedExecPolicy,
+  classifyDangerousCommand, commandToolName, isWithinAny, realpathOfNearest, realpathWithinRoots, resolveExecPolicy,
+  toolAllowed, type ResolvedExecPolicy,
 } from './policy.ts'
 import { execShell, runCommand } from './run.ts'
 import { readSysinfo } from './sysinfo.ts'
@@ -241,6 +241,10 @@ export class PeerExecService extends TypertRemoteService {
         this.auditDenied(caller, current, { kind: 'exec', command, cwd, reason: 'execution turned off while waiting' })
         throw execForbidden('exec-off', 'native execution is off for this pair')
       }
+      if (decision === 'too-large') {
+        this.auditDenied(caller, policy, { kind: 'exec', command, cwd, reason: 'approval request too large' })
+        throw execForbidden('approval-too-large', 'the command is too long to show for approval')
+      }
       if (decision === 'rejected') {
         this.auditDenied(caller, policy, { kind: 'exec', command, cwd, reason: 'approval rejected' })
         throw execForbidden('exec-denied', 'the target device rejected the command')
@@ -333,7 +337,8 @@ export class PeerExecService extends TypertRemoteService {
     const record = requireRequest(request, 'fsRead')
     const { policy } = this.authorize(optionalAlias(record))
     this.assertNotOff(policy)
-    const path = await this.resolvePath(record.path, policy)
+    const denyPaths = await this.realDenyPaths(policy)
+    const path = await this.resolvePath(record.path, policy, denyPaths)
     const offset = typeof record.offset === 'number' ? record.offset : undefined
     const limit = typeof record.limit === 'number' ? record.limit : undefined
     const encoding = record.encoding === 'base64' ? 'base64' : 'utf8'
@@ -356,7 +361,8 @@ export class PeerExecService extends TypertRemoteService {
     const record = requireRequest(request, 'fsWrite')
     const { caller, policy } = this.authorize(optionalAlias(record))
     if (policy.mode === 'off') throw execForbidden('exec-off', 'native execution is off for this pair')
-    const path = await this.resolvePath(record.path, policy)
+    const denyPaths = await this.realDenyPaths(policy)
+    const path = await this.resolvePath(record.path, policy, denyPaths)
     if (policy.mode === 'ask') {
       const pairingSignal = this.pairings.ephemeralExecSignal(caller.alias)
       const askSignal = pairingSignal === undefined
@@ -370,6 +376,10 @@ export class PeerExecService extends TypertRemoteService {
         this.auditDenied(caller, current, { kind: 'write', path, reason: 'execution turned off while waiting' })
         throw execForbidden('exec-off', 'native execution is off for this pair')
       }
+      if (decision === 'too-large') {
+        this.auditDenied(caller, policy, { kind: 'write', path, reason: 'approval request too large' })
+        throw execForbidden('approval-too-large', 'the path is too long to show for approval')
+      }
       if (decision !== 'allowed-once') {
         this.auditDenied(caller, policy, { kind: 'write', path, reason: decision === 'rejected' ? 'approval rejected' : 'approval unavailable' })
         throw decision === 'rejected'
@@ -377,6 +387,7 @@ export class PeerExecService extends TypertRemoteService {
           : execForbidden('approval-unavailable', 'no approval answerer is available on the target device')
       }
     }
+    this.assertExecLive(caller.alias)
     const content = typeof record.content === 'string' ? record.content : undefined
     const base64 = typeof record.base64 === 'string' ? record.base64 : undefined
     if ((content === undefined) === (base64 === undefined)) {
@@ -407,11 +418,12 @@ export class PeerExecService extends TypertRemoteService {
     const record = requireRequest(request, 'fsList')
     const { policy } = this.authorize(optionalAlias(record))
     this.assertNotOff(policy)
-    const path = await this.resolvePath(record.path, policy)
+    const denyPaths = await this.realDenyPaths(policy)
+    const path = await this.resolvePath(record.path, policy, denyPaths)
     return fsList(path, {
       ...(typeof record.limit === 'number' ? { limit: record.limit } : {}),
       ...(typeof record.includeHidden === 'boolean' ? { includeHidden: record.includeHidden } : {}),
-      ...(policy.denyPaths.length === 0 ? {} : { excludePaths: policy.denyPaths }),
+      ...(denyPaths.length === 0 ? {} : { excludePaths: denyPaths }),
     })
   }
 
@@ -426,7 +438,8 @@ export class PeerExecService extends TypertRemoteService {
     const record = requireRequest(request, 'fsStat')
     const { policy } = this.authorize(optionalAlias(record))
     this.assertNotOff(policy)
-    return fsStat(await this.resolvePath(record.path, policy))
+    const denyPaths = await this.realDenyPaths(policy)
+    return fsStat(await this.resolvePath(record.path, policy, denyPaths))
   }
 
   /**
@@ -442,8 +455,9 @@ export class PeerExecService extends TypertRemoteService {
     this.assertNotOff(policy)
     const pattern = typeof record.pattern === 'string' ? record.pattern : ''
     if (pattern === '') throw new RemoteError('gateway/bad-request', 'pattern must be a non-empty string', {})
-    const cwd = await this.resolvePath(typeof record.cwd === 'string' ? record.cwd : (policy.workspaceRoots[0] ?? this.home), policy)
-    return fsGlob(cwd, pattern, typeof record.limit === 'number' ? record.limit : 500, policy.denyPaths)
+    const denyPaths = await this.realDenyPaths(policy)
+    const cwd = await this.resolvePath(typeof record.cwd === 'string' ? record.cwd : (policy.workspaceRoots[0] ?? this.home), policy, denyPaths)
+    return fsGlob(cwd, pattern, typeof record.limit === 'number' ? record.limit : 500, denyPaths)
   }
 
   /**
@@ -459,14 +473,15 @@ export class PeerExecService extends TypertRemoteService {
     this.assertNotOff(policy)
     const pattern = typeof record.pattern === 'string' ? record.pattern : ''
     if (pattern === '') throw new RemoteError('gateway/bad-request', 'pattern must be a non-empty string', {})
-    const cwd = await this.resolvePath(typeof record.cwd === 'string' ? record.cwd : (policy.workspaceRoots[0] ?? this.home), policy)
+    const denyPaths = await this.realDenyPaths(policy)
+    const cwd = await this.resolvePath(typeof record.cwd === 'string' ? record.cwd : (policy.workspaceRoots[0] ?? this.home), policy, denyPaths)
     return fsGrep(cwd, {
       pattern,
       ...(typeof record.glob === 'string' ? { glob: record.glob } : {}),
       ignoreCase: record.ignoreCase === true,
       fixed: record.fixed === true,
       limit: typeof record.limit === 'number' ? record.limit : 200,
-      ...(policy.denyPaths.length === 0 ? {} : { excludePaths: policy.denyPaths }),
+      ...(denyPaths.length === 0 ? {} : { excludePaths: denyPaths }),
     })
   }
 
@@ -489,12 +504,12 @@ export class PeerExecService extends TypertRemoteService {
     return { caller, policy: resolveExecPolicy(pairing.exec, this.home) }
   }
 
-  private async resolvePath(candidate: unknown, policy: ResolvedExecPolicy): Promise<string> {
+  private async resolvePath(candidate: unknown, policy: ResolvedExecPolicy, denyPaths: readonly string[]): Promise<string> {
     try {
       // Real-path containment: a symlink inside a root must not escape it, and
       // a create target that does not exist is checked at its nearest ancestor.
       const resolved = await realpathWithinRoots(typeof candidate === 'string' ? candidate : '', policy.workspaceRoots)
-      if (isWithinAny(resolved, policy.denyPaths)) {
+      if (isWithinAny(resolved, denyPaths, true)) {
         throw new Error(`path ${JSON.stringify(resolved)} is protected and cannot be reached through peer.exec.fs*`)
       }
       return resolved
@@ -503,8 +518,25 @@ export class PeerExecService extends TypertRemoteService {
     }
   }
 
+  /** Resolve protected roots to real paths so a link cannot hide the protected folder. */
+  private async realDenyPaths(policy: ResolvedExecPolicy): Promise<readonly string[]> {
+    if (policy.denyPaths.length === 0) return []
+    const fs = await import('node:fs/promises')
+    const out: string[] = []
+    for (const deny of policy.denyPaths) {
+      try { out.push(await fs.realpath(deny)) } catch { out.push(await realpathOfNearest(deny, fs.realpath)) }
+    }
+    return out
+  }
+
   private assertNotOff(policy: ResolvedExecPolicy): void {
     if (policy.mode === 'off') throw execForbidden('exec-off', 'native execution is off for this pair')
+  }
+
+  private assertExecLive(alias: string): void {
+    if (this.pairings.ephemeralExecSignal(alias)?.aborted === true) {
+      throw execForbidden('exec-off', 'native execution is off for this pair')
+    }
   }
 
   private assertRemoteAllowed(): void {

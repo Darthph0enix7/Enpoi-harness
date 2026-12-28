@@ -901,10 +901,6 @@ export class PeerService extends TypertRemoteService {
       ...(localDeviceName === undefined ? {} : { localDeviceName }),
     })
     this.registry.install()
-    ctx.effect(() => this.pairings.onEphemeralRemoved((alias, pairing) => {
-      const sessionId = pairing.sessionId ?? this.pairings.current().bindings[alias]?.sessionId
-      if (sessionId !== undefined) this.registry.cancelForSession(sessionId)
-    }), 'peer-api: ephemeral pairing removal')
     // Native remote execution (Mode A) is a separate host surface that rides
     // this plugin's fiber and shares the same pairing store and credential
     // context. It is skipped if another mount already provided it.

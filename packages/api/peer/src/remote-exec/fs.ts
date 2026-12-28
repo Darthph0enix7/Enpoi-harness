@@ -111,7 +111,7 @@ export async function fsList(
   for (const dirent of dirents) {
     if (!includeHidden && dirent.name.startsWith('.')) continue
     const entryPath = join(path, dirent.name)
-    if (options.excludePaths !== undefined && isWithinAny(entryPath, options.excludePaths)) continue
+    if (options.excludePaths !== undefined && isWithinAny(entryPath, options.excludePaths, true)) continue
     if (entries.length >= limit) { truncated = true; break }
     const type = dirent.isSymbolicLink() ? 'symlink' : dirent.isDirectory() ? 'dir' : dirent.isFile() ? 'file' : 'other'
     let size: number | undefined
@@ -207,7 +207,7 @@ async function walkGlob(
       scanned += 1
       if (scanned > GLOB_MAX_ENTRIES) { truncated = true; break }
       const full = join(dir, dirent.name)
-      if (excludePaths.length > 0 && isWithinAny(full, excludePaths)) continue
+      if (excludePaths.length > 0 && isWithinAny(full, excludePaths, true)) continue
       const rel = relative(root, full).split(sep).join('/')
       const depth = rel.split('/').length
       if (dirent.isDirectory()) {
@@ -358,7 +358,7 @@ async function jsGrep(
     }
     for (const dirent of dirents) {
       const full = join(dir, dirent.name)
-      if (options.excludePaths !== undefined && isWithinAny(full, options.excludePaths)) continue
+      if (options.excludePaths !== undefined && isWithinAny(full, options.excludePaths, true)) continue
       if (dirent.isDirectory()) {
         if (dirent.name !== 'node_modules' && dirent.name !== '.git') stack.push(full)
         continue

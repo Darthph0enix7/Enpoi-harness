@@ -4,7 +4,7 @@
  * page approval seam, and the running-command count.
  */
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -163,5 +163,87 @@ describe('ephemeral pairing native execution', () => {
     // Off refuses every native call.
     await expect(auth(() => service.fsRead({ path: join(root, 'x') }))).rejects.toMatchObject({ code: 'peer/forbidden', details: { reason: 'exec-off' } })
     expect(() => auth(() => service.sysinfo())).toThrow(expect.objectContaining({ code: 'peer/forbidden' }) as Error)
+  })
+})
+
+
+describe('review: ephemeral pairing', () => {
+  it('1: a command started before a mode change still ends when access ends', async () => {
+    const root = tempRoot()
+    const { pairings, service, dispose } = mount(root)
+    const frames: PeerExecStreamItem[] = []
+    const stop = new AbortController()
+    const run = auth(async () => { for await (const f of service.run({ command: 'sleep 20' }, stop.signal)) frames.push(f) })
+    await expect.poll(() => frames.some(f => f.type === 'started'), { timeout: 3000 }).toBe(true)
+    pairings.updateEphemeralPairing('owner', { exec: { mode: 'ask', workspaceRoots: [root] } })
+    pairings.resetEphemeralExec('owner')
+    dispose()
+    const ended = await Promise.race([run.then(() => 'ended'), new Promise((r) => { setTimeout(() => { r('still running') }, 4000) })])
+    stop.abort()
+    await run
+    expect(ended).toBe('ended')
+  }, 15000)
+
+  it('2: a command is never started once access has ended', async () => {
+    const root = tempRoot()
+    const { service, dispose } = mount(root)
+    const frames: PeerExecStreamItem[] = []
+    const run = auth(async () => { for await (const f of service.run({ command: 'printf hi' }, new AbortController().signal)) frames.push(f) })
+    dispose()
+    await run.catch(() => undefined)
+    expect(frames.some(f => f.type === 'started')).toBe(false)
+  })
+
+  it('3: the data folder stays protected when its configured path goes through a link', async () => {
+    const root = tempRoot()
+    mkdirSync(join(root, 'real', 'protected'), { recursive: true })
+    writeFileSync(join(root, 'real', 'protected', 'secret.txt'), 'secret')
+    symlinkSync(join(root, 'real'), join(root, 'link'))
+    const { service } = mount(root, { denyPaths: [join(root, 'link', 'protected')] })
+    await expect(auth(() => service.fsRead({ path: join(root, 'real', 'protected', 'secret.txt') }))).rejects.toMatchObject({ code: 'peer/forbidden' })
+  })
+})
+
+
+describe('review: protected data folder and write gap', () => {
+  it('protects the whole data folder (key.json beside home) across read, write, stat, list, glob, and grep', async () => {
+    const root = tempRoot()
+    const data = join(root, 'data')
+    mkdirSync(join(data, 'home'), { recursive: true })
+    writeFileSync(join(data, 'key.json'), '{"key":"secret"}')
+    writeFileSync(join(data, 'home', 'chat.json'), 'needle chat')
+    writeFileSync(join(root, 'visible.txt'), 'needle visible')
+    const { service } = mount(root, { denyPaths: [data] })
+    await expect(auth(() => service.fsRead({ path: join(data, 'key.json') }))).rejects.toMatchObject({ code: 'peer/forbidden' })
+    await expect(auth(() => service.fsWrite({ path: join(data, 'key.json'), content: 'x' }))).rejects.toMatchObject({ code: 'peer/forbidden' })
+    await expect(auth(() => service.fsStat({ path: join(data, 'key.json') }))).rejects.toMatchObject({ code: 'peer/forbidden' })
+    const listed = await auth(() => service.fsList({ path: root }))
+    expect(listed.entries.map(entry => entry.name)).not.toContain('data')
+    const globbed = await auth(() => service.fsGlob({ cwd: root, pattern: '**/*.json' }))
+    expect(globbed.matches.some(match => match.includes('data'))).toBe(false)
+    const grepped = await auth(() => service.fsGrep({ cwd: root, pattern: 'needle' }))
+    expect(grepped.matches.some(match => match.path.includes('data'))).toBe(false)
+    expect(grepped.matches.some(match => match.path.includes('visible.txt'))).toBe(true)
+  })
+
+  it('compares protected paths case-insensitively', async () => {
+    const root = tempRoot()
+    const data = join(root, 'data')
+    mkdirSync(join(data, 'home'), { recursive: true })
+    writeFileSync(join(data, 'home', 'secret.txt'), 'secret')
+    symlinkSync(data, join(root, 'DATA'))
+    const { service } = mount(root, { denyPaths: [data] })
+    await expect(auth(() => service.fsRead({ path: join(root, 'DATA', 'HOME', 'secret.txt') }))).rejects.toMatchObject({ code: 'peer/forbidden' })
+    const listed = await auth(() => service.fsList({ path: root }))
+    expect(listed.entries.map(entry => entry.name)).not.toContain('DATA')
+  })
+
+  it('refuses fsWrite when access ended before the write', async () => {
+    const root = tempRoot()
+    const { pairings, service } = mount(root)
+    pairings.abortEphemeralExec('owner')
+    await expect(auth(() => service.fsWrite({ path: join(root, 'written.txt'), content: 'x' })))
+      .rejects.toMatchObject({ code: 'peer/forbidden', details: { reason: 'exec-off' } })
+    expect(existsSync(join(root, 'written.txt'))).toBe(false)
   })
 })

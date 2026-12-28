@@ -653,7 +653,9 @@ export class PeerPairingsStore {
    */
   resetEphemeralExec(alias: string): void {
     const entry = this.ephemeral.get(alias)
-    if (entry !== undefined) entry.execAbort = new AbortController()
+    // Keep the live controller while a command still runs on its signal; only
+    // an already-aborted controller is replaced for new calls.
+    if (entry !== undefined && entry.execAbort.signal.aborted) entry.execAbort = new AbortController()
   }
 
   /**
