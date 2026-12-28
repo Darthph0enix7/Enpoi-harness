@@ -8,7 +8,8 @@ import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type {
-  GrantView, PendingRequestView, StickAccessStatusView, StickAccessStickStateView, StickView,
+  GrantView, PendingExecApprovalView, PendingRequestView, StickAccessStatusView, StickAccessStickStateView,
+  StickApprovalAnswerView, StickView,
 } from '@deepseek-ai/dsh-api-stick-access/types'
 import type { ModelPermissionView, OfferableModelView } from '@deepseek-ai/dsh-llm-shared/types'
 import { StickAccessController, type LlmSharedApi, type StickAccessApi } from '../src/client/stick-access-controller.ts'
@@ -16,6 +17,7 @@ import { StickAccessDevices } from '../src/client/StickAccessDevices.tsx'
 import { StickAccessPendingToast } from '../src/client/StickAccessPendingToast.tsx'
 import { StickAccessStickController, type StickAccessStickApi } from '../src/client/stick-access-stick-controller.ts'
 import { StickAccessStickSection } from '../src/client/StickAccessStickSection.tsx'
+import { StickAccessApprovalOverlay } from '../src/client/StickAccessApprovalOverlay.tsx'
 import { en, zh } from '../src/client/stick-access-locales.ts'
 
 afterEach(cleanup)
@@ -39,6 +41,7 @@ const pending: PendingRequestView = {
 const grant: GrantView = {
   grantId: 'grant-1', stickId: 'stick-1', stickName: 'Stick One', pcName: 'Approved PC', system: 'windows 11', user: 'sam', machineId: 'machine-a', ownerDeviceId: 'owner-1',
   scope: 'access', devices: ['owner-1'], models: [], issuedAt: 1_700_000_000_000, expiresAt: null,
+  online: true, targetName: 'usb-stick',
 }
 
 function ownerApi(overrides: Partial<StickAccessApi> = {}): StickAccessApi {
@@ -173,6 +176,17 @@ describe('owner USB sticks section', () => {
     fireEvent.click(screen.getByRole('button', { name: en.relaySave }))
     await waitFor(() => { expect(setRelayUrl).toHaveBeenCalledWith('wss://new.example') })
   })
+
+  it('shows whether the approved PC is connected and its copyable task target', async () => {
+    const { controller } = await ownerView(ownerApi())
+    fireEvent.click(await screen.findByRole('button', { name: /Stick One/ }))
+    expect(screen.getByText(en.grantOnline)).toBeTruthy()
+    expect(screen.getByText('usb-stick')).toBeTruthy()
+    expect(screen.getByText(en.grantUseHint.replace('{name}', 'usb-stick'))).toBeTruthy()
+    expect(screen.getByRole('button', { name: en.grantCopyTarget })).toBeTruthy()
+    act(() => { controller.consumeEvent({ type: 'target-state', stickId: 'stick-1', online: false, targetName: 'usb-stick' }) })
+    await waitFor(() => { expect(screen.getByText(en.grantOffline)).toBeTruthy() })
+  })
 })
 
 describe('owner model permissions', () => {
@@ -264,6 +278,7 @@ describe('a Host without the service', () => {
     const { container } = render(<>
       <StickAccessDevices {...ownerActions} t={t} useStickAccess={bindSnapshotSelector(ownerHooks.stickAccess)} />
       <StickAccessStickSection {...stickActions} t={t} useStickAccessStick={bindSnapshotSelector(stickHooks.stickAccessStick)} />
+      <StickAccessApprovalOverlay {...stickActions} t={t} useStickAccessStick={bindSnapshotSelector(stickHooks.stickAccessStick)} />
     </>)
     expect(container.innerHTML).toBe('')
   })
@@ -298,6 +313,7 @@ describe('stick USB section', () => {
   function stickApi(overrides: Partial<StickAccessStickApi> = {}): StickAccessStickApi {
     const view: StickAccessStickStateView = {
       hasInvite: true, state: 'waiting', code: 'ABCD-EFGH', card: 'enpoi-stick:v1:card', ownerName: 'Owner', relayUrl: 'wss://relay.example',
+      mode: 'allow', runningCommands: 0, pendingApprovals: 0,
     }
     const disconnected: StickAccessStickStateView = { ...view, hasInvite: false, state: 'disconnected' }
     return {
@@ -306,13 +322,23 @@ describe('stick USB section', () => {
       importInvite: vi.fn(async () => ok(view)),
       askAgain: vi.fn(async () => ok(view)),
       disconnect: vi.fn(async () => ok(disconnected)),
+      setMode: vi.fn(async (mode: 'allow' | 'ask' | 'off') => ok({ ...view, mode })),
+      stop: vi.fn(async () => ok(disconnected)),
+      listApprovals: vi.fn(async () => ok([])),
+      answerApproval: vi.fn(async (request: { askId: string }) => ok({ accepted: true, askId: request.askId })),
       ...overrides,
     }
   }
 
   it('shows the card, invite field, state, code, ask again, and disconnect', async () => {
-    const waitingView: StickAccessStickStateView = { hasInvite: true, state: 'waiting', code: 'ABCD-EFGH', card: 'enpoi-stick:v1:card' }
-    const disconnectedView: StickAccessStickStateView = { hasInvite: false, state: 'disconnected', card: 'enpoi-stick:v1:card' }
+    const waitingView: StickAccessStickStateView = {
+      hasInvite: true, state: 'waiting', code: 'ABCD-EFGH', card: 'enpoi-stick:v1:card',
+      mode: 'allow', runningCommands: 0, pendingApprovals: 0,
+    }
+    const disconnectedView: StickAccessStickStateView = {
+      hasInvite: false, state: 'disconnected', card: 'enpoi-stick:v1:card',
+      mode: 'allow', runningCommands: 0, pendingApprovals: 0,
+    }
     const importInvite = vi.fn(async () => ok(waitingView))
     const askAgain = vi.fn(async () => ok(waitingView))
     const disconnect = vi.fn(async () => ok(disconnectedView))
@@ -340,5 +366,223 @@ describe('stick USB section', () => {
     await waitFor(() => { expect(askAgain).toHaveBeenCalled() })
     fireEvent.click(screen.getByRole('button', { name: en.stickDisconnect }))
     await waitFor(() => { expect(disconnect).toHaveBeenCalled() })
+  })
+
+  function stickView(overrides: Partial<StickAccessStickStateView> = {}): StickAccessStickStateView {
+    return {
+      hasInvite: true, state: 'approved', card: 'enpoi-stick:v1:card', ownerName: 'Owner', relayUrl: 'wss://relay.example',
+      connectedDevice: 'Owner PC', mode: 'allow', runningCommands: 0, pendingApprovals: 0,
+      ...overrides,
+    }
+  }
+
+  async function stickSectionView(api: StickAccessStickApi) {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const locale = localeFor(ctx)
+    const controller = new StickAccessStickController(api)
+    await controller.load()
+    const { hooks, ...actions } = controller.inject()
+    const props = { ...actions, useStickAccessStick: bindSnapshotSelector(hooks.stickAccessStick), t: locale.bind('stickAccess') } as ComponentProps<typeof StickAccessStickSection>
+    render(<StickAccessStickSection {...props} />)
+    return { api, controller, props, locale }
+  }
+
+  async function stickOverlayView(api: StickAccessStickApi) {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const locale = localeFor(ctx)
+    const controller = new StickAccessStickController(api)
+    await controller.load()
+    const { hooks, ...actions } = controller.inject()
+    const props = { ...actions, useStickAccessStick: bindSnapshotSelector(hooks.stickAccessStick), t: locale.bind('stickAccess') } as ComponentProps<typeof StickAccessApprovalOverlay>
+    render(<StickAccessApprovalOverlay {...props} />)
+    return { api, controller, props, locale }
+  }
+
+  it('changes the remote-use mode and shows a failure notice', async () => {
+    const setMode = vi.fn(async (mode: 'allow' | 'ask' | 'off') => ok(stickView({ mode })))
+    const api = stickApi({ state: vi.fn(async () => ok(stickView({ mode: 'allow' }))), setMode })
+    await stickSectionView(api)
+    expect(await screen.findByText(en.stickConnectedDevice.replace('{name}', 'Owner PC'))).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: en.stickModeAsk }))
+    await waitFor(() => { expect(setMode).toHaveBeenCalledWith('ask') })
+    expect(screen.getByRole('tab', { name: en.stickModeAsk }).getAttribute('aria-selected')).toBe('true')
+    setMode.mockImplementationOnce(async () => fail('stick-access/failed', 'boom'))
+    fireEvent.click(screen.getByRole('tab', { name: en.stickModeOff }))
+    await waitFor(() => { expect(screen.getByText(en.stickModeFailed.replace('{error}', 'boom'))).toBeTruthy() })
+  })
+
+  it('stops remote use and asks again', async () => {
+    const stop = vi.fn(async () => ok(stickView({ state: 'disconnected' })))
+    const askAgain = vi.fn(async () => ok(stickView({ state: 'waiting' })))
+    const api = stickApi({ state: vi.fn(async () => ok(stickView())), stop, askAgain })
+    await stickSectionView(api)
+    fireEvent.click(await screen.findByRole('button', { name: en.stickStop }))
+    await waitFor(() => { expect(stop).toHaveBeenCalled() })
+    expect(screen.getByRole('button', { name: en.stickAskAgain }).hasAttribute('disabled')).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: en.stickAskAgain }))
+    await waitFor(() => { expect(askAgain).toHaveBeenCalled() })
+  })
+
+  it('shows the connected device, running commands, off note, and modeNotSaved notice', async () => {
+    const api = stickApi({
+      state: vi.fn(async () => ok(stickView({ connectedDevice: 'Owner PC', mode: 'off', runningCommands: 3, modeNotSaved: true }))),
+    })
+    await stickSectionView(api)
+    expect(await screen.findByText(en.stickConnectedDevice.replace('{name}', 'Owner PC'))).toBeTruthy()
+    expect(screen.getByText(en.stickRunningCommands.replace('{count}', '3'))).toBeTruthy()
+    expect(screen.getByText(en.stickModeOffNote)).toBeTruthy()
+    expect(screen.getByText(en.stickModeNotSaved)).toBeTruthy()
+    expect(screen.getByText(en.stickStopNote)).toBeTruthy()
+  })
+
+  it('shows a pending approval completely with line breaks and markup-like text', async () => {
+    const command = 'echo "<img onerror=alert(1)>"\n  second line\nthird line'
+    const approval: PendingExecApprovalView = {
+      askId: 'ask-1', kind: 'exec', caller: 'Owner PC', command, cwd: '/home/adam', reason: 'peer.exec.run', since: 1,
+    }
+    const api = stickApi({
+      state: vi.fn(async () => ok(stickView())),
+      listApprovals: vi.fn(async () => ok([approval])),
+    })
+    await stickOverlayView(api)
+    const card = await screen.findByRole('article', { name: 'Command: Owner PC' })
+    expect(within(card).getByText(en.stickApprovalFrom.replace('{caller}', 'Owner PC'))).toBeTruthy()
+    const pre = within(card).getByLabelText(en.stickApprovalCommand)
+    expect(pre.textContent).toBe(command)
+    expect(pre.querySelector('img')).toBeNull()
+    expect(pre.innerHTML).toContain('&lt;img')
+    expect(within(card).getByText('/home/adam')).toBeTruthy()
+    expect(within(card).getByText('peer.exec.run')).toBeTruthy()
+    expect(within(card).getByText(en.stickApprovalLines.replace('{lines}', '3'))).toBeTruthy()
+    const allow = within(card).getByRole('button', { name: en.stickApprovalAllowOnce })
+    expect(allow.hasAttribute('autofocus')).toBe(false)
+    expect(document.activeElement).not.toBe(allow)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('first answer wins and accepted false removes the request with a brief notice', async () => {
+    const approval: PendingExecApprovalView = {
+      askId: 'ask-1', kind: 'exec', caller: 'Owner PC', command: 'printf hi', cwd: '/', reason: 'run', since: 1,
+    }
+    const deferred = Promise.withResolvers<RemoteResult<StickApprovalAnswerView>>()
+    const answerApproval = vi.fn(() => deferred.promise)
+    const api = stickApi({
+      state: vi.fn(async () => ok(stickView())),
+      listApprovals: vi.fn(async () => ok([approval])),
+      answerApproval,
+    })
+    await stickOverlayView(api)
+    const allow = await screen.findByRole('button', { name: en.stickApprovalAllowOnce })
+    await waitFor(() => { expect(allow.hasAttribute('disabled')).toBe(false) }, { timeout: 2000 })
+    fireEvent.click(allow)
+    fireEvent.click(allow)
+    expect(answerApproval).toHaveBeenCalledTimes(1)
+    expect(answerApproval).toHaveBeenCalledWith({ askId: 'ask-1', outcome: 'allowed-once' })
+    deferred.resolve(ok({ accepted: false, askId: 'ask-1' }))
+    await waitFor(() => { expect(screen.queryByRole('article')).toBeNull() })
+    expect(await screen.findByText(en.stickApprovalAlreadySettled)).toBeTruthy()
+  })
+
+  it('answers the displayed request when a second one arrives', async () => {
+    const first: PendingExecApprovalView = {
+      askId: 'ask-1', kind: 'exec', caller: 'Owner PC', command: 'first command', cwd: '/', reason: 'run', since: 1,
+    }
+    const second: PendingExecApprovalView = {
+      askId: 'ask-2', kind: 'write', caller: 'Owner PC', path: '/tmp/second', cwd: '/', reason: 'write', since: 2,
+    }
+    const third: PendingExecApprovalView = {
+      askId: 'ask-3', kind: 'exec', caller: 'Owner PC', command: 'third command', cwd: '/', reason: 'run', since: 3,
+    }
+    const answerApproval = vi.fn(async (request: { askId: string }) => ok({ accepted: true, askId: request.askId }))
+    const api = stickApi({
+      state: vi.fn(async () => ok(stickView())),
+      listApprovals: vi.fn(async () => ok([first, second])),
+      answerApproval,
+    })
+    const { controller } = await stickOverlayView(api)
+    const firstCard = (await screen.findByText('first command')).closest('article')
+    expect(firstCard).not.toBeNull()
+    act(() => { controller.consumeApprovals([first, second, third]) })
+    await waitFor(() => { expect(screen.getByText('third command')).toBeTruthy() })
+    const cards = screen.getAllByRole('article')
+    expect(cards.map(card => card.textContent)).toEqual([
+      expect.stringContaining('first command'),
+      expect.stringContaining('/tmp/second'),
+      expect.stringContaining('third command'),
+    ])
+    const allow = within(cards[0]!).getByRole('button', { name: en.stickApprovalAllowOnce })
+    await waitFor(() => { expect(allow.hasAttribute('disabled')).toBe(false) }, { timeout: 2000 })
+    fireEvent.click(allow)
+    await waitFor(() => { expect(answerApproval).toHaveBeenCalledWith({ askId: 'ask-1', outcome: 'allowed-once' }) })
+  })
+
+  it('blocks Allow, but not Refuse, right after the list moved', async () => {
+    const asks = ['ask-1', 'ask-2'].map((askId, index): PendingExecApprovalView => ({
+      askId, kind: 'exec', caller: 'Owner PC', command: `command ${askId}`, cwd: '/', reason: 'run', since: index,
+    }))
+    const answerApproval = vi.fn(async (request: { askId: string }) => ok({ accepted: true, askId: request.askId }))
+    const api = stickApi({
+      state: vi.fn(async () => ok(stickView())), listApprovals: vi.fn(async () => ok(asks)), answerApproval,
+    })
+    const { controller } = await stickOverlayView(api)
+    await screen.findByText('command ask-2')
+    const allowOf = () => screen.getAllByRole('button', { name: en.stickApprovalAllowOnce }).at(-1)!
+    await waitFor(() => { expect(allowOf().hasAttribute('disabled')).toBe(false) }, { timeout: 2000 })
+    act(() => { controller.consumeApprovals([asks[1]!]) })
+    fireEvent.click(allowOf())
+    expect(answerApproval).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: en.stickApprovalRefuse }).hasAttribute('disabled')).toBe(false)
+    await waitFor(() => { expect(allowOf().hasAttribute('disabled')).toBe(false) }, { timeout: 2000 })
+  })
+
+  it('keeps a pushed list when an older read finishes later', async () => {
+    const approval: PendingExecApprovalView = {
+      askId: 'ask-1', kind: 'exec', caller: 'Owner PC', command: 'printf hi', cwd: '/', reason: 'run', since: 1,
+    }
+    const slow = Promise.withResolvers<RemoteResult<readonly PendingExecApprovalView[]>>()
+    const controller = new StickAccessStickController(stickApi({ listApprovals: vi.fn(() => slow.promise) }))
+    const reading = controller.loadApprovals()
+    controller.consumeApprovals([approval])
+    slow.resolve(ok([]))
+    await reading
+    expect(controller.store.getSnapshot().approvals).toEqual([approval])
+  })
+
+  it('removes a withdrawn request', async () => {
+    const approval: PendingExecApprovalView = {
+      askId: 'ask-1', kind: 'exec', caller: 'Owner PC', command: 'printf hi', cwd: '/', reason: 'run', since: 1,
+    }
+    const api = stickApi({
+      state: vi.fn(async () => ok(stickView())),
+      listApprovals: vi.fn(async () => ok([approval])),
+    })
+    const { controller } = await stickOverlayView(api)
+    expect(await screen.findByRole('article')).toBeTruthy()
+    act(() => { controller.consumeApprovals([]) })
+    await waitFor(() => { expect(screen.queryByRole('article')).toBeNull() })
+  })
+
+  it('loads approvals on start and after a reconnect without polling', async () => {
+    const approval: PendingExecApprovalView = {
+      askId: 'ask-1', kind: 'exec', caller: 'Owner PC', command: 'printf hi', cwd: '/', reason: 'run', since: 1,
+    }
+    let current: readonly PendingExecApprovalView[] = []
+    const listApprovals = vi.fn(async () => ok(current))
+    const state = vi.fn(async () => ok(stickView({ state: 'disconnected' })))
+    const api = stickApi({ state, listApprovals })
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const controller = new StickAccessStickController(api)
+    await controller.load()
+    expect(listApprovals).toHaveBeenCalledTimes(1)
+    await controller.load()
+    expect(listApprovals).toHaveBeenCalledTimes(1)
+    current = [approval]
+    state.mockImplementation(async () => ok(stickView({ state: 'approved', connectedDevice: 'Owner PC' })))
+    await controller.load()
+    expect(listApprovals).toHaveBeenCalledTimes(2)
+    expect(controller.store.getSnapshot().approvals).toEqual([approval])
   })
 })

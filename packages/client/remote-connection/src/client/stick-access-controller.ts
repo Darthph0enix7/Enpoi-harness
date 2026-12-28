@@ -275,6 +275,11 @@ export class StickAccessController {
           state.pending = state.pending.filter(row => row.stickId !== event.stickId)
           state.grants = state.grants.filter(grant => grant.stickId !== event.stickId)
           break
+        case 'target-state':
+          state.grants = state.grants.map(grant => grant.stickId === event.stickId
+            ? { ...grant, online: event.online, targetName: event.targetName }
+            : grant)
+          break
         case 'relay-state':
           if (state.status !== null) state.status = { ...state.status, relayActive: event.running }
           break

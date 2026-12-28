@@ -44,6 +44,10 @@ export interface GrantView {
   readonly models: readonly string[]
   readonly issuedAt: number
   readonly expiresAt: number | null
+  /** Whether the approved link and its per-link credential are present now. */
+  readonly online: boolean
+  /** Bridge-facing call target name for giving an agent a task on this PC. */
+  readonly targetName: string
 }
 
 /** Owner-side status and relay state. */
@@ -73,6 +77,7 @@ export type StickAccessEventView =
   | { readonly type: 'refused'; readonly stickId: string }
   | { readonly type: 'revoked'; readonly grant: GrantView; readonly reason: 'revoked' | 'expired' | 'blocked' | 'pair-removed' }
   | { readonly type: 'grant-expired'; readonly grant: GrantView }
+  | { readonly type: 'target-state'; readonly stickId: string; readonly online: boolean; readonly targetName: string }
   | { readonly type: 'relay-state'; readonly running: boolean }
 
 /** One pending native-exec approval shown on the stick's page. */

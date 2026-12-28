@@ -858,6 +858,24 @@ Source: [`packages/api/remotes/src/types.ts`](../../packages/api/remotes/src/typ
 
 #### `stick-access/approval-changed` — emit
 
+Pending native-exec approvals on the stick changed. The payload is the current list of safe approval views.
+
+```ts cordis-catalog
+/**
+ * Pending native-exec approvals on the stick changed. The payload is the
+ * current list of safe approval views.
+ * @param event - the pending approvals.
+ * @mode emit
+ */
+'stick-access/approval-changed'(event: { readonly pending: readonly PendingExecApprovalView[] }): void
+```
+
+Source: [`packages/api/remotes/src/types.ts`](../../packages/api/remotes/src/types.ts)
+
+<a id="stick-accessapproval-changed--emit"></a>
+
+#### `stick-access/approval-changed` — emit
+
 Pending native-exec approvals on the stick changed (a request arrived, was answered, or was withdrawn). The payload is the current list.
 
 ```ts cordis-catalog

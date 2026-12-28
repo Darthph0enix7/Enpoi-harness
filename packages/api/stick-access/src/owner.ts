@@ -129,6 +129,7 @@ export type StickAccessEvent =
   | { readonly type: 'refused'; readonly stickId: string }
   | { readonly type: 'revoked'; readonly grant: SignedGrant; readonly reason: 'revoked' | 'expired' | 'blocked' | 'pair-removed' }
   | { readonly type: 'grant-expired'; readonly grant: SignedGrant }
+  | { readonly type: 'target-state'; readonly stickId: string; readonly online: boolean; readonly targetName: string }
   | { readonly type: 'relay-state'; readonly running: boolean }
 
 /** Options for {@link StickAccessOwner}. */
@@ -231,6 +232,8 @@ export class StickAccessOwner {
   private readonly expiryTimers = new Map<string, NodeJS.Timeout>()
   private readonly stickLocks = new Map<string, Promise<void>>()
   private readonly pendingRevocations = new Set<string>()
+  /** Last target state sent to the browser for each stick. */
+  private readonly targetStates = new Map<string, { readonly online: boolean; readonly targetName: string }>()
   /** Sticks whose pair entry this service is removing itself. */
   private readonly ownPairRemovals = new Set<string>()
   private readonly offPairEvent: () => void
@@ -590,6 +593,24 @@ export class StickAccessOwner {
   grantPc(grantId: string): GrantPc | undefined {
     this.load()
     return this.grants.pcOf(grantId)
+  }
+
+  /**
+   * Send the safe target state for one stick when it changed. The payload
+   * carries only the stick id, online flag, and call target name; the
+   * credential, endpoint, and carrier never leave the Host.
+   * @param stickId - stick device id.
+   */
+  private emitTargetState(stickId: string): void {
+    const target = this.listCallTargets().find(entry => entry.deviceId === stickId)
+    const state = {
+      online: target?.online ?? false,
+      targetName: target?.name ?? this.sticks.get(stickId)?.name ?? stickId,
+    }
+    const previous = this.targetStates.get(stickId)
+    if (previous !== undefined && previous.online === state.online && previous.targetName === state.targetName) return
+    this.targetStates.set(stickId, state)
+    this.emit({ type: 'target-state', stickId, ...state })
   }
 
   /**
@@ -1067,6 +1088,7 @@ export class StickAccessOwner {
         this.sessions.delete(stickId)
         if (existing.status === 'pending') this.emit({ type: 'request-ended', stickId })
         await this.dropEphemeralGrant(existing)
+        this.emitTargetState(stickId)
       }
       const next: AccessSession = {
         stickId,
@@ -1131,6 +1153,7 @@ export class StickAccessOwner {
         if (session.status !== 'approved' || session.credential !== undefined) continue
         if (this.blocked.has(session.stickId)) continue
         session.credential = message.token
+        this.emitTargetState(session.stickId)
       }
     } catch {
       // A cancelled or closed stream ends the request.
@@ -1141,6 +1164,7 @@ export class StickAccessOwner {
       this.cancelApprovedStreams(session.link, undefined, 'access-ended')
       if (session.status === 'pending') this.emit({ type: 'request-ended', stickId: session.stickId })
       await this.dropEphemeralGrant(session)
+      this.emitTargetState(session.stickId)
     })
   }
 
@@ -1154,6 +1178,7 @@ export class StickAccessOwner {
         this.sessions.delete(stickId)
         if (session.status === 'pending') this.emit({ type: 'request-ended', stickId })
         await this.dropEphemeralGrant(session)
+        this.emitTargetState(stickId)
       })
     }
   }
@@ -1239,6 +1264,7 @@ export class StickAccessOwner {
           this.clearExpiryTimer(grant.grantId)
         }
       }
+      this.emitTargetState(stickId)
     }
   }
 

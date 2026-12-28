@@ -115,4 +115,14 @@ describe('relay connection access policy', () => {
     await expect(ctx.typertGateway.invoke({ peer, namespace: 'stickAccessStick', method: 'state', args: {} }))
       .rejects.toMatchObject({ code: 'remote-access/denied' })
   })
+
+  it('refuses forwarded stick-access events for the relay connection', async () => {
+    const { ctx, peer } = await setup()
+    expect(peer.principal.kind).toBe('stick-owner')
+    expect(ctx.remoteAccess.decide({
+      principal: peer.principal,
+      action: 'event:stick-access/approval-changed',
+      resources: [{ kind: 'global' }],
+    }).kind).toBe('deny')
+  })
 })
