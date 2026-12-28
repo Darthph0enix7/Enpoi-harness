@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
-import { RemoteError, type RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
+import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type {
   GrantView, PendingRequestView, StickAccessStatusView, StickAccessStickStateView, StickView,
 } from '@deepseek-ai/dsh-api-stick-access/types'
@@ -23,8 +23,8 @@ function ok<T>(value: T): Promise<RemoteResult<T>> {
   return Promise.resolve({ ok: true, value })
 }
 
-function fail<T>(code: 'stick-access/stale-request' | 'stick-access/failed', message: string): Promise<RemoteResult<T>> {
-  return Promise.resolve({ ok: false, error: new RemoteError(code, message, {}) })
+function fail<T>(code: 'stick-access/stale-request' | 'stick-access/failed' | 'gateway/service-unavailable', message: string): Promise<RemoteResult<T>> {
+  return Promise.resolve({ ok: false, error: Object.assign(new Error(message), { isDSHRemoteError: true, code, details: {} }) as never })
 }
 
 const status: StickAccessStatusView = {
@@ -152,6 +152,24 @@ describe('owner USB sticks section', () => {
     fireEvent.change(input, { target: { value: 'wss://new.example' } })
     fireEvent.click(screen.getByRole('button', { name: en.relaySave }))
     await waitFor(() => { expect(setRelayUrl).toHaveBeenCalledWith('wss://new.example') })
+  })
+})
+
+describe('a Host without the service', () => {
+  it('shows neither section', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const t = localeFor(ctx).bind('stickAccess')
+    const owner = new StickAccessController(ownerApi({ status: () => fail('gateway/service-unavailable', 'not here') }))
+    const stick = new StickAccessStickController({ state: () => fail('gateway/service-unavailable', 'not here') } as never)
+    await Promise.all([owner.load(), stick.load()])
+    const { hooks: ownerHooks, ...ownerActions } = owner.inject()
+    const { hooks: stickHooks, ...stickActions } = stick.inject()
+    const { container } = render(<>
+      <StickAccessDevices {...ownerActions} t={t} useStickAccess={bindSnapshotSelector(ownerHooks.stickAccess)} />
+      <StickAccessStickSection {...stickActions} t={t} useStickAccessStick={bindSnapshotSelector(stickHooks.stickAccessStick)} />
+    </>)
+    expect(container.innerHTML).toBe('')
   })
 })
 

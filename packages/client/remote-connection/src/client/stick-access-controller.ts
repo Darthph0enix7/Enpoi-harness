@@ -1,6 +1,6 @@
 /** Owner-side USB stick access state, actions, and pushed-event updates. */
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { RemoteError, type RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
+import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type {
   GrantView,
   PendingRequestView,
@@ -49,7 +49,8 @@ export interface StickAccessState {
   sticks: readonly StickView[]
   pending: readonly PendingRequestView[]
   grants: readonly GrantView[]
-  phase: 'loading' | 'ready' | 'failed'
+  /** `absent`: this Host does not run the owner service, so nothing is shown. */
+  phase: 'loading' | 'ready' | 'failed' | 'absent'
   notice: StickAccessNotice | null
   busy: boolean
   pageVisible: boolean
@@ -88,8 +89,26 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function codeOf(error: unknown): string | undefined {
-  return error instanceof RemoteError ? String(error.code) : undefined
+/**
+ * Read a Remote failure's code. Never by instanceof: the failure comes from
+ * another bundle's copy of the class.
+ * @param error - a caught value.
+ * @returns the code, or undefined for other errors.
+ */
+export function codeOf(error: unknown): string | undefined {
+  const code = (error as { readonly code?: unknown } | null | undefined)?.code
+  return typeof code === 'string' ? code : undefined
+}
+
+/**
+ * The browser code is the same on every Host, so each side also asks for the
+ * service only the other side runs.
+ * @param error - a caught value.
+ * @returns whether this Host does not run the service.
+ */
+export function isAbsent(error: unknown): boolean {
+  const code = codeOf(error)
+  return code === 'gateway/service-unavailable' || code === 'gateway/invocation-unavailable'
 }
 
 /** Owns the owner-side lists and mutations; events refresh it without polling. */
@@ -138,8 +157,8 @@ export class StickAccessController {
         state.grants = grants
         state.phase = 'ready'
       })
-    } catch {
-      this.store.update((state) => { state.phase = 'failed' })
+    } catch (error) {
+      this.store.update((state) => { state.phase = isAbsent(error) ? 'absent' : 'failed' })
     }
   }
 
@@ -149,6 +168,8 @@ export class StickAccessController {
       switch (event.type) {
         case 'request':
           state.pending = [...state.pending.filter(row => row.stickId !== event.request.stickId), event.request]
+          // The outcome of an earlier request would read as this one's.
+          if (state.notice?.kind === 'refused' || state.notice?.kind === 'revoked') state.notice = null
           break
         case 'request-ended':
         case 'refused':

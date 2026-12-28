@@ -25,9 +25,6 @@ function noticeText(t: Props['t'], state: StickAccessStickState): string | undef
   switch (notice.kind) {
     case 'invalid-invite': return t('stickInvalidInvite')
     case 'failed': return t('stickFailed', { error: notice.detail ?? '' })
-    case 'imported': return t('stickImport')
-    case 'disconnected': return t('stickDisconnect')
-    case 'asked': return t('stickAskAgain')
   }
 }
 
@@ -41,12 +38,14 @@ export function StickAccessStickSection(props: Props) {
   const state = useStickAccessStick(value => value)
   const [invite, setInvite] = useState('')
   const titleId = useId()
+  const absent = state.phase === 'absent'
 
   useEffect(() => {
     loadStickState()
+    if (absent) return undefined
     const timer = setInterval(() => { loadStickState() }, 1_000)
     return () => { clearInterval(timer) }
-  }, [loadStickState])
+  }, [loadStickState, absent])
 
   const view = state.view
   const hasInvite = view?.hasInvite === true
@@ -54,6 +53,7 @@ export function StickAccessStickSection(props: Props) {
   const notice = noticeText(t, state)
   const dot = view?.state === 'approved' ? 'done' : view?.state === 'waiting' ? 'ongoing' : 'idle'
 
+  if (absent) return null
   return <section className={card.card} aria-labelledby={titleId}>
     <header className={card.cardHeader}>
       <div className={card.titleRow}>
@@ -72,7 +72,9 @@ export function StickAccessStickSection(props: Props) {
 
     <form className={css.field} onSubmit={(event) => {
       event.preventDefault()
-      if (invite.trim() !== '') importInvite(invite.trim())
+      if (invite.trim() === '') return
+      importInvite(invite.trim())
+      setInvite('')
     }}>
       <label className={css.fieldLabel} htmlFor="stick-access-invite">{t('stickInvite')}</label>
       <Input id="stick-access-invite" placeholder={t('stickInvitePlaceholder')} value={invite}

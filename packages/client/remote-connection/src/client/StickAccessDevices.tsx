@@ -63,6 +63,7 @@ export function StickAccessDevices(props: Props) {
   const relayText = relayStateText(t, state)
   const relayDot = state.status?.relayReady ? 'done' : state.status?.relayActive ? 'ongoing' : 'idle'
 
+  if (state.phase === 'absent') return null
   return <section className={card.card} aria-labelledby={titleId}>
     <header className={card.cardHeader}>
       <div className={card.titleRow}>

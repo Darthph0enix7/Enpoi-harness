@@ -1,7 +1,8 @@
 /** Stick-side USB access state and actions. */
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
-import { RemoteError, type RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
+import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { StickAccessStickStateView } from '@deepseek-ai/dsh-api-stick-access/types'
+import { codeOf, isAbsent } from './stick-access-controller.ts'
 
 /** Generated stick-only methods. */
 export interface StickAccessStickApi {
@@ -13,12 +14,13 @@ export interface StickAccessStickApi {
 }
 
 /** Notice kinds the stick section translates. */
-export type StickAccessStickNoticeKind = 'invalid-invite' | 'failed' | 'imported' | 'disconnected' | 'asked'
+export type StickAccessStickNoticeKind = 'invalid-invite' | 'failed'
 
 /** Stick-side state rendered by the section. */
 export interface StickAccessStickState {
   view: StickAccessStickStateView | null
-  phase: 'loading' | 'ready' | 'failed'
+  /** `absent`: this Host is not a stick, so nothing is shown. */
+  phase: 'loading' | 'ready' | 'failed' | 'absent'
   busy: boolean
   notice: { readonly kind: StickAccessStickNoticeKind; readonly detail?: string } | null
 }
@@ -38,10 +40,6 @@ const EMPTY: StickAccessStickState = { view: null, phase: 'loading', busy: false
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
-}
-
-function codeOf(error: unknown): string | undefined {
-  return error instanceof RemoteError ? String(error.code) : undefined
 }
 
 /** Owns the stick-side state and mutations. */
@@ -68,29 +66,29 @@ export class StickAccessStickController {
     try {
       const view = await this.call(() => this.remote.state())
       this.store.update((state) => { state.view = view; state.phase = 'ready' })
-    } catch {
-      this.store.update((state) => { state.phase = 'failed' })
+    } catch (error) {
+      this.store.update((state) => { state.phase = isAbsent(error) ? 'absent' : 'failed' })
     }
   }
 
   private async importInviteNow(invite: string): Promise<void> {
     await this.run(async () => {
       const view = await this.call(() => this.remote.importInvite(invite))
-      this.store.update((state) => { state.view = view; state.notice = { kind: 'imported' } })
+      this.store.update((state) => { state.view = view; state.notice = null })
     })
   }
 
   private async askAgainNow(): Promise<void> {
     await this.run(async () => {
       const view = await this.call(() => this.remote.askAgain())
-      this.store.update((state) => { state.view = view; state.notice = { kind: 'asked' } })
+      this.store.update((state) => { state.view = view; state.notice = null })
     })
   }
 
   private async disconnectNow(): Promise<void> {
     await this.run(async () => {
       const view = await this.call(() => this.remote.disconnect())
-      this.store.update((state) => { state.view = view; state.notice = { kind: 'disconnected' } })
+      this.store.update((state) => { state.view = view; state.notice = null })
     })
   }
 
