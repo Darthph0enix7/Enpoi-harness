@@ -14025,7 +14025,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'StickAccessStickStateView',
-    declaration: 'export interface StickAccessStickStateView {\n    readonly hasInvite: boolean;\n    readonly state: \'disconnected\' | \'waiting\' | \'approved\' | \'refused\' | \'revoked\';\n    readonly code?: string;\n    readonly reason?: string;\n    readonly card: string;\n    readonly ownerName?: string;\n    readonly relayUrl?: string;\n    readonly connectedDevice?: string;\n    readonly mode: \'allow\' | \'ask\' | \'off\';\n    readonly agentAvailable: boolean;\n    readonly runningCommands: number;\n    readonly pendingApprovals: number;\n}',
+    declaration: 'export interface StickAccessStickStateView {\n    readonly hasInvite: boolean;\n    readonly state: \'disconnected\' | \'waiting\' | \'approved\' | \'refused\' | \'revoked\';\n    readonly code?: string;\n    readonly reason?: string;\n    readonly card: string;\n    readonly ownerName?: string;\n    readonly relayUrl?: string;\n    readonly connectedDevice?: string;\n    readonly mode: \'allow\' | \'ask\' | \'off\';\n    readonly modeNotSaved?: true;\n    readonly runningCommands: number;\n    readonly pendingApprovals: number;\n}',
   },
   {
     name: 'StickApprovalAnswerRequest',

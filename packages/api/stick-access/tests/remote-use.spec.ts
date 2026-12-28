@@ -221,7 +221,6 @@ describe('owner device uses the PC over the approved link', () => {
     expect(pairings.load().pairings.find(entry => entry.alias === target.alias)?.exec?.mode).toBe('ask')
     const offState = stick.owner.stickAccessStick.setMode('off')
     expect(offState.mode).toBe('off')
-    expect(offState.agentAvailable).toBe(true)
     expect(pairings.load().pairings.find(entry => entry.alias === target.alias)?.exec?.mode).toBe('off')
     expect(() => stick.owner.stickAccessStick.setMode('bogus' as never)).toThrow(expect.objectContaining({ code: 'stick-access/invalid-mode' }) as Error)
     expect(stick.owner.stickAccessStick.setMode('allow').mode).toBe('allow')
@@ -702,6 +701,47 @@ async function connectStick(
 }
 
 describe('review: mode persistence', () => {
+  it('keeps and stores a choice made before the PC connected', async () => {
+    const s = scope()
+    const owner = await makeOwnerHost(s)
+    await withTimeout(owner.service.owner.whenRelayReady(), 3000, 'owner relay ready')
+    const storeDir = join(s.dir, 'stick-store')
+    mkdirSync(storeDir, { recursive: true })
+    writeFileSync(join(storeDir, 'modes.json'), JSON.stringify({ version: 1, modes: { 'machine-1': 'allow' } }))
+    const stick = makeStickHost(s, {
+      storeDir,
+      machineId: async () => ({ ok: true, machineId: 'machine-1' }),
+      pcInfo: { pcName: 'Stick PC', system: 'Linux', user: 'tester', softwareVersion: '1.0' },
+    })
+    expect(stick.owner.stickAccessStick.setMode('off').mode).toBe('off')
+    const registered = await owner.owner.stickAccess.registerStick({ card: stick.owner.stickAccessStick.card(), mode: 'ticket' })
+    await stick.owner.stickAccessStick.importInvite(registered.invite ?? '')
+    const pending = await waitFor(() => owner.service.owner.listPending()[0], 5000, 'pending request')
+    await owner.service.owner.approve(pending.stickId, { linkId: pending.linkId })
+    await waitFor(() => stick.service.client?.status().state === 'approved', 5000, 'stick approved')
+    expect(stick.owner.stickAccessStick.state().mode).toBe('off')
+    expect(stick.owner.stickAccessStick.state().modeNotSaved).toBeUndefined()
+    expect(readFileSync(join(storeDir, 'modes.json'), 'utf8')).toContain('off')
+  })
+
+  it('shows the stored mode before any connection', async () => {
+    const s = scope()
+    const storeDir = join(s.dir, 'stick-store')
+    mkdirSync(storeDir, { recursive: true })
+    writeFileSync(join(storeDir, 'modes.json'), JSON.stringify({ version: 1, modes: { 'machine-1': 'off' } }))
+    const stick = makeStickHost(s, { storeDir, machineId: async () => ({ ok: true, machineId: 'machine-1' }) })
+    await waitFor(() => stick.owner.stickAccessStick.state().mode === 'off', 2000, 'stored mode')
+  })
+
+  it('applies a choice that cannot be stored and says so', async () => {
+    const s = scope()
+    const storeDir = join(s.dir, 'stick-store')
+    const stick = makeStickHost(s, { storeDir, machineId: async () => ({ ok: true, machineId: 'machine-1' }) })
+    await new Promise<void>((resolve) => { setTimeout(resolve, 20) })
+    mkdirSync(join(storeDir, 'modes.json'), { recursive: true })
+    expect(stick.owner.stickAccessStick.setMode('off')).toMatchObject({ mode: 'off', modeNotSaved: true })
+  })
+
   it('remembers the mode per machine id across a stick restart', async () => {
     const ownerScope = scope()
     const owner = await makeOwnerHost(ownerScope)

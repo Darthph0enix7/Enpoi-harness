@@ -11,7 +11,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
@@ -34,7 +34,7 @@ import type { LinkIdentity, RelayClientOptions } from '@deepseek-ai/dsh-api-rela
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { decodeInvite, encodeInvite, encodeStickCard, type StickInvite } from './card.ts'
-import type { MachineIdProvider } from './machine-id.ts'
+import { resolveMachineId, type MachineIdProvider } from './machine-id.ts'
 import type {
   PendingExecApprovalView,
   StickAccessStickStateView,
@@ -169,6 +169,10 @@ export class StickAccessStickService extends TypertRemoteService {
   private webServer: { readonly port?: number | undefined; readonly protocol?: string | undefined } | undefined
   private receiverBaseUrl: string | undefined
   private mode: 'allow' | 'ask' | 'off' = 'allow'
+  /** The person at the PC chose the mode in this run; a stored mode never replaces it. */
+  private modeChosen = false
+  private modeNotSaved = false
+  private machineId: string | null = null
   private readonly pendingApprovals = new Map<string, PendingApprovalEntry>()
   private currentAlias: string | undefined
   private currentProof: string | undefined
@@ -253,6 +257,7 @@ export class StickAccessStickService extends TypertRemoteService {
       } satisfies PeerExecApprovalPage)
     }
     ctx.effect(() => () => { this.stopClient(true) }, 'stick-access-stick: client')
+    void this.loadModeForThisPc()
     if (this.invite !== undefined) this.createClient(this.invite)
   }
 
@@ -326,8 +331,8 @@ export class StickAccessStickService extends TypertRemoteService {
       throw new RemoteError('stick-access/invalid-mode', 'mode must be allow, ask, or off', {})
     }
     this.mode = requested
-    const machineId = this.client?.machineId ?? null
-    if (machineId !== null) this.saveMode(machineId, requested)
+    this.modeChosen = true
+    this.modeNotSaved = this.machineId === null || !this.saveMode(this.machineId, requested)
     const alias = this.currentAlias
     if (alias !== undefined) {
       const store = this.pairingsStore()
@@ -430,7 +435,7 @@ export class StickAccessStickService extends TypertRemoteService {
       ...(this.invite === undefined ? {} : { ownerName: this.invite.owner.name, relayUrl: this.invite.relayUrl }),
       ...(approved && this.invite !== undefined ? { connectedDevice: this.invite.owner.name } : {}),
       mode: this.mode,
-      agentAvailable: true,
+      ...(this.modeNotSaved ? { modeNotSaved: true as const } : {}),
       runningCommands: alias === undefined ? 0 : this.runningCount(alias),
       pendingApprovals: this.pendingApprovals.size,
     }
@@ -580,34 +585,42 @@ export class StickAccessStickService extends TypertRemoteService {
     }
   }
 
-  private saveMode(machineId: string, mode: 'allow' | 'ask' | 'off'): void {
-    const loaded = this.loadModes()
-    const modes = loaded.damaged ? {} : { ...loaded.modes }
-    modes[machineId] = mode
+  /** Replace the mode file in one step. Returns whether the mode was saved. */
+  private saveMode(machineId: string, mode: 'allow' | 'ask' | 'off'): boolean {
+    const modes = { ...this.loadModes().modes, [machineId]: mode }
+    const staged = `${this.modesPath()}.tmp`
     try {
       mkdirSync(this.storeDir, { recursive: true, mode: 0o700 })
-      writeFileSync(this.modesPath(), `${JSON.stringify({ version: 1, modes }, undefined, 2)}\n`, { mode: 0o600 })
+      writeFileSync(staged, `${JSON.stringify({ version: 1, modes }, undefined, 2)}\n`, { mode: 0o600, flush: true })
+      renameSync(staged, this.modesPath())
+      return true
     } catch (error) {
       this.ctx.logger.warn(`stick-access: mode file could not be saved: ${error instanceof Error ? error.message : String(error)}`)
+      return false
+    }
+  }
+
+  /** Read the machine id at start, so the stored mode shows before any connection. */
+  private async loadModeForThisPc(): Promise<void> {
+    try {
+      const read = this.config.machineId ?? (async () => await resolveMachineId(this.identity.deviceId))
+      const machine = await read()
+      if (machine.ok) this.syncModeForMachine(machine.machineId)
+    } catch (error) {
+      this.ctx.logger.warn(`stick-access: machine id could not be read: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
 
   private syncModeForMachine(machineId: string | null): void {
     if (machineId === null) return
-    const loaded = this.loadModes()
-    if (loaded.damaged) {
-      this.mode = 'ask'
-      this.applyModeToPairing()
+    this.machineId = machineId
+    if (this.modeChosen) {
+      if (this.modeNotSaved) this.modeNotSaved = !this.saveMode(machineId, this.mode)
       return
     }
-    const stored = loaded.modes[machineId]
-    if (stored !== undefined) {
-      this.mode = stored
-      this.applyModeToPairing()
-      return
-    }
-    // No entry for this PC yet: remember the current choice for it.
-    this.saveMode(machineId, this.mode)
+    const { modes, damaged } = this.loadModes()
+    this.mode = damaged ? 'ask' : modes[machineId] ?? this.mode
+    this.applyModeToPairing()
   }
 
   private applyModeToPairing(): void {

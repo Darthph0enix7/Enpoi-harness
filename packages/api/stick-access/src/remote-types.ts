@@ -112,8 +112,8 @@ export interface StickAccessStickStateView {
   readonly connectedDevice?: string
   /** Native-exec mode chosen on the PC; the PC's setting always wins. */
   readonly mode: 'allow' | 'ask' | 'off'
-  /** Whether tasks for the stick's own agent still work (they do even when mode is off). */
-  readonly agentAvailable: boolean
+  /** Present when the chosen mode applies now but could not be stored for the next start. */
+  readonly modeNotSaved?: true
   /** Number of remote commands currently running on this PC. */
   readonly runningCommands: number
   /** Number of pending native-exec approvals shown on the page. */
