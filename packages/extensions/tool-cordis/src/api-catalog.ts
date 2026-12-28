@@ -3025,6 +3025,37 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'llmShared',
+    summary: 'Owner-side shared model broker.',
+    description: 'Owner-side shared model broker.',
+    methods: [
+      {
+        signature: 'listPermissions(): readonly ModelPermission[]',
+        description: 'Stored model permissions. Throws when the permission file is damaged.',
+        parameters: [],
+        returns: 'detached permissions.',
+      },
+      {
+        signature: 'async setPermission(input: SetModelPermissionInput): Promise<ModelPermission>',
+        description: 'Create or update one model permission.',
+        parameters: [{ name: 'input', description: 'grant, stick, machine, provider, model, and optional daily token limit.' }],
+        returns: 'the stored permission.',
+      },
+      {
+        signature: 'async removePermission(id: string): Promise<boolean>',
+        description: 'Remove one model permission and stop its running requests.',
+        parameters: [{ name: 'id', description: 'permission id.' }],
+        returns: 'true when a permission was removed.',
+      },
+      {
+        signature: 'async listOfferableModels(): Promise<readonly OfferableModel[]>',
+        description: 'Models the owner device can offer to a screen. Models received from another device are excluded.',
+        parameters: [],
+        returns: 'plain model metadata.',
+      },
+    ],
+  },
+  {
     key: 'lsp',
     summary: 'The LSP capability seam (`ctx.lsp`).',
     description: 'The LSP capability seam (`ctx.lsp`). Owns provider registration/selection and normalized query execution; exposes exactly the four operations and no protocol escape hatch.',
@@ -7294,6 +7325,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'request', description: 'immutable routing metadata from the exact prepared call.' }, { name: 'headers', description: 'fresh profile headers, shared only within this dispatch.' }, { name: 'next', description: 'continue header preparation through the remaining listeners.' }],
   },
   {
+    name: 'llm-shared/changed',
+    mode: 'emit',
+    signature: '\'llm-shared/changed\'(event: SharedModelEvent): void',
+    summary: 'Shared model permissions changed.',
+    description: 'Shared model permissions changed.',
+    parameters: [{ name: 'event', description: 'the change.' }],
+  },
+  {
     name: 'llm/adapters-updated',
     mode: 'emit',
     signature: '\'llm/adapters-updated\'(): void',
@@ -8092,6 +8131,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ApprovalRequestEvent',
     declaration: 'export interface ApprovalRequestEvent {\n    readonly agent: Agent;\n    readonly toolName: string;\n    readonly callId?: ToolCallId;\n    readonly reason?: string;\n    readonly displayReason?: {\n        readonly en: string;\n        readonly [locale: string]: string;\n    };\n    readonly broadAllow?: {\n        readonly label: string;\n    };\n    readonly recommendation?: ApprovalRecommendation;\n    readonly origin?: ApprovalOrigin;\n    readonly originCallId?: string;\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'ApprovedStreamHandler',
+    declaration: 'export type ApprovedStreamHandler = (stream: LinkStream, grant: SignedGrant, link: SecureLink) => Promise<void>;',
   },
   {
     name: 'ArchiveSessionOptions',
@@ -10746,6 +10789,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ModelModalityMap {\n    text: \'text\';\n    image: \'image\';\n    audio: \'audio\';\n    video: \'video\';\n    pdf: \'pdf\';\n}',
   },
   {
+    name: 'ModelPermission',
+    declaration: 'export interface ModelPermission {\n    readonly id: string;\n    readonly grantId: string;\n    readonly stickId: string;\n    readonly machineId: string | null;\n    readonly provider: string;\n    readonly model: string;\n    readonly dailyTokenLimit?: number | null;\n    readonly createdAt: number;\n}',
+  },
+  {
     name: 'ModelProviderGroup',
     declaration: 'export interface ModelProviderGroup {\n    readonly id: string;\n    readonly name: string;\n    readonly models: readonly ModelCatalogModel[];\n}',
   },
@@ -10792,6 +10839,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ObjectJsonSchema',
     declaration: 'export type ObjectJsonSchema = JsonSchemaNode & {\n    type: \'object\';\n};',
+  },
+  {
+    name: 'OfferableModel',
+    declaration: 'export interface OfferableModel {\n    readonly provider: string;\n    readonly model: string;\n    readonly name: string;\n    readonly contextWindow?: number;\n    readonly maxOutputTokens?: number;\n    readonly reasoning?: boolean;\n    readonly images?: boolean;\n    readonly tools?: boolean;\n    readonly reasoningEfforts?: readonly SharedReasoningEffort[];\n    readonly defaultReasoningEffort?: string;\n}',
   },
   {
     name: 'OfficeConversionFormat',
@@ -13502,6 +13553,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type SessionWorkspacePathApplication = NativeFileApplication;',
   },
   {
+    name: 'SetModelPermissionInput',
+    declaration: 'export interface SetModelPermissionInput {\n    readonly grantId: string;\n    readonly stickId: string;\n    readonly machineId: string | null;\n    readonly provider: string;\n    readonly model: string;\n    readonly dailyTokenLimit?: number | null;\n}',
+  },
+  {
     name: 'SetRelayRequest',
     declaration: 'export interface SetRelayRequest {\n    readonly relayUrl: string | null;\n}',
   },
@@ -13580,6 +13635,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ShareCapabilityOffers',
     declaration: 'export interface ShareCapabilityOffers {\n    readonly capabilities: readonly ShareCapabilityGroup[];\n}',
+  },
+  {
+    name: 'SharedModelEvent',
+    declaration: 'export type SharedModelEvent = {\n    readonly type: \'permissions-changed\';\n};',
+  },
+  {
+    name: 'SharedReasoningEffort',
+    declaration: 'export interface SharedReasoningEffort {\n    readonly id: string;\n    readonly name: string;\n}',
   },
   {
     name: 'ShareSessions',
@@ -13807,7 +13870,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'StickAccessClient',
-    declaration: 'export class StickAccessClient {\n    constructor(options: StickAccessClientOptions);\n    get link(): SecureLink | undefined;\n    get relayReady(): boolean;\n    async whenRelayReady(): Promise<void>;\n    status(): StickAccessStatus;\n    onState(handler: (status: StickAccessStatus) => void): () => void;\n    start(): void;\n    stop(): void;\n    dropTicket(): void;\n    requestAgain(): void;\n}',
+    declaration: 'export class StickAccessClient {\n    constructor(options: StickAccessClientOptions);\n    get link(): SecureLink | undefined;\n    get relayReady(): boolean;\n    async whenRelayReady(): Promise<void>;\n    status(): StickAccessStatus;\n    openApproved(kind: string, header: JsonObject, signal?: AbortSignal): LinkStream;\n    onState(handler: (status: StickAccessStatus) => void): () => void;\n    start(): void;\n    stop(): void;\n    dropTicket(): void;\n    requestAgain(): void;\n}',
   },
   {
     name: 'StickAccessClientEvent',
@@ -13827,7 +13890,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'StickAccessOwner',
-    declaration: 'export class StickAccessOwner {\n    constructor(options: StickAccessOwnerOptions);\n    start(): void;\n    stop(): void;\n    refresh(): void;\n    get relayActive(): boolean;\n    get relayReady(): boolean;\n    get relayUrl(): string;\n    setRelayUrl(url: string | undefined): void;\n    async whenRelayReady(): Promise<void>;\n    async linkToStick(stickId: string): Promise<SecureLink>;\n    ownerCard(): string;\n    async registerStick(cardText: string, options: {\n        readonly mode?: \'add\' | \'ticket\';\n    } = {}): Promise<{\n        readonly stick: StickRecord;\n        readonly mode: \'add\' | \'ticket\';\n        readonly invite?: string;\n    }>;\n    listSticks(): readonly StickRecord[];\n    listPending(): readonly PendingAccessRequest[];\n    listGrants(): readonly SignedGrant[];\n    async approve(stickId: string, options: {\n        readonly linkId: string;\n        readonly expiresAt?: number;\n    }): Promise<SignedGrant>;\n    async refuse(stickId: string, options: {\n        readonly linkId: string;\n    }): Promise<void>;\n    async revoke(grantId: string): Promise<boolean>;\n    async blockStick(stickId: string): Promise<void>;\n    async checkExpiry(): Promise<void>;\n}',
+    declaration: 'export class StickAccessOwner {\n    constructor(options: StickAccessOwnerOptions);\n    start(): void;\n    stop(): void;\n    refresh(): void;\n    get relayActive(): boolean;\n    get relayReady(): boolean;\n    get relayUrl(): string;\n    setRelayUrl(url: string | undefined): void;\n    async whenRelayReady(): Promise<void>;\n    async linkToStick(stickId: string): Promise<SecureLink>;\n    serveApproved(kind: string, handler: ApprovedStreamHandler): () => void;\n    ownerCard(): string;\n    async registerStick(cardText: string, options: {\n        readonly mode?: \'add\' | \'ticket\';\n    } = {}): Promise<{\n        readonly stick: StickRecord;\n        readonly mode: \'add\' | \'ticket\';\n        readonly invite?: string;\n    }>;\n    listSticks(): readonly StickRecord[];\n    listPending(): readonly PendingAccessRequest[];\n    listGrants(): readonly SignedGrant[];\n    async approve(stickId: string, options: {\n        readonly linkId: string;\n        readonly expiresAt?: number;\n    }): Promise<SignedGrant>;\n    async refuse(stickId: string, options: {\n        readonly linkId: string;\n    }): Promise<void>;\n    async revoke(grantId: string): Promise<boolean>;\n    async blockStick(stickId: string): Promise<void>;\n    async checkExpiry(): Promise<void>;\n}',
   },
   {
     name: 'StickAccessOwnerOptions',

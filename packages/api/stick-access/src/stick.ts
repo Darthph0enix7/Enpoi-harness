@@ -15,6 +15,7 @@ import { hostname, platform, release, userInfo } from 'node:os'
 import { attachRelayReceiver, type RelayReceiverOptions } from '@deepseek-ai/dsh-api-relay/carrier'
 import {
   getLinkId,
+  LinkError,
   LinkManager,
   RelayClient,
   type LinkIdentity,
@@ -24,7 +25,7 @@ import {
   type RelayClientOptions,
   type SecureLink,
 } from '@deepseek-ai/dsh-api-relay/link'
-import type { RelayLogEntry } from '@deepseek-ai/dsh-api-relay/protocol'
+import type { JsonObject, RelayLogEntry } from '@deepseek-ai/dsh-api-relay/protocol'
 import {
   ACCESS_STREAM_KIND,
   encodeAccessHeader,
@@ -60,6 +61,22 @@ export type StickAccessClientEvent =
   | { readonly type: 'receiver-attached'; readonly deviceId: string }
   | { readonly type: 'receiver-detached'; readonly deviceId: string }
   | { readonly type: 'grant-rejected'; readonly reason: string }
+
+/** Typed failure when the stick cannot open an approved stream. */
+export class StickAccessOpenError extends Error {
+  /** Stable machine-readable failure code. */
+  readonly code: 'not-approved' | 'no-link' | 'invalid-kind'
+
+  /**
+   * @param code - stable failure code.
+   * @param message - human-readable detail.
+   */
+  constructor(code: StickAccessOpenError['code'], message: string) {
+    super(message)
+    this.name = 'StickAccessOpenError'
+    this.code = code
+  }
+}
 
 /** PC facts reported by the stick. */
 export interface StickPcInfo {
@@ -208,6 +225,37 @@ export class StickAccessClient {
       ...(this.currentCode === undefined || !showCode ? {} : { code: this.currentCode }),
       ...(this.currentReason === undefined ? {} : { reason: this.currentReason }),
       ...(this.currentGrant === undefined ? {} : { grant: this.currentGrant }),
+    }
+  }
+
+  /**
+   * Open a stream on the current approved link. Fails at once with a typed
+   * error while access is not approved or the grant no longer applies.
+   * @param kind - stream kind; `access` is reserved.
+   * @param header - stream header object.
+   * @param signal - optional cancellation.
+   * @returns the opened stream.
+   */
+  openApproved(kind: string, header: JsonObject, signal?: AbortSignal): LinkStream {
+    if (kind === ACCESS_STREAM_KIND) {
+      throw new StickAccessOpenError('invalid-kind', 'the access stream kind cannot be opened this way')
+    }
+    if (this.currentState !== 'approved' || this.currentGrant === undefined || this.currentLink === undefined) {
+      throw new StickAccessOpenError('not-approved', 'stick access is not approved')
+    }
+    if (grantExpired(this.currentGrant, this.now())) {
+      throw new StickAccessOpenError('not-approved', 'the access grant has expired')
+    }
+    if (!this.currentGrant.devices.includes(this.currentLink.peer.deviceId)) {
+      throw new StickAccessOpenError('not-approved', 'the access grant does not name this owner device')
+    }
+    try {
+      return this.currentLink.open(kind, header, signal)
+    } catch (error) {
+      if (error instanceof LinkError && error.code === 'closed') {
+        throw new StickAccessOpenError('no-link', 'the approved link is closed')
+      }
+      throw error
     }
   }
 
@@ -504,6 +552,12 @@ export class StickAccessClient {
     this.currentGrant = undefined
     this.clearExpiryTimer()
     if (this.stopped || this.terminal) return
+    if (reason === 'revoked' || reason === 'blocked' || reason === 'pair-removed' || reason === 'expired') {
+      this.terminal = true
+      this.stopRelay()
+      this.setState('revoked', reason)
+      return
+    }
     this.setState('disconnected', reason)
     this.scheduleReask()
   }

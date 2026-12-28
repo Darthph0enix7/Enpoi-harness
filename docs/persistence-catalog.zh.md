@@ -991,7 +991,7 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 'quota/parked': QuotaParkedEventData
 ```
 
-来源：[`packages/llm/llm-retry/src/quota-park.ts:117`](../packages/llm/llm-retry/src/quota-park.ts)
+来源：[`packages/llm/llm-retry/src/quota-park.ts:123`](../packages/llm/llm-retry/src/quota-park.ts)
 
 <a id="quotaresumed--log-only"></a>
 
@@ -1002,7 +1002,7 @@ export type SessionEvent<T extends SessionEventType = SessionEventType> = {
 'quota/resumed': QuotaResumedEventData
 ```
 
-来源：[`packages/llm/llm-retry/src/quota-park.ts:119`](../packages/llm/llm-retry/src/quota-park.ts)
+来源：[`packages/llm/llm-retry/src/quota-park.ts:125`](../packages/llm/llm-retry/src/quota-park.ts)
 
 ### `request/*`
 
@@ -4428,7 +4428,7 @@ SHA-256: `4a9bef9f27a942520cc2279ca7dd3082556e4bff543f66b5c0333e1bbed1cd86`
 
 SHA-256: `07e1a58c58b593f507b8e7f25723bb0aa42baae6e00f5ecfddf28cb1e64d3235`
 
-来源：[`packages/compaction/compaction/src/types.ts:162`](../packages/compaction/compaction/src/types.ts) · [`packages/core/session/src/types.ts:656`](../packages/core/session/src/types.ts) · [`packages/llm/llm/src/index.ts:549`](../packages/llm/llm/src/index.ts) · [`packages/llm/llm/src/index.ts:551`](../packages/llm/llm/src/index.ts) · [`packages/llm/llm/src/types.ts:1103`](../packages/llm/llm/src/types.ts) · [`packages/session/session-title/src/types.ts:20`](../packages/session/session-title/src/types.ts) · [`packages/subagent/tool-subagent/src/model-selection.ts:12`](../packages/subagent/tool-subagent/src/model-selection.ts)
+来源：[`packages/compaction/compaction/src/types.ts:162`](../packages/compaction/compaction/src/types.ts) · [`packages/core/session/src/types.ts:656`](../packages/core/session/src/types.ts) · [`packages/llm/llm/src/index.ts:527`](../packages/llm/llm/src/index.ts) · [`packages/llm/llm/src/index.ts:529`](../packages/llm/llm/src/index.ts) · [`packages/llm/llm/src/types.ts:1103`](../packages/llm/llm/src/types.ts) · [`packages/session/session-title/src/types.ts:20`](../packages/session/session-title/src/types.ts) · [`packages/subagent/tool-subagent/src/model-selection.ts:12`](../packages/subagent/tool-subagent/src/model-selection.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -6085,7 +6085,7 @@ SHA-256: `326a9bfda27dda5882fb3cbe6e715df41dae2298fdae3d66437457268a665693`
 
 SHA-256: `15ac1c46bd65f47a8a6b82597b04509c5f42f3cd989042c4b62d878947d85f73`
 
-来源：[`packages/llm/llm/src/index.ts:541`](../packages/llm/llm/src/index.ts)
+来源：[`packages/llm/llm/src/index.ts:519`](../packages/llm/llm/src/index.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -6738,7 +6738,7 @@ SHA-256: `2fe5026daf14bd4ff2b7bfb7cf9791c302d9cbba06802178b6dfec00b892698f`
 
 SHA-256: `6f878e0420a359a5376f372bf3352007bdd694a8c27d136fec56a6890c28b0c7`
 
-来源：[`packages/llm/llm-retry/src/quota-park.ts:60`](../packages/llm/llm-retry/src/quota-park.ts)
+来源：[`packages/llm/llm-retry/src/quota-park.ts:66`](../packages/llm/llm-retry/src/quota-park.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -6760,7 +6760,7 @@ SHA-256: `6f878e0420a359a5376f372bf3352007bdd694a8c27d136fec56a6890c28b0c7`
 
 SHA-256: `402138f1e1fdf241548a4a381db75737fe0d1a9545b927d27e469bcaa89198ba`
 
-来源：[`packages/llm/llm-retry/src/quota-park.ts:78`](../packages/llm/llm-retry/src/quota-park.ts)
+来源：[`packages/llm/llm-retry/src/quota-park.ts:84`](../packages/llm/llm-retry/src/quota-park.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|

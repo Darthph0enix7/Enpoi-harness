@@ -3729,6 +3729,23 @@ export type Config = Readonly<Record<string, never>>
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-llm-retry -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-llm-shared -->
+<a id="deepseek-aidsh-llm-shared"></a>
+
+## `@deepseek-ai/dsh-llm-shared`
+
+- `inject`: `llm`
+- `source`: [`packages/llm/llm-shared/src/owner.ts:69`](../packages/llm/llm-shared/src/owner.ts)
+
+```ts config-catalog
+/** Broker configuration. */
+export interface SharedModelBrokerConfig {
+  /** Permission file path; defaults to `$DSH_HOME/stick-access/model-permissions.json`. */
+  readonly storePath?: string
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-llm-shared -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-lsp-stdio -->
 <a id="deepseek-aidsh-lsp-stdio"></a>
 

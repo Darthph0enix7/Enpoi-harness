@@ -224,7 +224,8 @@
     "@deepseek-ai/schemastery": "workspace:~",
     "commander": "^15.0.0",
     "open": "^11.0.2",
-    "@deepseek-ai/dsh-api-stick-access": "workspace:*"
+    "@deepseek-ai/dsh-api-stick-access": "workspace:*",
+    "@deepseek-ai/dsh-llm-shared": "workspace:*"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "workspace:~",

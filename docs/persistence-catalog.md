@@ -989,7 +989,7 @@ Source: [`packages/plan/plan-mode/src/index.ts:55`](../packages/plan/plan-mode/s
 'quota/parked': QuotaParkedEventData
 ```
 
-Source: [`packages/llm/llm-retry/src/quota-park.ts:117`](../packages/llm/llm-retry/src/quota-park.ts)
+Source: [`packages/llm/llm-retry/src/quota-park.ts:123`](../packages/llm/llm-retry/src/quota-park.ts)
 
 <a id="quotaresumed--log-only"></a>
 
@@ -1000,7 +1000,7 @@ Source: [`packages/llm/llm-retry/src/quota-park.ts:117`](../packages/llm/llm-ret
 'quota/resumed': QuotaResumedEventData
 ```
 
-Source: [`packages/llm/llm-retry/src/quota-park.ts:119`](../packages/llm/llm-retry/src/quota-park.ts)
+Source: [`packages/llm/llm-retry/src/quota-park.ts:125`](../packages/llm/llm-retry/src/quota-park.ts)
 
 ### `request/*`
 
@@ -4426,7 +4426,7 @@ Sources: [`packages/subagent/subagent/src/continuation-messages.ts:24`](../packa
 
 SHA-256: `07e1a58c58b593f507b8e7f25723bb0aa42baae6e00f5ecfddf28cb1e64d3235`
 
-Sources: [`packages/compaction/compaction/src/types.ts:162`](../packages/compaction/compaction/src/types.ts) · [`packages/core/session/src/types.ts:656`](../packages/core/session/src/types.ts) · [`packages/llm/llm/src/index.ts:549`](../packages/llm/llm/src/index.ts) · [`packages/llm/llm/src/index.ts:551`](../packages/llm/llm/src/index.ts) · [`packages/llm/llm/src/types.ts:1103`](../packages/llm/llm/src/types.ts) · [`packages/session/session-title/src/types.ts:20`](../packages/session/session-title/src/types.ts) · [`packages/subagent/tool-subagent/src/model-selection.ts:12`](../packages/subagent/tool-subagent/src/model-selection.ts)
+Sources: [`packages/compaction/compaction/src/types.ts:162`](../packages/compaction/compaction/src/types.ts) · [`packages/core/session/src/types.ts:656`](../packages/core/session/src/types.ts) · [`packages/llm/llm/src/index.ts:527`](../packages/llm/llm/src/index.ts) · [`packages/llm/llm/src/index.ts:529`](../packages/llm/llm/src/index.ts) · [`packages/llm/llm/src/types.ts:1103`](../packages/llm/llm/src/types.ts) · [`packages/session/session-title/src/types.ts:20`](../packages/session/session-title/src/types.ts) · [`packages/subagent/tool-subagent/src/model-selection.ts:12`](../packages/subagent/tool-subagent/src/model-selection.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -6083,7 +6083,7 @@ Sources: [`packages/llm/llm/src/call-config.ts:53`](../packages/llm/llm/src/call
 
 SHA-256: `15ac1c46bd65f47a8a6b82597b04509c5f42f3cd989042c4b62d878947d85f73`
 
-Sources: [`packages/llm/llm/src/index.ts:541`](../packages/llm/llm/src/index.ts)
+Sources: [`packages/llm/llm/src/index.ts:519`](../packages/llm/llm/src/index.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -6736,7 +6736,7 @@ Sources: [`packages/core/tool-executor-ptc/src/types.ts:12`](../packages/core/to
 
 SHA-256: `6f878e0420a359a5376f372bf3352007bdd694a8c27d136fec56a6890c28b0c7`
 
-Sources: [`packages/llm/llm-retry/src/quota-park.ts:60`](../packages/llm/llm-retry/src/quota-park.ts)
+Sources: [`packages/llm/llm-retry/src/quota-park.ts:66`](../packages/llm/llm-retry/src/quota-park.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -6758,7 +6758,7 @@ Sources: [`packages/llm/llm-retry/src/quota-park.ts:60`](../packages/llm/llm-ret
 
 SHA-256: `402138f1e1fdf241548a4a381db75737fe0d1a9545b927d27e469bcaa89198ba`
 
-Sources: [`packages/llm/llm-retry/src/quota-park.ts:78`](../packages/llm/llm-retry/src/quota-park.ts)
+Sources: [`packages/llm/llm-retry/src/quota-park.ts:84`](../packages/llm/llm-retry/src/quota-park.ts)
 
 | Property | Presence | Type |
 |---|---|---|

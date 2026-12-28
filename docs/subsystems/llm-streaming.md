@@ -1450,6 +1450,43 @@ Types: [FileAttachmentRef](attachment.md) · [ImageAttachmentRef](attachment.md)
 
 Source: [`packages/llm/llm/src/index.ts`](../../packages/llm/llm/src/index.ts)
 
+<a id="ctxllmshared--sharedmodelbroker"></a>
+
+### `ctx.llmShared` — `SharedModelBroker`
+
+Owner-side shared model broker.
+
+```ts cordis-catalog
+/**
+ * Stored model permissions. Throws when the permission file is damaged.
+ * @returns detached permissions.
+ */
+listPermissions(): readonly ModelPermission[]
+
+/**
+ * Create or update one model permission.
+ * @param input - grant, stick, machine, provider, model, and optional daily token limit.
+ * @returns the stored permission.
+ */
+async setPermission(input: SetModelPermissionInput): Promise<ModelPermission>
+
+/**
+ * Remove one model permission and stop its running requests.
+ * @param id - permission id.
+ * @returns true when a permission was removed.
+ */
+async removePermission(id: string): Promise<boolean>
+
+/**
+ * Models the owner device can offer to a screen. Models received from
+ * another device are excluded.
+ * @returns plain model metadata.
+ */
+async listOfferableModels(): Promise<readonly OfferableModel[]>
+```
+
+Source: [`packages/llm/llm-shared/src/owner.ts`](../../packages/llm/llm-shared/src/owner.ts)
+
 <a id="llm-events"></a>
 
 ### `llm/*` events
@@ -1584,4 +1621,25 @@ Prepare headers for one pi-ai inference call, excluding model discovery. Listene
 ```
 
 Source: [`packages/llm/llm-pi-ai/src/index.ts`](../../packages/llm/llm-pi-ai/src/index.ts)
+
+<a id="llm-shared-events"></a>
+
+### `llm-shared/*` events
+
+<a id="llm-sharedchanged--emit"></a>
+
+#### `llm-shared/changed` — emit
+
+Shared model permissions changed.
+
+```ts cordis-catalog
+/**
+ * Shared model permissions changed.
+ * @param event - the change.
+ * @mode emit
+ */
+'llm-shared/changed'(event: SharedModelEvent): void
+```
+
+Source: [`packages/llm/llm-shared/src/owner.ts`](../../packages/llm/llm-shared/src/owner.ts)
 <!-- END GENERATED cordis-surface -->

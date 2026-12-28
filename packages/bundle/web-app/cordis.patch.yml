@@ -219,6 +219,11 @@
       config:
         relayUrl: ''
 
+    # Models the owner permits for an approved stick; nothing is shared until
+    # a permission exists.
+    - id: llm-shared
+      name: '@deepseek-ai/dsh-llm-shared'
+
     # Ordinary provider for the parsed Web flags. Its plugin-level injection
     # waits for cmdlineArgs; no launcher metadata or special row kind is needed.
     - id: web-startup

@@ -395,6 +395,13 @@ const SERVICE_ROLES: ServiceRole[] = [
     note: 'Adapters register provider implementations; the loop and compaction call the provider-neutral stream service.',
   },
   {
+    key: 'llmShared',
+    pkg: 'llm-shared',
+    title: 'Shared model broker',
+    mode: 'service',
+    note: 'Stores model permissions and serves the model stream kind through the owner device LLM service.',
+  },
+  {
     key: 'sessionLogDeepSeek',
     pkg: 'session-log-deepseek',
     title: 'Session-log upload policy',

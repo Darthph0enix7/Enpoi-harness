@@ -132,6 +132,7 @@ export const SERVICE_PAGE: Record<string, string> = {
   peerRouting: 'peer.md',
   peerJobBindings: 'peer.md',
   peerProfileIdentity: 'peer.md',
+  llmShared: 'llm-streaming.md',
   planMode: 'plan.md',
   terminals: 'terminal.md',
   sandbox: 'sandbox.md',
@@ -295,6 +296,7 @@ export const EVENT_SCOPE_PAGE: Record<string, string> = {
   'connections': 'web-server.md',
   'stick-access': 'web-server.md',
   'peer': 'web-server.md',
+  'llm-shared': 'llm-streaming.md',
   'compaction': 'compaction.md',
   'cordis': 'extensions.md',
   'authorization': 'credentials.md',
@@ -1169,6 +1171,11 @@ export const FOUNDATION_TYPE_NAMES: ReadonlySet<string> = new Set([
 
 /** Project types deliberately documented outside the subsystems catalog. */
 export const TYPE_LINK_EXEMPTIONS: Readonly<Record<string, string>> = {
+  StickAccessEvent: 'stick access change events are owned by packages/api/stick-access/README.md',
+  SharedModelEvent: 'shared model change events are owned by packages/llm/llm-shared/README.md',
+  ModelPermission: 'shared model permission data is owned by packages/llm/llm-shared/README.md',
+  SetModelPermissionInput: 'shared model permission input is owned by packages/llm/llm-shared/README.md',
+  OfferableModel: 'offerable shared model data is owned by packages/llm/llm-shared/README.md',
   ModelManifest: 'the shipped model catalog entry is owned by packages/context/embedder/README.md',
   EmbedderPreparation: 'tier resolution + download result is owned by packages/context/embedder/README.md',
   EmbedKind: 'query/document prompt selection is owned by packages/context/embedder/README.md',
