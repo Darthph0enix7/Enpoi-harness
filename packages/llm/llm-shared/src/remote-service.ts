@@ -202,7 +202,7 @@ export class SharedModelRemoteService extends TypertRemoteService {
   private async requireOfferable(provider: string, model: string): Promise<void> {
     let offerable: readonly OfferableModel[]
     try {
-      offerable = await this.broker.listOfferableModels()
+      offerable = await this.broker.listOfferableModels(provider)
     } catch (error) {
       throw this.mapError(error)
     }

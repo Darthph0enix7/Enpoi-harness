@@ -151,6 +151,8 @@ export function isAbsent(error: unknown): boolean {
 export class StickAccessController {
   readonly store = createSnapshotStore<StickAccessState>(EMPTY)
   private loading: Promise<void> | undefined
+  private permissionsRead = 0
+  private offerableRead = 0
 
   /**
    * @param remote - generated owner-only stick access methods.
@@ -217,10 +219,14 @@ export class StickAccessController {
       this.store.update((state) => { state.permissions = []; state.permissionsPhase = 'absent' })
       return
     }
+    // Answers can arrive out of order; only the newest read may replace the list.
+    const read = ++this.permissionsRead
     try {
       const permissions = await this.call(() => models.listPermissions())
+      if (read !== this.permissionsRead) return
       this.store.update((state) => { state.permissions = permissions; state.permissionsPhase = 'ready' })
     } catch (error) {
+      if (read !== this.permissionsRead) return
       const code = codeOf(error)
       this.store.update((state) => {
         state.permissions = []
@@ -327,13 +333,15 @@ export class StickAccessController {
   private async loadOfferableModelsNow(): Promise<void> {
     const models = this.models?.()
     if (models === undefined) return
-    const phase = this.store.getSnapshot().offerablePhase
-    if (phase === 'loading' || phase === 'ready') return
-    this.store.update((state) => { state.offerablePhase = 'loading' })
+    // Every opening reads again; an earlier list stays visible meanwhile.
+    const read = ++this.offerableRead
+    this.store.update((state) => { if (state.offerablePhase !== 'ready') state.offerablePhase = 'loading' })
     try {
       const offerable = await this.call(() => models.listOfferableModels())
+      if (read !== this.offerableRead) return
       this.store.update((state) => { state.offerable = offerable; state.offerablePhase = 'ready' })
     } catch {
+      if (read !== this.offerableRead) return
       this.store.update((state) => { state.offerablePhase = 'failed' })
     }
   }

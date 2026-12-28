@@ -1480,9 +1480,10 @@ async removePermission(id: string): Promise<boolean>
 /**
  * Models the owner device can offer to a screen. Models received from
  * another device are excluded.
+ * @param only - read just this provider.
  * @returns plain model metadata.
  */
-async listOfferableModels(): Promise<readonly OfferableModel[]>
+async listOfferableModels(only?: string): Promise<readonly OfferableModel[]>
 ```
 
 Source: [`packages/llm/llm-shared/src/owner.ts`](../../packages/llm/llm-shared/src/owner.ts)
@@ -1498,7 +1499,7 @@ Host service exposing the owner-side model permission surface.
  * List stored model permissions. Throws a typed error when the file is damaged.
  * @returns safe permission views.
  */
-@Remote async listPermissions(): Promise<readonly ModelPermissionView[]>
+@Remote listPermissions(): Promise<readonly ModelPermissionView[]>
 
 /**
  * List models the owner device can permit for an approved PC.

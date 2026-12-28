@@ -372,13 +372,14 @@ export class SharedModelBroker extends Service {
   /**
    * Models the owner device can offer to a screen. Models received from
    * another device are excluded.
+   * @param only - read just this provider.
    * @returns plain model metadata.
    */
-  async listOfferableModels(): Promise<readonly OfferableModel[]> {
+  async listOfferableModels(only?: string): Promise<readonly OfferableModel[]> {
     const llm = this.llm()
     const offerable: OfferableModel[] = []
     for (const provider of llm.listProviders()) {
-      if (isSharedProviderId(provider.id)) continue
+      if (isSharedProviderId(provider.id) || (only !== undefined && provider.id !== only)) continue
       let models
       try {
         models = await llm.listModels(provider.id)

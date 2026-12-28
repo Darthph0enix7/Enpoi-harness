@@ -3048,9 +3048,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'true when a permission was removed.',
       },
       {
-        signature: 'async listOfferableModels(): Promise<readonly OfferableModel[]>',
+        signature: 'async listOfferableModels(only?: string): Promise<readonly OfferableModel[]>',
         description: 'Models the owner device can offer to a screen. Models received from another device are excluded.',
-        parameters: [],
+        parameters: [{ name: 'only', description: 'read just this provider.' }],
         returns: 'plain model metadata.',
       },
     ],
@@ -3061,7 +3061,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'Host service exposing the owner-side model permission surface.',
     methods: [
       {
-        signature: '@Remote async listPermissions(): Promise<readonly ModelPermissionView[]>',
+        signature: '@Remote listPermissions(): Promise<readonly ModelPermissionView[]>',
         description: 'List stored model permissions. Throws a typed error when the file is damaged.',
         parameters: [],
         returns: 'safe permission views.',
