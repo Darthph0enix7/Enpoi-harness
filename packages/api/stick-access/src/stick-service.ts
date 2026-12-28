@@ -12,6 +12,7 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
@@ -142,15 +143,20 @@ const PEER_EXEC_ENDPOINTS = [
 /** Generous ceiling for one approval command/path; above it the request is refused, never shortened. */
 const MAX_APPROVAL_TEXT_CHARS = 64 * 1024
 
-/** Every filesystem root the PC exposes to native exec and files. */
+/**
+ * Every filesystem root the PC exposes to native exec and files. The user's
+ * home folder comes first because a command without a folder starts there.
+ */
 function allFilesystemRoots(): readonly string[] {
-  if (process.platform !== 'win32') return ['/']
+  const home = homedir()
+  const start = existsSync(home) ? [home] : []
+  if (process.platform !== 'win32') return [...start, '/']
   const roots: string[] = []
   for (let code = 65; code <= 90; code += 1) {
     const root = `${String.fromCharCode(code)}:\\`
     if (existsSync(root)) roots.push(root)
   }
-  return roots.length > 0 ? roots : ['C:\\']
+  return [...start, ...(roots.length > 0 ? roots : ['C:\\'])]
 }
 
 /**

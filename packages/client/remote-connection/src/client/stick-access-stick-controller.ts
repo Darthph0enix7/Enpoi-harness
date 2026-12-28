@@ -51,7 +51,7 @@ export interface StickAccessStickFace {
   askAgain: () => void
   disconnect: () => void
   dismissNotice: () => void
-  setMode: (mode: 'allow' | 'ask' | 'off') => void
+  setRemoteMode: (mode: 'allow' | 'ask' | 'off') => void
   stop: () => void
   answerApproval: (askId: string, outcome: 'allowed-once' | 'rejected') => void
   dismissApprovalNotice: () => void
@@ -95,7 +95,7 @@ export class StickAccessStickController {
       askAgain: () => { void this.askAgainNow() },
       disconnect: () => { void this.disconnectNow() },
       dismissNotice: () => { this.store.update((state) => { state.notice = null }) },
-      setMode: (mode) => { void this.setModeNow(mode) },
+      setRemoteMode: (mode) => { void this.setModeNow(mode) },
       stop: () => { void this.stopNow() },
       answerApproval: (askId, outcome) => { void this.answerApprovalNow(askId, outcome) },
       dismissApprovalNotice: () => { this.store.update((state) => { state.approvalNotice = null }) },

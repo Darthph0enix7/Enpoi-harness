@@ -1,5 +1,6 @@
 /** Non-modal approval requests for remote commands and file writes, driven by pushed events. */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { PendingExecApprovalView } from '@deepseek-ai/dsh-api-stick-access/types'
@@ -98,7 +99,8 @@ export function StickAccessApprovalOverlay({ t, useStickAccessStick, answerAppro
   if (state.phase === 'absent') return null
   if (state.approvals.length === 0 && state.approvalNotice === null) return null
   const notice = state.approvalNotice
-  return <aside className={css.approvalOverlay} aria-label={t('stickApprovalsTitle')}>
+  // Rendered on the body: inside the overlay layer, Settings and other windows would cover it.
+  return createPortal(<aside className={css.approvalOverlay} aria-label={t('stickApprovalsTitle')}>
     <header className={css.approvalHeader}>
       <h3 className={css.approvalTitle}>{t('stickApprovalsTitle')}</h3>
       {state.approvals.length > 0 && <span className={css.approvalCount}>
@@ -121,5 +123,5 @@ export function StickAccessApprovalOverlay({ t, useStickAccessStick, answerAppro
         answerApproval={answerApproval}
       />)}
     </div>}
-  </aside>
+  </aside>, document.body)
 }

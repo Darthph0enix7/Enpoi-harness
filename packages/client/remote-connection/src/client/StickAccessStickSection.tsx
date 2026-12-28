@@ -35,7 +35,7 @@ function noticeText(t: Props['t'], state: StickAccessStickState): string | undef
  * @returns the card with card text, invite field, state, and actions.
  */
 export function StickAccessStickSection(props: Props) {
-  const { t, useStickAccessStick, loadStickState, importInvite, askAgain, disconnect, dismissNotice, setMode, stop } = props
+  const { t, useStickAccessStick, loadStickState, importInvite, askAgain, disconnect, dismissNotice, setRemoteMode, stop } = props
   const state = useStickAccessStick(value => value)
   const [invite, setInvite] = useState('')
   const titleId = useId()
@@ -115,7 +115,7 @@ export function StickAccessStickSection(props: Props) {
             { value: 'ask', label: t('stickModeAsk') },
             { value: 'off', label: t('stickModeOff') },
           ]}
-          onChange={(value) => { setMode(value) }} />
+          onChange={(value) => { setRemoteMode(value) }} />
       </div>
       {view.mode === 'off' && <p className={css.muted}>{t('stickModeOffNote')}</p>}
       {view.modeNotSaved === true && <p className={css.error} role="alert">{t('stickModeNotSaved')}</p>}

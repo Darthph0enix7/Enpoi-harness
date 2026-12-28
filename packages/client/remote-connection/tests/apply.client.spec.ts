@@ -386,6 +386,30 @@ describe('remote connection settings registration', () => {
     })
   })
 
+  it('shares no property name between the pairs slot and its USB sections', async () => {
+    // The slot's own properties replace a section's, so a shared name would
+    // silently call the wrong action.
+    const call = vi.fn<ConnectionHandle['rpc']['call']>().mockImplementation(async () => ({ ok: true, value: {} }))
+    const empty = async () => ({ ok: true, value: [] })
+    const { slots } = await bench(call, async (ctx) => {
+      ctx.provide('remote.stickAccess', { status: empty, listSticks: empty, listPending: empty, listGrants: empty } as never)
+      ctx.provide('remote.stickAccessStick', { state: empty, listApprovals: empty } as never)
+    })
+    await vi.waitFor(() => { expect(slots.entries('settings.connections.pairs')).toHaveLength(3) })
+    const namesOf = (face: unknown): string[] => {
+      const { hooks, ...rest } = face as { hooks?: object }
+      return [...Object.keys(rest), ...Object.keys(hooks ?? {}).map(name => `hooks.${name}`)]
+    }
+    const faces = slots.entries('settings.connections.pairs').map(entry => ({
+      id: entry.options.id, names: namesOf((entry as unknown as { inject: () => unknown }).inject()),
+    }))
+    const shared = new Set(faces.find(face => face.id === 'connections-devices')!.names)
+    expect(shared.size).toBeGreaterThan(5)
+    for (const face of faces.filter(entry => entry.id !== 'connections-devices')) {
+      expect({ id: face.id, clashes: face.names.filter(name => shared.has(name)) }).toEqual({ id: face.id, clashes: [] })
+    }
+  })
+
   it('reads both USB sides again after the page reconnects', async () => {
     const call = vi.fn<ConnectionHandle['rpc']['call']>().mockImplementation(async (_channel, endpoint) => ({
       ok: true, value: endpoint === 'remoteConnection/loginUrl' ? 'https://host.example/?token=private'

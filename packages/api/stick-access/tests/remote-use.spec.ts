@@ -6,6 +6,7 @@
 import { randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
@@ -113,7 +114,7 @@ describe('owner device uses the PC over the approved link', () => {
     expect(pairing?.create).toEqual({})
     expect(pairing?.allowedWorkspaces).toEqual(['*'])
     expect(pairing?.exec?.mode).toBe('allow')
-    expect(pairing?.exec?.workspaceRoots).toEqual(['/'])
+    expect(pairing?.exec?.workspaceRoots).toEqual([homedir(), '/'])
     expect(pairing?.exec?.denyPaths).toEqual([resolveDshHome()])
     expect(pairing?.tokenHash).toMatch(/^sha256\$[0-9a-f]{64}$/u)
     expect(pairing?.tokenHash).not.toContain(target.credential!)
