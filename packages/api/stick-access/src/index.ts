@@ -15,7 +15,7 @@ import type {} from '@deepseek-ai/dsh-host-connections'
 import type {} from '@deepseek-ai/dsh-settings'
 import type {} from '@deepseek-ai/dsh-settings/types'
 import { isLoopbackHost } from './card.ts'
-import { StickAccessOwner, type StickAccessEvent } from './owner.ts'
+import { StickAccessOwner, type StickAccessEvent, type StickCallTarget } from './owner.ts'
 import { toEventView, toGrantView, toPendingView, toStickView } from './remote-view.ts'
 import type {
   GrantView,
@@ -114,6 +114,26 @@ export class StickAccessService extends TypertRemoteService {
       this.owner.setRelayUrl(this.configuredRelayUrl())
     })
     this.owner.start()
+  }
+
+  /**
+   * Resolve one bridge-facing call target (the stick name cleaned and made
+   * unique). In-process only: the result carries the relay carrier and the
+   * per-link credential, so it is never exposed as a Remote method.
+   * @param name - target name, stick device id, or stick display name.
+   * @returns the target, online or offline, or undefined when unknown.
+   */
+  resolveCallTarget(name: string): StickCallTarget | undefined {
+    return this.owner.resolveCallTarget(name)
+  }
+
+  /**
+   * Every stick that has an approval, with its bridge-facing target name and
+   * carrier while connected. In-process only; never a Remote method.
+   * @returns call targets in stable order.
+   */
+  listCallTargets(): readonly StickCallTarget[] {
+    return this.owner.listCallTargets()
   }
 
   /**

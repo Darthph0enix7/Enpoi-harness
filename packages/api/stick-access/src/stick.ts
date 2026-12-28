@@ -10,6 +10,7 @@
  * @module @deepseek-ai/dsh-api-stick-access/stick
  */
 
+import { randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { hostname, platform, release, userInfo } from 'node:os'
 import { attachRelayReceiver, type RelayReceiverOptions } from '@deepseek-ai/dsh-api-relay/carrier'
@@ -30,6 +31,7 @@ import {
   ACCESS_STREAM_KIND,
   encodeAccessHeader,
   readAccessMessages,
+  sendStickAccessMessage,
   type AccessMessage,
   type AccessRequestHeader,
 } from './access-protocol.ts'
@@ -109,7 +111,20 @@ export interface StickAccessClientOptions {
   /** Link limits override for tests. */
   readonly linkLimits?: Partial<LinkLimits>
   /** Receiver factory; defaults to `attachRelayReceiver` when `receiver` is set. */
-  readonly attachReceiver?: (link: SecureLink) => () => void
+  readonly attachReceiver?: (link: SecureLink, proof: string) => () => void
+  /**
+   * Called after a grant is verified and before the credential is sent. The
+   * service registers the in-memory pairing with the same proof the receiver
+   * will add to forwarded requests.
+   */
+  readonly onGrant?: (context: {
+    readonly grant: SignedGrant
+    readonly link: SecureLink
+    readonly token: string
+    readonly proof: string
+  }) => void
+  /** Called when the active grant ends for any reason. */
+  readonly onGrantEnd?: (reason: string) => void
   /** Local receiver target used by the default `attachRelayReceiver`. */
   readonly receiver?: Omit<RelayReceiverOptions, 'link'>
   /** Initial delay before asking again after a lost link, in milliseconds; default 250. */
@@ -151,7 +166,9 @@ export class StickAccessClient {
   private readonly log: (entry: RelayLogEntry) => void
   private readonly relayClientOverrides: StickAccessClientOptions['relayClient']
   private readonly linkLimits: Partial<LinkLimits> | undefined
-  private readonly attachReceiverFactory: ((link: SecureLink) => () => void) | undefined
+  private readonly attachReceiverFactory: ((link: SecureLink, proof: string) => () => void) | undefined
+  private readonly onGrant: StickAccessClientOptions['onGrant']
+  private readonly onGrantEnd: StickAccessClientOptions['onGrantEnd']
   private readonly receiverOptions: Omit<RelayReceiverOptions, 'link'> | undefined
   private readonly reaskInitialMs: number
   private readonly reaskMaxMs: number
@@ -168,6 +185,8 @@ export class StickAccessClient {
   private currentMachineId: string | null = null
   private currentCode: string | undefined
   private currentGrant: SignedGrant | undefined
+  private credentialLink: SecureLink | undefined
+  private userStopped = false
   private receiverDisposer: (() => void) | undefined
   private receiverLink: SecureLink | undefined
   private expiryTimer: NodeJS.Timeout | undefined
@@ -194,6 +213,8 @@ export class StickAccessClient {
     this.relayClientOverrides = options.relayClient
     this.linkLimits = options.linkLimits
     this.attachReceiverFactory = options.attachReceiver
+    this.onGrant = options.onGrant
+    this.onGrantEnd = options.onGrantEnd
     this.receiverOptions = options.receiver
     this.reaskInitialMs = options.reaskDelayMs ?? 250
     this.reaskMaxMs = options.reaskMaxMs ?? 30_000
@@ -284,10 +305,25 @@ export class StickAccessClient {
     if (this.stopped) return
     this.stopped = true
     this.clearTimers()
-    this.detachReceiver()
-    this.currentGrant = undefined
+    this.clearGrant('stopped')
     this.currentLink = undefined
     this.stopRelay()
+    this.setState('disconnected', 'stopped')
+  }
+
+  /**
+   * Stop remote use from the stick's own screen: end running remote commands,
+   * close the link, and stay disconnected until {@link requestAgain} is called.
+   */
+  stopRemote(): void {
+    if (this.stopped) return
+    this.userStopped = true
+    this.clearTimers()
+    this.clearGrant('stopped')
+    const link = this.currentLink
+    this.currentLink = undefined
+    this.stopRelay()
+    try { link?.close('stopped') } catch { /* the link may already be closed */ }
     this.setState('disconnected', 'stopped')
   }
 
@@ -305,8 +341,9 @@ export class StickAccessClient {
   /** Clear a terminal refused/revoked state and ask again; a request the owner still has stays as it is. */
   requestAgain(): void {
     if (this.stopped) return
-    if (!this.terminal && this.currentLink !== undefined) return
+    if (!this.terminal && !this.userStopped && this.currentLink !== undefined) return
     this.terminal = false
+    this.userStopped = false
     this.currentReason = undefined
     this.currentGrant = undefined
     this.currentCode = undefined
@@ -377,7 +414,7 @@ export class StickAccessClient {
   }
 
   private async ensureLink(): Promise<void> {
-    if (this.stopped || this.terminal) return
+    if (this.stopped || this.terminal || this.userStopped) return
     if (this.linkAttempt !== undefined) return this.linkAttempt
     const invite = this.invite
     const manager = this.linkManager
@@ -401,7 +438,7 @@ export class StickAccessClient {
   }
 
   private scheduleReask(): void {
-    if (this.stopped || this.terminal || this.reaskTimer !== undefined) return
+    if (this.stopped || this.terminal || this.userStopped || this.reaskTimer !== undefined) return
     const base = Math.min(this.reaskMaxMs, this.reaskInitialMs * 2 ** Math.max(0, this.reaskAttempt))
     const delay = Math.max(0, Math.round(base * (1 - this.reaskJitter * Math.random())))
     this.reaskAttempt += 1
@@ -424,8 +461,7 @@ export class StickAccessClient {
     const previous = this.currentLink
     this.currentLink = link
     // Access never carries over: the owner answers every connection itself.
-    this.detachReceiver()
-    this.currentGrant = undefined
+    this.clearGrant('replaced')
     this.clearExpiryTimer()
     previous?.close('replaced')
     void link.closed.then((reason) => { this.onLinkClosed(link, reason) })
@@ -479,7 +515,7 @@ export class StickAccessClient {
         if (this.shouldStop()) break
         const active = this.activeLink()
         if (active !== undefined && active !== link) break
-        this.handleMessage(link, message)
+        await this.handleMessage(link, stream, message)
         if (this.shouldStop()) break
       }
     } catch (error) {
@@ -488,15 +524,16 @@ export class StickAccessClient {
       }
     }
     if (!this.shouldStop() && this.currentLink === link) {
-      this.detachReceiver()
-      this.currentGrant = undefined
+      this.clearGrant('stream-ended')
       this.setState('disconnected', 'stream-ended')
       link.close('access-ended')
       this.scheduleReask()
     }
   }
 
-  private handleMessage(link: SecureLink, message: AccessMessage): void {
+  private async handleMessage(link: SecureLink, streamOrMessage: LinkStream | AccessMessage, maybeMessage?: AccessMessage): Promise<void> {
+    const stream = maybeMessage === undefined ? undefined : streamOrMessage as LinkStream
+    const message = (maybeMessage === undefined ? streamOrMessage : maybeMessage) as AccessMessage
     switch (message.type) {
       case 'waiting':
         if (this.currentLink !== link) return
@@ -504,15 +541,13 @@ export class StickAccessClient {
         return
       case 'refused':
         this.terminal = true
-        this.detachReceiver()
-        this.currentGrant = undefined
+        this.clearGrant('refused')
         this.stopRelay()
         this.setState('refused')
         return
       case 'revoked':
         this.terminal = true
-        this.detachReceiver()
-        this.currentGrant = undefined
+        this.clearGrant(message.reason ?? 'revoked')
         this.clearExpiryTimer()
         this.stopRelay()
         this.setState('revoked', message.reason)
@@ -521,6 +556,7 @@ export class StickAccessClient {
         const invite = this.invite
         // Only an end of access still counts once the link has closed.
         if (invite === undefined || this.currentLink !== link) return
+        if (this.credentialLink === link) return
         try {
           const grant = verifyGrant(message.grant, invite.owner.ed25519, {
             stickId: this.identity.deviceId,
@@ -531,12 +567,19 @@ export class StickAccessClient {
           this.currentGrant = grant
           this.setState('approved')
           this.scheduleGrantExpiry(grant)
-          if (grant.devices.includes(link.peer.deviceId)) this.attachReceiver(link)
-          else this.detachReceiver()
+          if (!grant.devices.includes(link.peer.deviceId)) {
+            this.detachReceiver()
+            return
+          }
+          const token = randomBytes(32).toString('base64url')
+          const proof = randomBytes(32).toString('base64url')
+          this.onGrant?.({ grant, link, token, proof })
+          this.attachReceiver(link, proof)
+          this.credentialLink = link
+          if (stream !== undefined) await sendStickAccessMessage(stream, { type: 'credential', token })
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error)
-          this.currentGrant = undefined
-          this.detachReceiver()
+          this.clearGrant('grant-rejected')
           this.emit({ type: 'grant-rejected', reason })
           this.setState('waiting', reason)
         }
@@ -548,10 +591,9 @@ export class StickAccessClient {
   private onLinkClosed(link: SecureLink, reason: string): void {
     if (this.currentLink !== link) return
     this.currentLink = undefined
-    this.detachReceiver()
-    this.currentGrant = undefined
+    this.clearGrant(reason)
     this.clearExpiryTimer()
-    if (this.stopped || this.terminal) return
+    if (this.stopped || this.terminal || this.userStopped) return
     if (reason === 'revoked' || reason === 'blocked' || reason === 'pair-removed' || reason === 'expired') {
       this.terminal = true
       this.stopRelay()
@@ -562,15 +604,15 @@ export class StickAccessClient {
     this.scheduleReask()
   }
 
-  private attachReceiver(link: SecureLink): void {
+  private attachReceiver(link: SecureLink, proof: string): void {
     if (this.receiverDisposer !== undefined && this.receiverLink === link) return
     this.detachReceiver()
     const factory = this.attachReceiverFactory
       ?? (this.receiverOptions === undefined
         ? undefined
-        : (target: SecureLink) => attachRelayReceiver({ link: target, ...this.receiverOptions }))
+        : (target: SecureLink, value: string) => attachRelayReceiver({ link: target, ...this.receiverOptions, proof: value }))
     if (factory === undefined) return
-    this.receiverDisposer = factory(link)
+    this.receiverDisposer = factory(link, proof)
     this.receiverLink = link
     this.emit({ type: 'receiver-attached', deviceId: link.peer.deviceId })
   }
@@ -612,11 +654,19 @@ export class StickAccessClient {
 
   private expireGrant(grantId: string): void {
     if (this.currentGrant?.grantId !== grantId) return
-    this.detachReceiver()
-    this.currentGrant = undefined
+    this.clearGrant('expired')
     this.terminal = true
     this.stopRelay()
     this.setState('revoked', 'expired')
+  }
+
+  /** Clear the active grant, detach the receiver, and notify the service. */
+  private clearGrant(reason: string): void {
+    const hadGrant = this.currentGrant !== undefined || this.credentialLink !== undefined
+    this.detachReceiver()
+    this.currentGrant = undefined
+    this.credentialLink = undefined
+    if (hadGrant) this.onGrantEnd?.(reason)
   }
 
   private clearExpiryTimer(): void {

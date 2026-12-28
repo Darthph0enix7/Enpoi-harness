@@ -10,22 +10,38 @@
  * @module @deepseek-ai/dsh-api-stick-access/stick-service
  */
 
-import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
-import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
-import { generateDeviceKeys, type DeviceKeys } from '@deepseek-ai/dsh-api-peer'
+import { dshHomePath, resolveDshHome } from '@deepseek-ai/dsh-home-paths'
+import {
+  PeerPairingsStore,
+  generateDeviceKeys,
+  sanitizeName,
+  verifyRelayProof,
+  type DeviceKeys,
+  type PeerExecApprovalDecision,
+  type PeerExecApprovalPage,
+  type PeerExecApprovalRequest,
+  type PeerPairing,
+} from '@deepseek-ai/dsh-api-peer'
 import { isBase64Url, isDeviceId, type RelayLogEntry } from '@deepseek-ai/dsh-api-relay/protocol'
 import type { LinkIdentity, RelayClientOptions } from '@deepseek-ai/dsh-api-relay/link'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { decodeInvite, encodeInvite, encodeStickCard, type StickInvite } from './card.ts'
 import type { MachineIdProvider } from './machine-id.ts'
-import type { StickAccessStickStateView } from './remote-types.ts'
-import { StickAccessClient, type StickPcInfo } from './stick.ts'
+import type {
+  PendingExecApprovalView,
+  StickAccessStickStateView,
+  StickApprovalAnswerRequest,
+  StickApprovalAnswerView,
+} from './remote-types.ts'
+import { sanitizeDisplayText } from './text.ts'
+import { StickAccessClient, type StickAccessClientOptions, type StickPcInfo } from './stick.ts'
 
 /** Config for the stick-side service. */
 export interface StickAccessStickConfig {
@@ -41,6 +57,8 @@ export interface StickAccessStickConfig {
   readonly relayClient?: Partial<Pick<RelayClientOptions, 'reconnect' | 'heartbeatTimeoutMs' | 'signinTimeoutMs' | 'connectTimeoutMs' | 'rateLimitRetryMs'>>
   /** Clock; default `Date.now`. */
   readonly now?: () => number
+  /** Pairing store override for tests; defaults to the mounted peer service's store. */
+  readonly pairings?: PeerPairingsStore
 }
 
 /** Validated config. */
@@ -98,6 +116,24 @@ function parseIdentity(value: unknown): LinkIdentity | undefined {
   }
 }
 
+interface PendingApprovalEntry {
+  readonly view: PendingExecApprovalView
+  readonly resolve: (decision: PeerExecApprovalDecision) => void
+  readonly signal: AbortSignal
+  readonly onAbort: () => void
+}
+
+/** Every filesystem root the PC exposes to native exec and files. */
+function allFilesystemRoots(): readonly string[] {
+  if (process.platform !== 'win32') return ['/']
+  const roots: string[] = []
+  for (let code = 65; code <= 90; code += 1) {
+    const root = `${String.fromCharCode(code)}:\\`
+    if (existsSync(root)) roots.push(root)
+  }
+  return roots.length > 0 ? roots : ['C:\\']
+}
+
 /**
  * Stick-side Host service.
  */
@@ -113,6 +149,14 @@ export class StickAccessStickService extends TypertRemoteService {
   private invite: StickInvite | undefined
   private webServer: { readonly port?: number | undefined; readonly protocol?: string | undefined } | undefined
   private receiverBaseUrl: string | undefined
+  private mode: 'allow' | 'ask' | 'off' = 'allow'
+  private readonly pendingApprovals = new Map<string, PendingApprovalEntry>()
+  private currentAlias: string | undefined
+  private currentProof: string | undefined
+  private currentPairingDisposer: (() => void) | undefined
+  private readonly pairingsOverride: PeerPairingsStore | undefined
+  private readonly now: () => number
+  private fallbackPairings: PeerPairingsStore | undefined
 
   /**
    * @param ctx - owning Host context.
@@ -121,6 +165,8 @@ export class StickAccessStickService extends TypertRemoteService {
   constructor(ctx: Context, config: StickAccessStickConfig = {}) {
     super(ctx, 'stickAccessStick', { namespace: 'stickAccessStick' })
     this.config = config
+    this.pairingsOverride = config.pairings
+    this.now = config.now ?? Date.now
     this.storeDir = config.storeDir ?? dshHomePath('stick-access')
     this.identity = this.loadOrCreateIdentity()
     this.invite = this.loadInvite()
@@ -132,6 +178,37 @@ export class StickAccessStickService extends TypertRemoteService {
       this.receiverBaseUrl = next
       if (this.invite !== undefined) this.createClient(this.invite)
     })
+    // Admit relay-forwarded requests at the browser-trust fence: the receiver
+    // adds a random per-attachment proof header that no LAN or local page can
+    // know. PeerService still verifies the bearer token and the same proof.
+    ctx.inject(['connection', 'connection.authentication'], (scope) => {
+      const connection = (scope as unknown as {
+        connection?: { createPeer?: (options: unknown) => { dispose?: () => Promise<void> } }
+      }).connection
+      const authentication = (scope as unknown as {
+        'connection.authentication'?: {
+          register?: (provider: { authenticate: (request: unknown) => unknown }) => () => Promise<void>
+        }
+      })['connection.authentication']
+      const register = authentication?.register
+      if (connection?.createPeer === undefined || register === undefined) return
+      const peer = connection.createPeer({ principal: { kind: 'owner' }, interactions: 'none' })
+      scope.effect(() => () => { void peer.dispose?.() }, 'stick-access-stick: relay proof admission')
+      scope.effect(() => register({
+        authenticate: (request: unknown) => {
+          const headers = (request as { headers?: Record<string, unknown> } | undefined)?.headers
+          const proof = headers?.['x-enpoi-relay-proof']
+          if (typeof proof !== 'string') return undefined
+          return verifyRelayProof(this.currentProof, proof) ? peer : undefined
+        },
+      }), 'stick-access-stick: relay proof provider')
+    })
+    const existingPage = (ctx as unknown as { get?: (key: string) => unknown }).get?.('peerExecApprovalPage')
+    if (existingPage === undefined) {
+      ctx.provide('peerExecApprovalPage', {
+        request: (request: PeerExecApprovalRequest, signal: AbortSignal) => this.requestApproval(request, signal),
+      } satisfies PeerExecApprovalPage)
+    }
     ctx.effect(() => () => { this.stopClient(true) }, 'stick-access-stick: client')
     if (this.invite !== undefined) this.createClient(this.invite)
   }
@@ -193,6 +270,76 @@ export class StickAccessStickService extends TypertRemoteService {
   }
 
   /**
+   * Lower or raise native execution from the stick's own screen. The PC's
+   * setting always wins; a change also applies to calls already waiting.
+   * @param mode - `allow`, `ask`, or `off`.
+   * @returns the new state.
+   */
+  @Remote
+  setMode(mode: 'allow' | 'ask' | 'off'): StickAccessStickStateView {
+    this.requireOwner()
+    const requested: string = mode
+    if (requested !== 'allow' && requested !== 'ask' && requested !== 'off') {
+      throw new RemoteError('stick-access/invalid-mode', 'mode must be allow, ask, or off', {})
+    }
+    this.mode = requested
+    const alias = this.currentAlias
+    if (alias !== undefined) {
+      const store = this.pairingsStore()
+      const current = store.load().pairings.find(pairing => pairing.alias === alias)
+      if (current !== undefined) {
+        store.updateEphemeralPairing(alias, { exec: { ...current.exec, mode } })
+      }
+      if (mode === 'off') {
+        store.abortEphemeralExec(alias)
+        this.settleAllApprovals('rejected')
+      } else {
+        store.resetEphemeralExec(alias)
+        if (mode === 'allow') this.settleAllApprovals('allowed-once')
+      }
+    }
+    return this.stateView()
+  }
+
+  /**
+   * Stop remote use from the stick's screen: end running remote commands and
+   * the link. Nothing reconnects until {@link askAgain} is called.
+   * @returns the disconnected state.
+   */
+  @Remote
+  stop(): StickAccessStickStateView {
+    this.requireOwner()
+    this.client?.stopRemote()
+    this.removeEphemeralPairing()
+    return this.stateView()
+  }
+
+  /**
+   * List pending native-exec approvals for the stick's page.
+   * @returns pending approval views.
+   */
+  @Remote
+  listApprovals(): readonly PendingExecApprovalView[] {
+    this.requireOwner()
+    return this.listPendingApprovals()
+  }
+
+  /**
+   * Answer one pending native-exec approval. First answer wins; a late answer
+   * is refused without changing the settled decision.
+   * @param request - ask id and outcome.
+   * @returns whether this answer settled the ask.
+   */
+  @Remote
+  answerApproval(request: StickApprovalAnswerRequest): StickApprovalAnswerView {
+    this.requireOwner()
+    const askId = typeof request.askId === 'string' ? request.askId : ''
+    const outcome = request.outcome === 'allowed-once' ? 'allowed-once' : 'rejected'
+    const accepted = this.settleApproval(askId, outcome)
+    return { accepted, askId }
+  }
+
+  /**
    * Stop the relay client and remove the stored invite.
    * @returns the disconnected state.
    */
@@ -227,6 +374,8 @@ export class StickAccessStickService extends TypertRemoteService {
 
   private stateView(): StickAccessStickStateView {
     const status = this.client?.status()
+    const approved = status?.state === 'approved'
+    const alias = this.currentAlias
     return {
       hasInvite: this.client !== undefined,
       state: status?.state ?? 'disconnected',
@@ -234,7 +383,129 @@ export class StickAccessStickService extends TypertRemoteService {
       ...(status?.reason === undefined ? {} : { reason: status.reason }),
       card: this.cardText(),
       ...(this.invite === undefined ? {} : { ownerName: this.invite.owner.name, relayUrl: this.invite.relayUrl }),
+      ...(approved && this.invite !== undefined ? { connectedDevice: this.invite.owner.name } : {}),
+      mode: this.mode,
+      runningCommands: alias === undefined ? 0 : this.runningCount(alias),
+      pendingApprovals: this.pendingApprovals.size,
     }
+  }
+
+  private runningCount(alias: string): number {
+    const service = (this.ctx as unknown as { get?: (key: string) => unknown }).get?.('peerExecService') as
+      { runningCount?: (alias?: string) => number } | undefined
+    try {
+      return service?.runningCount?.(alias) ?? 0
+    } catch {
+      return 0
+    }
+  }
+
+  private pairingsStore(): PeerPairingsStore {
+    if (this.pairingsOverride !== undefined) return this.pairingsOverride
+    const peer = (this.ctx as unknown as { get?: (key: string) => unknown }).get?.('peerService') as
+      { pairings?: PeerPairingsStore } | undefined
+    if (peer?.pairings !== undefined) return peer.pairings
+    if (this.fallbackPairings === undefined) {
+      // A test or standalone mount without a peer service still gets a store
+      // for the in-memory pairing; nothing is written unless a binding is made.
+      this.fallbackPairings = new PeerPairingsStore(join(this.storeDir, 'pairings.yaml'), join(this.storeDir, 'peer-state.json'), {
+        pairsDir: join(this.storeDir, 'pairs'),
+      })
+    }
+    return this.fallbackPairings
+  }
+
+  private handleGrant(context: {
+    readonly grant: { readonly devices: readonly string[] }
+    readonly token: string
+    readonly proof: string
+  }): void {
+    const invite = this.invite
+    if (invite === undefined) return
+    const ownerName = invite.owner.name
+    const ownerDeviceId = invite.owner.deviceId
+    if (!context.grant.devices.includes(ownerDeviceId)) return
+    const alias = sanitizeName(ownerName) || `owner-${ownerDeviceId.slice(0, 8)}`
+    const tokenHash = `sha256$${createHash('sha256').update(context.token, 'utf8').digest('hex')}`
+    const pairing = {
+      alias,
+      peer: ownerName,
+      exposure: 'debug',
+      debug: false,
+      sessionAccess: 'all',
+      create: {},
+      allowedWorkspaces: ['*'],
+      pairId: ownerDeviceId,
+      tokenHash,
+      exec: {
+        mode: this.mode,
+        workspaceRoots: allFilesystemRoots(),
+        denyPaths: [resolveDshHome()],
+      },
+    } as unknown as PeerPairing
+    this.removeEphemeralPairing()
+    const store = this.pairingsStore()
+    this.currentAlias = alias
+    this.currentProof = context.proof
+    this.currentPairingDisposer = store.addEphemeralPairing(pairing, { relayProof: context.proof })
+  }
+
+  private handleGrantEnd(): void {
+    this.removeEphemeralPairing()
+  }
+
+  private removeEphemeralPairing(): void {
+    const disposer = this.currentPairingDisposer
+    this.currentPairingDisposer = undefined
+    this.currentAlias = undefined
+    this.currentProof = undefined
+    if (disposer !== undefined) {
+      try { disposer() } catch { /* removal is best effort */ }
+    }
+    this.settleAllApprovals('unavailable')
+  }
+
+  private requestApproval(request: PeerExecApprovalRequest, signal: AbortSignal): Promise<PeerExecApprovalDecision> {
+    if (signal.aborted) return Promise.resolve('unavailable')
+    const askId = randomUUID()
+    const view: PendingExecApprovalView = {
+      askId,
+      kind: request.kind,
+      caller: sanitizeDisplayText(request.caller.name, 128),
+      ...(request.command === undefined ? {} : { command: sanitizeDisplayText(request.command, 4096) }),
+      ...(request.path === undefined ? {} : { path: sanitizeDisplayText(request.path, 1024) }),
+      ...(request.cwd === undefined ? {} : { cwd: sanitizeDisplayText(request.cwd, 1024) }),
+      reason: sanitizeDisplayText(request.reason, 1024),
+      since: this.now(),
+    }
+    return new Promise<PeerExecApprovalDecision>((resolve) => {
+      const onAbort = (): void => { this.settleApproval(askId, 'unavailable') }
+      this.pendingApprovals.set(askId, { view, resolve, signal, onAbort })
+      signal.addEventListener('abort', onAbort, { once: true })
+      this.emitApprovals()
+    })
+  }
+
+  private settleApproval(askId: string, decision: PeerExecApprovalDecision): boolean {
+    const entry = this.pendingApprovals.get(askId)
+    if (entry === undefined) return false
+    this.pendingApprovals.delete(askId)
+    entry.signal.removeEventListener('abort', entry.onAbort)
+    entry.resolve(decision)
+    this.emitApprovals()
+    return true
+  }
+
+  private settleAllApprovals(decision: PeerExecApprovalDecision): void {
+    for (const askId of [...this.pendingApprovals.keys()]) this.settleApproval(askId, decision)
+  }
+
+  private listPendingApprovals(): readonly PendingExecApprovalView[] {
+    return [...this.pendingApprovals.values()].map(entry => entry.view)
+  }
+
+  private emitApprovals(): void {
+    this.ctx.emit('stick-access/approval-changed', { pending: this.listPendingApprovals() })
   }
 
   private identityPath(): string {
@@ -301,6 +572,8 @@ export class StickAccessStickService extends TypertRemoteService {
       ...(this.config.now === undefined ? {} : { now: this.config.now }),
       ...(this.config.relayClient === undefined ? {} : { relayClient: this.config.relayClient }),
       ...(this.receiverBaseUrl === undefined ? {} : { receiver: { baseUrl: this.receiverBaseUrl } }),
+      onGrant: (context: Parameters<NonNullable<StickAccessClientOptions['onGrant']>>[0]) => { this.handleGrant(context) },
+      onGrantEnd: () => { this.handleGrantEnd() },
       log: (entry: RelayLogEntry) => { this.ctx.logger.debug(`stick-access relay: ${entry.event}`) },
     }
     const client = new StickAccessClient(options)
@@ -318,6 +591,7 @@ export class StickAccessStickService extends TypertRemoteService {
     if (client === undefined) return
     this.client = undefined
     client.stop()
+    this.removeEphemeralPairing()
     if (emit) this.ctx.emit('stick-access/client-changed', undefined)
   }
 

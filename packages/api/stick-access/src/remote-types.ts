@@ -75,6 +75,30 @@ export type StickAccessEventView =
   | { readonly type: 'grant-expired'; readonly grant: GrantView }
   | { readonly type: 'relay-state'; readonly running: boolean }
 
+/** One pending native-exec approval shown on the stick's page. */
+export interface PendingExecApprovalView {
+  readonly askId: string
+  readonly kind: 'exec' | 'write'
+  readonly caller: string
+  readonly command?: string
+  readonly path?: string
+  readonly cwd?: string
+  readonly reason: string
+  readonly since: number
+}
+
+/** Answer one pending native-exec approval from the stick's page. */
+export interface StickApprovalAnswerRequest {
+  readonly askId: string
+  readonly outcome: 'allowed-once' | 'rejected'
+}
+
+/** Result of answering a pending native-exec approval. */
+export interface StickApprovalAnswerView {
+  readonly accepted: boolean
+  readonly askId: string
+}
+
 /** Stick-side state shown in the stick UI. */
 export interface StickAccessStickStateView {
   readonly hasInvite: boolean
@@ -84,6 +108,14 @@ export interface StickAccessStickStateView {
   readonly card: string
   readonly ownerName?: string
   readonly relayUrl?: string
+  /** Owner device name while an approved link is connected. */
+  readonly connectedDevice?: string
+  /** Native-exec mode chosen on the PC; the PC's setting always wins. */
+  readonly mode: 'allow' | 'ask' | 'off'
+  /** Number of remote commands currently running on this PC. */
+  readonly runningCommands: number
+  /** Number of pending native-exec approvals shown on the page. */
+  readonly pendingApprovals: number
 }
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
@@ -98,6 +130,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'stick-access/invalid-invite': {}
     /** The operation failed for another reason. */
     'stick-access/failed': {}
+    /** The requested native-exec mode is not allow, ask, or off. */
+    'stick-access/invalid-mode': {}
   }
 }
 
@@ -111,5 +145,12 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      */
     'stick-access/changed'(event: StickAccessEventView): void
+    /**
+     * Pending native-exec approvals on the stick changed (a request arrived,
+     * was answered, or was withdrawn). The payload is the current list.
+     * @param event - the pending approvals.
+     * @mode emit
+     */
+    'stick-access/approval-changed'(event: { readonly pending: readonly PendingExecApprovalView[] }): void
   }
 }

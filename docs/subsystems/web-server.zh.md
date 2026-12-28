@@ -449,6 +449,22 @@ Host service exposing the owner-side stick access approval surface.
 
 ```ts cordis-catalog
 /**
+ * Resolve one bridge-facing call target (the stick name cleaned and made
+ * unique). In-process only: the result carries the relay carrier and the
+ * per-link credential, so it is never exposed as a Remote method.
+ * @param name - target name, stick device id, or stick display name.
+ * @returns the target, online or offline, or undefined when unknown.
+ */
+resolveCallTarget(name: string): StickCallTarget | undefined
+
+/**
+ * Every stick that has an approval, with its bridge-facing target name and
+ * carrier while connected. In-process only; never a Remote method.
+ * @returns call targets in stable order.
+ */
+listCallTargets(): readonly StickCallTarget[]
+
+/**
  * Read the owner status and relay state.
  * @returns relay state and counts.
  */
@@ -552,6 +568,35 @@ Stick-side Host service.
  * @returns the new state.
  */
 @Remote askAgain(): StickAccessStickStateView
+
+/**
+ * Lower or raise native execution from the stick's own screen. The PC's
+ * setting always wins; a change also applies to calls already waiting.
+ * @param mode - `allow`, `ask`, or `off`.
+ * @returns the new state.
+ */
+@Remote setMode(mode: 'allow' | 'ask' | 'off'): StickAccessStickStateView
+
+/**
+ * Stop remote use from the stick's screen: end running remote commands and
+ * the link. Nothing reconnects until {@link askAgain} is called.
+ * @returns the disconnected state.
+ */
+@Remote stop(): StickAccessStickStateView
+
+/**
+ * List pending native-exec approvals for the stick's page.
+ * @returns pending approval views.
+ */
+@Remote listApprovals(): readonly PendingExecApprovalView[]
+
+/**
+ * Answer one pending native-exec approval. First answer wins; a late answer
+ * is refused without changing the settled decision.
+ * @param request - ask id and outcome.
+ * @returns whether this answer settled the ask.
+ */
+@Remote answerApproval(request: StickApprovalAnswerRequest): StickApprovalAnswerView
 
 /**
  * Stop the relay client and remove the stored invite.
@@ -808,6 +853,24 @@ Source: [`packages/api/remotes/src/types.ts`](../../packages/api/remotes/src/typ
 <a id="stick-access-events"></a>
 
 ### `stick-access/*` events
+
+<a id="stick-accessapproval-changed--emit"></a>
+
+#### `stick-access/approval-changed` — emit
+
+Pending native-exec approvals on the stick changed (a request arrived, was answered, or was withdrawn). The payload is the current list.
+
+```ts cordis-catalog
+/**
+ * Pending native-exec approvals on the stick changed (a request arrived,
+ * was answered, or was withdrawn). The payload is the current list.
+ * @param event - the pending approvals.
+ * @mode emit
+ */
+'stick-access/approval-changed'(event: { readonly pending: readonly PendingExecApprovalView[] }): void
+```
+
+Source: [`packages/api/stick-access/src/remote-types.ts`](../../packages/api/stick-access/src/remote-types.ts)
 
 <a id="stick-accesschanged--emit"></a>
 

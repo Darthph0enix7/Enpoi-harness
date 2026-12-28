@@ -27,10 +27,12 @@ import {
   type SecureLink,
 } from '@deepseek-ai/dsh-api-relay/link'
 import { isDeviceId, type RelayLogEntry } from '@deepseek-ai/dsh-api-relay/protocol'
-import type { PairStore } from '@deepseek-ai/dsh-api-peer'
+import { createRelayCarrier, type CarrierWebSocket } from '@deepseek-ai/dsh-api-relay/carrier'
+import { sanitizeName, uniqueAlias, type PairStore } from '@deepseek-ai/dsh-api-peer'
 import {
   ACCESS_STREAM_KIND,
   parseAccessHeader,
+  readStickAccessMessages,
   sendAccessMessage,
   type AccessMessage,
   type AccessRequestHeader,
@@ -81,6 +83,30 @@ export interface PendingAccessRequest {
   readonly code: string
   readonly requestedAt: number
   readonly linkId: string
+}
+
+/** One stick the owner device can call while its link is approved. */
+export interface StickCallTarget {
+  /** Bridge-facing target name: the stick name cleaned and made unique. */
+  readonly name: string
+  /** Stick device id. */
+  readonly deviceId: string
+  /** Stick display name as registered. */
+  readonly stickName: string
+  /** Owner device name reported in the handshake. */
+  readonly ownerName: string
+  /** Whether the approved link and credential are currently present. */
+  readonly online: boolean
+  /** Alias the stick assigned to this owner device (wire target alias). */
+  readonly alias: string
+  /** Synthetic carrier endpoint; present when online. */
+  readonly endpoint?: string
+  /** Per-link bearer credential; present when online and never persisted. */
+  readonly credential?: string
+  /** Relay carrier fetch; present when online. */
+  readonly fetch?: typeof fetch
+  /** Relay carrier WebSocket; present when online. */
+  readonly webSocket?: (url: string, headers?: Readonly<Record<string, string>>) => CarrierWebSocket
 }
 
 /** Handler for one approved stream kind on a link to a stick. */
@@ -143,6 +169,8 @@ interface AccessSession {
   readonly requestedAt: number
   status: 'pending' | 'approved'
   grantId?: string
+  /** Per-link bearer credential received from the stick; memory only. */
+  credential?: string
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -470,6 +498,88 @@ export class StickAccessOwner {
     this.load()
     const now = this.now()
     return this.grants.list().filter(grant => !grantExpired(grant, now))
+  }
+
+  /**
+   * Every stick that has an approval, with its bridge-facing target name and,
+   * while its link is approved and the credential arrived, its carrier.
+   * @returns call targets in stable order.
+   */
+  listCallTargets(): readonly StickCallTarget[] {
+    this.load()
+    const identity = this.identity()
+    const ownerName = identity.name
+    const wireAlias = sanitizeName(ownerName) || `owner-${identity.deviceId.slice(0, 8)}`
+    const taken = new Set(
+      this.pairStore.listPairs().filter(pair => pair.stick !== true).map(pair => pair.alias),
+    )
+    const approvedStickIds = new Set<string>()
+    for (const grant of this.grants.list()) {
+      if (!grantExpired(grant, this.now())) approvedStickIds.add(grant.stickId)
+    }
+    for (const session of this.sessions.values()) {
+      if (session.status === 'approved') approvedStickIds.add(session.stickId)
+    }
+    const sticks = [...this.sticks.values()]
+      .filter(stick => approvedStickIds.has(stick.deviceId) && !this.blocked.has(stick.deviceId))
+      .sort((left, right) => left.addedAt - right.addedAt || left.deviceId.localeCompare(right.deviceId))
+    const targets: StickCallTarget[] = []
+    for (const stick of sticks) {
+      const name = uniqueAlias(stick.name, taken, stick.deviceId)
+      taken.add(name)
+      const session = this.sessions.get(stick.deviceId)
+      const grant = session?.grantId === undefined ? undefined : this.grants.get(session.grantId)
+      const online = session !== undefined
+        && session.status === 'approved'
+        && session.credential !== undefined
+        && grant !== undefined
+        && !grantExpired(grant, this.now())
+        && !this.blocked.has(stick.deviceId)
+      const onlineSession = online ? session : undefined
+      const credential = onlineSession?.credential
+      if (onlineSession === undefined || credential === undefined) {
+        targets.push({
+          name,
+          deviceId: stick.deviceId,
+          stickName: stick.name,
+          ownerName,
+          online: false,
+          alias: wireAlias,
+        })
+        continue
+      }
+      const link = onlineSession.link
+      const carrier = createRelayCarrier({ link: () => Promise.resolve(link) })
+      targets.push({
+        name,
+        deviceId: stick.deviceId,
+        stickName: stick.name,
+        ownerName,
+        online: true,
+        alias: wireAlias,
+        endpoint: 'https://relay.invalid',
+        credential,
+        fetch: carrier.fetch,
+        webSocket: carrier.webSocket,
+      })
+    }
+    return targets
+  }
+
+  /**
+   * Resolve one bridge-facing target name (or stick device id / display name).
+   * @param name - requested target name.
+   * @returns the target, online or offline, or undefined when unknown.
+   */
+  resolveCallTarget(name: string): StickCallTarget | undefined {
+    const targets = this.listCallTargets()
+    const exact = targets.find(target => target.name === name)
+    if (exact !== undefined) return exact
+    const byId = targets.find(target => target.deviceId === name)
+    if (byId !== undefined) return byId
+    const needle = name.toLowerCase()
+    const byName = targets.filter(target => target.stickName.toLowerCase() === needle)
+    return byName.length === 1 ? byName[0] : undefined
   }
 
   /**
@@ -1016,8 +1126,11 @@ export class StickAccessOwner {
 
   private async consumeStream(session: AccessSession): Promise<void> {
     try {
-      for await (const _chunk of session.stream) {
-        // The stick sends no further messages after the header.
+      for await (const message of readStickAccessMessages(session.stream)) {
+        if (this.sessions.get(session.stickId) !== session) continue
+        if (session.status !== 'approved' || session.credential !== undefined) continue
+        if (this.blocked.has(session.stickId)) continue
+        session.credential = message.token
       }
     } catch {
       // A cancelled or closed stream ends the request.
