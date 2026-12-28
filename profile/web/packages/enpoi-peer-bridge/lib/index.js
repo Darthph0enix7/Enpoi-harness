@@ -2095,12 +2095,9 @@ ${result.content ?? ""}` }];
     isConcurrencySafe: () => true,
     async execute(args) {
       const request = narrow2(args);
-      let pairing;
       try {
         const alias = requireAlias(request.device);
-        const built = makeClient2(config, alias, deps);
-        pairing = built.pairing;
-        const client = built.client;
+        const { client } = makeClient2(config, alias, deps);
         const value = await client.callNamespace("peer.exec", "fsRead", {
           path: typeof request.path === "string" ? request.path : "",
           ...numberField(request.offset) === void 0 ? {} : { offset: numberField(request.offset) },
@@ -2174,6 +2171,10 @@ ${result.content ?? ""}` }];
         });
         return { ok: true, device: alias, path: request.path, ...value };
       } catch (error) {
+        if (pairing !== void 0 && isStickPairing(pairing) && isTransportFailure2(error)) {
+          const unknown = resultUnknownError(pairing.endpoint);
+          return { ok: false, error: { code: unknown.code, message: unknown.message, endpoint: unknown.endpoint } };
+        }
         return failureFrom2(error, aliasSafe(request.device));
       }
     }
@@ -2233,12 +2234,9 @@ ${result.content ?? ""}` }];
     isConcurrencySafe: () => true,
     async execute(args) {
       const request = narrow2(args);
-      let pairing;
       try {
         const alias = requireAlias(request.device);
-        const built = makeClient2(config, alias, deps);
-        pairing = built.pairing;
-        const client = built.client;
+        const { client } = makeClient2(config, alias, deps);
         const value = await client.callNamespace("peer.exec", "fsList", {
           path: typeof request.path === "string" ? request.path : "",
           ...numberField(request.limit) === void 0 ? {} : { limit: numberField(request.limit) },
@@ -2355,12 +2353,9 @@ ${lines.join("\n")}` }];
     isConcurrencySafe: () => true,
     async execute(args) {
       const request = narrow2(args);
-      let pairing;
       try {
         const alias = requireAlias(request.device);
-        const built = makeClient2(config, alias, deps);
-        pairing = built.pairing;
-        const client = built.client;
+        const { client } = makeClient2(config, alias, deps);
         const value = await client.callNamespace("peer.exec", "fsGrep", {
           pattern: typeof request.pattern === "string" ? request.pattern : "",
           ...textField(request.cwd) === void 0 ? {} : { cwd: textField(request.cwd) },

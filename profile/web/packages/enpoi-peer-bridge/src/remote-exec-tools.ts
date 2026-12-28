@@ -227,12 +227,9 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
     isConcurrencySafe: () => true,
     async execute(args) {
       const request = narrow(args)
-      let pairing: DialablePairing | undefined
       try {
         const alias = requireAlias(request.device)
-        const built = makeClient(config, alias, deps)
-        pairing = built.pairing
-        const client = built.client
+        const { client } = makeClient(config, alias, deps)
         const value = await client.callNamespace<{
           content: string; size: number; offset: number; bytesRead: number; truncated: boolean; encoding: string
         }>('peer.exec', 'fsRead', {
@@ -305,6 +302,10 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         })
         return { ok: true as const, device: alias, path: request.path as string, ...value }
       } catch (error) {
+        if (pairing !== undefined && isStickPairing(pairing) && isTransportFailure(error)) {
+          const unknown = resultUnknownError(pairing.endpoint)
+          return { ok: false, error: { code: unknown.code, message: unknown.message, endpoint: unknown.endpoint } }
+        }
         return failureFrom(error, aliasSafe(request.device))
       }
     },
@@ -359,12 +360,9 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
     isConcurrencySafe: () => true,
     async execute(args) {
       const request = narrow(args)
-      let pairing: DialablePairing | undefined
       try {
         const alias = requireAlias(request.device)
-        const built = makeClient(config, alias, deps)
-        pairing = built.pairing
-        const client = built.client
+        const { client } = makeClient(config, alias, deps)
         const value = await client.callNamespace<{
           entries: Array<{ name: string; path: string; type: string; size?: number; mtimeMs?: number }>; truncated: boolean
         }>('peer.exec', 'fsList', {
@@ -473,12 +471,9 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
     isConcurrencySafe: () => true,
     async execute(args) {
       const request = narrow(args)
-      let pairing: DialablePairing | undefined
       try {
         const alias = requireAlias(request.device)
-        const built = makeClient(config, alias, deps)
-        pairing = built.pairing
-        const client = built.client
+        const { client } = makeClient(config, alias, deps)
         const value = await client.callNamespace<{
           engine: string; matches: Array<{ path: string; line: number; column: number; text: string }>; truncated: boolean
         }>('peer.exec', 'fsGrep', {

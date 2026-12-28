@@ -163,6 +163,19 @@ describe('stick call target seam', () => {
     expect(calls).toBe(1)
   })
 
+  it('reports a lost peer_fs_write as result unknown and never retries it', async () => {
+    let calls = 0
+    const h = makeHarness({
+      carrierFetch: (async () => {
+        calls += 1
+        throw new Error('link closed')
+      }) as typeof fetch,
+    })
+    const result = await h.tools.get('peer_fs_write')!.execute({ device: 'usb-stick', path: '/tmp/x', content: 'x' }, {})
+    expect(result).toMatchObject({ ok: false, error: { code: 'peer/result-unknown' } })
+    expect(calls).toBe(1)
+  })
+
   it('keeps a normal paired device on its own endpoint and fetch', async () => {
     const h = makeHarness()
     const result = await h.tools.get('peer_exec')!.execute({ device: 'hostb', command: 'printf normal' }, {})

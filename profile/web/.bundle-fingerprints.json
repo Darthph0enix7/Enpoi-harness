@@ -147,8 +147,8 @@
       "compiler": "0.25.12"
     },
     "enpoi-peer-bridge": {
-      "sourceInputs": "accd0bed715253cf3d6683bc27409d3b70f3fcb3ddc591085aa7379f766aab86",
-      "outputSha": "d4bfa5aceffa4bb71780fe3814c086f5a1d629a5076336cc53a10e614343bd5a",
+      "sourceInputs": "74b86565b0598d2606532517cac5e591832bdcdc8a31fc9fc5ce979268ebfbbb",
+      "outputSha": "f68f8ca8374d750bc5d34dabe8e15ebfbe2583b7ac74a5747e055837210eb0f5",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
       "compiler": "0.28.2"
     },
