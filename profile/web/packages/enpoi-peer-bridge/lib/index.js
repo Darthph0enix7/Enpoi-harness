@@ -5651,7 +5651,7 @@ function registerTools(ctx, config, deps = {}) {
         return { ok: false, error: { code: "peer/not-found", message: `no dispatch handle ${JSON.stringify(handle)} on this host` } };
       }
       const resultError = record2.result === void 0 ? void 0 : narrow4(narrow4(record2.result).error);
-      const transportFailure = record2.error?.code === "peer/target-unreachable" || record2.error?.code === "peer/result-unknown" || resultError !== void 0 && (resultError.code === "peer/target-unreachable" || resultError.code === "peer/result-unknown");
+      const transportFailure = record2.error?.code === "peer/target-unreachable" || record2.error?.code === "peer/result-unknown" || record2.error?.code === "peer/forbidden" || resultError !== void 0 && (resultError.code === "peer/target-unreachable" || resultError.code === "peer/result-unknown" || resultError.code === "peer/forbidden");
       if (record2.status === "running" || transportFailure) {
         try {
           await refreshDispatch(record2);

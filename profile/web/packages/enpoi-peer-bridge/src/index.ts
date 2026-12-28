@@ -2483,7 +2483,9 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       }
       const resultError = record.result === undefined ? undefined : narrow(narrow(record.result).error)
       const transportFailure = record.error?.code === 'peer/target-unreachable' || record.error?.code === 'peer/result-unknown'
-        || (resultError !== undefined && (resultError.code === 'peer/target-unreachable' || resultError.code === 'peer/result-unknown'))
+        || record.error?.code === 'peer/forbidden'
+        || (resultError !== undefined && (resultError.code === 'peer/target-unreachable'
+          || resultError.code === 'peer/result-unknown' || resultError.code === 'peer/forbidden'))
       if (record.status === 'running' || transportFailure) {
         try { await refreshDispatch(record) } catch { /* keep the recorded state */ }
       }
