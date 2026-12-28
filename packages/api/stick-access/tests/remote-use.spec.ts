@@ -200,6 +200,31 @@ describe('owner device uses the PC over the approved link', () => {
     expect(ok.caller.alias).toBe(next.alias)
   })
 
+  it('exposes only online and targetName on the owner grant view and events', async () => {
+    const s = scope()
+    const { owner, stick, target, ownerEvents } = await approved(s)
+    const grants = await owner.owner.stickAccess.listGrants()
+    expect(grants).toHaveLength(1)
+    expect(grants[0]).toMatchObject({ online: true, targetName: target.name })
+    const text = JSON.stringify(grants)
+    expect(text).not.toContain(target.credential!)
+    expect(text).not.toContain(target.endpoint!)
+    expect(text).not.toContain('fetch')
+    expect(text).not.toContain('webSocket')
+    await waitFor(() => ownerEvents.some(event => (event as { type?: string }).type === 'target-state'
+      && (event as { online?: boolean }).online === true), 3000, 'online target event')
+    const eventText = JSON.stringify(ownerEvents)
+    expect(eventText).not.toContain(target.credential!)
+    expect(eventText).not.toContain(target.endpoint!)
+    expect(eventText).not.toContain('fetch')
+    expect(eventText).not.toContain('webSocket')
+    stick.owner.stickAccessStick.stop()
+    await waitFor(() => ownerEvents.some(event => (event as { type?: string }).type === 'target-state'
+      && (event as { online?: boolean }).online === false), 3000, 'offline target event')
+    const offline = await owner.owner.stickAccess.listGrants()
+    expect(offline[0]).toMatchObject({ online: false, targetName: target.name })
+  })
+
   it('stop ends the link and nothing reconnects until askAgain', async () => {
     const s = scope()
     const { owner, stick, pairings, target } = await approved(s)

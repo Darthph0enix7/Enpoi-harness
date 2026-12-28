@@ -11,7 +11,7 @@
 
 import type { API_REMOTE_FORWARDED_EVENTS } from './remote-events.ts'
 import type { ConnectionsEvent } from '@deepseek-ai/dsh-connections-contract/types'
-import type { StickAccessEventView } from '@deepseek-ai/dsh-api-stick-access/types'
+import type { PendingExecApprovalView, StickAccessEventView } from '@deepseek-ai/dsh-api-stick-access/types'
 import type { SharedModelEventView } from '@deepseek-ai/dsh-llm-shared/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
@@ -38,6 +38,13 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      */
     'stick-access/changed'(event: StickAccessEventView): void
+    /**
+     * Pending native-exec approvals on the stick changed. The payload is the
+     * current list of safe approval views.
+     * @param event - the pending approvals.
+     * @mode emit
+     */
+    'stick-access/approval-changed'(event: { readonly pending: readonly PendingExecApprovalView[] }): void
     /**
      * Shared model permissions changed. The payload carries no provider keys or addresses.
      * @param event - the change.
