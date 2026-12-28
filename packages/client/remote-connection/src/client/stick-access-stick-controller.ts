@@ -67,7 +67,7 @@ export class StickAccessStickController {
       const view = await this.call(() => this.remote.state())
       this.store.update((state) => { state.view = view; state.phase = 'ready' })
     } catch (error) {
-      this.store.update((state) => { state.phase = isAbsent(error) ? 'absent' : 'failed' })
+      this.store.update((state) => { state.phase = isAbsent(error) && state.view === null ? 'absent' : 'failed' })
     }
   }
 

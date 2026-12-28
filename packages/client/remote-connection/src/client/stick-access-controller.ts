@@ -158,7 +158,7 @@ export class StickAccessController {
         state.phase = 'ready'
       })
     } catch (error) {
-      this.store.update((state) => { state.phase = isAbsent(error) ? 'absent' : 'failed' })
+      this.store.update((state) => { state.phase = isAbsent(error) && state.status === null ? 'absent' : 'failed' })
     }
   }
 

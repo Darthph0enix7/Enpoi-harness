@@ -42,8 +42,10 @@
   cursor: pointer;
 }
 
-.headButton:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
+@media (hover: hover) and (pointer: fine) {
+  .headButton:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 
 .identity {

@@ -10,7 +10,7 @@
  * @module @deepseek-ai/dsh-api-stick-access/stick
  */
 
-import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { hostname, platform, release, userInfo } from 'node:os'
 import { attachRelayReceiver, type RelayReceiverOptions } from '@deepseek-ai/dsh-api-relay/carrier'
 import {
@@ -103,11 +103,11 @@ export interface StickAccessClientOptions {
   readonly reaskJitter?: number
 }
 
-/** All packages carry the release version, so this one's names the software on the stick. */
-function packageVersion(): string {
-  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { readonly version: string }
-  return manifest.version
-}
+/**
+ * All packages carry the release version, so this one's names the software on
+ * the stick. Resolved by package name: the built entries sit at different depths.
+ */
+const { version: PACKAGE_VERSION } = createRequire(import.meta.url)('@deepseek-ai/dsh-api-stick-access/package.json') as { readonly version: string }
 
 function defaultPcInfo(info: StickPcInfo | undefined): AccessRequestHeader {
   let user = 'unknown'
@@ -117,7 +117,7 @@ function defaultPcInfo(info: StickPcInfo | undefined): AccessRequestHeader {
     system: info?.system ?? `${platform()} ${release()}`,
     user: info?.user ?? user,
     machineId: null,
-    softwareVersion: info?.softwareVersion ?? packageVersion(),
+    softwareVersion: info?.softwareVersion ?? PACKAGE_VERSION,
   }
 }
 

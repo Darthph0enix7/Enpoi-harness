@@ -140,3 +140,17 @@ describe('unary RPC deadline', () => {
     expect(brandChecked).toBe(true)
   })
 })
+
+describe('a method the Host does not serve', () => {
+  it('answers an unrouted API method like the Gateway refusal and keeps other HTTP failures as throws', async () => {
+    const { createWebConnectionRpc } = await import('../src/client/rpc.ts')
+    let status = 404
+    const rpc = createWebConnectionRpc(async () => await Promise.resolve(new Response('not found', { status })), undefined, 1_000)
+    await expect(rpc.call('/api', 'probe/call', { args: {} })).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'gateway/invocation-unavailable', details: { endpoint: 'probe/call' } },
+    })
+    status = 502
+    await expect(rpc.call('/api', 'probe/call', { args: {} })).rejects.toThrow('HTTP 502')
+  })
+})
