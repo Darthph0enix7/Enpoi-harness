@@ -5,6 +5,11 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { GrantView, PendingRequestView, StickView } from '@deepseek-ai/dsh-api-stick-access/types'
+import type {
+  ModelPermissionView,
+  OfferableModelView,
+  SetModelPermissionRequest,
+} from '@deepseek-ai/dsh-llm-shared/types'
 import type { StickAccessFace, StickAccessNotice, StickAccessState } from './stick-access-controller.ts'
 import { ConnectionsCopyButton } from './ConnectionsCopyButton.tsx'
 import card from './ConnectionsPage.module.css'
@@ -23,6 +28,13 @@ function noticeText(t: Props['t'], notice: StickAccessNotice): string {
     case 'revoked': return t('revoked')
     case 'approved': return t('approved')
     case 'refused': return t('refused')
+    case 'permission-saved': return t('modelPermissionSaved')
+    case 'permission-removed': return t('modelPermissionRemoved')
+    case 'permission-damaged': return t('modelPermissionsDamaged')
+    case 'permission-failed': return t('modelActionFailed', { error: notice.detail ?? '' })
+    case 'model-not-offerable': return t('modelNotOfferable')
+    case 'grant-gone': return t('grantGone')
+    case 'invalid-limit': return t('modelLimitInvalid')
   }
 }
 
@@ -101,6 +113,11 @@ export function StickAccessDevices(props: Props) {
         stick={stick}
         pending={state.pending.filter(row => row.stickId === stick.deviceId)}
         grants={state.grants.filter(grant => grant.stickId === stick.deviceId)}
+        permissions={state.permissions}
+        permissionsPhase={state.permissionsPhase}
+        offerable={state.offerable}
+        offerablePhase={state.offerablePhase}
+        modelsBusy={state.modelsBusy}
         open={openId === stick.deviceId}
         busy={state.busy}
         blocking={blockingId === stick.deviceId}
@@ -119,6 +136,11 @@ type RowProps = Props & {
   stick: StickView
   pending: readonly PendingRequestView[]
   grants: readonly GrantView[]
+  permissions: readonly ModelPermissionView[]
+  permissionsPhase: StickAccessState['permissionsPhase']
+  offerable: readonly OfferableModelView[]
+  offerablePhase: StickAccessState['offerablePhase']
+  modelsBusy: boolean
   open: boolean
   busy: boolean
   blocking: boolean
@@ -175,18 +197,33 @@ function StickRow(props: RowProps) {
 
       <section className={css.section} aria-label={t('approvedTitle')}>
         <h4 className={css.sectionTitle}>{t('approvedTitle')}</h4>
+        {props.permissionsPhase === 'damaged' && <p className={css.error} role="alert">{t('modelPermissionsDamaged')}</p>}
+        {props.permissionsPhase === 'failed' && <p className={css.muted} role="status">{t('modelPermissionsFailed')}</p>}
         {grants.length === 0 && <p className={css.muted}>{t('approvedEmpty')}</p>}
         {grants.map(grant => <div className={css.grantRow} key={grant.grantId}>
-          <div className={css.rowMain}>
-            <span className={css.rowTitle}>{grant.machineId ?? t('machineIdMissing')}</span>
-            <span className={css.rowMeta}>{grant.expiresAt === null
-              ? t('noExpiry')
-              : t('expires', { time: new Date(grant.expiresAt).toLocaleString() })}</span>
+          <div className={css.grantHead}>
+            <div className={css.rowMain}>
+              <span className={css.rowTitle}>{grant.machineId ?? t('machineIdMissing')}</span>
+              <span className={css.rowMeta}>{grant.expiresAt === null
+                ? t('noExpiry')
+                : t('expires', { time: new Date(grant.expiresAt).toLocaleString() })}</span>
+            </div>
+            <div className={css.actions}>
+              <Button variant="ghost" size="sm" disabled={busy}
+                onClick={() => { props.revoke(grant.grantId) }}>{t('revoke')}</Button>
+            </div>
           </div>
-          <div className={css.actions}>
-            <Button variant="ghost" size="sm" disabled={busy}
-              onClick={() => { props.revoke(grant.grantId) }}>{t('revoke')}</Button>
-          </div>
+          {props.permissionsPhase === 'ready' && <GrantModels
+            t={t}
+            grant={grant}
+            permissions={props.permissions.filter(permission => permission.grantId === grant.grantId)}
+            offerable={props.offerable}
+            offerablePhase={props.offerablePhase}
+            modelsBusy={props.modelsBusy}
+            loadOfferableModels={props.loadOfferableModels}
+            setModelPermission={props.setModelPermission}
+            removeModelPermission={props.removeModelPermission}
+          />}
         </div>)}
       </section>
 
@@ -203,6 +240,127 @@ function StickRow(props: RowProps) {
         </div>}
     </div>}
   </li>
+}
+
+type GrantModelsProps = {
+  t: Props['t']
+  grant: GrantView
+  permissions: readonly ModelPermissionView[]
+  offerable: readonly OfferableModelView[]
+  offerablePhase: StickAccessState['offerablePhase']
+  modelsBusy: boolean
+  loadOfferableModels: () => void
+  setModelPermission: (request: SetModelPermissionRequest) => void
+  removeModelPermission: (id: string) => void
+}
+
+function GrantModels(props: GrantModelsProps) {
+  const {
+    t, grant, permissions, offerable, offerablePhase, modelsBusy,
+    loadOfferableModels, setModelPermission, removeModelPermission,
+  } = props
+  const [open, setOpen] = useState(false)
+  const [search, setSearch] = useState('')
+  const [selected, setSelected] = useState<OfferableModelView | null>(null)
+  const [limit, setLimit] = useState('')
+  const [localError, setLocalError] = useState<string | null>(null)
+  const searchId = useId()
+  const limitId = useId()
+
+  const openPicker = (): void => {
+    setOpen(true)
+    setLocalError(null)
+    loadOfferableModels()
+  }
+  const closePicker = (): void => {
+    setOpen(false)
+    setSearch('')
+    setSelected(null)
+    setLimit('')
+    setLocalError(null)
+  }
+  const confirm = (): void => {
+    if (selected === null) return
+    const trimmed = limit.trim()
+    let dailyTokenLimit: number | null = null
+    if (trimmed !== '') {
+      const parsed = Number(trimmed)
+      if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+        setLocalError(t('modelLimitInvalid'))
+        return
+      }
+      dailyTokenLimit = parsed
+    }
+    setModelPermission({ grantId: grant.grantId, provider: selected.provider, model: selected.model, dailyTokenLimit })
+    closePicker()
+  }
+
+  const query = search.trim().toLowerCase()
+  const matches = query === ''
+    ? offerable
+    : offerable.filter(model => `${model.name} ${model.model} ${model.provider}`.toLowerCase().includes(query))
+  const shown = matches.slice(0, 50)
+
+  return <div className={css.models}>
+    {permissions.length === 0
+      ? <p className={css.muted}>{t('modelPermissionsEmpty')}</p>
+      : <ul className={css.modelList}>
+        {permissions.map(permission => <li className={css.modelRow} key={permission.id}>
+          <span className={css.modelName}>{permission.model}</span>
+          <span className={css.modelMeta}>{permission.provider}</span>
+          <span className={css.modelMeta}>{permission.dailyTokenLimit === undefined || permission.dailyTokenLimit === null
+            ? t('modelNoLimit')
+            : t('modelDailyLimit', { limit: String(permission.dailyTokenLimit) })}</span>
+          <Button variant="ghost" size="sm" disabled={modelsBusy}
+            aria-label={t('modelRemoveModel', { model: permission.model })}
+            onClick={() => { removeModelPermission(permission.id) }}>{t('modelRemove')}</Button>
+        </li>)}
+      </ul>}
+    {!open
+      ? <div className={css.actions}>
+        <Button variant="outline" size="sm" disabled={modelsBusy} onClick={openPicker}>{t('modelPermit')}</Button>
+      </div>
+      : <div className={css.picker} role="group" aria-label={t('modelPermitTitle')}>
+        <p className={css.muted}>{t('modelCostNotice')}</p>
+        <div className={css.field}>
+          <label className={css.fieldLabel} htmlFor={searchId}>{t('modelSearch')}</label>
+          <Input id={searchId} placeholder={t('modelSearchPlaceholder')} value={search}
+            onChange={(event) => { setSearch(event.target.value) }} />
+        </div>
+        {offerablePhase === 'loading' && <p className={css.muted} role="status">{t('modelLoading')}</p>}
+        {offerablePhase === 'failed' && <div className={css.actions}>
+          <span className={css.error} role="alert">{t('modelLoadFailed')}</span>
+          <Button variant="ghost" size="sm" onClick={loadOfferableModels}>{t('modelRetry')}</Button>
+        </div>}
+        {offerablePhase === 'ready' && (shown.length === 0
+          ? <p className={css.muted}>{t('modelNoMatches')}</p>
+          : <ul className={css.modelOptions}>
+            {shown.map((model) => {
+              const active = selected?.provider === model.provider && selected.model === model.model
+              return <li key={`${model.provider}/${model.model}`}>
+                <button type="button" className={active ? css.modelOptionActive : css.modelOption}
+                  aria-pressed={active}
+                  onClick={() => { setSelected(model); setLocalError(null) }}>
+                  <span className={css.modelName}>{model.name}</span>
+                  <span className={css.modelMeta}>{model.provider}/{model.model}</span>
+                </button>
+              </li>
+            })}
+          </ul>)}
+        {offerablePhase === 'ready' && matches.length > shown.length
+          && <p className={css.muted}>{t('modelMore', { count: String(matches.length - shown.length) })}</p>}
+        <div className={css.field}>
+          <label className={css.fieldLabel} htmlFor={limitId}>{t('modelLimitLabel')}</label>
+          <Input id={limitId} type="number" min={1} step={1} placeholder={t('modelLimitPlaceholder')}
+            value={limit} onChange={(event) => { setLimit(event.target.value); setLocalError(null) }} />
+        </div>
+        {localError !== null && <p className={css.error} role="alert">{localError}</p>}
+        <div className={css.actions}>
+          <Button variant="primary" size="sm" disabled={selected === null || modelsBusy} onClick={confirm}>{t('modelConfirm')}</Button>
+          <Button variant="ghost" size="sm" onClick={closePicker}>{t('modelCancel')}</Button>
+        </div>
+      </div>}
+  </div>
 }
 
 function AddStickSheet({ t, useStickAccess, registerStick, clearInvite, ...props }: Props & {

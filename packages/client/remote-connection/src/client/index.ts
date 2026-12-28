@@ -22,7 +22,7 @@ import { PairingApproval } from './pairing-approval.ts'
 import { ConnectionsPendingToast } from './ConnectionsPendingToast.tsx'
 import { ConnectionsSyncController, type ConnectionsSyncApi } from './sync-controller.ts'
 import { ConnectionsDevices } from './ConnectionsDevices.tsx'
-import { StickAccessController } from './stick-access-controller.ts'
+import { StickAccessController, type LlmSharedApi } from './stick-access-controller.ts'
 import { StickAccessDevices } from './StickAccessDevices.tsx'
 import { StickAccessPendingToast } from './StickAccessPendingToast.tsx'
 import { StickAccessStickController } from './stick-access-stick-controller.ts'
@@ -176,10 +176,13 @@ export async function apply(ctx: Context): Promise<void> {
     scope.effect(() => scope.remote.$on('connections/sync-progress', (event) => { sync.consumeProgress(event) }), 'connections: sync progress')
   })
   ctx.inject(['remote.stickAccess'], (scope) => {
-    const controller = new StickAccessController(scope.remote.stickAccess)
+    const modelsApi = (): LlmSharedApi | undefined => (scope.remote as unknown as { llmShared?: LlmSharedApi }).llmShared
+    const controller = new StickAccessController(scope.remote.stickAccess, modelsApi)
     const face = controller.inject()
+    scope.inject(['remote.llmShared'], () => { void controller.loadPermissions() })
     scope.remoteAccess.whenAccess('stickAccess/status', function* () {
       yield scope.remote.$on('stick-access/changed', (event) => { controller.consumeEvent(event) })
+      yield scope.remote.$on('llm-shared/changed', (event) => { controller.consumeModelEvent(event) })
       yield scope.slots.inject('settings.connections.pairs', () => scope.slots.register({
         name: 'settings.connections.pairs', id: 'stick-access-devices', order: 20, locale: 'stickAccess', inject: () => face,
       }, StickAccessDevices))

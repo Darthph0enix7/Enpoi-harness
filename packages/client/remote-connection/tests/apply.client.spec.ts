@@ -17,6 +17,7 @@ import type { PairingInjected } from '../src/client/PairingRequests.tsx'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type { RemoteConnectionContentProps, RemoteConnectionExtensionProps } from '@deepseek-ai/dsh-client-remote-connection/client'
 import { zh } from '../src/client/locales.ts'
+import { zh as stickZh } from '../src/client/stick-access-locales.ts'
 import { apply, inject } from '../src/client/index.ts'
 
 vi.mock('@deepseek-ai/dsh-client-remote-connection/remote', async () => import('./remote-fixture.ts'))
@@ -381,6 +382,52 @@ describe('remote connection settings registration', () => {
       expect(status.mock.calls.length).toBeGreaterThan(before.status)
       expect(state.mock.calls.length).toBeGreaterThan(before.state)
     })
+  })
+
+  it('permits a model for an approved PC through the real settings slot', async () => {
+    const call = vi.fn<ConnectionHandle['rpc']['call']>().mockImplementation(async (_channel, endpoint) => ({
+      ok: true, value: endpoint === 'remoteConnection/loginUrl' ? 'https://host.example/?token=private'
+        : endpoint === 'remoteConnection/pairingRequests' ? { requests: [], pollIntervalMs: 1000 }
+          : { url: 'https://host.example/', availability: 'available', loginUrlAllowed: true, ticket: 'none', pollIntervalMs: 1000 },
+    }))
+    const stick = { deviceId: 'stick-1', name: 'Stick One', fingerprint: 'a1b2c3d4e5f6a7b8', addedAt: 1_700_000_000_000 }
+    const grant = {
+      grantId: 'grant-1', stickId: 'stick-1', stickName: 'Stick One', machineId: 'machine-a', ownerDeviceId: 'owner-1',
+      scope: 'access', devices: ['owner-1'], models: [], issuedAt: 1_700_000_000_000, expiresAt: null,
+    }
+    const permission = {
+      id: 'perm-1', grantId: 'grant-1', provider: 'scripted', model: 'model-a', dailyTokenLimit: 1000, createdAt: 1_700_000_000_000,
+    }
+    const listPermissions = vi.fn(async () => ({ ok: true, value: [permission] }))
+    const listOfferableModels = vi.fn(async () => ({ ok: true, value: [{ provider: 'scripted', model: 'model-a', name: 'Model A' }] }))
+    const setPermission = vi.fn(async () => ({ ok: true, value: permission }))
+    const removePermission = vi.fn(async () => ({ ok: true, value: true }))
+    const { slots } = await bench(call, async (ctx) => {
+      ctx.provide('remote.stickAccess', {
+        status: async () => ({ ok: true, value: { relayUrl: '', relayActive: false, relayReady: false, stickCount: 1, pendingCount: 0, grantCount: 1 } }),
+        listSticks: async () => ({ ok: true, value: [stick] }),
+        listPending: async () => ({ ok: true, value: [] }),
+        listGrants: async () => ({ ok: true, value: [grant] }),
+      } as never)
+      ctx.provide('remote.llmShared', { listPermissions, listOfferableModels, setPermission, removePermission } as never)
+    })
+    render(createElement(Fragment, null, slots.renderSlot('root', {})))
+    fireEvent.click(await screen.findByRole('button', { name: /Stick One/ }))
+    expect(await screen.findByText('model-a')).toBeTruthy()
+    expect(listOfferableModels).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: stickZh.modelPermit }))
+    await vi.waitFor(() => { expect(listOfferableModels).toHaveBeenCalled() })
+    fireEvent.click(await screen.findByRole('button', { name: /Model A/ }))
+    fireEvent.change(screen.getByLabelText(stickZh.modelLimitLabel), { target: { value: '1000' } })
+    fireEvent.click(screen.getByRole('button', { name: stickZh.modelConfirm }))
+    await vi.waitFor(() => {
+      expect(setPermission).toHaveBeenCalledWith({
+        grantId: 'grant-1', provider: 'scripted', model: 'model-a', dailyTokenLimit: 1000,
+      })
+    })
+    expect(await screen.findByText(stickZh.modelPermissionSaved)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: stickZh.modelRemoveModel.replace('{model}', 'model-a') }))
+    await vi.waitFor(() => { expect(removePermission).toHaveBeenCalledWith('perm-1') })
   })
 
   it('keeps the QR available while refusing pairing controls without owner access', async () => {
